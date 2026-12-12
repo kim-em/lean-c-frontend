@@ -3,7 +3,10 @@
 """Performance and scaling tests (PLAN.md, Testing 11).
 
 For each input shape, generate inputs of doubling size, run
-`lean-cfront --time-phases` on each (best of several runs) and check:
+`lean-cfront --time-phases` on each (best of several runs) and check the
+following. Each input is run twice: with the default `--emit=summary`,
+measuring every phase, and with `--emit=json`, measuring the `serialise`
+phase only (the JSON encoder), as the shape `NAME [json]`.
 
   * scaling: doubling the input multiplies no phase's time by more than
     2.5 (fitted over the sizes whose time is long enough to measure);
@@ -160,14 +163,14 @@ def calibrate(exe, runs=RUNS):
     return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs)["calibrate"]
 
 
-def measure_largest(exe, path, runs=RUNS):
+def measure_largest(exe, path, runs=RUNS, extra=()):
     """The phase times of `path` and the calibration time, measured
     alternately so that a change in the machine's load affects both."""
     best, cal = {}, None
     for _ in range(runs):
         c = calibrate(exe, runs=1)
         cal = c if cal is None else min(cal, c)
-        for k, v in run_best([exe, "--time-phases", "-o", os.devnull, path], runs=1).items():
+        for k, v in run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1).items():
             best[k] = min(v, best.get(k, v))
     return best, cal
 
@@ -175,22 +178,30 @@ def measure_largest(exe, path, runs=RUNS):
 def measure(exe, tmp, only=None):
     """Return {shape: [(size, {phase: ms})]} and {shape: calibration ms}.
     The largest size of each shape is measured alternately with the
-    calibration workload (see `measure_largest`)."""
+    calibration workload (see `measure_largest`). Each shape is measured
+    twice: as NAME with the default output, and as NAME [json] with
+    --emit=json, keeping phase serialise (the JSON encoder) only. `only`
+    restricts the measurement to the shapes it names."""
     results, cals = {}, {}
     for name, gen, sizes in SHAPES:
-        if only is not None and name not in only:
-            continue
-        rows = []
-        for i, n in enumerate(sizes):
-            path = os.path.join(tmp, f"{name}-{n}.c")
-            with open(path, "w") as f:
+        json_name = name + " [json]"
+        for n in sizes:
+            with open(os.path.join(tmp, f"{name}-{n}.c"), "w") as f:
                 f.write(gen(n))
-            if i + 1 < len(sizes):
-                rows.append((n, run_best([exe, "--time-phases", "-o", os.devnull, path])))
-            else:
-                phases, cals[name] = measure_largest(exe, path)
-                rows.append((n, phases))
-        results[name] = rows
+        for shape, extra in ((name, []), (json_name, ["--emit=json"])):
+            if only is not None and shape not in only:
+                continue
+            rows = []
+            for i, n in enumerate(sizes):
+                path = os.path.join(tmp, f"{name}-{n}.c")
+                if i + 1 < len(sizes):
+                    ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])
+                else:
+                    ps, cals[shape] = measure_largest(exe, path, extra=extra)
+                if extra:
+                    ps = {"serialise": ps["serialise"]}
+                rows.append((n, ps))
+            results[shape] = rows
     return results, cals
 
 

@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# The JSON interface (PLAN.md, Outputs and Diagnostics: machine-readable
+# output).
+#  1. The schema validator's self-test: tests/json/sample.c's encoding is
+#     valid, and corrupted copies of it are rejected.
+#  2. Every program of the corpus (tests/json, tests/elab/ok, tests/layout,
+#     tests/staticdata, tests/cli/jumps.c), in every dialect it is written
+#     for:
+#     - `--emit=json-roundtrip` passes: decode (encode p) = p;
+#     - the `--emit=json` output validates against docs/ast.schema.json;
+#     - `--decode-json` reads it back: with --emit=json it reproduces the
+#       file byte for byte, and its summary is that of --emit=summary.
+#  3. The decoder refuses other versions and formats, malformed JSON and
+#     corrupted encodings, each with its diagnostic identifier.
+#  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
+#     line validates against docs/diagnostics.schema.json, and the expected
+#     identifier is among them.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+SCHEMA="python3 -I $ROOT/tests/json/schema.py"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+fail=0; pass=0
+ok() { pass=$((pass+1)); }
+bad() { echo "FAIL $*"; fail=1; }
+
+# 1.
+"$BIN" --emit=json -o "$WORK/sample.json" "$ROOT/tests/json/sample.c" 2> /dev/null || bad "sample.c does not encode"
+if $SCHEMA --self-test "$ROOT/docs/ast.schema.json" "$WORK/sample.json"; then ok; else fail=1; fi
+
+# 2. The dialects of a program: a `/* dialects: ... */` line, or a
+# `/* lean-cfront: -std=STD */` first line, or gnu17.
+dialects_of() {
+  local d
+  d=$(sed -n 's|^/\* dialects: \(.*\) \*/$|\1|p' "$1" | head -1)
+  [ -z "$d" ] && d=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p')
+  echo "${d:-gnu17}"
+}
+jsons=()
+n=0
+for f in "$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*.c \
+         "$ROOT"/tests/staticdata/*.c "$ROOT/tests/cli/jumps.c"; do
+  for std in $(dialects_of "$f"); do
+    name="$(basename "$(dirname "$f")")-$(basename "$f" .c)-$std"
+    n=$((n+1))
+    j="$WORK/$name.json"
+    if ! out=$("$BIN" -std="$std" -w --emit=json-roundtrip "$f" 2>&1); then
+      bad "$name: json round trip:"; echo "$out" | head -5; continue
+    fi
+    "$BIN" -std="$std" -w --emit=json -o "$j" "$f" || { bad "$name: --emit=json"; continue; }
+    jsons+=("$j")
+    if ! "$BIN" --decode-json --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
+        || ! cmp -s "$j" "$WORK/re.json"; then
+      bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue
+    fi
+    if ! diff <("$BIN" -std="$std" -w --emit=summary "$f" | tail -n +2) \
+              <("$BIN" --decode-json "$j" | tail -n +2) > "$WORK/diff"; then
+      bad "$name: the decoded program's summary differs:"; head -10 "$WORK/diff"; continue
+    fi
+    ok
+  done
+done
+if $SCHEMA "$ROOT/docs/ast.schema.json" "${jsons[@]}"; then
+  echo "ok ${#jsons[@]} encodings validate against the schema"; ok
+else fail=1; fi
+
+# 3. Refusals, each with its identifier (and never a crash).
+refuse() {  # refuse NAME ID FILE
+  "$BIN" --decode-json "$3" > /dev/null 2> "$WORK/err"; local code=$?
+  if [ $code = 1 ] && grep -qF "[$2]" "$WORK/err"; then ok
+  else bad "$1: expected [$2] (exit 1), got exit $code:"; head -3 "$WORK/err"; fi
+}
+edit() {  # edit PYTHON-EXPRESSION-ON-d OUT: apply to sample.json
+  python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); $1; json.dump(d, open(sys.argv[2],'w'))" \
+    "$WORK/sample.json" "$2"
+}
+edit 'd["version"] = 2' "$WORK/v2.json"; refuse "version 2" json.version "$WORK/v2.json"
+grep -qF "unsupported format version 2; this decoder reads version 1" "$WORK/err" || bad "version 2: unclear message"
+edit 'd["version"] = 0' "$WORK/v0.json"; refuse "version 0" json.version "$WORK/v0.json"
+edit 'del d["version"]' "$WORK/nov.json"; refuse "no version" json.version "$WORK/nov.json"
+edit 'd["format"] = "something/else"' "$WORK/fmt.json"; refuse "other format" json.format "$WORK/fmt.json"
+edit 'd["functions"][0]["extra"] = 1' "$WORK/extra.json"; refuse "unknown member" json.decode "$WORK/extra.json"
+grep -qF 'at $.functions[0]: a function: unexpected member "extra"' "$WORK/err" || bad "unknown member: no path in the message"
+edit 'd["types"][0]["kind"] = "complex"' "$WORK/kind.json"; refuse "unknown kind" json.decode "$WORK/kind.json"
+edit 'd["types"].insert(0, {"kind": "pointer", "pointee": 0, "quals": {"const": False, "volatile": False, "restrict": False}, "written": None})' \
+  "$WORK/fwd.json"; refuse "forward type reference" json.decode "$WORK/fwd.json"
+edit 'd["target"] = "vax-vms"' "$WORK/target.json"; refuse "unknown target" json.target "$WORK/target.json"
+printf '{"format": "lean-c-frontend/ast", "version": 1, ' > "$WORK/trunc.json"; refuse "truncated" json.parse "$WORK/trunc.json"
+printf '\xff\xfe' > "$WORK/binary.json"; refuse "binary" json.parse "$WORK/binary.json"
+python3 -c "import sys; sys.stdout.write('[' * 1000000)" > "$WORK/deep.json"; refuse "a million brackets" json.parse "$WORK/deep.json"
+grep -qF "too deeply nested" "$WORK/err" || bad "a million brackets: unclear message"
+refuse "a missing file" json.read "$WORK/missing.json"
+# A file that is not in the canonical form still decodes, with a note.
+python3 -I -c "import json,sys; json.dump(json.load(open(sys.argv[1])), open(sys.argv[2],'w'), indent=1)" \
+  "$WORK/sample.json" "$WORK/pretty.json"
+if "$BIN" --decode-json "$WORK/pretty.json" 2>&1 | grep -q "not in the canonical form"; then ok; else bad "pretty-printed input"; fi
+
+# 4. Diagnostics.
+nd=0
+for f in "$ROOT"/tests/elab/fail/*.c; do
+  first=$(head -1 "$f")
+  id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
+  std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
+  "$BIN" -std="$std" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"
+  if ! python3 -I -c "import json,sys; sys.exit(0 if any(json.loads(l)['id'] == sys.argv[2] for l in open(sys.argv[1])) else 1)" \
+      "$WORK/diag-$nd.jsonl" "$id"; then
+    bad "$(basename "$f"): no diagnostic [$id] in the JSON output:"; head -3 "$WORK/diag-$nd.jsonl"
+  fi
+  nd=$((nd+1))
+done
+# Preprocessor and decoder diagnostics, and a warning.
+printf '#error stop\n' > "$WORK/cpp.c"; "$BIN" --diagnostics=json "$WORK/cpp.c" 2> "$WORK/diag-cpp.jsonl"
+"$BIN" --diagnostics=json --decode-json "$WORK/v2.json" 2> "$WORK/diag-dec.jsonl"
+"$BIN" --diagnostics=json "$ROOT/tests/cli/jumps.c" > /dev/null 2> "$WORK/diag-warn.jsonl"
+if $SCHEMA --lines "$ROOT/docs/diagnostics.schema.json" "$WORK"/diag-*.jsonl; then
+  echo "ok $((nd+3)) diagnostic outputs validate against the schema"; ok
+else fail=1; fi
+grep -qF '"severity":"warning"' "$WORK/diag-warn.jsonl" || bad "warnings in JSON"
+grep -qF '"range":{"start":{"file":' "$WORK/diag-warn.jsonl" || bad "ranges in JSON"
+# The diagnostics schema check must be able to fail.
+sed 's/"version":1/"version":2/' "$WORK/diag-cpp.jsonl" > "$WORK/bad.jsonl"
+if $SCHEMA --lines "$ROOT/docs/diagnostics.schema.json" "$WORK/bad.jsonl" > /dev/null; then
+  bad "the diagnostics schema accepted version 2"; else ok; fi
+sed 's/"severity":"error"/"severity":"fatal"/' "$WORK/diag-cpp.jsonl" > "$WORK/bad.jsonl"
+if $SCHEMA --lines "$ROOT/docs/diagnostics.schema.json" "$WORK/bad.jsonl" > /dev/null; then
+  bad "the diagnostics schema accepted an unknown severity"; else ok; fi
+
+echo "JSON interface: $n programs encoded; $pass checks passed"
+exit $fail

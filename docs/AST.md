@@ -5,7 +5,8 @@ backend authors. It grows with each milestone. The Lean definitions are in
 `LeanCFrontend/Ast/`. This version covers types, the composite and enum
 tables, declarations (milestone 3), expressions and their sequencing
 (milestone 4), statements, function bodies and initialisers (milestone 5),
-and the `--emit=c` output. The JSON encoding is added in milestone 7.
+the `--emit=c` output, and the JSON encoding (milestone 7, *JSON encoding*
+below).
 
 ## Programs
 
@@ -691,3 +692,286 @@ The printer has no special mode for the round trip. `tests/emitc/run.sh`
 checks that printing reaches a fixed point: `--emit=c` of the second
 output is identical to it (most programs are already a fixed point after
 one iteration).
+
+## JSON encoding
+
+`lean-cfront --emit=json` writes the elaborated `Program` as one JSON
+document (RFC 8259), so that a backend can be written in any language. The
+encoder and decoder are `LeanCFrontend.Ast.JsonCodec.encodeString` and
+`decodeString` (`Ast/Json.lean`). Decoding the encoding gives back exactly
+the same program, which the test suite checks on every program it
+elaborates (`--emit=json-roundtrip`). The JSON
+Schema `docs/ast.schema.json` (draft 2020-12) describes the same encoding,
+and `tests/json/run.sh` validates the encoder's output against it.
+`lean-cfront --decode-json FILE` reads an encoding back, checks its round
+trip, and writes its summary (or, with `--emit=json`, its encoding again).
+
+### Versioning
+
+The document is an object whose first members are
+
+```json
+{"format":"lean-c-frontend/ast","version":1, ...}
+```
+
+This document describes version 1. The version changes whenever the
+encoding changes in a way an existing decoder could misread: a new
+constructor, field or kind, a renamed one, or a change of meaning. Changes
+are announced in `STATUS.md` (*Notes for consumers*) before they land.
+`decode` checks `format` and `version` before anything else, and refuses any
+other format (`json.format`) or version (`json.version`, "unsupported
+format version N; this decoder reads version 1 only"). A consumer in another
+language should do the same.
+
+### General rules
+
+- **Output.** Compact (no whitespace between tokens), UTF-8, with a single
+  final newline. The output is deterministic: the same program always gives
+  the same bytes. Object members appear in the order this section gives,
+  which is the order of the fields in the Lean definitions.
+- **Structures** (`Composite`, `GlobalVar`, ...) are objects whose keys are
+  the Lean field names, every field always present.
+- **Inductive types whose constructors all lack arguments** (`IntKind`,
+  `ConvKind`, `Linkage`, ...) are strings: the constructor name, exactly as
+  in Lean (so `Visibility.protectedVis` is `"protectedVis"`).
+- **Other inductive types** are objects whose first member is `"kind"`, the
+  constructor name, followed by the constructor's arguments under their
+  Lean names. A constructor without arguments is then an object with only
+  `kind` (for example `{"kind":"break"}`).
+- `Option` is the value, or `null`. `Bool` is `true` or `false`. `String` is
+  a JSON string; `Array` and `List` are arrays.
+- **Integers** (`Nat` and `Int` fields: sizes, offsets, values, widths,
+  indices, lines) are JSON numbers when their magnitude is at most
+  2^53 - 1 = 9007199254740991, and decimal strings otherwise (for example
+  `"18446744073709551615"`, `"-9223372036854775808"`). Every number written
+  is therefore exactly representable as an IEEE 754 double, so a consumer
+  that reads numbers as doubles (JavaScript, many JSON libraries) still
+  reads every value exactly, and a decimal string is never a small value.
+  The decoder accepts either form for any value, as long as it is an
+  integer; a string must be canonical (`-?(0|[1-9][0-9]*)`, at most 1000
+  digits, no `-0`).
+- **Floating-point bit patterns** (`floatConst`, `float32`, `float64`) are
+  strings: `0x` and lowercase hexadecimal digits, zero-padded to 8 digits
+  for binary32 and 16 for binary64 (the width of a `floatConst` follows the
+  node's type: 8 for `float`, 16 otherwise). For example `1.5f` is
+  `"0x3fc00000"` and `-2.25` is `"0xc002000000000000"`. The pattern is
+  exact: NaN payloads and the sign of zero are kept.
+- **Types are interned.** Every `QualType` that occurs in the program is
+  listed once in the top-level `types` table, and every type is written as
+  its index in the table (a *type reference*, a JSON number). An entry
+  refers only to entries before it, so the table can be read in one pass.
+  Equal types (equal including the typedef name they were written with)
+  share one entry.
+- **Source files are interned** in the top-level `files` table, and a
+  `SrcPos` is written as the array `[file, line, col]`, where `file` is an
+  index into `files`. As in `SrcPos`, lines and columns are 1-based and
+  column 0 means unknown.
+- The tables `types` and `files` list entries in order of first use: the
+  encoder writes the document in order, and adds a type (or file) to its
+  table when it first writes a reference to it, after the type's own
+  component types. So the first references to the types appear in the
+  document (after the tables) in increasing order of index, apart from
+  component types, which come just before the types that contain them.
+
+### The program
+
+| key | value |
+|---|---|
+| `format` | `"lean-c-frontend/ast"` |
+| `version` | `1` |
+| `target` | the target's name, `"x86_64-linux"` |
+| `files` | array of file names |
+| `types` | array of type entries (below) |
+| `composites` | array of `Composite` |
+| `enums` | array of `EnumInfo` |
+| `globals` | array of `GlobalVar` |
+| `functions` | array of `FunctionDecl` |
+| `strings` | array of `StringData` |
+
+### Types
+
+A type entry is a `QualType`: the members of its `CType` (a `kind` and that
+constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
+"restrict":B}`, then `written`, the typedef name or `null`.
+
+| `kind` | other members of the `CType` |
+|---|---|
+| `void` | |
+| `int` | `k`: integer kind |
+| `enum` | `id`: index into `enums` |
+| `float` | `k`: `"float"`, `"double"` or `"longDouble"` |
+| `pointer` | `pointee`: type reference |
+| `array` | `elem`: type reference; `len`: `{"kind":"fixed","n":N}` or `{"kind":"incomplete"}` |
+| `function` | `f`: a function type |
+| `composite` | `id`: index into `composites` |
+| `nullptr` | |
+
+For example `const char *` is two entries:
+
+```json
+{"kind":"int","k":"char","quals":{"const":true,"volatile":false,"restrict":false},"written":null}
+{"kind":"pointer","pointee":0,"quals":{"const":false,"volatile":false,"restrict":false},"written":null}
+```
+
+An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
+`"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"llong"` and
+`"ullong"`.
+
+A function type (`FunType`) is not interned on its own: it is the object
+`{"ret":T,"params":[T...],"variadic":B,"prototyped":B}` with type
+references, both inside a `function` type entry and where it appears
+elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
+
+### The tables
+
+- `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
+  `align`, `complete`, `hasFlexibleArray`, `packed`.
+- `Member`: `name` (string or null), `type` (type reference), `offset`,
+  `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
+  "signed"}`).
+- `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
+  `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
+  `complete`.
+
+### Expressions
+
+An `Expr` is a single object: the node's constructor as `kind`, then the
+expression's `type` (type reference), `cat` (`"lvalue"` or `"rvalue"`) and
+`loc` (position), then the node's fields. The node fields are named as in
+Lean, except that a field named `kind` in Lean is written `convKind`,
+`arithKind` or `cmpKind`, so as not to collide with the constructor's
+`kind`. `E` is an expression, `T` a type reference, `N` and `I` integers.
+
+| `kind` | members after `type`, `cat`, `loc` |
+|---|---|
+| `var` | `v`: `{"kind":"local","name":S}` or `{"kind":"global","symbol":S}` |
+| `intConst` | `value`: I |
+| `floatConst` | `bits`: bit pattern |
+| `stringLit` | `symbol`: S |
+| `conv` | `convKind`: conversion kind; `e`: E |
+| `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
+| `logNot` | `e` |
+| `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs` |
+| `cmp` | `op`: comparison operator; `cmpKind`; `lhs`; `rhs` |
+| `ptrAdd` | `ptr`; `idx`; `elemSize`: N; `subtract`: B |
+| `ptrDiff` | `lhs`; `rhs`; `elemSize` |
+| `logAnd`, `logOr`, `comma`, `assign` | `lhs`; `rhs` |
+| `cond` | `c`; `t`; `e` |
+| `deref`, `addrOf` | `e` |
+| `member`, `bitField` | `e`; `composite`: N; `index`: N |
+| `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
+| `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
+| `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
+| `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
+| `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
+| `builtin` | `b`: builtin; `args`: [E...] |
+| `vaArg` | `ap`: E |
+| `compoundLit` | `name`: S; `init`: [initialisation step...] |
+| `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
+
+- Conversion kinds: `"intPromotion"`, `"usualArith"`, `"lvalue"`,
+  `"arrayDecay"`, `"functionDecay"`, `"toBool"`, `"nullToPointer"`,
+  `"pointerToInt"`, `"intToPointer"`, `"pointerToPointer"`,
+  `"defaultArgPromotion"`, `"assign"`, `"cast"`, `"toVoid"`.
+- Arithmetic operators: `"add"`, `"sub"`, `"mul"`, `"div"`, `"rem"`,
+  `"shl"`, `"shr"`, `"bitAnd"`, `"bitXor"`, `"bitOr"`. Comparison
+  operators: `"lt"`, `"gt"`, `"le"`, `"ge"`, `"eq"`, `"ne"`.
+- `arithKind`: `{"kind":"signed","width":N}`, `{"kind":"unsigned",
+  "width":N}`, `{"kind":"float"}` or `{"kind":"double"}`. `cmpKind`: the
+  same, or `{"kind":"pointer"}`.
+- Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
+  `trap`, `fabs`, `sqrt` and `memcpy`; `{"kind":K,"width":N}` for `bswap`,
+  `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
+  `"add"`, `"sub"`, `"mul"`.
+
+For example, the lvalue conversion of a local `x` of type `int` (type
+reference 3, file 0):
+
+```json
+{"kind":"conv","type":3,"cat":"rvalue","loc":[0,4,10],"convKind":"lvalue",
+ "e":{"kind":"var","type":3,"cat":"lvalue","loc":[0,4,10],"v":{"kind":"local","name":"x"}}}
+```
+
+(shown on two lines here; the encoder writes no whitespace).
+
+### Initialisation steps and statements
+
+A subobject step is `{"kind":"member","composite":N,"index":N}` or
+`{"kind":"element","index":N}`; a path is an array of steps.
+
+| `InitStep` `kind` | members |
+|---|---|
+| `store` | `path`; `value`: E |
+| `zero` | `path` |
+| `string` | `path`; `units`: [N...]; `count`: N |
+
+| `Stmt` `kind` | members |
+|---|---|
+| `expr` | `e`: E |
+| `init` | `name`: S; `steps`: [initialisation step...] |
+| `block` | `locals`: [S...]; `body`: [statement...] |
+| `ite` | `c`: E; `t`, `e`: statements |
+| `while` | `c`; `body` |
+| `doWhile` | `body`; `c` |
+| `for` | `cond`: E or null; `step`: E or null; `body` |
+| `switch` | `e`; `body` |
+| `case` | `lo`: I; `hi`: I; `s`: statement |
+| `default` | `s` |
+| `label` | `name`; `s` |
+| `goto` | `name` |
+| `break`, `continue`, `null` | |
+| `ret` | `e`: E or null |
+
+### Objects, functions and strings
+
+- `GlobalVar`: `name`, `symbol`, `type` (T), `linkage` (`"external"`,
+  `"internal"` or `"none"`), `status` (`"definition"`, `"declaration"` or
+  `"tentative"`), `threadLocal`, `tlsModel` (null, `"globalDynamic"`,
+  `"localDynamic"`, `"initialExec"` or `"localExec"`), `align`, `attrs`,
+  `init` (null or a `GlobalInit`), `readOnly`, `loc`.
+- `SymbolAttrs` (`attrs`): `sectionName`, `aliasOf` (strings or null),
+  `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
+  `"internalVis"`), `used`.
+- `GlobalInit`: `typed` (a static initialiser) and `flat` (array of data
+  items).
+- Static initialisers (`StaticInit`): `{"kind":"scalar","e":E}`,
+  `{"kind":"array","elems":[...]}`, `{"kind":"string","units":[N...]}`,
+  `{"kind":"struct","members":[...]}`, `{"kind":"union","index":N,
+  "init":...}` and `{"kind":"zero"}`.
+- Data items (`DataItem`): `{"kind":"zeros","n":N}`, `{"kind":"int",
+  "width":N,"value":N}`, `{"kind":"float32","bits":"0x........"}`,
+  `{"kind":"float64","bits":"0x................"}` and `{"kind":"addr",
+  "symbol":S,"offset":I}`.
+- `FunctionDecl`: `name`, `symbol`, `type` (a function type, not a
+  reference), `linkage`, `definition` (`"none"`, `"external"`,
+  `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,
+  `noinline`, `attrs`, `body` (null or a `FunctionBody`), `loc`.
+- `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
+  (array of L), `knr`, `body` (a statement). A local variable `L`
+  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`.
+- `StringData`: `symbol`, `elem` (integer kind), `units` (array of N).
+
+`StorageDuration` is not part of a `Program` and has no encoding.
+
+### Decoding
+
+The decoder (`decode`, and `--decode-json`) is strict: every object must
+have exactly the members listed here, every `kind` and enumeration string
+must be known, and every index (type references, file indices) must be in
+range; a type entry may refer only to earlier entries. An error names the
+place in the document, for example `AST JSON decode error at
+$.functions[3].body.body.body[2].e.lhs: unknown expression kind "x"`. The
+diagnostic identifiers are `json.read` (the file cannot be read),
+`json.parse` (not JSON), `json.format`, `json.version` and `json.decode`.
+
+The JSON parser (`LeanCFrontend/Util/Json.lean`) is RFC 8259, with an
+explicit stack instead of recursion, so no input can exhaust the native
+stack. It refuses nesting deeper than 10,000 arrays and objects, and
+numbers with more than 1000 digits, with an error that gives the line and
+column. The encoding of any program the elaborator accepts is far within
+both limits: the parser's nesting bound (1024 levels) gives at most about
+2,100 levels of JSON, and types, however deep, are flat in the `types`
+table.
+
+When `checkWellTyped` exists, `--decode-json` runs it on every decoded
+program unless `--no-check` is given (PLAN.md, Outputs).

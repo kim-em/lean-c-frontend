@@ -31,6 +31,8 @@ lean-cfront -                            # read the translation unit from stdin
 lean-cfront --print-cpp-command file.c   # the exact preprocessor command
 lean-cfront --print-cpp-env              # the probed host environment
 lean-cfront --run file.c                 # run it in the interpreter (docs/INTERP.md)
+lean-cfront --emit=json -o f.json file.c # the elaborated AST as JSON
+lean-cfront --decode-json f.json         # read it back and check its round trip
 ```
 
 Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
@@ -68,7 +70,10 @@ prints its measurements on a `measured:` line).
 
 - `docs/PREPROCESSING.md`: the external preprocessor command line and the
   predefined macros.
-- `docs/INTERFACE.md`: the contract with the compiler core.
+- `docs/AST.md`: the elaborated AST and its JSON encoding, with the JSON
+  Schema `docs/ast.schema.json`.
+- `docs/INTERFACE.md`: the contract with the compiler core, and the JSON
+  form of diagnostics (`docs/diagnostics.schema.json`).
 
 ## Licence
 

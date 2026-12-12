@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kim-em/lean-c-frontend/docs/diagnostics.schema.json",
+  "title": "One diagnostic of lean-cfront --diagnostics=json, version 1",
+  "description": "Each line that lean-cfront --diagnostics=json writes on standard error is one such object. See docs/INTERFACE.md, section Diagnostics.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "lean-c-frontend/diagnostic"
+    },
+    "version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+([.-][a-z0-9]+)*$"
+    },
+    "severity": {
+      "enum": [
+        "error",
+        "warning",
+        "note"
+      ]
+    },
+    "message": {
+      "type": "string"
+    },
+    "range": {
+      "$ref": "#/$defs/range"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "range": {
+            "$ref": "#/$defs/range"
+          }
+        },
+        "required": [
+          "message",
+          "range"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "expansion": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "macro": {
+            "type": "string"
+          },
+          "range": {
+            "$ref": "#/$defs/range"
+          }
+        },
+        "required": [
+          "macro",
+          "range"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "id",
+    "severity",
+    "message",
+    "range",
+    "notes",
+    "expansion"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "pos": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "col": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "file",
+        "line",
+        "col"
+      ],
+      "additionalProperties": false
+    },
+    "range": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/pos"
+            },
+            "end": {
+              "$ref": "#/$defs/pos"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

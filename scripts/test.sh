@@ -23,6 +23,7 @@ run "--emit=c round trips" tests/emitc/run.sh
 run "interpreter" tests/interp/run.sh
 run "layout cross-checks" tests/layout/run.sh
 run "static data cross-checks" tests/staticdata/run.sh
+run "JSON interface" tests/json/run.sh
 run "real code" tests/realcode/run.sh
 run "performance" tests/perf/run.sh
 run "determinism" tests/determinism/run.sh

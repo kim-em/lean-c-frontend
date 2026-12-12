@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Elaborator tests.
 #  ok/*.c    elaborate without diagnostics, with the summary (--emit=summary)
-#            in ok/*.summary, and GCC accepts them with -pedantic-errors in
-#            the same dialect.
+#            in ok/*.summary, pass the JSON round trip (--emit=json-roundtrip),
+#            and GCC accepts them with -pedantic-errors in the same dialect.
 #  fail/*.c  fail (exit 1) with the diagnostic named on their first line,
 #            `/* expect: ID [-std=STD] */`. Unless the ID is `unsupported.*`,
 #            GCC must also reject the program with -pedantic-errors, so each
@@ -31,6 +31,9 @@ for f in "$DIR"/ok/*.c; do
   # the expected one.
   if ! diff -u "${f%.c}.summary" <("$BIN" -std="$std" --emit=summary "$f" | tail -n +2) > "$DIR/.diff"; then
     echo "FAIL $(basename "$f"): summary differs from $(basename "${f%.c}").summary:"; head -30 "$DIR/.diff"; fail=1; continue
+  fi
+  if ! out=$("$BIN" -std="$std" --emit=json-roundtrip "$f" 2>&1); then
+    echo "FAIL $(basename "$f"): JSON round trip:"; echo "$out" | head -5; fail=1; continue
   fi
   if ! "$GCC" -std="$(gccstd "$std")" -pedantic-errors -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
     echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue
