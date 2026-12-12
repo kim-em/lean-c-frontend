@@ -11,7 +11,9 @@
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
 #     every one of them appears in the output.
 #  5. it lexes and parses without any diagnostic, and passes the
-#     parser-level round trip.
+#     parser-level round trip;
+#  6. the available headers, apart from the exclusions listed at step 6,
+#     elaborate without any diagnostic.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -90,6 +92,25 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     echo "FAIL [$std] parsing every available standard header:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
-  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly, parsed and round-tripped ($(cat "$WORK/out.txt"))"
+  rt=$(cat "$WORK/out.txt")
+  # 6. Elaborate, without any diagnostic. Not elaborated, with the reason for
+  #    each:
+  #     complex.h    declares functions on _Complex types, which this frontend
+  #                  rejects; it defines __STDC_NO_COMPLEX__, so by C11
+  #                  6.10.8.3 it provides no complex types.
+  #     tgmath.h     includes <complex.h>.
+  #     stdatomic.h  needs _Atomic (milestone 9); until then the frontend
+  #                  defines __STDC_NO_ATOMICS__ (C11 6.10.8.3).
+  for h in $avail; do
+    case " complex.h tgmath.h stdatomic.h " in *" $h "*) continue ;; esac
+    printf '#include <%s>\n' "$h"
+  done > "$WORK/elab.c"
+  m=$(grep -c . "$WORK/elab.c" || true)
+  if ! "$BIN" -std=$std --emit=summary "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] elaborating the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
+    continue
+  fi
+  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly, parsed and round-tripped ($rt); $m elaborated"
 done
 exit $fail

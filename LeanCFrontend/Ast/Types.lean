@@ -61,6 +61,8 @@ inductive CType where
   | function (f : FunType)
   /-- A structure or union, by its entry in the composite table. -/
   | composite (id : CompositeId)
+  /-- C23 `nullptr_t`. Its only value is `nullptr`. -/
+  | nullptr
   deriving Repr, Inhabited, BEq, Hashable
 
 /-- A qualified type. `written` is the typedef name the type was written
@@ -107,6 +109,7 @@ partial def CType.same : CType → CType → Bool
   | .array a n, .array b m => QualType.same a b && n == m
   | .function f, .function g => FunType.same f g
   | .composite a, .composite b => a == b
+  | .nullptr, .nullptr => true
   | _, _ => false
 
 partial def QualType.same (a b : QualType) : Bool :=
@@ -167,6 +170,10 @@ structure EnumInfo where
   fixedUnderlying : Bool
   /-- The enumerators and their values. -/
   enumerators : Array (String × Int)
+  /-- Whether the enumeration constants have the enumerated type (with a
+  fixed underlying type, or when some value is outside `int`); otherwise
+  they have type `int`. -/
+  constantsHaveEnumType : Bool := false
   complete : Bool
   deriving Repr, Inhabited, BEq
 

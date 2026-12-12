@@ -100,6 +100,16 @@ structure FunctionDecl where
   loc : SrcPos
   deriving Repr, Inhabited, BEq
 
+/-- An anonymous read-only array object holding a string literal. -/
+structure StringData where
+  symbol : String
+  /-- The element type: `char`, `unsigned char` (C23 `u8`), or the types of
+  `char16_t`, `char32_t` and `wchar_t`. -/
+  elem : IntKind
+  /-- The code units, including the terminating null. -/
+  units : Array Nat
+  deriving Repr, Inhabited, BEq
+
 /-- An elaborated translation unit. -/
 structure Program where
   /-- The `Target` the program was elaborated for, by name. -/
@@ -108,6 +118,7 @@ structure Program where
   enums : Array EnumInfo
   globals : Array GlobalVar
   functions : Array FunctionDecl
+  strings : Array StringData
   deriving Repr, Inhabited, BEq
 
 end LeanCFrontend.Ast
