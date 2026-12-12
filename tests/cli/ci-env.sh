@@ -14,7 +14,11 @@
 # libc6-dev, and every package that owns the compiler driver, its
 # preprocessor (cc1) or a header that the standard headers read through the
 # frontend, in any dialect (so a libc6-dev, linux-libc-dev or libgcc-dev
-# update that changes the preprocessed tokens fails the check). After a
+# update that changes the preprocessed tokens fails the check). Every one of
+# those files must have an owning package: a file that no package owns,
+# such as a header added to /usr/local/include, would change the tokens
+# without changing any recorded version, and fails the check (a self-check
+# makes sure that an unowned file is reported). After a
 # deliberate change of runner or packages, update that file (and
 # docs/PREPROCESSING.md) in the same commit.
 #
@@ -50,7 +54,10 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 # The files: the driver, cc1, and every header read for the standard
-# headers (from the line markers of the frontend's output).
+# headers (from the line markers of the frontend's output), except the
+# frontend's own headers, which are part of this commit.
+own=$(printf '%s\n' "$env_out" | sed -n 's/^frontend-include-dir: //p')
+if [ -z "$own" ]; then echo "FAIL: --print-cpp-env shows no frontend-include-dir"; exit 1; fi
 {
   readlink -f "$(command -v cc)"
   readlink -f "$(cc -print-prog-name=cc1)"
@@ -60,12 +67,28 @@ trap 'rm -rf "$WORK"' EXIT
         stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h \
         wchar.h wctype.h stdbit.h stdckdint.h; do
       printf '#include <%s>\n' "$h" > "$WORK/one.c"
-      "$BIN" -std=$std -E "$WORK/one.c" 2> /dev/null | sed -n 's/^# [0-9]* "\(\/usr\/[^"]*\)".*/\1/p'
+      "$BIN" -std=$std -E "$WORK/one.c" 2> /dev/null | sed -n 's/^# [0-9]* "\(\/[^"]*\)".*/\1/p'
     done
   done
-} | sort -u > "$WORK/files"
+} | grep -vF -e "$own/" -e "$WORK/" | sort -u > "$WORK/files"
+# unowned FILES: the files of FILES (one per line) that no package owns.
+unowned() {
+  xargs -r dpkg-query -S < "$1" 2> /dev/null | grep -v '^diversion by ' |
+    sed -n 's/^.*: \(\/.*\)$/\1/p' | sort -u | comm -23 <(sort -u "$1") -
+}
+# Self-check: a file that no package owns is reported.
+: > "$WORK/unowned.h"
+{ cat "$WORK/files"; echo "$WORK/unowned.h"; } > "$WORK/files-self"
+if [ "$(unowned "$WORK/files-self" | grep -cxF "$WORK/unowned.h")" != 1 ]; then
+  echo "FAIL: self-check: a file that no package owns is not reported"; exit 1
+fi
+if [ -n "$(unowned "$WORK/files")" ]; then
+  echo "FAIL: no package owns these files of the preprocessing environment:"
+  unowned "$WORK/files" | sed 's/^/  /'; exit 1
+fi
 pkgs=$( { echo gcc; echo libc6-dev
-  xargs -r dpkg-query -S < "$WORK/files" 2> /dev/null | sed 's/:.*//' | tr ',' '\n' | sed 's/^ *//'
+  xargs -r dpkg-query -S < "$WORK/files" 2> /dev/null | grep -v '^diversion by ' | sed 's/:.*//' |
+    tr ',' '\n' | sed 's/^ *//'
 } | sort -u)
 # shellcheck disable=SC2086
 if ! versions=$(dpkg-query -W -f='package: ${Package} ${Version}\n' $pkgs); then

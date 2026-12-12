@@ -190,46 +190,62 @@ structure LimitedOutput where
   exitCode : UInt32
   stdout : String
   stderr : String
-  /-- Whether the standard output exceeded the limit; the process was then
+  /-- Whether the standard output exceeded its limit; the process was then
   killed, and `stdout` is empty. -/
   exceeded : Bool := false
+  /-- Whether the standard error exceeded its limit; the process was then
+  killed, and `stdout` and `stderr` are empty. -/
+  errExceeded : Bool := false
+
+/-- Read `h` to its end, but at most `limit` bytes: `none` beyond that. -/
+def readAtMost (h : IO.FS.Handle) (limit : Nat) : IO (Option ByteArray) :=
+  let rec loop (fuel : Nat) (acc : ByteArray) : IO (Option ByteArray) := do
+    match fuel with
+    | 0 => return none
+    | fuel + 1 =>
+      let chunk ← h.read 65536
+      if chunk.isEmpty then return some acc
+      let acc := acc ++ chunk
+      if acc.size > limit then return none
+      loop fuel acc
+  -- Each chunk but the last has at least one byte, so `limit + 2` rounds
+  -- suffice to read `limit + 1` bytes.
+  loop (limit + 2) ByteArray.empty
 
 /-- Run a host-compiler process with `childEnv`, as `runCapture` does, but
-read at most `limit` bytes of its standard output: beyond that the process
-and its subprocesses are killed, so that a runaway expansion cannot exhaust
-memory. -/
-def runLimited (cmd : String) (args : Array String) (limit : Nat) (inheritStdin := false) :
-    IO (Except String LimitedOutput) := do
+read at most `limit` bytes of its standard output and at most `errLimit`
+bytes of its standard error: beyond either, the process and its
+subprocesses are killed, so that a runaway expansion or a flood of
+diagnostics cannot exhaust memory. -/
+def runLimited (cmd : String) (args : Array String) (limit errLimit : Nat)
+    (inheritStdin := false) : IO (Except String LimitedOutput) := do
   try
     -- A process group of its own, so that killing it also kills the
     -- driver's subprocesses (GCC's `cc1`), which hold the pipes open.
     let child ← IO.Process.spawn
       { cmd, args, env := childEnv, stdin := if inheritStdin then .inherit else .null,
         stdout := .piped, stderr := .piped, setsid := true }
-    let errTask ← IO.asTask (prio := .dedicated) child.stderr.readBinToEnd
-    let rec loop (fuel : Nat) (acc : ByteArray) : IO (Option ByteArray) := do
-      match fuel with
-      | 0 => return none
-      | fuel + 1 =>
-        let chunk ← child.stdout.read 65536
-        if chunk.isEmpty then return some acc
-        let acc := acc ++ chunk
-        if acc.size > limit then return none
-        loop fuel acc
-    -- Each chunk but the last has at least one byte, so `limit + 2` rounds
-    -- suffice to read `limit + 1` bytes.
-    let out? ← loop (limit + 2) ByteArray.empty
+    -- The process is reaped (`wait`) only after both readers have finished,
+    -- so neither kills it after that.
+    let errTask ← IO.asTask (prio := .dedicated) do
+      let err? ← readAtMost child.stderr errLimit
+      if err?.isNone then child.kill
+      return err?
+    let out? ← readAtMost child.stdout limit
     if out?.isNone then child.kill
+    let err? ← IO.ofExcept errTask.get
     let exitCode ← child.wait
-    let err ← IO.ofExcept errTask.get
     let decode (what : String) (b : ByteArray) : IO String :=
       match String.fromUTF8? b with
       | some s => pure s
       | none => throw (IO.userError s!"the {what} of '{cmd}' is not valid UTF-8")
-    let stderr ← decode "standard error" err
-    match out? with
-    | none => return .ok { exitCode, stdout := "", stderr, exceeded := true }
-    | some out => return .ok { exitCode, stdout := ← decode "standard output" out, stderr }
+    match err?, out? with
+    | none, _ => return .ok { exitCode, stdout := "", stderr := "", errExceeded := true }
+    | some err, none =>
+      return .ok { exitCode, stdout := "", stderr := ← decode "standard error" err, exceeded := true }
+    | some err, some out =>
+      return .ok { exitCode, stdout := ← decode "standard output" out,
+                   stderr := ← decode "standard error" err }
   catch e =>
     return .error s!"cannot run '{cmd}': {e}"
 
@@ -306,9 +322,9 @@ def abiMacroNames (t : Target) : List String :=
 (`run`, and `preprocessFile` and `runFile` in `LeanCFrontend.Frontend`)
 needs one, so no caller can preprocess with the headers of another ABI.
 `run` also requires the options to give this same target record
-(`Target.sameFacts`) and the dialect the environment was probed for
-(`CppEnv.dialect`), so the command line never mixes the facts of two
-targets or two dialects. -/
+(`Target.sameFacts`), and the host compiler (`CppEnv.compiler`) and the
+dialect (`CppEnv.dialect`) the environment was probed for, so the command
+line never mixes the facts of two targets, two compilers or two dialects. -/
 structure CheckedEnv where
   private mk ::
   /-- The probed environment. -/
@@ -464,9 +480,10 @@ def isExcerpt (s : String) : Bool :=
 `file:line`. The column is 0 when the host gives none. The file name is
 kept verbatim, including leading spaces (GCC and Clang print a relative
 name such as `' leading.c'` as it was given), but a source-excerpt line is
-not a location. -/
-def parseLocation? (s : String) : Option SrcPos :=
-  let ok (f : String) := !f.isEmpty && !isExcerpt f
+not a location unless `excerptOk` (for a file name known from the line
+markers, such as `'  27 | warn.c'`). -/
+def parseLocation? (s : String) (excerptOk := false) : Option SrcPos :=
+  let ok (f : String) := !f.isEmpty && (excerptOk || !isExcerpt f)
   match (s.splitOn ":").reverse with
   | c :: l :: fileRev =>
     let f := ":".intercalate fileRev.reverse
@@ -500,6 +517,9 @@ optionally followed by flags), with its escapes undone: GCC escapes `"` and
 `\`, and Clang also writes other characters as C escapes (`\t`, octal).
 `none` for any other line. -/
 def lineMarkerFile? (line : String) : Option String := do
+  -- Every other line is rejected before it is decoded: a line can be as long
+  -- as the whole preprocessed text (a string literal of many megabytes).
+  if !line.startsWith "# " then none
   let cs := line.toList
   let '#' :: ' ' :: cs := cs | none
   let (num, cs) := cs.span Char.isDigit
@@ -527,8 +547,14 @@ def lineMarkerFile? (line : String) : Option String := do
 
 /-- The file names of the line markers of preprocessed text: the presumed
 names of every file that the host preprocessor was in. -/
-def lineMarkerFiles (text : String) : Array String :=
-  ((text.splitOn "\n").filterMap lineMarkerFile?).eraseDups.toArray
+def lineMarkerFiles (text : String) : Array String := Id.run do
+  -- The lines are views into `text`: only line markers are copied.
+  let mut files := #[]
+  for line in text.split '\n' do
+    if line.startsWith "# " then
+      if let some f := lineMarkerFile? line.toString then
+        if !files.contains f then files := files.push f
+  return files
 
 /-- Turn one line of host-compiler stderr into a diagnostic. Only header
 lines are diagnostics, recognised in this order:
@@ -583,7 +609,8 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : Array S
     if k == 1 && isDriverName compiler (prefixOf 1) then some (unlocated k s) else none
   let locatedIn (known : Bool) := candidates.findSome? fun (k, s) =>
     if k == 0 then none else
-    (parseLocation? (prefixOf k)).bind fun p =>
+    -- A known file is a location even if its name looks like an excerpt.
+    (parseLocation? (prefixOf k) (excerptOk := known)).bind fun p =>
       if !known || knownFiles.contains p.file then some (make s (some ⟨p, p⟩) (messageOf k))
       else none
   let bare := candidates.findSome? fun (k, s) => if k == 0 then some (unlocated k s) else none
@@ -617,7 +644,8 @@ structure Result where
 
 /-- Why `checked` cannot preprocess for `opts`, if it cannot: `opts` must give
 the very target record that the environment was checked against (not just
-one with the same name), and the dialect it was probed for. -/
+one with the same name), and the host compiler and the dialect it was
+probed for. -/
 def CheckedEnv.mismatch? (checked : CheckedEnv) (opts : Options) : Option Diagnostic :=
   if !checked.target.sameFacts opts.target then
     some <| Diagnostic.error "cpp.target" <|
@@ -627,6 +655,11 @@ def CheckedEnv.mismatch? (checked : CheckedEnv) (opts : Options) : Option Diagno
       else
         s!"the preprocessing environment was checked for another {opts.target.name} \
           target record than the one in the options (they differ in some field)"
+  else if checked.env.compiler != opts.hostCC then
+    some <| Diagnostic.error "cpp.compiler"
+      s!"the preprocessing environment was probed for the host compiler \
+        '{checked.env.compiler}', not for '{opts.hostCC}'; probe it again for the selected \
+        compiler"
   else if checked.env.dialect != opts.dialect then
     some <| Diagnostic.error "cpp.dialect"
       s!"the preprocessing environment was probed for -std={checked.env.dialect}, not for \
@@ -635,24 +668,30 @@ def CheckedEnv.mismatch? (checked : CheckedEnv) (opts : Options) : Option Diagno
 
 /-- Run the external preprocessor on `file`; `-` is the frontend's standard
 input. The environment must have been checked for the target of `opts`,
-and probed for its dialect (`CheckedEnv.mismatch?`). -/
+and probed for its host compiler and dialect (`CheckedEnv.mismatch?`). -/
 def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := do
   let env := checked.env
   if let some d := checked.mismatch? opts then
     return { text := "", ok := false, diagnostics := #[d] }
   match ← runLimited env.compiler (cppArgs env opts file) opts.maxPreprocessedBytes
-      (inheritStdin := file == "-") with
+      opts.maxDiagnosticBytes (inheritStdin := file == "-") with
   | .error e =>
     return { text := "", diagnostics := #[Diagnostic.error "cpp.failed" e], ok := false }
   | .ok out =>
+    let name := if file == "-" then "<stdin>" else file
+    if out.errExceeded then
+      return { text := "", ok := false, diagnostics := #[Diagnostic.error "cpp.diagnostic-limit"
+        s!"the diagnostics of the external preprocessor on {name} exceed \
+          {opts.maxDiagnosticBytes} bytes; it was stopped, and its diagnostics are not shown"] }
     if out.exceeded then
       return { text := "", ok := false, diagnostics := #[Diagnostic.error "cpp.output-limit"
-        s!"the preprocessed text of {if file == "-" then "<stdin>" else file} exceeds \
+        s!"the preprocessed text of {name} exceeds \
           {opts.maxPreprocessedBytes} bytes (--max-preprocessed-size); nested calls of \
           <tgmath.h> macros, for example, double the text at each level"] }
     let lines := filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n")
     let rest := Str.trim ("\n".intercalate lines)
-    let known := lineMarkerFiles out.stdout
+    -- The line markers locate diagnostics; without any, they are not read.
+    let known := if rest.isEmpty then #[] else lineMarkerFiles out.stdout
     let mut diags : Array Diagnostic :=
       lines.toArray.filterMap (parseHostDiagnostic · (baseName env.compiler) known)
     -- Unrecognised output is kept whole, so nothing is lost.

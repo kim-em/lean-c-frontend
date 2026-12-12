@@ -229,6 +229,12 @@ if [ -n "$CLANG" ]; then
   grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL clang-bare-error: not located"; cat err.txt; }
 fi
 
+# A file name that looks like a line of a source excerpt keeps the location
+# of a diagnostic in it: the line markers name the file.
+printf '#error hello\n' > '  27 | warn.c'
+expect excerpt-like-file-name 1 "  27 | warn.c:1:2: error: #error hello [cpp.error]" - -- '  27 | warn.c'
+grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL excerpt-like-file-name: not located"; cat err.txt; }
+
 # A file name that starts with a severity word keeps the location of a
 # diagnostic in it.
 printf '#line 20 "warning: generated.c"\n#error x\n' > sevname.c
@@ -283,6 +289,33 @@ expect tgmath 0 "" - -- -E tg.c
 expect tgmath-env 0 "" "frontend-include-dir: " -- --print-cpp-env
 own=$(sed -n 's/^frontend-include-dir: //p' out.txt)
 expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
+
+# The host's diagnostics are bounded (16 MiB by default), with -w too: a
+# flood of warnings stops the host preprocessor with cpp.diagnostic-limit,
+# however small the preprocessed text.
+line=$(printf 'x%.0s' $(seq 1000))
+for i in $(seq 2000); do printf '#warning %s\n' "$line"; done > flood.h
+for i in $(seq 10); do printf '#include "flood.h"\n'; done > flood.c
+expect diagnostic-limit 1 "[cpp.diagnostic-limit]" - -- flood.c
+expect diagnostic-limit-w 1 "[cpp.diagnostic-limit]" - -- -w flood.c
+printf '#include "flood.h"\n' > flood1.c
+expect diagnostic-below-limit 0 "[cpp.warning]" - -- flood1.c
+
+# A long line costs memory in proportion to its length: the frontend's own
+# peak resident size (VmHWM, sampled while it runs) for a 16 MiB string
+# literal, with a warning so that the diagnostics are located, stays below
+# 200 MB. Decoding every line as a list of characters took over 400 MB.
+{ printf '#warning big\nconst char *s = "'; head -c 16777216 /dev/zero | tr '\0' a; printf '";\n'; } > big.c
+"$BIN" -E big.c > /dev/null 2> big-err.txt & pid=$!
+hwm=0
+while kill -0 $pid 2> /dev/null; do
+  v=$(awk '/^VmHWM:/ { print $2 }' /proc/$pid/status 2> /dev/null) && [ -n "$v" ] && hwm=$v
+  sleep 0.01
+done
+wait $pid; got=$?
+if [ $got = 0 ] && grep -qF "big.c:1:2: warning: #warning big" big-err.txt && [ "$hwm" -gt 0 ] &&
+    [ "$hwm" -lt 200000 ]; then
+  pass=$((pass+1)); else fail=1; echo "FAIL long-line memory (exit $got, peak $hwm kB)"; cat big-err.txt; fi
 
 # The printed command is exactly the one that runs: running it gives the
 # same diagnostics as the frontend.

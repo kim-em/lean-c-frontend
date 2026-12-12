@@ -303,6 +303,12 @@ def cppTests : List TestCase :=
      ((ExternalCpp.parseHostDiagnostic "cc1: warning: not-a-dir:3: error: huh: not a directory"
          "cc" #["a.c", "<built-in>", "<command-line>"]).map fun d => (d.id, d.range.map (·.start)))
      (some ("cpp.warning", none)),
+   checkEq "located in a known file whose name looks like a source excerpt"
+     ((ExternalCpp.parseHostDiagnostic "  27 | warn.c:1:2: error: #error hello" "cc"
+         #["  27 | warn.c"]).map fun d => (d.id, d.range.map (·.start), d.message))
+     (some ("cpp.error", some ⟨"  27 | warn.c", 1, 2⟩, "#error hello")),
+   checkEq "excerpt-like name when the file is not known"
+     (ExternalCpp.parseHostDiagnostic "  27 | warn.c:1:2: error: #error hello" "cc" #["a.c"]) none,
    checkEq "line marker file" (ExternalCpp.lineMarkerFile? "# 20 \"cc: error: generated.c\"")
      (some "cc: error: generated.c"),
    checkEq "line marker file with flags and escapes"
@@ -428,15 +434,33 @@ def libraryMismatch : TestCase :=
         let same ← ExternalCpp.run checked {} file
         let dialect ← ExternalCpp.run checked { dialect := ⟨.c11, false⟩ } file
         let target ← ExternalCpp.run checked { target := { t with charSigned := false } } file
+        let compiler ← ExternalCpp.run checked { hostCC := "/nonexistent/cc" } file
         if ids same != (true, #[]) then return some s!"same options: {ids same}"
+        if ids compiler != (false, #["cpp.compiler"]) then return some s!"compiler: {ids compiler}"
         if ids dialect != (false, #["cpp.dialect"]) then return some s!"c11: {ids dialect}"
         if ids target != (false, #["cpp.target"]) then return some s!"target: {ids target}"
         return none
       finally
         try IO.FS.removeDirAll dir catch _ => pure () }
 
+/-- `ExternalCpp.runLimited` bounds the standard error as well as the
+standard output: a process that floods its standard error is stopped
+(`errExceeded`), and one within both limits is read whole. -/
+def limitedStderr : TestCase :=
+  { name := "runLimited bounds the standard error", run := do
+      let flood := "while :; do echo 'x.c:1:2: warning: w'; done >&2"
+      let .ok big ← ExternalCpp.runLimited "sh" #["-c", flood] 1000 100000
+        | return some "cannot run sh"
+      let .ok small ← ExternalCpp.runLimited "sh" #["-c", "echo out; echo err >&2"] 1000 1000
+        | return some "cannot run sh"
+      if !big.errExceeded || big.exceeded || !big.stderr.isEmpty then
+        return some s!"flood: errExceeded {big.errExceeded}, {big.stderr.length} bytes kept"
+      if small.errExceeded || small.exceeded || small.stdout != "out\n" || small.stderr != "err\n" then
+        return some s!"small: {small.stdout.quote} {small.stderr.quote}"
+      return none }
+
 def headerTests : List TestCase :=
-  [concurrentMaterialise, libraryAbiCheck, libraryMismatch,
+  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, limitedStderr,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix
        let b ← Headers.uniqueSuffix

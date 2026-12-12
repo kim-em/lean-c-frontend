@@ -12,8 +12,12 @@
 #  3. the frontend's `__has_include` must find exactly the available set;
 #  4. a translation unit that includes every available header preprocesses
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
-#     every one of them appears in the output.
-# Step 4 becomes full elaboration once the parser and elaborator exist.
+#     every one of them appears in the output;
+#  5. no available header expands to `_Complex` or `_Imaginary` (or GNU
+#     `__complex__`), which PLAN.md rejects permanently (Non-goals), except
+#     those of NOT_ELABORATED below, each of which must still do so.
+# Step 4 becomes full elaboration once the parser and elaborator exist, for
+# every available header except those of NOT_ELABORATED.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -27,9 +31,18 @@ limits.h locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h
 stdbool.h stddef.h stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h
 threads.h time.h uchar.h wchar.h wctype.h stdbit.h stdckdint.h"
 
-# No header is excluded. <tgmath.h> is the frontend's own (glibc's cannot be
-# preprocessed for this frontend; see docs/PREPROCESSING.md), and
-# tests/headers/tgmath.sh checks its macros.
+# No header is excluded from preprocessing. <tgmath.h> is the frontend's own
+# (glibc's cannot be preprocessed for this frontend; see
+# docs/PREPROCESSING.md), and tests/headers/tgmath.sh checks its macros.
+#
+# Excluded from elaboration, with the reason for each (PLAN.md, Definition
+# of done: every exclusion is listed with its reason):
+#   complex.h  glibc's declares the functions on _Complex types even though
+#              the frontend defines __STDC_NO_COMPLEX__ (by C11 6.10.8.3 it
+#              then provides no complex types, and need not provide
+#              <complex.h> at all), and _Complex is a permanent non-goal
+#              (PLAN.md, Non-goals), so including it cannot elaborate.
+NOT_ELABORATED="complex.h"
 
 # CC is the reference compiler, and the frontend uses the same one (--cc),
 # so that differences between compilers are not taken for regressions.
@@ -84,6 +97,28 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       echo "FAIL [$std] $h does not appear in the preprocessed output"; fail=1
     fi
   done
-  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly"
+  # 5. Complex types, header by header.
+  excluded=""; clean=0
+  for h in $avail; do
+    printf '#include <%s>\n' "$h" > "$WORK/one.c"
+    "$BIN" --cc="$CC" -std=$std -E "$WORK/one.c" > "$WORK/one.i" 2> /dev/null || true
+    c=$(grep -v '^#' "$WORK/one.i" | grep -cE '\b(_Complex|_Imaginary|__complex__)\b' || true)
+    [ "$c" = 0 ] && clean=$((clean+1))
+    case " $NOT_ELABORATED " in
+      *" $h "*)
+        if [ "$c" = 0 ]; then
+          echo "FAIL [$std] $h no longer uses complex types: remove it from NOT_ELABORATED"; fail=1
+        fi
+        excluded="$excluded $h";;
+      *)
+        if [ "$c" != 0 ]; then
+          echo "FAIL [$std] $h uses complex types, which the frontend rejects, so it cannot elaborate"
+          fail=1
+        fi;;
+    esac
+  done
+  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly;" \
+    "$clean without complex types," \
+    "excluded from elaboration:${excluded:- none}"
 done
 exit $fail

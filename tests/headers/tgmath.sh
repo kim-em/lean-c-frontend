@@ -5,9 +5,10 @@
 # the call selects the function with suffix l if any of those arguments is
 # long double, otherwise the one without suffix if any is double or an
 # integer, and otherwise the one with suffix f. Each macro is also called
-# with double arguments that come from a macro whose expansion contains a
-# comma outside parentheses (a compound literal), which must still be one
-# argument.
+# with arguments that come from a macro whose expansion contains a comma
+# outside parentheses, which must still be one argument, both of the
+# selection and of the function called: a compound literal (double), and a
+# comma expression (float, from its right operand).
 #
 # A test program defines every function itself, each recording which one
 # was called. In every dialect it must preprocess through `lean-cfront -E`
@@ -43,6 +44,7 @@ scalbln:sb tgamma:u trunc:u"
   printf 'static int e;\n'
   # An argument whose expansion has a comma outside parentheses.
   printf 'struct lcf_pair { double a, b; };\n#define LCF_PAIR_A (struct lcf_pair){1, 2}.a\n'
+  printf '#define LCF_COMMA ai, af\n'
   printf 'static void check(char want, const char *what) {\n'
   printf '  if (tag != want) { failures++; __builtin_printf("FAIL %%s called the %%c variant, not %%c\\n", what, tag ? tag : 0x3f, want); }\n'
   printf '  tag = 0;\n}\n'
@@ -63,16 +65,17 @@ scalbln:sb tgamma:u trunc:u"
     done
   done
   printf 'int main(void) {\n'
-  arg() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; c) echo LCF_PAIR_A;; esac; }
+  arg() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; c) echo LCF_PAIR_A;; k) echo LCF_COMMA;; esac; }
   for entry in $MACROS; do
     m=${entry%%:*}; k=${entry#*:}
     case $k in b|rq) g=2;; t) g=3;; *) g=1;; esac
     combos="f d l i"
     [ $g -ge 2 ] && combos=$(for a in f d l i; do for b in f d l i; do echo "$a$b"; done; done)
     [ $g -ge 3 ] && combos=$(for a in f d l i; do for b in f d l i; do for c in f d l i; do echo "$a$b$c"; done; done; done)
-    # Every generic argument a double from a macro whose expansion has a
-    # comma outside parentheses: still one argument of each helper.
-    combos="$combos $(printf "%${g}s" | tr ' ' c)"
+    # Every generic argument from a macro whose expansion has a comma
+    # outside parentheses (a double compound literal, or a float comma
+    # expression): still one argument of each helper and of the function.
+    combos="$combos $(printf "%${g}s" | tr ' ' c) $(printf "%${g}s" | tr ' ' k)"
     for c in $combos; do
       args=""; want=f
       for ((j = 0; j < ${#c}; j++)); do

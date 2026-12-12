@@ -18,6 +18,10 @@ compiler's own search list (as a compiler's builtin headers are).
   with `FLT_ROUNDS` the constant 1 (Clang's uses `__builtin_flt_rounds`)
   and no `BITINT_MAXWIDTH` (Clang's defines it in C23 even without
   `_BitInt`).
+* `<stdarg.h>`: the host compiler's, with C23's `va_start(ap, ...)` as
+  `__builtin_va_start(ap, 0)` (GCC 15's uses `__builtin_c23_va_start`).
+* `<stddef.h>`: the host compiler's, with C23's `nullptr_t` where the host's
+  has none (GCC 11, Clang 15).
 * `<tgmath.h>`: glibc's version needs either `__builtin_tgmath` (GCC 8 and
   later), or a GNU C version that also makes glibc declare `_Float128`, and
   complex types, none of which this frontend accepts. This one is written
@@ -71,11 +75,12 @@ def tgmath : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
    doubles the text of the inner call at each level; the frontend limits
    the size of the preprocessed text (docs/PREPROCESSING.md).
 
-   Every macro below passes each argument to these helpers in parentheses,
-   so that an argument whose expansion contains a comma that is not inside
-   parentheses (a compound literal, (struct s){1, 2}.a, from a macro) is
+   Every macro below passes each argument, to these helpers and to the
+   selected function, in parentheses, so that an argument whose expansion
+   contains a comma that is not inside parentheses (a compound literal,
+   (struct s){1, 2}.a, or a comma expression, f(), 1.0f, from a macro) is
    still one argument of the helper when the helper's invocation is
-   rescanned. */
+   rescanned, and one argument of the function. */
 #define __lean_cfront_tg_w(X) _Generic((X), float: 0, long double: 0LL, default: 0L)
 
 /* The function F, F##f or F##l for the type that the constant W stands for. */
@@ -87,63 +92,63 @@ def tgmath : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
   __lean_cfront_tg(F, __lean_cfront_tg_w(X) + __lean_cfront_tg_w(Y) + __lean_cfront_tg_w(Z))
 
 /* 7.25p4: the functions of <math.h> that have complex counterparts. */
-#define acos(X) __lean_cfront_tg_1(acos, (X))(X)
-#define asin(X) __lean_cfront_tg_1(asin, (X))(X)
-#define atan(X) __lean_cfront_tg_1(atan, (X))(X)
-#define acosh(X) __lean_cfront_tg_1(acosh, (X))(X)
-#define asinh(X) __lean_cfront_tg_1(asinh, (X))(X)
-#define atanh(X) __lean_cfront_tg_1(atanh, (X))(X)
-#define cos(X) __lean_cfront_tg_1(cos, (X))(X)
-#define sin(X) __lean_cfront_tg_1(sin, (X))(X)
-#define tan(X) __lean_cfront_tg_1(tan, (X))(X)
-#define cosh(X) __lean_cfront_tg_1(cosh, (X))(X)
-#define sinh(X) __lean_cfront_tg_1(sinh, (X))(X)
-#define tanh(X) __lean_cfront_tg_1(tanh, (X))(X)
-#define exp(X) __lean_cfront_tg_1(exp, (X))(X)
-#define log(X) __lean_cfront_tg_1(log, (X))(X)
-#define pow(X, Y) __lean_cfront_tg_2(pow, (X), (Y))(X, Y)
-#define sqrt(X) __lean_cfront_tg_1(sqrt, (X))(X)
-#define fabs(X) __lean_cfront_tg_1(fabs, (X))(X)
+#define acos(X) __lean_cfront_tg_1(acos, (X))((X))
+#define asin(X) __lean_cfront_tg_1(asin, (X))((X))
+#define atan(X) __lean_cfront_tg_1(atan, (X))((X))
+#define acosh(X) __lean_cfront_tg_1(acosh, (X))((X))
+#define asinh(X) __lean_cfront_tg_1(asinh, (X))((X))
+#define atanh(X) __lean_cfront_tg_1(atanh, (X))((X))
+#define cos(X) __lean_cfront_tg_1(cos, (X))((X))
+#define sin(X) __lean_cfront_tg_1(sin, (X))((X))
+#define tan(X) __lean_cfront_tg_1(tan, (X))((X))
+#define cosh(X) __lean_cfront_tg_1(cosh, (X))((X))
+#define sinh(X) __lean_cfront_tg_1(sinh, (X))((X))
+#define tanh(X) __lean_cfront_tg_1(tanh, (X))((X))
+#define exp(X) __lean_cfront_tg_1(exp, (X))((X))
+#define log(X) __lean_cfront_tg_1(log, (X))((X))
+#define pow(X, Y) __lean_cfront_tg_2(pow, (X), (Y))((X), (Y))
+#define sqrt(X) __lean_cfront_tg_1(sqrt, (X))((X))
+#define fabs(X) __lean_cfront_tg_1(fabs, (X))((X))
 
 /* 7.25p5: the functions of <math.h> without complex counterparts. */
-#define atan2(X, Y) __lean_cfront_tg_2(atan2, (X), (Y))(X, Y)
-#define cbrt(X) __lean_cfront_tg_1(cbrt, (X))(X)
-#define ceil(X) __lean_cfront_tg_1(ceil, (X))(X)
-#define copysign(X, Y) __lean_cfront_tg_2(copysign, (X), (Y))(X, Y)
-#define erf(X) __lean_cfront_tg_1(erf, (X))(X)
-#define erfc(X) __lean_cfront_tg_1(erfc, (X))(X)
-#define exp2(X) __lean_cfront_tg_1(exp2, (X))(X)
-#define expm1(X) __lean_cfront_tg_1(expm1, (X))(X)
-#define fdim(X, Y) __lean_cfront_tg_2(fdim, (X), (Y))(X, Y)
-#define floor(X) __lean_cfront_tg_1(floor, (X))(X)
-#define fma(X, Y, Z) __lean_cfront_tg_3(fma, (X), (Y), (Z))(X, Y, Z)
-#define fmax(X, Y) __lean_cfront_tg_2(fmax, (X), (Y))(X, Y)
-#define fmin(X, Y) __lean_cfront_tg_2(fmin, (X), (Y))(X, Y)
-#define fmod(X, Y) __lean_cfront_tg_2(fmod, (X), (Y))(X, Y)
-#define frexp(X, E) __lean_cfront_tg_1(frexp, (X))(X, E)
-#define hypot(X, Y) __lean_cfront_tg_2(hypot, (X), (Y))(X, Y)
-#define ilogb(X) __lean_cfront_tg_1(ilogb, (X))(X)
-#define ldexp(X, E) __lean_cfront_tg_1(ldexp, (X))(X, E)
-#define lgamma(X) __lean_cfront_tg_1(lgamma, (X))(X)
-#define llrint(X) __lean_cfront_tg_1(llrint, (X))(X)
-#define llround(X) __lean_cfront_tg_1(llround, (X))(X)
-#define log10(X) __lean_cfront_tg_1(log10, (X))(X)
-#define log1p(X) __lean_cfront_tg_1(log1p, (X))(X)
-#define log2(X) __lean_cfront_tg_1(log2, (X))(X)
-#define logb(X) __lean_cfront_tg_1(logb, (X))(X)
-#define lrint(X) __lean_cfront_tg_1(lrint, (X))(X)
-#define lround(X) __lean_cfront_tg_1(lround, (X))(X)
-#define nearbyint(X) __lean_cfront_tg_1(nearbyint, (X))(X)
-#define nextafter(X, Y) __lean_cfront_tg_2(nextafter, (X), (Y))(X, Y)
-#define nexttoward(X, Y) __lean_cfront_tg_1(nexttoward, (X))(X, Y)
-#define remainder(X, Y) __lean_cfront_tg_2(remainder, (X), (Y))(X, Y)
-#define remquo(X, Y, Q) __lean_cfront_tg_2(remquo, (X), (Y))(X, Y, Q)
-#define rint(X) __lean_cfront_tg_1(rint, (X))(X)
-#define round(X) __lean_cfront_tg_1(round, (X))(X)
-#define scalbn(X, N) __lean_cfront_tg_1(scalbn, (X))(X, N)
-#define scalbln(X, N) __lean_cfront_tg_1(scalbln, (X))(X, N)
-#define tgamma(X) __lean_cfront_tg_1(tgamma, (X))(X)
-#define trunc(X) __lean_cfront_tg_1(trunc, (X))(X)
+#define atan2(X, Y) __lean_cfront_tg_2(atan2, (X), (Y))((X), (Y))
+#define cbrt(X) __lean_cfront_tg_1(cbrt, (X))((X))
+#define ceil(X) __lean_cfront_tg_1(ceil, (X))((X))
+#define copysign(X, Y) __lean_cfront_tg_2(copysign, (X), (Y))((X), (Y))
+#define erf(X) __lean_cfront_tg_1(erf, (X))((X))
+#define erfc(X) __lean_cfront_tg_1(erfc, (X))((X))
+#define exp2(X) __lean_cfront_tg_1(exp2, (X))((X))
+#define expm1(X) __lean_cfront_tg_1(expm1, (X))((X))
+#define fdim(X, Y) __lean_cfront_tg_2(fdim, (X), (Y))((X), (Y))
+#define floor(X) __lean_cfront_tg_1(floor, (X))((X))
+#define fma(X, Y, Z) __lean_cfront_tg_3(fma, (X), (Y), (Z))((X), (Y), (Z))
+#define fmax(X, Y) __lean_cfront_tg_2(fmax, (X), (Y))((X), (Y))
+#define fmin(X, Y) __lean_cfront_tg_2(fmin, (X), (Y))((X), (Y))
+#define fmod(X, Y) __lean_cfront_tg_2(fmod, (X), (Y))((X), (Y))
+#define frexp(X, E) __lean_cfront_tg_1(frexp, (X))((X), (E))
+#define hypot(X, Y) __lean_cfront_tg_2(hypot, (X), (Y))((X), (Y))
+#define ilogb(X) __lean_cfront_tg_1(ilogb, (X))((X))
+#define ldexp(X, E) __lean_cfront_tg_1(ldexp, (X))((X), (E))
+#define lgamma(X) __lean_cfront_tg_1(lgamma, (X))((X))
+#define llrint(X) __lean_cfront_tg_1(llrint, (X))((X))
+#define llround(X) __lean_cfront_tg_1(llround, (X))((X))
+#define log10(X) __lean_cfront_tg_1(log10, (X))((X))
+#define log1p(X) __lean_cfront_tg_1(log1p, (X))((X))
+#define log2(X) __lean_cfront_tg_1(log2, (X))((X))
+#define logb(X) __lean_cfront_tg_1(logb, (X))((X))
+#define lrint(X) __lean_cfront_tg_1(lrint, (X))((X))
+#define lround(X) __lean_cfront_tg_1(lround, (X))((X))
+#define nearbyint(X) __lean_cfront_tg_1(nearbyint, (X))((X))
+#define nextafter(X, Y) __lean_cfront_tg_2(nextafter, (X), (Y))((X), (Y))
+#define nexttoward(X, Y) __lean_cfront_tg_1(nexttoward, (X))((X), (Y))
+#define remainder(X, Y) __lean_cfront_tg_2(remainder, (X), (Y))((X), (Y))
+#define remquo(X, Y, Q) __lean_cfront_tg_2(remquo, (X), (Y))((X), (Y), (Q))
+#define rint(X) __lean_cfront_tg_1(rint, (X))((X))
+#define round(X) __lean_cfront_tg_1(round, (X))((X))
+#define scalbn(X, N) __lean_cfront_tg_1(scalbn, (X))((X), (N))
+#define scalbln(X, N) __lean_cfront_tg_1(scalbln, (X))((X), (N))
+#define tgamma(X) __lean_cfront_tg_1(tgamma, (X))((X))
+#define trunc(X) __lean_cfront_tg_1(trunc, (X))((X))
 
 #endif
 "##
@@ -201,9 +206,73 @@ def limits : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
 #endif
 "##
 
+/-- The text of `<stdarg.h>`: the host compiler's, with the C23 `va_start`
+on `__builtin_va_start`. -/
+def stdarg : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* <stdarg.h> for lean-c-frontend: the host compiler's <stdarg.h>, with one
+   change in C23.
+
+   In C23, va_start takes the va_list and any further arguments, which are
+   neither used nor evaluated (C23 7.16.1.4): va_start(ap) and
+   va_start(ap, last) both start the variable arguments. Here it expands
+   to __builtin_va_start(ap, 0), the varargs builtin that the frontend
+   accepts (docs/PREPROCESSING.md), as GCC 13's <stdarg.h> does in C23.
+   GCC 15's expands to __builtin_c23_va_start, which the frontend does not
+   accept, and GCC 11's and Clang 15's accept only va_start(ap, last).
+
+   The change is made only when the whole header is requested: glibc's
+   headers include <stdarg.h> with __need___va_list defined for the type
+   alone, and va_start is then not the frontend's to define. There is no
+   include guard: the host's header has its own, and the change is made
+   again at each inclusion. */
+
+#if defined __STDC_VERSION__ && __STDC_VERSION__ > 201710L && !defined __need___va_list
+#include_next <stdarg.h>
+#undef va_start
+#define va_start(v, ...) __builtin_va_start(v, 0)
+#else
+#include_next <stdarg.h>
+#endif
+"##
+
+/-- The text of `<stddef.h>`: the host compiler's, with C23's `nullptr_t`
+where the host's has none. -/
+def stddef : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* <stddef.h> for lean-c-frontend: the host compiler's <stddef.h>, with one
+   addition in C23.
+
+   C23 7.21 declares nullptr_t, the type of nullptr, in <stddef.h>. GCC 13
+   and later declare it there (guarded by _GCC_NULLPTR_T); GCC 11 and Clang
+   15, which preprocess C23 as -std=c2x, do not. Here it is declared as
+   typeof(nullptr) when the host's header has not declared it.
+
+   The declaration is made only when the whole header is requested: glibc's
+   headers include <stddef.h> with __need_size_t and the like defined for
+   one type alone, and nullptr_t is then not declared. There is no include
+   guard: the host's header has its own, and the addition has its own
+   guard. */
+
+#if defined __STDC_VERSION__ && __STDC_VERSION__ > 201710L && !defined __need_size_t \
+    && !defined __need_ptrdiff_t && !defined __need_wchar_t && !defined __need_wint_t \
+    && !defined __need_NULL
+#include_next <stddef.h>
+#if !defined _GCC_NULLPTR_T && !defined __LEAN_CFRONT_NULLPTR_T
+#define __LEAN_CFRONT_NULLPTR_T 1
+typedef typeof(nullptr) nullptr_t;
+#endif
+#else
+#include_next <stddef.h>
+#endif
+"##
+
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
-  [("float.h", float), ("limits.h", limits), ("tgmath.h", tgmath)]
+  [("float.h", float), ("limits.h", limits), ("stdarg.h", stdarg), ("stddef.h", stddef),
+   ("tgmath.h", tgmath)]
 
 /-- The name of the cache subdirectory for this version and these headers:
 a different text gives a different directory. -/

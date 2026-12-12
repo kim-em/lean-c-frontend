@@ -144,6 +144,10 @@ dialect differs from the one the environment was probed for
 (`cpp.dialect`): the probed `-std=` flag and the macros the host keeps
 under `-undef` depend on the dialect, so an environment probed for `gnu17`
 must not preprocess for `c11`. `--print-cpp-env` shows the probed dialect.
+Likewise, options whose host compiler (`Options.hostCC`, `--cc=`) is not
+the one the environment was probed with (`CppEnv.compiler`, compared as
+given) are rejected (`cpp.compiler`), so an environment is never used to
+run a compiler other than the one the options name.
 
 With `--cpp=internal`, running or `-E` reports `unsupported.cpp-internal`
 without probing any host compiler; `--print-cpp-command` and
@@ -194,7 +198,13 @@ It also pins the exact versions (from `dpkg-query`) of `gcc` and
 or a header that the standard headers read through the frontend in any
 dialect: `cpp-15-x86-64-linux-gnu`, `gcc-15-x86-64-linux-gnu` and
 `libgcc-15-dev` 15.2.0-16ubuntu1, `gcc` 4:15.2.0-5ubuntu1, `libc6-dev`
-2.43-2ubuntu2.8 and `linux-libc-dev` 7.0.0-48.48. These `package:` lines
+2.43-2ubuntu2.8 and `linux-libc-dev` 7.0.0-48.48. Each of those files
+(every file that the line markers name, apart from the frontend's own
+headers) must have an owning package: a file that no package owns, such as
+a header added to `/usr/local/include` that forwards to glibc's and adds a
+macro, would change the tokens without changing any recorded version, so
+it fails the check (a self-check makes sure such a file is reported).
+These `package:` lines
 are also what `scripts/ci-toolchain.sh` installs (it installs the
 `package:` lines of every `tests/ci/*.expected` file, so a later recorded
 environment, such as a cross toolchain's, is selected the same way), so the
@@ -268,7 +278,14 @@ runs in a process group of its own, so that GCC's `cc1` is killed with its
 driver) and reports `cpp.output-limit`, instead of holding an unbounded text
 in memory. The limit applies to the output: a single line whose expansion
 is enormous is built by the host preprocessor in its own memory before any
-of it is written.
+of it is written. The line markers of the text are read only when the host
+printed diagnostics to locate, and only the marker lines are decoded.
+
+The host's diagnostics (its standard error) are bounded separately, by
+`Options.maxDiagnosticBytes` (16 MiB by default), whether or not `-w` is
+given (warnings are dropped after they are read). Beyond that the frontend
+kills the host preprocessor in the same way and reports
+`cpp.diagnostic-limit`, an error, without the diagnostics.
 
 The severities are `error` and `fatal error` (`cpp.error`), `warning`
 (`cpp.warning`) and `note` (`cpp.note`). Context lines (`In file included
@@ -409,9 +426,13 @@ and in GCC's `<float.h>` in C23 (`INFINITY` is `(__builtin_inff ())`).
 Their `long double` forms are not accepted, like any other `long double`
 value. The elaborator implements them with constant evaluation
 (milestone 4). Where a header macro expands to any other builtin, the
-frontend supplies its own header (as for `FLT_ROUNDS`, above).
-`tests/headers/limits.sh` checks the macros of `<limits.h>`, `<stdint.h>`,
-`<float.h>` and `<stdbool.h>` against this list.
+frontend supplies its own header (as for `FLT_ROUNDS`, above, and for
+GCC 15's `__builtin_c23_va_start`, which the frontend's `<stdarg.h>`
+replaces with `__builtin_va_start(ap, 0)`; in C23 the second argument of
+`__builtin_va_start` is not used). `tests/headers/limits.sh` checks the
+macros of `<limits.h>`, `<stdint.h>`, `<float.h>` and `<stdbool.h>`
+against this list, and `tests/headers/stdarg-stddef.sh` those of
+`<stdarg.h>`.
 
 ## Known differences between hosts
 
@@ -436,8 +457,18 @@ may provide a C23 header in earlier dialects: GCC 15 and glibc 2.43 provide
 both in C11 and C17 too). The frontend's `__has_include` must find
 exactly that set, and a translation unit including all of them must
 preprocess through `lean-cfront -E` without any diagnostic. No header is
-excluded; `<float.h>`, `<limits.h>` and `<tgmath.h>` are the frontend's
-own (below). The test uses the reference
+excluded from that; `<float.h>`, `<limits.h>`, `<stdarg.h>`, `<stddef.h>`
+and `<tgmath.h>` are the frontend's own (below). One header is excluded
+from the elaboration that the test adds once the parser and elaborator
+exist (PLAN.md, Testing 10), with its reason: `<complex.h>`. glibc's
+declares the functions on `_Complex` types even though the frontend
+defines `__STDC_NO_COMPLEX__` (by C11 6.10.8.3 an implementation that
+defines it provides no complex types, and need not provide `<complex.h>`),
+and `_Complex` is a permanent non-goal (PLAN.md, *Non-goals*), so a
+translation unit that includes it cannot elaborate. The test checks, header
+by header, that no other available header expands to `_Complex`,
+`_Imaginary` or `__complex__`, and that `<complex.h>` still does, so the
+exclusion can neither hide another header nor outlive its reason. The test uses the reference
 compiler `CC` (default `cc`) on both sides: the frontend runs with
 `--cc="$CC"` (`tests/headers/cc-selection.sh` checks that, with a failing
 `cc` on `PATH`).
@@ -479,6 +510,35 @@ search list (as a compiler's builtin headers are), and is shown as
   `tests/headers/own-headers.sh` checks both changes with any host, by
   simulating headers like Clang's, and `tests/headers/limits.sh` with the
   real Clang headers when Clang is installed.
+- `<stdarg.h>`. This is the host compiler's, through `#include_next`,
+  with one change in C23 dialects: `va_start(ap, ...)` expands to
+  `__builtin_va_start(ap, 0)`, as GCC 13's `<stdarg.h>` does. In C23,
+  `va_start` takes the `va_list` and any further arguments, which are
+  neither used nor evaluated (C23 7.16.1.4), so `va_start(ap)` and
+  `va_start(ap, last)` mean the same. GCC 15's header expands it to
+  `__builtin_c23_va_start`, which is not among the accepted builtins
+  (*Builtins in header macros*, below), and GCC 11's and Clang 15's accept
+  only `va_start(ap, last)`. The change is made only when the whole header
+  is requested, not when glibc includes it with `__need___va_list` defined
+  for the type alone. Before C23, `va_start(ap, last)` is the host's
+  `__builtin_va_start(ap, last)`.
+- `<stddef.h>`. This is the host compiler's, through `#include_next`, with
+  one addition in C23 dialects: C23 7.21 declares `nullptr_t` there, and
+  GCC 11 and Clang 15 (which preprocess C23 as `-std=c2x`) do not, so the
+  frontend's header declares `typedef typeof(nullptr) nullptr_t;` unless
+  the host's has declared it (GCC 13 and later, which define
+  `_GCC_NULLPTR_T`), once. It does so only when the whole header is
+  requested, not when glibc includes it with `__need_size_t`, `__need_NULL`
+  or the like defined for single types.
+
+  Neither has an include guard of its own. `tests/headers/stdarg-stddef.sh`
+  checks both with the host compiler and Clang (when installed), in every
+  dialect: the varargs macros expand to the accepted varargs builtins
+  only, `va_start` in the form above, and the host compiler, compiling the
+  preprocessed text, reads the variable arguments correctly; `nullptr_t`
+  is declared by `<stddef.h>` in C23 only, and not by `<stdio.h>`, and,
+  where the host compiler knows `nullptr`, `nullptr_t p = nullptr;`
+  compiles.
 - `<tgmath.h>`. glibc's version cannot be used. It stops with `#error
   "Unsupported combination of types for <tgmath.h>."` unless
   `__HAVE_FLOAT128` equals `__HAVE_FLOAT64X`; on x86-64 glibc's
@@ -513,10 +573,12 @@ search list (as a compiler's builtin headers are), and is shown as
   no `long double` constant (an earlier version used `0.0F`, `0.0` and
   `0.0L`, so `pow(1.0, 2.0)` contained `0.0L`, which the frontend would
   reject even in an unselected association). Each argument is passed to
-  the helper macros in parentheses, so an argument whose expansion
-  contains a comma outside parentheses (a compound literal such as
-  `(struct pair){1, 2}.a`, from a macro) remains one argument when the
-  helper's invocation is rescanned. Two is the fewest
+  the helper macros, and to the selected function, in parentheses, so an
+  argument whose expansion contains a comma outside parentheses (a
+  compound literal such as `(struct pair){1, 2}.a`, or a comma expression
+  such as `f(), 1.0f`, from a macro) remains one argument when the
+  helper's invocation is rescanned, and one argument of the function, as
+  with glibc's `<tgmath.h>`. Two is the fewest
   possible in C11 and C17: the controlling expression of a generic
   selection is not evaluated, so the value needs an occurrence of its own,
   and neither standard (nor the GNU extensions this frontend accepts) has a
@@ -526,7 +588,8 @@ search list (as a compiler's builtin headers are), and is shown as
   `--max-preprocessed-size` (above) bounds the result.
   `tests/headers/tgmath.sh` checks every macro with every combination of
   `float`, `double`, `long double` and `int` arguments, and with
-  arguments from such a compound-literal macro, in every dialect, that
+  arguments from such a compound-literal or comma-expression macro, in
+  every dialect, that
   calls without `long double` arguments expand to no `long double`
   constant,
   that nesting in a generic argument at most doubles the text per level
