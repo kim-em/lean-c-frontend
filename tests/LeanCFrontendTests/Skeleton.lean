@@ -353,7 +353,7 @@ def concurrentMaterialise : TestCase :=
 
 /-- The library path checks the ABI: a host compiler that adds `-mx32`
 probes successfully, but `checkTarget` gives no `CheckedEnv` for it, and
-`preprocessFile` and `runFile` take nothing else (see
+`preprocessFile` and `parseFile` take nothing else (see
 `LeanCFrontendTests.CheckedEnv`). The plain compiler is accepted. -/
 def libraryAbiCheck : TestCase :=
   { name := "probe of an -mx32 wrapper is not a checked environment", run := do

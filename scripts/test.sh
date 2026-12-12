@@ -3,7 +3,7 @@
 # earlier one fails, so one run shows every failure.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-lake build || exit 1
+lake build && lake build fuzz || exit 1
 failed=()
 run() {  # run <name> <command...>
   echo "== $1"
@@ -17,6 +17,9 @@ run "headers" tests/headers/run.sh
 run "headers use CC on both sides" tests/headers/cc-selection.sh
 run "tgmath.h" tests/headers/tgmath.sh
 run "header macro values" tests/headers/limits.sh
+run "parser" tests/parse/run.sh
+run "fuzzing" tests/robustness/fuzz.sh
+run "adversarial inputs" tests/robustness/adversarial.sh
 run "generators" tests/generators/smoke.sh
 if [ ${#failed[@]} -ne 0 ]; then
   echo "== FAILED: ${failed[*]}"; exit 1

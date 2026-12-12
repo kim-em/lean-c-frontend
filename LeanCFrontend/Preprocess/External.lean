@@ -299,7 +299,7 @@ def abiMacroNames (t : Target) : List String :=
 
 /-- A probed environment that `checkTarget` has accepted for `target`. Only
 `checkTarget` makes one (the constructor is private), and preprocessing
-(`run`, and `preprocessFile` and `runFile` in `LeanCFrontend.Frontend`)
+(`run`, and `preprocessFile` and `parseFile` in `LeanCFrontend.Frontend`)
 needs one, so no caller can preprocess with the headers of another ABI. -/
 structure CheckedEnv where
   private mk ::

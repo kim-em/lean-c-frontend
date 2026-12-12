@@ -134,7 +134,7 @@ A failure of the probe (diagnostic `cpp.probe`) or of these checks
 `--diagnostics=` selects. The library enforces the same checks:
 `ExternalCpp.checkTarget` is the only way to obtain an
 `ExternalCpp.CheckedEnv` (its constructor is private), and
-`ExternalCpp.run`, `preprocessFile` and `runFile` take a `CheckedEnv`,
+`ExternalCpp.run`, `preprocessFile` and `parseFile` take a `CheckedEnv`,
 not a bare probed `CppEnv`, and reject one checked for a target other than
 that of their options (`tests/LeanCFrontendTests/CheckedEnv.lean` checks at
 compile time that nothing else is accepted).

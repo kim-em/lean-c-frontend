@@ -1,0 +1,381 @@
+/-
+Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+Released under the MIT licence, see the file LICENSE.
+-/
+import LeanCFrontend.Syntax.Cst
+
+/-!
+# Printing the concrete syntax tree
+
+Prints a syntax tree as C source that parses back, in the same dialect, to
+an equal tree (the parser-level round trip). Operands that are not primary
+or postfix expressions are always parenthesised, so precedence never has to
+be reconstructed. Keywords use spellings valid in every dialect (`_Bool`,
+`_Alignas`, `__typeof__`, `__asm__`, ...).
+-/
+
+namespace LeanCFrontend.Syntax.Print
+
+def hexDigits (n : Nat) : String := String.ofList (Nat.toDigits 16 n)
+
+def octal3 (n : Nat) : String :=
+  let d := Nat.toDigits 8 n
+  "\\" ++ String.ofList (List.replicate (3 - d.length) '0' ++ d)
+
+def encPrefix : EncPrefix → String
+  | .none => "" | .utf8 => "u8" | .utf16 => "u" | .utf32 => "U" | .wide => "L"
+
+/-- Print literal elements between quotes `q`. Code units up to 0o777 are
+octal escapes (self-terminating); larger code units are hexadecimal escapes
+followed, if necessary, by a string break. Code points are printed as
+UTF-8. -/
+def elems (q : Char) (es : Array StrElem) (canBreak : Bool) : String := Id.run do
+  let mut out := ""
+  let mut afterHex := false
+  for e in es do
+    match e with
+    | .unit v =>
+      let c := Char.ofNat v
+      let isHexChar := c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
+      if afterHex && isHexChar && v < 0x80 then
+        -- Break the literal so the previous hex escape ends.
+        out := out ++ (if canBreak then s!"{q} {q}" else "")
+      afterHex := false
+      if v == '\\'.toNat then out := out ++ "\\\\"
+      else if v == q.toNat then out := out ++ "\\" ++ q.toString
+      else if v == '?'.toNat then out := out ++ "\\?"
+      else if v ≥ 0x20 && v < 0x7F then out := out.push c
+      else if v == 10 then out := out ++ "\\n"
+      else if v == 9 then out := out ++ "\\t"
+      else if v ≤ 0o777 then out := out ++ octal3 v
+      else
+        out := out ++ "\\x" ++ hexDigits v
+        afterHex := true
+    | .codePoint v =>
+      afterHex := false
+      out := out.push (Char.ofNat v)
+  return out
+
+def strLit (s : StrLit) : String := encPrefix s.pfx ++ "\"" ++ elems '"' s.elems true ++ "\""
+
+def charLit (c : CharLit) : String :=
+  -- A hex escape in a character constant is followed by another element
+  -- only in multi-character constants; use an octal escape where possible.
+  encPrefix c.pfx ++ "'" ++ elems '\'' c.elems false ++ "'"
+
+def intLit (i : IntLit) : String :=
+  let digits := match i.base with
+    | .decimal => toString i.value
+    | .octal => "0" ++ String.ofList (Nat.toDigits 8 i.value)
+    | .hex => "0x" ++ hexDigits i.value
+    | .binary => "0b" ++ String.ofList (Nat.toDigits 2 i.value)
+  let suf := (if i.unsigned then "u" else "") ++ match i.long with
+    | .none => "" | .long => "l" | .longLong => "ll"
+  digits ++ suf
+
+def floatLit (f : FloatLit) : String :=
+  let suf := match f.suffix with | .none => "" | .f => "f" | .l => "l"
+  if f.hex then s!"0x{hexDigits f.mantissa}p{f.exponent}{suf}"
+  else s!"{f.mantissa}e{f.exponent}{suf}"
+
+def unaryOp : UnaryOp → String
+  | .preInc => "++" | .preDec => "--" | .addrOf => "&" | .deref => "*"
+  | .plus => "+" | .neg => "-" | .bitNot => "~" | .lognot => "!"
+
+def binaryOp : BinaryOp → String
+  | .mul => "*" | .div => "/" | .mod => "%" | .add => "+" | .sub => "-"
+  | .shl => "<<" | .shr => ">>" | .lt => "<" | .gt => ">" | .le => "<=" | .ge => ">="
+  | .eq => "==" | .ne => "!=" | .bitAnd => "&" | .bitXor => "^" | .bitOr => "|"
+  | .logAnd => "&&" | .logOr => "||"
+
+def storage : StorageClass → String
+  | .typedef => "typedef" | .extern => "extern" | .static => "static"
+  | .threadLocal => "_Thread_local" | .auto => "auto" | .register => "register"
+  | .constexpr => "constexpr"
+
+def qual : TypeQual → String
+  | .const => "const" | .volatile => "volatile" | .restrict => "restrict"
+  | .atomic => "_Atomic"
+
+def baseSpec : BaseTypeSpec → String
+  | .void => "void" | .char => "char" | .short => "short" | .int => "int"
+  | .long => "long" | .float => "float" | .double => "double" | .signed => "signed"
+  | .unsigned => "unsigned" | .bool => "_Bool" | .complex => "_Complex"
+  | .imaginary => "_Imaginary" | .builtinVaList => "__builtin_va_list"
+  | .int128 => "__int128" | .bitInt => "_BitInt" | .decimalFloat => "_Decimal64"
+  | .autoType => "__auto_type"
+
+def tokKind : TokKind → String
+  | .ident n => n
+  | .kw k => k.spelling
+  | .int i => intLit i
+  | .float f => floatLit f
+  | .char c => charLit c
+  | .str s => strLit s
+  | .punct p => p.spelling
+  | .pragma t => "_Pragma(\"" ++ t ++ "\")"
+  | .eof => ""
+
+def joinSep (sep : String) (xs : Array String) : String := sep.intercalate xs.toList
+
+mutual
+
+partial def isAtom : Expr → Bool
+  | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr ..
+  | .generic .. | .stmtExpr .. | .index .. | .call .. | .member .. | .arrow ..
+  | .postInc .. | .postDec .. | .compoundLit .. | .vaArg .. | .offsetof ..
+  | .typesCompatible .. => true
+  | _ => false
+
+/-- An operand: parenthesised unless it is a primary or postfix expression. -/
+partial def operand (e : Expr) : String :=
+  if isAtom e then expr e else "(" ++ expr e ++ ")"
+
+/-- The operand of a postfix operator. Numeric constants are parenthesised:
+`1 .x` or `0x1e ++` printed without a space would lex as one number. -/
+partial def postfixOperand (e : Expr) : String :=
+  match e with
+  | .int .. | .float .. => "(" ++ expr e ++ ")"
+  | _ => operand e
+
+partial def expr : Expr → String
+  | .ident _ n => n
+  | .int _ i => intLit i
+  | .float _ f => floatLit f
+  | .char _ c => charLit c
+  | .string _ s => strLit s
+  | .bool _ b => if b then "true" else "false"
+  | .nullptr _ => "nullptr"
+  | .generic _ c as =>
+    let assocs := as.map fun
+      | .mk _ (some t) e => typeName t ++ ": " ++ operand e
+      | .mk _ none e => "default: " ++ operand e
+    "_Generic(" ++ operand c ++ String.join (assocs.toList.map (", " ++ ·)) ++ ")"
+  | .stmtExpr _ s => "(" ++ stmt 0 s ++ ")"
+  | .index _ a i => postfixOperand a ++ "[" ++ expr i ++ "]"
+  | .call _ f args => postfixOperand f ++ "(" ++ joinSep ", " (args.map operand) ++ ")"
+  | .member _ o f => postfixOperand o ++ "." ++ f
+  | .arrow _ p f => postfixOperand p ++ "->" ++ f
+  | .postInc _ e => postfixOperand e ++ "++"
+  | .postDec _ e => postfixOperand e ++ "--"
+  | .compoundLit _ t init => "(" ++ typeName t ++ ")" ++ initList init
+  | .unary _ op e => unaryOp op ++ operand e
+  | .sizeofExpr _ e => "sizeof " ++ operand e
+  | .sizeofType _ t => "sizeof(" ++ typeName t ++ ")"
+  | .alignofType _ gnu t => (if gnu then "__alignof__(" else "_Alignof(") ++ typeName t ++ ")"
+  | .alignofExpr _ e => "__alignof__ " ++ operand e
+  | .cast _ t e => "(" ++ typeName t ++ ")" ++ operand e
+  | .binary _ op l r => operand l ++ " " ++ binaryOp op ++ " " ++ operand r
+  | .cond _ c t e => operand c ++ " ? " ++ operand t ++ " : " ++ operand e
+  | .assign _ op l r =>
+    let o := match op with
+      | none => "="
+      | some b => binaryOp b ++ "="
+    operand l ++ " " ++ o ++ " " ++ operand r
+  | .comma _ l r => operand l ++ ", " ++ operand r
+  | .vaArg _ ap t => "__builtin_va_arg(" ++ operand ap ++ ", " ++ typeName t ++ ")"
+  | .offsetof _ t path =>
+    let p := (path.toList.zip (List.range path.size)).map fun (d, i) =>
+      match d with
+      | .field _ n => (if i == 0 then "" else ".") ++ n
+      | .index _ e => "[" ++ expr e ++ "]"
+      | .range _ lo hi => "[" ++ expr lo ++ " ... " ++ expr hi ++ "]"
+    "__builtin_offsetof(" ++ typeName t ++ ", " ++ String.join p ++ ")"
+  | .typesCompatible _ a b =>
+    "__builtin_types_compatible_p(" ++ typeName a ++ ", " ++ typeName b ++ ")"
+  | .extension _ e => "__extension__ " ++ operand e
+  | .realImag _ im e => (if im then "__imag__ " else "__real__ ") ++ operand e
+
+partial def designator : Designator → String
+  | .field _ n => "." ++ n
+  | .index _ e => "[" ++ expr e ++ "]"
+  | .range _ lo hi => "[" ++ expr lo ++ " ... " ++ expr hi ++ "]"
+
+partial def initList (items : Array InitItem) : String :=
+  let is := items.map fun
+    | .mk ds i =>
+      (if ds.isEmpty then "" else String.join (ds.toList.map designator) ++ " = ") ++
+        initializer i
+  "{" ++ joinSep ", " is ++ "}"
+
+partial def initializer : Initializer → String
+  | .expr e => operand e
+  | .list _ items => initList items
+
+partial def attrArgs : AttrArgs → String
+  | .none => ""
+  | .exprs es => "(" ++ joinSep ", " (es.map operand) ++ ")"
+  | .tokens ts => "(" ++ joinSep " " (ts.map tokKind) ++ ")"
+
+partial def attrib : Attribute → String
+  | .mk _ ns n args std =>
+    let name := match ns with
+      | some p => p ++ "::" ++ n
+      | none => n
+    if std then "[[" ++ name ++ attrArgs args ++ "]]"
+    else "__attribute__((" ++ name ++ attrArgs args ++ "))"
+
+partial def attrs (as : Array Attribute) : String :=
+  String.join (as.toList.map fun a => attrib a ++ " ")
+
+partial def structSpec : StructSpec → String
+  | .mk isUnion as tag members =>
+    let kw := if isUnion then "union " else "struct "
+    -- Leading attributes are printed after the keyword, trailing ones (from
+    -- after the closing brace) cannot be told apart, so all go first.
+    let t := match tag with | some n => n ++ " " | none => ""
+    let body := match members with
+      | none => ""
+      | some ms => "{ " ++ String.join (ms.toList.map structMember) ++ "}"
+    kw ++ attrs as ++ t ++ body
+
+partial def structMember : StructMember → String
+  | .field _ specs ds =>
+    let d := ds.map fun
+      | .mk _ d w as =>
+        (match d with | some d => declarator d | none => "") ++
+          (match w with | some w => " : " ++ operand w | none => "") ++
+          (if as.isEmpty then "" else " " ++ attrs as)
+    declSpecs specs ++ " " ++ joinSep ", " d ++ "; "
+  | .staticAssert _ c m =>
+    "_Static_assert(" ++ operand c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ "); "
+
+partial def enumSpec : EnumSpec → String
+  | .mk as tag under es =>
+    let t := match tag with | some n => n ++ " " | none => ""
+    let u := match under with | some ty => ": " ++ typeName ty ++ " " | none => ""
+    let body := match es with
+      | none => ""
+      | some es => "{ " ++ joinSep ", " (es.map fun
+          | .mk _ n as v => n ++ (if as.isEmpty then "" else " " ++ attrs as) ++
+              (match v with | some v => " = " ++ operand v | none => "")) ++ " }"
+    "enum " ++ attrs as ++ t ++ u ++ body
+
+partial def typeSpec : TypeSpec → String
+  | .base _ b => baseSpec b
+  | .struct _ s => structSpec s
+  | .enum _ e => enumSpec e
+  | .typedefName _ n => n
+  | .typeofExpr _ u e => (if u then "typeof_unqual(" else "__typeof__(") ++ expr e ++ ")"
+  | .typeofType _ u t => (if u then "typeof_unqual(" else "__typeof__(") ++ typeName t ++ ")"
+  | .atomic _ t => "_Atomic(" ++ typeName t ++ ")"
+
+partial def declSpec : DeclSpec → String
+  | .storage _ s => storage s
+  | .type t => typeSpec t
+  | .qual _ q => qual q
+  | .func _ .inline => "inline"
+  | .func _ .noreturn => "_Noreturn"
+  | .alignasType _ t => "_Alignas(" ++ typeName t ++ ")"
+  | .alignasExpr _ e => "_Alignas(" ++ expr e ++ ")"
+  | .attr a => attrib a
+
+partial def declSpecs (ss : Array DeclSpec) : String := joinSep " " (ss.map declSpec)
+
+partial def declarator : Declarator → String
+  | .mk ptrs d =>
+    let p := String.join (ptrs.toList.map fun
+      | .mk _ qs as => "*" ++ String.join (qs.toList.map fun q => qual q ++ " ") ++ attrs as)
+    p ++ directDecl d
+
+partial def directDecl : DirectDecl → String
+  | .name _ n as => n ++ (if as.isEmpty then "" else " " ++ attrs as)
+  | .abstract => ""
+  | .paren as d => "(" ++ attrs as ++ declarator d ++ ")"
+  | .array _ d qs st size as =>
+    let inner := (if st then "static " else "") ++ String.join (qs.toList.map fun q => qual q ++ " ")
+    let sz := match size with
+      | .none => ""
+      | .star => "*"
+      | .expr e => operand e
+    directDecl d ++ "[" ++ inner ++ sz ++ "]" ++ (if as.isEmpty then "" else attrs as)
+  | .func _ d ps as => directDecl d ++ "(" ++ params ps ++ ")" ++ (if as.isEmpty then "" else attrs as)
+
+partial def params : Params → String
+  | .empty => ""
+  | .identList ns => joinSep ", " (ns.map (·.2))
+  | .prototype ps v =>
+    let s := ps.map fun | .mk _ specs d => declSpecs specs ++ " " ++ declarator d
+    joinSep ", " s ++ (if v then (if ps.isEmpty then "..." else ", ...") else "")
+
+partial def typeName : TypeName → String
+  | .mk _ specs d => declSpecs specs ++ (match d with
+      | .mk #[] .abstract => ""
+      | d => " " ++ declarator d)
+
+partial def initDeclarator : InitDeclarator → String
+  | .mk _ d lbl as init =>
+    declarator d ++
+      (match lbl with | some s => " __asm__(" ++ strLit s ++ ")" | none => "") ++
+      (if as.isEmpty then "" else " " ++ attrs as) ++
+      (match init with | some i => " = " ++ initializer i | none => "")
+
+partial def declaration : Declaration → String
+  | .mk _ specs inits =>
+    declSpecs specs ++ (if inits.isEmpty then "" else " " ++ joinSep ", " (inits.map initDeclarator)) ++ ";"
+  | .staticAssert _ c m =>
+    "_Static_assert(" ++ operand c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ ");"
+
+partial def asmStmt : AsmStmt → String
+  | .mk _ quals tmpl ext outs ins clobs labels =>
+    let q := String.join (quals.toList.map fun
+      | .volatile => "__volatile__ " | .inline => "__inline__ " | .goto => "goto ")
+    let op (o : AsmOperand) : String := match o with
+      | .mk _ n c e => (match n with | some n => "[" ++ n ++ "] " | none => "") ++
+          strLit c ++ " (" ++ expr e ++ ")"
+    let rest := if !ext then "" else
+      " : " ++ joinSep ", " (outs.map op) ++ " : " ++ joinSep ", " (ins.map op) ++
+      (if clobs.isEmpty && labels.isEmpty then "" else " : " ++ joinSep ", " (clobs.map strLit)) ++
+      (if labels.isEmpty then "" else " : " ++ joinSep ", " labels)
+    "__asm__ " ++ q ++ "(" ++ strLit tmpl ++ rest ++ ")"
+
+partial def indent (n : Nat) : String := "".pushn ' ' (2 * n)
+
+partial def stmt (n : Nat) : Stmt → String
+  | .labeled _ l as s => l ++ ": " ++ attrs as ++ stmt n s
+  | .case _ e s => "case " ++ operand e ++ ": " ++ stmt n s
+  | .caseRange _ lo hi s => "case " ++ operand lo ++ " ... " ++ operand hi ++ ": " ++ stmt n s
+  | .default _ s => "default: " ++ stmt n s
+  | .compound _ items =>
+    "{\n" ++ String.join (items.toList.map fun i => indent (n + 1) ++ blockItem (n + 1) i ++ "\n") ++
+      indent n ++ "}"
+  | .expr _ as e => attrs as ++ (match e with | some e => expr e | none => "") ++ ";"
+  | .if _ c t e =>
+    "if (" ++ expr c ++ ") " ++ stmt n t ++
+      (match e with | some e => " else " ++ stmt n e | none => "")
+  | .switch _ e s => "switch (" ++ expr e ++ ") " ++ stmt n s
+  | .while _ c s => "while (" ++ expr c ++ ") " ++ stmt n s
+  | .doWhile _ s c => "do " ++ stmt n s ++ " while (" ++ expr c ++ ");"
+  | .for _ i c st s =>
+    let ini := match i with
+      | .none => ";"
+      | .expr e => expr e ++ ";"
+      | .decl d => declaration d
+    "for (" ++ ini ++ " " ++ (match c with | some c => expr c | none => "") ++ "; " ++
+      (match st with | some e => expr e | none => "") ++ ") " ++ stmt n s
+  | .goto _ l => "goto " ++ l ++ ";"
+  | .continue _ => "continue;"
+  | .break _ => "break;"
+  | .return _ e => "return" ++ (match e with | some e => " " ++ expr e | none => "") ++ ";"
+  | .asm a => asmStmt a ++ ";"
+  | .pragma _ t => "\n#pragma " ++ t ++ "\n"
+
+partial def blockItem (n : Nat) : BlockItem → String
+  | .decl d => declaration d
+  | .stmt s => stmt n s
+
+end
+
+def externalDecl : ExternalDecl → String
+  | .decl d => declaration d
+  | .func f =>
+    declSpecs f.specs ++ " " ++ declarator f.decl ++
+      String.join (f.krDecls.toList.map fun d => " " ++ declaration d) ++ " " ++ stmt 0 f.body
+  | .asm _ t => "__asm__(" ++ strLit t ++ ");"
+  | .pragma _ t => "#pragma " ++ t
+  | .empty _ => ";"
+
+def translationUnit (tu : TranslationUnit) : String :=
+  String.join (tu.decls.toList.map fun d => externalDecl d ++ "\n")
+
+end LeanCFrontend.Syntax.Print

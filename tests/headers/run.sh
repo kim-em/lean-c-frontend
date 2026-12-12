@@ -10,7 +10,8 @@
 #  4. a translation unit that includes every available header preprocesses
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
 #     every one of them appears in the output.
-# Step 4 becomes full elaboration once the parser and elaborator exist.
+#  5. it lexes and parses without any diagnostic, and passes the
+#     parser-level round trip.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -82,6 +83,13 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       echo "FAIL [$std] $h does not appear in the preprocessed output"; fail=1
     fi
   done
-  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly"
+  # 5. Lex and parse without any diagnostic, and pass the parser-level
+  #    round trip.
+  if ! "$BIN" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] parsing every available standard header:"; head -20 "$WORK/err.txt"; fail=1
+    continue
+  fi
+  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly, parsed and round-tripped ($(cat "$WORK/out.txt"))"
 done
 exit $fail

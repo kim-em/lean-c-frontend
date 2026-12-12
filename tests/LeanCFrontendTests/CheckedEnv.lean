@@ -8,7 +8,7 @@ import LeanCFrontend
 # Compile-time tests: preprocessing needs a checked environment
 
 `ExternalCpp.CheckedEnv` can only come from `ExternalCpp.checkTarget`, and
-`preprocessFile`, `runFile` and `ExternalCpp.run` accept nothing else, so a
+`preprocessFile`, `parseFile` and `ExternalCpp.run` accept nothing else, so a
 library caller cannot preprocess with an environment whose ABI was never
 checked. Each `#check_failure` below makes this module fail to build if the
 term it is given elaborates.
@@ -30,7 +30,7 @@ open LeanCFrontend
 #check_failure fun (e : ExternalCpp.CppEnv) => preprocessFile e {} "f.c"
 
 #guard_msgs (drop info) in
-#check_failure fun (e : ExternalCpp.CppEnv) => runFile e {} "f.c"
+#check_failure fun (e : ExternalCpp.CppEnv) => parseFile e {} "f.c"
 
 #guard_msgs (drop info) in
 #check_failure fun (e : ExternalCpp.CppEnv) => ExternalCpp.run e {} "f.c"

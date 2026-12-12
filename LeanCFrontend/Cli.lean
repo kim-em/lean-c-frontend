@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Frontend
+import LeanCFrontend.Syntax.RoundTrip
 import LeanCFrontend.Util.Str
 
 /-!
@@ -18,6 +19,10 @@ inductive Emit where
   | json
   | c
   | summary
+  /-- The syntax tree printed as C (a debugging aid). -/
+  | parse
+  /-- Check the parser-level round trip (a test aid). -/
+  | parseRoundTrip
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -60,6 +65,7 @@ options:
   --max-preprocessed-size=BYTES
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
+  --emit=parse            the syntax tree, printed as C (debugging aid)
   -o FILE                 write the output to FILE
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -119,6 +125,8 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
     else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
     else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
+    else if a == "--emit=parse" then parseArgs rest { cfg with emit := .parse }
+    else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -216,20 +224,32 @@ def main (args : List String) : IO UInt32 := do
       if diags.any (·.severity == .error) then return 1
       writeOutput cfg t; return 0
     | none => return 1
-  let r ← runFile env cfg.opts file
+  let r ← parseFile env cfg.opts file
   printDiagnostics cfg r.diagnostics
   let hasError := r.diagnostics.any (·.severity == .error)
-  match r.declarations, hasError with
-  | some n, false =>
+  match r.tu, hasError with
+  | some tu, false =>
     match cfg.emit with
-    | .summary => writeOutput cfg s!"translation unit {displayName file}: {n} external declarations\n"
-    | .json | .c =>
-      -- Both encodings of an empty program are fixed here; the general
-      -- encodings arrive with the AST (milestones 5 and 7).
-      if cfg.emit == .json then
-        writeOutput cfg "{\"format\":\"lean-c-frontend/ast\",\"version\":0,\"items\":[]}\n"
-      else
-        writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    | .parse => writeOutput cfg (Syntax.Print.translationUnit tu); return 0
+    | .parseRoundTrip =>
+      match Syntax.checkRoundTrip cfg.opts.dialect tu with
+      | none =>
+        writeOutput cfg s!"round trip ok: {tu.decls.size} external declarations\n"; return 0
+      | some msg =>
+        printDiagnostics cfg #[Diagnostic.error "internal.parse-roundtrip" msg]; return 1
+    | _ =>
+    if !tu.decls.isEmpty then
+      printDiagnostics cfg #[Diagnostic.error "unsupported.elaborator"
+        s!"{displayName file}: the elaborator is not implemented yet; only empty translation units are accepted"]
+      return 1
+    match cfg.emit with
+    | .summary => writeOutput cfg s!"translation unit {displayName file}: 0 external declarations\n"
+    | .json =>
+      -- The encoding of an empty program; the general encoding arrives with
+      -- the AST (milestone 7).
+      writeOutput cfg "{\"format\":\"lean-c-frontend/ast\",\"version\":0,\"items\":[]}\n"
+    | _ =>
+      writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
     return 0
   | _, _ => return 1
 
