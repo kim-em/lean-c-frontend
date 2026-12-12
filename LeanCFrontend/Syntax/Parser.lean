@@ -192,9 +192,36 @@ def describe : TokKind → String
   | .pragma _ => "#pragma"
   | .eof => "end of file"
 
+/-- The identifiers that are keywords only in C23. -/
+def c23OnlyKeywords : List String :=
+  ["alignas", "alignof", "bool", "constexpr", "false", "nullptr", "static_assert",
+   "thread_local", "true", "typeof", "typeof_unqual"]
+
+/-- Before C23, a note for a syntax error at or just after an identifier
+that is a keyword in C23 (PLAN.md: C23 features are rejected with a clear
+diagnostic in earlier dialects). -/
+def c23KeywordNote : P (List DiagNote) := do
+  let s ← get
+  if s.dialect.std == .c23 then return []
+  -- The current token and up to eight before it, within the current
+  -- declaration or statement.
+  let mut k := s.pos + 1
+  while k > 0 && k + 9 > s.pos + 1 do
+    k := k - 1
+    let some t := s.toks[k]? | continue
+    match t.kind with
+    | .punct .semi | .punct .lbrace | .punct .rbrace => if k < s.pos then break
+    | .ident n =>
+      if c23OnlyKeywords.contains n then
+        return [{ range := rangeOf t.pos,
+                  message := s!"'{n}' is a keyword in C23 (-std=c23); in this dialect it is an ordinary identifier" }]
+    | _ => pure ()
+  return []
+
 def fail (id msg : String) : P α := do
   let t ← peekTok
-  throw { diag := Diagnostic.error id msg (rangeOf t.pos) }
+  let notes ← c23KeywordNote
+  throw { diag := { Diagnostic.error id msg (rangeOf t.pos) with notes } }
 
 def failAt (l : Loc) (id msg : String) : P α :=
   throw { diag := Diagnostic.error id msg (rangeOf l.pos) }

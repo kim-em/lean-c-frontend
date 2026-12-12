@@ -85,7 +85,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   done
   # 5. Lex and parse without any diagnostic, and pass the parser-level
   #    round trip.
-  if ! "$BIN" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] parsing every available standard header:"; head -20 "$WORK/err.txt"; fail=1
     continue

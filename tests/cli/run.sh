@@ -117,6 +117,12 @@ expect preprocess 0 "" "int v = 42;" -- -E pp.c
 # marker (GCC writes it as " # 123 foo"), so the translation unit is not empty.
 printf '#define H #\nH 123 foo\n' > hash.c
 expect hash-not-marker 1 "[parse.expected-declaration]" - -- hash.c
+# A C23 keyword used before C23 gets a note saying so.
+printf 'bool b = 1;\n' > c23kw.c
+expect c23-keyword-note 1 "note: 'bool' is a keyword in C23" - -- -std=c17 --emit=parse c23kw.c
+printf 'int x; typeof_unqual(x) y;\n' > c23kw2.c
+expect c23-keyword-note-back 1 "note: 'typeof_unqual' is a keyword in C23" - -- -std=gnu17 --emit=parse c23kw2.c
+expect c23-keyword-accepted 0 "" "_Bool b = 1;" -- -std=c23 --emit=parse c23kw.c
 
 # Diagnostic parsing: only header lines are diagnostics.
 printf '#warning Note: error: example\n' > notee.c
