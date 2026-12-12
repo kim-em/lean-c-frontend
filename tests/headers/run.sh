@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Header smoke test (PLAN.md, Testing 10).
+#
+# For every dialect:
+#  1. an empty translation unit elaborates without diagnostics;
+#  2. a translation unit that includes every C standard header available in
+#     glibc preprocesses, with the frontend's own preprocessor command line,
+#     without any diagnostic.
+# Step 2 becomes full elaboration once the parser and elaborator exist.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# The C11 headers (C11 7.1.2), plus the C23 additions.
+HEADERS_C11="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
+limits.h locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h
+stdbool.h stddef.h stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h
+threads.h time.h uchar.h wchar.h wctype.h"
+HEADERS_C23="stdbit.h stdckdint.h"
+
+# Exclusions, each with its reason:
+#  tgmath.h  type-generic macros over real *and complex* types; this
+#            frontend rejects _Complex (PLAN.md, Accepted language), and
+#            glibc's <tgmath.h> requires __builtin_tgmath or __builtin_complex
+#            from a newer GCC than the one this frontend presents as.
+EXCLUDED="tgmath.h"
+HEADERS_C11=$(for h in $HEADERS_C11; do case " $EXCLUDED " in *" $h "*) ;; *) echo "$h";; esac; done)
+
+fail=0
+: > "$WORK/empty.c"
+for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+  # 1. Empty translation unit.
+  if ! "$BIN" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] empty translation unit:"; cat "$WORK/err.txt"; fail=1
+  fi
+  # 2. Every available standard header. A header counts as available when the
+  #    frontend's preprocessor finds it (__has_include).
+  hs="$HEADERS_C11"
+  case $std in *23) hs="$hs $HEADERS_C23";; esac
+  {
+    for h in $hs; do
+      printf '#if __has_include(<%s>)\n#include <%s>\n#endif\n' "$h" "$h"
+    done
+  } > "$WORK/all.c"
+  # shellcheck disable=SC2046
+  cmd=$("$BIN" -std=$std --print-cpp-command "$WORK/all.c")
+  if ! eval "$cmd" > "$WORK/all.i" 2> "$WORK/err.txt" || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] preprocessing every standard header:"; cat "$WORK/err.txt"; fail=1
+  fi
+  n=0
+  for h in $hs; do grep -q "/$h\"" "$WORK/all.i" && n=$((n+1)); done
+  echo "ok [$std] empty TU; $n headers preprocessed cleanly"
+done
+exit $fail

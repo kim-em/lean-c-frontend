@@ -1,0 +1,26 @@
+name = "lean-c-frontend"
+version = "0.1.0"
+defaultTargets = ["LeanCFrontend", "lean-cfront"]
+testDriver = "tests"
+
+[[lean_lib]]
+name = "LeanCFrontend"
+
+[[lean_exe]]
+name = "lean-cfront"
+root = "Main"
+
+[[lean_lib]]
+name = "LeanCFrontendTests"
+srcDir = "tests"
+
+[[lean_exe]]
+name = "tests"
+srcDir = "tests"
+root = "LeanCFrontendTests.Main"
+
+[[lean_exe]]
+name = "audit"
+srcDir = "scripts"
+root = "Audit.Main"
+supportInterpreter = true

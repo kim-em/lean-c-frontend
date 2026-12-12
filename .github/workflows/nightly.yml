@@ -1,0 +1,63 @@
+name: Nightly
+
+# Long jobs: large random test ranges, sweeps and benchmarks. Until those
+# exist (milestone 6 onwards), the nightly job runs the full suite with
+# NIGHTLY=1, which the test scripts use to widen their ranges.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache elan toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Install elan
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+
+      - name: Install host packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc g++ cmake m4
+
+      - name: Cache test tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/lean-c-frontend-tools
+          key: tools-${{ runner.os }}-${{ hashFiles('scripts/install-tools.sh') }}
+
+      - name: Build test tools
+        run: scripts/install-tools.sh
+
+      - name: Full suite (nightly ranges)
+        env:
+          NIGHTLY: "1"
+        run: scripts/test.sh
+
+      - name: Audit
+        run: scripts/audit.sh

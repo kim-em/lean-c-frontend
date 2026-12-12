@@ -1,0 +1,199 @@
+/-
+Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+Released under the MIT licence, see the file LICENSE.
+-/
+import LeanCFrontend.Frontend
+import LeanCFrontend.Util.Str
+
+/-!
+# Command-line interface
+
+`lean-cfront [options] file.c`. The exit status is 0 on success and 1 on
+errors (including usage errors).
+-/
+
+namespace LeanCFrontend.Cli
+
+inductive Emit where
+  | json
+  | c
+  | summary
+  deriving DecidableEq, Repr, Inhabited
+
+inductive DiagFormat where
+  | text
+  | json
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What the command line asks for. -/
+inductive Action where
+  | run
+  | printCppCommand
+  | printCppEnv
+  | help
+  | version
+  deriving DecidableEq, Repr, Inhabited
+
+structure Config where
+  opts : Options := {}
+  action : Action := .run
+  emit : Emit := .summary
+  diagFormat : DiagFormat := .text
+  output : Option String := none
+  noCheck : Bool := false
+  files : Array String := #[]
+
+instance : Inhabited Config := ⟨{}⟩
+
+def usage : String :=
+"usage: lean-cfront [options] file.c
+
+options:
+  -I DIR, -D NAME[=VALUE], -U NAME, -include FILE
+                          preprocessor options, as for cc
+  -std=STD                c11, c17, c23, gnu11, gnu17 (default) or gnu23
+  --target=TARGET         x86_64-linux (default)
+  --cpp=external|internal choose the preprocessor (default external)
+  --cc=CC                 the host compiler for --cpp=external (default cc)
+  --emit=json|c|summary   what to write (default summary)
+  -o FILE                 write the output to FILE
+  --diagnostics=text|json diagnostic format (default text)
+  -fpermissive            downgrade four common errors to warnings
+  --no-check              do not run the checker on the output
+  -w                      suppress warnings
+  --print-cpp-command     print the external preprocessor command and exit
+  --print-cpp-env         print the probed preprocessing environment and exit
+  --version, --help
+"
+
+/-- Parse the command line. -/
+partial def parseArgs (args : List String) (cfg : Config := {}) : Except String Config :=
+  let withOpts (f : Options → Options) : Config := { cfg with opts := f cfg.opts }
+  match args with
+  | [] => .ok cfg
+  | a :: rest =>
+    let needArg (k : String → Except String Config) : Except String Config :=
+      match rest with
+      | v :: rest' => do parseArgs rest' (← k v)
+      | [] => .error s!"option '{a}' needs an argument"
+    let value (pre : String) : String := (Str.drop a pre.length)
+    if a == "--help" || a == "-h" then parseArgs rest { cfg with action := .help }
+    else if a == "--version" then parseArgs rest { cfg with action := .version }
+    else if a == "--print-cpp-command" then parseArgs rest { cfg with action := .printCppCommand }
+    else if a == "--print-cpp-env" then parseArgs rest { cfg with action := .printCppEnv }
+    else if a == "-I" then needArg fun v => .ok (withOpts fun o =>
+      { o with includeDirs := o.includeDirs.push v })
+    else if a.startsWith "-I" then parseArgs rest (withOpts fun o =>
+      { o with includeDirs := o.includeDirs.push (value "-I") })
+    else if a == "-D" then needArg fun v => .ok (withOpts fun o =>
+      { o with macros := o.macros.push (.define v) })
+    else if a.startsWith "-D" then parseArgs rest (withOpts fun o =>
+      { o with macros := o.macros.push (.define (value "-D")) })
+    else if a == "-U" then needArg fun v => .ok (withOpts fun o =>
+      { o with macros := o.macros.push (.undef v) })
+    else if a.startsWith "-U" then parseArgs rest (withOpts fun o =>
+      { o with macros := o.macros.push (.undef (value "-U")) })
+    else if a == "-include" then needArg fun v => .ok (withOpts fun o =>
+      { o with preIncludes := o.preIncludes.push v })
+    else if a == "-o" then needArg fun v => .ok { cfg with output := some v }
+    else if a.startsWith "-std=" then
+      match Dialect.parse? (value "-std=") with
+      | some d => parseArgs rest (withOpts fun o => { o with dialect := d })
+      | none => .error s!"unknown dialect '{value "-std="}'"
+    else if a.startsWith "--target=" then
+      match Target.byName? (value "--target=") with
+      | some t => parseArgs rest (withOpts fun o => { o with target := t })
+      | none => .error s!"unknown target '{value "--target="}'"
+    else if a == "--cpp=external" then parseArgs rest (withOpts fun o => { o with cpp := .external })
+    else if a == "--cpp=internal" then parseArgs rest (withOpts fun o => { o with cpp := .internal })
+    else if a.startsWith "--cc=" then parseArgs rest (withOpts fun o => { o with hostCC := value "--cc=" })
+    else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
+    else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
+    else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
+    else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
+    else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
+    else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
+    else if a == "--no-check" then parseArgs rest { cfg with noCheck := true }
+    else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
+    else if a.startsWith "-" && a != "-" then .error s!"unknown option '{a}'"
+    else parseArgs rest { cfg with files := cfg.files.push a }
+
+def printDiagnostics (cfg : Config) (ds : Array Diagnostic) : IO Unit := do
+  let stderr ← IO.getStderr
+  for d in ds do
+    if d.severity == .warning && cfg.opts.noWarnings then continue
+    match cfg.diagFormat with
+    | .text => stderr.putStrLn d.render
+    | .json =>
+      -- The versioned JSON diagnostic format is defined in milestone 7; until
+      -- then this is a minimal, stable subset of it.
+      let esc (s : String) : String := Id.run do
+        let mut o := ""
+        for c in s.toList do
+          o := o ++ match c with
+            | '"' => "\\\""
+            | '\\' => "\\\\"
+            | '\n' => "\\n"
+            | '\t' => "\\t"
+            | c =>
+              if c.toNat < 0x20 then
+                let h := String.ofList (Nat.toDigits 16 c.toNat)
+                "\\u" ++ "".pushn '0' (4 - h.length) ++ h
+              else c.toString
+        return o
+      let loc := match d.range with
+        | some r => s!",\"file\":\"{esc r.start.file}\",\"line\":{r.start.line},\"col\":{r.start.col}"
+        | none => ""
+      stderr.putStrLn s!"\{\"id\":\"{esc d.id}\",\"severity\":\"{d.severity}\",\"message\":\"{esc d.message}\"{loc}}"
+
+def writeOutput (cfg : Config) (s : String) : IO Unit := do
+  match cfg.output with
+  | some f => IO.FS.writeFile f s
+  | none => (← IO.getStdout).putStr s
+
+def main (args : List String) : IO UInt32 := do
+  let stderr ← IO.getStderr
+  let cfg ← match parseArgs args with
+    | .ok c => pure c
+    | .error e =>
+      stderr.putStrLn s!"lean-cfront: error: {e}"
+      stderr.putStrLn "run 'lean-cfront --help' for usage"
+      return 1
+  match cfg.action with
+  | .help => IO.print usage; return 0
+  | .version => IO.println s!"lean-cfront {versionString}"; return 0
+  | _ => pure ()
+  let probeEnv : IO (Option ExternalCpp.CppEnv) := do
+    match ← ExternalCpp.probe cfg.opts.hostCC with
+    | .error e => stderr.putStrLn s!"lean-cfront: error: {e}"; return none
+    | .ok env =>
+      match ExternalCpp.checkTarget env cfg.opts.target with
+      | .error e => stderr.putStrLn s!"lean-cfront: error: {e}"; return none
+      | .ok () => return some env
+  let some env ← probeEnv | return 1
+  match cfg.action with
+  | .printCppEnv => IO.print env.describe; return 0
+  | .printCppCommand =>
+    let file := cfg.files[0]?.getD "file.c"
+    IO.println (ExternalCpp.cppCommandLine env cfg.opts file); return 0
+  | _ => pure ()
+  let #[file] := cfg.files
+    | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1
+  let r ← runFile env cfg.opts file
+  printDiagnostics cfg r.diagnostics
+  let hasError := r.diagnostics.any (·.severity == .error)
+  match r.declarations, hasError with
+  | some n, false =>
+    match cfg.emit with
+    | .summary => writeOutput cfg s!"translation unit {file}: {n} external declarations\n"
+    | .json | .c =>
+      -- Both encodings of an empty program are fixed here; the general
+      -- encodings arrive with the AST (milestones 5 and 7).
+      if cfg.emit == .json then
+        writeOutput cfg "{\"format\":\"lean-c-frontend/ast\",\"version\":0,\"items\":[]}\n"
+      else
+        writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    return 0
+  | _, _ => return 1
+
+end LeanCFrontend.Cli
