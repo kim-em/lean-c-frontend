@@ -25,9 +25,8 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
-# emitc/progs/incdec.c: `long *lp = 0; lp++;` is arithmetic on a null
-# pointer (C11 6.5.6p8).
-declare -A KNOWN_UB=([emitc/progs/incdec.c]=pointer-arithmetic)
+# None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
+declare -A KNOWN_UB=()
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 # Why `lean-cfront --run` printed no report, from its stderr ($1): the
