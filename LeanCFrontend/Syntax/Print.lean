@@ -37,11 +37,16 @@ def elems (q : Char) (es : Array StrElem) (canBreak : Bool) : String := Id.run d
     | .unit v =>
       let c := Char.ofNat v
       let isHexChar := c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
-      if afterHex && isHexChar && v < 0x80 then
-        -- Break the literal so the previous hex escape ends.
-        out := out ++ (if canBreak then s!"{q} {q}" else "")
+      let hexFollows := afterHex && isHexChar && v < 0x80
       afterHex := false
-      if v == '\\'.toNat then out := out ++ "\\\\"
+      if hexFollows && canBreak then
+        -- Break the literal so the previous hex escape ends.
+        out := out ++ s!"{q} {q}"
+      if hexFollows && !canBreak then
+        -- A character constant cannot be broken: an octal escape ends the
+        -- previous hex escape and is self-terminating.
+        out := out ++ octal3 v
+      else if v == '\\'.toNat then out := out ++ "\\\\"
       else if v == q.toNat then out := out ++ "\\" ++ q.toString
       else if v == '?'.toNat then out := out ++ "\\?"
       else if v ≥ 0x20 && v < 0x7F then out := out.push c
@@ -66,7 +71,7 @@ def charLit (c : CharLit) : String :=
 def intLit (i : IntLit) : String :=
   let digits := match i.base with
     | .decimal => toString i.value
-    | .octal => "0" ++ String.ofList (Nat.toDigits 8 i.value)
+    | .octal => if i.value == 0 then "0" else "0" ++ String.ofList (Nat.toDigits 8 i.value)
     | .hex => "0x" ++ hexDigits i.value
     | .binary => "0b" ++ String.ofList (Nat.toDigits 2 i.value)
   let suf := (if i.unsigned then "u" else "") ++ match i.long with
@@ -239,6 +244,7 @@ partial def structMember : StructMember → String
     declSpecs specs ++ " " ++ joinSep ", " d ++ "; "
   | .staticAssert _ c m =>
     "_Static_assert(" ++ operand c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ "); "
+  | .pragma _ t => "\n#pragma " ++ t ++ "\n"
 
 partial def enumSpec : EnumSpec → String
   | .mk as tag under es =>
@@ -275,7 +281,12 @@ partial def declSpecs (ss : Array DeclSpec) : String := joinSep " " (ss.map decl
 partial def declarator : Declarator → String
   | .mk ptrs d =>
     let p := String.join (ptrs.toList.map fun
-      | .mk _ qs as => "*" ++ String.join (qs.toList.map fun q => qual q ++ " ") ++ attrs as)
+      | .mk _ qs as =>
+        -- C23 attributes directly after the `*`, then qualifiers, then GNU
+        -- attributes.
+        "*" ++ attrs (as.filter fun | .mk _ _ _ _ std => std) ++
+          String.join (qs.toList.map fun q => qual q ++ " ") ++
+          attrs (as.filter fun | .mk _ _ _ _ std => !std))
     p ++ directDecl d
 
 partial def directDecl : DirectDecl → String
@@ -332,7 +343,9 @@ partial def asmStmt : AsmStmt → String
 partial def indent (n : Nat) : String := "".pushn ' ' (2 * n)
 
 partial def stmt (n : Nat) : Stmt → String
-  | .labeled _ l as s => l ++ ": " ++ attrs as ++ stmt n s
+  | .labeled _ l as s =>
+    attrs (as.filter fun | .mk _ _ _ _ std => std) ++ l ++ ": " ++
+      attrs (as.filter fun | .mk _ _ _ _ std => !std) ++ stmt n s
   | .case _ e s => "case " ++ operand e ++ ": " ++ stmt n s
   | .caseRange _ lo hi s => "case " ++ operand lo ++ " ... " ++ operand hi ++ ": " ++ stmt n s
   | .default _ s => "default: " ++ stmt n s
@@ -375,7 +388,15 @@ def externalDecl : ExternalDecl → String
   | .pragma _ t => "#pragma " ++ t
   | .empty _ => ";"
 
-def translationUnit (tu : TranslationUnit) : String :=
-  String.join (tu.decls.toList.map fun d => externalDecl d ++ "\n")
+/-- Print a translation unit. With `guardGnu` (for the ISO dialects), each
+declaration and function definition is prefixed with `__extension__`, which
+the parser discards: GNU-only syntax inside it, accepted under an original
+`__extension__` or in a system header, then re-parses in the same dialect. -/
+def translationUnit (tu : TranslationUnit) (guardGnu : Bool := false) : String :=
+  String.join (tu.decls.toList.map fun d =>
+    let g := match d with
+      | .decl _ | .func _ => if guardGnu then "__extension__ " else ""
+      | _ => ""
+    g ++ externalDecl d ++ "\n")
 
 end LeanCFrontend.Syntax.Print

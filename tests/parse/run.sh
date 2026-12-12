@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Parser tests.
-#  ok/*.c    parse without diagnostics, and pass the parser-level round trip
+#  ok/*.c    parse without diagnostics (stderr must be empty: warnings exit
+#            0 too), and pass the parser-level round trip
 #            (print, re-parse, equal trees, idempotent printing). Unless the
 #            file asks for C23, GCC must also accept it (-fsyntax-only), so
 #            the corpus is valid C. A first-line comment
@@ -14,8 +15,9 @@ fail=0; pass=0
 for f in "$DIR"/ok/*.c; do
   std=$(head -1 "$f" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p')
   std=${std:-gnu17}
-  if ! out=$("$BIN" -std="$std" --emit=parse-roundtrip "$f" 2>&1); then
-    echo "FAIL $(basename "$f") [-std=$std]:"; echo "$out" | head -20; fail=1
+  if ! out=$("$BIN" -std="$std" --emit=parse-roundtrip "$f" 2> /tmp/lcferr.$$) \
+      || [ -s /tmp/lcferr.$$ ]; then
+    echo "FAIL $(basename "$f") [-std=$std]:"; echo "$out" | head -5; head -20 /tmp/lcferr.$$; fail=1
   else pass=$((pass+1)); fi
   case $std in
     *23) ;;
@@ -24,7 +26,7 @@ for f in "$DIR"/ok/*.c; do
        fi ;;
   esac
 done
-rm -f /tmp/gccerr.$$
+rm -f /tmp/gccerr.$$ /tmp/lcferr.$$
 for f in "$DIR"/fail/*.c; do
   first=$(head -1 "$f")
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')

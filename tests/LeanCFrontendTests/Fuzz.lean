@@ -8,6 +8,8 @@ import LeanCFrontend
 # Robustness fuzzing of the lexer and parser
 
 `lake exe fuzz [--seed N] [--count N] [--time-limit MS] FILE...`
+`lake exe fuzz --time-limit MS --check-deadline` (self-test: a case that
+never finishes must fail at the deadline)
 
 Two sources of inputs:
 
@@ -17,9 +19,12 @@ Two sources of inputs:
 * **token-level mutation** of each preprocessed `FILE`: random deletions,
   duplications and swaps of tokens.
 
-For every input the lexer and parser must finish within the time limit,
-every diagnostic must carry a valid source location, and an input that
-parses without diagnostics must pass the parser-level round trip. Run with
+For every input the lexer and parser, and the round trip of a clean parse,
+must finish within the time limit, which is enforced: each case runs on its
+own thread, and a case still running at the deadline fails the run at once
+(the process exits, ending the thread). Every diagnostic must carry a valid
+source location, and an input that parses without diagnostics must pass the
+parser-level round trip. Run with
 `LEAN_ABORT_ON_PANIC=1` so that a panic is a crash.
 -/
 
@@ -132,17 +137,10 @@ def mutate (ts : Array Token) : G (Array Token) := do
       ts := (ts.set! i b).set! j a
   return ts
 
-/-- Check one input; returns a failure message, or whether it parsed
-cleanly. -/
-def checkInput (d : Dialect) (label text : String) (limitMs : Nat) :
-    IO (Except String Bool) := do
-  let t0 ← IO.monoMsNow
+/-- The checks on one input, without the deadline; returns a failure
+message, or whether it parsed cleanly. -/
+def checkInputBody (d : Dialect) (label text : String) : IO (Except String Bool) := do
   let (tu, ds) := parseText d label text
-  -- Force the result before measuring.
-  let n := tu.decls.size + ds.size
-  let t1 ← IO.monoMsNow
-  if t1 - t0 > limitMs then
-    return .error s!"{label}: took {t1 - t0} ms (limit {limitMs} ms, {n} items)"
   for diag in ds do
     match diag.range with
     | none => return .error s!"{label}: diagnostic without a location: {diag.render}"
@@ -154,7 +152,51 @@ def checkInput (d : Dialect) (label text : String) (limitMs : Nat) :
       return .error s!"{label}: round trip failed: {msg}"
   return .ok ds.isEmpty
 
+/-- Run `body` with a deadline of `limitMs`. A case still running at the
+deadline cannot be interrupted (it is pure code), so the run fails at once:
+the failure is reported and the process exits with status 1. -/
+def withDeadline (label : String) (limitMs : Nat) (body : IO (Except String Bool)) :
+    IO (Except String Bool) := do
+  let t0 ← IO.monoMsNow
+  let work ← IO.asTask body (prio := .dedicated)
+  let timer ← IO.asTask (IO.sleep limitMs.toUInt32) (prio := .dedicated)
+  let r ← IO.waitAny [work.map some, timer.map fun _ => none]
+  match r with
+  | some (.ok v) =>
+    let t1 ← IO.monoMsNow
+    if t1 - t0 > limitMs then
+      return .error s!"{label}: took {t1 - t0} ms (limit {limitMs} ms)"
+    return v
+  | some (.error e) => return .error s!"{label}: exception: {e}"
+  | none =>
+    -- The work may have finished in the same instant.
+    if ← IO.hasFinished work then
+      if let .ok v ← IO.wait work then return v
+    IO.eprintln s!"FAIL {label}: still running at the deadline ({limitMs} ms); stopping"
+    IO.Process.exit 1
+
+/-- Check one input within the deadline; returns a failure message, or
+whether it parsed cleanly. -/
+def checkInput (d : Dialect) (label text : String) (limitMs : Nat) :
+    IO (Except String Bool) :=
+  withDeadline label limitMs (checkInputBody d label text)
+
+/-- A case that never finishes, for the deadline self-test. -/
+partial def spin (n : Nat) : IO Nat := do
+  if n == 0 then return 0  -- never: `n` only grows
+  spin (n + 1)
+
 def main (args : List String) : IO UInt32 := do
+  if args.contains "--check-deadline" then
+    let rec limitOf : List String → Nat
+      | "--time-limit" :: v :: _ => v.toNat!
+      | _ :: rest => limitOf rest
+      | [] => 1000
+    let _ ← withDeadline "deadline-self-test" (limitOf args) do
+      let _ ← spin 1
+      return .ok true
+    IO.eprintln "FAIL deadline-self-test: a nonterminating case finished"
+    return 1
   let rec parseOpts : List String → Nat × Nat × Nat × List String → Nat × Nat × Nat × List String
     | "--seed" :: v :: rest, (_, c, l, fs) => parseOpts rest (v.toNat!, c, l, fs)
     | "--count" :: v :: rest, (s, _, l, fs) => parseOpts rest (s, v.toNat!, l, fs)

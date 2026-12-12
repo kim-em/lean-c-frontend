@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The fixed adversarial set (PLAN.md, Testing 7). Each input runs through the
 # whole pipeline (external preprocessor, lexer, parser) with a time limit.
-# Requirements: no crash (exit 0 or 1), the expected outcome, and a valid
-# `file:line:col` location on every diagnostic.
+# Requirements: no crash (exit 0 or 1), the expected outcome (exit 0, or
+# exit 1 with the expected diagnostic), and a valid `file:line:col` location
+# on every diagnostic.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -24,8 +25,8 @@ check() {
     echo "FAIL $name: exit $code (crash or timeout after $((t1-t0))s)"; ok=0
   elif [ "$expect" = ok ] && [ $code -ne 0 ]; then
     echo "FAIL $name: expected success"; head -3 "$WORK/err"; ok=0
-  elif [ "$expect" != ok ] && ! grep -qF "[$expect]" "$WORK/err"; then
-    echo "FAIL $name: expected [$expect]"; head -3 "$WORK/err"; ok=0
+  elif [ "$expect" != ok ] && { [ $code -ne 1 ] || ! grep -qF "[$expect]" "$WORK/err"; }; then
+    echo "FAIL $name: expected [$expect] and exit 1, got exit $code"; head -3 "$WORK/err"; ok=0
   fi
   if grep -vqE '^[^:]+:[1-9][0-9]*:[1-9][0-9]*: (error|warning|note): ' "$WORK/err"; then
     echo "FAIL $name: diagnostic without a valid location:"; grep -vE '^[^:]+:[1-9][0-9]*:[1-9][0-9]*: ' "$WORK/err" | head -3; ok=0
@@ -45,6 +46,42 @@ check "binary-chain-100000" "$WORK/sum.c" parse.too-deeply-nested
 # Nesting within the limit still works.
 { printf 'int x = '; rep '(' 200; printf '1'; rep ')' 200; printf ';\n'; } > "$WORK/parens200.c"
 check "parens-200" "$WORK/parens200.c" ok
+# Every recursion on depth the input controls is bounded: 1,100 levels
+# (just past the limit) of each recursive construct.
+D=1100
+{ printf 'int f(int); int x = '; rep 'f(' $D; printf '1'; rep ')' $D; printf ';\n'; } > "$WORK/calls.c"
+check "nested-calls-$D" "$WORK/calls.c" parse.too-deeply-nested
+{ printf 'int a[1]; int x = '; rep 'a[' $D; printf '0'; rep ']' $D; printf ';\n'; } > "$WORK/subscripts.c"
+check "nested-subscripts-$D" "$WORK/subscripts.c" parse.too-deeply-nested
+{ printf 'int x = '; rep '_Generic(' $D; printf '1'; rep ', default: 1)' $D; printf ';\n'; } > "$WORK/generic.c"
+check "nested-generic-$D" "$WORK/generic.c" parse.too-deeply-nested
+{ rep '__typeof__(' $D; printf 'int'; rep ')' $D; printf ' x;\n'; } > "$WORK/typeof.c"
+check "nested-typeof-$D" "$WORK/typeof.c" parse.too-deeply-nested
+{ printf 'int x; '; rep '__typeof__(' $D; printf 'x'; rep ')' $D; printf ' y;\n'; } > "$WORK/typeof-expr.c"
+check "nested-typeof-expr-$D" "$WORK/typeof-expr.c" parse.too-deeply-nested
+{ rep '_Atomic(' $D; printf 'int'; rep ')' $D; printf ' x;\n'; } > "$WORK/atomic.c"
+check "nested-atomic-$D" "$WORK/atomic.c" parse.too-deeply-nested
+{ rep 'struct { ' $D; printf 'int a;'; rep ' } m;' $D; printf '\n'; } > "$WORK/structs.c"
+check "nested-structs-$D" "$WORK/structs.c" parse.too-deeply-nested
+{ printf 'int x = '; rep '{' $D; printf '1'; rep '}' $D; printf ';\n'; } > "$WORK/braces.c"
+check "nested-initializer-braces-$D" "$WORK/braces.c" parse.too-deeply-nested
+{ printf 'int x = '; rep '(int){' $D; printf '1'; rep '}' $D; printf ';\n'; } > "$WORK/compound-literals.c"
+check "nested-compound-literals-$D" "$WORK/compound-literals.c" parse.too-deeply-nested
+{ printf 'int x = sizeof('; rep '(int(*)' $D; printf ')0);\n'; } > "$WORK/casts.c"
+check "nested-casts-$D" "$WORK/casts.c" parse.too-deeply-nested
+{ printf 'int x = '; rep '({' $D; printf '1;'; rep '});' $((D-1)); printf '});\n'; } > "$WORK/stmt-exprs.c"
+check "nested-statement-expressions-$D" "$WORK/stmt-exprs.c" parse.too-deeply-nested
+{ printf 'int x __attribute__((aligned('; rep 'sizeof(int __attribute__((aligned(' $D; printf '1'; rep '))))' $D; printf ')));\n'; } > "$WORK/attrs.c"
+check "nested-attribute-arguments-$D" "$WORK/attrs.c" parse.too-deeply-nested
+{ printf 'void f(void) { '; rep 'if (1) ' $D; printf ';}\n'; } > "$WORK/ifs.c"
+check "nested-statements-$D" "$WORK/ifs.c" parse.too-deeply-nested
+{ printf 'void f(void) { '; rep 'L: ' $D; printf ';}\n'; } > "$WORK/labels.c"
+check "nested-labels-$D" "$WORK/labels.c" parse.too-deeply-nested
+{ printf 'void f('; rep 'void (*)(' $D; printf 'void'; rep ')' $D; printf ');\n'; } > "$WORK/params.c"
+check "nested-parameter-declarators-$D" "$WORK/params.c" parse.too-deeply-nested
+# Long flat repetitions are iterated, not recursed.
+{ rep '__extension__ ' 100000; printf 'int x;\n'; } > "$WORK/extension.c"
+check "extension-100000" "$WORK/extension.c" ok
 # A 1 MB string literal.
 { printf 'const char *s = "'; rep 'abcdefgh' 131072; printf '";\n'; } > "$WORK/string.c"
 check "string-1MB" "$WORK/string.c" ok

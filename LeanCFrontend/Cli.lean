@@ -66,6 +66,10 @@ options:
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
   --emit=parse            the syntax tree, printed as C (debugging aid)
+  --emit=parse-roundtrip  check the parser-level round trip (testing aid)
+                          The parse emits check syntax only: rules applied
+                          during elaboration, such as the rejection of
+                          inline asm statements, are not checked.
   -o FILE                 write the output to FILE
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -230,7 +234,7 @@ def main (args : List String) : IO UInt32 := do
   match r.tu, hasError with
   | some tu, false =>
     match cfg.emit with
-    | .parse => writeOutput cfg (Syntax.Print.translationUnit tu); return 0
+    | .parse => writeOutput cfg (Syntax.Print.translationUnit tu (guardGnu := !cfg.opts.dialect.gnu)); return 0
     | .parseRoundTrip =>
       match Syntax.checkRoundTrip cfg.opts.dialect tu with
       | none =>

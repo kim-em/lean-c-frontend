@@ -17,7 +17,7 @@ namespace LeanCFrontend.Syntax
 /-- Check the round trip on a parsed tree. Returns `none` on success, or a
 description of the first difference. -/
 def checkRoundTrip (d : Dialect) (tu : TranslationUnit) : Option String :=
-  let text1 := Print.translationUnit tu
+  let text1 := Print.translationUnit tu (guardGnu := !d.gnu)
   let (tu2, ds) := parseText d "<round-trip>" text1
   if !ds.isEmpty then
     some s!"the printed tree does not re-parse: {ds[0]!.render}"
@@ -28,7 +28,7 @@ def checkRoundTrip (d : Dialect) (tu : TranslationUnit) : Option String :=
     | some i =>
       some s!"external declaration {i} differs after the round trip:\n  {Print.externalDecl tu.decls[i]!}\n  {Print.externalDecl tu2.decls[i]!}"
     | none =>
-      let text2 := Print.translationUnit tu2
+      let text2 := Print.translationUnit tu2 (guardGnu := !d.gnu)
       if text1 != text2 then some "printing is not idempotent" else none
 
 end LeanCFrontend.Syntax

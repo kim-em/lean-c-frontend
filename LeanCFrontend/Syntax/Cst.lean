@@ -170,6 +170,10 @@ inductive StructSpec where
 inductive StructMember where
   | field (loc : Loc) (specs : Array DeclSpec) (decls : Array StructDeclarator)
   | staticAssert (loc : Loc) (cond : Expr) (msg : Option StrLit)
+  /-- A `#pragma` line between member declarations, as GCC accepts (for
+  example `#pragma GCC diagnostic push`, or `#pragma pack`, which the
+  elaborator must not ignore). -/
+  | pragma (loc : Loc) (text : String)
 
 /-- A member declarator: optional declarator, optional bit-field width. -/
 inductive StructDeclarator where
@@ -247,6 +251,9 @@ inductive BlockItem where
   | stmt (s : Stmt)
 
 inductive Stmt where
+  /-- A labeled statement. `attrs` holds the label's attributes: C23
+  `[[...]]` attributes, written before the label, then GNU attributes,
+  written after the colon. -/
   | labeled (loc : Loc) (label : String) (attrs : Array Attribute) (s : Stmt)
   | case (loc : Loc) (e : Expr) (s : Stmt)
   /-- GNU `case lo ... hi:` -/

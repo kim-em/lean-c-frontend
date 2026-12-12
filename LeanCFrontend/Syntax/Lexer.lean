@@ -89,6 +89,10 @@ private def hexVal (b : UInt8) : Nat :=
   if isDigit b then (b - 48).toNat
   else if b ≥ 97 then (b - 97 + 10).toNat
   else (b - 65 + 10).toNat
+/-- An ASCII hexadecimal digit. The test is on the character itself, so a
+non-ASCII character never passes for a digit through truncation. -/
+private def isHexChar (c : Char) : Bool :=
+  c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
 private def isHSpace (b : UInt8) : Bool := b == 32 || b == 9 || b == 11 || b == 12 || b == 13
 
 /-- Decode one UTF-8 character at `i`; returns the code point and its
@@ -177,9 +181,9 @@ def parsePPNumber (d : Dialect) (s : String) : Except (String × String) TokKind
   match cs with
   | '0' :: x :: rest =>
     if x == 'x' || x == 'X' then
-      let (d1, r1) := digitsWhile (fun c => isHexDigit c.toNat.toUInt8) rest
+      let (d1, r1) := digitsWhile isHexChar rest
       let (d2, r2, hasPoint) := match r1 with
-        | '.' :: r => let (a, b) := digitsWhile (fun c => isHexDigit c.toNat.toUInt8) r; (a, b, true)
+        | '.' :: r => let (a, b) := digitsWhile isHexChar r; (a, b, true)
         | _ => ([], r1, false)
       match r2 with
       | p :: r3 =>
@@ -268,11 +272,49 @@ where
           else if suf.toLower.startsWith "wb" || suf.toLower.startsWith "uwb" then
             throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
           else throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
-      if d1.length > 1 && d1.head? == some '0' then
+      -- A leading `0` makes an octal constant, including a lone `0`
+      -- (C11 6.4.4.1: `octal-constant: 0 | octal-constant octal-digit`).
+      if d1.head? == some '0' then
         if d1.any (fun c => c == '8' || c == '9') then
           throw ("lex.bad-number", s!"invalid digit in octal constant '{s}'")
         mkInt .octal (d1.foldl (fun acc c => acc * 8 + (c.toNat - 48)) 0)
       else mkInt .decimal (natOf 10 d1)
+
+/-- Whether every digit separator `'` in the spelling `cs` of a
+preprocessing number sits between two digits of the digit sequence it
+occupies (C23 6.4.4.1, 6.4.4.2): hexadecimal digits in the mantissa of a
+hexadecimal constant, decimal digits elsewhere (binary digits are checked
+when the constant is evaluated). A separator in the prefix, next to the
+point, the exponent marker or its sign, or in a suffix is invalid. -/
+def digitSeparatorsValid (cs : List Char) : Bool :=
+  let (hex, binary, body) : Bool × Bool × List Char := match cs with
+    | '0' :: x :: r =>
+      if x == 'x' || x == 'X' then (true, false, r)
+      else if x == 'b' || x == 'B' then (false, true, r)
+      else (false, false, cs)
+    | _ => (false, false, cs)
+  let digit : Char → Bool := if hex then isHexChar else Char.isDigit
+  -- Separators in a run must have a digit of the run's class on each side.
+  let runOk (cls : Char → Bool) (run : List Char) : Bool :=
+    let a := run.toArray
+    (List.range a.size).all fun i =>
+      a[i]! != '\'' || (i > 0 && cls a[i-1]! && i + 1 < a.size && cls a[i+1]!)
+  let mantissa := body.takeWhile fun c => digit c || c == '.' || c == '\''
+  let rest := body.dropWhile fun c => digit c || c == '.' || c == '\''
+  let isExp (c : Char) : Bool :=
+    if hex then c == 'p' || c == 'P' else !binary && (c == 'e' || c == 'E')
+  let (exponent, suffix) : List Char × List Char := match rest with
+    | c :: r =>
+      if isExp c then
+        let r' := match r with
+          | '+' :: r'' | '-' :: r'' => r''
+          | _ => r
+        -- A separator directly after the marker or sign has no digit before it.
+        if r'.head? == some '\'' then (['\''], [])
+        else (r'.takeWhile fun c => c.isDigit || c == '\'', r'.dropWhile fun c => c.isDigit || c == '\'')
+      else ([], rest)
+    | [] => ([], [])
+  runOk digit mantissa && runOk Char.isDigit exponent && !suffix.contains '\''
 
 /-- The lexer's state. -/
 structure LexState where
@@ -334,6 +376,14 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
         while p < e && isDigit (get p) do
           num := num * 10 + (get p - 48).toNat
           p := p + 1
+        -- A marker needs its line number; a malformed one is reported and
+        -- leaves the presumed location unchanged.
+        if numStart == p || (p < e && !isHSpace (get p)) then
+          st := err st "lex.bad-line-marker" s!"malformed line marker '#{lineText}'"
+          i := if e < n then e + 1 else e
+          st := { st with line := st.line + 1, lineStart := i }
+          atLineStart := true
+          continue
         while p < e && isHSpace (get p) do p := p + 1
         let mut fname := st.file
         if p < e && get p == 34 then
@@ -362,8 +412,6 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
           fname := String.fromUTF8? out |>.getD fname
           p := q + 1
         let flags := (String.fromUTF8? (bs.extract p e) |>.getD "").splitOn " "
-        if numStart == p then
-          st := err st "lex.bad-line-marker" s!"malformed line marker '#{lineText}'"
         -- GCC emits `# 0 "file"` for its initial pseudo-lines; positions are
         -- clamped to line 1 below, so every location is valid.
         st := { st with file := fname, line := num, sysHeader := flags.contains "3" }
@@ -478,18 +526,19 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
     if isDigit b || (b == 46 && isDigit (get (i + 1))) then
       let mut j := i + 1
       let mut text : ByteArray := ByteArray.empty.push b
-      let mut badSep := false
+      let mut hasSep := false
       while j < n && (isIdCont (get j) || get j == 46 ||
           ((get j == 43 || get j == 45) &&
             (let p := get (j - 1); p == 101 || p == 69 || p == 112 || p == 80)) ||
           (get j == 39 && isIdCont (get (j + 1)))) do
         if get j == 39 then
-          -- A digit separator (C23 6.4.4.1).
-          if d.std != .c23 then badSep := true
-          if !(isHexDigit (get (j - 1)) && isHexDigit (get (j + 1))) then badSep := true
+          -- A digit separator (C23 6.4.4.1), validated below.
+          hasSep := true
         else text := text.push (get j)
         j := j + 1
       let s := String.fromUTF8? text |>.getD "0"
+      let raw := String.fromUTF8? (bs.extract i j) |>.getD ""
+      let badSep := hasSep && (d.std != .c23 || !digitSeparatorsValid raw.toList)
       if badSep then
         st := err st "lex.digit-separator" s!"invalid digit separator in '{s}' (C23 only, between digits)"
       else

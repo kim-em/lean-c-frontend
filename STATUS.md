@@ -17,7 +17,9 @@
 - `lean-cfront --emit=parse FILE` and `--emit=parse-roundtrip FILE`: the
   lexer and parser for C11/C17, the C23 subset and the GNU extensions, with
   source positions, the concrete syntax tree printer and the parser-level
-  round trip (milestone 2, apart from its integration gate).
+  round trip (milestone 2, apart from its integration gate). These emits
+  check syntax only: rules applied during elaboration, such as the
+  rejection of inline `asm` statements before milestone 13, are not.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 

@@ -17,7 +17,7 @@ int sep = 1'000'000;
 unsigned u8c = u8'x';
 constexpr int ce = 3;
 enum Small : unsigned char { S0, S1 };
-int f(int) { return 0; }
+int fnd(int) { return 0; }
 void vf(...);
 void g(int x) {
   switch (x) {
