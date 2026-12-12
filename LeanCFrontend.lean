@@ -11,6 +11,7 @@ import LeanCFrontend.Preprocess.Predefined
 import LeanCFrontend.Preprocess.Headers
 import LeanCFrontend.Preprocess.External
 import LeanCFrontend.Frontend
+import LeanCFrontend.Emit.C
 import LeanCFrontend.Cli
 import LeanCFrontend.Syntax.Lexer
 import LeanCFrontend.Syntax.Cst

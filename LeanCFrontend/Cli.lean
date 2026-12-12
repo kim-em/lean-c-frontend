@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Frontend
 import LeanCFrontend.Elab.Dump
 import LeanCFrontend.Check.Checker
+import LeanCFrontend.Emit.C
 import LeanCFrontend.Syntax.RoundTrip
 import LeanCFrontend.Util.Str
 
@@ -354,11 +355,10 @@ def main (args : List String) : IO UInt32 := do
     writeOutput cfg "{\"format\":\"lean-c-frontend/ast\",\"version\":0,\"items\":[]}\n"
     return 0
   | _ =>
-    if !empty then
-      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
-        "--emit=c is implemented in milestone 5; use --emit=summary"]
-      return 1
-    writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    if empty then
+      writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    else
+      writeOutput cfg (Emit.emitC cfg.opts.target cfg.opts.dialect p)
     return 0
 
 end LeanCFrontend.Cli
