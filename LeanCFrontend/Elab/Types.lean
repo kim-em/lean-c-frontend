@@ -818,8 +818,13 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     match t.ty with
     | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
     | _ => pure ()
-    if (← layoutOf? t.ty).isNone then
-      fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
+    match ← layoutOf? t.ty with
+    | none => fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
+    | some l =>
+      -- Only an over-aligned typedef can make the size not a multiple of
+      -- the alignment; GCC rejects arrays of it.
+      if l.size % l.align != 0 then
+        fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
     let len ← match size with
       | .none => pure ArrayLen.incomplete
       | .star => fail pos "unsupported.vla" "variable length arrays are not supported yet (milestone 10)"

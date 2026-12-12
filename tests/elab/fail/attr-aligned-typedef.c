@@ -1,2 +1,3 @@
 /* expect: unsupported.attribute */
-typedef int A __attribute__((aligned(16)));
+struct S { int a; };
+typedef struct S T __attribute__((aligned(16)));

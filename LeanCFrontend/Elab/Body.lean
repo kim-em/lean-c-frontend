@@ -832,8 +832,21 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
     if s.isInline || s.noreturn then
       error pos "decl.typedef-specifier" "function specifier in a typedef"
     if s.alignas.isSome then error pos "decl.typedef-alignas" "_Alignas in a typedef"
-    if a.aligned.isSome then
-      fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is not supported"
+    if let some al := a.aligned then
+      -- GCC raises the alignment of the typedef'd type without changing
+      -- its size. That is representable when the type is an anonymous
+      -- structure or union, which only this declaration can name (glibc's
+      -- `__pthread_unwind_buf_t`): the composite itself gets the alignment.
+      let ok ← match d.type.ty with
+        | .composite id =>
+          let c ← getComposite id
+          if c.tag.isNone && c.complete then
+            if al > c.align then setComposite id { c with align := al }
+            pure true
+          else pure false
+        | _ => pure false
+      if !ok then
+        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is supported only for an anonymous structure or union"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
       if !old.same d.type then
