@@ -830,8 +830,10 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List Nat) (init : Initi
 partial def elabStaticInit (t : QualType) (init : Initializer) : ElabM Ast.GlobalInit := do
   let tree ← elabInitializer t init
   let s ← get
-  match toStatic s t tree with
-  | .ok si =>
+  match (toStatic s t tree).run #[] with
+  | .ok (si, overflows) =>
+    for p in overflows do
+      warn p "const.overflow" "integer overflow in constant expression"
     let size := ((typeLayout s t.ty).map (·.size)).getD 0
     return { typed := si, flat := flatten s t size si }
   | .error (p, msg) => fail p "init.not-constant" msg

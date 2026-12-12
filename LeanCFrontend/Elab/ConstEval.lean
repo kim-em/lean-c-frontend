@@ -128,7 +128,12 @@ partial def evalIntConst (s : State) (e : Expr) : CEval Int := do
       normArith kind (Int.tmod a b)
     | .shl | .shr =>
       if b < 0 || b ≥ w then notC "a shift count that is negative or not less than the width"
-      if op == ArithOp.shl then normArith kind (a * 2 ^ b.toNat)
+      if op == ArithOp.shl then
+        -- Shifting a negative value left is undefined (C11 6.5.7p4); like
+        -- an overflow, GCC folds it and does not treat the expression as an
+        -- integer constant expression.
+        if a < 0 && kind matches .signed _ then set true
+        normArith kind (a * 2 ^ b.toNat)
       else return Int.fdiv a (2 ^ b.toNat : Nat)
     | .bitAnd => return bitwise kind w (· &&& ·) a b
     | .bitOr => return bitwise kind w (· ||| ·) a b

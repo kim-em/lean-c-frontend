@@ -807,7 +807,13 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         let s ← get
         match (evalIntConst s x).run false with
         | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
-        | .ok (v, _) =>
+        | .ok (_, true) =>
+          -- GCC does not treat a size whose evaluation overflows as an
+          -- integer constant expression: the array is variably modified,
+          -- an error at file scope.
+          fail pos "decl.array-size-overflow"
+            "integer overflow in the array size, so it is not an integer constant expression"
+        | .ok (v, false) =>
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← isGnu) then
             error pos "decl.array-size-zero" "zero-size array"

@@ -57,6 +57,10 @@ expect elab-error 1 "[decl.array-size-negative]" - -- bad.c
 # Jumps past an initialisation are warnings (PLAN.md, Diagnostics), exactly
 # for the forward jumps into the object's scope.
 cp "$ROOT/tests/cli/jumps.c" jumps.c
+cp "$ROOT/tests/cli/overflow.c" overflow.c
+expect overflow-init 0 "overflow.c:3:20: warning: integer overflow in constant expression [const.overflow]" "int4 2147483648" -- --emit=summary overflow.c
+expect overflow-shift 0 "overflow.c:4:12: warning: integer overflow" - -- overflow.c
+expect overflow-case 0 "overflow.c:5:36: warning: integer overflow" - -- overflow.c
 expect jump-goto 0 "jumps.c:4:3: warning: jump to label 'L' skips the initialization of 'a' [stmt.jump-past-init]" - -- jumps.c
 expect jump-block 0 "jumps.c:13:3: warning: jump to label 'M' skips the initialization of 'c'" - -- jumps.c
 expect jump-switch 0 "jumps.c:9:3: warning: switch jumps into the scope of 'b'" - -- jumps.c
