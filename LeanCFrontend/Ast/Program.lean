@@ -67,6 +67,51 @@ structure SymbolAttrs where
   used : Bool := false
   deriving DecidableEq, Repr, Inhabited, BEq
 
+/-- A typed, designator-free initialiser of an object with static or thread
+storage duration. It follows the object's type. -/
+inductive StaticInit where
+  /-- A scalar: an arithmetic constant expression, or an address constant
+  (`&x`, `&a[3]`, `&s.f`, a function designator, a string literal, plus
+  or minus an integer constant), converted to the object's type. -/
+  | scalar (e : Expr)
+  /-- An array: one initialiser per element, every element present. -/
+  | array (elems : Array StaticInit)
+  /-- A character array initialised from a string literal: its code units,
+  the remaining elements being zero (C11 6.7.9p14). -/
+  | string (units : Array Nat)
+  /-- A structure: one initialiser per member of the composite, in member
+  order; unnamed bit-fields get `zero`. -/
+  | struct (members : Array StaticInit)
+  /-- A union: the member initialised, by index, and its initialiser. -/
+  | union (index : Nat) (init : StaticInit)
+  /-- Zero initialisation of the whole subobject (C11 6.7.9p10). -/
+  | zero
+  deriving Repr, Inhabited, BEq
+
+/-- One item of a flattened static initialiser. Items are laid out
+consecutively from offset 0, and together cover the object exactly,
+padding included. -/
+inductive DataItem where
+  /-- A run of zero bytes. Consecutive runs are always merged. -/
+  | zeros (n : Nat)
+  /-- An integer of `width` bytes (1, 2, 4 or 8), little-endian; `value` is
+  below `2 ^ (8 * width)`. -/
+  | int (width : Nat) (value : Nat)
+  /-- A binary32 bit pattern. -/
+  | float32 (bits : Nat)
+  /-- A binary64 bit pattern. -/
+  | float64 (bits : Nat)
+  /-- The address of `symbol` plus `offset` bytes, as an 8-byte pointer. -/
+  | addr (symbol : String) (offset : Int)
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- The initialiser of a defined object, in both forms; the checker
+verifies that they agree. -/
+structure GlobalInit where
+  typed : StaticInit
+  flat : Array DataItem
+  deriving Repr, Inhabited, BEq
+
 /-- An object with static or thread storage duration. -/
 structure GlobalVar where
   /-- The C identifier, or a fresh name for lifted objects. -/
@@ -81,7 +126,35 @@ structure GlobalVar where
   /-- Alignment in bytes. -/
   align : Nat
   attrs : SymbolAttrs := {}
+  /-- The initialiser, for a definition (`status = .definition`); a
+  tentative definition is zero-initialised and has none. -/
+  init : Option GlobalInit := none
+  /-- Whether the object is read-only (its type is `const`-qualified and
+  has no mutable member), so it can be placed in a read-only section. -/
+  readOnly : Bool := false
   loc : SrcPos
+  deriving Repr, Inhabited, BEq
+
+/-- A parameter of a function definition. -/
+structure Param where
+  /-- The parameter as an object of the body, with its declared type. -/
+  var : LocalVar
+  /-- The type the caller passes. It is the declared type, except for a
+  K&R definition, where it is the promoted type (C11 6.5.2.2p6); the value
+  is converted, as if by assignment, to the declared type at entry. -/
+  incoming : QualType
+  deriving Repr, Inhabited, BEq
+
+/-- The body of a function definition. -/
+structure FunctionBody where
+  params : Array Param
+  /-- Every other automatic object of the function, with a unique name:
+  block-scope objects and block-scope compound literals. -/
+  locals : Array LocalVar
+  /-- Whether the definition is K&R style (an identifier list). -/
+  knr : Bool := false
+  /-- The body, a `block` statement. -/
+  body : Stmt
   deriving Repr, Inhabited, BEq
 
 /-- A function declared or defined in the translation unit. -/
@@ -97,6 +170,8 @@ structure FunctionDecl where
   alwaysInline : Bool := false
   noinline : Bool := false
   attrs : SymbolAttrs := {}
+  /-- The body, when this translation unit defines the function. -/
+  body : Option FunctionBody := none
   loc : SrcPos
   deriving Repr, Inhabited, BEq
 
