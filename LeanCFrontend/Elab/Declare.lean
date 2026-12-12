@@ -109,6 +109,44 @@ def renameSymbol (name : String) (pos : SrcPos) (o : SymOwner) (old new : String
       fail pos "decl.asm-label" s!"the assembler name '{new}' of '{name}' is already in use"
   modify fun st => { st with symbols := (st.symbols.erase old).insert new o }
 
+/-- A later declaration of `name` whose assembler label `l` renames the
+unlabelled entity `b` it redeclares, when `l` is already the symbol of
+another entity of the same kind and a compatible type: the declaration
+declares that entity instead, and `name` is linked to it (as in GCC, where
+both declarations then denote the one symbol). glibc's `<stdlib.h>` in C23
+declares `strtoq` and then `strtoll` with the label `__isoc23_strtoll`.
+`compatible` decides whether the declaration's type is compatible with the
+entity's. The earlier entity, if not defined, stays in the program under
+its old symbol (references made before the renaming still use it).
+Returns the entity the declaration declares. -/
+def redirectByLabel (name : String) (b : OrdBinding) (asmLabel : Option String)
+    (compatible : State → OrdBinding → Bool) : ElabM OrdBinding := do
+  let st ← get
+  let some l := asmLabel | return b
+  let cand : Option OrdBinding := match b, st.symbols[l]? with
+    | .function idx, some (.function j) =>
+      match st.functions[idx]? with
+      | some f =>
+        if j != idx && f.symbol == f.name && f.symbol != l && !st.aliases.contains idx &&
+            !st.aliases.contains j && !((st.funAux[idx]?.map (·.2.1)).getD false) then
+          some (.function j)
+        else none
+      | none => none
+    | .global idx, some (.global j) =>
+      match st.globals[idx]?, st.globals[j]? with
+      | some g, some g' =>
+        if j != idx && g.symbol == g.name && g.symbol != l && g.status != .definition &&
+            g'.linkage != .none then some (.global j) else none
+      | _, _ => none
+    | _, _ => none
+  match cand with
+  | some b' =>
+    if compatible st b' then
+      modify fun st => { st with linked := st.linked.insert name b' }
+      return b'
+    return b
+  | none => return b
+
 /-- Record `name` as having linkage to `b`, for a declaration found
 through its symbol. -/
 def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
@@ -181,7 +219,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     error pos "decl.function-storage" s!"invalid storage class for function '{name}'"
   let byName ← priorLinked name
   let prior ← match byName with
-    | some b => pure (some b)
+    | some b => some <$> redirectByLabel name b asmLabel fun st b' => match b' with
+        | .function j => (st.functions[j]?.map fun g => compatibleFun st g.type ft).getD false
+        | _ => false
     | none => priorBySymbol name pos (asmLabel.getD name)
   let st ← get
   let noreturn := s.noreturn || a.noreturn
@@ -301,7 +341,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos
   let prior ← match ← priorLinked name with
-    | some b => pure (some b)
+    | some b => some <$> redirectByLabel name b asmLabel fun st b' => match b' with
+        | .global j => (st.globals[j]?.map fun g => compatibleQual st g.type t).getD false
+        | _ => false
     | none => priorBySymbol name pos (asmLabel.getD name)
   let st ← get
   match prior with
