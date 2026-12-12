@@ -130,14 +130,115 @@ instance (priority := high) instDecidableEqEraseQ (a b : QualType) :
     Decidable (a.erase = b.erase) :=
   decidable_of_iff _ (eqEraseQ_iff a b)
 
+/-! ## Allocation-free forms of type queries
+
+`intKindOf` and `sizeOfTy` return an `Option`, which the compiled code
+allocates; the checker asks these at every member and constant, and on a
+large program each allocation lands on a cold part of the heap. The forms
+below answer the same questions without the `Option`. -/
+
+/-- `isCompleteObj` without building the size. -/
+def isCompleteObjC (t : Target) (p : Program) : CType → Bool
+  | .void | .function _ => false
+  | .int _ | .float _ | .pointer _ | .nullptr => true
+  | .enum id =>
+    match p.enums[id]? with
+    | some e => e.complete
+    | none => false
+  | .array (.mk e _ _) (.fixed _) => isCompleteObjC t p e
+  | .array _ .incomplete => false
+  | .composite id =>
+    match p.composites[id]? with
+    | some c => c.complete
+    | none => false
+
+theorem isCompleteObj_eq_C (t : Target) (p : Program) :
+    ∀ ty, isCompleteObj t p ty = isCompleteObjC t p ty
+  | .array (.mk e _ _) (.fixed _) => by
+    rw [isCompleteObjC, ← isCompleteObj_eq_C t p e]
+    simp only [isCompleteObj, sizeOfTy, Option.isSome_map]
+  | .array _ .incomplete => by simp [isCompleteObj, sizeOfTy, isCompleteObjC]
+  | .enum id => by
+    simp only [isCompleteObj, sizeOfTy, isCompleteObjC]
+    cases p.enums[id]? <;> simp; split <;> simp_all
+  | .composite id => by
+    simp only [isCompleteObj, sizeOfTy, isCompleteObjC]
+    cases p.composites[id]? <;> simp; split <;> simp_all
+  | .void | .function _ | .int _ | .float _ | .pointer _ | .nullptr => by
+    simp [isCompleteObj, sizeOfTy, isCompleteObjC]
+
+@[csimp] theorem isCompleteObj_eq_isCompleteObjC : @isCompleteObj = @isCompleteObjC := by
+  funext t p ty; exact isCompleteObj_eq_C t p ty
+
+/-- `IntConstOK`'s condition on the type, without `intKindOf`. -/
+def intConstB (t : Target) (p : Program) (v : Int) : CType → Bool
+  | .nullptr => decide (v = 0)
+  | .int k => decide (Representable t k v)
+  | .enum id =>
+    match p.enums[id]? with
+    | some e => decide (Representable t e.compatible v)
+    | none => false
+  | _ => false
+
+theorem intConstOK_iff {Γ : Env} {v : Int} {T : QualType} {cat : ValueCat} :
+    IntConstOK Γ v T cat ↔ cat = .rvalue ∧ intConstB Γ.target Γ.prog v T.ty = true := by
+  unfold IntConstOK
+  rcases T with ⟨ty, q, w⟩
+  simp only [QualType.ty]
+  cases ty <;> simp [intConstB, intKindOf]
+  case enum id => cases Γ.prog.enums[id]? <;> simp
+
+/-- The bit-field part of `MemberWF`, for the member's integer kind. -/
+def bitFieldWFB (t : Target) (C : Composite) (m : Member) (bf : BitFieldLayout)
+    (k : IntKind) : Bool :=
+  decide (bf.width ≤ (if k = .bool then 1 else t.intWidth k) ∧ bf.signed = t.isSigned k ∧
+    bf.bitPos + bf.width ≤ 8 * bf.unitSize ∧ bf.unitOffset + bf.unitSize ≤ C.size ∧
+    (bf.width > 0 → m.offset = bf.unitOffset + bf.bitPos / 8))
+
+/-- Decide `MemberWF` without allocating for the common member types. -/
+def memberWFB (t : Target) (p : Program) (C : Composite) (m : Member) : Bool :=
+  tyOK p m.type.ty && (!C.isUnion || m.offset == 0) &&
+  match m.bitField with
+  | none =>
+    match m.type.ty with
+    | .int k => decide (m.offset + (t.intLayout k).size ≤ C.size)
+    | .pointer _ => decide (m.offset + t.pointer.size ≤ C.size)
+    | ty =>
+      match sizeOfTy t p ty with
+      | some s => decide (m.offset + s ≤ C.size)
+      | none => C.hasFlexibleArray && decide (m.offset ≤ C.size) &&
+        match ty with
+        | .array e .incomplete => isCompleteObj t p e.ty
+        | _ => false
+  | some bf =>
+    match m.type.ty with
+    | .int k => bitFieldWFB t C m bf k
+    | .enum id =>
+      match p.enums[id]? with
+      | some e => bitFieldWFB t C m bf e.compatible
+      | none => false
+    | _ => false
+
+theorem memberWFB_iff {t : Target} {p : Program} {C : Composite} {m : Member} :
+    memberWFB t p C m = true ↔ MemberWF t p C m := by
+  rcases m with ⟨n, ⟨ty, q, w⟩, off, bf⟩
+  unfold memberWFB MemberWF
+  simp only [QualType.ty]
+  cases hu : C.isUnion <;> cases bf <;> cases ty <;>
+    simp [sizeOfTy, intKindOf, bitFieldWFB, and_assoc, Nat.pos_iff_ne_zero, Decidable.imp_iff_not_or]
+  all_goals (repeat' split) <;> simp_all [sizeOfTy, and_assoc]
+
+instance (priority := high) instDecidableMemberWFC {t : Target} {p : Program} {C : Composite}
+    {m : Member} : Decidable (MemberWF t p C m) :=
+  decidable_of_iff _ memberWFB_iff
+
 /-! ## Decidability of the local conditions -/
 
 section
 variable {Γ : Env}
 
 instance : Decidable (Common Γ T cat) := by unfold Common; infer_instance
-instance : Decidable (IntConstOK Γ v T cat) := by
-  unfold IntConstOK; repeat' (first | infer_instance | split)
+instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_iff.symm
 instance : Decidable (FloatConstOK bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvPairOK Γ k s d) := by
@@ -250,31 +351,23 @@ def constTyB (T : Array Bool) : QualType → Bool
 def constStep (p : Program) (T : Array Bool) : Array Bool :=
   p.composites.map fun C => C.members.any fun m => constTyB T m.type
 
-/-- Iterate `constStep` from `T` until nothing changes, at most `k` times.
-From all `false`, the table only grows, so the nesting depth of composites
-bounds the number of rounds. -/
-def constIter (p : Program) : Nat → Array Bool → Array Bool
-  | 0, T => T
+/-- Iterate `constStep` from `T` until nothing changes, at most `k` times;
+the fixed point if one is reached. From all `false`, the table only grows,
+so the nesting depth of composites bounds the number of rounds. -/
+def constFix (p : Program) : Nat → Array Bool → Option (Array Bool)
+  | 0, _ => none
   | k + 1, T =>
     let T' := constStep p T
-    if T' == T then T else constIter p k T'
-
-/-- Whether `T` marks every composite with a member with a `const` part
-(sound: `stableB_sound`). -/
-def stableB (p : Program) (T : Array Bool) : Bool :=
-  (List.range p.composites.size).all fun c =>
-    match p.composites[c]? with
-    | some C => !(C.members.toList.any fun m => constTyB T m.type) || T[c]? == some true
-    | none => true
+    if T' == T then some T else constFix p k T'
 
 /-- For each composite, whether some part of it is `const`: the least fixed
-point of `constStep`, checked by `stableB`; if the check fails, every
+point of `constStep` (a fixed point marks every composite with a member
+with a `const` part: `constTable_stable`); if none is reached, every
 composite (which only makes the checker stricter). Linear in the size of
 the composite table times its nesting depth. -/
 def constTable (p : Program) : Array Bool :=
   let n := p.composites.size
-  let T := constIter p (n + 1) (Array.replicate n false)
-  if stableB p T then T else Array.replicate n true
+  (constFix p (n + 1) (Array.replicate n false)).getD (Array.replicate n true)
 
 mutual
 /-- Decide `Compatible` (sound: `compatB_sound`). -/

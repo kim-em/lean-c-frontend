@@ -180,22 +180,28 @@ theorem not_constWithin {p : Program} {T : Array Bool} (hT : ConstStable p T) {q
     (h : constTyB T q = false) : ¬ ConstWithin p q := fun hc => by
   rw [constTyB_of hT hc] at h; simp at h
 
-theorem stableB_sound {p : Program} {T : Array Bool} (h : stableB p T = true) : ConstStable p T := by
+theorem constFix_fixed {p : Program} :
+    ∀ {k : Nat} {T T' : Array Bool}, constFix p k T = some T' → constStep p T' = T'
+  | 0, _, _, h => by simp [constFix] at h
+  | k + 1, T, T', h => by
+    simp only [constFix] at h
+    split at h
+    next he => cases h; exact beq_iff_eq.1 he
+    next => exact constFix_fixed h
+
+theorem stable_of_fixed {p : Program} {T : Array Bool} (h : constStep p T = T) :
+    ConstStable p T := by
   intro c C hC hany
-  have hc : c < p.composites.size := by
-    rcases Nat.lt_or_ge c p.composites.size with h | h
-    · exact h
-    · simp [Array.getElem?_eq_none h] at hC
-  simp only [stableB, List.all_eq_true, List.mem_range] at h
-  have := h c hc
-  simp only [hC, hany, Bool.not_true, Bool.false_or, beq_iff_eq] at this
-  exact this
+  rw [← h]
+  simp only [constStep, Array.getElem?_map, hC, Option.map_some]
+  rw [← Array.any_toList]
+  simp [hany]
 
 theorem constTable_stable (p : Program) : ConstStable p (constTable p) := by
   simp only [constTable]
-  split
-  next h => exact stableB_sound h
-  next =>
+  cases hf : constFix p (p.composites.size + 1) (Array.replicate p.composites.size false) with
+  | some T => exact stable_of_fixed (constFix_fixed hf)
+  | none =>
     intro c C hC _
     have hc : c < p.composites.size := by
       rcases Nat.lt_or_ge c p.composites.size with h | h
