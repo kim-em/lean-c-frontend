@@ -64,7 +64,17 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     for (n, v) in e.enumerators do out := out ++ s!"  {n} = {v}\n"
   for g in p.globals do
     out := out ++ s!"object {g.name}: {ty g.type}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
-      (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++ "\n"
+      (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
+      (if g.readOnly then ", read-only" else "") ++ "\n"
+    if let some gi := g.init then
+      out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
+        | .zeros n => s!" zeros {n}"
+        | .int w v => s!" int{w} {v}"
+        | .float32 b => s!" f32 0x{String.ofList (Nat.toDigits 16 b)}"
+        | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b)}"
+        | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}") ++ "\n"
+  for st in p.strings do
+    out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}\n"
   for f in p.functions do
     out := out ++ s!"function {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
