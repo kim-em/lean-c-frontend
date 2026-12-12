@@ -50,7 +50,7 @@ def maxValC (t : Target) (k : IntKind) : Int :=
 
 theorem getD_table (f : Nat → Int) (n : Nat) (d : Int) (hd : d = f n) :
     ((Array.range 130).map f)[n]?.getD d = f n := by
-  by_cases h : n < 130 <;> simp [Array.getElem?_map, Array.getElem?_range, h, hd]
+  by_cases h : n < 130 <;> simp [h, hd]
 
 @[csimp] theorem minVal_eq_minValC : @minVal = @minValC := by
   funext t k
@@ -440,24 +440,101 @@ end
 
 end
 
-/-- Decide `InitAgrees` (sound: `initAgreesB_sound`). When the writes of both
-forms are in order after `runsAsc`, their contents are compared without
-sorting or building them; otherwise as `InitAgrees` states it. -/
+/-- The contents part of `InitAgrees`, as it states it. -/
+def initContentsSlow (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  match typedContents t p T.ty gi.typed with
+  | some c => decide (some c = flatContents gi.flat.toList)
+  | none => false
+
+/-! ## Arrays element by element
+
+An array's initialiser is compared element by element when it can be: the
+flattened items are cut into pieces of the element size (`takeChunk`,
+splitting runs of zeros), and each element's typed writes are compared with
+its piece's (`chunksAgree`). Only one element's writes are built at a time.
+(`chunkedOK_sound`.) -/
+
+/-- The first `n` bytes of a list of flattened items, and the rest; a run of
+zeros may be split, any other item must lie on one side. -/
+def takeChunk : Nat → List DataItem → Option (List DataItem × List DataItem)
+  | 0, F => some ([], F)
+  | _ + 1, [] => none
+  | n + 1, it :: rest =>
+    match it with
+    | .zeros k =>
+      if k ≤ n + 1 then (takeChunk (n + 1 - k) rest).map fun (c, r) => (.zeros k :: c, r)
+      else some ([.zeros (n + 1)], .zeros (k - (n + 1)) :: rest)
+    | _ =>
+      if itemSize it ≤ n + 1 then (takeChunk (n + 1 - itemSize it) rest).map fun (c, r) => (it :: c, r)
+      else none
+
+/-- Writes all at positions in `[lo, lo + n)`. -/
+def inRangeB (lo n : Nat) (A : List Write) : Bool := A.all fun w => decide (lo ≤ w.pos ∧ w.pos < lo + n)
+
+def isZeroInit : StaticInit → Bool
+  | .zero => true
+  | _ => false
+
+/-- A run of `z` zero bytes before `F`. -/
+def zerosPre (z : Nat) (F : List DataItem) : List DataItem := if z = 0 then F else .zeros z :: F
+
+/-- A leading run of zeros of `F`, as a count. -/
+def leadZeros : List DataItem → Nat × List DataItem
+  | .zeros k :: r => (k, r)
+  | F => (0, F)
+
+/-- Elements `i` on of an array initialiser `xs` (elements of type `el`, of
+size `sz`) agree with the flattened items of the rest of the array, which
+are `z` zero bytes and then `F`. An element initialised to zero inside a run
+of zeros is passed over without building anything. -/
+def chunksAgree (t : Target) (p : Program) (el : CType) (sz : Nat) (xs : Array StaticInit) (i z : Nat)
+    (F : List DataItem) : Bool :=
+  if h : i < xs.size then
+    if sz ≤ z && isZeroInit xs[i] then chunksAgree t p el sz xs (i + 1) (z - sz) F
+    else
+      match takeChunk sz (zerosPre z F) with
+      | some (c, rest) =>
+        match typedWritesA t p el (i * sz) xs[i] with
+        | some w =>
+          let A := runsAsc [] [] w
+          let B := runsAsc [] [] (flatWrites (i * sz) [] c)
+          inRangeB (i * sz) sz A && inRangeB (i * sz) sz B && strictAsc A && strictAsc B &&
+            eqNZ A B && chunksAgree t p el sz xs (i + 1) (leadZeros rest).1 (leadZeros rest).2
+        | none => false
+      | none => false
+  else z == 0 && F.isEmpty
+termination_by xs.size - i
+
+/-- The contents part of `InitAgrees` for an array, element by element. -/
+def chunkedOK (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  match T.ty, gi.typed with
+  | .array el (.fixed n), .array xs =>
+    match sizeOfTy t p el.ty with
+    | some sz => decide (xs.size = n) && chunksAgree t p el.ty sz xs 0 0 gi.flat.toList
+    | none => false
+  | _, _ => false
+
+/-- The contents part of `InitAgrees` from the writes of the whole object. -/
+def wholeOK (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  match sizeOfTy t p T.ty with
+  | some n =>
+    match (typedWritesA t p T.ty 0 gi.typed).map (runsAsc [] []) with
+    | some A =>
+      let B := runsAsc [] [] (flatWrites 0 [] gi.flat.toList)
+      if A.all (·.pos < n) && strictAsc A && strictAsc B then eqNZ A B
+      else initContentsSlow t p T gi
+    | none => false
+  | none => false
+
+/-- Decide `InitAgrees` (sound: `initAgreesB_sound`): an array element by
+element (`chunkedOK`), or else the whole object (`wholeOK`). When the writes
+of both forms are in order after `runsAsc`, their contents are compared
+without sorting or building them; otherwise as `InitAgrees` states it. Each
+list of writes is used only by `runsAsc`, which can then reuse its cells. -/
 def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
   let flat := gi.flat.toList
   flat.all itemWF && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
-  match typedWrites t p T.ty 0 gi.typed, sizeOfTy t p T.ty with
-  | some ws, some n =>
-    ws.all (·.pos < n) &&
-    let fw := flatWrites 0 [] flat
-    let A := runsAsc [] [] ws
-    let B := runsAsc [] [] fw
-    if strictAsc A && strictAsc B then eqNZ A B
-    else
-      match contents ws with
-      | some c => decide (some c = contents fw)
-      | none => false
-  | _, _ => false
+  (chunkedOK t p T gi || wholeOK t p T gi)
 
 /-! ## Contexts -/
 
@@ -801,6 +878,22 @@ end
 
 /-! ## Declarations and programs -/
 
+mutual
+/-- Check the scalar expressions of a typed static initialiser, iterating
+over its arrays in place (sound: `checkInit_sound`, for `scalarExprs`). -/
+def checkInit (C : Ctx) : StaticInit → Check
+  | .scalar e => checkExpr C e
+  | .array xs => checkInits C xs 0
+  | .struct xs => checkInits C xs 0
+  | .union _ x => checkInit C x
+  | _ => .ok ()
+termination_by x => (sizeOf x, 0)
+def checkInits (C : Ctx) (xs : Array StaticInit) (i : Nat) : Check :=
+  if h : i < xs.size then do checkInit C xs[i]; checkInits C xs (i + 1) else .ok ()
+termination_by (sizeOf xs, xs.size - i)
+end
+
+
 def checkGlobal (C : Ctx) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
@@ -813,7 +906,7 @@ def checkGlobal (C : Ctx) (g : GlobalVar) : Check := do
   | some gi => do
     req (initAgreesB t p g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
-    checkExprs C (scalarExprs [] gi.typed)
+    checkInit C gi.typed
   | none => .ok ()
 
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
@@ -841,19 +934,38 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     | some _, none => failAt f.loc s!"function '{f.name}': duplicate label (6.8.1p3)"
     | none, _ => failAt f.loc s!"function '{f.name}': duplicate parameter name"
 
+/-- Check every element of an array, from `i` on. -/
+def forAllA (f : α → Check) (xs : Array α) (i : Nat) : Check :=
+  if h : i < xs.size then do f xs[i]; forAllA f xs (i + 1) else .ok ()
+termination_by xs.size - i
+
+/-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
+def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
+  C.members.all fun m => decide (tyOK p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
+
+/-- Decide `EnumWF` over the enumerators in place. -/
+def enumWFB (t : Target) (e : EnumInfo) : Bool :=
+  e.enumerators.all fun ev => decide (Representable t e.compatible ev.2)
+
+/-- Decide `StringWF` over the code units in place, with the bound computed
+once. -/
+def stringWFB (t : Target) (s : StringData) : Bool :=
+  let b := 2 ^ t.intWidth s.elem
+  s.units.all fun u => decide (u < b)
+
 /-- Decide `WellTyped t p`. -/
 def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   req (decide (p.target = t.name)) none s!"the program is for target '{p.target}', not '{t.name}'"
   reqL (insertFresh {} (allSymbols p)).isSome none fun _ =>
     s!"two entities with the same symbol '{(firstDup {} (allSymbols p)).getD ""}'"
-  forAllL (fun c => req (decide (CompositeWF t p c)) none
-    s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites.toList
-  forAllL (fun e => req (decide (EnumWF t e)) none
-    s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums.toList
-  forAllL (fun s => req (decide (StringWF t s)) none
-    s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings.toList
+  forAllA (fun c => req (compositeWFB t p c) none
+    s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites 0
+  forAllA (fun e => req (enumWFB t e) none
+    s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums 0
+  forAllA (fun s => req (stringWFB t s) none
+    s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
   let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
-  forAllL (checkGlobal C0) p.globals.toList
-  forAllL (checkFunction C0) p.functions.toList
+  forAllA (checkGlobal C0) p.globals 0
+  forAllA (checkFunction C0) p.functions 0
 
 end LeanCFrontend.Check

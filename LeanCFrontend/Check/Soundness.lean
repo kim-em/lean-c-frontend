@@ -793,33 +793,426 @@ theorem eqNZ_sound : ∀ (as bs : List Write), eqNZ as bs = true → nzCells as 
         rw [this]
       · simp at h
 
+/-! ## Static initialisers over arrays in place -/
+
+theorem ite_pos' {α} {c : Prop} [Decidable c] (h : c) {a b : α} : (if c then a else b) = a := by
+  simp [h]
+theorem ite_neg' {α} {c : Prop} [Decidable c] (h : ¬c) {a b : α} : (if c then a else b) = b := by
+  simp [h]
+theorem dite_pos' {α} {c : Prop} [Decidable c] (h : c) {a : c → α} {b : ¬c → α} :
+    dite c a b = a h := by simp [h]
+theorem dite_neg' {α} {c : Prop} [Decidable c] (h : ¬c) {a : c → α} {b : ¬c → α} :
+    dite c a b = b h := by simp [h]
+
+theorem typedWrites_array (t : Target) (p : Program) (T : CType) (pos : Nat) (xs : Array StaticInit) :
+    typedWrites t p T pos (.array xs) =
+      match T with
+      | .array el (.fixed n) =>
+        if xs.size = n then
+          match sizeOfTy t p el.ty with
+          | some sz => arrayWrites t p el.ty sz pos [] xs.toList
+          | none => none
+        else none
+      | _ => none := by
+  cases xs; cases T <;> simp only [typedWrites] <;> (repeat' split) <;> simp_all
+
+theorem typedWrites_struct (t : Target) (p : Program) (T : CType) (pos : Nat) (xs : Array StaticInit) :
+    typedWrites t p T pos (.struct xs) =
+      match T with
+      | .composite c =>
+        match p.composites[c]? with
+        | some C =>
+          if !C.isUnion && C.complete && xs.size = C.members.size then
+            structWrites t p pos [] C.members.toList xs.toList
+          else none
+        | none => none
+      | _ => none := by
+  cases xs; cases T <;> simp only [typedWrites] <;> (repeat' split) <;> simp_all
+
+theorem drop_toList_lt {α} (xs : Array α) {i : Nat} (h : i < xs.size) :
+    xs.toList.drop i = xs[i] :: xs.toList.drop (i + 1) := by
+  rw [List.drop_eq_getElem_cons (by simpa using h)]; simp
+
+theorem drop_toList_ge {α} (xs : Array α) {i : Nat} (h : ¬ i < xs.size) : xs.toList.drop i = [] := by
+  simp; omega
+
+set_option linter.unusedSimpArgs false in
+theorem typedWritesA_eq (t : Target) (p : Program) :
+    (∀ T pos x, typedWritesA t p T pos x = typedWrites t p T pos x) ∧
+    (∀ base ms xs i acc, structWritesA t p base ms xs i acc =
+      structWrites t p base acc (ms.toList.drop i) (xs.toList.drop i)) ∧
+    (∀ el sz xs i pos acc, arrayWritesA t p el sz xs i pos acc =
+      arrayWrites t p el sz pos acc (xs.toList.drop i)) := by
+  apply typedWritesA.mutual_induct t p
+      (fun T pos x => typedWritesA t p T pos x = typedWrites t p T pos x)
+      (fun base ms xs i acc => structWritesA t p base ms xs i acc =
+        structWrites t p base acc (ms.toList.drop i) (xs.toList.drop i))
+      (fun el sz xs i pos acc => arrayWritesA t p el sz xs i pos acc =
+        arrayWrites t p el sz pos acc (xs.toList.drop i))
+  all_goals intros
+  all_goals first
+    | (rw [typedWritesA]; simp_all [typedWrites_array, typedWrites_struct, typedWrites]; done)
+    | (rw [typedWritesA, typedWrites_struct]; simp_all; done)
+    | (rw [typedWritesA, typedWrites]; simp_all; done)
+    | (rename_i T _ _ hT; rw [typedWritesA]; cases T <;>
+        (try rename_i q l; try cases l) <;> simp_all [typedWrites_array, typedWrites_struct, typedWrites]; done)
+    | skip
+  case case12 hC h =>
+    rw [typedWritesA, typedWrites_struct]; simp only [hC]; rw [ite_neg' h, ite_neg' h]
+  case case18 hC h =>
+    rw [typedWritesA, typedWrites]; simp only [hC]; rw [ite_neg' h, ite_neg' h]
+  case case6 T _ _ hT =>
+    rw [typedWritesA, typedWrites] <;> first | rfl | exact hT
+  case case10 T _ xs hT =>
+    rw [typedWritesA, typedWrites_array] <;> first | rfl | exact hT | skip
+    cases T <;> try rfl
+    rename_i q l; cases l
+    · exact absurd rfl (hT _ _)
+    · rfl
+  case case14 T _ _ hT =>
+    rw [typedWritesA, typedWrites_struct] <;> first | rfl | exact hT | skip
+    cases T <;> try rfl
+    exact absurd rfl (hT _)
+  case case20 T _ _ _ hT =>
+    rw [typedWritesA, typedWrites] <;> first | rfl | exact hT
+  case case21 base ms xs i acc h m hm w ws hw ih2 ih1 =>
+    obtain ⟨hi, hm'⟩ := Array.getElem?_eq_some_iff.1 hm
+    rw [structWritesA, dite_pos' h, drop_toList_lt xs h, drop_toList_lt ms hi, hm']
+    simp only [hm, structWrites]
+    subst w
+    cases hb : m.bitField <;> simp_all
+  case case22 base ms xs i acc h m hm w hw ih1 =>
+    obtain ⟨hi, hm'⟩ := Array.getElem?_eq_some_iff.1 hm
+    rw [structWritesA, dite_pos' h, drop_toList_lt xs h, drop_toList_lt ms hi, hm']
+    simp only [hm, structWrites]
+    subst w
+    cases hb : m.bitField <;> simp_all
+  case case23 base ms xs i acc h hm =>
+    rw [structWritesA, dite_pos' h, drop_toList_lt xs h, hm, drop_toList_ge ms (by simpa using hm)]
+    simp [structWrites]
+  case case24 base ms xs i acc h hi =>
+    rw [structWritesA, dite_neg' h, ite_pos' hi, drop_toList_ge xs h, drop_toList_lt ms hi]
+    simp [structWrites]
+  case case25 base ms xs i acc h hi =>
+    rw [structWritesA, dite_neg' h, ite_neg' hi, drop_toList_ge xs h, drop_toList_ge ms hi]
+    simp [structWrites]
+  case case26 el sz xs i pos acc h ws hw ih2 ih1 =>
+    rw [arrayWritesA, dite_pos' h, hw, drop_toList_lt xs h, arrayWrites, ← ih2, hw]
+    exact ih1
+  case case27 el sz xs i pos acc h hw ih1 =>
+    rw [arrayWritesA, dite_pos' h, hw, drop_toList_lt xs h, arrayWrites, ← ih1, hw]
+  case case28 el sz xs i pos acc h =>
+    rw [arrayWritesA, dite_neg' h, drop_toList_ge xs h, arrayWrites]
+
+theorem wholeOK_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
+    (h4 : wholeOK t p T gi = true) :
+    (typedContents t p T.ty gi.typed).isSome ∧
+      typedContents t p T.ty gi.typed = flatContents gi.flat.toList := by
+  unfold wholeOK at h4
+  split at h4
+  · next n hn =>
+    split at h4
+    · next A hA =>
+      obtain ⟨ws, hws, rfl⟩ := Option.map_eq_some_iff.1 hA
+      dsimp only at h4
+      split at h4
+      · next hs =>
+        have hs' : (runsAsc [] [] ws).all (·.pos < n) = true ∧ strictAsc (runsAsc [] [] ws) = true ∧
+            strictAsc (runsAsc [] [] (flatWrites 0 [] gi.flat.toList)) = true := by
+          simpa [Bool.and_eq_true, and_assoc] using hs
+        have hall : ws.all (·.pos < n) = true := by
+          have hp := runsAsc_perm [] [] ws
+          have h0 := hs'.1
+          rw [List.all_eq_true] at h0 ⊢
+          intro x hx
+          exact h0 x (hp.mem_iff.2 (by simpa using hx))
+        have hT : typedContents t p T.ty gi.typed = contents ws := by
+          unfold typedContents; rw [← (typedWritesA_eq t p).1, hws, hn]; simp [hall]
+        rw [hT, flatContents, contents_of_strictAsc _ hs'.2.1, contents_of_strictAsc _ hs'.2.2,
+          eqNZ_sound _ _ h4]
+        simp
+      · unfold initContentsSlow at h4
+        split at h4
+        · next c hc =>
+          simp only [decide_eq_true_eq] at h4
+          rw [hc, ← h4]
+          simp
+        · simp at h4
+    · simp at h4
+  · simp at h4
+
+theorem contents_of_perm_sorted (G ws : List Write) (hp : G ~ ws)
+    (hG : G.Pairwise (fun a b => a.pos < b.pos)) : contents ws = some (nzCells G) := by
+  have hperm : G ~ ws.mergeSort (fun a b => decide (a.pos ≤ b.pos)) :=
+    hp.trans (List.mergeSort_perm ws _).symm
+  have hsorted := List.pairwise_mergeSort (le := fun a b : Write => decide (a.pos ≤ b.pos))
+    (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
+    (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) ws
+  have heq := eq_of_perm_sorted _ _ hperm hG hsorted
+  unfold contents
+  rw [← heq, mergeWrites_sorted [] _ hG (by simp)]
+  simp [nzCells]
+
+theorem bytesAt_acc : ∀ (pos : Nat) (bs : List Nat) (acc : List Write),
+    bytesAt pos bs acc = bytesAt pos bs [] ++ acc
+  | pos, [], acc => by simp [bytesAt]
+  | pos, b :: bs, acc => by
+    rw [bytesAt, bytesAt, bytesAt_acc (pos + 1) bs, bytesAt_acc (pos + 1) bs [_]]
+    simp
+
+theorem itemWrites_acc (pos : Nat) (acc : List Write) (it : DataItem) :
+    itemWrites pos acc it = itemWrites pos [] it ++ acc := by
+  cases it <;> simp [itemWrites, bytesAt_acc _ _ acc]
+
+theorem flatWrites_acc : ∀ (pos : Nat) (acc : List Write) (F : List DataItem),
+    flatWrites pos acc F = flatWrites pos [] F ++ acc
+  | pos, acc, [] => by simp [flatWrites]
+  | pos, acc, it :: F => by
+    rw [flatWrites, flatWrites, flatWrites_acc _ (itemWrites pos acc it),
+      flatWrites_acc _ (itemWrites pos [] it), itemWrites_acc pos acc]
+    simp
+
+theorem takeChunk_spec : ∀ (n : Nat) (L c rest : List DataItem), takeChunk n L = some (c, rest) →
+    ∀ pos acc, flatWrites pos acc L = flatWrites (pos + n) (flatWrites pos acc c) rest
+  | 0, L, c, rest, h, pos, acc => by
+    simp only [takeChunk, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp [flatWrites]
+  | _ + 1, [], c, rest, h, _, _ => by simp [takeChunk] at h
+  | n + 1, it :: L, c, rest, h, pos, acc => by
+    cases it with
+    | zeros k =>
+      simp only [takeChunk] at h
+      split at h
+      · next hk =>
+        obtain ⟨⟨c', r'⟩, hc, he⟩ := Option.map_eq_some_iff.1 h
+        simp only [Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        rw [flatWrites, takeChunk_spec _ L c' r' hc]
+        simp only [itemSize, itemWrites, flatWrites]
+        congr 1; omega
+      · next hk =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        simp only [flatWrites, itemSize, itemWrites]
+        congr 1; omega
+    | _ =>
+      simp only [takeChunk] at h
+      split at h
+      · next hs =>
+        obtain ⟨⟨c', r'⟩, hc, he⟩ := Option.map_eq_some_iff.1 h
+        simp only [Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        rw [flatWrites, takeChunk_spec _ L c' r' hc, flatWrites]
+        congr 1; simp only [itemSize] at hs ⊢; omega
+      · simp at h
+
+theorem flatWrites_zerosPre (z : Nat) (F : List DataItem) (pos : Nat) (acc : List Write) :
+    flatWrites pos acc (zerosPre z F) = flatWrites (pos + z) acc F := by
+  unfold zerosPre
+  split
+  · next h => subst h; simp
+  · simp [flatWrites, itemSize, itemWrites]
+
+theorem flatWrites_leadZeros (F : List DataItem) (pos : Nat) (acc : List Write) :
+    flatWrites pos acc F = flatWrites (pos + (leadZeros F).1) acc (leadZeros F).2 := by
+  unfold leadZeros
+  split
+  · simp [flatWrites, itemSize, itemWrites]
+  · simp
+
+theorem inRangeB_sound {lo n : Nat} {A : List Write} (h : inRangeB lo n A = true) :
+    ∀ w ∈ A, lo ≤ w.pos ∧ w.pos < lo + n := by
+  intro w hw
+  have := List.all_eq_true.1 h w hw
+  simpa using this
+
+theorem nzCells_append (A B : List Write) : nzCells (A ++ B) = nzCells A ++ nzCells B := by
+  simp [nzCells]
+
+theorem typedWritesA_zero (t : Target) (p : Program) (T : CType) (pos : Nat) :
+    typedWritesA t p T pos .zero = some [] := by rw [typedWritesA]
+
+theorem isZeroInit_eq {x : StaticInit} (h : isZeroInit x = true) : x = .zero := by
+  cases x <;> simp_all [isZeroInit]
+
+/-- The invariant of `chunksAgree`: the remaining elements' writes (`Wr`)
+and the remaining items' writes (`Hr`), rearranged into strictly ascending
+lists `G` and `H` above the current element, with the same nonzero cells. -/
+theorem chunksAgree_sound (t : Target) (p : Program) (el : CType) (sz : Nat) (xs : Array StaticInit) :
+    ∀ (i z : Nat) (F : List DataItem), chunksAgree t p el sz xs i z F = true →
+    ∃ Wr Hr G H : List Write,
+      (∀ acc, arrayWrites t p el sz (i * sz) acc (xs.toList.drop i) = some (Wr ++ acc)) ∧
+      (∀ acc, flatWrites (i * sz + z) acc F = Hr ++ acc) ∧
+      G ~ Wr ∧ H ~ Hr ∧ G.Pairwise (fun a b => a.pos < b.pos) ∧ H.Pairwise (fun a b => a.pos < b.pos) ∧
+      (∀ w ∈ G, i * sz ≤ w.pos ∧ w.pos < xs.size * sz) ∧ (∀ w ∈ H, i * sz ≤ w.pos) ∧
+      nzCells G = nzCells H
+  | i, z, F, h => by
+    rw [chunksAgree] at h
+    split at h
+    · next hi =>
+      split at h
+      · next hz =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hz
+        obtain ⟨Wr, Hr, G, H, hW, hH, hG, hH', hGs, hHs, hGb, hHb, hn⟩ :=
+          chunksAgree_sound t p el sz xs (i + 1) (z - sz) F h
+        refine ⟨Wr, Hr, G, H, fun acc => ?_, fun acc => ?_, hG, hH', hGs, hHs, fun w hw => ?_,
+          fun w hw => ?_, hn⟩
+        · rw [drop_toList_lt xs hi, arrayWrites, isZeroInit_eq hz.2, ← (typedWritesA_eq t p).1,
+            typedWritesA_zero]
+          simp only [List.nil_append]
+          rw [← Nat.succ_mul, hW]
+        · rw [← hH acc]; congr 1; rw [Nat.succ_mul]; omega
+        · have h1 := hGb w hw
+          have : i * sz ≤ (i + 1) * sz := Nat.mul_le_mul_right _ (Nat.le_succ i)
+          exact ⟨by omega, h1.2⟩
+        · have := hHb w hw
+          have : i * sz ≤ (i + 1) * sz := Nat.mul_le_mul_right _ (Nat.le_succ i)
+          omega
+      · split at h
+        · next c rest hc =>
+          split at h
+          · next w hw =>
+            simp only [Bool.and_eq_true] at h
+            obtain ⟨⟨⟨⟨⟨hrA, hrB⟩, hsA⟩, hsB⟩, heq⟩, h⟩ := h
+            obtain ⟨Wr, Hr, G, H, hW, hH, hG, hH', hGs, hHs, hGb, hHb, hn⟩ :=
+              chunksAgree_sound t p el sz xs (i + 1) _ _ h
+            have hA := inRangeB_sound hrA
+            have hB := inRangeB_sound hrB
+            refine ⟨Wr ++ w, Hr ++ flatWrites (i * sz) [] c, runsAsc [] [] w ++ G,
+              runsAsc [] [] (flatWrites (i * sz) [] c) ++ H, fun acc => ?_, fun acc => ?_, ?_, ?_, ?_, ?_,
+              fun x hx => ?_, fun x hx => ?_, ?_⟩
+            · rw [drop_toList_lt xs hi, arrayWrites, ← (typedWritesA_eq t p).1, hw]
+              simp only
+              rw [← Nat.succ_mul, hW]
+              simp
+            · rw [← flatWrites_zerosPre, takeChunk_spec _ _ _ _ hc, flatWrites_leadZeros rest,
+                show i * sz + sz + (leadZeros rest).1 = (i + 1) * sz + (leadZeros rest).1 by
+                  rw [Nat.succ_mul], hH, flatWrites_acc _ acc c]
+              simp
+            · refine ((runsAsc_perm [] [] w).append hG).trans ?_
+              simpa using List.perm_append_comm
+            · refine ((runsAsc_perm [] [] _).append hH').trans ?_
+              simpa using List.perm_append_comm
+            · refine List.pairwise_append.2 ⟨strictAsc_pairwise _ hsA, hGs, fun a ha b hb => ?_⟩
+              have := hA a ha; have := (hGb b hb).1; rw [Nat.succ_mul] at this; omega
+            · refine List.pairwise_append.2 ⟨strictAsc_pairwise _ hsB, hHs, fun a ha b hb => ?_⟩
+              have := hB a ha; have := hHb b hb; rw [Nat.succ_mul] at this; omega
+            · rcases List.mem_append.1 hx with hx | hx
+              · have := hA x hx
+                have : (i + 1) * sz ≤ xs.size * sz := Nat.mul_le_mul_right _ hi
+                rw [Nat.succ_mul] at this; omega
+              · have := hGb x hx
+                have : i * sz ≤ (i + 1) * sz := Nat.mul_le_mul_right _ (Nat.le_succ i)
+                omega
+            · rcases List.mem_append.1 hx with hx | hx
+              · exact (hB x hx).1
+              · have := hHb x hx
+                have : i * sz ≤ (i + 1) * sz := Nat.mul_le_mul_right _ (Nat.le_succ i)
+                omega
+            · rw [nzCells_append, nzCells_append, eqNZ_sound _ _ heq, hn]
+          · simp at h
+        · simp at h
+    · next hi =>
+      simp only [Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at h
+      obtain ⟨rfl, rfl⟩ := h
+      refine ⟨[], [], [], [], fun acc => ?_, fun acc => by simp [flatWrites], by simp, by simp, by simp,
+        by simp, by simp, by simp, rfl⟩
+      rw [drop_toList_ge xs hi]
+      simp [arrayWrites]
+termination_by i => xs.size - i
+
+theorem chunkedOK_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
+    (h : chunkedOK t p T gi = true) :
+    (typedContents t p T.ty gi.typed).isSome ∧
+      typedContents t p T.ty gi.typed = flatContents gi.flat.toList := by
+  unfold chunkedOK at h
+  split at h
+  · next el n xs hT hx =>
+    split at h
+    · next sz hsz =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨hn, h⟩ := h
+      obtain ⟨Wr, Hr, G, H, hW, hH, hG, hH', hGs, hHs, hGb, -, hnz⟩ :=
+        chunksAgree_sound t p el.ty sz xs 0 0 _ h
+      have hW0 := hW []
+      have hH0 := hH []
+      simp only [Nat.zero_mul, List.drop_zero, List.append_nil, Nat.add_zero] at hW0 hH0
+      have hall : Wr.all (·.pos < n * sz) = true := by
+        rw [List.all_eq_true]
+        intro x hx
+        have := (hGb x (hG.mem_iff.2 hx)).2
+        rw [hn] at this
+        simpa using this
+      have hs : sizeOfTy t p T.ty = some (n * sz) := by
+        rw [hT]; cases el; simp only [QualType.ty] at hsz; simp [sizeOfTy, hsz]
+      have hT' : typedContents t p T.ty gi.typed = contents Wr := by
+        unfold typedContents
+        rw [hs, hT, hx, typedWrites_array]
+        simp only [hn, ↓reduceIte, hsz, hW0]
+        exact ite_pos' hall
+      rw [hT', flatContents, hH0, contents_of_perm_sorted G Wr hG hGs,
+        contents_of_perm_sorted H Hr hH' hHs, hnz]
+      simp
+    · simp at h
+  · simp at h
+
 theorem initAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
     (h : initAgreesB t p T gi = true) : InitAgrees t p T gi := by
   unfold initAgreesB at h
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
   refine ⟨h1, h2, h3, ?_⟩
-  split at h4
-  · next ws n hws hn =>
-    simp only [Bool.and_eq_true] at h4
-    obtain ⟨hall, h4⟩ := h4
-    have hT : typedContents t p T.ty gi.typed = contents ws := by
-      unfold typedContents; rw [hws, hn]; simp [hall]
-    rw [hT, flatContents]
-    split at h4
-    · next hs =>
-      have hs' : strictAsc (runsAsc [] [] ws) = true ∧
-          strictAsc (runsAsc [] [] (flatWrites 0 [] gi.flat.toList)) = true := by
-        simpa using hs
-      rw [contents_of_strictAsc _ hs'.1, contents_of_strictAsc _ hs'.2, eqNZ_sound _ _ h4]
-      simp
-    · split at h4
-      · next c hc =>
-        simp only [decide_eq_true_eq] at h4
-        rw [hc, ← h4]
-        simp
-      · simp at h4
-  · simp at h4
+  rcases h4 with h4 | h4
+  · exact chunkedOK_sound h4
+  · exact wholeOK_sound h4
+
+theorem scalarExprs_array (acc : List Expr) (xs : Array StaticInit) :
+    scalarExprs acc (.array xs) = scalarExprsList acc xs.toList := by cases xs; rfl
+
+theorem scalarExprs_struct (acc : List Expr) (xs : Array StaticInit) :
+    scalarExprs acc (.struct xs) = scalarExprsList acc xs.toList := by cases xs; rfl
+
+theorem checkInit_sound (C : Ctx) :
+    (∀ x, checkInit C x = .ok () → ∀ acc e, e ∈ scalarExprs acc x → e ∈ acc ∨ checkExpr C e = .ok ()) ∧
+    (∀ xs i, checkInits C xs i = .ok () → ∀ acc e, e ∈ scalarExprsList acc (xs.toList.drop i) →
+      e ∈ acc ∨ checkExpr C e = .ok ()) := by
+  apply checkInit.mutual_induct
+    (fun x => checkInit C x = .ok () → ∀ acc e, e ∈ scalarExprs acc x → e ∈ acc ∨ checkExpr C e = .ok ())
+    (fun xs i => checkInits C xs i = .ok () → ∀ acc e, e ∈ scalarExprsList acc (xs.toList.drop i) →
+      e ∈ acc ∨ checkExpr C e = .ok ())
+  · intro e h acc e' he
+    rw [checkInit] at h
+    simp only [scalarExprs, List.mem_cons] at he
+    rcases he with rfl | he
+    · exact .inr h
+    · exact .inl he
+  · intro xs ih h acc e he
+    rw [checkInit] at h
+    rw [scalarExprs_array] at he
+    exact ih h acc e (by simpa using he)
+  · intro xs ih h acc e he
+    rw [checkInit] at h
+    rw [scalarExprs_struct] at he
+    exact ih h acc e (by simpa using he)
+  · intro i x ih h acc e he
+    rw [checkInit] at h
+    exact ih h acc e he
+  · intro x h1 h2 h3 h4 _ acc e he
+    cases x <;> first
+      | exact .inl (by simpa [scalarExprs] using he)
+      | exact absurd rfl (h1 _) | exact absurd rfl (h2 _) | exact absurd rfl (h3 _)
+      | exact absurd rfl (h4 _ _)
+  · intro xs i hi ih1 ih2 h acc e he
+    rw [checkInits, dite_pos' hi] at h
+    simp only [bind_ok] at h
+    rw [drop_toList_lt xs hi, scalarExprsList] at he
+    rcases ih2 h.2 _ e he with he | he
+    · exact ih1 h.1 acc e he
+    · exact .inr he
+  · intro xs i hi _ acc e he
+    rw [drop_toList_ge xs hi, scalarExprsList] at he
+    exact .inl he
 
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
     (g : GlobalVar) (h : checkGlobal C g = .ok ()) : GlobalWT C.env.target C.env.prog g := by
@@ -835,7 +1228,10 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     · exact h3
   · rw [hgi] at h4
     simp only [bind_ok, req_ok] at h4
-    exact ⟨initAgreesB_sound h4.1, hE ▸ checkExprs_sound C hC _ h4.2⟩
+    refine ⟨initAgreesB_sound h4.1, fun e he => hE ▸ ?_⟩
+    rcases (checkInit_sound C).1 _ h4.2 [] e he with he | he
+    · simp at he
+    · exact checkExpr_sound C hC e he
 
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by
@@ -871,6 +1267,41 @@ theorem global_valid (t : Target) (p : Program) :
     fun x => by simp [Env.global], by simp [Env.global], constTable_stable p⟩
 
 /-- **Soundness of the checker.** -/
+theorem forAllA_ok {f : α → Check} {xs : Array α} : ∀ {i : Nat}, forAllA f xs i = .ok () →
+    ∀ (j : Nat) (hj : j < xs.size), i ≤ j → f xs[j] = .ok ()
+  | i, h, j, hj, hij => by
+    rw [forAllA] at h
+    split at h
+    · next hi =>
+      simp only [bind_ok] at h
+      by_cases e : i = j
+      · subst e; exact h.1
+      · exact forAllA_ok h.2 j hj (by omega)
+    · omega
+termination_by i => xs.size - i
+
+theorem forAllA_mem {f : α → Check} {xs : Array α} (h : forAllA f xs 0 = .ok ()) :
+    ∀ x ∈ xs.toList, f x = .ok () := by
+  intro x hx
+  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hx
+  simpa using forAllA_ok h j (by simpa using hj) (Nat.zero_le _)
+
+theorem compositeWFB_sound {t : Target} {p : Program} {C : Composite}
+    (h : compositeWFB t p C = true) : CompositeWF t p C := by
+  intro m hm
+  have := Array.all_eq_true_iff_forall_mem.1 h m (by simpa using hm)
+  exact of_decide_eq_true this
+
+theorem enumWFB_sound {t : Target} {e : EnumInfo} (h : enumWFB t e = true) : EnumWF t e := by
+  intro ev hm
+  have := Array.all_eq_true_iff_forall_mem.1 h ev (by simpa using hm)
+  simpa using this
+
+theorem stringWFB_sound {t : Target} {s : StringData} (h : stringWFB t s = true) : StringWF t s := by
+  intro u hm
+  have := Array.all_eq_true_iff_forall_mem.1 h u (by simpa using hm)
+  simpa using this
+
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
@@ -879,13 +1310,10 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
   refine ⟨ht, ?_, fun C hm => ?_, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
-  · have := forAllL_ok hc C hm
-    simpa using this
-  · have := forAllL_ok he e hm
-    simpa using this
-  · have := forAllL_ok hstr s hm
-    simpa using this
-  · exact checkGlobal_sound hV rfl g (forAllL_ok hg g hm)
-  · exact checkFunction_sound hV f (forAllL_ok hf f hm)
+  · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
+  · exact enumWFB_sound (by simpa using forAllA_mem he e hm)
+  · exact stringWFB_sound (by simpa using forAllA_mem hstr s hm)
+  · exact checkGlobal_sound hV rfl g (forAllA_mem hg g hm)
+  · exact checkFunction_sound hV f (forAllA_mem hf f hm)
 
 end LeanCFrontend.Check
