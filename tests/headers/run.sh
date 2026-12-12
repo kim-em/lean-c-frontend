@@ -112,7 +112,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     echo "FAIL [$std] elaborating the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
-  if ! "$BIN" -std=$std --emit=json-roundtrip "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std --emit=json-roundtrip "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] JSON round trip of the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
     continue

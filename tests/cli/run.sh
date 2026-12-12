@@ -64,6 +64,13 @@ expect decode-json-not-json 1 "[json.parse]" - -- --decode-json decl.c
 sed 's/"version":1/"version":7/' decl.json > v7.json
 expect decode-json-version 1 "unsupported format version 7; this decoder reads version 1 only [json.version]" - -- --decode-json v7.json
 expect decode-json-version-json 1 '"id":"json.version"' - -- --diagnostics=json --decode-json v7.json
+# A decoded program is checked (Check.checkWellTyped) unless --no-check.
+printf 'int f(int a) { return a; }\n' > ret.c
+"$BIN" --emit=json -o ret.json ret.c
+sed 's/"kind":"conv","type":3/"kind":"conv","type":0/' ret.json > illtyped.json
+expect decode-json-check 1 "[json.check]" - -- --decode-json illtyped.json
+expect decode-json-check-json 1 '"id":"json.check"' - -- --diagnostics=json --decode-json illtyped.json
+expect decode-json-no-check 0 "" "decoded program illtyped.json: JSON round trip ok" -- --no-check --decode-json illtyped.json
 expect time-serialise-json 0 "phase serialise " - -- --time-phases --emit=json -o decl.json decl.c
 printf 'struct S { char c; int i; };\n' > layout.c
 expect layout-c 0 "" "_Static_assert(__builtin_offsetof(struct S, i) == 4" -- --emit=c layout.c

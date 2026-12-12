@@ -104,7 +104,7 @@ def limits : List TestCase :=
 
 /-! ## The AST encoding -/
 
-def elabC (src : String) (d : Dialect := default) : Program :=
+def elabC (src : String) (d : Dialect := Dialect.default) : Program :=
   let (tu, _) := Syntax.parseText d "t.c" src
   (Elab.elaborate {} {} tu).1
 
@@ -148,7 +148,7 @@ def sampleProgram : Program := elabC sample
 
 /-- The errors from parsing and elaborating `src`. -/
 def errorsOf (src : String) : List String :=
-  let (tu, ds) := Syntax.parseText default "t.c" src
+  let (tu, ds) := Syntax.parseText Dialect.default "t.c" src
   let ds := ds ++ (Elab.elaborate {} {} tu).2
   (ds.filter (·.severity == .error)).toList.map Diagnostic.render
 
@@ -197,6 +197,9 @@ def ast : List TestCase :=
   [checkEq "the sample elaborates without errors" (errorsOf sample) [],
    check "the sample has objects and functions" (p.functions.size ≥ 1 && p.globals.size ≥ 10),
    check "decode (encode p) = p on the sample" (encodeDecode p == some p),
+   check "block-scope tags (fileScope := false) round-trip"
+     (let q := elabC "void f(void) { struct l { int a; } x; enum le { Q } y; (void)x; (void)y; }"
+      q.composites.any (!·.fileScope) && q.enums.any (!·.fileScope) && encodeDecode q == some q),
    check "decode (encode p) = p on an empty program" (encodeDecode (elabC "") == some (elabC "")),
    check "the encoding is deterministic" (JsonCodec.encodeString (elabC sample) == text),
    check "the text is compact with a final newline" (text.endsWith "}\n" && !(text.splitOn "\n ").length > 1),
@@ -234,7 +237,8 @@ def ast : List TestCase :=
    errorIs "a negative size" (withTop (elabC "struct t { int a; } v;") "composites"
        (.arr #[.obj #[("tag", .null), ("isUnion", .bool false), ("members", .arr #[]),
          ("size", .num (-1)), ("align", .num 1), ("complete", .bool true),
-         ("hasFlexibleArray", .bool false), ("packed", .bool false)]]))
+         ("hasFlexibleArray", .bool false), ("packed", .bool false),
+         ("fileScope", .bool true)]]))
      "json.decode" "at $.composites[0].size: expected a non-negative integer",
    check "integers as strings are accepted"
      ((JsonCodec.decInt (.str "-12") { types := #[], files := #[] }).toOption == some (-12)),

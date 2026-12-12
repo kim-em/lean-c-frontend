@@ -423,13 +423,14 @@ def wComposite (c : Composite) : EncM Unit := do
   openObj "tag"; wStrOpt c.tag; key "isUnion"; wBool c.isUnion
   key "members"; wArr c.members wMember; key "size"; wNat c.size; key "align"; wNat c.align
   key "complete"; wBool c.complete; key "hasFlexibleArray"; wBool c.hasFlexibleArray
-  key "packed"; wBool c.packed; close
+  key "packed"; wBool c.packed; key "fileScope"; wBool c.fileScope; close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
   openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
   key "fixedUnderlying"; wBool e.fixedUnderlying
   key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
-  key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete; close
+  key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
+  key "fileScope"; wBool e.fileScope; close
 
 def wAttrs (a : SymbolAttrs) : EncM Unit := do
   openObj "sectionName"; wStrOpt a.sectionName; key "aliasOf"; wStrOpt a.aliasOf
@@ -898,12 +899,13 @@ def decMember (j : Json) : DecM Member := do
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fields j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed"]
+    "hasFlexibleArray", "packed", "fileScope"]
   return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
            hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
-           packed := ← fld fs "packed" decBool }
+           packed := ← fld fs "packed" decBool,
+           fileScope := ← fld fs "fileScope" decBool }
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]
@@ -911,13 +913,14 @@ def decEnumerator (j : Json) : DecM (String × Int) := do
 
 def decEnumInfo (j : Json) : DecM EnumInfo := do
   let fs ← fields j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
-    "constantsHaveEnumType", "complete"]
+    "constantsHaveEnumType", "complete", "fileScope"]
   return { tag := ← fld fs "tag" (decOpt decStr),
            compatible := ← fld fs "compatible" (decEnum "integer kind"),
            fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
            enumerators := ← fld fs "enumerators" (decArrayOf decEnumerator),
            constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
-           complete := ← fld fs "complete" decBool }
+           complete := ← fld fs "complete" decBool,
+           fileScope := ← fld fs "fileScope" decBool }
 
 def decAttrs (j : Json) : DecM SymbolAttrs := do
   let fs ← fields j "symbol attributes" #["sectionName", "aliasOf", "weak", "visibility", "used"]

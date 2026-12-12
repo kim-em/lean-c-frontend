@@ -553,6 +553,9 @@
         },
         "packed": {
           "type": "boolean"
+        },
+        "fileScope": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -563,7 +566,8 @@
         "align",
         "complete",
         "hasFlexibleArray",
-        "packed"
+        "packed",
+        "fileScope"
       ],
       "additionalProperties": false
     },
@@ -603,6 +607,9 @@
         },
         "complete": {
           "type": "boolean"
+        },
+        "fileScope": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -611,7 +618,8 @@
         "fixedUnderlying",
         "enumerators",
         "constantsHaveEnumType",
-        "complete"
+        "complete",
+        "fileScope"
       ],
       "additionalProperties": false
     },

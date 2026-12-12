@@ -825,13 +825,13 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 ### The tables
 
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
-  `align`, `complete`, `hasFlexibleArray`, `packed`.
+  `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`.
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`).
 - `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
-  `complete`.
+  `complete`, `fileScope`.
 
 ### Expressions
 
@@ -973,5 +973,7 @@ both limits: the parser's nesting bound (1024 levels) gives at most about
 2,100 levels of JSON, and types, however deep, are flat in the `types`
 table.
 
-When `checkWellTyped` exists, `--decode-json` runs it on every decoded
-program unless `--no-check` is given (PLAN.md, Outputs).
+`--decode-json` runs `Check.checkWellTyped` on every decoded program, for
+the target the file names, unless `--no-check` is given (PLAN.md,
+Outputs). A program that decodes but is not well typed is refused with
+the diagnostic `json.check`, and nothing is written.
