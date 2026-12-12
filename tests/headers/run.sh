@@ -5,8 +5,10 @@
 #  1. an empty translation unit elaborates without diagnostics;
 #  2. a translation unit that includes every C standard header available in
 #     glibc preprocesses, with the frontend's own preprocessor command line,
-#     without any diagnostic.
-# Step 2 becomes full elaboration once the parser and elaborator exist.
+#     without any diagnostic;
+#  3. it also lexes and parses without any diagnostic, and passes the
+#     parser-level round trip.
+# Step 3 becomes full elaboration once the elaborator exists.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -52,6 +54,11 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   fi
   n=0
   for h in $hs; do grep -q "/$h\"" "$WORK/all.i" && n=$((n+1)); done
-  echo "ok [$std] empty TU; $n headers preprocessed cleanly"
+  # 3. Parse and round-trip.
+  if ! "$BIN" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] parsing every standard header:"; head -20 "$WORK/err.txt"; fail=1
+  fi
+  echo "ok [$std] empty TU; $n headers preprocessed, parsed and round-tripped ($(cat "$WORK/out.txt"))"
 done
 exit $fail

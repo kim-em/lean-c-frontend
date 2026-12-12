@@ -46,7 +46,9 @@ expect empty-json 0 "" '"items":[]' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
-expect decl-unsupported 1 "[unsupported.parser]" - -- decl.c
+expect decl-unsupported 1 "[unsupported.elaborator]" - -- decl.c
+expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
+expect decl-roundtrip 0 "" "round trip ok: 1 external" -- --emit=parse-roundtrip decl.c
 expect no-input 1 "expected exactly one input file" - --
 expect two-inputs 1 "expected exactly one input file" - -- empty.c decl.c
 expect unknown-option 1 "unknown option" - -- --frobnicate empty.c

@@ -11,3 +11,8 @@ import LeanCFrontend.Preprocess.Predefined
 import LeanCFrontend.Preprocess.External
 import LeanCFrontend.Frontend
 import LeanCFrontend.Cli
+import LeanCFrontend.Syntax.Lexer
+import LeanCFrontend.Syntax.Cst
+import LeanCFrontend.Syntax.Parser
+import LeanCFrontend.Syntax.Print
+import LeanCFrontend.Syntax.RoundTrip

@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
 Released under the MIT licence, see the file LICENSE.
 -/
 import LeanCFrontendTests.Skeleton
+import LeanCFrontendTests.Syntax
 
 def main : IO UInt32 :=
-  LeanCFrontendTests.runAll LeanCFrontendTests.Skeleton.suites
+  LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites)

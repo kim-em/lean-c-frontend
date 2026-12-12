@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# The fixed adversarial set (PLAN.md, Testing 7). Each input runs through the
+# whole pipeline (external preprocessor, lexer, parser) with a time limit.
+# Requirements: no crash (exit 0 or 1), the expected outcome, and a valid
+# `file:line:col` location on every diagnostic.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+LIMIT="${ROBUSTNESS_TIME_LIMIT:-60}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+fail=0; pass=0
+
+rep() { python3 -c "import sys; sys.stdout.write(sys.argv[1] * int(sys.argv[2]))" "$1" "$2"; }
+
+# check <name> <file> <expected: ok|ID>
+check() {
+  local name=$1 file=$2 expect=$3
+  local t0=$(date +%s)
+  timeout "$LIMIT" "$BIN" --emit=parse-roundtrip "$file" > "$WORK/out" 2> "$WORK/err"
+  local code=$? t1=$(date +%s)
+  local ok=1
+  if [ $code -ne 0 ] && [ $code -ne 1 ]; then
+    echo "FAIL $name: exit $code (crash or timeout after $((t1-t0))s)"; ok=0
+  elif [ "$expect" = ok ] && [ $code -ne 0 ]; then
+    echo "FAIL $name: expected success"; head -3 "$WORK/err"; ok=0
+  elif [ "$expect" != ok ] && ! grep -qF "[$expect]" "$WORK/err"; then
+    echo "FAIL $name: expected [$expect]"; head -3 "$WORK/err"; ok=0
+  fi
+  if grep -vqE '^[^:]+:[1-9][0-9]*:[1-9][0-9]*: (error|warning|note): ' "$WORK/err"; then
+    echo "FAIL $name: diagnostic without a valid location:"; grep -vE '^[^:]+:[1-9][0-9]*:[1-9][0-9]*: ' "$WORK/err" | head -3; ok=0
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1)); echo "ok $name ($((t1-t0))s)"; else fail=1; fi
+}
+
+# Expressions nested 10,000 deep.
+{ printf 'int x = '; rep '(' 10000; printf '1'; rep ')' 10000; printf ';\n'; } > "$WORK/parens.c"
+check "parens-10000" "$WORK/parens.c" parse.too-deeply-nested
+{ printf 'int x = '; rep '-' 10000; printf '1;\n'; } > "$WORK/unary.c"
+check "unary-10000" "$WORK/unary.c" parse.too-deeply-nested
+{ printf 'int a; int x = '; rep 'a = ' 10000; printf '1;\n'; } > "$WORK/assign.c"
+check "assign-chain-10000" "$WORK/assign.c" parse.too-deeply-nested
+{ printf 'int a; int x = a'; rep ' + a' 100000; printf ';\n'; } > "$WORK/sum.c"
+check "binary-chain-100000" "$WORK/sum.c" parse.too-deeply-nested
+# Nesting within the limit still works.
+{ printf 'int x = '; rep '(' 200; printf '1'; rep ')' 200; printf ';\n'; } > "$WORK/parens200.c"
+check "parens-200" "$WORK/parens200.c" ok
+# A 1 MB string literal.
+{ printf 'const char *s = "'; rep 'abcdefgh' 131072; printf '";\n'; } > "$WORK/string.c"
+check "string-1MB" "$WORK/string.c" ok
+# A 100,000-case switch.
+{ printf 'int f(int x) {\n  switch (x) {\n'
+  python3 -c "
+for i in range(100000): print('  case %d: return %d;' % (i, i % 7))"
+  printf '  default: return -1;\n  }\n}\n'; } > "$WORK/switch.c"
+check "switch-100000" "$WORK/switch.c" ok
+# 10,000 nested blocks.
+{ printf 'void f(void) '; rep '{ ' 10000; rep '} ' 10000; printf '\n'; } > "$WORK/blocks.c"
+check "blocks-10000" "$WORK/blocks.c" parse.too-deeply-nested
+# A long else-if chain.
+{ printf 'int f(int x) { '; python3 -c "
+print(' else '.join('if (x == %d) return %d;' % (i, i) for i in range(5000)))"; printf ' return 0; }\n'; } > "$WORK/elseif.c"
+check "else-if-5000" "$WORK/elseif.c" parse.too-deeply-nested
+# Declarators nested 10,000 deep.
+{ printf 'int '; rep '(' 10000; printf 'x'; rep ')' 10000; printf ';\n'; } > "$WORK/declarator.c"
+check "declarator-10000" "$WORK/declarator.c" parse.too-deeply-nested
+{ printf 'int '; rep '*' 10000; printf 'p;\n'; } > "$WORK/pointers.c"
+check "pointers-10000" "$WORK/pointers.c" ok
+# Very long macro expansions: 10^5 terms, flat and as one expression.
+{ printf '#define A1 1,1,1,1,1,1,1,1,1,1\n'
+  for i in 2 3 4 5; do printf '#define A%d A%d,A%d,A%d,A%d,A%d,A%d,A%d,A%d,A%d,A%d\n' $i $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)); done
+  printf 'int big[] = { A5 };\n'; } > "$WORK/macro-flat.c"
+check "macro-100000-flat" "$WORK/macro-flat.c" ok
+{ printf '#define B1 x+x+x+x+x+x+x+x+x+x\n'
+  for i in 2 3 4 5; do printf '#define B%d B%d+B%d+B%d+B%d+B%d+B%d+B%d+B%d+B%d+B%d\n' $i $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)) $((i-1)); done
+  printf 'int x; int y = B5;\n'; } > "$WORK/macro-expr.c"
+check "macro-100000-expr" "$WORK/macro-expr.c" parse.too-deeply-nested
+# Deep typedef shadowing: 400 nested scopes alternating a typedef and an
+# object named T, then 10,000 sequential shadowings.
+{ printf 'typedef int T;\nint f(void) {\n'
+  for i in $(seq 1 200); do printf '{ T a%d; int T = %d; { typedef long T; T b%d = 1; \n' $i $i $i 2>/dev/null; done
+  for i in $(seq 1 200); do printf '} }\n'; done
+  printf 'return 0; }\n'
+  for i in $(seq 1 10000); do printf 'void g%d(void) { int T = %d; { typedef char T; T c = 0; (void)c; } }\n' $i $i; done
+  printf 'T last;\n'; } > "$WORK/typedefs.c"
+check "typedef-shadowing" "$WORK/typedefs.c" ok
+echo "$pass adversarial inputs passed"
+exit $fail

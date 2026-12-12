@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
 Released under the MIT licence, see the file LICENSE.
 -/
 import LeanCFrontend.Preprocess.External
+import LeanCFrontend.Syntax.Parser
 import LeanCFrontend.Util.Str
 
 /-!
@@ -29,23 +30,20 @@ def isEmptyTranslationUnit (text : String) : Bool :=
 /-- The outcome of running the frontend on a file. -/
 structure FrontendResult where
   diagnostics : Array Diagnostic
-  /-- The number of external declarations, when elaboration succeeded. -/
-  declarations : Option Nat
+  /-- The syntax tree, when preprocessing succeeded. -/
+  tu : Option Syntax.TranslationUnit
 
-/-- Run the frontend on a file, with the external preprocessor environment
-already probed. -/
-def runFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
+/-- Run the preprocessor, lexer and parser on a file, with the external
+preprocessor environment already probed. -/
+def parseFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
     IO FrontendResult := do
   if opts.cpp == .internal then
     let d := Diagnostic.error "unsupported.cpp-internal"
       "the built-in preprocessor (--cpp=internal) is not implemented yet"
-    return { diagnostics := #[d], declarations := none }
+    return { diagnostics := #[d], tu := none }
   let r ← ExternalCpp.run env opts file
-  if !r.ok then return { diagnostics := r.diagnostics, declarations := none }
-  if isEmptyTranslationUnit r.text then
-    return { diagnostics := r.diagnostics, declarations := some 0 }
-  let d := Diagnostic.error "unsupported.parser"
-    s!"{file}: only empty translation units are accepted until the parser is implemented"
-  return { diagnostics := r.diagnostics.push d, declarations := none }
+  if !r.ok then return { diagnostics := r.diagnostics, tu := none }
+  let (tu, ds) := Syntax.parseText opts.dialect file r.text
+  return { diagnostics := r.diagnostics ++ ds, tu := some tu }
 
 end LeanCFrontend
