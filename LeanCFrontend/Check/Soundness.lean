@@ -701,8 +701,13 @@ end
 
 /-! ## Declarations and programs -/
 
+theorem addrOK_sound {p : Program} {it : DataItem} (h : addrOK (threadLocalSymbols p) it = true) :
+    addrNotThreadLocal p it := by
+  cases it <;> simp_all [addrOK, addrNotThreadLocal]
+
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
-    (g : GlobalVar) (h : checkGlobal C g = .ok ()) : GlobalWT C.env.target C.env.prog g := by
+    (g : GlobalVar) (h : checkGlobal C (threadLocalSymbols C.env.prog) g = .ok ()) :
+    GlobalWT C.env.target C.env.prog g := by
   simp only [checkGlobal, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
   obtain ⟨h1, h2, h3, h5, h4⟩ := h
@@ -718,7 +723,7 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     exact ⟨h4.1, hE ▸ checkExprs_sound C hC _ h4.2.1⟩
   · rw [hgi] at h4
     simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true] at h4
-    exact h4.2.2
+    exact fun it hit => addrOK_sound (h4.2.2 it hit)
   · rcases h5 with h5 | h5
     · simp [h5] at hs
     · exact h5

@@ -21,13 +21,9 @@ dialects_of() {
 }
 
 # Excluded, with the reason for each:
-#   tests/parse/ok/gnu.c: uses _Thread_local (elaborated from milestone 9) and
-#     file-scope asm (milestone 13).
-#   tests/parse/ok/declarators.c: uses a variable length array (milestone 10),
-#     _Thread_local and _Atomic (milestone 9).
-#   tests/parse/ok/c23.c: uses thread_local (milestone 9) and constexpr
-#     (milestone 8).
-EXCLUDE="tests/parse/ok/gnu.c tests/parse/ok/declarators.c tests/parse/ok/c23.c"
+#   tests/parse/ok/gnu.c: uses file-scope asm (milestone 13).
+#   tests/parse/ok/declarators.c: uses a variable length array (milestone 10).
+EXCLUDE="tests/parse/ok/gnu.c tests/parse/ok/declarators.c"
 
 for f in "$ROOT"/tests/layout/*.c "$ROOT"/tests/parse/ok/*.c; do
   case " $EXCLUDE " in *" ${f#$ROOT/} "*) echo "skip ${f#$ROOT/} (excluded; see run.sh)"; continue ;; esac

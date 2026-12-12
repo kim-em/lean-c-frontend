@@ -607,7 +607,13 @@ end
 
 /-! ## Declarations and programs -/
 
-def checkGlobal (C : Ctx) (g : GlobalVar) : Check := do
+/-- `addrNotThreadLocal`, given the thread-local symbols (computed once per
+program). -/
+def addrOK (tls : List String) : DataItem → Bool
+  | .addr s _ => !(tls.contains s)
+  | _ => true
+
+def checkGlobal (C : Ctx) (tls : List String) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
   req (tyOK p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum"
@@ -622,7 +628,7 @@ def checkGlobal (C : Ctx) (g : GlobalVar) : Check := do
     req (decide (InitAgrees t p g.type gi)) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
     checkExprs C (scalarExprs [] gi.typed)
-    req (gi.flat.toList.all fun it => decide (addrNotThreadLocal p it)) g.loc
+    req (gi.flat.toList.all (addrOK tls)) g.loc
       s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"
   | none => .ok ()
 
@@ -663,7 +669,8 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   forAllL (fun s => req (decide (StringWF t s)) none
     s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings.toList
   let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
-  forAllL (checkGlobal C0) p.globals.toList
+  let tls := threadLocalSymbols p
+  forAllL (checkGlobal C0 tls) p.globals.toList
   forAllL (checkFunction C0) p.functions.toList
 
 end LeanCFrontend.Check

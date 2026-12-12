@@ -1,0 +1,31 @@
+composite #1 struct <anonymous>: size 1, align 1
+  __val: _Bool at byte 0
+composite #2 struct pair: size 16, align 8
+  a: long at byte 0
+  b: long at byte 8
+enum #0 <anonymous>: compatible type unsigned int
+  memory_order_relaxed = 0
+  memory_order_consume = 1
+  memory_order_acquire = 2
+  memory_order_release = 3
+  memory_order_acq_rel = 4
+  memory_order_seq_cst = 5
+object counter: atomic_int, external linkage, definition, align 4
+  data: zeros 4
+object flag: atomic_flag, external linkage, definition, align 1
+  data: zeros 1
+object up: atomic_uintptr_t, external linkage, tentative definition, align 8
+object pr: _Atomic(struct pair), external linkage, tentative definition, align 16
+function atomic_thread_fence: void (memory_order), external linkage, no definition
+function atomic_signal_fence: void (memory_order), external linkage, no definition
+function atomic_flag_test_and_set: _Bool (volatile atomic_flag *), external linkage, no definition
+function atomic_flag_test_and_set_explicit: _Bool (volatile atomic_flag *, memory_order), external linkage, no definition
+function atomic_flag_clear: void (volatile atomic_flag *), external linkage, no definition
+function atomic_flag_clear_explicit: void (volatile atomic_flag *, memory_order), external linkage, no definition
+function use: int (void), external linkage, external definition
+  atomic operations: store relaxed, fetch-add seq_cst, fetch-sub relaxed, fetch-or seq_cst, fetch-and acq_rel, fetch-xor seq_cst, load seq_cst, load acquire, store release, compare-exchange seq_cst seq_cst, compare-exchange-weak acq_rel acquire, exchange seq_cst, exchange acquire, store seq_cst, fence seq_cst, signal-fence release, fetch-add seq_cst
+function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
+function __atomic_store: void (unsigned long, void *, void *, int), external linkage, no definition
+function __atomic_exchange: void (unsigned long, void *, void *, void *, int), external linkage, no definition
+function __atomic_compare_exchange: _Bool (unsigned long, void *, void *, void *, int, int), external linkage, no definition
+function __atomic_is_lock_free: _Bool (unsigned long, void *), external linkage, no definition

@@ -176,6 +176,9 @@ def check_file(binary, std, path):
             ro = sec.startswith(".rodata") or sec.startswith(".data.rel.ro")
             if (o["kind"] == "rodata") != ro:
                 errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
+            tls = sec.startswith(".tdata") or sec.startswith(".tbss")
+            if o["kind"].startswith("tls-") != tls:
+                errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
             if sec.startswith(".bss") or sec.startswith(".tbss"):
                 gbytes = bytes(g["size"])
             else:
@@ -197,7 +200,7 @@ def check_file(binary, std, path):
                 elif it[0] == "addr":
                     orel[len(ours)] = (it[1], int(it[2]))
                     ours += bytes(8)
-            if o["kind"] == "zero" and not o["items"]:
+            if o["kind"] in ("zero", "tls-zero") and not o["items"]:
                 ours = bytearray(o["size"])
             if len(ours) != o["size"]:
                 errors.append(f"{name}: flattened data covers {len(ours)} bytes, not {o['size']}")

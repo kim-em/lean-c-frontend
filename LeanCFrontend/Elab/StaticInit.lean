@@ -210,7 +210,12 @@ mutual
 /-- The address designated by a static lvalue. -/
 partial def lvalueAddr (s : State) (e : AExpr) : Option (String × Int) :=
   match e.node with
-  | .var (.global sym) => some (sym, 0)
+  | .var (.global sym) =>
+    -- The address of a thread-local object is not an address constant: it
+    -- differs between threads (C11 6.6p9 counts only static storage).
+    match s.symbols[sym]? with
+    | some (.global idx) => if (s.globals[idx]?.map (·.threadLocal)).getD false then none else some (sym, 0)
+    | _ => some (sym, 0)
   | .stringLit sym => some (sym, 0)
   | .member x c i => (lvalueAddr s x).map fun (sym, o) => (sym, o + memberOffset s c i)
   | .deref p => match ptrConst s p with
@@ -243,7 +248,7 @@ end
 
 /-- The element and member types an `ITree` follows. -/
 def arrayElem (t : QualType) : Option (QualType × Nat) :=
-  match t.ty with
+  match t.ty.nonAtomic with
   | .array e (.fixed n) => some (e, n)
   | _ => none
 
@@ -255,9 +260,9 @@ abbrev StaticM := StateT (Array SrcPos) (Except (SrcPos × String))
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object
 with static storage. -/
 def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
-  let ty := t.unqual
+  let ty := t.unqualNonAtomic
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc
-  if t.ty.isArithmetic then
+  if t.ty.nonAtomic.isArithmetic then
     match (evalArith s e).run false with
     | .ok (.int v, ovf) =>
       if ovf then modify (·.push e.loc)
@@ -269,11 +274,11 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
       -- `(long)&x`: an address constant converted to an integer of
       -- pointer width, as GCC accepts.
       if let .conv .pointerToInt a := e.node then
-        if (typeLayout s t.ty).map (·.size) == some s.target.pointer.size then
+        if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
           if (ptrConst s a).isSome then return e
       throw (p, s!"initializer element is not constant: {why}")
     | .error (.divByZero p) => throw (p, "division by zero in a constant expression")
-  else if t.ty.isPointer || t.ty matches .nullptr then
+  else if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then
     match ptrConst s e with
     | some _ => return e
     | none => throw (e.loc, "initializer element is not constant")
@@ -285,7 +290,7 @@ storage to the typed form, folding every scalar. -/
 partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .none => return .zero
   | .expr e =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite _ | .array .. => throw (e.loc, "initializer element is not constant")
     | _ => return .scalar (← staticScalar s t e)
   | .string units =>
@@ -298,13 +303,13 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
     | some (et, _) => return .array (← elems.mapM (toStatic s et))
     | none => return .zero
   | .struct members =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite c =>
       let ms := (s.composites[c]?.map (·.members)).getD #[]
       return .struct (← (members.zip ms).mapM fun (m, mem) => toStatic s mem.type m)
     | _ => return .zero
   | .uni idx v =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite c =>
       match s.composites[c]?.bind (·.members[idx]?) with
       | some mem => return .union idx (← toStatic s mem.type v)
@@ -334,9 +339,9 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
   match si with
   | .zero => st
   | .scalar e =>
-    let size := ((typeLayout s t.ty).map (·.size)).getD 0
+    let size := ((typeLayout s t.ty.nonAtomic).map (·.size)).getD 0
     let push (p : Piece) := { st with pieces := st.pieces.push (off, p) }
-    match e.node, t.ty with
+    match e.node, t.ty.nonAtomic with
     | .intConst v, _ => push (.int size (toBits (8 * size) v))
     | .floatConst b, .float fk =>
       match floatFormatOf s.target fk with
@@ -371,7 +376,7 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
         return st
     | none => st
   | .struct members =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite c =>
       let ms := (s.composites[c]?.map (·.members)).getD #[]
       Id.run do
@@ -387,7 +392,7 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
         return st
     | _ => st
   | .union idx v =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite c =>
       match s.composites[c]?.bind (·.members[idx]?) with
       | some m =>
@@ -455,7 +460,7 @@ inductive AggInfo where
 
 /-- The shape of `t`, if it is a complete array or structure or union. -/
 def aggKind (s : State) (t : QualType) : Option AggInfo :=
-  match t.ty with
+  match t.ty.nonAtomic with
   | .array e (.fixed n) => some (.array e n)
   | .composite c =>
     match s.composites[c]? with
@@ -579,7 +584,7 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
       | none => #[]
   | .struct members =>
     if members.all (·.isNone) then #[.zero path]
-    else match t.ty with
+    else match t.ty.nonAtomic with
       | .composite c =>
         let ms := (s.composites[c]?.map (·.members)).getD #[]
         Id.run do
@@ -591,7 +596,7 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
           return out
       | _ => #[]
   | .uni idx v =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite c =>
       match s.composites[c]?.bind (·.members[idx]?) with
       | some m => toSteps s m.type (path.push (.member c idx)) v
@@ -602,7 +607,7 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
 to a `const` subobject. -/
 partial def isConstObject (s : State) (t : QualType) : Bool :=
   t.quals.const ||
-  match t.ty with
+  match t.ty.nonAtomic with
   | .array e _ => isConstObject s e
   | .composite c =>
     match s.composites[c]? with
@@ -613,11 +618,11 @@ partial def isConstObject (s : State) (t : QualType) : Bool :=
 
 /-! ## `constexpr` objects (C23 6.7.1) -/
 
-/-- Whether some part of an object of this type is `volatile` or `restrict`
-qualified, which a `constexpr` object may not be (C23 6.7.1p5). -/
+/-- Whether some part of an object of this type is `volatile`, `restrict`
+or atomic, which a `constexpr` object may not be (C23 6.7.1p5). -/
 partial def hasForbiddenConstexprQual (s : State) (t : QualType) : Bool :=
-  t.quals.volatile || t.quals.restrict ||
-  match t.ty with
+  t.quals.volatile || t.quals.restrict || t.ty.isAtomic ||
+  match t.ty.nonAtomic with
   | .array e _ => hasForbiddenConstexprQual s e
   | .composite c =>
     match s.composites[c]? with
@@ -641,30 +646,30 @@ partial def constexprProblem (s : State) (t : QualType) : ITree → Option (SrcP
     | some (et, _) => elems.findSome? (constexprProblem s et)
     | none => none
   | .struct members =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite c =>
       let ms := (s.composites[c]?.map (·.members)).getD #[]
       (members.zip ms).findSome? fun (m, mem) => constexprProblem s mem.type m
     | _ => none
   | .uni idx v =>
-    match t.ty with
+    match t.ty.nonAtomic with
     | .composite c =>
       match s.composites[c]?.bind (·.members[idx]?) with
       | some mem => constexprProblem s mem.type v
       | none => none
     | _ => none
   | .expr e =>
-    if t.ty.isPointer || t.ty matches .nullptr then
+    if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then
       match ptrConst s e with
       | some (.int 0) => none
       | _ => some (e.loc, "'constexpr' pointer initializer is not null")
-    else if !t.ty.isArithmetic then none
+    else if !t.ty.nonAtomic.isArithmetic then none
     else
       -- The value before the implicit conversion to the member's type.
       let src := match e.node with
         | .conv (.assign) x | .conv (.cast) x | .conv (.toBool) x => x
         | _ => e
-      if t.ty.isInteger && !src.ty.ty.isInteger then
+      if t.ty.nonAtomic.isInteger && !src.ty.ty.isInteger then
         some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
       else
         match (evalArith s src).run false, (evalArith s e).run false with

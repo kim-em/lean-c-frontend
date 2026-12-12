@@ -51,6 +51,12 @@ expect decl-json-unsupported 1 "[unsupported.emit]" - -- --emit=json decl.c
 expect decl-c-unsupported 1 "[unsupported.emit]" - -- --emit=c decl.c
 printf 'struct S { char c; int i; };\n' > layout.c
 expect layout 0 "" "member struct S i offset 4" -- --emit=layout layout.c
+printf '_Thread_local int t = 1;\n__thread long z;\n_Atomic int a = 2;\n' > tls.c
+expect data-tls 0 "" "object t 4 tls-data" -- --emit=data tls.c
+expect data-tls-zero 0 "" "object z 8 tls-zero" -- --emit=data tls.c
+expect summary-tls 0 "" "object t: int, external linkage, definition, align 4, thread-local" -- tls.c
+printf '_Atomic int a;\nint f(void) { return a++; }\n' > atomic.c
+expect summary-atomic 0 "" "  atomic operations: fetch-add seq_cst" -- atomic.c
 printf 'int x[sizeof(int) == 8 ? 1 : -1];\n' > bad.c
 expect elab-error 1 "[decl.array-size-negative]" - -- bad.c
 

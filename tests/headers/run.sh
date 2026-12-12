@@ -106,10 +106,8 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   #                  rejects; it defines __STDC_NO_COMPLEX__, so by C11
   #                  6.10.8.3 it provides no complex types.
   #     tgmath.h     includes <complex.h>.
-  #     stdatomic.h  needs _Atomic (milestone 9); until then the frontend
-  #                  defines __STDC_NO_ATOMICS__ (C11 6.10.8.3).
   for h in $avail; do
-    case " complex.h tgmath.h stdatomic.h " in *" $h "*) continue ;; esac
+    case " complex.h tgmath.h " in *" $h "*) continue ;; esac
     printf '#include <%s>\n' "$h"
   done > "$WORK/elab.c"
   m=$(grep -c . "$WORK/elab.c" || true)

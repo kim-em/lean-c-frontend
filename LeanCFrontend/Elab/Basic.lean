@@ -193,6 +193,10 @@ the program. -/
   /-- The values of the `constexpr` objects with static storage, by symbol
   (C23 6.7.1); they are named constants in constant expressions (6.6). -/
   constants : Std.HashMap String StaticInit := {}
+  /-- Inside `__extension__`, which allows the GNU extensions that ISO
+  dialects otherwise reject (statement expressions), as GCC's
+  `-pedantic-errors` does. -/
+  extension : Bool := false
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State

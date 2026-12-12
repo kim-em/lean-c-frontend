@@ -4,9 +4,11 @@
 #            in ok/*.summary, and GCC accepts them with -pedantic-errors in
 #            the same dialect.
 #  fail/*.c  fail (exit 1) with the diagnostic named on their first line,
-#            `/* expect: ID [-std=STD] */`. Unless the ID is `unsupported.*`,
-#            GCC must also reject the program with -pedantic-errors, so each
-#            one is a genuine constraint violation.
+#            `/* expect: ID [-std=STD] [gcc=FLAG] */`. Unless the ID is
+#            `unsupported.*`, GCC must also reject the program with
+#            -pedantic-errors (and FLAG, for a GCC warning that the frontend
+#            treats as an error, such as -Werror=invalid-memory-model), so
+#            each one is a genuine constraint violation or invalid use.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -40,13 +42,14 @@ for f in "$DIR"/fail/*.c; do
   first=$(head -1 "$f")
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
   std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
+  gflag=$(echo "$first" | sed -n 's|.*gcc=\([^ ]*\).*|\1|p')
   out=$("$BIN" -std="$std" --emit=summary "$f" 2>&1); code=$?
   if [ $code -ne 1 ] || ! echo "$out" | grep -qF "[$id]"; then
     echo "FAIL $(basename "$f"): expected [$id] (exit 1), got exit $code:"; echo "$out" | head -5; fail=1; continue
   fi
   case $id in
     unsupported.*) ;;
-    *) if "$GCC" -std="$(gccstd "$std")" -pedantic-errors -c -o /dev/null "$f" 2>/dev/null; then
+    *) if "$GCC" -std="$(gccstd "$std")" -pedantic-errors $gflag -c -o /dev/null "$f" 2>/dev/null; then
          echo "FAIL $(basename "$f"): GCC accepts it, so [$id] is not a constraint violation"; fail=1; continue
        fi ;;
   esac

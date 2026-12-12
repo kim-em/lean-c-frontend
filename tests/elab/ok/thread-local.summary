@@ -1,0 +1,20 @@
+composite #1 struct S: size 8, align 4
+  a: int at byte 0
+  b: _Atomic(int) at byte 4
+object tl: int, external linkage, definition, align 4, thread-local
+  data: int4 1
+object tl2: long, external linkage, tentative definition, align 8, thread-local
+object tl3: char [8], internal linkage, definition, align 1, thread-local
+  data: int1 97 int1 98 int1 99 zeros 5
+object tl4: int, external linkage, declaration, align 4, thread-local
+object tl5: int, external linkage, tentative definition, align 4, thread-local, tls model initial-exec
+object tl6: int, internal linkage, definition, align 4, thread-local, tls model local-exec
+  data: int4 6
+object ts: struct S, external linkage, definition, align 4, thread-local
+  data: int4 1 int4 2
+object counter: int, none linkage, definition, align 4, symbol counter.0, thread-local
+  data: zeros 4
+object p: int *, none linkage, definition, align 8, symbol p.1, thread-local
+  data: zeros 8
+function f: int (void), external linkage, external definition
+  atomic operations: fetch-add seq_cst

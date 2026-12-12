@@ -43,7 +43,7 @@ __LDBL_IS_IEC_60559__ "
 # Macros that must be present in the frontend's output in every dialect.
 REQUIRED="__x86_64__ __linux__ __LP64__ __CHAR_BIT__ __SIZEOF_INT__ __SIZEOF_LONG__ \
 __SIZEOF_POINTER__ __INT_MAX__ __LONG_MAX__ __SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__ \
-__STDC_NO_COMPLEX__ __STDC_NO_VLA__ __STDC_NO_ATOMICS__ __STDC_NO_THREADS__ __STDC_VERSION__ \
+__STDC_NO_COMPLEX__ __STDC_NO_VLA__ __STDC_VERSION__ \
 __GNUC__ __ORDER_LITTLE_ENDIAN__ __BYTE_ORDER__ __FLT_MANT_DIG__ __DBL_MANT_DIG__ __STDC__ \
 __STDC_HOSTED__"
 

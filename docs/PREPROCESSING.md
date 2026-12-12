@@ -186,9 +186,10 @@ it is taken from the host compiler. Groups:
 - **Dialect.** `__STRICT_ANSI__` in `c11`, `c17` and `c23`. The
   non-reserved `linux` and `unix` only in GNU dialects.
 - **Conditional features.** `__STDC_NO_COMPLEX__` always.
-  `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` and `__STDC_NO_THREADS__` until
-  the milestones that implement the features (`Features.current` in
-  `LeanCFrontend/Version.lean`).
+  `__STDC_NO_VLA__` until the milestone that implements variable length
+  arrays (`Features.current` in `LeanCFrontend/Version.lean`). Atomics and
+  threads are supported (milestone 9), so `__STDC_NO_ATOMICS__` and
+  `__STDC_NO_THREADS__` are not defined.
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 0 and `__STDC_ISO_10646__` 201706L. These are
   what glibc's `stdc-predef.h` gives every program that the host compiler
@@ -216,9 +217,9 @@ it is taken from the host compiler. Groups:
   `__DECIMAL_DIG__`. Each constant carries its own type's suffix; in
   particular the `__DBL_*` constants are plain `double` constants, where
   GCC writes `((double)VALUEL)`.
-- **Atomics.** `__ATOMIC_RELAXED` … `__ATOMIC_SEQ_CST`. From milestone 9,
-  also `__GCC_ATOMIC_*_LOCK_FREE` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`
-  for the target's lock-free sizes.
+- **Atomics.** `__ATOMIC_RELAXED` … `__ATOMIC_SEQ_CST`,
+  `__GCC_ATOMIC_*_LOCK_FREE`, `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` and
+  `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` for the target's lock-free sizes.
 
 Deliberately *not* defined: `__SIZEOF_INT128__` (no `__int128`), the
 `_FloatN` macros (`__FLT32_*__`, `__FLT64X_*__`, `__FLT128_*__` and so on),

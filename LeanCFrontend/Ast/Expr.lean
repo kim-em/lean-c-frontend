@@ -188,6 +188,23 @@ def name : MemOrder → String
   | .release => "release" | .acqRel => "acq_rel" | .seqCst => "seq_cst"
 end MemOrder
 
+/-- The orders a load may have (7.17.7.2p2: not `release` or `acq_rel`). -/
+def MemOrder.isLoadOrder : MemOrder → Bool
+  | .release | .acqRel => false
+  | _ => true
+
+/-- The orders a store may have (7.17.7.1p2: not `consume`, `acquire` or
+`acq_rel`). -/
+def MemOrder.isStoreOrder : MemOrder → Bool
+  | .consume | .acquire | .acqRel => false
+  | _ => true
+
+/-- The strength of an order, for "the failure argument shall be no
+stronger than the success argument" (7.17.7.4p2), with `consume` counted as
+`acquire`, as GCC does. -/
+def MemOrder.rank : MemOrder → Nat
+  | .relaxed => 0 | .consume => 2 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5
+
 /-- The operation of an atomic read-modify-write (`ExprNode.atomicRMW`). The
 old value of the object (of its non-atomic type `A`) is combined with the
 operand into the new value. -/

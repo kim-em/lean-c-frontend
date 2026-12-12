@@ -114,6 +114,9 @@ namespace QualType
 unqualified, non-atomic version. -/
 def valueType (q : QualType) : QualType :=
   if q.ty.isAtomic then .mk q.ty.nonAtomic {} none else q.unqual.withWritten q.written
+/-- The unqualified, non-atomic version of a type, as `typeof_unqual`
+gives it (C23 6.7.2.5p5). -/
+def unqualNonAtomic (q : QualType) : QualType := .mk q.ty.nonAtomic {} none
 end QualType
 
 namespace FunType

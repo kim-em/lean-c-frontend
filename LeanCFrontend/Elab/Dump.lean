@@ -37,6 +37,76 @@ def funDefName : Ast.FunctionDef → String
   | .none => "no definition" | .external => "external definition"
   | .inlineOnly => "inline definition only" | .internal => "internal definition"
 
+def arithOpName : ArithOp → String
+  | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .rem => "rem"
+  | .shl => "shl" | .shr => "shr" | .bitAnd => "and" | .bitXor => "xor" | .bitOr => "or"
+
+def tlsModelName : TlsModel → String
+  | .globalDynamic => "global-dynamic" | .localDynamic => "local-dynamic"
+  | .initialExec => "initial-exec" | .localExec => "local-exec"
+
+/-- A short description of an atomic operation node, for the summary. -/
+def atomicOpName : ExprNode → Option String
+  | .atomicLoad _ o => some s!"load {o.name}"
+  | .atomicStore _ _ o => some s!"store {o.name}"
+  | .atomicExchange _ _ o => some s!"exchange {o.name}"
+  | .atomicRMW op _ _ old o =>
+    let n := match op with
+      | .arith a .. => arithOpName a
+      | .nand .. => "nand"
+      | .ptrAdd sz sub => s!"{if sub then "ptr-sub" else "ptr-add"} {sz}"
+    some s!"{if old then "fetch-" else ""}{n} {o.name}"
+  | .atomicCompareExchange _ _ _ w s f =>
+    some s!"compare-exchange{if w then "-weak" else ""} {s.name} {f.name}"
+  | .atomicFence o => some s!"fence {o.name}"
+  | .atomicSignalFence o => some s!"signal-fence {o.name}"
+  | _ => none
+
+mutual
+/-- The atomic operations of an expression, in evaluation-tree order. -/
+partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
+  let acc := match atomicOpName e.node with
+    | some n => acc.push n
+    | none => acc
+  match e.node with
+  | .var _ | .intConst _ | .floatConst _ | .stringLit _ | .atomicFence _ | .atomicSignalFence _ => acc
+  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _ | .bitField x _ _
+  | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+    exprAtomics (exprAtomics acc a) b
+  | .cond c a b | .atomicCompareExchange c a b .. => exprAtomics (exprAtomics (exprAtomics acc c) a) b
+  | .call f args _ => args.foldl exprAtomics (exprAtomics acc f)
+  | .builtin _ args => args.foldl exprAtomics acc
+  | .compoundLit _ steps => steps.foldl stepAtomics acc
+  | .stmtExpr _ body v =>
+    let acc := body.foldl stmtAtomics acc
+    match v with
+    | some x => exprAtomics acc x
+    | none => acc
+
+partial def stepAtomics (acc : Array String) : InitStep → Array String
+  | .store _ v => exprAtomics acc v
+  | _ => acc
+
+partial def stmtAtomics (acc : Array String) : Stmt → Array String
+  | .expr e => exprAtomics acc e
+  | .init _ steps => steps.foldl stepAtomics acc
+  | .block _ body => body.foldl stmtAtomics acc
+  | .ite c t e => stmtAtomics (stmtAtomics (exprAtomics acc c) t) e
+  | .while c b => stmtAtomics (exprAtomics acc c) b
+  | .doWhile b c => exprAtomics (stmtAtomics acc b) c
+  | .for c st b =>
+    let acc := match c with | some x => exprAtomics acc x | none => acc
+    let acc := match st with | some x => exprAtomics acc x | none => acc
+    stmtAtomics acc b
+  | .switch e b => stmtAtomics (exprAtomics acc e) b
+  | .case _ _ s | .default s | .label _ s => stmtAtomics acc s
+  | .ret (some e) => exprAtomics acc e
+  | _ => acc
+end
+
 def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : String := Id.run do
   let s := tablesState opts p
   let ty (q : QualType) := showQualType s q
@@ -65,7 +135,9 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
   for g in p.globals do
     out := out ++ s!"object {g.name}: {ty g.type}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
       (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
-      (if g.readOnly then ", read-only" else "") ++ "\n"
+      (if g.readOnly then ", read-only" else "") ++
+      (if g.threadLocal then ", thread-local" else "") ++
+      (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++ "\n"
     if let some gi := g.init then
       out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
         | .zeros n => s!" zeros {n}"
@@ -79,6 +151,9 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     out := out ++ s!"function {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
       (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++ "\n"
+    if let some b := f.body then
+      let ops := stmtAtomics #[] b.body
+      if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
   return out
 
 /-- Member paths of a composite for `offsetof`: named members, and the
@@ -140,6 +215,7 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
   for g in p.globals do
     let size := ((typeLayout s g.type.ty).map (·.size)).getD 0
     let kind := if g.status == .declaration then "undefined"
+      else if g.threadLocal then (if g.init.isNone then "tls-zero" else "tls-data")
       else if g.init.isNone then "zero" else if g.readOnly then "rodata" else "data"
     out := out ++ s!"object {g.symbol} {size} {kind}\n"
     if let some gi := g.init then

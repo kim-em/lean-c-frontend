@@ -42,6 +42,20 @@
 
 ## Notes for consumers
 
+- Milestone 9 (threads and atomics, on branch `m9-atomics`): a new type
+  constructor `CType.atomic base size align` (the `_Atomic` qualifier is not
+  in `Quals`), new expression nodes `atomicLoad`, `atomicStore`,
+  `atomicExchange`, `atomicRMW`, `atomicCompareExchange`, `atomicFence` and
+  `atomicSignalFence` with `MemOrder`s, and `GlobalVar.threadLocal` now set
+  (with `tlsModel` only on thread-local objects). Every read or write of an
+  atomic object is one of these nodes, never a `conv lvalue` or `assign`;
+  objects that are not lock-free are accessed through calls of the generic
+  `libatomic` functions, which appear in `functions`. `__STDC_NO_ATOMICS__`
+  and `__STDC_NO_THREADS__` are no longer defined. `--emit=summary` lists
+  each function's atomic operations and marks thread-local objects;
+  `--emit=data` gives thread-local objects the kinds `tls-data` and
+  `tls-zero`. See `docs/AST.md` (*Atomic types*, *Atomic operations*).
+
 - The elaborated AST covers types, composites, enums, globals and function
   declarations (`docs/AST.md`); expressions, statements and initialisers
   are still to come. `docs/INTERFACE.md` states who supplies what across

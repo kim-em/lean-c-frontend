@@ -171,13 +171,21 @@ def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM
       error pos "decl.alignas-too-small" "_Alignas cannot reduce the alignment of an object"
   return max natural (max (s.alignas.getD 1) (a.aligned.getD 1))
 
+/-- A `tls_model` attribute applies only to a thread-local object; GCC
+ignores it, with a warning, on any other. -/
+def tlsModelCheck (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM AttrInfo := do
+  if a.tlsModel.isSome && !s.threadLocal then
+    warn pos "attr.ignored" "attribute 'tls_model' ignored: the object is not thread-local"
+    return { a with tlsModel := none }
+  return a
+
 /-- Declare or redeclare a function. Returns its index. -/
 def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
     (asmLabel : Option String) (isDefinition : Bool) : ElabM Nat := do
   let file ← atFileScope
   if !file && s.storage == some .static then
     error pos "decl.block-static-function" s!"invalid storage class for function '{name}'"
-  if s.storage == some .register || s.storage == some .auto then
+  if s.storage == some .register || s.storage == some .auto || s.threadLocal then
     error pos "decl.function-storage" s!"invalid storage class for function '{name}'"
   let byName ← priorLinked name
   let prior ← match byName with
@@ -224,6 +232,17 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     if isDefinition && st.aliases.contains idx then
       fail pos "unsupported.asm-alias-definition"
         s!"definition of '{name}', whose assembler name '{f.symbol}' is that of a function of an incompatible type"
+    -- A label naming the symbol of another function of a compatible type
+    -- makes the name another name of that function: glibc's `pthread_yield`,
+    -- declared plainly and then redirected to `sched_yield`.
+    if let some l := asmLabel then
+      if l != f.symbol && !isDefinition then
+        if let some (.function j) := st.symbols[l]? then
+          let (_, defined, _) := st.funAux[idx]?.getD (false, false, none)
+          if j != idx && !defined && compatibleFun st st.functions[j]!.type ft then
+            modify fun st => { st with linked := st.linked.insert name (.function j) }
+            bindOrdinary name (.function j)
+            return j
     -- A label on a later declaration renames an earlier unlabelled one, as
     -- in GCC (glibc relies on this).
     let symbol ← match asmLabel with
@@ -300,6 +319,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
   if status == .definition && !(← isComplete t.ty) then
     fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos
+  let a ← tlsModelCheck s a pos
   let prior ← match ← priorLinked name with
     | some b => pure (some b)
     | none => priorBySymbol name pos (asmLabel.getD name)
@@ -317,6 +337,10 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
          else s!"non-static declaration of '{name}' follows static declaration")
     if !compatibleQual st g.type t then
       fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
+    if g.threadLocal != s.threadLocal then
+      fail pos "decl.thread-local-mismatch"
+        (if s.threadLocal then s!"thread-local declaration of '{name}' follows non-thread-local declaration"
+         else s!"non-thread-local declaration of '{name}' follows thread-local declaration")
     if g.status == .definition && status == .definition then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
     let symbol ← match asmLabel with
@@ -336,6 +360,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
      { g with
       symbol,
       type := compositeQual st g.type t, status := status', align := max g.align align,
+      tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := mergeSymbolAttrs g.attrs (symbolAttrs a),
       loc := if status == .definition then pos else g.loc }
     modify fun st => { st with globals := st.globals.set! idx g' }
@@ -349,7 +374,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     let linkage : Linkage := if s.storage == some .static then .internal else .external
     let g : GlobalVar :=
-      { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := false,
+      { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
         tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
     let idx := st.globals.size
     modify fun st =>

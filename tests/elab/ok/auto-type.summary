@@ -1,0 +1,16 @@
+object ci: const int, external linkage, definition, align 4, read-only
+  data: int4 1
+object al: _Atomic(long), external linkage, tentative definition, align 8
+object arr: int [3], external linkage, tentative definition, align 4
+object a: unsigned int, external linkage, definition, align 4
+  data: int4 3
+object b: const int *, external linkage, definition, align 8
+  data: addr ci+0
+object c: int *, external linkage, definition, align 8
+  data: addr arr+0
+object d: int (*)(int), external linkage, definition, align 8
+  data: addr fn+0
+string .str.0: 4 units of char
+function fn: int (int), external linkage, no definition
+function f: int (void), external linkage, external definition
+  atomic operations: load seq_cst
