@@ -1,0 +1,1079 @@
+# lean-c-frontend: a C frontend in Lean 4
+
+## Goal
+
+Build a C frontend in Lean 4, as a library and a command-line tool. It reads
+C11 and C17 translation units, plus a documented C23 subset, written for
+Linux on x86-64 (System V ABI, LP64, glibc). It produces a fully typed,
+fully elaborated abstract syntax tree (the *elaborated AST*), which a
+separate compiler backend consumes.
+
+The output must be complete and explicit, so a backend never has to
+re-derive C typing rules. That covers every type, every implicit
+conversion, every layout, every constant and the sequencing of every
+evaluation. The output must also be faithful: it has exactly the meaning
+that ISO C gives the input program, on this target.
+
+The frontend checks its own output. Every elaborated program is checked by
+a small, independently specified type checker that has a soundness proof.
+An executable semantics for the elaborated AST serves as a reference for
+testing and for the backend.
+
+## Ground rules
+
+- **Licence:** Apache-2.0. Add `LICENSE` (the full Apache License 2.0
+  text) and a `NOTICE` file with copyright "the lean-c-frontend
+  contributors" in the first commit. Every file is original work.
+- **Provenance:** write the implementation from the ISO C standards (N1570
+  for C11, and the C17 and C23 final drafts), the System V AMD64 ABI
+  document, the AArch64 procedure call standard (for the second target),
+  and the GCC manual's descriptions of the extensions listed below. Do not
+  read, translate or adapt the source code of any existing C compiler, C
+  parser, C preprocessor or C formalisation.
+- **Test material:** don't vendor third-party test suites or programs.
+  Download them at test time, at pinned versions with checksums, and
+  record each one's licence at that version (see Testing).
+- **Language and dependencies:** Lean 4, built with Lake. Depend only on
+  Lean core, `Std` and `github.com/kim-em/lean-x86-float`; no Mathlib.
+  - Use `lean-x86-float` for every floating-point computation: literal
+    conversion, constant evaluation and the interpreter. If it isn't ready
+    when milestone 4 starts, put a temporary implementation behind a
+    single module with the same interface, then switch over.
+  - **Toolchain: `leanprover/lean4:v4.37.0-rc2`.** All four repositories
+    (`lean-c-frontend`, `lean-x86-64-asm`, `lean-x86-float`,
+    `lean-verified-c-compiler`) and Kraken use this same toolchain, so
+    everything builds in one process.
+    - Upstream Kraken `main` is on an older nightly. Until it moves, take
+      Kraken from the `bump/v4.37.0-rc2` branch of `kim-em/kraken`. That
+      branch is an upstream toolchain-bump PR, with one commit per release
+      step. Once
+      upstream Kraken `main` is on `v4.37.0-rc2` or later, switch back to
+      upstream `main`.
+    - Bump the toolchain only for all four repositories and Kraken at
+      once.
+  - All definitions must be executable, and the CLI is a compiled native
+    executable.
+- **Proofs:** the theorems listed in *Proofs* are required. `sorry`,
+  `axiom`, `@[extern]` and `@[implemented_by]` are forbidden, except for
+  `IO` primitives from core.
+- **CI.** Set it up in milestone 1, before other work:
+  - `.github/workflows/ci.yml` runs on every push and PR, on
+    `ubuntu-latest` (x86-64). It installs elan from `lean-toolchain`,
+    caches `~/.elan` and `.lake` keyed on the toolchain and
+    `lake-manifest.json`, runs `lake build` and the whole test suite, and
+    runs the audit for forbidden constructs (`sorry`, `axiom`, `@[extern]`,
+    `@[implemented_by]`).
+    It also installs the host tools the tests need (GCC, Csmith,
+    YARPGen).
+  - Dependencies are fetched from their public GitHub repositories at the
+    commits pinned in `lake-manifest.json`, never through local paths.
+    Bumping a dependency is an ordinary commit that CI checks.
+  - A scheduled nightly workflow runs the long jobs (large random test
+    ranges, sweeps and benchmarks).
+  - Third-party test inputs are fetched by the workflow at pinned versions
+    with checksums, and cached.
+  - Main is always green: a red CI run on main is fixed before any other
+    work. `README.md` shows the CI status badge.
+- **Working practice.**
+  - Work on topic branches. Never push directly to `main`.
+  - **Questions for the human go through the `decisions-ledger` skill.**
+    This covers every decision or question that needs the human,
+    including every Kraken PR offer and every `needs-human-review` PR. Use
+    the skill's numbered decision files and its end-of-turn list, and
+    don't ask questions inline. Never block on an answer: carry on with
+    other work, and act on the answer when it comes.
+  - **Use subagents freely.** Run independent pieces of work in
+    parallel: separate proofs, test harnesses, instruction families,
+    language features, and investigations.
+    - Give each subagent its own git worktree and branch, and a precise
+      brief.
+    - Subagents follow every rule in this plan, including the provenance
+      rules, and their briefs must say so.
+    - Subagents don't open or merge PRs on `main`, and don't touch other
+      repositories. You integrate their work, and it goes through the
+      normal CI, Codex review and merge process.
+  - Open a PR at each significant point: the end of a milestone, or a
+    substantial coherent part of one. PR size is not a concern.
+  - **Second opinion from Codex.** Once CI is green, get an independent
+    review from Codex using the `gpt-6.2-sol` model, run from the
+    repository root on the PR branch:
+
+    ```bash
+    git fetch origin main
+    codex review \
+      -c model=global.openai.gpt-6.2-sol \
+      -c model_reasoning_effort=high \
+      "Review the changes on this branch relative to origin/main \
+       (git diff origin/main...HEAD). Look for correctness bugs, proofs \
+       that are unsound or vacuous (for example, false or unused \
+       hypotheses, or statements weaker than PLAN.md requires), tests \
+       that cannot fail, and departures from PLAN.md. List each finding \
+       with its severity and file:line." \
+      > /tmp/codex-review-$(git rev-parse --short HEAD).md 2>/dev/null
+    ```
+
+    - `codex review` prints the final review on stdout. Stderr is its
+      working transcript; discard it, or keep it when debugging.
+    - Don't combine `--base` with a prompt; the CLI rejects that, which
+      is why the prompt names the diff itself.
+    - Large PRs take a while, so allow up to an hour.
+  - Post the review verbatim as a PR comment, headed with the commit it
+    reviewed: `gh pr comment <PR> --body-file <file>`.
+  - Address every finding, with a fix or with a reasoned reply in the PR.
+    If the fixes are substantial, run the review again on the new head.
+  - Then squash-merge the PR yourself (`gh pr merge --squash`), and
+    continue.
+  - **Changes that wait for the human** instead of being merged by you:
+    changes to this `PLAN.md`, and to the `WellTyped` judgement. Label such a PR
+    `needs-human-review`, and carry on with other work meanwhile.
+  - **Interface changes across repositories** land in the producing
+    repository first. Each consumer then updates its pinned commit in a
+    separate PR.
+
+## Provenance statement
+
+The author of this plan is familiar with CompCert, including its C
+frontend. The implementers work only from this plan and the sources it
+names (the ISO C standards, the System V AMD64 ABI, the AArch64 procedure
+call standard and the GCC manual). They do not consult CompCert. We believe
+the resulting library is clearly independent of CompCert.
+
+It differs from CompCert's frontend in substance:
+- **Implementation.** It is a single Lean implementation, from
+  preprocessing through to the elaborated AST, with no external parser
+  generator and no code in another language.
+- **Explicit conversions.** Every implicit conversion appears in the AST
+  as a node tagged with its kind, and every operator is resolved to a
+  typed form. Backends never apply C's conversion rules themselves.
+- **Explicit sequencing.** The AST states which evaluations are
+  sequenced, unsequenced or indeterminately sequenced, operator by
+  operator.
+- **Language coverage.** It supports C17, a C23 subset, variable-length
+  arrays and variably modified types, `_Atomic` and `<stdatomic.h>`, and
+  `_Thread_local`. It also has its own preprocessor.
+- **Target-parametric design.** Every target fact comes from a single
+  `Target` record. Two targets, x86-64 and AArch64 Linux, are cross-checked
+  against GCC.
+- **Interface.** It has a documented, versioned JSON encoding of the AST
+  and of its diagnostics, so a backend can be written in any language.
+
+The similarities are limited to what the language and platform fix:
+- the flattened form of static initialisers, which is a list of zero runs,
+  integers, floating-point bit patterns and symbol-plus-offset addresses;
+- the per-composite layout table, giving member offsets, bit-field
+  positions, size and alignment.
+
+Both are fixed by C's rules for static initialisation, the System V and
+AArch64 layout rules, and the data and relocation model of ELF. Any C
+frontend that feeds an ELF backend has to produce this information.
+
+## Pipeline
+
+```
+file.c --(preprocessor: host cc -E, or the built-in one)--> preprocessed text
+       --(lexer)--> tokens with source positions
+       --(parser)--> concrete syntax tree
+       --(elaborator)--> elaborated AST
+       --(checker)--> checked elaborated AST
+       --> JSON  |  Lean value  |  C source (printer)  |  interpreter
+```
+
+### Preprocessing
+
+There are two preprocessors, which must agree.
+
+**External** (`--cpp=external`, the default until milestone 11). The tool
+runs the host `cc -E` (GCC or Clang) with a command line it builds:
+- `-std=` for the selected dialect, plus the user's `-I`, `-D`, `-U` and
+  `-include` options;
+- the predefined macros that describe the target and this frontend. These
+  come from the `Target` record (`__x86_64__`, `__linux__`, `__LP64__`,
+  `__CHAR_BIT__` and the rest) and from the feature macros. Define
+  `__STDC_NO_COMPLEX__` always. Define `__STDC_NO_VLA__`,
+  `__STDC_NO_ATOMICS__` and `__STDC_NO_THREADS__` until the milestone that
+  implements the corresponding feature;
+- whatever is needed so that glibc and the host compiler's headers take
+  paths this frontend supports. The headers concerned are `<stddef.h>`,
+  `<stdarg.h>`, `<stdint.h>`, `<limits.h>`, `<float.h>`, `<stdbool.h>`,
+  `<stdalign.h>`, `<stdnoreturn.h>` and, once supported, `<stdatomic.h>`
+  and `<threads.h>`.
+
+Pin and record the preprocessing environment: the compiler and its
+version, the target triple, the sysroot, the builtin header directory, the
+feature-test macros and the exact flags. Document the command line in
+`docs/PREPROCESSING.md`, and print it with `--print-cpp-command`.
+
+**Built-in** (`--cpp=internal`). A C preprocessor written in Lean that
+implements translation phases 1–4 from the standard:
+- trigraphs, line splicing and comments;
+- `#include` with the same search order as the external one;
+- object-like and function-like macros, including `__VA_ARGS__` and
+  `__VA_OPT__`;
+- stringising and token pasting;
+- `#if` expression evaluation with the target's `intmax_t`;
+- `#line`, `#pragma` and `_Pragma`, `#error` and `#warning`;
+- `__has_include` and `__has_attribute`;
+- the predefined macros above, and, in C23 mode, `#embed`, `#elifdef` and
+  `#elifndef`.
+
+The built-in preprocessor records, for every token, the original location
+and the chain of macro expansions that produced it.
+
+Locations: honour `# line "file"` markers from the external preprocessor,
+so every diagnostic and every AST node carries the original file and line.
+Columns from the external preprocessor are columns in the preprocessed
+text, and are documented as such. With the built-in preprocessor, columns
+are exact, and diagnostics can say "in expansion of macro M".
+
+### Dialects
+
+`-std=c11|c17|c23` selects the dialect, and `-std=gnu11|gnu17|gnu23` also
+enables the GNU extensions below. The default is `gnu17`. C17 is C11 with
+its defect resolutions; list each resolution that changes behaviour in
+`docs/DIALECTS.md`, with a test.
+
+The C23 subset:
+- `bool`, `true`, `false`, `alignas`, `alignof`, `static_assert` and
+  `thread_local` as keywords;
+- `static_assert` without a message;
+- `nullptr`, and the `nullptr_t` type through `<stddef.h>`;
+- `[[attributes]]`: `deprecated`, `fallthrough`, `maybe_unused`,
+  `nodiscard`, `noreturn`, `unsequenced` and `reproducible`, and `gnu::`
+  vendor attributes mapped to the GNU handling;
+- `typeof` and `typeof_unqual`;
+- binary literals, digit separators and `u8` character constants;
+- empty initialisers `= {}`, and unnamed parameters in function
+  definitions;
+- `constexpr` objects of scalar and aggregate type, with the C23
+  constraints on their initialisers;
+- enums with a fixed underlying type, and enumerator values wider than
+  `int`;
+- `#embed`, which needs the built-in preprocessor.
+
+Each feature is tested in its own dialect and rejected with a clear
+diagnostic in earlier dialects.
+
+### Accepted language
+
+All of C11 and C17 (clauses 6.4–6.10) is accepted, plus the C23 subset in
+C23 mode, except the following. Each of these is rejected with a clear
+diagnostic, not a crash:
+- `_Complex` and `_Imaginary`;
+- `long double` *values*. Declarations whose types mention `long double`
+  (for example glibc prototypes of `strtold`) are accepted, as long as
+  nothing calls them, or reads or writes such an object. `sizeof` and
+  `_Alignof` of `long double` give the target's ABI values;
+- inline assembly statements before milestone 13. The diagnostic names
+  the enclosing function, so users can move it to a separate file. After
+  milestone 13, only `asm goto` and constraints outside the documented
+  subset are rejected;
+- `_BitInt`, decimal floating point and the remaining C23 features not
+  listed above;
+- attributes not listed below that change the ABI or the type system:
+  `ms_abi`, `sysv_abi`, `regparm`, `vector_size`, `mode`,
+  `transparent_union`, `scalar_storage_order` and similar. These must be
+  rejected, never ignored, because ignoring them would silently
+  miscompile.
+
+The following are included explicitly:
+- `_Generic`, `_Static_assert`, `_Alignas`, `_Alignof` and `_Noreturn`;
+- anonymous structs and unions, compound literals, designated
+  initialisers, flexible array members and bit-fields (of every integer
+  type, plus `_Bool`);
+- old-style (K&R) function definitions;
+- unstructured `switch`, where `case` labels sit anywhere inside the body;
+- `goto`;
+- variable-length arrays and every variably modified type, from
+  milestone 10;
+- `_Atomic` (as a qualifier and as a specifier) and `<stdatomic.h>`, from
+  milestone 9;
+- `_Thread_local`, and GNU `__thread`, from milestone 9.
+
+GNU extensions required for glibc and common code:
+- `__attribute__((...))`. Honour `aligned`, `packed`, `noreturn`,
+  `section`, `weak`, `alias`, `visibility`, `used`, `unused`,
+  `always_inline`, `noinline` and `tls_model`. Pass `always_inline` and
+  `noinline` through as hints. Parse and ignore any other attribute that
+  doesn't change the ABI, with a warning;
+- `__extension__`, `__inline`/`__inline__`, `__restrict`/`__restrict__`,
+  `__const`, `__signed__`, `__volatile__`, `__alignof__` and
+  `typeof`/`__typeof__`;
+- assembler names on declarations (`int f(void) __asm__("g");` sets the
+  symbol name to `g`);
+- statement expressions `({ ... })`;
+- the builtins:
+  - varargs: `__builtin_va_list`, `__builtin_va_start`,
+    `__builtin_va_arg`, `__builtin_va_end` and `__builtin_va_copy`;
+  - `__builtin_offsetof`, `__builtin_expect`, `__builtin_unreachable` and
+    `__builtin_trap`;
+  - `__builtin_constant_p`, constant-folded to 0 or 1;
+  - bit operations: `__builtin_bswap{16,32,64}`, and
+    `__builtin_clz/ctz/popcount` with their `l`/`ll` variants;
+  - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`;
+  - the overflow-checking builtins `__builtin_add_overflow`,
+    `__builtin_sub_overflow` and `__builtin_mul_overflow`, for every
+    integer type combination;
+  - from milestone 9, the `__atomic_*` and `__sync_*` builtins;
+- from milestone 13, GNU extended `asm` statements (see *Statements*);
+- GNU-style `case lo ... hi:` ranges.
+
+### The target
+
+Every target fact comes from a `Target` record, which the elaborator reads
+and never hard-codes. Its fields:
+- the size and alignment of every scalar type, including `long double`,
+  plus the signedness of plain `char`;
+- the types of `wchar_t`, `char16_t`, `char32_t`, `size_t`, `ptrdiff_t`,
+  `intptr_t`, `intmax_t` and `wint_t`;
+- the representation of `__builtin_va_list`;
+- the struct, union and bit-field layout rules, including the effects of
+  `packed` and `aligned`;
+- the rule for an enum's compatible type;
+- the sizes for which atomics are lock-free;
+- byte order (little-endian for both targets);
+- the predefined macros and the preprocessor's target triple.
+
+`Target.x86_64_linux`, the first instance, has these values:
+- LP64 sizes: `char` 1, `short` 2, `int` 4, `long` 8, `long long` 8,
+  pointers 8, `float` 4, `double` 8, `long double` 16 (x87 extended
+  precision, 16-byte aligned), and `_Bool` 1;
+- plain `char` is signed;
+- alignment equals size for all other scalars;
+- floating point is IEEE 754 binary32/binary64, with round-to-nearest-even
+  for constant evaluation;
+- struct, union and bit-field layout follows the System V AMD64 ABI
+  §3.1.2;
+- `__builtin_va_list` is a one-element array of the ABI's 24-byte
+  `va_list` structure;
+- atomics of 1, 2, 4 and 8 bytes are lock-free.
+
+`Target.aarch64_linux` (milestone 12) follows the AArch64 procedure call
+standard. It differs from x86-64 Linux in three ways:
+- plain `char` is unsigned;
+- `long double` is 16 bytes but is IEEE binary128;
+- `__builtin_va_list` is a 32-byte structure.
+
+**Enums.** An enum is its own type. It has a compatible integer type and
+enumerator constants, which are three distinct things in the AST:
+- In C11 and C17 mode, each enumerator value must be representable as
+  `int` (a constraint). The enumerator constants have type `int`. The
+  compatible type is `unsigned int` if no value is negative and `int`
+  otherwise, matching GCC.
+- In GNU modes, values outside `int` are accepted with a warning. The
+  compatible type is then the first of `unsigned int`, `long` and
+  `unsigned long` that fits, and each enumerator constant has the
+  compatible type.
+- In C23 mode, the C23 rules apply, including fixed underlying types.
+
+Document the rule, and cross-check each enum's size and the types of its
+constants against GCC (with `_Generic`) in every mode.
+
+## The elaborated AST
+
+Design the Lean types carefully. They are the product. Document them in
+`docs/AST.md`, which a backend author can implement against without reading
+the Lean code. The meaning of every node is defined by the interpreter (see
+*Semantics*). The AST must have the following properties.
+
+**Types**
+- Typedefs are fully expanded. Each type records the typedef name it was
+  written with, for diagnostics.
+- Every integer type records its *standard kind*: `char`, `signed char`,
+  `unsigned char`, `short`, `int`, `long`, `long long` (each signed or
+  unsigned), `_Bool`, an enum, or the C23 fixed-underlying-type enums.
+  Its size, signedness and conversion rank follow from the kind and the
+  target. Types with the same representation stay distinct: `long` and
+  `long long` are different types even where both are 64-bit signed,
+  because `_Generic` and compatibility checking distinguish them.
+- Qualifiers (`const`, `volatile`, `restrict`, `_Atomic`) are kept. An
+  atomic type records its size and alignment, which may differ from the
+  non-atomic type.
+- Struct and union types refer by unique tag to a global composite table.
+  Each entry gives:
+  - every member's name, type and byte offset;
+  - for bit-fields, the storage-unit offset and size, the bit position,
+    the width and the signedness, and how zero-width bit-fields affect
+    the layout;
+  - the total size and alignment, and whether the type is complete;
+  - whether it has a flexible array member.
+- Function types record the parameter types, whether the function is
+  variadic, and whether it is unprototyped.
+- A variably modified type records, at each variable bound, a reference to
+  the hidden local variable that holds that bound's value. The value is
+  evaluated once, when the declaration is reached.
+
+**Names and declarations**
+- Every local variable gets a unique name within its function; shadowing
+  is resolved.
+- Block-scope `static` variables are lifted to globals with fresh names
+  that cannot collide with user symbols.
+- Every object records its storage duration: static, thread, automatic or
+  allocated (for compound literals, see below).
+- Every global records:
+  - its final linkage (external, internal or none);
+  - whether it is a definition, a declaration or a merged tentative
+    definition;
+  - its symbol name (after any `__asm__` label), section, alias target and
+    weak/visibility attributes;
+  - for thread-local objects, the requested TLS model;
+  - its alignment.
+- `inline`, `extern inline` and `static inline` follow C11 6.7.4. Each
+  function records whether this translation unit provides an external
+  definition, an inline definition only, or an internal one.
+- Repeated compatible declarations are merged into the composite type
+  (C11 6.2.7).
+- Thread storage duration combines with `static` or `extern` as C11
+  6.7.1 allows. Block-scope `_Thread_local` objects must also be `static`
+  or `extern`. A thread-local object's initialiser must be a constant
+  expression, so it never needs dynamic initialisation.
+
+**Expressions**
+- Every node carries its type and its value category (lvalue or rvalue).
+- All implicit conversions appear as explicit conversion nodes, each
+  tagged with its kind:
+  - integer promotion;
+  - the usual arithmetic conversions;
+  - lvalue conversion (including the atomic load it implies for an
+    `_Atomic` object);
+  - array-to-pointer and function-to-pointer decay;
+  - conversion to `_Bool`;
+  - null pointer constant to pointer, including `nullptr`;
+  - pointer to and from integer;
+  - pointer to pointer;
+  - argument default promotions.
+- Operators are resolved to typed forms:
+  - signed or unsigned integer arithmetic at a stated width, and float or
+    double arithmetic;
+  - pointer plus integer, carrying the element size. For variably
+    modified element types, the element size is a runtime expression;
+  - pointer minus pointer, carrying the element size;
+  - comparisons tagged integer, unsigned, float or pointer.
+- `sizeof`, `_Alignof`, `offsetof`, enum constants and `_Generic` are
+  resolved to constants or to the selected expression. `sizeof` of a
+  variably modified type is a runtime expression over the saved bounds,
+  and its operand is evaluated only when C requires it.
+- Compound assignment, `++` and `--` keep their own node kinds. They record
+  the computation type and the conversion back to the operand's type. On
+  an atomic object they become atomic read-modify-write nodes.
+- `&&`, `||`, `?:` and the comma operator keep their structure.
+- Calls record the callee's function type. For variadic calls, they also
+  record which arguments are variadic, and the promoted type of each.
+- Struct and union values (assignment, argument passing, return) stay
+  whole-object operations with known size and alignment.
+- String literals become references to anonymous read-only global arrays,
+  except where they initialise a `char` array.
+- Bit-field reads and writes are explicit node kinds that refer to the
+  composite table's layout. A volatile bit-field access records the width
+  of its storage unit, so the backend reads and writes exactly that unit.
+- Atomic operations are explicit nodes, each carrying its memory order or
+  orders: `AtomicLoad`, `AtomicStore`, `AtomicExchange`, `AtomicRMW op`,
+  `AtomicCompareExchange`, `AtomicFence` and `AtomicSignalFence`.
+  - Compare-exchange records the success and failure orders separately,
+    whether it is the weak or strong form, and the write-back of the
+    observed value to the expected object on failure.
+  - Plain operations on `_Atomic` objects become sequentially consistent
+    atomic nodes. That covers `x = v`, `x++` and `x += v`, including
+    pointer arithmetic, which scales by the element size.
+  - The `<stdatomic.h>` generic functions, and the GCC `__atomic_*` and
+    `__sync_*` builtins, map to the same nodes. Invalid order arguments
+    (such as a release load) are rejected when they are constant.
+  - An object that isn't lock-free on the target (by size or alignment)
+    becomes a call to the generic `libatomic` entry points
+    (`__atomic_load`, `__atomic_store`, `__atomic_exchange` and
+    `__atomic_compare_exchange`, with size and order arguments).
+
+**Sequencing**
+
+The AST states the sequencing of every evaluation, and does not invent an
+order where C leaves one open. `docs/AST.md` gives, for each operator, which
+operand evaluations are:
+- **sequenced**: the left operand of `&&`, `||`, `?:` and the comma
+  operator before the rest, and the function designator and arguments
+  before the call;
+- **unsequenced**: the operands of `+`, `*`, `==`, assignment, and the
+  arguments of a call with respect to each other;
+- **indeterminately sequenced**: function calls with respect to other
+  evaluations in the calling expression that are not otherwise
+  sequenced, and the initialiser-list expressions of C11 6.7.9p23.
+
+The store of an assignment, or of a compound assignment, `++` or `--`, is
+sequenced after the value computations of both operands, and that is
+represented too. This is defined once per node kind, not as a per-node tag
+that could contradict its operator. The backend may choose any order the
+AST permits, and the interpreter can detect unsequenced conflicts (see
+*Semantics*).
+
+**Constants**
+- Integer constants get the type that C11 6.4.4.1 dictates. In C23 mode,
+  that includes binary literals and digit separators.
+- Floating constants (decimal and hexadecimal) are converted to the
+  correctly rounded binary32/binary64 bit pattern using `lean-x86-float`.
+  Store the bits, not a host float. An `f` suffix rounds directly to
+  binary32, never through binary64.
+- Character constants and the UTF-8, `u`, `U` and `L` string prefixes are
+  supported, with `wchar_t` taken from the target.
+- Integer constant expressions and arithmetic constant expressions are
+  evaluated wherever C requires a constant: array sizes, case labels,
+  bit-field widths, enum values, `_Static_assert`, `_Alignas` and
+  `constexpr` initialisers.
+
+**Initialisers**
+- **Static-storage and thread-storage initialisers** are recorded in two
+  forms:
+  - a **typed initialiser**: a designator-free tree following the object's
+    type, giving each member and element's value, including which union
+    member is initialised;
+  - a **flattened** list of data items, each one of: a run of zero bytes;
+    an integer of width 1, 2, 4 or 8 with its value; a float or double bit
+    pattern; or a symbol address plus a byte offset. Together the items
+    cover the object exactly, with padding included. Runs of zeros are
+    always merged into a single item.
+
+  The two forms must agree, which the checker verifies. Address constants
+  must work, with offsets computed: `&x`, `&a[3]`, `&s.f`, function
+  designators and string literals.
+- **Automatic-storage initialisers** become an explicit, designator-free
+  sequence of member and element initialisations in layout order, with
+  zero-filling made explicit. The sequencing of the initialiser
+  expressions follows C11 6.7.9p23.
+- **Overridden initialisers.** When a designated initialiser overrides an
+  earlier one for the same subobject, C11 6.7.9p19 allows the overridden
+  expression not to be evaluated at all. The frontend does not evaluate
+  it, and warns if it has side effects.
+
+**Statements**
+- Every C statement form is kept: labels, `goto`, `switch` with
+  arbitrarily placed `case`/`default` labels, and `break`/`continue`.
+- Local declarations with initialisers become declarations followed by
+  initialisation statements at the point of declaration. A `goto` or
+  `switch` jump past such a declaration (into its scope) skips the
+  initialisation, and the object's value is indeterminate. This is
+  represented explicitly, and is not an error unless the type is
+  variably modified.
+- **Object lifetimes are explicit.** Each block records the automatic
+  objects whose lifetime it bounds. A compound literal at block scope is
+  an automatic object whose lifetime is its enclosing block, and a
+  compound literal at file scope is a static object.
+- **Variable-length arrays:** a VLA declaration is a `VLAAlloc` node
+  carrying its saved bounds, size and alignment. Every exit from the VLA's
+  scope frees it. The exits are the end of the block, `break`, `continue`,
+  `return` and `goto` out of the scope, and each one carries an explicit
+  `VLAFree` for every VLA it leaves. A VLA allocated inside a loop body is
+  freed on each iteration. A jump *into* the scope of a variably modified
+  object is rejected, as C11 6.8.6.1 requires. Each of these is tested.
+- Each function definition records:
+  - its parameter list, with unique names;
+  - for K&R definitions, each parameter's *incoming* type (the promoted
+    type the caller passes) and its *declared* type (the type in the body,
+    so `sizeof x` is `sizeof(float)` for a `float` parameter), with an
+    explicit conversion at entry;
+  - its return type;
+  - whether it is variadic;
+  - whether it is `inline` or `_Noreturn`.
+- **Inline assembly** (from milestone 13). Each `asm` statement becomes an
+  `Asm` node with:
+  - its template string;
+  - its output operands, each with a constraint string, a modifier
+    (`=` or `+`) and an lvalue;
+  - its input operands, each with a constraint and an rvalue;
+  - its clobber list, including `memory` and `cc`;
+  - its `volatile` flag.
+
+  Constraints are parsed into a structured form. The documented subset is
+  registers (`r`, `q`, `a`, `b`, `c`, `d`, `S`, `D` and `x`), memory
+  (`m`), immediates (`i`, `n`), matching constraints (`0`–`9`) and early
+  clobber (`&`). Anything else is rejected with a diagnostic. Basic
+  (operand-less) `asm` at file scope is a top-level `Asm` item. The
+  interpreter reports `unsupported` for any program that executes an `Asm`
+  node.
+
+## Semantics
+
+Write `LeanCFrontend.Interp`, an executable interpreter for the elaborated
+AST. It defines what each node means, and it is a test oracle.
+
+- **Memory model.** Memory is a set of allocations, each a sequence of
+  bytes. A pointer is an allocation with an offset, and keeps its
+  provenance. The model is rich enough to run the corpus, including:
+  - copying pointers through `memcpy` and through `unsigned char` arrays;
+  - unions;
+  - bit-fields, through the composite table;
+  - indeterminate values, which are tracked per byte.
+- **Thread-local storage.** Each thread-local object is instantiated once
+  per thread. The interpreter runs a single thread, so a program that
+  creates threads produces `unsupported`.
+- **Atomics.** Atomic operations act as sequentially consistent operations
+  on one thread. Programs whose result depends on concurrent interleavings
+  are out of scope.
+- **Floating point.** All floating-point operations use `lean-x86-float`'s
+  C view, which leaves NaN payloads unspecified. Where a program's output
+  depends on a NaN payload, every permitted payload is a permitted
+  observation.
+- **libc.** A model of the functions the tests need:
+  `printf`/`puts`/`putchar`, `malloc`/`calloc`/`free`,
+  `memcpy`/`memmove`/`memset`/`memcmp`, `strlen`/`strcmp`/`strcpy`,
+  `abort` and `exit`. Any other external call produces `unsupported`,
+  never a guess.
+- **Undefined behaviour** is detected and reported as `ub reason
+  location`. The cases:
+  - signed overflow, division by zero, and out-of-range shifts;
+  - out-of-bounds, use-after-free, misaligned and null accesses;
+  - reads of indeterminate values where C makes that undefined;
+  - unsequenced conflicting accesses, using the AST's sequencing
+    information;
+  - violations of the effective-type rules, in the basic form of
+    C11 6.5p6–7;
+  - calls through an incompatible function type;
+  - out-of-range float-to-integer conversions.
+- **Unspecified behaviour.** Where the AST leaves an order open, the
+  interpreter either explores every order up to a bound or picks one per
+  run from a seed. The result of a run is the *set* of permitted
+  observations it found.
+- **Outcomes.** Each run ends in one of these outcomes:
+  - `exit n` with stdout;
+  - `ub …`;
+  - `unsupported …`;
+  - `out-of-fuel`, after a configurable step budget runs out. It is
+    distinct from every other outcome, and it is never counted as a pass
+    or as a failure of the program.
+
+A bounded run checks only the paths it executed. It does not certify that
+a program is free of undefined behaviour. When the interpreter and GCC
+disagree on a program the interpreter ran to completion without detecting
+undefined behaviour, the mismatch is investigated as a frontend or oracle
+bug.
+
+## Proofs
+
+- **Checker soundness.** Define `WellTyped : Program → Prop`, transcribing
+  directly the typing constraints of C as they apply to *elaborated*
+  terms. It covers:
+  - each conversion node's source and target types are an allowed pair
+    for its kind;
+  - each operator node's operand types match its tagged arithmetic;
+  - value categories are consistent;
+  - every composite reference resolves;
+  - every bit-field access matches the composite table;
+  - local names are unique and scoped correctly;
+  - every flattened initialiser covers its object exactly and agrees with
+    the typed initialiser;
+  - every jump respects the variably modified scope rule.
+
+  Implement `checkWellTyped : Program → Except Error Unit` and prove
+  `checkWellTyped p = .ok () → WellTyped p`. Write the checker
+  independently of the elaborator: it re-derives each fact from the C
+  rules, and never calls an elaborator function. The CLI runs it on every
+  output and on every decoded JSON program, unless `--no-check` is given. A
+  failure is an internal error, reported as a frontend bug. A well-typed
+  program can still be wrong, for example by using the wrong conversion of
+  the right type, so the checker does not replace testing.
+- **Layout.** For every composite the layout function produces:
+  - each member's offset is a multiple of its alignment, unless the
+    composite is packed;
+  - struct members don't overlap, except bit-fields that share a storage
+    unit, whose bit ranges are disjoint;
+  - zero-width bit-fields start the next unit as the target's rules say;
+  - a flexible array member is at the end, with the size rounded as the
+    ABI requires;
+  - the size is a multiple of the alignment, and the alignment is the
+    maximum of the member alignments and any `aligned` attribute (or the
+    `packed` value);
+  - every member lies within the size.
+
+  State ordinary, packed, explicitly aligned and bit-field members as
+  separate lemmas.
+- **Integer constant typing.** The type chosen for an integer literal
+  matches the table in C11 6.4.4.1 (and C23 6.4.4.1 in C23 mode), stated
+  as a list of candidate types per suffix and base.
+- **Float literals.** Converting a literal gives the bit pattern that
+  `lean-x86-float`'s rounding specification assigns to its exact value.
+  That covers finite results, overflow to infinity and subnormals. Reuse
+  `lean-x86-float`'s theorems; don't restate rounding here.
+- **Constant folding.** For a well-typed integer constant expression whose
+  evaluation is defined, `constEval e = some v` implies the interpreter
+  evaluates `e` to `v` in any environment and memory state. Also test this
+  as a property on the corpus.
+- **Initialiser coverage.** Merging zero runs preserves the bytes that the
+  flattened initialiser denotes and its total size.
+
+## Diagnostics
+
+- **Errors.** Every constraint violation produces an error with
+  `file:line:col` and a short message, as do all the unsupported features
+  above. This includes implicit function declarations, implicit `int`,
+  integer-to-pointer conversion without a cast, and incompatible pointer
+  assignment. `-fpermissive` downgrades exactly those four to warnings,
+  and treats an implicit function declaration as a C89-style `int f()`.
+- **Recovery.** Errors are not fatal. Recover at declaration and statement
+  boundaries, keeping the typedef and scope state consistent so that later
+  diagnostics are genuine. Report as many as reasonable, then exit with
+  status 1.
+- **Warnings.** Keep to a small, useful set: ignored attributes,
+  overridden initialisers with side effects, enum values outside `int` in
+  GNU modes, jumps past an initialisation, and conversions that overflow
+  in constant expressions.
+- **Undefined behaviour.** The frontend does not diagnose runtime undefined
+  behaviour. It must never miscompile code whose behaviour is defined.
+- **Machine-readable output.** `--diagnostics=json` emits each diagnostic
+  with a stable ID, a severity, a source range, the macro-expansion chain
+  (with the built-in preprocessor) and any notes. Must-fail tests assert
+  the ID, not the text.
+
+## Outputs
+
+- `--emit=json`: a documented, versioned JSON encoding of the elaborated
+  AST, with a JSON Schema checked into the repository. Decoding refuses
+  unknown versions. Decoding gives back the identical AST, and the decoded
+  program passes the checker.
+- `--emit=c`: prints the elaborated AST as C that GCC accepts with
+  `-std=gnu17` (`-std=gnu2x` for C23 input).
+  - Conversions become explicit casts, and layouts are enforced with
+    static asserts on `sizeof` and `offsetof` (and bit probes for
+    bit-fields, see Testing).
+  - Static data is printed from its typed initialiser, which keeps union
+    members and pointers in their C form.
+  - The output is a debugging and differential-testing aid. It is not the
+    main correctness oracle.
+- `--emit=summary`: a short, human-readable dump for debugging.
+- `--print-cpp-command`: the exact external preprocessor command.
+- As a library: `LeanCFrontend.elaborate : Options → String → Except
+  (Array Diagnostic) Program`, plus a file/IO wrapper. `Options` carries
+  the `Target`, the dialect and the preprocessor choice.
+
+CLI: `lean-cfront [options] file.c`. The options are the usual
+`-I/-D/-U/-include`, `-o`, `-std`, `--target`, `--cpp`, `--emit`,
+`--diagnostics`, `-fpermissive`, `--no-check` and `-w`. The exit status is
+0 on success and 1 on errors.
+
+Output is deterministic: the same input and options produce byte-identical
+output, whatever the scheduling of parallel elaboration.
+
+## Integration with the compiler core
+
+The frontend exists to feed a downstream Lean compiler core, so the
+interface between them is settled first.
+- Write `docs/INTERFACE.md`, which states who supplies what across the
+  interface:
+  - symbol names and fresh identifiers;
+  - definition, linkage, visibility and section facts;
+  - composite layouts, which the core takes from the composite table and
+    never recomputes;
+  - target options;
+  - static data.
+- Keep the adapter that converts the elaborated AST into the core's input
+  language on the core's side. The public types here don't depend on the
+  core.
+- As soon as the compiler core's skeleton exists, and as a gate on
+  finishing milestone 2, a fixture program goes through this frontend and
+  the core, then GCC's assembler and linker, and runs. Until the skeleton
+  exists, carry on with other work. Never build a stand-in core here. It has two translation
+  units, an external call and initialised data. The fixture grows with
+  each milestone.
+
+## Testing
+
+Everything below runs in CI. Test programs written for this repository go
+under `tests/` (Apache-2.0).
+
+1. **Unit tests:** lexer, preprocessor, parser and constant-evaluation edge
+   cases. They include:
+   - integer constant typing;
+   - correctly rounded float literals, checked against `strtod` and
+     `strtof` (called directly, never via a `double`);
+   - the layout of tricky bit-fields and of packed or aligned structs.
+2. **Differential testing.** For each test program, compare:
+   - GCC: the original compiled with `gcc -O0`;
+   - the core: the program through this frontend and the downstream
+     compiler core;
+   - the interpreter: the elaborated AST run by `Interp`;
+   - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`.
+
+   The observations (stdout and exit code) must be permitted by the
+   interpreter's set, and must agree among GCC, the core and the round
+   trip. Where valid C permits several results, the test lists the
+   allowed results explicitly. Cover at least:
+   - a hand-written corpus of at least 300 programs exercising every
+     feature listed above, plus every diagnostic as a must-fail test;
+   - Csmith and YARPGen (C mode) programs, fetched or built in CI. Run a
+     fixed seed range in CI and a larger random range in a nightly job.
+     The interpreter must report no undefined behaviour on each generated
+     program before a mismatch is investigated.
+3. **Layout cross-check.** For every composite type in every test program,
+   GCC's computed `sizeof` and `_Alignof` must match the composite table,
+   as must `offsetof` for every ordinary member. Bit-fields can't be
+   probed with `offsetof`. For them, the generated probe zeroes an object,
+   assigns chosen values to selected fields, and reads the object through
+   `unsigned char`. It compares only the bits whose values C specifies,
+   masking padding.
+4. **Static data cross-check.** For every global in the corpus, compile the
+   original with GCC and compare per symbol:
+   - the symbol's extent;
+   - its defined bytes, ignoring padding where C leaves it unspecified;
+   - its relocations, with the target and addend normalised.
+
+   Handle `.bss`, common, thread-local (`.tdata`/`.tbss`) and undefined
+   symbols explicitly. Never compare whole sections.
+5. **Cross-translation-unit tests.** These are multi-file programs linked
+   together. They cover:
+   - `inline`, `extern inline` and `static inline` definitions;
+   - tentative definitions merged across files;
+   - compatible redeclarations, and `extern` objects with incomplete and
+     complete types;
+   - weak symbols and aliases;
+   - thread-local objects defined in one file and used in another.
+6. **Idempotence and round trips.**
+   - Elaborating the `--emit=c` output gives an AST equal to the original,
+     modulo a normalisation documented in `docs/AST.md`. The
+     normalisation covers source locations, fresh names, the casts and
+     static asserts the printer adds, and initialiser form. The printer has
+     no special mode for this test.
+   - `decode (encode p) = p` on every corpus program.
+   - The `--emit=c` output always re-parses without diagnostics.
+7. **Robustness.**
+   - Grammar-based generation of random, mostly ill-formed programs.
+   - Token-level mutation (delete, duplicate, swap) of the corpus.
+   - A fixed adversarial set: expressions nested 10,000 deep, 1 MB string
+     literals, a 100,000-case `switch`, 10,000 nested blocks, very long
+     macro expansions, and deep typedef shadowing.
+
+   Requirements: no panics, no crashes, a time limit per input, valid
+   source locations on every diagnostic, and a clean "too deeply nested"
+   or resource-limit diagnostic instead of stack exhaustion. Write the
+   parser and elaborator so that recursion on depth the user controls is
+   bounded or uses an explicit stack.
+8. **Preprocessor agreement.** On the whole corpus and every header test,
+   the built-in preprocessor's token stream must equal the external one's.
+   Both run with the same predefined macros, include paths and dialect.
+   Compare tokens and their presumed file and line, not whitespace. Also run each
+   preprocessor's own unit tests for the cases where host compilers differ
+   from the standard.
+9. **Real code.** These must elaborate without errors, pass the checker,
+   and pass each project's own tests through both the core and the
+   `--emit=c` round trip:
+   - the SQLite amalgamation (`sqlite3.c`, public domain) and its shell,
+     with a smoke query script;
+   - Lua 5.4 (MIT), with its own test suite in the basic mode;
+   - zlib (zlib licence), with its example and minigzip tests;
+   - musl libc (MIT). Elaborate every C file in `src/` with musl's own
+     headers. Files that rely on inline assembly or on unsupported
+     features are excluded, with the reason for each listed. Then build
+     the elaborated files into a static library through the core and run
+     `libc-test` against it;
+   - Redis or curl, as a larger application. Pin a release whose licence
+     is permissive, and record that licence: Redis up to 7.2 is BSD-3;
+     later releases are not, so use 7.2.x or Valkey (BSD-3). curl is
+     under the curl licence;
+   - the c-testsuite single-exec tests, excluding any that need a feature
+     this plan rejects. Keep the exclusions listed with the reason for
+     each. Some c-testsuite test cases are LGPL (from TinyCC); they are
+     fetched, never committed.
+
+   Fetch these at test time at pinned versions with checksums. Never
+   commit them.
+10. **Headers.** A test that includes every C standard header available in
+    glibc, in every dialect, and elaborates without errors or warnings. Run
+    it in milestone 1 with an empty translation unit, and in every
+    milestone after.
+11. **Performance and scaling.**
+    - Elaborating `sqlite3.c` takes under 2 seconds and under 1 GB of RAM
+      on a CI runner.
+    - Measure and record lexing, parsing, elaboration, checking and
+      serialisation separately, on inputs of doubling size (including deep
+      typedef shadowing and large sparse initialisers). Fail CI if
+      doubling the input more than 2.5× a phase's time, or if a phase is
+      more than 25% slower than the stored baseline.
+    - Techniques to use where profiling justifies them:
+      - a lexer working directly on `ByteArray`;
+      - a Pratt parser for expressions;
+      - interned types with canonical identities;
+      - persistent scoped symbol tables;
+      - elaborating function bodies in parallel. Each body sees the file
+        scope as of its position in the source, and string literals and
+        lifted statics are merged in a deterministic order.
+12. **Determinism.** Run the corpus twice, with different parallelism
+    settings, and compare outputs byte for byte.
+13. **Second target.** From milestone 12, the layout, static data and enum
+    cross-checks also run for `Target.aarch64_linux` against
+    `aarch64-linux-gnu-gcc`, and the round trip runs under
+    `qemu-aarch64`.
+
+## Coordination between the four repositories
+
+This project is four repositories, each built by its own agent running
+`/goal PLAN.md`, all at the same time:
+- `kim-em/lean-x86-float`;
+- `kim-em/lean-c-frontend`;
+- `kim-em/lean-x86-64-asm`;
+- `kim-em/lean-verified-c-compiler`.
+
+This section is identical in all four plans.
+
+**Ownership.**
+- Each agent owns only its own repository. Never push to, open PRs
+  against, or edit another one. Communicate through `STATUS.md` and
+  issues, as described below.
+- The `kim-em/kraken` fork belongs to the `lean-x86-64-asm` agent. If
+  another repository needs a Kraken change, it asks for it as a request to
+  `lean-x86-64-asm`.
+
+**`STATUS.md`.** Each repository keeps `STATUS.md` at its root on `main`,
+and updates it in every merged PR. It has these headings:
+- `Toolchain`;
+- `Milestones complete`, as a list of milestone numbers from its
+  `PLAN.md`;
+- `Available`: each capability other repositories may depend on, with the
+  commit where it first appeared on `main` and a one-line description of
+  its interface;
+- `Waiting on`: each thing this repository is blocked on, naming the
+  repository and the request issue;
+- `Notes for consumers`: interface changes and planned breaking changes.
+
+Read another repository's status with
+`gh api repos/kim-em/<repo>/contents/STATUS.md -H "Accept: application/vnd.github.raw"`.
+
+**Requests.**
+- **Asking.** If you need something from another repository that isn't
+  listed under its `Available` heading, open an issue there:
+  - title `[from <your-repo>] <what you need>`, with the label
+    `cross-repo`;
+  - the exact interface you need;
+  - which of your milestones it blocks.
+
+  Check first that there isn't already one, and don't open duplicates.
+- **Answering.** Read your own open `cross-repo` issues at the start of
+  each working session and before opening each PR. Reply to each one
+  with the milestone in which you'll provide it, or with a question.
+  Prioritise requests that block someone else's current milestone.
+- **Closing.** When the capability lands on `main`, close the issue with
+  a comment giving the commit, and add the capability to `Available`.
+
+**When something you need isn't ready.**
+1. Work on something else in your plan that isn't blocked: a later
+   milestone's independent parts, proofs, tests, documentation or
+   performance. Record the blocker under `Waiting on`.
+2. Don't build a stand-in for another repository's deliverable, unless
+   your plan explicitly allows one. Two stand-ins are allowed:
+   `lean-c-frontend`'s temporary floating-point module, and
+   `lean-verified-c-compiler`'s milestone-1 hand-built AST and
+   assembly-text printer.
+3. Only if *everything* left in your plan is blocked, wait. Poll the
+   dependency's `STATUS.md` and issues every 30 minutes, using your
+   harness's facility for waiting on a condition, or a background
+   `until …; do sleep 1800; done` loop. Never busy-wait. Resume as soon as
+   the dependency is available.
+4. If you have been completely blocked for more than 24 hours, say so at
+   the top of `STATUS.md`, and keep polling.
+
+**Consuming another repository.**
+- Depend on it through Lake, pinned by commit in `lake-manifest.json`,
+  never through a local path.
+- Move the pin forward in a separate PR, only to commits that are on the
+  producer's `main` with green CI.
+- When a producer announces a breaking change under `Notes for
+  consumers`, adapt to it in that same kind of separate PR.
+
+**Kraken.**
+- `lean-x86-64-asm` and `lean-verified-c-compiler` build against the
+  `bump/v4.37.0-rc2` branch of `kim-em/kraken`, which the human prepares
+  outside this process. If that branch doesn't exist yet or doesn't build,
+  treat Kraken as a dependency that isn't ready, as above.
+- After that, Kraken is the `lean-x86-64-asm` agent's responsibility (see
+  its *Working with Kraken*).
+
+**Expected dependencies.** These are milestone numbers in each
+repository's `PLAN.md`. They are approximate: the details go through
+requests.
+
+| Consumer milestone | Needs |
+|---|---|
+| `lean-x86-float`, all | nothing |
+| `lean-c-frontend` 1 | nothing |
+| `lean-c-frontend` 2 (integration gate) | `lean-verified-c-compiler` 1 |
+| `lean-c-frontend` 4 | `lean-x86-float` 6 and 7 (literals, C view). A temporary stand-in is allowed until then |
+| `lean-c-frontend` 9, 10 (tests through the core) | `lean-x86-64-asm` 10, 11, and the matching `lean-verified-c-compiler` slices |
+| `lean-x86-64-asm` 1 | the Kraken branch |
+| `lean-x86-64-asm` 2 (integration gate) | `lean-verified-c-compiler` 1 |
+| `lean-x86-64-asm` 3 (SSE instructions) | `lean-x86-float` 3, and 7 for the C view |
+| `lean-verified-c-compiler` 1 | nothing (it uses its allowed stand-ins) |
+| `lean-verified-c-compiler` 2 | the Kraken branch |
+| `lean-verified-c-compiler` 3 | `lean-c-frontend` 5 and 6, and `lean-x86-64-asm` 3–5 |
+| `lean-verified-c-compiler` floats slice | `lean-x86-float` 7 |
+| `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-x86-64-asm` 4 and 6 |
+| `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-x86-64-asm` 10 and 11 |
+
+`lean-verified-c-compiler` milestone 1 unblocks two integration gates, so
+it goes first. `lean-x86-float` milestones 3, 6 and 7 unblock the most
+work in other repositories, so they take priority within its plan.
+
+## Milestones
+
+1. **Skeleton and integration contract:** Lake project, `LICENSE`, CI, the
+   CLI stub, and the pinned external preprocessor invocation. Also the
+   header smoke test and this repository's side of `docs/INTERFACE.md`.
+   This milestone doesn't depend on any other repository.
+2. **Lexer and parser:** the full accepted C17 grammar and GNU extensions,
+   with source positions and parser-level round-trip tests. The robustness
+   fuzzing harness. **Integration gate:** the two-translation-unit
+   fixture runs end to end, through a hand-built AST and the downstream
+   core (see *Integration with the compiler core*).
+3. **Target, types and declarations:** the `Target` record and its x86-64
+   instance, types with standard kinds, declarations, scopes, linkage,
+   inline semantics and layout. The layout proofs. The layout and enum
+   cross-checks passing.
+4. **Expressions:** typing and explicit conversions, sequencing, constant
+   evaluation and float literal conversion via `lean-x86-float`. The
+   `WellTyped` judgement and the checker, with its soundness proof. The
+   integer constant typing and float literal proofs.
+5. **Statements, functions and initialisers:** including lifetimes, both
+   initialiser forms and K&R parameters. `--emit=c`, the hand-written corpus
+   differential tests, the static-data and cross-translation-unit tests,
+   and idempotence.
+6. **Semantics:** the interpreter and its libc model, three-way
+   differential testing, Csmith and YARPGen with UB screening, and the
+   constant-folding and initialiser proofs.
+7. **Interfaces and real code:** JSON encoding and decoding with its
+   schema, `docs/AST.md`, machine-readable diagnostics and recovery.
+   SQLite, Lua, zlib, musl, Redis/Valkey or curl, and c-testsuite all
+   pass, and the performance and scaling targets are met.
+8. **Dialects:** C17 defect resolutions documented and tested, and the C23
+   subset (apart from `#embed`).
+9. **Threads and atomics:** `_Thread_local`/`__thread`, `_Atomic` and
+   `<stdatomic.h>`, and the atomic builtins. Drop `__STDC_NO_ATOMICS__` and
+   `__STDC_NO_THREADS__`. The TLS and atomic code paths need the
+   thread-local storage and atomic instruction support of
+   `lean-x86-64-asm`; test them through the core with distinct per-thread
+   values in two threads.
+10. **Variably modified types:** VLAs, pointers to VLAs, VLA typedefs and
+    parameters, runtime `sizeof`, and scoped cleanup on every exit. Drop
+    `__STDC_NO_VLA__`. Needs `lean-x86-64-asm`'s dynamic stack area.
+11. **Built-in preprocessor:** including `#embed`. It passes the
+    agreement test on the whole corpus and the headers, and becomes the
+    default.
+12. **Second target:** `Target.aarch64_linux`, with its cross-checks.
+13. **Inline assembly:** `Asm` nodes, constraint parsing for the
+    documented subset, `--emit=c` round trip of `asm` statements, and
+    differential tests through the core.
+
+## Definition of done
+
+- Every item in Testing passes in CI on main, and every theorem in Proofs
+  is proved.
+- `docs/AST.md` fully describes the elaborated AST, its sequencing rules
+  and its JSON encoding. `docs/INTERFACE.md`, `docs/PREPROCESSING.md` and
+  `docs/DIALECTS.md` are complete. `README.md` explains how to build, run
+  and test.
+- No `sorry`, `axiom`, `@[extern]` or `@[implemented_by]`, apart from the
+  `IO` primitives from core.
+- Every exclusion from a test suite is listed with its reason. None of
+  them hides a bug in a supported feature.
+
+## Non-goals
+
+- `long double` values, which would need x87 support in the assembler.
+  Their size and alignment are still correct.
+- `_Complex` and `_Imaginary`.
+- `_BitInt`, decimal floating point, and the C23 features not listed under
+  *Dialects*.
+- Concurrency semantics. The interpreter runs a single thread, and the
+  frontend's job for atomics is to pass the memory orders through
+  faithfully.
