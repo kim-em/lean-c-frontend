@@ -6,14 +6,18 @@ import LeanCFrontend.Ast.Types
 import LeanCFrontend.Diagnostic
 
 /-!
-# Expressions of the elaborated AST
+# Expressions and statements of the elaborated AST
 
-Every node carries its type and value category. Every implicit conversion
-is an explicit `conv` node tagged with its kind, and every operator is
-resolved to a typed form: the backend never applies C's conversion rules.
+Every expression node carries its type and value category. Every implicit
+conversion is an explicit `conv` node tagged with its kind, and every
+operator is resolved to a typed form: the backend never applies C's
+conversion rules.
 
 The sequencing of operand evaluations is fixed per node kind and documented
 in `docs/AST.md`.
+
+Expressions and statements are mutually recursive, through GNU statement
+expressions and through compound literals' initialisers.
 -/
 
 namespace LeanCFrontend.Ast
@@ -101,6 +105,69 @@ inductive VarRef where
   | global (symbol : String)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- An automatic object or parameter of a function. -/
+structure LocalVar where
+  /-- Unique within the function: shadowing is resolved. -/
+  name : String
+  /-- The C identifier as written, for diagnostics (empty for compound
+  literals and other unnamed objects). -/
+  source : String := ""
+  type : QualType
+  /-- Alignment in bytes. -/
+  align : Nat
+  loc : SrcPos
+  deriving Repr, Inhabited, BEq
+
+/-- One step from an object to one of its subobjects. -/
+inductive SubobjectStep where
+  /-- Member `index` (a bit-field or not) of a structure or union of
+  composite `composite`. -/
+  | member (composite : CompositeId) (index : Nat)
+  /-- Element `index` of an array. -/
+  | element (index : Nat)
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The overflow-checking builtins. -/
+inductive OverflowOp where
+  | add | sub | mul
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Builtin functions that are not ordinary calls. The argument types are
+fixed per builtin and documented in `docs/AST.md`. -/
+inductive Builtin where
+  /-- `__builtin_va_start(ap, last)`: the one argument is `ap`'s lvalue. -/
+  | vaStart
+  /-- `__builtin_va_end(ap)`. -/
+  | vaEnd
+  /-- `__builtin_va_copy(dst, src)`: both arguments are lvalues. -/
+  | vaCopy
+  /-- `__builtin_unreachable()`: reaching it is undefined. -/
+  | unreachable
+  /-- `__builtin_trap()`: abnormal termination. -/
+  | trap
+  /-- `__builtin_bswap16/32/64` on an unsigned operand of that width. -/
+  | bswap (width : Nat)
+  /-- `__builtin_clz`/`clzl`/`clzll` on an unsigned operand of the given
+  width; undefined for 0. The result has type `int`. -/
+  | clz (width : Nat)
+  /-- `__builtin_ctz` and its variants; undefined for 0. -/
+  | ctz (width : Nat)
+  /-- `__builtin_popcount` and its variants. -/
+  | popcount (width : Nat)
+  /-- `__builtin_fabs` on `double`. -/
+  | fabs
+  /-- `__builtin_sqrt` on `double`. -/
+  | sqrt
+  /-- `__builtin_memcpy(dst, src, n)`, with `void *`, `const void *` and
+  `size_t` operands; the value is `dst`. -/
+  | memcpy
+  /-- `__builtin_{add,sub,mul}_overflow(a, b, res)`: `a` and `b` are integer
+  values of their own (promoted) types, and `res` points to a non-`_Bool`,
+  non-enum integer type. The infinitely precise result is wrapped into
+  `*res`; the value (of type `_Bool`) says whether it did not fit. -/
+  | overflow (op : OverflowOp)
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
 mutual
 
 inductive Expr where
@@ -165,12 +232,77 @@ inductive ExprNode where
   converted to the parameter types, and arguments from position
   `fnType.params.length` on are variadic, already default-promoted. -/
   | call (fn : Expr) (args : Array Expr) (fnType : FunType)
+  /-- A builtin, applied to its arguments. -/
+  | builtin (b : Builtin) (args : Array Expr)
+  /-- `__builtin_va_arg(ap, T)`: `ap` is the `va_list` lvalue; the node's
+  type is `T`. -/
+  | vaArg (ap : Expr)
+  /-- A compound literal at block scope: the automatic object `name` of
+  the enclosing function (whose lifetime is the enclosing block), initialised
+  by `init` each time the literal is evaluated; an lvalue. A file-scope
+  compound literal is a `var` naming a static object instead. -/
+  | compoundLit (name : String) (init : Array InitStep)
+  /-- A GNU statement expression `({ ... })`: the block's statements, then
+  `value`, the last expression statement, whose value is the result (absent
+  when the result has type `void`). `locals` are the objects whose
+  lifetime the block bounds. -/
+  | stmtExpr (locals : Array String) (body : Array Stmt) (value : Option Expr)
+  deriving Repr, BEq
+
+/-- One initialisation of an automatic object, in layout order. -/
+inductive InitStep where
+  /-- Store `value`, already converted to the subobject's unqualified type,
+  into the subobject at `path`. A path ending in a bit-field member is a
+  bit-field write. -/
+  | store (path : Array SubobjectStep) (value : Expr)
+  /-- Zero-initialise the subobject at `path` (C11 6.7.9p10): every scalar
+  in it becomes zero; the first named member of a union is the one
+  initialised. -/
+  | zero (path : Array SubobjectStep)
+  /-- Copy a string literal's code units into the array at `path` (C11
+  6.7.9p14), `count` of them, followed by zeros up to the array's length. -/
+  | string (path : Array SubobjectStep) (units : Array Nat) (count : Nat)
+  deriving Repr, BEq
+
+inductive Stmt where
+  | expr (e : Expr)
+  /-- The initialisation of the automatic object `name`, at the point of its
+  declaration (C11 6.8p3). A jump past this statement into the object's
+  scope leaves the object's value indeterminate. -/
+  | init (name : String) (steps : Array InitStep)
+  /-- A compound statement. `locals` are the automatic objects whose
+  lifetime it bounds (C11 6.2.4p6): they come into existence on entry, and
+  end on every exit. -/
+  | block (locals : Array String) (body : Array Stmt)
+  /-- `if (c) t else e`; the condition is a scalar rvalue compared with 0. -/
+  | ite (c : Expr) (t e : Stmt)
+  | while (c : Expr) (body : Stmt)
+  | doWhile (body : Stmt) (c : Expr)
+  /-- `for (; cond; step) body`; a `for` with an initialisation is a block
+  holding the initialisation and then the loop. -/
+  | «for» (cond : Option Expr) (step : Option Expr) (body : Stmt)
+  /-- `switch (e) body`: `e` is the promoted controlling expression; the
+  `case` labels inside `body` (outside nested `switch`es) are its cases. -/
+  | switch (e : Expr) (body : Stmt)
+  /-- `case lo: s`, or the GNU range `case lo ... hi: s`; the values are
+  already converted to the promoted type of the controlling expression. -/
+  | case (lo hi : Int) (s : Stmt)
+  | default (s : Stmt)
+  | label (name : String) (s : Stmt)
+  | goto (name : String)
+  | «break»
+  | «continue»
+  /-- `return`, with the value converted to the return type. -/
+  | ret (e : Option Expr)
+  | null
   deriving Repr, BEq
 
 end
 
 instance : Inhabited ExprNode := ⟨.intConst 0⟩
 instance : Inhabited Expr := ⟨.mk default default .rvalue default⟩
+instance : Inhabited Stmt := ⟨.null⟩
+instance : Inhabited InitStep := ⟨.zero #[]⟩
 
 namespace Expr
 def node : Expr → ExprNode | .mk n _ _ _ => n
