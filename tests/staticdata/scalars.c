@@ -1,0 +1,33 @@
+/* Scalars of every kind, folded constants and conversions. */
+_Bool b0 = 0, b1 = 5;
+char c = 'x';
+signed char sc = -3;
+unsigned char uc = 300;
+short s = -2;
+unsigned short us = 65535;
+int i = -123456;
+unsigned u = 4000000000u;
+long l = -1L << 40;
+unsigned long ul = ~0UL;
+long long ll = 1LL << 62;
+float f = 1.5f;
+float fz = 0.0f;
+float fneg = -0.0f;
+double d = 3.141592653589793;
+double dneg = -2.5e-300;
+double dbig = 1e308 * 10;
+float fsmall = 1e-45f;
+double conv = (int)2.9 + 1.25;
+int fromd = 7.99;
+float ftrunc = 16777217;
+double mixed = 1 / 3.0;
+unsigned wrap = -1;
+int expr = (3 + 4) * 5 - (10 >> 1) % 3;
+long cond = 1 ? 10 : 20;
+enum E { A = 3, B } e = B;
+int sz = sizeof(long double) + _Alignof(double);
+int zero;
+int explicit_zero = 0;
+static int internal = 17;
+const int ro = 9;
+int use(void) { return internal; }
