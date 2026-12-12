@@ -457,7 +457,11 @@ Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
 `transparent_union`, `ms_abi`, `regparm`, `cleanup` and `constructor`
 (`rejectedAttrs` in `Elab/Types.lean` has the full list). So are `packed` on
-a single member, `packed` on an enum, and `aligned` on a typedef. Any other
+a single member, `packed` on an enum, and `aligned` on a typedef of anything but
+an anonymous structure or union. On such a typedef (glibc's
+`__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
+without changing its size, as in GCC; an array of it is then an error if
+the size is not a multiple of the alignment. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.
