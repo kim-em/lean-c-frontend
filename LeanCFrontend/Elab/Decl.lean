@@ -312,10 +312,11 @@ where
   go (s : Specs) (idecl : InitDeclarator) : ElabM Unit := do
     let .mk l lead decl asmLabel attrs0 init := idecl
     -- Attributes before the declarator apply to the declared entity, as
-    -- those after it do (GCC manual, "Attribute Syntax").
-    let attrs := lead ++ attrs0
+    -- those after it do (GCC manual, "Attribute Syntax"). Each is processed
+    -- in source order, as what it declares is visible to what follows.
+    let la ← processAttrs H .decl lead
     let d ← declarator H s.type decl .decl
-    let a ← processAttrs H .decl attrs (s.attrs.merge d.attrs)
+    let a ← processAttrs H .decl attrs0 ((s.attrs.merge la).merge d.attrs)
     let d := { d with type := ← applyMode d.type a }
     let some (name, pos) := d.name
       | fail l.pos "decl.no-name" "declaration without a name"

@@ -501,10 +501,10 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     ElabM CType := do
   let .mk isUnion attrs0 tag members trailing := spec
   -- Attributes before the tag and after the closing brace both apply to
-  -- the type (GCC manual, "Type Attributes").
-  let attrs := attrs0 ++ trailing
+  -- the type (GCC manual, "Type Attributes"). Those after the brace are
+  -- processed after the members, whose declarations they may see.
   let kw := if isUnion then "union" else "struct"
-  let ai ← processAttrs H .composite attrs
+  let ai ← processAttrs H .composite attrs0
   let newIncomplete : ElabM CompositeId :=
     newComposite { tag, isUnion, members := #[], size := 0, align := 1, complete := false,
                    hasFlexibleArray := false, packed := false }
@@ -539,6 +539,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
           pure id
       | none => newIncomplete
     let (mems, specs, flexible) ← structMembers H isUnion ms
+    let ai ← processAttrs H .composite trailing ai
     if mems.isEmpty && !(← isGnu) then
       error pos "decl.empty-struct" s!"{kw} has no members"
     let cspec : Layout.CompositeSpec :=
