@@ -40,7 +40,7 @@ for f in "$DIR"/fail/*.c; do
   fi
   case $id in
     unsupported.*) ;;
-    *) if "$GCC" -std="$(gccstd "$std")" -pedantic-errors -fsyntax-only "$f" 2>/dev/null; then
+    *) if "$GCC" -std="$(gccstd "$std")" -pedantic-errors -c -o /dev/null "$f" 2>/dev/null; then
          echo "FAIL $(basename "$f"): GCC accepts it, so [$id] is not a constraint violation"; fail=1; continue
        fi ;;
   esac
