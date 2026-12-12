@@ -579,14 +579,14 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
   match ← getFn with
   | some _ =>
-    let name ← freshName "__clit"
+    let name ← freshName "__compound_literal"
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     addLocal { name, type := t, align := lay.align, loc := pos }
     let tree ← elabInitializer t init
     return mkE (.compoundLit name (toSteps (← get) t #[] tree)) t .lvalue pos
   | none =>
     let gi ← elabStaticInit t init
-    let sym ← freshName "__clit"
+    let sym ← freshName "__compound_literal"
     let g : Ast.GlobalVar :=
       { name := sym, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := false, align := lay.align, init := some gi,

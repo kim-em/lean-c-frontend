@@ -26,6 +26,9 @@ inductive Emit where
   | parseRoundTrip
   /-- The composite and enum tables, for the layout cross-checks. -/
   | layout
+  /-- The static data of every defined object, for the static-data
+  cross-check. -/
+  | data
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -68,6 +71,7 @@ options:
   --emit=json|c|summary   what to write (default summary)
   --emit=parse            the syntax tree, printed as C (debugging aid)
   --emit=layout           the composite and enum tables (for cross-checks)
+  --emit=data             the static data of every defined object (for cross-checks)
   -o FILE                 write the output to FILE
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -126,6 +130,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=parse" then parseArgs rest { cfg with emit := .parse }
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
     else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
+    else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -229,6 +234,7 @@ def main (args : List String) : IO UInt32 := do
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
+  | .data => writeOutput cfg (Elab.staticData cfg.opts p); return 0
   | .json =>
     if !empty then
       printDiagnostics cfg #[Diagnostic.error "unsupported.emit"

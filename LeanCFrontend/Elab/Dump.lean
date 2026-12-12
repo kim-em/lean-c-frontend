@@ -130,4 +130,29 @@ def layout (opts : Options) (p : Program) : String := Id.run do
       out := out ++ s!"enumerator {n} value {v} type {ct}\n"
   return out
 
+/-- The static data of every defined object, one block per object:
+`object SYMBOL SIZE SECTION-KIND`, then one line per flattened item
+(`zeros N`, `int W V`, `f32 BITS`, `f64 BITS`, `addr SYMBOL OFFSET`); and
+each string literal as `string SYMBOL ELEMSIZE` with its code units. -/
+def staticData (opts : Options) (p : Program) : String := Id.run do
+  let s := tablesState opts p
+  let mut out := ""
+  for g in p.globals do
+    let size := ((typeLayout s g.type.ty).map (·.size)).getD 0
+    let kind := if g.status == .declaration then "undefined"
+      else if g.init.isNone then "zero" else if g.readOnly then "rodata" else "data"
+    out := out ++ s!"object {g.symbol} {size} {kind}\n"
+    if let some gi := g.init then
+      for it in gi.flat do
+        out := out ++ (match it with
+          | .zeros n => s!"  zeros {n}"
+          | .int w v => s!"  int {w} {v}"
+          | .float32 b => s!"  f32 {b}"
+          | .float64 b => s!"  f64 {b}"
+          | .addr sym o => s!"  addr {sym} {o}") ++ "\n"
+  for st in p.strings do
+    let es := (opts.target.intLayout st.elem).size
+    out := out ++ s!"string {st.symbol} {es}" ++ String.join (st.units.toList.map (s!" {·}")) ++ "\n"
+  return out
+
 end LeanCFrontend.Elab

@@ -17,6 +17,7 @@ run "headers" tests/headers/run.sh
 run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
 run "layout cross-checks" tests/layout/run.sh
+run "static data cross-checks" tests/staticdata/run.sh
 run "fuzzing" tests/robustness/fuzz.sh
 run "adversarial inputs" tests/robustness/adversarial.sh
 run "generators" tests/generators/smoke.sh
