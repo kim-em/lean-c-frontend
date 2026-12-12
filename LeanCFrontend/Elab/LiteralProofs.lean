@@ -1,6 +1,6 @@
 /-
 Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
-Released under the MIT licence, see the file LICENSE.
+Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.Literals
 
