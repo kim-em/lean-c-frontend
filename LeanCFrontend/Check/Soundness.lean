@@ -167,13 +167,20 @@ theorem constTyB_of {p : Program} {T : Array Bool} (hT : ConstStable p T) :
   | .mk ty qs w, .elem hty h' => by
     simp only [QualType.ty] at hty
     subst hty
-    unfold constTyB; simp [constTyB_of hT h']
+    unfold constTyB constCTyB; simp [constTyB_of hT h']
   | .mk ty qs w, .member (c := c) (m := m) hty hC hm h' => by
     simp only [QualType.ty] at hty
     subst hty
     have h1 := constTyB_of hT h'
     have h2 := hT c _ hC (List.any_eq_true.2 ⟨m, hm, h1⟩)
-    unfold constTyB; simp [h2]
+    unfold constTyB constCTyB; simp [h2]
+  | .mk ty qs w, .atomic (b := b) hty h' => by
+    simp only [QualType.ty] at hty
+    subst hty
+    have h1 := constTyB_of hT h'
+    unfold constTyB at h1
+    simp only [Bool.false_or] at h1
+    unfold constTyB constCTyB; simp [h1]
 
 theorem not_constWithin {p : Program} {T : Array Bool} (hT : ConstStable p T) {q : QualType}
     (h : constTyB T q = false) : ¬ ConstWithin p q := fun hc => by
@@ -281,6 +288,9 @@ theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
             exact .funProtoOld hq hr h
           · obtain ⟨rfl, h⟩ := h
             exact .funProto hq hr (ih.2 ps qs (by simp at hn; omega) h)
+        · rename_i x xs xa y ys ya
+          obtain ⟨⟨rfl, rfl⟩, h⟩ := h
+          exact .atomic (ih.1 x y (by simp at hn; omega) h)
     · match ps, qs, h with
       | [], [], _ => exact .nil
       | .mk a aq aw :: as, .mk b bq bw :: bs, h =>
@@ -491,6 +501,40 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       exact .compoundLit hc hcat ((hC.scope n).1 hs) (hC.vars n v hv).1 hn hT
         (checkSteps_sound C hC v.type.ty loc init hsteps)
     · simp at h
+  | C, hC, .mk (.atomicLoad x o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .atomicLoad h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
+  | C, hC, .mk (.atomicStore x v o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
+    exact .atomicStore hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
+      (checkExpr_sound C hC v hv)
+  | C, hC, .mk (.atomicExchange x v o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
+    exact .atomicExchange hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
+      (checkExpr_sound C hC v hv)
+  | C, hC, .mk (.atomicRMW op x v old o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
+    exact .atomicRMW hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
+      (checkExpr_sound C hC v hv)
+  | C, hC, .mk (.atomicCompareExchange x e d weak s f) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨⟨hok, hcx⟩, hce⟩, hx, he, hd⟩ := h
+    exact .atomicCompareExchange hc hok (not_constWithin hC.consts hcx)
+      (not_constWithin hC.consts hce) (checkExpr_sound C hC x hx) (checkExpr_sound C hC e he)
+      (checkExpr_sound C hC d hd)
+  | C, hC, .mk (.atomicFence o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .atomicFence h.1 h.2
+  | C, hC, .mk (.atomicSignalFence o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .atomicSignalFence h.1 h.2
   | C, hC, .mk (.stmtExpr locals ⟨body⟩ value) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     obtain ⟨hc, hv, h⟩ := h
@@ -661,8 +705,8 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     (g : GlobalVar) (h : checkGlobal C g = .ok ()) : GlobalWT C.env.target C.env.prog g := by
   simp only [checkGlobal, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_⟩
+  obtain ⟨h1, h2, h3, h5, h4⟩ := h
+  refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_⟩
   · rcases h2 with h2 | h2
     · simp [h2] at hs
     · exact h2
@@ -671,7 +715,13 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     · exact h3
   · rw [hgi] at h4
     simp only [bind_ok, req_ok, decide_eq_true_eq] at h4
-    exact ⟨h4.1, hE ▸ checkExprs_sound C hC _ h4.2⟩
+    exact ⟨h4.1, hE ▸ checkExprs_sound C hC _ h4.2.1⟩
+  · rw [hgi] at h4
+    simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true] at h4
+    exact h4.2.2
+  · rcases h5 with h5 | h5
+    · simp [h5] at hs
+    · exact h5
 
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by

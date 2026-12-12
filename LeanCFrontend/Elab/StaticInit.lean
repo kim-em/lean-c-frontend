@@ -68,6 +68,8 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .cond c a b => hasSideEffects c || hasSideEffects a || hasSideEffects b
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .incDec .. | .ptrIncDec ..
   | .call .. | .builtin .. | .stmtExpr .. => true
+  | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
+  | .atomicFence _ | .atomicSignalFence _ => true
   | .compoundLit _ steps => steps.any fun
     | .store _ v => hasSideEffects v
     | _ => false

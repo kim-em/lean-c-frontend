@@ -152,8 +152,13 @@ structure Target where
   intFastN : Nat → IntKind
   uintFastN : Nat → IntKind
   vaList : VaListRepr
-  /-- The sizes, in bytes, for which atomic operations are lock-free. -/
+  /-- The sizes, in bytes, for which atomic operations are lock-free (on an
+  object aligned to its size). -/
   lockFreeSizes : List Nat
+  /-- The sizes, in bytes, for which the atomic version of a type is aligned
+  to its size (`atomicAlign`); for other sizes it keeps the type's
+  alignment. -/
+  atomicAlignSizes : List Nat
   /-- The largest alignment of any type (`__BIGGEST_ALIGNMENT__`). -/
   biggestAlignment : Nat
   byteOrder : ByteOrder
@@ -188,6 +193,17 @@ def intMin (t : Target) (k : IntKind) : Int :=
 
 /-- Whether objects of `size` bytes are lock-free. -/
 def isLockFree (t : Target) (size : Nat) : Bool := t.lockFreeSizes.contains size
+
+/-- Whether an object of a type with this size and alignment is accessed
+with lock-free atomic instructions: its size is lock-free and it is aligned
+to its size. Other objects go through the generic `libatomic` entry points. -/
+def isLockFreeObj (t : Target) (size align : Nat) : Bool := t.isLockFree size && decide (size ≤ align)
+
+/-- The alignment of the atomic version of a type of the given size and
+alignment (its size is the type's): the size, for the sizes in
+`atomicAlignSizes`, otherwise the type's own alignment. -/
+def atomicAlign (t : Target) (size align : Nat) : Nat :=
+  if t.atomicAlignSizes.contains size then max size align else align
 
 /-- LP64: `long` and pointers are 64 bits, `int` is 32. -/
 def isLP64 (t : Target) : Bool :=
@@ -241,6 +257,7 @@ def x86_64_linux : Target where
     | _ => .ulong
   vaList := .sysvX86_64
   lockFreeSizes := [1, 2, 4, 8]
+  atomicAlignSizes := [1, 2, 4, 8, 16]
   biggestAlignment := 16
   byteOrder := .little
   archMacros := [

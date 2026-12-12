@@ -390,6 +390,12 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
     match s.composites[id]? with
     | some c => if c.complete then some ⟨c.size, c.align⟩ else none
     | none => none
+  | .atomic _ size align => some ⟨size, align⟩
+
+/-- The atomic version of a type (C11 6.2.5p27): its size, and the
+alignment the target gives it. `none` for an incomplete base. -/
+def atomicOf? (s : State) (base : CType) : Option CType :=
+  (typeLayout s base).map fun l => .atomic base l.size (s.target.atomicAlign l.size l.align)
 
 def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
 
@@ -497,6 +503,7 @@ partial def compatibleType (s : State) (a b : CType) : Bool :=
   | .function f, .function g => compatibleFun s f g
   | .composite x, .composite y => x == y
   | .nullptr, .nullptr => true
+  | .atomic x xs xa, .atomic y ys ya => xs == ys && xa == ya && compatibleType s x y
   | _, _ => false
 
 partial def compatibleQual (s : State) (a b : QualType) : Bool :=
@@ -529,6 +536,7 @@ partial def compositeType (s : State) (a b : CType) : CType :=
   | .array e n, .array f m =>
     .array (compositeQual s e f) (match n with | .incomplete => m | _ => n)
   | .function f, .function g => .function (compositeFun s f g)
+  | .atomic x sz al, .atomic y _ _ => .atomic (compositeType s x y) sz al
   | _, _ => a
 
 partial def compositeQual (s : State) (a b : QualType) : QualType :=
@@ -593,6 +601,9 @@ where
           if f.params.isEmpty && !f.variadic then "void" else
           ", ".intercalate (f.params.map (go · "" false) ++ (if f.variadic then ["..."] else []))
         go f.ret (i ++ "(" ++ ps ++ ")") false
+      | .atomic b _ _ =>
+        let base := "_Atomic(" ++ go (.ofType b) "" false ++ ")"
+        withInner (if qs.isEmpty then base else qs ++ " " ++ base) inner
       | t => withInner (if qs.isEmpty then baseName t else qs ++ " " ++ baseName t) inner
 
 def showType (q : QualType) : ElabM String := return showQualType (← get) q

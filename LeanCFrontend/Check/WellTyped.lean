@@ -51,6 +51,7 @@ def CType.erase : CType → CType
   | .pointer q => .pointer q.erase
   | .array q n => .array q.erase n
   | .function f => .function f.erase
+  | .atomic b sz al => .atomic b.erase sz al
   | t => t
 def QualType.erase : QualType → QualType
   | .mk t q _ => .mk t.erase q none
@@ -73,6 +74,7 @@ def CType.beqS : CType → CType → Bool
   | .function f, .function g => FunType.beqS f g
   | .composite a, .composite b => decide (a = b)
   | .nullptr, .nullptr => true
+  | .atomic a s x, .atomic b s' y => CType.beqS a b && decide (s = s') && decide (x = y)
   | _, _ => false
 def QualType.beqS : QualType → QualType → Bool
   | .mk t q w, .mk t' q' w' => CType.beqS t t' && decide (q = q') && decide (w = w')
@@ -96,6 +98,7 @@ theorem CType.beqS_iff : (a b : CType) → (CType.beqS a b = true ↔ a = b)
   | .function f, b => by cases b <;> simp [CType.beqS, FunType.beqS_iff f]
   | .composite x, b => by cases b <;> simp [CType.beqS]
   | .nullptr, b => by cases b <;> simp [CType.beqS]
+  | .atomic x s a, b => by cases b <;> simp [CType.beqS, CType.beqS_iff x, and_assoc]
 theorem QualType.beqS_iff : (a b : QualType) → (QualType.beqS a b = true ↔ a = b)
   | .mk t q w, .mk t' q' w' => by simp [QualType.beqS, CType.beqS_iff t t', and_assoc]
 theorem FunType.beqS_iff : (a b : FunType) → (FunType.beqS a b = true ↔ a = b)
@@ -214,8 +217,38 @@ def isCompositeTy : CType → Bool
   | .composite _ => true
   | _ => false
 
+/-- The alignment in bytes of a complete object type (6.2.8), `none` for
+`void`, function types and incomplete types. For an atomic type it is the
+recorded alignment, which `sizeOfTy` validates. -/
+def alignOfTy : CType → Option Nat
+  | .void | .function _ => none
+  | .int k => some (t.intLayout k).align
+  | .enum id =>
+    match p.enums[id]? with
+    | some e => if e.complete then some (t.intLayout e.compatible).align else none
+    | none => none
+  | .float k => some (t.floatLayout k).align
+  | .pointer _ | .nullptr => some t.pointer.align
+  | .array (.mk e _ _) (.fixed _) => alignOfTy e
+  | .array _ .incomplete => none
+  | .composite id =>
+    match p.composites[id]? with
+    | some c => if c.complete then some c.align else none
+    | none => none
+  | .atomic _ _ al => some al
+
+/-- The types that may be made atomic (6.7.2.4p3, 6.7.3p3): not an array,
+a function, `void` or an atomic type. -/
+def isAtomicBase : CType → Bool
+  | .array .. | .function _ | .void | .atomic .. => false
+  | _ => true
+
 /-- The size in bytes of a complete object type, `none` for `void`,
-function types and incomplete types (6.2.5p1, 6.5.3.4). -/
+function types and incomplete types (6.2.5p1, 6.5.3.4). An atomic type
+(6.2.5p27) is complete when its base type is, and its recorded size and
+alignment are the ones the target gives the atomic version of the base:
+the base's size, and `Target.atomicAlign` of the base's size and
+alignment. -/
 def sizeOfTy : CType → Option Nat
   | .void | .function _ => none
   | .int k => some (t.intLayout k).size
@@ -231,6 +264,11 @@ def sizeOfTy : CType → Option Nat
     match p.composites[id]? with
     | some c => if c.complete then some c.size else none
     | none => none
+  | .atomic b sz al =>
+    match sizeOfTy b, alignOfTy t p b with
+    | some s, some a =>
+      if isAtomicBase b && decide (s = sz) && decide (al = t.atomicAlign s a) then some sz else none
+    | _, _ => none
 
 /-- A complete object type (6.2.5p1). -/
 def isCompleteObj (ty : CType) : Bool := (sizeOfTy t p ty).isSome
@@ -243,6 +281,7 @@ def tyOK : CType → Bool
   | .pointer q => qtyOK q
   | .array q _ => qtyOK q
   | .function f => funTyOK f
+  | .atomic b _ _ => tyOK b
   | _ => true
 def qtyOK : QualType → Bool
   | .mk ty _ _ => tyOK ty
@@ -330,6 +369,7 @@ inductive ConstWithin (p : Program) : QualType → Prop
   | elem : q.ty = .array e n → ConstWithin p e → ConstWithin p q
   | member : q.ty = .composite c → p.composites[c]? = some C → m ∈ C.members.toList →
       ConstWithin p m.type → ConstWithin p q
+  | atomic : q.ty = .atomic b sz al → ConstWithin p (.mk b {} none) → ConstWithin p q
 
 /-- Variably modified types (6.7.6p3). The AST has no variable length array
 types yet (`ArrayLen` is fixed or incomplete until milestone 10), so this
@@ -363,7 +403,7 @@ agree as 6.7.6.3p15 requires: with both prototyped, the same number of
 parameters, each pair compatible (unqualified), and the same variadicness;
 with one prototyped, that one not variadic and each of its parameter types
 compatible with its default promotion (`SelfPromoting`); with neither,
-nothing more. -/
+nothing more; and atomic versions of compatible types. -/
 inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
   | same : a.erase = b.erase → Compatible t p a b
   | enumInt : intKindOf p (.enum e) = some k → Compatible t p (.enum e) (.int k)
@@ -381,6 +421,9 @@ inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
   | funOldProto : r.quals = r'.quals → Compatible t p r.ty r'.ty →
       (∀ q ∈ qs, SelfPromoting t p q.ty) →
       Compatible t p (.function (.mk r ps v false)) (.function (.mk r' qs false true))
+  /-- Atomic versions of compatible types (6.2.7p1, 6.7.3p10), with the same
+  layout. -/
+  | atomic : Compatible t p a b → Compatible t p (.atomic a sz al) (.atomic b sz al)
 
 /-- Parameter lists of equal length whose types are pairwise compatible,
 qualifiers aside (6.7.6.3p15). -/
@@ -651,10 +694,11 @@ end
 section
 variable (Γ : Env)
 
-/-- Every node: its type refers only to existing composites and enums, and
-no value has type `long double`. -/
+/-- Every node: its type refers only to existing composites and enums; no
+value has type `long double`; and no value has an atomic type (the value of
+an atomic object has the non-atomic type, 6.3.2.1p2). -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
-  tyOK Γ.prog T.ty = true ∧ (cat = .rvalue → T.ty ≠ .float .longDouble)
+  tyOK Γ.prog T.ty = true ∧ (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty.isAtomic = false)
 
 /-- An integer constant (6.4.4.1, 6.4.4.3, 6.4.4.4): an rvalue whose value is
 representable in its integer type; or C23 `nullptr` (the constant 0 of type
@@ -951,22 +995,23 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
 
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
-complete non-array object type, and is the (unqualified) result type; every
-argument is an rvalue; for a prototyped callee, there are as many arguments
-as parameters (at least as many when variadic) and each corresponding
-argument has the parameter's type (6.5.2.2p2, p7); every other argument
+complete non-array object type, and its non-atomic version is the
+(unqualified) result type; every argument is an rvalue; for a prototyped
+callee, there are as many arguments as parameters (at least as many when
+variadic) and each corresponding argument has the parameter's (non-atomic)
+type (6.5.2.2p2, p7); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
 promotions leave unchanged (6.5.2.2p6, p7). -/
 def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ fn.cat = .rvalue ∧
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
     (ft.ret.ty = .void ∨ (isCompleteObj Γ.target Γ.prog ft.ret.ty ∧ isArrayTy ft.ret.ty = false)) ∧
-    T.quals = {} ∧ T.ty.erase = ft.ret.ty.erase ∧
+    T.quals = {} ∧ T.ty.erase = ft.ret.ty.nonAtomic.erase ∧
     (∀ a ∈ args.toList, a.cat = .rvalue) ∧
     (ft.prototyped →
       args.size = ft.params.length ∨ (ft.variadic ∧ args.size > ft.params.length)) ∧
     (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),
-      ap.1.ty.ty.erase = ap.2.ty.erase) ∧
+      ap.1.ty.ty.erase = ap.2.ty.nonAtomic.erase) ∧
     (∀ a ∈ args.toList.drop (if ft.prototyped then ft.params.length else 0),
       isDefaultPromoted Γ.target Γ.prog a.ty.ty)
 
@@ -1031,6 +1076,96 @@ complete non-array object type. -/
 def VaArgOK (ap : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ isVaPtr ap ∧ isCompleteObj Γ.target Γ.prog T.ty ∧ isArrayTy T.ty = false
 
+/-! ### Atomic operations (C11 7.17; GCC manual, *__atomic Builtins*) -/
+
+/-- The orders a load may have (7.17.7.2p2: not `release` or `acq_rel`). -/
+def _root_.LeanCFrontend.Ast.MemOrder.isLoadOrder : MemOrder → Bool
+  | .release | .acqRel => false
+  | _ => true
+
+/-- The orders a store may have (7.17.7.1p2: not `consume`, `acquire` or
+`acq_rel`). -/
+def _root_.LeanCFrontend.Ast.MemOrder.isStoreOrder : MemOrder → Bool
+  | .consume | .acquire | .acqRel => false
+  | _ => true
+
+/-- The strength of an order, for "the failure argument shall be no
+stronger than the success argument" (7.17.7.4p2), with `consume` counted as
+`acquire`, as GCC does. -/
+def _root_.LeanCFrontend.Ast.MemOrder.rank : MemOrder → Nat
+  | .relaxed => 0 | .consume => 2 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5
+
+/-- The object operand of an atomic operation: an lvalue, not a bit-field,
+of a complete non-array object type, atomic or not, whose size and
+alignment make it lock-free on the target (`Target.isLockFreeObj`; other
+objects are accessed through the generic `libatomic` functions, by calls).
+-/
+def AtomicObjOK (x : Expr) : Prop :=
+  x.cat = .lvalue ∧ x.isBitFieldB = false ∧ isArrayTy x.ty.ty = false ∧
+  match sizeOfTy Γ.target Γ.prog x.ty.ty, alignOfTy Γ.target Γ.prog x.ty.ty with
+  | some s, some a => Γ.target.isLockFreeObj s a = true
+  | _, _ => False
+
+/-- An atomic load: of a lock-free object, with a load order; an
+unqualified rvalue of the object's non-atomic type. -/
+def AtomicLoadOK (x : Expr) (o : MemOrder) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ AtomicObjOK Γ x ∧ o.isLoadOrder = true ∧ T.quals = {} ∧
+    T.ty.erase = x.ty.ty.nonAtomic.erase
+
+/-- An atomic store of an rvalue of the object's non-atomic type, with a
+store order; the result is `void`, or the stored value. -/
+def AtomicStoreOK (x v : Expr) (o : MemOrder) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ AtomicObjOK Γ x ∧ o.isStoreOrder = true ∧ v.cat = .rvalue ∧
+    v.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ T.quals = {} ∧
+    (T.ty = .void ∨ T.ty.erase = x.ty.ty.nonAtomic.erase)
+
+/-- An atomic exchange: any order; the stored value and the result have the
+object's non-atomic type. -/
+def AtomicExchangeOK (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ AtomicObjOK Γ x ∧ v.cat = .rvalue ∧ v.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧
+    T.quals = {} ∧ T.ty.erase = x.ty.ty.nonAtomic.erase
+
+/-- The operation of an atomic read-modify-write on an object of
+non-atomic type `A` with operand `v`, as compound assignment on `A`
+(6.5.16.2, see `CompoundAssignOK`), as GCC's nand on integers, or as pointer
+arithmetic on a pointer, scaled by the pointee's size or by 1. -/
+def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
+  match op with
+  | .arith o k ct toC fromC =>
+    isArithTy Γ.prog A ∧ isArithTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
+      arithKindOf Γ.target Γ.prog ct.ty = some k ∧
+      (if o.isShift then isPromotedArith Γ.target v.ty.ty ∧ isIntegerTy Γ.prog v.ty.ty
+       else v.ty.ty.erase = ct.ty.erase) ∧
+      (o.needsInteger → isIntegerTy Γ.prog A ∧ isIntegerTy Γ.prog v.ty.ty) ∧
+      ConvPairOK Γ toC A ct.ty ∧ ConvPairOK Γ fromC ct.ty A
+  | .nand k ct toC fromC =>
+    isIntegerTy Γ.prog A ∧ isIntegerTy Γ.prog ct.ty ∧ isPromotedArith Γ.target ct.ty ∧
+      arithKindOf Γ.target Γ.prog ct.ty = some k ∧ v.ty.ty.erase = ct.ty.erase ∧
+      ConvPairOK Γ toC A ct.ty ∧ ConvPairOK Γ fromC ct.ty A
+  | .ptrAdd sz _ =>
+    (ptrElemSize Γ.target Γ.prog A = some sz ∨ (isPointerTy A ∧ sz = 1)) ∧
+      isIntegerTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target v.ty.ty
+
+/-- An atomic read-modify-write: any order; an rvalue operand; the result
+(old or new value) has the object's non-atomic type. -/
+def AtomicRMWOK (op : AtomicRMWOp) (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ AtomicObjOK Γ x ∧ v.cat = .rvalue ∧ RMWOpOK Γ op x.ty.ty.nonAtomic v ∧
+    T.quals = {} ∧ T.ty.erase = x.ty.ty.nonAtomic.erase
+
+/-- An atomic compare-exchange (7.17.7.4): `expected` is an lvalue (not a
+bit-field) of the object's non-atomic type, which the failure case writes;
+`desired` an rvalue of that type; the failure order is not `release` or
+`acq_rel` and no stronger than the success order (7.17.7.4p2); a `_Bool`
+result. -/
+def AtomicCmpxchgOK (x e d : Expr) (s f : MemOrder) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ AtomicObjOK Γ x ∧ e.cat = .lvalue ∧ e.isBitFieldB = false ∧
+    e.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ d.cat = .rvalue ∧
+    d.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ f ≠ .release ∧ f ≠ .acqRel ∧ f.rank ≤ s.rank ∧
+    T.ty = .int .bool
+
+/-- A fence (7.17.4): any order; a `void` rvalue. -/
+def FenceOK (T : QualType) (cat : ValueCat) : Prop := cat = .rvalue ∧ T.ty = .void
+
 /-- The value of a GNU statement expression: the last expression statement's
 value, an rvalue, or `void` when there is none. -/
 def StmtExprValueOK (value : Option Expr) (T : QualType) (cat : ValueCat) : Prop :=
@@ -1047,7 +1182,8 @@ def LabelsFreshOK (locals : Array String) (body : Array Stmt) : Prop :=
 
 /-- The type of the subobject at the end of a path (6.7.9p17–20): array
 elements by index, below a fixed length; members of complete structures and
-unions by index. -/
+unions by index, also of atomic ones (their initialisation is not an atomic
+operation, 7.17.2.1p2). -/
 def pathType (p : Program) : CType → List SubobjectStep → Option CType
   | ty, [] => some ty
   | ty, .element i :: rest =>
@@ -1055,7 +1191,7 @@ def pathType (p : Program) : CType → List SubobjectStep → Option CType
     | .array e (.fixed n) => if i < n then pathType p e.ty rest else none
     | _ => none
   | ty, .member c i :: rest =>
-    match ty with
+    match ty.nonAtomic with
     | .composite c' =>
       if c' = c then
         match memberOf p c i with
@@ -1065,11 +1201,12 @@ def pathType (p : Program) : CType → List SubobjectStep → Option CType
     | _ => none
 
 /-- `store path v` into an object of type `O`: the path resolves, and `v` is
-an rvalue of the subobject's type, which is a complete non-array object
-type. -/
+an rvalue of the subobject's (non-atomic) type, which is a complete
+non-array object type. Initialising an atomic object is not an atomic
+operation (7.17.2.1p2). -/
 def StoreOK (O : CType) (path : Array SubobjectStep) (v : Expr) : Prop :=
   match pathType Γ.prog O path.toList with
-  | some S => v.cat = .rvalue ∧ v.ty.ty.erase = S.erase ∧ isArrayTy S = false ∧
+  | some S => v.cat = .rvalue ∧ v.ty.ty.erase = S.nonAtomic.erase ∧ isArrayTy S = false ∧
       isCompleteObj Γ.target Γ.prog S
   | none => False
 
@@ -1178,6 +1315,27 @@ inductive ExprWT : Env → Expr → Prop
       (∀ s ∈ body.toList, StmtWT (Γ.enterStmtExpr locals body) s) →
       (∀ v, value = some v → ExprWT (Γ.enterStmtExpr locals body) v) →
       ExprWT Γ (.mk (.stmtExpr locals body value) T cat loc)
+  /-- An atomic load (7.17.7.2), including the lvalue conversion of an
+  `_Atomic` object (6.3.2.1p2). -/
+  | atomicLoad : Common Γ T cat → AtomicLoadOK Γ x o T cat → ExprWT Γ x →
+      ExprWT Γ (.mk (.atomicLoad x o) T cat loc)
+  /-- An atomic store (7.17.7.1, 6.5.16.1) to a modifiable object. -/
+  | atomicStore : Common Γ T cat → AtomicStoreOK Γ x v o T cat → ¬ ConstWithin Γ.prog x.ty →
+      ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicStore x v o) T cat loc)
+  | atomicExchange : Common Γ T cat → AtomicExchangeOK Γ x v T cat → ¬ ConstWithin Γ.prog x.ty →
+      ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicExchange x v o) T cat loc)
+  /-- An atomic read-modify-write (7.17.7.5, 6.5.16.2p3, 6.5.2.4p2). -/
+  | atomicRMW : Common Γ T cat → AtomicRMWOK Γ op x v T cat → ¬ ConstWithin Γ.prog x.ty →
+      ExprWT Γ x → ExprWT Γ v → ExprWT Γ (.mk (.atomicRMW op x v old o) T cat loc)
+  /-- An atomic compare-exchange (7.17.7.4); both the object and the
+  expected object are modifiable. -/
+  | atomicCompareExchange : Common Γ T cat → AtomicCmpxchgOK Γ x e d s f T cat →
+      ¬ ConstWithin Γ.prog x.ty → ¬ ConstWithin Γ.prog e.ty →
+      ExprWT Γ x → ExprWT Γ e → ExprWT Γ d →
+      ExprWT Γ (.mk (.atomicCompareExchange x e d weak s f) T cat loc)
+  | atomicFence : Common Γ T cat → FenceOK T cat → ExprWT Γ (.mk (.atomicFence o) T cat loc)
+  | atomicSignalFence : Common Γ T cat → FenceOK T cat →
+      ExprWT Γ (.mk (.atomicSignalFence o) T cat loc)
 
 /-- Well-formed initialisation steps of an automatic object of type `O`
 (6.7.9). -/
@@ -1216,8 +1374,9 @@ inductive StmtWT : Env → Stmt → Prop
   | «continue» : Γ.canContinue = true → StmtWT Γ .continue
   /-- `return;` only in a function returning `void` (6.8.6.4p1). -/
   | retNone : Γ.ret.ty = .void → StmtWT Γ (.ret none)
-  /-- `return e;`: `e` is an rvalue converted to the return type (6.8.6.4p3). -/
-  | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.erase → ExprWT Γ e →
+  /-- `return e;`: `e` is an rvalue converted to the (non-atomic) return
+  type (6.8.6.4p3). -/
+  | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.nonAtomic.erase → ExprWT Γ e →
       StmtWT Γ (.ret (some e))
   | null : StmtWT Γ .null
 
@@ -1372,12 +1531,13 @@ constants; null pointers (a null pointer constant of 6.3.2.3p3, which may
 itself be `(void *)0`, converted to the pointer type: all zero bytes);
 integer constant expressions (`iceVal`) converted to pointers; address constants
 (as relocations, 8 bytes); and, in an integer object of pointer size, an
-address constant converted to an integer. `e` must have type `T`. -/
+address constant converted to an integer. `e` must have type `T`, or its
+non-atomic version for an atomic `T` (whose representation is the same). -/
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
-  if e.ty.ty.erase ≠ T.erase then none else
+  if e.ty.ty.erase ≠ T.nonAtomic.erase then none else
   let reloc (a : Expr) : Option (List Write) :=
     if t.pointer.size = 8 then (ptrAddr t p a).map fun (s, o) => relocAt pos s o else none
-  match T with
+  match T.nonAtomic with
   | .float .float =>
     match e.node with
     | .floatConst b => some (bytesAt pos (leBytes 4 b) [])
@@ -1430,19 +1590,20 @@ mutual
 the type (an array initialiser has one entry per element of a fixed-length
 array; a structure initialiser one per member of a complete structure; a
 union initialiser names a member of a complete union; a string initialises
-an array of a character type with at most as many units as elements). -/
+an array of a character type with at most as many units as elements). An
+atomic object is initialised as its non-atomic version. -/
 def typedWrites : CType → Nat → StaticInit → Option (List Write)
   | _, _, .zero => some []
   | T, pos, .scalar e => scalarWrites t p T pos e
   | T, pos, .string units =>
-    match T with
+    match T.nonAtomic with
     | .array el (.fixed n) =>
       match intKindOf p el.ty with
       | some k => if units.size ≤ n then some (unitsAt (t.intLayout k).size pos [] units.toList) else none
       | none => none
     | _ => none
   | T, pos, .array ⟨elems⟩ =>
-    match T with
+    match T.nonAtomic with
     | .array el (.fixed n) =>
       if elems.length = n then
         match sizeOfTy t p el.ty with
@@ -1451,7 +1612,7 @@ def typedWrites : CType → Nat → StaticInit → Option (List Write)
       else none
     | _ => none
   | T, pos, .struct ⟨inits⟩ =>
-    match T with
+    match T.nonAtomic with
     | .composite c =>
       match p.composites[c]? with
       | some C =>
@@ -1461,7 +1622,7 @@ def typedWrites : CType → Nat → StaticInit → Option (List Write)
       | none => none
     | _ => none
   | T, pos, .union i init =>
-    match T with
+    match T.nonAtomic with
     | .composite c =>
       match p.composites[c]? with
       | some C =>
@@ -1578,17 +1739,33 @@ def EnumWF (t : Target) (e : EnumInfo) : Prop :=
 def StringWF (t : Target) (s : StringData) : Prop :=
   ∀ u ∈ s.units.toList, u < 2 ^ t.intWidth s.elem
 
+/-- The symbols of the objects with thread storage duration (6.2.4p4). -/
+def threadLocalSymbols (p : Program) : List String :=
+  (p.globals.toList.filter (·.threadLocal)).map (·.symbol)
+
+/-- A flattened item that is not the address of an object with thread
+storage duration, which is not an address constant (6.6p9). -/
+def addrNotThreadLocal (p : Program) : DataItem → Prop
+  | .addr s _ => s ∉ threadLocalSymbols p
+  | _ => True
+
+instance : Decidable (addrNotThreadLocal p it) := by
+  unfold addrNotThreadLocal; split <;> infer_instance
+
 /-- An object with static or thread storage duration: its type resolves; it
 has an initialiser only as a definition; a definition (or tentative
 definition) has a complete type (6.7p7, 6.9.2p3); its initialiser's two
 forms agree, and its scalar expressions are well typed with no automatic
-objects in scope. -/
+objects in scope; no address in its initialiser is that of a thread-local
+object (6.6p9); and only a thread-local object has a TLS model. -/
 structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
   type : tyOK p g.type.ty = true
   initIsDef : g.init.isSome → g.status = .definition
   complete : g.status ≠ .declaration → isCompleteObj t p g.type.ty = true
   init : ∀ gi, g.init = some gi →
     InitAgrees t p g.type gi ∧ ∀ e ∈ scalarExprs [] gi.typed, ExprWT (Env.global t p) e
+  noThreadLocalAddr : ∀ gi, g.init = some gi → ∀ it ∈ gi.flat.toList, addrNotThreadLocal p it
+  tlsModel : g.tlsModel.isSome → g.threadLocal = true
 
 /-- The environment of a function body: its parameters and locals, the
 parameters in scope, its return type, and the labels of its body. -/

@@ -16,7 +16,9 @@ table, enumerated types to the enum table.
 
 namespace LeanCFrontend.Ast
 
-/-- Type qualifiers. `_Atomic` is milestone 9. -/
+/-- Type qualifiers. `_Atomic` is not among them: an atomic type is a type
+of its own (`CType.atomic`), because its size and alignment may differ from
+those of the non-atomic type (C11 6.2.5p27). -/
 structure Quals where
   const : Bool := false
   volatile : Bool := false
@@ -63,6 +65,12 @@ inductive CType where
   | composite (id : CompositeId)
   /-- C23 `nullptr_t`. Its only value is `nullptr`. -/
   | nullptr
+  /-- The atomic version of the unqualified type `base` (C11 6.2.5p27,
+  6.7.2.4, 6.7.3), written `_Atomic(T)` or with the `_Atomic` qualifier. It
+  records its own size and alignment, which the target derives from the
+  base type's (`Target.atomicAlign`). The base is a complete object type that
+  is neither an array, a function nor atomic. -/
+  | atomic (base : CType) (size align : Nat)
   deriving Repr, Inhabited, BEq, Hashable
 
 /-- A qualified type. `written` is the typedef name the type was written
@@ -91,6 +99,23 @@ def unqual (q : QualType) : QualType := .mk q.ty {} none
 def withWritten (q : QualType) (n : Option String) : QualType := .mk q.ty q.quals n
 end QualType
 
+namespace CType
+/-- The non-atomic version of a type (C11 6.2.5p27). -/
+def nonAtomic : CType → CType
+  | .atomic b _ _ => b
+  | t => t
+def isAtomic : CType → Bool
+  | .atomic .. => true
+  | _ => false
+end CType
+
+namespace QualType
+/-- The type of the value of an lvalue of this type (C11 6.3.2.1p2): its
+unqualified, non-atomic version. -/
+def valueType (q : QualType) : QualType :=
+  if q.ty.isAtomic then .mk q.ty.nonAtomic {} none else q.unqual.withWritten q.written
+end QualType
+
 namespace FunType
 def ret : FunType → QualType | .mk r _ _ _ => r
 def params : FunType → List QualType | .mk _ ps _ _ => ps
@@ -110,6 +135,7 @@ partial def CType.same : CType → CType → Bool
   | .function f, .function g => FunType.same f g
   | .composite a, .composite b => a == b
   | .nullptr, .nullptr => true
+  | .atomic a _ _, .atomic b _ _ => CType.same a b
   | _, _ => false
 
 partial def QualType.same (a b : QualType) : Bool :=

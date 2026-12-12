@@ -69,6 +69,16 @@ instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_ins
 instance : Decidable (BuiltinOK Γ b args T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
 instance : Decidable (VaArgOK Γ ap T cat) := by unfold VaArgOK; infer_instance
+instance : Decidable (AtomicObjOK Γ x) := by
+  unfold AtomicObjOK; repeat' (first | infer_instance | split)
+instance : Decidable (AtomicLoadOK Γ x o T cat) := by unfold AtomicLoadOK; infer_instance
+instance : Decidable (AtomicStoreOK Γ x v o T cat) := by unfold AtomicStoreOK; infer_instance
+instance : Decidable (AtomicExchangeOK Γ x v T cat) := by unfold AtomicExchangeOK; infer_instance
+instance : Decidable (RMWOpOK Γ op A v) := by
+  unfold RMWOpOK; repeat' (first | infer_instance | split)
+instance : Decidable (AtomicRMWOK Γ op x v T cat) := by unfold AtomicRMWOK; infer_instance
+instance : Decidable (AtomicCmpxchgOK Γ x e d s f T cat) := by unfold AtomicCmpxchgOK; infer_instance
+instance : Decidable (FenceOK T cat) := by unfold FenceOK; infer_instance
 instance : Decidable (StmtExprValueOK v T cat) := by
   unfold StmtExprValueOK; repeat' (first | infer_instance | split)
 instance : Decidable (StoreOK Γ O path v) := by
@@ -132,16 +142,19 @@ def forAllL (f : α → Check) : List α → Check
   | [] => .ok ()
   | x :: xs => do f x; forAllL f xs
 
+mutual
 /-- Whether some part of a type is `const` (`ConstWithin`), given for each
 composite whether some part of one of its members is (`T`; `true` for a
 composite out of its range). -/
 def constTyB (T : Array Bool) : QualType → Bool
-  | .mk ty q _ =>
-    q.const ||
-    match ty with
-    | .array e _ => constTyB T e
-    | .composite c => T[c]?.getD true
-    | _ => false
+  | .mk ty q _ => q.const || constCTyB T ty
+/-- `constTyB` of an unqualified type. -/
+def constCTyB (T : Array Bool) : CType → Bool
+  | .array e _ => constTyB T e
+  | .composite c => T[c]?.getD true
+  | .atomic b _ _ => constCTyB T b
+  | _ => false
+end
 
 /-- One round of computing the composites with a `const` part. -/
 def constStep (p : Program) (T : Array Bool) : Array Bool :=
@@ -184,6 +197,7 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
     | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq = yq) && compatB t p x y
     | .array (.mk x xq _) n, .array (.mk y yq _) m =>
       decide (xq = yq) && compatB t p x y && decide (n = m ∨ n = .incomplete ∨ m = .incomplete)
+    | .atomic x xs xa, .atomic y ys ya => decide (xs = ys ∧ xa = ya) && compatB t p x y
     | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
       decide (rq = rq') && compatB t p r r' &&
       match pr, pr' with
@@ -437,6 +451,43 @@ def checkExpr (C : Ctx) : Expr → Check
         (C.fnMsg s!"compound literal '{n}': not in scope or wrong type (6.5.2.5)")
       checkSteps C v.type.ty loc init
     | none => failAt loc (C.fnMsg s!"compound literal '{n}' is not an object of the function")
+  | .mk (.atomicLoad x o) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicLoadOK C.env x o T cat)) loc
+      (C.fnMsg s!"atomic load ({o.name}): not a lock-free object, a load order, or its value type (7.17.7.2)")
+    checkExpr C x
+  | .mk (.atomicStore x v o) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicStoreOK C.env x v o T cat) && !constTyB C.consts x.ty) loc
+      (C.fnMsg s!"atomic store ({o.name}): not a modifiable lock-free object, a store order, or the value type (7.17.7.1)")
+    checkExpr C x
+    checkExpr C v
+  | .mk (.atomicExchange x v _) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicExchangeOK C.env x v T cat) && !constTyB C.consts x.ty) loc
+      (C.fnMsg "atomic exchange: not a modifiable lock-free object, or the value type (7.17.7.3)")
+    checkExpr C x
+    checkExpr C v
+  | .mk (.atomicRMW op x v _ _) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicRMWOK C.env op x v T cat) && !constTyB C.consts x.ty) loc
+      (C.fnMsg "atomic read-modify-write: not a modifiable lock-free object, or the operation, operand or computation type is wrong (7.17.7.5)")
+    checkExpr C x
+    checkExpr C v
+  | .mk (.atomicCompareExchange x e d _ s f) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicCmpxchgOK C.env x e d s f T cat) && !constTyB C.consts x.ty &&
+        !constTyB C.consts e.ty) loc
+      (C.fnMsg s!"atomic compare-exchange ({s.name}, {f.name}): the objects, value types or orders are wrong (7.17.7.4)")
+    checkExpr C x
+    checkExpr C e
+    checkExpr C d
+  | .mk (.atomicFence _) T cat loc => do
+    common C T cat loc
+    req (decide (FenceOK T cat)) loc (C.fnMsg "atomic_thread_fence is a void rvalue (7.17.4)")
+  | .mk (.atomicSignalFence _) T cat loc => do
+    common C T cat loc
+    req (decide (FenceOK T cat)) loc (C.fnMsg "atomic_signal_fence is a void rvalue (7.17.4)")
   | .mk (.stmtExpr locals ⟨body⟩ value) T cat loc => do
     common C T cat loc
     req (decide (StmtExprValueOK value T cat)) loc
@@ -543,7 +594,7 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
   | .ret none => req (decide (C.env.ret.ty = .void)) loc
       (C.fnMsg "return without a value in a function not returning void (6.8.6.4)")
   | .ret (some e) => do
-    req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.erase)) e.loc
+    req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.nonAtomic.erase)) e.loc
       (C.fnMsg "return: the value does not have the return type (6.8.6.4)")
     checkExpr C e
   | .null => .ok ()
@@ -564,11 +615,15 @@ def checkGlobal (C : Ctx) (g : GlobalVar) : Check := do
     s!"object '{g.name}': an initialiser on a non-definition"
   req (decide (g.status = .declaration) || isCompleteObj t p g.type.ty) g.loc
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
+  req (!g.tlsModel.isSome || g.threadLocal) g.loc
+    s!"object '{g.name}': a TLS model on an object that is not thread-local"
   match g.init with
   | some gi => do
     req (decide (InitAgrees t p g.type gi)) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
     checkExprs C (scalarExprs [] gi.typed)
+    req (gi.flat.toList.all fun it => decide (addrNotThreadLocal p it)) g.loc
+      s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"
   | none => .ok ()
 
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
