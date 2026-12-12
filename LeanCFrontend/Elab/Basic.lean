@@ -105,8 +105,10 @@ end ScopedMap
 structure SwitchCtx where
   /-- The promoted type of the controlling expression. -/
   kind : IntKind
-  /-- The case ranges seen so far, inclusive. -/
-  cases : Array (Int × Int × SrcPos) := #[]
+  /-- The single case values seen so far. -/
+  values : Std.HashSet Int := {}
+  /-- The GNU case ranges seen so far, inclusive. -/
+  ranges : Array (Int × Int) := #[]
   hasDefault : Bool := false
   deriving Inhabited
 
