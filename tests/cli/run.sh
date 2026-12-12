@@ -116,7 +116,7 @@ expect preprocess 0 "" "int v = 42;" -- -E pp.c
 # A `#` produced by macro expansion, followed by a number, is not a line
 # marker (GCC writes it as " # 123 foo"), so the translation unit is not empty.
 printf '#define H #\nH 123 foo\n' > hash.c
-expect hash-not-marker 1 "[unsupported.parser]" - -- hash.c
+expect hash-not-marker 1 "[parse.expected-declaration]" - -- hash.c
 
 # Diagnostic parsing: only header lines are diagnostics.
 printf '#warning Note: error: example\n' > notee.c

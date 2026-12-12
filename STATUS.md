@@ -14,6 +14,10 @@
 - `lean-cfront --print-cpp-command FILE` and `--print-cpp-env`: the exact
   external preprocessor command line and environment
   (`docs/PREPROCESSING.md`). First on `main` in the milestone-1 merge.
+- `lean-cfront --emit=parse FILE` and `--emit=parse-roundtrip FILE`: the
+  lexer and parser for C11/C17, the C23 subset and the GNU extensions, with
+  source positions, the concrete syntax tree printer and the parser-level
+  round trip (milestone 2, apart from its integration gate).
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 
@@ -25,7 +29,8 @@
   allowed until it is ready.
 - `kim-em/lean-verified-c-compiler`: the compiler core's skeleton (its
   milestone 1), needed for the milestone-2 integration gate (request:
-  kim-em/lean-verified-c-compiler#4).
+  kim-em/lean-verified-c-compiler#4). Milestone 2 is otherwise done; it is
+  listed as complete once the gate passes.
 
 ## Notes for consumers
 

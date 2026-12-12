@@ -1,6 +1,6 @@
 /-
 Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
-Released under the MIT licence, see the file LICENSE.
+Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Syntax.Token
 import LeanCFrontend.Dialect
@@ -313,8 +313,10 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
     if isHSpace b then
       i := i + 1
       continue
-    -- Directive lines: line markers, `#pragma`, `#ident`.
-    if b == 35 && atLineStart then
+    -- Directive lines: line markers, `#pragma`, `#ident`. The preprocessor
+    -- writes these at column 1; a `#` elsewhere (for example one produced
+    -- by macro expansion after leading spaces) is an ordinary punctuator.
+    if b == 35 && atLineStart && i == st.lineStart then
       let mut j := i + 1
       while j < n && isHSpace (get j) do j := j + 1
       let mut e := j
