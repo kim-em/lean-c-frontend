@@ -22,3 +22,6 @@ import LeanCFrontend.Layout.Proofs
 import LeanCFrontend.Layout.Theorems
 import LeanCFrontend.Ast.Expr
 import LeanCFrontend.Elab.LiteralProofs
+import LeanCFrontend.Check.WellTyped
+import LeanCFrontend.Check.Checker
+import LeanCFrontend.Check.Soundness
