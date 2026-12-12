@@ -1,4 +1,4 @@
-/* Jumps past initialisations, loops with block-scope objects and compound literals. */
+/* Jumps past initialisations, loops with block-scope objects and compound literals. emitc-allow: stmt.jump-past-init */
 #include <stdio.h>
 int main(void) {
   int total = 0;

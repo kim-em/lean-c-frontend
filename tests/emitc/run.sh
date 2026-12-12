@@ -41,6 +41,14 @@ check() {  # check <file> <program|object>
   if ! "$BIN" -std="$std" --emit=c "$f" > "$w/e1.c" 2> "$w/err"; then
     report "$name" "--emit=c failed" "$w/err"; return
   fi
+  # A program may allow warnings it provokes on purpose, by id, in a
+  # comment `emitc-allow: ID ...` on its first line.
+  local allow
+  allow=$(head -1 "$f" | sed -n 's/.*emitc-allow: *\([^*]*\).*/\1/p')
+  for id in $allow; do
+    grep -v "warning: .*\[$id\]\$" "$w/err" > "$w/err.f" || true
+    mv "$w/err.f" "$w/err"
+  done
   if [ -s "$w/err" ]; then report "$name" "--emit=c of the original printed diagnostics" "$w/err"; return; fi
   if [ "$kind" = program ]; then
     # (a) the original
