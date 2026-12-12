@@ -3,6 +3,7 @@ Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Preprocess.External
+import LeanCFrontend.Preprocess.Internal
 import LeanCFrontend.Syntax.Parser
 import LeanCFrontend.Elab.Decl
 import LeanCFrontend.Util.Str
@@ -72,9 +73,8 @@ target of `opts`. -/
 def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO (Array Diagnostic × Option String) := do
   if opts.cpp == .internal then
-    let d := Diagnostic.error "unsupported.cpp-internal"
-      "the built-in preprocessor (--cpp=internal) is not implemented yet"
-    return (#[d], none)
+    let r ← InternalCpp.run env opts file
+    return (r.diagnostics, if r.ok then some r.text else none)
   let r ← ExternalCpp.run env opts file
   return (r.diagnostics, if r.ok then some r.text else none)
 

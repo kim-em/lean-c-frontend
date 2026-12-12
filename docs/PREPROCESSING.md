@@ -5,8 +5,9 @@
 - `--cpp=external` (the default until milestone 11) runs the host C
   compiler's preprocessor (`cc -E`, GCC or Clang) with the command line
   described here;
-- `--cpp=internal` is the built-in preprocessor (milestone 11). It starts
-  from exactly the same predefined macros and include search list.
+- `--cpp=internal` is the built-in preprocessor (milestone 11), described in
+  *The built-in preprocessor* below. It starts from exactly the same
+  predefined macros and include search list. It is not yet the default.
 
 ## The external command line
 
@@ -139,10 +140,8 @@ not a bare probed `CppEnv`, and reject one checked for a target other than
 that of their options (`tests/LeanCFrontendTests/CheckedEnv.lean` checks at
 compile time that nothing else is accepted).
 
-With `--cpp=internal`, running or `-E` reports `unsupported.cpp-internal`
-without probing any host compiler; `--print-cpp-command` and
-`--print-cpp-env`, which describe the external preprocessor, still probe
-it.
+`--print-cpp-command` and `--print-cpp-env` describe the external
+preprocessor, also under `--cpp=internal`.
 
 The feature-test macros are whatever the user passes with `-D`; the
 frontend defines none (glibc then selects its defaults, `_DEFAULT_SOURCE`
@@ -332,7 +331,11 @@ comparison, because the host's value is `202000L`.
 
 - `__has_include`, `__has_attribute`, `__has_builtin` and
   `__has_c_attribute` are evaluated by the host preprocessor, so with
-  `--cpp=external` they describe the host compiler, not this frontend.
+  `--cpp=external` they describe the host compiler, not this frontend. The
+  built-in preprocessor answers them for this frontend (see *`__has_*`
+  queries*), so code that tests them can take different paths with the two
+  preprocessors (SQLite uses `__atomic_load_n` when GCC 15 answers
+  `__has_extension(c_atomic)`).
 - With `-std=c2x`, GCC 11, GCC 13 and Clang 15 set `__STDC_VERSION__` to
   `202000L`, and they do not accept `-std=c23`. The external
   preprocessor redefines it to `202311L` (see *Standard macros*), and the
@@ -409,3 +412,352 @@ search list (as a compiler's builtin headers are), and is shown as
   second argument of `pow` and fivefold in the third of `fma`), and that
   seventeen nested `sin` calls stop at a lower size limit with
   `cpp.output-limit`.
+
+## The built-in preprocessor
+
+`--cpp=internal` runs translation phases 1 to 4 (C11 5.1.1.2) in Lean, in
+`LeanCFrontend/Preprocess/Internal.lean` and
+`LeanCFrontend/Preprocess/Internal/`:
+
+| File | Contents |
+|---|---|
+| `Token.lean` | preprocessing tokens, with their spelling location, their presumed (output) location and their macro-expansion record |
+| `Lex.lean` | phases 1 to 3 |
+| `Expr.lean` | `#if` expressions |
+| `Features.lean` | the answers to `__has_attribute`, `__has_c_attribute`, `__has_builtin` and `__has_feature` |
+| `State.lean` | macros, files, conditionals, limits and the rest of the state |
+| `Engine.lean` | directives, macro replacement, built-in macros, `#include`, `#embed`, `_Pragma` |
+| `Output.lean` | the preprocessed text |
+| `Internal.lean` | the entry points `InternalCpp.run` (for the frontend) and `InternalCpp.preprocessTokens` (the token-level interface) |
+
+It was written from the C standard (C11 and C17 5.1.1.2, 6.4 and 6.10, C23
+6.10) and from running GCC and Clang as black boxes; no existing
+preprocessor's source was consulted. Where the standard leaves a choice, or
+GCC and Clang differ, it follows GCC, the CI host, and the cases are listed
+under *Differences* below.
+
+The default stays `--cpp=external`. `tests/cpp/agree.sh` (below) checks
+that the two agree.
+
+### Configuration
+
+The built-in preprocessor uses the same facts as the external one: it
+probes the host compiler for its `#include <...>` search list (the probe of
+*The probed environment*) and takes the `-I` and `-isystem` directories
+from exactly the command line that `--cpp=external` would run
+(`ExternalCpp.cppArgs`), so the user's `-I` directories, `CPATH`,
+`C_INCLUDE_PATH` and the host's directories come in the same order. Like
+GCC, it then drops directories that do not exist, keeps only the first of
+directories that are the same directory (by real path), and drops a `-I`
+directory that is also a system directory. The search order is the
+external one: for `#include "..."` the directory of the including file
+(which keeps the including file's system-header flag), then the `-I`
+directories, then the system ones; for `#include <...>` the `-I` and then
+the system directories. A header found through a system directory is a
+system header. The file name is the directory, `/` (unless the directory
+ends in one) and the name as written, as GCC spells it in line markers.
+`#include_next` searches from the directory after the one where the
+current file was found; in a file not found through the search list it
+searches the whole list, and in the main file it is `#include` (with the
+warning `cpp.include-next-main`, as GCC).
+
+The macros are defined in this order, as for the external preprocessor:
+the dynamic macros (below), the standard macros and the predefined macros
+of *Predefined macros* (at `<built-in>`), `__STDC_EMBED_NOT_FOUND__` 0,
+`__STDC_EMBED_FOUND__` 1 and `__STDC_EMBED_EMPTY__` 2 where `#embed` is
+available, then the user's `-D` and `-U` options in command-line order (at
+`<command-line>`). Then the `-include` files are read, in order (each is
+looked for in the current directory and then on the search list), and then
+the main file.
+
+### Phases 1 to 3
+
+- **Trigraphs** are replaced in `c11` and `c17` only, as GCC does (GCC
+  does not replace them in GNU dialects, and C23 removed them). GCC 11
+  replaces them in `-std=c2x` too; GCC 15 does not in `-std=c23`, which is
+  what the built-in preprocessor does.
+- **Splices**: a backslash followed by a line ending is deleted. As in GCC,
+  spaces and tabs between the backslash and the line ending are allowed. A
+  line ending is `\n`; a `\r` before it is white space.
+- **Comments** become one space. A `//` comment ends at the line ending
+  (and is continued by a splice). An unterminated `/*` comment is an error
+  (`cpp.unterminated-comment`).
+- **Tokens** follow C11 6.4, longest match first, with digraphs.
+  Identifiers may contain `$`, any byte from 0x80 (UTF-8) and universal
+  character names. pp-numbers follow 6.4.8, with C23 digit separators
+  (`1'000`) in C23 dialects. `::` is one punctuator in C23 dialects. The
+  encoding prefixes are `L`, `u`, `U` and `u8` (on character constants only
+  in C23). A header name is recognised only after `#include`,
+  `#include_next`, `#import` and `#embed`, and in the operand of
+  `__has_include`, `__has_include_next` and `__has_embed`.
+- An unterminated character constant or string literal is, as in GCC, one
+  token for the rest of the line, with the warning
+  `cpp.unterminated-literal` (in active text only).
+
+Each file is turned into a buffer without trigraphs and splices once, with
+tables that map buffer positions back to physical lines and byte columns,
+so tokens record their exact line and column even after splices and
+trigraphs, and spellings have the splices and trigraphs removed.
+
+### Directives
+
+All of C11 and C17 6.10, and of C23 6.10: `#if`, `#ifdef`, `#ifndef`,
+`#elif`, `#else`, `#endif`, `#elifdef` and `#elifndef` (C23; in GNU
+dialects too, as GCC), `#include`, `#embed` (C23; GNU dialects too),
+`#define`, `#undef`, `#line`, `#error`, `#warning` (C23, and GNU), `#pragma`
+and the null directive. GNU directives: `#include_next`, `#import` (an
+`#include` that includes a file once), `#ident` and `#sccs` (written to
+the output as `#ident "..."`, as GCC), and the line markers `# N "file"
+flags` that GCC accepts in its input. `#assert` and `#unassert` are
+rejected (`unsupported.cpp-assert`). A `#` line in a skipped group is not
+looked at beyond its directive name.
+
+- `#if` and `#elif` evaluate in `intmax_t` and `uintmax_t` of the target (C11
+  6.10.1p4): the usual arithmetic conversions, unsigned wrap-around,
+  `defined X` and `defined(X)`, identifiers that remain 0 (C23: `true` is 1
+  and `false` 0), character constants with the frontend's own
+  interpretation (`Elab/Literals.lean`: plain `char` is signed on x86-64,
+  multi-character constants as GCC, with `cpp.multichar`), integer
+  constants with their suffixes (one too large for `intmax_t` is unsigned,
+  with `cpp.if-unsigned`, or an error if it does not fit `uintmax_t`),
+  short-circuit evaluation (division by zero is an error only in an
+  evaluated operand), and the overflow warning `cpp.if-overflow`. Shifts by
+  a negative count shift the other way and shifts by the width or more give
+  0 (or -1), as GCC. `defined` produced by macro replacement is evaluated,
+  as GCC does (C11 6.10.1p4 makes it undefined behaviour).
+- The multiple-include optimisation: a file whose whole text is inside
+  `#ifndef G` / `#define G` ... `#endif` is not read again while `G` is
+  defined. `#pragma once` and `#import` work by real path.
+- `#line N "file"` changes the presumed line and file of the following
+  lines; a line number above 2147483647 is warned about (`cpp.line`), as
+  in GCC.
+
+### Macro replacement
+
+Object-like and function-like macros, `__VA_ARGS__`, `__VA_OPT__` (C23
+6.10.5.1; in all dialects, as GCC), `#` and `##`, and the GNU forms: named
+variadic parameters (`args...`) and `, ## __VA_ARGS__`, which deletes the
+comma when the variable arguments are omitted, or (in GNU dialects) when
+they are empty and the macro has no other parameter. Redefinitions follow
+6.10.3p2 (`cpp.macro-redefined`, a warning as in GCC, with a note at the
+earlier definition).
+
+Rescanning (6.10.3.4) uses a stack of replacement contexts: the
+replacement of a macro is pushed as a context, and the macro is disabled
+while its context is on the stack. An identifier naming a disabled macro
+is painted and never replaced again, wherever it goes. Arguments are
+macro-replaced on their own, inside a barrier context, before they are
+substituted. A function-like macro name at the end of a context may take
+its `(` from what follows, so that `#define f(a) a*g` / `#define g(a) f(a)`
+/ `f(2)(9)` gives `2*9*g`, as GCC and Clang (6.10.3.4p4 allows either
+result).
+
+`__VA_OPT__` checks whether the variable arguments, after macro
+replacement, have any tokens (so `F(EMP)` with an empty `EMP` gives
+`f(0)`, as in C23's example). Placemarkers (6.10.3.3) implement `##` with
+empty arguments and `__VA_OPT__` with nothing to replace.
+
+### Built-in macros and operators
+
+`__FILE__`, `__LINE__` (as GCC: the line of the macro name for a token from
+a replacement list, and for an argument of an invocation whose name itself
+comes from a replacement), `__DATE__` and `__TIME__` (from
+`SOURCE_DATE_EPOCH` in UTC when it is set, as GCC; otherwise the local
+time), `__TIMESTAMP__` (the modification time of the current file, local
+time, as GCC writes it), `__COUNTER__`, `__INCLUDE_LEVEL__`,
+`__BASE_FILE__`, `__FILE_NAME__`, `_Pragma`, `defined`, `__has_include`,
+`__has_include_next`, `__has_embed`, `__has_attribute`,
+`__has_c_attribute`, `__has_cpp_attribute` (always 0), `__has_builtin`,
+`__has_feature` and `__has_extension`.
+
+### `__has_*` queries
+
+The answers describe this frontend, not the host compiler:
+
+- `__has_c_attribute`: the C23 standard attributes (`deprecated`,
+  `fallthrough`, `maybe_unused`, `nodiscard`, `noreturn`, `_Noreturn`,
+  `unsequenced`, `reproducible`) give 202311, as GCC 15; `gnu::X` and
+  `__gnu__::X` are the GNU attribute `X`;
+- `__has_attribute`: the GNU attributes the elaborator accepts
+  (`Features.supportedGnuAttributes`), with or without the `__X__`
+  spelling, and the standard ones;
+- `__has_builtin`: the builtins of `Features.supportedBuiltins`, which the
+  elaborator implements;
+- `__has_feature` and `__has_extension`: `c_alignas`, `c_alignof`,
+  `c_static_assert`, `c_generic_selections` and the like
+  (`Features.supportedFeatures`).
+
+As GCC does, the operand of `__has_attribute`, `__has_c_attribute` and
+`__has_builtin` is macro-replaced first (Clang does not).
+
+### Pragmas
+
+`#pragma` lines and `_Pragma` operators are written to the output as
+`#pragma ...` lines on their own, which the frontend's lexer reads as
+pragma tokens, as with the external preprocessor. `_Pragma("...")`
+destringises its operand (C11 6.10.9, deleting any encoding prefix, as C23
+specifies) and is written as GCC writes it, on a line of its own between
+line markers. As in GCC, the tokens of `#pragma GCC redefine_extname` and
+`#pragma message` are macro-replaced, and these are consumed rather than
+written: `once`, `push_macro` and `pop_macro`, `GCC system_header` (the
+rest of the file is a system header), `GCC poison`, `GCC warning`, `GCC
+error` and `GCC dependency`.
+
+### `#embed`
+
+C23 6.10.4, in C23 and GNU dialects (GCC 15 accepts it in all dialects;
+GCC 11 and 13 do not have it): the resource is found as for `#include` and
+becomes a comma-separated list of the values of its bytes, as integer
+constants, with the parameters `limit`, `prefix`, `suffix` and `if_empty`
+(and their `__X__` spellings). Unknown parameters are an error.
+`__has_embed` gives `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` or
+`__STDC_EMBED_EMPTY__`. GCC 15 writes a large `#embed` in its `-E` output
+as a `#embed "..." base64` directive, which the frontend's lexer does not
+read; the built-in preprocessor always writes the integer list.
+
+### The output
+
+The preprocessed text has the form that GCC writes and that
+`LeanCFrontend/Syntax/Lexer.lean` reads, so that every token lexes at its
+presumed file and line, with its system-header flag:
+
+- line markers `# N "file" flags` (flag 1 on entering a file, 2 on
+  returning to it, 3 in a system header), and up to 8 empty lines instead
+  of a marker when the next line is close;
+- a token from a macro replacement, including the tokens of its
+  arguments, is written on the line of the outermost macro name; a source
+  token after a multi-line invocation starts a new line; a source token
+  that follows another source token with no white space between stays on
+  its line (as after a spliced string literal);
+- a token is in a system header when it is spelled in one: a macro defined
+  in a system header and used in user code gives system tokens (so a
+  marker with or without flag 3 can come in the middle of a line); its
+  arguments keep their own flag; a pasted token takes the flag of its left
+  operand and a stringified one that of the macro name;
+- columns: a source token is written at its column, a token after a marker
+  in the middle of a line one column to its left, as GCC does;
+- tokens that were spelled next to each other are written next to each
+  other; otherwise a space is written where there was white space, and
+  where two tokens would otherwise lex as one (`- -`, `+ +`, `x y`,
+  `1 .2`). A `#` (or `%:`, `##`) from a macro at the start of a line is
+  written in column 2, so that it is not a directive or a line marker.
+
+`InternalCpp.preprocessTokens` returns, besides the text, the output
+tokens, each with its kind, spelling, spelling location (file, line,
+byte column), presumed output location, system-header flag and the chain
+of macro expansions that produced it (innermost first, each with the
+location of the macro name and whether the token came through an
+argument). Diagnostics have the same chain as notes (`in expansion of
+macro 'M'`).
+
+### Limits
+
+All limits give a diagnostic and stop cleanly; nothing recurses on the
+input's size without a bound:
+
+| Limit | Default | Diagnostic |
+|---|---|---|
+| `#include` nesting | 200 (as GCC) | `cpp.include-depth` |
+| tokens produced by all macro replacements together | 200 000 000 | `cpp.expansion-limit` |
+| nested argument pre-expansion | 1000 | `cpp.expansion-depth` |
+| parentheses and unary operators nested in `#if` | 512 | `cpp.if-depth` |
+| bytes of preprocessed text | 64 MiB | `cpp.output-limit` |
+
+(The milestone-1 branch's `--max-preprocessed-size` for the external
+preprocessor is meant to set the output limit here too, once both are on
+the same branch.)
+
+### Diagnostics
+
+Every diagnostic has a stable identifier and the exact location of the
+token concerned (spelling location, with the expansion chain as notes):
+`cpp.error`, `cpp.warning`, `cpp.include-not-found`, `cpp.file-not-found`,
+`cpp.include-syntax`, `cpp.include-depth`, `cpp.include-next-main`,
+`cpp.embed`, `cpp.embed-not-found`, `cpp.invalid-directive`,
+`cpp.extra-tokens`, `cpp.missing-name`, `cpp.bad-macro-name`,
+`cpp.builtin-redefined`, `cpp.undef-builtin`, `cpp.macro-redefined`,
+`cpp.macro-params`, `cpp.missing-whitespace`, `cpp.stringify`,
+`cpp.paste-position`, `cpp.va-args`, `cpp.va-opt`, `cpp.macro-arguments`,
+`cpp.unterminated-arguments`, `cpp.invalid-paste`,
+`cpp.invalid-stringify`, `cpp.expansion-limit`, `cpp.expansion-depth`,
+`cpp.output-limit`, `cpp.if-syntax`, `cpp.if-number`, `cpp.if-char`,
+`cpp.if-overflow`, `cpp.if-unsigned`, `cpp.if-division-by-zero`,
+`cpp.if-depth`, `cpp.multichar`, `cpp.defined`, `cpp.has-operator`,
+`cpp.elif-without-if`, `cpp.elif-after-else`, `cpp.else-without-if`,
+`cpp.else-after-else`, `cpp.endif-without-if`,
+`cpp.unterminated-conditional`, `cpp.unterminated-comment`,
+`cpp.unterminated-literal`, `cpp.line`, `cpp.ident`, `cpp.pragma`,
+`cpp.pragma-once`, `cpp.pragma-operator`, `cpp.pragma-system-header`,
+`cpp.poisoned` and `unsupported.cpp-assert`. Warnings in system headers
+are not reported, as in GCC (except `#warning`).
+
+### Differences from GCC
+
+Where the built-in preprocessor knowingly differs from GCC:
+
+- `_Pragma(u8"...")` (and other prefixes): GCC 11 to 15 keep the `8` of
+  `u8` in the pragma; the prefix is deleted here, as C23 6.10.9 specifies.
+- `__has_*` queries describe this frontend (above), and `__has_cpp_attribute`
+  is always 0.
+- Raw string literals (`R"(...)"`, which GCC accepts in GNU C dialects)
+  are not supported; they lex as an identifier and a string.
+- Trigraphs in C23 modes: replaced by GCC 11 (`-std=c2x`), not by GCC 15
+  or here.
+- Digit separators, `__FILE_NAME__`, `__has_feature` and `#embed` exist in
+  GCC 15 but not GCC 11; they are available here whatever the host.
+- The location of a `#include` whose header name comes from a macro is
+  the header name's token in the `#include` line (GCC points into the
+  macro definition).
+- Columns of macro-replaced tokens in the text are those of GCC in the
+  common cases (above) but not in every case (for example GCC writes a
+  token after a macro that expands to nothing at the macro's column); the
+  token-level interface has exact columns.
+- With Clang (15) as the host, the system-header flag differs: Clang
+  flags the tokens of a macro replacement by where the macro is used, GCC
+  (and the built-in preprocessor) by where each token is spelled. So
+  `va_start(ap, n)` in user code gives user tokens with Clang and system
+  ones (`__builtin_va_start (`) with GCC. On the corpus, `cpp-agree
+  --cc=clang` finds this difference in 3 of 172 files and no other.
+
+### The agreement test
+
+`tests/cpp/agree.sh` (part of `scripts/test.sh`) runs both preprocessors
+on the same translation units with the same options and compares the
+results with `cpp-agree` (`tests/LeanCFrontendTests/CppAgree.lean`). Both
+outputs are lexed with the frontend's lexer and must give the same tokens,
+each with the same presumed file and line and the same system-header flag,
+and the same lexer diagnostics; if both fail, their errors must be at the
+same places. The token-level interface must also match the text. So that
+the external preprocessor's `__has_*` answers are compared rather than
+this frontend's, `cpp-agree` answers every query by asking the host
+compiler (`--frontend-queries` turns that off). It covers:
+
+1. every `.c` file under `tests/`, in its dialect (`-std=` on its first
+   line, `gnu17` otherwise), also elaborating both texts (`--elaborate`):
+   the summaries and the diagnostics must be the same;
+2. every standard header, one translation unit each, in every dialect;
+3. the real code that `tests/realcode/run.sh` fetches (zlib, Lua, SQLite
+   and c-testsuite), from its cache, with the same options as there, also
+   elaborating both texts;
+4. a mutation self-test: deleting a token, moving one to another line or
+   file, swapping two and changing one must each be reported;
+5. `lean-cfront --cpp=internal` against `lean-cfront --cpp=external` on the
+   corpus: the same `--emit=summary` output, exit status and
+   non-preprocessor diagnostics. (Real code is compared with the host's
+   `__has_*` answers in 3 instead, since with `--cpp=internal` the answers
+   describe this frontend.)
+
+Results, with GCC 11.5 on the development host and GCC 15.2 in the CI
+image (`ubuntu-26.04`), both with all of the real code cached: every
+translation unit agrees. On GCC 11: corpus 172 files (15 368 tokens),
+headers 186 translation units (163 000 tokens), zlib 17 files (258 724
+tokens), Lua 34 (566 216), SQLite 2 (843 345), c-testsuite 220 (209 702).
+
+### Performance
+
+On the development host, `lean-cfront -E --cpp=internal
+-DSQLITE_THREADSAFE=0 sqlite3.c` (SQLite 3.47.2, 9.2 MB, 3.3 MB of output)
+takes 0.54 s and 66 MB (the preprocessing phase itself 0.48 s, including
+the 0.08 s host probe that both preprocessors make), against 0.23 s for
+the external preprocessor (GCC 11's `cc1`). Lexing the whole file takes
+about 0.15 s.

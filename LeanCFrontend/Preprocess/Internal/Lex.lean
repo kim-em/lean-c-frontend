@@ -1,0 +1,500 @@
+/-
+Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend.Preprocess.Internal.Token
+
+/-!
+# Translation phases 1 to 3
+
+The built-in preprocessor reads a source file as bytes and splits it into
+logical lines of preprocessing tokens:
+
+* phase 1: trigraphs are replaced, in the ISO dialects before C23 only (as
+  GCC does; C23 removed them). A line ending is `\n` or `\r\n`;
+* phase 2: a backslash followed by a line ending is deleted (a splice). As in
+  GCC, white space between the backslash and the line ending is allowed;
+* phase 3: comments become white space, and the text is split into
+  preprocessing tokens (C11 6.4), longest match first. Header names are
+  recognised only after `#include`, `#include_next`, `#import` and
+  `#embed`, and inside `__has_include(`, `__has_include_next(` and
+  `__has_embed(`.
+
+Each token records its exact location: the physical line where it starts
+(mapped to the presumed line by the caller's `#line` offset) and its 1-based
+byte column in that line. The spelling of a token that contains a splice or
+a trigraph has them removed.
+
+Phases 1 and 2 are done once per file (`Src.ofBytes`), giving a buffer
+without trigraphs or splices and tables that map its positions back to
+physical lines and columns. Phase 3 then works on that buffer by index. The
+functions here are pure.
+-/
+
+namespace LeanCFrontend.InternalCpp
+
+/-- What the lexer needs to know about the file being read. -/
+structure LexCfg where
+  trigraphs : Bool
+  /-- C23: digit separators, `::`, `u8` character constants. -/
+  c23 : Bool
+  /-- The presumed file id given to the tokens. -/
+  sfile : Nat
+  /-- Presumed line minus physical line (from `#line`). -/
+  lineDelta : Int := 0
+  sys : Bool := false
+
+/-- A position in a file's buffer (`Src.buf`) and the physical line
+(1-based) of that position. -/
+structure LexPos where
+  pos : Nat
+  line : Nat
+  deriving Inhabited, Repr, BEq
+
+/-- A lexical diagnostic, at a physical line and column. -/
+structure LexDiag where
+  id : String
+  msg : String
+  line : Nat
+  col : Nat
+  warning : Bool
+  deriving Inhabited, Repr
+
+/-- A logical line. -/
+structure LineOut where
+  toks : Array Tok
+  next : LexPos
+  diags : Array LexDiag := #[]
+  /-- No line was read: the position was already at the end of the file. -/
+  eof : Bool := false
+  /-- The line contains an unterminated character constant or string
+  literal (diagnosed only in active text, by the caller). -/
+  unterminated : Option LexDiag := none
+  deriving Inhabited
+
+@[inline] def rawAt (bs : ByteArray) (i : Nat) : UInt8 := if h : i < bs.size then bs[i] else 0
+
+/-- The character that the trigraph `??c` stands for, or 0. -/
+def triMap (c : UInt8) : UInt8 :=
+  match c.toNat with
+  | 61 => 35   -- ??= #
+  | 40 => 91   -- ??( [
+  | 47 => 92   -- ??/ \
+  | 41 => 93   -- ??) ]
+  | 39 => 94   -- ??' ^
+  | 60 => 123  -- ??< {
+  | 33 => 124  -- ??! |
+  | 62 => 125  -- ??> }
+  | 45 => 126  -- ??- ~
+  | _ => 0
+
+@[inline] def isDigitB (b : UInt8) : Bool := b ≥ 48 && b ≤ 57
+@[inline] def isAlphaB (b : UInt8) : Bool := (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122)
+@[inline] def isIdStartB (b : UInt8) : Bool := isAlphaB b || b == 95 || b == 36 || b ≥ 0x80
+@[inline] def isIdContB (b : UInt8) : Bool := isIdStartB b || isDigitB b
+@[inline] def isHSpaceB (b : UInt8) : Bool :=
+  b == 32 || b == 9 || b == 11 || b == 12 || b == 13 || b == 0
+@[inline] def isHexB (b : UInt8) : Bool :=
+  isDigitB b || (b ≥ 65 && b ≤ 70) || (b ≥ 97 && b ≤ 102)
+
+/-- The first index from `i` whose byte satisfies `stop` (or the size). -/
+@[inline] def rawSkip (bs : ByteArray) (i : Nat) (stop : UInt8 → Bool) : Nat := Id.run do
+  let mut j := i
+  while h : j < bs.size do
+    if stop bs[j] then return j
+    j := j + 1
+  return j
+
+/-- A string from bytes, with invalid UTF-8 replaced by U+FFFD. -/
+def bytesToString (b : ByteArray) : String :=
+  match String.fromUTF8? b with
+  | some s => s
+  | none => Id.run do
+    -- Decode byte by byte, keeping valid sequences.
+    let mut out := ""
+    let mut i := 0
+    for _ in [0:b.size] do
+      if i ≥ b.size then break
+      let b0 := b[i]!
+      let len := if b0 < 0x80 then 1 else if b0 &&& 0xE0 == 0xC0 then 2
+        else if b0 &&& 0xF0 == 0xE0 then 3 else if b0 &&& 0xF8 == 0xF0 then 4 else 0
+      let ok := len > 0 && i + len ≤ b.size
+      match (if ok then String.fromUTF8? (b.extract i (i + len)) else none) with
+      | some s => out := out ++ s; i := i + len
+      | none => out := out.push '�'; i := i + 1
+    return out
+
+/-- Directive names after which a header name may follow. -/
+def headerDirective (s : String) : Bool :=
+  s == "include" || s == "include_next" || s == "import" || s == "embed"
+
+/-- Operators whose parenthesised operand may be a header name. -/
+def headerOperator (s : String) : Bool :=
+  s == "__has_include" || s == "__has_include_next" || s == "__has_embed"
+
+/-- The longest punctuator at the cursor (C11 6.4.6), as its length in
+characters, or 0. -/
+def punctLen (c1 c2 c3 c4 : UInt8) (c23 : Bool) : Nat :=
+  let ch (n : Nat) : UInt8 := n.toUInt8
+  if c1 == ch 37 && c2 == ch 58 && c3 == ch 37 && c4 == ch 58 then 4  -- %:%:
+  else if c1 == ch 46 && c2 == ch 46 && c3 == ch 46 then 3            -- ...
+  else if c1 == ch 60 && c2 == ch 60 && c3 == ch 61 then 3            -- <<=
+  else if c1 == ch 62 && c2 == ch 62 && c3 == ch 61 then 3            -- >>=
+  else
+    let two : Bool := match c1.toNat, c2.toNat with
+      | 45, 62 | 43, 43 | 45, 45 | 60, 60 | 62, 62 | 60, 61 | 62, 61 | 61, 61 | 33, 61
+      | 38, 38 | 124, 124 | 42, 61 | 47, 61 | 37, 61 | 43, 61 | 45, 61 | 38, 61 | 94, 61
+      | 124, 61 | 35, 35 | 60, 58 | 58, 62 | 60, 37 | 37, 62 | 37, 58 => true
+      | 58, 58 => c23
+      | _, _ => false
+    if two then 2 else
+    match c1.toNat with
+    | 91 | 93 | 40 | 41 | 123 | 125 | 46 | 38 | 42 | 43 | 45 | 126 | 33 | 47 | 37 | 60 | 62
+    | 94 | 124 | 63 | 58 | 59 | 61 | 44 | 35 => 1
+    | _ => 0
+
+/-- A file after translation phases 1 and 2. -/
+structure Src where
+  /-- The text without trigraphs (when they are on) and without splices. -/
+  buf : ByteArray
+  /-- The buffer index where each physical line starts (index 0 is line 1).
+  After a splice, the next physical line starts where the splice was. -/
+  lineStarts : Array Nat
+  /-- The byte offset in the file where each physical line starts. -/
+  origStarts : Array Nat
+  /-- Where buffer and file offsets diverge: from buffer index `p` on, the
+  file offset is the buffer index plus `d`, for each `(p, d)` (sorted). Empty
+  for a file without trigraphs or splices. -/
+  shifts : Array (Nat × Nat) := #[]
+  /-- Some trigraph was replaced (only these move columns within a line). -/
+  trigraphs : Bool := false
+  /-- The buffer as a string, when it is valid UTF-8 (token boundaries are
+  always character boundaries, so spellings are cut from it directly). -/
+  str? : Option String := none
+  deriving Inhabited
+
+/-- The splice length at `j` (just after a backslash): white space then a
+line ending, or 0 when it is not a splice. -/
+@[inline] def spliceEnd (bs : ByteArray) (j : Nat) : Option Nat := Id.run do
+  let mut k := j
+  while k < bs.size && (rawAt bs k == 32 || rawAt bs k == 9) do k := k + 1
+  if k < bs.size && rawAt bs k == 10 then return some (k + 1)
+  if k + 1 < bs.size && rawAt bs k == 13 && rawAt bs (k + 1) == 10 then return some (k + 2)
+  return none
+
+/-- The file offsets where physical lines start, after `i`. -/
+partial def lineStartsFrom (bs : ByteArray) (i : USize) (acc : Array Nat) : Array Nat :=
+  if h : i.toNat < bs.size then
+    if bs.uget i h == 10 then lineStartsFrom bs (i + 1) (acc.push (i + 1).toNat)
+    else lineStartsFrom bs (i + 1) acc
+  else acc
+
+/-- The next backslash, or `?` when trigraphs are on, from `i`. -/
+partial def nextSpecialU (bs : ByteArray) (tri : Bool) (i : USize) : USize :=
+  if h : i.toNat < bs.size then
+    let b := bs.uget i h
+    if b == 92 || (tri && b == 63) then i else nextSpecialU bs tri (i + 1)
+  else i
+
+@[inline] def nextSpecial (bs : ByteArray) (tri : Bool) (i : Nat) : Nat :=
+  if i ≥ bs.size then i else (nextSpecialU bs tri i.toUSize).toNat
+
+/-- Phases 1 and 2 on the bytes of a file. The scan moves from one line
+ending, backslash or `?` to the next, so that it is fast on ordinary text;
+when there is no splice and no trigraph the buffer is the file itself. -/
+def Src.ofBytes (bs : ByteArray) (tri : Bool) : Src := Id.run do
+  let n := bs.size
+  let starts := lineStartsFrom bs 0 #[0]
+  -- The changes: `(i, e, c)` replaces the bytes from `i` to `e` by the
+  -- character `c` (0 for none).
+  let mut changes : Array (Nat × Nat × UInt8) := #[]
+  let mut i := nextSpecial bs tri 0
+  while i < n do
+    let b := rawAt bs i
+    -- A backslash, or a trigraph (which may be `??/`, a backslash).
+    let (c, w) :=
+      if b == 63 then
+        if rawAt bs (i + 1) == 63 then
+          let m := triMap (rawAt bs (i + 2))
+          if m != 0 then (m, 3) else (0, 1)
+        else (0, 1)
+      else (b, 1)
+    if c == 0 then
+      i := nextSpecial bs tri (i + 1)
+      continue
+    if c == 92 then
+      if let some e := spliceEnd bs (i + w) then
+        changes := changes.push (i, e, 0)
+        i := nextSpecial bs tri e
+        continue
+    if w > 1 then changes := changes.push (i, i + w, c)
+    i := nextSpecial bs tri (i + w)
+  if changes.isEmpty then
+    return { buf := bs, lineStarts := starts, origStarts := starts, str? := String.fromUTF8? bs }
+  -- Build the buffer, and map the line starts into it.
+  let mut out : ByteArray := ByteArray.emptyWithCapacity n
+  let mut shifts : Array (Nat × Nat) := #[]
+  let mut from_ := 0
+  for (a, e, c) in changes do
+    out := bs.copySlice from_ out out.size (a - from_)
+    if c != 0 then out := out.push c
+    from_ := e
+    shifts := shifts.push (out.size, e - out.size)
+  out := bs.copySlice from_ out out.size (n - from_)
+  -- A file offset that starts a line is never inside a change, except the
+  -- end of a splice, which maps to where the splice was.
+  let mut ls : Array Nat := Array.mkEmpty starts.size
+  let mut k := 0
+  let mut removed := 0
+  for st in starts do
+    while h : k < changes.size do
+      let (a, e, c) := changes[k]
+      if e ≤ st then
+        removed := removed + (e - a) - (if c != 0 then 1 else 0)
+        k := k + 1
+      else break
+    ls := ls.push (st - removed)
+  return { buf := out, lineStarts := ls, origStarts := starts, shifts,
+           trigraphs := changes.any (·.2.2 != 0), str? := String.fromUTF8? out }
+
+/-- The physical line index (0-based) of buffer index `p`, searching forward
+from line index `l`, which must not be after it. -/
+@[inline] def Src.lineFrom (s : Src) (l p : Nat) : Nat := Id.run do
+  let mut l := l
+  while h : l + 1 < s.lineStarts.size do
+    if s.lineStarts[l + 1] ≤ p then l := l + 1 else break
+  return l
+
+/-- The file offset of buffer index `p`. -/
+def Src.orig (s : Src) (p : Nat) : Nat := Id.run do
+  if s.shifts.isEmpty then return p
+  -- The last shift at or before `p` (binary search).
+  let mut lo := 0
+  let mut hi := s.shifts.size
+  while lo < hi do
+    let mid := (lo + hi) / 2
+    if s.shifts[mid]!.1 ≤ p then lo := mid + 1 else hi := mid
+  if lo == 0 then return p
+  return p + s.shifts[lo - 1]!.2
+
+/-- The 1-based byte column of buffer index `p` on physical line index `l`. -/
+@[inline] def Src.col (s : Src) (l p : Nat) : Nat :=
+  if s.trigraphs then s.orig p - s.origStarts[l]! + 1 else p - s.lineStarts[l]! + 1
+
+/-- The buffer index after a universal character name (`\u` or `\U` and
+hexadecimal digits) at `i`, if there is one. -/
+def ucnEnd? (bs : ByteArray) (i : Nat) : Option Nat := Id.run do
+  if rawAt bs i != 92 then return none
+  let u := rawAt bs (i + 1)
+  let k := if u == 117 then 4 else if u == 85 then 8 else 0
+  if k == 0 then return none
+  for j in [i + 2 : i + 2 + k] do
+    if !isHexB (rawAt bs j) || j ≥ bs.size then return none
+  return some (i + 2 + k)
+
+/-- The end of an identifier (or of the identifier characters of a
+pp-number) from `i`. -/
+partial def identEnd (bs : ByteArray) (i : Nat) : Nat :=
+  let b := rawAt bs i
+  if i < bs.size && isIdContB b then identEnd bs (i + 1)
+  else if b == 92 then
+    match ucnEnd? bs i with
+    | some j => identEnd bs j
+    | none => i
+  else i
+
+/-- The end of a pp-number whose first character is at `i`. -/
+partial def numberEnd (bs : ByteArray) (c23 : Bool) (i : Nat) : Nat :=
+  if i ≥ bs.size then i else
+  let x := rawAt bs i
+  if x == 101 || x == 69 || x == 112 || x == 80 then
+    let y := rawAt bs (i + 1)
+    if (y == 43 || y == 45) && i + 1 < bs.size then numberEnd bs c23 (i + 2)
+    else numberEnd bs c23 (i + 1)
+  else if isIdContB x || x == 46 then numberEnd bs c23 (i + 1)
+  else if x == 92 then
+    match ucnEnd? bs i with
+    | some j => numberEnd bs c23 j
+    | none => i
+  else if x == 39 && c23 && i + 1 < bs.size && isIdContB (rawAt bs (i + 1)) then
+    numberEnd bs c23 (i + 2)
+  else i
+
+/-- The end of a character constant or string literal whose opening quote
+`q` is at `i`: the index after the closing quote, and whether it was
+closed. An unterminated one ends at the line ending. -/
+partial def quotedEnd (bs : ByteArray) (q : UInt8) (i : Nat) : Nat × Bool :=
+  let rec go (j : Nat) : Nat × Bool :=
+    if j ≥ bs.size then (j, false) else
+    let x := rawAt bs j
+    if x == 10 then (j, false)
+    else if x == q then (j + 1, true)
+    else if x == 92 then
+      if j + 1 < bs.size && rawAt bs (j + 1) != 10 then go (j + 2) else go (j + 1)
+    else go (j + 1)
+  go (i + 1)
+
+/-- The index after the `*/` of a comment whose `/*` is at `i`, or `none`
+when it is unterminated. -/
+partial def blockCommentEnd (bs : ByteArray) (i : Nat) : Option Nat :=
+  let rec go (j : Nat) : Option Nat :=
+    if j + 1 ≥ bs.size then none
+    else if rawAt bs j == 42 && rawAt bs (j + 1) == 47 then some (j + 2)
+    else go (j + 1)
+  go (i + 2)
+
+/-- The index of the line ending (or the end) from `i`. -/
+@[inline] def lineEnd (bs : ByteArray) (i : Nat) : Nat := Id.run do
+  let mut j := i
+  while h : j < bs.size do
+    if bs[j] == 10 then return j
+    j := j + 1
+  return j
+
+/-- The spelling from `i` to `stop`. -/
+@[inline] def Src.spell (s : Src) (i stop : Nat) : String :=
+  match s.str? with
+  | some str => String.Pos.Raw.extract str ⟨i⟩ ⟨stop⟩
+  | none => bytesToString (s.buf.extract i stop)
+
+/-- A token spelled from `i` to `stop`. -/
+@[inline] def tokAt (s : Src) (cfg : LexCfg) (k : TK) (i stop : Nat) (ws : Bool)
+    (pres col : Nat) : Tok :=
+  { kind := k, text := s.spell i stop, ws, sys := cfg.sys,
+    sfile := cfg.sfile, sline := pres, col, pfile := cfg.sfile, pline := pres, pcol := col }
+
+/-- The state of `lexLine` between tokens. -/
+structure LexAcc where
+  toks : Array Tok := #[]
+  diags : Array LexDiag := #[]
+  unterminated : Option LexDiag := none
+
+/-- Lex one logical line starting at `lp`. The line ending is consumed. -/
+partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
+  let bs := s.buf
+  let n := bs.size
+  if lp.pos ≥ n then { toks := #[], next := lp, eof := true } else
+  let rec go (i l : Nat) (ws : Bool) (acc : LexAcc) : LineOut :=
+    if i ≥ n then
+      { toks := acc.toks, diags := acc.diags, unterminated := acc.unterminated,
+        next := { pos := n, line := s.lineFrom l n + 1 } } else
+    let ch := rawAt bs i
+    if ch == 10 then
+      { toks := acc.toks, diags := acc.diags, unterminated := acc.unterminated,
+        next := { pos := i + 1, line := s.lineFrom l (i + 1) + 1 } }
+    else if isHSpaceB ch then go (i + 1) l true acc
+    else if ch == 47 && rawAt bs (i + 1) == 42 && i + 1 < n then
+      match blockCommentEnd bs i with
+      | some j => go j l true acc
+      | none =>
+        let l := s.lineFrom l i
+        let d : LexDiag := { id := "cpp.unterminated-comment", msg := "unterminated comment",
+                             line := l + 1, col := s.col l i, warning := false }
+        go n l true { acc with diags := acc.diags.push d }
+    else if ch == 47 && rawAt bs (i + 1) == 47 && i + 1 < n then go (lineEnd bs i) l true acc
+    else
+      -- A token starts here.
+      let l := s.lineFrom l i
+      let col := s.col l i
+      let pres := (Int.ofNat (l + 1) + cfg.lineDelta).toNat
+      let mk (k : TK) (stop : Nat) : Tok := tokAt s cfg k i stop ws pres col
+      let toks := acc.toks
+      -- Header names.
+      let hdrMode := (ch == 60 || ch == 34) &&
+        ((toks.size == 2 && toks[0]!.isHash && toks[1]!.kind == .ident &&
+            headerDirective toks[1]!.text) ||
+         (toks.size ≥ 2 && toks.back!.isPunct "(" && toks[toks.size - 2]!.kind == .ident &&
+            headerOperator toks[toks.size - 2]!.text))
+      let hdrEnd : Option Nat := if !hdrMode then none else
+        let close : UInt8 := if ch == 60 then 62 else 34
+        let j := rawSkip bs (i + 1) fun b => b == close || b == 10
+        if j < n && rawAt bs j == close then some (j + 1) else none
+      match hdrEnd with
+      | some j => go j l false { acc with toks := toks.push (mk .header j) }
+      | none =>
+      -- Identifiers, and literals with an encoding prefix.
+      let ucn0 := if ch == 92 then ucnEnd? bs i else none
+      let idEnd : Option Nat :=
+        if isIdStartB ch then some (identEnd bs (i + 1))
+        else ucn0.map (identEnd bs)
+      let qStart : Option Nat := match idEnd with
+        | some d =>
+          let q := rawAt bs d
+          let isQuote := (q == 34 || q == 39) && d < n
+          let pfxLen := d - i
+          let isPfx := isQuote &&
+            ((pfxLen == 1 && (ch == 76 || ch == 117 || ch == 85)) ||
+             (pfxLen == 2 && ch == 117 && rawAt bs (i + 1) == 56 && (q == 34 || cfg.c23)))
+          if isPfx then some d else none
+        | none => if ch == 34 || ch == 39 then some i else none
+      match idEnd, qStart with
+      | some d, none => go d l false { acc with toks := toks.push (mk .ident d) }
+      | _, some qi =>
+        -- Character constants and string literals (possibly after a prefix).
+        let q := rawAt bs qi
+        let (j, closed) := quotedEnd bs q qi
+        if closed then go j l false { acc with toks := toks.push (mk (if q == 34 then .string else .char) j) }
+        else
+          -- The rest of the line, as one token (as GCC does).
+          let qc := if q == 34 then "\"" else "'"
+          let ud : LexDiag :=
+            { id := "cpp.unterminated-literal", msg := s!"missing terminating {qc} character",
+              line := l + 1, col, warning := true }
+          go j l false { acc with toks := toks.push (mk .other j), unterminated := some ud }
+      | none, none =>
+      -- Preprocessing numbers.
+      if isDigitB ch || (ch == 46 && isDigitB (rawAt bs (i + 1)) && i + 1 < n) then
+        let j := numberEnd bs cfg.c23 (i + 1)
+        go j l false { acc with toks := toks.push (mk .number j) }
+      else
+      -- Punctuators.
+      let len := punctLen ch (rawAt bs (i + 1)) (rawAt bs (i + 2)) (rawAt bs (i + 3)) cfg.c23
+      let len := min len (n - i)
+      if len > 0 then go (i + len) l false { acc with toks := toks.push (mk .punct (i + len)) }
+      -- Any other character.
+      else go (i + 1) l false { acc with toks := toks.push (mk .other (i + 1)) }
+  go lp.pos (lp.line - 1) true {}
+
+/-- Skip one logical line in a skipped group. Returns the position after it,
+and whether the line starts with `#` (or `%:`), so that it may be a
+directive; such a line is then lexed again with `lexLine`. -/
+partial def skipLine (s : Src) (lp : LexPos) : LexPos × Bool :=
+  let bs := s.buf
+  let n := bs.size
+  let rec go (i : Nat) (first : Bool) : LexPos × Bool :=
+    if i ≥ n then ({ pos := n, line := s.lineFrom (lp.line - 1) n + 1 }, false) else
+    let ch := rawAt bs i
+    if ch == 10 then ({ pos := i + 1, line := s.lineFrom (lp.line - 1) (i + 1) + 1 }, false)
+    else if isHSpaceB ch then go (i + 1) first
+    else if ch == 47 && rawAt bs (i + 1) == 42 && i + 1 < n then
+      match blockCommentEnd bs i with
+      | some j => go j first
+      | none => go n first
+    else if ch == 47 && rawAt bs (i + 1) == 47 && i + 1 < n then go (lineEnd bs i) first
+    else if first && (ch == 35 || (ch == 37 && rawAt bs (i + 1) == 58)) then (lp, true)
+    else if ch == 34 || ch == 39 then go (quotedEnd bs ch i).1 false
+    else go (rawSkip bs (i + 1) fun b => b == 10 || b == 34 || b == 39 || b == 47) false
+  go lp.pos true
+
+/-- Lex a whole text (a `-D` definition, a pasted spelling, or a
+destringised `_Pragma` operand) into tokens, as if it were one logical line
+of a file with id `sfile`. Line endings inside are treated as white
+space. -/
+def lexText (str : String) (cfg : LexCfg) : Array Tok × Array LexDiag × Bool := Id.run do
+  let s := Src.ofBytes str.toUTF8 cfg.trigraphs
+  let mut lp : LexPos := { pos := 0, line := 1 }
+  let mut toks : Array Tok := #[]
+  let mut diags : Array LexDiag := #[]
+  let mut unterminated := false
+  for _ in [0:s.buf.size + 1] do
+    let o := lexLine s cfg lp
+    if o.eof then break
+    let ts := if toks.isEmpty then o.toks else
+      o.toks.modify 0 fun t => { t with ws := true }
+    toks := toks ++ ts
+    diags := diags ++ o.diags
+    if o.unterminated.isSome then unterminated := true
+    lp := o.next
+  return (toks, diags, unterminated)
+
+end LeanCFrontend.InternalCpp

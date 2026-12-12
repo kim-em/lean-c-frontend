@@ -10,6 +10,7 @@ import LeanCFrontend.Options
 import LeanCFrontend.Preprocess.Predefined
 import LeanCFrontend.Preprocess.Headers
 import LeanCFrontend.Preprocess.External
+import LeanCFrontend.Preprocess.Internal
 import LeanCFrontend.Frontend
 import LeanCFrontend.Cli
 import LeanCFrontend.Syntax.Lexer

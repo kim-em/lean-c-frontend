@@ -108,20 +108,25 @@ grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL error-note-kept: no error
 expect bad-max-size 1 "invalid size" - -- --max-preprocessed-size=lots empty.c
 expect max-size 1 "[cpp.output-limit]" - -- --max-preprocessed-size=10 empty.c
 expect max-size-ok 0 "" - -- --max-preprocessed-size=100000 empty.c
+expect max-size-internal 1 "[cpp.output-limit]" - -- --cpp=internal --max-preprocessed-size=10 decl.c
+expect max-size-internal-ok 0 "" - -- --cpp=internal --max-preprocessed-size=100000 decl.c
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
 expect std-c11 0 "" - -- -std=c11 c11.c
 expect target-macros 0 "" - -- target.c
 expect strict-macros 0 "" - -- -std=c17 strict.c
-expect cpp-internal 1 "[unsupported.cpp-internal]" - -- --cpp=internal empty.c
-# --cpp=internal is reported before any host compiler is probed, but the
-# --print-cpp-* actions (about the external preprocessor) still work.
-for a in "" -E; do
-  expect "cpp-internal-no-probe$a" 1 "[unsupported.cpp-internal]" - -- $a --cpp=internal --cc=/nonexistent/cc empty.c
-  grep -qF -e "[cpp.probe]" -e "[cpp.target]" err.txt && { fail=1; echo "FAIL cpp-internal-no-probe$a: probed"; }
-  expect "cpp-internal-wrong-abi$a" 1 "[unsupported.cpp-internal]" - -- $a --cpp=internal --cc=./x32cc empty.c
-  grep -qF -e "[cpp.probe]" -e "[cpp.target]" err.txt && { fail=1; echo "FAIL cpp-internal-wrong-abi$a: probed"; }
-done
+expect cpp-internal 0 "" - -- --cpp=internal empty.c
+expect cpp-internal-error 1 "needfoo.c:2:2: error: #error FOO is not defined [cpp.error]" - -- --cpp=internal needfoo.c
+expect cpp-internal-define 0 "" - -- --cpp=internal -DFOO needfoo.c
+expect cpp-internal-undef 0 "" - -- --cpp=internal -U__GNUC__ nognuc.c
+expect cpp-internal-pre-include 0 "" - -- --cpp=internal -include pre.h pre.c
+expect cpp-internal-include-dir 0 "" - -- --cpp=internal -Iinc useinc.c
+expect cpp-internal-include-missing 1 "[cpp.include-not-found]" - -- --cpp=internal missing.c
+expect cpp-internal-warning 0 "warn.c:3:4: warning:" - -- --cpp=internal warn.c
+expect cpp-internal-c11 0 "" - -- --cpp=internal -std=c11 c11.c
+expect cpp-internal-target 0 "" - -- --cpp=internal target.c
+expect cpp-internal-strict 0 "" - -- --cpp=internal -std=c17 strict.c
+expect cpp-internal-E 0 "" '# 1 "decl.c"' -- --cpp=internal -E decl.c
 expect cpp-internal-print-env 0 "" "system-include-dir:" -- --cpp=internal --print-cpp-env
 expect cpp-internal-print-command 0 "" "-undef -nostdinc" -- --cpp=internal --print-cpp-command empty.c
 expect bad-cc 1 "cannot run" - -- --cc=/nonexistent/cc empty.c

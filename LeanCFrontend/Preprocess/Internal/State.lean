@@ -1,0 +1,229 @@
+/-
+Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontend.Preprocess.Internal.Lex
+import LeanCFrontend.Preprocess.Internal.Expr
+import LeanCFrontend.Preprocess.Internal.Features
+import LeanCFrontend.Preprocess.Internal.Output
+import LeanCFrontend.Diagnostic
+import Std.Data.HashMap
+import Std.Data.HashSet
+
+/-!
+# The state of the built-in preprocessor
+
+Macro definitions, the stack of macro contexts (C11 6.10.3.4: the tokens
+being rescanned, with the macro whose replacement they are, which is not
+replaced again while they are read), the stack of open files with their
+conditional groups, and the output.
+-/
+
+namespace LeanCFrontend.InternalCpp
+
+open Std
+
+/-- Macros whose expansion the preprocessor computes. -/
+inductive Builtin where
+  | none
+  | file | line | counter | date | time | timestamp | includeLevel | baseFile | fileName
+  | pragma
+  | hasInclude | hasIncludeNext | hasEmbed
+  | hasAttribute | hasCAttribute | hasCppAttribute | hasBuiltin | hasFeature | hasExtension
+  deriving BEq, Inhabited, Repr, DecidableEq
+
+/-- A replacement list, compiled. -/
+inductive BItem where
+  | tok (t : Tok)
+  /-- A parameter. `raw`: it is an operand of `##`, so the argument is not
+  macro-replaced (C11 6.10.3.1p1). -/
+  | param (i : Nat) (t : Tok) (raw : Bool)
+  /-- `#` and a parameter; `t` is the `#`. -/
+  | str (i : Nat) (t : Tok)
+  | paste (t : Tok)
+  /-- `__VA_OPT__ ( items )` (C23 6.10.4.1). -/
+  | vaopt (items : Array BItem) (t : Tok) (raw : Bool)
+  /-- `# __VA_OPT__ ( items )`. -/
+  | strVaopt (items : Array BItem) (t : Tok)
+  deriving Inhabited
+
+structure Macro where
+  name : String
+  fnLike : Bool := false
+  params : Array String := #[]
+  variadic : Bool := false
+  body : Array Tok := #[]
+  items : Array BItem := #[]
+  /-- The body contains `##`. -/
+  hasPaste : Bool := false
+  builtin : Builtin := .none
+  /-- Where it was defined (presumed file id, line, column). -/
+  file : Nat := 0
+  line : Nat := 0
+  col : Nat := 0
+  deriving Inhabited
+
+/-- A context of the rescanning: tokens of a macro's replacement, a pushed
+back token, or the tokens of an argument or a directive being expanded on
+their own (a barrier: reading stops at its end). -/
+structure Ctx where
+  toks : Array Tok
+  pos : Nat := 0
+  /-- The macro whose replacement this is (`""` for none). -/
+  macro_ : String := ""
+  /-- White space to carry to the next token when the context ends (an
+  empty expansion keeps the white space before it). -/
+  trail : Bool := false
+  barrier : Bool := false
+  deriving Inhabited
+
+/-- A directory of the `#include` search list. -/
+structure SearchDir where
+  path : String
+  sys : Bool
+  deriving Inhabited, Repr, BEq
+
+structure Limits where
+  /-- Nested `#include` depth (as GCC's limit). -/
+  maxIncludeDepth : Nat := 200
+  /-- Tokens produced by all macro replacements together. -/
+  maxExpansionTokens : Nat := 200000000
+  /-- Bytes of preprocessed text; `configFor` takes it from the options
+  (`--max-preprocessed-size`). -/
+  maxOutputBytes : Nat := 64 * 1024 * 1024
+  /-- Nested argument pre-expansion (an argument containing an invocation
+  whose argument contains an invocation, and so on). -/
+  maxNesting : Nat := 1000
+  deriving Inhabited, Repr
+
+/-- How `__has_*` queries are answered. -/
+inductive QueryMode where
+  /-- From what this frontend supports (`Features.lean`). -/
+  | frontend
+  /-- From a function, for example one that asks a host compiler; the
+  agreement test uses it so that both preprocessors see the same
+  answers. The argument is the query as text (`__has_attribute(x)`, or
+  `defined(__has_feature)` for whether an operator exists). -/
+  | custom (f : String → IO (Option Int))
+
+instance : Inhabited QueryMode := ⟨.frontend⟩
+
+structure Config where
+  dialect : Dialect
+  target : Target
+  /-- The `#include <...>` search list, deduplicated, in order. -/
+  dirs : Array SearchDir := #[]
+  limits : Limits := {}
+  queries : QueryMode := .frontend
+  /-- `__DATE__`, `__TIME__`, with their quotes. -/
+  date : String := "\"Jan  1 1970\""
+  time : String := "\"00:00:00\""
+  /-- Also return the output tokens. -/
+  collect : Bool := false
+  deriving Inhabited
+
+namespace Config
+def trigraphs (c : Config) : Bool := !c.dialect.gnu && c.dialect.std != .c23
+def c23 (c : Config) : Bool := c.dialect.std == .c23
+/-- `#elifdef`, `#elifndef` and `#embed`: C23, and GNU dialects as an
+extension (as GCC). -/
+def hasC23Directives (c : Config) : Bool := c.dialect.std == .c23 || c.dialect.gnu
+end Config
+
+structure Cond where
+  /-- The current group is processed. -/
+  active : Bool
+  /-- A group of this conditional has been processed (or the conditional
+  is inside a skipped group). -/
+  taken : Bool
+  sawElse : Bool := false
+  /-- The `#if` (for diagnostics). -/
+  tok : Tok
+  deriving Inhabited
+
+/-- The multiple-include optimisation: a file whose only content is one
+`#ifndef X` ... `#endif` group need not be read again while `X` is
+defined. -/
+inductive MI where
+  | start
+  | inGuard (name : String)
+  | closed (name : String)
+  | invalid
+  deriving Inhabited, BEq
+
+inductive FileKind where
+  | main
+  | include
+  | preinclude
+  deriving Inhabited, BEq
+
+structure FileState where
+  /-- The file after translation phases 1 and 2. -/
+  src : Src
+  lp : LexPos
+  /-- Presumed file id (`#line` can change it). -/
+  fid : Nat
+  /-- The path as found (`dir/name`), for the directory of `#include "..."`. -/
+  path : String
+  /-- Canonical identity, for `#pragma once` and include guards. -/
+  key : String
+  delta : Int := 0
+  sys : Bool := false
+  /-- Index of the search directory where the file was found. -/
+  dirIdx : Option Nat := none
+  conds : Array Cond := #[]
+  mi : MI := .start
+  kind : FileKind := .include
+  deriving Inhabited
+
+/-- The parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). -/
+structure EmbedParams where
+  limit : Option Nat := none
+  pfx : Array Tok := #[]
+  sfx : Array Tok := #[]
+  ifEmpty : Array Tok := #[]
+  deriving Inhabited
+
+structure St where
+  cfg : Config
+  macros : HashMap String Macro := {}
+  ctxs : Array Ctx := #[]
+  /-- White space to apply to the next token read. -/
+  pending : Bool := false
+  files : Array FileState := #[]
+  line : Array Tok := #[]
+  lineIdx : Nat := 0
+  /-- Collecting macro arguments or looking for `(`: do not leave the
+  current file at its end. -/
+  inArgs : Nat := 0
+  /-- Expanding a `#if` line: `defined` and the `__has_include` operators
+  are evaluated. -/
+  inIf : Bool := false
+  nesting : Nat := 0
+  names : Array String := #[]
+  nameIds : HashMap String Nat := {}
+  exps : Array ExpRec := #[default]
+  diags : Array Diagnostic := #[]
+  errors : Nat := 0
+  counter : Nat := 0
+  work : Nat := 0
+  w : Writer := {}
+  outToks : Array Tok := #[]
+  once : HashSet String := {}
+  guards : HashMap String String := {}
+  contents : HashMap String (Option ByteArray) := {}
+  realPaths : HashMap String String := {}
+  poisoned : HashSet String := {}
+  pushed : HashMap String (Array (Option Macro)) := {}
+  answers : HashMap String (Option Int) := {}
+  baseFile : String := ""
+  /-- Preprocessing stopped (a fatal error or a resource limit). -/
+  stopped : Bool := false
+  deriving Inhabited
+
+abbrev PPM := StateRefT St IO
+
+/-- Raised to stop preprocessing after a fatal diagnostic. -/
+def abortMessage : String := "lean-cfront: internal preprocessor stopped"
+
+end LeanCFrontend.InternalCpp

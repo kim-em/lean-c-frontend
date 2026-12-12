@@ -254,12 +254,6 @@ def main (args : List String) : IO UInt32 := do
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
   | _ => pure ()
-  -- The built-in preprocessor does not exist yet; say so before probing a
-  -- host compiler that was not selected.
-  if (cfg.action == .run || cfg.action == .preprocess) && cfg.opts.cpp == .internal then
-    printDiagnostics cfg #[Diagnostic.error "unsupported.cpp-internal"
-      "the built-in preprocessor (--cpp=internal) is not implemented yet"]
-    return 1
   -- Probe failures are diagnostics like any other, in the selected format.
   let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
     match ← ExternalCpp.probe cfg.opts with
