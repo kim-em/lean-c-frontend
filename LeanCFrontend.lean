@@ -16,3 +16,7 @@ import LeanCFrontend.Syntax.Cst
 import LeanCFrontend.Syntax.Parser
 import LeanCFrontend.Syntax.Print
 import LeanCFrontend.Syntax.RoundTrip
+import LeanCFrontend.Ast.Types
+import LeanCFrontend.Layout
+import LeanCFrontend.Layout.Proofs
+import LeanCFrontend.Ast.Expr
