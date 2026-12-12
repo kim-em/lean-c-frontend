@@ -196,20 +196,28 @@ def freshName (base : String) : ElabM String := do
 def getComposite (id : CompositeId) : ElabM Composite := do
   return (← get).composites[id]!
 
+/-- Replace a composite-table entry, keeping where it was declared. -/
 def setComposite (id : CompositeId) (c : Composite) : ElabM Unit :=
-  modify fun s => { s with composites := s.composites.set! id c }
+  modify fun s =>
+    let keep := fun (old : Composite) => { c with fileScope := old.fileScope }
+    { s with composites := s.composites.modify id keep }
 
 def newComposite (c : Composite) : ElabM CompositeId := do
+  let c := { c with fileScope := ← atFileScope }
   let s ← get
   set { s with composites := s.composites.push c }
   return s.composites.size
 
 def getEnum (id : EnumId) : ElabM EnumInfo := return (← get).enums[id]!
 
+/-- Replace an enum-table entry, keeping where it was declared. -/
 def setEnum (id : EnumId) (e : EnumInfo) : ElabM Unit :=
-  modify fun s => { s with enums := s.enums.set! id e }
+  modify fun s =>
+    let keep := fun (old : EnumInfo) => { e with fileScope := old.fileScope }
+    { s with enums := s.enums.modify id keep }
 
 def newEnum (e : EnumInfo) : ElabM EnumId := do
+  let e := { e with fileScope := ← atFileScope }
   let s ← get
   set { s with enums := s.enums.push e }
   return s.enums.size

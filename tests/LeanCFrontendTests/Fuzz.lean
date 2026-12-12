@@ -154,13 +154,9 @@ def checkInputBody (d : Dialect) (label text : String) : IO (Except String Bool)
   if ds.isEmpty then
     if let some msg := checkRoundTrip d tu then
       return .error s!"{label}: round trip failed: {msg}"
-    -- Elaborate too: no panics, a time limit, and valid locations.
-    let t2 ← IO.monoMsNow
-    let (p, eds) := Elab.elaborate { dialect := d } {} tu
-    let m := p.globals.size + p.functions.size + eds.size
-    let t3 ← IO.monoMsNow
-    if t3 - t2 > limitMs then
-      return .error s!"{label}: elaboration took {t3 - t2} ms (limit {limitMs} ms, {m} items)"
+    -- Elaborate too: no panics and valid locations. The watchdog's
+    -- deadline covers elaboration as well.
+    let (_, eds) := Elab.elaborate { dialect := d } {} tu
     for diag in eds do
       match diag.range with
       | none => return .error s!"{label}: elaborator diagnostic without a location: {diag.render}"

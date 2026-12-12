@@ -100,7 +100,7 @@ def layout (opts : Options) (p : Program) : String := Id.run do
   for h : i in [1:p.composites.size] do
     let c := p.composites[i]
     let some tag := c.tag | continue
-    if !c.complete then continue
+    if !c.complete || !c.fileScope then continue
     let kw := if c.isUnion then "union" else "struct"
     out := out ++ s!"composite {kw} {tag} size {c.size} align {c.align}\n"
     for (path, off, bf) in memberPaths p i "" 0 do
@@ -110,11 +110,11 @@ def layout (opts : Options) (p : Program) : String := Id.run do
         out := out ++ s!"bitfield {kw} {tag} {path} bit {off} width {w} signed {if sg then 1 else 0}\n"
   for e in p.enums do
     let some tag := e.tag | continue
-    if !e.complete then continue
+    if !e.complete || !e.fileScope then continue
     let size := (t.intLayout e.compatible).size
     out := out ++ s!"enum {tag} size {size} compatible {intKindSpelling e.compatible}\n"
   for e in p.enums do
-    if !e.complete then continue
+    if !e.complete || !e.fileScope then continue
     let ct := if e.constantsHaveEnumType then intKindSpelling e.compatible else "int"
     for (n, v) in e.enumerators do
       out := out ++ s!"enumerator {n} value {v} type {ct}\n"

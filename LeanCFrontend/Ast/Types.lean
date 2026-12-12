@@ -159,6 +159,8 @@ structure Composite where
   complete : Bool
   hasFlexibleArray : Bool
   packed : Bool
+  /-- Whether the tag was declared at file scope (and so is visible there). -/
+  fileScope : Bool := true
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/
@@ -175,6 +177,9 @@ structure EnumInfo where
   they have type `int`. -/
   constantsHaveEnumType : Bool := false
   complete : Bool
+  /-- Whether the enum was declared at file scope (and so its tag and
+  constants are visible there). -/
+  fileScope : Bool := true
   deriving Repr, Inhabited, BEq
 
 end LeanCFrontend.Ast

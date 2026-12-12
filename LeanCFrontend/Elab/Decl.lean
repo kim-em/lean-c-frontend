@@ -289,8 +289,8 @@ def declareObject (name : String) (pos : SrcPos) (t : QualType) (s : Specs) (a :
 constants, so that it declares something without declarators. -/
 def declaresTag (specs : Array DeclSpec) : Bool :=
   specs.any fun
-    | .type (.struct _ (.mk _ _ (some _) _)) => true
-    | .type (.struct _ (.mk _ _ none (some _))) => true
+    | .type (.struct _ (.mk _ _ (some _) _ _)) => true
+    | .type (.struct _ (.mk _ _ none (some _) _)) => true
     | .type (.enum _ _) => true
     | _ => false
 
@@ -298,6 +298,9 @@ def elabDeclaration (d : Syntax.Declaration) : ElabM Unit := do
   match d with
   | .staticAssert l c msg => staticAssert H l c msg
   | .mk l specs inits =>
+    -- An attribute declaration with only empty specifiers (`[[]];` or
+    -- `__attribute__(());`) declares nothing and needs no diagnostic.
+    if specs.isEmpty && inits.isEmpty then return
     let s ← elabSpecs H specs l.pos inits.isEmpty .decl
     if inits.isEmpty then
       if !declaresTag specs then
@@ -307,7 +310,10 @@ def elabDeclaration (d : Syntax.Declaration) : ElabM Unit := do
       recovering (go s idecl) (pure ())
 where
   go (s : Specs) (idecl : InitDeclarator) : ElabM Unit := do
-    let .mk l decl asmLabel attrs init := idecl
+    let .mk l lead decl asmLabel attrs0 init := idecl
+    -- Attributes before the declarator apply to the declared entity, as
+    -- those after it do (GCC manual, "Attribute Syntax").
+    let attrs := lead ++ attrs0
     let d ← declarator H s.type decl .decl
     let a ← processAttrs H .decl attrs (s.attrs.merge d.attrs)
     let d := { d with type := ← applyMode d.type a }
@@ -366,20 +372,7 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
   | .func f => recovering (elabFunctionDef f) (pure ())
   | .asm l _ =>
     error l.pos "unsupported.asm" "file-scope asm is not supported yet (milestone 13)"
-  | .pragma l text =>
-    let words := ((LeanCFrontend.Str.trim text).map fun c => if c == '(' then ' ' else c).splitOn " "
-      |>.filter (· != "")
-    match words with
-    | "pack" :: _ => error l.pos "unsupported.pragma-pack" "#pragma pack is not supported"
-    | "weak" :: _ => error l.pos "unsupported.pragma" "#pragma weak is not supported"
-    | "redefine_extname" :: _ => error l.pos "unsupported.pragma" "#pragma redefine_extname is not supported"
-    | "GCC" :: "visibility" :: _ => error l.pos "unsupported.pragma" "#pragma GCC visibility is not supported"
-    | "GCC" :: w :: _ =>
-      if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
-          "pop_options"].contains w then pure ()
-      else warn l.pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
-    | "STDC" :: _ => pure ()
-    | _ => warn l.pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
+  | .pragma l text => elabPragma l.pos text
   | .empty _ => pure ()
 
 /-- Final steps at the end of a translation unit: tentative definitions

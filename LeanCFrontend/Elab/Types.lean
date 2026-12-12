@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Elab.ConstEval
 import LeanCFrontend.Elab.Literals
 import LeanCFrontend.Layout
+import LeanCFrontend.Util.Str
 
 /-!
 # Elaboration of types
@@ -34,6 +35,25 @@ structure Hooks where
   rvalue : Syntax.Expr → ElabM Ast.Expr
 
 instance : Inhabited Hooks := ⟨{ raw := fun _ => throw (), rvalue := fun _ => throw () }⟩
+
+/-- A `#pragma` line: those that would change the meaning of the program
+(`pack`, `weak`, `redefine_extname`, `GCC visibility`) are rejected; the
+GCC pragmas that only affect diagnostics or the preprocessor, and `STDC`
+pragmas, are accepted silently; any other is ignored with a warning. -/
+def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
+  let words := ((LeanCFrontend.Str.trim text).map fun c => if c == '(' then ' ' else c).splitOn " "
+    |>.filter (· != "")
+  match words with
+  | "pack" :: _ => error pos "unsupported.pragma-pack" "#pragma pack is not supported"
+  | "weak" :: _ => error pos "unsupported.pragma" "#pragma weak is not supported"
+  | "redefine_extname" :: _ => error pos "unsupported.pragma" "#pragma redefine_extname is not supported"
+  | "GCC" :: "visibility" :: _ => error pos "unsupported.pragma" "#pragma GCC visibility is not supported"
+  | "GCC" :: w :: _ =>
+    if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
+        "pop_options"].contains w then pure ()
+    else warn pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
+  | "STDC" :: _ => pure ()
+  | _ => warn pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
 
 /-! ## Constant expressions -/
 
@@ -178,6 +198,9 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | _ => fail pos "attr.bad-argument" "attribute 'aligned' takes at most one argument"
     if site == .typedef then
       fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is not supported"
+    -- On a pointer, only the pointer's own alignment is accepted, as it
+    -- changes nothing.
+    if site == .pointer && v == (← target).pointer.align then return info
     if site == .param || site == .pointer || site == .enum || site == .enumerator then
       fail pos "unsupported.attribute" "attribute 'aligned' is not supported here"
     return { info with aligned := some (max v (info.aligned.getD 1)) }
@@ -341,7 +364,7 @@ def adjustParam (t : QualType) (arrayQuals : Quals) : QualType :=
 members and no tag, the form of an anonymous member (C11 6.7.2.1p13). -/
 def hasAnonymousComposite (specs : Array DeclSpec) : Bool :=
   specs.any fun
-    | .type (.struct _ (.mk _ _ none (some _))) => true
+    | .type (.struct _ (.mk _ _ none (some _) _)) => true
     | _ => false
 
 /-- The integer kind of an integer type. -/
@@ -476,7 +499,10 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
 
 partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly : Bool) :
     ElabM CType := do
-  let .mk isUnion attrs tag members := spec
+  let .mk isUnion attrs0 tag members trailing := spec
+  -- Attributes before the tag and after the closing brace both apply to
+  -- the type (GCC manual, "Type Attributes").
+  let attrs := attrs0 ++ trailing
   let kw := if isUnion then "union" else "struct"
   let ai ← processAttrs H .composite attrs
   let newIncomplete : ElabM CompositeId :=
@@ -548,6 +574,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
   for m in ms do
     match m with
     | .staticAssert l c msg => staticAssert H l c msg
+    | .pragma l text => elabPragma l.pos text
     | .field l sp decls =>
       if let some p := flexPos then
         fail p "decl.flexible-not-last" "flexible array member not at end of struct"

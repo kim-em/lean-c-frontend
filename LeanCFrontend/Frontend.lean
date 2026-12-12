@@ -90,7 +90,7 @@ def parseFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
 
 /-- Preprocess, parse and elaborate a file. Elaboration runs only when
 parsing produced no errors. -/
-def elaborateFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
+def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO (Array Diagnostic × Option Ast.Program) := do
   let r ← parseFile env opts file
   let some tu := r.tu | return (r.diagnostics, none)
