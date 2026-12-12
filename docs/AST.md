@@ -358,7 +358,10 @@ resolved to constants or to the selected expression. String literals are
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
 pointer to the `va_list` structure: the decayed `__builtin_va_list` array,
 or a parameter of the adjusted pointer type. `__builtin_expect(e, c)` is
-`e` converted to `long`. Any other `__builtin_` name is rejected
+`e` converted to `long`. `__builtin_huge_val`, `__builtin_inf` (and their
+`f` variants) are the constant positive infinity, and `__builtin_nan("")`
+and `__builtin_nanf("")` the default quiet NaN, as glibc's `<math.h>` uses
+them for `HUGE_VAL`, `INFINITY` and `NAN`. Any other `__builtin_` name is rejected
 (`unsupported.builtin`).
 
 ### Sequencing

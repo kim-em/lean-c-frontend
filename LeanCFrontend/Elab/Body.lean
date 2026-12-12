@@ -519,6 +519,24 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]!] voidT)
   | "__builtin_va_copy" =>
     nargs 2; return some (mk .vaCopy #[← vaListPtr args[0]!, ← vaListPtr args[1]!] voidT)
+  | "__builtin_huge_val" | "__builtin_inf" | "__builtin_huge_valf" | "__builtin_inff" =>
+    -- glibc's `HUGE_VAL`, `HUGE_VALF` and `INFINITY`: constants.
+    nargs 0
+    let fk : FloatKind := if n.endsWith "f" then .float else .double
+    let some fmt := floatFormatOf t fk | fail pos "unsupported.float-format" "unsupported floating format"
+    return some (mkE (.floatConst fmt.infBits) (.ofType (.float fk)) .rvalue pos)
+  | "__builtin_nan" | "__builtin_nanf" =>
+    -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
+    nargs 1
+    let fk : FloatKind := if n.endsWith "f" then .float else .double
+    let some fmt := floatFormatOf t fk | fail pos "unsupported.float-format" "unsupported floating format"
+    match args[0]! with
+    | .string _ lit =>
+      let (units, _) ← stringUnits pos lit
+      if units.size != 1 then
+        fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
+      return some (mkE (.floatConst (fmt.infBits + 2 ^ (fmt.precision - 2))) (.ofType (.float fk)) .rvalue pos)
+    | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)
   | "__builtin_bswap16" => bitOp .bswap .ushort none

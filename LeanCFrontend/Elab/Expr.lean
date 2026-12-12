@@ -156,6 +156,10 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     if ← isNullPointerConstant e then return conv .nullToPointer e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | .pointer p, .pointer q =>
+    -- `(void *)0` is a null pointer constant, which converts to every
+    -- pointer type, including function pointers (6.3.2.3p3).
+    if q.ty.isVoid && !p.ty.isVoid then
+      if ← isNullPointerConstant e then return conv .nullToPointer e t
     let okPointee := compatibleType s p.ty q.ty ||
       (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
     if !okPointee then
