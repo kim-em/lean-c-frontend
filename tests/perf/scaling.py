@@ -8,7 +8,7 @@ For each input shape, generate inputs of doubling size, run
   * scaling: doubling the input multiplies no phase's time by more than
     2.5 (fitted over the sizes whose time is long enough to measure);
   * baseline: at the largest size, no phase is more than 25% slower than the
-    stored baseline. Times are divided by the time of a fixed calibration
+    stored baseline (enforced in CI, where the baseline is measured). Times are divided by the time of a fixed calibration
     workload (`lean-cfront --calibrate=N`) measured in the same run, so the
     baseline does not depend on the speed of the machine.
 
@@ -307,6 +307,15 @@ def main():
                     if phase in n2.get(name, {}):
                         norm[name][phase] = min(norm[name][phase], n2[name][phase])
             fails = baseline_failures(norm, base)
+    # The baseline was measured on a CI runner, so it is enforced there (or
+    # when LCF_PERF_STRICT is set); elsewhere, a slowdown is only reported.
+    # A busy shared machine slows the frontend's memory-bound work much more
+    # than the calibration workload.
+    strict = bool(os.environ.get("CI") or os.environ.get("LCF_PERF_STRICT"))
+    if not strict:
+        for msg in fails:
+            print("note (not enforced outside CI): " + msg)
+        fails = []
     fails = scaling_failures(results) + fails
     for msg in fails:
         print("FAIL " + msg)
