@@ -15,12 +15,39 @@ are accepted.
 
 namespace LeanCFrontend
 
+/-- Whether a line of preprocessed text is a line marker, in the form the
+host preprocessor writes it: in column 1, `# `, a decimal line number, and
+then either the end of the line or a space and a `"`-quoted file name,
+optionally followed by flags (each a space and digits). A `#` produced by
+macro expansion is never written in column 1, so it is not a marker. -/
+def isLineMarker (line : String) : Bool :=
+  let isDigits (cs : List Char) := !cs.isEmpty && cs.all Char.isDigit
+  -- A quoted name: `"`, then characters with `\` escapes, then `"`; returns
+  -- what follows the closing quote.
+  let rec quoted : List Char → Option (List Char)
+    | '\\' :: _ :: cs => quoted cs
+    | '"' :: cs => some cs
+    | _ :: cs => quoted cs
+    | [] => none
+  let flags : List Char → Bool
+    | [] => true
+    | ' ' :: cs => ((String.ofList cs).splitOn " ").all fun f => isDigits f.toList
+    | _ => false
+  match (Str.trimRight line).toList with
+  | '#' :: ' ' :: cs =>
+    let (num, rest) := cs.span Char.isDigit
+    isDigits num && match rest with
+      | [] => true
+      | ' ' :: '"' :: name => match quoted name with
+        | some after => flags after
+        | none => false
+      | _ => false
+  | _ => false
+
 /-- Whether a line of preprocessed text carries no tokens: blank, or a
-line marker `# <digits> ...`. -/
+line marker. -/
 def isTokenFreeLine (line : String) : Bool :=
-  let l := Str.trim line
-  l.isEmpty ||
-    (l.startsWith "#" && ((Str.firstChar? (Str.trimLeft (Str.drop l 1))).map Char.isDigit).getD false)
+  (Str.trim line).isEmpty || isLineMarker line
 
 /-- Whether preprocessed text is an empty translation unit. -/
 def isEmptyTranslationUnit (text : String) : Bool :=
@@ -32,20 +59,30 @@ structure FrontendResult where
   /-- The number of external declarations, when elaboration succeeded. -/
   declarations : Option Nat
 
-/-- Run the frontend on a file, with the external preprocessor environment
-already probed. -/
-def runFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
-    IO FrontendResult := do
+/-- How a file is named in messages: `-` is the standard input. -/
+def displayName (file : String) : String := if file == "-" then "<stdin>" else file
+
+/-- Preprocess a file only. The text is present when preprocessing
+succeeded. -/
+def preprocessFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option String) := do
   if opts.cpp == .internal then
     let d := Diagnostic.error "unsupported.cpp-internal"
       "the built-in preprocessor (--cpp=internal) is not implemented yet"
-    return { diagnostics := #[d], declarations := none }
+    return (#[d], none)
   let r ← ExternalCpp.run env opts file
-  if !r.ok then return { diagnostics := r.diagnostics, declarations := none }
-  if isEmptyTranslationUnit r.text then
-    return { diagnostics := r.diagnostics, declarations := some 0 }
+  return (r.diagnostics, if r.ok then some r.text else none)
+
+/-- Run the frontend on a file, with the external preprocessor environment
+already probed. `-` is the standard input. -/
+def runFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
+    IO FrontendResult := do
+  let (diags, text?) ← preprocessFile env opts file
+  let some text := text? | return { diagnostics := diags, declarations := none }
+  if isEmptyTranslationUnit text then
+    return { diagnostics := diags, declarations := some 0 }
   let d := Diagnostic.error "unsupported.parser"
-    s!"{file}: only empty translation units are accepted until the parser is implemented"
-  return { diagnostics := r.diagnostics.push d, declarations := none }
+    s!"{displayName file}: only empty translation units are accepted until the parser is implemented"
+  return { diagnostics := diags.push d, declarations := none }
 
 end LeanCFrontend

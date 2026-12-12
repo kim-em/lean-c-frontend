@@ -29,9 +29,9 @@ milestone 7).
 | Fact | Supplied by | Details |
 |---|---|---|
 | Symbol names | frontend | Every global carries its final symbol name: the C identifier, or the `__asm__("name")` label when one is given. No prefix is added (`__USER_LABEL_PREFIX__` is empty on both targets). The core emits exactly this name. |
-| Fresh identifiers | frontend | Block-scope statics, string literals and file-scope compound literals become globals with fresh names that cannot collide with any C identifier (they contain a `.`, which C identifiers cannot). Local variables have names unique within their function. The core may rename locals freely but must not rename globals. |
+| Fresh identifiers | frontend | Block-scope statics, string literals and file-scope compound literals become globals with fresh names. The frontend chooses each fresh name so that it differs from every symbol name in the translation unit: every C identifier with linkage, every other fresh name, and every assembler label given with `__asm__("name")` (which may contain any character, including `.`). The elaborator guarantees this, so the core never has to rename a global. Local variables have names unique within their function. The core may rename locals freely but must not rename globals. |
 | Linkage | frontend | Each global records external, internal or no linkage, as finally determined by C11 6.2.2 after all redeclarations. |
-| Definition status | frontend | Each global is a definition, a declaration only, or a merged tentative definition (C11 6.9.2), which the core emits as a zero-initialised definition (never as a common symbol). Each function records whether this translation unit provides an external definition, an inline definition only (C11 6.7.4p7: no symbol is emitted for it), or an internal definition. |
+| Definition status | frontend | Each global is a definition, a declaration only, or a merged tentative definition (C11 6.9.2), which the core emits as a zero-initialised definition (never as a common symbol; see *Tentative definitions* below). Each function records whether this translation unit provides an external definition, an inline definition only (C11 6.7.4p7: no symbol is emitted for it), or an internal definition. |
 | Visibility, weak, alias, section, used | frontend | From `__attribute__`: `visibility`, `weak`, `alias("target")`, `section("name")` and `used`. The core turns them into symbol attributes and directives. |
 | Thread-local storage | frontend | Thread storage duration and the requested TLS model (`tls_model`, else the default for the object's linkage and definition status). |
 | Alignment | frontend | Every global records its alignment in bytes, including the effect of `_Alignas` and `aligned`. |
@@ -46,6 +46,22 @@ milestone 7).
 | `va_list` | frontend fixes the type, core implements | `__builtin_va_list` is a one-element array of the ABI's 24-byte structure; `va_start`, `va_arg`, `va_end` and `va_copy` are explicit AST nodes that the core lowers. |
 | Atomics | frontend chooses, core implements | Atomic nodes carry their memory orders and access size. Objects that are not lock-free on the target are already calls to the `libatomic` entry points. |
 | Undefined behaviour | neither | The frontend does not diagnose runtime UB; the interpreter detects it for testing. The core may assume its absence only where C allows. |
+
+## Tentative definitions
+
+A tentative definition (`int n;` at file scope, with no initialiser) becomes
+a definition, with initialiser 0, at the end of its translation unit when
+the unit has no other definition of that identifier (C11 6.9.2p2). C11
+6.9p5 allows at most one external definition of an identifier in the whole
+program. Two translation units that each contain `int n;` therefore have
+undefined behaviour in ISO C. The frontend merges the tentative definitions
+*within* a translation unit into one definition, and the core emits it as
+an ordinary zero-initialised definition in `.bss`, never as a common
+symbol. Such a program then fails to link with a duplicate-symbol error.
+This is also GCC's behaviour since GCC 10, which defaults to
+`-fno-common`. The cross-translation-unit tests cover tentative definitions
+merged within one file, with `extern` declarations of the object in the
+other files.
 
 ## Integration fixture
 

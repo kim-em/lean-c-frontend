@@ -13,6 +13,8 @@ root = "Main"
 [[lean_lib]]
 name = "LeanCFrontendTests"
 srcDir = "tests"
+roots = []
+globs = ["LeanCFrontendTests.+"]
 
 [[lean_exe]]
 name = "tests"

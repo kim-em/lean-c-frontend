@@ -17,10 +17,25 @@ done
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# Run the frontend's preprocessor command for a file: the command must be
+# printed successfully and be non-empty, and must itself succeed.
+preprocess() {  # preprocess <output> <lean-cfront args...>
+  local out=$1 cmd; shift
+  if ! cmd=$("$BIN" --print-cpp-command "$@"); then
+    echo "FAIL: lean-cfront --print-cpp-command $* failed"; exit 1
+  fi
+  if [ -z "$cmd" ]; then
+    echo "FAIL: lean-cfront --print-cpp-command $* printed nothing"; exit 1
+  fi
+  if ! eval "$cmd" > "$out"; then
+    echo "FAIL: the preprocessor command for $* failed"; exit 1
+  fi
+}
+
 "$CSMITH" --seed 1 > "$WORK/csmith.c"
 gcc -O0 -w -I"$CSMITH_INC" "$WORK/csmith.c" -o "$WORK/csmith"
 timeout 10 "$WORK/csmith" > "$WORK/csmith.out"
-eval "$("$BIN" -I"$CSMITH_INC" --print-cpp-command "$WORK/csmith.c")" > "$WORK/csmith.i"
+preprocess "$WORK/csmith.i" -I"$CSMITH_INC" "$WORK/csmith.c"
 echo "ok csmith seed 1: $(cat "$WORK/csmith.out")"
 
 mkdir "$WORK/y"
@@ -29,6 +44,6 @@ mkdir "$WORK/y"
 gcc -O0 -w "$WORK"/y/*.c -o "$WORK/yarpgen"
 timeout 10 "$WORK/yarpgen" > "$WORK/yarpgen.out"
 for f in "$WORK"/y/*.c; do
-  eval "$("$BIN" -I"$WORK/y" --print-cpp-command "$f")" > /dev/null
+  preprocess /dev/null -I"$WORK/y" "$f"
 done
 echo "ok yarpgen seed 1: $(cat "$WORK/yarpgen.out")"

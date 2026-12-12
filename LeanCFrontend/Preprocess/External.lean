@@ -13,34 +13,72 @@ import LeanCFrontend.Util.Str
 `--cpp=external` runs the host `cc -E` with a command line built here. The
 command line is documented in `docs/PREPROCESSING.md`. In outline:
 
+* every host-compiler process runs with `LC_ALL=C`, and with `LANG`,
+  `LANGUAGE` and the include-path variables (`CPATH`, `C_INCLUDE_PATH`,
+  `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`) removed from its environment;
 * `-undef -nostdinc`: the host compiler contributes no target macros, does
   not pre-include `stdc-predef.h`, and has no implicit include path;
-* `-isystem` for each directory of the host compiler's own `#include <...>`
-  search list, in its order, so the search order is pinned and visible;
-* `-D` for each macro of `predefinedMacros`;
-* the user's `-I`, `-D`/`-U` (in order) and `-include` options.
+* `-isystem` for each `C_INCLUDE_PATH` directory, then for each directory
+  of the host compiler's own `#include <...>` search list, in its order;
+* `-D` for each standard macro whose host value differs from ours, and for
+  each macro of `predefinedMacros` that the host does not already define
+  with the same value;
+* the user's `-I` options, then the `CPATH` directories as `-I`, then the
+  user's `-D`/`-U` (in order) and `-include` options.
 
-The host environment (compiler version, triple, sysroot and search list) is
-probed once per run and recorded in `CppEnv`.
+The host environment is probed once per run and recorded in `CppEnv`.
 -/
 
 namespace LeanCFrontend.ExternalCpp
+
+/-- The kind of host compiler. -/
+inductive Family where
+  | gcc
+  | clang
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+instance : ToString Family := ⟨fun | .gcc => "gcc" | .clang => "clang"⟩
 
 /-- The probed preprocessing environment. -/
 structure CppEnv where
   /-- The host compiler command. -/
   compiler : String
   /-- The first line of `compiler --version`. -/
-  version : String
+  version : String := ""
+  /-- GCC or Clang, from the host's own predefined macros. -/
+  family : Family := .gcc
+  /-- `__GNUC__` (GCC) or `__clang_major__` (Clang) of the host. -/
+  majorVersion : Nat := 0
   /-- `compiler -dumpmachine`. -/
   triple : String
-  /-- `compiler -print-sysroot` (empty when there is none). -/
-  sysroot : String
+  /-- `compiler -print-sysroot` (empty when there is none), or `none` when
+  the compiler does not support `-print-sysroot` (Clang). -/
+  sysroot : Option String := some ""
   /-- `compiler -print-file-name=include`: the compiler's builtin headers. -/
   builtinIncludeDir : String
   /-- The compiler's `#include <...>` search list, in order. -/
   systemIncludeDirs : Array String
+  /-- The host's own predefined macros for its default target and dialect
+  (`compiler -dM -E` without `-undef`), as `(name, body)` pairs. -/
+  nativeMacros : Array (String × String) := #[]
+  /-- The `-std=` flag passed for the selected dialect. -/
+  stdFlag : String
+  /-- The macros among `standardMacros` and `predefinedMacros` that the host
+  preprocessor still defines under `-undef`, with their expansions as the
+  host stringises them (`#` applied to the expansion). -/
+  undefKept : Array (String × String) := #[]
+  /-- The directories of `CPATH` from the frontend's environment. -/
+  cpathDirs : Array String := #[]
+  /-- The directories of `C_INCLUDE_PATH` from the frontend's environment. -/
+  cIncludePathDirs : Array String := #[]
   deriving Repr, Inhabited, BEq
+
+/-- Changes to the environment of every host-compiler process: a fixed
+locale, so that its messages can be parsed, and no include-path variables
+(their directories are passed explicitly instead). -/
+def childEnv : Array (String × Option String) :=
+  #[("LC_ALL", some "C"), ("LANG", none), ("LANGUAGE", none), ("CPATH", none),
+    ("C_INCLUDE_PATH", none), ("CPLUS_INCLUDE_PATH", none), ("OBJC_INCLUDE_PATH", none)]
 
 /-- Extract the `#include <...>` search list from the stderr of
 `cc -E -v`. -/
@@ -58,67 +96,235 @@ def parseSearchList (stderr : String) : Array String := Id.run do
       if !d.endsWith "(framework directory)" then dirs := dirs.push d
   return dirs
 
-private def runCapture (cmd : String) (args : Array String) :
-    IO (Except String IO.Process.Output) := do
+/-- Parse `#define NAME BODY` lines (the output of `-dM`). Function-like
+macros are recorded under their name, with the parameter list kept at the
+start of the body. -/
+def parseDefines (out : String) : Array (String × String) := Id.run do
+  let mut ms := #[]
+  for line in out.splitOn "\n" do
+    if line.startsWith "#define " then
+      let rest := Str.drop line "#define ".length
+      let nameChars := rest.toList.takeWhile fun c => c.isAlphanum || c == '_'
+      let name := String.ofList nameChars
+      let body := Str.drop rest name.length
+      let body := if body.startsWith " " then Str.drop body 1 else body
+      ms := ms.push (name, body)
+  return ms
+
+/-- Split the value of a search-path variable (`CPATH`, `C_INCLUDE_PATH`)
+as GCC does: elements are separated by `:`, and an empty element means the
+current directory. An empty value contributes nothing. -/
+def splitSearchPath (v : String) : Array String :=
+  if v.isEmpty then #[] else
+  (v.splitOn ":").toArray.map fun d => if d.isEmpty then "." else d
+
+/-- The marker that starts each output line of the `-undef` probe. -/
+def probeMarker : String := "__lean_cfront_probe__"
+
+/-- The probe text: for each name, a line with the name and its expansion,
+both stringised, if and only if the name is defined. -/
+def undefProbeText (names : List String) : String :=
+  "#define __lean_cfront_s(x) #x\n#define __lean_cfront_x(x) __lean_cfront_s(x)\n" ++
+  String.join (names.map fun n =>
+    s!"#ifdef {n}\n{probeMarker} __lean_cfront_s({n}) __lean_cfront_x({n})\n#endif\n")
+
+/-- Parse the output of the `-undef` probe into `(name, stringised
+expansion)` pairs. -/
+def parseUndefProbe (out : String) : Array (String × String) := Id.run do
+  let mut r := #[]
+  for line in out.splitOn "\n" do
+    let line := Str.trim line
+    if line.startsWith (probeMarker ++ " \"") then
+      let rest := Str.drop line (probeMarker.length + 2)
+      match rest.splitOn "\" " with
+      | name :: vals => r := r.push (name, Str.trim ("\" ".intercalate vals))
+      | [] => pure ()
+  return r
+
+/-- The string literal that `#` produces for a macro body made of
+`body`'s tokens: white space between tokens becomes one space, and `"` and
+`\` are escaped (our bodies contain them only inside literals). -/
+def stringise (body : String) : String := Id.run do
+  let mut o := ""
+  let mut pendingSpace := false
+  for c in (Str.trim body).toList do
+    if c == ' ' || c == '\t' then pendingSpace := true
+    else
+      if pendingSpace then o := o.push ' '
+      pendingSpace := false
+      if c == '"' || c == '\\' then o := o.push '\\'
+      o := o.push c
+  return "\"" ++ o ++ "\""
+
+/-- Run a host-compiler process with `childEnv`, capturing its output. The
+standard input is `input?` when given, the frontend's own standard input
+when `inheritStdin`, and otherwise empty. -/
+def runCapture (cmd : String) (args : Array String) (input? : Option String := none)
+    (inheritStdin := false) : IO (Except String IO.Process.Output) := do
   try
-    let out ← IO.Process.output { cmd, args, stdin := .null }
-    return .ok out
+    if inheritStdin then
+      let child ← IO.Process.spawn
+        { cmd, args, env := childEnv, stdin := .inherit, stdout := .piped, stderr := .piped }
+      let outTask ← IO.asTask (prio := .dedicated) child.stdout.readToEnd
+      let err ← child.stderr.readToEnd
+      let exitCode ← child.wait
+      let out ← IO.ofExcept outTask.get
+      return .ok { exitCode, stdout := out, stderr := err }
+    else
+      return .ok (← IO.Process.output { cmd, args, env := childEnv } input?)
   catch e =>
     return .error s!"cannot run '{cmd}': {e}"
 
-/-- Probe the host compiler. -/
-def probe (cc : String) : IO (Except String CppEnv) := do
+/-- Probe the host compiler for the options `opts` (compiler, dialect and
+target). Also reads `CPATH` and `C_INCLUDE_PATH`. -/
+def probe (opts : Options) : IO (Except String CppEnv) := do
+  let cc := opts.hostCC
   let firstLine (s : String) := Str.trim ((s.splitOn "\n").headD "")
-  let run1 (args : Array String) : ExceptT String IO String := do
-    let out ← ExceptT.mk (runCapture cc args)
+  let run (args : Array String) (input? : Option String := none) :
+      ExceptT String IO IO.Process.Output :=
+    ExceptT.mk (runCapture cc args input?)
+  let run1 (args : Array String) (input? : Option String := none) :
+      ExceptT String IO String := do
+    let out ← run args input?
     if out.exitCode != 0 then
       throw s!"'{cc} {" ".intercalate args.toList}' failed: {Str.trim out.stderr}"
     return out.stdout
   let go : ExceptT String IO CppEnv := do
     let version := firstLine (← run1 #["--version"])
+    let native := parseDefines (← run1 #["-dM", "-E", "-x", "c", "/dev/null"])
+    let lookup (n : String) := (native.find? (·.1 == n)).map (·.2)
+    let family : Family := if (lookup "__clang__").isSome then .clang else .gcc
+    let majorVersion := ((lookup (if family == .clang then "__clang_major__" else "__GNUC__")).bind
+      String.toNat?).getD 0
     let triple := firstLine (← run1 #["-dumpmachine"])
-    let sysroot := firstLine (← run1 #["-print-sysroot"])
+    -- Clang has no `-print-sysroot`; its failure means "not reported".
+    let sysrootOut ← run #["-print-sysroot"]
+    let sysroot := if sysrootOut.exitCode == 0 then some (firstLine sysrootOut.stdout) else none
     let builtin := firstLine (← run1 #["-print-file-name=include"])
-    let out ← ExceptT.mk (runCapture cc #["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"])
+    let out ← run #["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"]
     if out.exitCode != 0 then
       throw s!"'{cc} -E -v' failed: {Str.trim out.stderr}"
     let dirs := parseSearchList out.stderr
     if dirs.isEmpty then
       throw s!"could not read the #include search list of '{cc}'"
-    return { compiler := cc, version, triple, sysroot, builtinIncludeDir := builtin,
-             systemIncludeDirs := dirs }
+    -- The first `-std=` flag that the host accepts.
+    let mut stdFlag := ""
+    for f in opts.dialect.hostStdFlags do
+      if stdFlag.isEmpty then
+        let o ← run #[f, "-E", "-x", "c", "/dev/null", "-o", "/dev/null"]
+        if o.exitCode == 0 then stdFlag := f
+    if stdFlag.isEmpty then
+      throw s!"'{cc}' accepts none of {", ".intercalate opts.dialect.hostStdFlags} \
+        (needed for -std={opts.dialect})"
+    -- Which of our macros the host still defines under `-undef`.
+    let names := (standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect).map
+      (·.name)
+    let kept := parseUndefProbe (← run1 #["-E", "-P", "-x", "c", stdFlag, "-undef", "-nostdinc",
+      "-"] (some (undefProbeText names)))
+    let cpath := splitSearchPath ((← IO.getEnv "CPATH").getD "")
+    let cip := splitSearchPath ((← IO.getEnv "C_INCLUDE_PATH").getD "")
+    return { compiler := cc, version, family, majorVersion, triple, sysroot,
+             builtinIncludeDir := builtin, systemIncludeDirs := dirs, nativeMacros := native,
+             stdFlag, undefKept := kept, cpathDirs := cpath, cIncludePathDirs := cip }
   go.run
 
-/-- Check that the host compiler preprocesses for the selected target. -/
-def checkTarget (env : CppEnv) (t : Target) : Except String Unit :=
+/-- The host macros that must agree with the target for the host's headers
+to describe it: the ABI facts (data model, type sizes, byte order) and the
+architecture and OS. -/
+def abiMacroNames (t : Target) : List String :=
+  [s!"__{t.arch}__", "__linux__", "__LP64__", "_LP64", "__ILP32__", "_ILP32", "__CHAR_BIT__",
+   "__CHAR_UNSIGNED__", "__SIZEOF_SHORT__", "__SIZEOF_INT__", "__SIZEOF_LONG__",
+   "__SIZEOF_LONG_LONG__", "__SIZEOF_POINTER__", "__SIZEOF_FLOAT__", "__SIZEOF_DOUBLE__",
+   "__SIZEOF_LONG_DOUBLE__", "__SIZEOF_SIZE_T__", "__SIZEOF_PTRDIFF_T__", "__SIZEOF_WCHAR_T__",
+   "__SIZEOF_WINT_T__", "__SIZE_TYPE__", "__PTRDIFF_TYPE__", "__WCHAR_TYPE__", "__BYTE_ORDER__"]
+
+/-- Check that the host compiler preprocesses for the selected target: its
+triple names the architecture and Linux, and its own predefined macros give
+the target's ABI (so that, for example, a wrapper adding `-mx32` or
+`-m32` is rejected). -/
+def checkTarget (env : CppEnv) (t : Target) : Except String Unit := do
   let tripleParts := env.triple.splitOn "-"
   if tripleParts.headD "" != t.arch then
-    .error s!"host compiler '{env.compiler}' targets '{env.triple}', not {t.name}; \
+    throw s!"host compiler '{env.compiler}' targets '{env.triple}', not {t.name}; \
       use --cc to select a compiler for {t.arch}"
-  else if !tripleParts.contains "linux" then
-    .error s!"host compiler '{env.compiler}' targets '{env.triple}', which is not Linux"
-  else .ok ()
+  if !tripleParts.contains "linux" then
+    throw s!"host compiler '{env.compiler}' targets '{env.triple}', which is not Linux"
+  let ours := predefinedMacros t Dialect.default
+  let showV (v : Option String) := match v with
+    | some b => s!"'{b}'"
+    | none => "undefined"
+  for n in abiMacroNames t do
+    let o := (ours.find? (·.name == n)).map (·.body)
+    let h := (env.nativeMacros.find? (·.1 == n)).map (·.2)
+    if o != h then
+      throw s!"host compiler '{env.compiler}' does not use the {t.name} ABI: {n} is \
+        {showV h} there but {showV o} on {t.name}; use --cc to select a compiler for {t.name}"
+
+/-- How the command line sets one of our macros, given what the host
+preprocessor already defines under `-undef`. -/
+inductive MacroAction where
+  /-- The host does not define it: `-D`. -/
+  | define
+  /-- The host defines it with the same expansion: nothing to pass. -/
+  | keep
+  /-- The host defines it differently: redefine it. -/
+  | redefine
+  deriving DecidableEq, Repr
+
+def macroAction (env : CppEnv) (m : MacroDef) : MacroAction :=
+  match env.undefKept.find? (·.1 == m.name) with
+  | none => .define
+  | some (_, v) => if m.params.isNone && v == stringise m.body then .keep else .redefine
+
+/-- The macros (standard and predefined) that the command line redefines
+over a host definition. GCC warns about each of these; the warning is
+filtered out (`filterRedefinitions`). -/
+def redefinedMacros (env : CppEnv) (opts : Options) : List String :=
+  ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect).filter
+    (macroAction env · == .redefine)).map (·.name)
+
+/-- An operand that the host driver must not read as an `@file` response
+file. -/
+def protectAt (s : String) : String := if s.startsWith "@" then "./" ++ s else s
 
 /-- The arguments (after the compiler name) of the preprocessing command for
 `file`. The output goes to standard output. -/
 def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id.run do
-  let mut args : Array String := #["-E", "-x", "c", opts.dialect.hostStdFlag,
-    "-undef", "-nostdinc"]
+  let caret := match env.family with
+    | .gcc => "-fno-diagnostics-show-caret"
+    | .clang => "-fno-caret-diagnostics"
+  let mut args : Array String := #["-E", "-x", "c", env.stdFlag, "-undef", "-nostdinc", caret]
+  for d in env.cIncludePathDirs do
+    args := args ++ #["-isystem", protectAt d]
   for d in env.systemIncludeDirs do
     args := args ++ #["-isystem", d]
-  for m in predefinedMacros opts.target opts.dialect do
-    args := args.push ("-D" ++ m.toDefineArg)
+  for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect do
+    match macroAction env m with
+    | .define => args := args.push ("-D" ++ m.toDefineArg)
+    | .keep => pure ()
+    | .redefine =>
+      -- Clang's `-U` of a non-builtin macro is silent, and its redefinition
+      -- warning spans several lines, so Clang gets `-U` then `-D`. GCC
+      -- warns about `-U` as well, so it gets `-D` alone, and its two-line
+      -- warning is filtered out.
+      if env.family == .clang then args := args.push ("-U" ++ m.name)
+      args := args.push ("-D" ++ m.toDefineArg)
   -- Make sure no fortification wrapper is enabled by a distribution default.
   args := args.push "-U_FORTIFY_SOURCE"
   for d in opts.includeDirs do
-    args := args.push ("-I" ++ d)
+    args := args ++ #["-I", protectAt d]
+  for d in env.cpathDirs do
+    args := args ++ #["-I", protectAt d]
+  -- A joined `-D`/`-U` keeps the option and its operand in one argument;
+  -- an empty operand is passed separately so it is not lost.
+  let joined (opt a : String) : Array String := if a.isEmpty then #[opt, a] else #[opt ++ a]
   for m in opts.macros do
     match m with
-    | .define a => args := args.push ("-D" ++ a)
-    | .undef n => args := args.push ("-U" ++ n)
+    | .define a => args := args ++ joined "-D" a
+    | .undef n => args := args ++ joined "-U" n
   for f in opts.preIncludes do
-    args := args ++ #["-include", f]
-  args := args.push file
+    args := args ++ #["-include", protectAt f]
+  args := args.push (protectAt file)
   return args
 
 /-- Quote a word for a POSIX shell, only when necessary. -/
@@ -128,48 +334,108 @@ def shellQuote (s : String) : String :=
   if !s.isEmpty && s.all safe then s
   else "'" ++ s.replace "'" "'\\''" ++ "'"
 
+/-- The `env` prefix that reproduces `childEnv` in a shell. -/
+def envPrefix : List String :=
+  "env" :: (childEnv.toList.filterMap fun (k, v) => if v.isNone then some s!"-u {k}" else none) ++
+    (childEnv.toList.filterMap fun (k, v) => v.map fun v => s!"{k}={v}")
+
 /-- The full command, for `--print-cpp-command`. -/
 def cppCommandLine (env : CppEnv) (opts : Options) (file : String) : String :=
-  " ".intercalate ((#[env.compiler] ++ cppArgs env opts file).toList.map shellQuote)
+  " ".intercalate (envPrefix ++ (#[env.compiler] ++ cppArgs env opts file).toList.map shellQuote)
 
 /-- A description of the probed environment, for `--print-cpp-env`. -/
 def CppEnv.describe (env : CppEnv) : String :=
-  s!"compiler: {env.compiler}\nversion: {env.version}\ntriple: {env.triple}\n\
-    sysroot: {env.sysroot}\nbuiltin-include-dir: {env.builtinIncludeDir}\n" ++
-  String.join (env.systemIncludeDirs.toList.map fun d => s!"system-include-dir: {d}\n")
+  let sysroot := env.sysroot.getD "(not reported by the compiler)"
+  let lines (k : String) (ds : Array String) := String.join (ds.toList.map fun d => s!"{k}: {d}\n")
+  s!"compiler: {env.compiler}\nversion: {env.version}\nfamily: {env.family}\n\
+    major-version: {env.majorVersion}\ntriple: {env.triple}\n\
+    sysroot: {sysroot}\nbuiltin-include-dir: {env.builtinIncludeDir}\n" ++
+  lines "system-include-dir" env.systemIncludeDirs ++
+  s!"std-flag: {env.stdFlag}\n" ++
+  lines "cpath-dir" env.cpathDirs ++ lines "c-include-path-dir" env.cIncludePathDirs
 
-/-- Turn one line of host-compiler stderr into a diagnostic. Lines of the
-form `file:line:col: severity: message` keep their location. -/
+/-- The severity named by a word of a host diagnostic. -/
+def severityOf? : String → Option Severity
+  | "error" | "fatal error" => some .error
+  | "warning" => some .warning
+  | "note" => some .note
+  | _ => none
+
+private def isDigits (s : String) : Bool := !s.isEmpty && s.all Char.isDigit
+
+/-- Parse the location prefix of a host diagnostic: `file:line:col` or
+`file:line`. The column is 0 when the host gives none. -/
+def parseLocation? (s : String) : Option SrcPos :=
+  let ok (f : String) := !f.isEmpty && !f.startsWith " "
+  match (s.splitOn ":").reverse with
+  | c :: l :: fileRev =>
+    let f := ":".intercalate fileRev.reverse
+    if isDigits l && isDigits c && ok f then
+      some { file := f, line := l.toNat!, col := c.toNat! }
+    else
+      let f := ":".intercalate (l :: fileRev).reverse
+      if isDigits c && ok f then some { file := f, line := c.toNat!, col := 0 } else none
+  | _ => none
+
+/-- Whether `s` can be the program prefix of a driver diagnostic, such as
+`cc1`, `gcc`, `clang-15`, `<command-line>` or `<built-in>`. -/
+def isProgramPrefix (s : String) : Bool :=
+  !s.isEmpty && s.all (fun c => c != ' ' && c != ':') ||
+    (s.startsWith "<" && s.endsWith ">" && !s.contains ':')
+
+/-- Turn one line of host-compiler stderr into a diagnostic. Only header
+lines are diagnostics:
+* `file:line:col: severity: message` and `file:line: severity: message`,
+  which keep their location (the file name may itself contain `: `);
+* `program: severity: message` (`cc1`, `gcc`, `<command-line>` and the
+  like), and a bare `severity: message`, which have no location.
+
+Context lines (`In file included from`, source excerpts, counts) are not
+diagnostics. -/
 def parseHostDiagnostic (line : String) : Option Diagnostic :=
   let line := Str.trimRight line
   if line.isEmpty then none else
   let parts := line.splitOn ": "
-  match parts with
-  | loc :: sev :: rest =>
-    let sevOf : String → Option Severity
-      | "error" | "fatal error" => some .error
-      | "warning" => some .warning
-      | "note" => some .note
-      | _ => none
-    match sevOf sev with
-    | some s =>
-      let locParts := loc.splitOn ":"
-      let range : Option SrcRange :=
-        match locParts.reverse with
-        | c :: l :: fileRev =>
-          match l.toNat?, c.toNat? with
-          | some ln, some cn =>
-            let p : SrcPos := { file := ":".intercalate fileRev.reverse, line := ln, col := cn }
-            some ⟨p, p⟩
-          | _, _ => none
-        | _ => none
-      let id := match s with
-        | .error => "cpp.error"
-        | .warning => "cpp.warning"
-        | .note => "cpp.note"
-      some { id, severity := s, range, message := ": ".intercalate rest }
+  let n := parts.length
+  -- Each candidate is a position `k` where `parts[k]` names a severity.
+  let candidates := (List.range n).filterMap fun k =>
+    match severityOf? (parts.getD k "") with
+    | some s => if k + 1 < n then some (k, s) else none
     | none => none
-  | _ => none
+  let prefixOf (k : Nat) := ": ".intercalate (parts.take k)
+  let messageOf (k : Nat) := ": ".intercalate (parts.drop (k + 1))
+  let make (s : Severity) (range : Option SrcRange) (msg : String) : Diagnostic :=
+    let id := match s with
+      | .error => "cpp.error"
+      | .warning => "cpp.warning"
+      | .note => "cpp.note"
+    { id, severity := s, range, message := msg }
+  let located := candidates.findSome? fun (k, s) =>
+    if k == 0 then none else
+    (parseLocation? (prefixOf k)).map fun p => make s (some ⟨p, p⟩) (messageOf k)
+  match located with
+  | some d => some d
+  | none =>
+    candidates.findSome? fun (k, s) =>
+      if k == 0 then some (make s none (messageOf k))
+      else if isProgramPrefix (prefixOf k) then
+        some (make s none (prefixOf k ++ ": " ++ messageOf k))
+      else none
+
+/-- Remove GCC's warning about each deliberately redefined macro: the pair
+`<command-line>: warning: "M" redefined` (GCC 15 quotes `'M'`) and
+`<built-in>: note: this is the location of the previous definition`. -/
+def filterRedefinitions (names : List String) (lines : List String) : List String :=
+  let isWarning (l : String) := names.any fun m =>
+    l == s!"<command-line>: warning: \"{m}\" redefined" ||
+    l == s!"<command-line>: warning: '{m}' redefined"
+  let note := "<built-in>: note: this is the location of the previous definition"
+  let rec go : List String → List String
+    | a :: b :: rest =>
+      if isWarning (Str.trimRight a) && Str.trimRight b == note then go rest
+      else a :: go (b :: rest)
+    | l => l
+  go lines
 
 /-- The result of running the external preprocessor. -/
 structure Result where
@@ -180,19 +446,19 @@ structure Result where
   /-- Whether the host preprocessor succeeded. -/
   ok : Bool
 
-/-- Run the external preprocessor on `file`. -/
+/-- Run the external preprocessor on `file`; `-` is the frontend's standard
+input. -/
 def run (env : CppEnv) (opts : Options) (file : String) : IO Result := do
-  match ← runCapture env.compiler (cppArgs env opts file) with
+  match ← runCapture env.compiler (cppArgs env opts file) (inheritStdin := file == "-") with
   | .error e =>
     return { text := "", diagnostics := #[Diagnostic.error "cpp.failed" e], ok := false }
   | .ok out =>
-    -- Lines of the form `file:line:col: severity: message` become
-    -- diagnostics; context lines ("In file included from", source excerpts)
-    -- are dropped. Unrecognised output is kept whole, so nothing is lost.
-    let mut diags : Array Diagnostic :=
-      (out.stderr.splitOn "\n").toArray.filterMap parseHostDiagnostic
-    if diags.isEmpty && !(Str.trim out.stderr).isEmpty then
-      diags := #[Diagnostic.warning "cpp.output" (Str.trim out.stderr)]
+    let lines := filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n")
+    let rest := Str.trim ("\n".intercalate lines)
+    let mut diags : Array Diagnostic := lines.toArray.filterMap parseHostDiagnostic
+    -- Unrecognised output is kept whole, so nothing is lost.
+    if diags.isEmpty && !rest.isEmpty then
+      diags := #[Diagnostic.warning "cpp.output" rest]
     let ok := out.exitCode == 0
     if !ok && !(diags.any (·.severity == .error)) then
       diags := diags.push (Diagnostic.error "cpp.failed"

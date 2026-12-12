@@ -13,15 +13,17 @@ text.
 
 namespace LeanCFrontend
 
-/-- A source position. Lines and columns are 1-based. With the external
-preprocessor, columns are columns in the preprocessed text. -/
+/-- A source position. Lines and columns are 1-based; column 0 means that
+the column is unknown (a host diagnostic that gives only a line). With the
+external preprocessor, columns are columns in the preprocessed text. -/
 structure SrcPos where
   file : String
   line : Nat
   col : Nat
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
-instance : ToString SrcPos := ⟨fun p => s!"{p.file}:{p.line}:{p.col}"⟩
+instance : ToString SrcPos :=
+  ⟨fun p => if p.col == 0 then s!"{p.file}:{p.line}" else s!"{p.file}:{p.line}:{p.col}"⟩
 
 /-- A source range; `stop` is the position of the last character. -/
 structure SrcRange where

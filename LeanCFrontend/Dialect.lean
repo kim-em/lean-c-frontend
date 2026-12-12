@@ -63,14 +63,16 @@ def stdcVersion (d : Dialect) : Nat :=
   | .c17 => 201710
   | .c23 => 202311
 
-/-- The `-std=` flag passed to the host preprocessor. `c2x`/`gnu2x` is used
-for C23 because it is accepted by every GCC from version 9 and by Clang. -/
-def hostStdFlag (d : Dialect) : String :=
-  let base := match d.std with
-    | .c11 => "11"
-    | .c17 => "17"
-    | .c23 => "2x"
-  "-std=" ++ (if d.gnu then "gnu" else "c") ++ base
+/-- The candidate `-std=` flags for the host preprocessor, in order of
+preference. For C23 the external preprocessor uses `-std=c23`/`-std=gnu23`
+when the host accepts it (GCC 15 does; GCC 11, GCC 13 and Clang 15 do
+not), and otherwise `-std=c2x`/`-std=gnu2x`. -/
+def hostStdFlags (d : Dialect) : List String :=
+  let pre := if d.gnu then "-std=gnu" else "-std=c"
+  match d.std with
+  | .c11 => [pre ++ "11"]
+  | .c17 => [pre ++ "17"]
+  | .c23 => [pre ++ "23", pre ++ "2x"]
 
 end Dialect
 

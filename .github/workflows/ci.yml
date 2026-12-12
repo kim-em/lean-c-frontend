@@ -49,6 +49,9 @@ jobs:
       - name: Build test tools (Csmith, YARPGen)
         run: scripts/install-tools.sh
 
+      # The preprocessing environment is pinned in tests/ci/cpp-env.expected
+      # (checked by tests/cli/ci-env.sh, part of the test suite): a change
+      # of the ubuntu-latest image fails CI until that file is updated.
       - name: Host environment
         run: |
           gcc --version | head -1

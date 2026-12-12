@@ -10,6 +10,7 @@ run() {  # run <name> <command...>
   if ! "${@:2}"; then failed+=("$1"); fi
 }
 run "unit tests" lake test
+run "CI preprocessing environment" tests/cli/ci-env.sh
 run "predefined macros" tests/cli/predefined.sh
 run "CLI" tests/cli/run.sh
 run "headers" tests/headers/run.sh

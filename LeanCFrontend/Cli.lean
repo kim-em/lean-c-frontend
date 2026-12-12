@@ -28,6 +28,7 @@ inductive DiagFormat where
 /-- What the command line asks for. -/
 inductive Action where
   | run
+  | preprocess
   | printCppCommand
   | printCppEnv
   | help
@@ -46,11 +47,12 @@ structure Config where
 instance : Inhabited Config := ⟨{}⟩
 
 def usage : String :=
-"usage: lean-cfront [options] file.c
+"usage: lean-cfront [options] file.c   ('-' reads standard input)
 
 options:
   -I DIR, -D NAME[=VALUE], -U NAME, -include FILE
                           preprocessor options, as for cc
+  -E                      preprocess only: write the preprocessed text
   -std=STD                c11, c17, c23, gnu11, gnu17 (default) or gnu23
   --target=TARGET         x86_64-linux (default)
   --cpp=external|internal choose the preprocessor (default external)
@@ -79,6 +81,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     let value (pre : String) : String := (Str.drop a pre.length)
     if a == "--help" || a == "-h" then parseArgs rest { cfg with action := .help }
     else if a == "--version" then parseArgs rest { cfg with action := .version }
+    else if a == "-E" then parseArgs rest { cfg with action := .preprocess }
     else if a == "--print-cpp-command" then parseArgs rest { cfg with action := .printCppCommand }
     else if a == "--print-cpp-env" then parseArgs rest { cfg with action := .printCppEnv }
     else if a == "-I" then needArg fun v => .ok (withOpts fun o =>
@@ -164,7 +167,7 @@ def main (args : List String) : IO UInt32 := do
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
   | _ => pure ()
   let probeEnv : IO (Option ExternalCpp.CppEnv) := do
-    match ← ExternalCpp.probe cfg.opts.hostCC with
+    match ← ExternalCpp.probe cfg.opts with
     | .error e => stderr.putStrLn s!"lean-cfront: error: {e}"; return none
     | .ok env =>
       match ExternalCpp.checkTarget env cfg.opts.target with
@@ -179,13 +182,21 @@ def main (args : List String) : IO UInt32 := do
   | _ => pure ()
   let #[file] := cfg.files
     | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1
+  if cfg.action == .preprocess then
+    let (diags, text?) ← preprocessFile env cfg.opts file
+    printDiagnostics cfg diags
+    match text? with
+    | some t =>
+      if diags.any (·.severity == .error) then return 1
+      writeOutput cfg t; return 0
+    | none => return 1
   let r ← runFile env cfg.opts file
   printDiagnostics cfg r.diagnostics
   let hasError := r.diagnostics.any (·.severity == .error)
   match r.declarations, hasError with
   | some n, false =>
     match cfg.emit with
-    | .summary => writeOutput cfg s!"translation unit {file}: {n} external declarations\n"
+    | .summary => writeOutput cfg s!"translation unit {displayName file}: {n} external declarations\n"
     | .json | .c =>
       -- Both encodings of an empty program are fixed here; the general
       -- encodings arrive with the AST (milestones 5 and 7).

@@ -15,7 +15,7 @@ after preprocessing; the parser arrives in milestone 2.
 
 Requires [elan](https://github.com/leanprover/elan) (the toolchain is pinned
 in `lean-toolchain`) and a host C compiler (`cc`, GCC or Clang) for the
-external preprocessor.
+external preprocessor. The tests also use Clang when it is installed.
 
 ```bash
 lake build                 # library and the lean-cfront executable
@@ -26,11 +26,13 @@ lake build                 # library and the lean-cfront executable
 
 ```bash
 lean-cfront [options] file.c
+lean-cfront -E file.c                    # preprocess only
+lean-cfront -                            # read the translation unit from stdin
 lean-cfront --print-cpp-command file.c   # the exact preprocessor command
 lean-cfront --print-cpp-env              # the probed host environment
 ```
 
-Options: `-I/-D/-U/-include`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
+Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--target=x86_64-linux`, `--cpp=external|internal`, `--cc=CC`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check` and `-w`. The exit status is 0 on success and 1 on errors.

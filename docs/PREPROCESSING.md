@@ -12,23 +12,33 @@
 
 The command is built by `LeanCFrontend.ExternalCpp.cppArgs`
 (`LeanCFrontend/Preprocess/External.lean`). `lean-cfront --print-cpp-command
-[options] file.c` prints it, shell-quoted, exactly as it is run (the
-`tests/cli/run.sh` test runs the printed command and checks that it behaves
-as the frontend does). In order, the arguments are:
+[options] file.c` prints it, shell-quoted, exactly as it is run, including
+its environment (the `tests/cli/run.sh` test runs the printed command and
+checks that it behaves as the frontend does). `lean-cfront -E file.c` runs
+it and writes the preprocessed text. In order, the words are:
 
-| Arguments | Purpose |
+| Words | Purpose |
 |---|---|
+| `env -u LANG -u LANGUAGE -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u OBJC_INCLUDE_PATH LC_ALL=C` | the environment of every host-compiler process, probes included: the C locale, so that messages are in English with ASCII quotes and can be parsed whatever the user's locale, and none of the include-path variables, whose directories are passed explicitly instead (below) |
+| `CC` | the host compiler (`--cc=CC`, default `cc`) |
 | `-E -x c` | preprocess only, as C |
-| `-std=c11` … `-std=gnu2x` | the selected dialect; C23 is passed as `c2x`/`gnu2x`, which GCC 9 and later and Clang accept |
-| `-undef` | the host compiler predefines no system-specific or GCC-specific macros; only the standard ones (`__STDC__`, `__STDC_HOSTED__`, `__STDC_VERSION__`, `__STDC_UTF_16__`, `__STDC_UTF_32__`, `__FILE__`, `__LINE__`, `__DATE__`, `__TIME__` and the like) remain |
+| `-std=c11` … `-std=gnu23` | the selected dialect. For C23 this is `-std=c23`/`-std=gnu23` when the host accepts it (GCC 15 does; GCC 11 and 13 and Clang 15 do not), and otherwise `-std=c2x`/`-std=gnu2x` |
+| `-undef` | the host compiler predefines no system-specific or GCC-specific macros; only the standard ones (`__STDC__`, `__STDC_HOSTED__`, `__STDC_VERSION__`, `__STDC_UTF_16__`, `__STDC_UTF_32__`, `__FILE__`, `__LINE__`, `__DATE__`, `__TIME__` and the like) remain, and Clang also keeps `__FLT_EVAL_METHOD__` |
 | `-nostdinc` | no implicit include path, and no implicit pre-inclusion of glibc's `stdc-predef.h` (its macros are among the predefined macros below) |
+| `-fno-diagnostics-show-caret` (GCC), `-fno-caret-diagnostics` (Clang) | no source excerpts in diagnostics, so that only diagnostic lines remain to be parsed |
+| `-isystem DIR` … | the directories of `C_INCLUDE_PATH`, in order (see *Include-path variables*) |
 | `-isystem DIR` … | the host compiler's own `#include <...>` search list, in its order, as probed (below) |
-| `-DNAME=BODY` … | the predefined macros, from `predefinedMacros` (`LeanCFrontend/Preprocess/Predefined.lean`) |
+| `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`LeanCFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
 | `-U_FORTIFY_SOURCE` | no fortification wrappers, whatever a distribution's defaults are |
-| `-IDIR` … | the user's `-I` options, in order |
-| `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them) |
+| `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
+| `-I DIR` … | the directories of `CPATH`, in order |
+| `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
 | `-include FILE` … | the user's `-include` options, in order |
-| `file.c` | the input; the output goes to standard output |
+| `file.c` | the input; the output goes to standard output. `-` is the frontend's standard input, which is passed on to the host preprocessor; its locations are reported as `<stdin>` |
+
+Operands that start with `@` (the input, `-I` directories, `-include` files
+and the include-path directories) are passed as `./@...`, so the host
+driver does not read them as `@file` response files.
 
 The search order for `#include "..."` is the directory of the including
 file, then the `-I` directories, then the `-isystem` directories. For
@@ -37,27 +47,127 @@ directories. `#include_next` works as in the host compiler. Headers found
 through an `-isystem` directory are system headers (flag `3` in line
 markers).
 
+### Include-path variables
+
+GCC and Clang read `CPATH` and `C_INCLUDE_PATH` from the environment (GCC
+manual, *Environment Variables*). The frontend removes them, and
+`CPLUS_INCLUDE_PATH` and `OBJC_INCLUDE_PATH`, from the environment of the
+host compiler, both for the probes and for preprocessing, so that the
+probed search list is the compiler's own. It then passes their directories
+explicitly, with GCC's documented semantics:
+
+- `CPATH` directories are searched as if given with `-I`, after the `-I`
+  options of the command line;
+- `C_INCLUDE_PATH` directories are searched as if given with `-isystem`,
+  before the compiler's default system directories;
+- elements are separated by `:`, and an empty element means the current
+  directory (`.`); an empty value adds nothing.
+
+`--print-cpp-env` lists them as `cpath-dir` and `c-include-path-dir`.
+
+### Standard macros
+
+The standard macros `__STDC__` (1), `__STDC_HOSTED__` (1),
+`__STDC_VERSION__`, `__STDC_UTF_16__` (1) and `__STDC_UTF_32__` (1)
+(`standardMacros` in `Predefined.lean`) must have this frontend's values:
+`__STDC_VERSION__` is `201112L`, `201710L` or `202311L` for C11, C17 and
+C23. The host keeps them under `-undef`, so the probe (below) reads the
+host's values for the chosen `-std=` flag. Where the host's value differs,
+the command line redefines the macro. In practice this happens only for
+`__STDC_VERSION__` in C23 modes on hosts that need `-std=c2x`: GCC 11, GCC
+13 and Clang 15, for example, use `202000L` there, while GCC 15 with
+`-std=c23` gives `202311L` and needs no redefinition.
+
+- With GCC the redefinition is a `-D` alone. GCC then prints
+  `<command-line>: warning: "__STDC_VERSION__" redefined` (GCC 15 quotes
+  the name as `'__STDC_VERSION__'`) followed by `<built-in>: note: this is
+  the location of the previous definition`. The frontend removes exactly
+  that two-line pair, and only for the macros it redefines on purpose; any
+  other redefinition warning, for example for a user `-D`, is reported.
+  Running the printed command directly shows the pair.
+- With Clang it is `-U` and then `-D`, which Clang accepts silently.
+
+The same mechanism covers predefined macros that the host keeps under
+`-undef`: one defined identically is not passed again (Clang 15 keeps
+`__FLT_EVAL_METHOD__` as 0, and warns if it is redefined or undefined), and
+one defined differently is redefined as above.
+
 ## The probed environment
 
 Before preprocessing, the frontend probes the host compiler (`--cc=CC`,
-default `cc`) and records:
+default `cc`), with the environment above, and records:
 
 | Fact | Probe |
 |---|---|
 | compiler and version | `CC --version` (first line) |
+| family and major version | `CC -dM -E -x c /dev/null`: Clang if it defines `__clang__` (major version `__clang_major__`), otherwise GCC (`__GNUC__`) |
 | target triple | `CC -dumpmachine` |
-| sysroot | `CC -print-sysroot` |
+| sysroot | `CC -print-sysroot`; Clang does not support it, and the sysroot is then recorded as not reported |
 | builtin header directory | `CC -print-file-name=include` |
 | `#include <...>` search list | `CC -E -v -x c /dev/null`, between `#include <...> search starts here:` and `End of search list.` |
+| `-std=` flag | the first of the candidate flags for the dialect that `CC -std=... -E -x c /dev/null` accepts |
+| macros kept under `-undef` | `CC -E -P -x c -std=... -undef -nostdinc -` on a generated file that prints, for each standard and predefined macro that is defined, its name and its stringised expansion |
 
-`lean-cfront --print-cpp-env` prints these facts. The triple must start with
-the target's architecture (`x86_64` for `--target=x86_64-linux`) and name
-Linux; otherwise the frontend refuses to run, because the host's headers
-would describe a different platform.
+`lean-cfront --print-cpp-env` prints these facts (except the macros). The
+frontend refuses to run unless:
+
+- the triple starts with the target's architecture (`x86_64` for
+  `--target=x86_64-linux`) and names Linux;
+- the host's own predefined macros (the second probe, without `-undef`)
+  agree with the target on the ABI: `__x86_64__`, `__linux__`, `__LP64__`,
+  `_LP64`, `__ILP32__`, `_ILP32`, `__CHAR_BIT__`, `__CHAR_UNSIGNED__`, the
+  `__SIZEOF_*__` macros of the scalar types, `size_t`, `ptrdiff_t`,
+  `wchar_t` and `wint_t`, `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`,
+  `__WCHAR_TYPE__` and `__BYTE_ORDER__` must each be defined with the same
+  body as in this frontend's list, or be undefined in both. This rejects,
+  for example, a compiler wrapper that adds `-mx32`, `-m32`,
+  `-mlong-double-64` or `-funsigned-char`, whose headers would describe
+  another ABI.
 
 The feature-test macros are whatever the user passes with `-D`; the
 frontend defines none (glibc then selects its defaults, `_DEFAULT_SOURCE`
 in GNU dialects and strict ISO in the others, keyed on `__STRICT_ANSI__`).
+
+### The CI environment
+
+CI runs on `ubuntu-latest`, as PLAN.md requires. Its preprocessing
+environment is recorded in `tests/ci/cpp-env.expected`: compiler `cc`, GCC
+15 (Ubuntu 15.2), triple `x86_64-linux-gnu`, empty sysroot, builtin
+headers in `/usr/lib/gcc/x86_64-linux-gnu/15/include`, and the system
+include directories `/usr/lib/gcc/x86_64-linux-gnu/15/include`,
+`/usr/local/include`, `/usr/include/x86_64-linux-gnu` and `/usr/include`
+(the `ubuntu-26.04` runner image). `tests/cli/ci-env.sh`, part of the test
+suite, compares the `--print-cpp-env` output with that file when
+`CI=true`, so a change of runner image fails CI loudly; the file is then
+updated deliberately, together with this paragraph.
+
+## Diagnostics from the host
+
+Only diagnostic lines of the host's stderr become diagnostics:
+
+- `file:line:col: severity: message` and `file:line: severity: message`,
+  with the location kept. The location is the longest prefix that ends in
+  `:line:col` (or `:line`) before a severity, so file names may contain
+  `: `, and severity words inside the message do not matter;
+- `program: severity: message` (`cc1`, `gcc`, `clang-15`,
+  `<command-line>`, `<built-in>` and the like) and a bare `severity:
+  message`, which have no location; the program is kept in the message.
+
+The severities are `error` and `fatal error` (`cpp.error`), `warning`
+(`cpp.warning`) and `note` (`cpp.note`). Context lines (`In file included
+from`, `N warnings generated.`) are not diagnostics. If the host prints
+something but no diagnostic line, the whole output is reported as one
+`cpp.output` warning, so nothing is lost.
+
+## Line markers
+
+The frontend reads the host's line markers to recover file names and line
+numbers. A line marker is recognised only in the form the host writes it: in
+column 1, `# `, a decimal line number, and then the end of the line or a
+space and a `"`-quoted file name, optionally followed by flags. A `#` that
+comes from macro expansion is never written in column 1 (GCC and Clang
+write `#define H #` / `H 123 foo` as ` # 123 foo`), so it is never taken
+for a marker.
 
 ## Predefined macros
 
@@ -80,8 +190,13 @@ it is taken from the host compiler. Groups:
   the milestones that implement the features (`Features.current` in
   `LeanCFrontend/Version.lean`).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
-  `__GCC_IEC_559_COMPLEX` 0 and `__STDC_ISO_10646__` 201706L (the macros of
-  glibc's `stdc-predef.h`, except that complex arithmetic is not claimed).
+  `__GCC_IEC_559_COMPLEX` 0 and `__STDC_ISO_10646__` 201706L. These are
+  what glibc's `stdc-predef.h` gives every program that the host compiler
+  compiles normally (it is pre-included unless `-nostdinc` is given, and
+  `-nostdinc` suppresses it here), except that complex arithmetic is not
+  claimed. `float` and `double` follow IEC 60559 and Annex F for the
+  operations this frontend supports; `long double` values are rejected
+  with a diagnostic (PLAN.md, *Accepted language*).
 - **Target.** Architecture and OS macros from `Target.archMacros`
   (`__x86_64__`, `__amd64__`, the baseline `__MMX__`, `__SSE__`,
   `__SSE2__`, `__FXSR__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__linux__`,
@@ -118,26 +233,44 @@ GCC: wherever both define a macro, the bodies must be equal, except for the
 deliberate differences listed in that script (the GNU C version, the
 `__DBL_*` spelling, `__GCC_IEC_559_COMPLEX`, `__STDC_ISO_10646__`,
 `__BIGGEST_ALIGNMENT__` (16 here; GCC raises it when the host's default
-`-march` enables AVX), the `__*_IS_IEC_60559__` macros (1 here, as C23
-specifies; GCC 11 and 12 used 2) and, for C23, `__STDC_VERSION__`).
+`-march` enables AVX) and the `__*_IS_IEC_60559__` macros (1 here, as C23
+specifies; GCC 11 and 12 used 2)), in every dialect. It also checks that
+`__STDC_VERSION__` has the standard's value in every dialect, and that a
+fixed set of key target and feature macros is present. In C23 dialects on a
+host without `-std=c23`, `__STDC_VERSION__` is exempt from the host
+comparison, because the host's value is `202000L`.
 
 ## Known differences between hosts
 
 - `__has_include`, `__has_attribute`, `__has_builtin` and
   `__has_c_attribute` are evaluated by the host preprocessor, so with
   `--cpp=external` they describe the host compiler, not this frontend.
-- With `-std=c2x`, GCC before 14 sets `__STDC_VERSION__` to `202000L`;
-  `-std=c23` is not accepted before GCC 14. The built-in preprocessor uses
-  `202311L`.
+- With `-std=c2x`, GCC 11, GCC 13 and Clang 15 set `__STDC_VERSION__` to
+  `202000L`, and they do not accept `-std=c23`. The external
+  preprocessor redefines it to `202311L` (see *Standard macros*), and the
+  built-in preprocessor uses `202311L`.
 - Columns in diagnostics and AST locations are columns in the preprocessed
   text. Line numbers and file names are the original ones, from the line
   markers.
 
 ## Header coverage
 
-`tests/headers/run.sh` includes every C standard header that glibc
-provides, in every dialect. Excluded, with reasons:
+`tests/headers/run.sh` determines, in every dialect, which C standard
+headers the host provides, by running the host compiler on its own on
+`#include <h>` for each one. The frontend's `__has_include` must find
+exactly that set, and a translation unit including all of them must
+preprocess through `lean-cfront -E` without any diagnostic. Excluded, with
+reasons:
 
-- `<tgmath.h>`: it is defined over real *and complex* types, which this
-  frontend rejects, and glibc's version requires `__builtin_tgmath` or
-  `__builtin_complex` from a newer GCC than the version presented.
+- `<tgmath.h>`: glibc's version stops with `#error "Unsupported
+  combination of types for <tgmath.h>."` unless `__HAVE_FLOAT128` equals
+  `__HAVE_FLOAT64X`. On x86-64 glibc's `<bits/floatn.h>` sets
+  `__HAVE_FLOAT64X` to 1 unconditionally, and `__HAVE_FLOAT128` to 1
+  exactly when `__GNUC_PREREQ (4, 3)`. So every GNU C version that gets
+  past the `#error` also makes glibc declare `_Float128`, which this
+  frontend does not support. (A GNU C version below 2.7 skips the whole
+  header body, which would leave the type-generic macros undefined, so
+  that `sqrt` on a `float` would silently call the `double` function.)
+  The type-generic macros are in any case built from `__builtin_tgmath`
+  (GCC 8 and later) or from `_Complex`, `__real__` and
+  `__builtin_classify_type`, none of which this frontend accepts.

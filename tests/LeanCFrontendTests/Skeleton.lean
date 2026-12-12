@@ -24,7 +24,11 @@ def dialectTests : List TestCase :=
    checkEq "C11 version" (Dialect.stdcVersion ⟨.c11, true⟩) 201112,
    checkEq "C17 version" (Dialect.stdcVersion ⟨.c17, false⟩) 201710,
    checkEq "C23 version" (Dialect.stdcVersion ⟨.c23, false⟩) 202311,
-   checkEq "host flag c23" (Dialect.hostStdFlag ⟨.c23, false⟩) "-std=c2x"]
+   checkEq "host flags c23" (Dialect.hostStdFlags ⟨.c23, false⟩) ["-std=c23", "-std=c2x"],
+   checkEq "host flags gnu17" (Dialect.hostStdFlags ⟨.c17, true⟩) ["-std=gnu17"],
+   checkEq "standard __STDC_VERSION__ in c23"
+     ((standardMacros ⟨.c23, true⟩).find? (·.name == "__STDC_VERSION__") |>.map (·.body))
+     (some "202311L")]
 
 def targetTests : List TestCase :=
   [checkEq "int max" (t.intMax .int) 2147483647,
@@ -81,9 +85,33 @@ def sampleSearch : String :=
     " /usr/lib/gcc/x/13/include", " /usr/local/include", " /usr/include",
     "End of search list.", ""]
 
+/-- The native macros of a host compiler for the target: ours, restricted to
+the ABI macros that `checkTarget` compares. -/
+def nativeOk : Array (String × String) :=
+  ((predefinedMacros t Dialect.default).filter fun m =>
+    (ExternalCpp.abiMacroNames t).contains m.name).toArray.map fun m => (m.name, m.body)
+
 def env : ExternalCpp.CppEnv :=
-  { compiler := "cc", version := "v", triple := "x86_64-linux-gnu", sysroot := "",
-    builtinIncludeDir := "/b", systemIncludeDirs := #["/b", "/usr/include"] }
+  { compiler := "cc", version := "v", triple := "x86_64-linux-gnu",
+    builtinIncludeDir := "/b", systemIncludeDirs := #["/b", "/usr/include"],
+    nativeMacros := nativeOk, stdFlag := "-std=gnu17",
+    -- A host that keeps the standard macros under `-undef`, with our values.
+    undefKept := (standardMacros Dialect.default).toArray.map fun m =>
+      (m.name, ExternalCpp.stringise m.body) }
+
+/-- What a `-mx32` wrapper reports. -/
+def nativeX32 : Array (String × String) :=
+  (nativeOk.filter fun (n, _) => n != "__LP64__" && n != "_LP64").map (fun (n, b) =>
+    if n == "__SIZEOF_POINTER__" || n == "__SIZEOF_LONG__" then (n, "4") else (n, b)) ++
+  #[("__ILP32__", "1"), ("_ILP32", "1")]
+
+def adjacent (args : Array String) (a b : String) : Bool :=
+  (List.range args.size).any fun i => args[i]? == some a && args[i+1]? == some b
+
+def idxIn (args : Array String) (s : String) : Nat := (args.findIdx? (· == s)).getD 100000
+
+def diag (l : String) := (ExternalCpp.parseHostDiagnostic l).map
+  fun d => (d.id, d.range.map (·.start), d.message)
 
 def cppTests : List TestCase :=
   let args := ExternalCpp.cppArgs env
@@ -102,23 +130,129 @@ def cppTests : List TestCase :=
    check "user -D after predefined"
      ((idx "-D__GNUC__=4").getD 1000 < (idx "-DA=1").getD 0),
    check "-D before -U in order" ((idx "-DA=1").getD 1000 < (idx "-UB").getD 0),
-   check "-I present" (args.contains "-Iinc"),
+   check "-I separate" (adjacent args "-I" "inc"),
+   check "caret off" (args.contains "-fno-diagnostics-show-caret"),
+   check "no __STDC_VERSION__ when host agrees"
+     (!(args.any (·.startsWith "-D__STDC_VERSION__"))),
+   check "__STDC_VERSION__ when host lacks it"
+     ((ExternalCpp.cppArgs { env with undefKept := #[] } {} "f.c").contains
+       "-D__STDC_VERSION__=201710L"),
    check "-include after macros" ((idx "-UB").getD 1000 < (idx "-include").getD 0),
    checkEq "target ok" (ExternalCpp.checkTarget env t |>.isOk) true,
    checkEq "target wrong arch"
      (ExternalCpp.checkTarget { env with triple := "aarch64-linux-gnu" } t |>.isOk) false,
+   checkEq "target x32 ABI rejected"
+     (ExternalCpp.checkTarget { env with nativeMacros := nativeX32 } t |>.isOk) false,
+   checkEq "target unsigned char rejected"
+     (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.push ("__CHAR_UNSIGNED__", "1") }
+       t |>.isOk) false,
+   checkEq "target without native macros rejected"
+     (ExternalCpp.checkTarget { env with nativeMacros := #[] } t |>.isOk) false,
+   checkEq "search path split" (ExternalCpp.splitSearchPath "/a::/b:") #["/a", ".", "/b", "."],
+   checkEq "search path empty" (ExternalCpp.splitSearchPath "") #[],
+   checkEq "stringise" (ExternalCpp.stringise "long  unsigned int") "\"long unsigned int\"",
+   checkEq "stringise quotes" (ExternalCpp.stringise "\"a\\b\"") "\"\\\"a\\\\b\\\"\"",
+   checkEq "undef probe output"
+     (ExternalCpp.parseUndefProbe "\n__lean_cfront_probe__ \"__STDC__\" \"1\"\n")
+     #[("__STDC__", "\"1\"")],
+   checkEq "macro kept when equal"
+     (ExternalCpp.macroAction { env with undefKept := #[("__FLT_EVAL_METHOD__", "\"0\"")] }
+       { name := "__FLT_EVAL_METHOD__", body := "0" }) .keep,
+   checkEq "macro redefined when different"
+     (ExternalCpp.macroAction { env with undefKept := #[("__STDC_VERSION__", "\"202000L\"")] }
+       { name := "__STDC_VERSION__", body := "202311L" }) .redefine,
+   check "redefinition passed with -D (GCC)"
+     (let a := ExternalCpp.cppArgs { env with undefKept := #[("__STDC_VERSION__", "\"202000L\"")] }
+        { dialect := ⟨.c23, false⟩ } "f.c"
+      a.contains "-D__STDC_VERSION__=202311L" && !a.contains "-U__STDC_VERSION__"),
+   check "redefinition passed with -U -D (Clang)"
+     (let e : ExternalCpp.CppEnv :=
+        { env with family := .clang, undefKept := #[("__STDC_VERSION__", "\"202000L\"")] }
+      let a := ExternalCpp.cppArgs e { dialect := ⟨.c23, false⟩ } "f.c"
+      idxIn a "-U__STDC_VERSION__" + 1 == idxIn a "-D__STDC_VERSION__=202311L" &&
+        a.contains "-fno-caret-diagnostics"),
+   check "kept macro not passed"
+     (!(ExternalCpp.cppArgs { env with undefKept := #[("__FLT_EVAL_METHOD__", "\"0\"")] } {} "f.c"
+       |>.any (·.startsWith "-D__FLT_EVAL_METHOD__"))),
+   checkEq "@file operand" (ExternalCpp.cppArgs env {} "@x.c").back? (some "./@x.c"),
+   checkEq "absolute operand" (ExternalCpp.cppArgs env {} "/t/@x.c").back? (some "/t/@x.c"),
+   check "@ include dir and pre-include"
+     (let a := ExternalCpp.cppArgs env { includeDirs := #["@d"], preIncludes := #["@p.h"] } "f.c"
+      adjacent a "-I" "./@d" && adjacent a "-include" "./@p.h"),
+   check "empty -I operand kept"
+     (let a := ExternalCpp.cppArgs env { includeDirs := #[""] } "f.c"
+      adjacent a "-I" "" && a.back? == some "f.c"),
+   check "empty -D operand kept"
+     (let a := ExternalCpp.cppArgs env { macros := #[.define ""] } "f.c"
+      adjacent a "-D" "" && a.back? == some "f.c"),
+   check "CPATH after user -I"
+     (let a := ExternalCpp.cppArgs { env with cpathDirs := #["/cp"] } { includeDirs := #["/u"] } "f.c"
+      idxIn a "-U_FORTIFY_SOURCE" < idxIn a "/u" && idxIn a "/u" < idxIn a "/cp" &&
+        adjacent a "-I" "/cp"),
+   check "C_INCLUDE_PATH before system dirs"
+     (let a := ExternalCpp.cppArgs { env with cIncludePathDirs := #["/cip"] } {} "f.c"
+      adjacent a "-isystem" "/cip" && idxIn a "/cip" < idxIn a "/b"),
+   check "child env" (ExternalCpp.childEnv.contains ("LC_ALL", some "C") &&
+     ["LANG", "LANGUAGE", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"].all
+       fun v => ExternalCpp.childEnv.contains (v, none)),
+   check "printed command has the environment"
+     ((ExternalCpp.cppCommandLine env {} "f.c").startsWith "env -u LANG -u LANGUAGE -u CPATH"),
+   check "line marker" (isLineMarker "# 1 \"a.c\"" && isLineMarker "# 12 \"<built-in>\" 1 3"),
+   check "line marker without file" (isLineMarker "# 7"),
+   check "line marker with escaped quote" (isLineMarker "# 3 \"a\\\"b.c\" 2"),
+   check "expanded # is not a marker" (!isLineMarker " # 123 foo" && !isLineMarker "# 123 foo"),
+   check "unquoted name is not a marker" (!isLineMarker "# 3 a.c"),
+   check "bad flags" (!isLineMarker "# 3 \"a.c\" x"),
+   check "macro-expanded marker look-alike is not empty" (!isEmptyTranslationUnit " # 123 foo\n"),
    checkEq "host diagnostic"
      ((ExternalCpp.parseHostDiagnostic "a.c:3:9: error: #error boom").map
        fun d => (d.id, d.severity, d.range.map (·.start), d.message))
      (some ("cpp.error", .error, some ⟨"a.c", 3, 9⟩, "#error boom")),
    checkEq "host diagnostic, context line" (ExternalCpp.parseHostDiagnostic "   62 | # error") none,
-   check "empty TU" (isEmptyTranslationUnit "# 1 \"a.c\"\n# 1 \"<built-in>\" 1\n\n  \n#  3 \"a.c\" 2\n"),
+   checkEq "excerpt with severity words" (diag "    2 | #warning Note: error: example") none,
+   checkEq "excerpt with a location" (diag "    1 | #error a.c:1:2: error: b") none,
+   checkEq "clang excerpt" (diag "#warning Note: error: example") none,
+   checkEq "include context" (diag "In file included from /usr/include/stdio.h:27,") none,
+   checkEq "count line" (diag "1 warning generated.") none,
+   checkEq "severity words in message"
+     (diag "w.c:1:2: warning: #warning Note: error: example")
+     (some ("cpp.warning", some ⟨"w.c", 1, 2⟩, "#warning Note: error: example")),
+   checkEq "file name containing ': '" (diag "a: error: b.c:2:3: error: #error x")
+     (some ("cpp.error", some ⟨"a: error: b.c", 2, 3⟩, "#error x")),
+   checkEq "line without column" (diag "f.c:7: warning: w")
+     (some ("cpp.warning", some ⟨"f.c", 7, 0⟩, "w")),
+   checkEq "fatal error" (diag "f.c:1:10: fatal error: x.h: No such file or directory")
+     (some ("cpp.error", some ⟨"f.c", 1, 10⟩, "x.h: No such file or directory")),
+   checkEq "driver line" (diag "cc1: error: bad option")
+     (some ("cpp.error", none, "cc1: bad option")),
+   checkEq "command-line line" (diag "<command-line>: warning: \"X\" redefined")
+     (some ("cpp.warning", none, "<command-line>: \"X\" redefined")),
+   checkEq "bare severity" (diag "error: invalid value 'c23' in '-std=c23'")
+     (some ("cpp.error", none, "invalid value 'c23' in '-std=c23'")),
+   checkEq "redefinition pair filtered"
+     (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
+       ["<command-line>: warning: \"__STDC_VERSION__\" redefined",
+        "<built-in>: note: this is the location of the previous definition", "x"]) ["x"],
+   checkEq "redefinition pair filtered (GCC 15 quotes)"
+     (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
+       ["<command-line>: warning: '__STDC_VERSION__' redefined",
+        "<built-in>: note: this is the location of the previous definition"]) [],
+   checkEq "other redefinitions kept"
+     (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
+       ["<command-line>: warning: \"FOO\" redefined",
+        "<built-in>: note: this is the location of the previous definition"]).length 2,
+   checkEq "lone warning kept"
+     (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
+       ["<command-line>: warning: \"__STDC_VERSION__\" redefined", "x"]).length 2,
+   check "empty TU" (isEmptyTranslationUnit "# 1 \"a.c\"\n# 1 \"<built-in>\" 1\n\n  \n# 3 \"a.c\" 2\n"),
    check "non-empty TU" (!isEmptyTranslationUnit "# 1 \"a.c\"\nint x;\n"),
    check "pragma is not empty" (!isEmptyTranslationUnit "#pragma once\n")]
 
 def cliTests : List TestCase :=
   let p (xs : List String) := Cli.parseArgs xs
   [check "files" ((p ["a.c"]).toOption.map (·.files) == some #["a.c"]),
+   check "stdin" ((p ["-"]).toOption.map (·.files) == some #["-"]),
+   check "-E" ((p ["-E", "a.c"]).toOption.map (·.action == .preprocess) == some true),
    check "-I joined and separate"
      ((p ["-Ia", "-I", "b"]).toOption.map (·.opts.includeDirs) == some #["a", "b"]),
    check "-D/-U order"

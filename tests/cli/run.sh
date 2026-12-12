@@ -74,8 +74,117 @@ expect strict-macros 0 "" - -- -std=c17 strict.c
 expect cpp-internal 1 "[unsupported.cpp-internal]" - -- --cpp=internal empty.c
 expect bad-cc 1 "cannot run" - -- --cc=/nonexistent/cc empty.c
 expect print-cpp-command 0 "" "-undef -nostdinc" -- --print-cpp-command -Iinc -DX=1 empty.c
-expect print-cpp-command-user 0 "" "-Iinc -DX=1 empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
+expect print-cpp-command-user 0 "" "-I inc -DX=1 empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
+expect print-cpp-command-env 0 "" "env -u LANG -u LANGUAGE -u CPATH -u C_INCLUDE_PATH" -- --print-cpp-command empty.c
 expect print-cpp-env 0 "" "system-include-dir:" -- --print-cpp-env
+
+# C23: __STDC_VERSION__ is 202311L, with no diagnostics, whatever the host
+# compiler's own value for -std=c2x is.
+printf '#if __STDC_VERSION__ != 202311L\n#error wrong __STDC_VERSION__\n#endif\n' > c23.c
+expect std-c23 0 "" - -- -std=c23 c23.c
+expect std-gnu23 0 "" - -- -std=gnu23 c23.c
+expect std-c2x 0 "" - -- -std=c2x c23.c
+
+# -E writes the preprocessed text.
+printf '#define V 42\nint v = V;\n' > pp.c
+expect preprocess 0 "" "int v = 42;" -- -E pp.c
+
+# A `#` produced by macro expansion, followed by a number, is not a line
+# marker (GCC writes it as " # 123 foo"), so the translation unit is not empty.
+printf '#define H #\nH 123 foo\n' > hash.c
+expect hash-not-marker 1 "[unsupported.parser]" - -- hash.c
+
+# Diagnostic parsing: only header lines are diagnostics.
+printf '#warning Note: error: example\n' > notee.c
+expect warning-words 0 "notee.c:1:2: warning:" - -- notee.c
+grep -qF "[cpp.error]" err.txt && { fail=1; echo "FAIL warning-words: an error was reported"; }
+[ "$(grep -c '\[cpp\.' err.txt)" = 1 ] || { fail=1; echo "FAIL warning-words: not exactly one diagnostic"; cat err.txt; }
+printf '\n#error colon\n' > 'we: ird.c'
+expect colon-in-name 1 "we: ird.c:2:2: error:" - -- 'we: ird.c'
+expect colon-in-name-json 1 '"file":"we: ird.c","line":2,"col":2' - -- --diagnostics=json 'we: ird.c'
+
+# Standard input.
+printf '#error x\n' | "$BIN" - > out.txt 2> err.txt; got=$?
+if [ $got = 1 ] && grep -qF "<stdin>:1:2: error:" err.txt && grep -qF "[cpp.error]" err.txt; then
+  pass=$((pass+1)); else fail=1; echo "FAIL stdin-error (exit $got)"; cat err.txt; fi
+printf '#define A 1\n' | "$BIN" - > out.txt 2> err.txt; got=$?
+if [ $got = 0 ] && [ ! -s err.txt ] && grep -qF "translation unit <stdin>: 0" out.txt; then
+  pass=$((pass+1)); else fail=1; echo "FAIL stdin-empty (exit $got)"; cat err.txt out.txt; fi
+
+# Operands that the host driver would otherwise misread.
+printf '#error at-file\n' > '@at.c'
+expect at-file 1 "@at.c:1:2: error:" - -- '@at.c'
+mkdir '@inc' && printf '#define FROM_INC 1\n' > '@inc/h.h'
+expect at-include-dir 0 "" - -- -I '@inc' useinc.c
+expect empty-include-dir 0 "" - -- -I '' empty.c
+expect empty-include-dir-file 1 "[cpp.error]" - -- -I '' needfoo.c
+
+# The host ABI is checked, not just the triple.
+printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
+expect abi-x32 1 "does not use the x86_64-linux ABI" - -- --cc=./x32cc empty.c
+printf '#!/bin/sh\nexec cc -funsigned-char "$@"\n' > ucc; chmod +x ucc
+expect abi-unsigned-char 1 "__CHAR_UNSIGNED__" - -- --cc=./ucc empty.c
+
+# The environment of the host compiler: C locale, no LANG/LANGUAGE and no
+# include-path variables.
+printf '#!/bin/sh\nenv >> "%s/cc-env.txt"\necho ---- >> "%s/cc-env.txt"\nexec cc "$@"\n' "$WORK" "$WORK" > envcc
+chmod +x envcc
+LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de CPATH=/x C_INCLUDE_PATH=/y \
+  CPLUS_INCLUDE_PATH=/z OBJC_INCLUDE_PATH=/w "$BIN" --cc=./envcc needfoo.c > /dev/null 2>&1
+runs=$(grep -c -- '^----$' cc-env.txt)
+if [ "$runs" -ge 5 ] && [ "$(grep -c '^LC_ALL=C$' cc-env.txt)" = "$runs" ] \
+    && ! grep -qE '^(LANG|LANGUAGE|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|OBJC_INCLUDE_PATH)=' cc-env.txt; then
+  pass=$((pass+1)); else fail=1; echo "FAIL host environment ($runs runs)"; grep -E '^(LC_|LANG|CPATH|C_INC|CPLUS|OBJC)' cc-env.txt; fi
+# Under a German locale the host's messages are still parsed.
+if locale -a 2>/dev/null | grep -qiE '^de_DE\.utf-?8$'; then
+  LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de "$BIN" needfoo.c > out.txt 2> err.txt; got=$?
+  if [ $got = 1 ] && grep -qF "needfoo.c:2:2: error: #error FOO is not defined [cpp.error]" err.txt; then
+    pass=$((pass+1)); else fail=1; echo "FAIL german-locale (exit $got)"; cat err.txt; fi
+else
+  echo "skipped german-locale check: locale de_DE.UTF-8 is not installed"
+fi
+
+# CPATH and C_INCLUDE_PATH, with GCC's semantics: CPATH directories are
+# searched as -I directories after the user's -I, C_INCLUDE_PATH directories
+# as system directories before the host's own.
+mkdir cp ii cip
+printf '#define WHERE 1\n' > cp/w.h
+printf '#define WHERE 2\n' > ii/w.h
+printf '#define WHERE 3\n' > cip/w.h
+printf '#define FROM_CIP 1\n' > cip/stddef.h
+printf '#define IN_CWD 1\n' > cwd.h
+mk() { printf '#include <w.h>\n#if WHERE != %s\n#error wrong w.h\n#endif\n' "$1" > "w$1.c"; }
+mk 1; mk 2; mk 3
+expect cpath-none 1 "[cpp.error]" - -- w1.c
+CPATH=$WORK/cp expect cpath-used 0 "" - -- w1.c
+CPATH=$WORK/cp expect cpath-after-I 0 "" - -- -I ii w2.c
+CPATH=$WORK/cp C_INCLUDE_PATH=$WORK/cip expect cpath-before-cip 0 "" - -- w1.c
+C_INCLUDE_PATH=$WORK/cip expect cip-used 0 "" - -- w3.c
+printf '#include <stddef.h>\n#ifndef FROM_CIP\n#error not from C_INCLUDE_PATH\n#endif\n' > cipsys.c
+C_INCLUDE_PATH=$WORK/cip expect cip-before-system 0 "" - -- cipsys.c
+printf '#include <cwd.h>\n#ifndef IN_CWD\n#error\n#endif\n' > cwd.c
+CPATH=":/nonexistent" expect cpath-empty-element 0 "" - -- cwd.c
+expect cpath-unset 1 "[cpp.error]" - -- cwd.c
+CPATH=$WORK/cp expect cpath-printed 0 "" "-I ii -I $WORK/cp" -- --print-cpp-command -I ii w1.c
+C_INCLUDE_PATH=$WORK/cip expect cip-printed 0 "" "-isystem $WORK/cip -isystem" -- --print-cpp-command w1.c
+
+# Clang as the host compiler, when one is installed.
+CLANG=""
+for c in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 clang-15 clang-14; do
+  if command -v "$c" > /dev/null 2>&1; then CLANG=$c; break; fi
+done
+if [ -n "$CLANG" ]; then
+  for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+    expect "clang-empty-$std" 0 "" "0 external declarations" -- --cc="$CLANG" -std=$std empty.c
+  done
+  expect clang-c23 0 "" - -- --cc="$CLANG" -std=c23 c23.c
+  expect clang-target 0 "" - -- --cc="$CLANG" target.c
+  expect clang-error 1 "needfoo.c:2:2: error:" - -- --cc="$CLANG" needfoo.c
+  expect clang-warning 0 "notee.c:1:2: warning:" - -- --cc="$CLANG" notee.c
+  expect clang-env 0 "" "family: clang" -- --cc="$CLANG" --print-cpp-env
+else
+  echo "skipped clang checks: no clang installed"
+fi
 
 # The printed command is exactly the one that runs: running it gives the
 # same diagnostics as the frontend.

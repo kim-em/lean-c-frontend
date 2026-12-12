@@ -1,0 +1,10 @@
+compiler: cc
+family: gcc
+major-version: 15
+triple: x86_64-linux-gnu
+sysroot: 
+builtin-include-dir: /usr/lib/gcc/x86_64-linux-gnu/15/include
+system-include-dir: /usr/lib/gcc/x86_64-linux-gnu/15/include
+system-include-dir: /usr/local/include
+system-include-dir: /usr/include/x86_64-linux-gnu
+system-include-dir: /usr/include

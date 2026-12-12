@@ -3,10 +3,14 @@
 #
 # For every dialect:
 #  1. an empty translation unit elaborates without diagnostics;
-#  2. a translation unit that includes every C standard header available in
-#     glibc preprocesses, with the frontend's own preprocessor command line,
-#     without any diagnostic.
-# Step 2 becomes full elaboration once the parser and elaborator exist.
+#  2. the headers available on this host are determined with a reference
+#     probe that runs the host compiler directly, in its default
+#     configuration, on `#include <h>` for each header;
+#  3. the frontend's `__has_include` must find exactly the available set;
+#  4. a translation unit that includes every available header preprocesses
+#     through the frontend (`lean-cfront -E`) without any diagnostic, and
+#     every one of them appears in the output.
+# Step 4 becomes full elaboration once the parser and elaborator exist.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -21,13 +25,19 @@ threads.h time.h uchar.h wchar.h wctype.h"
 HEADERS_C23="stdbit.h stdckdint.h"
 
 # Exclusions, each with its reason:
-#  tgmath.h  type-generic macros over real *and complex* types; this
-#            frontend rejects _Complex (PLAN.md, Accepted language), and
-#            glibc's <tgmath.h> requires __builtin_tgmath or __builtin_complex
-#            from a newer GCC than the one this frontend presents as.
+#  tgmath.h  glibc's <tgmath.h> stops with #error "Unsupported combination of
+#            types for <tgmath.h>" unless __HAVE_FLOAT128 equals
+#            __HAVE_FLOAT64X. On x86-64 glibc sets __HAVE_FLOAT64X to 1
+#            unconditionally and __HAVE_FLOAT128 to 1 exactly when
+#            __GNUC_PREREQ (4, 3), so any GCC version that gets past the
+#            #error also enables _Float128, which this frontend does not
+#            support. Its type-generic macros are in any case built from
+#            __builtin_tgmath (GCC 8 and later) or from _Complex, __real__ and
+#            __builtin_classify_type, none of which this frontend accepts.
 EXCLUDED="tgmath.h"
 HEADERS_C11=$(for h in $HEADERS_C11; do case " $EXCLUDED " in *" $h "*) ;; *) echo "$h";; esac; done)
 
+CC="${CC:-cc}"
 fail=0
 : > "$WORK/empty.c"
 for std in c11 c17 c23 gnu11 gnu17 gnu23; do
@@ -36,22 +46,49 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] empty translation unit:"; cat "$WORK/err.txt"; fail=1
   fi
-  # 2. Every available standard header. A header counts as available when the
-  #    frontend's preprocessor finds it (__has_include).
   hs="$HEADERS_C11"
   case $std in *23) hs="$hs $HEADERS_C23";; esac
-  {
-    for h in $hs; do
-      printf '#if __has_include(<%s>)\n#include <%s>\n#endif\n' "$h" "$h"
-    done
-  } > "$WORK/all.c"
-  # shellcheck disable=SC2046
-  cmd=$("$BIN" -std=$std --print-cpp-command "$WORK/all.c")
-  if ! eval "$cmd" > "$WORK/all.i" 2> "$WORK/err.txt" || [ -s "$WORK/err.txt" ]; then
-    echo "FAIL [$std] preprocessing every standard header:"; cat "$WORK/err.txt"; fail=1
+  hoststd=$std
+  case $std in
+    *23) "$CC" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
+  esac
+  # 2. Reference probe: the host compiler on its own.
+  avail=""
+  for h in $hs; do
+    if printf '#include <%s>\n' "$h" | env -u CPATH -u C_INCLUDE_PATH \
+        "$CC" -std=$hoststd -E -x c - -o /dev/null 2> /dev/null; then
+      avail="$avail $h"
+    fi
+  done
+  # 3. The frontend's __has_include.
+  for h in $hs; do
+    printf '#if __has_include(<%s>)\nlean_cfront_has %s\n#endif\n' "$h" "$h"
+  done > "$WORK/has.c"
+  found=""
+  if "$BIN" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" && [ ! -s "$WORK/err.txt" ]; then
+    found=" $(awk '$1 == "lean_cfront_has" { print $2 }' "$WORK/has.i" | tr '\n' ' ' | sed 's/ $//')"
+  else
+    echo "FAIL [$std] __has_include probe:"; cat "$WORK/err.txt"; fail=1
+  fi
+  if [ "$found" != "$avail" ]; then
+    echo "FAIL [$std] the frontend finds '$found', the host compiler '$avail'"; fail=1
+  fi
+  if [ -z "$avail" ]; then
+    echo "FAIL [$std] the host compiler finds no standard header"; fail=1; continue
+  fi
+  # 4. Every available header, through the frontend.
+  for h in $avail; do printf '#include <%s>\n' "$h"; done > "$WORK/all.c"
+  if ! "$BIN" -std=$std -E "$WORK/all.c" > "$WORK/all.i" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] preprocessing every available standard header:"; cat "$WORK/err.txt"; fail=1
+    continue
   fi
   n=0
-  for h in $hs; do grep -q "/$h\"" "$WORK/all.i" && n=$((n+1)); done
-  echo "ok [$std] empty TU; $n headers preprocessed cleanly"
+  for h in $avail; do
+    if grep -q "/$h\"" "$WORK/all.i"; then n=$((n+1)); else
+      echo "FAIL [$std] $h does not appear in the preprocessed output"; fail=1
+    fi
+  done
+  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly"
 done
 exit $fail

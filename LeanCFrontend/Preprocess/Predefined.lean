@@ -14,9 +14,11 @@ start from exactly this list: the external one receives it as `-D` options
 after `-undef`, so the host compiler's own target macros never leak in.
 
 The standard macros `__STDC__`, `__STDC_HOSTED__`, `__STDC_VERSION__`,
-`__STDC_UTF_16__`, `__STDC_UTF_32__`, `__FILE__`, `__LINE__`, `__DATE__`
-and `__TIME__` are not listed: the host preprocessor defines them itself, and
-`-undef` keeps them.
+`__STDC_UTF_16__` and `__STDC_UTF_32__` are listed separately, in
+`standardMacros`: the host preprocessor defines them itself and `-undef`
+keeps them, so the external preprocessor passes them only where the host's
+value differs (see `docs/PREPROCESSING.md`). `__FILE__`, `__LINE__`,
+`__DATE__` and `__TIME__` are dynamic and belong to the preprocessor.
 -/
 
 namespace LeanCFrontend
@@ -45,6 +47,14 @@ def toDirective (m : MacroDef) : String :=
   "#define " ++ head ++ (if m.body.isEmpty then "" else " " ++ m.body)
 
 end MacroDef
+
+/-- The standard predefined macros with fixed values (C11 6.10.8.1 and
+6.10.8.2, C23 6.10.10.2), whose values this frontend requires in the
+dialect `d`. -/
+def standardMacros (d : Dialect) : List MacroDef :=
+  [{ name := "__STDC__", body := "1" }, { name := "__STDC_HOSTED__", body := "1" },
+   { name := "__STDC_VERSION__", body := s!"{d.stdcVersion}L" },
+   { name := "__STDC_UTF_16__", body := "1" }, { name := "__STDC_UTF_32__", body := "1" }]
 
 /-- Lower-case hexadecimal spelling, as GCC writes its limit macros. -/
 def natToHex (n : Nat) : String :=
