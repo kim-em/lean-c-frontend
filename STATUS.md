@@ -29,6 +29,17 @@
   program AST (`LeanCFrontend.Ast`) is documented in `docs/AST.md`; it is
   not yet stable, and expressions and statements arrive in milestones 4
   and 5.
+- Milestones 4 and 5 (in part) and 8: function bodies. Expressions with
+  explicit conversions and sequencing, constant evaluation, statements,
+  both initialiser forms, K&R parameters, compound literals, statement
+  expressions and builtins; static data (`--emit=data`, cross-checked
+  against GCC); the C17 defect resolutions and the C23 subset, including
+  `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
+  (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate
+  (`tests/realcode`). Still to come for milestones 4 and 5: `WellTyped`,
+  the checker and its proof; `--emit=c`; cross-translation-unit tests and
+  idempotence. Float literals are converted exactly with rationals until
+  `lean-x86-float`'s conversion is available.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 
@@ -45,7 +56,7 @@
 
 ## Notes for consumers
 
-- The elaborated AST covers types, composites, enums, globals and function
-  declarations (`docs/AST.md`); expressions, statements and initialisers
-  are still to come. `docs/INTERFACE.md` states who supplies what across
+- The elaborated AST covers types, composites, enums, globals, functions
+  with their bodies, and static data (`docs/AST.md`). It is not yet
+  stable. `docs/INTERFACE.md` states who supplies what across
   the frontend/core interface.
