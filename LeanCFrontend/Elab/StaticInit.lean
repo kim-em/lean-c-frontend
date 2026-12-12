@@ -592,19 +592,6 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
       | none => #[]
     | _ => #[]
 
-/-- Whether an object of this type is read-only: every byte of it belongs
-to a `const` subobject. -/
-partial def isConstObject (s : State) (t : QualType) : Bool :=
-  t.quals.const ||
-  match t.ty with
-  | .array e _ => isConstObject s e
-  | .composite c =>
-    match s.composites[c]? with
-    | some comp => comp.complete && !comp.members.isEmpty &&
-        comp.members.all fun m => isConstObject s m.type
-    | none => false
-  | _ => false
-
 /-! ## `constexpr` objects (C23 6.7.1) -/
 
 /-- Whether some part of an object of this type is `volatile` or `restrict`

@@ -39,7 +39,8 @@ def frontend_data(binary, std, path):
     for line in r.stdout.splitlines():
         w = line.split()
         if line.startswith("object "):
-            cur = {"name": w[1], "size": int(w[2]), "kind": w[3], "items": []}
+            cur = {"name": w[1], "size": int(w[2]), "kind": w[3],
+                   "const_volatile": w[4:] == ["const-volatile"], "items": []}
             objects[w[1]] = cur
         elif line.startswith("string "):
             es = int(w[2])
@@ -174,7 +175,12 @@ def check_file(binary, std, path):
                 continue
             sec = g["section"]
             ro = sec.startswith(".rodata") or sec.startswith(".data.rel.ro")
-            if (o["kind"] == "rodata") != ro:
+            if o["const_volatile"]:
+                # A const object with a volatile part stays writable; GCC 11
+                # agrees, GCC 15 puts it in .rodata. Either GCC section is
+                # accepted, but its contents are still compared.
+                pass
+            elif (o["kind"] == "rodata") != ro:
                 errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
             if sec.startswith(".bss") or sec.startswith(".tbss"):
                 gbytes = bytes(g["size"])

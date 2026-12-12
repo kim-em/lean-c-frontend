@@ -630,7 +630,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     let g : Ast.GlobalVar :=
       { name := sym, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := false, align := lay.align, init := some gi,
-        readOnly := isConstObject (← get) t, loc := pos }
+        readOnly := isReadOnlyObject (← get) t, loc := pos }
     modify fun st => { st with globals := st.globals.push g }
     return mkE (.var (.global sym)) t .lvalue pos
 
@@ -922,7 +922,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
       if file then
         let g := (← get).globals[idx]!
         let gi ← elabStaticInit g.type i
-        let ro := isConstObject (← get) g.type
+        let ro := isReadOnlyObject (← get) g.type
         modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
     return #[]
   if asmLabel.isSome then
@@ -947,7 +947,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
     let gi ← match init with
       | some i => elabStaticInit t i
       | none => pure { typed := .zero, flat := pushZeros #[] lay.size }
-    let ro := isConstObject (← get) t
+    let ro := isReadOnlyObject (← get) t
     modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
     return #[]
   -- An automatic object. Its scope begins at the end of its declarator, so

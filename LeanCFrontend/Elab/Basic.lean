@@ -587,4 +587,33 @@ where
 
 def showType (q : QualType) : ElabM String := return showQualType (← get) q
 
+/-! ## Read-only placement -/
+
+/-- Whether an object of type `t` is `const` as a whole: the type, or for
+an array its element type, is `const`-qualified. A structure whose members
+are all `const` does not count, as GCC places it in writable data. -/
+partial def isConstObject (t : QualType) : Bool :=
+  t.quals.const ||
+  match t.ty with
+  | .array e _ => isConstObject e
+  | _ => false
+
+/-- Whether any part of an object of type `t` is `volatile`. -/
+partial def hasVolatilePart (s : State) (t : QualType) : Bool :=
+  t.quals.volatile ||
+  match t.ty with
+  | .array e _ => hasVolatilePart s e
+  | .composite c =>
+    match s.composites[c]? with
+    | some comp => comp.members.any fun m => hasVolatilePart s m.type
+    | none => false
+  | _ => false
+
+/-- Whether an object with static storage of type `t` is placed in
+read-only storage: every part `const` (C11 6.7.3p4 allows the placement)
+and no part `volatile`, whose value may change outside the program (as
+GCC, which puts `const volatile` objects in writable data). -/
+def isReadOnlyObject (s : State) (t : QualType) : Bool :=
+  isConstObject t && !hasVolatilePart s t
+
 end LeanCFrontend.Elab

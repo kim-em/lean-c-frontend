@@ -129,8 +129,9 @@ structure GlobalVar where
   /-- The initialiser, for a definition (`status = .definition`); a
   tentative definition is zero-initialised and has none. -/
   init : Option GlobalInit := none
-  /-- Whether the object is read-only (its type is `const`-qualified and
-  has no mutable member), so it can be placed in a read-only section. -/
+  /-- Whether the object is read-only, so it can be placed in a read-only
+  section: its type (or, for an array, its element type) is
+  `const`-qualified and no part of it is `volatile`. -/
   readOnly : Bool := false
   loc : SrcPos
   deriving Repr, Inhabited, BEq

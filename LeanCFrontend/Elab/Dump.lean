@@ -141,7 +141,10 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
     let size := ((typeLayout s g.type.ty).map (·.size)).getD 0
     let kind := if g.status == .declaration then "undefined"
       else if g.init.isNone then "zero" else if g.readOnly then "rodata" else "data"
-    out := out ++ s!"object {g.symbol} {size} {kind}\n"
+    -- A `const` object with a `volatile` part is kept in writable data,
+    -- which GCC 15 (unlike GCC 11) does not do; the cross-check needs to know.
+    let cv := kind == "data" && isConstObject g.type && hasVolatilePart s g.type
+    out := out ++ s!"object {g.symbol} {size} {kind}{if cv then " const-volatile" else ""}\n"
     if let some gi := g.init then
       for it in gi.flat do
         out := out ++ (match it with
