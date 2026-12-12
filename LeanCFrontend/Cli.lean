@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Frontend
 import LeanCFrontend.Elab.Dump
+import LeanCFrontend.Check.Checker
 import LeanCFrontend.Syntax.RoundTrip
 import LeanCFrontend.Util.Str
 
@@ -316,6 +317,16 @@ def main (args : List String) : IO UInt32 := do
   let diags := frontDiags ++ ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
+  -- The independent checker (PLAN.md, WellTyped); a failure is a bug in the
+  -- elaborator, not in the program.
+  if !cfg.noCheck then
+    match ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p with
+    | .ok () => pure ()
+    | .error e =>
+      printDiagnostics cfg #[Diagnostic.error "internal.check"
+        s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
+        (e.loc.map fun l => ⟨l, l⟩)]
+      return 1
   let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
   let out? ← match cfg.emit with
     | .summary => some <$> timedPure cfg "serialise" fun _ =>
