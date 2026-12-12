@@ -22,6 +22,7 @@ by a mutual structural recursion.
 namespace LeanCFrontend.Check
 
 open LeanCFrontend.Ast
+open scoped List
 
 /-! ## The `Except` plumbing -/
 
@@ -657,6 +658,169 @@ end
 
 /-! ## Declarations and programs -/
 
+/-! ## Contents without sorting -/
+
+theorem runsAsc_perm : ∀ (run out l : List Write), runsAsc run out l ~ run ++ out ++ l
+  | run, out, [] => by
+    simp only [runsAsc, List.append_nil]
+    exact (List.reverse_perm run).append_right out
+  | [], out, w :: rest => by
+    simp only [runsAsc]
+    refine (runsAsc_perm _ _ _).trans (List.perm_iff_count.2 fun a => ?_)
+    simp only [List.count_append, List.count_cons, List.count_nil]; omega
+  | r :: rs, out, w :: rest => by
+    simp only [runsAsc]
+    split
+    · refine (runsAsc_perm _ _ _).trans (List.perm_iff_count.2 fun a => ?_)
+      simp only [List.count_append, List.count_cons]; omega
+    · refine (runsAsc_perm _ _ _).trans (List.perm_iff_count.2 fun a => ?_)
+      simp only [List.count_append, List.count_cons, List.count_reverse, List.count_nil]; omega
+
+theorem strictAsc_pairwise : ∀ (l : List Write), strictAsc l = true →
+    l.Pairwise (fun a b => a.pos < b.pos)
+  | [], _ => List.Pairwise.nil
+  | [a], _ => List.pairwise_singleton _ a
+  | a :: b :: rest, h => by
+    simp only [strictAsc, Bool.and_eq_true, decide_eq_true_eq] at h
+    have ih := strictAsc_pairwise (b :: rest) h.2
+    refine List.Pairwise.cons (fun x hx => ?_) ih
+    rcases List.mem_cons.1 hx with rfl | hx
+    · exact h.1
+    · exact Nat.lt_trans h.1 (List.rel_of_pairwise_cons ih hx)
+
+/-- A strictly sorted list is the only list sorted by position that is a
+permutation of it. -/
+theorem eq_of_perm_sorted : ∀ (A B : List Write), A ~ B → A.Pairwise (fun a b => a.pos < b.pos) →
+    B.Pairwise (fun a b => decide (a.pos ≤ b.pos) = true) → A = B
+  | [], B, hp, _, _ => (hp.symm.eq_nil).symm
+  | a :: as, [], hp, _, _ => absurd hp.length_eq (by simp)
+  | a :: as, b :: bs, hp, hA, hB => by
+    by_cases hab : a = b
+    · subst hab
+      rw [eq_of_perm_sorted as bs (List.Perm.cons_inv hp) (List.pairwise_cons.1 hA).2
+        (List.pairwise_cons.1 hB).2]
+    · exfalso
+      have hb : b ∈ as := by
+        have := hp.symm.mem_iff.1 (List.mem_cons_self ..)
+        rcases List.mem_cons.1 this with h | h
+        · exact absurd h.symm hab
+        · exact h
+      have ha : a ∈ bs := by
+        have := hp.mem_iff.1 (List.mem_cons_self ..)
+        rcases List.mem_cons.1 this with h | h
+        · exact absurd h hab
+        · exact h
+      have h1 := List.rel_of_pairwise_cons hA hb
+      have h2 := List.rel_of_pairwise_cons hB ha
+      simp only [decide_eq_true_eq] at h2
+      omega
+
+theorem mergeWrites_sorted : ∀ (acc l : List Write), l.Pairwise (fun a b => a.pos < b.pos) →
+    (∀ w ∈ acc.head?, ∀ b ∈ l.head?, w.pos < b.pos) → mergeWrites acc l = some (acc.reverse ++ l)
+  | acc, [], _, _ => by simp [mergeWrites]
+  | [], b :: rest, hl, _ => by
+    rw [mergeWrites, mergeWrites_sorted [b] rest (List.pairwise_cons.1 hl).2 (by
+      intro w hw x hx
+      simp only [List.head?_cons, Option.mem_def, Option.some.injEq] at hw
+      subst hw
+      exact (List.pairwise_cons.1 hl).1 x (List.mem_of_mem_head? hx))]
+    simp
+  | w :: acc, b :: rest, hl, hh => by
+    have hwb : w.pos < b.pos := hh w (by simp) b (by simp)
+    rw [mergeWrites]
+    simp only [Nat.ne_of_lt hwb, ↓reduceIte]
+    rw [mergeWrites_sorted (b :: w :: acc) rest
+      (List.pairwise_cons.1 hl).2 (by
+        intro w' hw x hx
+        simp only [List.head?_cons, Option.mem_def, Option.some.injEq] at hw
+        subst hw
+        exact (List.pairwise_cons.1 hl).1 x (List.mem_of_mem_head? hx))]
+    simp
+
+theorem contents_of_strictAsc (ws : List Write) (h : strictAsc (runsAsc [] [] ws) = true) :
+    contents ws = some (nzCells (runsAsc [] [] ws)) := by
+  have hA := strictAsc_pairwise _ h
+  have hperm : runsAsc [] [] ws ~ ws.mergeSort (fun a b => decide (a.pos ≤ b.pos)) := by
+    have := runsAsc_perm [] [] ws
+    simp only [List.nil_append] at this
+    exact this.trans (List.mergeSort_perm ws _).symm
+  have hsorted := List.pairwise_mergeSort (le := fun a b : Write => decide (a.pos ≤ b.pos))
+    (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
+    (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) ws
+  have heq := eq_of_perm_sorted _ _ hperm hA hsorted
+  unfold contents
+  rw [← heq, mergeWrites_sorted [] _ hA (by simp)]
+  simp [nzCells]
+
+theorem nzCells_dropZ : ∀ (l : List Write), nzCells (dropZ l) = nzCells l
+  | [] => rfl
+  | a :: as => by
+    by_cases h : a.cell = .byte 0
+    · simp only [dropZ, h, ↓reduceIte, nzCells_dropZ as]
+      simp [nzCells, h]
+    · simp [dropZ, h]
+
+theorem dropZ_cons_ne : ∀ (l : List Write) (b : Write) (bs : List Write), dropZ l = b :: bs →
+    b.cell ≠ .byte 0
+  | [], _, _, h => by simp [dropZ] at h
+  | a :: as, b, bs, h => by
+    by_cases ha : a.cell = .byte 0
+    · simp only [dropZ, ha, ↓reduceIte] at h
+      exact dropZ_cons_ne as b bs h
+    · simp only [dropZ, ha, ↓reduceIte, List.cons.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      exact ha
+
+theorem eqNZ_sound : ∀ (as bs : List Write), eqNZ as bs = true → nzCells as = nzCells bs
+  | [], bs, h => by
+    simp only [eqNZ, List.isEmpty_iff] at h
+    rw [← nzCells_dropZ bs, h]
+  | a :: as, bs, h => by
+    by_cases ha : a.cell = .byte 0
+    · simp only [eqNZ, ha, ↓reduceIte] at h
+      rw [← eqNZ_sound as bs h]
+      simp [nzCells, ha]
+    · simp only [eqNZ, ha, ↓reduceIte] at h
+      split at h
+      · next b bs' hb =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        obtain ⟨⟨hp, hc⟩, h⟩ := h
+        have hb0 := dropZ_cons_ne bs b bs' hb
+        rw [← nzCells_dropZ bs, hb]
+        have := eqNZ_sound as bs' h
+        simp only [nzCells, List.filter_cons, hb0, ne_eq, not_false_eq_true, decide_true,
+          ↓reduceIte, List.map_cons, hp, hc] at this ⊢
+        rw [this]
+      · simp at h
+
+theorem initAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
+    (h : initAgreesB t p T gi = true) : InitAgrees t p T gi := by
+  unfold initAgreesB at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
+  refine ⟨h1, h2, h3, ?_⟩
+  split at h4
+  · next ws n hws hn =>
+    simp only [Bool.and_eq_true] at h4
+    obtain ⟨hall, h4⟩ := h4
+    have hT : typedContents t p T.ty gi.typed = contents ws := by
+      unfold typedContents; rw [hws, hn]; simp [hall]
+    rw [hT, flatContents]
+    split at h4
+    · next hs =>
+      have hs' : strictAsc (runsAsc [] [] ws) = true ∧
+          strictAsc (runsAsc [] [] (flatWrites 0 [] gi.flat.toList)) = true := by
+        simpa using hs
+      rw [contents_of_strictAsc _ hs'.1, contents_of_strictAsc _ hs'.2, eqNZ_sound _ _ h4]
+      simp
+    · split at h4
+      · next c hc =>
+        simp only [decide_eq_true_eq] at h4
+        rw [hc, ← h4]
+        simp
+      · simp at h4
+  · simp at h4
+
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
     (g : GlobalVar) (h : checkGlobal C g = .ok ()) : GlobalWT C.env.target C.env.prog g := by
   simp only [checkGlobal, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
@@ -670,8 +834,8 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     · exact absurd h3 hd
     · exact h3
   · rw [hgi] at h4
-    simp only [bind_ok, req_ok, decide_eq_true_eq] at h4
-    exact ⟨h4.1, hE ▸ checkExprs_sound C hC _ h4.2⟩
+    simp only [bind_ok, req_ok] at h4
+    exact ⟨initAgreesB_sound h4.1, hE ▸ checkExprs_sound C hC _ h4.2⟩
 
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by

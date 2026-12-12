@@ -29,6 +29,107 @@ namespace LeanCFrontend.Check
 
 open LeanCFrontend.Ast
 
+/-! ## Integer bounds from tables
+
+`minVal` and `maxVal` compute powers of two, which for widths of 32 bits and
+more are allocated big integers; the compiled checker reads them from tables
+instead (`@[csimp]`, proved equal). -/
+
+def negPow2Table : Array Int := (Array.range 130).map fun i => -((2 : Int) ^ i)
+def pow2m1Table : Array Int := (Array.range 130).map fun i => (2 : Int) ^ i - 1
+
+def minValC (t : Target) (k : IntKind) : Int :=
+  if k = .bool then 0
+  else if t.isSigned k then negPow2Table[t.intWidth k - 1]?.getD (-(2 ^ (t.intWidth k - 1) : Int))
+  else 0
+
+def maxValC (t : Target) (k : IntKind) : Int :=
+  if k = .bool then 1
+  else if t.isSigned k then pow2m1Table[t.intWidth k - 1]?.getD ((2 ^ (t.intWidth k - 1) : Int) - 1)
+  else pow2m1Table[t.intWidth k]?.getD ((2 ^ t.intWidth k : Int) - 1)
+
+theorem getD_table (f : Nat → Int) (n : Nat) (d : Int) (hd : d = f n) :
+    ((Array.range 130).map f)[n]?.getD d = f n := by
+  by_cases h : n < 130 <;> simp [Array.getElem?_map, Array.getElem?_range, h, hd]
+
+@[csimp] theorem minVal_eq_minValC : @minVal = @minValC := by
+  funext t k
+  simp only [minVal, minValC, negPow2Table]
+  rw [getD_table (fun i => -((2 : Int) ^ i)) _ _ rfl]
+
+@[csimp] theorem maxVal_eq_maxValC : @maxVal = @maxValC := by
+  funext t k
+  simp only [maxVal, maxValC, pow2m1Table]
+  rw [getD_table (fun i => (2 : Int) ^ i - 1) _ _ rfl, getD_table (fun i => (2 : Int) ^ i - 1) _ _ rfl]
+
+instance (priority := high) instDecidableRepresentableC {t : Target} {k : IntKind} {v : Int} :
+    Decidable (Representable t k v) :=
+  decidable_of_iff (minValC t k ≤ v ∧ v ≤ maxValC t k) (by
+    rw [Representable, minVal_eq_minValC, maxVal_eq_maxValC])
+
+def fitsAllC (t : Target) (a b : IntKind) : Bool :=
+  decide (minValC t b ≤ minValC t a ∧ maxValC t a ≤ maxValC t b)
+
+@[csimp] theorem fitsAll_eq_fitsAllC : @fitsAll = @fitsAllC := by
+  funext t a b; simp only [fitsAll, fitsAllC, minVal_eq_minValC, maxVal_eq_maxValC]
+
+def promoteKindC (t : Target) (k : IntKind) : IntKind :=
+  if k.rank < IntKind.int.rank then (if fitsAllC t k .int then .int else .uint) else k
+
+@[csimp] theorem promoteKind_eq_promoteKindC : @promoteKind = @promoteKindC := by
+  funext t k; simp only [promoteKind, promoteKindC, fitsAll_eq_fitsAllC]
+
+/-! ## Type identity without building erased types
+
+`a.erase = b.erase` is decided by comparing the two types in place, rather
+than by building both erased types (which the checker would otherwise do at
+almost every node). -/
+
+mutual
+def eqEraseC : CType → CType → Bool
+  | .pointer a, .pointer b => eqEraseQ a b
+  | .array a n, .array b m => eqEraseQ a b && decide (n = m)
+  | .function f, .function g => eqEraseF f g
+  | a, b => CType.beqS a b
+def eqEraseQ : QualType → QualType → Bool
+  | .mk t q _, .mk t' q' _ => eqEraseC t t' && decide (q = q')
+def eqEraseF : FunType → FunType → Bool
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    eqEraseQ r r' && eqEraseL ps ps' && decide (v = v') && decide (p = p')
+def eqEraseL : List QualType → List QualType → Bool
+  | [], [] => true
+  | a :: as, b :: bs => eqEraseQ a b && eqEraseL as bs
+  | _, _ => false
+end
+
+mutual
+theorem eqEraseC_iff : (a b : CType) → (eqEraseC a b = true ↔ a.erase = b.erase)
+  | .pointer x, b => by
+    cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseQ_iff x]
+  | .array x n, b => by
+    cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseQ_iff x]
+  | .function f, b => by
+    cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseF_iff f]
+  | .void, b | .int _, b | .enum _, b | .float _, b | .composite _, b | .nullptr, b => by
+    cases b <;> simp [eqEraseC, CType.erase, CType.beqS]
+theorem eqEraseQ_iff : (a b : QualType) → (eqEraseQ a b = true ↔ a.erase = b.erase)
+  | .mk t q w, .mk t' q' w' => by simp [eqEraseQ, QualType.erase, eqEraseC_iff t t']
+theorem eqEraseF_iff : (a b : FunType) → (eqEraseF a b = true ↔ a.erase = b.erase)
+  | .mk r ps v p, .mk r' ps' v' p' => by
+    simp [eqEraseF, FunType.erase, eqEraseQ_iff r r', eqEraseL_iff ps ps', and_assoc]
+theorem eqEraseL_iff : (a b : List QualType) →
+    (eqEraseL a b = true ↔ QualType.eraseList a = QualType.eraseList b)
+  | [], b => by cases b <;> simp [eqEraseL, QualType.eraseList]
+  | x :: xs, b => by
+    cases b <;> simp [eqEraseL, QualType.eraseList, eqEraseQ_iff x, eqEraseL_iff xs]
+end
+
+instance (priority := high) instDecidableEqEraseC (a b : CType) : Decidable (a.erase = b.erase) :=
+  decidable_of_iff _ (eqEraseC_iff a b)
+instance (priority := high) instDecidableEqEraseQ (a b : QualType) :
+    Decidable (a.erase = b.erase) :=
+  decidable_of_iff _ (eqEraseQ_iff a b)
+
 /-! ## Decidability of the local conditions -/
 
 section
@@ -102,8 +203,9 @@ abbrev Check := Except CheckError Unit
 
 def failAt (loc : Option SrcPos) (msg : String) : Check := .error ⟨loc, msg⟩
 
-/-- Require a condition. -/
-def req (b : Bool) (loc : Option SrcPos) (msg : String) : Check :=
+/-- Require a condition. Inlined as a macro, so that the message is built
+only on failure. -/
+@[macro_inline] def req (b : Bool) (loc : Option SrcPos) (msg : String) : Check :=
   if b then .ok () else failAt loc msg
 
 /-- `req` with a message computed only on failure. -/
@@ -214,6 +316,148 @@ def chainB : List (Int × Int) → Bool
 
 def rangesDisjointB (rs : List (Int × Int)) : Bool :=
   rs.all (fun r => decide (r.1 ≤ r.2)) && chainB (rs.mergeSort fun a b => decide (a.1 ≤ b.1))
+
+/-! ## Contents of static initialisers without sorting
+
+`contents` (`WellTyped`) sorts the writes of an initialiser by position.
+The writes that `typedWrites` and `flatWrites` produce are already in
+descending order of position, except for short ascending runs (the bytes of
+an address, of a bit-field). `runsAsc` reverses the list and those runs in
+one pass; when the result is strictly ascending, it is the sorted list
+(`contents_of_strictAsc`), and no write needs merging with another. Otherwise
+(two writes of one byte, from bit-fields sharing it) `initAgreesB` sorts as
+`contents` does. -/
+
+/-- The writes of `l`, reversed, with each maximal strictly ascending run
+kept in its order, onto `out`; `run` is the current run, last first. -/
+def runsAsc (run out : List Write) : List Write → List Write
+  | [] => run.reverse ++ out
+  | w :: rest =>
+    match run with
+    | r :: _ => if r.pos < w.pos then runsAsc (w :: run) out rest else runsAsc [w] (run.reverse ++ out) rest
+    | [] => runsAsc [w] out rest
+
+/-- Positions strictly ascending. -/
+def strictAsc : List Write → Bool
+  | a :: b :: rest => decide (a.pos < b.pos) && strictAsc (b :: rest)
+  | _ => true
+
+/-- The nonzero cells of a list of writes, with their positions: what
+`contents` gives for a sorted list with no two writes of one byte. -/
+def nzCells (A : List Write) : List (Nat × Cell) :=
+  (A.filter fun w => w.cell ≠ .byte 0).map fun w => (w.pos, w.cell)
+
+/-- `l` without its leading writes of zero bytes. -/
+def dropZ : List Write → List Write
+  | [] => []
+  | l@(a :: as) => if a.cell = .byte 0 then dropZ as else l
+
+/-- `nzCells A = nzCells B`, without building either (`eqNZ_sound`). -/
+def eqNZ : List Write → List Write → Bool
+  | [], bs => (dropZ bs).isEmpty
+  | a :: as, bs =>
+    if a.cell = .byte 0 then eqNZ as bs
+    else match dropZ bs with
+      | b :: bs' => decide (a.pos = b.pos) && decide (a.cell = b.cell) && eqNZ as bs'
+      | [] => false
+
+section
+variable (t : Target) (p : Program)
+
+mutual
+/-- `typedWrites`, iterating over the arrays of the initialiser in place
+rather than converting them to lists (`typedWritesA_eq`). -/
+def typedWritesA : CType → Nat → StaticInit → Option (List Write)
+  | _, _, .zero => some []
+  | T, pos, .scalar e => scalarWrites t p T pos e
+  | T, pos, .string units =>
+    match T with
+    | .array el (.fixed n) =>
+      match intKindOf p el.ty with
+      | some k => if units.size ≤ n then some (unitsAt (t.intLayout k).size pos [] units.toList) else none
+      | none => none
+    | _ => none
+  | T, pos, .array elems =>
+    match T with
+    | .array el (.fixed n) =>
+      if elems.size = n then
+        match sizeOfTy t p el.ty with
+        | some sz => arrayWritesA el.ty sz elems 0 pos []
+        | none => none
+      else none
+    | _ => none
+  | T, pos, .struct inits =>
+    match T with
+    | .composite c =>
+      match p.composites[c]? with
+      | some C =>
+        if !C.isUnion && C.complete && inits.size = C.members.size then
+          structWritesA pos C.members inits 0 []
+        else none
+      | none => none
+    | _ => none
+  | T, pos, .union i init =>
+    match T with
+    | .composite c =>
+      match p.composites[c]? with
+      | some C =>
+        if C.isUnion && C.complete then
+          match C.members[i]? with
+          | some m =>
+            match m.bitField with
+            | some bf => bitFieldInit pos m bf init
+            | none => typedWritesA m.type.ty (pos + m.offset) init
+          | none => none
+        else none
+      | none => none
+    | _ => none
+termination_by _ _ x => (sizeOf x, 0)
+/-- `arrayWrites` over the elements of `xs` from `i` on. -/
+def arrayWritesA (el : CType) (sz : Nat) (xs : Array StaticInit) (i pos : Nat) (acc : List Write) :
+    Option (List Write) :=
+  if h : i < xs.size then
+    match typedWritesA el pos xs[i] with
+    | some ws => arrayWritesA el sz xs (i + 1) (pos + sz) (ws ++ acc)
+    | none => none
+  else some acc
+termination_by (sizeOf xs, xs.size - i)
+/-- `structWrites` over the members `ms` and initialisers `xs` from `i` on. -/
+def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : Nat)
+    (acc : List Write) : Option (List Write) :=
+  if h : i < xs.size then
+    match ms[i]? with
+    | some m =>
+      let w := match m.bitField with
+        | some bf => bitFieldInit base m bf xs[i]
+        | none => typedWritesA m.type.ty (base + m.offset) xs[i]
+      match w with
+      | some ws => structWritesA base ms xs (i + 1) (ws ++ acc)
+      | none => none
+    | none => none
+  else if i < ms.size then none else some acc
+termination_by (sizeOf xs, xs.size - i)
+end
+
+end
+
+/-- Decide `InitAgrees` (sound: `initAgreesB_sound`). When the writes of both
+forms are in order after `runsAsc`, their contents are compared without
+sorting or building them; otherwise as `InitAgrees` states it. -/
+def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  let flat := gi.flat.toList
+  flat.all itemWF && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
+  match typedWrites t p T.ty 0 gi.typed, sizeOfTy t p T.ty with
+  | some ws, some n =>
+    ws.all (·.pos < n) &&
+    let fw := flatWrites 0 [] flat
+    let A := runsAsc [] [] ws
+    let B := runsAsc [] [] fw
+    if strictAsc A && strictAsc B then eqNZ A B
+    else
+      match contents ws with
+      | some c => decide (some c = contents fw)
+      | none => false
+  | _, _ => false
 
 /-! ## Contexts -/
 
@@ -567,7 +811,7 @@ def checkGlobal (C : Ctx) (g : GlobalVar) : Check := do
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
   match g.init with
   | some gi => do
-    req (decide (InitAgrees t p g.type gi)) g.loc
+    req (initAgreesB t p g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
     checkExprs C (scalarExprs [] gi.typed)
   | none => .ok ()
