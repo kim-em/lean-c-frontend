@@ -2,13 +2,18 @@
 Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import LeanCFrontend.Util.Json
 
 /-!
 # Diagnostics
 
 Every diagnostic has a stable identifier, a severity, an optional source
-range and a short message. Must-fail tests assert the identifier, never the
-text.
+range and a short message, plus notes and the chain of macro expansions it
+arose in. Must-fail tests assert the identifier, never the text.
+
+`Diagnostic.toJson` is the machine-readable form written by
+`--diagnostics=json`, documented in `docs/INTERFACE.md` (section
+*Diagnostics*) and described by `docs/diagnostics.schema.json`.
 -/
 
 namespace LeanCFrontend
@@ -46,6 +51,13 @@ structure DiagNote where
   message : String
   deriving DecidableEq, Repr, Inhabited, BEq
 
+/-- One step of the chain of macro expansions that produced the tokens a
+diagnostic is about: the expansion of `macro` at `range`. -/
+structure MacroExpansion where
+  «macro» : String
+  range : Option SrcRange := none
+  deriving DecidableEq, Repr, Inhabited, BEq
+
 structure Diagnostic where
   /-- The stable identifier, for example `cpp.failed`. -/
   id : String
@@ -53,6 +65,10 @@ structure Diagnostic where
   range : Option SrcRange := none
   message : String
   notes : List DiagNote := []
+  /-- The macro expansions the diagnostic arose in, innermost first. Only
+  the built-in preprocessor records them; with the external preprocessor
+  this is always empty. -/
+  expansion : List MacroExpansion := []
   deriving DecidableEq, Repr, Inhabited, BEq
 
 namespace Diagnostic
@@ -75,6 +91,29 @@ def render (d : Diagnostic) : String :=
       | none => ""
     s!"\n{l}note: {n.message}"
   main ++ String.join notes
+
+/-- The `format` member of a diagnostic in JSON. -/
+def jsonFormat : String := "lean-c-frontend/diagnostic"
+/-- The version of the JSON form of diagnostics. -/
+def jsonVersion : Nat := 1
+
+def posJson (p : SrcPos) : Json :=
+  .obj #[("file", .str p.file), ("line", .num p.line), ("col", .num p.col)]
+
+def rangeJson : Option SrcRange → Json
+  | some r => .obj #[("start", posJson r.start), ("end", posJson r.stop)]
+  | none => .null
+
+/-- The JSON form of a diagnostic (`--diagnostics=json`), one object per
+diagnostic. -/
+def toJson (d : Diagnostic) : Json :=
+  .obj #[("format", .str jsonFormat), ("version", .num jsonVersion), ("id", .str d.id),
+    ("severity", .str (toString d.severity)), ("message", .str d.message),
+    ("range", rangeJson d.range),
+    ("notes", .arr (d.notes.toArray.map fun n =>
+      .obj #[("message", .str n.message), ("range", rangeJson n.range)])),
+    ("expansion", .arr (d.expansion.toArray.map fun e =>
+      .obj #[("macro", .str e.macro), ("range", rangeJson e.range)]))]
 
 end Diagnostic
 

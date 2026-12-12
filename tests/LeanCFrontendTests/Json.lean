@@ -1,0 +1,271 @@
+/-
+Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontendTests.Harness
+import LeanCFrontend
+
+/-! Unit tests for the JSON printer and parser, the JSON encoding of the
+elaborated AST, and the JSON form of diagnostics. -/
+
+namespace LeanCFrontendTests.JsonTests
+
+open LeanCFrontend LeanCFrontend.Ast
+
+def parses (s : String) : Option Json := (Json.parse s).toOption
+
+/-- `s` is rejected, with an error mentioning `frag`. -/
+def rejects (name s frag : String) (lim : Json.Limits := {}) : TestCase :=
+  { name, run := pure <| match Json.parse s lim with
+      | .ok j => some s!"accepted, as {j.render}"
+      | .error e => if (e.splitOn frag).length > 1 then none else some s!"wrong error: {e}" }
+
+def rep (s : String) (n : Nat) : String := String.join (List.replicate n s)
+
+def printing : List TestCase :=
+  [checkEq "null, booleans" (Json.arr #[.null, .bool true, .bool false]).render "[null,true,false]",
+   checkEq "numbers" (Json.arr #[.num 0, .num (-12), .num 15 (-1), .num 3 7]).render "[0,-12,15e-1,3e7]",
+   checkEq "big number" (Json.num (2 ^ 70)).render "1180591620717411303424",
+   checkEq "escapes" (Json.str "a\"b\\c\nd\te\r\x01\x1f").render "\"a\\\"b\\\\c\\nd\\te\\r\\u0001\\u001f\"",
+   checkEq "non-ASCII written as UTF-8" (Json.str "é€😀").render "\"é€😀\"",
+   checkEq "solidus not escaped" (Json.str "a/b").render "\"a/b\"",
+   checkEq "object order kept" (Json.obj #[("b", .num 1), ("a", .arr #[])]).render "{\"b\":1,\"a\":[]}",
+   checkEq "empty containers" (Json.arr #[.obj #[], .arr #[]]).render "[{},[]]"]
+
+def parsing : List TestCase :=
+  [checkEq "scalars" (parses " [ null , true,false ] ") (some (.arr #[.null, .bool true, .bool false])),
+   checkEq "integer" (parses "-120") (some (.num (-120))),
+   checkEq "fraction" (parses "1.25") (some (.num 125 (-2))),
+   checkEq "exponent" (parses "2E+3") (some (.num 2 3)),
+   checkEq "fraction and exponent" (parses "-0.5e-2") (some (.num (-5) (-3))),
+   checkEq "integer value of 1.0" ((parses "1.0").bind Json.int?) (some 1),
+   checkEq "integer value of 12e2" ((parses "12e2").bind Json.int?) (some 1200),
+   checkEq "no integer value of 1.5" ((parses "1.5").bind Json.int?) none,
+   checkEq "huge exponent stays unexpanded" ((parses "1e999999999").bind Json.int?) none,
+   checkEq "huge negative exponent" ((parses "1e-999999999").bind Json.int?) none,
+   checkEq "zero with a huge negative exponent" ((parses "0e-999999999").bind Json.int?) (some 0),
+   checkEq "an integer written with a fraction" ((parses "1500.00e-2").bind Json.int?) (some 15),
+   checkEq "escapes" (parses "\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\u00e9\"") (some (.str "\"\\/\x08\x0c\n\r\tAé")),
+   checkEq "surrogate pair" (parses "\"\\ud83d\\ude00\"") (some (.str "😀")),
+   checkEq "raw UTF-8" (parses "\"é😀\"") (some (.str "é😀")),
+   checkEq "object" (parses "{\"a\": {\"b\": [1]}, \"c\": \"d\"}")
+     (some (.obj #[("a", .obj #[("b", .arr #[.num 1])]), ("c", .str "d")])),
+   checkEq "duplicate keys kept" (parses "{\"a\":1,\"a\":2}") (some (.obj #[("a", .num 1), ("a", .num 2)])),
+   checkEq "empty containers" (parses "[{},[],{ },[ ]]") (some (.arr #[.obj #[], .arr #[], .obj #[], .arr #[]])),
+   check "render then parse" (let j := Json.obj #[("k\n\"", .arr #[.num (-3) 2, .str "\x00é", .null])]
+     parses j.render == some j),
+   rejects "empty input" "" "unexpected end of input",
+   rejects "whitespace only" "  \n" "unexpected end of input",
+   rejects "trailing comma in array" "[1,]" "unexpected closing bracket",
+   rejects "trailing comma in object" "{\"a\":1,}" "expected a string",
+   rejects "missing colon" "{\"a\" 1}" "expected ':'",
+   rejects "missing comma" "[1 2]" "expected ',' or ']'",
+   rejects "unclosed array" "[1, 2" "expected ',' or ']'",
+   rejects "unclosed object" "{\"a\": 1" "expected ',' or '}'",
+   rejects "unterminated string" "\"abc" "unterminated string",
+   rejects "leading zero" "012" "leading zeros",
+   rejects "bare minus" "-" "expected a digit",
+   rejects "fraction without digits" "1." "expected a digit after the decimal point",
+   rejects "exponent without digits" "1e+" "expected a digit in the exponent",
+   rejects "plus sign" "+1" "unexpected character",
+   rejects "NaN" "NaN" "unexpected character",
+   rejects "bad literal" "nul" "invalid literal",
+   rejects "trailing garbage" "[] x" "unexpected characters after",
+   rejects "two values" "1 2" "unexpected characters after",
+   rejects "raw control character" "\"a\nb\"" "control character",
+   rejects "bad escape" "\"\\x41\"" "invalid escape",
+   rejects "short unicode escape" "\"\\u12\"" "four hexadecimal digits",
+   rejects "lone high surrogate" "\"\\ud800\"" "low surrogate",
+   rejects "lone low surrogate" "\"\\udc00\"" "low surrogate escape without",
+   rejects "high surrogate and non-surrogate" "\"\\ud800\\u0041\"" "low surrogate",
+   rejects "single quotes" "['a']" "unexpected character",
+   rejects "comment" "[1] // c" "unexpected characters after",
+   { name := "invalid UTF-8 in a string",
+     run := pure <| match Json.parseBytes (ByteArray.mk #[34, 0xC3, 0x28, 34]) with
+       | .ok _ => some "accepted"
+       | .error e => if (e.splitOn "invalid UTF-8").length > 1 then none else some e },
+   { name := "error position",
+     run := pure <| match Json.parse "[1,\n  2,\n  x]" with
+       | .ok _ => some "accepted"
+       | .error e => if (e.splitOn "line 3, column 3").length > 1 then none else some e }]
+
+/-- Deep nesting is bounded by `maxDepth` and never exhausts the stack. -/
+def limits : List TestCase :=
+  [check "nesting at the limit" ((Json.parse (rep "[" 10000 ++ rep "]" 10000)).toOption.isSome),
+   rejects "nesting over the limit" (rep "[" 10001 ++ rep "]" 10001) "too deeply nested",
+   rejects "a million open brackets" (rep "[" 1000000) "too deeply nested",
+   rejects "a million open objects" (rep "{\"a\":" 1000000) "too deeply nested",
+   check "a long flat array" ((Json.parse ("[" ++ ",".intercalate (List.replicate 200000 "1") ++ "]")).toOption.isSome),
+   check "a custom depth limit" ((Json.parse "[[[]]]" { maxDepth := 3 }).toOption.isSome),
+   rejects "over a custom depth limit" "[[[[]]]]" "too deeply nested" { maxDepth := 3 },
+   rejects "a number too long" (rep "1" 1001) "number too long",
+   rejects "an exponent too long" ("1e" ++ rep "1" 1001) "exponent too long",
+   checkEq "the longest number accepted" ((parses (rep "9" 1000)).bind Json.int?) (some (10 ^ 1000 - 1))]
+
+/-! ## The AST encoding -/
+
+def elabC (src : String) (d : Dialect := default) : Program :=
+  let (tu, _) := Syntax.parseText d "t.c" src
+  (Elab.elaborate {} {} tu).1
+
+/-- A program covering the expression, statement and initialiser forms. -/
+def sample : String := "
+struct s { int a; unsigned b : 3; char c[4]; double d; struct s *next; };
+union u { int i; float f; };
+enum e { A = -1, B = 4000000000 };
+static const struct s gs = { 1, 2, \"ab\", 0.1, 0 };
+union u gu = { .i = 3 };
+unsigned long long big = 18446744073709551615ull;
+long long neg = -9223372036854775807LL - 1;
+float fl = 1.5f;
+double dbl = -2.25;
+char *ps = \"hi\" + 1;
+int arr[3] = { [2] = 7 };
+int *pa = &arr[1];
+extern int ext __attribute__((weak));
+int f(int x, ...) {
+  __builtin_va_list ap;
+  __builtin_va_start(ap, x);
+  int y = __builtin_va_arg(ap, int);
+  __builtin_va_end(ap);
+  static int counter;
+  struct s loc = { .a = x, .b = 1 };
+  int *p = &loc.a;
+  p += 2; p--; ++y; y *= 3; loc.b = 5;
+  int z = (x > 0 && y < 3) || !x ? x << 2 : -x;
+  switch (x) { case 1 ... 3: z++; break; case 4: z = (int)(p - &y); default: ; }
+  for (int i = 0; i < 3; i++) { if (i) continue; else z ^= i; }
+  while (z) z >>= 1;
+  do { z = ({ int t = z; t + 1; }); } while (0);
+  goto end;
+end:
+  z += (int)sizeof(struct s) + __builtin_popcount(3u) + *(int[]){1, 2};
+  return z + counter + (int)fl + (int)loc.d + B;
+}
+"
+
+def sampleProgram : Program := elabC sample
+
+/-- The errors from parsing and elaborating `src`. -/
+def errorsOf (src : String) : List String :=
+  let (tu, ds) := Syntax.parseText default "t.c" src
+  let ds := ds ++ (Elab.elaborate {} {} tu).2
+  (ds.filter (·.severity == .error)).toList.map Diagnostic.render
+
+def encodeDecode (p : Program) : Option Program :=
+  (JsonCodec.decodeString (JsonCodec.encodeString p)).toOption
+
+/-- The encoding of `p` with member `k` of the top-level object replaced
+by `v`. -/
+def withTop (p : Program) (k : String) (v : Json) : Json :=
+  match JsonCodec.encode p with
+  | .obj fs => .obj (fs.map fun (k', v') => if k' == k then (k', v) else (k', v'))
+  | j => j
+
+def decodeError (j : Json) : Option JsonCodec.DecError :=
+  match JsonCodec.decode j with
+  | .ok _ => none
+  | .error e => some e
+
+def errorIs (name : String) (j : Json) (id frag : String) : TestCase :=
+  { name, run := pure <| match decodeError j with
+      | none => some "decoded"
+      | some e =>
+        if e.id == id && (toString e |>.splitOn frag).length > 1 then none
+        else some s!"wrong error: [{e.id}] {e}" }
+
+/-- `n` nested dereferences of a pointer-typed variable. -/
+def deepProgram (n : Nat) : Program := Id.run do
+  let ty : QualType := .ofType (.pointer (.ofType (.int .int)))
+  let pos : SrcPos := { file := "d.c", line := 1, col := 1 }
+  let mut e : Expr := .mk (.var (.global "p")) ty .lvalue pos
+  for _ in [0:n] do
+    e := .mk (.deref e) ty .lvalue pos
+  let body : FunctionBody := { params := #[], locals := #[], body := .block #[] #[.expr e] }
+  let f : FunctionDecl := {
+    name := "f", symbol := "f", type := .mk (.ofType .void) [] false true,
+    linkage := .external, definition := .external, isInline := false, noreturn := false,
+    body := some body, loc := pos }
+  return {
+    target := "x86_64-linux", composites := #[], enums := #[], globals := #[],
+    functions := #[f], strings := #[] }
+
+def ast : List TestCase :=
+  let p := sampleProgram
+  let enc := JsonCodec.encode p
+  let text := JsonCodec.encodeString p
+  [checkEq "the sample elaborates without errors" (errorsOf sample) [],
+   check "the sample has objects and functions" (p.functions.size ≥ 1 && p.globals.size ≥ 10),
+   check "decode (encode p) = p on the sample" (encodeDecode p == some p),
+   check "decode (encode p) = p on an empty program" (encodeDecode (elabC "") == some (elabC "")),
+   check "the encoding is deterministic" (JsonCodec.encodeString (elabC sample) == text),
+   check "the text is compact with a final newline" (text.endsWith "}\n" && !(text.splitOn "\n ").length > 1),
+   checkEq "format and version come first" (enc.render.take 50).toString
+     "{\"format\":\"lean-c-frontend/ast\",\"version\":1,\"targe",
+   check "2^64 - 1 is a string" ((text.splitOn "\"value\":\"18446744073709551615\"").length > 1),
+   check "-2^63 is a string" ((text.splitOn "\"value\":\"-9223372036854775808\"").length > 1),
+   check "4000000000 is a number" ((text.splitOn "\"value\":4000000000").length > 1),
+   checkEq "2^53 - 1 is a number" (JsonCodec.encInt (2 ^ 53 - 1)).render "9007199254740991",
+   checkEq "2^53 is a string" (JsonCodec.encInt (2 ^ 53)).render "\"9007199254740992\"",
+   checkEq "-(2^53 - 1) is a number" (JsonCodec.encInt (-(2 ^ 53 - 1))).render "-9007199254740991",
+   checkEq "-2^53 is a string" (JsonCodec.encInt (-(2 ^ 53))).render "\"-9007199254740992\"",
+   check "double bits are 16 hex digits" ((text.splitOn "\"bits\":\"0xc002000000000000\"").length > 1),
+   check "float bits are 8 hex digits" ((text.splitOn "\"bits\":\"0x3fc00000\"").length > 1),
+   check "an expression nested to the parser's depth limit round-trips"
+     (encodeDecode (deepProgram 9990) == some (deepProgram 9990)),
+   check "a deeper one is refused" (encodeDecode (deepProgram 9996)).isNone,
+   check "a different program is not equal" (encodeDecode p != some (elabC "int x;")),
+   errorIs "unknown version refused" (withTop p "version" (.num 2)) "json.version"
+     "unsupported format version 2; this decoder reads version 1",
+   errorIs "version 0 refused" (withTop p "version" (.num 0)) "json.version" "version 0",
+   errorIs "non-integer version refused" (withTop p "version" (.str "1")) "json.version" "must be an integer",
+   errorIs "other format refused" (withTop p "format" (.str "x")) "json.format" "not an encoded AST",
+   errorIs "not an object" (.arr #[]) "json.format" "expected an object",
+   errorIs "unknown member" (match enc with | .obj fs => .obj (fs.push ("extra", .null)) | j => j)
+     "json.decode" "unexpected member \"extra\"",
+   errorIs "missing member" (match enc with | .obj fs => .obj (fs.filter (·.1 != "strings")) | j => j)
+     "json.decode" "missing member \"strings\"",
+   errorIs "forward type reference" (withTop p "types" (.arr #[.obj #[("kind", .str "pointer"),
+       ("pointee", .num 0), ("quals", JsonCodec.encQuals {}), ("written", .null)]]))
+     "json.decode" "at $.types[0].pointee: type index 0 is not an earlier entry",
+   errorIs "unknown type kind" (withTop p "types" (.arr #[.obj #[("kind", .str "complex")]]))
+     "json.decode" "unknown type kind \"complex\"",
+   errorIs "bad file index" (withTop p "files" (.arr #[])) "json.decode" "file index 0 is out of range",
+   errorIs "a negative size" (withTop (elabC "struct t { int a; } v;") "composites"
+       (.arr #[.obj #[("tag", .null), ("isUnion", .bool false), ("members", .arr #[]),
+         ("size", .num (-1)), ("align", .num 1), ("complete", .bool true),
+         ("hasFlexibleArray", .bool false), ("packed", .bool false)]]))
+     "json.decode" "at $.composites[0].size: expected a non-negative integer",
+   check "integers as strings are accepted"
+     ((JsonCodec.decInt (.str "-12") { types := #[], files := #[] }).toOption == some (-12)),
+   check "non-canonical integer strings are refused"
+     (["012", "-0", "+1", "", "1_0", "0x10"].all fun s =>
+       (JsonCodec.decInt (.str s) { types := #[], files := #[] }).toOption.isNone),
+   checkEq "parse errors have the id json.parse"
+     ((JsonCodec.decodeString "{").toOption.isNone, match JsonCodec.decodeString "{" with
+       | .error e => e.id | .ok _ => "") (true, "json.parse"),
+   check "the round-trip check passes" (JsonCodec.roundTrip p).toOption.isSome]
+
+/-! ## Diagnostics -/
+
+def diagnostics : List TestCase :=
+  let pos (l c : Nat) : SrcPos := { file := "a \"b\".c", line := l, col := c }
+  let d : Diagnostic := {
+    id := "x.y", severity := .warning, range := some ⟨pos 1 2, pos 1 5⟩,
+    message := "m\n", notes := [{ message := "n" }] }
+  [checkEq "the JSON form" d.toJson.render
+     ("{\"format\":\"lean-c-frontend/diagnostic\",\"version\":1,\"id\":\"x.y\",\"severity\":\"warning\"," ++
+      "\"message\":\"m\\n\",\"range\":{\"start\":{\"file\":\"a \\\"b\\\".c\",\"line\":1,\"col\":2}," ++
+      "\"end\":{\"file\":\"a \\\"b\\\".c\",\"line\":1,\"col\":5}},\"notes\":[{\"message\":\"n\",\"range\":null}]," ++
+      "\"expansion\":[]}"),
+   checkEq "without a range" (Diagnostic.error "e" "m").toJson.render
+     "{\"format\":\"lean-c-frontend/diagnostic\",\"version\":1,\"id\":\"e\",\"severity\":\"error\",\"message\":\"m\",\"range\":null,\"notes\":[],\"expansion\":[]}",
+   check "an expansion chain"
+     ((({ d with expansion := [{ «macro» := "M", range := none }] } : Diagnostic).toJson.render.splitOn
+       "\"expansion\":[{\"macro\":\"M\",\"range\":null}]").length > 1)]
+
+def suites : List (String × List TestCase) :=
+  [("JSON printer", printing), ("JSON parser", parsing), ("JSON limits", limits),
+   ("AST JSON encoding", ast), ("JSON diagnostics", diagnostics)]
+
+end LeanCFrontendTests.JsonTests

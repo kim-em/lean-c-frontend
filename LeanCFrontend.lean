@@ -23,6 +23,8 @@ import LeanCFrontend.Layout
 import LeanCFrontend.Layout.Proofs
 import LeanCFrontend.Layout.Theorems
 import LeanCFrontend.Ast.Expr
+import LeanCFrontend.Ast.Json
+import LeanCFrontend.Util.Json
 import LeanCFrontend.Elab.LiteralProofs
 import LeanCFrontend.Check.WellTyped
 import LeanCFrontend.Check.Checker

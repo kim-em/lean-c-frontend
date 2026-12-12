@@ -9,8 +9,10 @@ import LeanCFrontendTests.Elab
 import LeanCFrontendTests.Check
 import LeanCFrontendTests.Float
 import LeanCFrontendTests.Interp
+import LeanCFrontendTests.Json
 
 def main : IO UInt32 :=
   LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
     LeanCFrontendTests.ElabTests.suites ++ LeanCFrontendTests.CheckTests.suites ++
-    LeanCFrontendTests.FloatTests.suites ++ LeanCFrontendTests.InterpTests.suites)
+    LeanCFrontendTests.FloatTests.suites ++ LeanCFrontendTests.InterpTests.suites ++
+    LeanCFrontendTests.JsonTests.suites)
