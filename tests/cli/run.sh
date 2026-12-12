@@ -112,7 +112,10 @@ if [ $got = 0 ] && [ ! -s err.txt ] && grep -qF "translation unit <stdin>: 0" ou
   pass=$((pass+1)); else fail=1; echo "FAIL stdin-empty (exit $got)"; cat err.txt out.txt; fi
 
 # Operands that the host driver would otherwise misread.
+# GCC reads `@at.c` as a response file when `at.c` exists; here `at.c`
+# names the empty file, so a misread input would succeed.
 printf '#error at-file\n' > '@at.c'
+printf 'empty.c\n' > at.c
 expect at-file 1 "@at.c:1:2: error:" - -- '@at.c'
 mkdir '@inc' && printf '#define FROM_INC 1\n' > '@inc/h.h'
 expect at-include-dir 0 "" - -- -I '@inc' useinc.c
