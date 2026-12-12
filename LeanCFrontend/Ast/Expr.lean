@@ -135,11 +135,13 @@ inductive OverflowOp where
 /-- Builtin functions that are not ordinary calls. The argument types are
 fixed per builtin and documented in `docs/AST.md`. -/
 inductive Builtin where
-  /-- `__builtin_va_start(ap, last)`: the one argument is `ap`'s lvalue. -/
+  /-- `__builtin_va_start(ap, last)`. The one argument is a pointer to the
+  `va_list` structure: the decayed `__builtin_va_list` array, or a
+  parameter of the adjusted (pointer) type. -/
   | vaStart
-  /-- `__builtin_va_end(ap)`. -/
+  /-- `__builtin_va_end(ap)`, with `ap` as for `vaStart`. -/
   | vaEnd
-  /-- `__builtin_va_copy(dst, src)`: both arguments are lvalues. -/
+  /-- `__builtin_va_copy(dst, src)`, both pointers as for `vaStart`. -/
   | vaCopy
   /-- `__builtin_unreachable()`: reaching it is undefined. -/
   | unreachable
@@ -234,8 +236,8 @@ inductive ExprNode where
   | call (fn : Expr) (args : Array Expr) (fnType : FunType)
   /-- A builtin, applied to its arguments. -/
   | builtin (b : Builtin) (args : Array Expr)
-  /-- `__builtin_va_arg(ap, T)`: `ap` is the `va_list` lvalue; the node's
-  type is `T`. -/
+  /-- `__builtin_va_arg(ap, T)`: `ap` is a pointer to the `va_list`
+  structure, as for `Builtin.vaStart`; the node's type is `T`. -/
   | vaArg (ap : Expr)
   /-- A compound literal at block scope: the automatic object `name` of
   the enclosing function (whose lifetime is the enclosing block), initialised

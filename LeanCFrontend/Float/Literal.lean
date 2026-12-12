@@ -134,4 +134,44 @@ def ofInt (f : Format) (v : Int) : Nat :=
   let r := (roundRat f v.natAbs 1).bits
   if v < 0 then negate f r else r
 
+/-! ## Exact arithmetic for constant folding
+
+Arithmetic constant expressions are folded exactly on rationals and then
+rounded once, which gives the correctly rounded IEEE result for finite
+operands (round to nearest, ties to even). -/
+
+/-- An exact finite value `num / den`, with `den > 0`. -/
+structure Exact where
+  num : Int
+  den : Nat
+  deriving Repr, BEq
+
+def Decoded.toExact (d : Decoded) : Exact :=
+  let mag : Int := d.m
+  let v : Exact := if d.e ≥ 0 then ⟨mag * (2 ^ d.e.toNat : Nat), 1⟩ else ⟨mag, 2 ^ (-d.e).toNat⟩
+  if d.negative then { v with num := -v.num } else v
+
+/-- Round an exact value; a negative zero result keeps its sign when
+`negZero` is set. -/
+def ofExact (f : Format) (x : Exact) (negZero : Bool := false) : Rounded :=
+  let r := roundRat f x.num.natAbs x.den
+  if x.num < 0 || (x.num == 0 && negZero) then { r with bits := negate f r.bits } else r
+
+def Exact.add (a b : Exact) : Exact := ⟨a.num * b.den + b.num * a.den, a.den * b.den⟩
+def Exact.sub (a b : Exact) : Exact := ⟨a.num * b.den - b.num * a.den, a.den * b.den⟩
+def Exact.mul (a b : Exact) : Exact := ⟨a.num * b.num, a.den * b.den⟩
+/-- Division by a nonzero value. -/
+def Exact.div (a b : Exact) : Exact :=
+  let n := a.num * b.den
+  let d := (b.num * a.den)
+  if d < 0 then ⟨-n, d.natAbs⟩ else ⟨n, d.toNat⟩
+def Exact.lt (a b : Exact) : Bool := a.num * b.den < b.num * a.den
+def Exact.isZero (a : Exact) : Bool := a.num == 0
+
+/-- Whether a bit pattern has its sign bit set. -/
+def isNegative (f : Format) (bits : Nat) : Bool := bits / 2 ^ (f.width - 1) % 2 == 1
+
+/-- Whether a bit pattern is an infinity. -/
+def isInf (f : Format) (bits : Nat) : Bool := bits % 2 ^ (f.width - 1) == f.infBits
+
 end LeanCFrontend.Float
