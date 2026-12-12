@@ -77,9 +77,40 @@ def cmpKindOf : ArithKind → CmpKind
   | .float => .float
   | .double => .double
 
+/-- The type a bit-field promotes to (C11 6.3.1.1p2): `int` when `int`
+can represent every value of the field, as restricted by its width, and
+`unsigned int` for an unsigned field as wide as `int`. This applies to
+bit-fields of any declared type, as in GCC. `e` is the bit-field lvalue or
+its lvalue conversion; `none` for anything else, and for a field wider than
+`int`, which keeps its declared type. -/
+def bitFieldPromotion (s : State) (e : AExpr) : Option IntKind :=
+  let x := match e.node with
+    | .conv .lvalue x => x
+    | _ => e
+  match x.node with
+  | .bitField _ c i =>
+    match (s.composites[c]?.bind (·.members[i]?)).bind (·.bitField) with
+    | some bf =>
+      let w := s.target.intWidth .int
+      if bf.width < w || (bf.signed && bf.width == w) then some .int
+      else if bf.width == w then some .uint
+      else none
+    | none => none
+  | _ => none
+
+/-- The promoted type of the value of `e` (an lvalue or rvalue of integer
+type), taking bit-fields into account. -/
+def promotedKind? (s : State) (e : AExpr) : Option IntKind :=
+  match bitFieldPromotion s e with
+  | some k => some k
+  | none => (intKindOf? s e.ty.ty).map (promoteKind s.target)
+
 /-- Integer promotion of an rvalue (C11 6.3.1.1p2). -/
 def promote (e : AExpr) : ElabM AExpr := do
   let s ← get
+  if let some k := bitFieldPromotion s e then
+    if e.ty.ty.same (.int k) then return e
+    return conv .intPromotion e (intType k)
   match intKindOf? s e.ty.ty with
   | some k =>
     let p := promoteKind s.target k
@@ -108,10 +139,11 @@ def convTo (k : ConvKind) (e : AExpr) (t : CType) : AExpr :=
 
 /-- Apply the usual arithmetic conversions to two rvalues. -/
 def usualArith (a b : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr × CType) := do
-  let t ← commonType a.ty.ty b.ty.ty pos
-  -- Promote first, so that promotions appear as their own nodes.
+  -- Promote first, so that promotions appear as their own nodes, and so
+  -- that a bit-field takes part with its promoted type.
   let a ← promote a
   let b ← promote b
+  let t ← commonType a.ty.ty b.ty.ty pos
   return (convTo .usualArith a t, convTo .usualArith b t, t)
 
 /-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). -/
@@ -195,9 +227,8 @@ def defaultArgPromote (e : AExpr) : ElabM AExpr := do
   | .float .longDouble => fail e.loc "unsupported.long-double" "long double values are not supported"
   | _ =>
     let s ← get
-    match intKindOf? s e.ty.ty with
-    | some k =>
-      let p := promoteKind s.target k
+    match promotedKind? s e with
+    | some p =>
       if e.ty.ty.same (.int p) then return e
       return conv .defaultArgPromotion e (intType p)
     | none => return e

@@ -282,6 +282,9 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
     if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    let t := match bitFieldPromotion (← get) lhs with
+      | some k => CType.int k
+      | none => t
     let ct ← commonType t (.int .int) pos
     let k ← arithKind ct pos
     return mkE (.incDec pre inc lhs k (.ofType ct)) lhs.ty.unqual .rvalue pos
@@ -439,8 +442,12 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
       fail pos "expr.type" "operands must have integer type"
     if lt.isLongDouble || rhs.ty.ty.isLongDouble then
       fail pos "unsupported.long-double" "long double values are not supported"
+    -- A bit-field takes part with its promoted type.
+    let lt := match bitFieldPromotion (← get) lhs with
+      | some k => CType.int k
+      | none => lt
     if o == .shl || o == .shr then
-      let ct := (← promote (mkE (.intConst 0) lhs.ty.unqual .rvalue pos)).ty.ty
+      let ct := (← promote (mkE (.intConst 0) (.ofType lt) .rvalue pos)).ty.ty
       let k ← arithKind ct pos
       return mkE (.compoundAssign o k lhs (← promote rhs) (.ofType ct) .intPromotion .assign)
         lhs.ty.unqual .rvalue pos
