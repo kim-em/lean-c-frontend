@@ -50,7 +50,7 @@ def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
   | "GCC" :: "visibility" :: _ => error pos "unsupported.pragma" "#pragma GCC visibility is not supported"
   | "GCC" :: w :: _ =>
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
-        "pop_options"].contains w then pure ()
+        "pop_options", "optimize"].contains w then pure ()
     else warn pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
   | "STDC" :: _ => pure ()
   | _ => warn pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
@@ -346,6 +346,10 @@ structure Declared where
   which apply to the pointer a parameter is adjusted to. -/
   arrayQuals : Quals := {}
   attrs : AttrInfo := {}
+  /-- For the same case, the enumeration constants and tags declared in the
+  parameter list, which a function definition's body also sees (C11
+  6.2.1p4). -/
+  paramScope : Array (String × OrdBinding) × Array (String × TagBinding) := (#[], #[])
   deriving Inhabited
 
 /-- Whether a direct declarator is just a name (possibly parenthesised),
@@ -433,7 +437,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     -- constant (C23 6.7.1p12, 6.7.2.3).
     for sp in specs do
       match sp with
-      | .type (.struct l (.mk _ _ _ (some _))) =>
+      | .type (.struct l (.mk _ _ _ (some _) _)) =>
         fail l.pos "decl.constexpr-tag-definition" "a structure or union defined in a constexpr declaration"
       | .type (.enum l (.mk _ _ _ (some _))) =>
         fail l.pos "decl.constexpr-tag-definition" "an enumeration defined in a constexpr declaration"
@@ -883,24 +887,25 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     | .array .. => fail pos "decl.function-returning-array" "function cannot return an array"
     | _ => pure ()
     let ret := t.unqual.withWritten t.written
-    let (ft, infos, kr) ← funParams H ret ps pos
+    let (ft, infos, kr, scope) ← funParams H ret ps pos
     let r ← directDecl H (.ofType (.function ft)) inner site
     let r := { r with attrs := r.attrs.merge ai }
     if isDirectName inner then
-      return { r with params := some infos, krNames := kr }
+      return { r with params := some infos, krNames := kr, paramScope := scope }
     return r
 
 /-- Elaborate a parameter list into a function type. -/
 partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) :
-    ElabM (FunType × Array ParamInfo × Option (Array (String × SrcPos))) := do
+    ElabM (FunType × Array ParamInfo × Option (Array (String × SrcPos)) ×
+      (Array (String × OrdBinding) × Array (String × TagBinding))) := do
   match ps with
   | .empty =>
     -- C23: `()` is `(void)`.
-    return (.mk ret [] false (← isC23), #[], none)
+    return (.mk ret [] false (← isC23), #[], none, (#[], #[]))
   | .identList names =>
     if (← isC23) then
       fail pos "decl.identifier-list" "identifier lists are not allowed in C23"
-    return (.mk ret [] false false, #[], some (names.map fun (l, n) => (n, l.pos)))
+    return (.mk ret [] false false, #[], some (names.map fun (l, n) => (n, l.pos)), (#[], #[]))
   | .prototype params variadic =>
     withScope .prototype do
       let mut infos : Array ParamInfo := #[]
@@ -916,9 +921,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         let dpos := (d.name.map (·.2)).getD l.pos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
-            return (.mk ret [] false true, #[], none)
+            return (.mk ret [] false true, #[], none, (#[], #[]))
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone then
-            return (.mk ret [] false true, #[], none)
+            return (.mk ret [] false true, #[], none, (#[], #[]))
           fail dpos "decl.void-param" "parameter has type void"
         let adj := adjustParam d.type d.arrayQuals
         if let some (nm, p) := d.name then
@@ -927,7 +932,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           bindOrdinary nm (.local nm d.type)
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos }
       let ft : FunType := .mk ret (infos.toList.map fun i => i.adjusted.unqual.withWritten i.adjusted.written) variadic true
-      return (ft, infos, none)
+      let (ords, tags) ← innermostBindings
+      let ords := ords.filter fun | (_, .local ..) => false | _ => true
+      return (ft, infos, none, (ords, tags))
 
 partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   let .mk l specs decl := tn

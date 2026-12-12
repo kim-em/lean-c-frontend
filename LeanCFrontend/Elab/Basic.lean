@@ -278,6 +278,15 @@ def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := do
 def bindOrdinaryAtFile (name : String) (b : OrdBinding) : ElabM Unit :=
   bindOrdinaryIn 0 name b
 
+/-- The ordinary and tag bindings made in the innermost scope. -/
+def innermostBindings : ElabM (Array (String × OrdBinding) × Array (String × TagBinding)) := do
+  let s ← get
+  let d := s.scopes.size - 1
+  let some sc := s.scopes.back? | return (#[], #[])
+  let ords := sc.ordinaryNames.filterMap fun n => (s.ordinary.findAt? d n).map (n, ·)
+  let tags := sc.tagNames.filterMap fun n => (s.tags.findAt? d n).map (n, ·)
+  return (ords, tags)
+
 def lookupTag (name : String) : ElabM (Option TagBinding) :=
   return (← get).tags.find? name
 

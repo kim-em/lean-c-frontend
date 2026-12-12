@@ -639,8 +639,6 @@ statement, if the body ends with one. -/
 partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExpr := do
   if (← getFn).isNone then
     fail pos "expr.stmt-expr-scope" "statement expressions are allowed only inside functions"
-  if !(← isGnu) then
-    error pos "expr.stmt-expr" "statement expressions are a GNU extension"
   let .compound _ items := body | fail pos "expr.stmt-expr" "malformed statement expression"
   withScope .block do
     pushBlock
@@ -772,7 +770,6 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) : ElabM (A
         if k < 0 || k ≥ n then fail l.pos "init.designator" "array index in initializer exceeds array bounds"
         next := next.push (p ++ [k.toNat])
       | .range l lo hi =>
-        if !(← isGnu) then error l.pos "init.range" "range designators are a GNU extension"
         let some (_, n) := arrayElem ct
           | fail l.pos "init.designator" "array index range in a non-array initializer"
         let a ← constInt (hooks ()) lo "array index in initializer"
@@ -854,6 +851,9 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) :=
   match d with
   | .staticAssert l c msg => staticAssert H l c msg; return #[]
   | .mk l specs inits =>
+    -- An attribute declaration with only empty specifiers (`[[]];` or
+    -- `__attribute__(());`) declares nothing and needs no diagnostic.
+    if specs.isEmpty && inits.isEmpty then return #[]
     let s ← elabSpecs H specs l.pos inits.isEmpty .decl
     if inits.isEmpty then
       if !declaresTag specs then
@@ -866,9 +866,13 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) :=
 
 partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt) := do
   let H := hooks ()
-  let .mk l decl asmLabel attrs init := idecl
+  let .mk l lead decl asmLabel attrs0 init := idecl
+  -- Attributes before the declarator apply to the declared entity, as
+  -- those after it do (GCC manual, "Attribute Syntax"). Each is processed
+  -- in source order, as what it declares is visible to what follows.
+  let la ← processAttrs H .decl lead
   let d ← declarator H s.type decl .decl
-  let a ← processAttrs H .decl attrs (s.attrs.merge d.attrs)
+  let a ← processAttrs H .decl attrs0 ((s.attrs.merge la).merge d.attrs)
   let d := { d with type := ← applyMode d.type a }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
@@ -1071,7 +1075,6 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     modifyFn fun c => { c with caseLabels := c.caseLabels.push l.pos }
     return .case v v (← elabStmt s)
   | .caseRange l lo hi s =>
-    if !(← isGnu) then error l.pos "stmt.case-range" "case ranges are a GNU extension"
     let a ← constInt (hooks ()) lo "case label"
     let b ← constInt (hooks ()) hi "case label"
     if a > b then
@@ -1172,6 +1175,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .pragma l text =>
     pragma l text
     return .null
+  | .withPragma l text s =>
+    -- The pragma applies to the statement; it is diagnosed like any other.
+    pragma l text
+    stmt s
 
 /-- Record a `case` range in the innermost `switch`, converted to its
 promoted type; returns the converted low value. -/
@@ -1217,7 +1224,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
       if s.storage.isSome && s.storage != some .register then
         error l.pos "decl.kr-storage" "storage class specified for parameter"
       for idecl in inits do
-        let .mk il decl _ _ init := idecl
+        let .mk il _ decl _ _ init := idecl
         if init.isSome then error il.pos "decl.kr-init" "parameter is initialized"
         let dd ← declarator H s.type decl .decl
         let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
@@ -1254,6 +1261,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let a ← processAttrs H .decl #[] (s.attrs.merge d.attrs)
   let idx ← declareFunction name pos ft s a none true
   let body ← withScope .block do
+    let (ords, tags) := d.paramScope
+    for (n, b) in ords do bindOrdinary n b
+    for (n, b) in tags do bindTag n b
     modify fun st => { st with fn := some { name, ret := ft.ret, variadic := ft.variadic, blocks := #[#[]] } }
     let r ← tryCatch (functionBody name ft d f) fun e => do
       modify fun st => { st with fn := none }
@@ -1400,20 +1410,8 @@ partial def skippedInits (j : Jumps) (src dst : List (Nat × Nat)) : Array Strin
   return out
 
 /-- `#pragma` inside or outside functions. -/
-partial def pragma (l : Syntax.Loc) (text : String) : ElabM Unit := do
-  let words := ((LeanCFrontend.Str.trim text).map fun c => if c == '(' then ' ' else c).splitOn " "
-    |>.filter (· != "")
-  match words with
-  | "pack" :: _ => error l.pos "unsupported.pragma-pack" "#pragma pack is not supported"
-  | "weak" :: _ => error l.pos "unsupported.pragma" "#pragma weak is not supported"
-  | "redefine_extname" :: _ => error l.pos "unsupported.pragma" "#pragma redefine_extname is not supported"
-  | "GCC" :: "visibility" :: _ => error l.pos "unsupported.pragma" "#pragma GCC visibility is not supported"
-  | "GCC" :: w :: _ =>
-    if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
-        "pop_options", "optimize"].contains w then pure ()
-    else warn l.pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
-  | "STDC" :: _ => pure ()
-  | _ => warn l.pos "pragma.ignored" s!"#pragma {LeanCFrontend.Str.trim text} ignored"
+partial def pragma (l : Syntax.Loc) (text : String) : ElabM Unit :=
+  elabPragma l.pos text
 
 end
 

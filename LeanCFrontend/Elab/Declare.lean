@@ -289,8 +289,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
 constants, so that it declares something without declarators. -/
 def declaresTag (specs : Array DeclSpec) : Bool :=
   specs.any fun
-    | .type (.struct _ (.mk _ _ (some _) _)) => true
-    | .type (.struct _ (.mk _ _ none (some _))) => true
+    | .type (.struct _ (.mk _ _ (some _) _ _)) => true
+    | .type (.struct _ (.mk _ _ none (some _) _)) => true
     | .type (.enum _ _) => true
     | _ => false
 
