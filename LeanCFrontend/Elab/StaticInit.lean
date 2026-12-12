@@ -239,15 +239,24 @@ def arrayElem (t : QualType) : Option (QualType × Nat) :=
   | .array e (.fixed n) => some (e, n)
   | _ => none
 
+/-- Folding static initialisers: errors, and the positions of the
+constant expressions whose signed arithmetic overflowed (folded modulo
+2^width, as GCC does; the caller warns). -/
+abbrev StaticM := StateT (Array SrcPos) (Except (SrcPos × String))
+
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object
 with static storage. -/
-def staticScalar (s : State) (t : QualType) (e : AExpr) : Except (SrcPos × String) AExpr := do
+def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
   let ty := t.unqual
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc
   if t.ty.isArithmetic then
     match (evalArith s e).run false with
-    | .ok (.int v, _) => return mk (.intConst v)
-    | .ok (.flt _ bits, _) => return mk (.floatConst bits)
+    | .ok (.int v, ovf) =>
+      if ovf then modify (·.push e.loc)
+      return mk (.intConst v)
+    | .ok (.flt _ bits, ovf) =>
+      if ovf then modify (·.push e.loc)
+      return mk (.floatConst bits)
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of
       -- pointer width, as GCC accepts.
@@ -265,7 +274,7 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : Except (SrcPos × Stri
 
 /-- Convert a resolved initialiser of an object of type `t` with static
 storage to the typed form, folding every scalar. -/
-partial def toStatic (s : State) (t : QualType) : ITree → Except (SrcPos × String) StaticInit
+partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .none => return .zero
   | .expr e =>
     match t.ty with
