@@ -42,6 +42,15 @@
   `lean-x86-float`'s conversion is available.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
+- Milestone 12 (in part): the second target, `--target=aarch64-linux`
+  (`Target.aarch64_linux`: AAPCS64, LP64, glibc; plain `char` and
+  `wchar_t` unsigned, `long double` binary128, the 32-byte AAPCS64
+  `va_list` structure, AAPCS64 bit-field alignment rules), preprocessed
+  with a cross compiler (`--cc=aarch64-linux-gnu-gcc`). Its predefined
+  macros, headers, layouts, enums and static data are cross-checked
+  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI).
+  Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
+  Testing 13), once `--emit=c` is available.
 
 ## Waiting on
 
@@ -56,6 +65,14 @@
 
 ## Notes for consumers
 
+- The program's `target` may now be `aarch64-linux`. A core that targets
+  x86-64 only must refuse such a program (`docs/INTERFACE.md`).
+- `CType` has a new constructor, `int128 unsigned`, for GCC's `__int128`
+  and `unsigned __int128`/`__uint128_t` in declarations (size 16, aligned
+  to 16 on both targets). Like `long double`, no expression ever has a
+  value of this type, so a core only needs its size and alignment.
+- The layout of a zero-width bit-field with an explicit alignment changed
+  (it now moves the next member to that alignment, as GCC does).
 - The elaborated AST covers types, composites, enums, globals, functions
   with their bodies, and static data (`docs/AST.md`). It is not yet
   stable. `docs/INTERFACE.md` states who supplies what across
