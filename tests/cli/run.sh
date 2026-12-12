@@ -59,6 +59,9 @@ expect elab-error 1 "[decl.array-size-negative]" - -- bad.c
 # for the forward jumps into the object's scope.
 cp "$ROOT/tests/cli/jumps.c" jumps.c
 cp "$ROOT/tests/cli/overflow.c" overflow.c
+# The C17 defect resolutions apply in C11 too (docs/DIALECTS.md).
+expect c17-defects-in-c11 0 "" "function g: int (void)" -- -std=c11 "$ROOT/tests/elab/ok/c17-defects.c"
+expect c23-true-note 1 "note: 'true' is a keyword in C23" - -- -std=c17 "$ROOT/tests/elab/fail/c23-true-c17.c"
 expect overflow-init 0 "overflow.c:3:20: warning: integer overflow in constant expression [const.overflow]" "int4 2147483648" -- --emit=summary overflow.c
 expect overflow-shift 0 "overflow.c:4:12: warning: integer overflow" - -- overflow.c
 expect overflow-case 0 "overflow.c:5:36: warning: integer overflow" - -- overflow.c

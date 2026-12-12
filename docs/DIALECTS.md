@@ -1,0 +1,120 @@
+# Dialects
+
+`-std=c11|c17|c23` selects an ISO dialect. `-std=gnu11|gnu17|gnu23` selects
+the same dialect plus the GNU extensions. The default is `gnu17`.
+
+| Option | `__STDC_VERSION__` | GNU extensions |
+|---|---|---|
+| `-std=c11` | `201112L` | no |
+| `-std=c17` | `201710L` | no |
+| `-std=c23` | `202311L` | no |
+| `-std=gnu11` | `201112L` | yes |
+| `-std=gnu17` | `201710L` | yes |
+| `-std=gnu23` | `202311L` | yes |
+
+In the ISO dialects, a GNU extension is an error, except:
+- after `__extension__`;
+- in a system header (a file that the preprocessor's line markers flag
+  with 3).
+
+GCC's `-pedantic-errors` behaves the same way. The tests in `tests/elab`
+check every such rejection against GCC.
+
+## C17: defect resolutions
+
+C17 is C11 with its defect reports resolved. As in GCC, the resolutions
+apply in every dialect, C11 included: they correct C11 rather than change
+it. The resolutions that change what a frontend accepts or computes are
+listed below. Each is tested in `tests/elab/ok/c17-defects.c`, which
+elaborates in `-std=c17` (the elaborator tests) and in `-std=c11` (a CLI
+test).
+
+| Defect report | Rule | Behaviour |
+|---|---|---|
+| DR 481 | The controlling expression of `_Generic` undergoes lvalue conversion, array-to-pointer and function-to-pointer conversion (C17 6.5.1.1p2) | `_Generic(ci, int: 1)` matches `int` for a `const int ci`. An array matches its element pointer type, and a function matches its pointer type |
+| DR 423 | A cast, and a call's result, have the unqualified type (C17 6.5.4p5, 6.5.2.2p5) | `_Generic((const int)0, int: 1)` matches `int`. A function declared as returning `const int` has type `int (void)` |
+| DR 466 | The body of a `for` statement is a block nested inside the scope of the clause-1 declaration (C17 6.8.5p5) | `for (int i = 0; ...) { int i = 5; }` declares a new `i` |
+
+The other resolutions in C17 affect only:
+- the library;
+- the floating-point environment;
+- `<complex.h>`, which is not supported (PLAN.md, Accepted language);
+- wording, with no change in behaviour.
+
+DR 476, on what counts as a volatile access, concerns code generation. In
+the elaborated AST, every read of an lvalue is an explicit lvalue
+conversion and every write is an assignment node, and both carry the
+qualified type (`docs/AST.md`). A backend can therefore honour it.
+
+## C23: the subset
+
+Each feature below is accepted in `-std=c23`/`gnu23`. In earlier dialects
+it is rejected with a diagnostic. Before C23, the C23 keywords (`bool`,
+`true`, `false`, `alignas`, `alignof`, `static_assert`, `thread_local`,
+`typeof`, `typeof_unqual`, `constexpr` and `nullptr`) are ordinary
+identifiers. A syntax error at one of them, or the use of an undeclared
+`true`, `false` or `nullptr`, carries a note saying that it is a C23
+keyword.
+
+The acceptance tests are `tests/elab/ok/c23.c` and
+`tests/elab/ok/constexpr.c`. The rejection tests are
+`tests/elab/fail/c23-*-c17.c` and `tests/elab/fail/constexpr-*.c`.
+
+| Feature | Notes |
+|---|---|
+| `bool`, `true`, `false`, `alignas`, `alignof`, `static_assert`, `thread_local` as keywords | `thread_local` objects are milestone 9 |
+| `static_assert` without a message | |
+| `nullptr` and `nullptr_t` (`typeof(nullptr)`, and `<stddef.h>` with GCC 13 or later) | |
+| `[[deprecated]]`, `[[fallthrough]]`, `[[maybe_unused]]`, `[[nodiscard]]`, `[[noreturn]]`, `[[unsequenced]]`, `[[reproducible]]`, and `[[gnu::...]]` | `gnu::` attributes go through the GNU attribute handling |
+| `typeof`, `typeof_unqual` | `typeof` is also a GNU keyword |
+| binary constants, digit separators, `u8` character constants | binary constants are also GNU |
+| `= {}` | also GNU |
+| unnamed parameters in function definitions | |
+| `constexpr` objects | see below |
+| enumerations with a fixed underlying type, and enumerator values outside `int` | see `docs/AST.md`, *Enums* |
+| `#embed` | needs the built-in preprocessor (milestone 11) |
+
+### `constexpr` (C23 6.7.1)
+
+A `constexpr` object behaves as follows:
+- It is `const`. At file scope it has internal linkage.
+- At block scope it is automatic, unless it is also `static`, in which case
+  it is lifted like any block-scope static object.
+- It may be combined only with `static` or `register`. `extern`, `typedef`
+  and `_Thread_local` are errors (`decl.constexpr-storage`). So is C23
+  `auto`, because type inference is not supported.
+
+Its declaration must meet these constraints:
+- It has an initialiser (`decl.constexpr-uninitialized`), whose every
+  element is a constant expression (`decl.constexpr-not-constant`).
+- The conversion to each member's type preserves each scalar's value
+  exactly (`decl.constexpr-value`). That rules out
+  `constexpr unsigned u = -1;`, `constexpr float f = 0.1;` and
+  `constexpr bool b = 2;`.
+- An integer member's initialiser is an integer constant expression, not
+  a floating value.
+- A pointer member's initialiser is a null pointer constant.
+- No part of the object is `volatile` or `restrict` qualified
+  (`decl.constexpr-qualifier`).
+- The declaration is *underspecified* (6.7.1p12): it defines no structure,
+  union or enumeration (`decl.constexpr-tag-definition`). It may not
+  redeclare an identifier already declared in the same scope
+  (`decl.constexpr-redeclared`).
+
+A `constexpr` object and the members of one are *named constants* (6.6p7).
+They may appear in integer and arithmetic constant expressions, in array
+sizes, `case` labels, bit-field widths, enumerator values and static
+initialisers. Array elements of a `constexpr` array are not named
+constants. Elsewhere, a use of the object is an ordinary read of a `const`
+object, which a backend may fold.
+
+One deliberate difference from GCC 15: `constexpr unsigned char c = 256;`
+is an error here, while GCC only warns ("changes value"). The value is not
+representable, so C23 6.7.1p5 requires a diagnostic. An error is the
+consistent choice, because GCC itself rejects `constexpr unsigned u = -1;`.
+
+## GNU extensions
+
+The GNU dialects accept the extensions that glibc's headers and common code
+use. Each is listed, with its semantics, in `docs/AST.md`. PLAN.md, *GNU
+extensions*, lists the ones that are deliberately rejected.

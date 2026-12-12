@@ -171,6 +171,13 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
         modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units } }
         let t : QualType := .ofType (.array (.mk (.int .char) { const := true } none) (.fixed units.size))
         return mkE (.stringLit sym) t .lvalue pos
+    if ["true", "false", "nullptr"].contains n && !(← isC23) then
+      let before := if n == "nullptr" then "use NULL from <stddef.h>" else "<stdbool.h> defines it as a macro"
+      let msg := s!"'{n}' is a keyword in C23 (-std=c23); before C23, {before}"
+      let note : DiagNote := { range := rangeAt pos, message := msg }
+      let d := Diagnostic.error "expr.undeclared" s!"'{n}' undeclared" (rangeAt pos)
+      report { d with notes := [note] }
+      throw ()
     fail pos "expr.undeclared" s!"'{n}' undeclared"
 
 partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericAssoc) :

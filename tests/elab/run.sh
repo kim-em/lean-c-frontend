@@ -22,6 +22,8 @@ oldc23() { case $1 in c23|gnu23) [ "$gccmajor" -lt 13 ] ;; *) false ;; esac; }
 for f in "$DIR"/ok/*.c; do
   [ -e "$f" ] || continue
   std=$(head -1 "$f" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
+  # The frontend preprocesses with GCC too, so an old GCC skips the test.
+  if oldc23 "$std"; then skipped=$((skipped+1)); continue; fi
   if ! out=$("$BIN" -std="$std" --emit=summary "$f" 2>&1 >/dev/null) || [ -n "$out" ]; then
     echo "FAIL $(basename "$f") [-std=$std]:"; echo "$out" | head -10; fail=1; continue
   fi
@@ -30,8 +32,7 @@ for f in "$DIR"/ok/*.c; do
   if ! diff -u "${f%.c}.summary" <("$BIN" -std="$std" --emit=summary "$f" | tail -n +2) > "$DIR/.diff"; then
     echo "FAIL $(basename "$f"): summary differs from $(basename "${f%.c}").summary:"; head -30 "$DIR/.diff"; fail=1; continue
   fi
-  if oldc23 "$std"; then skipped=$((skipped+1))
-  elif ! "$GCC" -std="$(gccstd "$std")" -pedantic-errors -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
+  if ! "$GCC" -std="$(gccstd "$std")" -pedantic-errors -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
     echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue
   fi
   pass=$((pass+1))
@@ -53,5 +54,5 @@ for f in "$DIR"/fail/*.c; do
   pass=$((pass+1))
 done
 rm -f "$DIR/.gccerr" "$DIR/.diff"
-echo "$pass elaborator tests passed$( [ $skipped -gt 0 ] && echo " (GCC $gccmajor: the GCC check of $skipped C23 ok tests skipped)")"
+echo "$pass elaborator tests passed$( [ $skipped -gt 0 ] && echo " (GCC $gccmajor: $skipped C23 ok tests skipped)")"
 exit $fail
