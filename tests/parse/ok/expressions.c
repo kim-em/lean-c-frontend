@@ -1,0 +1,36 @@
+int g;
+int arr[10];
+struct P { int x, y; struct P *next; } pt, *pp;
+int f(int, int);
+int (*fp)(int, int);
+int exprs(int a, int b, unsigned u) {
+  int r = a + b * 3 - (a - b) / 2 % 7;
+  r += a << 2 >> 1;
+  r -= a < b && b > a || a <= b && !(a >= b);
+  r *= a == b ? a != b : (a & b) | (a ^ b);
+  r /= ~a + -b + +a;
+  r %= 3; r <<= 1; r >>= 1; r &= 0xff; r ^= 0x0F; r |= 1;
+  r = (a, b, a + b);
+  r = a ? b ? 1 : 2 : 3;
+  r = arr[a] + arr[b + 1] + pt.x + pp->y + pp->next->next->x;
+  r = f(a, b) + fp(b, a) + (*fp)(a, b);
+  r = ++a + b++ - --a - b--;
+  r = sizeof(int) + sizeof r + sizeof(struct P) + sizeof arr / sizeof arr[0];
+  r = _Alignof(double) + __alignof__(long) + __alignof__ r;
+  r = (int)u + (int)(unsigned char)u;
+  r = *&g + *(arr + 1) + (&pt)->x;
+  r = ((struct P){1, 2, 0}).x + ((int[]){1, 2, 3})[1];
+  r = _Generic(a, int: 1, long: 2, default: 3);
+  r = _Generic(&a, const int *: 1, int *: 2);
+  r = __builtin_offsetof(struct P, y) + __builtin_offsetof(struct P, next);
+  r = __builtin_types_compatible_p(int, long);
+  r = ({ int t = a; t * 2; });
+  r = __extension__ (a + b);
+  r = 'a' + L'b' + u'c' + U'd' + '\n' + '\x41' + '\101' + '\0';
+  const char *s = "abc" "def" "\t\"quoted\"\\";
+  const int *w = (const int *)L"wide" L"er";
+  r = 1 + 1u + 1l + 1ul + 1ll + 1ull + 017 + 0x1F + 0XABCDEFul;
+  double d = 1.0 + 2.5e3 + .5 + 5. + 1e-3 + 0x1p4 + 0x1.8p-1 + 1.0f + 0x.8p1;
+  r = (a > b) ? a : b;
+  return r + (int)d + (s != 0) + (w != 0);
+}
