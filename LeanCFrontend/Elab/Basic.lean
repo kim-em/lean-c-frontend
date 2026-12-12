@@ -54,6 +54,40 @@ structure Scope where
   tags : Std.HashMap String TagBinding := {}
   deriving Inhabited
 
+/-- The `switch` statement being elaborated. -/
+structure SwitchCtx where
+  /-- The promoted type of the controlling expression. -/
+  kind : IntKind
+  /-- The case ranges seen so far, inclusive. -/
+  cases : Array (Int × Int × SrcPos) := #[]
+  hasDefault : Bool := false
+  deriving Inhabited
+
+/-- The function definition whose body is being elaborated. -/
+structure FnCtx where
+  name : String
+  ret : QualType
+  variadic : Bool
+  /-- The unique name of the last named parameter, for `va_start`. -/
+  lastParam : Option String := none
+  /-- Every automatic object of the function other than its parameters. -/
+  locals : Array LocalVar := #[]
+  /-- Unique names already given to the function's objects. -/
+  usedNames : Std.HashSet String := {}
+  /-- Objects declared `register`, whose address may not be taken. -/
+  registers : Std.HashSet String := {}
+  /-- Labels defined so far. -/
+  labels : Std.HashMap String SrcPos := {}
+  /-- `goto` targets, checked at the end of the body. -/
+  gotos : Array (String × SrcPos) := #[]
+  /-- For each enclosing block, innermost last, the objects whose lifetime
+  it bounds. -/
+  blocks : Array (Array String) := #[]
+  loopDepth : Nat := 0
+  breakDepth : Nat := 0
+  switches : Array SwitchCtx := #[]
+  deriving Inhabited
+
 structure State where
   target : Target
   dialect : Dialect
@@ -80,6 +114,8 @@ structure State where
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
+  /-- The function definition being elaborated, if any. -/
+  fn : Option FnCtx := none
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -190,6 +226,29 @@ def freshName (base : String) : ElabM String := do
   let s ← get
   set { s with fresh := s.fresh + 1 }
   return s!"{base}.{s.fresh}"
+
+/-! ## Function context -/
+
+def getFn : ElabM (Option FnCtx) := return (← get).fn
+
+def modifyFn (f : FnCtx → FnCtx) : ElabM Unit :=
+  modify fun s => { s with fn := s.fn.map f }
+
+/-- A unique name, within the current function, for an object declared as
+`base`: `base` itself if unused, else `base.N`. -/
+def uniqueLocal (base : String) : ElabM String := do
+  let some c ← getFn | freshName base
+  let mut n := if base.isEmpty then "__obj" else base
+  if c.usedNames.contains n then n ← freshName n
+  modifyFn fun c => { c with usedNames := c.usedNames.insert n }
+  return n
+
+/-- Record a new automatic object of the current function in the innermost
+block. -/
+def addLocal (v : LocalVar) : ElabM Unit := modifyFn fun c =>
+  { c with locals := c.locals.push v,
+           blocks := if c.blocks.isEmpty then c.blocks
+                     else c.blocks.modify (c.blocks.size - 1) (·.push v.name) }
 
 /-! ## Tables -/
 
