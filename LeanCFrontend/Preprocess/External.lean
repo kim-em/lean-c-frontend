@@ -290,8 +290,8 @@ architecture and OS. -/
 def abiMacroNames (t : Target) : List String :=
   [s!"__{t.arch}__", "__linux__", "__LP64__", "_LP64", "__ILP32__", "_ILP32", "__CHAR_BIT__",
    "__CHAR_UNSIGNED__", "__SIZEOF_SHORT__", "__SIZEOF_INT__", "__SIZEOF_LONG__",
-   "__SIZEOF_LONG_LONG__", "__SIZEOF_POINTER__", "__SIZEOF_FLOAT__", "__SIZEOF_DOUBLE__",
-   "__SIZEOF_LONG_DOUBLE__", "__SIZEOF_SIZE_T__", "__SIZEOF_PTRDIFF_T__", "__SIZEOF_WCHAR_T__",
+   "__SIZEOF_LONG_LONG__", "__SIZEOF_INT128__", "__SIZEOF_POINTER__", "__SIZEOF_FLOAT__",
+   "__SIZEOF_DOUBLE__", "__SIZEOF_LONG_DOUBLE__", "__SIZEOF_SIZE_T__", "__SIZEOF_PTRDIFF_T__", "__SIZEOF_WCHAR_T__",
    "__SIZEOF_WINT_T__", "__SIZE_TYPE__", "__PTRDIFF_TYPE__", "__WCHAR_TYPE__", "__BYTE_ORDER__",
    -- The format of `long double`, not just its size: x87 extended precision
    -- (64-bit significand) on x86-64, so `-mlong-double-128` is rejected, and

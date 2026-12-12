@@ -12,8 +12,9 @@ The type of an integer constant (C11 6.4.4.1p5) is the first type of its
 candidate list in which its value is representable. The candidate lists
 depend on the suffix and on whether the constant is decimal. When no
 candidate fits, a decimal constant without `u` that fits `unsigned long
-long` takes that type with a warning (as GCC does); otherwise the constant
-is too large, an error.
+long` takes the type `__int128` with a warning (as GCC does, C11
+6.4.4.1p6); otherwise the constant is too large, an error (GCC has no
+larger integer constants).
 -/
 
 namespace LeanCFrontend.Elab
@@ -34,7 +35,9 @@ def intCandidates (lit : IntLit) : List IntKind :=
 /-- The type of an integer constant: `ok k`, or the reason it has none. -/
 inductive IntConstType where
   | ok (k : IntKind)
-  /-- A decimal constant that fits only `unsigned long long`. -/
+  /-- A decimal constant without `u` that fits no candidate but fits
+  `unsigned long long`. It has type `__int128` (as in GCC), with GCC's
+  warning that it is so large that it is unsigned. -/
   | decimalUnsigned
   | tooLarge
   deriving Repr, BEq

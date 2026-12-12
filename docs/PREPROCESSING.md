@@ -122,7 +122,7 @@ frontend refuses to run unless:
 - the host's own predefined macros (the second probe, without `-undef`)
   agree with the target on the ABI: `__x86_64__` (or `__aarch64__`), `__linux__`, `__LP64__`,
   `_LP64`, `__ILP32__`, `_ILP32`, `__CHAR_BIT__`, `__CHAR_UNSIGNED__`, the
-  `__SIZEOF_*__` macros of the scalar types, `size_t`, `ptrdiff_t`,
+  `__SIZEOF_*__` macros of the scalar types (with `__int128`), `size_t`, `ptrdiff_t`,
   `wchar_t` and `wint_t`, `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`,
   `__WCHAR_TYPE__`, `__BYTE_ORDER__` and `__LDBL_MANT_DIG__` (64: the x87
   extended format of `long double` on x86-64, not only its size; 113,
@@ -286,8 +286,8 @@ it is taken from the host compiler. Groups:
   `__ARM_FP` and `__ARM_NEON`, with the same OS macros), `_LP64`/`__LP64__`, `__CHAR_UNSIGNED__` when plain `char` is
   unsigned, `__CHAR_BIT__`, `__BIGGEST_ALIGNMENT__`, byte order, and
   `__USER_LABEL_PREFIX__`/`__REGISTER_PREFIX__` (empty).
-- **Types.** `__SIZEOF_*__`, the `__*_MAX__`, `__*_MIN__` and `__*_WIDTH__`
-  limits, the `__*_TYPE__` macros for `size_t`, `ptrdiff_t`, `wchar_t`,
+- **Types.** `__SIZEOF_*__` (including `__SIZEOF_INT128__`, 16 on both
+  targets), the `__*_MAX__`, `__*_MIN__` and `__*_WIDTH__` limits, the `__*_TYPE__` macros for `size_t`, `ptrdiff_t`, `wchar_t`,
   `wint_t`, `intmax_t`, `char16_t`, `char32_t`, `sig_atomic_t`,
   `intptr_t`, and the exact-width, least-width and fast types, and the
   `__INTn_C`/`__UINTn_C`/`__INTMAX_C`/`__UINTMAX_C` constant macros. These
@@ -307,8 +307,7 @@ it is taken from the host compiler. Groups:
   sizes (`Target.syncCasSizes`: on AArch64 also 16, which is not
   lock-free).
 
-Deliberately *not* defined: `__SIZEOF_INT128__` (`__int128` is accepted
-in declarations only, so headers must not take their `__int128` paths), the
+Deliberately *not* defined: the
 `_FloatN` macros (`__FLT32_*__`, `__FLT64X_*__`, `__FLT128_*__` and so on),
 decimal floating point (`__DEC*`), `__SIZEOF_FLOAT80__`,
 `__SIZEOF_FLOAT128__`, CPU features beyond the x86-64 or Armv8-A baseline
@@ -339,7 +338,7 @@ dialect it preprocesses every standard header followed by an expansion of
 every macro they define, and lists each reserved name that the host
 compiler predefines whose removal (or, if the frontend does not define it,
 addition) changes the text, except for deliberate omissions it lists with
-their reasons (`__SIZEOF_INT128__`, the `_FloatN` macros, the code
+their reasons (the `_FloatN` macros, the code
 generation macros and so on). The committed list is the union over GCC 11,
 13 and 15 and Clang 15. A mutation self-check removes
 `-D__FLT_RADIX__=2` from the printed command and makes sure that the

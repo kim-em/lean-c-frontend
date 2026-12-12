@@ -62,8 +62,10 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     match intConstType (← target) lit with
     | .ok k => return intConstE lit.value k l.pos
     | .decimalUnsigned =>
+      -- GCC gives it `__int128` (C11 6.4.4.1p6: an extended integer type,
+      -- signed as every candidate is), with this warning.
       warn l.pos "const.decimal-unsigned" "integer constant is so large that it is unsigned"
-      return intConstE lit.value .ullong l.pos
+      return intConstE lit.value .int128 l.pos
     | .tooLarge => fail l.pos "const.too-large" "integer constant is too large for its type"
   | .float l lit => floatConstant l.pos lit
   | .char l lit =>
@@ -894,10 +896,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
           if c.tag.isNone && c.complete then
             if al > c.align then setComposite id { c with align := al }
             pure true
-          else pure false
-        | _ => pure false
+          else pure (c.complete && al == c.align)
+        | t =>
+          -- An alignment equal to the type's own changes nothing (the
+          -- kernel's `typedef __int128 __s128 __attribute__((aligned(16)))`
+          -- in `<linux/types.h>`).
+          pure (((← layoutOf? t).map (·.align)) == some al)
       if !ok then
-        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is supported only for an anonymous structure or union"
+        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is supported only for an anonymous structure or union, or with the type's own alignment"
     if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
@@ -1252,8 +1258,6 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     error pos "decl.incomplete-return" "return type is an incomplete type"
   if ft.ret.ty.isLongDouble then
     error pos "unsupported.long-double" "functions returning long double are not supported"
-  if ft.ret.ty.isInt128 then
-    error pos "unsupported.int128" "functions returning __int128 are not supported"
   if let some ps := d.params then
     for p in ps do
       if p.name.isNone then

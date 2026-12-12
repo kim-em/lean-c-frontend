@@ -60,7 +60,7 @@ def keywordTable (d : Dialect) : HashMap String Keyword := Id.run do
     ("__builtin_offsetof", .builtinOffsetof), ("__builtin_va_list", .builtinVaList),
     ("__builtin_types_compatible_p", .builtinTypesCompatibleP),
     ("__real__", .real), ("__real", .real), ("__imag__", .imag), ("__imag", .imag),
-    ("__int128", .int128), ("__int128_t", .int128), ("__uint128_t", .uint128T),
+    ("__int128", .int128), ("__int128_t", .int128T), ("__uint128_t", .uint128T),
     ("__auto_type", .autoType), ("__label__", .label),
     ("_BitInt", .bitInt), ("_Decimal32", .decimalFloat), ("_Decimal64", .decimalFloat),
     ("_Decimal128", .decimalFloat)]

@@ -25,13 +25,18 @@ import tempfile
 
 GENERIC_TYPES = ["_Bool", "char", "signed char", "unsigned char", "short", "unsigned short",
                  "int", "unsigned int", "long", "unsigned long", "long long",
-                 "unsigned long long"]
+                 "unsigned long long", "__int128", "unsigned __int128"]
 
 
 def c_int(v):
-    if v < 0:
+    if -2 ** 63 <= v < 0:
         return "(-%dLL - 1)" % (-v - 1)
-    return "%dULL" % v
+    if 0 <= v < 2 ** 64:
+        return "%dULL" % v
+    # A 128-bit value: there are no 128-bit integer constants.
+    u = v % 2 ** 128
+    e = "(((unsigned __int128)%dULL << 64) | %dULL)" % (u >> 64, u % 2 ** 64)
+    return "((__int128)%s)" % e if v < 0 else e
 
 
 def generic_name(expr):

@@ -75,6 +75,111 @@ def wrapping : List TestCase :=
    checkEq "common long uint" (commonIntKind t .long .uint) .long,
    checkEq "common llong ulong" (commonIntKind t .llong .ulong) .ullong]
 
+/-! ## `__int128` -/
+
+/-- Elaborate `src` (already preprocessed) for target `tg`: the static data
+of each defined object, by name, and the diagnostics' identifiers. -/
+def elabData (src : String) (tg : Target := t) : List (String × Array Ast.DataItem) × List String :=
+  let opts : Options := { target := tg }
+  let (tu, pds) := Syntax.parseText opts.dialect "unit.c" src
+  let (p, ds) := elaborate opts {} tu
+  (p.globals.toList.filterMap fun g => g.init.map fun i => (g.name, i.flat),
+   (pds ++ ds).toList.map (·.id))
+
+/-- The compatible types of the enumerations defined in `src`. -/
+def enumKinds (src : String) : List IntKind :=
+  let opts : Options := { target := t }
+  let (tu, _) := Syntax.parseText opts.dialect "unit.c" src
+  ((elaborate opts {} tu).1.enums.toList.map (·.compatible))
+
+/-- The flat data of object `n`. -/
+def dataOf (src : String) (n : String) (tg : Target := t) : Option (Array Ast.DataItem) :=
+  ((elabData src tg).1.lookup n)
+
+def i128 : List TestCase :=
+  let u := 2 ^ 128
+  [checkEq "int128 width" (t.intWidth .int128) 128,
+   checkEq "int128 layout" (t.intLayout .int128) ⟨16, 16⟩,
+   checkEq "uint128 layout on aarch64" (Target.aarch64_linux.intLayout .uint128) ⟨16, 16⟩,
+   checkEq "int128 max" (t.intMax .int128) (2 ^ 127 - 1),
+   checkEq "int128 min" (t.intMin .int128) (-(2 ^ 127 : Nat)),
+   checkEq "uint128 max" (t.intMax .uint128) (u - 1),
+   check "int128 signed, uint128 unsigned" (t.isSigned .int128 && !t.isSigned .uint128),
+   check "rank above long long" (IntKind.llong.rank < IntKind.int128.rank &&
+     IntKind.int128.rank == IntKind.uint128.rank),
+   checkEq "int128 does not promote" (promoteKind t .int128) .int128,
+   checkEq "common int128 ullong" (commonIntKind t .int128 .ullong) .int128,
+   checkEq "common ulong int128" (commonIntKind t .ulong .int128) .int128,
+   checkEq "common uint128 int128" (commonIntKind t .int128 .uint128) .uint128,
+   checkEq "common uint128 llong" (commonIntKind t .llong .uint128) .uint128,
+   checkEq "toUnsigned int128" IntKind.int128.toUnsigned .uint128,
+   checkEq "wrap 2^127 to int128" (wrapTo t .int128 (2 ^ 127)) (-(2 ^ 127 : Nat)),
+   checkEq "wrap -1 to uint128" (wrapTo t .uint128 (-1)) (u - 1),
+   checkEq "wrap 2^128 to uint128" (wrapTo t .uint128 u) 0,
+   checkEq "wrap 2^64 to ullong" (wrapTo t .ullong (2 ^ 64 + 5)) 5,
+   check "2^64 fits int128" (fitsIn t .int128 (2 ^ 64)),
+   check "2^127 does not fit int128" (!fitsIn t .int128 (2 ^ 127)),
+   check "-2^127 fits int128" (fitsIn t .int128 (-(2 ^ 127 : Nat))),
+   checkEq "signed 128-bit overflow folds and is reported"
+     ((normArith (.signed 128) (2 ^ 127)).run false).toOption (some (-(2 ^ 127 : Nat), true)),
+   checkEq "unsigned 128-bit wraps silently"
+     ((normArith (.unsigned 128) (-1)).run false).toOption (some (u - 1, false)),
+   checkEq "decimal 2^63 is decimalUnsigned (typed __int128)"
+     (intConstType t (lit (2 ^ 63))) .decimalUnsigned,
+   checkEq "2^64 has no type" (intConstType t (lit (2 ^ 64))) .tooLarge,
+   -- Folded static data at the boundaries.
+   checkEq "u128 max" (dataOf "unsigned __int128 x = ~(unsigned __int128)0;" "x")
+     (some #[.int 16 (u - 1)]),
+   checkEq "i128 min" (dataOf "__int128 x = -(__int128)(~(unsigned __int128)0 >> 1) - 1;" "x")
+     (some #[.int 16 (2 ^ 127)]),
+   checkEq "carry into bit 64"
+     (dataOf "unsigned __int128 x = (unsigned __int128)0xffffffffffffffffULL + 1;" "x")
+     (some #[.int 16 (2 ^ 64)]),
+   checkEq "64x64 product" (dataOf
+       "unsigned __int128 x = (unsigned __int128)0xffffffffffffffffULL * 0xffffffffffffffffULL;" "x")
+     (some #[.int 16 ((2 ^ 64 - 1) * (2 ^ 64 - 1))]),
+   checkEq "decimal constant beyond long long is __int128"
+     (dataOf "int x = _Generic(9223372036854775808, __int128: 1, default: 2);" "x")
+     (some #[.int 4 1]),
+   checkEq "-9223372036854775808 is negative"
+     (dataOf "int x = -9223372036854775808 < 0;" "x") (some #[.int 4 1]),
+   checkEq "shift by 127" (dataOf "__int128 x = -((__int128)1 << 100) >> 127;" "x")
+     (some #[.int 16 (u - 1)]),
+   checkEq "truncation to long long"
+     (dataOf "long long x = (long long)((unsigned __int128)1 << 64 | 9);" "x") (some #[.int 8 9]),
+   checkEq "u128 max to float overflows to infinity"
+     (dataOf "float x = ~(unsigned __int128)0;" "x") (some #[.float32 0x7f800000]),
+   checkEq "2^100 to double" (dataOf "double x = (__int128)1 << 100;" "x")
+     (some #[.float64 0x4630000000000000]),
+   checkEq "double to __int128" (dataOf "__int128 x = -0x1p100;" "x")
+     (some #[.int 16 (u - 2 ^ 100)]),
+   checkEq "mode(TI)" (dataOf "typedef int ti __attribute__((mode(TI))); ti x = -2;" "x")
+     (some #[.int 16 (u - 2)]),
+   checkEq "int128 bit-field" (dataOf "struct { __int128 a : 70; } x = { -1 };" "x")
+     (some ((Array.replicate 8 (Ast.DataItem.int 1 255)).push (.int 1 0x3f) ++ #[.zeros 7])),
+   checkEq "128-bit enumerators" (dataOf
+       "enum e { A = (unsigned __int128)1 << 100, B }; enum e x = B; int s = sizeof(enum e);" "x")
+     (some #[.int 16 (2 ^ 100 + 1)]),
+   checkEq "signed overflow warns"
+     ((elabData "__int128 x = (__int128)(~(unsigned __int128)0 >> 1) + 1;").2)
+     ["const.overflow"],
+   checkEq "a shift by 128 is not constant"
+     ((elabData "_Static_assert(((unsigned __int128)1 << 128) == 0, \"\");").2)
+     ["const.not-constant"],
+   checkEq "overflow past __int128 in an enumeration"
+     ((elabData "enum { A = ~(unsigned __int128)0, B };").2.contains "enum.overflow") true,
+   -- GCC 13 and later reject this (GCC 11 accepts it with a warning).
+   checkEq "no type holds -1 and the largest unsigned __int128"
+     ((elabData "enum { A = -1, B = ~(unsigned __int128)0 };").2.contains
+       "enum.value-out-of-range") true,
+   checkEq "128-bit enumeration types" (enumKinds
+       "enum a { A = (__int128)1 << 70 }; enum b { B = -((__int128)1 << 70) };
+        enum c { C = 0xffffffffffffffff, D }; enum d { E = -1, F = 0x7fffffffffffffff + (__int128)1 };")
+     [.uint128, .int128, .uint128, .int128],
+   checkEq "same on aarch64"
+     (dataOf "unsigned __int128 x = ((unsigned __int128)3 << 64) | 2;" "x" Target.aarch64_linux)
+     (some #[.int 16 (3 * 2 ^ 64 + 2)])]
+
 /-- The scoped binding table: shadowing, removal on scope exit, and
 binding at file scope underneath block-scope bindings. -/
 def scopedMaps : List TestCase :=
@@ -99,6 +204,6 @@ def scopedMaps : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
-   ("scoped bindings", scopedMaps)]
+   ("scoped bindings", scopedMaps), ("__int128", i128)]
 
 end LeanCFrontendTests.ElabTests

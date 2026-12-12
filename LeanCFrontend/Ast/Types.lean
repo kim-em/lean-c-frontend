@@ -51,7 +51,8 @@ mutual
 /-- An unqualified type. -/
 inductive CType where
   | void
-  /-- A standard integer type, including `_Bool` and the character types. -/
+  /-- An integer type of a standard kind, including `_Bool`, the character
+  types and GCC's `__int128`. -/
   | int (k : IntKind)
   /-- An enumerated type, by its entry in the enum table. -/
   | enum (id : EnumId)
@@ -63,12 +64,6 @@ inductive CType where
   | composite (id : CompositeId)
   /-- C23 `nullptr_t`. Its only value is `nullptr`. -/
   | nullptr
-  /-- GCC's `__int128` (`unsigned := false`) and `unsigned __int128`
-  (`__uint128_t`). Like `long double`, only declarations may mention it:
-  it has the target's size and alignment, but no value of the type is
-  ever read, written, converted or computed, so it is not an arithmetic
-  type here. -/
-  | int128 (unsigned : Bool)
   deriving Repr, Inhabited, BEq, Hashable
 
 /-- A qualified type. `written` is the typedef name the type was written
@@ -116,7 +111,6 @@ partial def CType.same : CType → CType → Bool
   | .function f, .function g => FunType.same f g
   | .composite a, .composite b => a == b
   | .nullptr, .nullptr => true
-  | .int128 a, .int128 b => a == b
   | _, _ => false
 
 partial def QualType.same (a b : QualType) : Bool :=

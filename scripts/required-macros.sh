@@ -37,7 +37,6 @@ TARGET="${LCF_TARGET:-x86_64-linux}"
 
 # Deliberate omissions: macros that headers test but this frontend does not
 # define, with the reason.
-#  __SIZEOF_INT128__        no __int128 (PLAN.md, Accepted language)
 #  __BITINT_MAXWIDTH__      no _BitInt
 #  __FLT16_* __FLT32_* __FLT64_* __FLT128_* __FLT32X_* __FLT64X_* __BFLT16_*
 #  __SIZEOF_FLOAT80__ __SIZEOF_FLOAT128__ __HAVE_SPECULATION_SAFE_VALUE
@@ -64,7 +63,7 @@ TARGET="${LCF_TARGET:-x86_64-linux}"
 #  _STDC_PREDEF_H           the include guard of glibc's <stdc-predef.h>, which
 #                           the host pre-includes and the frontend does not
 #                           (its macros are predefined instead)
-OMIT='^(_STDC_PREDEF_H|__SIZEOF_INT128__|__BITINT_MAXWIDTH__|__B?FLT(16|32|64|128|32X|64X|128X)_.*|__SIZEOF_FLOAT(80|128)__|__HAVE_SPECULATION_SAFE_VALUE|__DEC.*|__OPTIMIZE(_SIZE)?__|__(PIC|pic|PIE|pie)__|__GCC_ASM_FLAG_OUTPUTS__|__SEG_[FG]S|__SSP(_STRONG|_ALL|_EXPLICIT)?__|__CET__|__SHSTK__|__GCC_HAVE_DWARF2_CFI_ASM|__GCC_(CON|DE)STRUCTIVE_SIZE|__code_model_.*|__k8(__)?|__tune_.*|__clang.*|__llvm__|__apple_build_version__|__STDC_EMBED_.*|__GNUC_(WIDE_)?EXECUTION_CHARSET_NAME|__GCC_ATOMIC_.*|__GCC_HAVE_SYNC_COMPARE_AND_SWAP_.*|__CLANG_ATOMIC_.*)$'
+OMIT='^(_STDC_PREDEF_H|__BITINT_MAXWIDTH__|__B?FLT(16|32|64|128|32X|64X|128X)_.*|__SIZEOF_FLOAT(80|128)__|__HAVE_SPECULATION_SAFE_VALUE|__DEC.*|__OPTIMIZE(_SIZE)?__|__(PIC|pic|PIE|pie)__|__GCC_ASM_FLAG_OUTPUTS__|__SEG_[FG]S|__SSP(_STRONG|_ALL|_EXPLICIT)?__|__CET__|__SHSTK__|__GCC_HAVE_DWARF2_CFI_ASM|__GCC_(CON|DE)STRUCTIVE_SIZE|__code_model_.*|__k8(__)?|__tune_.*|__clang.*|__llvm__|__apple_build_version__|__STDC_EMBED_.*|__GNUC_(WIDE_)?EXECUTION_CHARSET_NAME|__GCC_ATOMIC_.*|__GCC_HAVE_SYNC_COMPARE_AND_SWAP_.*|__CLANG_ATOMIC_.*)$'
 
 HEADERS="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
 limits.h locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h

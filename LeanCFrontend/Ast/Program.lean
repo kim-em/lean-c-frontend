@@ -94,8 +94,8 @@ padding included. -/
 inductive DataItem where
   /-- A run of zero bytes. Consecutive runs are always merged. -/
   | zeros (n : Nat)
-  /-- An integer of `width` bytes (1, 2, 4 or 8), little-endian; `value` is
-  below `2 ^ (8 * width)`. -/
+  /-- An integer of `width` bytes (1, 2, 4, 8, or 16 for `__int128`),
+  little-endian; `value` is below `2 ^ (8 * width)`. -/
   | int (width : Nat) (value : Nat)
   /-- A binary32 bit pattern. -/
   | float32 (bits : Nat)

@@ -432,7 +432,8 @@ def startsDeclSpec (t : TokKind) : P Bool := do
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
     | .restrict | .atomic | .inline | .noreturn | .alignas | .attribute | .typeof
-    | .typeofUnqual | .builtinVaList | .int128 | .uint128T | .bitInt | .decimalFloat | .autoType => true
+    | .typeofUnqual | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat
+    | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
   | _ => return false
@@ -445,7 +446,7 @@ def startsTypeName (t : TokKind) : P Bool := do
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
     | .restrict | .atomic | .alignas | .attribute | .typeof | .typeofUnqual
-    | .builtinVaList | .int128 | .uint128T | .bitInt | .decimalFloat | .autoType => true
+    | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
   | _ => return false
@@ -505,8 +506,8 @@ def startsOnlyDeclaration : TokKind → Bool
     | .typedef | .extern | .static | .threadLocal | .auto | .register | .constexpr
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .inline | .noreturn
-    | .staticAssert | .extension | .builtinVaList | .int128 | .uint128T | .bitInt | .decimalFloat
-    | .autoType => true
+    | .staticAssert | .extension | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt
+    | .decimalFloat | .autoType => true
     | _ => false
   | .pragma _ => true
   | _ => false
@@ -1160,6 +1161,7 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | .imaginary => specs ← base .imaginary; sawType := true
       | .builtinVaList => specs ← base .builtinVaList; sawType := true
       | .int128 => specs ← base .int128; sawType := true
+      | .int128T => specs ← base .int128T; sawType := true
       | .uint128T => specs ← base .uint128T; sawType := true
       | .bitInt => specs ← base .bitInt; sawType := true
       | .decimalFloat => specs ← base .decimalFloat; sawType := true

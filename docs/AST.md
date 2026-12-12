@@ -46,7 +46,7 @@ named by the program's `target`. There are two, selected with `--target=`:
 | `wint_t`, `char16_t`, `char32_t` | `unsigned int`, `unsigned short`, `unsigned int` | the same |
 | `size_t`, `ptrdiff_t`, `intptr_t`, `intmax_t` | `unsigned long`, `long`, `long`, `long` | the same |
 | `long double` | 16 bytes, aligned to 16, x87 extended | 16 bytes, aligned to 16, IEEE binary128 |
-| `__int128` | 16 bytes, aligned to 16 | the same |
+| `__int128`, `unsigned __int128` | 16 bytes, aligned to 16, rank above `long long` | the same |
 | `__builtin_va_list` | `struct __va_list_tag [1]` (24-byte structure) | `struct __va_list` (32 bytes) |
 | bit-field alignment rule (`Layout.LayoutAbi`) | `sysv` | `aapcs64` |
 | lock-free atomic sizes | 1, 2, 4, 8 | 1, 2, 4, 8 (16-byte `__sync` compare-and-swap only) |
@@ -54,8 +54,7 @@ named by the program's `target`. There are two, selected with `--target=`:
 | host compiler (`--cc`) | an `x86_64-*-linux-*` GCC or Clang | an `aarch64-*-linux-*` one, such as `aarch64-linux-gnu-gcc` |
 
 All other scalar sizes are the same on both (below). Values of `long
-double` are rejected on both targets, whatever their format, and so are
-values of `__int128`. The external preprocessor refuses a host compiler
+double` are rejected on both targets, whatever their format. The external preprocessor refuses a host compiler
 whose triple or ABI macros do not match the target
 (`docs/PREPROCESSING.md`).
 
@@ -72,7 +71,7 @@ fully expanded.
 | constructor | meaning |
 |---|---|
 | `void` | `void` |
-| `int k` | a standard integer type of kind `k` |
+| `int k` | an integer type of kind `k` (a standard kind, or GCC's `__int128`) |
 | `enum id` | the enumerated type at entry `id` of the enum table |
 | `float k` | `float`, `double` or `long double` |
 | `pointer q` | pointer to `q` |
@@ -80,10 +79,10 @@ fully expanded.
 | `function f` | a function type |
 | `composite id` | the structure or union at entry `id` of the composite table |
 | `nullptr` | C23 `nullptr_t` |
-| `int128 unsigned` | GCC's `__int128` (`unsigned` false) or `unsigned __int128` / `__uint128_t` (true); declarations only |
 
 The integer kinds are `bool`, `char`, `schar`, `uchar`, `short`, `ushort`,
-`int`, `uint`, `long`, `ulong`, `llong` and `ullong`. A kind's size,
+`int`, `uint`, `long`, `ulong`, `llong`, `ullong`, `int128` and
+`uint128`. A kind's size,
 alignment and signedness come from the target, never from the kind itself.
 Kinds with the same representation are still different types: on x86-64,
 `long` and `long long` are both 64-bit signed but distinct. `char` is
@@ -105,11 +104,34 @@ byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8;
 `float` is 4; `double` is 8; `long double` is 16 (x87 extended precision on
 x86-64, IEEE binary128 on AArch64, aligned to 16 on both); `__int128` is 16,
 aligned to 16. Values of type `long double` are rejected, but declarations
-and `sizeof` of `long double` are accepted. `__int128` is treated the same
-way (`unsupported.int128` for any value): it is not an arithmetic type
-here, and exists so that headers that declare members of that type
-(AArch64's `<signal.h>`, through the kernel's `struct fpsimd_context`) can
-be used.
+and `sizeof` of `long double` are accepted.
+
+**`__int128`.** GCC's `__int128` (also `signed __int128` and the type name
+`__int128_t`) is the kind `int128`, and `unsigned __int128` (the type name
+`__uint128_t`) is `uint128`, on both targets. They are integer types like
+the others, as GCC defines them: 128 bits wide with no padding, two's
+complement, with an integer conversion rank above `long long`. So they take
+part in the integer promotions (they promote to themselves) and the usual
+arithmetic conversions (`long long` with `__int128` gives `__int128`,
+`unsigned long long` with `__int128` gives `__int128`, `__int128` with
+`unsigned __int128` gives `unsigned __int128`), and every operator, `arith`
+and `cmp` node may be at width 128 (`signed 128`, `unsigned 128`). They
+may be bit-field types (any width up to 128), enumeration underlying types,
+`_Generic` associations, `typeof` operands and the result of the integer
+`mode(TI)` attribute. Integer constant expressions are evaluated exactly at
+128 bits. There are no 128-bit integer constants: a constant too large for
+`unsigned long long` is an error (`const.too-large`), as in GCC with
+`-pedantic-errors`. A decimal constant without `u` that fits no type of its
+list but fits `unsigned long long` has type `__int128` (C11 6.4.4.1p6;
+GCC's choice), with GCC's warning `const.decimal-unsigned`. The predefined
+macro `__SIZEOF_INT128__` is 16.
+
+A bit-field narrower than `int` promotes to `int` (`unsigned int` for an
+unsigned one as wide as `int`), whatever its declared type; a wider one has
+its declared type. (GCC gives a wide bit-field a type of exactly its width,
+which `_Generic` does not match with any standard type; for `long : 40`
+just as for `__int128 : 100`. Arithmetic on such values agrees, except that
+GCC's `unsigned __int128 : 64` behaves as `unsigned long`.)
 
 ## The composite table
 
@@ -219,10 +241,14 @@ dialect.
   negative, and `int` otherwise.
 - If some value does not fit `int`, every constant has the enumerated type.
   The compatible type is then the smallest unsigned type of
-  `unsigned int`, `unsigned long` and `unsigned long long` that holds every
-  value, when no value is negative. Otherwise it is the smallest signed type
-  of `int`, `long` and `long long`. (So `enum { A = 1, B = 0x100000000 }`
-  is compatible with `unsigned long`.)
+  `unsigned int`, `unsigned long`, `unsigned long long` and
+  `unsigned __int128` that holds every value, when no value is negative.
+  Otherwise it is the smallest signed type of `int`, `long`, `long long`
+  and `__int128`. (So `enum { A = 1, B = 0x100000000 }` is compatible with
+  `unsigned long`, and `enum { A = (__int128)1 << 70 }` with
+  `unsigned __int128`, as in GCC 13 and later; GCC 11 rejects values
+  beyond 64 bits.) An implicit value that no type holds, or values that no
+  one type holds, are errors (`enum.overflow`, `enum.value-out-of-range`).
 
 **C23 with a fixed underlying type** (`enum E : T`).
 
@@ -400,7 +426,7 @@ resolved to constants or to the selected expression. String literals are
 | `clz w`, `ctz w`, `popcount w` | `__builtin_clz` etc., with `l`/`ll` | unsigned of width `w` | `int` |
 | `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
-| `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers, pointer to integer | `_Bool` |
+| `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
 
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
 pointer to the `va_list` structure: the decayed `__builtin_va_list` array,
@@ -475,7 +501,7 @@ agree:
   address constant, as GCC allows;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
-  bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol
+  bytes, or 16 for `__int128`, little-endian; one item per scalar), `float32 bits`, `float64 bits` and `addr symbol
   offset` (pointer-sized). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
   byte.
@@ -496,10 +522,10 @@ These attributes are honoured:
 - `aligned`, `packed` (on structures and unions), `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
-- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `word`
-  and `pointer` select the integer type of that size with the declared
-  type's signedness: `signed char`, `short`, `int` or `long`, or their
-  unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
+- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `TI`,
+  `word` and `pointer` select the integer type of that size with the
+  declared type's signedness: `signed char`, `short`, `int`, `long` or
+  `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
   Every other mode is rejected.
 
 Attributes that change the ABI, the type system or the program's behaviour
@@ -507,7 +533,10 @@ are rejected with `unsupported.attribute`. This includes `vector_size`,
 `transparent_union`, `ms_abi`, `regparm`, `cleanup` and `constructor`
 (`rejectedAttrs` in `Elab/Types.lean` has the full list). So are `packed` on
 a single member, `packed` on an enum, and `aligned` on a typedef of anything but
-an anonymous structure or union. On such a typedef (glibc's
+an anonymous structure or union, unless it gives the type's own alignment
+(which changes nothing: the kernel's `<linux/types.h>` declares
+`typedef unsigned __int128 __u128 __attribute__((aligned(16)))`). On an
+anonymous structure or union (glibc's
 `__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
 without changing its size, as in GCC; an array of it is then an error if
 the size is not a multiple of the alignment. Any other
