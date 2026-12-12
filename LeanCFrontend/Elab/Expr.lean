@@ -160,7 +160,10 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     -- pointer type, including function pointers (6.3.2.3p3).
     if q.ty.isVoid && !p.ty.isVoid then
       if ← isNullPointerConstant e then return conv .nullToPointer e t
-    let okPointee := compatibleType s p.ty q.ty ||
+    -- Between `void *` and a function pointer is a GNU extension (ISO C
+    -- 6.5.16.1p1 allows `void *` only with object pointers).
+    let gnuFn := s.dialect.gnu && ((p.ty.isVoid && q.ty.isFunction) || (q.ty.isVoid && p.ty.isFunction))
+    let okPointee := compatibleType s p.ty q.ty || gnuFn ||
       (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
     if !okPointee then
       permissiveError pos "conv.incompatible-pointer"
