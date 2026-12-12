@@ -104,6 +104,23 @@ def gen_switch(n):
     return "\n".join(out) + "\n"
 
 
+def gen_strings(n):
+    """Long string literals: a pointer to one and an array initialised by
+    one, each 8n bytes."""
+    lit = "abcdefgh" * n
+    return f'const char *s = "{lit}";\nchar a[] = "{lit}";\n'
+
+
+def gen_expressions(n):
+    """Deep and long expressions: n statements, each a parenthesised
+    expression 64 deep."""
+    out = ["int f(int a, int b) {", "  int r = 0;"]
+    for i in range(n):
+        out.append("  r += " + "(" * 64 + f"a * {i} + b" + ")" * 64 + ";")
+    out += ["  return r;", "}"]
+    return "\n".join(out) + "\n"
+
+
 SHAPES = [
     # name, generator, sizes (doubling)
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
@@ -111,6 +128,8 @@ SHAPES = [
     ("sparse-init", gen_sparse_init, [4000, 8000, 16000, 32000]),
     ("declarations", gen_declarations, [2000, 4000, 8000, 16000]),
     ("switch", gen_switch, [10000, 20000, 40000, 80000]),
+    ("strings", gen_strings, [32768, 65536, 131072, 262144]),
+    ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
 ]
 
 
