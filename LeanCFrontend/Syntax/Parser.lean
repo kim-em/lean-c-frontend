@@ -2,6 +2,7 @@
 Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import Std.Data.HashSet
 import LeanCFrontend.Syntax.Cst
 import LeanCFrontend.Syntax.Lexer
 import LeanCFrontend.Dialect
@@ -1411,12 +1412,21 @@ def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnost
   | .ok tu s => (tu, s.diags)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag)
 
-/-- Lex and parse preprocessed text. -/
-def parseText (d : Dialect) (file text : String) : TranslationUnit × Array Diagnostic :=
+/-- Lex and parse preprocessed text. Also returns the files that line
+markers flagged as system headers. -/
+def parseTextFull (d : Dialect) (file text : String) :
+    TranslationUnit × Array Diagnostic × Std.HashSet String :=
   let (toks, lexDiags) := lex d file text
   let ds := lexDiags.map fun ld =>
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
+    if t.sysHeader then acc.insert t.pos.file else acc) {}
   let (tu, pds) := parse d toks
-  (tu, ds ++ pds)
+  (tu, ds ++ pds, sys)
+
+/-- Lex and parse preprocessed text. -/
+def parseText (d : Dialect) (file text : String) : TranslationUnit × Array Diagnostic :=
+  let (tu, ds, _) := parseTextFull d file text
+  (tu, ds)
 
 end LeanCFrontend.Syntax

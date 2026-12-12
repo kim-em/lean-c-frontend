@@ -1,5 +1,5 @@
 /* lean-cfront: -std=c23 */
-[[nodiscard]] int f(void);
+[[nodiscard]] int fnd(void);
 [[deprecated("old")]] int old;
 [[maybe_unused]] static int mu;
 [[gnu::aligned(16)]] int aligned16;

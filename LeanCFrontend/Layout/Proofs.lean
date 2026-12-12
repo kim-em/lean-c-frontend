@@ -128,7 +128,7 @@ theorem placeField_ge (packed : Bool) (pos : Nat) (f : FieldSpec) :
   · exact roundUp_ge _ _
   · exact roundUp_ge _ _
   · rename_i w _
-    have h1 := roundUp_ge pos (8 * f.explicitAlign)
+    have h1 := roundUp_ge pos f.bitStartAlign
     dsimp only
     split
     · exact h1
@@ -246,14 +246,32 @@ unless the bit-field is moved further to the next unit of its type, which
 is then also a multiple of the explicit alignment when the explicit
 alignment divides the type's. -/
 theorem placeField_bitField_packed (pos : Nat) (f : FieldSpec) (w : Nat) (hb : f.bitWidth = some w)
-    (hw : 0 < w) (ha : 0 < f.explicitAlign) :
+    (hw : 0 < w) (ha : 1 < f.explicitAlign) :
     placeField true pos f % (8 * f.explicitAlign) = 0 := by
   unfold placeField
   rw [hb]
   match w, hw with
   | w' + 1, _ =>
     simp only [ite_true]
+    have : f.bitStartAlign = 8 * f.explicitAlign := by
+      unfold FieldSpec.bitStartAlign; split <;> omega
+    rw [this]
     exact roundUp_mod_pos _ _ (by omega)
+
+/-- Without explicit alignment, a bit-field in a packed structure starts
+exactly where the previous member ended. -/
+theorem placeField_bitField_packed_next (pos : Nat) (f : FieldSpec) (w : Nat)
+    (hb : f.bitWidth = some w) (hw : 0 < w) (ha : f.explicitAlign ≤ 1) :
+    placeField true pos f = pos := by
+  unfold placeField
+  rw [hb]
+  match w, hw with
+  | w' + 1, _ =>
+    simp only [ite_true]
+    have : f.bitStartAlign = 1 := by
+      unfold FieldSpec.bitStartAlign; split <;> omega
+    rw [this]
+    unfold roundUp; simp
 
 /-- A zero-width bit-field moves to the next boundary of its type's
 alignment. -/
@@ -303,9 +321,9 @@ theorem bitField_in_unit (fs : List FieldSpec) (pos : Nat) :
 
 theorem bitField_explicit_aligned (fs : List FieldSpec) (pos : Nat) :
     ∀ pl ∈ structPlacements true pos fs, ∀ w, pl.spec.bitWidth = some w → 0 < w →
-      0 < pl.spec.explicitAlign → pl.start % (8 * pl.spec.explicitAlign) = 0 :=
+      1 < pl.spec.explicitAlign → pl.start % (8 * pl.spec.explicitAlign) = 0 :=
   forall_mem_structPlacements true
-    (fun f s => ∀ w, f.bitWidth = some w → 0 < w → 0 < f.explicitAlign →
+    (fun f s => ∀ w, f.bitWidth = some w → 0 < w → 1 < f.explicitAlign →
       s % (8 * f.explicitAlign) = 0)
     (fun pos f w hb hw ha => placeField_bitField_packed pos f w hb hw ha) fs pos
 

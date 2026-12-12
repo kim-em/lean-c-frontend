@@ -1,0 +1,22 @@
+/* packed, aligned and _Alignas. */
+struct p1 { char c; int i; } __attribute__((packed));
+struct __attribute__((packed)) p2 { char c; double d; short s; };
+struct p3 { char c; struct p1 in; char d; };
+struct p4 { char c; int i : 4; int j : 30; } __attribute__((packed));
+struct p5 { char a; long long b : 35; char c; } __attribute__((__packed__));
+struct a1 { char c; } __attribute__((aligned(16)));
+struct a2 { char c; int i __attribute__((aligned(8))); };
+struct a3 { char c; _Alignas(16) char d; };
+struct a4 { char c; _Alignas(double) char d; short e; };
+struct a5 { char c; int i; } __attribute__((aligned));
+struct a6 { struct a1 x; char y; };
+struct a7 { char c; int i __attribute__((aligned(16))); } __attribute__((packed));
+struct a8 { char c; _Alignas(8) int i; } __attribute__((packed));
+union a9 { char c; _Alignas(32) char d; };
+struct a10 { char c; struct a1 arr[2]; };
+struct a11 { char a; int b : 3 __attribute__((aligned(4))); char c; };
+struct a12 { short s; char c[3]; } __attribute__((packed, aligned(4)));
+typedef int m8 __attribute__((mode(QI)));
+typedef unsigned m16 __attribute__((__mode__(__HI__)));
+typedef int mword __attribute__((mode(word)));
+struct mm { m8 a; m16 b; mword c; int d __attribute__((mode(DI))); char e; unsigned f : 3 __attribute__((mode(QI))); };
