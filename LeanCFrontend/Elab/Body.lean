@@ -656,6 +656,10 @@ partial def elabInitializer (t : QualType) (init : Initializer) : ElabM ITree :=
       if !(← isC23) && !(← isGnu) then
         error l.pos "init.empty" "empty initializer braces are a C23 feature"
       return .none
+    -- A character array from a string literal in braces (6.7.9p14).
+    if h : items.size = 1 then
+      if let .mk #[] (.expr e) := items[0] then
+        if let some units ← stringInitFor? t e then return .string units
     match aggKind (← get) t with
     | some _ => initList t items
     | none =>
