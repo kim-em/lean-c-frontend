@@ -249,6 +249,68 @@ def callTests : List TestCase :=
      (prog #[fn "h" (.mk voidT [charT] false true) #[param "c" charT] #[]
        (some (.block #[] #[.expr (e (.call printfFn #[fmtArg] printfT) intT), .ret none]))] #[] #[] #[fmt])]
 
+/-! ## Bit-field promotion by width (6.3.1.1p2, as GCC) -/
+
+def ulongT := ty (.int .ulong)
+def ullT := ty (.int .ullong)
+
+/-- `struct B { unsigned a : 3; unsigned long w : 32; unsigned long long x : 40; }` -/
+def bitB : Composite :=
+  { tag := some "B", isUnion := false, size := 16, align := 8, complete := true,
+    hasFlexibleArray := false, packed := false,
+    members := #[
+      { name := some "a", type := uintT, offset := 0,
+        bitField := some { unitOffset := 0, unitSize := 4, bitPos := 0, width := 3, signed := false } },
+      { name := some "w", type := ulongT, offset := 0,
+        bitField := some { unitOffset := 0, unitSize := 8, bitPos := 3, width := 32, signed := false } },
+      { name := some "x", type := ullT, offset := 8,
+        bitField := some { unitOffset := 8, unitSize := 8, bitPos := 0, width := 40, signed := false } }] }
+
+def bT := ty (.composite 0)
+def bAt (i : Nat) (q : QualType) : Expr :=
+  lv (.bitField (lv (.deref (rd (local_ "p" (ptr bT)))) bT) 0 i) q
+def bA := bAt 0 uintT
+def bW := bAt 1 ulongT
+def bX := bAt 2 ullT
+
+/-- `void h(struct B *p) { ss; }` (with `printf` and its format string). -/
+def onB (ss : Array Stmt) : Program :=
+  prog #[fn "printf" printfT,
+         fn "h" (.mk voidT [ptr bT] false true) #[param "p" (ptr bT)] #[]
+           (some (.block #[] (ss.push (.ret none))))]
+    #[] #[bitB] #[fmt]
+
+/-- `printf("%d", arg);` -/
+def printArg (arg : Expr) : Stmt := .expr (e (.call printfFn #[fmtArg, arg] printfT) intT)
+def promoteArg (x : Expr) (q : QualType) : Stmt := printArg (e (.conv .defaultArgPromotion (rd x)) q)
+def exprS (n : ExprNode) (q : QualType) : Stmt := .expr (e n q)
+
+def bitPromotionTests : List TestCase :=
+  [pass "printf(\"%d\", p->a): unsigned : 3 promotes to int" (onB #[promoteArg bA intT]),
+   pass "printf(\"%u\", p->a) without a conversion" (onB #[printArg (rd bA)]),
+   pass "printf(\"%u\", p->w): unsigned long : 32 promotes to unsigned int" (onB #[promoteArg bW uintT]),
+   reject "unsigned long : 32 promoted to int" (onB #[promoteArg bW intT]),
+   reject "unsigned long long : 40 promoted to int" (onB #[promoteArg bX intT]),
+   pass "p->a + 1 in int"
+     (onB #[exprS (.arith .add (.signed 32) (e (.conv .intPromotion (rd bA)) intT) (ic 1)) intT]),
+   pass "p->w promotes to unsigned int" (onB #[exprS (.conv .intPromotion (rd bW)) uintT]),
+   reject "unsigned long long : 40 promoted to unsigned int"
+     (onB #[exprS (.conv .intPromotion (rd bX)) uintT]),
+   pass "p->a++ computed in int" (onB #[exprS (.incDec false true bA (.signed 32) intT) uintT]),
+   pass "p->a++ computed in unsigned int"
+     (onB #[exprS (.incDec false true bA (.unsigned 32) uintT) uintT]),
+   pass "p->x++ computed in unsigned long long"
+     (onB #[exprS (.incDec false true bX (.unsigned 64) ullT) ullT]),
+   reject "p->x++ computed in int" (onB #[exprS (.incDec false true bX (.signed 32) intT) ullT]),
+   pass "p->a += 9 computed in int"
+     (onB #[exprS (.compoundAssign .add (.signed 32) bA (ic 9) intT .usualArith .assign) uintT]),
+   pass "p->a <<= 1 computed in int"
+     (onB #[exprS (.compoundAssign .shl (.signed 32) bA (ic 1) intT .intPromotion .assign) uintT]),
+   pass "p->w += 1u computed in unsigned int"
+     (onB #[exprS (.compoundAssign .add (.unsigned 32) bW (ic 1 uintT) uintT .usualArith .assign) ulongT]),
+   reject "p->x += 1 computed in int"
+     (onB #[exprS (.compoundAssign .add (.signed 32) bX (ic 1) intT .usualArith .assign) ullT])]
+
 /-! ## `switch`, labels and `goto` -/
 
 def sw (body : Array Stmt) : Program :=
@@ -427,7 +489,8 @@ def realCodeTests : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
-   ("checker: bit-fields", bitTests), ("checker: calls", callTests),
+   ("checker: bit-fields", bitTests),
+   ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
    ("checker: forms from real code", realCodeTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]

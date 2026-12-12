@@ -723,6 +723,26 @@ def bitFieldRead? (x : Expr) : Option BitFieldLayout :=
     | none => none
   | _ => none
 
+/-- The bit-field a bit-field lvalue designates. -/
+def bitFieldOf? (l : Expr) : Option BitFieldLayout :=
+  match l.node with
+  | .bitField _ c i =>
+    match memberOf Γ.prog c i with
+    | some (_, m) => m.bitField
+    | none => none
+  | _ => none
+
+/-- The integer promotion of a bit-field (6.3.1.1p2, applied as GCC applies
+it to bit-fields of every integer type): `int` when `int` represents every
+value of the field's width and signedness, `unsigned int` for an unsigned
+field as wide as `int`, and `none` (no promotion by width; the declared type
+promotes as usual) for a wider field. -/
+def bitFieldPromotion? (bf : BitFieldLayout) : Option IntKind :=
+  let w := Γ.target.intWidth .int
+  if bf.width < w ∨ (bf.signed = true ∧ bf.width = w) then some .int
+  else if bf.width = w then some .uint
+  else none
+
 /-- A conversion node `conv k x : T`, by kind (the source type is `x`'s, the
 target type `T`, which is unqualified):
 * `lvalue` (6.3.2.1p2): `x` is an lvalue of a complete non-array object type
@@ -732,14 +752,15 @@ target type `T`, which is unqualified):
 * `functionDecay` (6.3.2.1p4): `x` is a function designator, `T` is pointer
   to its function type;
 * `intPromotion` (6.3.1.1p2): see `ConvPairOK`; or, for a bit-field read,
-  `int` when `int` represents every value of the bit-field's width;
+  the bit-field's promotion by width (`bitFieldPromotion?`);
 * `usualArith`, `assign`, `cast`, `toBool`: see `ConvPairOK`;
 * `nullToPointer` (6.3.2.3p3): `x` is a null pointer constant and `T` a
   pointer type or `nullptr_t`;
 * `pointerToInt` (6.3.2.3p6), `intToPointer` (6.3.2.3p5),
   `pointerToPointer` (6.3.2.3p1, p2, p7): between the named type classes;
 * `defaultArgPromotion` (6.5.2.2p6): `float` to `double`, or an integer
-  type to its integer promotion;
+  type to its integer promotion (for a bit-field read, either as for
+  `intPromotion`);
 * `toVoid` (6.3.2.2): to `void`.
 Every kind but the first three takes an rvalue. -/
 def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
@@ -761,9 +782,7 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
     x.cat = .rvalue ∧
     (ConvPairOK Γ .intPromotion x.ty.ty T.ty ∨
       match bitFieldRead? Γ x with
-      | some bf =>
-        T.ty = .int .int ∧
-          (bf.width < Γ.target.intWidth .int ∨ (bf.signed ∧ bf.width = Γ.target.intWidth .int))
+      | some bf => (bitFieldPromotion? Γ bf).map CType.int = some T.ty
       | none => False)
   | .usualArith | .assign | .cast | .toBool => x.cat = .rvalue ∧ ConvPairOK Γ k x.ty.ty T.ty
   | .nullToPointer =>
@@ -774,7 +793,10 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   | .defaultArgPromotion =>
     x.cat = .rvalue ∧
     ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨
-      ConvPairOK Γ .intPromotion x.ty.ty T.ty)
+      ConvPairOK Γ .intPromotion x.ty.ty T.ty ∨
+      match bitFieldRead? Γ x with
+      | some bf => (bitFieldPromotion? Γ bf).map CType.int = some T.ty
+      | none => False)
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
 
 /-- Unary `-` and `~` (6.5.3.3): on a promoted arithmetic rvalue (an integer
@@ -915,10 +937,18 @@ def AssignOK (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ r.cat = .rvalue ∧ r.ty.ty.erase = l.ty.ty.erase ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
+/-- The type the value of an lvalue takes part in arithmetic with, when it
+is not the lvalue's own: for a bit-field, its promotion by width
+(`bitFieldPromotion?`, 6.3.1.1p2). -/
+def bitFieldOperandTy? (l : Expr) : Option CType :=
+  ((bitFieldOf? Γ l).bind (bitFieldPromotion? Γ)).map CType.int
+
 /-- Compound assignment on arithmetic operands (6.5.16.2): the left operand's
 value is converted to the computation type `ct` with `toC`, combined with the
 right operand in `ct`'s arithmetic (the right operand has type `ct`, or its
-own promoted type for shifts), and converted back with `fromC`. -/
+own promoted type for shifts), and converted back with `fromC`. For a
+bit-field, `toC` may instead be a conversion from its promoted type
+(`bitFieldOperandTy?`), the type its value takes part with. -/
 def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (toC fromC : ConvKind) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isArithTy Γ.prog l.ty.ty ∧ r.cat = .rvalue ∧
@@ -927,7 +957,11 @@ def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty
      else r.ty.ty.erase = ct.ty.erase) ∧
     (op.needsInteger → isIntegerTy Γ.prog l.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty) ∧
-    ConvPairOK Γ toC l.ty.ty ct.ty ∧ ConvPairOK Γ fromC ct.ty l.ty.ty ∧
+    (ConvPairOK Γ toC l.ty.ty ct.ty ∨
+      match bitFieldOperandTy? Γ l with
+      | some bt => ConvPairOK Γ toC bt ct.ty
+      | none => False) ∧
+    ConvPairOK Γ fromC ct.ty l.ty.ty ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
 /-- `p += n`, `p -= n` (6.5.16.2p1, 6.5.6): a pointer lvalue and a promoted
@@ -938,10 +972,14 @@ def PtrCompoundAssignOK (l idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
 /-- `++`/`--` on an arithmetic lvalue (6.5.2.4, 6.5.3.1): computed as `+= 1`,
-in the common type of the operand and `int`. -/
+in the common type of the operand and `int` (for a bit-field, the operand
+may take part with its promoted type, `bitFieldOperandTy?`). -/
 def IncDecOK (l : Expr) (k : ArithKind) (ct : QualType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isArithTy Γ.prog l.ty.ty ∧
-    commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty ∧
+    (commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty ∨
+      match bitFieldOperandTy? Γ l with
+      | some bt => commonReal Γ.target Γ.prog bt (.int .int) = some ct.ty
+      | none => False) ∧
     arithKindOf Γ.target Γ.prog ct.ty = some k ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
 /-- `++`/`--` on a pointer lvalue, with the pointee's element size. -/

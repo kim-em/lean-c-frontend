@@ -60,10 +60,11 @@ instance : Decidable (MemberOK Γ bit x c i T cat) := by
 instance : Decidable (LvalueShapeOK Γ l) := by unfold LvalueShapeOK; infer_instance
 instance : Decidable (AssignOK Γ l r T cat) := by unfold AssignOK; infer_instance
 instance : Decidable (CompoundAssignOK Γ op k l r ct a b T cat) := by
-  unfold CompoundAssignOK; infer_instance
+  unfold CompoundAssignOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrCompoundAssignOK Γ l i sz T cat) := by
   unfold PtrCompoundAssignOK; infer_instance
-instance : Decidable (IncDecOK Γ l k ct T cat) := by unfold IncDecOK; infer_instance
+instance : Decidable (IncDecOK Γ l k ct T cat) := by
+  unfold IncDecOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
 instance : Decidable (BuiltinOK Γ b args T cat) := by
