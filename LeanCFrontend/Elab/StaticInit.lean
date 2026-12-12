@@ -286,7 +286,11 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
     match t.ty with
     | .composite _ | .array .. => throw (e.loc, "initializer element is not constant")
     | _ => return .scalar (← staticScalar s t e)
-  | .string units => return .string units
+  | .string units =>
+    -- The terminating null is stored only if there is room (6.7.9p14).
+    match arrayElem t with
+    | some (_, n) => return .string (units.extract 0 n)
+    | none => return .string units
   | .arr elems =>
     match arrayElem t with
     | some (et, _) => return .array (← elems.mapM (toStatic s et))

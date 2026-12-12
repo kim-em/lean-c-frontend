@@ -158,9 +158,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
   | some (.global idx) =>
     let (r, ty) ← globalRef idx
     return mkE (.var r) ty .lvalue pos
-  | some (.function idx) =>
-    let (r, ty) ← functionRef idx
-    return mkE (.var r) ty .lvalue pos
+  | some (.function idx) => functionDesignator idx pos
   | some (.typedef _) => fail pos "expr.typedef" s!"unexpected type name '{n}'"
   | none =>
     -- `__func__` (C11 6.4.2.2), and GCC's older spellings.
@@ -169,6 +167,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
         let units := (c.name.toUTF8.toList.map (·.toNat)).toArray.push 0
         let sym ← freshName ".str"
         modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units } }
+        addSymbol sym .string
         let t : QualType := .ofType (.array (.mk (.int .char) { const := true } none) (.fixed units.size))
         return mkE (.stringLit sym) t .lvalue pos
     fail pos "expr.undeclared" s!"'{n}' undeclared"
@@ -262,15 +261,25 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
     fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   let ft : FunType := .mk (intType .int) [] false false
-  let idx := (← get).functions.size
-  let fd : Ast.FunctionDecl :=
-    { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
-      isInline := false, noreturn := false, loc := pos }
-  modify fun s => { s with functions := s.functions.push fd }
+  -- An earlier function whose assembler name is `n` is the one called.
+  let idx ← match (← get).symbols[n]? with
+    | some (.function idx) =>
+      let st ← get
+      if !compatibleFun st st.functions[idx]!.type ft then
+        fail pos "decl.conflicting-types" s!"conflicting types for '{n}'"
+      pure idx
+    | some _ => fail pos "decl.asm-label" s!"the assembler name '{n}' is already in use"
+    | none =>
+      let idx := (← get).functions.size
+      let fd : Ast.FunctionDecl :=
+        { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
+          isInline := false, noreturn := false, loc := pos }
+      modify fun s => { s with functions := s.functions.push fd }
+      addSymbol n (.function idx)
+      pure idx
   bindOrdinaryAtFile n (.function idx)
   modify fun s => { s with linked := s.linked.insert n (.function idx) }
-  let (r, ty) ← functionRef idx
-  lvalueConv (mkE (.var r) ty .lvalue pos)
+  lvalueConv (← functionDesignator idx pos)
 
 partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AExpr := do
   let lhs ← elabRaw x
@@ -624,6 +633,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
       { name := sym, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := false, align := lay.align, init := some gi,
         readOnly := isConstObject (← get) t, loc := pos }
+    addSymbol sym (.global (← get).globals.size)
     modify fun st => { st with globals := st.globals.push g }
     return mkE (.var (.global sym)) t .lvalue pos
 
@@ -932,6 +942,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := false, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
     modify fun st => { st with globals := st.globals.push g }
+    addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
     let gi ← match init with
       | some i => elabStaticInit t i

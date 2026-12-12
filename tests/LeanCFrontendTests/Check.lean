@@ -295,6 +295,36 @@ def seTests : List TestCase :=
 
 /-! ## Scale: large inputs pass without deep recursion or quadratic work -/
 
+def mkStruct (tag : String) (size : Nat) (members : Array Member) : Composite :=
+  { tag := some tag, isUnion := false, size, align := 4, complete := true,
+    hasFlexibleArray := false, packed := false, members }
+
+def mem (n : String) (q : QualType) (off : Nat) : Member := { name := some n, type := q, offset := off }
+
+/-- `struct S0 { int a; }` and `struct Sk { struct Sk-1 x, y; }` for
+`k < n`: each composite is reached through 2^k member paths. `a` has type
+`aT`. -/
+def doublingComposites (n : Nat) (aT : QualType := intT) : Array Composite :=
+  (List.range (n - 1)).foldl (fun cs i =>
+      let k := i + 1
+      let sz := 4 * 2 ^ k
+      cs.push (mkStruct s!"S{k}" sz
+        #[mem "x" (ty (.composite (k - 1))) 0, mem "y" (ty (.composite (k - 1))) (sz / 2)]))
+    #[mkStruct "S0" 4 #[mem "a" aT 0]]
+
+/-- `s = s` for a local `s` of the outermost of `doublingComposites n`. -/
+def assignDoubling (n : Nat) (aT : QualType := intT) : Program :=
+  let T := ty (.composite (n - 1))
+  prog #[fn "f" fType #[param "x" intT] #[var "s" T]
+    (some (.block #["s"] #[.expr (e (.assign (local_ "s" T) (rd (local_ "s" T))) T),
+      .ret (some (ic 0))]))] #[] (doublingComposites n aT)
+
+def constDeep : Program := assignDoubling 61 (.mk (.int .int) { const := true } none)
+
+def compositeScaleTests : List TestCase :=
+  [pass "struct assignment through 2^60 member paths" (assignDoubling 61),
+   reject "struct assignment with a const member 60 levels down" constDeep]
+
 def scaleTests : List TestCase :=
   let nested (n : Nat) : Program :=
     let locals := (List.range n).toArray.map fun i => var s!"v{i}" intT
@@ -315,10 +345,91 @@ def scaleTests : List TestCase :=
      (strG ((List.replicate 100000 97).toArray.push 0) 100001
        ((List.replicate 100000 (DataItem.int 1 97)).toArray.push (.zeros 1)))]
 
+/-! ## Forms from real code: null pointer constants, constant expressions,
+`__func__`, references before a redeclaration, symbols -/
+
+def fpT : QualType := ptr (ty (.function fType))
+/-- `(void *)v` as the elaborator builds it. -/
+def voidNull (v : Int) : Expr := e (.conv .nullToPointer (ic v)) (ptr voidT)
+def gFp (typed : Expr) (flat : Array DataItem) : Program :=
+  withGlobals #[gvar "fp" fpT (some (gi (.scalar typed) flat))]
+
+/-- `&a[i]` for an index expression `i`. -/
+def addrAIdx (i : Expr) : Expr :=
+  let a := lv (.var (.global "a")) (ty (.array intT (.fixed 4)))
+  let dec := e (.conv .arrayDecay a) (ptr intT)
+  e (.addrOf (lv (.deref (e (.ptrAdd dec i 4 false) (ptr intT))) intT)) (ptr intT)
+def onePlusOne : Expr := e (.arith .add (.signed 32) (ic 1) (ic 1)) intT
+def oneOrTwo : Expr := e (.arith .bitOr (.signed 32) (ic 1) (ic 2)) intT
+
+/-- `const char *name(void) { return __func__; }`, with `__func__` of
+element type `el`. -/
+def funcName (el : QualType) : Program :=
+  let s := lv (.stringLit ".str0") (ty (.array el (.fixed 5)))
+  prog #[fn "name" (.mk (ptr constCharT) [] false true) #[] #[]
+      (some (.block #[] #[.ret (some (e (.conv .pointerToPointer
+        (e (.conv .arrayDecay s) (ptr el))) (ptr constCharT)))]))]
+    #[] #[] #[{ symbol := ".str0", elem := .char, units := #[110, 97, 109, 101, 0] }]
+
+/-- `int a[3];` (final type) referred to as `int a[]` in
+`int *h(void) { return a; }`: the reference has the type visible then. -/
+def lateArray (refElem : QualType) : Program :=
+  let a := lv (.var (.global "a")) (ty (.array refElem .incomplete))
+  prog #[fn "h" (.mk (ptr refElem) [] false true) #[] #[]
+      (some (.block #[] #[.ret (some (e (.conv .arrayDecay a) (ptr refElem)))]))]
+    #[gvar "a" (ty (.array intT (.fixed 3))) none]
+
+/-- `int f(int);` (final type) referred to as `int f()` in
+`int (*h(void))() { return f; }`. -/
+def lateFunction (ref : FunType) : Program :=
+  let fr := lv (.var (.global "f")) (ty (.function ref))
+  prog #[fn "f" fType,
+         fn "h" (.mk (ptr (ty (.function ref))) [] false true) #[] #[]
+           (some (.block #[] #[.ret (some (e (.conv .functionDecay fr) (ptr (ty (.function ref)))))]))]
+
+def dupSymbol : TestCase :=
+  { name := "a duplicate symbol is named", run := pure <|
+      match checkWellTyped t (withGlobals #[gvar "g" intT none, gvar "g" intT none]) with
+      | .ok () => some "expected a checker failure"
+      | .error err => if ((toString err).splitOn "'g'").length > 1 then none
+        else some s!"the message does not name the symbol: {err}" }
+
+def realCodeTests : List TestCase :=
+  [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
+   reject "(void *)1 is not a null pointer constant"
+     (gFp (e (.conv .nullToPointer (voidNull 1)) fpT) #[.zeros 8]),
+   reject "(int *)0 is not a null pointer constant"
+     (gFp (e (.conv .nullToPointer (e (.conv .nullToPointer (ic 0)) (ptr intT))) fpT) #[.zeros 8]),
+   pass "int *p = &a[1 + 1];" (gPtr (addrAIdx onePlusOne) #[.addr "a" 8]),
+   reject "int *p = &a[1 + 1]; at the wrong offset" (gPtr (addrAIdx onePlusOne) #[.addr "a" 4]),
+   pass "int *p = (int *)(1 | 2);"
+     (gPtr (e (.conv .intToPointer oneOrTwo) (ptr intT)) #[.int 1 3, .zeros 7]),
+   reject "int *p = (int *)(1 | 2); with the wrong value"
+     (gPtr (e (.conv .intToPointer oneOrTwo) (ptr intT)) #[.int 1 2, .zeros 7]),
+   pass "__func__ (const char elements)" (funcName constCharT),
+   pass "a string literal (char elements)" (funcName charT),
+   reject "a string literal with volatile elements"
+     (funcName (.mk (.int .char) { volatile := true } none)),
+   pass "reference to int a[] completed later as int a[3]" (lateArray intT),
+   reject "reference to an array of an incompatible type" (lateArray longT),
+   pass "reference to int f() declared later as int f(int)" (lateFunction (.mk intT [] false false)),
+   reject "reference to a function of an incompatible type"
+     (lateFunction (.mk longT [] false false)),
+   reject "reference to a prototype of an incompatible parameter type"
+     (lateFunction (.mk intT [longT] false true)),
+   reject "reference to an unprototyped type where the parameter is not self-promoting"
+     (prog #[fn "f" (.mk intT [charT] false true),
+             fn "h" (.mk (ptr (ty (.function (.mk intT [] false false)))) [] false true) #[] #[]
+               (some (.block #[] #[.ret (some (e (.conv .functionDecay
+                 (lv (.var (.global "f")) (ty (.function (.mk intT [] false false)))))
+                 (ptr (ty (.function (.mk intT [] false false))))))]))]),
+   dupSymbol]
+
 def suites : List (String × List TestCase) :=
   [("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
-   ("checker: scale", scaleTests)]
+   ("checker: forms from real code", realCodeTests), ("checker: scale", scaleTests),
+   ("checker: nested composites", compositeScaleTests)]
 
 end LeanCFrontendTests.CheckTests

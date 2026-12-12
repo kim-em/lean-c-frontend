@@ -36,6 +36,16 @@ inductive OrdBinding where
   | function (idx : Nat)
   deriving Repr, Inhabited, BEq
 
+/-- What owns an assembler-level symbol. -/
+inductive SymOwner where
+  /-- An object: index into `State.globals`. -/
+  | global (idx : Nat)
+  /-- A function: index into `State.functions`. -/
+  | function (idx : Nat)
+  /-- A string literal's object. -/
+  | string
+  deriving Repr, Inhabited, BEq
+
 inductive TagBinding where
   | composite (id : CompositeId)
   | enum (id : EnumId)
@@ -159,6 +169,13 @@ structure State where
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
+  /-- The owner of every symbol in `globals`, `functions` and `strings`:
+  each symbol names one entity of the program. -/
+  symbols : Std.HashMap String SymOwner := {}
+  /-- Functions (by index) that share the symbol of another function (the
+value) of an incompatible type: see `declareFunction`. They are not part of
+the program. -/
+  aliases : Std.HashMap Nat Nat := {}
   diags : Array Diagnostic := #[]
   errors : Nat := 0
   /-- The type `__builtin_va_list`. -/
@@ -296,8 +313,18 @@ def bindTag (name : String) (b : TagBinding) : ElabM Unit := modify fun s =>
 /-- A fresh name containing a `.`, which no C identifier contains. -/
 def freshName (base : String) : ElabM String := do
   let s ← get
-  set { s with fresh := s.fresh + 1 }
-  return s!"{base}.{s.fresh}"
+  -- Skip a name that an assembler label has already taken as a symbol;
+  -- each one skipped is a distinct symbol, which bounds the search.
+  let mut n := s.fresh
+  for _ in [0:s.symbols.size] do
+    if !s.symbols.contains s!"{base}.{n}" then break
+    n := n + 1
+  set { s with fresh := n + 1 }
+  return s!"{base}.{n}"
+
+/-- Record the owner of a new symbol. -/
+def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
+  modify fun s => { s with symbols := s.symbols.insert sym o }
 
 /-! ## Function context -/
 
