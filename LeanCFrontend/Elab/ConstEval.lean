@@ -38,6 +38,21 @@ def floatFormatOf (t : Target) : FloatKind → Option Float.Format
     | .binary64 => some Float.binary64
     | _ => none
 
+/-- The value of a named constant (C23 6.6p7): an lvalue that designates a
+`constexpr` object, or a member of one, with the initialiser it was given.
+Array elements are not named constants. -/
+partial def namedConstant (s : State) (x : Expr) : Option StaticInit :=
+  match x.node with
+  | .var (.global sym) => s.constants[sym]?
+  | .var (.local n) => s.fn.bind (·.constants[n]?)
+  | .member y _ i =>
+    match namedConstant s y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i == j then some v else none
+    | some .zero => some .zero
+    | _ => none
+  | _ => none
+
 /-- Normalise `v` to the arithmetic `k`; record overflow for signed. -/
 def normArith (k : ArithKind) (v : Int) : CEval Int := do
   match k with
@@ -75,6 +90,11 @@ partial def evalIntConst (s : State) (e : Expr) : CEval Int := do
   let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
   match e.node with
   | .intConst v => return v
+  | .conv .lvalue x =>
+    match namedConstant s x with
+    | some (.scalar v) => evalIntConst s v
+    | some .zero => if e.ty.ty.isInteger then return 0 else notC "a value of non-integer type"
+    | _ => notC "an object's value"
   | .conv kind x =>
     match intKindOf? s e.ty.ty with
     | some k =>
