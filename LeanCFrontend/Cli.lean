@@ -8,6 +8,7 @@ import LeanCFrontend.Check.Checker
 import LeanCFrontend.Emit.C
 import LeanCFrontend.Syntax.RoundTrip
 import LeanCFrontend.Util.Str
+import LeanCFrontend.Interp.ConstFold
 
 /-!
 # Command-line interface
@@ -31,6 +32,10 @@ inductive Emit where
   /-- The static data of every defined object, for the static-data
   cross-check. -/
   | data
+  /-- Run the program in the interpreter (`docs/INTERP.md`). -/
+  | run
+  /-- The constant-folding property test on the program (a test aid). -/
+  | constfoldCheck
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -60,6 +65,8 @@ structure Config where
   /-- Run the calibration workload of this size (a test aid). -/
   calibrate : Option Nat := none
   files : Array String := #[]
+  /-- Interpreter options (`--run`). -/
+  interp : Interp.Config := {}
 
 instance : Inhabited Config := ⟨{}⟩
 
@@ -85,6 +92,13 @@ options:
   --emit=layout           the composite and enum tables (for cross-checks)
   --emit=data             the static data of every defined object (for cross-checks)
   --time-phases           report the time of each phase on standard error
+  --run, --emit=run       run the program in the interpreter and print the
+                          set of permitted observations (docs/INTERP.md)
+  --fuel N                interpreter step budget per run (default 20000000)
+  --seed N                one run, with unspecified orders chosen from seed N
+                          (default: explore every order, up to --max-runs)
+  --max-runs N            exploration bound (default 64)
+  --max-depth N           deepest call nesting (default 100000)
   -o FILE                 write the output to FILE
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -148,6 +162,18 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
     else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
     else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
+    else if a == "--emit=run" || a == "--run" then parseArgs rest { cfg with emit := .run }
+    else if a == "--emit=constfold-check" then parseArgs rest { cfg with emit := .constfoldCheck }
+    else if a == "--fuel" || a == "--seed" || a == "--max-runs" || a == "--max-depth" then
+      needArg fun v => match v.toNat? with
+        | none => .error s!"option '{a}' needs a number"
+        | some n =>
+          let i := cfg.interp
+          .ok { cfg with interp :=
+            if a == "--fuel" then { i with fuel := n }
+            else if a == "--seed" then { i with seed := some n }
+            else if a == "--max-runs" then { i with maxRuns := n }
+            else { i with maxDepth := n } }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -345,6 +371,23 @@ def main (args : List String) : IO UInt32 := do
         s!"{p.functions.size} functions")
     return 0
   match cfg.emit with
+  | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
+  | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
+  | .run =>
+    let r := Interp.run p cfg.opts.target cfg.interp
+    match cfg.output with
+    | some f => IO.FS.writeBinFile f r.render
+    | none =>
+      let out ← IO.getStdout
+      out.write r.render
+      out.flush
+    return r.exitCode
+  | .constfoldCheck =>
+    let r := Interp.checkConstFold cfg.opts p
+    for m in r.mismatches do
+      (← IO.getStderr).putStrLn s!"constfold mismatch: {m}"
+    writeOutput cfg s!"constfold: {r.checked} checked, {r.mismatches.size} mismatches\nconstfold: {r.undefined} folded expressions have undefined evaluation\n"
+    return if r.mismatches.isEmpty then 0 else 1
   | .json =>
     if !empty then
       printDiagnostics cfg #[Diagnostic.error "unsupported.emit"

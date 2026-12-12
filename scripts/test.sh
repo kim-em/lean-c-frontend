@@ -20,6 +20,7 @@ run "header macro values" tests/headers/limits.sh
 run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
 run "--emit=c round trips" tests/emitc/run.sh
+run "interpreter" tests/interp/run.sh
 run "layout cross-checks" tests/layout/run.sh
 run "static data cross-checks" tests/staticdata/run.sh
 run "real code" tests/realcode/run.sh

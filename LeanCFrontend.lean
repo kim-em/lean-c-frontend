@@ -27,3 +27,6 @@ import LeanCFrontend.Elab.LiteralProofs
 import LeanCFrontend.Check.WellTyped
 import LeanCFrontend.Check.Checker
 import LeanCFrontend.Check.Soundness
+import LeanCFrontend.Float.Arith
+import LeanCFrontend.Interp.Run
+import LeanCFrontend.Interp.ConstFold

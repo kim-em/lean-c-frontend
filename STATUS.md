@@ -36,10 +36,15 @@
   against GCC); the C17 defect resolutions and the C23 subset, including
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
   (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate
-  (`tests/realcode`). Still to come for milestones 4 and 5: `WellTyped`,
-  the checker and its proof; `--emit=c`; cross-translation-unit tests and
-  idempotence. Float literals are converted exactly with rationals until
+  (`tests/realcode`). Still to come for milestones 4 and 5:
+  cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
   `lean-x86-float`'s conversion is available.
+- `lean-cfront --run FILE`: the interpreter (`LeanCFrontend.Interp`,
+  milestone 6), with UB detection, the exploration of unspecified orders,
+  a libc model and the constant-folding property test
+  (`--emit=constfold-check`); documented in `docs/INTERP.md`. Floating
+  point uses a temporary stand-in (`LeanCFrontend/Float/Arith.lean`) until
+  `lean-x86-float` provides its C view.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 
