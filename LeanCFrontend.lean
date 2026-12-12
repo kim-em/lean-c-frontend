@@ -20,4 +20,6 @@ import LeanCFrontend.Syntax.RoundTrip
 import LeanCFrontend.Ast.Types
 import LeanCFrontend.Layout
 import LeanCFrontend.Layout.Proofs
+import LeanCFrontend.Layout.Theorems
 import LeanCFrontend.Ast.Expr
+import LeanCFrontend.Elab.LiteralProofs
