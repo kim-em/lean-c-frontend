@@ -116,8 +116,10 @@ macros.
 `tests/cli/predefined.sh` checks every macro defined here against the host
 GCC: wherever both define a macro, the bodies must be equal, except for the
 deliberate differences listed in that script (the GNU C version, the
-`__DBL_*` spelling, `__GCC_IEC_559_COMPLEX`, `__STDC_ISO_10646__` and, for
-C23, `__STDC_VERSION__`).
+`__DBL_*` spelling, `__GCC_IEC_559_COMPLEX`, `__STDC_ISO_10646__`,
+`__BIGGEST_ALIGNMENT__` (16 here; GCC raises it when the host's default
+`-march` enables AVX), the `__*_IS_IEC_60559__` macros (1 here, as C23
+specifies; GCC 11 and 12 used 2) and, for C23, `__STDC_VERSION__`).
 
 ## Known differences between hosts
 

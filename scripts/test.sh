@@ -1,11 +1,20 @@
 #!/usr/bin/env bash
-# The whole test suite. CI runs exactly this.
-set -euo pipefail
+# The whole test suite. CI runs exactly this. Every group runs even when an
+# earlier one fails, so one run shows every failure.
+set -uo pipefail
 cd "$(dirname "$0")/.."
-lake build
-echo "== unit tests"; lake test
-echo "== predefined macros"; tests/cli/predefined.sh
-echo "== CLI"; tests/cli/run.sh
-echo "== headers"; tests/headers/run.sh
-echo "== generators"; tests/generators/smoke.sh
+lake build || exit 1
+failed=()
+run() {  # run <name> <command...>
+  echo "== $1"
+  if ! "${@:2}"; then failed+=("$1"); fi
+}
+run "unit tests" lake test
+run "predefined macros" tests/cli/predefined.sh
+run "CLI" tests/cli/run.sh
+run "headers" tests/headers/run.sh
+run "generators" tests/generators/smoke.sh
+if [ ${#failed[@]} -ne 0 ]; then
+  echo "== FAILED: ${failed[*]}"; exit 1
+fi
 echo "== all tests passed"

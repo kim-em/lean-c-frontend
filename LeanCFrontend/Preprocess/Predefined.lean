@@ -238,7 +238,7 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
       obj s!"__{pre}_MIN__" (p.min ++ suf), obj s!"__{pre}_EPSILON__" (p.epsilon ++ suf),
       obj s!"__{pre}_DENORM_MIN__" (p.denormMin ++ suf),
       obj s!"__{pre}_HAS_DENORM__" "1", obj s!"__{pre}_HAS_INFINITY__" "1",
-      obj s!"__{pre}_HAS_QUIET_NAN__" "1", obj s!"__{pre}_IS_IEC_60559__" "2"]
+      obj s!"__{pre}_HAS_QUIET_NAN__" "1", obj s!"__{pre}_IS_IEC_60559__" "1"]
   ms := ms.push (obj "__DECIMAL_DIG__"
     (toString (t.floatFormat .longDouble).macroParams.decimalDig))
   -- Memory orders, used by `<stdatomic.h>` and the `__atomic_*` builtins.
