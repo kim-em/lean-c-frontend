@@ -53,6 +53,10 @@ structure Config where
   diagFormat : DiagFormat := .text
   output : Option String := none
   noCheck : Bool := false
+  /-- Report the time of each phase on standard error. -/
+  timePhases : Bool := false
+  /-- Run the calibration workload of this size (a test aid). -/
+  calibrate : Option Nat := none
   files : Array String := #[]
 
 instance : Inhabited Config := ⟨{}⟩
@@ -72,6 +76,7 @@ options:
   --emit=parse            the syntax tree, printed as C (debugging aid)
   --emit=layout           the composite and enum tables (for cross-checks)
   --emit=data             the static data of every defined object (for cross-checks)
+  --time-phases           report the time of each phase on standard error
   -o FILE                 write the output to FILE
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -135,6 +140,11 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
     else if a == "--no-check" then parseArgs rest { cfg with noCheck := true }
+    else if a == "--time-phases" then parseArgs rest { cfg with timePhases := true }
+    else if a.startsWith "--calibrate=" then
+      match (value "--calibrate=").toNat? with
+      | some n => parseArgs rest { cfg with calibrate := some n }
+      | none => .error s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
     else if a.startsWith "-" && a != "-" then .error s!"unknown option '{a}'"
     else parseArgs rest { cfg with files := cfg.files.push a }
@@ -172,6 +182,39 @@ def writeOutput (cfg : Config) (s : String) : IO Unit := do
   | some f => IO.FS.writeFile f s
   | none => (← IO.getStdout).putStr s
 
+/-- Run `act`; with `--time-phases`, report its wall-clock time on standard
+error as `phase NAME MS`. -/
+def timed (cfg : Config) (name : String) (act : IO α) : IO α := do
+  if !cfg.timePhases then return ← act
+  let t0 ← IO.monoNanosNow
+  let r ← act
+  let t1 ← IO.monoNanosNow
+  let us := (t1 - t0) / 1000
+  let frac := toString (us % 1000)
+  (← IO.getStderr).putStrLn s!"phase {name} {us / 1000}.{"".pushn '0' (3 - frac.length)}{frac} ms"
+  return r
+
+/-- Time a pure computation. `IO.lazyPure` keeps the compiler from moving
+it outside the measured interval. -/
+def timedPure (cfg : Config) (name : String) (f : Unit → α) : IO α :=
+  timed cfg name (IO.lazyPure f)
+
+/-- A fixed workload of hashing, string building and sorting, sized by
+`n`. The performance tests divide phase times by its time, so that their
+baseline does not depend on the speed of the machine. -/
+def calibration (n : Nat) : Nat := Id.run do
+  let mut m : Std.HashMap String Nat := {}
+  for i in [0:n] do
+    m := m.insert (toString i) i
+  let mut sum := 0
+  for i in [0:n] do
+    sum := sum + m.getD (toString (i * 7 % n)) 0
+  let mut a : Array Nat := #[]
+  for i in [0:n] do
+    a := a.push (i * 7919 % 100003)
+  a := a.qsort (· < ·)
+  return sum + a[0]!
+
 def main (args : List String) : IO UInt32 := do
   let stderr ← IO.getStderr
   let cfg ← match parseArgs args with
@@ -180,6 +223,10 @@ def main (args : List String) : IO UInt32 := do
       stderr.putStrLn s!"lean-cfront: error: {e}"
       stderr.putStrLn "run 'lean-cfront --help' for usage"
       return 1
+  if let some n := cfg.calibrate then
+    let r ← timedPure { cfg with timePhases := true } "calibrate" fun _ => calibration n
+    IO.println s!"calibration {n}: {r}"
+    return 0
   match cfg.action with
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
@@ -222,19 +269,40 @@ def main (args : List String) : IO UInt32 := do
         writeOutput cfg s!"round trip ok: {tu.decls.size} external declarations\n"; return 0
       | some msg =>
         printDiagnostics cfg #[Diagnostic.error "internal.parse-roundtrip" msg]; return 1
-  let r ← parseFile env cfg.opts file
-  let some tu := r.tu | printDiagnostics cfg r.diagnostics; return 1
-  if r.diagnostics.any (·.severity == .error) then
-    printDiagnostics cfg r.diagnostics; return 1
-  let (p, ds) := Elab.elaborate cfg.opts r.systemFiles tu
-  let diags := r.diagnostics ++ ds
+  -- The phases are run one at a time here (rather than through
+  -- `elaborateFile`) so that `--time-phases` can measure each of them.
+  let (cppDiags, text?) ← timed cfg "preprocess" (preprocessFile env cfg.opts file)
+  let some text := text? | printDiagnostics cfg cppDiags; return 1
+  let (toks, lexDiags) ← timedPure cfg "lex" fun _ =>
+    Syntax.lex cfg.opts.dialect (displayName file) text
+  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
+    if t.sysHeader then acc.insert t.pos.file else acc) {}
+  let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
+  let frontDiags := cppDiags ++ lexDiags.map (fun ld =>
+    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags
+  if frontDiags.any (·.severity == .error) then
+    printDiagnostics cfg frontDiags; return 1
+  let (p, ds) ← timedPure cfg "elaborate" fun _ => Elab.elaborate cfg.opts sys tu
+  let diags := frontDiags ++ ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
   let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
+  let out? ← match cfg.emit with
+    | .summary => some <$> timedPure cfg "serialise" fun _ =>
+        Elab.summary cfg.opts (displayName file) tu.decls.size p
+    | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
+    | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
+    | _ => pure none
+  if let some out := out? then
+    writeOutput cfg out
+    if cfg.timePhases then
+      -- This uses what every phase built, so none of it is freed inside a
+      -- measured phase (freeing a large structure takes time of its own).
+      (← IO.getStderr).putStrLn (s!"sizes: {text.utf8ByteSize} bytes, {toks.size} tokens, " ++
+        s!"{tu.decls.size} external declarations, {p.globals.size} objects, " ++
+        s!"{p.functions.size} functions")
+    return 0
   match cfg.emit with
-  | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
-  | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
-  | .data => writeOutput cfg (Elab.staticData cfg.opts p); return 0
   | .json =>
     if !empty then
       printDiagnostics cfg #[Diagnostic.error "unsupported.emit"

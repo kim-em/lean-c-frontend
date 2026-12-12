@@ -944,9 +944,12 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
 partial def pushBlock : ElabM Unit := modifyFn fun c => { c with blocks := c.blocks.push #[] }
 
 partial def popBlock : ElabM (Array String) := do
+  -- Take the names before popping, so that the context is not shared while
+  -- it is modified (sharing would copy it).
   let some c ← getFn | return #[]
+  let names := c.blocks.back?.getD #[]
   modifyFn fun c => { c with blocks := c.blocks.pop }
-  return c.blocks.back?.getD #[]
+  return names
 
 /-- Run `x` as a block of its own (C11 6.8.2p2, 6.8.4p3, 6.8.5p5): a new
 scope, and the lifetime of any compound literal in it. -/
@@ -1253,7 +1256,9 @@ partial def warnJumpsPastInit (_pos : SrcPos) (body : Ast.Stmt) : ElabM Unit := 
 partial def collectJumps (body : Ast.Stmt) : Jumps :=
   (go body [] {}).2
 where
-  go (st : Ast.Stmt) (path : List (Nat × Nat)) (j : Jumps) : Unit × Jumps :=
+  -- `rpath` is the path reversed, so that entering a block takes constant
+  -- time; the recorded paths are put back in order.
+  go (st : Ast.Stmt) (rpath : List (Nat × Nat)) (j : Jumps) : Unit × Jumps :=
     match st with
     | .block _ items =>
       let b := j.nextBlock
@@ -1265,22 +1270,22 @@ where
       let j := Id.run do
         let mut j := j
         for h : i in [0:items.size] do
-          j := (go items[i] (path ++ [(b, i)]) j).2
+          j := (go items[i] ((b, i) :: rpath) j).2
         return j
       ((), j)
-    | .label n s => go s path { j with labels := j.labels.insert n path }
-    | .goto n => ((), { j with gotos := j.gotos.push (n, path) })
+    | .label n s => go s rpath { j with labels := j.labels.insert n rpath.reverse }
+    | .goto n => ((), { j with gotos := j.gotos.push (n, rpath.reverse) })
     | .switch _ s =>
-      let j := { j with switchStack := j.switchStack.push path }
-      let (_, j) := go s path j
+      let j := { j with switchStack := j.switchStack.push rpath.reverse }
+      let (_, j) := go s rpath j
       ((), { j with switchStack := j.switchStack.pop })
     | .case _ _ s | .default s =>
       let j := match j.switchStack.back? with
-        | some sw => { j with cases := j.cases.push (sw, path) }
+        | some sw => { j with cases := j.cases.push (sw, rpath.reverse) }
         | none => j
-      go s path j
-    | .ite _ t e => let (_, j) := go t path j; go e path j
-    | .while _ s | .doWhile s _ | .for _ _ s => go s path j
+      go s rpath j
+    | .ite _ t e => let (_, j) := go t rpath j; go e rpath j
+    | .while _ s | .doWhile s _ | .for _ _ s => go s rpath j
     | _ => ((), j)
 
 /-- The automatic objects whose initialisation a jump from `src` to `dst`

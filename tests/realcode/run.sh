@@ -63,6 +63,11 @@ if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amal
     "$CACHE/sqlite-amalgamation-3470200.zip" "$work"
   d="$work/sqlite-amalgamation-3470200"
   elab "$d" gnu17 -DSQLITE_THREADSAFE=0 -- sqlite3.c shell.c
+  # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including the
+  # external preprocessor).
+  echo -n "sqlite3.c budget: "
+  python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
+    "$BIN" -std=gnu17 -DSQLITE_THREADSAFE=0 -w "$d/sqlite3.c" || fail=1
 else fail=1; fi
 
 # c-testsuite single-exec tests (MIT; some cases are LGPL, from TinyCC:

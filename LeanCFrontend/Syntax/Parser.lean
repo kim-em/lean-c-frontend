@@ -36,8 +36,13 @@ structure PState where
   toks : Array Token
   pos : Nat := 0
   dialect : Dialect
-  /-- Ordinary-identifier scopes, innermost last; `true` marks a typedef name. -/
-  scopes : Array (HashMap String Bool) := #[{}]
+  /-- For each ordinary identifier in scope, its declarations from the
+  innermost scope outwards: the scope depth (an index into `scopes`) and
+  whether it is a typedef name. Lookups therefore take constant time however
+  deeply scopes nest. -/
+  names : HashMap String (List (Nat × Bool)) := {}
+  /-- The open scopes, innermost last, each with the names it declares. -/
+  scopes : Array (Array String) := #[#[]]
   diags : Array Diagnostic := #[]
   depth : Nat := 0
 
@@ -128,9 +133,21 @@ def nest (x : P α) : P α := do
 
 -- Scopes.
 
-def pushScope : P Unit := modify fun s => { s with scopes := s.scopes.push {} }
-def popScope : P Unit := modify fun s =>
-  if s.scopes.size > 1 then { s with scopes := s.scopes.pop } else s
+def pushScope : P Unit := modify fun s => { s with scopes := s.scopes.push #[] }
+
+/-- Close scopes until `n` remain (at least one), forgetting their names. -/
+def popScopesTo (n : Nat) (s : PState) : PState := Id.run do
+  let mut names := s.names
+  let mut scopes := s.scopes
+  while scopes.size > max n 1 do
+    for name in scopes.back! do
+      names := match names.get? name with
+        | some (_ :: rest@(_ :: _)) => names.insert name rest
+        | _ => names.erase name
+    scopes := scopes.pop
+  return { s with names, scopes }
+
+def popScope : P Unit := modify fun s => popScopesTo (s.scopes.size - 1) s
 
 def withScope (x : P α) : P α := do
   pushScope
@@ -140,17 +157,18 @@ def withScope (x : P α) : P α := do
 
 def declareName (name : String) (isTypedef : Bool) : P Unit := modify fun s =>
   let i := s.scopes.size - 1
-  { s with scopes := s.scopes.modify i (·.insert name isTypedef) }
+  match s.names.get? name with
+  | some (entry :: rest) =>
+    if entry.1 == i then { s with names := s.names.insert name ((i, isTypedef) :: rest) }
+    else { s with names := s.names.insert name ((i, isTypedef) :: entry :: rest)
+                  scopes := s.scopes.modify i (·.push name) }
+  | _ => { s with names := s.names.insert name [(i, isTypedef)]
+                  scopes := s.scopes.modify i (·.push name) }
 
 def isTypedefName (name : String) : P Bool := do
-  let s ← get
-  let mut i := s.scopes.size
-  while i > 0 do
-    i := i - 1
-    match s.scopes[i]!.get? name with
-    | some b => return b
-    | none => pure ()
-  return false
+  match (← get).names.get? name with
+  | some ((_, b) :: _) => return b
+  | _ => return false
 
 def dialect : P Dialect := return (← get).dialect
 
@@ -1123,15 +1141,15 @@ partial def blockItems : P (Array BlockItem) := do
     match ← peek with
     | .punct .rbrace | .eof => break
     | _ =>
-      let s0 ← get
-      let saved := s0.scopes.size
-      let savedDepth := s0.depth
-      let startPos := s0.pos
+      -- Only these fields are kept, so the state is not shared (see
+      -- `translationUnit`).
+      let (saved, savedDepth, startPos) ← do
+        let s0 ← get; pure (s0.scopes.size, s0.depth, s0.pos)
       try
         items := items.push (← blockItem)
       catch e =>
-        modify fun s => { s with diags := s.diags.push e.diag,
-                                 scopes := s.scopes.extract 0 saved, depth := savedDepth }
+        modify fun s => { popScopesTo saved s with diags := s.diags.push e.diag,
+                                                   depth := savedDepth }
         syncStatement startPos
   return items
 
@@ -1148,10 +1166,10 @@ partial def blockItem : P BlockItem := do
       return .decl (← declaration)
   if t == .kw .attribute || (← atStdAttr) then
     -- Attributes start either a declaration or an attributed statement.
-    let s0 ← get
+    let pos0 := (← get).pos
     let as ← attributes
     if (← startsDeclSpec (← peek)) then
-      set { (← get) with pos := s0.pos }
+      modify fun s => { s with pos := pos0 }
       return .decl (← declaration)
     let l ← loc
     if (← tryPunct .semi) then return .stmt (.expr l as none)
@@ -1396,13 +1414,14 @@ def translationUnit : P TranslationUnit := do
   let mut decls := #[]
   repeat
     if (← peek) == .eof then break
-    let s0 ← get
+    -- Keep only the position: holding the whole state across the parse
+    -- would share it, so the first change to the scopes would copy them.
+    let pos0 := (← get).pos
     try
       decls := decls.push (← externalDecl)
     catch e =>
-      modify fun s => { s with diags := s.diags.push e.diag,
-                               scopes := s.scopes.extract 0 1, depth := 0 }
-      syncExternal s0.pos
+      modify fun s => { popScopesTo 1 s with diags := s.diags.push e.diag, depth := 0 }
+      syncExternal pos0
   return { decls }
 
 /-- Parse a token stream. -/
