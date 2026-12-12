@@ -95,12 +95,22 @@ def gen_declarations(n):
     return "\n".join(out) + "\n"
 
 
+def gen_switch(n):
+    """One switch with n cases and a few GNU case ranges."""
+    out = ["int f(int x) {", "  switch (x) {"]
+    out += [f"  case {i}: return {i % 7};" for i in range(n)]
+    out += [f"  case {n + 10 * k} ... {n + 10 * k + 5}: return {k};" for k in range(8)]
+    out += ["  default: return -1;", "  }", "}"]
+    return "\n".join(out) + "\n"
+
+
 SHAPES = [
     # name, generator, sizes (doubling)
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-shadowing", gen_typedef_shadowing, [60, 120, 240, 480]),
     ("sparse-init", gen_sparse_init, [4000, 8000, 16000, 32000]),
     ("declarations", gen_declarations, [2000, 4000, 8000, 16000]),
+    ("switch", gen_switch, [10000, 20000, 40000, 80000]),
 ]
 
 

@@ -1108,9 +1108,18 @@ partial def addCase (pos : SrcPos) (lo hi : Int) : ElabM Int := do
     | do error pos "stmt.case-outside" "case label not within a switch statement"; return lo
   let lo ← wrapCase lo
   let hi ← wrapCase hi
-  if sw.cases.any fun (a, b, _) => !(hi < a || b < lo) then
+  -- Single values are kept in a set, so that a switch with many cases
+  -- takes linear time; ranges (rare) are compared one by one.
+  let clash := sw.ranges.any (fun (a, b) => !(hi < a || b < lo)) ||
+    (if lo == hi then sw.values.contains lo
+     else if hi - lo < sw.values.size then
+       (List.range (hi - lo + 1).toNat).any fun i => sw.values.contains (lo + i)
+     else sw.values.toList.any fun v => lo ≤ v && v ≤ hi)
+  if clash then
     error pos "stmt.duplicate-case" "duplicate case value"
-  let upd (sw : SwitchCtx) : SwitchCtx := { sw with cases := sw.cases.push (lo, hi, pos) }
+  let upd (sw : SwitchCtx) : SwitchCtx :=
+    if lo == hi then { sw with values := sw.values.insert lo }
+    else { sw with ranges := sw.ranges.push (lo, hi) }
   modifyFn fun c => { c with switches := c.switches.modify (c.switches.size - 1) upd }
   return lo
 

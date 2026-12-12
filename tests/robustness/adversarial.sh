@@ -2,7 +2,8 @@
 # The fixed adversarial set (PLAN.md, Testing 7). Each input runs through the
 # whole pipeline (external preprocessor, lexer, parser) with a time limit.
 # Requirements: no crash (exit 0 or 1), the expected outcome, and a valid
-# `file:line:col` location on every diagnostic.
+# `file:line:col` location on every diagnostic. Inputs that parse are then
+# elaborated too, under the same requirements, and must elaborate.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -29,6 +30,16 @@ check() {
   fi
   if grep -vqE '^[^:]+:[1-9][0-9]*:[1-9][0-9]*: (error|warning|note): ' "$WORK/err"; then
     echo "FAIL $name: diagnostic without a valid location:"; grep -vE '^[^:]+:[1-9][0-9]*:[1-9][0-9]*: ' "$WORK/err" | head -3; ok=0
+  fi
+  if [ $ok = 1 ] && [ "$expect" = ok ]; then
+    local t2=$(date +%s)
+    timeout "$LIMIT" "$BIN" -w --emit=summary "$file" > "$WORK/out" 2> "$WORK/err"
+    code=$?
+    local t3=$(date +%s)
+    if [ $code -ne 0 ]; then
+      echo "FAIL $name: elaboration exit $code after $((t3-t2))s"; head -3 "$WORK/err"; ok=0
+    fi
+    t1=$((t1 + t3 - t2))
   fi
   if [ $ok = 1 ]; then pass=$((pass+1)); echo "ok $name ($((t1-t0))s)"; else fail=1; fi
 }
