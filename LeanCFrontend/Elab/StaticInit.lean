@@ -109,6 +109,12 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     match ← fmtOf e.ty.ty with
     | some f => return .flt f bits
     | none => notC "a floating constant of non-floating type"
+  | .conv .lvalue x =>
+    match namedConstant s x, ← fmtOf e.ty.ty with
+    | some (.scalar v), _ => evalArith s v
+    | some .zero, some f => return .flt f 0
+    | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
+    | _, _ => notC "an object's value"
   | .conv kind x =>
     if !(kind matches .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion | .toBool) then
       notC "a conversion that is not allowed in an arithmetic constant expression"
@@ -598,5 +604,72 @@ partial def isConstObject (s : State) (t : QualType) : Bool :=
         comp.members.all fun m => isConstObject s m.type
     | none => false
   | _ => false
+
+/-! ## `constexpr` objects (C23 6.7.1) -/
+
+/-- Whether some part of an object of this type is `volatile` or `restrict`
+qualified, which a `constexpr` object may not be (C23 6.7.1p5). -/
+partial def hasForbiddenConstexprQual (s : State) (t : QualType) : Bool :=
+  t.quals.volatile || t.quals.restrict ||
+  match t.ty with
+  | .array e _ => hasForbiddenConstexprQual s e
+  | .composite c =>
+    match s.composites[c]? with
+    | some comp => comp.members.any fun m => hasForbiddenConstexprQual s m.type
+    | none => false
+  | _ => false
+
+/-- The value of an arithmetic constant as an exact rational, when finite. -/
+def CVal.exact? : CVal → Option Float.Exact
+  | .int v => some ⟨v, 1⟩
+  | .flt fmt bits => exactOf fmt bits
+
+/-- The first part of a `constexpr` object's initialiser that breaks C23
+6.7.1p4–6: each scalar must be a constant whose value the conversion to
+the member's type keeps exactly, an integer member needs an integer
+constant expression, and a pointer member must be null. -/
+partial def constexprProblem (s : State) (t : QualType) : ITree → Option (SrcPos × String)
+  | .none | .string _ => none
+  | .arr elems =>
+    match arrayElem t with
+    | some (et, _) => elems.findSome? (constexprProblem s et)
+    | none => none
+  | .struct members =>
+    match t.ty with
+    | .composite c =>
+      let ms := (s.composites[c]?.map (·.members)).getD #[]
+      (members.zip ms).findSome? fun (m, mem) => constexprProblem s mem.type m
+    | _ => none
+  | .uni idx v =>
+    match t.ty with
+    | .composite c =>
+      match s.composites[c]?.bind (·.members[idx]?) with
+      | some mem => constexprProblem s mem.type v
+      | none => none
+    | _ => none
+  | .expr e =>
+    if t.ty.isPointer || t.ty matches .nullptr then
+      match ptrConst s e with
+      | some (.int 0) => none
+      | _ => some (e.loc, "'constexpr' pointer initializer is not null")
+    else if !t.ty.isArithmetic then none
+    else
+      -- The value before the implicit conversion to the member's type.
+      let src := match e.node with
+        | .conv (.assign) x | .conv (.cast) x | .conv (.toBool) x => x
+        | _ => e
+      if t.ty.isInteger && !src.ty.ty.isInteger then
+        some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
+      else
+        match (evalArith s src).run false, (evalArith s e).run false with
+        | .ok (a, _), .ok (b, _) =>
+          match a.exact?, b.exact? with
+          | some x, some y =>
+            if x.lt y || y.lt x then
+              some (e.loc, "'constexpr' initializer not representable in type of object")
+            else none
+          -- An infinity or NaN converts exactly only to itself.
+          | _, _ => none
+        | _, _ => none
 
 end LeanCFrontend.Elab

@@ -1,0 +1,49 @@
+composite #1 struct P: size 16, align 8
+  x: int at byte 0
+  y: int at byte 4
+  w: double at byte 8
+composite #2 union U: size 4, align 4
+  i: int at byte 0
+  f: float at byte 0
+enum #0 E: compatible type unsigned char (fixed)
+  A = 4
+  B = 5
+object n: const int, internal linkage, definition, align 4, read-only
+  data: int4 4
+object a: int [4], external linkage, tentative definition, align 4
+object big: const long, internal linkage, definition, align 8, read-only
+  data: int8 1099511627776
+object half: const double, internal linkage, definition, align 8, read-only
+  data: f64 0x3fe0000000000000
+object exact: const float, internal linkage, definition, align 4, read-only
+  data: f32 0x4b800000
+object uc: const unsigned char, internal linkage, definition, align 1, read-only
+  data: int1 255
+object yes: const _Bool, internal linkage, definition, align 1, read-only
+  data: int1 1
+object null: int *const, internal linkage, definition, align 8, read-only
+  data: zeros 8
+object zero: int *const, internal linkage, definition, align 8, read-only
+  data: zeros 8
+object str: const char [4], internal linkage, definition, align 1, read-only
+  data: int1 97 int1 98 int1 99 zeros 1
+object origin: const struct P, internal linkage, definition, align 8, read-only
+  data: zeros 4 int4 3 zeros 8
+object b: int [3], external linkage, tentative definition, align 4
+object u: const union U, internal linkage, definition, align 4, read-only
+  data: int4 7
+object c: int [7], external linkage, tentative definition, align 4
+object e: const enum E, internal linkage, definition, align 1, read-only
+  data: int1 5
+object d: int [5], external linkage, tentative definition, align 4
+object arr: const int [3], internal linkage, definition, align 4, read-only
+  data: int4 1 int4 2 int4 3
+object scaled: double, external linkage, definition, align 8
+  data: f64 0x4000000000000000
+object copy: long, external linkage, definition, align 8
+  data: int8 1099511627776
+object addr: const int *, external linkage, definition, align 8
+  data: addr n+0
+object slocal: const int, none linkage, definition, align 4, symbol slocal.0, read-only
+  data: int4 11
+function f: int (int), external linkage, external definition

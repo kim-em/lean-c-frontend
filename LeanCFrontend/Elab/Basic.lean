@@ -137,6 +137,9 @@ structure FnCtx where
   loopDepth : Nat := 0
   breakDepth : Nat := 0
   switches : Array SwitchCtx := #[]
+  /-- The values of this function's automatic `constexpr` objects, by
+  unique name (C23 6.7.1). -/
+  constants : Std.HashMap String StaticInit := {}
   deriving Inhabited
 
 structure State where
@@ -170,6 +173,9 @@ structure State where
   systemFiles : Std.HashSet String := {}
   /-- The function definition being elaborated, if any. -/
   fn : Option FnCtx := none
+  /-- The values of the `constexpr` objects with static storage, by symbol
+  (C23 6.7.1); they are named constants in constant expressions (6.6). -/
+  constants : Std.HashMap String StaticInit := {}
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State

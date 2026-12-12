@@ -885,6 +885,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
         | _ => pure false
       if !ok then
         fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is supported only for an anonymous structure or union"
+    if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
       if !old.same d.type then
@@ -894,12 +895,15 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
     return #[]
   match d.type.ty with
   | .function ft =>
+    if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     let _ ← declareFunction name pos ft s a (asmName asmLabel) false
     return #[]
   | _ =>
   if s.isInline || s.noreturn then
     error pos "decl.object-function-specifier" s!"function specifier on variable '{name}'"
+  if s.constexpr then
+    return ← constexprObject s d.type a name pos (asmName asmLabel) init
   let file ← atFileScope
   if file || s.storage == some .extern then
     let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
@@ -947,6 +951,59 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
   | some i =>
     let tree ← elabInitializer t i
     return #[.init un (toSteps (← get) t #[] tree)]
+
+/-- An object declared `constexpr` (C23 6.7.1): `const`, initialised by
+constant expressions that its member types represent exactly, and usable as
+a named constant. At file scope it has internal linkage; at block scope it
+is automatic unless also `static`. -/
+partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : String)
+    (pos : SrcPos) (asmLabel : Option String) (init : Option Initializer) :
+    ElabM (Array Ast.Stmt) := do
+  let H := hooks ()
+  if asmLabel.isSome then
+    fail pos "unsupported.asm-label" s!"assembler name on the constexpr object '{name}'"
+  let some i := init
+    | fail pos "decl.constexpr-uninitialized" s!"constexpr object '{name}' is not initialized"
+  -- An underspecified declaration may not redeclare (C23 6.7.1p12).
+  if (← lookupOrdinaryHere name).isSome then
+    fail pos "decl.constexpr-redeclared" s!"constexpr object '{name}' is already declared in this scope"
+  let t ← completeFromInit H t0 init
+  if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
+  if hasForbiddenConstexprQual (← get) t then
+    fail pos "decl.constexpr-qualifier" s!"invalid qualifiers for constexpr object '{name}'"
+  let t := qualify t { const := true }
+  let some lay ← layoutOf? t.ty
+    | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
+  let align ← objectAlign t s a pos
+  let tree ← elabInitializer t i
+  let st ← get
+  let si ← match (toStatic st t tree).run #[] with
+    | .ok (si, overflows) =>
+      for p in overflows do warn p "const.overflow" "integer overflow in constant expression"
+      pure si
+    | .error (p, msg) => fail p "decl.constexpr-not-constant" msg
+  if let some (p, msg) := constexprProblem st t tree then fail p "decl.constexpr-value" msg
+  let file ← atFileScope
+  if file || s.storage == some .static then
+    let sym ← if file then pure name else freshName name
+    let idx := (← get).globals.size
+    let gi : Ast.GlobalInit := { typed := si, flat := flatten st t lay.size si }
+    let g : Ast.GlobalVar :=
+      { name, symbol := sym, type := t, linkage := if file then .internal else .none,
+        status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
+        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true }
+    modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert sym si }
+    if file then
+      modify fun st => { st with linked := st.linked.insert name (.global idx) }
+    bindOrdinary name (.global idx)
+    return #[]
+  let un ← uniqueLocal name
+  addLocal { name := un, source := name, type := t, align, loc := pos }
+  if s.storage == some .register then
+    modifyFn fun c => { c with registers := c.registers.insert un }
+  modifyFn fun c => { c with constants := c.constants.insert un si }
+  bindOrdinary name (.local un t)
+  return #[.init un (toSteps (← get) t #[] tree)]
 
 -- Statements
 

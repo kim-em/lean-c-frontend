@@ -289,6 +289,8 @@ def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
 structure Specs where
   storage : Option StorageClass := none
   threadLocal : Bool := false
+  /-- `constexpr` (C23 6.7.1), apart from `storage`. -/
+  constexpr : Bool := false
   isInline : Bool := false
   noreturn : Bool := false
   type : QualType
@@ -356,6 +358,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     (site : AttrSite) : ElabM Specs := do
   let mut storage : Option StorageClass := none
   let mut threadLocal := false
+  let mut constexpr := false
   let mut isInline := false
   let mut noreturn := false
   let mut q : Quals := {}
@@ -372,7 +375,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       else if sc == .auto && (← isC23) then
         fail l.pos "unsupported.auto-type" "C23 'auto' type inference is not supported"
       else if sc == .constexpr then
-        fail l.pos "unsupported.constexpr" "constexpr is not supported yet (milestone 8)"
+        if constexpr then error l.pos "decl.duplicate-specifier" "duplicate constexpr"
+        constexpr := true
       else if storage.isSome then
         error l.pos "decl.multiple-storage-classes" "multiple storage classes in declaration specifiers"
       else storage := some sc
@@ -394,6 +398,23 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
         error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
       else alignas := some (max v.toNat (alignas.getD 0))
     | .attr a => attrList := attrList.push a
+  if constexpr then
+    -- C23 6.7.1p2: only `auto` (not supported in C23's sense), `register`
+    -- and `static` may accompany `constexpr`.
+    match storage with
+    | some .extern => fail pos "decl.constexpr-storage" "'constexpr' used with 'extern'"
+    | some .typedef => fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
+    | _ => pure ()
+    if threadLocal then fail pos "decl.constexpr-storage" "'constexpr' used with '_Thread_local'"
+    -- An underspecified declaration defines no tag and no enumeration
+    -- constant (C23 6.7.1p12, 6.7.2.3).
+    for sp in specs do
+      match sp with
+      | .type (.struct l (.mk _ _ _ (some _))) =>
+        fail l.pos "decl.constexpr-tag-definition" "a structure or union defined in a constexpr declaration"
+      | .type (.enum l (.mk _ _ _ (some _))) =>
+        fail l.pos "decl.constexpr-tag-definition" "an enumeration defined in a constexpr declaration"
+      | _ => pure ()
   if threadLocal then
     match storage with
     | none | some .static | some .extern =>
@@ -403,7 +424,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let ty := qualify base q
   checkRestrict ty pos
   let attrs ← processAttrs H site attrList
-  return { storage, threadLocal, isInline, noreturn, type := ty, alignas, attrs, pos }
+  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, alignas, attrs, pos }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
 partial def baseType (H : Hooks) (bases : Array (BaseTypeSpec × SrcPos)) (other : Array TypeSpec)
