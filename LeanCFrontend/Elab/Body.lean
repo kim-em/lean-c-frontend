@@ -140,7 +140,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     let t ← elabTypeName (hooks ()) tn
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
-    if t.ty.isLongDouble then fail l.pos "unsupported.long-double" "long double values are not supported"
+    rejectDeclOnlyValue l.pos t.ty
     return mkE (.vaArg ap) t.unqual .rvalue l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -258,8 +258,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
     else
       out := out.push (← defaultArgPromote a)
-  if ret.ty.isLongDouble then
-    fail pos "unsupported.long-double" "long double values are not supported"
+  rejectDeclOnlyValue pos ret.ty
   return mkE (.call f out ft) ret.unqual .rvalue pos
 
 /-- An implicit function declaration (C89): an error, or with
@@ -663,7 +662,10 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
   let some ek := intKindOf? (← get) elem.ty | return none
   let (units, sk) ← stringUnits l.pos lit
   let isChar (k : IntKind) := k == .char || k == .schar || k == .uchar
-  let ok := if isChar sk then isChar ek else ek.toUnsigned == sk.toUnsigned
+  -- A wide literal needs an element type compatible with its own
+  -- (`wchar_t`, `char16_t` or `char32_t`), not merely of the same size:
+  -- `int` for `L""` on x86-64 but `unsigned int` on AArch64 (C11 6.7.9p15).
+  let ok := if isChar sk then isChar ek else ek == sk
   if !ok then
     fail l.pos "init.string-type" "array of inappropriate type initialized from string constant"
   if let .fixed n := len then
@@ -1250,6 +1252,8 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     error pos "decl.incomplete-return" "return type is an incomplete type"
   if ft.ret.ty.isLongDouble then
     error pos "unsupported.long-double" "functions returning long double are not supported"
+  if ft.ret.ty.isInt128 then
+    error pos "unsupported.int128" "functions returning __int128 are not supported"
   if let some ps := d.params then
     for p in ps do
       if p.name.isNone then

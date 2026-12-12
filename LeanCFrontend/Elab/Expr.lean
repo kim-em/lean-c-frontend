@@ -49,8 +49,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
   | ty =>
     if e.cat == .lvalue then
-      if ty.isLongDouble then
-        fail e.loc "unsupported.long-double" "long double values are not supported"
+      rejectDeclOnlyValue e.loc ty
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
       return mkE (.conv .lvalue e) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
@@ -172,6 +171,7 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   let et := e.ty.ty
   let pos := e.loc
   let t := target.unqual.withWritten target.written
+  rejectDeclOnlyValue pos tt
   if tt.isArithmetic && et.isArithmetic then
     if tt.isLongDouble || et.isLongDouble then
       fail pos "unsupported.long-double" "long double values are not supported"

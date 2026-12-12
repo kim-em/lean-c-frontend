@@ -12,6 +12,11 @@ with GCC and compare, per symbol:
 
 Whole sections are never compared. Usage:
   crosscheck.py LEAN_CFRONT STD FILE...
+
+GCC (default gcc), READELF and OBJCOPY select the tools. For a target other
+than x86-64 Linux, LCF_TARGET names it (lean-cfront --target) and GCC is a
+compiler for it (also lean-cfront's --cc), with its READELF and OBJCOPY.
+Nothing is run, so no emulator is needed.
 """
 import os
 import re
@@ -20,6 +25,9 @@ import sys
 import tempfile
 
 GCC = os.environ.get("GCC", "gcc")
+READELF = os.environ.get("READELF", "readelf")
+OBJCOPY = os.environ.get("OBJCOPY", "objcopy")
+TARGET = os.environ.get("LCF_TARGET")
 
 
 def gccstd(std):
@@ -31,7 +39,8 @@ def run(cmd, **kw):
 
 
 def frontend_data(binary, std, path):
-    r = run([binary, f"-std={std}", "--emit=data", path])
+    topts = [f"--target={TARGET}", f"--cc={GCC}"] if TARGET else []
+    r = run([binary] + topts + [f"-std={std}", "--emit=data", path])
     if r.returncode != 0 or r.stderr.strip():
         raise RuntimeError("lean-cfront failed:\n" + r.stderr)
     objects, strings = {}, {}
@@ -70,12 +79,12 @@ def frontend_data(binary, std, path):
 def elf(path):
     """Sections, symbols and relocations of an object file."""
     sections = {}
-    for line in run(["readelf", "-SW", path]).stdout.splitlines():
+    for line in run([READELF, "-SW", path]).stdout.splitlines():
         m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)", line)
         if m:
             sections[int(m.group(1))] = m.group(2)
     symbols = []
-    for line in run(["readelf", "-sW", path]).stdout.splitlines():
+    for line in run([READELF, "-sW", path]).stdout.splitlines():
         w = line.split()
         if len(w) >= 7 and w[0].endswith(":") and w[0][:-1].isdigit():
             name = w[7] if len(w) >= 8 else ""
@@ -85,7 +94,7 @@ def elf(path):
                             "section": sections.get(int(ndx)) if ndx.isdigit() else None})
     relocs = {}
     cur = None
-    for line in run(["readelf", "-rW", path]).stdout.splitlines():
+    for line in run([READELF, "-rW", path]).stdout.splitlines():
         m = re.match(r"Relocation section '\.rela(\S+)'", line)
         if m:
             cur = m.group(1)
@@ -108,7 +117,7 @@ def section_bytes(path, name, cache):
     if name not in cache:
         with tempfile.NamedTemporaryFile(delete=False) as f:
             out = f.name
-        r = run(["objcopy", "-O", "binary", f"--only-section={name}", path, out])
+        r = run([OBJCOPY, "-O", "binary", f"--only-section={name}", path, out])
         with open(out, "rb") as f:
             cache[name] = f.read() if r.returncode == 0 else b""
         os.unlink(out)

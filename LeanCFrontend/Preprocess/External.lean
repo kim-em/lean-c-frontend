@@ -294,7 +294,8 @@ def abiMacroNames (t : Target) : List String :=
    "__SIZEOF_LONG_DOUBLE__", "__SIZEOF_SIZE_T__", "__SIZEOF_PTRDIFF_T__", "__SIZEOF_WCHAR_T__",
    "__SIZEOF_WINT_T__", "__SIZE_TYPE__", "__PTRDIFF_TYPE__", "__WCHAR_TYPE__", "__BYTE_ORDER__",
    -- The format of `long double`, not just its size: x87 extended precision
-   -- (64-bit significand) on x86-64, so `-mlong-double-128` is rejected.
+   -- (64-bit significand) on x86-64, so `-mlong-double-128` is rejected, and
+   -- binary128 (113-bit significand) on AArch64.
    "__LDBL_MANT_DIG__"]
 
 /-- A probed environment that `checkTarget` has accepted for `target`. Only
@@ -316,7 +317,7 @@ def checkTarget (env : CppEnv) (t : Target) : Except String CheckedEnv := do
   let tripleParts := env.triple.splitOn "-"
   if tripleParts.headD "" != t.arch then
     throw s!"host compiler '{env.compiler}' targets '{env.triple}', not {t.name}; \
-      use --cc to select a compiler for {t.arch}"
+      use --cc to select a compiler for {t.arch} (such as {t.arch}-linux-gnu-gcc)"
   if !tripleParts.contains "linux" then
     throw s!"host compiler '{env.compiler}' targets '{env.triple}', which is not Linux"
   let ours := predefinedMacros t Dialect.default

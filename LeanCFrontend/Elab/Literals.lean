@@ -99,7 +99,10 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
     if units.size != 1 then
       warn pos "const.char-too-long" "character constant too long for its type"
     let v := units.back?.getD 0
-    if v > t.intMax ek then
+    -- C11 6.4.4.4p9: the value must be representable in the unsigned type
+    -- corresponding to the element type (so `L'\xffffffff'` is valid, and
+    -- -1, where `wchar_t` is `int`).
+    if v ≥ 2 ^ t.intWidth ek then
       fail pos "const.char-out-of-range" "character constant out of range for its type"
     return (wrapTo t ek v, ek)
 

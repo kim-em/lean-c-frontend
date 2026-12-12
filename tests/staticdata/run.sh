@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Static data cross-check against GCC (PLAN.md, Testing 4), plus mutation
 # self-tests showing that the comparison rejects wrong data.
+#
+# For the second target (PLAN.md, Testing 13): LCF_TARGET names it, and GCC,
+# READELF and OBJCOPY are its tools (see crosscheck.py):
+#   LCF_TARGET=aarch64-linux GCC=aarch64-linux-gnu-gcc \
+#     READELF=aarch64-linux-gnu-readelf OBJCOPY=aarch64-linux-gnu-objcopy tests/staticdata/run.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -14,5 +19,5 @@ for m in int addr size string; do
     echo "FAIL mutation '$m' was not detected"; fail=1
   else echo "ok mutation '$m' detected"; fi
 done
-[ $fail = 0 ] && echo "static data cross-checks passed"
+[ $fail = 0 ] && echo "static data cross-checks (${LCF_TARGET:-x86_64-linux}) passed"
 exit $fail

@@ -467,7 +467,6 @@ partial def baseType (H : Hooks) (bases : Array (BaseTypeSpec × SrcPos)) (other
   for (b, p) in bases do
     match b with
     | .complex | .imaginary => fail p "unsupported.complex" "_Complex and _Imaginary are not supported"
-    | .int128 => fail p "unsupported.int128" "__int128 is not supported"
     | .bitInt => fail p "unsupported.bitint" "_BitInt is not supported"
     | .decimalFloat => fail p "unsupported.decimal-float" "decimal floating types are not supported"
     | .autoType => fail p "unsupported.auto-type" "__auto_type is not supported"
@@ -484,6 +483,8 @@ partial def baseType (H : Hooks) (bases : Array (BaseTypeSpec × SrcPos)) (other
   let hasInt := count .int == 1
   let simple (b : BaseTypeSpec) : Bool := others.size == 1 && others[0]!.1 == b
   if simple .void && !sign && nLong == 0 && !hasInt then return .ofType .void
+  if simple .int128 && nLong == 0 && !hasInt then return .ofType (.int128 (nUnsigned == 1))
+  if simple .uint128T && !sign && nLong == 0 && !hasInt then return .ofType (.int128 true)
   if simple .bool && !sign && nLong == 0 && !hasInt then return intType .bool
   if simple .builtinVaList && !sign && nLong == 0 && !hasInt then return (← get).vaList
   if simple .float && !sign && nLong == 0 && !hasInt then return .ofType (.float .float)
@@ -568,7 +569,8 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     if mems.isEmpty && !(← isGnu) then
       error pos "decl.empty-struct" s!"{kw} has no members"
     let cspec : Layout.CompositeSpec :=
-      { isUnion, packed := ai.packed, alignAttr := ai.aligned.getD 1, fields := specs.toList }
+      { isUnion, packed := ai.packed, alignAttr := ai.aligned.getD 1, fields := specs.toList,
+        abi := (← target).layoutAbi }
     let res := Layout.layout cspec
     let placements := res.placements.toArray
     let mut members : Array Member := #[]

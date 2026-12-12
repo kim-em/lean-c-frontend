@@ -37,7 +37,7 @@ def vaListComposite (t : Target) : Composite × Bool :=
   let specs := fields.map fun (_, q) =>
     let l := lay q
     ({ size := l.size, natAlign := l.align } : Layout.FieldSpec)
-  let res := Layout.layout { isUnion := false, packed := false, fields := specs }
+  let res := Layout.layout { isUnion := false, packed := false, fields := specs, abi := t.layoutAbi }
   let members := (fields.zip res.placements).toArray.map fun ((n, q), p) =>
     ({ name := some n, type := q, offset := p.start / 8 } : Member)
   ({ tag := some tag, isUnion := false, members, size := res.size, align := res.align,

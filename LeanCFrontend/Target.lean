@@ -2,6 +2,7 @@
 Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import LeanCFrontend.Layout
 
 /-!
 # Targets
@@ -128,6 +129,9 @@ structure Target where
   intLayout : IntKind → ScalarLayout
   /-- Size and alignment of object and function pointers. -/
   pointer : ScalarLayout
+  /-- Size and alignment of GCC's `__int128` (accepted in declarations
+  only). -/
+  int128Layout : ScalarLayout
   /-- Size and alignment of each floating type. -/
   floatLayout : FloatKind → ScalarLayout
   /-- The format of each floating type. -/
@@ -152,8 +156,14 @@ structure Target where
   intFastN : Nat → IntKind
   uintFastN : Nat → IntKind
   vaList : VaListRepr
+  /-- The structure, union and bit-field layout rules. -/
+  layoutAbi : Layout.LayoutAbi
   /-- The sizes, in bytes, for which atomic operations are lock-free. -/
   lockFreeSizes : List Nat
+  /-- The sizes, in bytes, for which the `__sync_*` builtins have a
+  compare-and-swap (`__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`). This can include
+  sizes that are not lock-free in the `__atomic_always_lock_free` sense. -/
+  syncCasSizes : List Nat
   /-- The largest alignment of any type (`__BIGGEST_ALIGNMENT__`). -/
   biggestAlignment : Nat
   byteOrder : ByteOrder
@@ -205,6 +215,7 @@ def x86_64_linux : Target where
     | .int | .uint => ⟨4, 4⟩
     | .long | .ulong | .llong | .ullong => ⟨8, 8⟩
   pointer := ⟨8, 8⟩
+  int128Layout := ⟨16, 16⟩
   floatLayout
     | .float => ⟨4, 4⟩
     | .double => ⟨8, 8⟩
@@ -242,7 +253,9 @@ def x86_64_linux : Target where
     | 8 => .uchar
     | _ => .ulong
   vaList := .sysvX86_64
+  layoutAbi := .sysv
   lockFreeSizes := [1, 2, 4, 8]
+  syncCasSizes := [1, 2, 4, 8]
   biggestAlignment := 16
   byteOrder := .little
   archMacros := [
@@ -253,10 +266,90 @@ def x86_64_linux : Target where
     ("__unix", "1"), ("__unix__", "1"), ("__ELF__", "1")]
   gnuOnlyMacros := [("linux", "1"), ("unix", "1")]
 
+/-- AArch64 Linux (the AArch64 procedure call standard, AAPCS64, with the
+LP64 data model, and glibc). It differs from x86-64 Linux in that plain
+`char` and `wchar_t` are unsigned, `long double` is IEEE binary128 (still 16
+bytes, 16-byte aligned), `__builtin_va_list` is the 32-byte AAPCS64
+structure (not an array), and unnamed bit-fields count towards the
+alignment of a composite (`Layout.LayoutAbi.aapcs64`). Atomics of 1, 2, 4
+and 8 bytes are lock-free; 16-byte ones go through `libatomic`, although
+the `__sync_*` compare-and-swap exists for them. -/
+def aarch64_linux : Target where
+  name := "aarch64-linux"
+  arch := "aarch64"
+  intLayout
+    | .bool | .char | .schar | .uchar => ⟨1, 1⟩
+    | .short | .ushort => ⟨2, 2⟩
+    | .int | .uint => ⟨4, 4⟩
+    | .long | .ulong | .llong | .ullong => ⟨8, 8⟩
+  pointer := ⟨8, 8⟩
+  int128Layout := ⟨16, 16⟩
+  floatLayout
+    | .float => ⟨4, 4⟩
+    | .double => ⟨8, 8⟩
+    | .longDouble => ⟨16, 16⟩
+  floatFormat
+    | .float => .binary32
+    | .double => .binary64
+    | .longDouble => .binary128
+  charSigned := false
+  sizeT := .ulong
+  ptrdiffT := .long
+  intptrT := .long
+  uintptrT := .ulong
+  intmaxT := .long
+  uintmaxT := .ulong
+  wcharT := .uint
+  wintT := .uint
+  char16T := .ushort
+  char32T := .uint
+  sigAtomicT := .int
+  intN
+    | 8 => .schar
+    | 16 => .short
+    | 32 => .int
+    | _ => .long
+  uintN
+    | 8 => .uchar
+    | 16 => .ushort
+    | 32 => .uint
+    | _ => .ulong
+  intFastN
+    | 8 => .schar
+    | _ => .long
+  uintFastN
+    | 8 => .uchar
+    | _ => .ulong
+  vaList := .aapcs64
+  layoutAbi := .aapcs64
+  lockFreeSizes := [1, 2, 4, 8]
+  syncCasSizes := [1, 2, 4, 8, 16]
+  biggestAlignment := 16
+  byteOrder := .little
+  -- The Armv8-A baseline (ACLE feature macros), as aarch64-linux-gnu-gcc
+  -- defines them by default. Left out: the macros for features this
+  -- frontend does not accept (`__fp16`: `__ARM_FP16_FORMAT_IEEE`,
+  -- `__ARM_FP16_ARGS`; SVE and SME: `__ARM_NEON_SVE_BRIDGE`,
+  -- `__ARM_STATE_ZA`, `__ARM_STATE_ZT0` and the `__arm_*` keyword macros)
+  -- and the code-generation hints `__FP_FAST_FMA*`, which are the
+  -- backend's to promise.
+  archMacros := [
+    ("__aarch64__", "1"), ("__AARCH64EL__", "1"), ("__AARCH64_CMODEL_SMALL__", "1"),
+    ("__ARM_64BIT_STATE", "1"), ("__ARM_ARCH", "8"), ("__ARM_ARCH_8A", "1"),
+    ("__ARM_ARCH_ISA_A64", "1"), ("__ARM_ARCH_PROFILE", "65"), ("__ARM_PCS_AAPCS64", "1"),
+    ("__ARM_ALIGN_MAX_PWR", "28"), ("__ARM_ALIGN_MAX_STACK_PWR", "16"),
+    ("__ARM_SIZEOF_MINIMAL_ENUM", "4"), ("__ARM_SIZEOF_WCHAR_T", "4"),
+    ("__ARM_FEATURE_CLZ", "1"), ("__ARM_FEATURE_FMA", "1"), ("__ARM_FEATURE_IDIV", "1"),
+    ("__ARM_FEATURE_NUMERIC_MAXMIN", "1"), ("__ARM_FEATURE_UNALIGNED", "1"),
+    ("__ARM_FP", "14"), ("__ARM_NEON", "1"),
+    ("__linux", "1"), ("__linux__", "1"), ("__gnu_linux__", "1"),
+    ("__unix", "1"), ("__unix__", "1"), ("__ELF__", "1")]
+  gnuOnlyMacros := [("linux", "1"), ("unix", "1")]
+
 instance : Inhabited Target := ⟨x86_64_linux⟩
 
 /-- The targets known to `--target`. -/
-def all : List Target := [x86_64_linux]
+def all : List Target := [x86_64_linux, aarch64_linux]
 
 def byName? (n : String) : Option Target := all.find? (·.name == n)
 

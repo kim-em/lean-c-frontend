@@ -2,6 +2,11 @@
 # The layout and enum cross-checks (PLAN.md, Testing 3): every composite and
 # enum in every program under tests/layout, and in the parser's valid corpus,
 # against GCC, in every dialect the program is written for.
+#
+# For the second target (PLAN.md, Testing 13), LCF_TARGET names it, GCC is a
+# compiler for it and LCF_RUN runs its programs:
+#   LCF_TARGET=aarch64-linux GCC=aarch64-linux-gnu-gcc \
+#     LCF_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/layout/run.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -58,5 +63,5 @@ FAKE
   fi
 done
 
-if [ $fail = 0 ]; then echo "layout cross-checks: $pass passed"; else echo "layout cross-checks: FAILED"; fi
+if [ $fail = 0 ]; then echo "layout cross-checks (${LCF_TARGET:-x86_64-linux}): $pass passed"; else echo "layout cross-checks: FAILED"; fi
 exit $fail

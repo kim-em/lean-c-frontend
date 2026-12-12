@@ -38,8 +38,12 @@ The theorems, by PLAN.md property:
   bit ranges:** `layout_struct_disjoint`. Union members all start at 0:
   `layout_union_start`.
 * **Zero-width bit-fields start the next unit:** `layout_zeroWidth_aligned`,
-  `layout_zeroWidth_next_unit`, `layout_after_zeroWidth`,
-  `alignContribution_zeroWidth`.
+  `layout_zeroWidth_next_unit`, `layout_zeroWidth_next_unit_plain`,
+  `layout_after_zeroWidth`; what they contribute to the alignment, per
+  target ABI: `alignContribution_zeroWidth` (System V: nothing),
+  `alignContribution_zeroWidth_aapcs64` and
+  `layout_align_ge_zeroWidth_aapcs64` (AAPCS64: their declared type's
+  alignment, packed or not).
 * **A flexible array member is at the end, with the size rounded as the ABI
   requires:** `layout_flexible`.
 * **The size is a multiple of the alignment** (`layout_size_mod_align`),
@@ -48,7 +52,13 @@ The theorems, by PLAN.md property:
   `layout_align_achieved`, and per kind of member
   `layout_align_ge_attr`, `layout_align_ge_ordinary`,
   `layout_align_ge_packed`, `layout_align_ge_bitField`,
-  `layout_align_ge_bitField_packed`, `alignContribution_unnamed`.
+  `layout_align_ge_bitField_packed`; unnamed bit-fields, per target ABI:
+  `alignContribution_unnamed` (System V: nothing),
+  `alignContribution_bitField_aapcs64` and `layout_align_ge_unnamed_aapcs64`
+  (AAPCS64: like a named one).
+
+Every theorem holds for both target ABIs (`c.abi` is arbitrary) unless its
+statement names one.
 * **Every member lies within the size:** `layout_within_size`.
 -/
 
@@ -340,18 +350,36 @@ theorem layout_zeroWidth_aligned (c : CompositeSpec) :
 
 /-- PLAN.md, *zero-width bit-fields start the next unit as the target's
 rules say*: a zero-width bit-field moves the position from the end of the
-previous member to the next boundary of its declared type's alignment. -/
+previous member to the next boundary of its explicit alignment, if any, and
+then to the next boundary of its declared type's alignment (both targets
+place zero-width bit-fields alike). -/
 theorem layout_zeroWidth_next_unit (c : CompositeSpec) (hu : c.isUnion = false) :
     ∀ (i : Nat) (h : i + 1 < (layout c).placements.length),
       (layout c).placements[i + 1].spec.bitWidth = some 0 →
       (layout c).placements[i + 1].start =
-        roundUp (layout c).placements[i].stop (8 * (layout c).placements[i + 1].spec.natAlign) := by
+        roundUp (roundUp (layout c).placements[i].stop
+            (layout c).placements[i + 1].spec.bitStartAlign)
+          (8 * (layout c).placements[i + 1].spec.natAlign) := by
   simp only [layout_struct_placements c hu]
   intro i h hb
   rw [structPlacements_getElem_succ]
   unfold placeField
   rw [hb]
   rfl
+
+/-- Without explicit alignment, the zero-width bit-field goes exactly to
+the next boundary of its declared type's alignment. -/
+theorem layout_zeroWidth_next_unit_plain (c : CompositeSpec) (hu : c.isUnion = false) :
+    ∀ (i : Nat) (h : i + 1 < (layout c).placements.length),
+      (layout c).placements[i + 1].spec.bitWidth = some 0 →
+      (layout c).placements[i + 1].spec.explicitAlign ≤ 1 →
+      (layout c).placements[i + 1].start =
+        roundUp (layout c).placements[i].stop (8 * (layout c).placements[i + 1].spec.natAlign) := by
+  intro i h hb he
+  rw [layout_zeroWidth_next_unit c hu i h hb]
+  have h1 : (layout c).placements[i + 1].spec.bitStartAlign = 1 := by
+    simp [FieldSpec.bitStartAlign, he]
+  rw [h1, roundUp_of_mod _ 1 (Nat.mod_one _)]
 
 /-- PLAN.md, *zero-width bit-fields start the next unit*: every member after
 a zero-width bit-field starts at or after the unit boundary it moved to. -/
@@ -364,18 +392,51 @@ theorem layout_after_zeroWidth (c : CompositeSpec) (hu : c.isUnion = false) :
   simp only [Placement.stop, FieldSpec.bits, hb] at this
   omega
 
-/-- A zero-width bit-field contributes nothing to the composite's
-alignment. -/
+/-- System V: a zero-width bit-field contributes nothing to the
+composite's alignment. -/
 theorem alignContribution_zeroWidth (packed : Bool) (f : FieldSpec) (hb : f.bitWidth = some 0) :
-    f.alignContribution packed = 1 := by
+    f.alignContribution .sysv packed = 1 := by
   simp [FieldSpec.alignContribution, hb]
 
-/-- An unnamed bit-field contributes nothing to the composite's
+/-- System V: an unnamed bit-field contributes nothing to the composite's
 alignment. -/
 theorem alignContribution_unnamed (packed : Bool) (f : FieldSpec) (w : Nat)
     (hb : f.bitWidth = some w) (hn : f.named = false) :
-    f.alignContribution packed = 1 := by
+    f.alignContribution .sysv packed = 1 := by
   simp [FieldSpec.alignContribution, hb, hn]
+
+/-- AAPCS64: a zero-width bit-field contributes its declared type's
+alignment and its explicit alignment, packed or not. -/
+theorem alignContribution_zeroWidth_aapcs64 (packed : Bool) (f : FieldSpec)
+    (hb : f.bitWidth = some 0) :
+    f.alignContribution .aapcs64 packed = max f.natAlign f.explicitAlign := by
+  simp [FieldSpec.alignContribution, hb]
+
+/-- AAPCS64: a bit-field of nonzero width, named or not, contributes like
+an ordinary member. -/
+theorem alignContribution_bitField_aapcs64 (packed : Bool) (f : FieldSpec) (w : Nat)
+    (hb : f.bitWidth = some w) (hw : w ≠ 0) :
+    f.alignContribution .aapcs64 packed = f.effAlign packed := by
+  simp [FieldSpec.alignContribution, hb, hw]
+
+/-- AAPCS64, PLAN.md *the alignment is the maximum of the member
+alignments*: a zero-width bit-field's declared type and explicit alignment
+bound the composite's alignment from below, packed or not. -/
+theorem layout_align_ge_zeroWidth_aapcs64 (c : CompositeSpec) (ha : c.abi = .aapcs64) :
+    ∀ f ∈ c.fields, f.bitWidth = some 0 → max f.natAlign f.explicitAlign ≤ (layout c).align := by
+  intro f hf hb
+  have := align_ge_member c f hf
+  rwa [ha, alignContribution_zeroWidth_aapcs64 _ f hb] at this
+
+/-- AAPCS64: an unnamed bit-field of nonzero width bounds the composite's
+alignment from below like a named one: by its type's and explicit
+alignment, or in a packed composite by its explicit alignment. -/
+theorem layout_align_ge_unnamed_aapcs64 (c : CompositeSpec) (ha : c.abi = .aapcs64) :
+    ∀ f ∈ c.fields, ∀ w, f.bitWidth = some w → w ≠ 0 →
+      f.effAlign c.packed ≤ (layout c).align := by
+  intro f hf w hb hw
+  have := align_ge_member c f hf
+  rwa [ha, alignContribution_bitField_aapcs64 _ f w hb hw] at this
 
 /-! ## Flexible array members -/
 
@@ -429,14 +490,14 @@ theorem layout_size_mod_align (c : CompositeSpec) (h : 0 < c.alignAttr) :
 aligned attribute*: the alignment is at most `a` exactly when the attribute
 and every member's contribution are. -/
 theorem layout_align_le_iff (c : CompositeSpec) (a : Nat) :
-    (layout c).align ≤ a ↔ c.alignAttr ≤ a ∧ ∀ f ∈ c.fields, f.alignContribution c.packed ≤ a :=
+    (layout c).align ≤ a ↔ c.alignAttr ≤ a ∧ ∀ f ∈ c.fields, f.alignContribution c.abi c.packed ≤ a :=
   foldl_max_le_iff _ _ _ _
 
 /-- PLAN.md, *the alignment is the maximum*: it is attained, by the
 attribute or by a member's contribution. -/
 theorem layout_align_achieved (c : CompositeSpec) :
     (layout c).align = c.alignAttr ∨
-      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.packed :=
+      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.abi c.packed :=
   align_achieved c
 
 /-- PLAN.md, *the alignment includes any aligned attribute*. -/
@@ -467,7 +528,8 @@ theorem layout_align_ge_bitField (c : CompositeSpec) (hp : c.packed = false) :
       max f.natAlign f.explicitAlign ≤ (layout c).align := by
   intro f hf w hb hw hn
   have := align_ge_member c f hf
-  simpa [FieldSpec.alignContribution, FieldSpec.effAlign, hb, hp, hn, hw] using this
+  cases h : c.abi <;> simpa [FieldSpec.alignContribution, FieldSpec.effAlign, hb, hp, hn, hw, h]
+    using this
 
 /-- PLAN.md, *the alignment is the maximum … (or the packed value)*, for
 named bit-fields of nonzero width in a packed composite: only their
@@ -477,7 +539,8 @@ theorem layout_align_ge_bitField_packed (c : CompositeSpec) (hp : c.packed = tru
       f.explicitAlign ≤ (layout c).align := by
   intro f hf w hb hw hn
   have := align_ge_member c f hf
-  simpa [FieldSpec.alignContribution, FieldSpec.effAlign, hb, hp, hn, hw] using this
+  cases h : c.abi <;> simpa [FieldSpec.alignContribution, FieldSpec.effAlign, hb, hp, hn, hw, h]
+    using this
 
 /-! ## Members lie within the size -/
 

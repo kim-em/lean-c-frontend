@@ -116,14 +116,17 @@ default `cc`), with the environment above, and records:
 frontend refuses to run unless:
 
 - the triple starts with the target's architecture (`x86_64` for
-  `--target=x86_64-linux`) and names Linux;
+  `--target=x86_64-linux`, `aarch64` for `--target=aarch64-linux`, which
+  needs a cross compiler such as `--cc=aarch64-linux-gnu-gcc` on an x86-64
+  host) and names Linux;
 - the host's own predefined macros (the second probe, without `-undef`)
-  agree with the target on the ABI: `__x86_64__`, `__linux__`, `__LP64__`,
+  agree with the target on the ABI: `__x86_64__` (or `__aarch64__`), `__linux__`, `__LP64__`,
   `_LP64`, `__ILP32__`, `_ILP32`, `__CHAR_BIT__`, `__CHAR_UNSIGNED__`, the
   `__SIZEOF_*__` macros of the scalar types, `size_t`, `ptrdiff_t`,
   `wchar_t` and `wint_t`, `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`,
   `__WCHAR_TYPE__`, `__BYTE_ORDER__` and `__LDBL_MANT_DIG__` (64: the x87
-  extended format of `long double`, not only its size) must each be
+  extended format of `long double` on x86-64, not only its size; 113,
+  binary128, on AArch64) must each be
   defined with the same body as in this frontend's list, or be undefined in
   both. This rejects, for example, a compiler wrapper that adds `-mx32`,
   `-m32`, `-mlong-double-64`, `-mlong-double-128` or `-funsigned-char`,
@@ -169,6 +172,18 @@ so a change of runner image, or an update of any of those packages (which
 can change the preprocessed tokens without changing the compiler's version
 line), fails CI loudly; the file is then updated deliberately, together with
 this paragraph.
+
+The AArch64 cross-checks (`tests/aarch64/run.sh`) pin the cross
+compiler's environment the same way, in
+`tests/ci/cpp-env.aarch64-linux.expected`: `aarch64-linux-gnu-gcc (Ubuntu
+15.2.0-16ubuntu1) 15.2.0`, triple `aarch64-linux-gnu`, sysroot `/`, builtin
+headers in `/usr/lib/gcc-cross/aarch64-linux-gnu/15/include`, the system
+include directories that GCC reports (which end with `/usr/include`, after
+`/usr/aarch64-linux-gnu/include`), and the packages
+`gcc-aarch64-linux-gnu` 4:15.2.0-5ubuntu1, `cpp-15-aarch64-linux-gnu`,
+`gcc-15-aarch64-linux-gnu` and `libgcc-15-dev-arm64-cross`
+15.2.0-16ubuntu1cross1, `libc6-dev-arm64-cross` 2.43-2ubuntu2cross1 and
+`linux-libc-dev-arm64-cross` 7.0.0-13.13cross1.
 
 ## Diagnostics from the host
 
@@ -261,7 +276,14 @@ it is taken from the host compiler. Groups:
   (`__x86_64__`, `__amd64__`, the baseline `__MMX__`, `__SSE__`,
   `__SSE2__`, `__FXSR__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__linux__`,
   `__gnu_linux__`, `__unix__`, `__ELF__` and their single-underscore
-  forms), `_LP64`/`__LP64__`, `__CHAR_UNSIGNED__` when plain `char` is
+  forms; on AArch64, `__aarch64__`, `__AARCH64EL__`,
+  `__AARCH64_CMODEL_SMALL__` and the Armv8-A baseline ACLE macros that
+  `aarch64-linux-gnu-gcc` defines by default: `__ARM_64BIT_STATE`,
+  `__ARM_ARCH` 8, `__ARM_ARCH_8A`, `__ARM_ARCH_ISA_A64`,
+  `__ARM_ARCH_PROFILE`, `__ARM_PCS_AAPCS64`, `__ARM_ALIGN_MAX_PWR`,
+  `__ARM_ALIGN_MAX_STACK_PWR`, `__ARM_SIZEOF_MINIMAL_ENUM`,
+  `__ARM_SIZEOF_WCHAR_T`, `__ARM_FEATURE_CLZ`/`_FMA`/`_IDIV`/`_NUMERIC_MAXMIN`/`_UNALIGNED`,
+  `__ARM_FP` and `__ARM_NEON`, with the same OS macros), `_LP64`/`__LP64__`, `__CHAR_UNSIGNED__` when plain `char` is
   unsigned, `__CHAR_BIT__`, `__BIGGEST_ALIGNMENT__`, byte order, and
   `__USER_LABEL_PREFIX__`/`__REGISTER_PREFIX__` (empty).
 - **Types.** `__SIZEOF_*__`, the `__*_MAX__`, `__*_MIN__` and `__*_WIDTH__`
@@ -280,13 +302,20 @@ it is taken from the host compiler. Groups:
   particular the `__DBL_*` constants are plain `double` constants, where
   GCC writes `((double)VALUEL)`.
 - **Atomics.** `__ATOMIC_RELAXED` … `__ATOMIC_SEQ_CST`. From milestone 9,
-  also `__GCC_ATOMIC_*_LOCK_FREE` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`
-  for the target's lock-free sizes.
+  also `__GCC_ATOMIC_*_LOCK_FREE` for the target's lock-free sizes and
+  `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` for its `__sync` compare-and-swap
+  sizes (`Target.syncCasSizes`: on AArch64 also 16, which is not
+  lock-free).
 
-Deliberately *not* defined: `__SIZEOF_INT128__` (no `__int128`), the
+Deliberately *not* defined: `__SIZEOF_INT128__` (`__int128` is accepted
+in declarations only, so headers must not take their `__int128` paths), the
 `_FloatN` macros (`__FLT32_*__`, `__FLT64X_*__`, `__FLT128_*__` and so on),
 decimal floating point (`__DEC*`), `__SIZEOF_FLOAT80__`,
-`__SIZEOF_FLOAT128__`, CPU features beyond the x86-64 baseline,
+`__SIZEOF_FLOAT128__`, CPU features beyond the x86-64 or Armv8-A baseline
+(on AArch64 also `__ARM_FP16_FORMAT_IEEE` and `__ARM_FP16_ARGS`, as
+`__fp16` is not accepted, the SVE and SME macros `__ARM_NEON_SVE_BRIDGE`,
+`__ARM_STATE_ZA`, `__ARM_STATE_ZT0` and `__arm_*`, and the code-generation
+hints `__FP_FAST_FMA*` and `__FLT_EVAL_METHOD_C99__`),
 `__OPTIMIZE__`, `__PIC__`/`__PIE__`, `__SEG_FS`/`__SEG_GS`,
 `__PRAGMA_REDEFINE_EXTNAME`, `__GCC_ASM_FLAG_OUTPUTS__` and the C++
 macros.
@@ -315,6 +344,14 @@ generation macros and so on). The committed list is the union over GCC 11,
 13 and 15 and Clang 15. A mutation self-check removes
 `-D__FLT_RADIX__=2` from the printed command and makes sure that the
 missing macro is reported.
+
+For the second target the same checks run with `LCF_TARGET=aarch64-linux`
+and `CC=aarch64-linux-gnu-gcc` (GCC 15.2 in CI and in the `lcf-aarch64`
+image), against `tests/headers/required-macros.aarch64-linux.txt`, which
+`scripts/required-macros.sh` generates the same way for that target. Every
+macro that both define agrees in every dialect; the AArch64 list differs
+from the x86-64 one only by `__CHAR_UNSIGNED__` (needed by `<limits.h>`)
+and by the macros only Clang or x86-64 headers use.
 
 `tests/headers/limits.sh` checks the values: for GCC and (when installed)
 Clang, in every dialect, with and without `__STDC_WANT_IEC_60559_BFP_EXT__`,

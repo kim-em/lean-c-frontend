@@ -129,7 +129,7 @@ theorem placeField_ge (packed : Bool) (pos : Nat) (f : FieldSpec) :
   unfold placeField
   split
   · exact roundUp_ge _ _
-  · exact roundUp_ge _ _
+  · exact Nat.le_trans (roundUp_ge pos f.bitStartAlign) (roundUp_ge _ _)
   · rename_i w _
     have h1 := roundUp_ge pos f.bitStartAlign
     dsimp only
@@ -276,16 +276,26 @@ theorem placeField_bitField_packed_next (pos : Nat) (f : FieldSpec) (w : Nat)
     rw [this]
     unfold roundUp; simp
 
-/-- A zero-width bit-field moves to the next boundary of its type's
-alignment. -/
+/-- A zero-width bit-field moves to the next boundary of its explicit
+alignment, then to the next boundary of its type's alignment. -/
 theorem placeField_zeroWidth (packed : Bool) (pos : Nat) (f : FieldSpec)
     (hb : f.bitWidth = some 0) (ha : 0 < f.natAlign) :
     placeField packed pos f % (8 * f.natAlign) = 0 ∧ pos ≤ placeField packed pos f ∧
-      placeField packed pos f < pos + 8 * f.natAlign := by
+      placeField packed pos f < roundUp pos f.bitStartAlign + 8 * f.natAlign := by
   have hp := placeField_ge packed pos f
   unfold placeField at *
   rw [hb] at *
   exact ⟨roundUp_mod_pos _ _ (by omega), hp, roundUp_lt _ _ (by omega)⟩
+
+/-- Without explicit alignment, a zero-width bit-field moves to the next
+boundary of its type's alignment, and no further. -/
+theorem placeField_zeroWidth_plain (packed : Bool) (pos : Nat) (f : FieldSpec)
+    (hb : f.bitWidth = some 0) (he : f.explicitAlign ≤ 1) :
+    placeField packed pos f = roundUp pos (8 * f.natAlign) := by
+  have h1 : f.bitStartAlign = 1 := by simp [FieldSpec.bitStartAlign, he]
+  unfold placeField
+  rw [hb, h1, roundUp_of_mod pos 1 (Nat.mod_one _)]
+  rfl
 
 /-! ## Properties of `layout` -/
 
@@ -370,14 +380,14 @@ theorem align_ge_attr (c : CompositeSpec) : c.alignAttr ≤ (layout c).align :=
   foldl_max_ge_init _ _ _
 
 theorem align_ge_member (c : CompositeSpec) :
-    ∀ f ∈ c.fields, f.alignContribution c.packed ≤ (layout c).align :=
+    ∀ f ∈ c.fields, f.alignContribution c.abi c.packed ≤ (layout c).align :=
   fun f hf => foldl_max_ge_mem _ _ _ f hf
 
 /-- The alignment is the attribute's alignment or one member's
 contribution: it is exactly their maximum. -/
 theorem align_achieved (c : CompositeSpec) :
     (layout c).align = c.alignAttr ∨
-      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.packed :=
+      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.abi c.packed :=
   foldl_max_achieved _ _ _
 
 theorem align_pos (c : CompositeSpec) (h : 0 < c.alignAttr) : 0 < (layout c).align :=

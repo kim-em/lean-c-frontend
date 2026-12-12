@@ -373,6 +373,7 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
     | none => none
   | .float k => some (s.target.floatLayout k)
   | .pointer _ | .nullptr => some s.target.pointer
+  | .int128 _ => some s.target.int128Layout
   | .array elem (.fixed n) => (typeLayout s elem.ty).map fun l => ⟨n * l.size, l.align⟩
   | .array _ .incomplete => none
   | .function _ => none
@@ -422,6 +423,16 @@ def _root_.LeanCFrontend.Ast.CType.isArray : CType → Bool
 def _root_.LeanCFrontend.Ast.CType.isLongDouble : CType → Bool
   | .float .longDouble => true
   | _ => false
+
+def _root_.LeanCFrontend.Ast.CType.isInt128 : CType → Bool
+  | .int128 _ => true
+  | _ => false
+
+/-- Reject a value of a type that only declarations may mention: `long
+double` and `__int128` (PLAN.md, Accepted language). -/
+def rejectDeclOnlyValue (pos : SrcPos) (t : CType) : ElabM Unit := do
+  if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
+  if t.isInt128 then fail pos "unsupported.int128" "__int128 values are not supported"
 
 def intType (k : IntKind) : QualType := .ofType (.int k)
 def sizeTType : ElabM QualType := return intType (← target).sizeT
@@ -487,6 +498,7 @@ partial def compatibleType (s : State) (a b : CType) : Bool :=
   | .function f, .function g => compatibleFun s f g
   | .composite x, .composite y => x == y
   | .nullptr, .nullptr => true
+  | .int128 x, .int128 y => x == y
   | _, _ => false
 
 partial def compatibleQual (s : State) (a b : QualType) : Bool :=
@@ -560,6 +572,8 @@ where
     | .float .float => "float"
     | .float .double => "double"
     | .float .longDouble => "long double"
+    | .int128 false => "__int128"
+    | .int128 true => "unsigned __int128"
     | .composite id => match s.composites[id]? with
       | some c => (if c.isUnion then "union " else "struct ") ++ (c.tag.getD "<anonymous>")
       | none => "struct <unknown>"

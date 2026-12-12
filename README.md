@@ -33,7 +33,7 @@ lean-cfront --print-cpp-env              # the probed host environment
 ```
 
 Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
-`--target=x86_64-linux`, `--cpp=external|internal`, `--cc=CC`,
+`--target=x86_64-linux|aarch64-linux`, `--cpp=external|internal`, `--cc=CC`,
 `--max-preprocessed-size=BYTES`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
@@ -49,6 +49,17 @@ scripts/test.sh            # the whole test suite, as run in CI
 tests/perf/run.sh          # just the performance and scaling tests
 scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
 ```
+
+The AArch64 target needs a cross compiler as the external preprocessor:
+`lean-cfront --target=aarch64-linux --cc=aarch64-linux-gnu-gcc file.c`.
+`tests/aarch64/run.sh` (part of `scripts/test.sh`) runs the predefined
+macro, header, layout, enum and static data cross-checks for it against
+`aarch64-linux-gnu-gcc`, running the generated probes under
+`qemu-aarch64`. It needs `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`,
+`binutils-aarch64-linux-gnu` and `qemu-user` (Ubuntu), and is skipped when
+they are missing, except in CI. With Docker, an Ubuntu 26.04 image with
+those packages and `python3` can run it on the host-built tree:
+`docker run --rm -v $PWD:$PWD -w $PWD IMAGE tests/aarch64/run.sh`.
 
 Third-party tools and test inputs are fetched at test time, never committed;
 see `tests/THIRD_PARTY.md`.

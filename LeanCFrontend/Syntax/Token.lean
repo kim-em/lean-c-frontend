@@ -61,13 +61,15 @@ inductive Keyword where
   | builtinOffsetof
   | builtinVaList
   | builtinTypesCompatibleP
+  /-- `__int128`, `__int128_t` (declarations only, like `long double`). -/
+  | int128
+  /-- `__uint128_t`, GCC's name for `unsigned __int128`. -/
+  | uint128T
   -- Recognised only to be rejected with a clear diagnostic.
   /-- `__real__`, `__real`. -/
   | real
   /-- `__imag__`, `__imag`. -/
   | imag
-  /-- `__int128`. -/
-  | int128
   /-- `__auto_type`. -/
   | autoType
   /-- `__label__`. -/
@@ -99,7 +101,7 @@ def Keyword.spelling : Keyword → String
   | .extension => "__extension__" | .asm => "__asm__" | .builtinVaArg => "__builtin_va_arg"
   | .builtinOffsetof => "__builtin_offsetof" | .builtinVaList => "__builtin_va_list"
   | .builtinTypesCompatibleP => "__builtin_types_compatible_p" | .real => "__real__"
-  | .imag => "__imag__" | .int128 => "__int128" | .autoType => "__auto_type"
+  | .imag => "__imag__" | .int128 => "__int128" | .uint128T => "__uint128_t" | .autoType => "__auto_type"
   | .label => "__label__" | .bitInt => "_BitInt" | .decimalFloat => "_Decimal64"
 
 /-- Punctuators (C11 6.4.6). Digraphs map to the punctuator they spell. -/

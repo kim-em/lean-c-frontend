@@ -18,15 +18,28 @@
 #
 # It runs only when CI=true (as GitHub Actions sets it); elsewhere the host
 # environment is the developer's own.
+#
+# For the second target, LCF_TARGET=aarch64-linux and CC=aarch64-linux-gnu-gcc
+# pin the cross compiler's environment, in tests/ci/cpp-env.aarch64-linux.expected,
+# with the cross packages gcc-aarch64-linux-gnu and libc6-dev-arm64-cross in
+# place of gcc and libc6-dev.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+TARGET="${LCF_TARGET:-x86_64-linux}"
+CC="${CC:-cc}"
 EXPECTED="$ROOT/tests/ci/cpp-env.expected"
+BASEPKGS="gcc libc6-dev"
+if [ "$TARGET" != x86_64-linux ]; then
+  EXPECTED="$ROOT/tests/ci/cpp-env.$TARGET.expected"
+  BASEPKGS="gcc-aarch64-linux-gnu libc6-dev-arm64-cross"
+fi
+TOPTS=(--target="$TARGET" --cc="$CC")
 if [ "${CI:-}" != true ]; then
   echo "skipped: CI is not 'true' (this check pins the CI runner's environment)"
   exit 0
 fi
-if ! env_out=$("$BIN" --print-cpp-env); then
+if ! env_out=$("$BIN" "${TOPTS[@]}" --print-cpp-env); then
   echo "FAIL: lean-cfront --print-cpp-env failed"; exit 1
 fi
 got=$(printf '%s\n' "$env_out" |
@@ -39,19 +52,19 @@ trap 'rm -rf "$WORK"' EXIT
 # The files: the driver, cc1, and every header read for the standard
 # headers (from the line markers of the frontend's output).
 {
-  readlink -f "$(command -v cc)"
-  readlink -f "$(cc -print-prog-name=cc1)"
+  readlink -f "$(command -v "$CC")"
+  readlink -f "$("$CC" -print-prog-name=cc1)"
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     for h in assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h limits.h \
         locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h stdbool.h stddef.h \
         stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h \
         wchar.h wctype.h stdbit.h stdckdint.h; do
       printf '#include <%s>\n' "$h" > "$WORK/one.c"
-      "$BIN" -std=$std -E "$WORK/one.c" 2> /dev/null | sed -n 's/^# [0-9]* "\(\/usr\/[^"]*\)".*/\1/p'
+      "$BIN" "${TOPTS[@]}" -std=$std -E "$WORK/one.c" 2> /dev/null | sed -n 's/^# [0-9]* "\(\/usr\/[^"]*\)".*/\1/p'
     done
   done
 } | sort -u > "$WORK/files"
-pkgs=$( { echo gcc; echo libc6-dev
+pkgs=$( { for p in $BASEPKGS; do echo "$p"; done
   xargs -r dpkg-query -S < "$WORK/files" 2> /dev/null | sed 's/:.*//' | tr ',' '\n' | sed 's/^ *//'
 } | sort -u)
 # shellcheck disable=SC2086
@@ -59,15 +72,15 @@ if ! versions=$(dpkg-query -W -f='package: ${Package} ${Version}\n' $pkgs); then
   echo "FAIL: dpkg-query cannot report the versions of: $pkgs"; exit 1
 fi
 got=$(printf '%s\n%s\n' "$got" "$(printf '%s\n' "$versions" | sort -u)")
-for p in gcc libc6-dev; do
+for p in $BASEPKGS; do
   if ! grep -q "^package: $p " "$EXPECTED"; then
-    echo "FAIL: tests/ci/cpp-env.expected does not pin the version of $p"; exit 1
+    echo "FAIL: ${EXPECTED#$ROOT/} does not pin the version of $p"; exit 1
   fi
 done
 if [ "$got" != "$(cat "$EXPECTED")" ]; then
-  echo "FAIL: the preprocessing environment differs from tests/ci/cpp-env.expected:"
+  echo "FAIL: the preprocessing environment differs from ${EXPECTED#$ROOT/}:"
   diff <(cat "$EXPECTED") <(printf '%s\n' "$got") | sed 's/^/  /'
-  echo "If the runner changed deliberately, update tests/ci/cpp-env.expected."
+  echo "If the runner changed deliberately, update ${EXPECTED#$ROOT/}."
   exit 1
 fi
-echo "ok: the preprocessing environment matches tests/ci/cpp-env.expected"
+echo "ok: the preprocessing environment matches ${EXPECTED#$ROOT/}"

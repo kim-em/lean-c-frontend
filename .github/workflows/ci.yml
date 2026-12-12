@@ -35,10 +35,14 @@ jobs:
           restore-keys: |
             lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
 
+      # The AArch64 cross toolchain and user-mode emulator are for the
+      # second-target cross-checks (tests/aarch64/run.sh, part of the test
+      # suite; PLAN.md, Testing 13).
       - name: Install host packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q gcc g++ cmake m4
+          sudo apt-get install -y -q gcc g++ cmake m4 \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu qemu-user
 
       - name: Cache test tools
         uses: actions/cache@v4
@@ -65,6 +69,11 @@ jobs:
           gcc --version | head -1
           dpkg-query -W gcc libc6-dev linux-libc-dev 'libgcc-*-dev' 'cpp-*-x86-64-linux-gnu' \
             'gcc-*-x86-64-linux-gnu' 2> /dev/null || true
+          aarch64-linux-gnu-gcc --version | head -1
+          qemu-aarch64 --version | head -1
+          dpkg-query -W gcc-aarch64-linux-gnu libc6-dev-arm64-cross 'linux-libc-dev-arm64-cross' \
+            'libgcc-*-dev-arm64-cross' 'cpp-*-aarch64-linux-gnu' 'gcc-*-aarch64-linux-gnu' \
+            qemu-user 2> /dev/null || true
           lake --version
 
       - name: Build
