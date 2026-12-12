@@ -8,6 +8,8 @@
 
 - 1 (skeleton, CI, CLI stub, pinned external preprocessor, header smoke
   test, `docs/INTERFACE.md`)
+- 3 (target, types, declarations, linkage, inline semantics and layout;
+  the layout proofs; the layout and enum cross-checks)
 
 ## Available
 
@@ -20,6 +22,13 @@
   round trip (milestone 2, apart from its integration gate). These emits
   check syntax only: rules applied during elaboration, such as the
   rejection of inline `asm` statements before milestone 13, are not.
+- Milestone 3: the elaborator for types, declarations, scopes, linkage,
+  inline semantics, enums, integer constant expressions and layout.
+  `lean-cfront --emit=summary FILE` lists the declarations and
+  `--emit=layout FILE` the composite layouts and enum types. The type and
+  program AST (`LeanCFrontend.Ast`) is documented in `docs/AST.md`; it is
+  not yet stable, and expressions and statements arrive in milestones 4
+  and 5.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 
@@ -36,5 +45,7 @@
 
 ## Notes for consumers
 
-- The elaborated AST is not yet defined. `docs/INTERFACE.md` states who
-  supplies what across the frontend/core interface.
+- The elaborated AST covers types, composites, enums, globals and function
+  declarations (`docs/AST.md`); expressions, statements and initialisers
+  are still to come. `docs/INTERFACE.md` states who supplies what across
+  the frontend/core interface.
