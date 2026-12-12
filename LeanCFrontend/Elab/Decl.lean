@@ -219,7 +219,8 @@ def declareObject (name : String) (pos : SrcPos) (t : QualType) (s : Specs) (a :
   | some .register | some .auto =>
     fail pos "decl.file-scope-storage" s!"file-scope declaration of '{name}' specifies '{if s.storage == some .auto then "auto" else "register"}'"
   | _ => pure ()
-  if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
+  if t.ty.isVoid && (init.isSome || s.storage != some .extern) then
+    fail pos "decl.void-object" s!"variable '{name}' declared void"
   let t ← completeFromInit t init
   let status : DefStatus :=
     if init.isSome then .definition
@@ -366,7 +367,8 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
   | .asm l _ =>
     error l.pos "unsupported.asm" "file-scope asm is not supported yet (milestone 13)"
   | .pragma l text =>
-    let words := (LeanCFrontend.Str.trim text).splitOn " " |>.filter (· != "")
+    let words := ((LeanCFrontend.Str.trim text).map fun c => if c == '(' then ' ' else c).splitOn " "
+      |>.filter (· != "")
     match words with
     | "pack" :: _ => error l.pos "unsupported.pragma-pack" "#pragma pack is not supported"
     | "weak" :: _ => error l.pos "unsupported.pragma" "#pragma weak is not supported"

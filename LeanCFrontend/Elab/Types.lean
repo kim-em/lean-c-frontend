@@ -273,7 +273,7 @@ def quals (qs : Array TypeQual) (pos : SrcPos) : ElabM Quals := do
 partial def qualify (t : QualType) (q : Quals) : QualType :=
   if q.isNone then t
   else match t.ty with
-    | .array e n => .mk (.array (qualify e q) n) {} t.written
+    | .array e n => .mk (.array (qualify e q) n) {} none
     | _ => t.addQuals q
 
 def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
@@ -714,6 +714,9 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
           | none => pure (0, IntKind.int)
           | some (p, pk) =>
             let v := p + 1
+            if let some k := fixed then
+              if !fitsIn t k v then
+                fail l.pos "enum.overflow" s!"overflow in enumeration value '{name}'"
             let k := if fitsIn t pk v then pk else
               ([IntKind.int, .uint, .long, .ulong, .llong, .ullong].find? (fitsIn t · v)).getD .ullong
             if !fitsIn t k v then
@@ -798,6 +801,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           fail pos "decl.array-size-type" "size of array has non-integer type"
         let s ← get
         match (evalIntConst s x).run false with
+        | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
         | .ok (v, _) =>
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← isGnu) then

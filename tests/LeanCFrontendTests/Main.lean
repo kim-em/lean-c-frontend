@@ -4,6 +4,8 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontendTests.Skeleton
 import LeanCFrontendTests.Syntax
+import LeanCFrontendTests.Elab
 
 def main : IO UInt32 :=
-  LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites)
+  LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
+    LeanCFrontendTests.ElabTests.suites)
