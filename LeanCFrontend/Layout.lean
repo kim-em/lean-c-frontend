@@ -81,6 +81,12 @@ def bits (f : FieldSpec) : Nat :=
   | none => 8 * f.size
   | some w => w
 
+/-- The boundary, in bits, that a bit-field's start is rounded up to before
+any other rule: its explicit alignment if it has one, and otherwise no
+rounding at all (a boundary of 1 bit). -/
+def bitStartAlign (f : FieldSpec) : Nat :=
+  if f.explicitAlign ≤ 1 then 1 else 8 * f.explicitAlign
+
 /-- What the member contributes to the alignment of the composite. -/
 def alignContribution (packed : Bool) (f : FieldSpec) : Nat :=
   match f.bitWidth with
@@ -96,7 +102,7 @@ def placeField (packed : Bool) (pos : Nat) (f : FieldSpec) : Nat :=
   | none => roundUp pos (8 * f.effAlign packed)
   | some 0 => roundUp pos (8 * f.natAlign)
   | some w =>
-    let p := roundUp pos (8 * f.explicitAlign)
+    let p := roundUp pos f.bitStartAlign
     if packed then p
     else if p % (8 * f.natAlign) + w > 8 * f.size then roundUp p (8 * f.natAlign) else p
 
