@@ -65,5 +65,22 @@ if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amal
   elab "$d" gnu17 -DSQLITE_THREADSAFE=0 -- sqlite3.c shell.c
 else fail=1; fi
 
+# c-testsuite single-exec tests (MIT; some cases are LGPL, from TinyCC:
+# fetched, never committed). Exclusions, each with its reason:
+#   00144  `p = i ? 0 : (const void *)0;` discards a qualifier, a constraint
+#          violation (C11 6.5.16.1p1) that PLAN.md makes an error;
+#   00162, 00207  variable-length arrays (milestone 10);
+#   00204  long double values (PLAN.md, Accepted language);
+#   00210  the `stdcall` attribute changes the ABI (rejected by PLAN.md);
+#   00216  initialises a flexible array member, a GNU extension not
+#          supported.
+CTS=5c7275656d751de0e68b2d340a95b5681858ed07
+if fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/archive/$CTS.tar.gz" \
+    010008bf4b5671f947ae7e8d693a1c959a4a4d795fa7227c0abb1f95de45f7e7; then
+  tar xzf "$CACHE/c-testsuite-$CTS.tar.gz" -C "$work"
+  d="$work/c-testsuite-$CTS/tests/single-exec"
+  elab "$d" gnu17 -- $(cd "$d" && ls *.c | grep -v -E '^(00144|00162|00204|00207|00210|00216)\.c$')
+else fail=1; fi
+
 [ $fail = 0 ] && echo "real code: all elaborated"
 exit $fail

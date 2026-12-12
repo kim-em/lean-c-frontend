@@ -407,6 +407,14 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
     if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
     permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk (conv .intToPointer a b.ty.unqual) b b.ty.unqual
+  | .void, _ | _, .void =>
+    -- GCC accepts one `void` operand, as a GNU extension; the result is
+    -- `void` (ISO C11 6.5.15p3 requires both).
+    if !(← isGnu) then
+      fail pos "expr.cond" "only one operand of the conditional expression has type void"
+    let v : QualType := .ofType .void
+    let toV (e : AExpr) : AExpr := if e.ty.ty.isVoid then e else conv .toVoid e v
+    return mk (toV a) (toV b) v
   | _, _ => fail pos "expr.cond" "type mismatch in conditional expression"
 
 partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : ElabM AExpr := do
@@ -651,8 +659,27 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
       error l.pos "init.string-too-long" "initializer-string for array is too long"
   return some units
 
+/-- GCC lets a compound literal of the object's type initialise it as if
+it were the braced list (an extension, which makes such initialisers
+constant). Returns the list when `e` is such a literal. -/
+partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Initializer) := do
+  let .compoundLit l tn items := e | return none
+  if !(← isGnu) then return none
+  -- Elaborate the type name without keeping its effects; the literal is
+  -- elaborated again, as an initialiser list or as itself.
+  let s0 ← get
+  let ct ← tryCatch (some <$> elabTypeName (hooks ()) tn) fun _ => pure none
+  set s0
+  let some ct := ct | return none
+  let same := match ct.ty, t.ty with
+    | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
+    | x, y => compatibleType s0 x y
+  return if same then some (.list l items) else none
+
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9). -/
 partial def elabInitializer (t : QualType) (init : Initializer) : ElabM ITree := do
+  if let .expr e := init then
+    if let some i ← compoundAsList? t e then return ← elabInitializer t i
   if let .array _ .incomplete := t.ty then
     fail (initPos init) "unsupported.flexible-init" "initialization of a flexible array member is not supported"
   match init with
@@ -770,6 +797,8 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List Nat) (init : Initi
         fail pos "unsupported.flexible-init" "initialization of a flexible array member is not supported"
       if let some units ← stringInitFor? st e then
         return (← set tree p (.string units), p)
+      if let some i ← compoundAsList? st e then
+        return (← set tree p (← elabInitializer st i), p)
       match aggKind (← get) st with
       | none =>
         let v ← match cached with
