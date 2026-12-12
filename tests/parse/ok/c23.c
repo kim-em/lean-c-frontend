@@ -28,3 +28,10 @@ void g(int x) {
   int a[3] = {};
   (void)a;
 }
+int f23 [[maybe_unused]] [[deprecated]] (void);
+void p23(int ([[maybe_unused]] int));
+enum E23 : unsigned { A23 };
+struct S23 { enum E23 : 1; int x; };
+[[vendor::x(L"\x1234\141")]] int o23;
+[[]];
+void for23(void) { for ([[]];;) break; }

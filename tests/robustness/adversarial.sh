@@ -14,11 +14,11 @@ fail=0; pass=0
 
 rep() { python3 -c "import sys; sys.stdout.write(sys.argv[1] * int(sys.argv[2]))" "$1" "$2"; }
 
-# check <name> <file> <expected: ok|ID>
+# check <name> <file> <expected: ok|ID> [time limit in seconds]
 check() {
-  local name=$1 file=$2 expect=$3
+  local name=$1 file=$2 expect=$3 limit=${4:-$LIMIT}
   local t0=$(date +%s)
-  timeout "$LIMIT" "$BIN" --emit=parse-roundtrip "$file" > "$WORK/out" 2> "$WORK/err"
+  timeout "$limit" "$BIN" --emit=parse-roundtrip "$file" > "$WORK/out" 2> "$WORK/err"
   local code=$? t1=$(date +%s)
   local ok=1
   if [ $code -ne 0 ] && [ $code -ne 1 ]; then
@@ -67,6 +67,11 @@ check "nested-structs-$D" "$WORK/structs.c" parse.too-deeply-nested
 check "nested-initializer-braces-$D" "$WORK/braces.c" parse.too-deeply-nested
 { printf 'int x = '; rep '(int){' $D; printf '1'; rep '}' $D; printf ';\n'; } > "$WORK/compound-literals.c"
 check "nested-compound-literals-$D" "$WORK/compound-literals.c" parse.too-deeply-nested
+{ printf 'int a[1] = {'; rep '[sizeof(int[1]){' $D; printf '0'; rep '}] = 0' $D; printf '};\n'; } > "$WORK/designators.c"
+check "nested-designators-$D" "$WORK/designators.c" parse.too-deeply-nested
+# Operator chains nested in parentheses: the tree's whole depth is bounded.
+{ printf 'int a; int x = '; rep '(' 3; printf 'a'; for i in 1 2 3; do rep ' + a' 600; printf ')'; done; printf ';\n'; } > "$WORK/chains.c"
+check "nested-binary-chains" "$WORK/chains.c" parse.too-deeply-nested
 { printf 'int x = sizeof('; rep '(int(*)' $D; printf ')0);\n'; } > "$WORK/casts.c"
 check "nested-casts-$D" "$WORK/casts.c" parse.too-deeply-nested
 { printf 'int x = '; rep '({' $D; printf '1;'; rep '});' $((D-1)); printf '});\n'; } > "$WORK/stmt-exprs.c"
@@ -121,5 +126,10 @@ check "macro-100000-expr" "$WORK/macro-expr.c" parse.too-deeply-nested
   for i in $(seq 1 10000); do printf 'void g%d(void) { int T = %d; { typedef char T; T c = 0; (void)c; } }\n' $i $i; done
   printf 'T last;\n'; } > "$WORK/typedefs.c"
 check "typedef-shadowing" "$WORK/typedefs.c" ok
+# 100,000 recoveries in one function: each rolls back only its own bindings
+# (in linear time overall, well within the limit).
+{ printf 'void f(void) {\n'; python3 -c "
+for i in range(100000): print('int a%d; int b%d = ;' % (i, i))"; printf '}\n'; } > "$WORK/recoveries.c"
+check "recoveries-100000" "$WORK/recoveries.c" parse.expected-expression 15
 echo "$pass adversarial inputs passed"
 exit $fail

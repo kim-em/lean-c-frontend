@@ -162,10 +162,12 @@ inductive DeclSpec where
   | alignasExpr (loc : Loc) (e : Expr)
   | attr (a : Attribute)
 
-/-- `struct`/`union` specifier; `members = none` for a reference. -/
+/-- `struct`/`union` specifier; `members = none` for a reference. `attrs`
+are the attributes after the keyword, `trailing` those after the closing
+brace (whose arguments see the enumerators declared in the members). -/
 inductive StructSpec where
   | mk (isUnion : Bool) (attrs : Array Attribute) (tag : Option String)
-    (members : Option (Array StructMember))
+    (members : Option (Array StructMember)) (trailing : Array Attribute)
 
 inductive StructMember where
   | field (loc : Loc) (specs : Array DeclSpec) (decls : Array StructDeclarator)
@@ -224,9 +226,12 @@ inductive ParamDecl where
 inductive TypeName where
   | mk (loc : Loc) (specs : Array DeclSpec) (decl : Declarator)
 
+/-- An init-declarator. `lead` are the attributes written before a
+declarator other than the first (GCC applies them to it); `attrs` those
+after the declarator and its `asm` label. -/
 inductive InitDeclarator where
-  | mk (loc : Loc) (decl : Declarator) (asmLabel : Option StrLit) (attrs : Array Attribute)
-    (init : Option Initializer)
+  | mk (loc : Loc) (lead : Array Attribute) (decl : Declarator) (asmLabel : Option StrLit)
+    (attrs : Array Attribute) (init : Option Initializer)
 
 inductive Declaration where
   | mk (loc : Loc) (specs : Array DeclSpec) (inits : Array InitDeclarator)
@@ -274,7 +279,12 @@ inductive Stmt where
   | break (loc : Loc)
   | return (loc : Loc) (e : Option Expr)
   | asm (a : AsmStmt)
+  /-- A `#pragma` line as a block item. -/
   | pragma (loc : Loc) (text : String)
+  /-- A `#pragma` line before a sub-statement (the body of a selection or
+  iteration statement, or of a label), as GCC accepts. It does not take
+  the statement's place: it applies to `s`, as `#pragma GCC unroll` does. -/
+  | withPragma (loc : Loc) (text : String) (s : Stmt)
 
 end
 
@@ -291,14 +301,14 @@ instance : Inhabited TypeName := ⟨.mk default #[] default⟩
 instance : Inhabited Initializer := ⟨.list default #[]⟩
 instance : Inhabited Declaration := ⟨.mk default #[] #[]⟩
 instance : Inhabited Params := ⟨.empty⟩
-instance : Inhabited StructSpec := ⟨.mk false #[] none none⟩
+instance : Inhabited StructSpec := ⟨.mk false #[] none none #[]⟩
 instance : Inhabited EnumSpec := ⟨.mk #[] none none none⟩
 instance : Inhabited AsmStmt := ⟨.mk default #[] default false #[] #[] #[] #[]⟩
 instance : Inhabited BlockItem := ⟨.stmt default⟩
 instance : Inhabited TypeSpec := ⟨.base default .int⟩
 instance : Inhabited DeclSpec := ⟨.type default⟩
 instance : Inhabited Attribute := ⟨.mk default none "" .none false⟩
-instance : Inhabited InitDeclarator := ⟨.mk default default none #[] none⟩
+instance : Inhabited InitDeclarator := ⟨.mk default #[] default none #[] none⟩
 instance : Inhabited ForInit := ⟨.none⟩
 instance : Inhabited Designator := ⟨.field default ""⟩
 instance : Inhabited InitItem := ⟨.mk #[] default⟩

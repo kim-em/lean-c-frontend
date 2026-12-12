@@ -55,7 +55,8 @@ def lexerTests : List TestCase :=
    checkEq "hex" (one "0xDEADbeef") (int 0xDEADBEEF .hex),
    checkEq "binary gnu" (one "0b1011") (int 11 .binary),
    checkEq "binary c23" (one "0B1011" c23) (int 11 .binary),
-   checkEq "binary c17 rejected" (errId "0b1" c17) (some "lex.binary-constant"),
+   checkEq "binary c17 is tagged" ((lex c17 "t.c" "0b1").1[0]?.map (·.gnuOnly.map (·.1)))
+     (some (some "lex.binary-constant")),
    checkEq "u" (one "1u") (int 1 .decimal true),
    checkEq "UL" (one "1UL") (int 1 .decimal true .long),
    checkEq "lu" (one "1lu") (int 1 .decimal true .long),
@@ -90,7 +91,8 @@ def lexerTests : List TestCase :=
    checkEq "utf-8 source char" (one "U'é'") (some (.char { pfx := .utf32, elems := #[.codePoint 0xE9] })),
    checkEq "bad ucn" (errId "'\\u0041'") (some "lex.bad-ucn"),
    checkEq "gnu escape \\e" (one "'\\e'") (some (.char { pfx := .none, elems := #[.unit 27] })),
-   checkEq "\\e rejected in c17" (errId "'\\e'" c17) (some "lex.bad-escape"),
+   checkEq "\\e tagged in c17" ((lex c17 "t.c" "'\\e'").1[0]?.map (·.gnuOnly.map (·.1)))
+     (some (some "lex.bad-escape")),
    checkEq "u8 char c17" (errId "u8'a'" c17) (some "lex.u8-char"),
    checkEq "u8 char c23" (one "u8'a'" c23) (some (.char { pfx := .utf8, elems := #[.unit 97] })),
    checkEq "empty char" (errId "''") (some "lex.empty-char"),
@@ -143,7 +145,7 @@ def parseErr (s : String) (d : Dialect := Dialect.default) : Option String :=
 /-- The expression initialising the last declared object. -/
 def initOf (s : String) : Option Expr :=
   match parse1 s with
-  | some (.decl (.mk _ _ #[.mk _ _ _ _ (some (.expr e))])) => some e
+  | some (.decl (.mk _ _ #[.mk _ _ _ _ _ (some (.expr e))])) => some e
   | _ => none
 
 def isCast : Option Expr → Bool
@@ -205,8 +207,12 @@ def parserTests : List TestCase :=
    check "enumerator shadows typedef" (parse1 "typedef int A; void f(void) { enum { A }; int x = A; }").isSome,
    check "parameter shadows typedef in body"
      (parse1 "typedef int T; int f(int T) { return T + 1; }").isSome,
-   check "typedef visible in later parameter"
-     (parse1 "void f(int n, int a[n]);").isSome,
+   check "a parameter is visible in a later parameter"
+     -- `n` shadows the typedef: `sizeof (n)` is of the parameter, not the type.
+     (match parse1 "typedef int n; void f(int n, int a[sizeof (n)]);" with
+      | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ _ (.prototype #[_,
+          .mk _ _ (.mk #[] (.array _ _ _ _ (.expr (.sizeofExpr _ (.ident _ "n"))) _))] _) _)) _ _ _])) => true
+      | _ => false),
    checkEq "recovery continues" ((parseText Dialect.default "t.c"
        "int a = ; int b; int c = (; int d;").1.decls.size) 2,
    checkEq "recovery reports each error" ((parseText Dialect.default "t.c"
@@ -231,16 +237,16 @@ def parserTests : List TestCase :=
         | _ => false
       | _ => false),
    check "asm label" (match parse1 "int f(void) __asm__(\"g\");" with
-      | some (.decl (.mk _ _ #[.mk _ _ (some _) _ _])) => true
+      | some (.decl (.mk _ _ #[.mk _ _ _ (some _) _ _])) => true
       | _ => false),
    check "attribute after struct body" (match parse1 "struct S { char c; } __attribute__((packed));" with
-      | some (.decl (.mk _ #[.type (.struct _ (.mk _ as _ _))] #[])) => as.size == 1
+      | some (.decl (.mk _ #[.type (.struct _ (.mk _ #[] _ _ as))] #[])) => as.size == 1
       | _ => false),
    check "C23 attributes" (parse1 "[[nodiscard, gnu::cold]] int f(void);" ⟨.c23, false⟩).isSome,
    checkEq "C23 attributes rejected in C17" (parseErr "[[nodiscard]] int f(void);" ⟨.c17, false⟩)
      (some "parse.expected-declaration"),
    check "designators" (match parse1 "struct { int a[3]; } s = { .a[1] = 2, .a = { [0 ... 1] = 3 } };" with
-      | some (.decl (.mk _ _ #[.mk _ _ _ _ (some (.list _ #[
+      | some (.decl (.mk _ _ #[.mk _ _ _ _ _ (some (.list _ #[
           .mk #[.field _ "a", .index _ (.int _ i1)] (.expr (.int _ v1)),
           .mk #[.field _ "a"] (.list _ #[.mk #[.range _ (.int _ lo) (.int _ hi)] (.expr (.int _ v2))])]))])) =>
         i1.value == 1 && v1.value == 2 && lo.value == 0 && hi.value == 1 && v2.value == 3
@@ -283,7 +289,7 @@ def parserTests : List TestCase :=
      (parse1 "typedef int E; int f(enum { E = 1 } a); E y;").isSome,
    check "attributes before a later declarator are kept"
      (match parse1 "static int x, __attribute__((used)) y;" with
-      | some (.decl (.mk _ _ #[.mk _ _ _ #[] _, .mk _ _ _ #[.mk _ none "used" .none false] _])) => true
+      | some (.decl (.mk _ _ #[.mk _ #[] _ _ #[] _, .mk _ #[.mk _ none "used" .none false] _ _ #[] _])) => true
       | _ => false),
    check "leading attributes are read once"
      (match parse1 "typedef long E; void f(void) { __attribute__((aligned(sizeof(E) * sizeof(enum { E })))) int v; }" with
@@ -307,7 +313,7 @@ def parserTests : List TestCase :=
       | _ => false),
    check "C23 attributes after a pointer star"
      (match parse1 "int * [[gnu::aligned(16)]] p;" ⟨.c23, false⟩ with
-      | some (.decl (.mk _ _ #[.mk _ (.mk #[.mk _ #[] #[.mk _ (some "gnu") "aligned" _ true]] _) _ _ _])) => true
+      | some (.decl (.mk _ _ #[.mk _ _ (.mk #[.mk _ #[] #[.mk _ (some "gnu") "aligned" _ true]] _) _ _ _])) => true
       | _ => false),
    check "__extension__ declaration in a for initialiser"
      (parse1 "void h(void) { for (__extension__ int i = 0; i < 1; ++i) {} }").isSome,
@@ -316,7 +322,7 @@ def parserTests : List TestCase :=
 #pragma GCC diagnostic push
  int a;
 };" with
-      | some (.decl (.mk _ #[.type (.struct _ (.mk _ _ _ (some #[.pragma _ t, .field ..])))] #[])) =>
+      | some (.decl (.mk _ #[.type (.struct _ (.mk _ _ _ (some #[.pragma _ t, .field ..]) _))] #[])) =>
         t == "GCC diagnostic push"
       | _ => false),
    checkEq "statement expression in C17" (parseErr "int f(void) { return ({ 1; }); }" c17)
@@ -341,7 +347,10 @@ def parserTests : List TestCase :=
    checkEq "hex escape then a hex digit in a character constant"
      (Print.charLit { pfx := .wide, elems := #[.unit 0x1234, .unit 0x61] }) "L'\\x1234\\141'",
    check "character constant with a hex escape round-trips"
-     ((checkRoundTrip Dialect.default (parseText Dialect.default "t.c" "int c = L'\\x1234\\141';").1).isNone),
+     (match parseText Dialect.default "t.c" "int c = L'\\x1234\\141';" with
+      | (tu@{ decls := #[.decl (.mk _ _ #[.mk _ _ _ _ _ (some (.expr (.char _ c)))])] }, #[]) =>
+        c.elems == #[.unit 0x1234, .unit 0x61] && (checkRoundTrip Dialect.default tu).isNone
+      | _ => false),
    checkEq "a lone zero prints as 0" (Print.intLit { value := 0, base := .octal, unsigned := false, long := .none }) "0",
    checkEq "failed block declaration does not shadow a typedef"
      ((parseText Dialect.default "t.c" "typedef int T; void f(void) { int T = ; T y; }").2.size) 1,
@@ -378,7 +387,142 @@ def parserTests : List TestCase :=
      (parseErr (String.join (List.replicate 1100 "__typeof__(") ++ "int" ++ "".pushn ')' 1100 ++ " x;"))
      (some "parse.too-deeply-nested")]
 
+/-- Parses cleanly and passes the parser-level round trip. -/
+def roundTrips (s : String) (d : Dialect := Dialect.default) : Bool :=
+  match parseText d "t.c" s with
+  | (tu, #[]) => (checkRoundTrip d tu).isNone
+  | _ => false
+
+def rep (s : String) (n : Nat) : String := String.join (List.replicate n s)
+
+/-- The number of diagnostics. -/
+def diagCount (s : String) (d : Dialect := Dialect.default) : Nat := (parseText d "t.c" s).2.size
+
+/-- The body of the last function definition. -/
+def bodyOf (s : String) (d : Dialect := Dialect.default) : Option (Array BlockItem) :=
+  match parse1 s d with
+  | some (.func { body := .compound _ items, .. }) => some items
+  | _ => none
+
+/-- Tests for the findings of the second review of the parser. -/
+def reviewTests : List TestCase :=
+  [checkEq "too deep: designators in compound literals"
+     (parseErr ("int a[1] = {" ++ rep "[sizeof(int[1]){" 1100 ++ "0" ++ rep "}] = 0" 1100 ++ "};"))
+     (some "parse.too-deeply-nested"),
+   check "designators in compound literals within the limit"
+     (roundTrips ("int a[1] = {" ++ rep "[sizeof(int[1]){" 100 ++ "0" ++ rep "}] = 0" 100 ++ "};")),
+   check "the definition's parameter scope, not a later declarator's"
+     (match bodyOf "typedef int T; int (*f(int T))(int g(int q)) { (void)T; return 0; }" with
+      | some #[.stmt (.expr _ _ (some (.cast _ _ (.ident _ "T")))), _] => true
+      | _ => false),
+   checkEq "recovery inside a member list does not declare the members"
+     (diagCount "typedef int T; struct S { int broken\n int T; }; T ok;") 1,
+   checkEq "recovery inside a nested member list"
+     (diagCount "typedef int T; struct A { struct B { int broken\n int x; } b; int T; }; T ok;") 1,
+   checkEq "recovery inside a member list in a block"
+     (diagCount "typedef int T; void f(void) { struct S { int broken\n int T; } s; T ok; }") 1,
+   checkEq "recovery inside parentheses does not declare the parameters"
+     (diagCount "typedef int T; void f(int a int T); T ok;") 1,
+   check "a pragma before a sub-statement does not take its place"
+     (match bodyOf "void f(int a) {\n if (a)\n#pragma GCC diagnostic push\n a = 1;\n else a = 2;\n}" with
+      | some #[.stmt (.if _ _ (.withPragma _ "GCC diagnostic push" (.expr ..)) (some _))] => true
+      | _ => false),
+   check "a pragma before a sub-statement round-trips"
+     (roundTrips "void f(int a) {\n while (a)\n#pragma GCC unroll 4\n a--;\n L:\n#pragma GCC diagnostic pop\n a = 4;\n}"),
+   check "a pragma GCC ignores, inside a declaration, is kept after it"
+     (match parseText Dialect.default "t.c" "int\n#pragma foo\nx = 1 +\n#pragma bar\n2;\nint y;" with
+      | ({ decls := #[.decl _, .pragma _ "foo", .pragma _ "bar", .decl _] }, #[]) => true
+      | _ => false),
+   check "a pragma GCC ignores, inside an if, round-trips"
+     (roundTrips "void f(int a) {\n if (a)\n#pragma baz\n a = 1;\n else a = 2;\n}\nint\n#pragma foo\nx;"),
+   checkEq "a positional pragma inside a declaration is an error, as in GCC"
+     (parseErr "int\n#pragma GCC diagnostic push\nz;") (some "parse.expected"),
+   check "attributes after a struct body keep their place"
+     (roundTrips "void f(void) { typedef long E; { struct S { enum { E } a; } __attribute__((aligned(sizeof(E)))) x; } }"),
+   check "leading and trailing struct attributes are kept apart"
+     (match parse1 "struct __attribute__((packed)) S { char c; } __attribute__((aligned(4)));" with
+      | some (.decl (.mk _ #[.type (.struct _ (.mk _ #[.mk _ _ "packed" _ _] _ _ #[.mk _ _ "aligned" _ _]))] #[])) => true
+      | _ => false),
+   check "attributes before a later declarator keep their place"
+     (roundTrips "void f(void) { typedef char E; { int a, __attribute__((aligned(sizeof(enum { E })))) b[sizeof(E)]; } }"),
+   check "a long unary chain round-trips" (roundTrips ("int x = " ++ rep "!" 600 ++ "1;")),
+   check "a long negation chain round-trips" (roundTrips ("int x = " ++ rep "-" 600 ++ "1;")),
+   check "a long cast chain round-trips" (roundTrips ("int x = " ++ rep "(int)" 600 ++ "1;")),
+   check "a long assignment chain round-trips"
+     (roundTrips ("int a; void f(void) { " ++ rep "a = " 600 ++ "1; }")),
+   check "a long conditional chain round-trips"
+     (roundTrips ("int a; int x = " ++ rep "a ? 1 : " 600 ++ "2;")),
+   checkEq "printing keeps the needed parentheses"
+     ((parse1 "int a, b, c; void f(void) { a = (b, c) * -(-a) - (b - c) + (a = b); }").map fun
+        | .func fd => Print.stmt 0 fd.body
+        | _ => "")
+     (some "{\n  a = (b, c) * - -a - (b - c) + (a = b);\n}"),
+   checkEq "too deep: nested binary chains"
+     (parseErr ("int a; int x = " ++ rep "(" 3 ++ "a" ++ rep (rep " + a" 600 ++ ")") 3 ++ ";"))
+     (some "parse.too-deeply-nested"),
+   checkEq "too deep: nested postfix chains"
+     (parseErr ("int a; int x = " ++ rep "(" 3 ++ "a" ++ rep (rep "[0]" 400 ++ ")") 3 ++ ";"))
+     (some "parse.too-deeply-nested"),
+   checkEq "too deep: nested comma chains"
+     (parseErr ("int a; int x = " ++ rep "(" 3 ++ "a" ++ rep (rep ", a" 600 ++ ")") 3 ++ ";"))
+     (some "parse.too-deeply-nested"),
+   checkEq "too deep: nested declarator suffixes"
+     (parseErr ("int " ++ rep "(" 3 ++ "x" ++ rep (rep "[1]" 400 ++ ")") 3 ++ ";"))
+     (some "parse.too-deeply-nested"),
+   check "nested chains within the limit"
+     (roundTrips ("int a; int x = " ++ rep "(" 3 ++ "a" ++ rep (rep " + a" 200 ++ ")") 3 ++ ";")),
+   check "an abstract function parameter after a GNU attribute"
+     (match parse1 "void f(int (__attribute__((unused)) int));" with
+      | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ _ (.prototype #[.mk _ _
+          (.mk #[] (.func _ .abstract (.prototype #[_] false) _))] false) _)) _ _ _])) => true
+      | _ => false),
+   check "an abstract function parameter after a C23 attribute"
+     (parse1 "void f(int ([[maybe_unused]] int));" c23).isSome,
+   check "a parenthesised declarator after a GNU attribute"
+     (parse1 "void f(int (__attribute__((unused)) *p));").isSome,
+   check "consecutive C23 attribute specifiers on a declarator"
+     (match parse1 "int f [[maybe_unused]] [[deprecated]] (void);" c23 with
+      | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ (.name _ "f" as) _ _)) _ _ _])) => as.size == 2
+      | _ => false),
+   check "consecutive C23 attribute specifiers after an array declarator"
+     (parse1 "int a[2] [[gnu::unused]] [[maybe_unused]];" c23).isSome,
+   check "an enum bit-field in C23"
+     (parse1 "enum E : unsigned { A }; struct S { enum E : 1; int x; };" c23).isSome,
+   check "a binary constant under __extension__ in C17"
+     (parse1 "int x = __extension__ 0b101;" c17).isSome,
+   check "\\e under __extension__ in C17" (parse1 "int c = __extension__ '\\e';" c17).isSome,
+   checkEq "a binary constant in C17" (parseErr "int x = 0b101;" c17) (some "lex.binary-constant"),
+   checkEq "\\e in C17" (parseErr "int c = '\\e';" c17) (some "lex.bad-escape"),
+   check "a binary constant in a system header in C17"
+     (parse1 "# 1 \"/usr/include/x.h\" 1 3\nint x = 0b101;" c17).isSome,
+   checkEq "a binary expression is not an assignment operand"
+     (parseErr "void f(int a, int b) { a + b = 1; }") (some "parse.assignment-operand"),
+   checkEq "a conditional expression is not an assignment operand"
+     (parseErr "void f(int a, int b) { a ? a : b = 1; }") (some "parse.assignment-operand"),
+   checkEq "a cast expression is not an assignment operand"
+     (parseErr "void f(int a) { (int)a = 1; }") (some "parse.assignment-operand"),
+   check "parenthesised assignment operands"
+     (roundTrips "void f(int a, int b) { (a + b) = 1; (a ? a : b) = 1; ((int)a) = 1; (a) = b; }"),
+   check "an opaque attribute string argument stays one token"
+     (roundTrips "[[vendor::x(L\"\\x1234\\141\")]] int x;" c23),
+   checkEq "static needs an array size" (parseErr "void f(int a[static]);") (some "parse.expected"),
+   checkEq "static needs an expression size" (parseErr "void f(int a[static *]);")
+     (some "parse.expected"),
+   checkEq "C23 attributes need a comma" (parseErr "[[deprecated maybe_unused]] int f(void);" c23)
+     (some "parse.expected"),
+   checkEq "GNU attributes need a comma" (parseErr "int x __attribute__((aligned(8) unused));")
+     (some "parse.expected"),
+   check "empty attribute entries" (parse1 "[[, deprecated,, maybe_unused,]] int f(void);" c23).isSome,
+   check "__extension__ before a static assertion in a block"
+     (parse1 "void f(void) { __extension__ _Static_assert(1, \"ok\"); }" c17).isSome,
+   check "__extension__ before a static assertion in a member list"
+     (parse1 "struct S { int a; __extension__ _Static_assert(1, \"ok\"); };" c17).isSome,
+   check "an empty C23 attribute declaration" (roundTrips "[[]];" c23),
+   check "an empty GNU attribute declaration" (roundTrips "__attribute__(());" c17),
+   check "an empty attribute declaration in a for clause"
+     (roundTrips "void f(void) { for ([[]];;) break; }" c23)]
+
 def suites : List (String × List TestCase) :=
-  [("lexer", lexerTests), ("parser", parserTests)]
+  [("lexer", lexerTests), ("parser", parserTests), ("review", reviewTests)]
 
 end LeanCFrontendTests.SyntaxTests

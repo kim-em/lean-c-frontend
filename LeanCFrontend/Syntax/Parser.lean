@@ -12,16 +12,28 @@ import LeanCFrontend.Dialect
 A recursive-descent parser for the token stream, with precedence climbing
 for binary operators. It tracks which identifiers are typedef names in each
 scope, as C requires (C11 6.7.8: a typedef name is a type specifier).
+Looking up and binding a name take constant time, whatever the nesting
+depth (see `Names`).
 
 **Recovery.** A syntax error inside an external declaration or a statement
 is recorded, and parsing resumes at the next declaration or statement
 boundary, with the scope stack and every name binding made by the discarded
 syntax rolled back (through an undo log), so later diagnostics are genuine.
+Tokens inside brackets that the discarded syntax opened (a member list, a
+parameter list) are never taken for the start of the next declaration.
 
 **Dialects.** GNU-only productions (statement expressions, case ranges,
-range designators, empty member lists and extra `;` in them) are errors
+range designators, empty member lists and extra `;` in them) and GNU
+spellings (binary constants before C23, the `\e` escape) are errors
 outside the `gnu*` dialects, except under `__extension__` and in system
 headers, as with GCC's `-pedantic-errors`.
+
+**Pragmas.** As in GCC, pragmas whose position matters (`#pragma pack`,
+`#pragma GCC diagnostic` and the like, see `positionalPragma`) may appear
+between declarations, statements and members, and before a sub-statement,
+which they do not replace. Every other pragma, which GCC ignores wherever it
+appears, is taken out of the token stream and kept at the next item
+boundary.
 
 **Syntax only.** The parser keeps syntax that the elaborator rejects, such as
 inline `asm` statements (rejected before milestone 13, with a diagnostic
@@ -31,9 +43,16 @@ naming the enclosing function) and `_Complex` types, so the parse emits
 **Bounded nesting.** Every recursion on depth the input controls (nested
 expressions, call arguments and subscripts, generic selections, type names
 and specifiers, declarators, initialiser lists, statements and attribute
-arguments) goes through `nest`, and is bounded by `maxNesting`, as is the
-length of chains of binary and postfix operators, which become nested trees. Exceeding it is a "too deeply nested" error, not
-stack exhaustion; every later phase can then recurse over the tree safely.
+arguments) goes through `nest`, and is bounded by `maxNesting`. Chains of
+binary, postfix and comma operators and of declarator suffixes, which are
+built iteratively, count the height of the trees they build, including
+their operands (see `measured`), towards the same bound. Exceeding it is a
+"too deeply nested" error, not stack exhaustion; every later phase can then
+recurse over the tree safely.
+
+**State.** No parsing function holds the whole state across a sub-parse:
+that would share the binding table, so that its next update copies it.
+Recovery keeps a `Mark` instead.
 -/
 
 namespace LeanCFrontend.Syntax
@@ -44,24 +63,80 @@ open Std
 levels of parentheses and 127 of blocks). -/
 def maxNesting : Nat := 1024
 
+/-- The bindings of ordinary identifiers in the open scopes. A binding is
+packed into a `Nat`: twice the index of the scope it was made in, plus 1 for
+a typedef name. Lookup and binding take constant time, whatever the
+nesting depth. -/
+structure Names where
+  /-- The innermost binding of each bound name. -/
+  top : HashMap String Nat := {}
+  /-- For each name bound in more than one open scope, its other bindings,
+  innermost first. -/
+  outer : HashMap String (List Nat) := {}
+  deriving Inhabited
+
+namespace Names
+
+def pack (scope : Nat) (isTypedef : Bool) : Nat := 2 * scope + (if isTypedef then 1 else 0)
+
+/-- The innermost binding of `n`: its scope and whether it is a typedef
+name. -/
+def lookup (ns : Names) (n : String) : Option (Nat × Bool) :=
+  ns.top.get? n |>.map fun v => (v / 2, v % 2 == 1)
+
+/-- Remove the innermost binding of `n`, uncovering the next one. -/
+def unbind (ns : Names) (n : String) : Names :=
+  let ⟨top, outer⟩ := ns
+  match outer.get? n with
+  | some (v :: rest) =>
+    ⟨top.insert n v, if rest.isEmpty then outer.erase n else outer.insert n rest⟩
+  | _ => ⟨top.erase n, outer⟩
+
+/-- Bind `n` in scope `i`, the innermost; returns the binding it replaces
+in that scope, if any. -/
+def bind (ns : Names) (i : Nat) (n : String) (isTypedef : Bool) : Names × Option Bool :=
+  let ⟨top, outer⟩ := ns
+  match top.get? n with
+  | some v =>
+    if v / 2 == i then (⟨top.insert n (pack i isTypedef), outer⟩, some (v % 2 == 1))
+    else
+      let outer := outer.insert n (v :: (outer.getD n []))
+      (⟨top.insert n (pack i isTypedef), outer⟩, none)
+  | none => (⟨top.insert n (pack i isTypedef), outer⟩, none)
+
+/-- Set the innermost binding of `n`, which is in scope `i`. -/
+def rebind (ns : Names) (i : Nat) (n : String) (isTypedef : Bool) : Names :=
+  let ⟨top, outer⟩ := ns
+  ⟨top.insert n (pack i isTypedef), outer⟩
+
+end Names
+
 structure PState where
   toks : Array Token
   pos : Nat := 0
   dialect : Dialect
-  /-- Ordinary-identifier scopes, innermost last; `true` marks a typedef name. -/
-  scopes : Array (HashMap String Bool) := #[{}]
+  /-- The bindings of ordinary identifiers in the open scopes. -/
+  names : Names := {}
+  /-- For each open scope, innermost last, the names bound in it, so that
+  closing it removes exactly their bindings. (After a rollback a name can be
+  listed twice; closing the scope then skips the second entry.) -/
+  scopeNames : Array (Array String) := #[#[]]
   diags : Array Diagnostic := #[]
   depth : Nat := 0
+  /-- The greatest effective depth reached since the last `measured` began:
+  nesting depth, plus the length of operator chains. See `measured`. -/
+  peak : Nat := 0
   /-- The undo log of name bindings: the scope index, the name and its
   previous binding in that scope. Recovery replays it backwards to roll
   back bindings made by discarded syntax. -/
   undo : Array (Nat × String × Option Bool) := #[]
   /-- Inside `__extension__`: GNU-only syntax is allowed. -/
   ext : Bool := false
-  /-- The prototype scope of the last function declarator that applies
-  directly to a declared name: the scope of a function definition's
-  parameters, including tags and enumerators declared in the list. -/
-  defParamScope : Option (HashMap String Bool) := none
+  /-- Pragmas lifted out of the token stream (see `liftPragmas`), each with
+  the index of the token that followed it, in order. -/
+  lifted : Array (Nat × SrcPos × String) := #[]
+  /-- The first lifted pragma not yet placed in the tree. -/
+  liftedNext : Nat := 0
 
 /-- A syntax error that abandons the current declaration or statement. -/
 structure PError where
@@ -84,8 +159,20 @@ def peek : P TokKind := return (← peekTok).kind
 
 def loc : P Loc := return ⟨(← peekTok).pos⟩
 
+/-- Consume the current token. A GNU spelling that the lexer let through
+(see `Token.gnuOnly`) is reported here, unless GNU syntax is allowed at it:
+in a GNU dialect (the lexer tags nothing there), under `__extension__`, or
+in a system header. -/
 def advance : P Unit := modify fun s =>
-  if s.pos + 1 < s.toks.size then { s with pos := s.pos + 1 } else s
+  if h : s.pos < s.toks.size then
+    let t := s.toks[s.pos]
+    let s := match t.gnuOnly with
+      | some (id, msg) =>
+        if s.ext || t.sysHeader then s
+        else { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩)) }
+      | none => s
+    if s.pos + 1 < s.toks.size then { s with pos := s.pos + 1 } else s
+  else s
 
 def next : P Token := do
   let t ← peekTok
@@ -144,28 +231,65 @@ def expectIdent (ctx : String) : P (Loc × String) := do
 
 /-- Enter a nested construct; fails cleanly beyond `maxNesting`. -/
 def nest (x : P α) : P α := do
-  let s ← get
-  if s.depth ≥ maxNesting then
+  let d := (← get).depth
+  if d ≥ maxNesting then
     fail "parse.too-deeply-nested" s!"too deeply nested (the limit is {maxNesting} levels)"
-  set { s with depth := s.depth + 1 }
+  modify fun s => { s with depth := d + 1, peak := max s.peak (d + 1) }
   let r ← x
   modify fun s => { s with depth := s.depth - 1 }
   return r
 
+/-- Run `x` and also return a bound on the height of what it built,
+relative to the current depth: the greatest effective depth it reached,
+less the current depth. Operator chains, built iteratively, use it to
+account for the height of their operands, so that the trees they build are
+no deeper than `maxNesting` either. -/
+def measured (x : P α) : P (α × Nat) := do
+  let (p0, d) ← modifyGet fun s => ((s.peak, s.depth), { s with peak := s.depth })
+  let r ← x
+  let h ← modifyGet fun s => (s.peak - d, { s with peak := max p0 s.peak })
+  return (r, h)
+
+/-- Record that a chain at the current depth built a tree of relative
+height `h`; fails if that exceeds `maxNesting`. -/
+def chainHeight (h : Nat) (what : String) : P Unit := do
+  let d := (← get).depth
+  if d + h ≥ maxNesting then
+    fail "parse.too-deeply-nested" s!"{what} too deeply nested (the limit is {maxNesting} levels)"
+  modify fun s => { s with peak := max s.peak (d + h) }
+
 -- Scopes.
 
-def pushScope : P Unit := modify fun s => { s with scopes := s.scopes.push {} }
-def popScope : P Unit := modify fun s =>
-  if s.scopes.size > 1 then { s with scopes := s.scopes.pop } else s
+def pushScope : P Unit := modify fun s => { s with scopeNames := s.scopeNames.push #[] }
 
-/-- Pop the innermost scope and return it. -/
-def popScopeGet : P (HashMap String Bool) := do
-  let s ← get
-  if s.scopes.size > 1 then
-    let m := s.scopes.back!
-    set { s with scopes := s.scopes.pop }
-    return m
-  return {}
+/-- Remove the bindings made in the innermost scope `i` from `names`, and
+return those bindings, in order. -/
+def unbindScope (names : Names) (i : Nat) (ns : Array String) :
+    Names × Array (String × Bool) := Id.run do
+  let mut names := names
+  let mut out := #[]
+  for n in ns do
+    match names.lookup n with
+    | some (j, b) =>
+      if j == i then
+        out := out.push (n, b)
+        names := names.unbind n
+    | none => pure ()
+  return (names, out)
+
+/-- Close the innermost scope and return its bindings. (Here and below, the
+fields updated are taken out of the state first, so that they are not
+shared and are updated in place.) -/
+def popScopeGet : P (Array (String × Bool)) := modifyGet fun s =>
+  if s.scopeNames.size ≤ 1 then (#[], s) else
+  let names := s.names
+  let scopeNames := s.scopeNames
+  let s := { s with names := {}, scopeNames := #[] }
+  let i := scopeNames.size - 1
+  let (names, out) := unbindScope names i scopeNames[i]!
+  (out, { s with names, scopeNames := scopeNames.pop })
+
+def popScope : P Unit := do let _ ← popScopeGet
 
 def withScope (x : P α) : P α := do
   pushScope
@@ -174,15 +298,21 @@ def withScope (x : P α) : P α := do
   return r
 
 def declareName (name : String) (isTypedef : Bool) : P Unit := modify fun s =>
-  let i := s.scopes.size - 1
-  let old := s.scopes[i]!.get? name
-  { s with scopes := s.scopes.modify i (·.insert name isTypedef),
-           undo := s.undo.push (i, name, old) }
+  let names := s.names
+  let scopeNames := s.scopeNames
+  let undo := s.undo
+  let s := { s with names := {}, scopeNames := #[], undo := #[] }
+  let i := scopeNames.size - 1
+  let (names, old) := names.bind i name isTypedef
+  -- A new binding is listed with its scope, to be removed when the scope
+  -- closes; file scope (0) is never closed.
+  let scopeNames := if old.isNone && i != 0 then scopeNames.modify i (·.push name) else scopeNames
+  { s with names, scopeNames, undo := undo.push (i, name, old) }
 
 /-- What recovery restores: the position to resume from and the sizes of the
 scope stack and the undo log. (Only these are kept, not the whole state:
-holding a state would share, and so copy on the next insertion, the
-file-scope table.) -/
+holding a state would share, and so copy on the next update, the binding
+table.) -/
 structure Mark where
   pos : Nat
   scopes : Nat
@@ -192,27 +322,30 @@ structure Mark where
 
 def mark : P Mark := do
   let s ← get
-  return { pos := s.pos, scopes := s.scopes.size, undo := s.undo.size, depth := s.depth,
+  return { pos := s.pos, scopes := s.scopeNames.size, undo := s.undo.size, depth := s.depth,
            ext := s.ext }
 
 /-- Discard the scopes opened since `m`, and roll back every binding made
-since `m` in the scopes that remain. -/
+since `m` in the scopes that remain, popping the undo log as it goes: the
+cost is that of the bindings undone. -/
 def rollback (m : Mark) : P Unit := do
-  let s ← get
-  let undo := s.undo
-  let mut scopes := s.scopes
-  -- Release the state's references, so the maps are updated in place.
-  set { s with scopes := #[], undo := #[] }
-  scopes := scopes.extract 0 m.scopes
-  let mut i := undo.size
-  while i > m.undo do
-    i := i - 1
-    let (k, n, old) := undo[i]!
-    if k < m.scopes then
-      scopes := scopes.modify k fun t => match old with
-        | some b => t.insert n b
-        | none => t.erase n
-  modify fun s => { s with scopes, undo := undo.extract 0 m.undo, depth := m.depth, ext := m.ext }
+  while (← get).scopeNames.size > m.scopes do popScope
+  modify (undoTo m)
+where
+  undoTo (m : Mark) (s : PState) : PState := Id.run do
+    let mut names := s.names
+    let mut undo := s.undo
+    let s := { s with names := {}, undo := #[] }
+    while undo.size > m.undo do
+      let (k, n, old) := undo.back!
+      undo := undo.pop
+      if k < m.scopes then
+        -- Every scope above `k` is closed, so the binding is the innermost.
+        match names.lookup n, old with
+        | some (j, _), some b => if j == k then names := names.rebind k n b
+        | some (j, _), none => if j == k then names := names.unbind n
+        | _, _ => pure ()
+    return { s with names, undo, depth := m.depth, peak := m.depth, ext := m.ext }
 
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
@@ -223,14 +356,24 @@ def withExt (x : P α) : P α := do
   return r
 
 def isTypedefName (name : String) : P Bool := do
+  match (← get).names.lookup name with
+  | some (_, b) => return b
+  | none => return false
+
+/-- The pragmas lifted out of the token stream before the current token,
+not yet placed in the tree. Item lists (the translation unit, blocks and
+member lists) place them before their next item. -/
+def takeLifted : P (Array (Loc × String)) := do
   let s ← get
-  let mut i := s.scopes.size
-  while i > 0 do
-    i := i - 1
-    match s.scopes[i]!.get? name with
-    | some b => return b
-    | none => pure ()
-  return false
+  let mut i := s.liftedNext
+  let mut out := #[]
+  while h : i < s.lifted.size do
+    let (k, p, t) := s.lifted[i]
+    if k > s.pos then break
+    out := out.push (⟨p⟩, t)
+    i := i + 1
+  if i != s.liftedNext then set { s with liftedNext := i }
+  return out
 
 def dialect : P Dialect := return (← get).dialect
 
@@ -340,6 +483,26 @@ def startsOnlyDeclaration : TokKind → Bool
   | .pragma _ => true
   | _ => false
 
+/-- After an error in an item that started at token `start`: the number of
+`{` it opened and did not close, and whether any bracket it opened (`(`,
+`[` or `{`) is still open. -/
+def openSince (start : Nat) : P (Nat × Bool) := do
+  let s ← get
+  let mut braces := 0
+  let mut others := 0
+  for i in [start:s.pos] do
+    match s.toks[i]!.kind with
+    | .punct .lbrace => braces := braces + 1
+    | .punct .rbrace => braces := braces - 1
+    | .punct .lparen | .punct .lbracket => others := others + 1
+    | .punct .rparen | .punct .rbracket => others := others - 1
+    | _ => pure ()
+  return (braces, braces > 0 || others > 0)
+
+/-- The prototype-scope bindings of a function declarator: what a function
+definition's body sees. -/
+abbrev ParamScope := Array (String × Bool)
+
 /-! ## The grammar -/
 
 mutual
@@ -374,9 +537,15 @@ partial def balancedTokens : P (Array TokKind) := do
 partial def stdAttrSpec : P (Array Attribute) := do
   expectPunct .lbracket; expectPunct .lbracket
   let mut attrs := #[]
+  -- Entries are separated by commas; empty entries are allowed.
+  let mut needSep := false
   repeat
     if (← isPunct .rbracket) then break
-    if (← tryPunct .comma) then continue
+    if (← tryPunct .comma) then
+      needSep := false
+      continue
+    if needSep then
+      fail "parse.expected" s!"expected ',' or ']]' after an attribute, found {describe (← peek)}"
     let l ← loc
     let name ← attrName
     let (ns, name) ← do
@@ -398,8 +567,16 @@ partial def stdAttrSpec : P (Array Attribute) := do
         pure a
       else pure .none
     attrs := attrs.push (.mk l ns name args true)
+    needSep := true
   expectPunct .rbracket; expectPunct .rbracket
   return attrs
+
+/-- A sequence of C23 attribute specifiers `[[...]] [[...]]...`, possibly
+empty. -/
+partial def stdAttrSeq : P (Array Attribute) := do
+  let mut out := #[]
+  while (← atStdAttr) do out := out ++ (← stdAttrSpec)
+  return out
 
 /-- An attribute name: an identifier or a keyword. -/
 partial def attrName : P String := do
@@ -422,9 +599,14 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
       advance
       expectPunct .lparen "after '__attribute__'"
       expectPunct .lparen "after '__attribute__('"
+      let mut needSep := false
       repeat
         if (← isPunct .rparen) then break
-        if (← tryPunct .comma) then continue
+        if (← tryPunct .comma) then
+          needSep := false
+          continue
+        if needSep then
+          fail "parse.expected" s!"expected ',' or '))' after an attribute, found {describe (← peek)}"
         let l ← loc
         let name ← attrName
         let args ← do
@@ -434,6 +616,7 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
             pure (AttrArgs.exprs es)
           else pure .none
         out := out.push (.mk l none name args false)
+        needSep := true
       expectPunct .rparen; expectPunct .rparen
     else if !gnuOnly && (← atStdAttr) then
       out := out ++ (← stdAttrSpec)
@@ -535,42 +718,51 @@ partial def primary : P Expr := do
     return .typesCompatible l t1 t2
   | k => fail "parse.expected-expression" s!"expected an expression, found {describe k}"
 
-partial def postfixOps (e0 : Expr) : P Expr := do
+/-- Postfix operators applied to `e0`, whose relative height is `h0` (see
+`measured`). The chain is built iteratively; its height counts towards the
+nesting bound. -/
+partial def postfixOps (e0 : Expr) (h0 : Nat) : P Expr := do
   let mut e := e0
-  let mut chain := 0
+  let mut h := h0
   repeat
     let l ← loc
     let t ← peek
     let e' ← match t with
       | .punct .lbracket =>
         advance
-        let i ← nest expr
+        let (i, hi) ← measured (nest expr)
         expectPunct .rbracket
-        pure (some (Expr.index l e i))
+        pure (some (Expr.index l e i, hi))
       | .punct .lparen =>
         advance
-        let args ← if (← isPunct .rparen) then pure #[] else nest exprList
+        let (args, ha) ← if (← isPunct .rparen) then pure (#[], 0) else measured (nest exprList)
         expectPunct .rparen "to close the argument list"
-        pure (some (.call l e args))
+        pure (some (.call l e args, ha))
       | .punct .dot =>
         advance
         let (_, n) ← expectIdent "after '.'"
-        pure (some (.member l e n))
+        pure (some (.member l e n, 0))
       | .punct .arrow =>
         advance
         let (_, n) ← expectIdent "after '->'"
-        pure (some (.arrow l e n))
-      | .punct .inc => advance; pure (some (.postInc l e))
-      | .punct .dec => advance; pure (some (.postDec l e))
+        pure (some (.arrow l e n, 0))
+      | .punct .inc => advance; pure (some (.postInc l e, 0))
+      | .punct .dec => advance; pure (some (.postDec l e, 0))
       | _ => pure none
     match e' with
-    | some x =>
-      chain := chain + 1
-      if (← get).depth + chain ≥ maxNesting then
-        fail "parse.too-deeply-nested" s!"expression too deeply nested (the limit is {maxNesting} levels)"
+    | some (x, hx) =>
+      h := max h hx + 1
+      chainHeight h "expression"
       e := x
     | none => break
   return e
+
+/-- After `(` type-name `)` at `l`, with `{` next: a compound literal and the
+postfix operators applied to it. `h` is the relative height of the type
+name. -/
+partial def compoundLitOps (l : Loc) (ty : TypeName) (h : Nat) : P Expr := do
+  let (init, hi) ← measured initList
+  postfixOps (.compoundLit l ty init) (max h hi + 1)
 
 /-- A postfix expression. A parenthesised type name here starts a compound
 literal (for example the operand of prefix `++`); a cast is not a postfix
@@ -579,15 +771,14 @@ partial def postfixExpr : P Expr := do
   if (← isPunct .lparen) && (← startsTypeName (← peekAt 1)) then
     let l ← loc
     advance
-    let ty ← typeName
+    let (ty, h) ← measured typeName
     expectPunct .rparen
     if !(← isPunct .lbrace) then
       failAt l "parse.expected"
         "a cast expression is not allowed here; expected '{' of a compound literal"
-    let init ← initList
-    return ← postfixOps (.compoundLit l ty init)
-  let e ← primary
-  postfixOps e
+    return ← compoundLitOps l ty h
+  let (e, h) ← measured primary
+  postfixOps e h
 
 /-- The operand of `sizeof`, `_Alignof` and the like when it may be a
 parenthesised type name: returns `.inl ty` for `(type-name)` not followed by
@@ -596,12 +787,10 @@ partial def typeOrUnary : P (Sum TypeName Expr) := do
   if (← isPunct .lparen) && (← startsTypeName (← peekAt 1)) then
     let l ← loc
     advance
-    let ty ← typeName
+    let (ty, h) ← measured typeName
     expectPunct .rparen
     if (← isPunct .lbrace) then
-      let init ← initList
-      let e ← postfixOps (.compoundLit l ty init)
-      return .inr e
+      return .inr (← compoundLitOps l ty h)
     return .inl ty
   return .inr (← nest unary)
 
@@ -643,21 +832,21 @@ partial def castExpr : P Expr := do
   if (← isPunct .lparen) && (← startsTypeName (← peekAt 1)) then
     let l ← loc
     advance
-    let ty ← typeName
+    let (ty, h) ← measured typeName
     expectPunct .rparen
     if (← isPunct .lbrace) then
-      let init ← initList
-      postfixOps (.compoundLit l ty init)
+      compoundLitOps l ty h
     else
       return .cast l ty (← nest castExpr)
   else unary
 
 /-- Precedence climbing for binary operators of precedence at least
-`minPrec`. Left-associative chains are built iteratively; their length
+`minPrec`. Left-associative chains are built iteratively; their height
 counts towards the nesting bound. -/
 partial def binary (minPrec : Nat) : P Expr := do
-  let mut lhs ← castExpr
-  let mut chain := 0
+  let (lhs0, h0) ← measured castExpr
+  let mut lhs := lhs0
+  let mut h := h0
   repeat
     let t ← peek
     match binaryPrec t with
@@ -665,10 +854,9 @@ partial def binary (minPrec : Nat) : P Expr := do
       if prec < minPrec then break
       let l ← loc
       advance
-      let rhs ← nest (binary (prec + 1))
-      chain := chain + 1
-      if (← get).depth + chain ≥ maxNesting then
-        fail "parse.too-deeply-nested" s!"expression too deeply nested (the limit is {maxNesting} levels)"
+      let (rhs, hr) ← measured (nest (binary (prec + 1)))
+      h := max h hr + 1
+      chainHeight h "expression"
       lhs := .binary l op lhs rhs
     | none => break
   return lhs
@@ -687,26 +875,54 @@ partial def condExpr : P Expr := do
   return c
 
 partial def assignExpr : P Expr := do
+  let start := (← get).pos
   let lhs ← condExpr
   match assignOp (← peek) with
   | some op =>
     let l ← loc
+    -- The left operand is a unary expression (C11 6.5.16): a binary,
+    -- conditional or cast expression there must be parenthesised.
+    let isUnary := match lhs with
+      | .binary .. | .cond .. | .cast .. => false
+      | _ => true
+    if !isUnary && !(← parenthesisedFrom start) then
+      fail "parse.assignment-operand"
+        "the left operand of an assignment must be a unary expression (parenthesise it)"
     advance
     let rhs ← nest assignExpr
     return .assign l op lhs rhs
   | none => return lhs
 
+/-- Whether the tokens from `start` to the current position are one
+parenthesised group. -/
+partial def parenthesisedFrom (start : Nat) : P Bool := do
+  let s ← get
+  if s.toks[start]?.map (·.kind) != some (.punct .lparen) then return false
+  let mut level := 0
+  let mut i := start
+  while i < s.pos do
+    match s.toks[i]!.kind with
+    | .punct .lparen => level := level + 1
+    | .punct .rparen =>
+      level := level - 1
+      if level == 0 then return i + 1 == s.pos
+    | _ => pure ()
+    i := i + 1
+  return false
+
+/-- An expression, with comma operators. The chain is built iteratively; its
+height counts towards the nesting bound. -/
 partial def expr : P Expr := do
-  let mut e ← assignExpr
-  let mut chain := 0
+  let (e0, h0) ← measured assignExpr
+  let mut e := e0
+  let mut h := h0
   repeat
     if (← isPunct .comma) then
       let l ← loc
       advance
-      let r ← assignExpr
-      chain := chain + 1
-      if (← get).depth + chain ≥ maxNesting then
-        fail "parse.too-deeply-nested" s!"expression too deeply nested (the limit is {maxNesting} levels)"
+      let (r, hr) ← measured assignExpr
+      h := max h hr + 1
+      chainHeight h "expression"
       e := .comma l e r
     else break
   return e
@@ -721,7 +937,7 @@ partial def constExpr : P Expr := condExpr
 
 -- Initialisers
 
-partial def initList : P (Array InitItem) := do
+partial def initList : P (Array InitItem) := nest do
   let l ← loc
   expectPunct .lbrace
   let mut items := #[]
@@ -763,7 +979,7 @@ partial def initializer : P Initializer := do
 -- Declarations
 
 partial def structSpec (isUnion : Bool) : P StructSpec := nest do
-  let mut attrs ← attributes
+  let attrs ← attributes
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
     | _ => pure none
@@ -772,6 +988,7 @@ partial def structSpec (isUnion : Bool) : P StructSpec := nest do
       advance
       let mut ms := #[]
       repeat
+        for (pl, text) in ← takeLifted do ms := ms.push (.pragma pl text)
         match ← peek with
         | .punct .rbrace => break
         | .eof => fail "parse.expected" "expected '}' to close the member list"
@@ -788,42 +1005,54 @@ partial def structSpec (isUnion : Bool) : P StructSpec := nest do
           let sl ← loc
           let (c, m) ← staticAssertBody
           ms := ms.push (.staticAssert sl c m)
-        | _ =>
-          let fl ← loc
-          let member : P StructMember := do
-            let specs ← declSpecs false
-            if specs.isEmpty then
-              fail "parse.expected" s!"expected member declaration, found {describe (← peek)}"
-            let mut decls := #[]
-            if !(← isPunct .semi) then
-              repeat
-                let dl ← loc
-                let d ← if (← isPunct .colon) then pure none else some <$> declarator false
-                let w ← if (← tryPunct .colon) then some <$> constExpr else pure none
-                let a ← attributes
-                decls := decls.push (.mk dl d w a)
-                if !(← tryPunct .comma) then break
-            expectPunct .semi "after member declaration"
-            return .field fl specs decls
-          let m ← if (← tryKw .extension) then withExt member else member
-          ms := ms.push m
+        | .kw .extension =>
+          -- `__extension__` (possibly repeated) before a member declaration
+          -- or a static assertion.
+          while (← isKw .extension) do advance
+          ms := ms.push (← withExt structMember)
+        | _ => ms := ms.push (← structMember)
       if ms.isEmpty then gnuOnly "an empty member list"
       expectPunct .rbrace
       pure (some ms)
     else pure none
   if tag.isNone && members.isNone then
     fail "parse.expected" s!"expected a tag or '\{' after '{if isUnion then "union" else "struct"}'"
-  -- Attributes after the closing brace apply to the type.
-  if members.isSome then attrs := attrs ++ (← attributes)
-  return .mk isUnion attrs tag members
+  -- Attributes after the closing brace apply to the type; they are kept
+  -- apart from the leading ones, as their arguments may see the members'
+  -- enumerators.
+  let trailing ← if members.isSome then attributes else pure #[]
+  return .mk isUnion attrs tag members trailing
+
+/-- A member declaration or a static assertion, in a member list. -/
+partial def structMember : P StructMember := do
+  let fl ← loc
+  if (← isKw .staticAssert) then
+    let (c, m) ← staticAssertBody
+    return .staticAssert fl c m
+  let specs ← declSpecs false
+  if specs.isEmpty then
+    fail "parse.expected" s!"expected member declaration, found {describe (← peek)}"
+  let mut decls := #[]
+  if !(← isPunct .semi) then
+    repeat
+      let dl ← loc
+      let d ← if (← isPunct .colon) then pure none else some <$> declarator false
+      let w ← if (← tryPunct .colon) then some <$> constExpr else pure none
+      let a ← attributes
+      decls := decls.push (.mk dl d w a)
+      if !(← tryPunct .comma) then break
+  expectPunct .semi "after member declaration"
+  return .field fl specs decls
 
 partial def enumSpec : P EnumSpec := nest do
   let attrs ← attributes
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
     | _ => pure none
+  -- A colon after the tag starts a fixed underlying type only if a type
+  -- name follows: in a member declaration it can be a bit-field width.
   let underlying ← do
-    if (← dialect).std == .c23 && (← isPunct .colon) then
+    if (← dialect).std == .c23 && (← isPunct .colon) && (← startsTypeName (← peekAt 1)) then
       advance
       some <$> typeName (abstractOnly := true)
     else pure none
@@ -983,48 +1212,87 @@ partial def qualifiers : P (Array TypeQual × Array Attribute) := do
     | _ => break
   return (qs, as)
 
+/-- The offset, from the current token, of the first token after the
+attribute specifiers (GNU, and C23 in C23 mode) that start at offset `k`.
+Unbalanced or unterminated groups stop the scan where they start. -/
+partial def skipAttrsAt (k : Nat) : P Nat := do
+  let c23 := (← dialect).std == .c23
+  let mut k := k
+  repeat
+    let t ← peekAt k
+    let gnu := t == .kw .attribute && (← peekAt (k + 1)) == .punct .lparen
+    let std := c23 && t == .punct .lbracket && (← peekAt (k + 1)) == .punct .lbracket
+    if !(gnu || std) then break
+    -- The balanced group after `__attribute__`, or the `[[...]]` group.
+    let mut i := if gnu then k + 1 else k
+    let mut level := 0
+    let mut closed := false
+    repeat
+      match ← peekAt i with
+      | .eof => break
+      | .punct .lparen | .punct .lbracket | .punct .lbrace => level := level + 1
+      | .punct .rparen | .punct .rbracket | .punct .rbrace =>
+        level := level - 1
+        if level == 0 then
+          closed := true
+          break
+      | _ => pure ()
+      i := i + 1
+    if !closed then break
+    k := i + 1
+  return k
+
 /-- Whether `(` at the current position starts a parameter list of an
-abstract function declarator (rather than a parenthesised declarator). -/
+abstract function declarator (rather than a parenthesised declarator).
+Attributes after the `(` are looked past: they can start either. -/
 partial def parenStartsParams : P Bool := do
-  let t ← peekAt 1
-  if t == .punct .rparen || t == .punct .ellipsis then return true
-  match t with
-  | .kw .attribute => return false
-  | _ => startsDeclSpec t
+  let k ← skipAttrsAt 1
+  let t ← peekAt k
+  if k == 1 && (t == .punct .rparen || t == .punct .ellipsis) then return true
+  startsDeclSpec t
 
 /-- A declarator. With `abstractOk`, the name may be absent. -/
-partial def declarator (abstractOk : Bool) : P Declarator := nest do
+partial def declarator (abstractOk : Bool) : P Declarator :=
+  return (← declaratorScope abstractOk).1
+
+/-- A declarator, with the prototype scope of the function declarator that
+applies directly to its name (the one `definitionParams` selects), if any:
+the scope a function definition's body sees. -/
+partial def declaratorScope (abstractOk : Bool) : P (Declarator × Option ParamScope) := nest do
   let mut ptrs := #[]
   repeat
     let l ← loc
     if (← tryPunct .star) then
       -- C23 attributes directly after the `*` (C23 6.7.6.1).
-      let std ← if (← atStdAttr) then stdAttrSpec else pure #[]
+      let std ← stdAttrSeq
       let (qs, as) ← qualifiers
       ptrs := ptrs.push (.mk l qs (std ++ as))
     else break
-  let direct ← directDeclarator abstractOk
-  return .mk ptrs direct
+  let (direct, scope) ← directDeclarator abstractOk
+  return (.mk ptrs direct, scope)
 
-partial def directDeclarator (abstractOk : Bool) : P DirectDecl := do
+partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option ParamScope) := do
   let l ← loc
-  let mut d ← match ← peek with
+  let ((d0, scope0), h0) ← measured do
+    match ← peek with
     | .ident n =>
       advance
-      let as ← if (← atStdAttr) then stdAttrSpec else pure #[]
-      pure (DirectDecl.name l n as)
+      let as ← stdAttrSeq
+      pure (DirectDecl.name l n as, none)
     | .punct .lparen =>
-      if abstractOk && (← parenStartsParams) then pure .abstract
+      if abstractOk && (← parenStartsParams) then pure (.abstract, none)
       else
         advance
         let as ← attributes
-        let inner ← declarator abstractOk
+        let (inner, scope) ← declaratorScope abstractOk
         expectPunct .rparen "to close the declarator"
-        pure (.paren as inner)
+        pure (.paren as inner, scope)
     | t =>
-      if abstractOk then pure .abstract
+      if abstractOk then pure (.abstract, none)
       else fail "parse.expected" s!"expected a declarator, found {describe t}"
-  let mut chain := 0
+  let mut d := d0
+  let mut scope := scope0
+  let mut h := h0
   repeat
     let sl ← loc
     if (← isPunct .lbracket) && !(← atStdAttr) then
@@ -1032,31 +1300,35 @@ partial def directDeclarator (abstractOk : Bool) : P DirectDecl := do
       let isStatic1 ← tryKw .static
       let (qs, _) ← qualifiers
       let isStatic ← if isStatic1 then pure true else tryKw .static
-      let size ← do
+      let (size, hs) ← measured do
         if (← isPunct .star) && (← peekAt 1) == .punct .rbracket then
           advance; pure ArraySize.star
         else if (← isPunct .rbracket) then pure .none
         else pure (.expr (← assignExpr))
+      -- Both productions with `static` require a size (C11 6.7.6.2p1).
+      if isStatic then
+        match size with
+        | .expr _ => pure ()
+        | _ => failAt sl "parse.expected" "'static' in an array declarator requires a size"
       expectPunct .rbracket "to close the array declarator"
-      let as ← if (← atStdAttr) then stdAttrSpec else pure #[]
+      let as ← stdAttrSeq
       d := .array sl d qs isStatic size as
+      h := max h hs + 1
     else if (← isPunct .lparen) then
       advance
       pushScope
-      let ps ← params
-      let scope ← popScopeGet
-      -- Keep the prototype scope of a declarator that applies directly to a
+      let (ps, hp) ← measured params
+      let bindings ← popScopeGet
+      -- The prototype scope of the declarator that applies directly to the
       -- name: if this declares a function definition, its body sees it.
-      if let .name .. := stripParens d then
-        modify fun s => { s with defParamScope := some scope }
+      if let .name .. := stripParens d then scope := some bindings
       expectPunct .rparen "to close the parameter list"
-      let as ← if (← atStdAttr) then stdAttrSpec else pure #[]
+      let as ← stdAttrSeq
       d := .func sl d ps as
+      h := max h hp + 1
     else break
-    chain := chain + 1
-    if (← get).depth + chain ≥ maxNesting then
-      fail "parse.too-deeply-nested" s!"declarator too deeply nested (the limit is {maxNesting} levels)"
-  return d
+    chainHeight h "declarator"
+  return (d, scope)
 
 /-- A parameter list, after `(`. Runs inside the prototype scope. -/
 partial def params : P Params := do
@@ -1164,11 +1436,12 @@ partial def initDeclarators (specs : Array DeclSpec) (first : Declarator) (first
     let as ← attributes
     declareDeclarator specs d
     let init ← if (← tryPunct .assign) then some <$> initializer else pure none
-    out := out.push (.mk l d lbl (lead ++ as) init)
+    out := out.push (.mk l lead d lbl as init)
     if !(← tryPunct .comma) then break
     l ← loc
     -- Attributes before a later declarator apply to it (GCC); they are kept
-    -- with the declarator's own.
+    -- where they were written, as their arguments can declare names that
+    -- the declarator sees.
     lead ← attributes
     d ← declarator false
   expectPunct .semi "after declaration"
@@ -1265,6 +1538,7 @@ boundaries. -/
 partial def blockItems : P (Array BlockItem) := do
   let mut items := #[]
   repeat
+    for (pl, text) in ← takeLifted do items := items.push (.stmt (.pragma pl text))
     match ← peek with
     | .punct .rbrace | .eof => break
     | _ =>
@@ -1275,7 +1549,10 @@ partial def blockItems : P (Array BlockItem) := do
         modify fun s => { s with diags := s.diags.push e.diag }
         rollback m
         -- After a missing `;`, resume at a token that can only start the
-        -- next declaration or statement, so it is not lost.
+        -- next declaration or statement, so it is not lost; but not inside
+        -- brackets the item opened (a member list, say), whose tokens
+        -- belong to the item.
+        let (braces, inside) ← openSince m.pos
         let t ← peek
         let isStmtKw : Bool := match t with
           | .kw .if | .kw .for | .kw .while | .kw .do | .kw .switch | .kw .return
@@ -1283,7 +1560,8 @@ partial def blockItems : P (Array BlockItem) := do
           | .kw .asm => true
           | _ => false
         let boundary := startsOnlyDeclaration t || isStmtKw
-        if !((← get).pos > m.pos && boundary) then syncStatement m.pos
+        if inside then syncStatement m.pos braces
+        else if !((← get).pos > m.pos && boundary) then syncStatement m.pos 0
   return items
 
 partial def blockItem : P BlockItem := do
@@ -1292,6 +1570,10 @@ partial def blockItem : P BlockItem := do
   if let .ident _ := t then
     if (← peekAt 1) == .punct .colon then return .stmt (← statement)
   if t == .kw .staticAssert then return .decl (← declaration)
+  if let .pragma text := t then
+    let l ← loc
+    advance
+    return .stmt (.pragma l text)
   if t == .kw .extension then
     -- `__extension__` (possibly repeated) before a declaration or an
     -- expression.
@@ -1312,11 +1594,13 @@ partial def blockItem : P BlockItem := do
   return .stmt (← statement)
 
 /-- At `__extension__`: whether the repeated keyword is followed by a
-declaration rather than an expression. -/
+declaration (or a static assertion) rather than an expression. -/
 partial def extensionStartsDecl : P Bool := do
   let mut k := 1
   while (← peekAt k) == .kw .extension do k := k + 1
-  startsDeclSpec (← peekAt k)
+  let t ← peekAt k
+  if t == .kw .staticAssert then return true
+  startsDeclSpec t
 
 /-- The statement after attributes `as`: a null statement, an expression
 statement or a labeled statement keeps them; on other statements they are
@@ -1340,10 +1624,12 @@ partial def attributedStatement (as : Array Attribute) : P Stmt := do
 
 /-- Skip to the end of the current statement after an error: past the next
 `;` at the same brace level, or to (not past) a `}` that closes the
-current block. Always makes progress. -/
-partial def syncStatement (startPos : Nat) : P Unit := do
+current block. `level0` is the number of braces the failed item opened and
+did not close (inside a member list, say): their tokens are skipped, and
+the item then ends at a `;`. Always makes progress. -/
+partial def syncStatement (startPos : Nat) (level0 : Nat) : P Unit := do
   if (← get).pos == startPos then advance
-  let mut level := 0
+  let mut level := level0
   repeat
     match ← peek with
     | .eof => break
@@ -1352,7 +1638,7 @@ partial def syncStatement (startPos : Nat) : P Unit := do
       if level == 0 then break
       level := level - 1
       advance
-      if level == 0 then break
+      if level == 0 && level0 == 0 then break
     | .punct .semi =>
       advance
       if level == 0 then break
@@ -1463,7 +1749,10 @@ partial def statement : P Stmt := nest do
     let a ← asmBody l
     expectPunct .semi "after asm statement"
     return .asm a
-  | .pragma text => advance; return .pragma l text
+  | .pragma text =>
+    -- Before a sub-statement (a block item is handled by `blockItem`).
+    advance
+    return .withPragma l text (← statement)
   | .punct .semi => advance; return .expr l #[] none
   | .kw .attribute =>
     let as ← attributes
@@ -1514,8 +1803,12 @@ partial def externalDecl : P ExternalDecl := do
     while (← isKw .extension) do advance
     withExt externalDecl
   | _ =>
+    let p0 := (← get).pos
     let specs ← declSpecs true
     if specs.isEmpty then
+      -- Only empty attribute specifiers (`[[]];`, an attribute declaration,
+      -- or GNU `__attribute__(());`): a declaration without specifiers.
+      if (← get).pos > p0 && (← tryPunct .semi) then return .decl (.mk l #[] #[])
       -- Without specifiers only an implicit-int declaration can follow; the
       -- elaborator diagnoses it.
       match ← peek with
@@ -1523,10 +1816,7 @@ partial def externalDecl : P ExternalDecl := do
       | t => fail "parse.expected-declaration" s!"expected a declaration, found {describe t}"
     if (← tryPunct .semi) then return .decl (.mk l specs #[])
     let dl ← loc
-    modify fun s => { s with defParamScope := none }
-    let d ← declarator false
-    let paramScope := (← get).defParamScope
-    modify fun s => { s with defParamScope := none }
+    let (d, paramScope) ← declaratorScope false
     -- A function definition: a function declarator followed by `{` or by
     -- K&R parameter declarations.
     let isFuncDecl := (definitionParams d).isSome
@@ -1549,7 +1839,7 @@ partial def externalDecl : P ExternalDecl := do
       -- parameter list, such as enumerators (C11 6.2.1p4).
       match definitionParams d, paramScope with
       | some (.prototype ..), some scope =>
-        modify fun s => { s with scopes := s.scopes.set! (s.scopes.size - 1) scope }
+        for (n, b) in scope do declareName n b
       | some (.prototype ps _), none =>
         for p in ps do
           match p with
@@ -1583,10 +1873,11 @@ partial def checkParamNames (d : Declarator) : P Unit := do
 end
 
 /-- Skip to the next external-declaration boundary after an error: past a
-`;` or a `}` at brace level 0. Always makes progress. -/
-partial def syncExternal (startPos : Nat) : P Unit := do
+`;` or a `}` at brace level 0. `level0` is the number of braces the failed
+declaration opened and did not close. Always makes progress. -/
+partial def syncExternal (startPos : Nat) (level0 : Nat) : P Unit := do
   if (← get).pos == startPos then advance
-  let mut level := 0
+  let mut level := level0
   repeat
     match ← peek with
     | .eof => break
@@ -1607,15 +1898,18 @@ partial def syncExternal (startPos : Nat) : P Unit := do
 /-- Where to resume after an error in an external declaration that started
 at `start`: when the failed parse made progress and stopped at a token that
 can only start a declaration (typically after a missing `;`), resume there,
-so the next declaration is not lost; otherwise skip to the next boundary. -/
+so the next declaration is not lost, unless that token is inside brackets
+the declaration opened (in a member list, it starts a member, not an
+external declaration); otherwise skip to the next boundary. -/
 def recoverExternal (start : Nat) : P Unit := do
-  let s ← get
-  if s.pos > start && startsOnlyDeclaration (← peek) then return
-  syncExternal start
+  let (braces, inside) ← openSince start
+  if !inside && (← get).pos > start && startsOnlyDeclaration (← peek) then return
+  syncExternal start braces
 
 def translationUnit : P TranslationUnit := do
   let mut decls := #[]
   repeat
+    for (l, text) in ← takeLifted do decls := decls.push (.pragma l text)
     if (← peek) == .eof then break
     -- Nothing outside this declaration needs to undo its bindings.
     modify fun s => { s with undo := #[] }
@@ -1630,13 +1924,51 @@ def translationUnit : P TranslationUnit := do
     if (← get).pos == m.pos && (← peek) != .eof then advance
   return { decls }
 
+/-- Whether a pragma is one whose position GCC's parser checks, so that it
+may only appear between declarations, statements or members, or before a
+sub-statement: `pack`, `weak`, `redefine_extname`, `scalar_storage_order`,
+`message`, and the `GCC` pragmas `visibility`, `diagnostic`, `optimize`,
+`push_options`, `pop_options`, `reset_options`, `target`, `ivdep`,
+`unroll`, `novector` and `pch_preprocess`. GCC ignores every other pragma
+(it names no pragma it knows, or is handled by the preprocessor), wherever
+it appears. -/
+def positionalPragma (text : String) : Bool :=
+  let spaced := text.map fun c => if c.isWhitespace then ' ' else c
+  let words := (spaced.splitOn " ").filter (!·.isEmpty) |>.map fun w =>
+    (w.splitOn "(").headD ""
+  match words with
+  | w :: rest =>
+    ["pack", "weak", "redefine_extname", "scalar_storage_order", "message"].contains w ||
+    (w == "GCC" && match rest with
+      | w2 :: _ => ["visibility", "diagnostic", "optimize", "push_options", "pop_options",
+          "reset_options", "target", "ivdep", "unroll", "novector", "pch_preprocess"].contains w2
+      | [] => false)
+  | [] => false
+
+/-- Take the pragmas that GCC ignores wherever they appear (see
+`positionalPragma`) out of the token stream, so that they cannot interrupt
+the grammar. Each is returned with the index, in the new stream, of the
+token that followed it; the item lists of the tree keep them, at the first
+item boundary at or after that token. -/
+def liftPragmas (toks : Array Token) : Array Token × Array (Nat × SrcPos × String) := Id.run do
+  let mut out := #[]
+  let mut lifted := #[]
+  for t in toks do
+    match t.kind with
+    | .pragma text =>
+      if positionalPragma text then out := out.push t
+      else lifted := lifted.push (out.size, t.pos, text)
+    | _ => out := out.push t
+  return (out, lifted)
+
 /-- Parse a token stream. A stream that does not end in `.eof` (only the
 lexer guarantees one) gets an end-of-file token after its last token. -/
 def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=
   let toks := match toks.back? with
-    | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof }
+    | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof, gnuOnly := none }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
-  let s0 : PState := { toks, dialect := d }
+  let (toks, lifted) := liftPragmas toks
+  let s0 : PState := { toks, dialect := d, lifted }
   match translationUnit.run s0 with
   | .ok tu s => (tu, s.diags)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag)

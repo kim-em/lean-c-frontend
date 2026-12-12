@@ -7,9 +7,12 @@ import LeanCFrontend
 /-!
 # Robustness fuzzing of the lexer and parser
 
-`lake exe fuzz [--seed N] [--count N] [--time-limit MS] FILE...`
+`lake exe fuzz [--std STD] [--seed N] [--count N] [--time-limit MS] FILE...`
 `lake exe fuzz --time-limit MS --check-deadline` (self-test: a case that
 never finishes must fail at the deadline)
+
+Everything runs in the dialect `--std` (default `gnu17`), which must be
+the dialect the files were written and preprocessed for.
 
 Two sources of inputs:
 
@@ -20,12 +23,13 @@ Two sources of inputs:
   duplications and swaps of tokens.
 
 For every input the lexer and parser, and the round trip of a clean parse,
-must finish within the time limit, which is enforced: each case runs on its
-own thread, and a case still running at the deadline fails the run at once
-(the process exits, ending the thread). Every diagnostic must carry a valid
-source location, and an input that parses without diagnostics must pass the
-parser-level round trip. Run with
-`LEAN_ABORT_ON_PANIC=1` so that a panic is a crash.
+must finish within the time limit, which is enforced: one watchdog thread
+checks the running case, and a case still running at the deadline fails the
+run at once (the process exits with status 1). Every diagnostic must carry
+a valid source location, and an input that parses without diagnostics must
+pass the parser-level round trip. Run with `LEAN_ABORT_ON_PANIC=1` so that
+a panic is a crash. The run ends by reporting the number of threads the
+process has, which must stay small.
 -/
 
 namespace LeanCFrontendTests.Fuzz
@@ -152,34 +156,57 @@ def checkInputBody (d : Dialect) (label text : String) : IO (Except String Bool)
       return .error s!"{label}: round trip failed: {msg}"
   return .ok ds.isEmpty
 
-/-- Run `body` with a deadline of `limitMs`. A case still running at the
-deadline cannot be interrupted (it is pure code), so the run fails at once:
-the failure is reported and the process exits with status 1. -/
-def withDeadline (label : String) (limitMs : Nat) (body : IO (Except String Bool)) :
-    IO (Except String Bool) := do
+/-- The case being run, for the watchdog: its label and start time (ms),
+or `none` between cases. -/
+abbrev Running := IO.Ref (Option (String × Nat))
+
+/-- Start the watchdog: a single thread that, every few milliseconds, checks
+whether the running case has passed its deadline of `limitMs`. A case cannot
+be interrupted (it is pure code), so the watchdog reports it and exits the
+process with status 1. It stops when `stop` is set. -/
+def startWatchdog (limitMs : Nat) (stop : IO.Ref Bool) : IO Running := do
+  let running ← IO.mkRef none
+  let rec loop (fuel : Nat) : IO Unit := do
+    match fuel with
+    | 0 => return
+    | fuel + 1 =>
+      if ← stop.get then return
+      if let some (label, t0) ← running.get then
+        if (← IO.monoMsNow) - t0 > limitMs then
+          IO.eprintln s!"FAIL {label}: still running at the deadline ({limitMs} ms); stopping"
+          IO.Process.exit 1
+      IO.sleep 10
+      loop fuel
+  -- The fuel outlasts any run (more than ten years of 10 ms steps).
+  let _ ← IO.asTask (loop (2 ^ 40)) (prio := .dedicated)
+  return running
+
+/-- Run `body` under the watchdog with a deadline of `limitMs`; a case that
+finishes after the deadline (before the watchdog saw it) also fails. -/
+def withDeadline (running : Running) (label : String) (limitMs : Nat)
+    (body : IO (Except String Bool)) : IO (Except String Bool) := do
   let t0 ← IO.monoMsNow
-  let work ← IO.asTask body (prio := .dedicated)
-  let timer ← IO.asTask (IO.sleep limitMs.toUInt32) (prio := .dedicated)
-  let r ← IO.waitAny [work.map some, timer.map fun _ => none]
-  match r with
-  | some (.ok v) =>
-    let t1 ← IO.monoMsNow
-    if t1 - t0 > limitMs then
-      return .error s!"{label}: took {t1 - t0} ms (limit {limitMs} ms)"
-    return v
-  | some (.error e) => return .error s!"{label}: exception: {e}"
-  | none =>
-    -- The work may have finished in the same instant.
-    if ← IO.hasFinished work then
-      if let .ok v ← IO.wait work then return v
-    IO.eprintln s!"FAIL {label}: still running at the deadline ({limitMs} ms); stopping"
-    IO.Process.exit 1
+  running.set (some (label, t0))
+  let r ← try body catch e => pure (.error s!"{label}: exception: {e}")
+  running.set none
+  let t1 ← IO.monoMsNow
+  if t1 - t0 > limitMs then
+    return .error s!"{label}: took {t1 - t0} ms (limit {limitMs} ms)"
+  return r
+
+/-- The number of threads of this process (Linux). -/
+def threadCount : IO Nat := do
+  let status ← IO.FS.readFile "/proc/self/status"
+  for line in status.splitOn "\n" do
+    if line.startsWith "Threads:" then
+      return (String.ofList (line.toList.filter Char.isDigit)).toNat!
+  return 0
 
 /-- Check one input within the deadline; returns a failure message, or
 whether it parsed cleanly. -/
-def checkInput (d : Dialect) (label text : String) (limitMs : Nat) :
+def checkInput (running : Running) (d : Dialect) (label text : String) (limitMs : Nat) :
     IO (Except String Bool) :=
-  withDeadline label limitMs (checkInputBody d label text)
+  withDeadline running label limitMs (checkInputBody d label text)
 
 /-- A case that never finishes, for the deadline self-test. -/
 partial def spin (n : Nat) : IO Nat := do
@@ -192,29 +219,41 @@ def main (args : List String) : IO UInt32 := do
       | "--time-limit" :: v :: _ => v.toNat!
       | _ :: rest => limitOf rest
       | [] => 1000
-    let _ ← withDeadline "deadline-self-test" (limitOf args) do
+    let running ← startWatchdog (limitOf args) (← IO.mkRef false)
+    let _ ← withDeadline running "deadline-self-test" (limitOf args) do
       let _ ← spin 1
       return .ok true
     IO.eprintln "FAIL deadline-self-test: a nonterminating case finished"
-    return 1
+    return 2
   let rec parseOpts : List String → Nat × Nat × Nat × List String → Nat × Nat × Nat × List String
     | "--seed" :: v :: rest, (_, c, l, fs) => parseOpts rest (v.toNat!, c, l, fs)
     | "--count" :: v :: rest, (s, _, l, fs) => parseOpts rest (s, v.toNat!, l, fs)
     | "--time-limit" :: v :: rest, (s, c, _, fs) => parseOpts rest (s, c, v.toNat!, fs)
+    | "--std" :: _ :: rest, acc => parseOpts rest acc
     | f :: rest, (s, c, l, fs) => parseOpts rest (s, c, l, fs ++ [f])
     | [], acc => acc
   let (seed, count, limit, files) := parseOpts args (1, 200, 5000, [])
+  let rec stdOf : List String → Option String
+    | "--std" :: v :: _ => some v
+    | _ :: rest => stdOf rest
+    | [] => none
+  let d ← match stdOf args with
+    | none => pure Dialect.default
+    | some v => match Dialect.parse? v with
+      | some d => pure d
+      | none => IO.eprintln s!"fuzz: unknown dialect '{v}'"; return 2
+  let stop ← IO.mkRef false
+  let running ← startWatchdog limit stop
   let mut rng : Rng := { state := seed.toUInt64 }
   let mut failures := 0
   let mut inputs := 0
   let mut cleanCount := 0
-  let d := Dialect.default
   -- Grammar-based generation.
   for i in [0:count] do
     let (text, r) := genProgram.run rng
     rng := r
     inputs := inputs + 1
-    match ← checkInput d s!"generated-{seed}-{i}" text limit with
+    match ← checkInput running d s!"generated-{seed}-{i}" text limit with
     | .error m =>
       failures := failures + 1
       IO.eprintln s!"FAIL {m}\n--- input ---\n{text}"
@@ -227,12 +266,14 @@ def main (args : List String) : IO UInt32 := do
       let (ts, r) := (mutate toks).run rng
       rng := r
       inputs := inputs + 1
-      match ← checkInput d s!"{f}-mutant-{i}" (tokensText ts) limit with
+      match ← checkInput running d s!"{f}-mutant-{i}" (tokensText ts) limit with
       | .error m =>
         failures := failures + 1
         IO.eprintln s!"FAIL {m}"
       | .ok clean => if clean then cleanCount := cleanCount + 1
-  IO.println s!"fuzz: {inputs} inputs ({cleanCount} parsed cleanly and were round-tripped), {failures} failures (seed {seed})"
+  let threads ← threadCount
+  stop.set true
+  IO.println s!"fuzz [{d.name}]: {inputs} inputs from {files.length} files ({cleanCount} parsed cleanly and were round-tripped), {failures} failures (seed {seed}); {threads} threads"
   return if failures == 0 then 0 else 1
 
 end LeanCFrontendTests.Fuzz

@@ -11,3 +11,7 @@ void h(void) {
   __extension__ int z[2] = { [0 ... 1] = 2 };
   (void)z;
 }
+int ebin = __extension__ 0b101;
+int eesc = __extension__ '\e';
+void sa(void) { __extension__ _Static_assert(1, "ok"); }
+struct SA { int a; __extension__ _Static_assert(1, "ok"); };

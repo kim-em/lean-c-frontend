@@ -8,10 +8,11 @@ import LeanCFrontend.Syntax.Cst
 # Printing the concrete syntax tree
 
 Prints a syntax tree as C source that parses back, in the same dialect, to
-an equal tree (the parser-level round trip). Operands that are not primary
-or postfix expressions are always parenthesised, so precedence never has to
-be reconstructed. Keywords use spellings valid in every dialect (`_Bool`,
-`_Alignas`, `__typeof__`, `__asm__`, ...).
+an equal tree (the parser-level round trip). Operands are parenthesised
+only where the grammar requires it (C11 6.5), so the printed form is
+nested no deeper than the tree, and re-parses within the parser's nesting
+bound. Keywords use spellings valid in every dialect (`_Bool`, `_Alignas`,
+`__typeof__`, `__asm__`, ...).
 -/
 
 namespace LeanCFrontend.Syntax.Print
@@ -116,7 +117,9 @@ def tokKind : TokKind → String
   | .int i => intLit i
   | .float f => floatLit f
   | .char c => charLit c
-  | .str s => strLit s
+  -- An opaque attribute argument keeps its tokens: a string is printed as
+  -- one token, without the break that `strLit` may insert.
+  | .str s => encPrefix s.pfx ++ "\"" ++ elems '"' s.elems false ++ "\""
   | .punct p => p.spelling
   | .pragma t => "_Pragma(\"" ++ t ++ "\")"
   | .eof => ""
@@ -125,23 +128,55 @@ def joinSep (sep : String) (xs : Array String) : String := sep.intercalate xs.to
 
 mutual
 
-partial def isAtom : Expr → Bool
+/-- The precedence level of an expression's top production: 15 for primary
+and postfix expressions, 14 for unary expressions, 13 for casts, 3 to 12
+for the binary operators, 2 for conditional and 1 for assignment
+expressions, and 0 for the comma operator. -/
+partial def level : Expr → Nat
   | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr ..
   | .generic .. | .stmtExpr .. | .index .. | .call .. | .member .. | .arrow ..
   | .postInc .. | .postDec .. | .compoundLit .. | .vaArg .. | .offsetof ..
-  | .typesCompatible .. => true
-  | _ => false
+  | .typesCompatible .. => 15
+  | .unary .. | .sizeofExpr .. | .sizeofType .. | .alignofType .. | .alignofExpr ..
+  | .extension .. | .realImag .. => 14
+  | .cast .. => 13
+  | .binary _ op _ _ => binaryLevel op
+  | .cond .. => 2
+  | .assign .. => 1
+  | .comma .. => 0
 
-/-- An operand: parenthesised unless it is a primary or postfix expression. -/
-partial def operand (e : Expr) : String :=
-  if isAtom e then expr e else "(" ++ expr e ++ ")"
+partial def binaryLevel : BinaryOp → Nat
+  | .mul | .div | .mod => 12
+  | .add | .sub => 11
+  | .shl | .shr => 10
+  | .lt | .gt | .le | .ge => 9
+  | .eq | .ne => 8
+  | .bitAnd => 7
+  | .bitXor => 6
+  | .bitOr => 5
+  | .logAnd => 4
+  | .logOr => 3
+
+/-- An expression where the grammar requires level `k` or above:
+parenthesised if it is below. -/
+partial def atLevel (k : Nat) (e : Expr) : String :=
+  if level e ≥ k then expr e else "(" ++ expr e ++ ")"
+
+/-- An assignment expression: an argument, an initialiser or an array
+size. -/
+partial def operand (e : Expr) : String := atLevel 1 e
 
 /-- The operand of a postfix operator. Numeric constants are parenthesised:
 `1 .x` or `0x1e ++` printed without a space would lex as one number. -/
 partial def postfixOperand (e : Expr) : String :=
   match e with
   | .int .. | .float .. => "(" ++ expr e ++ ")"
-  | _ => operand e
+  | _ => atLevel 15 e
+
+/-- Operator `op` before an operand printed as `s`, with a space if the
+two would otherwise lex as one token (`- -x`, `& &x`, `+ ++x`). -/
+partial def prefixOp (op s : String) : String :=
+  if op.back == s.front then op ++ " " ++ s else op ++ s
 
 partial def expr : Expr → String
   | .ident _ n => n
@@ -164,20 +199,26 @@ partial def expr : Expr → String
   | .postInc _ e => postfixOperand e ++ "++"
   | .postDec _ e => postfixOperand e ++ "--"
   | .compoundLit _ t init => "(" ++ typeName t ++ ")" ++ initList init
-  | .unary _ op e => unaryOp op ++ operand e
-  | .sizeofExpr _ e => "sizeof " ++ operand e
+  | .unary _ op e =>
+    -- `++` and `--` take a unary expression, the others a cast expression.
+    let k := match op with | .preInc | .preDec => 14 | _ => 13
+    prefixOp (unaryOp op) (atLevel k e)
+  | .sizeofExpr _ e => "sizeof " ++ atLevel 14 e
   | .sizeofType _ t => "sizeof(" ++ typeName t ++ ")"
   | .alignofType _ gnu t => (if gnu then "__alignof__(" else "_Alignof(") ++ typeName t ++ ")"
-  | .alignofExpr _ e => "__alignof__ " ++ operand e
-  | .cast _ t e => "(" ++ typeName t ++ ")" ++ operand e
-  | .binary _ op l r => operand l ++ " " ++ binaryOp op ++ " " ++ operand r
-  | .cond _ c t e => operand c ++ " ? " ++ operand t ++ " : " ++ operand e
+  | .alignofExpr _ e => "__alignof__ " ++ atLevel 14 e
+  | .cast _ t e => "(" ++ typeName t ++ ")" ++ atLevel 13 e
+  | .binary _ op l r =>
+    -- Left-associative: the right operand binds tighter.
+    let k := binaryLevel op
+    atLevel k l ++ " " ++ binaryOp op ++ " " ++ atLevel (k + 1) r
+  | .cond _ c t e => atLevel 3 c ++ " ? " ++ expr t ++ " : " ++ atLevel 2 e
   | .assign _ op l r =>
     let o := match op with
       | none => "="
       | some b => binaryOp b ++ "="
-    operand l ++ " " ++ o ++ " " ++ operand r
-  | .comma _ l r => operand l ++ ", " ++ operand r
+    atLevel 14 l ++ " " ++ o ++ " " ++ atLevel 1 r
+  | .comma _ l r => expr l ++ ", " ++ atLevel 1 r
   | .vaArg _ ap t => "__builtin_va_arg(" ++ operand ap ++ ", " ++ typeName t ++ ")"
   | .offsetof _ t path =>
     let p := (path.toList.zip (List.range path.size)).map fun (d, i) =>
@@ -188,13 +229,16 @@ partial def expr : Expr → String
     "__builtin_offsetof(" ++ typeName t ++ ", " ++ String.join p ++ ")"
   | .typesCompatible _ a b =>
     "__builtin_types_compatible_p(" ++ typeName a ++ ", " ++ typeName b ++ ")"
-  | .extension _ e => "__extension__ " ++ operand e
-  | .realImag _ im e => (if im then "__imag__ " else "__real__ ") ++ operand e
+  | .extension _ e => "__extension__ " ++ atLevel 13 e
+  | .realImag _ im e => (if im then "__imag__ " else "__real__ ") ++ atLevel 13 e
+
+/-- A constant expression (a conditional expression). -/
+partial def constExpr (e : Expr) : String := atLevel 2 e
 
 partial def designator : Designator → String
   | .field _ n => "." ++ n
-  | .index _ e => "[" ++ expr e ++ "]"
-  | .range _ lo hi => "[" ++ expr lo ++ " ... " ++ expr hi ++ "]"
+  | .index _ e => "[" ++ constExpr e ++ "]"
+  | .range _ lo hi => "[" ++ constExpr lo ++ " ... " ++ constExpr hi ++ "]"
 
 partial def initList (items : Array InitItem) : String :=
   let is := items.map fun
@@ -224,26 +268,24 @@ partial def attrs (as : Array Attribute) : String :=
   String.join (as.toList.map fun a => attrib a ++ " ")
 
 partial def structSpec : StructSpec → String
-  | .mk isUnion as tag members =>
+  | .mk isUnion as tag members trailing =>
     let kw := if isUnion then "union " else "struct "
-    -- Leading attributes are printed after the keyword, trailing ones (from
-    -- after the closing brace) cannot be told apart, so all go first.
     let t := match tag with | some n => n ++ " " | none => ""
     let body := match members with
       | none => ""
       | some ms => "{ " ++ String.join (ms.toList.map structMember) ++ "}"
-    kw ++ attrs as ++ t ++ body
+    kw ++ attrs as ++ t ++ body ++ (if trailing.isEmpty then "" else " " ++ attrs trailing)
 
 partial def structMember : StructMember → String
   | .field _ specs ds =>
     let d := ds.map fun
       | .mk _ d w as =>
         (match d with | some d => declarator d | none => "") ++
-          (match w with | some w => " : " ++ operand w | none => "") ++
+          (match w with | some w => " : " ++ constExpr w | none => "") ++
           (if as.isEmpty then "" else " " ++ attrs as)
     declSpecs specs ++ " " ++ joinSep ", " d ++ "; "
   | .staticAssert _ c m =>
-    "_Static_assert(" ++ operand c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ "); "
+    "_Static_assert(" ++ constExpr c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ "); "
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
 
 partial def enumSpec : EnumSpec → String
@@ -254,7 +296,7 @@ partial def enumSpec : EnumSpec → String
       | none => ""
       | some es => "{ " ++ joinSep ", " (es.map fun
           | .mk _ n as v => n ++ (if as.isEmpty then "" else " " ++ attrs as) ++
-              (match v with | some v => " = " ++ operand v | none => "")) ++ " }"
+              (match v with | some v => " = " ++ constExpr v | none => "")) ++ " }"
     "enum " ++ attrs as ++ t ++ u ++ body
 
 partial def typeSpec : TypeSpec → String
@@ -273,7 +315,7 @@ partial def declSpec : DeclSpec → String
   | .func _ .inline => "inline"
   | .func _ .noreturn => "_Noreturn"
   | .alignasType _ t => "_Alignas(" ++ typeName t ++ ")"
-  | .alignasExpr _ e => "_Alignas(" ++ expr e ++ ")"
+  | .alignasExpr _ e => "_Alignas(" ++ constExpr e ++ ")"
   | .attr a => attrib a
 
 partial def declSpecs (ss : Array DeclSpec) : String := joinSep " " (ss.map declSpec)
@@ -315,17 +357,19 @@ partial def typeName : TypeName → String
       | d => " " ++ declarator d)
 
 partial def initDeclarator : InitDeclarator → String
-  | .mk _ d lbl as init =>
-    declarator d ++
+  | .mk _ lead d lbl as init =>
+    attrs lead ++ declarator d ++
       (match lbl with | some s => " __asm__(" ++ strLit s ++ ")" | none => "") ++
       (if as.isEmpty then "" else " " ++ attrs as) ++
       (match init with | some i => " = " ++ initializer i | none => "")
 
 partial def declaration : Declaration → String
+  -- An attribute declaration whose specifiers are all empty (`[[]];`).
+  | .mk _ #[] #[] => "__attribute__(());"
   | .mk _ specs inits =>
     declSpecs specs ++ (if inits.isEmpty then "" else " " ++ joinSep ", " (inits.map initDeclarator)) ++ ";"
   | .staticAssert _ c m =>
-    "_Static_assert(" ++ operand c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ ");"
+    "_Static_assert(" ++ constExpr c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ ");"
 
 partial def asmStmt : AsmStmt → String
   | .mk _ quals tmpl ext outs ins clobs labels =>
@@ -346,8 +390,8 @@ partial def stmt (n : Nat) : Stmt → String
   | .labeled _ l as s =>
     attrs (as.filter fun | .mk _ _ _ _ std => std) ++ l ++ ": " ++
       attrs (as.filter fun | .mk _ _ _ _ std => !std) ++ stmt n s
-  | .case _ e s => "case " ++ operand e ++ ": " ++ stmt n s
-  | .caseRange _ lo hi s => "case " ++ operand lo ++ " ... " ++ operand hi ++ ": " ++ stmt n s
+  | .case _ e s => "case " ++ constExpr e ++ ": " ++ stmt n s
+  | .caseRange _ lo hi s => "case " ++ constExpr lo ++ " ... " ++ constExpr hi ++ ": " ++ stmt n s
   | .default _ s => "default: " ++ stmt n s
   | .compound _ items =>
     "{\n" ++ String.join (items.toList.map fun i => indent (n + 1) ++ blockItem (n + 1) i ++ "\n") ++
@@ -372,6 +416,7 @@ partial def stmt (n : Nat) : Stmt → String
   | .return _ e => "return" ++ (match e with | some e => " " ++ expr e | none => "") ++ ";"
   | .asm a => asmStmt a ++ ";"
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
+  | .withPragma _ t s => "\n#pragma " ++ t ++ "\n" ++ indent n ++ stmt n s
 
 partial def blockItem (n : Nat) : BlockItem → String
   | .decl d => declaration d

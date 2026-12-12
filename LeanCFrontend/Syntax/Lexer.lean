@@ -21,6 +21,10 @@ works directly on the UTF-8 bytes. It understands:
 * digraphs;
 * dialect-dependent keywords, binary constants and digit separators.
 
+GNU spellings outside the GNU dialects (binary constants before C23, the
+`\e` escape) are lexed and tagged (`Token.gnuOnly`): whether they are
+allowed depends on `__extension__`, which only the parser sees.
+
 Columns are 1-based byte columns in the preprocessed text.
 -/
 
@@ -149,7 +153,7 @@ def parseIntSuffix (s : String) : Option (Bool × LongSuffix) :=
 /-- Classify and evaluate a preprocessing number. Digit separators have
 already been checked and removed. Returns the token or an error message
 (with a diagnostic identifier). -/
-def parsePPNumber (d : Dialect) (s : String) : Except (String × String) TokKind := do
+def parsePPNumber (_d : Dialect) (s : String) : Except (String × String) TokKind := do
   let cs := s.toList
   let digitsWhile (p : Char → Bool) (l : List Char) : List Char × List Char :=
     (l.takeWhile p, l.dropWhile p)
@@ -212,8 +216,8 @@ def parsePPNumber (d : Dialect) (s : String) : Except (String × String) TokKind
         if d1.isEmpty then throw ("lex.bad-number", s!"invalid integer constant '{s}'")
         intOf .hex (natOf 16 d1) ""
     else if x == 'b' || x == 'B' then
-      if !(d.gnu || d.std == .c23) then
-        throw ("lex.binary-constant", s!"binary constant '{s}' requires C23 or a GNU dialect")
+      -- Binary constants outside C23 and the GNU dialects are tagged by the
+      -- lexer (see `Token.gnuOnly`), not rejected here.
       let (d1, r1) := digitsWhile (fun c => c == '0' || c == '1') rest
       if d1.isEmpty then throw ("lex.bad-number", s!"invalid binary constant '{s}'")
       if r1.head?.any Char.isDigit then
@@ -543,7 +547,16 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
         st := err st "lex.digit-separator" s!"invalid digit separator in '{s}' (C23 only, between digits)"
       else
         match parsePPNumber d s with
-        | .ok k => st := push st k
+        | .ok k =>
+          match k with
+          | .int { base := .binary, .. } =>
+            if d.gnu || d.std == .c23 then st := push st k
+            else
+              let g := some ("lex.binary-constant",
+                s!"binary constant '{s}' requires C23, a GNU dialect or '__extension__'")
+              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, gnuOnly := g }
+              st := { st with tokens := st.tokens.push t }
+          | _ => st := push st k
         | .error (id, msg) => st := err st id msg
       i := j
       continue
@@ -641,6 +654,8 @@ where
     let mut elems : Array StrElem := #[]
     let mut closed := false
     let mut bad := false
+    -- A GNU `\e` escape outside the GNU dialects (see `Token.gnuOnly`).
+    let mut gnuEscape := false
     while j < n && !closed do
       let c := get j
       if c == q then
@@ -655,10 +670,11 @@ where
           | 39 => some 39 | 34 => some 34 | 63 => some 63 | 92 => some 92
           | 97 => some 7 | 98 => some 8 | 102 => some 12 | 110 => some 10
           | 114 => some 13 | 116 => some 9 | 118 => some 11
-          | 101 | 69 => if d.gnu then some 27 else none   -- GNU \e
+          | 101 | 69 => some 27   -- GNU \e (tagged below outside the GNU dialects)
           | _ => none
         match simple with
         | some v =>
+          if (e == 101 || e == 69) && !d.gnu then gnuEscape := true
           elems := elems.push (.unit v)
           j := j + 2
         | none =>
@@ -723,7 +739,10 @@ where
       st := err st "lex.empty-char" "empty character constant"
       return (st, j)
     let kind : TokKind := if isChar then .char { pfx, elems } else .str { pfx, elems }
-    st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader } }
+    let gnuOnly := if gnuEscape then
+        some ("lex.bad-escape", "the escape sequence '\\e' requires a GNU dialect or '__extension__'")
+      else none
+    st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, gnuOnly } }
     return (st, j)
 
 end LeanCFrontend.Syntax
