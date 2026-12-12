@@ -1,0 +1,15 @@
+object cv: const volatile size_type, external linkage, tentative definition, align 8
+object ssi: short, external linkage, tentative definition, align 2
+object u: unsigned int, external linkage, tentative definition, align 4
+object lli: long long, external linkage, tentative definition, align 8
+object lui: unsigned long, external linkage, tentative definition, align 8
+object ld: long double, external linkage, tentative definition, align 16
+object p: char *const restrict, external linkage, definition, align 8
+object fparr: int (*[3])(int, ...), external linkage, tentative definition, align 8
+object fpp: int (*(*)(void))[2], external linkage, tentative definition, align 8
+object ca: const int [3], external linkage, definition, align 4
+object cb: const int [3], external linkage, definition, align 4
+object ap: __builtin_va_list, external linkage, tentative definition, align 8
+object buf: char [3], external linkage, tentative definition, align 16
+object big: char, external linkage, tentative definition, align 32
+object flag: _Bool, external linkage, tentative definition, align 1

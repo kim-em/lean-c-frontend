@@ -390,15 +390,17 @@ end
 
 /-! ## Printing types, for diagnostics -/
 
-partial def showQualType (s : State) (q : QualType) : String :=
-  match q.written with
-  | some n => quals q.quals ++ n
-  | none => quals q.quals ++ go q.ty
+/-- A type in C syntax, as an abstract declarator wrapped around `inner`
+(a declarator, or empty). -/
+partial def showQualType (s : State) (q : QualType) (inner : String := "") : String :=
+  go q inner false
 where
   quals (q : Quals) : String :=
-    (if q.const then "const " else "") ++ (if q.volatile then "volatile " else "") ++
-      (if q.restrict then "restrict " else "")
-  go : CType → String
+    " ".intercalate ((if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
+      (if q.restrict then ["restrict"] else []))
+  withInner (base inner : String) : String :=
+    if inner.isEmpty then base else base ++ " " ++ inner
+  baseName : CType → String
     | .void => "void"
     | .nullptr => "nullptr_t"
     | .int k => match k with
@@ -412,18 +414,30 @@ where
     | .float .float => "float"
     | .float .double => "double"
     | .float .longDouble => "long double"
-    | .pointer p => showQualType s p ++ " *"
-    | .array e .incomplete => showQualType s e ++ " []"
-    | .array e (.fixed n) => showQualType s e ++ s!" [{n}]"
-    | .function f =>
-      let ps := if !f.prototyped then "" else
-        if f.params.isEmpty && !f.variadic then "void" else
-        ", ".intercalate (f.params.map (showQualType s) ++ (if f.variadic then ["..."] else []))
-      showQualType s f.ret ++ s!" ({ps})"
     | .composite id => match s.composites[id]? with
-      | some c =>
-        (if c.isUnion then "union " else "struct ") ++ (c.tag.getD "<anonymous>")
+      | some c => (if c.isUnion then "union " else "struct ") ++ (c.tag.getD "<anonymous>")
       | none => "struct <unknown>"
+    | _ => "?"
+  go (q : QualType) (inner : String) (innerIsPtr : Bool) : String :=
+    let qs := quals q.quals
+    match q.written with
+    | some n => withInner (if qs.isEmpty then n else qs ++ " " ++ n) inner
+    | none =>
+      match q.ty with
+      | .pointer p =>
+        let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
+        go p (star ++ inner) true
+      | .array e n =>
+        let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+        let len := match n with | .fixed k => toString k | .incomplete => ""
+        go e (i ++ "[" ++ len ++ "]") false
+      | .function f =>
+        let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+        let ps := if !f.prototyped then "" else
+          if f.params.isEmpty && !f.variadic then "void" else
+          ", ".intercalate (f.params.map (go · "" false) ++ (if f.variadic then ["..."] else []))
+        go f.ret (i ++ "(" ++ ps ++ ")") false
+      | t => withInner (if qs.isEmpty then baseName t else qs ++ " " ++ baseName t) inner
 
 def showType (q : QualType) : ElabM String := return showQualType (← get) q
 

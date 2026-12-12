@@ -47,7 +47,13 @@ expect empty-json 0 "" '"items":[]' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
-expect decl-unsupported 1 "[unsupported.elaborator]" - -- decl.c
+expect decl-summary 0 "" "object x: int, external linkage, tentative definition" -- decl.c
+expect decl-json-unsupported 1 "[unsupported.emit]" - -- --emit=json decl.c
+expect decl-c-unsupported 1 "[unsupported.emit]" - -- --emit=c decl.c
+printf 'struct S { char c; int i; };\n' > layout.c
+expect layout 0 "" "member struct S i offset 4" -- --emit=layout layout.c
+printf 'int x[sizeof(int) == 8 ? 1 : -1];\n' > bad.c
+expect elab-error 1 "[decl.array-size-negative]" - -- bad.c
 expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
 expect decl-roundtrip 0 "" "round trip ok: 1 external" -- --emit=parse-roundtrip decl.c
 expect no-input 1 "expected exactly one input file" - --
