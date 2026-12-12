@@ -10,6 +10,11 @@
 #  unsupported/*.c  first line `/* expect-unsupported: WHAT */`: every
 #                   observation is `unsupported WHAT`.
 #  tests/emitc/progs/*.c, when that directory exists, are run like progs.
+# Programs of the emit-c corpus that have undefined behaviour are listed in
+# KNOWN_UB below with the reason; for them every observation must be that ub.
+# The dialect of a program is given on its first line: `lean-cfront: -std=STD`
+# (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
+# features they need (GCC < 13), as in tests/emitc/run.sh.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -18,30 +23,52 @@ DIR="$ROOT/tests/interp"
 CMP=(python3 -I "$DIR/compare.py")
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-fail=0; ppass=0; ptotal=0; skipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0
+fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0
+gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
+# emitc/progs/incdec.c: `long *lp = 0; lp++;` is arithmetic on a null
+# pointer (C11 6.5.6p8).
+declare -A KNOWN_UB=([emitc/progs/incdec.c]=pointer-arithmetic)
+dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
+gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
+# Why `lean-cfront --run` printed no report, from its stderr ($1): the
+# checker rejecting the elaborated program is named as such.
+noreport() {
+  if grep -q '\[internal\.check\]' "$1"; then
+    echo "the checker rejects the elaborated program (internal.check):"
+  else
+    echo "interpreter produced no report (exit $2):"
+  fi
+  head -5 "$1"
+}
 
 progs=("$DIR"/progs/*.c)
 if [ -d "$ROOT/tests/emitc/progs" ]; then progs+=("$ROOT"/tests/emitc/progs/*.c); fi
 for f in "${progs[@]}"; do
   [ -e "$f" ] || continue
   name=${f#"$ROOT"/tests/}
+  std=$(dialect "$f"); gstd=$(gccstd "$std")
+  if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then c23skipped=$((c23skipped+1)); continue; fi
   ptotal=$((ptotal+1))
-  if ! "$GCC" -O0 -std=gnu17 -w -o "$TMP/prog" "$f" 2> "$TMP/gccerr"; then
+  if ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/prog" "$f" 2> "$TMP/gccerr"; then
     echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
   fi
   { timeout 60 "$TMP/prog" > "$TMP/gcc.out" 2>/dev/null; } 2>/dev/null; status=$?
-  timeout 120 "$BIN" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  timeout 120 "$BIN" -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
-    # No report: an elaboration error, a crash or the timeout.
-    echo "FAIL $name: interpreter produced no report (exit $rc):"; head -5 "$TMP/run.err"; fail=1; continue
+    # No report: an elaboration error, a checker failure, a crash or the timeout.
+    echo "FAIL $name: $(noreport "$TMP/run.err" $rc)"; fail=1; continue
   fi
-  detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/gcc.out" "$status"); r=$?
+  if [ -n "${KNOWN_UB[$name]:-}" ]; then
+    detail=$("${CMP[@]}" ub "$TMP/run.out" "${KNOWN_UB[$name]}"); r=$?
+  else
+    detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/gcc.out" "$status"); r=$?
+  fi
   case $r in
     0) ppass=$((ppass+1)) ;;
     2) skipped=$((skipped+1)); echo "SKIP $name: $detail" ;;
     *) echo "FAIL $name: $detail"; fail=1 ;;
   esac
-  cf=$(timeout 120 "$BIN" -w --emit=constfold-check "$f" 2>&1); r=$?
+  cf=$(timeout 120 "$BIN" -std="$std" -w --emit=constfold-check "$f" 2>&1); r=$?
   n=$(echo "$cf" | sed -n 's/^constfold: \([0-9]*\) checked, \([0-9]*\) mismatches$/\1/p' | head -1)
   if [ $r -ne 0 ] || [ -z "$n" ]; then
     echo "FAIL $name: constant folding check:"; echo "$cf" | head -5; fail=1
@@ -54,7 +81,10 @@ for f in "$DIR"/ub/*.c; do
   [ -e "$f" ] || continue
   utotal=$((utotal+1))
   reason=$(head -1 "$f" | sed -n 's|.*expect-ub: \([a-z0-9-]*\).*|\1|p')
-  timeout 120 "$BIN" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"
+  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+    echo "FAIL ub/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
+  fi
   if detail=$("${CMP[@]}" ub "$TMP/run.out" "$reason"); then upass=$((upass+1))
   else echo "FAIL ub/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
 done
@@ -63,7 +93,10 @@ for f in "$DIR"/unsupported/*.c; do
   [ -e "$f" ] || continue
   ntotal=$((ntotal+1))
   what=$(head -1 "$f" | sed -n 's|.*expect-unsupported: \([a-z0-9-]*\).*|\1|p')
-  timeout 120 "$BIN" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"
+  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+    echo "FAIL unsupported/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
+  fi
   if detail=$("${CMP[@]}" unsupported "$TMP/run.out" "$what"); then npass=$((npass+1))
   else echo "FAIL unsupported/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
 done
@@ -71,5 +104,6 @@ done
 if [ "$folded" -eq 0 ]; then
   echo "FAIL constant folding: no integer constant expressions were checked"; fail=1
 fi
-echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel), $upass/$utotal ub tests, $npass/$ntotal unsupported tests, constfold: $folded checked"
+c23note=""; [ "$c23skipped" -gt 0 ] && c23note=", $c23skipped C23 programs skipped (gcc $gccmajor < 13)"
+echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $upass/$utotal ub tests, $npass/$ntotal unsupported tests, constfold: $folded checked"
 exit $fail

@@ -21,7 +21,7 @@ def state : IState :=
 /-- `printf` of `fmt` with the given arguments, as a string (or the stop). -/
 def printf (fmt : String) (args : Array (QualType × Value)) : String :=
   match (printfBytes fmt.toUTF8 args default).run state with
-  | .ok bs _ => String.fromUTF8! bs
+  | .ok (bs, _) _ => String.fromUTF8! bs
   | .error e _ => s!"stopped: {e.render}"
 
 def intT := QualType.ofType (.int .int)
@@ -59,7 +59,13 @@ def printfFormatting : List TestCase :=
       (dblT, dbl 100000000), (dblT, dbl (-2))]) "3.000000 1.23e+04 1e+08 -002.000",
    check "wrong argument type" ((printf "%d" #[(dblT, dbl 1)]).startsWith "stopped: ub printf-format"),
    check "missing argument" ((printf "%d %d" #[(intT, .int 1)]).startsWith "stopped: ub printf-format"),
-   check "%n is unsupported" ((printf "%n" #[]).startsWith "stopped: unsupported printf-conversion")]
+   check "%n is unsupported" ((printf "%n" #[]).startsWith "stopped: unsupported printf-conversion"),
+   checkEq "%a" (printf "%a|%.0a|%A|%#.0a|%010a|%+.2a" #[(dblT, .float 0x3FF8000000000000),
+     (dblT, .float 0x3FF8000000000000), (dblT, .float 0x3FF8000000000000), (dblT, dbl 1),
+     (dblT, dbl 0), (dblT, dbl (-2))]) "0x1.8p+0|0x2p+0|0X1.8P+0|0x1.p+0|0x00000p+0|-0x1.00p+1",
+   checkEq "%a of subnormals, and ties to even" (printf "%a %.1a %.1a %.1a" #[(dblT, .float 1),
+     (dblT, .float 0x3FF0800000000000), (dblT, .float 0x3FF1800000000000),
+     (dblT, .float 0x7FEFFFFFFFFFFFFF)]) "0x0.0000000000001p-1022 0x1.0p+0 0x1.2p+0 0x2.0p+1023"]
 
 def suites : List (String × List TestCase) :=
   [("interpreter exploration", exploration), ("interpreter representations", representations),

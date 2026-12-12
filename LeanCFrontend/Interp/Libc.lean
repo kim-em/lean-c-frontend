@@ -9,10 +9,15 @@ import LeanCFrontend.Interp.Basic
 
 The functions PLAN.md lists: `printf`, `puts`, `putchar`, `malloc`,
 `calloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`,
-`strcmp`, `strcpy`, `abort` and `exit`. They are written from the
-descriptions in C11 7.21–7.24 and 7.22.3, with glibc's documented choices
-where C leaves one (`%p` prints `0x…` hexadecimal, and `(nil)` for a null
-pointer). Any other external function is `unsupported`.
+`strcmp`, `strcpy`, `abort` and `exit`; and the ones the test corpus
+needs besides: `fprintf`, `vprintf`, `vfprintf`, `fputs`, `fputc`, `putc`,
+`fwrite` and `fflush` on the standard streams, the `<ctype.h>` functions
+and glibc's tables behind its macros, `wcslen`, and (in `Eval`, since they
+call back into the program) `qsort` and `bsearch`. They are written from
+the descriptions in C11 7.4, 7.21–7.24, 7.22.3, 7.22.5 and 7.29.4.6.1,
+with glibc's documented or observable choices where C leaves one (`%p`
+prints `0x…` hexadecimal, and `(nil)` for a null pointer). Any other
+external function is `unsupported`. See `docs/INTERP.md`.
 -/
 
 namespace LeanCFrontend.Interp
@@ -85,6 +90,25 @@ def overlap (a b : Ptr) (n : Nat) : Bool :=
   | .addr x o, .addr y p => x == y && o < p + n && p < o + n
   | _, _ => false
 
+/-- The value of the variadic-argument handle stored in a `va_list` object. -/
+def vaHandle (ap : Ptr) (write : Bool) (loc : SrcPos) : M Nat := do
+  let (id, o) ← checkAccess ap 8 8 write loc
+  let bs ← readBytes id o 8
+  let mut v := 0
+  for h : i in [0:bs.size] do
+    match bs[i] with
+    | .lit b => v := v + b.toNat * 2 ^ (8 * i)
+    | _ => ub "va-arg" loc "use of a va_list that was not initialised by va_start or va_copy"
+  let st := (← get).vaLists
+  if v == 0 || v > st.size then ub "va-arg" loc "use of a va_list that was not initialised by va_start or va_copy"
+  if !st[v - 1]!.live then ub "va-arg" loc "use of a va_list after va_end or after its function returned"
+  return v - 1
+
+def vaSetHandle (ap : Ptr) (h : Nat) (loc : SrcPos) : M Unit := do
+  let (id, o) ← checkAccess ap 8 8 true loc
+  writeBytes id o (leBytes (h + 1) 8)
+
+
 /-! ## printf -/
 
 structure Spec where
@@ -110,9 +134,47 @@ def digitsIn (base : Nat) (upper : Bool) (n : Nat) : String :=
   let s := String.ofList (Nat.toDigits base n)
   if upper then s.toUpper else s
 
+/-- `%a` and `%A` of the binary64 value `bits`, without the sign and
+the `0x` prefix (C11 7.21.6.1p8, with glibc's choices where C leaves
+one): a normal number has the leading digit 1 and an exponent from -1022
+to 1023; a subnormal number has the leading digit 0 and the exponent
+-1022; zero is `0p+0`. Without a precision, the 13 hexadecimal digits of
+the fraction are printed without trailing zeros; with one, the
+significand is rounded to that many digits, to nearest with ties to even,
+and the leading digit may become 2. -/
+def hexFloatBody (bits : Nat) (prec : Option Nat) (alt upper : Bool) : String :=
+  let e : Nat := bits / 2 ^ 52 % 2 ^ 11
+  let f : Nat := bits % 2 ^ 52
+  if e == 2 ^ 11 - 1 then
+    let s := if f == 0 then "inf" else "nan"
+    if upper then s.toUpper else s
+  else
+    let (lead, exp) : Nat × Int :=
+      if e == 0 then (0, if f == 0 then 0 else -1022) else (1, (e : Int) - 1023)
+    let sig := lead * 2 ^ 52 + f
+    let hex (n width : Nat) : String :=
+      let d := digitsIn 16 upper n
+      "".pushn '0' (width - d.length) ++ d
+    let (leadDigit, digits) : Nat × String := match prec with
+      | none =>
+        let ds := (hex f 13).toList.reverse.dropWhile (· == '0') |>.reverse
+        (lead, String.ofList ds)
+      | some p =>
+        if p ≥ 13 then (lead, hex f 13 ++ "".pushn '0' (p - 13))
+        else
+          let drop := 2 ^ (4 * (13 - p))
+          let q := sig / drop
+          let r := sig % drop
+          let q := if 2 * r > drop || (2 * r == drop && q % 2 == 1) then q + 1 else q
+          (q / 16 ^ p, if p == 0 then "" else hex (q % 16 ^ p) p)
+    let point := if digits.isEmpty && !alt then "" else "."
+    let expStr := (if exp < 0 then "-" else "+") ++ toString exp.natAbs
+    toString leadDigit ++ point ++ digits ++ (if upper then "P" else "p") ++ expStr
+
 /-- The bytes `printf` writes for format `fmt` and the variadic arguments
-`args` (C11 7.21.6.1). -/
-def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcPos) : M ByteArray := do
+`args` (C11 7.21.6.1), and the number of arguments it consumed. -/
+def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcPos) :
+    M (ByteArray × Nat) := do
   let s0 ← get
   let p := s0.ctx.prog
   let t := s0.ctx.target
@@ -253,8 +315,116 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
       let finite := !nan && !LeanCFrontend.Float.isInf fmtD bits
       out := out ++ (pad sp sign "" body finite).toUTF8
+    | 'a' | 'A' =>
+      if len == "L" then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
+      let (v, ai') ← next "a double" (fun ty => ty.ty == .float .double) ai
+      ai := ai'
+      let .float bits := v | internal loc "printf: expected a double value"
+      let fmtD := LeanCFrontend.Float.binary64
+      let nan := LeanCFrontend.Float.isNaN fmtD bits
+      let neg ← if nan then pure ((← choose 2) == 1)
+        else pure (LeanCFrontend.Float.isNegative fmtD bits)
+      let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
+      let finite := !nan && !LeanCFrontend.Float.isInf fmtD bits
+      let pfx := if !finite then "" else if conv == 'A' then "0X" else "0x"
+      out := out ++ (pad sp sign pfx (hexFloatBody bits sp.prec sp.alt (conv == 'A')) finite).toUTF8
     | c => unsupported "printf-conversion" loc s!"printf: the conversion '%{c}' is not supported"
-  return out
+  return (out, ai)
+
+/-! ## ctype and the standard streams -/
+
+/-- A libc object, created the first time it is needed. -/
+def libcObj (key : String) (make : M AllocId) : M AllocId := do
+  if let some id := (← get).libcObjs[key]? then return id
+  let id ← make
+  modify fun s => { s with libcObjs := s.libcObjs.insert key id }
+  return id
+
+/-- The classes of the character `c` (0 to 255) in the "C" locale (C11
+7.4.1, 7.4p2), as the bits of glibc's `<ctype.h>` table on a
+little-endian target: class `i` (upper, lower, alpha, digit, xdigit,
+space, print, graph, blank, cntrl, punct, alnum) is bit `i + 8` for
+`i < 8` and bit `i - 8` otherwise. -/
+def ctypeClass (c : Nat) : Nat :=
+  let upper := 65 ≤ c && c ≤ 90
+  let lower := 97 ≤ c && c ≤ 122
+  let digit := 48 ≤ c && c ≤ 57
+  let alpha := upper || lower
+  let graph := 33 ≤ c && c ≤ 126
+  let classes := [upper, lower, alpha, digit,
+    digit || (97 ≤ c && c ≤ 102) || (65 ≤ c && c ≤ 70),
+    c == 32 || (9 ≤ c && c ≤ 13), 32 ≤ c && c ≤ 126, graph,
+    c == 32 || c == 9, c < 32 || c == 127, graph && !(alpha || digit), alpha || digit]
+  (List.range 12).zip classes |>.foldl (fun acc (i, b) =>
+    if b then acc + (if i < 8 then 2 ^ (i + 8) else 2 ^ (i - 8)) else acc) 0
+
+def ctypeUpper (c : Int) : Int := if 97 ≤ c && c ≤ 122 then c - 32 else c
+def ctypeLower (c : Int) : Int := if 65 ≤ c && c ≤ 90 then c + 32 else c
+
+/-- What glibc's `__ctype_b_loc`, `__ctype_toupper_loc` and
+`__ctype_tolower_loc` return: the address of a pointer to entry 0 of a
+read-only table indexed from -128 to 255. Entries -128 to -2 are those of
+128 to 254 (no class; the case mappings give `c + 256`); entry -1 is EOF's
+(no class; the mappings give -1). -/
+def ctypeLoc (which : String) : M Value := do
+  let t ← tgt
+  let (ek, entry) : IntKind × (Int → Int) := match which with
+    | "b" => (.ushort, fun c => if c < 0 then 0 else ctypeClass c.toNat)
+    | "toupper" => (.int, fun c => if c < -1 then c + 256 else ctypeUpper c)
+    | _ => (.int, fun c => if c < -1 then c + 256 else ctypeLower c)
+  let es := (t.intLayout ek).size
+  let holder ← libcObj s!"ctype:{which}" do
+    let mut bs : Array MByte := #[]
+    for i in [0:384] do bs := bs ++ leBytes (toBits (8 * es) (entry ((i : Int) - 128))) es
+    let elem : QualType := .mk (.int ek) { const := true } none
+    let table ← newAlloc s!"the ctype table ({which})" .static bs.size es bs
+      (some (.array elem (.fixed 384))) (readOnly := true)
+    let ptrTy : CType := .pointer elem
+    let pbs := (List.range 8).toArray.map (MByte.frag (.addr table (128 * es)))
+    newAlloc s!"the ctype table pointer ({which})" .static 8 8 pbs (some ptrTy)
+  return .ptr (.addr holder 0)
+
+/-- The `FILE` object of a standard stream. It is opaque: reading or
+writing it is `unsupported external-object`. -/
+def streamPtr (name : String) : M Ptr := do
+  let id ← libcObj s!"stream:{name}" (newAlloc s!"the {name} stream" .external 1 1 #[.lit 0] none)
+  return .addr id 0
+
+/-- Which standard stream `p` points to, if any. -/
+def whichStream (p : Ptr) : M (Option String) := do
+  let objs := (← get).libcObjs
+  for n in ["stdin", "stdout", "stderr"] do
+    if let some id := objs[s!"stream:{n}"]? then
+      if p == .addr id 0 then return some n
+  return none
+
+/-- Write `bs` to the output stream `f`: stdout is observed, stderr is not. -/
+def emitTo (f : Ptr) (bs : ByteArray) (fn : String) (loc : SrcPos) : M Unit := do
+  match ← whichStream f with
+  | some "stdout" => emit bs
+  | some "stderr" => pure ()
+  | some _ => unsupported "stream" loc s!"{fn} to stdin"
+  | none =>
+    if f == .null then ub "null-dereference" loc s!"{fn} with a null stream"
+    unsupported "stream" loc s!"{fn} to a stream other than stdout and stderr"
+
+/-- The length of the wide string at `p` (`wchar_t` is a 4-byte `int`). -/
+def wcsLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
+  let _ ← checkAccess p 4 4 false loc
+  let .addr id o := p | return 0
+  let a ← getAlloc id
+  let mut i := o.toNat
+  repeat
+    if i + 4 > a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null wide character"
+    let mut zero := true
+    for k in [0:4] do
+      match a.bytes[i + k]! with
+      | .lit 0 => pure ()
+      | .undef => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
+      | _ => zero := false
+    if zero then break
+    i := i + 4
+  return (i - o.toNat) / 4
 
 /-! ## Dispatch -/
 
@@ -270,9 +440,63 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   match name with
   | "printf" =>
     let fmt ← cString (← argPtr 0) loc "printf"
-    let bs ← printfBytes fmt (args.extract 1 args.size) loc
+    let (bs, _) ← printfBytes fmt (args.extract 1 args.size) loc
     emit bs
     return .int bs.size
+  | "fprintf" =>
+    let f ← argPtr 0
+    let fmt ← cString (← argPtr 1) loc "fprintf"
+    let (bs, _) ← printfBytes fmt (args.extract 2 args.size) loc
+    emitTo f bs "fprintf" loc
+    return .int bs.size
+  | "vprintf" | "vfprintf" =>
+    let k := if name == "vprintf" then 0 else 1
+    let fmt ← cString (← argPtr k) loc name
+    let h ← vaHandle (← argPtr (k + 1)) true loc
+    let st := (← get).vaLists[h]!
+    let (bs, used) ← printfBytes fmt (st.args.extract st.pos st.args.size) loc
+    -- Like glibc, the va_list has consumed the arguments (C11 7.21.6.8p2
+    -- makes its value indeterminate).
+    modify fun s => { s with vaLists := s.vaLists.modify h fun st => { st with pos := st.pos + used } }
+    if name == "vprintf" then emit bs else emitTo (← argPtr 0) bs name loc
+    return .int bs.size
+  | "fputs" =>
+    let bs ← cString (← argPtr 0) loc "fputs"
+    emitTo (← argPtr 1) bs "fputs" loc
+    return .int 1
+  | "fputc" | "putc" =>
+    let c := toBits 8 (← argInt 0)
+    emitTo (← argPtr 1) (ByteArray.empty.push (UInt8.ofNat c)) name loc
+    return .int c
+  | "fwrite" =>
+    let size ← argSize 1
+    let n ← argSize 2
+    let bs ← readNumBytes (← argPtr 0) (size * n) loc "fwrite"
+    emitTo (← argPtr 3) bs "fwrite" loc
+    return .int (if size == 0 then 0 else n)
+  | "fflush" =>
+    let f ← argPtr 0
+    if f != .null && (← whichStream f).isNone then
+      unsupported "stream" loc "fflush of a stream other than stdin, stdout and stderr"
+    return .int 0
+  | "__ctype_b_loc" => ctypeLoc "b"
+  | "__ctype_toupper_loc" => ctypeLoc "toupper"
+  | "__ctype_tolower_loc" => ctypeLoc "tolower"
+  | "isalnum" | "isalpha" | "isblank" | "iscntrl" | "isdigit" | "isgraph" | "islower"
+  | "isprint" | "ispunct" | "isspace" | "isupper" | "isxdigit" | "toupper" | "tolower" =>
+    let c ← argInt 0
+    -- C11 7.4p1: the argument is EOF or representable as unsigned char.
+    if c < -1 || c > 255 then
+      ub "ctype-domain" loc s!"{name} of {c}, which is neither EOF nor an unsigned char value"
+    if name == "toupper" then return .int (ctypeUpper c)
+    if name == "tolower" then return .int (ctypeLower c)
+    let bit := match name with
+      | "isupper" => 2 ^ 8 | "islower" => 2 ^ 9 | "isalpha" => 2 ^ 10 | "isdigit" => 2 ^ 11
+      | "isxdigit" => 2 ^ 12 | "isspace" => 2 ^ 13 | "isprint" => 2 ^ 14 | "isgraph" => 2 ^ 15
+      | "isblank" => 2 ^ 0 | "iscntrl" => 2 ^ 1 | "ispunct" => 2 ^ 2 | _ => 2 ^ 3
+    -- glibc returns the class's bit of the table entry.
+    return .int (if c < 0 then 0 else (ctypeClass c.toNat &&& bit : Nat))
+  | "wcslen" => return .int (← wcsLen (← argPtr 0) loc "wcslen")
   | "puts" =>
     let bs ← cString (← argPtr 0) loc "puts"
     emit (bs.push 10)

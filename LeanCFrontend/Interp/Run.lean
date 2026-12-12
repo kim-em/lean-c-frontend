@@ -68,6 +68,12 @@ def setup : M Unit := do
     let s ← get
     if (s.ctx.funBySymbol[fd.symbol]? == some i) then
       modify fun s => { s with symbols := s.symbols.insert fd.symbol id }
+  -- glibc's ctype tables, when the program calls for them: created here,
+  -- so that the functions returning them allocate nothing.
+  for (fn, which) in [("__ctype_b_loc", "b"), ("__ctype_toupper_loc", "toupper"),
+      ("__ctype_tolower_loc", "tolower")] do
+    if p.functions.any (fun fd => fd.symbol == fn && fd.body.isNone) then
+      let _ ← ctypeLoc which
   for sd in p.strings do
     let es := (t.intLayout sd.elem).size
     let mut bs := #[]
@@ -77,9 +83,16 @@ def setup : M Unit := do
     modify fun s => { s with symbols := s.symbols.insert sd.symbol id }
   for g in p.globals do
     let size := sizeOf p t g.type.ty
-    let kind := if g.status == .declaration then AllocKind.external else .static
-    let id ← newAlloc g.name kind size g.align (Array.replicate size (.lit 0)) (some g.type.ty)
-      (readOnly := g.readOnly)
+    -- glibc's `stdin`, `stdout` and `stderr` are modelled: pointers to
+    -- opaque `FILE` objects.
+    let stream := g.status == .declaration && (g.type.ty matches .pointer _) &&
+      ["stdin", "stdout", "stderr"].contains g.symbol
+    let kind := if g.status == .declaration && !stream then AllocKind.external else .static
+    let bytes ← if stream then do
+        let fp ← streamPtr g.symbol
+        pure ((List.range 8).toArray.map (MByte.frag fp))
+      else pure (Array.replicate size (.lit 0))
+    let id ← newAlloc g.name kind size g.align bytes (some g.type.ty) (readOnly := g.readOnly)
     if g.status != .declaration || !(← get).symbols.contains g.symbol then
       modify fun s => { s with symbols := s.symbols.insert g.symbol id }
   -- Aliases.

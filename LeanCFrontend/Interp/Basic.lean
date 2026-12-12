@@ -200,6 +200,9 @@ structure IState where
   trace : Array (Nat × Nat) := #[]
   rng : Nat := 0
   temps : Array AllocId := #[]
+  /-- Objects of the libc model, created when first needed: the ctype
+  tables and the standard streams. -/
+  libcObjs : Std.HashMap String AllocId := {}
   deriving Inhabited
 
 abbrev M := EStateM Stop IState

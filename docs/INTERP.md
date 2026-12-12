@@ -90,14 +90,18 @@ function as an object, or a call through a pointer to an object),
 `no-return-value` (use of the value of a non-void function that returned
 without one, C11 6.9.1p12), `memcpy-overlap` (`memcpy`, `strcpy`),
 `invalid-bool` (a `_Bool` object holding neither 0 nor 1, a trap
-representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0).
+representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0),
+`ctype-domain` (a `<ctype.h>` function called with a value that is neither
+`EOF` nor representable as `unsigned char`, C11 7.4p1).
 
 ### Unsupported
 
 `external-call NAME` (a function neither defined in the translation unit
 nor in the libc model), `external-object` (an access to an object declared
-but not defined, such as `stdout`), `printf-conversion` (`%n`, `%a`, `L`
-and other unmodelled conversions), `stmt-expr-jump` (`return`, `break`,
+but not defined, such as `environ`, or to the opaque `FILE` object of a
+standard stream), `stream` (output to `stdin` or to a stream other than the
+standard ones), `printf-conversion` (`%n`, `L` and other unmodelled
+conversions), `stmt-expr-jump` (`return`, `break`,
 `continue` or `goto` out of a statement expression), `main-signature`,
 `no-main`, and `internal` (an interpreter error; please report it).
 Constructs the elaborator rejects (variable-length arrays, `long double`
@@ -233,8 +237,11 @@ and `long long` are distinct (as ISO C says).
   compatible with the type it is called through (6.5.2.2p9), or, for a
   call without a prototype, when the number of arguments differs from the
   number of parameters or a promoted argument type is not compatible with
-  its parameter's (6.5.2.2p6; a signed and unsigned version of one type
-  are allowed when the value fits both). For a K&R definition the
+  its parameter's. 6.5.2.2p6 allows two exceptions, and so does the
+  interpreter: a signed integer type and the corresponding unsigned type
+  when the value fits both, and two pointers to (qualified or unqualified)
+  character types or `void`, so `count("hello")` may call
+  `int count(s) const char *s; {...}`. For a K&R definition the
   parameters' promoted types are used; on entry each argument is converted
   to the declared type as if by assignment.
 - `va_arg` is undefined with no argument left or with a type incompatible
@@ -295,8 +302,9 @@ trivial ones keep their place.
   allocate: an assignment, `++`/`--`, `va_arg`, a statement expression, a
   call through a pointer, or a direct call of a function that is not
   *read-only* (a read-only function writes nothing that outlives it,
-  produces no output and allocates nothing; `strlen`, `strcmp` and
-  `memcmp` are read-only).
+  produces no output and allocates nothing; `strlen`, `strcmp`, `memcmp`,
+  `wcslen`, the `<ctype.h>` functions and glibc's ctype table functions
+  are read-only).
 - These sets are computed as greatest fixed points over the program's
   direct calls.
 - Without a call of an impure function, every order gives the same result
@@ -316,18 +324,30 @@ executed; it does not certify a program free of undefined behaviour.
 
 ## libc
 
-The functions of PLAN.md, written from C11 7.21–7.24 and 7.22.3, with
-glibc's documented choices where C leaves one:
+The functions of PLAN.md, and the others the test corpus needs, written
+from C11 7.4, 7.21–7.24, 7.22.3, 7.22.5 and 7.29.4.6.1, with glibc's
+documented (or observable) choices where C leaves one:
 
 - `printf`: flags `- + space # 0`, width and precision (including `*`),
   length modifiers `hh h l ll z j t`, conversions
-  `d i u x X o c s p f F e E g G %`. Each argument is checked against its
+  `d i u x X o c s p f F e E g G a A %`. Each argument is checked against its
   conversion (`ub printf-format`); an integer argument of the same size and
   either signedness is accepted, so `%ld` and `%lld` both take `long` and
   `long long`. `%p` prints `0x` and the address in hexadecimal, or
   `(nil)`; `%s` of a null pointer is undefined. Floating conversions are
   exact and correctly rounded (ties to even on exact ties), like glibc's.
+  `%a` prints glibc's form: a normal number as `0x1.` and the 13
+  hexadecimal digits of its fraction without trailing zeros, a subnormal
+  one as `0x0.…p-1022`, zero as `0x0p+0`; with a precision the
+  significand is rounded to nearest, ties to even, and the leading digit
+  may become 2 (`%.0a` of 1.5 is `0x2p+0`); `0` pads after the `0x`.
   The returned value is the number of bytes written.
+- `fprintf`, `vprintf`, `vfprintf`, `fputs` (returns 1, as glibc does),
+  `fputc`, `putc`, `fwrite` and `fflush` on `stdout`, `stderr` (written
+  to but not observed) and `stdin` (`fflush` only). `stdin`, `stdout` and
+  `stderr` are pointers to distinct opaque `FILE` objects. After
+  `vprintf`/`vfprintf`, the `va_list` has consumed the arguments the
+  format used, as with glibc (C11 makes its value indeterminate).
 - `puts` (returns the number of bytes written), `putchar`.
 - `malloc`, `calloc` (never fail below 2^40 bytes; `malloc(0)` returns a
   unique pointer to zero bytes), `free` (`ub invalid-free` for a pointer
@@ -335,6 +355,24 @@ glibc's documented choices where C leaves one:
 - `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`.
   `memcmp` and `strcmp` return the difference of the first differing
   bytes (as `unsigned char`).
+- `<ctype.h>`: `isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`,
+  `isgraph`, `islower`, `isprint`, `ispunct`, `isspace`, `isupper`,
+  `isxdigit`, `toupper`, `tolower`, for the "C" locale; the `is` functions
+  return the class's bit of glibc's table entry, as glibc's do. glibc's
+  macros read the tables behind `__ctype_b_loc`, `__ctype_toupper_loc` and
+  `__ctype_tolower_loc`, which the model provides as read-only objects
+  indexed from -128 to 255 with glibc's contents (entries -128 to -2 have
+  no class and map `c` to `c + 256`; entry -1 is `EOF`'s). A call of a
+  function with an argument outside `EOF` and 0 to 255 is
+  `ub ctype-domain`; through the macros, an index from -128 to -2 reads
+  glibc's entry and is not detected.
+- `qsort` and `bsearch` call the comparison function through its pointer
+  (with the usual call checks), with pointers to the array elements.
+  `qsort` is a binary insertion sort: elements that compare equal keep
+  their order (one of the orders C allows; glibc's merge sort gives the
+  same), but the number and order of the calls of the comparison function
+  differ from glibc's.
+- `wcslen` (`wchar_t` is a 4-byte `int`).
 - `abort` (outcome `abort`), `exit` (outcome `exit N`).
 - `main` is called with no arguments, or with `argc = 1` and
   `argv = { "a.out", NULL }`.

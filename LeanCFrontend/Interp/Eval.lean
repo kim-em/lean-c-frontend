@@ -273,7 +273,10 @@ partial def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
 
 /-- The libc functions of the model that read memory but write none and
 produce no output. -/
-def readOnlyLibc : List String := ["strlen", "strcmp", "memcmp"]
+def readOnlyLibc : List String :=
+  ["strlen", "strcmp", "memcmp", "wcslen", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit",
+   "isgraph", "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit", "toupper",
+   "tolower", "__ctype_b_loc", "__ctype_toupper_loc", "__ctype_tolower_loc"]
 
 mutual
 /-- Whether evaluating `e` may write memory, produce output or allocate:
@@ -712,13 +715,21 @@ partial def compatFn (p : Program) (f g : FunType) : Bool :=
 end
 
 /-- Argument and parameter types agree for a call without a prototype
-(C11 6.5.2.2p6): compatible, or the signed and unsigned versions of one
-type with a value representable in both. -/
+(C11 6.5.2.2p6): compatible; or one is a signed integer type and the other
+the corresponding unsigned type, with a value representable in both; or
+both are pointers to qualified or unqualified versions of a character type
+or `void`. -/
 def argCompat (p : Program) (t : Target) (arg param : QualType) (v : Value) : Bool :=
+  let charOrVoid : QualType → Bool := fun q => match q.ty with
+    | .void => true
+    | ty => (intKindOf? p ty).any isCharKind
   compatQ p arg.unqual param.unqual ||
+  match arg.ty, param.ty with
+  | .pointer a, .pointer b => charOrVoid a && charOrVoid b
+  | _, _ =>
   match intKindOf? p arg.ty, intKindOf? p param.ty, v with
   | some a, some b, .int x =>
-    (t.intLayout a).size == (t.intLayout b).size &&
+    a.rank == b.rank && t.isSigned a != t.isSigned b &&
       t.intMin a ≤ x && x ≤ t.intMax a && t.intMin b ≤ x && x ≤ t.intMax b
   | _, _, _ => false
 
@@ -754,24 +765,6 @@ partial def isConstType : CType → Quals → Bool
 def markReadOnly (p : Ptr) : M Unit := do
   if let .addr id _ := p then
     modify fun s => { s with mem := s.mem.modify id fun a => { a with readOnly := true } }
-
-/-- The value of the variadic-argument handle stored in a `va_list` object. -/
-def vaHandle (ap : Ptr) (write : Bool) (loc : SrcPos) : M Nat := do
-  let (id, o) ← checkAccess ap 8 8 write loc
-  let bs ← readBytes id o 8
-  let mut v := 0
-  for h : i in [0:bs.size] do
-    match bs[i] with
-    | .lit b => v := v + b.toNat * 2 ^ (8 * i)
-    | _ => ub "va-arg" loc "use of a va_list that was not initialised by va_start or va_copy"
-  let st := (← get).vaLists
-  if v == 0 || v > st.size then ub "va-arg" loc "use of a va_list that was not initialised by va_start or va_copy"
-  if !st[v - 1]!.live then ub "va-arg" loc "use of a va_list after va_end or after its function returned"
-  return v - 1
-
-def vaSetHandle (ap : Ptr) (h : Nat) (loc : SrcPos) : M Unit := do
-  let (id, o) ← checkAccess ap 8 8 true loc
-  writeBytes id o (leBytes (h + 1) 8)
 
 mutual
 
@@ -1093,7 +1086,7 @@ partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType 
       if !argCompat p t aty pty v then
         bad "with an argument whose promoted type does not match its parameter"
   match fd.body with
-  | none => isolated (callLibc fd.symbol args loc)
+  | none => isolated (callExternal fd.symbol args loc)
   | some body =>
     if s.depth ≥ s.cfg.maxDepth then
       throw (.outOfFuel s!"call depth limit of {s.cfg.maxDepth} reached")
@@ -1125,6 +1118,61 @@ partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType 
         vaLists := s.vaLists.map fun st => if st.depth == d then { st with live := false } else st,
         frame := savedFrame, depth := s.depth - 1, temps := savedTemps }
       return ret
+
+/-- A call of a function this translation unit does not define: `qsort`
+and `bsearch` (C11 7.22.5), which call back into the program, or the rest
+of the libc model. -/
+partial def callExternal (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
+    M Value := do
+  if name != "qsort" && name != "bsearch" then return ← callLibc name args loc
+  let k := if name == "qsort" then 0 else 1
+  if args.size != k + 4 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
+  let base ← asPtr args[k]!.2 loc
+  let n := toBits 64 (← forceInt args[k + 1]!.2 none loc)
+  let size := toBits 64 (← forceInt args[k + 2]!.2 none loc)
+  let (cmpTy, cmpV) := args[k + 3]!
+  let cmp ← asPtr cmpV loc
+  let .pointer ft := cmpTy.ty | internal loc s!"{name}: the comparison function is not a pointer"
+  let .function fnType := ft.ty | internal loc s!"{name}: the comparison function is not a pointer to a function"
+  let pty : QualType := fnType.params.headD (.ofType (.pointer (.ofType .void)))
+  let elt (i : Nat) : Ptr := ptrOffset base (i * size)
+  let compare (a b : Ptr) : M Int := do
+    let r ← callPtr cmp fnType #[(pty, .ptr a), (pty, .ptr b)] loc
+    match r with
+    | .int x => return x
+    | .missing => ub "no-return-value" loc s!"{name}: the comparison function returned without a value"
+    | _ => internal loc s!"{name}: the comparison function returned a non-integer"
+  if name == "bsearch" then
+    let key ← asPtr args[0]!.2 loc
+    let mut lo := 0
+    let mut hi := n
+    while lo < hi do
+      let mid := (lo + hi) / 2
+      let r ← compare key (elt mid)
+      if r < 0 then hi := mid
+      else if r > 0 then lo := mid + 1
+      else return .ptr (elt mid)
+    return .ptr .null
+  -- qsort: a binary insertion sort. Elements that compare equal keep
+  -- their order (C11 leaves it unspecified; glibc's merge sort does the
+  -- same). The comparison function is given pointers into the array.
+  if n ≤ 1 || size == 0 then return .void
+  for i in [1:n] do
+    let x := elt i
+    let mut lo := 0
+    let mut hi := i
+    while lo < hi do
+      let mid := (lo + hi) / 2
+      if (← compare (elt mid) x) > 0 then hi := mid else lo := mid + 1
+    if lo < i then
+      let (xid, xo) ← checkAccess x size 1 false loc
+      let saved ← readBytes xid xo size
+      let tags ← readTags xid xo size
+      copyBytes (elt (lo + 1)) (elt lo) ((i - lo) * size) loc
+      let (did, doff) ← checkAccess (elt lo) size 1 true loc
+      writeBytes did doff saved
+      if !(← getAlloc did).declared then copyTags did doff tags
+  return .void
 
 /-- Allocate a parameter object. -/
 partial def enterLocals' (v : LocalVar) (_loc : SrcPos) : M AllocId := do
