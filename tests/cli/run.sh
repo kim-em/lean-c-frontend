@@ -96,7 +96,8 @@ expect cpp-internal-print-env 0 "" "system-include-dir:" -- --cpp=internal --pri
 expect cpp-internal-print-command 0 "" "-undef -nostdinc" -- --cpp=internal --print-cpp-command empty.c
 expect bad-cc 1 "cannot run" - -- --cc=/nonexistent/cc empty.c
 expect print-cpp-command 0 "" "-undef -nostdinc" -- --print-cpp-command -Iinc -DX=1 empty.c
-expect print-cpp-command-user 0 "" "-I inc -DX=1 empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
+expect print-cpp-command-user 0 "" "-I inc -DX=1 -include " -- --print-cpp-command -Iinc -DX=1 empty.c
+expect print-cpp-command-features 0 "" "/__lean_cfront_features.h empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
 expect print-cpp-command-env 0 "" "env -u LANG -u LANGUAGE -u CPATH -u C_INCLUDE_PATH" -- --print-cpp-command empty.c
 expect print-cpp-env 0 "" "system-include-dir:" -- --print-cpp-env
 
@@ -110,6 +111,25 @@ expect std-c2x 0 "" - -- -std=c2x c23.c
 # -E writes the preprocessed text.
 printf '#define V 42\nint v = V;\n' > pp.c
 expect preprocess 0 "" "int v = 42;" -- -E pp.c
+
+# -o names the input: refused, as GCC does, through a symbolic or a hard
+# link too, and the source is left alone. -o - is standard output, and a
+# file named - is left alone.
+printf '#define V 42\nint v = V;\n' > keep.c
+cp keep.c keep.orig; ln -s keep.c keep-sym.c; ln keep.c keep-hard.c
+for o in keep.c ./keep.c keep-sym.c keep-hard.c; do
+  expect "output-is-input-$o" 1 "is the same as output file" - -- -E -o "$o" keep.c
+  cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-$o: the source was overwritten"; cp keep.orig keep.c; }
+done
+expect output-is-input-run 1 "is the same as output file" - -- -o keep.c keep.c
+cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-run: the source was overwritten"; }
+printf 'precious\n' > ./-
+expect output-stdout 0 "" "int v = 42;" -- -E -o - pp.c
+expect output-stdout-run 0 "" "0 external declarations" -- -o - empty.c
+[ "$(cat ./-)" = precious ] || { fail=1; echo "FAIL output-stdout: wrote the file named -"; }
+rm ./-
+expect output-other 0 "" - -- -E -o pp.i pp.c
+grep -q "int v = 42;" pp.i || { fail=1; echo "FAIL output-other: pp.i"; }
 
 # A `#` produced by macro expansion, followed by a number, is not a line
 # marker (GCC writes it as " # 123 foo"), so the translation unit is not empty.
@@ -300,6 +320,15 @@ expect diagnostic-limit 1 "[cpp.diagnostic-limit]" - -- flood.c
 expect diagnostic-limit-w 1 "[cpp.diagnostic-limit]" - -- -w flood.c
 printf '#include "flood.h"\n' > flood1.c
 expect diagnostic-below-limit 0 "[cpp.warning]" - -- flood1.c
+
+# A long diagnostic line is parsed in linear time: a 1 MB warning with
+# a hundred thousand `: ` separators, with and without -w, well within 20 s
+# (a quadratic parse took about two seconds for 300 KB).
+{ printf '#warning '; for i in $(seq 100000); do printf 'x:1: error: '; done; echo; } > longdiag.c
+start=$SECONDS
+expect long-diagnostic 0 "[cpp.warning]" - -- longdiag.c
+expect long-diagnostic-w 0 "" - -- -w longdiag.c
+[ $((SECONDS - start)) -le 20 ] || { fail=1; echo "FAIL long-diagnostic: took $((SECONDS - start)) s"; }
 
 # A long line costs memory in proportion to its length: the frontend's own
 # peak resident size (VmHWM, sampled while it runs) for a 16 MiB string

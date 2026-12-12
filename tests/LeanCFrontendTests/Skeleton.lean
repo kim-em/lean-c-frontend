@@ -98,7 +98,7 @@ def sampleSearch : String :=
     "End of search list.", ""]
 
 /-- The native macros of a host compiler for the target: ours, restricted to
-the ABI macros that `checkTarget` compares. -/
+the ABI macros that `validateTarget` compares. -/
 def nativeOk : Array (String × String) :=
   ((predefinedMacros t Dialect.default).filter fun m =>
     (ExternalCpp.abiMacroNames t).contains m.name).toArray.map fun m => (m.name, m.body)
@@ -150,29 +150,20 @@ def cppTests : List TestCase :=
      ((ExternalCpp.cppArgs { env with undefKept := #[] } {} "f.c").contains
        "-D__STDC_VERSION__=201710L"),
    check "-include after macros" ((idx "-UB").getD 1000 < (idx "-include").getD 0),
-   checkEq "target ok" (ExternalCpp.checkTarget env t |>.isOk) true,
+   checkEq "target ok" (ExternalCpp.validateTarget env t |>.isOk) true,
    checkEq "target wrong arch"
-     (ExternalCpp.checkTarget { env with triple := "aarch64-linux-gnu" } t |>.isOk) false,
+     (ExternalCpp.validateTarget { env with triple := "aarch64-linux-gnu" } t |>.isOk) false,
    checkEq "target x32 ABI rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := nativeX32 } t |>.isOk) false,
+     (ExternalCpp.validateTarget { env with nativeMacros := nativeX32 } t |>.isOk) false,
    checkEq "target unsigned char rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.push ("__CHAR_UNSIGNED__", "1") }
+     (ExternalCpp.validateTarget { env with nativeMacros := nativeOk.push ("__CHAR_UNSIGNED__", "1") }
        t |>.isOk) false,
    checkEq "target binary128 long double rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.map fun (n, b) =>
+     (ExternalCpp.validateTarget { env with nativeMacros := nativeOk.map fun (n, b) =>
        if n == "__LDBL_MANT_DIG__" then (n, "113") else (n, b) } t |>.isOk) false,
    check "long double format is an ABI macro" (nativeOk.contains ("__LDBL_MANT_DIG__", "64")),
-   checkEq "checked environment accepts its own target and dialect"
-     ((ExternalCpp.checkTarget env t).toOption.map (·.mismatch? {} |>.isNone)) (some true),
-   checkEq "checked environment rejects another dialect"
-     ((ExternalCpp.checkTarget env t).toOption.map
-       (·.mismatch? { dialect := ⟨.c11, false⟩ } |>.map (·.id))) (some (some "cpp.dialect")),
-   checkEq "checked environment rejects another target record of the same name"
-     ((ExternalCpp.checkTarget env t).toOption.map
-       (·.mismatch? { target := { t with charSigned := false } } |>.map (·.id)))
-     (some (some "cpp.target")),
    checkEq "target without native macros rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := #[] } t |>.isOk) false,
+     (ExternalCpp.validateTarget { env with nativeMacros := #[] } t |>.isOk) false,
    checkEq "search path split" (ExternalCpp.splitSearchPath "/a::/b:") #["/a", ".", "/b", "."],
    checkEq "search path empty" (ExternalCpp.splitSearchPath "") #[],
    checkEq "stringise" (ExternalCpp.stringise "long  unsigned int") "\"long unsigned int\"",
@@ -394,24 +385,24 @@ def concurrentMaterialise : TestCase :=
       finally
         try IO.FS.removeDirAll base catch _ => pure () }
 
-/-- The library path checks the ABI: a host compiler that adds `-mx32`
-probes successfully, but `checkTarget` gives no `CheckedEnv` for it, and
-`preprocessFile` and `runFile` take nothing else (see
-`LeanCFrontendTests.CheckedEnv`). The plain compiler is accepted. -/
+/-- The library path checks the ABI: for a host compiler that adds `-mx32`,
+`probeChecked` gives `cpp.target` and no `CheckedEnv`, and `preprocessFile`
+and `runFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). The
+plain compiler is accepted. -/
 def libraryAbiCheck : TestCase :=
-  { name := "probe of an -mx32 wrapper is not a checked environment", run := do
+  { name := "probeChecked rejects an -mx32 wrapper", run := do
       let dir := System.FilePath.mk "/tmp" / s!"lcf-abi-test-{← Headers.uniqueSuffix}"
       try
         IO.FS.createDirAll dir
         let cc := dir / "x32cc"
         IO.FS.writeFile cc "#!/bin/sh\nexec cc -mx32 \"$@\"\n"
         IO.setAccessRights cc { user := { read := true, write := true, execution := true } }
-        let check (hostCC : String) : IO (Option Bool) := do
-          match ← ExternalCpp.probe { hostCC } with
-          | .error _ => return none
-          | .ok env => return some (ExternalCpp.checkTarget env t).isOk
+        let check (hostCC : String) : IO (Option String) := do
+          match ← ExternalCpp.probeChecked { hostCC } with
+          | .error d => return some d.id
+          | .ok _ => return none
         match ← check cc.toString, ← check "cc" with
-        | some false, some true => return none
+        | some "cpp.target", none => return none
         | x32, plain => return some s!"x32 wrapper: {x32}, cc: {plain}"
       finally
         try IO.FS.removeDirAll dir catch _ => pure () }
@@ -428,8 +419,7 @@ def libraryMismatch : TestCase :=
         IO.FS.createDirAll dir
         let file := (dir / "t.c").toString
         IO.FS.writeFile file "\n"
-        let .ok env ← ExternalCpp.probe {} | return some "probe failed"
-        let .ok checked := ExternalCpp.checkTarget env t | return some "checkTarget failed"
+        let .ok checked ← ExternalCpp.probeChecked {} | return some "probeChecked failed"
         let ids (r : ExternalCpp.Result) := (r.ok, r.diagnostics.map (·.id))
         let same ← ExternalCpp.run checked {} file
         let dialect ← ExternalCpp.run checked { dialect := ⟨.c11, false⟩ } file
@@ -459,8 +449,27 @@ def limitedStderr : TestCase :=
         return some s!"small: {small.stdout.quote} {small.stderr.quote}"
       return none }
 
+/-- Host diagnostic lines with very many `: ` separators and severity words
+parse in time linear in their length (a quadratic parse took seconds for
+300 KB). -/
+def longDiagnosticLines : TestCase :=
+  { name := "long host diagnostic lines parse in linear time", run := do
+      let body := String.join (List.replicate 60000 "x:1: error: ")
+      let cases : List (String × Array String × Option (String × Option SrcPos)) :=
+        [("f.c:1:2: warning: " ++ body, #["f.c"], some ("cpp.warning", some ⟨"f.c", 1, 2⟩)),
+         ("f.c:1:2: warning: " ++ body, #[], some ("cpp.warning", some ⟨"f.c", 1, 2⟩)),
+         (" 1 | " ++ body, #["g.c"], none),
+         ("a: " ++ body, #["a: x"], some ("cpp.error", some ⟨"a: x", 1, 0⟩))]
+      let start ← IO.monoMsNow
+      for (line, known, want) in cases do
+        let got := (ExternalCpp.parseHostDiagnostic line "cc" known).map
+          fun d => (d.id, d.range.map (·.start))
+        if got != want then return some s!"{line.take 20}: got {repr got}"
+      let ms := (← IO.monoMsNow) - start
+      return if ms < 3000 then none else some s!"took {ms} ms" }
+
 def headerTests : List TestCase :=
-  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, limitedStderr,
+  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, limitedStderr, longDiagnosticLines,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix
        let b ← Headers.uniqueSuffix

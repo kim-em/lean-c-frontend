@@ -13,7 +13,8 @@
 #  4. a translation unit that includes every available header preprocesses
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
 #     every one of them appears in the output;
-#  5. no available header expands to `_Complex` or `_Imaginary` (or GNU
+#  5. every available header preprocesses on its own without any
+#     diagnostic, and none expands to `_Complex` or `_Imaginary` (or GNU
 #     `__complex__`), which PLAN.md rejects permanently (Non-goals), except
 #     those of NOT_ELABORATED below, each of which must still do so.
 # Step 4 becomes full elaboration once the parser and elaborator exist, for
@@ -101,7 +102,10 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   excluded=""; clean=0
   for h in $avail; do
     printf '#include <%s>\n' "$h" > "$WORK/one.c"
-    "$BIN" --cc="$CC" -std=$std -E "$WORK/one.c" > "$WORK/one.i" 2> /dev/null || true
+    if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/one.c" > "$WORK/one.i" 2> "$WORK/err.txt" \
+        || [ -s "$WORK/err.txt" ]; then
+      echo "FAIL [$std] preprocessing $h alone:"; head -5 "$WORK/err.txt"; fail=1; continue
+    fi
     c=$(grep -v '^#' "$WORK/one.i" | grep -cE '\b(_Complex|_Imaginary|__complex__)\b' || true)
     [ "$c" = 0 ] && clean=$((clean+1))
     case " $NOT_ELABORATED " in

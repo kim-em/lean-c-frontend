@@ -24,6 +24,8 @@
 # (as Clang's <limits.h> did with __LLONG_WIDTH__) is reported; one that it
 # leaves undefined is missing from the output. A mutation
 # self-check makes sure that a wrong value and a missing macro are reported.
+# The feature queries (__has_builtin, __has_extension, __has_feature) are
+# checked too (below).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -139,11 +141,48 @@ for b in va_list va_start va_arg va_end va_copy offsetof expect unreachable trap
   echo "__builtin_$b"
 done > "$WORK/builtins.txt"
 
+# Feature queries describe the frontend, not the host compiler: through the
+# frontend, __has_builtin is 1 for every builtin of builtins.txt and 0 for
+# builtins that only host compilers have, and __has_extension and
+# __has_feature are 0; all three are defined. (The probe file has one line
+# per query, `NAME VALUE`.)
+{
+  printf '#if defined __has_builtin && defined __has_extension && defined __has_feature\nlcf_defined 1\n#endif\n'
+  for q in $(cat "$WORK/builtins.txt") __builtin_assume __builtin_c23_va_start __builtin_isgreater \
+      __builtin_isnan __builtin_signbit __builtin_flt_rounds __builtin_bit_cast __builtin_infl \
+      __builtin_tgmath __builtin_classify_type; do
+    printf '#if __has_builtin(%s)\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
+  done
+  for q in 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
+    printf '#if __has_%s\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
+  done
+} > "$WORK/has.c"
+{ echo "lcf_defined 1"
+  sed 's/$/ 1/; s/^/lcf_has /' "$WORK/builtins.txt"
+  for q in __builtin_assume __builtin_c23_va_start __builtin_isgreater __builtin_isnan \
+      __builtin_signbit __builtin_flt_rounds __builtin_bit_cast __builtin_infl __builtin_tgmath \
+      __builtin_classify_type 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' \
+      'extension(c_generic_selections)'; do
+    echo "lcf_has $q 0"
+  done
+} > "$WORK/has.want"
+
 fail=0
 selfchecked=0
 for cc in $CCS; do
   family=gcc
   "$cc" -dM -E -x c /dev/null | grep -q '^#define __clang__ ' && family=clang
+  for std in c11 gnu23; do
+    if ! "$BIN" --cc="$cc" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \
+        || [ -s "$WORK/err.txt" ]; then
+      echo "FAIL [$cc $std] feature queries:"; head -5 "$WORK/err.txt"; fail=1
+    elif ! diff <(grep '^lcf_' "$WORK/has.i") "$WORK/has.want" > "$WORK/diff.txt"; then
+      echo "FAIL [$cc $std] feature queries describe the host, not the frontend:"
+      head -10 "$WORK/diff.txt"; fail=1
+    else
+      echo "ok [$cc $std] $(grep -c '^lcf_has' "$WORK/has.want") feature queries describe the frontend"
+    fi
+  done
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     hoststd=$std
     case $std in

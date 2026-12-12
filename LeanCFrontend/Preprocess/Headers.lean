@@ -22,6 +22,9 @@ compiler's own search list (as a compiler's builtin headers are).
   `__builtin_va_start(ap, 0)` (GCC 15's uses `__builtin_c23_va_start`).
 * `<stddef.h>`: the host compiler's, with C23's `nullptr_t` where the host's
   has none (GCC 11, Clang 15).
+* `<math.h>`: glibc's, with the classification and comparison macros on
+  functions written in C (glibc's use GCC builtins, and calls of `long
+  double` functions for every argument type).
 * `<tgmath.h>`: glibc's version needs either `__builtin_tgmath` (GCC 8 and
   later), or a GNU C version that also makes glibc declare `_Float128`, and
   complex types, none of which this frontend accepts. This one is written
@@ -246,21 +249,26 @@ def stddef : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
    addition in C23.
 
    C23 7.21 declares nullptr_t, the type of nullptr, in <stddef.h>. GCC 13
-   and later declare it there (guarded by _GCC_NULLPTR_T); GCC 11 and Clang
-   15, which preprocess C23 as -std=c2x, do not. Here it is declared as
+   and later declare it there (and define _GCC_NULLPTR_T), as do recent
+   Clang releases (Clang 21 defines _NULLPTR_T); GCC 11 and Clang 15,
+   which preprocess C23 as -std=c2x, do not. Here it is declared as
    typeof(nullptr) when the host's header has not declared it.
 
-   The declaration is made only when the whole header is requested: glibc's
-   headers include <stddef.h> with __need_size_t and the like defined for
-   one type alone, and nullptr_t is then not declared. There is no include
-   guard: the host's header has its own, and the addition has its own
-   guard. */
+   The declaration is made when the whole header is requested, or
+   nullptr_t alone (__need_nullptr_t, as Clang's headers allow), but not
+   when another single type or macro is: glibc's headers include <stddef.h>
+   with __need_size_t and the like defined, and Clang's also accept
+   __need_rsize_t, __need_max_align_t, __need_offsetof and
+   __need_unreachable. There is no include guard: the host's header has its
+   own, and the addition has its own guard. */
 
-#if defined __STDC_VERSION__ && __STDC_VERSION__ > 201710L && !defined __need_size_t \
-    && !defined __need_ptrdiff_t && !defined __need_wchar_t && !defined __need_wint_t \
-    && !defined __need_NULL
+#if defined __STDC_VERSION__ && __STDC_VERSION__ > 201710L && (defined __need_nullptr_t \
+    || (!defined __need_size_t && !defined __need_ptrdiff_t && !defined __need_wchar_t \
+        && !defined __need_wint_t && !defined __need_NULL && !defined __need_rsize_t \
+        && !defined __need_max_align_t && !defined __need_offsetof \
+        && !defined __need_unreachable))
 #include_next <stddef.h>
-#if !defined _GCC_NULLPTR_T && !defined __LEAN_CFRONT_NULLPTR_T
+#if !defined _GCC_NULLPTR_T && !defined _NULLPTR_T && !defined __LEAN_CFRONT_NULLPTR_T
 #define __LEAN_CFRONT_NULLPTR_T 1
 typedef typeof(nullptr) nullptr_t;
 #endif
@@ -269,10 +277,179 @@ typedef typeof(nullptr) nullptr_t;
 #endif
 "##
 
+/-- The text of `<math.h>`: glibc's, with the classification and comparison
+macros of C11 7.12.3 and 7.12.14 on functions written in C. -/
+def math : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* <math.h> for lean-c-frontend: glibc's <math.h>, with the macros of C11
+   7.12.3 (fpclassify, isfinite, isinf, isnan, isnormal, signbit) and 7.12.14
+   (isgreater, isgreaterequal, isless, islessequal, islessgreater,
+   isunordered) defined here.
+
+   glibc defines the comparison macros as GCC builtins (__builtin_isgreater
+   and the like), which are not among the builtins this frontend accepts
+   (docs/PREPROCESSING.md), and the classification macros as a choice by
+   sizeof among calls of its functions for float, double and long double:
+   the long double call, __finitel (x) for example, is in the expansion even
+   for a float argument, and converts it to long double, a value this
+   frontend rejects.
+
+   Here each macro is a generic selection (C11 6.5.1.1) of a function, which
+   is then called with the argument: the functions below, written in C,
+   for float and double (and other real types, as double), and for long
+   double glibc's own (__fpclassifyl, __finitel, __isinfl, __isnanl,
+   __signbitl), or, for the comparisons, the functions declared below,
+   which are never defined. A long double argument is a long double value,
+   which the frontend rejects anyway. An unselected association names a
+   function and has no value, so no long double value appears unless the
+   argument is one. Each argument is evaluated once. The comparisons use
+   double for float arguments too, which compares the same values.
+
+   The comparison functions are not quiet in the sense of C11 7.12.14 (a
+   NaN argument may raise the invalid floating-point exception); like GCC,
+   the frontend does not support FENV_ACCESS. The macros that C23 adds
+   (iscanonical, issignaling, issubnormal, iszero, iseqsig) are not in the
+   frontend's C23 subset and are glibc's. */
+
+#include_next <math.h>
+
+#ifndef __LEAN_CFRONT_MATH_H
+#define __LEAN_CFRONT_MATH_H 1
+
+static inline int __lean_cfront_fpclassifyf (float __x) {
+  return __x != __x ? FP_NAN
+    : __x == __builtin_inff () || __x == -__builtin_inff () ? FP_INFINITE
+    : __x == 0 ? FP_ZERO
+    : (__x < 0 ? -__x : __x) < __FLT_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
+}
+static inline int __lean_cfront_fpclassify (double __x) {
+  return __x != __x ? FP_NAN
+    : __x == __builtin_inf () || __x == -__builtin_inf () ? FP_INFINITE
+    : __x == 0 ? FP_ZERO
+    : (__x < 0 ? -__x : __x) < __DBL_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
+}
+static inline int __lean_cfront_isfinitef (float __x) {
+  return __x == __x && __x != __builtin_inff () && __x != -__builtin_inff ();
+}
+static inline int __lean_cfront_isfinite (double __x) {
+  return __x == __x && __x != __builtin_inf () && __x != -__builtin_inf ();
+}
+static inline int __lean_cfront_isinff (float __x) {
+  return __x == __builtin_inff () ? 1 : __x == -__builtin_inff () ? -1 : 0;
+}
+static inline int __lean_cfront_isinf (double __x) {
+  return __x == __builtin_inf () ? 1 : __x == -__builtin_inf () ? -1 : 0;
+}
+static inline int __lean_cfront_isnanf (float __x) { return __x != __x; }
+static inline int __lean_cfront_isnan (double __x) { return __x != __x; }
+/* The sign bit, of zeros and NaNs too, through the representation
+   (C11 6.5.2.3: a union member reinterprets the bytes). */
+static inline int __lean_cfront_signbitf (float __x) {
+  union { float __f; unsigned int __u; } __v = { __x };
+  return (int) (__v.__u >> 31);
+}
+static inline int __lean_cfront_signbit (double __x) {
+  union { double __f; unsigned long long __u; } __v = { __x };
+  return (int) (__v.__u >> 63);
+}
+static inline int __lean_cfront_isgreater (double __x, double __y) { return __x > __y; }
+static inline int __lean_cfront_isgreaterequal (double __x, double __y) { return __x >= __y; }
+static inline int __lean_cfront_isless (double __x, double __y) { return __x < __y; }
+static inline int __lean_cfront_islessequal (double __x, double __y) { return __x <= __y; }
+static inline int __lean_cfront_islessgreater (double __x, double __y) {
+  return __x < __y || __x > __y;
+}
+static inline int __lean_cfront_isunordered (double __x, double __y) {
+  return __x != __x || __y != __y;
+}
+extern int __lean_cfront_isgreaterl (long double, long double);
+extern int __lean_cfront_isgreaterequall (long double, long double);
+extern int __lean_cfront_islessl (long double, long double);
+extern int __lean_cfront_islessequall (long double, long double);
+extern int __lean_cfront_islessgreaterl (long double, long double);
+extern int __lean_cfront_isunorderedl (long double, long double);
+
+#define __lean_cfront_class(F, L, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, long double: L, default: __lean_cfront_##F) ((X))
+#define __lean_cfront_cmp(F, X, Y) \
+  _Generic ((X) + (Y), long double: __lean_cfront_##F##l, default: __lean_cfront_##F) ((X), (Y))
+
+#undef fpclassify
+#undef isfinite
+#undef isinf
+#undef isnan
+#undef isnormal
+#undef signbit
+#undef isgreater
+#undef isgreaterequal
+#undef isless
+#undef islessequal
+#undef islessgreater
+#undef isunordered
+#define fpclassify(x) __lean_cfront_class (fpclassify, __fpclassifyl, (x))
+#define isfinite(x) __lean_cfront_class (isfinite, __finitel, (x))
+#define isinf(x) __lean_cfront_class (isinf, __isinfl, (x))
+#define isnan(x) __lean_cfront_class (isnan, __isnanl, (x))
+#define isnormal(x) (fpclassify (x) == FP_NORMAL)
+#define signbit(x) __lean_cfront_class (signbit, __signbitl, (x))
+#define isgreater(x, y) __lean_cfront_cmp (isgreater, (x), (y))
+#define isgreaterequal(x, y) __lean_cfront_cmp (isgreaterequal, (x), (y))
+#define isless(x, y) __lean_cfront_cmp (isless, (x), (y))
+#define islessequal(x, y) __lean_cfront_cmp (islessequal, (x), (y))
+#define islessgreater(x, y) __lean_cfront_cmp (islessgreater, (x), (y))
+#define isunordered(x, y) __lean_cfront_cmp (isunordered, (x), (y))
+
+#endif
+"##
+
+/-- The builtins that the frontend accepts (docs/PREPROCESSING.md, *Builtins
+in header macros*): those of PLAN.md, *Accepted language*, and the `float`
+and `double` constants that the standard headers' macros expand to. -/
+def acceptedBuiltins : List String :=
+  ["va_list", "va_start", "va_arg", "va_end", "va_copy", "offsetof", "expect", "unreachable",
+   "trap", "constant_p", "bswap16", "bswap32", "bswap64", "clz", "clzl", "clzll", "ctz", "ctzl",
+   "ctzll", "popcount", "popcountl", "popcountll", "fabs", "sqrt", "memcpy", "add_overflow",
+   "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
+   "nanf"].map ("__builtin_" ++ ·)
+
+/-- The name of the file that every preprocessing command includes first
+(`-include`), with `features`. -/
+def featuresName : String := "__lean_cfront_features.h"
+
+/-- The text of `featuresName`: `__has_builtin`, `__has_extension` and
+`__has_feature` describe this frontend, not the host compiler. -/
+def features : String :=
+  "/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* Included first by every preprocessing command of lean-c-frontend
+   (-include). The host preprocessor evaluates __has_builtin,
+   __has_extension and __has_feature itself, for the host compiler; here
+   they are redefined to describe this frontend (docs/PREPROCESSING.md,
+   Feature queries):
+
+   - __has_builtin(B) is 1 exactly for the builtins that the frontend
+     accepts (Builtins in header macros), and 0 for any other name;
+   - __has_extension(X) and __has_feature(X) are 0: the frontend claims no
+     extension or feature through them.
+
+   It is a system header, so that the host does not warn about the
+   redefinitions. */
+#pragma GCC system_header
+
+#undef __has_builtin
+#define __has_builtin(B) __lean_cfront_has_builtin_##B
+#undef __has_extension
+#define __has_extension(X) 0
+#undef __has_feature
+#define __has_feature(X) 0
+" ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n")
+
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
-  [("float.h", float), ("limits.h", limits), ("stdarg.h", stdarg), ("stddef.h", stddef),
-   ("tgmath.h", tgmath)]
+  [("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
+   ("stddef.h", stddef), ("tgmath.h", tgmath), (featuresName, features)]
 
 /-- The name of the cache subdirectory for this version and these headers:
 a different text gives a different directory. -/

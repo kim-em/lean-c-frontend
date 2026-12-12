@@ -7,6 +7,7 @@ import LeanCFrontend.Diagnostic
 import LeanCFrontend.Preprocess.Predefined
 import LeanCFrontend.Preprocess.Headers
 import LeanCFrontend.Util.Str
+import Std.Data.HashSet
 
 /-!
 # The external preprocessor
@@ -27,7 +28,9 @@ command line is documented in `docs/PREPROCESSING.md`. In outline:
   each macro of `predefinedMacros` that the host does not already define
   with the same value;
 * the user's `-I` options, then the `CPATH` directories as `-I`, then the
-  user's `-D`/`-U` (in order) and `-include` options.
+  user's `-D`/`-U` (in order), then `-include` of the frontend's
+  `__lean_cfront_features.h` (`__has_builtin` and the like for this
+  frontend) and the user's `-include` options.
 
 The host environment is probed once per run and recorded in `CppEnv`.
 -/
@@ -317,26 +320,12 @@ def abiMacroNames (t : Target) : List String :=
    -- (64-bit significand) on x86-64, so `-mlong-double-128` is rejected.
    "__LDBL_MANT_DIG__"]
 
-/-- A probed environment that `checkTarget` has accepted for `target`. Only
-`checkTarget` makes one (the constructor is private), and preprocessing
-(`run`, and `preprocessFile` and `runFile` in `LeanCFrontend.Frontend`)
-needs one, so no caller can preprocess with the headers of another ABI.
-`run` also requires the options to give this same target record
-(`Target.sameFacts`), and the host compiler (`CppEnv.compiler`) and the
-dialect (`CppEnv.dialect`) the environment was probed for, so the command
-line never mixes the facts of two targets, two compilers or two dialects. -/
-structure CheckedEnv where
-  private mk ::
-  /-- The probed environment. -/
-  env : CppEnv
-  /-- The target it was checked against. -/
-  target : Target
-
-/-- Check that the host compiler preprocesses for the selected target: its
+/-- Check that the probed host compiler preprocesses for the target `t`: its
 triple names the architecture and Linux, and its own predefined macros give
 the target's ABI (so that, for example, a wrapper adding `-mx32` or
-`-m32` is rejected). -/
-def checkTarget (env : CppEnv) (t : Target) : Except String CheckedEnv := do
+`-m32` is rejected). This checks the facts of `env` only; a `CheckedEnv`
+comes from `probeChecked`, which probes and checks in one step. -/
+def validateTarget (env : CppEnv) (t : Target) : Except String Unit := do
   let tripleParts := env.triple.splitOn "-"
   if tripleParts.headD "" != t.arch then
     throw s!"host compiler '{env.compiler}' targets '{env.triple}', not {t.name}; \
@@ -353,7 +342,34 @@ def checkTarget (env : CppEnv) (t : Target) : Except String CheckedEnv := do
     if o != h then
       throw s!"host compiler '{env.compiler}' does not use the {t.name} ABI: {n} is \
         {showV h} there but {showV o} on {t.name}; use --cc to select a compiler for {t.name}"
-  return ⟨env, t⟩
+
+/-- An environment probed by `probeChecked` and accepted by `validateTarget`
+for `target`. Only `probeChecked` makes one (the constructor is private), and
+it checks the very environment it probed, so a `CppEnv` edited by a caller
+(another `compiler`, say) never becomes one. Preprocessing (`run`, and
+`preprocessFile` and `runFile` in `LeanCFrontend.Frontend`) needs one, so no
+caller can preprocess with the headers of another ABI. `run` also requires
+the options to give this same target record (`Target.sameFacts`), and the
+host compiler (`CppEnv.compiler`) and the dialect (`CppEnv.dialect`) the
+environment was probed for, so the command line never mixes the facts of
+two targets, two compilers or two dialects. -/
+structure CheckedEnv where
+  private mk ::
+  /-- The probed environment. -/
+  env : CppEnv
+  /-- The target it was checked against. -/
+  target : Target
+
+/-- Probe the host compiler for `opts` (`probe`) and check it for the target
+of `opts` (`validateTarget`). A failure is a diagnostic: `cpp.probe` when
+the probe fails, `cpp.target` when the check does. -/
+def probeChecked (opts : Options) : IO (Except Diagnostic CheckedEnv) := do
+  match ← probe opts with
+  | .error e => return .error (Diagnostic.error "cpp.probe" e)
+  | .ok env =>
+    match validateTarget env opts.target with
+    | .error e => return .error (Diagnostic.error "cpp.target" e)
+    | .ok () => return .ok ⟨env, opts.target⟩
 
 /-- How the command line sets one of our macros, given what the host
 preprocessor already defines under `-undef`. -/
@@ -421,6 +437,9 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
     match m with
     | .define a => args := args ++ joined "-D" a
     | .undef n => args := args ++ joined "-U" n
+  -- The frontend's feature queries, before the user's `-include` files.
+  if !env.frontendIncludeDir.isEmpty then
+    args := args ++ #["-include", protectAt (env.frontendIncludeDir ++ "/" ++ Headers.featuresName)]
   for f in opts.preIncludes do
     args := args ++ #["-include", protectAt f]
   -- `-` alone is the standard input.
@@ -588,15 +607,21 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : Array S
   let line := Str.trimRight line
   if line.isEmpty then none else
   -- A trailing `severity:` has an empty message.
-  let parts := (if line.endsWith ":" then line ++ " " else line).splitOn ": "
-  let n := parts.length
-  -- Each candidate is a position `k` where `parts[k]` names a severity.
-  let candidates := (List.range n).filterMap fun k =>
-    match severityOf? (parts.getD k "") with
+  let parts := ((if line.endsWith ":" then line ++ " " else line).splitOn ": ").toArray
+  let n := parts.size
+  -- Each candidate is a position `k` where `parts[k]` names a severity. The
+  -- work per line is linear in its length (it can be megabytes long): every
+  -- rule below looks at `O(1)` candidates in full, or at candidates that
+  -- pass a test on `parts[k-1]` alone.
+  let candidates := (Array.range n).filterMap fun k =>
+    match severityOf? parts[k]! with
     | some s => if k + 1 < n then some (k, s) else none
     | none => none
-  let prefixOf (k : Nat) := ": ".intercalate (parts.take k)
-  let messageOf (k : Nat) := ": ".intercalate (parts.drop (k + 1))
+  -- `prefixLen[k]` is the length of `prefixOf k`.
+  let prefixLen := (Array.range n).foldl (init := #[0]) fun acc i =>
+    acc.push (acc.back! + parts[i]!.length + (if i == 0 then 0 else 2))
+  let prefixOf (k : Nat) := ": ".intercalate (parts.extract 0 k).toList
+  let messageOf (k : Nat) := ": ".intercalate (parts.extract (k + 1) n).toList
   let make (s : Severity) (range : Option SrcRange) (msg : String) : Diagnostic :=
     let id := match s with
       | .error => "cpp.error"
@@ -605,18 +630,48 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : Array S
     { id, severity := s, range, message := msg }
   let unlocated (k : Nat) (s : Severity) : Diagnostic :=
     if k == 0 then make s none (messageOf k) else make s none (prefixOf k ++ ": " ++ messageOf k)
-  let driver := candidates.findSome? fun (k, s) =>
-    if k == 1 && isDriverName compiler (prefixOf 1) then some (unlocated k s) else none
-  let locatedIn (known : Bool) := candidates.findSome? fun (k, s) =>
-    if k == 0 then none else
+  let at1 := candidates.find? (·.1 == 1)
+  -- `prefixOf k` contains `: ` for `k ≥ 2`, so it is neither a driver name
+  -- nor a program prefix: only `k = 1` can be.
+  let driver := at1.bind fun (k, s) =>
+    if isDriverName compiler parts[0]! then some (unlocated k s) else none
+  let located (k : Nat) (s : Severity) (known : Bool) : Option Diagnostic :=
     -- A known file is a location even if its name looks like an excerpt.
     (parseLocation? (prefixOf k) (excerptOk := known)).bind fun p =>
       if !known || knownFiles.contains p.file then some (make s (some ⟨p, p⟩) (messageOf k))
       else none
-  let bare := candidates.findSome? fun (k, s) => if k == 0 then some (unlocated k s) else none
-  let other := candidates.findSome? fun (k, s) =>
-    if isProgramPrefix (prefixOf k) then some (unlocated k s) else none
-  locatedIn true <|> driver <|> locatedIn false <|> bare <|> other
+  -- A necessary condition for `parseLocation? (prefixOf k)` to succeed, from
+  -- `parts[k-1]` alone (the line and column are its last `:`-separated
+  -- fields, since `prefixOf k` has `: ` before it): the lengths of the file
+  -- names it can then give, without `:col` and without `:line:col`.
+  let fileLengths (k : Nat) : Option (List Nat) :=
+    match (parts[k - 1]!.splitOn ":").reverse with
+    | c :: l :: _ =>
+      if isDigits c then some [prefixLen[k]! - c.length - 1, prefixLen[k]! - c.length - l.length - 2]
+      else none
+    | _ => none
+  -- In a known file: the file name has the length of a known one. File-name
+  -- lengths grow with `k`, so each known length is tried at most twice.
+  let knownLengths : Std.HashSet Nat := Std.HashSet.ofArray (knownFiles.map String.length)
+  let locatedKnown := candidates.findSome? fun (k, s) =>
+    if k == 0 then none else
+    (fileLengths k).bind fun ls =>
+      if ls.any knownLengths.contains then located k s true else none
+  -- In any file: the first candidate that gives a location. For `k ≥ 2`,
+  -- once `fileLengths` holds, the file name is not empty and starts with
+  -- `parts[0]` and `:`, so whether it looks like an excerpt is the same for
+  -- every such `k`: after one failure there, none can succeed.
+  let locatedOther : Option Diagnostic := Id.run do
+    for (k, s) in candidates do
+      if k == 0 || (fileLengths k).isNone then continue
+      match located k s false with
+      | some d => return some d
+      | none => if k ≥ 2 then return none
+    return none
+  let bare := (candidates.find? (·.1 == 0)).map fun (k, s) => unlocated k s
+  let other := at1.bind fun (k, s) =>
+    if isProgramPrefix parts[0]! then some (unlocated k s) else none
+  locatedKnown <|> driver <|> locatedOther <|> bare <|> other
 
 /-- Remove GCC's warning about each deliberately redefined macro: the pair
 `<command-line>: warning: "M" redefined` (GCC 15 quotes `'M'`) and

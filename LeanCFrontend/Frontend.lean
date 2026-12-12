@@ -63,7 +63,7 @@ structure FrontendResult where
 def displayName (file : String) : String := if file == "-" then "<stdin>" else file
 
 /-- Preprocess a file only. The text is present when preprocessing
-succeeded. The environment comes from `ExternalCpp.checkTarget`, for the
+succeeded. The environment comes from `ExternalCpp.probeChecked`, for the
 target of `opts`. -/
 def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO (Array Diagnostic × Option String) := do
@@ -75,7 +75,7 @@ def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : Strin
   return (r.diagnostics, if r.ok then some r.text else none)
 
 /-- Run the frontend on a file, with the external preprocessor environment
-already probed and checked (`ExternalCpp.checkTarget`). `-` is the standard
+already probed and checked (`ExternalCpp.probeChecked`). `-` is the standard
 input. -/
 def runFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO FrontendResult := do

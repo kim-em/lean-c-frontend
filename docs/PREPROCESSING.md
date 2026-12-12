@@ -34,6 +34,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
+| `-include DIR/__lean_cfront_features.h` | the frontend's feature queries (see *Feature queries*), in the directory of its own headers |
 | `-include FILE` … | the user's `-include` options, in order |
 | `file.c` | the input; the output goes to standard output. `-` is the frontend's standard input, which is passed on to the host preprocessor; its locations are reported as `<stdin>` |
 
@@ -132,9 +133,11 @@ frontend refuses to run unless:
 A failure of the probe (diagnostic `cpp.probe`) or of these checks
 (`cpp.target`) is reported like any other diagnostic, in the format that
 `--diagnostics=` selects. The library enforces the same checks:
-`ExternalCpp.checkTarget` is the only way to obtain an
-`ExternalCpp.CheckedEnv` (its constructor is private), and
-`ExternalCpp.run`, `preprocessFile` and `runFile` take a `CheckedEnv`,
+`ExternalCpp.probeChecked`, which probes the host compiler and checks the
+environment it has just probed (`ExternalCpp.validateTarget`), is the only
+way to obtain an `ExternalCpp.CheckedEnv` (its constructor is private, and
+no function turns a `CppEnv`, whose fields a caller can change, into one),
+and `ExternalCpp.run`, `preprocessFile` and `runFile` take a `CheckedEnv`,
 not a bare probed `CppEnv` (`tests/LeanCFrontendTests/CheckedEnv.lean`
 checks at compile time that nothing else is accepted). They also reject
 (`CheckedEnv.mismatch?`) options whose target record differs in any field
@@ -436,9 +439,16 @@ against this list, and `tests/headers/stdarg-stddef.sh` those of
 
 ## Known differences between hosts
 
-- `__has_include`, `__has_attribute`, `__has_builtin` and
+- `__has_include`, `__has_include_next`, `__has_attribute` and
   `__has_c_attribute` are evaluated by the host preprocessor, so with
-  `--cpp=external` they describe the host compiler, not this frontend.
+  `--cpp=external` they describe the host compiler, not this frontend:
+  `__has_include` finds the headers of the include path the frontend
+  passes (tests/headers/run.sh checks that it finds exactly the standard
+  headers the host provides), and an attribute that the host knows and the
+  frontend does not honour is then ignored with a warning, or rejected if
+  it changes the ABI (PLAN.md, *Accepted language*). `__has_builtin`,
+  `__has_extension` and `__has_feature` describe the frontend on every host
+  (*Feature queries*, below).
 - With `-std=c2x`, GCC 11, GCC 13 and Clang 15 set `__STDC_VERSION__` to
   `202000L`, and they do not accept `-std=c23`. The external
   preprocessor redefines it to `202311L` (see *Standard macros*), and the
@@ -446,6 +456,31 @@ against this list, and `tests/headers/stdarg-stddef.sh` those of
 - Columns in diagnostics and AST locations are columns in the preprocessed
   text. Line numbers and file names are the original ones, from the line
   markers.
+
+## Feature queries
+
+The host preprocessor evaluates `__has_builtin`, `__has_extension` and
+`__has_feature` for the host compiler: under `-undef`, `#if
+__has_builtin(__builtin_assume)` held with Clang and not with GCC, and GCC
+14 and later answer `__has_extension(c_atomic)` for themselves. The first
+word of every command's `-include` options is therefore the frontend's
+`__lean_cfront_features.h` (written with its other headers, below), which
+redefines them, as a system header so that the host does not warn:
+
+- `__has_builtin(B)` is `__lean_cfront_has_builtin_##B`, which is defined
+  as 1 for each builtin that the frontend accepts (*Builtins in header
+  macros*; `Headers.acceptedBuiltins` in
+  `LeanCFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
+  any other name;
+- `__has_extension(X)` and `__has_feature(X)` are 0: the frontend claims no
+  extension or feature through them (code that tests them takes its
+  portable path).
+
+All three stay defined (`#ifdef __has_builtin` holds), as on GCC 14 and
+later and Clang. `tests/headers/limits.sh` checks, with GCC and Clang, that
+`__has_builtin` is 1 for every accepted builtin and 0 for builtins only the
+hosts have (`__builtin_assume`, `__builtin_c23_va_start`,
+`__builtin_isgreater` and others), and that the other two are 0.
 
 ## Header coverage
 
@@ -457,8 +492,9 @@ may provide a C23 header in earlier dialects: GCC 15 and glibc 2.43 provide
 both in C11 and C17 too). The frontend's `__has_include` must find
 exactly that set, and a translation unit including all of them must
 preprocess through `lean-cfront -E` without any diagnostic. No header is
-excluded from that; `<float.h>`, `<limits.h>`, `<stdarg.h>`, `<stddef.h>`
-and `<tgmath.h>` are the frontend's own (below). One header is excluded
+excluded from that; `<float.h>`, `<limits.h>`, `<math.h>`, `<stdarg.h>`,
+`<stddef.h>` and `<tgmath.h>` are the frontend's own (below). Each available
+header must also preprocess on its own without any diagnostic. One header is excluded
 from the elaboration that the test adds once the parser and elaborator
 exist (PLAN.md, Testing 10), with its reason: `<complex.h>`. glibc's
 declares the functions on `_Complex` types even though the frontend
@@ -526,19 +562,54 @@ search list (as a compiler's builtin headers are), and is shown as
   one addition in C23 dialects: C23 7.21 declares `nullptr_t` there, and
   GCC 11 and Clang 15 (which preprocess C23 as `-std=c2x`) do not, so the
   frontend's header declares `typedef typeof(nullptr) nullptr_t;` unless
-  the host's has declared it (GCC 13 and later, which define
-  `_GCC_NULLPTR_T`), once. It does so only when the whole header is
-  requested, not when glibc includes it with `__need_size_t`, `__need_NULL`
-  or the like defined for single types.
+  the host's has declared it (GCC 13 and later define `_GCC_NULLPTR_T`
+  then, and Clang 21 `_NULLPTR_T`), once. It does so when the whole header
+  is requested, or `nullptr_t` alone (`__need_nullptr_t`), not when another
+  single name is: glibc includes it with `__need_size_t`, `__need_NULL` or
+  the like, and Clang's header also accepts `__need_rsize_t`,
+  `__need_max_align_t`, `__need_offsetof` and `__need_unreachable`.
 
   Neither has an include guard of its own. `tests/headers/stdarg-stddef.sh`
   checks both with the host compiler and Clang (when installed), in every
   dialect: the varargs macros expand to the accepted varargs builtins
   only, `va_start` in the form above, and the host compiler, compiling the
   preprocessed text, reads the variable arguments correctly; `nullptr_t`
-  is declared by `<stddef.h>` in C23 only, and not by `<stdio.h>`, and,
-  where the host compiler knows `nullptr`, `nullptr_t p = nullptr;`
-  compiles.
+  is declared exactly once by `<stddef.h>` in C23 only (also after two
+  inclusions, and for `__need_nullptr_t`), and not by `<stdio.h>` or for
+  `__need_size_t`; for `__need_offsetof` the frontend adds no declaration
+  to the host's; and, where the host compiler knows `nullptr`,
+  `nullptr_t p = nullptr;` compiles.
+- `<math.h>`. This is glibc's, through `#include_next`, with the macros of
+  C11 7.12.3 (`fpclassify`, `isfinite`, `isinf`, `isnan`, `isnormal`,
+  `signbit`) and 7.12.14 (`isgreater`, `isgreaterequal`, `isless`,
+  `islessequal`, `islessgreater`, `isunordered`) redefined. glibc's
+  comparison macros are GCC builtins (`__builtin_isgreater` and the like)
+  outside the accepted set, and its classification macros choose by
+  `sizeof` among calls of its `float`, `double` and `long double`
+  functions, so `isfinite(x)` contains the call `__finitel (x)`, a
+  conversion of `x` to `long double`, for every `x`. Here each macro is a
+  generic selection of a function, then called with the argument once: for
+  `float` and `double` (and other real types, as `double`), `static inline`
+  functions written in C in the header (comparisons, NaN tests `x != x`,
+  infinities against `__builtin_inf()`, subnormals against `__FLT_MIN__`
+  and `__DBL_MIN__`, the sign bit through a union); for `long double`,
+  glibc's `__fpclassifyl`, `__finitel`, `__isinfl`, `__isnanl` and
+  `__signbitl`, or for the comparisons functions that are declared and
+  never defined. An unselected association only names a function, so no
+  `long double` value appears unless the argument is one, which the
+  frontend rejects anyway. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
+  as in glibc. The comparisons are not quiet (a NaN may raise the invalid
+  exception), which matters only with `FENV_ACCESS`, which the frontend
+  does not support. The macros that C23 adds (`iscanonical`,
+  `issignaling`, `issubnormal`, `iszero`, `iseqsig`) are glibc's: they are
+  not in the frontend's C23 subset. `tests/headers/math.sh` checks, with
+  GCC and Clang in every dialect, that the expansion of every macro on
+  `float`, `double` and `int` arguments contains no other reserved name
+  than `_Generic`, accepted builtins, the header's own functions and
+  those five glibc functions, none of them called, and that the macros
+  give the host compiler's own results on NaNs, infinities, zeros,
+  subnormal, normal and extreme values, with each argument evaluated
+  once.
 - `<tgmath.h>`. glibc's version cannot be used. It stops with `#error
   "Unsupported combination of types for <tgmath.h>."` unless
   `__HAVE_FLOAT128` equals `__HAVE_FLOAT64X`; on x86-64 glibc's

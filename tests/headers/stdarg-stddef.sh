@@ -10,10 +10,13 @@
 #    arguments are not used); before C23, va_start(ap, last) expands to
 #    __builtin_va_start(ap, last). The host compiler compiles and runs the
 #    preprocessed text, which must read the variable arguments correctly;
-#  - <stddef.h>: in C23 it declares nullptr_t (C23 7.21); before C23, and
-#    when glibc includes it for single types (<stdio.h> alone), it does not.
-#    Where the host compiler knows nullptr, it compiles the preprocessed
-#    text of `nullptr_t p = nullptr;`.
+#  - <stddef.h>: in C23 it declares nullptr_t (C23 7.21) exactly once, also
+#    after two inclusions and when nullptr_t alone is requested
+#    (__need_nullptr_t); before C23, and when another single name is
+#    requested (glibc's <stdio.h> alone; __need_size_t; Clang's
+#    __need_offsetof, for which the host compiler's own count is expected),
+#    it does not. Where the host compiler knows nullptr, it compiles the
+#    preprocessed text of `nullptr_t p = nullptr;`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -53,8 +56,11 @@ int second(int n, ...) { return n + 20; }
 #endif
 int main(void) { return !(sum(3, 1, 2, 3) == 6 && second(1, 10, 20) == 21); }
 EOF
-printf '#include <stddef.h>\nnullptr_t p = nullptr;\n' > "$WORK/np.c"
+printf '#include <stddef.h>\n#include <stddef.h>\nnullptr_t p = nullptr;\n' > "$WORK/np.c"
+printf '#define __need_nullptr_t\n#include <stddef.h>\n' > "$WORK/need-np.c"
 printf '#include <stdio.h>\n' > "$WORK/stdio.c"
+printf '#define __need_size_t\n#include <stddef.h>\n' > "$WORK/need-size.c"
+printf '#define __need_offsetof\n#include <stddef.h>\n' > "$WORK/need-offsetof.c"
 
 fail=0
 for cc in $CCS; do
@@ -96,19 +102,28 @@ for cc in $CCS; do
       echo "ok [$tag] varargs macros on the accepted builtins, va_start as $want"
     fi
     # <stddef.h>.
-    if ! "$BIN" --cc="$cc" -std=$std -E "$WORK/np.c" > "$WORK/np.i" 2> "$WORK/err.txt" \
-        || [ -s "$WORK/err.txt" ] ||
-        ! "$BIN" --cc="$cc" -std=$std -E "$WORK/stdio.c" > "$WORK/stdio.i" 2> "$WORK/err.txt" \
-        || [ -s "$WORK/err.txt" ]; then
-      echo "FAIL [$tag] preprocessing np.c or stdio.c:"; head -5 "$WORK/err.txt"; fail=1; continue
-    fi
     decl='typedef[^;]*\bnullptr_t *;'
-    n=$(tr '\n' ' ' < "$WORK/np.i" | grep -oE "$decl" | wc -l || true)
-    m=$(tr '\n' ' ' < "$WORK/stdio.i" | grep -oE "$decl" | wc -l || true)
-    case $std in *23) ok=$([ "$n" -ge 1 ] && echo 1 || echo 0);; *) ok=$([ "$n" = 0 ] && echo 1 || echo 0);; esac
-    if [ "$ok" != 1 ] || [ "$m" != 0 ]; then
-      echo "FAIL [$tag] nullptr_t declared $n times by <stddef.h>, $m times by <stdio.h>"; fail=1
-      continue
+    counts=""
+    for f in np need-np stdio need-size need-offsetof; do
+      if ! "$BIN" --cc="$cc" -std=$std -E "$WORK/$f.c" > "$WORK/$f.i" 2> "$WORK/err.txt" \
+          || [ -s "$WORK/err.txt" ]; then
+        echo "FAIL [$tag] preprocessing $f.c:"; head -5 "$WORK/err.txt"; fail=1; continue 2
+      fi
+      counts="$counts $f=$(tr '\n' ' ' < "$WORK/$f.i" | grep -oE "$decl" | wc -l || true)"
+    done
+    # __need_offsetof is Clang's: GCC reads the whole header then (and GCC 13
+    # and later declare nullptr_t in it), Clang declares nothing but
+    # offsetof. Either way the frontend adds nothing: as many declarations
+    # as the host compiler gives natively.
+    native=$(printf '#define __need_offsetof\n#include <stddef.h>\n' |
+      env -u CPATH -u C_INCLUDE_PATH "$cc" -std=$hoststd -E -x c - 2> /dev/null | tr '\n' ' ' |
+      grep -oE "$decl" | wc -l || true)
+    case $std in
+      *23) want=" np=1 need-np=1 stdio=0 need-size=0 need-offsetof=$native";;
+      *) want=" np=0 need-np=0 stdio=0 need-size=0 need-offsetof=0";;
+    esac
+    if [ "$counts" != "$want" ]; then
+      echo "FAIL [$tag] nullptr_t declarations:$counts, not$want"; fail=1; continue
     fi
     case $std in *23)
       if printf 'void *q = nullptr;\n' | "$cc" -std=$hoststd -fsyntax-only -x c - 2> /dev/null; then
@@ -118,7 +133,7 @@ for cc in $CCS; do
         fi
       fi;;
     esac
-    echo "ok [$tag] nullptr_t $( [ "$n" = 0 ] && echo "not declared" || echo declared) by <stddef.h>, not by <stdio.h>"
+    echo "ok [$tag] nullptr_t declarations:$counts"
   done
 done
 exit $fail
