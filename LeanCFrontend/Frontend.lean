@@ -73,7 +73,13 @@ target of `opts`. -/
 def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO (Array Diagnostic × Option String) := do
   if opts.cpp == .internal then
-    let r ← InternalCpp.run env opts file
+    -- The same guard as `ExternalCpp.run`: the search list was probed and
+    -- checked for the target of the options.
+    if env.target.name != opts.target.name then
+      return (#[Diagnostic.error "cpp.target"
+        s!"the preprocessing environment was checked for {env.target.name}, not for \
+          {opts.target.name}"], none)
+    let r ← InternalCpp.run env.env opts file
     return (r.diagnostics, if r.ok then some r.text else none)
   let r ← ExternalCpp.run env opts file
   return (r.diagnostics, if r.ok then some r.text else none)

@@ -120,10 +120,11 @@ def elaborateText (opts : Options) (name text : String) :
 /-- Compare one file. Returns the number of tokens compared, or a
 description of the first difference. With `elaborate`, the preprocessed
 texts must also elaborate to the same summary with the same diagnostics. -/
-def compareFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) (hostQueries : Bool)
+def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : String) (hostQueries : Bool)
     (mutation : Nat) (answers : IO.Ref (Std.HashMap String (Option Int))) (elaborate := false) :
     IO (Except String Nat) := do
-  let ext ← ExternalCpp.run env opts file
+  let env := checked.env
+  let ext ← ExternalCpp.run checked opts file
   let queries : InternalCpp.QueryMode := if hostQueries then
       .custom fun q => do
         if let some r := (← answers.get).get? q then return r
@@ -208,7 +209,10 @@ def main (args : List String) : IO UInt32 := do
     | .ok c => pure c
     | .error e => IO.eprintln e; return 2
   let env ← match ← ExternalCpp.probe cfg.opts with
-    | .ok e => pure e
+    | .ok e =>
+      match ExternalCpp.checkTarget e cfg.opts.target with
+      | .ok c => pure c
+      | .error e => IO.eprintln e; return 2
     | .error e => IO.eprintln e; return 2
   let answers ← IO.mkRef ({} : Std.HashMap String (Option Int))
   let mut files := 0
