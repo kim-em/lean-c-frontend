@@ -48,11 +48,58 @@ inductive ScopeKind where
   | prototype
   deriving Repr, Inhabited, BEq
 
+/-- An open scope. The bindings themselves live in `State.ordinary` and
+`State.tags`; the scope records which names it binds, so that closing it
+can remove them. -/
 structure Scope where
   kind : ScopeKind
-  ordinary : Std.HashMap String OrdBinding := {}
-  tags : Std.HashMap String TagBinding := {}
+  ordinaryNames : Array String := #[]
+  tagNames : Array String := #[]
   deriving Inhabited
+
+/-- For each name, its bindings from the innermost scope outwards, each with
+the depth (an index into `State.scopes`) of the scope that made it. A lookup
+takes constant time however deeply scopes nest. -/
+abbrev ScopedMap (β : Type) := Std.HashMap String (List (Nat × β))
+
+namespace ScopedMap
+
+def find? (m : ScopedMap β) (name : String) : Option β :=
+  match m[name]? with
+  | some ((_, b) :: _) => some b
+  | _ => none
+
+/-- The binding made by the scope at `depth`, if any. Only the bindings of
+deeper scopes are passed over, so this takes constant time for the innermost
+scope. -/
+def findAt? (m : ScopedMap β) (depth : Nat) (name : String) : Option β :=
+  match (m[name]?.getD []).dropWhile (·.1 > depth) with
+  | (d, b) :: _ => if d == depth then some b else none
+  | [] => none
+
+/-- Bind `name` in the scope at `depth`, replacing that scope's binding if
+it has one. Returns whether it had none. Takes constant time when `depth` is
+at least as deep as every binding of `name`. -/
+def bind (m : ScopedMap β) (depth : Nat) (name : String) (b : β) : ScopedMap β × Bool :=
+  let l := m[name]?.getD []
+  let (inner, outer) := l.span (·.1 > depth)
+  match outer with
+  | (d, _) :: rest =>
+    if d == depth then (m.insert name (inner ++ (depth, b) :: rest), false)
+    else (m.insert name (inner ++ (depth, b) :: outer), true)
+  | [] => (m.insert name (inner ++ [(depth, b)]), true)
+
+/-- Remove the binding of `name` made by the scope at `depth`. -/
+def unbind (m : ScopedMap β) (depth : Nat) (name : String) : ScopedMap β :=
+  let (inner, outer) := (m[name]?.getD []).span (·.1 > depth)
+  let outer := match outer with
+    | (d, _) :: rest => if d == depth then rest else outer
+    | [] => []
+  match inner ++ outer with
+  | [] => m.erase name
+  | l => m.insert name l
+
+end ScopedMap
 
 /-- The `switch` statement being elaborated. -/
 structure SwitchCtx where
@@ -98,6 +145,9 @@ structure State where
   enums : Array EnumInfo := #[]
   /-- Innermost last; index 0 is file scope. -/
   scopes : Array Scope := #[{ kind := .file }]
+  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
+  ordinary : ScopedMap OrdBinding := {}
+  tags : ScopedMap TagBinding := {}
   globals : Array GlobalVar := #[]
   functions : Array FunctionDecl := #[]
   strings : Array StringData := #[]
@@ -163,18 +213,32 @@ def isGnu : ElabM Bool := return (← get).dialect.gnu
 def pushScope (k : ScopeKind) : ElabM Unit :=
   modify fun s => { s with scopes := s.scopes.push { kind := k } }
 
-def popScope : ElabM Unit :=
-  modify fun s => if s.scopes.size ≤ 1 then s else { s with scopes := s.scopes.pop }
+/-- Close scopes until `n` remain (at least file scope), removing their
+bindings. -/
+def popScopesTo (n : Nat) : ElabM Unit := modify fun s => Id.run do
+  let mut s := s
+  while s.scopes.size > max n 1 do
+    let d := s.scopes.size - 1
+    let sc := s.scopes.back!
+    s := { s with scopes := s.scopes.pop }
+    for name in sc.ordinaryNames do
+      s := { s with ordinary := s.ordinary.unbind d name }
+    for name in sc.tagNames do
+      s := { s with tags := s.tags.unbind d name }
+  return s
+
+def popScope : ElabM Unit := do
+  popScopesTo ((← get).scopes.size - 1)
 
 def withScope (k : ScopeKind) (x : ElabM α) : ElabM α := do
   pushScope k
   let n := (← get).scopes.size
   try
     let r ← x
-    modify fun s => { s with scopes := s.scopes.extract 0 (n - 1) }
+    popScopesTo (n - 1)
     return r
   catch e =>
-    modify fun s => { s with scopes := s.scopes.extract 0 (n - 1) }
+    popScopesTo (n - 1)
     throw e
 
 def atFileScope : ElabM Bool := return (← get).scopes.size == 1
@@ -183,45 +247,43 @@ def currentScopeKind : ElabM ScopeKind := do
   let s ← get
   return (s.scopes.back?.map (·.kind)).getD .file
 
-def lookupOrdinary (name : String) : ElabM (Option OrdBinding) := do
-  let s ← get
-  let mut i := s.scopes.size
-  while i > 0 do
-    i := i - 1
-    if let some b := s.scopes[i]!.ordinary[name]? then return some b
-  return none
+def lookupOrdinary (name : String) : ElabM (Option OrdBinding) :=
+  return (← get).ordinary.find? name
 
 /-- The binding of `name` in the innermost scope only. -/
 def lookupOrdinaryHere (name : String) : ElabM (Option OrdBinding) := do
   let s ← get
-  return s.scopes.back?.bind (·.ordinary[name]?)
+  return s.ordinary.findAt? (s.scopes.size - 1) name
 
-def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := modify fun s =>
-  match s.scopes.back? with
-  | some sc => { s with scopes := s.scopes.pop.push { sc with ordinary := sc.ordinary.insert name b } }
-  | none => s
+/-- Bind `name` in the scope at `depth`. -/
+def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :=
+  modify fun s =>
+    let (m, fresh) := s.ordinary.bind depth name b
+    let s := { s with ordinary := m }
+    if fresh then { s with scopes := s.scopes.modify depth fun sc =>
+      { sc with ordinaryNames := sc.ordinaryNames.push name } }
+    else s
 
-def bindOrdinaryAtFile (name : String) (b : OrdBinding) : ElabM Unit := modify fun s =>
-  if h : 0 < s.scopes.size then
-    let sc := s.scopes[0]
-    { s with scopes := s.scopes.set 0 { sc with ordinary := sc.ordinary.insert name b } }
-  else s
+def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := do
+  bindOrdinaryIn ((← get).scopes.size - 1) name b
 
-def lookupTag (name : String) : ElabM (Option TagBinding) := do
-  let s ← get
-  let mut i := s.scopes.size
-  while i > 0 do
-    i := i - 1
-    if let some b := s.scopes[i]!.tags[name]? then return some b
-  return none
+def bindOrdinaryAtFile (name : String) (b : OrdBinding) : ElabM Unit :=
+  bindOrdinaryIn 0 name b
+
+def lookupTag (name : String) : ElabM (Option TagBinding) :=
+  return (← get).tags.find? name
 
 def lookupTagHere (name : String) : ElabM (Option TagBinding) := do
-  return (← get).scopes.back?.bind (·.tags[name]?)
+  let s ← get
+  return s.tags.findAt? (s.scopes.size - 1) name
 
 def bindTag (name : String) (b : TagBinding) : ElabM Unit := modify fun s =>
-  match s.scopes.back? with
-  | some sc => { s with scopes := s.scopes.pop.push { sc with tags := sc.tags.insert name b } }
-  | none => s
+  let d := s.scopes.size - 1
+  let (m, fresh) := s.tags.bind d name b
+  let s := { s with tags := m }
+  if fresh then { s with scopes := s.scopes.modify d fun sc =>
+    { sc with tagNames := sc.tagNames.push name } }
+  else s
 
 /-- A fresh name containing a `.`, which no C identifier contains. -/
 def freshName (base : String) : ElabM String := do
@@ -265,9 +327,8 @@ def setComposite (id : CompositeId) (c : Composite) : ElabM Unit :=
 
 def newComposite (c : Composite) : ElabM CompositeId := do
   let c := { c with fileScope := ← atFileScope }
-  let s ← get
-  set { s with composites := s.composites.push c }
-  return s.composites.size
+  -- `modifyGet`, so that the state is not shared while the array grows.
+  modifyGet fun s => (s.composites.size, { s with composites := s.composites.push c })
 
 def getEnum (id : EnumId) : ElabM EnumInfo := return (← get).enums[id]!
 
@@ -279,9 +340,8 @@ def setEnum (id : EnumId) (e : EnumInfo) : ElabM Unit :=
 
 def newEnum (e : EnumInfo) : ElabM EnumId := do
   let e := { e with fileScope := ← atFileScope }
-  let s ← get
-  set { s with enums := s.enums.push e }
-  return s.enums.size
+  -- `modifyGet`, so that the state is not shared while the array grows.
+  modifyGet fun s => (s.enums.size, { s with enums := s.enums.push e })
 
 /-! ## Type properties -/
 

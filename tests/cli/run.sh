@@ -63,6 +63,13 @@ expect jump-block 0 "jumps.c:13:3: warning: jump to label 'M' skips the initiali
 expect jump-switch 0 "jumps.c:9:3: warning: switch jumps into the scope of 'b'" - -- jumps.c
 [ "$(grep -c 'stmt.jump-past-init' err.txt)" = 3 ] || { fail=1; echo "FAIL jump-count: expected exactly 3 warnings"; cat err.txt; }
 expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
+# Phase timing (PLAN.md, Testing 11), used by tests/perf.
+for ph in lex parse elaborate serialise; do
+  expect "time-$ph" 0 "phase $ph " "object x: int" -- --time-phases decl.c
+done
+expect time-sizes 0 "sizes: " - -- --time-phases decl.c
+expect calibrate 0 "phase calibrate " "calibration 1000: " -- --calibrate=1000
+expect calibrate-bad 1 "invalid calibration size" - -- --calibrate=x
 expect decl-roundtrip 0 "" "round trip ok: 1 external" -- --emit=parse-roundtrip decl.c
 expect no-input 1 "expected exactly one input file" - --
 expect two-inputs 1 "expected exactly one input file" - -- empty.c decl.c
