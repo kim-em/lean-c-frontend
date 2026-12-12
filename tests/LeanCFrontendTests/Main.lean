@@ -6,7 +6,8 @@ import LeanCFrontendTests.Skeleton
 import LeanCFrontendTests.CheckedEnv
 import LeanCFrontendTests.Syntax
 import LeanCFrontendTests.Elab
+import LeanCFrontendTests.Check
 
 def main : IO UInt32 :=
   LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites ++
-    LeanCFrontendTests.ElabTests.suites)
+    LeanCFrontendTests.ElabTests.suites ++ LeanCFrontendTests.CheckTests.suites)
