@@ -341,23 +341,59 @@ inductive VariablyModified : CType → Prop
   | array : VariablyModified e.ty → VariablyModified (.array e n)
   | function : VariablyModified f.ret.ty → VariablyModified (.function f)
 
-/-- Compatible types (6.2.7p1), as needed by pointer subtraction (6.5.6p3):
-the same type; an enumerated type and its compatible integer type
-(6.7.2.2p4); pointers to compatible, identically qualified types (6.7.6.1p2);
-arrays of compatible, identically qualified element types whose lengths
-agree when both are known (6.7.6.2p6). -/
-inductive Compatible (p : Program) : CType → CType → Prop
-  | same : a.erase = b.erase → Compatible p a b
-  | enumInt : intKindOf p (.enum e) = some k → Compatible p (.enum e) (.int k)
-  | intEnum : intKindOf p (.enum e) = some k → Compatible p (.int k) (.enum e)
-  | pointer : a.quals = b.quals → Compatible p a.ty b.ty → Compatible p (.pointer a) (.pointer b)
-  | array : a.quals = b.quals → Compatible p a.ty b.ty →
-      (n = m ∨ n = .incomplete ∨ m = .incomplete) → Compatible p (.array a n) (.array b m)
+/-- A parameter type that is compatible with its default argument promotion
+(6.7.6.3p15): not `float`, and an integer or enumerated type only if the
+integer promotions leave its kind unchanged. -/
+def SelfPromoting (t : Target) (p : Program) (ty : CType) : Prop :=
+  ty ≠ .float .float ∧
+  match intKindOf p ty with
+  | some k => promoteKind t k = k
+  | none => True
+
+instance : Decidable (SelfPromoting t p ty) := by
+  unfold SelfPromoting; repeat' (first | infer_instance | split)
+
+mutual
+/-- Compatible types (6.2.7p1): the same type; an enumerated type and its
+compatible integer type (6.7.2.2p4); pointers to compatible, identically
+qualified types (6.7.6.1p2); arrays of compatible, identically qualified
+element types whose lengths agree when both are known (6.7.6.2p6); function
+types with compatible, identically qualified return types whose parameters
+agree as 6.7.6.3p15 requires: with both prototyped, the same number of
+parameters, each pair compatible (unqualified), and the same variadicness;
+with one prototyped, that one not variadic and each of its parameter types
+compatible with its default promotion (`SelfPromoting`); with neither,
+nothing more. -/
+inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
+  | same : a.erase = b.erase → Compatible t p a b
+  | enumInt : intKindOf p (.enum e) = some k → Compatible t p (.enum e) (.int k)
+  | intEnum : intKindOf p (.enum e) = some k → Compatible t p (.int k) (.enum e)
+  | pointer : a.quals = b.quals → Compatible t p a.ty b.ty → Compatible t p (.pointer a) (.pointer b)
+  | array : a.quals = b.quals → Compatible t p a.ty b.ty →
+      (n = m ∨ n = .incomplete ∨ m = .incomplete) → Compatible t p (.array a n) (.array b m)
+  | funProto : r.quals = r'.quals → Compatible t p r.ty r'.ty → ParamsCompatible t p ps qs →
+      Compatible t p (.function (.mk r ps v true)) (.function (.mk r' qs v true))
+  | funOld : r.quals = r'.quals → Compatible t p r.ty r'.ty →
+      Compatible t p (.function (.mk r ps v false)) (.function (.mk r' qs v' false))
+  | funProtoOld : r.quals = r'.quals → Compatible t p r.ty r'.ty →
+      (∀ q ∈ ps, SelfPromoting t p q.ty) →
+      Compatible t p (.function (.mk r ps false true)) (.function (.mk r' qs v' false))
+  | funOldProto : r.quals = r'.quals → Compatible t p r.ty r'.ty →
+      (∀ q ∈ qs, SelfPromoting t p q.ty) →
+      Compatible t p (.function (.mk r ps v false)) (.function (.mk r' qs false true))
+
+/-- Parameter lists of equal length whose types are pairwise compatible,
+qualifiers aside (6.7.6.3p15). -/
+inductive ParamsCompatible (t : Target) (p : Program) : List QualType → List QualType → Prop
+  | nil : ParamsCompatible t p [] []
+  | cons : Compatible t p a.ty b.ty → ParamsCompatible t p as bs →
+      ParamsCompatible t p (a :: as) (b :: bs)
+end
 
 /-- Two pointer types to compatible types, qualifiers of the pointees
 aside (6.5.6p3). -/
-def PointeesCompatible (p : Program) : CType → CType → Prop
-  | .pointer a, .pointer b => Compatible p a.ty b.ty
+def PointeesCompatible (t : Target) (p : Program) : CType → CType → Prop
+  | .pointer a, .pointer b => Compatible t p a.ty b.ty
   | _, _ => False
 
 /-! ## Environments -/
@@ -645,6 +681,19 @@ element type with one element per code unit, the null included. -/
 def stringType (sd : StringData) : QualType :=
   .mk (.array (.mk (.int sd.elem) {} none) (.fixed sd.units.size)) {} none
 
+/-- The types through which a string-literal object may be designated: its
+own type (6.4.5p6), or that type with `const` elements. The second is the
+type of `__func__` (6.4.2.2p1, `static const char __func__[]`), which the
+AST represents as a string-literal object; since a string literal's object
+must not be modified anyway (6.4.5p7), viewing it with `const` elements
+adds no behaviour. -/
+def StringTypeOK (sd : StringData) (T : QualType) : Prop :=
+  T.erase = (stringType sd).erase ∨
+  T.erase = (QualType.mk (.array (.mk (.int sd.elem) { const := true } none)
+    (.fixed sd.units.size)) {} none).erase
+
+instance : Decidable (StringTypeOK sd T) := by unfold StringTypeOK; infer_instance
+
 /-- The type part of the conversions that relate two types only:
 * integer promotion (6.3.1.1p2): to the promotion of an integer type;
 * the usual arithmetic conversions (6.3.1.8): from an arithmetic type to the
@@ -802,7 +851,7 @@ def PtrAddOK (ptr idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop 
 def PtrDiffOK (l r : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int Γ.target.ptrdiffT ∧
     ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧ sz > 0 ∧
-    PointeesCompatible Γ.prog l.ty.ty r.ty.ty
+    PointeesCompatible Γ.target Γ.prog l.ty.ty r.ty.ty
 
 /-- `&&` and `||` (6.5.13, 6.5.14): scalar rvalues, an `int` result. -/
 def LogicOK (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
@@ -1053,19 +1102,24 @@ inductive ExprWT : Env → Expr → Prop
   /-- An automatic object in scope, by its unique name (6.5.1p2). -/
   | varLocal : Common Γ T cat → cat = .lvalue → n ∈ Γ.scope → v ∈ Γ.vars → v.name = n →
       T.erase = v.type.erase → ExprWT Γ (.mk (.var (.local n)) T cat loc)
-  /-- An object with static or thread storage duration, by symbol. -/
+  /-- An object with static or thread storage duration, by symbol. Its
+  type is the one declared where it is referred to, which is compatible
+  with the object's final (composite) type (6.2.7p2, p4). -/
   | varGlobal : Common Γ T cat → cat = .lvalue → g ∈ Γ.prog.globals.toList → g.symbol = s →
-      T.erase = g.type.erase → ExprWT Γ (.mk (.var (.global s)) T cat loc)
-  /-- A function designator, by symbol (6.5.1p2). -/
+      T.quals = g.type.quals → Compatible Γ.target Γ.prog T.ty g.type.ty →
+      ExprWT Γ (.mk (.var (.global s)) T cat loc)
+  /-- A function designator, by symbol (6.5.1p2), of a function type
+  compatible with the function's final (composite) type (6.2.7p2, p4). -/
   | varFunction : Common Γ T cat → cat = .lvalue → f ∈ Γ.prog.functions.toList →
-      f.symbol = s → T.erase = (QualType.mk (.function f.type) {} none).erase →
+      f.symbol = s → T.quals = {} → Compatible Γ.target Γ.prog T.ty (.function f.type) →
       ExprWT Γ (.mk (.var (.global s)) T cat loc)
   | intConst : Common Γ T cat → IntConstOK Γ v T cat → ExprWT Γ (.mk (.intConst v) T cat loc)
   | floatConst : Common Γ T cat → FloatConstOK bits T cat →
       ExprWT Γ (.mk (.floatConst bits) T cat loc)
-  /-- A string literal: an lvalue of its array object's type (6.4.5p6). -/
+  /-- A string literal: an lvalue of its array object's type (6.4.5p6), or
+  of that type with `const` elements (`__func__`, see `StringTypeOK`). -/
   | stringLit : Common Γ T cat → cat = .lvalue → sd ∈ Γ.prog.strings.toList → sd.symbol = s →
-      T.erase = (stringType sd).erase → ExprWT Γ (.mk (.stringLit s) T cat loc)
+      StringTypeOK sd T → ExprWT Γ (.mk (.stringLit s) T cat loc)
   | conv : Common Γ T cat → cat = .rvalue → ConvOK Γ k x T → ExprWT Γ x →
       ExprWT Γ (.mk (.conv k x) T cat loc)
   | unary : Common Γ T cat → UnaryOK Γ op k x T cat → ExprWT Γ x →
@@ -1300,25 +1354,29 @@ def lvalAddr : Expr → Option (String × Int)
   | _ => none
 /-- The value of a pointer address constant (6.6p9): `&` of an lvalue, a
 decayed array or function, a pointer conversion, or such a pointer plus or
-minus an integer constant scaled by the element size. -/
+minus an integer constant expression (`iceVal`) scaled by the element size. -/
 def ptrAddr : Expr → Option (String × Int)
   | .mk (.conv .arrayDecay x) _ _ _ | .mk (.conv .functionDecay x) _ _ _
   | .mk (.addrOf x) _ _ _ => lvalAddr x
   | .mk (.conv .pointerToPointer x) _ _ _ => ptrAddr x
-  | .mk (.ptrAdd q (.mk (.intConst k) _ _ _) sz sub) _ _ _ =>
-    (ptrAddr q).map fun (s, o) => (s, if sub then o - k * sz else o + k * sz)
+  | .mk (.ptrAdd q k sz sub) _ _ _ =>
+    match ptrAddr q, iceVal t p k with
+    | some (s, o), some k => some (s, if sub then o - k * sz else o + k * sz)
+    | _, _ => none
   | _ => none
 end
 
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`
-constants; null pointers; integers converted to pointers; address constants
+constants; null pointers (a null pointer constant of 6.3.2.3p3, which may
+itself be `(void *)0`, converted to the pointer type: all zero bytes);
+integer constant expressions (`iceVal`) converted to pointers; address constants
 (as relocations, 8 bytes); and, in an integer object of pointer size, an
 address constant converted to an integer. `e` must have type `T`. -/
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   if e.ty.ty.erase ≠ T.erase then none else
   let reloc (a : Expr) : Option (List Write) :=
-    if t.pointer.size = 8 then (ptrAddr p a).map fun (s, o) => relocAt pos s o else none
+    if t.pointer.size = 8 then (ptrAddr t p a).map fun (s, o) => relocAt pos s o else none
   match T with
   | .float .float =>
     match e.node with
@@ -1330,9 +1388,11 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | _ => none
   | .pointer _ =>
     match e.node with
-    | .conv .nullToPointer (.mk (.intConst 0) _ _ _) => some []
-    | .conv .intToPointer (.mk (.intConst n) _ _ _) =>
-      some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) n)) [])
+    | .conv .nullToPointer x => if isNullPtrConst t p x then some [] else none
+    | .conv .intToPointer x =>
+      match iceVal t p x with
+      | some n => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) n)) [])
+      | none => none
     | _ => reloc e
   | .nullptr =>
     match e.node with

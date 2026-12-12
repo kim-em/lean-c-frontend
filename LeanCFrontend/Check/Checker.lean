@@ -105,6 +105,10 @@ def failAt (loc : Option SrcPos) (msg : String) : Check := .error ⟨loc, msg⟩
 def req (b : Bool) (loc : Option SrcPos) (msg : String) : Check :=
   if b then .ok () else failAt loc msg
 
+/-- `req` with a message computed only on failure. -/
+def reqL (b : Bool) (loc : Option SrcPos) (msg : Unit → String) : Check :=
+  if b then .ok () else failAt loc (msg ())
+
 /-! ## Helpers -/
 
 /-- Insert names into a set, failing on a name already present (or
@@ -112,6 +116,11 @@ repeated). -/
 def insertFresh (s : Std.HashSet String) : List String → Option (Std.HashSet String)
   | [] => some s
   | x :: xs => if s.contains x then none else insertFresh (s.insert x) xs
+
+/-- The first element of a list that occurs earlier in it (or in `s`). -/
+def firstDup (s : Std.HashSet String) : List String → Option String
+  | [] => none
+  | x :: xs => if s.contains x then some x else firstDup (s.insert x) xs
 
 /-- `insertFresh` for the persistent sets of names in scope. -/
 def insertFreshT (s : Std.TreeSet String compare) : List String → Option (Std.TreeSet String compare)
@@ -123,44 +132,77 @@ def forAllL (f : α → Check) : List α → Check
   | [] => .ok ()
   | x :: xs => do f x; forAllL f xs
 
-/-- Whether some part of a type is `const` (`ConstWithin`), with a fuel
-bound on the nesting of composites; `true` (reject) when the fuel runs out. -/
-def constWithinB (p : Program) : Nat → QualType → Bool
-  | fuel, .mk ty q _ =>
+/-- Whether some part of a type is `const` (`ConstWithin`), given for each
+composite whether some part of one of its members is (`T`; `true` for a
+composite out of its range). -/
+def constTyB (T : Array Bool) : QualType → Bool
+  | .mk ty q _ =>
     q.const ||
     match ty with
-    | .array e _ => constWithinB p fuel e
-    | .composite c =>
-      match fuel with
-      | 0 => true
-      | f + 1 =>
-        match p.composites[c]? with
-        | some C => C.members.toList.any fun m => constWithinB p f m.type
-        | none => false
+    | .array e _ => constTyB T e
+    | .composite c => T[c]?.getD true
     | _ => false
-termination_by fuel q => (fuel, sizeOf q)
-decreasing_by
-  all_goals simp_wf
-  all_goals first
-    | (apply Prod.Lex.left; omega)
-    | (apply Prod.Lex.right; omega)
-    | skip
 
+/-- One round of computing the composites with a `const` part. -/
+def constStep (p : Program) (T : Array Bool) : Array Bool :=
+  p.composites.map fun C => C.members.any fun m => constTyB T m.type
+
+/-- Iterate `constStep` from `T` until nothing changes, at most `k` times.
+From all `false`, the table only grows, so the nesting depth of composites
+bounds the number of rounds. -/
+def constIter (p : Program) : Nat → Array Bool → Array Bool
+  | 0, T => T
+  | k + 1, T =>
+    let T' := constStep p T
+    if T' == T then T else constIter p k T'
+
+/-- Whether `T` marks every composite with a member with a `const` part
+(sound: `stableB_sound`). -/
+def stableB (p : Program) (T : Array Bool) : Bool :=
+  (List.range p.composites.size).all fun c =>
+    match p.composites[c]? with
+    | some C => !(C.members.toList.any fun m => constTyB T m.type) || T[c]? == some true
+    | none => true
+
+/-- For each composite, whether some part of it is `const`: the least fixed
+point of `constStep`, checked by `stableB`; if the check fails, every
+composite (which only makes the checker stricter). Linear in the size of
+the composite table times its nesting depth. -/
+def constTable (p : Program) : Array Bool :=
+  let n := p.composites.size
+  let T := constIter p (n + 1) (Array.replicate n false)
+  if stableB p T then T else Array.replicate n true
+
+mutual
 /-- Decide `Compatible` (sound: `compatB_sound`). -/
-def compatB (p : Program) : CType → CType → Bool
+def compatB (t : Target) (p : Program) : CType → CType → Bool
   | a, b =>
     decide (a.erase = b.erase) ||
     match a, b with
     | .enum e, .int k => decide (intKindOf p (.enum e) = some k)
     | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
-    | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq = yq) && compatB p x y
+    | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq = yq) && compatB t p x y
     | .array (.mk x xq _) n, .array (.mk y yq _) m =>
-      decide (xq = yq) && compatB p x y && decide (n = m ∨ n = .incomplete ∨ m = .incomplete)
+      decide (xq = yq) && compatB t p x y && decide (n = m ∨ n = .incomplete ∨ m = .incomplete)
+    | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
+      decide (rq = rq') && compatB t p r r' &&
+      match pr, pr' with
+      | true, true => decide (v = v') && compatParamsB t p ps qs
+      | false, false => true
+      | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
+      | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)
     | _, _ => false
 
+/-- Decide `ParamsCompatible`. -/
+def compatParamsB (t : Target) (p : Program) : List QualType → List QualType → Bool
+  | [], [] => true
+  | .mk a _ _ :: as, .mk b _ _ :: bs => compatB t p a b && compatParamsB t p as bs
+  | _, _ => false
+end
+
 /-- Decide `PointeesCompatible`. -/
-def ptrPairCompat (p : Program) : CType → CType → Bool
-  | .pointer a, .pointer b => compatB p a.ty b.ty
+def ptrPairCompat (t : Target) (p : Program) : CType → CType → Bool
+  | .pointer a, .pointer b => compatB t p a.ty b.ty
   | _, _ => false
 
 /-- No two of the ranges overlap: each has `lo ≤ hi`, and sorted by `lo`
@@ -191,6 +233,8 @@ structure Ctx where
   labels : Std.HashSet String := {}
   /-- The enclosing function, for messages. -/
   fnName : String := ""
+  /-- `constTable` of the program. -/
+  consts : Array Bool := #[]
 
 def Ctx.fnMsg (C : Ctx) (m : String) : String :=
   if C.fnName.isEmpty then m else s!"in function '{C.fnName}': {m}"
@@ -234,12 +278,13 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     match C.syms[s]? with
     | some (.global g) =>
-      req (decide (cat = .lvalue ∧ g.symbol = s ∧ T.erase = g.type.erase)) loc
-        (C.fnMsg s!"object '{s}': not an lvalue of its declared type (6.5.1)")
+      req (decide (cat = .lvalue ∧ g.symbol = s ∧ T.quals = g.type.quals) &&
+          compatB C.env.target C.env.prog T.ty g.type.ty) loc
+        (C.fnMsg s!"object '{s}': not an lvalue of a type compatible with its declared type (6.5.1, 6.2.7)")
     | some (.function f) =>
-      req (decide (cat = .lvalue ∧ f.symbol = s ∧
-          T.erase = (QualType.mk (.function f.type) {} none).erase)) loc
-        (C.fnMsg s!"function designator '{s}' does not have the function's type (6.5.1)")
+      req (decide (cat = .lvalue ∧ f.symbol = s ∧ T.quals = {}) &&
+          compatB C.env.target C.env.prog T.ty (.function f.type)) loc
+        (C.fnMsg s!"function designator '{s}' does not have a type compatible with the function's (6.5.1, 6.2.7)")
     | _ => failAt loc (C.fnMsg s!"reference to an unknown symbol '{s}'")
   | .mk (.intConst v) T cat loc => do
     common C T cat loc
@@ -252,7 +297,7 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     match C.syms[s]? with
     | some (.string sd) =>
-      req (decide (cat = .lvalue ∧ sd.symbol = s ∧ T.erase = (stringType sd).erase)) loc
+      req (decide (cat = .lvalue ∧ sd.symbol = s ∧ StringTypeOK sd T)) loc
         (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
     | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
   | .mk (.conv k x) T cat loc => do
@@ -292,7 +337,7 @@ def checkExpr (C : Ctx) : Expr → Check
     req (decide (cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
         T.ty = .int C.env.target.ptrdiffT ∧ ptrElemSize C.env.target C.env.prog l.ty.ty = some sz ∧
         sz > 0) &&
-      ptrPairCompat C.env.prog l.ty.ty r.ty.ty) loc
+      ptrPairCompat C.env.target C.env.prog l.ty.ty r.ty.ty) loc
       (C.fnMsg "pointer subtraction: incompatible pointers or wrong element size (6.5.6)")
     checkExpr C l
     checkExpr C r
@@ -339,34 +384,34 @@ def checkExpr (C : Ctx) : Expr → Check
     checkExpr C x
   | .mk (.assign l r) T cat loc => do
     common C T cat loc
-    req (decide (AssignOK C.env l r T cat) && !constWithinB C.env.prog (C.env.prog.composites.size + 1) l.ty)
+    req (decide (AssignOK C.env l r T cat) && !constTyB C.consts l.ty)
       loc (C.fnMsg "assignment: not a modifiable lvalue, or operand types differ (6.5.16.1)")
     checkExpr C l
     checkExpr C r
   | .mk (.compoundAssign op k l r ct toC fromC) T cat loc => do
     common C T cat loc
     req (decide (CompoundAssignOK C.env op k l r ct toC fromC T cat) &&
-        !constWithinB C.env.prog (C.env.prog.composites.size + 1) l.ty)
+        !constTyB C.consts l.ty)
       loc (C.fnMsg "compound assignment: operands, computation type or conversions wrong (6.5.16.2)")
     checkExpr C l
     checkExpr C r
   | .mk (.ptrCompoundAssign l idx sz _) T cat loc => do
     common C T cat loc
     req (decide (PtrCompoundAssignOK C.env l idx sz T cat) &&
-        !constWithinB C.env.prog (C.env.prog.composites.size + 1) l.ty)
+        !constTyB C.consts l.ty)
       loc (C.fnMsg "pointer compound assignment: operands or element size wrong (6.5.16.2)")
     checkExpr C l
     checkExpr C idx
   | .mk (.incDec _ _ l k ct) T cat loc => do
     common C T cat loc
     req (decide (IncDecOK C.env l k ct T cat) &&
-        !constWithinB C.env.prog (C.env.prog.composites.size + 1) l.ty)
+        !constTyB C.consts l.ty)
       loc (C.fnMsg "increment/decrement: not a modifiable arithmetic lvalue, or wrong arithmetic (6.5.2.4)")
     checkExpr C l
   | .mk (.ptrIncDec _ _ l sz) T cat loc => do
     common C T cat loc
     req (decide (PtrIncDecOK C.env l sz T cat) &&
-        !constWithinB C.env.prog (C.env.prog.composites.size + 1) l.ty)
+        !constTyB C.consts l.ty)
       loc (C.fnMsg "pointer increment/decrement: not a modifiable lvalue or wrong element size (6.5.2.4)")
     checkExpr C l
   | .mk (.call fn ⟨args⟩ ft) T cat loc => do
@@ -546,7 +591,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
     match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
-      checkStmt { env := Γ, syms := C0.syms, vars := buildVars Γ.vars, scope := sc, labels := ls,
+      checkStmt { env := Γ, syms := C0.syms, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
                   fnName := f.name } f.loc b.body
     | some _, none => failAt f.loc s!"function '{f.name}': duplicate label (6.8.1p3)"
     | none, _ => failAt f.loc s!"function '{f.name}': duplicate parameter name"
@@ -554,14 +599,15 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
 /-- Decide `WellTyped t p`. -/
 def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   req (decide (p.target = t.name)) none s!"the program is for target '{p.target}', not '{t.name}'"
-  req (insertFresh {} (allSymbols p)).isSome none "two entities with the same symbol"
+  reqL (insertFresh {} (allSymbols p)).isSome none fun _ =>
+    s!"two entities with the same symbol '{(firstDup {} (allSymbols p)).getD ""}'"
   forAllL (fun c => req (decide (CompositeWF t p c)) none
     s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites.toList
   forAllL (fun e => req (decide (EnumWF t e)) none
     s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums.toList
   forAllL (fun s => req (decide (StringWF t s)) none
     s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings.toList
-  let C0 : Ctx := { env := Env.global t p, syms := buildSyms p }
+  let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
   forAllL (checkGlobal C0) p.globals.toList
   forAllL (checkFunction C0) p.functions.toList
 

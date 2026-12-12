@@ -73,7 +73,10 @@ def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : Translat
     | .ok _ s => s
     | .error _ s => s
   ({ target := opts.target.name, composites := st.composites, enums := st.enums,
-     globals := st.globals, functions := st.functions, strings := st.strings },
+     globals := st.globals, strings := st.strings,
+     -- Aliases (see `State.aliases`) are not entities of their own.
+     functions := if st.aliases.isEmpty then st.functions else
+       (st.functions.zipIdx.filter fun (_, i) => !st.aliases.contains i).map (·.1) },
    st.diags)
 
 end LeanCFrontend.Elab

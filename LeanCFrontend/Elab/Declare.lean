@@ -78,6 +78,42 @@ def priorLinked (name : String) : ElabM (Option OrdBinding) := do
   | some _ => return none
   | none => return (← get).linked[name]?
 
+/-- The entity that a declaration of `name` whose symbol (its assembler
+label, or else its name) is `sym` denotes through that symbol, when no prior
+declaration is found by name. As in GCC, a declaration whose assembler name
+is that of an earlier function or object with linkage declares the same
+entity (glibc's `__REDIRECT` declares `signal` as `__sysv_signal` this way).
+A symbol that a string literal or an object without linkage owns cannot be
+reused. -/
+def priorBySymbol (name : String) (pos : SrcPos) (sym : String) : ElabM (Option OrdBinding) := do
+  let st ← get
+  let taken : ElabM OrdBinding :=
+    fail pos "decl.asm-label" s!"the assembler name '{sym}' of '{name}' is already in use"
+  let some o := st.symbols[sym]? | return none
+  let b : OrdBinding ← match o with
+    | .string => taken
+    | .global idx =>
+      if (st.globals[idx]?.map (·.linkage)) == some .none then taken else pure (.global idx)
+    | .function idx => pure (.function idx)
+  if let some b' ← lookupOrdinaryHere name then
+    if b' != b then
+      fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
+  return some b
+
+/-- Move entity `o` from symbol `old` to `new`, for a later declaration
+whose assembler label renames an earlier unlabelled one. -/
+def renameSymbol (name : String) (pos : SrcPos) (o : SymOwner) (old new : String) : ElabM Unit := do
+  if old == new then return
+  if let some o' := (← get).symbols[new]? then
+    if o' != o then
+      fail pos "decl.asm-label" s!"the assembler name '{new}' of '{name}' is already in use"
+  modify fun st => { st with symbols := (st.symbols.erase old).insert new o }
+
+/-- Record `name` as having linkage to `b`, for a declaration found
+through its symbol. -/
+def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
+  modify fun st => if st.linked.contains name then st else { st with linked := st.linked.insert name b }
+
 /-- The number of elements an initialiser gives an array of unknown size. -/
 partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
   match init with
@@ -143,7 +179,10 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     error pos "decl.block-static-function" s!"invalid storage class for function '{name}'"
   if s.storage == some .register || s.storage == some .auto then
     error pos "decl.function-storage" s!"invalid storage class for function '{name}'"
-  let prior ← priorLinked name
+  let byName ← priorLinked name
+  let prior ← match byName with
+    | some b => pure (some b)
+    | none => priorBySymbol name pos (asmLabel.getD name)
   let st ← get
   let noreturn := s.noreturn || a.noreturn
   -- With `gnu_inline`, `extern inline` gives an inline definition only and
@@ -158,7 +197,33 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     if s.storage == some .static && f.linkage == .external then
       error pos "decl.linkage-conflict" s!"static declaration of '{name}' follows non-static declaration"
     if !compatibleFun st f.type ft then
-      fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
+      if byName.isSome then
+        fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
+      -- A declaration of another name and an incompatible type whose
+      -- assembler name is the symbol of function `idx`: glibc declares
+      -- `int stat (const char *, struct stat *) __asm__ ("stat64")` next to
+      -- `int stat64 (const char *, struct stat64 *)`. GCC accepts it, and a
+      -- call through the new name runs `idx`'s code; the new name is kept
+      -- as an alias of `idx` with its own type (`functionDesignator`).
+      if isDefinition then
+        fail pos "unsupported.asm-alias-definition"
+          s!"definition of '{name}', whose assembler name '{f.symbol}' is that of '{f.name}' of an incompatible type"
+      let alias : FunctionDecl :=
+        { name, symbol := f.symbol, type := ft, linkage := f.linkage, definition := .none,
+          isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
+          attrs := symbolAttrs a, loc := pos }
+      let aidx := st.functions.size
+      modify fun st =>
+        { st with
+          functions := st.functions.push alias,
+          linked := st.linked.insert name (.function aidx),
+          aliases := st.aliases.insert aidx idx,
+          funAux := st.funAux.insert aidx (externOrNonInline, false, none) }
+      bindOrdinary name (.function aidx)
+      return aidx
+    if isDefinition && st.aliases.contains idx then
+      fail pos "unsupported.asm-alias-definition"
+        s!"definition of '{name}', whose assembler name '{f.symbol}' is that of a function of an incompatible type"
     -- A label on a later declaration renames an earlier unlabelled one, as
     -- in GCC (glibc relies on this).
     let symbol ← match asmLabel with
@@ -167,6 +232,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
           error pos "decl.asm-label" s!"conflicting assembler names for '{name}'"
         pure l
       | none => pure f.symbol
+    renameSymbol name pos (.function idx) f.symbol symbol
+    linkName name (.function idx)
+    let st ← get
     let (ext, defined, gnu) := st.funAux[idx]?.getD (false, false, none)
     if isDefinition && defined then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
@@ -202,6 +270,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       { st with
         functions := st.functions.push f,
         linked := st.linked.insert name (.function idx),
+        symbols := st.symbols.insert f.symbol (.function idx),
         funAux := st.funAux.insert idx (externOrNonInline, isDefinition, gnuDef) }
     bindOrdinary name (.function idx)
     return idx
@@ -231,7 +300,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
   if status == .definition && !(← isComplete t.ty) then
     fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos
-  let prior ← priorLinked name
+  let prior ← match ← priorLinked name with
+    | some b => pure (some b)
+    | none => priorBySymbol name pos (asmLabel.getD name)
   let st ← get
   match prior with
   | some (.global idx) =>
@@ -254,6 +325,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
           error pos "decl.asm-label" s!"conflicting assembler names for '{name}'"
         pure l
       | none => pure g.symbol
+    renameSymbol name pos (.global idx) g.symbol symbol
+    linkName name (.global idx)
+    let st ← get
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
@@ -281,7 +355,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     modify fun st =>
       { st with
         globals := st.globals.push g,
-        linked := st.linked.insert name (.global idx) }
+        linked := st.linked.insert name (.global idx),
+        symbols := st.symbols.insert g.symbol (.global idx) }
     bindOrdinary name (.global idx)
     return idx
 
