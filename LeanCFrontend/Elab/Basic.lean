@@ -80,6 +80,8 @@ structure FnCtx where
   labels : Std.HashMap String SrcPos := {}
   /-- `goto` targets, checked at the end of the body. -/
   gotos : Array (String × SrcPos) := #[]
+  /-- The positions of the `case` and `default` labels, in order. -/
+  caseLabels : Array SrcPos := #[]
   /-- For each enclosing block, innermost last, the objects whose lifetime
   it bounds. -/
   blocks : Array (Array String) := #[]

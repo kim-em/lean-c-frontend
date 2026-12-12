@@ -33,6 +33,17 @@ def initPos : Initializer → SrcPos
   | .expr e => exprPos e
   | .list l _ => l.pos
 
+/-- The jumps of a function body, for the jump-past-initialisation
+warning. Positions are paths of (block number, item index) pairs. -/
+structure Jumps where
+  nextBlock : Nat := 0
+  inits : Std.HashMap Nat (List (Nat × String)) := {}
+  labels : Std.HashMap String (List (Nat × Nat)) := {}
+  gotos : Array (String × List (Nat × Nat)) := #[]
+  switchStack : Array (List (Nat × Nat)) := #[]
+  cases : Array (List (Nat × Nat) × List (Nat × Nat)) := #[]
+  deriving Inhabited
+
 def designatorPos : Designator → SrcPos
   | .field l _ | .index l _ | .range l _ _ => l.pos
 
@@ -917,6 +928,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .case l e s =>
     let v ← constInt (hooks ()) e "case label"
     let v ← addCase l.pos v v
+    modifyFn fun c => { c with caseLabels := c.caseLabels.push l.pos }
     return .case v v (← elabStmt s)
   | .caseRange l lo hi s =>
     if !(← isGnu) then error l.pos "stmt.case-range" "case ranges are a GNU extension"
@@ -926,6 +938,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       warn l.pos "stmt.empty-range" "empty range specified"
       return .null
     let a' ← addCase l.pos a b
+    modifyFn fun c => { c with caseLabels := c.caseLabels.push l.pos }
     return .case a' (← wrapCase b) (← elabStmt s)
   | .default l s =>
     match c.switches.back? with
@@ -935,6 +948,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
         error l.pos "stmt.duplicate-default" "multiple default labels in one switch"
       let upd (sw : SwitchCtx) : SwitchCtx := { sw with hasDefault := true }
       modifyFn fun c => { c with switches := c.switches.modify (c.switches.size - 1) upd }
+    modifyFn fun c => { c with caseLabels := c.caseLabels.push l.pos }
     return .default (← elabStmt s)
   | .compound _ items =>
     withScope .block do
@@ -1150,7 +1164,89 @@ partial def functionBody (name : String) (ft : FunType) (d : Declared) (f : Synt
 /-- Warn about each `goto` or `case` label that jumps into the scope of an
 automatic object past its initialisation (C11 6.8.6.1 allows this; the
 object's value is then indeterminate). -/
-partial def warnJumpsPastInit (_pos : SrcPos) (_body : Ast.Stmt) : ElabM Unit := pure ()
+partial def warnJumpsPastInit (_pos : SrcPos) (body : Ast.Stmt) : ElabM Unit := do
+  let some c ← getFn | return
+  let j := collectJumps body
+  let names : Std.HashMap String String :=
+    c.locals.foldl (fun m v => m.insert v.name (if v.source.isEmpty then v.name else v.source)) {}
+  -- `goto`s, in source order, against their labels.
+  for h : k in [0:j.gotos.size] do
+    let (lbl, from_) := j.gotos[k]
+    let some to := j.labels[lbl]? | continue
+    let pos := (c.gotos[k]?.map (·.2)).getD _pos
+    for x in skippedInits j from_ to do
+      warn pos "stmt.jump-past-init" s!"jump to label '{lbl}' skips the initialization of '{names.getD x x}'"
+  -- `case` and `default` labels, against their `switch`.
+  for h : k in [0:j.cases.size] do
+    let (from_, to) := j.cases[k]
+    let pos := c.caseLabels[k]?.getD _pos
+    for x in skippedInits j from_ to do
+      warn pos "stmt.jump-past-init" s!"switch jumps into the scope of '{names.getD x x}', skipping its initialization"
+
+-- The jump-past-initialisation analysis: positions are paths of (block,
+-- index) pairs from the function body.
+
+partial def collectJumps (body : Ast.Stmt) : Jumps :=
+  (go body [] {}).2
+where
+  go (st : Ast.Stmt) (path : List (Nat × Nat)) (j : Jumps) : Unit × Jumps :=
+    match st with
+    | .block _ items =>
+      let b := j.nextBlock
+      let j := { j with nextBlock := b + 1 }
+      let inits := (List.range items.size).filterMap fun i => match items[i]! with
+        | .init x _ => some (i, x)
+        | _ => none
+      let j := { j with inits := j.inits.insert b inits }
+      let j := Id.run do
+        let mut j := j
+        for h : i in [0:items.size] do
+          j := (go items[i] (path ++ [(b, i)]) j).2
+        return j
+      ((), j)
+    | .label n s => go s path { j with labels := j.labels.insert n path }
+    | .goto n => ((), { j with gotos := j.gotos.push (n, path) })
+    | .switch _ s =>
+      let j := { j with switchStack := j.switchStack.push path }
+      let (_, j) := go s path j
+      ((), { j with switchStack := j.switchStack.pop })
+    | .case _ _ s | .default s =>
+      let j := match j.switchStack.back? with
+        | some sw => { j with cases := j.cases.push (sw, path) }
+        | none => j
+      go s path j
+    | .ite _ t e => let (_, j) := go t path j; go e path j
+    | .while _ s | .doWhile s _ | .for _ _ s => go s path j
+    | _ => ((), j)
+
+/-- The automatic objects whose initialisation a jump from `src` to `dst`
+skips while entering their scope. -/
+partial def skippedInits (j : Jumps) (src dst : List (Nat × Nat)) : Array String := Id.run do
+  let mut out := #[]
+  let mut s := src
+  let mut d := dst
+  -- Common prefix: the same block and the same item.
+  while true do
+    match s, d with
+    | a :: s', b :: d' => if a == b then s := s'; d := d' else break
+    | _, _ => break
+  match s, d with
+  | (bs, is) :: _, (bd, id) :: rest =>
+    if bs == bd && is < id then
+      for (i, x) in j.inits.getD bd [] do
+        if is < i && i < id then out := out.push x
+    for (b, i) in rest do
+      for (k, x) in j.inits.getD b [] do
+        if k < i then out := out.push x
+  | [], (bd, id) :: rest =>
+    -- The source is the enclosing statement itself (a `switch`).
+    for (k, x) in j.inits.getD bd [] do
+      if k < id then out := out.push x
+    for (b, i) in rest do
+      for (k, x) in j.inits.getD b [] do
+        if k < i then out := out.push x
+  | _, _ => pure ()
+  return out
 
 /-- `#pragma` inside or outside functions. -/
 partial def pragma (l : Syntax.Loc) (text : String) : ElabM Unit := do

@@ -53,6 +53,14 @@ printf 'struct S { char c; int i; };\n' > layout.c
 expect layout 0 "" "member struct S i offset 4" -- --emit=layout layout.c
 printf 'int x[sizeof(int) == 8 ? 1 : -1];\n' > bad.c
 expect elab-error 1 "[decl.array-size-negative]" - -- bad.c
+
+# Jumps past an initialisation are warnings (PLAN.md, Diagnostics), exactly
+# for the forward jumps into the object's scope.
+cp "$ROOT/tests/cli/jumps.c" jumps.c
+expect jump-goto 0 "jumps.c:4:3: warning: jump to label 'L' skips the initialization of 'a' [stmt.jump-past-init]" - -- jumps.c
+expect jump-block 0 "jumps.c:13:3: warning: jump to label 'M' skips the initialization of 'c'" - -- jumps.c
+expect jump-switch 0 "jumps.c:9:3: warning: switch jumps into the scope of 'b'" - -- jumps.c
+[ "$(grep -c 'stmt.jump-past-init' err.txt)" = 3 ] || { fail=1; echo "FAIL jump-count: expected exactly 3 warnings"; cat err.txt; }
 expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
 expect decl-roundtrip 0 "" "round trip ok: 1 external" -- --emit=parse-roundtrip decl.c
 expect no-input 1 "expected exactly one input file" - --
