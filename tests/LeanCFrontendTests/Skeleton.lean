@@ -44,7 +44,12 @@ def targetTests : List TestCase :=
    check "lock-free 8" (t.isLockFree 8),
    check "not lock-free 16" (!t.isLockFree 16),
    checkEq "by name" ((Target.byName? "x86_64-linux").map (·.name)) (some "x86_64-linux"),
-   checkEq "rank long vs llong" (decide (IntKind.long.rank < IntKind.llong.rank)) true]
+   checkEq "rank long vs llong" (decide (IntKind.long.rank < IntKind.llong.rank)) true,
+   check "same facts as itself" (t.sameFacts t),
+   check "a field changed" (!t.sameFacts { t with charSigned := false }),
+   check "a function-valued field changed"
+     (!t.sameFacts { t with intN := fun n => if n == 8 then .char else t.intN n }),
+   check "a renamed copy" (!t.sameFacts { t with name := "other" })]
 
 def macroTests : List TestCase :=
   (Dialect.all.map fun d =>
@@ -157,6 +162,15 @@ def cppTests : List TestCase :=
      (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.map fun (n, b) =>
        if n == "__LDBL_MANT_DIG__" then (n, "113") else (n, b) } t |>.isOk) false,
    check "long double format is an ABI macro" (nativeOk.contains ("__LDBL_MANT_DIG__", "64")),
+   checkEq "checked environment accepts its own target and dialect"
+     ((ExternalCpp.checkTarget env t).toOption.map (·.mismatch? {} |>.isNone)) (some true),
+   checkEq "checked environment rejects another dialect"
+     ((ExternalCpp.checkTarget env t).toOption.map
+       (·.mismatch? { dialect := ⟨.c11, false⟩ } |>.map (·.id))) (some (some "cpp.dialect")),
+   checkEq "checked environment rejects another target record of the same name"
+     ((ExternalCpp.checkTarget env t).toOption.map
+       (·.mismatch? { target := { t with charSigned := false } } |>.map (·.id)))
+     (some (some "cpp.target")),
    checkEq "target without native macros rejected"
      (ExternalCpp.checkTarget { env with nativeMacros := #[] } t |>.isOk) false,
    checkEq "search path split" (ExternalCpp.splitSearchPath "/a::/b:") #["/a", ".", "/b", "."],
@@ -276,6 +290,29 @@ def cppTests : List TestCase :=
      (some ("cpp.error", some ⟨"warning: generated.c", 20, 2⟩, "#error x")),
    checkEq "file name starting with 'note'" (diag "note: n.c:3:1: warning: w")
      (some ("cpp.warning", some ⟨"note: n.c", 3, 1⟩, "w")),
+   checkEq "located in a known file whose name looks like a driver prefix"
+     ((ExternalCpp.parseHostDiagnostic "cc: error: generated.c:20:2: warning: #warning x [-Wcpp]"
+         "cc" #["a.c", "cc: error: generated.c"]).map
+       fun d => (d.id, d.range.map (·.start), d.message))
+     (some ("cpp.warning", some ⟨"cc: error: generated.c", 20, 2⟩, "#warning x [-Wcpp]")),
+   checkEq "driver prefix when the file is not known"
+     ((ExternalCpp.parseHostDiagnostic "cc: error: generated.c:20:2: warning: #warning x"
+         "cc" #["a.c"]).map fun d => (d.id, d.range.map (·.start)))
+     (some ("cpp.error", none)),
+   checkEq "driver warning with known files"
+     ((ExternalCpp.parseHostDiagnostic "cc1: warning: not-a-dir:3: error: huh: not a directory"
+         "cc" #["a.c", "<built-in>", "<command-line>"]).map fun d => (d.id, d.range.map (·.start)))
+     (some ("cpp.warning", none)),
+   checkEq "line marker file" (ExternalCpp.lineMarkerFile? "# 20 \"cc: error: generated.c\"")
+     (some "cc: error: generated.c"),
+   checkEq "line marker file with flags and escapes"
+     (ExternalCpp.lineMarkerFile? "# 5 \"q\\\"x\\\\y\\tz.c\" 1 3") (some "q\"x\\y\tz.c"),
+   checkEq "line marker file with octal escapes"
+     (ExternalCpp.lineMarkerFile? "# 1 \"\\344\\270\\255.c\"") (some "中.c"),
+   checkEq "not a line marker" (ExternalCpp.lineMarkerFile? " # 1 \"a.c\"") none,
+   checkEq "line marker files"
+     (ExternalCpp.lineMarkerFiles "# 1 \"a.c\"\nint x;\n# 1 \"<built-in>\"\n# 3 \"a.c\" 2\n")
+     #["a.c", "<built-in>"],
    checkEq "redefinition pair filtered"
      (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
        ["<command-line>: warning: \"__STDC_VERSION__\" redefined",
@@ -373,8 +410,33 @@ def libraryAbiCheck : TestCase :=
       finally
         try IO.FS.removeDirAll dir catch _ => pure () }
 
+/-- `ExternalCpp.run` preprocesses only for the options that the checked
+environment was probed and checked for: an environment probed for gnu17
+does not preprocess for c11 (whose `-std=` flag and macros differ), and one
+checked for `Target.x86_64_linux` does not preprocess for a modified copy
+of it with the same name. -/
+def libraryMismatch : TestCase :=
+  { name := "run rejects options of another dialect or target record", run := do
+      let dir := System.FilePath.mk "/tmp" / s!"lcf-mismatch-test-{← Headers.uniqueSuffix}"
+      try
+        IO.FS.createDirAll dir
+        let file := (dir / "t.c").toString
+        IO.FS.writeFile file "\n"
+        let .ok env ← ExternalCpp.probe {} | return some "probe failed"
+        let .ok checked := ExternalCpp.checkTarget env t | return some "checkTarget failed"
+        let ids (r : ExternalCpp.Result) := (r.ok, r.diagnostics.map (·.id))
+        let same ← ExternalCpp.run checked {} file
+        let dialect ← ExternalCpp.run checked { dialect := ⟨.c11, false⟩ } file
+        let target ← ExternalCpp.run checked { target := { t with charSigned := false } } file
+        if ids same != (true, #[]) then return some s!"same options: {ids same}"
+        if ids dialect != (false, #["cpp.dialect"]) then return some s!"c11: {ids dialect}"
+        if ids target != (false, #["cpp.target"]) then return some s!"target: {ids target}"
+        return none
+      finally
+        try IO.FS.removeDirAll dir catch _ => pure () }
+
 def headerTests : List TestCase :=
-  [concurrentMaterialise, libraryAbiCheck,
+  [concurrentMaterialise, libraryAbiCheck, libraryMismatch,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix
        let b ← Headers.uniqueSuffix

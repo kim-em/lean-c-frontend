@@ -2,8 +2,10 @@
 # The pinned preprocessing environment of CI (PLAN.md, Preprocessing: "Pin
 # and record the preprocessing environment").
 #
-# CI runs on ubuntu-latest, whose compiler and headers change when GitHub
-# moves that label or updates its image. This check makes such a change fail
+# CI runs on ubuntu-latest, in a container of an Ubuntu image pinned by
+# digest, with the compiler and header packages installed at the versions
+# below from the Ubuntu snapshot archive (scripts/ci-toolchain.sh). That
+# selects the environment; this check makes any departure from it fail
 # loudly: the probed environment (compiler, its full version line, family,
 # major version, triple, sysroot, builtin header directory and system include
 # directories, from --print-cpp-env) and the exact versions of the packages
@@ -16,14 +18,25 @@
 # deliberate change of runner or packages, update that file (and
 # docs/PREPROCESSING.md) in the same commit.
 #
-# It runs only when CI=true (as GitHub Actions sets it); elsewhere the host
-# environment is the developer's own.
+# The environment check runs only when CI=true (as GitHub Actions sets it);
+# elsewhere the host environment is the developer's own. Everywhere, the
+# CI and nightly workflows must run in the same container image, pinned by
+# digest.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 EXPECTED="$ROOT/tests/ci/cpp-env.expected"
+images=$(for w in ci nightly; do
+  sed -n 's/^ *image: *//p' "$ROOT/.github/workflows/$w.yml" | sed 's/ *$//' | sed "s/^/$w /"
+done)
+if [ "$(printf '%s\n' "$images" | awk '{ print $2 }' | sort -u | grep -c '@sha256:[0-9a-f]\{64\}$')" != 1 ] ||
+    [ "$(printf '%s\n' "$images" | awk '{ print $2 }' | sort -u | wc -l)" != 1 ] ||
+    [ "$(printf '%s\n' "$images" | wc -l)" != 2 ]; then
+  echo "FAIL: ci.yml and nightly.yml must each run in one container image, the same one, pinned by digest:"
+  printf '%s\n' "$images" | sed 's/^/  /'; exit 1
+fi
 if [ "${CI:-}" != true ]; then
-  echo "skipped: CI is not 'true' (this check pins the CI runner's environment)"
+  echo "ok: one pinned image; environment check skipped: CI is not 'true' (it pins the CI environment)"
   exit 0
 fi
 if ! env_out=$("$BIN" --print-cpp-env); then

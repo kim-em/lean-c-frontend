@@ -238,6 +238,17 @@ if [ -n "$CLANG" ]; then
   expect clang-severity-file-name 1 "warning: generated.c:20:2: error: x [cpp.error]" - -- --cc="$CLANG" sevname.c
 fi
 
+# A presumed file name that looks like a driver prefix keeps the location
+# and the severity of a diagnostic in it: GCC succeeds with a warning here.
+printf '#line 20 "cc: error: generated.c"\n#warning x\n' > drvname.c
+expect driver-like-file-name 0 "cc: error: generated.c:20:2: warning: #warning x" - -- drvname.c
+grep -qF "[cpp.warning]" err.txt && ! grep -qF "[cpp.error]" err.txt ||
+  { fail=1; echo "FAIL driver-like-file-name: not a located warning"; cat err.txt; }
+if [ -n "$CLANG" ]; then
+  expect clang-driver-like-file-name 0 "cc: error: generated.c:20:2: warning: x" - -- --cc="$CLANG" drvname.c
+  grep -qF "[cpp.error]" err.txt && { fail=1; echo "FAIL clang-driver-like-file-name: an error"; cat err.txt; }
+fi
+
 # A CPATH entry `-` is the directory named `-` (not GCC's obsolete -I-,
 # which would also stop "..." includes from searching the file's directory).
 mkdir -- -  sub && printf '#define FROM_DASH 1\n' > -/dash.h && printf '#define FROM_SUB 1\n' > sub/q.h

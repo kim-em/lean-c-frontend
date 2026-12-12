@@ -16,7 +16,9 @@
 #  - through the frontend: `lean-cfront -E` preprocesses the probe, and the
 #    host compiler compiles the expansions alone (no headers), which must
 #    not contain any reserved identifier (a macro the frontend left
-#    undefined, which the host compiler would expand itself).
+#    undefined, which the host compiler would expand itself), except
+#    _Generic, _Bool and the builtins that the frontend accepts (below; the
+#    host compiler would accept any of its own builtins).
 # The two outputs must be equal, except for the deliberate differences
 # below. A macro that the frontend leaves expanding to an undefined name
 # (as Clang's <limits.h> did with __LLONG_WIDTH__) is reported; one that it
@@ -61,9 +63,11 @@ done
 # the outputs (FRONTEND `-` for a macro the frontend does not define):
 #  - BITINT_MAXWIDTH: _BitInt is not in the frontend's C23 subset
 #    (PLAN.md, Accepted language), so it does not define
-#    __BITINT_MAXWIDTH__. GCC's <limits.h> then does not define
-#    BITINT_MAXWIDTH; Clang's defines it as __BITINT_MAXWIDTH__, and that
-#    expansion is dropped from the frontend's side;
+#    __BITINT_MAXWIDTH__, and BITINT_MAXWIDTH must be absent through the
+#    frontend (FRONTEND `-`). GCC's <limits.h> then does not define it;
+#    Clang's defines it as __BITINT_MAXWIDTH__ in C23 regardless, and the
+#    frontend's own <limits.h> removes that dangling definition (a
+#    definition left behind fails the undefined-name check below);
 #  - BOOL_WIDTH with Clang 15: its __BOOL_WIDTH__ is 8, but the width of
 #    bool is 1 (C23 5.2.5.3.2: BOOL_WIDTH is 1), which is the frontend's;
 #  - FLT_IS_IEC_60559, DBL_IS_IEC_60559 and LDBL_IS_IEC_60559 with GCC 11
@@ -104,8 +108,7 @@ probe() {
 frontend_program() {
   cat "$WORK/prelude.h"
   grep -v '^# [0-9]' "$1" | tr '\n' ' ' |
-    sed -e 's/.*lcf_begin//' -e 's/lcf_end.*//' -e 's/;/;\n/g' |
-    grep -vE '"BITINT_MAXWIDTH", *\( *__BITINT_MAXWIDTH__ *\)'
+    sed -e 's/.*lcf_begin//' -e 's/lcf_end.*//' -e 's/;/;\n/g'
   echo
 }
 
@@ -120,6 +123,21 @@ compare() {
     fi
   done | { if read -r l; then echo "$l"; cat; exit 1; fi; }
 }
+
+# The builtins that the frontend accepts, which the expansions may use: those
+# of PLAN.md (Accepted language), and the float and double constants that
+# the standard headers' macros expand to (docs/PREPROCESSING.md, Builtins
+# in header macros: GCC's <float.h> defines INFINITY in C23 as
+# (__builtin_inff ())). Any other builtin, like any other reserved name, is
+# reported: the host compiler would accept it, but the frontend would not
+# (Clang's <float.h> defines FLT_ROUNDS as (__builtin_flt_rounds()), which
+# the frontend's own <float.h> replaces).
+for b in va_list va_start va_arg va_end va_copy offsetof expect unreachable trap constant_p \
+    bswap16 bswap32 bswap64 clz clzl clzll ctz ctzl ctzll popcount popcountl popcountll \
+    fabs sqrt memcpy add_overflow sub_overflow mul_overflow \
+    inf inff huge_val huge_valf nan nanf; do
+  echo "__builtin_$b"
+done > "$WORK/builtins.txt"
 
 fail=0
 selfchecked=0
@@ -147,7 +165,8 @@ for cc in $CCS; do
       # No reserved identifier may remain in the expansions: the host
       # compiler would expand its own macro of that name.
       left=$(grep -v '^#' "$WORK/f.c" | sed 's/"[^"]*"//g' | grep -oE '\b_[A-Z_][A-Za-z0-9_]*' |
-        grep -vxE '_Generic|_Bool|__builtin_[a-z_]+' | sort -u | tr '\n' ' ' || true)
+        grep -vxE '_Generic|_Bool' | grep -vxF -f "$WORK/builtins.txt" | sort -u | tr '\n' ' ' ||
+        true)
       if [ -n "$left" ]; then
         echo "FAIL [$tag] the frontend's expansions leave undefined names: $left"; fail=1; continue
       fi

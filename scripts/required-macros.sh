@@ -35,7 +35,10 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 #  __FLT16_* __FLT32_* __FLT64_* __FLT128_* __FLT32X_* __FLT64X_* __BFLT16_*
 #  __SIZEOF_FLOAT80__ __SIZEOF_FLOAT128__ __HAVE_SPECULATION_SAFE_VALUE
 #                           no _FloatN types (docs/PREPROCESSING.md)
-#  __DEC* __DEC_EVAL_METHOD__  no decimal floating point
+#  __DEC32_* __DEC64_* __DEC128_* __DEC64X_* __DEC_EVAL_METHOD__
+#  __DECIMAL_BID_FORMAT__   no decimal floating point (but __DECIMAL_DIG__,
+#                           for DECIMAL_DIG of <float.h>, is a binary
+#                           floating-point macro and is not omitted)
 #  __OPTIMIZE__ __OPTIMIZE_SIZE__ __PIC__ __pic__ __PIE__ __pie__
 #                           code generation options, which glibc uses only to
 #                           select inline variants; the frontend has none
@@ -57,13 +60,14 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 #  _STDC_PREDEF_H           the include guard of glibc's <stdc-predef.h>, which
 #                           the host pre-includes and the frontend does not
 #                           (its macros are predefined instead)
-OMIT='^(_STDC_PREDEF_H|__SIZEOF_INT128__|__BITINT_MAXWIDTH__|__B?FLT(16|32|64|128|32X|64X|128X)_.*|__SIZEOF_FLOAT(80|128)__|__HAVE_SPECULATION_SAFE_VALUE|__DEC.*|__OPTIMIZE(_SIZE)?__|__(PIC|pic|PIE|pie)__|__GCC_ASM_FLAG_OUTPUTS__|__SEG_[FG]S|__SSP(_STRONG|_ALL|_EXPLICIT)?__|__CET__|__SHSTK__|__GCC_HAVE_DWARF2_CFI_ASM|__GCC_(CON|DE)STRUCTIVE_SIZE|__code_model_.*|__k8(__)?|__tune_.*|__clang.*|__llvm__|__apple_build_version__|__STDC_EMBED_.*|__GNUC_(WIDE_)?EXECUTION_CHARSET_NAME|__GCC_ATOMIC_.*|__GCC_HAVE_SYNC_COMPARE_AND_SWAP_.*|__CLANG_ATOMIC_.*)$'
+OMIT='^(_STDC_PREDEF_H|__SIZEOF_INT128__|__BITINT_MAXWIDTH__|__B?FLT(16|32|64|128|32X|64X|128X)_.*|__SIZEOF_FLOAT(80|128)__|__HAVE_SPECULATION_SAFE_VALUE|__DEC(32|64|128|64X)_.*|__DEC_EVAL_METHOD__|__DECIMAL_BID_FORMAT__|__OPTIMIZE(_SIZE)?__|__(PIC|pic|PIE|pie)__|__GCC_ASM_FLAG_OUTPUTS__|__SEG_[FG]S|__SSP(_STRONG|_ALL|_EXPLICIT)?__|__CET__|__SHSTK__|__GCC_HAVE_DWARF2_CFI_ASM|__GCC_(CON|DE)STRUCTIVE_SIZE|__code_model_.*|__k8(__)?|__tune_.*|__clang.*|__llvm__|__apple_build_version__|__STDC_EMBED_.*|__GNUC_(WIDE_)?EXECUTION_CHARSET_NAME|__GCC_ATOMIC_.*|__GCC_HAVE_SYNC_COMPARE_AND_SWAP_.*|__CLANG_ATOMIC_.*)$'
 
+# Every standard header (C11 and the C23 additions), in every dialect: the
+# availability check below decides which ones a host provides.
 HEADERS="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
 limits.h locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h
 stdbool.h stddef.h stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h
-threads.h time.h uchar.h wchar.h wctype.h"
-HEADERS_C23="stdbit.h stdckdint.h"
+threads.h time.h uchar.h wchar.h wctype.h stdbit.h stdckdint.h"
 
 scan() {
   local cc=$1 work
@@ -77,7 +81,7 @@ scan() {
     case $std in
       *23) "$cc" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
     esac
-    hs=$HEADERS; case $std in *23) hs="$hs $HEADERS_C23";; esac
+    hs=$HEADERS
     : > "$work/inc.c"
     for h in $hs; do
       # The headers that the host itself provides, and that the frontend

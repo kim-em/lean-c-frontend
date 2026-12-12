@@ -4,7 +4,10 @@
 # float, double, long double and int arguments for its generic parameters,
 # the call selects the function with suffix l if any of those arguments is
 # long double, otherwise the one without suffix if any is double or an
-# integer, and otherwise the one with suffix f.
+# integer, and otherwise the one with suffix f. Each macro is also called
+# with double arguments that come from a macro whose expansion contains a
+# comma outside parentheses (a compound literal), which must still be one
+# argument.
 #
 # A test program defines every function itself, each recording which one
 # was called. In every dialect it must preprocess through `lean-cfront -E`
@@ -38,6 +41,8 @@ scalbln:sb tgamma:u trunc:u"
   printf 'static char tag;\nstatic int failures;\nstatic volatile long double sink;\n'
   printf 'static float af = 1; static double ad = 1; static long double al = 1; static int ai = 1;\n'
   printf 'static int e;\n'
+  # An argument whose expansion has a comma outside parentheses.
+  printf 'struct lcf_pair { double a, b; };\n#define LCF_PAIR_A (struct lcf_pair){1, 2}.a\n'
   printf 'static void check(char want, const char *what) {\n'
   printf '  if (tag != want) { failures++; __builtin_printf("FAIL %%s called the %%c variant, not %%c\\n", what, tag ? tag : 0x3f, want); }\n'
   printf '  tag = 0;\n}\n'
@@ -58,18 +63,21 @@ scalbln:sb tgamma:u trunc:u"
     done
   done
   printf 'int main(void) {\n'
-  arg() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; esac; }
+  arg() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; c) echo LCF_PAIR_A;; esac; }
   for entry in $MACROS; do
     m=${entry%%:*}; k=${entry#*:}
     case $k in b|rq) g=2;; t) g=3;; *) g=1;; esac
     combos="f d l i"
     [ $g -ge 2 ] && combos=$(for a in f d l i; do for b in f d l i; do echo "$a$b"; done; done)
     [ $g -ge 3 ] && combos=$(for a in f d l i; do for b in f d l i; do for c in f d l i; do echo "$a$b$c"; done; done; done)
+    # Every generic argument a double from a macro whose expansion has a
+    # comma outside parentheses: still one argument of each helper.
+    combos="$combos $(printf "%${g}s" | tr ' ' c)"
     for c in $combos; do
       args=""; want=f
       for ((j = 0; j < ${#c}; j++)); do
         t=${c:j:1}; args="$args${args:+, }$(arg "$t")"
-        case $t in l) want=l;; d|i) [ $want = l ] || want=d;; esac
+        case $t in l) want=l;; d|i|c) [ $want = l ] || want=d;; esac
       done
       case $k in fr|rq) args="$args, &e";; ld) args="$args, 1";; sb) args="$args, 1L";;
         nt) args="$args, 1.0L";; esac
@@ -105,6 +113,45 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   fi
   echo "ok [$std] $(grep -c 'check(' "$WORK/t.c") type-generic calls select the C11 7.25p3 function"
 done
+
+# No long double value in the expansion of a call without long double
+# arguments (the frontend rejects long double values, PLAN.md, Accepted
+# language): every macro, with float, double and int arguments for its
+# generic parameters, must expand to text without a floating constant with
+# suffix L (an unselected association of a generic selection, or its
+# controlling expression, is still checked by the frontend).
+{
+  printf '#include <tgmath.h>\n'
+  printf 'float af; double ad; int ai, e; long n;\n'
+  printf 'void f(void) {\n'
+  for entry in $MACROS; do
+    m=${entry%%:*}; k=${entry#*:}
+    case $k in b) g=2;; rq) g=2;; t) g=3;; *) g=1;; esac
+    for t in af ad ai; do
+      args=$t; for ((j = 1; j < g; j++)); do args="$args, $t"; done
+      case $k in fr|rq) args="$args, &e";; ld) args="$args, 1";; sb) args="$args, n";;
+        nt) args="$args, $t";; esac
+      printf '  (void)%s(%s);\n' "$m" "$args"
+    done
+  done
+  printf '}\n'
+} > "$WORK/nold.c"
+if ! "$BIN" --cc="$CC" -E "$WORK/nold.c" > "$WORK/nold.i" 2> "$WORK/err.txt" || [ -s "$WORK/err.txt" ]; then
+  echo "FAIL calls without long double: preprocessing failed"; head -3 "$WORK/err.txt"; fail=1
+else
+  # The text after the last line marker of nold.c, which follows <tgmath.h>.
+  awk '/^# [0-9]+ "/ { here = (index($0, "nold.c\"") > 0); next } here' "$WORK/nold.i" \
+    > "$WORK/nold.txt"
+  ld=$(grep -oE '(\b[0-9]+\.[0-9]*|\.[0-9]+|\b[0-9]+)([eE][-+]?[0-9]+)?[lL]\b' "$WORK/nold.txt" |
+    grep -E '[.eE]' | sort -u | tr '\n' ' ' || true)
+  if ! grep -q 'void f(void)' "$WORK/nold.txt"; then
+    echo "FAIL calls without long double: the calls are not in the output"; fail=1
+  elif [ -n "$ld" ]; then
+    echo "FAIL calls without long double expand to long double constants: $ld"; fail=1
+  else
+    echo "ok $(grep -c '(void)' "$WORK/nold.c") calls without long double arguments have no long double constant"
+  fi
+fi
 
 # The size of nested calls. Each generic argument appears twice in the
 # expansion, so nesting a call in one argument at most doubles the text at

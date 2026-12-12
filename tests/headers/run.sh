@@ -5,7 +5,10 @@
 #  1. an empty translation unit elaborates without diagnostics;
 #  2. the headers available on this host are determined with a reference
 #     probe that runs the host compiler ($CC, default cc) directly, in its
-#     default configuration, on `#include <h>` for each header;
+#     default configuration, on `#include <h>` for each header of the whole
+#     list (the C11 headers and the C23 additions, in every dialect: a host
+#     may provide a C23 header in earlier dialects too, and this probe
+#     decides);
 #  3. the frontend's `__has_include` must find exactly the available set;
 #  4. a translation unit that includes every available header preprocesses
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
@@ -17,12 +20,12 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# The C11 headers (C11 7.1.2), plus the C23 additions.
-HEADERS_C11="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
+# The C11 headers (C11 7.1.2), plus the C23 additions, all probed in every
+# dialect.
+HEADERS="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
 limits.h locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h
 stdbool.h stddef.h stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h
-threads.h time.h uchar.h wchar.h wctype.h"
-HEADERS_C23="stdbit.h stdckdint.h"
+threads.h time.h uchar.h wchar.h wctype.h stdbit.h stdckdint.h"
 
 # No header is excluded. <tgmath.h> is the frontend's own (glibc's cannot be
 # preprocessed for this frontend; see docs/PREPROCESSING.md), and
@@ -39,8 +42,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] empty translation unit:"; cat "$WORK/err.txt"; fail=1
   fi
-  hs="$HEADERS_C11"
-  case $std in *23) hs="$hs $HEADERS_C23";; esac
+  hs="$HEADERS"
   hoststd=$std
   case $std in
     *23) "$CC" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
