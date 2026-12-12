@@ -19,12 +19,13 @@
 
 ## Waiting on
 
-- `kim-em/lean-x86-float`: a Lake package with literal conversion and the C
-  view (its milestones 6 and 7), needed by milestone 4. Not yet requested:
-  the repository has no package yet. A temporary stand-in module is
+- `kim-em/lean-x86-float`: literal conversion with its correctness
+  theorems, and the C view (its milestones 6 and 7), needed by milestone 4
+  (request: kim-em/lean-x86-float#3). A temporary stand-in module is
   allowed until it is ready.
 - `kim-em/lean-verified-c-compiler`: the compiler core's skeleton (its
-  milestone 1), needed for the milestone-2 integration gate.
+  milestone 1), needed for the milestone-2 integration gate (request:
+  kim-em/lean-verified-c-compiler#4).
 
 ## Notes for consumers
 
