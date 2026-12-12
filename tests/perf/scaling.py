@@ -144,10 +144,10 @@ def parse_phases(stderr):
     return phases
 
 
-def run_best(cmd):
-    """Run `cmd` RUNS times; return the minimum time of each phase."""
+def run_best(cmd, runs=RUNS):
+    """Run `cmd` `runs` times; return the minimum time of each phase."""
     best = {}
-    for _ in range(RUNS):
+    for _ in range(runs):
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"command failed ({r.returncode}): {' '.join(cmd)}\n{r.stderr[:2000]}")
@@ -156,24 +156,42 @@ def run_best(cmd):
     return best
 
 
-def calibrate(exe):
-    return run_best([exe, f"--calibrate={CALIBRATION_N}"])["calibrate"]
+def calibrate(exe, runs=RUNS):
+    return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs)["calibrate"]
 
 
-def measure(exe, tmp):
-    """Return {shape: [(size, {phase: ms})]} and the calibration time."""
-    cal = calibrate(exe)
-    results = {}
+def measure_largest(exe, path, runs=RUNS):
+    """The phase times of `path` and the calibration time, measured
+    alternately so that a change in the machine's load affects both."""
+    best, cal = {}, None
+    for _ in range(runs):
+        c = calibrate(exe, runs=1)
+        cal = c if cal is None else min(cal, c)
+        for k, v in run_best([exe, "--time-phases", "-o", os.devnull, path], runs=1).items():
+            best[k] = min(v, best.get(k, v))
+    return best, cal
+
+
+def measure(exe, tmp, only=None):
+    """Return {shape: [(size, {phase: ms})]} and {shape: calibration ms}.
+    The largest size of each shape is measured alternately with the
+    calibration workload (see `measure_largest`)."""
+    results, cals = {}, {}
     for name, gen, sizes in SHAPES:
+        if only is not None and name not in only:
+            continue
         rows = []
-        for n in sizes:
+        for i, n in enumerate(sizes):
             path = os.path.join(tmp, f"{name}-{n}.c")
             with open(path, "w") as f:
                 f.write(gen(n))
-            rows.append((n, run_best([exe, "--time-phases", "-o", os.devnull, path])))
+            if i + 1 < len(sizes):
+                rows.append((n, run_best([exe, "--time-phases", "-o", os.devnull, path])))
+            else:
+                phases, cals[name] = measure_largest(exe, path)
+                rows.append((n, phases))
         results[name] = rows
-    cal = min(cal, calibrate(exe))
-    return results, cal
+    return results, cals
 
 
 def growth(points):
@@ -205,10 +223,11 @@ def scaling_failures(results):
     return fails
 
 
-def normalised(results, cal):
+def normalised(results, cals):
     """Phase times at the largest size of each shape, divided by the
-    calibration time; phases too short to measure are left out."""
-    return {name: {phase: t / cal for phase, t in rows[-1][1].items() if t >= MIN_MS}
+    calibration time measured with them; phases too short to measure are
+    left out."""
+    return {name: {phase: t / cals[name] for phase, t in rows[-1][1].items() if t >= MIN_MS}
             for name, rows in results.items()}
 
 
@@ -223,13 +242,12 @@ def baseline_failures(norm, base):
     return fails
 
 
-def report(results, cal):
-    print(f"calibration: {cal:.1f} ms")
+def report(results, cals):
     for name, rows in results.items():
         phases = sorted({p for _, ps in rows for p in ps},
                         key=["lex", "parse", "elaborate", "check",
                              "serialise"].index)
-        print(f"{name}:")
+        print(f"{name} (calibration {cals[name]:.1f} ms):")
         print("  " + "size".rjust(8) + "".join(p.rjust(12) for p in phases))
         for n, ps in rows:
             print("  " + str(n).rjust(8) + "".join(f"{ps.get(p, 0):12.1f}" for p in phases))
@@ -248,11 +266,11 @@ def self_test():
     assert not scaling_failures(noisy), "one noisy measurement failed a linear phase"
     short = {"s": [(100, {"parse": 1.0}), (200, {"parse": 20.0})]}
     assert not scaling_failures(short), "a phase too short to measure was compared"
-    base = normalised(lin, 100.0)
+    base = normalised(lin, {"s": 100.0})
     slow = {"s": [(n, {"parse": 1.3 * t}) for n, ps in lin["s"] for t in ps.values()]}
-    assert baseline_failures(normalised(slow, 100.0), base), "a 30% slowdown was not caught"
+    assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
-    assert not baseline_failures(normalised(ok, 100.0), base), "a 10% slowdown was reported"
+    assert not baseline_failures(normalised(ok, {"s": 100.0}), base), "a 10% slowdown was reported"
     print("performance self-tests passed")
 
 
@@ -263,20 +281,33 @@ def main():
         return
     exe, baseline_path = args[0], args[1]
     with tempfile.TemporaryDirectory() as tmp:
-        results, cal = measure(exe, tmp)
-    report(results, cal)
-    norm = normalised(results, cal)
-    if "--update" in args:
-        with open(baseline_path, "w") as f:
-            json.dump(norm, f, indent=2, sort_keys=True)
-            f.write("\n")
-        print(f"wrote {baseline_path}")
-        return
-    # Printed so that a baseline can be taken from a CI log.
-    print("measured: " + json.dumps(norm, sort_keys=True))
-    with open(baseline_path) as f:
-        base = json.load(f)
-    fails = scaling_failures(results) + baseline_failures(norm, base)
+        results, cals = measure(exe, tmp)
+        report(results, cals)
+        norm = normalised(results, cals)
+        if "--update" in args:
+            with open(baseline_path, "w") as f:
+                json.dump(norm, f, indent=2, sort_keys=True)
+                f.write("\n")
+            print(f"wrote {baseline_path}")
+            return
+        # Printed so that a baseline can be taken from a CI log.
+        print("measured: " + json.dumps(norm, sort_keys=True))
+        with open(baseline_path) as f:
+            base = json.load(f)
+        fails = baseline_failures(norm, base)
+        if fails:
+            # A slowdown must persist: measure the shapes concerned again,
+            # so that a burst of load on a shared machine does not fail.
+            again = sorted({msg.split(":")[0] for msg in fails})
+            print("re-measuring " + ", ".join(again))
+            r2, c2 = measure(exe, tmp, only=again)
+            n2 = normalised(r2, c2)
+            for name in again:
+                for phase in norm[name]:
+                    if phase in n2.get(name, {}):
+                        norm[name][phase] = min(norm[name][phase], n2[name][phase])
+            fails = baseline_failures(norm, base)
+    fails = scaling_failures(results) + fails
     for msg in fails:
         print("FAIL " + msg)
     if fails:
