@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# The frontend's own <tgmath.h> (LeanCFrontend/Preprocess/Headers.lean),
+# against C11 7.25p3: for every type-generic macro and every combination of
+# float, double, long double and int arguments for its generic parameters,
+# the call selects the function with suffix l if any of those arguments is
+# long double, otherwise the one without suffix if any is double or an
+# integer, and otherwise the one with suffix f.
+#
+# A test program defines every function itself, each recording which one
+# was called. In every dialect it must preprocess through `lean-cfront -E`
+# without diagnostics; and the host compiler, with the frontend's header
+# directory (`frontend-include-dir` of --print-cpp-env) searched first,
+# compiles and runs it (without libm, and without builtins, so that the
+# program's own definitions are the ones called). The host compiles the
+# source rather than the frontend's output because glibc gives the frontend
+# (GNU C 4.2.1) typedefs such as `_Float32` that are keywords in the host
+# compiler.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+CC="${CC:-cc}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# name:kind. Kinds: u R(R), b R(R,R), t R(R,R,R), i int(R), l long(R),
+# L long long(R), fr R(R,int*), ld R(R,int), sb R(R,long), nt R(R,long double),
+# rq R(R,R,int*). R is the generic type.
+MACROS="acos:u asin:u atan:u acosh:u asinh:u atanh:u cos:u sin:u tan:u cosh:u sinh:u
+tanh:u exp:u log:u pow:b sqrt:u fabs:u atan2:b cbrt:u ceil:u copysign:b erf:u erfc:u
+exp2:u expm1:u fdim:b floor:u fma:t fmax:b fmin:b fmod:b frexp:fr hypot:b ilogb:i
+ldexp:ld lgamma:u llrint:L llround:L log10:u log1p:u log2:u logb:u lrint:l lround:l
+nearbyint:u nextafter:b nexttoward:nt remainder:b remquo:rq rint:u round:u scalbn:ld
+scalbln:sb tgamma:u trunc:u"
+
+{
+  printf '#include <tgmath.h>\n'
+  printf 'static char tag;\nstatic int failures;\nstatic volatile long double sink;\n'
+  printf 'static float af = 1; static double ad = 1; static long double al = 1; static int ai = 1;\n'
+  printf 'static int e;\n'
+  printf 'static void check(char want, const char *what) {\n'
+  printf '  if (tag != want) { failures++; __builtin_printf("FAIL %%s called the %%c variant, not %%c\\n", what, tag ? tag : 0x3f, want); }\n'
+  printf '  tag = 0;\n}\n'
+  # The definitions, with the macros suppressed by parentheses.
+  for entry in $MACROS; do
+    m=${entry%%:*}; k=${entry#*:}
+    for v in f d l; do
+      case $v in f) T=float; s=f;; d) T=double; s=;; l) T="long double"; s=l;; esac
+      case $k in
+        u) sig="$T (${m}$s)($T a)";; b) sig="$T (${m}$s)($T a, $T b)";;
+        t) sig="$T (${m}$s)($T a, $T b, $T c)";; i) sig="int (${m}$s)($T a)";;
+        l) sig="long (${m}$s)($T a)";; L) sig="long long (${m}$s)($T a)";;
+        fr) sig="$T (${m}$s)($T a, int *b)";; ld) sig="$T (${m}$s)($T a, int b)";;
+        sb) sig="$T (${m}$s)($T a, long b)";; nt) sig="$T (${m}$s)($T a, long double b)";;
+        rq) sig="$T (${m}$s)($T a, $T b, int *c)";;
+      esac
+      printf '%s { tag = '"'"'%s'"'"'; return 0; }\n' "$sig" "$v"
+    done
+  done
+  printf 'int main(void) {\n'
+  arg() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; esac; }
+  for entry in $MACROS; do
+    m=${entry%%:*}; k=${entry#*:}
+    case $k in b|rq) g=2;; t) g=3;; *) g=1;; esac
+    combos="f d l i"
+    [ $g -ge 2 ] && combos=$(for a in f d l i; do for b in f d l i; do echo "$a$b"; done; done)
+    [ $g -ge 3 ] && combos=$(for a in f d l i; do for b in f d l i; do for c in f d l i; do echo "$a$b$c"; done; done; done)
+    for c in $combos; do
+      args=""; want=f
+      for ((j = 0; j < ${#c}; j++)); do
+        t=${c:j:1}; args="$args${args:+, }$(arg "$t")"
+        case $t in l) want=l;; d|i) [ $want = l ] || want=d;; esac
+      done
+      case $k in fr|rq) args="$args, &e";; ld) args="$args, 1";; sb) args="$args, 1L";;
+        nt) args="$args, 1.0L";; esac
+      printf '  sink = %s(%s); check('"'"'%s'"'"', "%s(%s)");\n' "$m" "$args" "$want" "$m" "$c"
+    done
+  done
+  printf '  return failures != 0;\n}\n'
+} > "$WORK/t.c"
+
+dir=$("$BIN" --cc="$CC" --print-cpp-env | sed -n 's/^frontend-include-dir: //p')
+if [ -z "$dir" ] || [ ! -f "$dir/tgmath.h" ]; then
+  echo "FAIL: no frontend-include-dir with tgmath.h in --print-cpp-env"; exit 1
+fi
+fail=0
+for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+  hoststd=$std
+  case $std in
+    *23) "$CC" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
+  esac
+  if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/t.c" > "$WORK/t.i" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] preprocessing the <tgmath.h> test:"; head -5 "$WORK/err.txt"; fail=1; continue
+  fi
+  if ! grep -q "^# 1 \"$dir/tgmath.h\"" "$WORK/t.i"; then
+    echo "FAIL [$std] the frontend did not use its own <tgmath.h>"; fail=1
+  fi
+  if ! env -u CPATH -u C_INCLUDE_PATH "$CC" -std=$hoststd -isystem "$dir" -O0 -fno-builtin -w \
+      "$WORK/t.c" -o "$WORK/t" 2> "$WORK/err.txt"; then
+    echo "FAIL [$std] compiling the <tgmath.h> test:"; head -20 "$WORK/err.txt"; fail=1; continue
+  fi
+  if ! "$WORK/t" > "$WORK/out.txt"; then
+    echo "FAIL [$std] wrong functions selected:"; head -20 "$WORK/out.txt"; fail=1; continue
+  fi
+  echo "ok [$std] $(grep -c 'check(' "$WORK/t.c") type-generic calls select the C11 7.25p3 function"
+done
+exit $fail

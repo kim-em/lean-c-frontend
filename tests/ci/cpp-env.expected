@@ -1,4 +1,5 @@
 compiler: cc
+version: cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 family: gcc
 major-version: 15
 triple: x86_64-linux-gnu

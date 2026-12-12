@@ -146,6 +146,10 @@ def cppTests : List TestCase :=
    checkEq "target unsigned char rejected"
      (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.push ("__CHAR_UNSIGNED__", "1") }
        t |>.isOk) false,
+   checkEq "target binary128 long double rejected"
+     (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.map fun (n, b) =>
+       if n == "__LDBL_MANT_DIG__" then (n, "113") else (n, b) } t |>.isOk) false,
+   check "long double format is an ABI macro" (nativeOk.contains ("__LDBL_MANT_DIG__", "64")),
    checkEq "target without native macros rejected"
      (ExternalCpp.checkTarget { env with nativeMacros := #[] } t |>.isOk) false,
    checkEq "search path split" (ExternalCpp.splitSearchPath "/a::/b:") #["/a", ".", "/b", "."],
@@ -192,6 +196,23 @@ def cppTests : List TestCase :=
    check "C_INCLUDE_PATH before system dirs"
      (let a := ExternalCpp.cppArgs { env with cIncludePathDirs := #["/cip"] } {} "f.c"
       adjacent a "-isystem" "/cip" && idxIn a "/cip" < idxIn a "/b"),
+   check "frontend headers after C_INCLUDE_PATH, before system dirs"
+     (let a := ExternalCpp.cppArgs
+        { env with cIncludePathDirs := #["/cip"], frontendIncludeDir := "/own" } {} "f.c"
+      adjacent a "-isystem" "/own" && idxIn a "/cip" < idxIn a "/own" && idxIn a "/own" < idxIn a "/b"),
+   check "no frontend header dir when there is none"
+     (!(ExternalCpp.cppArgs env {} "f.c").contains ""),
+   check "operands starting with - are paths"
+     (let a := ExternalCpp.cppArgs { env with cpathDirs := #["-"], cIncludePathDirs := #["-c"] }
+        { includeDirs := #["-i"], preIncludes := #["-p.h"] } "f.c"
+      adjacent a "-I" "./-" && adjacent a "-isystem" "./-c" && adjacent a "-I" "./-i" &&
+        adjacent a "-include" "./-p.h" && !a.contains "-"),
+   checkEq "standard input operand" (ExternalCpp.cppArgs env {} "-").back? (some "-"),
+   check "printed command with = in the compiler"
+     (((ExternalCpp.cppCommandLine { env with compiler := "./cc=local" } {} "f.c").splitOn
+       "LC_ALL=C sh -c 'exec \"$@\"' sh ./cc=local -E ").length == 2),
+   check "printed command without = in the compiler"
+     (((ExternalCpp.cppCommandLine env {} "f.c").splitOn "LC_ALL=C cc -E ").length == 2),
    check "child env" (ExternalCpp.childEnv.contains ("LC_ALL", some "C") &&
      ["LANG", "LANGUAGE", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH"].all
        fun v => ExternalCpp.childEnv.contains (v, none)),
@@ -223,6 +244,20 @@ def cppTests : List TestCase :=
      (some ("cpp.warning", some ⟨"f.c", 7, 0⟩, "w")),
    checkEq "fatal error" (diag "f.c:1:10: fatal error: x.h: No such file or directory")
      (some ("cpp.error", some ⟨"f.c", 1, 10⟩, "x.h: No such file or directory")),
+   checkEq "driver warning naming a location"
+     (diag "cc1: warning: not-a-dir:3: error: huh: not a directory")
+     (some ("cpp.warning", none, "cc1: not-a-dir:3: error: huh: not a directory")),
+   checkEq "driver line of the host compiler's own name"
+     ((ExternalCpp.parseHostDiagnostic "x32cc: warning: a.c:1:2: error: b" "x32cc").map
+       fun d => (d.id, d.range.map (·.start), d.message))
+     (some ("cpp.warning", none, "x32cc: a.c:1:2: error: b")),
+   checkEq "empty message" (diag "f.c:1:2: error:")
+     (some ("cpp.error", some ⟨"f.c", 1, 2⟩, "")),
+   checkEq "empty message with trailing space" (diag "f.c:1:2: error: ")
+     (some ("cpp.error", some ⟨"f.c", 1, 2⟩, "")),
+   checkEq "file name starting with a space" (diag " leading.c:2:2: error: #error x")
+     (some ("cpp.error", some ⟨" leading.c", 2, 2⟩, "#error x")),
+   checkEq "context line ending in a colon" (diag "In file included from a.c:1:") none,
    checkEq "driver line" (diag "cc1: error: bad option")
      (some ("cpp.error", none, "cc1: bad option")),
    checkEq "command-line line" (diag "<command-line>: warning: \"X\" redefined")

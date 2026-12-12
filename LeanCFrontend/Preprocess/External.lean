@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Options
 import LeanCFrontend.Diagnostic
 import LeanCFrontend.Preprocess.Predefined
+import LeanCFrontend.Preprocess.Headers
 import LeanCFrontend.Util.Str
 
 /-!
@@ -18,8 +19,10 @@ command line is documented in `docs/PREPROCESSING.md`. In outline:
   `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`) removed from its environment;
 * `-undef -nostdinc`: the host compiler contributes no target macros, does
   not pre-include `stdc-predef.h`, and has no implicit include path;
-* `-isystem` for each `C_INCLUDE_PATH` directory, then for each directory
-  of the host compiler's own `#include <...>` search list, in its order;
+* `-isystem` for each `C_INCLUDE_PATH` directory, then for the directory of
+  the frontend's own headers (`LeanCFrontend.Headers`), then for each
+  directory of the host compiler's own `#include <...>` search list, in its
+  order;
 * `-D` for each standard macro whose host value differs from ours, and for
   each macro of `predefinedMacros` that the host does not already define
   with the same value;
@@ -71,6 +74,9 @@ structure CppEnv where
   cpathDirs : Array String := #[]
   /-- The directories of `C_INCLUDE_PATH` from the frontend's environment. -/
   cIncludePathDirs : Array String := #[]
+  /-- The directory of the frontend's own headers (`Headers.materialise`);
+  empty for none. -/
+  frontendIncludeDir : String := ""
   deriving Repr, Inhabited, BEq
 
 /-- Changes to the environment of every host-compiler process: a fixed
@@ -223,9 +229,11 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
       "-"] (some (undefProbeText names)))
     let cpath := splitSearchPath ((← IO.getEnv "CPATH").getD "")
     let cip := splitSearchPath ((← IO.getEnv "C_INCLUDE_PATH").getD "")
+    let own ← ExceptT.mk Headers.materialise
     return { compiler := cc, version, family, majorVersion, triple, sysroot,
              builtinIncludeDir := builtin, systemIncludeDirs := dirs, nativeMacros := native,
-             stdFlag, undefKept := kept, cpathDirs := cpath, cIncludePathDirs := cip }
+             stdFlag, undefKept := kept, cpathDirs := cpath, cIncludePathDirs := cip,
+             frontendIncludeDir := own }
   go.run
 
 /-- The host macros that must agree with the target for the host's headers
@@ -236,7 +244,10 @@ def abiMacroNames (t : Target) : List String :=
    "__CHAR_UNSIGNED__", "__SIZEOF_SHORT__", "__SIZEOF_INT__", "__SIZEOF_LONG__",
    "__SIZEOF_LONG_LONG__", "__SIZEOF_POINTER__", "__SIZEOF_FLOAT__", "__SIZEOF_DOUBLE__",
    "__SIZEOF_LONG_DOUBLE__", "__SIZEOF_SIZE_T__", "__SIZEOF_PTRDIFF_T__", "__SIZEOF_WCHAR_T__",
-   "__SIZEOF_WINT_T__", "__SIZE_TYPE__", "__PTRDIFF_TYPE__", "__WCHAR_TYPE__", "__BYTE_ORDER__"]
+   "__SIZEOF_WINT_T__", "__SIZE_TYPE__", "__PTRDIFF_TYPE__", "__WCHAR_TYPE__", "__BYTE_ORDER__",
+   -- The format of `long double`, not just its size: x87 extended precision
+   -- (64-bit significand) on x86-64, so `-mlong-double-128` is rejected.
+   "__LDBL_MANT_DIG__"]
 
 /-- Check that the host compiler preprocesses for the selected target: its
 triple names the architecture and Linux, and its own predefined macros give
@@ -283,9 +294,11 @@ def redefinedMacros (env : CppEnv) (opts : Options) : List String :=
   ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect).filter
     (macroAction env · == .redefine)).map (·.name)
 
-/-- An operand that the host driver must not read as an `@file` response
-file. -/
-def protectAt (s : String) : String := if s.startsWith "@" then "./" ++ s else s
+/-- An operand that the host driver must read as a path: one that starts
+with `@` would be an `@file` response file, and one that starts with `-` an
+option (`-I -` is GCC's obsolete `-I-`), so both are passed as `./...`. -/
+def protectAt (s : String) : String :=
+  if s.startsWith "@" || s.startsWith "-" then "./" ++ s else s
 
 /-- The arguments (after the compiler name) of the preprocessing command for
 `file`. The output goes to standard output. -/
@@ -296,6 +309,8 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   let mut args : Array String := #["-E", "-x", "c", env.stdFlag, "-undef", "-nostdinc", caret]
   for d in env.cIncludePathDirs do
     args := args ++ #["-isystem", protectAt d]
+  if !env.frontendIncludeDir.isEmpty then
+    args := args ++ #["-isystem", protectAt env.frontendIncludeDir]
   for d in env.systemIncludeDirs do
     args := args ++ #["-isystem", d]
   for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect do
@@ -324,7 +339,8 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
     | .undef n => args := args ++ joined "-U" n
   for f in opts.preIncludes do
     args := args ++ #["-include", protectAt f]
-  args := args.push (protectAt file)
+  -- `-` alone is the standard input.
+  args := args.push (if file == "-" then file else protectAt file)
   return args
 
 /-- Quote a word for a POSIX shell, only when necessary. -/
@@ -339,9 +355,15 @@ def envPrefix : List String :=
   "env" :: (childEnv.toList.filterMap fun (k, v) => if v.isNone then some s!"-u {k}" else none) ++
     (childEnv.toList.filterMap fun (k, v) => v.map fun v => s!"{k}={v}")
 
-/-- The full command, for `--print-cpp-command`. -/
+/-- The full command, for `--print-cpp-command`. `env` would read a
+compiler path that contains `=` as an assignment, so such a compiler is run
+through `sh -c 'exec "$@"' sh`. -/
 def cppCommandLine (env : CppEnv) (opts : Options) (file : String) : String :=
-  " ".intercalate (envPrefix ++ (#[env.compiler] ++ cppArgs env opts file).toList.map shellQuote)
+  let run := if env.compiler.contains '=' then
+      ["sh", "-c", shellQuote "exec \"$@\"", "sh"]
+    else []
+  " ".intercalate (envPrefix ++ run ++
+    (#[env.compiler] ++ cppArgs env opts file).toList.map shellQuote)
 
 /-- A description of the probed environment, for `--print-cpp-env`. -/
 def CppEnv.describe (env : CppEnv) : String :=
@@ -351,6 +373,7 @@ def CppEnv.describe (env : CppEnv) : String :=
     major-version: {env.majorVersion}\ntriple: {env.triple}\n\
     sysroot: {sysroot}\nbuiltin-include-dir: {env.builtinIncludeDir}\n" ++
   lines "system-include-dir" env.systemIncludeDirs ++
+  s!"frontend-include-dir: {env.frontendIncludeDir}\n" ++
   s!"std-flag: {env.stdFlag}\n" ++
   lines "cpath-dir" env.cpathDirs ++ lines "c-include-path-dir" env.cIncludePathDirs
 
@@ -363,10 +386,19 @@ def severityOf? : String → Option Severity
 
 private def isDigits (s : String) : Bool := !s.isEmpty && s.all Char.isDigit
 
+/-- Whether `s` is a line of a source excerpt: a gutter of spaces, an
+optional line number and `|`, as GCC prints them (`   62 | # error`). -/
+def isExcerpt (s : String) : Bool :=
+  s.startsWith " " &&
+    (Str.trimLeft s |>.toList.dropWhile Char.isDigit |>.dropWhile (· == ' ') |>.head?) == some '|'
+
 /-- Parse the location prefix of a host diagnostic: `file:line:col` or
-`file:line`. The column is 0 when the host gives none. -/
+`file:line`. The column is 0 when the host gives none. The file name is
+kept verbatim, including leading spaces (GCC and Clang print a relative
+name such as `' leading.c'` as it was given), but a source-excerpt line is
+not a location. -/
 def parseLocation? (s : String) : Option SrcPos :=
-  let ok (f : String) := !f.isEmpty && !f.startsWith " "
+  let ok (f : String) := !f.isEmpty && !isExcerpt f
   match (s.splitOn ":").reverse with
   | c :: l :: fileRev =>
     let f := ":".intercalate fileRev.reverse
@@ -383,19 +415,40 @@ def isProgramPrefix (s : String) : Bool :=
   !s.isEmpty && s.all (fun c => c != ' ' && c != ':') ||
     (s.startsWith "<" && s.endsWith ">" && !s.contains ':')
 
+/-- The program names that GCC and Clang put in front of their driver
+diagnostics (`cc1: warning: ...`, `gcc: error: ...`, `clang-15: error:
+...`, `<command-line>: warning: ...`). `compiler` is the base name of the
+host compiler command, which the driver uses for its own messages. -/
+def isDriverName (compiler s : String) : Bool :=
+  isProgramPrefix s &&
+    (s == compiler || ["cc1", "cc", "gcc", "clang", "collect2", "<command-line>",
+      "<built-in>"].contains s || (s.splitOn "gcc").length > 1 || (s.splitOn "clang").length > 1)
+
+/-- The base name of a command. -/
+def baseName (cmd : String) : String := ((cmd.splitOn "/").getLast?).getD cmd
+
 /-- Turn one line of host-compiler stderr into a diagnostic. Only header
 lines are diagnostics:
+* `program: severity: message`, where `program` is a driver name
+  (`isDriverName`: `cc1`, `gcc`, the host compiler's own name,
+  `<command-line>` and the like), and a bare `severity: message`. These
+  have no location, and are recognised first, so that a message that
+  itself contains `file:line: severity:` (for example the name of a
+  directory) cannot change their severity;
 * `file:line:col: severity: message` and `file:line: severity: message`,
-  which keep their location (the file name may itself contain `: `);
-* `program: severity: message` (`cc1`, `gcc`, `<command-line>` and the
-  like), and a bare `severity: message`, which have no location.
+  which keep their location (the file name may itself contain `: `, and
+  may start with a space);
+* `program: severity: message` for any other single-word `program`, with no
+  location.
 
-Context lines (`In file included from`, source excerpts, counts) are not
-diagnostics. -/
-def parseHostDiagnostic (line : String) : Option Diagnostic :=
+The message may be empty (Clang prints `f.c:1:2: error:` for a bare
+`#error`). Context lines (`In file included from`, source excerpts, counts)
+are not diagnostics. `compiler` is the base name of the host compiler. -/
+def parseHostDiagnostic (line : String) (compiler := "cc") : Option Diagnostic :=
   let line := Str.trimRight line
   if line.isEmpty then none else
-  let parts := line.splitOn ": "
+  -- A trailing `severity:` has an empty message.
+  let parts := (if line.endsWith ":" then line ++ " " else line).splitOn ": "
   let n := parts.length
   -- Each candidate is a position `k` where `parts[k]` names a severity.
   let candidates := (List.range n).filterMap fun k =>
@@ -410,17 +463,17 @@ def parseHostDiagnostic (line : String) : Option Diagnostic :=
       | .warning => "cpp.warning"
       | .note => "cpp.note"
     { id, severity := s, range, message := msg }
+  let unlocated (k : Nat) (s : Severity) : Diagnostic :=
+    if k == 0 then make s none (messageOf k) else make s none (prefixOf k ++ ": " ++ messageOf k)
+  let driver := candidates.findSome? fun (k, s) =>
+    if k == 0 || (k == 1 && isDriverName compiler (prefixOf 1)) then some (unlocated k s)
+    else none
   let located := candidates.findSome? fun (k, s) =>
     if k == 0 then none else
     (parseLocation? (prefixOf k)).map fun p => make s (some ⟨p, p⟩) (messageOf k)
-  match located with
-  | some d => some d
-  | none =>
-    candidates.findSome? fun (k, s) =>
-      if k == 0 then some (make s none (messageOf k))
-      else if isProgramPrefix (prefixOf k) then
-        some (make s none (prefixOf k ++ ": " ++ messageOf k))
-      else none
+  let other := candidates.findSome? fun (k, s) =>
+    if isProgramPrefix (prefixOf k) then some (unlocated k s) else none
+  driver <|> located <|> other
 
 /-- Remove GCC's warning about each deliberately redefined macro: the pair
 `<command-line>: warning: "M" redefined` (GCC 15 quotes `'M'`) and
@@ -455,7 +508,8 @@ def run (env : CppEnv) (opts : Options) (file : String) : IO Result := do
   | .ok out =>
     let lines := filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n")
     let rest := Str.trim ("\n".intercalate lines)
-    let mut diags : Array Diagnostic := lines.toArray.filterMap parseHostDiagnostic
+    let mut diags : Array Diagnostic :=
+      lines.toArray.filterMap (parseHostDiagnostic · (baseName env.compiler))
     -- Unrecognised output is kept whole, so nothing is lost.
     if diags.isEmpty && !rest.isEmpty then
       diags := #[Diagnostic.warning "cpp.output" rest]

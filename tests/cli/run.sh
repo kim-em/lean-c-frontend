@@ -189,6 +189,60 @@ else
   echo "skipped clang checks: no clang installed"
 fi
 
+# Driver diagnostics are recognised before any location: GCC reports an -I
+# operand that is a regular file as `cc1: warning: NAME: not a directory`
+# and succeeds, whatever NAME looks like.
+: > 'not-a-dir:3: error: huh'
+expect driver-warning 0 "[cpp.warning]" - -- -I 'not-a-dir:3: error: huh' empty.c
+grep -qF "[cpp.error]" err.txt && { fail=1; echo "FAIL driver-warning: reported as an error"; }
+
+# A diagnostic with an empty message (Clang's bare #error) and a file name
+# that starts with a space both keep their location.
+printf '#error\n' > bare.c
+expect bare-error 1 "bare.c:1:2: error:" - -- bare.c
+printf '\n#error leading\n' > ' leading.c'
+expect leading-space 1 " leading.c:2:2: error: #error leading [cpp.error]" - -- ' leading.c'
+grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL leading-space: not located"; cat err.txt; }
+if [ -n "$CLANG" ]; then
+  expect clang-bare-error 1 "bare.c:1:2: error:  [cpp.error]" - -- --cc="$CLANG" bare.c
+  grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL clang-bare-error: not located"; cat err.txt; }
+fi
+
+# A CPATH entry `-` is the directory named `-` (not GCC's obsolete -I-,
+# which would also stop "..." includes from searching the file's directory).
+mkdir -- -  sub && printf '#define FROM_DASH 1\n' > -/dash.h && printf '#define FROM_SUB 1\n' > sub/q.h
+printf '#include <dash.h>\n#include "q.h"\n#if !FROM_DASH || !FROM_SUB\n#error\n#endif\n' > sub/dash.c
+CPATH=- expect cpath-dash 0 "" - -- sub/dash.c
+CPATH=- expect cpath-dash-printed 0 "" "-I ./-" -- --print-cpp-command sub/dash.c
+
+# The x87 long double format is checked, not just its size.
+printf '#!/bin/sh\nexec cc -mlong-double-128 "$@"\n' > ld128cc; chmod +x ld128cc
+expect abi-long-double-128 1 "__LDBL_MANT_DIG__" - -- --cc=./ld128cc empty.c
+
+# Probe and target failures honour --diagnostics=json.
+json_only() {  # every stderr line is a JSON object
+  [ -s err.txt ] && ! grep -qv '^{.*}$' err.txt || { fail=1; echo "FAIL $1: stderr is not JSON"; cat err.txt; }
+}
+expect probe-json 1 '"id":"cpp.probe"' - -- --diagnostics=json --cc=/nonexistent/cc empty.c
+json_only probe-json
+expect target-json 1 '"id":"cpp.target"' - -- --diagnostics=json --cc=./x32cc empty.c
+json_only target-json
+expect probe-text 1 "lean-cfront: error: cannot run '/nonexistent/cc'" - -- --cc=/nonexistent/cc empty.c
+
+# A compiler path containing `=`: the printed command still replays.
+printf '#!/bin/sh\nexec cc "$@"\n' > 'cc=local'; chmod +x 'cc=local'
+expect cc-with-equals 1 "FOO is not defined" - -- --cc=./cc=local needfoo.c
+cmd=$("$BIN" --cc=./cc=local --print-cpp-command -DFOO needfoo.c)
+if (eval "$cmd") > replay.txt 2> replay-err.txt && grep -q '^# 1 "needfoo.c"' replay.txt; then
+  pass=$((pass+1)); else fail=1; echo "FAIL cc-with-equals replay"; head -5 replay-err.txt; fi
+
+# The frontend's own <tgmath.h> is used, and is in --print-cpp-env.
+printf '#include <tgmath.h>\n' > tg.c
+expect tgmath 0 "" - -- -E tg.c
+expect tgmath-env 0 "" "frontend-include-dir: " -- --print-cpp-env
+own=$(sed -n 's/^frontend-include-dir: //p' out.txt)
+expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
+
 # The printed command is exactly the one that runs: running it gives the
 # same diagnostics as the frontend.
 cmd=$("$BIN" --print-cpp-command needfoo.c)

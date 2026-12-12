@@ -166,12 +166,13 @@ def main (args : List String) : IO UInt32 := do
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
   | _ => pure ()
+  -- Probe failures are diagnostics like any other, in the selected format.
   let probeEnv : IO (Option ExternalCpp.CppEnv) := do
     match ← ExternalCpp.probe cfg.opts with
-    | .error e => stderr.putStrLn s!"lean-cfront: error: {e}"; return none
+    | .error e => printDiagnostics cfg #[Diagnostic.error "cpp.probe" e]; return none
     | .ok env =>
       match ExternalCpp.checkTarget env cfg.opts.target with
-      | .error e => stderr.putStrLn s!"lean-cfront: error: {e}"; return none
+      | .error e => printDiagnostics cfg #[Diagnostic.error "cpp.target" e]; return none
       | .ok () => return some env
   let some env ← probeEnv | return 1
   match cfg.action with

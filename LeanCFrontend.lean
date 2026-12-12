@@ -8,6 +8,7 @@ import LeanCFrontend.Target
 import LeanCFrontend.Diagnostic
 import LeanCFrontend.Options
 import LeanCFrontend.Preprocess.Predefined
+import LeanCFrontend.Preprocess.Headers
 import LeanCFrontend.Preprocess.External
 import LeanCFrontend.Frontend
 import LeanCFrontend.Cli

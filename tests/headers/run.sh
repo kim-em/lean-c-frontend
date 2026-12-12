@@ -4,8 +4,8 @@
 # For every dialect:
 #  1. an empty translation unit elaborates without diagnostics;
 #  2. the headers available on this host are determined with a reference
-#     probe that runs the host compiler directly, in its default
-#     configuration, on `#include <h>` for each header;
+#     probe that runs the host compiler ($CC, default cc) directly, in its
+#     default configuration, on `#include <h>` for each header;
 #  3. the frontend's `__has_include` must find exactly the available set;
 #  4. a translation unit that includes every available header preprocesses
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
@@ -24,25 +24,18 @@ stdbool.h stddef.h stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h
 threads.h time.h uchar.h wchar.h wctype.h"
 HEADERS_C23="stdbit.h stdckdint.h"
 
-# Exclusions, each with its reason:
-#  tgmath.h  glibc's <tgmath.h> stops with #error "Unsupported combination of
-#            types for <tgmath.h>" unless __HAVE_FLOAT128 equals
-#            __HAVE_FLOAT64X. On x86-64 glibc sets __HAVE_FLOAT64X to 1
-#            unconditionally and __HAVE_FLOAT128 to 1 exactly when
-#            __GNUC_PREREQ (4, 3), so any GCC version that gets past the
-#            #error also enables _Float128, which this frontend does not
-#            support. Its type-generic macros are in any case built from
-#            __builtin_tgmath (GCC 8 and later) or from _Complex, __real__ and
-#            __builtin_classify_type, none of which this frontend accepts.
-EXCLUDED="tgmath.h"
-HEADERS_C11=$(for h in $HEADERS_C11; do case " $EXCLUDED " in *" $h "*) ;; *) echo "$h";; esac; done)
+# No header is excluded. <tgmath.h> is the frontend's own (glibc's cannot be
+# preprocessed for this frontend; see docs/PREPROCESSING.md), and
+# tests/headers/tgmath.sh checks its macros.
 
+# CC is the reference compiler, and the frontend uses the same one (--cc),
+# so that differences between compilers are not taken for regressions.
 CC="${CC:-cc}"
 fail=0
 : > "$WORK/empty.c"
 for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   # 1. Empty translation unit.
-  if ! "$BIN" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] empty translation unit:"; cat "$WORK/err.txt"; fail=1
   fi
@@ -65,7 +58,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     printf '#if __has_include(<%s>)\nlean_cfront_has %s\n#endif\n' "$h" "$h"
   done > "$WORK/has.c"
   found=""
-  if "$BIN" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" && [ ! -s "$WORK/err.txt" ]; then
+  if "$BIN" --cc="$CC" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" && [ ! -s "$WORK/err.txt" ]; then
     found=" $(awk '$1 == "lean_cfront_has" { print $2 }' "$WORK/has.i" | tr '\n' ' ' | sed 's/ $//')"
   else
     echo "FAIL [$std] __has_include probe:"; cat "$WORK/err.txt"; fail=1
@@ -78,7 +71,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   fi
   # 4. Every available header, through the frontend.
   for h in $avail; do printf '#include <%s>\n' "$h"; done > "$WORK/all.c"
-  if ! "$BIN" -std=$std -E "$WORK/all.c" > "$WORK/all.i" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/all.c" > "$WORK/all.i" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] preprocessing every available standard header:"; cat "$WORK/err.txt"; fail=1
     continue

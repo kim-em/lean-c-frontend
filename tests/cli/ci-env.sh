@@ -4,9 +4,9 @@
 #
 # CI runs on ubuntu-latest, whose compiler and headers change when GitHub
 # moves that label. This check makes such a change fail loudly: the probed
-# environment (compiler, family, major version, triple, sysroot, builtin
-# header directory and system include directories, from --print-cpp-env)
-# must equal tests/ci/cpp-env.expected. After a deliberate change of
+# environment (compiler, its full version line, family, major version,
+# triple, sysroot, builtin header directory and system include directories,
+# from --print-cpp-env) must equal tests/ci/cpp-env.expected. After a deliberate change of
 # runner, update that file (and docs/PREPROCESSING.md) in the same commit.
 #
 # It runs only when CI=true (as GitHub Actions sets it); elsewhere the host
@@ -23,7 +23,7 @@ if ! env_out=$("$BIN" --print-cpp-env); then
   echo "FAIL: lean-cfront --print-cpp-env failed"; exit 1
 fi
 got=$(printf '%s\n' "$env_out" |
-  grep -E '^(compiler|family|major-version|triple|sysroot|builtin-include-dir|system-include-dir):')
+  grep -E '^(compiler|version|family|major-version|triple|sysroot|builtin-include-dir|system-include-dir):')
 if [ "$got" != "$(cat "$EXPECTED")" ]; then
   echo "FAIL: the preprocessing environment differs from tests/ci/cpp-env.expected:"
   diff <(cat "$EXPECTED") <(printf '%s\n' "$got") | sed 's/^/  /'
