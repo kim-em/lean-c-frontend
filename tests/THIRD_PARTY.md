@@ -17,6 +17,17 @@ seeds and are never committed.
 
 ## Test suites and programs
 
-None yet. Later milestones add SQLite, Lua, zlib, musl and libc-test,
-Valkey or curl, and c-testsuite, each with a pinned version, a checksum and
-its licence.
+Fetched by `tests/realcode/run.sh` into a cache directory and verified
+against the SHA-256 checksums pinned there.
+
+| Program | Version | Source | Licence |
+|---|---|---|---|
+| zlib | 1.3.1 | https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz | zlib licence |
+| Lua | 5.4.7 | https://www.lua.org/ftp/lua-5.4.7.tar.gz | MIT |
+| SQLite (amalgamation and shell) | 3.47.2 | https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip | public domain |
+| c-testsuite | commit `5c7275656d751de0e68b2d340a95b5681858ed07` | https://github.com/c-testsuite/c-testsuite | MIT; some cases come from TinyCC and are LGPL |
+
+Later milestones add musl and libc-test, and Valkey or curl.
+
+The performance tests (`tests/perf`) generate their inputs; they use no
+third-party material.

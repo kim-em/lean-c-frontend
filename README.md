@@ -36,17 +36,28 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--target=x86_64-linux`, `--cpp=external|internal`, `--cc=CC`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
+Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax
+tree, the layout tables and the static data, for the cross-checks), and
+`--time-phases`, which reports the time of each phase on standard error.
 
 ## Testing
 
 ```bash
 scripts/install-tools.sh   # builds Csmith and YARPGen at pinned commits
 scripts/test.sh            # the whole test suite, as run in CI
+tests/perf/run.sh          # just the performance and scaling tests
 scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
 ```
 
 Third-party tools and test inputs are fetched at test time, never committed;
 see `tests/THIRD_PARTY.md`.
+
+The performance tests divide each phase's time by that of a fixed
+calibration workload and compare the result with `tests/perf/baseline.json`.
+After a deliberate change in speed, regenerate the baseline with
+`python3 tests/perf/scaling.py .lake/build/bin/lean-cfront
+tests/perf/baseline.json --update`, preferably from a CI log (the run
+prints its measurements on a `measured:` line).
 
 ## Documentation
 
