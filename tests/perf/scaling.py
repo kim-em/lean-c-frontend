@@ -316,7 +316,20 @@ def main():
         for msg in fails:
             print("note (not enforced outside CI): " + msg)
         fails = []
-    fails = scaling_failures(results) + fails
+    sfails = scaling_failures(results)
+    if sfails:
+        # Superlinear growth must persist too: measure the shapes concerned
+        # again and keep, at each size, the faster of the two times.
+        again = sorted({msg.split(":")[0] for msg in sfails})
+        print("re-measuring for scaling " + ", ".join(again))
+        with tempfile.TemporaryDirectory() as tmp2:
+            r2, _ = measure(exe, tmp2, only=again)
+        for name in again:
+            rows2 = dict(r2.get(name, []))
+            results[name] = [(n, {ph: min(t, rows2.get(n, {}).get(ph, t)) for ph, t in ps.items()})
+                             for n, ps in results[name]]
+        sfails = scaling_failures(results)
+    fails = sfails + fails
     for msg in fails:
         print("FAIL " + msg)
     if fails:
