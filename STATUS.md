@@ -6,11 +6,16 @@
 
 ## Milestones complete
 
-(none yet; milestone 1 in progress)
+- 1 (skeleton, CI, CLI stub, pinned external preprocessor, header smoke
+  test, `docs/INTERFACE.md`)
 
 ## Available
 
-(nothing yet for other repositories)
+- `lean-cfront --print-cpp-command FILE` and `--print-cpp-env`: the exact
+  external preprocessor command line and environment
+  (`docs/PREPROCESSING.md`). First on `main` in the milestone-1 merge.
+- `docs/INTERFACE.md`: who supplies what across the frontend/core
+  interface, and the two-translation-unit fixture.
 
 ## Waiting on
 
