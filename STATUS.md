@@ -67,10 +67,15 @@
 
 - The program's `target` may now be `aarch64-linux`. A core that targets
   x86-64 only must refuse such a program (`docs/INTERFACE.md`).
-- `CType` has a new constructor, `int128 unsigned`, for GCC's `__int128`
-  and `unsigned __int128`/`__uint128_t` in declarations (size 16, aligned
-  to 16 on both targets). Like `long double`, no expression ever has a
-  value of this type, so a core only needs its size and alignment.
+- `IntKind` has two new kinds, `int128` and `uint128`: GCC's `__int128`
+  and `unsigned __int128` (`__int128_t`, `__uint128_t`), full integer types
+  of rank above `long long` (16 bytes, aligned to 16 on both targets;
+  `docs/AST.md`, *`__int128`*). Every integer node may now be at width 128
+  (`ArithKind.signed 128`, `unsigned 128`, conversions to and from 128-bit
+  kinds, bit-fields of up to 128 bits in 16-byte storage units), and a
+  static data item may be `int 16 value`. A decimal constant beyond `long
+  long` (such as `9223372036854775808`) now has type `__int128`, as in GCC
+  (it was `unsigned long long`). `__SIZEOF_INT128__` is predefined.
 - The layout of a zero-width bit-field with an explicit alignment changed
   (it now moves the next member to that alignment, as GCC does).
 - The elaborated AST covers types, composites, enums, globals, functions
