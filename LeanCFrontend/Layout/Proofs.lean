@@ -24,6 +24,9 @@ For every composite that `layout` lays out (PLAN.md, *Proofs: Layout*):
   is the maximum of the member contributions and the alignment attribute
   (`align_ge_attr`, `align_ge_member`, `align_achieved`);
 * every member lies within the size (`within_size`).
+
+`LeanCFrontend.Layout.Theorems` restates these over the placements of
+`layout c` for an arbitrary composite `c`.
 -/
 
 namespace LeanCFrontend.Layout
