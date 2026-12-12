@@ -57,6 +57,8 @@ options:
   --target=TARGET         x86_64-linux (default)
   --cpp=external|internal choose the preprocessor (default external)
   --cc=CC                 the host compiler for --cpp=external (default cc)
+  --max-preprocessed-size=BYTES
+                          the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
   -o FILE                 write the output to FILE
   --diagnostics=text|json diagnostic format (default text)
@@ -109,6 +111,10 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       | none => .error s!"unknown target '{value "--target="}'"
     else if a == "--cpp=external" then parseArgs rest (withOpts fun o => { o with cpp := .external })
     else if a == "--cpp=internal" then parseArgs rest (withOpts fun o => { o with cpp := .internal })
+    else if a.startsWith "--max-preprocessed-size=" then
+      match (value "--max-preprocessed-size=").toNat? with
+      | some n => parseArgs rest (withOpts fun o => { o with maxPreprocessedBytes := n })
+      | none => .error s!"invalid size '{value "--max-preprocessed-size="}'"
     else if a.startsWith "--cc=" then parseArgs rest (withOpts fun o => { o with hostCC := value "--cc=" })
     else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
     else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
@@ -121,10 +127,23 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a.startsWith "-" && a != "-" then .error s!"unknown option '{a}'"
     else parseArgs rest { cfg with files := cfg.files.push a }
 
+/-- The diagnostics that are printed: under `-w`, no warnings, and no notes
+that follow a warning (they belong to it); notes that follow an error are
+kept. -/
+def shownDiagnostics (noWarnings : Bool) (ds : Array Diagnostic) : Array Diagnostic := Id.run do
+  if !noWarnings then return ds
+  let mut out := #[]
+  let mut inWarning := false
+  for d in ds do
+    match d.severity with
+    | .warning => inWarning := true
+    | .note => if !inWarning then out := out.push d
+    | .error => inWarning := false; out := out.push d
+  return out
+
 def printDiagnostics (cfg : Config) (ds : Array Diagnostic) : IO Unit := do
   let stderr ← IO.getStderr
-  for d in ds do
-    if d.severity == .warning && cfg.opts.noWarnings then continue
+  for d in shownDiagnostics cfg.opts.noWarnings ds do
     match cfg.diagFormat with
     | .text => stderr.putStrLn d.render
     | .json =>
@@ -166,20 +185,26 @@ def main (args : List String) : IO UInt32 := do
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
   | _ => pure ()
+  -- The built-in preprocessor does not exist yet; say so before probing a
+  -- host compiler that was not selected.
+  if (cfg.action == .run || cfg.action == .preprocess) && cfg.opts.cpp == .internal then
+    printDiagnostics cfg #[Diagnostic.error "unsupported.cpp-internal"
+      "the built-in preprocessor (--cpp=internal) is not implemented yet"]
+    return 1
   -- Probe failures are diagnostics like any other, in the selected format.
-  let probeEnv : IO (Option ExternalCpp.CppEnv) := do
+  let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
     match ← ExternalCpp.probe cfg.opts with
     | .error e => printDiagnostics cfg #[Diagnostic.error "cpp.probe" e]; return none
     | .ok env =>
       match ExternalCpp.checkTarget env cfg.opts.target with
       | .error e => printDiagnostics cfg #[Diagnostic.error "cpp.target" e]; return none
-      | .ok () => return some env
+      | .ok checked => return some checked
   let some env ← probeEnv | return 1
   match cfg.action with
-  | .printCppEnv => IO.print env.describe; return 0
+  | .printCppEnv => IO.print env.env.describe; return 0
   | .printCppCommand =>
     let file := cfg.files[0]?.getD "file.c"
-    IO.println (ExternalCpp.cppCommandLine env cfg.opts file); return 0
+    IO.println (ExternalCpp.cppCommandLine env.env cfg.opts file); return 0
   | _ => pure ()
   let #[file] := cfg.files
     | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1

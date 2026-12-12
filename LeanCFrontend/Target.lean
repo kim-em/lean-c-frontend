@@ -166,8 +166,11 @@ structure Target where
 
 namespace Target
 
-/-- Width in bits of an integer kind. Neither target has padding bits. -/
-def intWidth (t : Target) (k : IntKind) : Nat := 8 * (t.intLayout k).size
+/-- Width in bits (C11 6.2.6.2p6: the value bits and the sign bit) of an
+integer kind. `_Bool` has width 1 (C23 5.2.5.3.2, `BOOL_WIDTH`); neither
+target has padding bits in any other integer type. -/
+def intWidth (t : Target) (k : IntKind) : Nat :=
+  if k == .bool then 1 else 8 * (t.intLayout k).size
 
 /-- Whether an integer kind is signed on this target. -/
 def isSigned (t : Target) : IntKind → Bool
@@ -178,8 +181,7 @@ def isSigned (t : Target) : IntKind → Bool
 
 /-- The largest value of an integer kind. -/
 def intMax (t : Target) (k : IntKind) : Nat :=
-  if k == .bool then 1
-  else if t.isSigned k then 2 ^ (t.intWidth k - 1) - 1
+  if t.isSigned k then 2 ^ (t.intWidth k - 1) - 1
   else 2 ^ t.intWidth k - 1
 
 /-- The smallest value of an integer kind. -/

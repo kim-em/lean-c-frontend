@@ -11,7 +11,8 @@
 # without diagnostics; and the host compiler, with the frontend's header
 # directory (`frontend-include-dir` of --print-cpp-env) searched first,
 # compiles and runs it (without libm, and without builtins, so that the
-# program's own definitions are the ones called). The host compiles the
+# program's own definitions are the ones called). Then the growth of nested
+# calls, and the size limit, are checked (below). The host compiles the
 # source rather than the frontend's output because glibc gives the frontend
 # (GNU C 4.2.1) typedefs such as `_Float32` that are keywords in the host
 # compiler.
@@ -104,4 +105,50 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   fi
   echo "ok [$std] $(grep -c 'check(' "$WORK/t.c") type-generic calls select the C11 7.25p3 function"
 done
+
+# The size of nested calls. Each generic argument appears twice in the
+# expansion, so nesting a call in one argument at most doubles the text at
+# each level (it grew threefold in the second argument of pow and fivefold
+# in the third of fma when each argument was selected on separately).
+# nest DEPTH OUTER INNER: the call OUTER nested DEPTH times, INNER marking
+# where the argument goes.
+nest() {
+  local s=x i
+  for ((i = 0; i < $1; i++)); do s=${2//@/$s}; done
+  printf '#include <tgmath.h>
+float x, y;
+int e;
+void f(void) { (void)%s; }
+' "$s"
+}
+for call in 'sin(@)' 'pow(y, @)' 'fma(y, y, @)' 'atan2(@, y)' 'remquo(y, @, &e)'; do
+  sizes=""
+  for d in 6 7 8; do
+    nest $d "$call" > "$WORK/n.c"
+    if ! "$BIN" --cc="$CC" -E "$WORK/n.c" > "$WORK/n.i" 2> "$WORK/err.txt" || [ -s "$WORK/err.txt" ]; then
+      echo "FAIL nested $call: preprocessing failed"; head -3 "$WORK/err.txt"; fail=1; continue 2
+    fi
+    sizes="$sizes $(grep -v '^#' "$WORK/n.i" | wc -c)"
+  done
+  read -r s6 s7 s8 <<< "$sizes"
+  # (s8 - s7) <= 2.05 (s7 - s6)
+  if [ $(( 100 * (s8 - s7) )) -gt $(( 205 * (s7 - s6) )) ]; then
+    echo "FAIL nested $call grows faster than twofold per level:$sizes bytes at depths 6, 7, 8"; fail=1
+  else
+    echo "ok nested $call:$sizes bytes at depths 6, 7, 8"
+  fi
+done
+
+# Seventeen nested sin calls (about 17 MB of preprocessed text) stop at a
+# lower --max-preprocessed-size with a clean diagnostic, promptly.
+nest 17 'sin(@)' > "$WORK/n17.c"
+start=$SECONDS
+if timeout 60 "$BIN" --cc="$CC" --max-preprocessed-size=1000000 -E "$WORK/n17.c" \
+    > "$WORK/n.i" 2> "$WORK/err.txt"; then
+  echo "FAIL 17 nested sin calls: no size limit"; fail=1
+elif ! grep -qF "[cpp.output-limit]" "$WORK/err.txt" || [ -s "$WORK/n.i" ]; then
+  echo "FAIL 17 nested sin calls: no cpp.output-limit diagnostic"; cat "$WORK/err.txt"; fail=1
+else
+  echo "ok 17 nested sin calls stop at the size limit ($((SECONDS - start)) s)"
+fi
 exit $fail

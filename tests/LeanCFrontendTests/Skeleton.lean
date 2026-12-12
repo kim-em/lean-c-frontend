@@ -77,7 +77,14 @@ def macroTests : List TestCase :=
    checkEq "__FLT_MAX__" (find Dialect.default "__FLT_MAX__")
      (some "3.40282346638528859811704183484516925e+38F"),
    checkEq "__LDBL_MANT_DIG__" (find Dialect.default "__LDBL_MANT_DIG__") (some "64"),
-   checkEq "__FLT_MIN_EXP__" (find Dialect.default "__FLT_MIN_EXP__") (some "(-125)")]
+   checkEq "__FLT_MIN_EXP__" (find Dialect.default "__FLT_MIN_EXP__") (some "(-125)"),
+   checkEq "bool width" (t.intWidth .bool) 1,
+   checkEq "bool max" (t.intMax .bool) 1,
+   checkEq "__BOOL_WIDTH__ (Clang's <limits.h>)" (find Dialect.default "__BOOL_WIDTH__") (some "1"),
+   checkEq "__LLONG_WIDTH__ (Clang's <limits.h>)" (find ⟨.c23, false⟩ "__LLONG_WIDTH__")
+     (some "64"),
+   checkEq "__CHAR8_TYPE__ in c23" (find ⟨.c23, false⟩ "__CHAR8_TYPE__") (some "unsigned char"),
+   checkEq "no __CHAR8_TYPE__ in c17" (find ⟨.c17, false⟩ "__CHAR8_TYPE__") none]
 
 def sampleSearch : String :=
   String.intercalate "\n" ["ignoring nonexistent directory \"/x\"",
@@ -264,6 +271,11 @@ def cppTests : List TestCase :=
      (some ("cpp.warning", none, "<command-line>: \"X\" redefined")),
    checkEq "bare severity" (diag "error: invalid value 'c23' in '-std=c23'")
      (some ("cpp.error", none, "invalid value 'c23' in '-std=c23'")),
+   checkEq "file name starting with a severity word"
+     (diag "warning: generated.c:20:2: error: #error x")
+     (some ("cpp.error", some ⟨"warning: generated.c", 20, 2⟩, "#error x")),
+   checkEq "file name starting with 'note'" (diag "note: n.c:3:1: warning: w")
+     (some ("cpp.warning", some ⟨"note: n.c", 3, 1⟩, "w")),
    checkEq "redefinition pair filtered"
      (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
        ["<command-line>: warning: \"__STDC_VERSION__\" redefined",
@@ -285,7 +297,19 @@ def cppTests : List TestCase :=
 
 def cliTests : List TestCase :=
   let p (xs : List String) := Cli.parseArgs xs
-  [check "files" ((p ["a.c"]).toOption.map (·.files) == some #["a.c"]),
+  let w (s : Severity) (m : String) : Diagnostic := { id := "x", severity := s, message := m }
+  let ds := #[w .warning "w1", w .note "n1", w .note "n2", w .error "e", w .note "n3",
+    w .note "n0"]
+  [checkEq "-w drops warnings and their notes"
+     ((Cli.shownDiagnostics true ds).map (·.message)) #["e", "n3", "n0"],
+   checkEq "-w keeps a note before any warning"
+     ((Cli.shownDiagnostics true #[w .note "n", w .warning "w", w .note "m"]).map (·.message))
+     #["n"],
+   checkEq "without -w all are shown" (Cli.shownDiagnostics false ds).size ds.size,
+   check "--max-preprocessed-size"
+     ((p ["--max-preprocessed-size=100"]).toOption.map (·.opts.maxPreprocessedBytes) == some 100),
+   check "bad --max-preprocessed-size" (p ["--max-preprocessed-size=x"]).toOption.isNone,
+   check "files" ((p ["a.c"]).toOption.map (·.files) == some #["a.c"]),
    check "stdin" ((p ["-"]).toOption.map (·.files) == some #["-"]),
    check "-E" ((p ["-E", "a.c"]).toOption.map (·.action == .preprocess) == some true),
    check "-I joined and separate"
@@ -302,8 +326,62 @@ def cliTests : List TestCase :=
    check "target" ((p ["--target=x86_64-linux"]).toOption.isSome),
    check "bad target" ((p ["--target=vax"]).toOption.isNone)]
 
+/-- Concurrent `Headers.materialiseIn` calls on a cold cache, in one
+process: every call succeeds, and the headers have their text. -/
+def concurrentMaterialise : TestCase :=
+  { name := "concurrent materialise on a cold cache", run := do
+      let base := System.FilePath.mk "/tmp" / s!"lcf-headers-test-{← Headers.uniqueSuffix}"
+      try
+        let mut failure : Option String := none
+        for round in [0:20] do
+          let dir := base / toString round
+          let tasks ← (List.range 16).mapM fun _ =>
+            IO.asTask (prio := .dedicated) (Headers.materialiseIn dir)
+          for t in tasks do
+            match t.get with
+            | .ok (.ok _) => pure ()
+            | .ok (.error e) => failure := failure <|> some e
+            | .error e => failure := failure <|> some (toString e)
+          for (name, text) in Headers.headers do
+            if (← IO.FS.readFile (dir / name)) != text then
+              failure := failure <|> some s!"{name} has the wrong text"
+          let left := (← dir.readDir).filter fun e => (e.fileName.splitOn ".tmp-").length > 1
+          if !left.isEmpty then failure := failure <|> some "a temporary file is left"
+        return failure
+      finally
+        try IO.FS.removeDirAll base catch _ => pure () }
+
+/-- The library path checks the ABI: a host compiler that adds `-mx32`
+probes successfully, but `checkTarget` gives no `CheckedEnv` for it, and
+`preprocessFile` and `runFile` take nothing else (see
+`LeanCFrontendTests.CheckedEnv`). The plain compiler is accepted. -/
+def libraryAbiCheck : TestCase :=
+  { name := "probe of an -mx32 wrapper is not a checked environment", run := do
+      let dir := System.FilePath.mk "/tmp" / s!"lcf-abi-test-{← Headers.uniqueSuffix}"
+      try
+        IO.FS.createDirAll dir
+        let cc := dir / "x32cc"
+        IO.FS.writeFile cc "#!/bin/sh\nexec cc -mx32 \"$@\"\n"
+        IO.setAccessRights cc { user := { read := true, write := true, execution := true } }
+        let check (hostCC : String) : IO (Option Bool) := do
+          match ← ExternalCpp.probe { hostCC } with
+          | .error _ => return none
+          | .ok env => return some (ExternalCpp.checkTarget env t).isOk
+        match ← check cc.toString, ← check "cc" with
+        | some false, some true => return none
+        | x32, plain => return some s!"x32 wrapper: {x32}, cc: {plain}"
+      finally
+        try IO.FS.removeDirAll dir catch _ => pure () }
+
+def headerTests : List TestCase :=
+  [concurrentMaterialise, libraryAbiCheck,
+   { name := "unique suffixes differ", run := do
+       let a ← Headers.uniqueSuffix
+       let b ← Headers.uniqueSuffix
+       return if a != b then none else some s!"two calls gave {a}" }]
+
 def suites : List (String × List TestCase) :=
   [("dialect", dialectTests), ("target", targetTests), ("macros", macroTests),
-   ("external-cpp", cppTests), ("cli", cliTests)]
+   ("external-cpp", cppTests), ("cli", cliTests), ("headers", headerTests)]
 
 end LeanCFrontendTests.Skeleton

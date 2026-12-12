@@ -7,8 +7,10 @@
 # same parameter list and body up to the names of its parameters, so that
 # renaming a parameter is not a difference but changing the body is.
 # Macros the host defines and this frontend omits are counted for
-# information only. A mutation self-check makes sure that the comparison
-# detects a changed body and accepts a renamed parameter.
+# information only, but the macros that the standard headers need
+# (tests/headers/required-macros.txt) must be present. A mutation self-check
+# makes sure that the comparison detects a changed body and accepts a
+# renamed parameter, and that a deleted required macro is detected.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -44,7 +46,12 @@ __LDBL_IS_IEC_60559__ "
 # the host does not accept -std=c23 (GCC 11 and 13 do not), and so is run with
 # -std=c2x, for which it uses 202000L.
 
-# Macros that must be present in the frontend's output in every dialect.
+# Macros that must be present in the frontend's output in every dialect:
+# key target and feature macros, and (by dialect) the macros that the
+# standard headers need, from tests/headers/required-macros.txt, a list
+# derived from the headers alone (scripts/required-macros.sh), not from the
+# frontend's own list.
+REQUIRED_LIST="$ROOT/tests/headers/required-macros.txt"
 REQUIRED="__x86_64__ __linux__ __LP64__ __CHAR_BIT__ __SIZEOF_INT__ __SIZEOF_LONG__ \
 __SIZEOF_POINTER__ __INT_MAX__ __LONG_MAX__ __SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__ \
 __STDC_NO_COMPLEX__ __STDC_NO_VLA__ __STDC_NO_ATOMICS__ __STDC_NO_THREADS__ __STDC_VERSION__ \
@@ -82,6 +89,16 @@ normalise() {
     }' "$1" | sort
 }
 
+# missing OURS.tsv STD: print each required macro that OURS.tsv does not
+# define in the dialect STD.
+missing() {
+  { for m in $REQUIRED; do echo "$m"; done
+    awk -v std="$2" '!/^#/ { for (i = 2; i <= NF; i++) if ($i == std) print $1 }' "$REQUIRED_LIST"
+  } | sort -u | while read -r m; do
+    cut -f1 "$1" | grep -qxF "$m" || echo "$m"
+  done
+}
+
 # compare OURS.tsv HOST.tsv SKIPVERSION: print each macro defined in both
 # with different definitions (except the deliberate differences), as
 # NAME<TAB>OURS<TAB>HOST.
@@ -114,10 +131,8 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   "$CC" -std=$hoststd -dM -E -x c "$WORK/empty.c" > "$WORK/host.txt"
   normalise "$WORK/ours.txt" > "$WORK/ours.tsv"
   normalise "$WORK/host.txt" > "$WORK/host.tsv"
-  for m in $REQUIRED; do
-    if ! cut -f1 "$WORK/ours.tsv" | grep -qxF "$m"; then
-      echo "FAIL [$std] required macro $m is not defined"; fail=1; stdfail=1
-    fi
+  for m in $(missing "$WORK/ours.tsv" $std); do
+    echo "FAIL [$std] required macro $m is not defined"; fail=1; stdfail=1
   done
   case $std in
     *11) want=201112L;; *17) want=201710L;; *23) want=202311L;;
@@ -132,10 +147,21 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     echo "FAIL [$std] $name: ours '$body', host '$hostbody'"; fail=1; stdfail=1
   done < "$WORK/diff.tsv"
   # Mutation self-check, once: a changed body of a function-like macro is
-  # reported, and a renamed parameter is not.
+  # reported, and a renamed parameter is not; and a command without
+  # -D__FLT_RADIX__=2 (which <float.h> needs for FLT_RADIX) is reported as
+  # missing a required macro.
   if [ $selfchecked = 0 ] && grep -q '^#define __UINTMAX_C(c) ' "$WORK/ours.txt" \
       && grep -q '^#define __UINTMAX_C(c) ' "$WORK/host.txt"; then
     selfchecked=1
+    mutcmd=${cmd/ -D__FLT_RADIX__=2 / }
+    if [ "$mutcmd" = "$cmd" ]; then
+      echo "FAIL [$std] self-check: no -D__FLT_RADIX__=2 in the printed command"; fail=1
+    else
+      eval "$mutcmd -dM" 2> /dev/null | normalise /dev/stdin > "$WORK/mut.tsv"
+      if ! missing "$WORK/mut.tsv" $std | grep -qxF __FLT_RADIX__; then
+        echo "FAIL [$std] self-check: a deleted __FLT_RADIX__ is not reported"; fail=1
+      fi
+    fi
     sed -E 's/^#define __UINTMAX_C\(c\) .*/#define __UINTMAX_C(value) 42/' "$WORK/ours.txt" |
       normalise /dev/stdin > "$WORK/mut.tsv"
     if ! compare "$WORK/mut.tsv" "$WORK/host.tsv" "$skip" | cut -f1 | grep -qxF __UINTMAX_C; then

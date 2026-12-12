@@ -46,20 +46,29 @@ def tgmath : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
 
 #include <math.h>
 
-/* The function F, F##f or F##l for generic arguments X, Y and Z. */
-#define __lean_cfront_tg_1(F, X) \
-  _Generic((X), float: F##f, long double: F##l, default: F)
+/* A constant whose type is the type that the argument X determines: long
+   double for long double, float for float, and double otherwise (double
+   and the integer types). The usual arithmetic conversions on these
+   constants then give the type that several arguments determine (the
+   longest of them), so each argument appears once in the controlling
+   expression and once in the call.
+
+   Each argument therefore appears twice in the expansion, which is the
+   fewest possible in C11 and C17: a generic selection does not evaluate
+   its controlling expression, so the value needs a second occurrence, and
+   neither standard has a declaration whose type is inferred from its
+   initialiser that could hold it. A nested call such as sin(sin(x))
+   doubles the text of the inner call at each level; the frontend limits
+   the size of the preprocessed text (docs/PREPROCESSING.md). */
+#define __lean_cfront_tg_w(X) _Generic((X), float: 0.0F, long double: 0.0L, default: 0.0)
+
+/* The function F, F##f or F##l for the type of the constant W. */
+#define __lean_cfront_tg(F, W) _Generic((W), float: F##f, long double: F##l, default: F)
+#define __lean_cfront_tg_1(F, X) _Generic((X), float: F##f, long double: F##l, default: F)
 #define __lean_cfront_tg_2(F, X, Y) \
-  _Generic((X), long double: F##l, \
-    float: _Generic((Y), float: F##f, long double: F##l, default: F), \
-    default: _Generic((Y), long double: F##l, default: F))
+  __lean_cfront_tg(F, __lean_cfront_tg_w(X) + __lean_cfront_tg_w(Y))
 #define __lean_cfront_tg_3(F, X, Y, Z) \
-  _Generic((X), long double: F##l, \
-    float: _Generic((Y), long double: F##l, \
-      float: _Generic((Z), float: F##f, long double: F##l, default: F), \
-      default: _Generic((Z), long double: F##l, default: F)), \
-    default: _Generic((Y), long double: F##l, \
-      default: _Generic((Z), long double: F##l, default: F)))
+  __lean_cfront_tg(F, __lean_cfront_tg_w(X) + __lean_cfront_tg_w(Y) + __lean_cfront_tg_w(Z))
 
 /* 7.25p4: the functions of <math.h> that have complex counterparts. */
 #define acos(X) __lean_cfront_tg_1(acos, X)(X)
@@ -143,25 +152,39 @@ def directory : IO (Except String System.FilePath) := do
   | none, none => return .error "neither XDG_CACHE_HOME nor HOME is set, so the frontend's \
       own headers cannot be written"
 
-/-- Write the headers into `directory`, unless they are already there with
-the right text, and return the directory. Each file is written under a
-temporary name and then renamed, so concurrent runs never see a partial
-file. -/
+/-- A fresh suffix for a temporary file name: the process identifier and 64
+random bits, so that no two calls share a temporary file, in one process
+or in several. -/
+def uniqueSuffix : IO String := do
+  let bytes ← IO.getRandomBytes 8
+  let hex := bytes.foldl (init := "") fun s b =>
+    let h := String.ofList (Nat.toDigits 16 b.toNat)
+    s ++ (if h.length < 2 then "0" ++ h else h)
+  return s!"{← IO.Process.getPID}-{hex}"
+
+/-- Write the headers into `dir`, unless they are already there with the
+right text, and return the directory. Each file is written under a
+temporary name of its own (`uniqueSuffix`) and then renamed, so concurrent
+calls, in one process or in several, never see a partial file and never
+rename each other's temporary file. -/
+def materialiseIn (dir : System.FilePath) : IO (Except String String) := do
+  try
+    IO.FS.createDirAll dir
+    for (name, text) in headers do
+      let path := dir / name
+      let current ← try some <$> IO.FS.readFile path catch _ => pure none
+      if current != some text then
+        let tmp := dir / s!"{name}.tmp-{← uniqueSuffix}"
+        IO.FS.writeFile tmp text
+        IO.FS.rename tmp path
+    return .ok dir.toString
+  catch e =>
+    return .error s!"cannot write the frontend's own headers into '{dir}': {e}"
+
+/-- Write the headers into `directory` (see `materialiseIn`). -/
 def materialise : IO (Except String String) := do
   match ← directory with
   | .error e => return .error e
-  | .ok dir =>
-    try
-      IO.FS.createDirAll dir
-      for (name, text) in headers do
-        let path := dir / name
-        let current ← try some <$> IO.FS.readFile path catch _ => pure none
-        if current != some text then
-          let tmp := dir / s!"{name}.tmp-{← IO.Process.getPID}"
-          IO.FS.writeFile tmp text
-          IO.FS.rename tmp path
-      return .ok dir.toString
-    catch e =>
-      return .error s!"cannot write the frontend's own headers into '{dir}': {e}"
+  | .ok dir => materialiseIn dir
 
 end LeanCFrontend.Headers

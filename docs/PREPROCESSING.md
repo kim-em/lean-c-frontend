@@ -131,7 +131,18 @@ frontend refuses to run unless:
 
 A failure of the probe (diagnostic `cpp.probe`) or of these checks
 (`cpp.target`) is reported like any other diagnostic, in the format that
-`--diagnostics=` selects.
+`--diagnostics=` selects. The library enforces the same checks:
+`ExternalCpp.checkTarget` is the only way to obtain an
+`ExternalCpp.CheckedEnv` (its constructor is private), and
+`ExternalCpp.run`, `preprocessFile` and `runFile` take a `CheckedEnv`,
+not a bare probed `CppEnv`, and reject one checked for a target other than
+that of their options (`tests/LeanCFrontendTests/CheckedEnv.lean` checks at
+compile time that nothing else is accepted).
+
+With `--cpp=internal`, running or `-E` reports `unsupported.cpp-internal`
+without probing any host compiler; `--print-cpp-command` and
+`--print-cpp-env`, which describe the external preprocessor, still probe
+it.
 
 The feature-test macros are whatever the user passes with `-D`; the
 frontend defines none (glibc then selects its defaults, `_DEFAULT_SOURCE`
@@ -146,10 +157,18 @@ release or package revision also fails the check), GCC 15, triple `x86_64-linux-
 headers in `/usr/lib/gcc/x86_64-linux-gnu/15/include`, and the system
 include directories `/usr/lib/gcc/x86_64-linux-gnu/15/include`,
 `/usr/local/include`, `/usr/include/x86_64-linux-gnu` and `/usr/include`
-(the `ubuntu-26.04` runner image). `tests/cli/ci-env.sh`, part of the test
-suite, compares the `--print-cpp-env` output with that file when
-`CI=true`, so a change of runner image fails CI loudly; the file is then
-updated deliberately, together with this paragraph.
+(the `ubuntu-26.04` runner image). The file also pins the exact versions
+(from `dpkg-query`) of `gcc` and `libc6-dev`, and of every package that owns
+the compiler driver, its `cc1`, or a header that the standard headers read
+through the frontend in any dialect: `cpp-15-x86-64-linux-gnu`,
+`gcc-15-x86-64-linux-gnu` and `libgcc-15-dev` 15.2.0-16ubuntu1, `gcc`
+4:15.2.0-5ubuntu1, `libc6-dev` 2.43-2ubuntu2.8 and `linux-libc-dev`
+7.0.0-48.48. `tests/cli/ci-env.sh`, part of the test suite, compares the
+`--print-cpp-env` output and those versions with that file when `CI=true`,
+so a change of runner image, or an update of any of those packages (which
+can change the preprocessed tokens without changing the compiler's version
+line), fails CI loudly; the file is then updated deliberately, together with
+this paragraph.
 
 ## Diagnostics from the host
 
@@ -174,7 +193,25 @@ this order:
   without a location.
 
 The message may be empty: Clang prints `f.c:1:2: error:` for a bare
-`#error`.
+`#error`. A located diagnostic is recognised before a bare `severity:
+message`, so a file name that starts with a severity word keeps its
+location: after `#line 20 "warning: generated.c"`, `#error x` gives
+`warning: generated.c:20:2: error: #error x`, an error at that location.
+
+With `-w`, warnings are not printed, and neither are the notes that
+follow a warning (GCC follows its redefinition warning with `note: this is
+the location of the previous definition`); notes that follow an error are
+printed.
+
+### The size of the preprocessed text
+
+The frontend reads at most `--max-preprocessed-size=BYTES` (default 64 MiB)
+of preprocessed text. Beyond that it kills the host preprocessor (which
+runs in a process group of its own, so that GCC's `cc1` is killed with its
+driver) and reports `cpp.output-limit`, instead of holding an unbounded text
+in memory. The limit applies to the output: a single line whose expansion
+is enormous is built by the host preprocessor in its own memory before any
+of it is written.
 
 The severities are `error` and `fatal error` (`cpp.error`), `warning`
 (`cpp.warning`) and `note` (`cpp.note`). Context lines (`In file included
@@ -233,7 +270,10 @@ it is taken from the host compiler. Groups:
   `intptr_t`, and the exact-width, least-width and fast types, and the
   `__INTn_C`/`__UINTn_C`/`__INTMAX_C`/`__UINTMAX_C` constant macros. These
   are what the host compiler's own `<stddef.h>`, `<stdint.h>` and
-  `<limits.h>` use.
+  `<limits.h>` use, GCC's and Clang's: Clang's `<limits.h>` also uses
+  `__LLONG_WIDTH__` (64) and `__BOOL_WIDTH__` (1, the width of `bool`, C23
+  5.2.5.3.2; Clang 15 itself uses 8). In C23 dialects, `__CHAR8_TYPE__` is
+  `unsigned char` (C23 7.30), for glibc's `<uchar.h>`.
 - **Floating types.** The `__FLT_*`, `__DBL_*` and `__LDBL_*` macros used
   by `<float.h>`, `__FLT_RADIX__`, `__FLT_EVAL_METHOD__` 0 and
   `__DECIMAL_DIG__`. Each constant carries its own type's suffix; in
@@ -262,7 +302,29 @@ deliberate differences listed in that script (the GNU C version, the
 `-march` enables AVX) and the `__*_IS_IEC_60559__` macros (1 here, as C23
 specifies; GCC 11 and 12 used 2)), in every dialect. It also checks that
 `__STDC_VERSION__` has the standard's value in every dialect, and that a
-fixed set of key target and feature macros is present. In C23 dialects on a
+fixed set of key target and feature macros is present, together with every
+macro of `tests/headers/required-macros.txt` for its dialects. That list is
+independent of the frontend's: `scripts/required-macros.sh` derives it from
+the headers, as a black box, through the frontend's command line. For each
+dialect it preprocesses every standard header followed by an expansion of
+every macro they define, and lists each reserved name that the host
+compiler predefines whose removal (or, if the frontend does not define it,
+addition) changes the text, except for deliberate omissions it lists with
+their reasons (`__SIZEOF_INT128__`, the `_FloatN` macros, the code
+generation macros and so on). The committed list is the union over GCC 11,
+13 and 15 and Clang 15. A mutation self-check removes
+`-D__FLT_RADIX__=2` from the printed command and makes sure that the
+missing macro is reported.
+
+`tests/headers/limits.sh` checks the values: for GCC and (when installed)
+Clang, in every dialect, with and without `__STDC_WANT_IEC_60559_BFP_EXT__`,
+the standard macros of `<limits.h>`, `<stdint.h>`, `<float.h>` and
+`<stdbool.h>` (`INT_MAX`, `LLONG_WIDTH`, `BOOL_WIDTH`, `SIZE_MAX`,
+`FLT_RADIX`, `DBL_MAX`, `INT64_C(1)` and the rest) must have the same type
+and value through the frontend as natively, and their expansions must not
+leave any reserved name undefined. The documented differences are
+`BITINT_MAXWIDTH` (no `_BitInt`), `BOOL_WIDTH` with Clang 15 (8 there) and
+the `*_IS_IEC_60559` macros with GCC 11 and 12. In C23 dialects on a
 host without `-std=c23`, `__STDC_VERSION__` is exempt from the host
 comparison, because the host's value is `202000L`.
 
@@ -299,7 +361,10 @@ preprocessed for it. These headers are part of the frontend
 are written at probe time into
 `$XDG_CACHE_HOME/lean-c-frontend/include-VERSION-HASH` (or
 `$HOME/.cache/...`), where `HASH` identifies their text; an existing file
-with the right text is left alone. That directory is passed as `-isystem`
+with the right text is left alone. A file is written under a temporary name
+of its own (the process identifier and 64 random bits) and then renamed, so
+concurrent runs, and concurrent library calls in one process, never see a
+partial file or rename each other's temporary file. That directory is passed as `-isystem`
 after the `C_INCLUDE_PATH` directories and before the host compiler's own
 search list (as a compiler's builtin headers are), and is shown as
 `frontend-include-dir` by `--print-cpp-env`.
@@ -323,8 +388,24 @@ search list (as a compiler's builtin headers are), and is shown as
   `__STDC_NO_COMPLEX__` is defined (no complex types, C11 6.10.8.3), it does
   not include `<complex.h>` and does not define the complex-only macros of
   7.25p6 (`carg`, `cimag`, `conj`, `cproj`, `creal`). The C23 additions to
-  `<tgmath.h>` are not in this frontend's C23 subset. Nested calls repeat
-  their arguments' text in the unevaluated controlling expressions, so the
-  preprocessed text grows with the nesting depth.
+  `<tgmath.h>` are not in this frontend's C23 subset.
+
+  Each argument for a generic parameter appears exactly twice in the
+  expansion: once in the controlling expression of one generic selection
+  (through a constant of the type it determines, `0.0F`, `0.0` or `0.0L`,
+  so that the usual arithmetic conversions on those constants give the
+  type for several arguments), and once in the call. Two is the fewest
+  possible in C11 and C17: the controlling expression of a generic
+  selection is not evaluated, so the value needs an occurrence of its own,
+  and neither standard (nor the GNU extensions this frontend accepts) has a
+  declaration whose type is inferred from its initialiser that could hold
+  the value instead. A call nested in a generic argument therefore doubles
+  its text at each level (seventeen nested `sin` calls give about 17 MB);
+  `--max-preprocessed-size` (above) bounds the result.
   `tests/headers/tgmath.sh` checks every macro with every combination of
-  `float`, `double`, `long double` and `int` arguments, in every dialect.
+  `float`, `double`, `long double` and `int` arguments, in every dialect,
+  that nesting in a generic argument at most doubles the text per level
+  (selecting on each argument separately made it grow threefold in the
+  second argument of `pow` and fivefold in the third of `fma`), and that
+  seventeen nested `sin` calls stop at a lower size limit with
+  `cpp.output-limit`.

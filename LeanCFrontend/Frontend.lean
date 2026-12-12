@@ -63,8 +63,9 @@ structure FrontendResult where
 def displayName (file : String) : String := if file == "-" then "<stdin>" else file
 
 /-- Preprocess a file only. The text is present when preprocessing
-succeeded. -/
-def preprocessFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
+succeeded. The environment comes from `ExternalCpp.checkTarget`, for the
+target of `opts`. -/
+def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO (Array Diagnostic × Option String) := do
   if opts.cpp == .internal then
     let d := Diagnostic.error "unsupported.cpp-internal"
@@ -74,8 +75,9 @@ def preprocessFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
   return (r.diagnostics, if r.ok then some r.text else none)
 
 /-- Run the frontend on a file, with the external preprocessor environment
-already probed. `-` is the standard input. -/
-def runFile (env : ExternalCpp.CppEnv) (opts : Options) (file : String) :
+already probed and checked (`ExternalCpp.checkTarget`). `-` is the standard
+input. -/
+def runFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO FrontendResult := do
   let (diags, text?) ← preprocessFile env opts file
   let some text := text? | return { diagnostics := diags, declarations := none }

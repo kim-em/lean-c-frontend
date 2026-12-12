@@ -16,6 +16,7 @@ run "CLI" tests/cli/run.sh
 run "headers" tests/headers/run.sh
 run "headers use CC on both sides" tests/headers/cc-selection.sh
 run "tgmath.h" tests/headers/tgmath.sh
+run "header macro values" tests/headers/limits.sh
 run "generators" tests/generators/smoke.sh
 if [ ${#failed[@]} -ne 0 ]; then
   echo "== FAILED: ${failed[*]}"; exit 1

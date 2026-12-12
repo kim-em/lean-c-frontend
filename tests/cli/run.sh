@@ -38,6 +38,7 @@ printf '#include "missing.h"\n' > missing.c
 printf '#if __STDC_VERSION__ != 201112L\n#error\n#endif\n' > c11.c
 printf '#if !defined __x86_64__ || !defined __LP64__ || __SIZEOF_LONG_DOUBLE__ != 16\n#error\n#endif\n' > target.c
 printf '#if !defined __STRICT_ANSI__ || defined linux\n#error\n#endif\n' > strict.c
+printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 
 expect help 0 "" "usage: lean-cfront" -- --help
 expect version 0 "" "lean-cfront 0." -- --version
@@ -66,12 +67,33 @@ expect include-dir-separate 0 "" - -- -I inc useinc.c
 expect include-missing 1 "[cpp.error]" - -- missing.c
 expect warning 0 "warn.c:3:4: warning:" - -- warn.c
 expect warning-suppressed 0 "" - -- -w warn.c
+# -w suppresses a warning together with its notes (GCC follows the
+# redefinition warning with a note), but keeps the notes of an error.
+expect redefinition-warning 0 "[cpp.warning]" - -- -DFOO=1 -DFOO=2 empty.c
+expect redefinition-suppressed 0 "" - -- -w -DFOO=1 -DFOO=2 empty.c
+printf '#define F(a, b) a\nF(1)\n' > argc.c
+expect error-note 1 "[cpp.note]" - -- argc.c
+expect error-note-kept 1 "[cpp.note]" - -- -w argc.c
+grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL error-note-kept: no error"; }
+expect bad-max-size 1 "invalid size" - -- --max-preprocessed-size=lots empty.c
+expect max-size 1 "[cpp.output-limit]" - -- --max-preprocessed-size=10 empty.c
+expect max-size-ok 0 "" - -- --max-preprocessed-size=100000 empty.c
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
 expect std-c11 0 "" - -- -std=c11 c11.c
 expect target-macros 0 "" - -- target.c
 expect strict-macros 0 "" - -- -std=c17 strict.c
 expect cpp-internal 1 "[unsupported.cpp-internal]" - -- --cpp=internal empty.c
+# --cpp=internal is reported before any host compiler is probed, but the
+# --print-cpp-* actions (about the external preprocessor) still work.
+for a in "" -E; do
+  expect "cpp-internal-no-probe$a" 1 "[unsupported.cpp-internal]" - -- $a --cpp=internal --cc=/nonexistent/cc empty.c
+  grep -qF -e "[cpp.probe]" -e "[cpp.target]" err.txt && { fail=1; echo "FAIL cpp-internal-no-probe$a: probed"; }
+  expect "cpp-internal-wrong-abi$a" 1 "[unsupported.cpp-internal]" - -- $a --cpp=internal --cc=./x32cc empty.c
+  grep -qF -e "[cpp.probe]" -e "[cpp.target]" err.txt && { fail=1; echo "FAIL cpp-internal-wrong-abi$a: probed"; }
+done
+expect cpp-internal-print-env 0 "" "system-include-dir:" -- --cpp=internal --print-cpp-env
+expect cpp-internal-print-command 0 "" "-undef -nostdinc" -- --cpp=internal --print-cpp-command empty.c
 expect bad-cc 1 "cannot run" - -- --cc=/nonexistent/cc empty.c
 expect print-cpp-command 0 "" "-undef -nostdinc" -- --print-cpp-command -Iinc -DX=1 empty.c
 expect print-cpp-command-user 0 "" "-I inc -DX=1 empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
@@ -123,7 +145,6 @@ expect empty-include-dir 0 "" - -- -I '' empty.c
 expect empty-include-dir-file 1 "[cpp.error]" - -- -I '' needfoo.c
 
 # The host ABI is checked, not just the triple.
-printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 expect abi-x32 1 "does not use the x86_64-linux ABI" - -- --cc=./x32cc empty.c
 printf '#!/bin/sh\nexec cc -funsigned-char "$@"\n' > ucc; chmod +x ucc
 expect abi-unsigned-char 1 "__CHAR_UNSIGNED__" - -- --cc=./ucc empty.c
@@ -206,6 +227,15 @@ grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL lea
 if [ -n "$CLANG" ]; then
   expect clang-bare-error 1 "bare.c:1:2: error:  [cpp.error]" - -- --cc="$CLANG" bare.c
   grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL clang-bare-error: not located"; cat err.txt; }
+fi
+
+# A file name that starts with a severity word keeps the location of a
+# diagnostic in it.
+printf '#line 20 "warning: generated.c"\n#error x\n' > sevname.c
+expect severity-file-name 1 "warning: generated.c:20:2: error: #error x [cpp.error]" - -- sevname.c
+grep -qF -e "[cpp.failed]" -e "[cpp.warning]" err.txt && { fail=1; echo "FAIL severity-file-name: not located"; cat err.txt; }
+if [ -n "$CLANG" ]; then
+  expect clang-severity-file-name 1 "warning: generated.c:20:2: error: x [cpp.error]" - -- --cc="$CLANG" sevname.c
 fi
 
 # A CPATH entry `-` is the directory named `-` (not GCC's obsolete -I-,

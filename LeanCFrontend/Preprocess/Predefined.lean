@@ -186,7 +186,11 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
     obj "__PTRDIFF_MAX__" (maxOf t.ptrdiffT), obj "__SIZE_MAX__" (maxOf t.sizeT),
     obj "__SCHAR_WIDTH__" (width .schar), obj "__SHRT_WIDTH__" (width .short),
     obj "__INT_WIDTH__" (width .int), obj "__LONG_WIDTH__" (width .long),
-    obj "__LONG_LONG_WIDTH__" (width .llong), obj "__PTRDIFF_WIDTH__" (width t.ptrdiffT),
+    obj "__LONG_LONG_WIDTH__" (width .llong),
+    -- Clang's `<limits.h>` uses these two for `LLONG_WIDTH`, `ULLONG_WIDTH`
+    -- and `BOOL_WIDTH` (C23 5.2.5.3.2).
+    obj "__LLONG_WIDTH__" (width .llong), obj "__BOOL_WIDTH__" (width .bool),
+    obj "__PTRDIFF_WIDTH__" (width t.ptrdiffT),
     obj "__SIZE_WIDTH__" (width t.sizeT), obj "__WCHAR_WIDTH__" (width t.wcharT),
     obj "__WINT_WIDTH__" (width t.wintT),
     obj "__INTMAX_MAX__" (maxOf t.intmaxT), obj "__UINTMAX_MAX__" (maxOf t.uintmaxT),
@@ -204,6 +208,9 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
     obj "__CHAR16_TYPE__" (ty t.char16T), obj "__CHAR32_TYPE__" (ty t.char32T),
     obj "__SIG_ATOMIC_TYPE__" (ty t.sigAtomicT),
     obj "__INTPTR_TYPE__" (ty t.intptrT), obj "__UINTPTR_TYPE__" (ty t.uintptrT)]
+  -- C23 7.30: `char8_t` (glibc's `<uchar.h>` takes it from `__CHAR8_TYPE__`)
+  -- is `unsigned char`.
+  if d.std == .c23 then ms := ms.push (obj "__CHAR8_TYPE__" (ty .uchar))
   -- `<stdint.h>` exact-width, least-width and fast types, and their
   -- constant macros (C11 7.20.4).
   -- The suffix that `INTn_C(c)` pastes on: that of the promoted type.

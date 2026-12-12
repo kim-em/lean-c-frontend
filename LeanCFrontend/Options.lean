@@ -27,6 +27,11 @@ inductive MacroOption where
   | undef (name : String)
   deriving DecidableEq, Repr, Inhabited, BEq
 
+/-- The default limit on the size of the preprocessed text: 64 MiB, several
+times the largest real translation units (the SQLite amalgamation is about
+9 MB preprocessed). -/
+def defaultMaxPreprocessedBytes : Nat := 64 * 1024 * 1024
+
 /-- Options that determine the meaning of a translation unit. -/
 structure Options where
   target : Target := Target.x86_64_linux
@@ -42,6 +47,9 @@ structure Options where
   permissive : Bool := false
   /-- `-w`: suppress warnings. -/
   noWarnings : Bool := false
+  /-- `--max-preprocessed-size=BYTES`: the largest preprocessed text accepted
+  from the external preprocessor (diagnostic `cpp.output-limit` beyond it). -/
+  maxPreprocessedBytes : Nat := defaultMaxPreprocessedBytes
 
 instance : Inhabited Options := ⟨{}⟩
 
