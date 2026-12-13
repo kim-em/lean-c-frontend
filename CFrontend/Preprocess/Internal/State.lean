@@ -190,6 +190,10 @@ structure St where
   cfg : Config
   macros : HashMap String Macro := {}
   ctxs : Array Ctx := #[]
+  /-- For each macro, how many of its contexts are on `ctxs` (so that
+  `disabled` does not search the stack, which a chain of macros makes as
+  long as the chain). -/
+  active : HashMap String Nat := {}
   /-- White space to apply to the next token read. -/
   pending : Bool := false
   files : Array FileState := #[]

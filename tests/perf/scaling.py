@@ -35,11 +35,13 @@ DOUBLING_LIMIT = 2.5
 BASELINE_LIMIT = 1.25
 CALIBRATION_N = 300000
 # The phases `--time-phases` reports, in order: every successful run must
-# report each of them exactly once, and no other. The external
-# preprocessor's time is reported but not ours to measure, so it is not
-# compared. (When the checker reports its own phase, add "check" here.)
+# report each of them exactly once, and no other. (When the checker reports
+# its own phase, add "check" here.) The preprocessing phase is the built-in
+# preprocessor's, except for shapes run with `--cpp=external`, where it is
+# the host's and not ours to measure; it includes the host probe, which takes
+# the same time at every size.
 PHASES = ["preprocess", "lex", "parse", "elaborate", "serialise"]
-UNMEASURED = {"preprocess"}
+UNMEASURED = set()
 
 
 def gen_functions(n):
@@ -181,6 +183,14 @@ def gen_expressions(n):
     return "\n".join(out) + "\n"
 
 
+def gen_macro_chain(n):
+    """A chain of n object-like macros, each expanding to the next name, so
+    that the replacement contexts are n deep when the last is replaced."""
+    out = [f"#define M{i} M{i + 1}" for i in range(n)]
+    out += [f"#define M{n} 1", "int x = M0;"]
+    return "\n".join(out) + "\n"
+
+
 SHAPES = [
     # name, generator, sizes (doubling)
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
@@ -195,6 +205,7 @@ SHAPES = [
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
+    ("macro-chain", gen_macro_chain, [48000, 96000, 192000, 384000]),
 ]
 
 

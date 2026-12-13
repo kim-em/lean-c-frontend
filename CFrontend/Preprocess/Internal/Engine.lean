@@ -140,7 +140,14 @@ def modifyFile (g : FileState → FileState) : PPM Unit :=
 def isDefined (name : String) : PPM Bool := return (← get).macros.contains name
 
 /-- Whether a macro's context is on the stack. -/
-@[inline] def disabled (st : St) (name : String) : Bool := st.ctxs.any (·.macro_ == name)
+@[inline] def disabled (st : St) (name : String) : Bool := st.active.getD name 0 > 0
+
+/-- One context of `name` fewer on the stack. -/
+@[inline] def deactivate (active : HashMap String Nat) (name : String) : HashMap String Nat :=
+  if name.isEmpty then active else
+  match active.get? name with
+  | some k => if k ≤ 1 then active.erase name else active.insert name (k - 1)
+  | none => active
 
 /-- Stop when the output has grown beyond its limit. Called after every
 write to the output (tokens, directive lines and line markers), and the
@@ -420,7 +427,8 @@ def rawStep (st : St) : RawStep × St :=
     (.tok t, { st with ctxs := st.ctxs.modify (n - 1) (fun c => { c with pos := c.pos + 1 }),
                        pending := false })
   else if top.barrier then (.stop, st)
-  else (.again, { st with ctxs := st.ctxs.pop, pending := st.pending || top.trail })
+  else (.again, { st with ctxs := st.ctxs.pop, pending := st.pending || top.trail,
+                          active := deactivate st.active top.macro_ })
 
 /-- Take the next token of the line buffer. -/
 def lineStep (st : St) : Option Tok × St :=
@@ -653,7 +661,8 @@ partial def expandList (ts : Array Tok) (at_ : Tok) : PPM (Array Tok × Bool) :=
 /-- Push a replacement as a context. -/
 partial def pushExpansion (m : Macro) (ts : Array Tok) (trail : Bool) (name : Tok) : PPM Unit := do
   addWork ts.size name
-  modify fun st => { st with ctxs := st.ctxs.push { toks := ts, macro_ := m.name, trail } }
+  modify fun st => { st with ctxs := st.ctxs.push { toks := ts, macro_ := m.name, trail },
+                             active := st.active.insert m.name (st.active.getD m.name 0 + 1) }
 
 /-- Replace an object-like macro. -/
 partial def expandObj (m : Macro) (name : Tok) : PPM Unit := do

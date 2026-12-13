@@ -106,6 +106,14 @@ def triMap (c : UInt8) : UInt8 :=
     j := j + 1
   return j
 
+/-- Whether a backslash is among the bytes from `i` to `stop`. -/
+@[inline] def hasBackslash (bs : ByteArray) (i stop : Nat) : Bool := Id.run do
+  let mut j := i
+  while h : j < stop ∧ j < bs.size do
+    if bs[j]'h.2 == 92 then return true
+    j := j + 1
+  return false
+
 /-- A string from bytes, with invalid UTF-8 replaced by U+FFFD. -/
 def bytesToString (b : ByteArray) : String :=
   match String.fromUTF8? b with
@@ -453,7 +461,7 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
         let t := mk .ident d
         -- An identifier with a universal character name (`\` is not
         -- otherwise part of one).
-        let t := if (rawSkip bs i fun b => b == 92) < d then { t with ucn := true } else t
+        let t := if hasBackslash bs i d then { t with ucn := true } else t
         go d l false { acc with toks := toks.push t }
       | _, some qi =>
         -- Character constants and string literals (possibly after a prefix).
