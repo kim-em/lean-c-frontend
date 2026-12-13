@@ -108,7 +108,22 @@
   and JSON; `<complex.h>` elaborates (with C11's `CMPLX`), and the own
   `<tgmath.h>` has its complex half. `__STDC_NO_COMPLEX__` is no longer
   defined. Still to come: calls and returns of complex values through the
-  core (see *Waiting on*).
+  core (see *Waiting on*), and these parts of milestone 14, each rejected
+  with `unsupported.complex` or `unsupported.complex-constant` for now:
+  - atomic complex objects (`_Atomic double _Complex`): their layout,
+    lock-free and `libatomic` accesses, and read-modify-write compound
+    assignment, in the elaborator, `WellTyped`, the interpreter and
+    `--emit=c`;
+  - a complex compound assignment to an atomic real object
+    (`_Atomic double x; x += 2.0i;`, an atomic read-modify-write that
+    stores the real part): `WellTyped`'s read-modify-write rule has no
+    complex kinds yet;
+  - a static product or quotient one of whose parts adds infinities of
+    opposite signs while the other part is not a NaN (`(-∞ + 3i)(∞ + i)`):
+    GCC's result is sometimes the first infinity rather than a NaN, and
+    black-box tests have not established when (`docs/AST.md`, *Static and
+    thread storage*). Every other static complex product and quotient,
+    with infinite or NaN parts or by zero, folds as GCC folds it.
 
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
