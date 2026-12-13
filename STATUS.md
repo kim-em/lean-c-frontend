@@ -36,9 +36,11 @@
   against GCC); the C17 defect resolutions and the C23 subset, including
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
   (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate
-  (`tests/realcode`). Still to come for milestones 4 and 5: `WellTyped`,
-  the checker and its proof; `--emit=c`; cross-translation-unit tests and
-  idempotence. Float literals are converted exactly with rationals until
+  (`tests/realcode`). The `WellTyped` judgement
+  (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
+  (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
+  every output unless `--no-check`. Still to come for milestones 4 and 5:
+  `--emit=c`; cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
   `lean-x86-float`'s conversion is available.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
@@ -85,10 +87,39 @@
   defined-bit mask; a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`).
-- The scaling tests have new shapes (case ranges, member-by-member
-  initialisers, jumps past initialisations, shared composite types,
-  arithmetic chains) with no stored baseline yet; CI's measurements should
-  be recorded with `tests/perf/scaling.py --update`.
+- Since the review of the checker (PR #12): each C name with linkage is
+  its own entity, even when `__asm__` labels give two of them one symbol.
+  Entities sharing a symbol are merged at the end of the translation unit
+  into one owner (the definition, else the first declaration), whose
+  attributes are merged; references through the others name the owner,
+  through `*(T *)&x` when their types are incompatible. Two definitions of
+  one symbol are `decl.redefinition`, an object and a function sharing one
+  `decl.redeclared`. New diagnostics: `expr.void-argument` (a `void`
+  argument to a variadic or unprototyped function), and
+  `expr.pointer-arith` for subtracting pointers to an incomplete type on
+  either side. Reads of C23 named constants of integer and `nullptr_t`
+  type are `intConst` nodes. The `WellTyped` judgement now also requires:
+  typedefs that resolve, composites that do not contain themselves by
+  value, locals and labels bound once across the whole function, string
+  initialisers only for character (and `wchar_t`, `char16_t`, `char32_t`)
+  element kinds, no access to zero-width bit-fields, and parameter types
+  of a definition compatible (not identical) with the prototype's.
+- The scaling tests' baselines for the newer shapes (case ranges,
+  member-by-member initialisers, jumps, shared composite types, arithmetic
+  chains, const chains) are estimates from a development host, scaled to
+  the CI runner by the ratio of the stored baselines to that host's
+  measurements; CI's measurements should replace them
+  (`tests/perf/scaling.py --update`). A measurable phase without a
+  baseline now fails the check (in CI).
+- Open follow-up from the review of the checker: named pointer
+  initialisers (C23 `constexpr int *q2 = q1;` chains) are re-evaluated at
+  each use, and `constInit` scans the global table for each lookup, so a
+  chain of n such declarations costs about n^3 steps to check (31 s at
+  4000). Indexing the globals and memoizing verified values means
+  threading a lookup table through the specification's evaluators
+  (`ptrVal`, `scalarWrites`, `typedWrites`, `InitAgrees`) or a parallel
+  checker evaluator with an equivalence proof; deferred as a redesign.
+  Such chains do not occur in the real-code corpus.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,

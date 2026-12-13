@@ -37,8 +37,8 @@ CALIBRATION_N = 300000
 # The phases `--time-phases` reports, in order: every successful run must
 # report each of them exactly once, and no other. The external
 # preprocessor's time is reported but not ours to measure, so it is not
-# compared. (When the checker reports its own phase, add "check" here.)
-PHASES = ["preprocess", "lex", "parse", "elaborate", "serialise"]
+# compared.
+PHASES = ["preprocess", "lex", "parse", "elaborate", "check", "serialise"]
 UNMEASURED = {"preprocess"}
 
 
@@ -153,6 +153,17 @@ def gen_shared_types(n):
     return "\n".join(out) + "\n"
 
 
+def gen_const_chain(n):
+    """A chain of n unions, each containing the one before by value, with
+    a const member at the leaf and an object of the outermost: the
+    composites with a const part are found in one pass."""
+    out = ["union u0 { const int v; float w; };"]
+    for i in range(1, n):
+        out.append(f"union u{i} {{ union u{i - 1} a; int b; }};")
+    out.append(f"union u{n - 1} g;")
+    return "\n".join(out) + "\n"
+
+
 def gen_arith_chains(n):
     """Static initialisers that are long left-associated chains of integer
     operators (the parser's nesting limit, 1024, bounds the length); one
@@ -194,6 +205,7 @@ SHAPES = [
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
+    ("const-chain", gen_const_chain, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
 ]
 
@@ -306,11 +318,16 @@ def normalised(results, cals):
 
 
 def baseline_failures(norm, base):
+    """Every phase long enough to measure is at most BASELINE_LIMIT times its
+    baseline; one without a baseline fails too, so that it cannot slow down
+    unnoticed."""
     fails = []
     for name, phases in norm.items():
         for phase, v in phases.items():
             b = base.get(name, {}).get(phase)
-            if b is not None and v > b * BASELINE_LIMIT:
+            if b is None:
+                fails.append(f"{name}: phase {phase} has no baseline ({v:.3f} calibration units)")
+            elif v > b * BASELINE_LIMIT:
                 fails.append(f"{name}: phase {phase} is {v / b:.2f}x the baseline "
                              f"({v:.3f} vs {b:.3f} calibration units)")
     return fails
@@ -364,6 +381,9 @@ def self_test():
     assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
     assert not baseline_failures(normalised(ok, {"s": 100.0}), base), "a 10% slowdown was reported"
+    assert baseline_failures(normalised(lin, {"s": 100.0}), {}), "a phase without a baseline passed"
+    assert not baseline_failures(normalised(short, {"s": 100.0}), {}), \
+        "a phase too short to measure needed a baseline"
     print("performance self-tests passed")
 
 

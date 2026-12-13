@@ -37,6 +37,16 @@ inductive OrdBinding where
   | function (idx : Nat)
   deriving Repr, Inhabited, BEq
 
+/-- What owns an assembler-level symbol. -/
+inductive SymOwner where
+  /-- An object: index into `State.globals`. -/
+  | global (idx : Nat)
+  /-- A function: index into `State.functions`. -/
+  | function (idx : Nat)
+  /-- A string literal's object. -/
+  | string
+  deriving Repr, Inhabited, BEq
+
 inductive TagBinding where
   | composite (id : CompositeId)
   | enum (id : EnumId)
@@ -195,6 +205,10 @@ structure State where
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
+  /-- The first entity of each symbol in `globals`, `functions` and
+  `strings`. Several C names may share a symbol through assembler names;
+  `resolveSymbols` makes them one entity at the end. -/
+  symbols : Std.HashMap String SymOwner := {}
   diags : Array Diagnostic := #[]
   errors : Nat := 0
   /-- The type `__builtin_va_list`. -/
@@ -409,6 +423,11 @@ def freshName (base : String) : ElabM String := do
   let s ← get
   set { s with fresh := s.fresh + 1 }
   return s!"{base}.{s.fresh}"
+
+/-- Record the owner of a new symbol, unless it has one: a generated symbol
+never hides the user entity whose assembler name it is. -/
+def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
+  modify fun s => if s.symbols.contains sym then s else { s with symbols := s.symbols.insert sym o }
 
 /-! ## Function context -/
 

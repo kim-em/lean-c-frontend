@@ -1,0 +1,3 @@
+object oa: int, external linkage, declaration, align 4, symbol oc
+function strtoq_: long long (const char *, char **, int), external linkage, no definition, symbol isoc23_strtoll_
+function use: long long (const char *), external linkage, external definition

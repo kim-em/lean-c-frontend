@@ -7,7 +7,9 @@ import CFrontendTests.CheckedEnv
 import CFrontendTests.Syntax
 import CFrontendTests.Elab
 import CFrontendTests.Bodies
+import CFrontendTests.Check
 
 def main : IO UInt32 :=
   CFrontendTests.runAll (CFrontendTests.Skeleton.suites ++ CFrontendTests.SyntaxTests.suites ++
-    CFrontendTests.ElabTests.suites ++ CFrontendTests.BodyTests.suites)
+    CFrontendTests.ElabTests.suites ++ CFrontendTests.BodyTests.suites ++
+    CFrontendTests.CheckTests.suites)

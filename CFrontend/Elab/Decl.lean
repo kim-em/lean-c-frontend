@@ -103,7 +103,10 @@ def finish : ElabM Unit := do
         | some false => .inlineOnly
         | none => if aux.externOrNonInline then .external else .inlineOnly
     functions := functions.set! i { f with definition := d }
-    if f.isInline && f.linkage == .external && !aux.defined && !st.systemFiles.contains f.loc.file then
+    -- (Another name may define it, through an assembler name.)
+    if f.isInline && f.linkage == .external && !aux.defined && !st.systemFiles.contains f.loc.file &&
+        !((List.range st.functions.size).any fun j =>
+          j != i && st.functions[j]!.symbol == f.symbol && (st.funAux[j]?.map (·.defined)).getD false) then
       error f.loc "decl.inline-undefined" s!"inline function '{f.name}' declared but never defined"
   -- Every alias chain must end at a symbol this translation unit defines
   -- other than as an alias; a chain that returns to itself is a cycle,
@@ -145,7 +148,8 @@ def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : Translat
     | some (.typedef t) => some (n, t)
     | _ => none
   ({ target := opts.target.name, composites := st.composites, enums := st.enums,
-     globals := st.globals, functions := st.functions, strings := st.strings,
+     globals := st.globals, strings := st.strings,
+     functions := st.functions,
      typedefs := typedefs.qsort (·.1 < ·.1) },
    st.diags)
 

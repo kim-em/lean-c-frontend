@@ -311,7 +311,17 @@ Each `GlobalVar` records:
 
 - the C name and the symbol name. The symbol is the `__asm__` label if one
   was given, on this declaration or an earlier one. A label on a later
-  declaration renames an earlier unlabelled one, as in GCC;
+  declaration renames an earlier unlabelled one, as in GCC, for references
+  made before it too. Several C names may share a symbol through labels
+  (glibc's `__REDIRECT`). Each name keeps its own declarations (its type,
+  its label), as in GCC, but the program has one entity per symbol: the
+  one that defines the symbol, or else the first declared, carrying the
+  `weak`, `used`, visibility and section attributes of them all. A
+  reference through another of the names names that entity, and when its
+  type is not compatible with the entity's it is `*(T *)&x` (for a function,
+  through `x` decayed), where `T` is the type it was made with. Two
+  definitions of one symbol are an error (`decl.redefinition`), and so is a
+  symbol shared by an object and a function (`decl.redeclared`);
 - the type: the composite type of all its compatible declarations (C11
   6.2.7). An incomplete array becomes complete from an initialiser or a
   later declaration;
@@ -444,7 +454,10 @@ conversion: the value of the object, of the unqualified type), `arrayDecay`,
 including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an explicit arithmetic cast) and
-`toVoid`. Operands of operators are rvalues; the only lvalue operands are
+`toVoid`. The value of a C23 named constant of integer or `nullptr_t` type
+(a `constexpr` object, or a non-bit-field member of one) is not an lvalue
+conversion but the `intConst` it holds, so that integer constant
+expressions using it are visible as such (C23 6.6). Operands of operators are rvalues; the only lvalue operands are
 those of `&`, `.`, assignment, `++`/`--`, `sizeof`/`_Alignof` (resolved
 to constants) and the left of compound assignment.
 
@@ -584,11 +597,15 @@ agree:
   elems` (every element), `string units`, `struct members` (every member;
   unnamed bit-fields `zero`), `union index init` and `zero`. A scalar is a
   folded constant (`intConst` or `floatConst` of the object's type), a
-  null pointer, an integer-valued pointer, or an address constant built
+  null pointer, an integer-valued pointer (its value modulo 2^64), or an address constant built
   from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
-  `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`. An
-  integer object as wide as a pointer may hold `pointerToInt` of an
-  address constant, as GCC allows;
+  `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
+  well as the forms GCC folds: a conditional whose condition is constant
+  (only the selected arm counts), the lvalue conversion of a named
+  constant (a const object with a static initialiser, or a member of one)
+  and a null or integer-valued pointer plus a constant. An integer object
+  as wide as a pointer may hold `pointerToInt` of such a pointer constant,
+  as GCC allows;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol

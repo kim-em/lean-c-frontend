@@ -1,0 +1,17 @@
+composite #1 struct s1: size 4, align 4
+  a: int at byte 0
+composite #2 struct s2: size 4, align 4
+  a: int at byte 0
+object x: int, external linkage, tentative definition, align 4
+object w: int [], external linkage, declaration, align 4
+object fp: int (*)(struct s1 *), external linkage, definition, align 8
+  data: addr st64+0
+object fq: int (*)(struct s2 *), external linkage, definition, align 8
+  data: addr st64+0
+function sysv_signal_: handler (int, handler), external linkage, no definition
+function tmp: int (void), external linkage, no definition, symbol tmp64
+function r: int (void), external linkage, no definition, symbol r2
+function st: int (struct s1 *), external linkage, no definition, symbol st64
+function f: int (int), external linkage, external definition
+function pa: int *(void), external linkage, external definition
+function g: int (void), external linkage, external definition

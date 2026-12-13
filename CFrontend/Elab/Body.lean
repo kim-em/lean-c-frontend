@@ -198,9 +198,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
   | some (.global idx) =>
     let (r, ty) ← globalRef idx
     return mkE (.var r) ty .lvalue pos
-  | some (.function idx) =>
-    let (r, ty) ← functionRef idx
-    return mkE (.var r) ty .lvalue pos
+  | some (.function idx) => functionDesignator idx pos
   | some (.typedef _) => fail pos "expr.typedef" s!"unexpected type name '{n}'"
   | none =>
     -- `__func__` (C11 6.4.2.2), and GCC's older spellings.
@@ -213,6 +211,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
           | none =>
             let sym ← freshName ".str"
             modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units } }
+            addSymbol sym .string
             modifyFn fun c => { c with funcName := some sym }
             pure sym
         let t : QualType := .ofType (.array (.mk (.int .char) { const := true } none) (.fixed units.size))
@@ -319,6 +318,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     if ft.prototyped && i < params.size then
       out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
     else
+      -- A variadic or unprototyped argument passes a value (6.5.2.2p4).
+      if a.ty.ty.isVoid then
+        fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
   if ret.ty.isLongDouble then
     fail pos "unsupported.long-double" "long double values are not supported"
@@ -331,15 +333,17 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
     fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   let ft : FunType := .mk (intType .int) [] false false
+  -- A function of another name whose assembler name is `n` shares its
+  -- symbol (`resolveSymbols`).
   let idx := (← get).functions.size
   let fd : Ast.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
       isInline := false, noreturn := false, loc := pos }
   modify fun s => { s with functions := s.functions.push fd }
+  addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)
   modify fun s => { s with linked := s.linked.insert n (.function idx) }
-  let (r, ty) ← functionRef idx
-  lvalueConv (mkE (.var r) ty .lvalue pos)
+  lvalueConv (← functionDesignator idx pos)
 
 partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AExpr := do
   let lhs ← elabRaw x
@@ -723,6 +727,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
       { name := sym, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := false, align := lay.align, init := some gi,
         readOnly := isReadOnlyObject (← get) t, loc := pos }
+    addSymbol sym (.global (← get).globals.size)
     modify fun st => { st with globals := st.globals.push g }
     return mkE (.var (.global sym)) t .lvalue pos
 
@@ -1128,6 +1133,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := false, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
     modify fun st => { st with globals := st.globals.push g }
+    addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
     let gi ← match init with
       | some i => elabStaticInit t i
@@ -1502,10 +1508,12 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       let ty := adjustParam ty {}
-      let incoming : QualType := match ty.ty with
-        | .float .float => .ofType (.float .double)
-        | .int k => intType (promoteKind t k)
-        | _ => ty.unqual
+      -- The default argument promotions; an enumerated type promotes as
+      -- its compatible integer type.
+      let incoming : QualType := match ty.ty, intKindOf? (← get) ty.ty with
+        | .float .float, _ => .ofType (.float .double)
+        | _, some k => intType (promoteKind t k)
+        | _, none => ty.unqual
       let un ← uniqueLocal n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)

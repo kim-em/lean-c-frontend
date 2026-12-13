@@ -238,11 +238,69 @@ def sparseTests : List TestCase :=
    checkEq "sparse automatic: one step per element" steps.size 8,
    checkEq "sparse automatic: the values in order" values #[2, 3, 1]]
 
+/-- `src` elaborates in `std` without errors, and the checker accepts the
+program. -/
+def checked (name src : String) (std : String := "gnu17") : TestCase :=
+  { name, run := pure <|
+      let (p, ds) := elabC src std
+      match errorIds ds with
+      | [] => match Check.checkWellTyped Target.x86_64_linux p with
+        | .ok () => none
+        | .error e => some s!"the checker rejects it: {e}"
+      | es => some s!"elaboration errors {es}" }
+
+/-- Bit-fields promote by width (6.3.1.1p2, as GCC). -/
+def bitFieldTests : List TestCase :=
+  [checked "a bit-field of an rvalue structure in arithmetic"
+     "struct B { unsigned x : 3; }; struct B make(void); int f(void) { return make().x + 1; }",
+   checked "a bit-field of an rvalue structure as a variadic argument"
+     "struct B { unsigned x : 3; }; struct B make(void); void v(int, ...); void f(void) { v(1, make().x); }",
+   checked "a bit-field as a variadic argument and in comparisons"
+     "struct B { unsigned x : 3; unsigned long w : 32; } b; void v(int, ...);
+      int f(void) { v(1, b.x, b.w); return (b.x < -1) + (b.w < 1u) + (1 << b.x) + -b.x + b.x * 2u; }",
+   checked "compound shifts compute in the promoted left operand's type"
+     "struct B { unsigned a : 3; } b; char c; unsigned short s; long l; int x;
+      void f(void) { c <<= 1; s >>= 2L; b.a <<= 1u; l >>= 1; x >>= 1u; x <<= b.a; }"]
+
+/-- C23 named constants (`constexpr`) in integer constant expressions. -/
+def constexprTests : List TestCase :=
+  [checked "a local constexpr int as a null pointer constant"
+     "int *f(void) { constexpr int z = 0; return z; }" "c23",
+   checked "a file-scope constexpr int as an array index in an address constant"
+     "int a[4]; constexpr int one = 1; int *p = &a[one];" "c23",
+   checked "a constexpr structure member as an array index in an address constant"
+     "int a[4]; struct S { int k; }; constexpr struct S cs = { 2 }; int *p = &a[cs.k];" "c23",
+   checked "a constexpr int in a static local's address constant"
+     "int a[4]; int g(void) { constexpr int w = 3; static int *q = &a[w]; return *q; }" "c23",
+   checked "a file-scope constexpr int 0 as a null pointer constant"
+     "constexpr int zero = 0; int *n = zero;" "c23",
+   checked "a nullptr_t object initialised by a conditional"
+     "typeof(nullptr) y = 1 ? nullptr : nullptr;" "c23",
+   checked "a nullptr_t object initialised from a constexpr one"
+     "constexpr typeof(nullptr) cn = nullptr; typeof(nullptr) y = cn;" "c23",
+   checked "nullptr == nullptr and nullptr != nullptr"
+     "int f(void) { return (nullptr == nullptr) + (nullptr != nullptr); }" "c23",
+   checked "a nullptr_t object initialised by a cast of 0"
+     "typeof(nullptr) y = (typeof(nullptr))0;" "c23"]
+
+/-- Parameter types of definitions: compatible with the prototype, and
+promoted as their compatible integer type for K&R enumerations. -/
+def paramTests : List TestCase :=
+  [checked "a definition with a parameter compatible with the prototype's enumerated type"
+     "enum E { A }; int f(enum E); int f(unsigned int x) { return x; }",
+   checked "a definition with an enumerated parameter after an integer prototype"
+     "enum E { A }; int f(unsigned int); int f(enum E x) { return x; }",
+   checked "a K&R definition with an enumerated parameter"
+     "enum E { A }; int f(x) enum E x; { return x; }",
+   checked "a K&R definition with an enumerated parameter after a prototype"
+     "enum E { A }; int f(unsigned int); int f(x) enum E x; { return x; }"]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
-   ("va_list operands", vaListTests)]
+   ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
+   ("parameter types", paramTests), ("va_list operands", vaListTests)]
 
 end CFrontendTests.BodyTests

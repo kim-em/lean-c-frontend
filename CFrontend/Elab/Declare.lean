@@ -93,6 +93,21 @@ def priorLinked (name : String) : ElabM (Option OrdBinding) := do
   | some _ => return none
   | none => return (← get).linked[name]?
 
+/-- Record `o` as the entity of symbol `new` (formerly `old`), for a later
+declaration whose assembler label renames an earlier unlabelled one. Other
+entities may share the symbol: each C name is its own entity, and
+`resolveSymbols` makes the entities of a symbol one at the end. -/
+def renameSymbol (o : SymOwner) (old new : String) : ElabM Unit := do
+  if old == new then return
+  modify fun st =>
+    let symbols := if st.symbols[old]? == some o then st.symbols.erase old else st.symbols
+    { st with symbols := if symbols.contains new then symbols else symbols.insert new o }
+
+/-- Record `name` as having linkage to `b`, for a declaration found
+through its symbol. -/
+def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
+  modify fun st => if st.linked.contains name then st else { st with linked := st.linked.insert name b }
+
 /-- The number of elements an initialiser gives an array of unknown size. -/
 partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
   match init with
@@ -181,6 +196,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   if isAlias && isDefinition then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
+  -- The prior declaration is found by name only: a declaration of another
+  -- name with the same assembler name declares an entity of its own
+  -- (`resolveSymbols`).
   let prior ← priorLinked name
   let st ← get
   let noreturn := s.noreturn || a.noreturn
@@ -223,6 +241,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
           pure f.symbol
         else pure l
       | none => pure f.symbol
+    renameSymbol (.function idx) f.symbol symbol
+    linkName name (.function idx)
+    let st ← get
     -- With `gnu_inline`, an `extern inline` body is only for inlining, so a
     -- later definition that emits the symbol may follow it (GCC manual,
     -- "Common Function Attributes"); it then decides the definition kind.
@@ -271,6 +292,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       { st with
         functions := st.functions.push f,
         linked := st.linked.insert name (.function idx),
+        symbols := if st.symbols.contains f.symbol then st.symbols else st.symbols.insert f.symbol (.function idx),
         funAux := st.funAux.insert idx aux }
     bindOrdinary name (.function idx)
     return idx
@@ -349,6 +371,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
           pure g.symbol
         else pure l
       | none => pure g.symbol
+    renameSymbol (.global idx) g.symbol symbol
+    linkName name (.global idx)
+    let st ← get
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
     if explicitAlign s a then
@@ -381,6 +406,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       { st with
         globals := st.globals.push g,
         linked := st.linked.insert name (.global idx),
+        symbols := if st.symbols.contains g.symbol then st.symbols else st.symbols.insert g.symbol (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
           else st.asmLabeledGlobals,
         alignedGlobals := if explicitAlign s a then st.alignedGlobals.insert idx
