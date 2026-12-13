@@ -13,9 +13,13 @@ run "unit tests" lake test
 run "CI preprocessing environment" tests/cli/ci-env.sh
 run "predefined macros" tests/cli/predefined.sh
 run "CLI" tests/cli/run.sh
+run "audit needs git" tests/cli/audit-git.sh
 run "headers" tests/headers/run.sh
 run "headers use CC on both sides" tests/headers/cc-selection.sh
 run "tgmath.h" tests/headers/tgmath.sh
+run "own float.h and limits.h" tests/headers/own-headers.sh
+run "own stdarg.h and stddef.h" tests/headers/stdarg-stddef.sh
+run "own math.h" tests/headers/math.sh
 run "header macro values" tests/headers/limits.sh
 run "parser" tests/parse/run.sh
 run "fuzzing" tests/robustness/fuzz.sh
