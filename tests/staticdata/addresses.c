@@ -29,3 +29,7 @@ int *tbl[] = { &g, 0, arr, &arr[1] };
 struct { int *p; const char *s; } rec = { &g, "rec" };
 int use(void) { static int local = 5; static int *lp = &local; return *lp + priv; }
 int *lit = (int[]){ 1, 2, 3 };
+/* A conditional address constant: only the selected arm is resolved. */
+int *cond_a = 1 ? &g : arr, *cond_b = 0 ? &g : arr, *cond_null = 0 ? &g : 0;
+/* Pointer constants converted to _Bool. */
+_Bool null_bool = (void *)0, addr_bool = &g;

@@ -32,6 +32,7 @@ __DBL_MIN_10_EXP__ c11 c17 c23 gnu11 gnu17 gnu23
 __DBL_MIN_EXP__ c11 c17 c23 gnu11 gnu17 gnu23
 __DBL_MIN__ c11 c17 c23 gnu11 gnu17 gnu23
 __DBL_NORM_MAX__ c23 gnu23
+__DECIMAL_DIG__ c11 c17 c23 gnu11 gnu17 gnu23
 __FLT_DECIMAL_DIG__ c11 c17 c23 gnu11 gnu17 gnu23
 __FLT_DENORM_MIN__ c11 c17 c23 gnu11 gnu17 gnu23
 __FLT_DIG__ c11 c17 c23 gnu11 gnu17 gnu23

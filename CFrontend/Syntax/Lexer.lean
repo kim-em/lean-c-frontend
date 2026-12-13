@@ -60,7 +60,7 @@ def keywordTable (d : Dialect) : HashMap String Keyword := Id.run do
     ("__builtin_offsetof", .builtinOffsetof), ("__builtin_va_list", .builtinVaList),
     ("__builtin_types_compatible_p", .builtinTypesCompatibleP),
     ("__real__", .real), ("__real", .real), ("__imag__", .imag), ("__imag", .imag),
-    ("__int128", .int128), ("__int128_t", .int128), ("__uint128_t", .int128),
+    ("__int128", .int128), ("__int128_t", .int128T), ("__uint128_t", .uint128T),
     ("__auto_type", .autoType), ("__label__", .label),
     ("_BitInt", .bitInt), ("_Decimal32", .decimalFloat), ("_Decimal64", .decimalFloat),
     ("_Decimal128", .decimalFloat)]
@@ -332,6 +332,9 @@ structure LexState where
   tokens : Array Token
   diags : Array LexDiag
 
+/-- The literal elements for the bytes below 0x80, built once. -/
+def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
+
 /-- Lex `src`. `file` is the initial presumed file name. -/
 def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
@@ -346,7 +349,8 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
   for _ in [0:n+1] do
     if i ≥ n then break
     let b := get i
-    let pos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1 }
+    let pos : SrcPos :=
+      { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
     let push (st : LexState) (k : TokKind) : LexState :=
       { st with tokens := st.tokens.push { kind := k, pos, sysHeader := st.sysHeader } }
     let err (st : LexState) (id msg : String) : LexState :=
@@ -637,6 +641,9 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
   let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader }
   return (toks, st.diags)
 where
+  /-- The element for a source byte below 0x80, shared rather than allocated
+  for each occurrence. -/
+  asciiUnit (c : UInt8) : StrElem := asciiUnits[c.toNat]!
   /-- Lex a character constant or string literal whose opening quote is at
   `i`. -/
   lexQuoted (d : Dialect) (bs : ByteArray) (i : Nat) (pfx : EncPrefix) (pos : SrcPos)
@@ -651,7 +658,15 @@ where
     if isChar && pfx == .utf8 && d.std != .c23 then
       st := err st "lex.u8-char" "'u8' character constants require C23"
     let mut j := i + 1
-    let mut elems : Array StrElem := #[]
+    -- At most one element per source byte up to the closing quote or the
+    -- end of the line: reserve that much, so that a long literal costs one
+    -- pointer per element rather than the slack of repeated doubling.
+    let mut bound := 0
+    let mut scan := j
+    while scan < n && get scan != q && get scan != 10 do
+      scan := scan + (if get scan == 92 then 2 else 1)
+      bound := bound + 1
+    let mut elems : Array StrElem := Array.mkEmpty bound
     let mut closed := false
     let mut bad := false
     -- A GNU `\e` escape outside the GNU dialects (see `Token.gnuOnly`).
@@ -728,7 +743,7 @@ where
           bad := true
           j := j + 1
       else
-        elems := elems.push (.unit c.toNat)
+        elems := elems.push (asciiUnit c)
         j := j + 1
     if !closed then
       st := err st (if isChar then "lex.unterminated-char" else "lex.unterminated-string")

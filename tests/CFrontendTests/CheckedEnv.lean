@@ -7,7 +7,9 @@ import CFrontend
 /-!
 # Compile-time tests: preprocessing needs a checked environment
 
-`ExternalCpp.CheckedEnv` can only come from `ExternalCpp.checkTarget`, and
+`ExternalCpp.CheckedEnv` can only come from `ExternalCpp.probeChecked`, which
+checks the environment it has just probed (no function turns a `CppEnv`,
+which a caller can edit, into a `CheckedEnv`), and
 `preprocessFile`, `parseFile` and `ExternalCpp.run` accept nothing else, so a
 library caller cannot preprocess with an environment whose ABI was never
 checked. Each `#check_failure` below makes this module fail to build if the
@@ -25,6 +27,16 @@ open CFrontend
 
 #guard_msgs (drop info) in
 #check_failure ExternalCpp.CheckedEnv.mk
+
+-- A probed environment with another `compiler` (a wrapper adding `-mx32`)
+-- cannot be checked into a `CheckedEnv`.
+#guard_msgs (drop info) in
+#check_failure fun (e : ExternalCpp.CppEnv) =>
+  ExternalCpp.checkTarget { e with compiler := "./x32cc" } Target.x86_64_linux
+
+#guard_msgs (drop info) in
+#check_failure fun (e : ExternalCpp.CppEnv) =>
+  (ExternalCpp.validateTarget e Target.x86_64_linux : Except String ExternalCpp.CheckedEnv)
 
 #guard_msgs (drop info) in
 #check_failure fun (e : ExternalCpp.CppEnv) => preprocessFile e {} "f.c"
