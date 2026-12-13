@@ -300,6 +300,11 @@ def builtins : List TestCase := [
     let ls := (r.text.splitOn "\n").filter fun l => !l.startsWith "# " && !l.trimAscii.isEmpty
     if ls.map (·.trimAscii.toString) == ["int F", "#pragma unknown", ";", "F", "(1)"] then none
     else some r.text,
+  -- A poisoned identifier written after the pragma is an error, even when
+  -- it names a macro; one that comes from a macro defined before is not
+  -- (as GCC).
+  diags "#pragma GCC poison" "#define OLD 1\n#define M undefd\n#pragma GCC poison OLD undefd\nM\nOLD\n#ifdef undefd\n#endif\n#if 0\nOLD\n#endif\n#pragma GCC poison OLD"
+    ["cpp.poisoned", "cpp.poisoned", "cpp.poisoned"],
   custom "#pragma is passed through" "#pragma weak sym\nx" fun r =>
     if (r.text.splitOn "#pragma weak sym").length == 2 then none else some r.text
 ]

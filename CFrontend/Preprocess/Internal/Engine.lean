@@ -482,6 +482,7 @@ partial def readLine : PPM Bool := do
   let o := lexLine f.src cfg f.lp
   if o.eof then return false
   setLp o.next
+  if !st.poisoned.isEmpty then checkPoisoned o.toks
   for d in o.diags do
     let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
                      sline := (Int.ofNat d.line + f.delta).toNat, col := d.col }
@@ -497,6 +498,18 @@ partial def readLine : PPM Bool := do
   modify fun st => { st with line := o.toks, lineIdx := 0 }
   modifyFile fun f => if f.conds.isEmpty then { f with mi := .invalid } else f
   return true
+
+/-- `#pragma GCC poison` (GCC): a poisoned identifier written in the
+source after the pragma is an error, wherever it is in active text
+(directives and macro arguments included), except in another `#pragma GCC
+poison`. A use that comes from a macro defined before the pragma is not. -/
+partial def checkPoisoned (ts : Array Tok) : PPM Unit := do
+  let word (i : Nat) := (ts[i]?.map fun t => if t.kind == .ident then t.text else "").getD ""
+  if (ts[0]?.map (·.isHash)).getD false && word 1 == "pragma" && word 2 == "GCC" &&
+      word 3 == "poison" then return
+  for t in ts do
+    if t.kind == .ident && (← get).poisoned.contains t.name then
+      err "cpp.poisoned" s!"attempt to use poisoned \"{t.text}\"" (some t)
 
 partial def setLp (lp : LexPos) : PPM Unit :=
   modify fun st => { st with files := st.files.modify (st.files.size - 1) fun f => { f with lp } }
@@ -525,8 +538,6 @@ partial def nextExpanded : PPM (Option Tok) := do
     let st ← get
     let some m := st.macros.get? t.name |
       if st.inIf && t.text == "defined" then return some (← evalDefined t)
-      if st.poisoned.contains t.name then
-        err "cpp.poisoned" s!"attempt to use poisoned \"{t.text}\"" (some t)
       return some t
     if m.builtin != .none then
       match ← builtin m t with
@@ -1076,7 +1087,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) : PPM Unit := do
         if x.kind != .ident then
           err "cpp.pragma" "invalid #pragma GCC poison directive" (some x)
           break
-        if (← get).macros.contains x.name then
+        if (← get).macros.contains x.name && !(← get).poisoned.contains x.name then
           warn "cpp.poisoned" s!"poisoning existing macro \"{x.text}\"" (some x)
         modify fun st => { st with poisoned := st.poisoned.insert x.name }
       return
@@ -1385,8 +1396,6 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
   if n.text == "defined" || ((← get).cfg.c23 && (n.text == "__has_c_attribute" ||
       n.text == "__has_include" || n.text == "__has_embed")) then
     err "cpp.bad-macro-name" s!"\"{n.text}\" cannot be used as a macro name" (some n); return
-  if (← get).poisoned.contains n.name then
-    err "cpp.poisoned" s!"attempt to use poisoned \"{n.text}\"" (some n); return
   let mut i := 1
   let mut fnLike := false
   let mut params : Array String := #[]
