@@ -1,0 +1,17 @@
+compiler: cc
+version: cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+family: gcc
+major-version: 15
+triple: x86_64-linux-gnu
+sysroot: 
+builtin-include-dir: /usr/lib/gcc/x86_64-linux-gnu/15/include
+system-include-dir: /usr/lib/gcc/x86_64-linux-gnu/15/include
+system-include-dir: /usr/local/include
+system-include-dir: /usr/include/x86_64-linux-gnu
+system-include-dir: /usr/include
+package: cpp-15-x86-64-linux-gnu 15.2.0-16ubuntu1
+package: gcc 4:15.2.0-5ubuntu1
+package: gcc-15-x86-64-linux-gnu 15.2.0-16ubuntu1
+package: libc6-dev 2.43-2ubuntu2.8
+package: libgcc-15-dev 15.2.0-16ubuntu1
+package: linux-libc-dev 7.0.0-48.48

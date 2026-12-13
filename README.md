@@ -1,0 +1,60 @@
+# lean-c-frontend
+
+[![CI](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml)
+
+A C frontend written in Lean 4. It reads C11 and C17 translation units (plus
+a documented C23 subset) for Linux on x86-64, and produces a fully typed,
+fully elaborated AST for a separate compiler backend. See `PLAN.md` for the
+design and `STATUS.md` for progress.
+
+**Status:** milestone 1 (skeleton). The command-line tool runs the pinned
+external preprocessor and accepts only translation units that are empty
+after preprocessing; the parser arrives in milestone 2.
+
+## Building
+
+Requires [elan](https://github.com/leanprover/elan) (the toolchain is pinned
+in `lean-toolchain`) and a host C compiler (`cc`, GCC or Clang) for the
+external preprocessor. The tests also use Clang when it is installed.
+
+```bash
+lake build                 # library and the lean-cfront executable
+.lake/build/bin/lean-cfront --help
+```
+
+## Running
+
+```bash
+lean-cfront [options] file.c
+lean-cfront -E file.c                    # preprocess only
+lean-cfront -                            # read the translation unit from stdin
+lean-cfront --print-cpp-command file.c   # the exact preprocessor command
+lean-cfront --print-cpp-env              # the probed host environment
+```
+
+Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
+`--target=x86_64-linux`, `--cpp=external|internal`, `--cc=CC`,
+`--max-preprocessed-size=BYTES`,
+`--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
+`--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
+
+## Testing
+
+```bash
+scripts/install-tools.sh   # builds Csmith and YARPGen at pinned commits
+scripts/test.sh            # the whole test suite, as run in CI
+scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
+```
+
+Third-party tools and test inputs are fetched at test time, never committed;
+see `tests/THIRD_PARTY.md`.
+
+## Documentation
+
+- `docs/PREPROCESSING.md`: the external preprocessor command line and the
+  predefined macros.
+- `docs/INTERFACE.md`: the contract with the compiler core.
+
+## Licence
+
+Apache-2.0; see `LICENSE` and `NOTICE`.

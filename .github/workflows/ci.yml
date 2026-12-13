@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    # The preprocessing environment is pinned: the job runs in the Ubuntu
+    # 26.04 image pinned by digest, and scripts/ci-toolchain.sh installs
+    # GCC 15.2 and the glibc and kernel headers at the exact versions of
+    # tests/ci/cpp-env.expected from the Ubuntu snapshot archive. A rerun
+    # of an unchanged commit therefore gets the same compiler and headers,
+    # whatever ubuntu-latest and the Ubuntu archive have become; and
+    # tests/cli/ci-env.sh still checks the environment against that file.
+    # (Keep the digest equal in ci.yml and nightly.yml; ci-env.sh checks.)
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    env:
+      CI: "true"
+    steps:
+      # The image has no git yet: this checkout downloads the sources
+      # without history, for the toolchain script, and the second one, once
+      # git is installed, makes the repository that the audit reads.
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: bash scripts/ci-toolchain.sh
+
+      - uses: actions/checkout@v4
+
+      # The checkout belongs to the runner's user, not the container's, and
+      # git refuses to read a repository owned by another user (the audit
+      # reads `git ls-files`).
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Cache elan toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
+
+      - name: Install elan
+        run: |
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-pinned-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-pinned-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-
+
+      - name: Cache test tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/lean-c-frontend-tools
+          key: tools-${{ runner.os }}-pinned-${{ hashFiles('scripts/install-tools.sh', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}
+
+      - name: Build test tools (Csmith, YARPGen)
+        run: scripts/install-tools.sh
+
+      - name: Host environment
+        run: |
+          gcc --version | head -1
+          dpkg-query -W gcc libc6-dev linux-libc-dev 'libgcc-*-dev' 'cpp-*-x86-64-linux-gnu' \
+            'gcc-*-x86-64-linux-gnu' 2> /dev/null || true
+          lake --version
+
+      - name: Build
+        run: lake build
+
+      - name: Test suite
+        run: scripts/test.sh
+
+      - name: Audit for forbidden constructs
+        run: scripts/audit.sh

@@ -1,0 +1,91 @@
+# Interface between the frontend and the compiler core
+
+This document is `lean-c-frontend`'s side of the contract with the
+downstream compiler core (`kim-em/lean-verified-c-compiler`). It states who
+supplies each fact that crosses the interface. The elaborated AST itself is
+documented in `docs/AST.md` (milestone 5 onwards; the JSON encoding in
+milestone 7).
+
+## How the core consumes the frontend
+
+- **As a Lean library.** The core depends on this repository through Lake,
+  pinned by commit in its `lake-manifest.json`, and calls
+  `LeanCFrontend.elaborate : Options → String → Except (Array Diagnostic)
+  Program` (or the file/IO wrapper). The result has passed
+  `checkWellTyped`.
+- **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
+  documented, versioned encoding, for backends in other languages. The core
+  may use either route; they carry the same information.
+- **The adapter** that turns the elaborated AST into the core's input
+  language lives in the core's repository. Nothing in this repository's
+  public types depends on the core.
+- **Versioning.** Breaking changes to the public types or the JSON
+  encoding are announced under *Notes for consumers* in `STATUS.md` before
+  they land. The JSON encoding carries a format version and decoders refuse
+  unknown versions.
+
+## Who supplies what
+
+| Fact | Supplied by | Details |
+|---|---|---|
+| Symbol names | frontend | Every global carries its final symbol name: the C identifier, or the `__asm__("name")` label when one is given. No prefix is added (`__USER_LABEL_PREFIX__` is empty on both targets). The core emits exactly this name. |
+| Fresh identifiers | frontend | Block-scope statics, string literals and file-scope compound literals become globals with fresh names. The frontend chooses each fresh name so that it differs from every symbol name in the translation unit: every C identifier with linkage, every other fresh name, and every assembler label given with `__asm__("name")` (which may contain any character, including `.`). The elaborator guarantees this, so the core never has to rename a global. Local variables have names unique within their function. The core may rename locals freely but must not rename globals. |
+| Linkage | frontend | Each global records external, internal or no linkage, as finally determined by C11 6.2.2 after all redeclarations. |
+| Definition status | frontend | Each global is a definition, a declaration only, or a merged tentative definition (C11 6.9.2), which the core emits as a zero-initialised definition (never as a common symbol; see *Tentative definitions* below). Each function records whether this translation unit provides an external definition, an inline definition only (C11 6.7.4p7: no symbol is emitted for it), or an internal definition. |
+| Visibility, weak, alias, section, used | frontend | From `__attribute__`: `visibility`, `weak`, `alias("target")`, `section("name")` and `used`. The core turns them into symbol attributes and directives. |
+| Thread-local storage | frontend records, core chooses the default | Thread storage duration, and the TLS model only when the source requests one (`__attribute__((tls_model("...")))`); otherwise the model is recorded as unspecified. The frontend never fills in a default: the right one depends on code-generation options that belong to the core (an external TLS reference is global-dynamic under PIC but initial-exec without it, for example), so the core chooses the model for every object without a requested one. |
+| Alignment | frontend | Every global records its alignment in bytes, including the effect of `_Alignas` and `aligned`. |
+| Composite layouts | frontend | Every struct and union type refers by unique tag to the composite table, which gives each member's offset, each bit-field's storage unit, bit position, width and signedness, and the size, alignment, completeness and flexible-array member. **The core takes layouts from this table and never recomputes them.** |
+| Scalar sizes and alignments | frontend | Every type node determines its size and alignment through the `Target` record the program was elaborated for, which the program records. |
+| Target options | shared | The frontend records the `Target` (by name and with all its fields) in the program. The core must be configured for the same target and must refuse a program elaborated for another one. Code-generation options (PIC, PIE, code model, optimisation) belong to the core alone and do not affect the AST. |
+| Static data | frontend | Every object with static or thread storage duration and an initialiser has both a typed initialiser and a flattened list of data items: zero runs, integers of width 1, 2, 4 or 8, `float`/`double` bit patterns, and symbol-plus-offset addresses. The items cover the object exactly, padding included; zero runs are merged. The core emits the flattened form directly (`.zero`, `.byte`…`.quad`, relocations), choosing `.bss` or `.tbss` for all-zero objects. |
+| Read-only data | frontend | String literals (other than those initialising `char` arrays) are anonymous read-only globals. Objects with static storage duration whose type is `const`-qualified and not `volatile`-qualified are marked read-only; a `const volatile` object is not, because its value may change in ways the program does not see (C11 6.7.3, footnote 132, allows read-only placement only for `const` objects that are not volatile; GCC puts `const volatile int reg = 1;` in writable data). The core places the objects marked read-only in a read-only section unless they need relocations it cannot place there, and places every other object in writable storage. |
+| Implicit conversions, operator typing | frontend | Explicit in the AST. The core never applies C's conversion rules. |
+| Sequencing | frontend | Fixed per node kind, documented in `docs/AST.md`. The core may choose any order the AST permits. |
+| Calling convention, register allocation, instruction selection | core | Including the System V classification of struct arguments and returns, which uses the composite table. |
+| `va_list` | frontend fixes the type, core implements | `__builtin_va_list` is a one-element array of the ABI's 24-byte structure; `va_start`, `va_arg`, `va_end` and `va_copy` are explicit AST nodes that the core lowers. |
+| Atomics | frontend chooses, core implements | Atomic nodes carry their memory orders and access size. Objects that are not lock-free on the target are already calls to the `libatomic` entry points. |
+| Undefined behaviour | neither | The frontend does not diagnose runtime UB; the interpreter detects it for testing. The core may assume its absence only where C allows. |
+
+## Tentative definitions
+
+A tentative definition (`int n;` at file scope, with no initialiser) becomes
+a definition, with initialiser 0, at the end of its translation unit when
+the unit has no other definition of that identifier (C11 6.9.2p2). C11
+6.9p5 allows at most one external definition of an identifier in the whole
+program. Two translation units that each contain `int n;` therefore have
+undefined behaviour in ISO C. The frontend merges the tentative definitions
+*within* a translation unit into one definition, and the core emits it as
+an ordinary zero-initialised definition in `.bss`, never as a common
+symbol. Such a program then fails to link with a duplicate-symbol error.
+This is also GCC's behaviour since GCC 10, which defaults to
+`-fno-common`. The cross-translation-unit tests cover tentative definitions
+merged within one file, with `extern` declarations of the object in the
+other files (PLAN.md, Testing 5, as amended in #5: no common symbols).
+
+## Integration fixture
+
+The fixture is the gate on finishing milestone 2: a program goes through
+this frontend and the core, then GCC's assembler and linker, and runs.
+Until the core's skeleton exists, work continues elsewhere; no stand-in core
+is built here.
+
+The first fixture has two translation units, an external call and
+initialised data:
+
+```c
+/* tests/integration/fixture/a.c */
+extern int counter;
+int add(int, int);
+int main(void) { return add(counter, 2) == 42 ? 0 : 1; }
+
+/* tests/integration/fixture/b.c */
+int counter = 40;
+int add(int a, int b) { return a + b; }
+```
+
+Until the elaborator exists (milestone 2 has only the parser), the fixture
+goes through a hand-built elaborated AST. The fixture grows with each
+milestone: string literals and static pointers (milestone 5), floating
+point (milestone 4 onwards), TLS and atomics (milestone 9), VLAs
+(milestone 10) and inline assembly (milestone 13).
