@@ -753,7 +753,7 @@ apply across them), and then the main file.
   what the built-in preprocessor does.
 - **Splices**: a backslash followed by a line ending is deleted. As in GCC,
   spaces and tabs between the backslash and the line ending are allowed. A
-  line ending is `\n`; a `\r` before it is white space.
+  line ending is `\n`, `\r\n` or (as in GCC) a `\r` not followed by `\n`.
 - **Comments** become one space. A `//` comment ends at the line ending
   (and is continued by a splice). An unterminated `/*` comment is an error
   (`cpp.unterminated-comment`).

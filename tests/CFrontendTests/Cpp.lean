@@ -350,6 +350,8 @@ def phases : List TestCase := [
   pp "a trigraph splice" ("#define X 1 ?" ++ "?/\n+ 2\nX") "1 + 2" c11,
   pp "splices" "#def\\\nine A 1\nin\\\nt A\\\n;" "int 1;",
   pp "a splice with white space before the line ending" "#define A 1 \\  \n+ 2\nA" "1 + 2",
+  -- A carriage return alone ends a line (GCC gives `int x = 1;`).
+  pp "carriage-return line endings" "#define A 1\rint x = A;\r#define B \\\r2\rB" "int x = 1; 2",
   pp "comments" "a/**/b // c\nd /* multi\nline */ e" "a b d e",
   pp "a line comment continued by a splice" "a // c \\\nd\ne" "a e",
   pp "pp-numbers" "1.2e+3 0x1p-2 1..2 .5x 1_a" "1.2e+3 0x1p-2 1..2 .5x 1_a",

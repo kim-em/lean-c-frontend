@@ -11,7 +11,8 @@ The built-in preprocessor reads a source file as bytes and splits it into
 logical lines of preprocessing tokens:
 
 * phase 1: trigraphs are replaced, in the ISO dialects before C23 only (as
-  GCC does; C23 removed them). A line ending is `\n` or `\r\n`;
+  GCC does; C23 removed them). A line ending is `\n`, `\r\n` or a lone
+  `\r`;
 * phase 2: a backslash followed by a line ending is deleted (a splice). As in
   GCC, white space between the backslash and the line ending is allowed;
 * phase 3: comments become white space, and the text is split into
@@ -199,10 +200,30 @@ partial def nextSpecialU (bs : ByteArray) (tri : Bool) (i : USize) : USize :=
 @[inline] def nextSpecial (bs : ByteArray) (tri : Bool) (i : Nat) : Nat :=
   if i ≥ bs.size then i else (nextSpecialU bs tri i.toUSize).toNat
 
+/-- The index of the first carriage return from `i` that is not followed by
+a line feed, or the size. -/
+partial def loneCRFrom (bs : ByteArray) (i : USize) : Nat :=
+  if h : i.toNat < bs.size then
+    if bs.uget i h == 13 && (i.toNat + 1 ≥ bs.size || bs[i.toNat + 1]! != 10) then i.toNat
+    else loneCRFrom bs (i + 1)
+  else bs.size
+
+/-- A carriage return not followed by a line feed is a line ending, as in
+GCC (and old Mac OS files): it becomes a line feed, so that the byte
+offsets and columns stay the same. A `\r` before `\n` is white space. -/
+def normaliseLoneCR (bs : ByteArray) : ByteArray := Id.run do
+  let first := loneCRFrom bs 0
+  if first ≥ bs.size then return bs
+  let mut out := bs
+  for i in [first:bs.size] do
+    if out[i]! == 13 && (i + 1 ≥ bs.size || out[i + 1]! != 10) then out := out.set! i 10
+  return out
+
 /-- Phases 1 and 2 on the bytes of a file. The scan moves from one line
 ending, backslash or `?` to the next, so that it is fast on ordinary text;
 when there is no splice and no trigraph the buffer is the file itself. -/
 def Src.ofBytes (bs : ByteArray) (tri : Bool) : Src := Id.run do
+  let bs := normaliseLoneCR bs
   let n := bs.size
   let starts := lineStartsFrom bs 0 #[0]
   -- The changes: `(i, e, c)` replaces the bytes from `i` to `e` by the
