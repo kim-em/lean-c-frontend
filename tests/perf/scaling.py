@@ -401,10 +401,10 @@ def main():
                         norm[name][phase] = min(norm[name][phase], n2[name][phase])
             fails = baseline_failures(norm, base)
     # The baseline was measured on a CI runner, so it is enforced there (or
-    # when LCF_PERF_STRICT is set); elsewhere, a slowdown is only reported.
+    # when CFRONTEND_PERF_STRICT is set); elsewhere, a slowdown is only reported.
     # A busy shared machine slows the frontend's memory-bound work much more
     # than the calibration workload.
-    strict = bool(os.environ.get("CI") or os.environ.get("LCF_PERF_STRICT"))
+    strict = bool(os.environ.get("CI") or os.environ.get("CFRONTEND_PERF_STRICT"))
     if not strict:
         for msg in fails:
             print("note (not enforced outside CI): " + msg)

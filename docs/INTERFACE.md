@@ -1,6 +1,6 @@
 # Interface between the frontend and the compiler core
 
-This document is `lean-c-frontend`'s side of the contract with the
+This document is `CFrontend`'s side of the contract with the
 downstream compiler core (`kim-em/lean-verified-c-compiler`). It states who
 supplies each fact that crosses the interface. The elaborated AST itself is
 documented in `docs/AST.md` (milestone 5 onwards; the JSON encoding in
@@ -10,7 +10,7 @@ milestone 7).
 
 - **As a Lean library.** The core depends on this repository through Lake,
   pinned by commit in its `lake-manifest.json`, and calls
-  `LeanCFrontend.elaborate : Options → String → Except (Array Diagnostic)
+  `CFrontend.elaborate : Options → String → Except (Array Diagnostic)
   Program` (or the file/IO wrapper). The result has passed
   `checkWellTyped`.
 - **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
