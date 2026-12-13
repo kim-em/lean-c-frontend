@@ -589,8 +589,10 @@ def typedefTests : List TestCase :=
 
 def realCodeTests : List TestCase :=
   [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
+   pass "int (*fp)(int) = (void *)1;, converted as a pointer"
+     (gFp (e (.conv .pointerToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.int 1 1, .zeros 7]),
    reject "(void *)1 is not a null pointer constant"
-     (gFp (e (.conv .nullToPointer (voidNull 1)) fpT) #[.zeros 8]),
+     (gFp (e (.conv .nullToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.zeros 8]),
    reject "(int *)0 is not a null pointer constant"
      (gFp (e (.conv .nullToPointer (e (.conv .nullToPointer (ic 0)) (ptr intT))) fpT) #[.zeros 8]),
    pass "int *p = &a[1 + 1];" (gPtr (addrAIdx onePlusOne) #[.addr "a" 8]),
