@@ -32,13 +32,19 @@ inductive ITree where
   the remaining members of an initialised automatic aggregate. -/
   | none
   /-- A scalar, or a whole structure or union, already converted to the
-  subobject's unqualified type. -/
-  | expr (e : AExpr)
+  subobject's unqualified type; `source` is the value before that implicit
+  conversion (for the `constexpr` checks, which treat an explicit cast in
+  the source as part of the expression). -/
+  | expr (e : AExpr) (source : AExpr)
   /-- A character array initialised from a string literal's code units
   (including the terminating null, which may not fit). -/
   | string (units : Array Nat)
-  /-- An array, one entry per element. -/
-  | arr (elems : Array ITree)
+  /-- An array: the initialised elements, as disjoint inclusive ranges
+  `(lo, hi, init)` in increasing order. Every element of a range has the
+  same initialiser (a GNU range designator gives one); elements outside
+  the ranges are not explicitly initialised. The tree is thus proportional
+  to the initialiser, not to the array. -/
+  | arr (entries : Array (Nat × Nat × ITree))
   /-- A structure, one entry per member. -/
   | struct (members : Array ITree)
   /-- A union with member `idx` initialised. -/
@@ -85,11 +91,108 @@ inductive CVal where
 def exactOf (fmt : Float.Format) (bits : Nat) : Option Float.Exact :=
   (Float.decode fmt bits).map (·.toExact)
 
+/-! IEEE special values: GCC folds arithmetic on infinities and NaNs as
+the target computes it, the default NaN being quiet with an empty payload. -/
+
+def isNaN (fmt : Float.Format) (bits : Nat) : Bool := bits % 2 ^ (fmt.width - 1) > fmt.infBits
+
+/-- The quiet bit of a NaN. -/
+def quietBit (fmt : Float.Format) : Nat := 2 ^ (fmt.precision - 2)
+
+/-- The NaN an invalid operation produces. -/
+def defaultNaN (fmt : Float.Format) (negative : Bool) : Nat :=
+  (if negative then 2 ^ (fmt.width - 1) else 0) + fmt.infBits + quietBit fmt
+
+/-- A NaN operand, quietened, as the result. -/
+def quieten (fmt : Float.Format) (bits : Nat) : Nat := bits ||| quietBit fmt
+
+/-- A NaN converted between formats: the sign kept, the payload's leading
+bits kept, quiet. -/
+def convertNaN (src dst : Float.Format) (bits : Nat) : Nat :=
+  let payload := bits % 2 ^ (src.precision - 1)
+  let p := if dst.precision ≥ src.precision then payload * 2 ^ (dst.precision - src.precision)
+    else payload / 2 ^ (src.precision - dst.precision)
+  (if Float.isNegative src bits then 2 ^ (dst.width - 1) else 0) + dst.infBits + (p ||| quietBit dst)
+
+def isZeroBits (fmt : Float.Format) (bits : Nat) : Bool := bits % 2 ^ (fmt.width - 1) == 0
+
+/-- An infinity of the given sign. -/
+def infOf (fmt : Float.Format) (negative : Bool) : Nat :=
+  if negative then Float.negate fmt fmt.infBits else fmt.infBits
+
+/-- A zero of the given sign. -/
+def zeroOf (fmt : Float.Format) (negative : Bool) : Nat :=
+  if negative then 2 ^ (fmt.width - 1) else 0
+
+/-- Floating `+`, `-`, `*` or `/` on two values of format `f`, with IEEE
+results for infinities, NaNs and division by zero; `none` for another
+operator. -/
+def fltArith (f : Float.Format) (op : ArithOp) (a b : Nat) : Option Nat := do
+  let negA := Float.isNegative f a
+  let negB := Float.isNegative f b
+  if isNaN f a then return quieten f a
+  if isNaN f b then return quieten f b
+  let infA := Float.isInf f a
+  let infB := Float.isInf f b
+  match op with
+  | .add | .sub =>
+    let (b, negB) := if op == .sub then (Float.negate f b, !negB) else (b, negB)
+    if infA && infB then return (if negA == negB then a else defaultNaN f false)
+    if infA then return a
+    if infB then return b
+    let x ← exactOf f a
+    let y ← exactOf f b
+    return (Float.ofExact f (x.add y) (negA && negB)).bits
+  | .mul =>
+    if (infA && isZeroBits f b) || (isZeroBits f a && infB) then return defaultNaN f (negA != negB)
+    if infA || infB then return infOf f (negA != negB)
+    let x ← exactOf f a
+    let y ← exactOf f b
+    return (Float.ofExact f (x.mul y) (negA != negB)).bits
+  | .div =>
+    if (infA && infB) || (isZeroBits f a && isZeroBits f b) then return defaultNaN f (negA != negB)
+    if infA then return infOf f (negA != negB)
+    if infB then return zeroOf f (negA != negB)
+    if isZeroBits f b then return infOf f (negA != negB)
+    let x ← exactOf f a
+    let y ← exactOf f b
+    return (Float.ofExact f (x.div y) (negA != negB)).bits
+  | _ => none
+
+/-- The order of two floating values of format `f`; `none` when either
+is a NaN (unordered). -/
+def fltCompare (f : Float.Format) (a b : Nat) : Option Ordering := do
+  if isNaN f a || isNaN f b then none
+  -- Infinities as ±1 beyond every finite value; zeros of either sign equal.
+  let key (x : Nat) : Int × Float.Exact :=
+    if Float.isInf f x then (if Float.isNegative f x then -1 else 1, ⟨0, 1⟩)
+    else (0, (exactOf f x).getD ⟨0, 1⟩)
+  let (ka, xa) := key a
+  let (kb, xb) := key b
+  if ka != kb then return compare ka kb
+  if xa.lt xb then return .lt
+  if xb.lt xa then return .gt
+  return .eq
+
 /-- Whether a value is zero, for `!`, `&&`, `||`, `?:` and `_Bool`. -/
 def CVal.isZero : CVal → Bool
   | .int v => v == 0
   | .flt fmt bits => bits % 2 ^ (fmt.width - 1) == 0
 
+/-! ## Address constants -/
+
+/-- The value of a pointer constant (C11 6.6p9). -/
+inductive PtrConst where
+  /-- An integer value (0 for a null pointer). -/
+  | int (v : Int)
+  /-- The address of `symbol` plus `offset` bytes. -/
+  | addr (symbol : String) (offset : Int)
+  deriving Inhabited, BEq
+
+def memberOffset (s : State) (c : Nat) (i : Nat) : Nat :=
+  ((s.composites[c]?.bind (·.members[i]?)).map (·.offset)).getD 0
+
+mutual
 /-- Fold an arithmetic constant expression (C11 6.6p8): integer, floating
 and character constants, `sizeof` and `_Alignof` results, and casts between
 arithmetic types, combined by operators other than assignment, increment,
@@ -115,8 +218,19 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     | some .zero, some f => return .flt f 0
     | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
     | _, _ => notC "an object's value"
+  | .conv .toBool x =>
+    -- A pointer constant converts too: null to 0, an address to 1.
+    if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
+      match ptrConst s x with
+      | some (.int v) => return .int (if v == 0 then 0 else 1)
+      | some (.addr ..) => return .int 1
+      | none => notC "a pointer that is not an address constant"
+    else
+      let v ← evalArith s x
+      if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
+      return .int (if v.isZero then 0 else 1)
   | .conv kind x =>
-    if !(kind matches .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion | .toBool) then
+    if !(kind matches .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion) then
       notC "a conversion that is not allowed in an arithmetic constant expression"
     if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
     let v ← evalArith s x
@@ -136,8 +250,8 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       match v with
       | .int i => return .flt f (Float.ofInt f i)
       | .flt fmt bits =>
-        if Float.isInf fmt bits then
-          return .flt f (if Float.isNegative fmt bits then Float.negate f f.infBits else f.infBits)
+        if Float.isInf fmt bits then return .flt f (infOf f (Float.isNegative fmt bits))
+        if isNaN fmt bits then return .flt f (convertNaN fmt f bits)
         match exactOf fmt bits with
         | none => notC "a NaN value"
         | some x => return .flt f (Float.ofExact f x (Float.isNegative fmt bits)).bits
@@ -151,23 +265,12 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
   | .logNot x => return .int (if (← evalArith s x).isZero then 1 else 0)
   | .arith op kind l r =>
     match ← evalArith s l, ← evalArith s r with
-    | .int _, .int _ => return .int (← evalIntConst s e)
+    -- The operator applies to the operands' values, already evaluated.
+    | .int a, .int b => return .int (← foldIntArith e.loc op kind a b)
     | .flt f a, .flt _ b =>
-      let some x := exactOf f a | notC "arithmetic on an infinity or NaN"
-      let some y := exactOf f b | notC "arithmetic on an infinity or NaN"
-      let negA := Float.isNegative f a
-      let negB := Float.isNegative f b
-      match op with
-      | .add => return .flt f (Float.ofExact f (x.add y) (negA && negB)).bits
-      | .sub => return .flt f (Float.ofExact f (x.sub y) (negA && !negB)).bits
-      | .mul => return .flt f (Float.ofExact f (x.mul y) (negA != negB)).bits
-      | .div =>
-        if y.isZero then
-          if x.isZero then notC "0/0 in a constant expression"
-          let inf := f.infBits
-          return .flt f (if negA != negB then Float.negate f inf else inf)
-        return .flt f (Float.ofExact f (x.div y) (negA != negB)).bits
-      | _ => notC "an integer operator on floating values"
+      match fltArith f op a b with
+      | some r => return .flt f r
+      | none => notC "an integer operator on floating values"
     | _, _ => notC "mixed integer and floating operands"
   | .cmp op _ l r =>
     let res : Bool ← match ← evalArith s l, ← evalArith s r with
@@ -175,11 +278,12 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
         | .lt => a < b | .gt => a > b | .le => a ≤ b | .ge => a ≥ b
         | .eq => a == b | .ne => a != b)
       | .flt f a, .flt _ b =>
-        let some x := exactOf f a | notC "a comparison with an infinity or NaN"
-        let some y := exactOf f b | notC "a comparison with an infinity or NaN"
-        pure (match op with
-          | .lt => x.lt y | .gt => y.lt x | .le => !(y.lt x) | .ge => !(x.lt y)
-          | .eq => !(x.lt y) && !(y.lt x) | .ne => x.lt y || y.lt x)
+        pure (match fltCompare f a b, op with
+          | none, .ne => true
+          | none, _ => false
+          | some o, .lt => o == .lt | some o, .gt => o == .gt
+          | some o, .le => o != .gt | some o, .ge => o != .lt
+          | some o, .eq => o == .eq | some o, .ne => o != .eq)
       | _, _ => notC "mixed integer and floating operands"
     return .int (if res then 1 else 0)
   | .logAnd l r =>
@@ -191,20 +295,6 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
   | .cond c a b => if (← evalArith s c).isZero then evalArith s b else evalArith s a
   | _ => notC "an expression that is not an arithmetic constant"
 
-/-! ## Address constants -/
-
-/-- The value of a pointer constant (C11 6.6p9). -/
-inductive PtrConst where
-  /-- An integer value (0 for a null pointer). -/
-  | int (v : Int)
-  /-- The address of `symbol` plus `offset` bytes. -/
-  | addr (symbol : String) (offset : Int)
-  deriving Inhabited, BEq
-
-def memberOffset (s : State) (c : Nat) (i : Nat) : Nat :=
-  ((s.composites[c]?.bind (·.members[i]?)).map (·.offset)).getD 0
-
-mutual
 /-- The address designated by a static lvalue. -/
 partial def lvalueAddr (s : State) (e : AExpr) : Option (String × Int) :=
   match e.node with
@@ -223,6 +313,22 @@ partial def ptrConst (s : State) (e : AExpr) : Option PtrConst :=
     (lvalueAddr s x).map fun (sym, o) => .addr sym o
   | .conv .pointerToPointer x => ptrConst s x
   | .conv .nullToPointer _ => some (.int 0)
+  -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
+  -- which is null.
+  | .conv .lvalue x =>
+    match namedConstant s x with
+    | some (.scalar v) => ptrConst s v
+    | some .zero => some (.int 0)
+    | _ => none
+  -- The selected arm of a conditional with a constant condition.
+  | .cond c a b =>
+    let cv : Option Bool :=
+      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
+        (ptrConst s c).map fun | .int v => v != 0 | .addr .. => true
+      else match (evalArith s c).run false with
+        | .ok (v, _) => some !v.isZero
+        | .error _ => none
+    cv.bind fun nz => ptrConst s (if nz then a else b)
   | .conv .intToPointer x =>
     match (evalIntConst s x).run false with
     | .ok (v, _) => some (.int v)
@@ -282,7 +388,7 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
 storage to the typed form, folding every scalar. -/
 partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .none => return .zero
-  | .expr e =>
+  | .expr e _ =>
     match t.ty with
     | .composite _ | .array .. => throw (e.loc, "initializer element is not constant")
     | _ => return .scalar (← staticScalar s t e)
@@ -291,9 +397,16 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
     match arrayElem t with
     | some (_, n) => return .string (units.extract 0 n)
     | none => return .string units
-  | .arr elems =>
+  | .arr entries =>
     match arrayElem t with
-    | some (et, _) => return .array (← elems.mapM (toStatic s et))
+    | some (et, n) => do
+      if entries.isEmpty then return .zero
+      -- The typed form lists every element (`denseTooLarge` bounds `n`).
+      let mut out := Array.replicate n StaticInit.zero
+      for (lo, hi, sub) in entries do
+        let si ← toStatic s et sub
+        for k in [lo:hi + 1] do out := out.set! k si
+      return .array out
     | none => return .zero
   | .struct members =>
     match t.ty with
@@ -484,65 +597,150 @@ union has only one. -/
 def nextChild (s : State) (t : QualType) (i : Nat) : Option Nat :=
   match aggKind s t with
   | some (.array _ n) => if i + 1 < n then some (i + 1) else none
-  | some (.struct _ ms) =>
-    (List.range (ms.size - (i + 1))).map (· + i + 1) |>.find? fun j => ms[j]!.initialisable
+  | some (.struct _ ms) => Id.run do
+    -- Scan from the next member, stopping at the first that takes part.
+    for j in [i + 1:ms.size] do
+      if ms[j]!.initialisable then return some j
+    return none
   | _ => none
 
-/-- The type of the subobject at `path`. -/
-def typeAt (s : State) (t : QualType) : List Nat → Option QualType
+/-- The type of the subobject at `path` (a range step by its first
+element). -/
+def typeAt (s : State) (t : QualType) : List (Nat × Nat) → Option QualType
   | [] => some t
-  | i :: rest => (childType s t i).bind fun c => typeAt s c rest
+  | (i, _) :: rest => (childType s t i).bind fun c => typeAt s c rest
 
 /-- An uninitialised tree of the shape of `t`. -/
 def emptyTree (s : State) (t : QualType) : ITree :=
   match aggKind s t with
-  | some (.array _ n) => .arr (Array.replicate n .none)
+  | some (.array ..) => .arr #[]
   | some (.struct _ ms) => .struct (Array.replicate ms.size .none)
   | _ => .none
 
 /-- Whether any expression in a tree may have side effects. -/
 partial def ITree.anySideEffects : ITree → Bool
-  | .expr e => hasSideEffects e
-  | .arr es | .struct es => es.any (·.anySideEffects)
+  | .expr e _ => hasSideEffects e
+  | .arr es => es.any (·.2.2.anySideEffects)
+  | .struct es => es.any (·.anySideEffects)
   | .uni _ t => t.anySideEffects
   | _ => false
 
-/-- Set the subobject at `path` to `v`. Returns the new tree and the
-initialiser it overrode, if any. -/
-partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List Nat) (v : ITree) :
-    Except String (ITree × ITree) :=
+/-- The most elements an initialised array may have: the typed form of a
+static initialiser and the steps of an automatic one list every element,
+so a larger array gets a resource-limit diagnostic instead. -/
+def maxInitElements : Nat := 2 ^ 24
+
+/-- Whether a tree initialises an array of more than `maxInitElements`
+elements. -/
+partial def denseTooLarge (s : State) (t : QualType) : ITree → Bool
+  | .arr es =>
+    match arrayElem t with
+    | some (et, n) => (n > maxInitElements && !es.isEmpty) || es.any fun (_, _, x) => denseTooLarge s et x
+    | none => false
+  | .struct ms =>
+    match t.ty with
+    | .composite c =>
+      let mems := (s.composites[c]?.map (·.members)).getD #[]
+      (ms.zip mems).any fun (x, m) => denseTooLarge s m.type x
+    | _ => false
+  | .uni i x =>
+    match t.ty with
+    | .composite c =>
+      match s.composites[c]?.bind (·.members[i]?) with
+      | some m => denseTooLarge s m.type x
+      | none => false
+    | _ => false
+  | _ => false
+
+/-- The index of the first entry whose range ends at or after `lo`. -/
+def firstEntryFrom (es : Array (Nat × Nat × ITree)) (lo : Nat) : Nat := Id.run do
+  let mut a := 0
+  let mut b := es.size
+  while a < b do
+    let m := (a + b) / 2
+    if es[m]!.2.1 < lo then a := m + 1 else b := m
+  return a
+
+/-- Apply `f` to the elements `lo..hi` of a sparse array: to the parts of
+existing ranges that overlap, split at the boundaries, and to `none` for
+the gaps. Returns the new entries and whether `f` reported overriding an
+initialiser with side effects. -/
+def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
+    (f : ITree → Except String (ITree × Bool)) : Except String (Array (Nat × Nat × ITree) × Bool) := do
+  let i := firstEntryFrom es lo
+  if i == es.size then
+    -- Past every range: the common case of initialisers in order.
+    let (x, _) ← f .none
+    return (es.push (lo, hi, x), false)
+  let mut out := es.extract 0 i
+  let mut lost := false
+  let mut cur := lo
+  let mut j := i
+  while j < es.size && es[j]!.1 ≤ hi do
+    let (a, b, x) := es[j]!
+    let a' := max a lo
+    if cur < a' then
+      let (y, _) ← f .none
+      out := out.push (cur, a' - 1, y)
+    if a < lo then out := out.push (a, lo - 1, x)
+    let b' := min b hi
+    let (y, l) ← f x
+    lost := lost || l
+    out := out.push (a', b', y)
+    if b > hi then out := out.push (hi + 1, b, x)
+    cur := b' + 1
+    j := j + 1
+  if cur ≤ hi then
+    let (y, _) ← f .none
+    out := out.push (cur, hi, y)
+  return (out ++ es.extract j es.size, lost)
+
+/-- Set the subobject at `path` to `v`; a step `(lo, hi)` names elements
+`lo..hi` of an array (or member `lo` when `lo = hi`). Returns the new tree
+and whether the initialiser it overrode had side effects. -/
+partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (Nat × Nat)) (v : ITree) :
+    Except String (ITree × Bool) :=
   match path with
-  | [] => return (v, tree)
-  | i :: rest => do
+  | [] => return (v, tree.anySideEffects)
+  | (i, hi) :: rest => do
     let some ct := childType s t i | throw "designator outside the object"
     let tree := if tree.isNone then emptyTree s t else tree
+    -- A later designator into an array initialised from a string literal
+    -- keeps the literal's other code units (C11 6.7.9p19).
+    let tree := match tree, arrayElem t with
+      | .string units, some (et, n) =>
+        ITree.arr ((List.range (min n units.size)).toArray.map fun k =>
+          let u : AExpr := .mk (.intConst (units[k]! : Nat)) et.unqual .rvalue default
+          (k, k, ITree.expr u u))
+      | x, _ => x
     match tree, aggKind s t with
-    | .arr es, _ | .struct es, _ =>
-      let (c, old) ← es[i]!.setAt s ct rest v
-      let tree' := match tree with
-        | .arr _ => ITree.arr (es.set! i c)
-        | _ => .struct (es.set! i c)
-      return (tree', old)
+    | .arr es, _ =>
+      let (es', lost) ← updateRange es i hi fun x => x.setAt s ct rest v
+      return (.arr es', lost)
+    | .struct es, _ =>
+      let (c, lost) ← es[i]!.setAt s ct rest v
+      return (.struct (es.set! i c), lost)
     | .uni j cur, _ =>
       if j == i then
-        let (c, old) ← cur.setAt s ct rest v
-        return (.uni i c, old)
+        let (c, lost) ← cur.setAt s ct rest v
+        return (.uni i c, lost)
       let (c, _) ← ITree.none.setAt s ct rest v
-      return (.uni i c, cur)
+      return (.uni i c, cur.anySideEffects)
     | .none, some (.union ..) =>
-      let (c, old) ← ITree.none.setAt s ct rest v
-      return (.uni i c, old)
+      let (c, lost) ← ITree.none.setAt s ct rest v
+      return (.uni i c, lost)
     | _, _ =>
       throw "a designator into a subobject that was initialised as a whole is not supported"
 
 /-- The path of the subobject an initialiser list initialises after the
 one at `p` (C11 6.7.9p17): the next member or element of the innermost
-aggregate that has one, a union being done after one member. -/
-partial def advance (s : State) (t : QualType) (p : List Nat) : Option (List Nat) :=
+aggregate that has one, a union being done after one member. After a GNU
+range, the list continues from its last element, as in GCC. -/
+partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option (List (Nat × Nat)) :=
   if p.isEmpty then none
   else
-    let parent := p.dropLast
-    let i := p.getLast!
+    let parent := p.dropLast.map fun (_, hi) => (hi, hi)
+    let i := p.getLast!.2
     match typeAt s t parent with
     | none => none
     | some pt =>
@@ -550,7 +748,7 @@ partial def advance (s : State) (t : QualType) (p : List Nat) : Option (List Nat
       | some (.union ..) => advance s t parent
       | _ =>
         match nextChild s pt i with
-        | some j => some (parent ++ [j])
+        | some j => some (parent ++ [(j, j)])
         | none => advance s t parent
 
 /-! ## Automatic initialisers -/
@@ -562,17 +760,21 @@ are zero-initialised (C11 6.7.9p21); unnamed bit-fields are left alone
 partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
     ITree → Array InitStep
   | .none => #[.zero path]
-  | .expr e => #[.store path e]
+  | .expr e _ => #[.store path e]
   | .string units =>
     let n := (arrayElem t).map (·.2) |>.getD units.size
     #[.string path units (min n units.size)]
-  | .arr elems =>
-    if elems.all (·.isNone) then #[.zero path]
+  | .arr entries =>
+    if entries.all (·.2.2.isNone) then #[.zero path]
     else match arrayElem t with
-      | some (et, _) => Id.run do
+      | some (et, n) => Id.run do
         let mut out := #[]
-        for h : i in [0:elems.size] do
-          out := out ++ toSteps s et (path.push (.element i)) elems[i]
+        let mut next := 0
+        for (lo, hi, x) in entries do
+          for i in [next:lo] do out := out.push (.zero (path.push (.element i)))
+          for i in [lo:hi + 1] do out := out ++ toSteps s et (path.push (.element i)) x
+          next := hi + 1
+        for i in [next:n] do out := out.push (.zero (path.push (.element i)))
         return out
       | none => #[]
   | .struct members =>
@@ -600,67 +802,75 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
 
 /-- Whether some part of an object of this type is `volatile` or `restrict`
 qualified, which a `constexpr` object may not be (C23 6.7.1p5). -/
-partial def hasForbiddenConstexprQual (s : State) (t : QualType) : Bool :=
-  t.quals.volatile || t.quals.restrict ||
-  match t.ty with
-  | .array e _ => hasForbiddenConstexprQual s e
-  | .composite c =>
-    match s.composites[c]? with
-    | some comp => comp.members.any fun m => hasForbiddenConstexprQual s m.type
-    | none => false
-  | _ => false
+def hasForbiddenConstexprQual (s : State) (t : QualType) : Bool :=
+  anyQualPart s (fun q => q.volatile || q.restrict) t
 
 /-- The value of an arithmetic constant as an exact rational, when finite. -/
 def CVal.exact? : CVal → Option Float.Exact
   | .int v => some ⟨v, 1⟩
   | .flt fmt bits => exactOf fmt bits
 
+/-- Whether `v` is representable in a bit-field of this layout. -/
+def fitsBitField (bf : Ast.BitFieldLayout) (v : Int) : Bool :=
+  if bf.signed then
+    bf.width > 0 && -((2 ^ (bf.width - 1) : Nat) : Int) ≤ v && v < ((2 ^ (bf.width - 1) : Nat) : Int)
+  else 0 ≤ v && v < ((2 ^ bf.width : Nat) : Int)
+
 /-- The first part of a `constexpr` object's initialiser that breaks C23
 6.7.1p4–6: each scalar must be a constant whose value the conversion to
-the member's type keeps exactly, an integer member needs an integer
-constant expression, and a pointer member must be null. -/
-partial def constexprProblem (s : State) (t : QualType) : ITree → Option (SrcPos × String)
+the member's type (for a bit-field, its width) keeps exactly, an integer
+member needs an integer constant expression that does not overflow, and a
+pointer member must be null. `bf` is the layout when `t` is a bit-field's. -/
+partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFieldLayout := none) :
+    ITree → Option (SrcPos × String)
   | .none | .string _ => none
-  | .arr elems =>
+  | .arr entries =>
     match arrayElem t with
-    | some (et, _) => elems.findSome? (constexprProblem s et)
+    | some (et, _) => entries.findSome? fun (_, _, x) => constexprProblem s et none x
     | none => none
   | .struct members =>
     match t.ty with
     | .composite c =>
       let ms := (s.composites[c]?.map (·.members)).getD #[]
-      (members.zip ms).findSome? fun (m, mem) => constexprProblem s mem.type m
+      (members.zip ms).findSome? fun (m, mem) => constexprProblem s mem.type mem.bitField m
     | _ => none
   | .uni idx v =>
     match t.ty with
     | .composite c =>
       match s.composites[c]?.bind (·.members[idx]?) with
-      | some mem => constexprProblem s mem.type v
+      | some mem => constexprProblem s mem.type mem.bitField v
       | none => none
     | _ => none
-  | .expr e =>
+  | .expr e src =>
+    let notRep := some (e.loc, "'constexpr' initializer not representable in type of object")
     if t.ty.isPointer || t.ty matches .nullptr then
       match ptrConst s e with
       | some (.int 0) => none
       | _ => some (e.loc, "'constexpr' pointer initializer is not null")
     else if !t.ty.isArithmetic then none
-    else
-      -- The value before the implicit conversion to the member's type.
-      let src := match e.node with
-        | .conv (.assign) x | .conv (.cast) x | .conv (.toBool) x => x
-        | _ => e
-      if t.ty.isInteger && !src.ty.ty.isInteger then
+    -- `src` is the value before the implicit conversion to the member's
+    -- type; an explicit cast in it is part of the expression.
+    else if t.ty.isInteger then
+      if !src.ty.ty.isInteger then
         some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
-      else
-        match (evalArith s src).run false, (evalArith s e).run false with
-        | .ok (a, _), .ok (b, _) =>
-          match a.exact?, b.exact? with
-          | some x, some y =>
-            if x.lt y || y.lt x then
-              some (e.loc, "'constexpr' initializer not representable in type of object")
-            else none
-          -- An infinity or NaN converts exactly only to itself.
-          | _, _ => none
-        | _, _ => none
+      else match (evalIntConst s src).run false with
+        | .error _ => some (e.loc, "'constexpr' integer initializer is not an integer constant expression")
+        | .ok (_, true) => some (e.loc, "integer overflow in 'constexpr' initializer")
+        | .ok (v, false) =>
+          let fits : Bool := match bf, intKindOf? s t.ty with
+            | some b, _ => fitsBitField b v
+            | none, some k => if k == .bool then v == 0 || v == 1 else fitsIn s.target k v
+            | none, none => true
+          if fits then none else notRep
+    else
+      match (evalArith s src).run false, (evalArith s e).run false with
+      | .ok (a, _), .ok (b, _) =>
+        match a.exact?, b.exact? with
+        | some x, some y => if x.lt y || y.lt x then notRep else none
+        -- A finite value that becomes an infinity is not kept exactly.
+        | some _, none => notRep
+        -- An infinity or NaN converts exactly only to itself.
+        | none, _ => none
+      | _, _ => none
 
 end LeanCFrontend.Elab

@@ -60,6 +60,11 @@ def symbolAttrs (a : AttrInfo) : SymbolAttrs :=
   { sectionName := a.sectionName, aliasOf := a.aliasOf, weak := a.weak,
     visibility := a.visibility, used := a.used }
 
+def maxAlign (a b : Option Nat) : Option Nat :=
+  match a, b with
+  | some x, some y => some (max x y)
+  | x, y => x <|> y
+
 def mergeSymbolAttrs (old new : SymbolAttrs) : SymbolAttrs :=
   { sectionName := new.sectionName <|> old.sectionName, aliasOf := new.aliasOf <|> old.aliasOf,
     weak := old.weak || new.weak, visibility := new.visibility <|> old.visibility,
@@ -83,17 +88,15 @@ label, or else its name) is `sym` denotes through that symbol, when no prior
 declaration is found by name. As in GCC, a declaration whose assembler name
 is that of an earlier function or object with linkage declares the same
 entity (glibc's `__REDIRECT` declares `signal` as `__sysv_signal` this way).
-A symbol that a string literal or an object without linkage owns cannot be
-reused. -/
+The generated symbol of a string literal or of an object without linkage
+does not count: it is renamed at the end (`resolveSymbols`). -/
 def priorBySymbol (name : String) (pos : SrcPos) (sym : String) : ElabM (Option OrdBinding) := do
   let st ← get
-  let taken : ElabM OrdBinding :=
-    fail pos "decl.asm-label" s!"the assembler name '{sym}' of '{name}' is already in use"
   let some o := st.symbols[sym]? | return none
   let b : OrdBinding ← match o with
-    | .string => taken
+    | .string => return none
     | .global idx =>
-      if (st.globals[idx]?.map (·.linkage)) == some .none then taken else pure (.global idx)
+      if (st.globals[idx]?.map (·.linkage)) == some .none then return none else pure (.global idx)
     | .function idx => pure (.function idx)
   if let some b' ← lookupOrdinaryHere name then
     if b' != b then
@@ -104,8 +107,14 @@ def priorBySymbol (name : String) (pos : SrcPos) (sym : String) : ElabM (Option 
 whose assembler label renames an earlier unlabelled one. -/
 def renameSymbol (name : String) (pos : SrcPos) (o : SymOwner) (old new : String) : ElabM Unit := do
   if old == new then return
-  if let some o' := (← get).symbols[new]? then
-    if o' != o then
+  let st ← get
+  -- A generated symbol is renamed at the end (`resolveSymbols`).
+  let generated : SymOwner → Bool
+    | .string => true
+    | .global idx => (st.globals[idx]?.map (·.linkage)) == some .none
+    | .function _ => false
+  if let some o' := st.symbols[new]? then
+    if o' != o && !generated o' then
       fail pos "decl.asm-label" s!"the assembler name '{new}' of '{name}' is already in use"
   modify fun st => { st with symbols := (st.symbols.erase old).insert new o }
 
@@ -128,7 +137,7 @@ def redirectByLabel (name : String) (b : OrdBinding) (asmLabel : Option String)
       match st.functions[idx]? with
       | some f =>
         if j != idx && f.symbol == f.name && f.symbol != l && !st.aliases.contains idx &&
-            !st.aliases.contains j && !((st.funAux[idx]?.map (·.2.1)).getD false) then
+            !st.aliases.contains j && !((st.funAux[idx]?.map (·.defined)).getD false) then
           some (.function j)
         else none
       | none => none
@@ -155,19 +164,20 @@ def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
 /-- The number of elements an initialiser gives an array of unknown size. -/
 partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
   match init with
-  | .expr (.string _ lit) =>
+  | .expr (.string l lit) =>
     if elem.ty.isInteger then
-      let (units, _) ← stringUnits default lit
+      let (units, _) ← stringUnits l.pos lit
       return some units.size
     return some 1
   | .expr _ => return none
   | .list _ items =>
     -- A braced string literal initialises a character array.
     if h : items.size = 1 then
-      if let .mk #[] (.expr (.string _ lit)) := items[0] then
+      if let .mk #[] (.expr (.string l lit)) := items[0] then
         if elem.ty.isInteger then
-          let (units, _) ← stringUnits default lit
+          let (units, _) ← stringUnits l.pos lit
           return some units.size
+    if let some n ← H.arrayLength elem init then return some n
     let mut next : Nat := 0
     let mut len : Nat := 0
     for it in items do
@@ -217,6 +227,16 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     error pos "decl.block-static-function" s!"invalid storage class for function '{name}'"
   if s.storage == some .register || s.storage == some .auto then
     error pos "decl.function-storage" s!"invalid storage class for function '{name}'"
+  -- C11 6.7.5p2: no alignment specifier on a function. GNU `aligned` is
+  -- recorded (`FunctionDecl.align`).
+  if s.alignas.isSome then
+    error pos "decl.alignas-function" s!"alignment specified for function '{name}'"
+  -- An alias is a definition of the symbol (GCC manual, "Common Function
+  -- Attributes"); it cannot also be defined normally.
+  let isAlias := a.aliasOf.isSome
+  if isAlias && isDefinition then
+    fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
+  let isDefinition := isDefinition || isAlias
   let byName ← priorLinked name
   let prior ← match byName with
     | some b => some <$> redirectByLabel name b asmLabel fun st b' => match b' with
@@ -230,7 +250,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   -- Attributes").
   let externOrNonInline := file && (s.storage == some .extern || !s.isInline)
   let gnuDef : Option Bool :=
-    if isDefinition && a.gnuInline then some !(s.storage == some .extern && s.isInline) else none
+    if isDefinition && a.gnuInline && s.isInline then
+      some !(s.storage == some .extern && s.isInline)
+    else none
   match prior with
   | some (.function idx) =>
     let f := st.functions[idx]!
@@ -258,12 +280,23 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
           functions := st.functions.push alias,
           linked := st.linked.insert name (.function aidx),
           aliases := st.aliases.insert aidx idx,
-          funAux := st.funAux.insert aidx (externOrNonInline, false, none) }
+          funAux := st.funAux.insert aidx { externOrNonInline } }
       bindOrdinary name (.function aidx)
       return aidx
     if isDefinition && st.aliases.contains idx then
       fail pos "unsupported.asm-alias-definition"
         s!"definition of '{name}', whose assembler name '{f.symbol}' is that of a function of an incompatible type"
+    -- A prototype after a K&R definition must agree with its parameters.
+    if let some promoted := st.krDefs[idx]? then
+      if ft.prototyped && !protoMatchesKr st ft promoted then
+        fail pos "decl.conflicting-types" s!"prototype for '{name}' does not match its old-style definition"
+    let aux := st.funAux[idx]?.getD {}
+    -- GCC requires the `inline` declarations to agree on `gnu_inline`.
+    if s.isInline then
+      if let some g := aux.gnuInline then
+        if g != a.gnuInline then
+          fail pos "decl.gnu-inline-mismatch"
+            s!"'gnu_inline' is on some inline declarations of '{name}' but not on this one"
     -- A label on a later declaration renames an earlier unlabelled one, as
     -- in GCC (glibc relies on this).
     let symbol ← match asmLabel with
@@ -275,8 +308,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     renameSymbol name pos (.function idx) f.symbol symbol
     linkName name (.function idx)
     let st ← get
-    let (ext, defined, gnu) := st.funAux[idx]?.getD (false, false, none)
-    if isDefinition && defined then
+    if isDefinition && aux.defined then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
     let f' : FunctionDecl :=
      { f with
@@ -287,11 +319,14 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       alwaysInline := f.alwaysInline || a.alwaysInline,
       noinline := f.noinline || a.noinline,
       attrs := mergeSymbolAttrs f.attrs (symbolAttrs a),
+      align := maxAlign f.align a.aligned,
       loc := if isDefinition then pos else f.loc }
+    let aux' : FunAux :=
+      { externOrNonInline := aux.externOrNonInline || externOrNonInline,
+        defined := aux.defined || isDefinition, gnuDef := gnuDef <|> aux.gnuDef,
+        gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none) }
     modify fun st =>
-      { st with
-        functions := st.functions.set! idx f',
-        funAux := st.funAux.insert idx (ext || externOrNonInline, defined || isDefinition, gnuDef <|> gnu) }
+      { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux' }
     if (← lookupOrdinaryHere name) != some (.function idx) then
       bindOrdinary name (.function idx)
     return idx
@@ -304,14 +339,17 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     let f : FunctionDecl :=
       { name, symbol := asmLabel.getD name, type := ft, linkage, definition := .none,
         isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
-        attrs := symbolAttrs a, loc := pos }
+        attrs := symbolAttrs a, align := a.aligned, loc := pos }
     let idx := st.functions.size
+    let aux : FunAux :=
+      { externOrNonInline, defined := isDefinition, gnuDef,
+        gnuInline := if s.isInline then some a.gnuInline else none }
     modify fun st =>
       { st with
         functions := st.functions.push f,
         linked := st.linked.insert name (.function idx),
         symbols := st.symbols.insert f.symbol (.function idx),
-        funAux := st.funAux.insert idx (externOrNonInline, isDefinition, gnuDef) }
+        funAux := st.funAux.insert idx aux }
     bindOrdinary name (.function idx)
     return idx
 
@@ -329,15 +367,20 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
   if t.ty.isVoid && (init.isSome || s.storage != some .extern) then
     fail pos "decl.void-object" s!"variable '{name}' declared void"
   let t ← completeFromInit H t init
+  -- An alias is a definition of the symbol (GCC manual, "Common Variable
+  -- Attributes"); it cannot also be defined normally, tentatively or not.
+  let isAlias := a.aliasOf.isSome
+  if isAlias && (init.isSome || s.storage != some .extern) then
+    fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let status : DefStatus :=
-    if init.isSome then .definition
+    if init.isSome || isAlias then .definition
     else if s.storage == some .extern then .declaration
     else .tentative
   if init.isSome && s.storage == some .extern then
     warn pos "decl.extern-initialized" s!"'{name}' initialized and declared 'extern'"
   if !file && init.isSome then
     fail pos "decl.block-extern-init" s!"'{name}' has both 'extern' and an initializer"
-  if status == .definition && !(← isComplete t.ty) then
+  if init.isSome && !(← isComplete t.ty) then
     fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos
   let prior ← match ← priorLinked name with

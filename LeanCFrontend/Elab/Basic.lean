@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import Std.Data.HashMap
 import Std.Data.HashSet
+import Std.Data.TreeMap
 import LeanCFrontend.Ast.Program
 import LeanCFrontend.Options
 import LeanCFrontend.Syntax.Cst
@@ -115,11 +116,13 @@ end ScopedMap
 structure SwitchCtx where
   /-- The promoted type of the controlling expression. -/
   kind : IntKind
-  /-- The single case values seen so far. -/
-  values : Std.HashSet Int := {}
-  /-- The GNU case ranges seen so far, inclusive. -/
-  ranges : Array (Int × Int) := #[]
+  /-- The case values seen so far, as inclusive ranges `lo ↦ hi` (a single
+  value is `v ↦ v`), ordered so that a new label is checked in logarithmic
+  time. -/
+  cases : Std.TreeMap Int Int := {}
   hasDefault : Bool := false
+  /-- The statement expressions enclosing the `switch`, innermost first. -/
+  stmtExprs : List Nat := []
   deriving Inhabited
 
 /-- The function definition whose body is being elaborated. -/
@@ -139,6 +142,15 @@ structure FnCtx where
   labels : Std.HashMap String SrcPos := {}
   /-- `goto` targets, checked at the end of the body. -/
   gotos : Array (String × SrcPos) := #[]
+  /-- The statement expressions open at this point, innermost first, and
+  the number opened so far: a jump may leave a statement expression but
+  not enter one (GCC manual, "Statement Exprs"). -/
+  stmtExprs : List Nat := []
+  nextStmtExpr : Nat := 0
+  /-- The statement expressions enclosing each label and each `goto` (in
+  the order of `gotos`). -/
+  labelStmtExprs : Std.HashMap String (List Nat) := {}
+  gotoStmtExprs : Array (List Nat) := #[]
   /-- The positions of the `case` and `default` labels, in order. -/
   caseLabels : Array SrcPos := #[]
   /-- For each enclosing block, innermost last, the objects whose lifetime
@@ -150,6 +162,27 @@ structure FnCtx where
   /-- The values of this function's automatic `constexpr` objects, by
   unique name (C23 6.7.1). -/
   constants : Std.HashMap String StaticInit := {}
+  /-- The temporaries holding the shared value of a GNU range initialiser,
+  with the expression each holds (`Elab/Body.lean`, `shareRangeValue`). -/
+  rangeTemps : Std.HashMap String Ast.Expr := {}
+  /-- The symbol of the function's `__func__` array, once referred to. -/
+  funcName : Option String := none
+  deriving Inhabited
+
+/-- What the declarations of a function seen so far say, beyond its
+`FunctionDecl`. -/
+structure FunAux where
+  /-- Whether some file-scope declaration has `extern` or lacks `inline`
+  (C11 6.7.4p7). -/
+  externOrNonInline : Bool := false
+  /-- Whether it is defined (an alias counts as a definition). -/
+  defined : Bool := false
+  /-- For a definition with `gnu_inline`, whether that definition is
+  external. -/
+  gnuDef : Option Bool := none
+  /-- Whether the `inline` declarations have `gnu_inline`, from the first
+  one; GCC requires them to agree. -/
+  gnuInline : Option Bool := none
   deriving Inhabited
 
 structure State where
@@ -181,18 +214,24 @@ the program. -/
   /-- The type `__builtin_va_list`. -/
   vaList : QualType := default
   fresh : Nat := 0
-  /-- Per function (by index): whether some file-scope declaration has
-  `extern` or lacks `inline` (C11 6.7.4p7); whether it is defined; and,
-  for a definition with `gnu_inline`, whether that definition is external. -/
-  funAux : Std.HashMap Nat (Bool × Bool × Option Bool) := {}
+  /-- Per function (by index), what its declarations so far say
+  (`FunAux`). -/
+  funAux : Std.HashMap Nat FunAux := {}
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
   /-- The function definition being elaborated, if any. -/
   fn : Option FnCtx := none
-  /-- The values of the `constexpr` objects with static storage, by symbol
-  (C23 6.7.1); they are named constants in constant expressions (6.6). -/
+  /-- The values of the `constexpr` objects with static storage, by
+  reference key (`linkKey`) (C23 6.7.1); they are named constants in
+  constant expressions (6.6). -/
   constants : Std.HashMap String StaticInit := {}
+  /-- For each function defined old-style (an identifier list, or `()`
+  before C23) (by index), the promoted types of its parameters, against
+  which a prototype is checked (C11 6.7.6.3p15). -/
+  krDefs : Std.HashMap Nat (Array QualType) := {}
+  /-- The source regions written under `__extension__`. -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -228,10 +267,36 @@ def permissiveError (pos : SrcPos) (id msg : String) : ElabM Unit := do
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
   tryCatch x fun _ => recover
 
+/-- Run `x` for its diagnostics only: every other change it makes to the
+state is undone, whether it succeeds or fails. -/
+def checkOnly (x : ElabM α) : ElabM Unit := do
+  let s ← get
+  let restore := fun (s' : State) => set { s with diags := s'.diags, errors := s'.errors }
+  try
+    let _ ← x
+    restore (← get)
+  catch e =>
+    restore (← get)
+    throw e
+
 def target : ElabM Target := return (← get).target
 def dialect : ElabM Dialect := return (← get).dialect
 def isC23 : ElabM Bool := return (← get).dialect.std == .c23
 def isGnu : ElabM Bool := return (← get).dialect.gnu
+
+/-- Whether `p` lies in the region from `a` to `b` of one file. -/
+def _root_.LeanCFrontend.SrcPos.within (p a b : SrcPos) : Bool :=
+  p.file == a.file && p.file == b.file &&
+    (a.line < p.line || (a.line == p.line && a.col ≤ p.col)) &&
+    (p.line < b.line || (p.line == b.line && p.col ≤ b.col))
+
+/-- Whether a GNU extension that ISO C makes a constraint violation (a GCC
+pedantic error) is accepted at `pos`: in a GNU dialect, under
+`__extension__`, or in a system header, as GCC accepts it. -/
+def gnuOk (pos : SrcPos) : ElabM Bool := do
+  let s ← get
+  return s.dialect.gnu || s.systemFiles.contains pos.file ||
+    s.extRegions.any fun (a, b) => pos.within a b
 
 /-! ## Scopes -/
 
@@ -322,14 +387,8 @@ def bindTag (name : String) (b : TagBinding) : ElabM Unit := modify fun s =>
 /-- A fresh name containing a `.`, which no C identifier contains. -/
 def freshName (base : String) : ElabM String := do
   let s ← get
-  -- Skip a name that an assembler label has already taken as a symbol;
-  -- each one skipped is a distinct symbol, which bounds the search.
-  let mut n := s.fresh
-  for _ in [0:s.symbols.size] do
-    if !s.symbols.contains s!"{base}.{n}" then break
-    n := n + 1
-  set { s with fresh := n + 1 }
-  return s!"{base}.{n}"
+  set { s with fresh := s.fresh + 1 }
+  return s!"{base}.{s.fresh}"
 
 /-- Record the owner of a new symbol. -/
 def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
@@ -411,6 +470,19 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
 def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
 
 def isComplete (t : CType) : ElabM Bool := return (typeLayout (← get) t).isSome
+
+/-- Whether a type is a structure with a flexible array member, or a union
+with such a member (through unions). -/
+partial def containsFlexibleArray (t : CType) : ElabM Bool := do
+  match t with
+  | .composite id =>
+    let c ← getComposite id
+    if c.hasFlexibleArray then return true
+    if c.isUnion then
+      for m in c.members do
+        if ← containsFlexibleArray m.type.ty then return true
+    return false
+  | _ => return false
 
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind
@@ -503,7 +575,10 @@ partial def compatibleType (s : State) (a b : CType) : Bool :=
   | .void, .void => true
   | .int x, .int y => x == y
   | .enum x, .enum y => x == y
-  | .enum x, .int k | .int k, .enum x => (s.enums[x]?.map (·.compatible)) == some k
+  -- An incomplete enum (a GNU forward declaration) is compatible with no
+  -- integer type: its compatible type is not known yet.
+  | .enum x, .int k | .int k, .enum x =>
+    (s.enums[x]?.bind fun e => if e.complete then some e.compatible else none) == some k
   | .float x, .float y => x == y
   | .pointer p, .pointer q => compatibleQual s p q
   | .array e n, .array f m =>
@@ -561,6 +636,14 @@ partial def compositeFun (s : State) (f g : FunType) : FunType :=
   | false, false => .mk ret [] false false
 end
 
+/-- Whether a prototype agrees with a K&R definition whose parameters have
+the promoted types `promoted` (C11 6.7.6.3p15): the same number of
+parameters, no ellipsis, and each prototype parameter compatible with the
+promoted type. -/
+def protoMatchesKr (s : State) (proto : FunType) (promoted : Array QualType) : Bool :=
+  !proto.variadic && proto.params.length == promoted.size &&
+    (proto.params.zip promoted.toList).all fun (p, q) => compatibleQual s p.unqual q.unqual
+
 /-! ## Printing types, for diagnostics -/
 
 /-- A type in C syntax, as an abstract declarator wrapped around `inner`
@@ -571,6 +654,10 @@ where
   quals (q : Quals) : String :=
     " ".intercalate ((if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
       (if q.restrict then ["restrict"] else []))
+  elemQuals (q : QualType) : Quals :=
+    match q.ty with
+    | .array e _ => e.quals.union (elemQuals e)
+    | _ => {}
   withInner (base inner : String) : String :=
     if inner.isEmpty then base else base ++ " " ++ inner
   baseName : CType → String
@@ -592,7 +679,9 @@ where
       | none => "struct <unknown>"
     | _ => "?"
   go (q : QualType) (inner : String) (innerIsPtr : Bool) : String :=
-    let qs := quals q.quals
+    -- An array type written with a typedef name and qualified (`const A`)
+    -- carries the qualifiers on its elements.
+    let qs := quals (if q.written.isSome then q.quals.union (elemQuals q) else q.quals)
     match q.written with
     | some n => withInner (if qs.isEmpty then n else qs ++ " " ++ n) inner
     | none =>
@@ -625,16 +714,29 @@ partial def isConstObject (t : QualType) : Bool :=
   | .array e _ => isConstObject e
   | _ => false
 
+/-- Whether some part of an object of type `t` (the type, an element or
+a member, recursively) has qualifiers satisfying `p`. Each composite is
+visited once, so the work is linear in the type's description even when
+composites are shared. -/
+partial def anyQualPart (s : State) (p : Quals → Bool) (t : QualType) : Bool :=
+  (go t |>.run {}).1
+where
+  go (t : QualType) : StateM (Std.HashSet Nat) Bool := do
+    if p t.quals then return true
+    match t.ty with
+    | .array e _ => go e
+    | .composite c =>
+      -- A composite seen before had no such part (or the search would
+      -- have stopped).
+      if (← get).contains c then return false
+      modify (·.insert c)
+      match s.composites[c]? with
+      | some comp => comp.members.anyM fun m => go m.type
+      | none => return false
+    | _ => return false
+
 /-- Whether any part of an object of type `t` is `volatile`. -/
-partial def hasVolatilePart (s : State) (t : QualType) : Bool :=
-  t.quals.volatile ||
-  match t.ty with
-  | .array e _ => hasVolatilePart s e
-  | .composite c =>
-    match s.composites[c]? with
-    | some comp => comp.members.any fun m => hasVolatilePart s m.type
-    | none => false
-  | _ => false
+def hasVolatilePart (s : State) (t : QualType) : Bool := anyQualPart s (·.volatile) t
 
 /-- Whether an object with static storage of type `t` is placed in
 read-only storage: every part `const` (C11 6.7.3p4 allows the placement)
