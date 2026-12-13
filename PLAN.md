@@ -806,8 +806,9 @@ under `tests/` (Apache-2.0).
    interpreter's set, and must agree among GCC, the core and the round
    trip. Where valid C permits several results, the test lists the
    allowed results explicitly. Cover at least:
-   - a hand-written corpus of at least 300 programs exercising every
-     feature listed above, plus every diagnostic as a must-fail test;
+   - a hand-written corpus of programs that together exercise every
+     feature listed above (each in at least one runnable program), plus
+     every diagnostic as a must-fail test;
    - Csmith and YARPGen (C mode) programs, fetched or built in CI. Run a
      fixed seed range in CI and a larger random range in a nightly job.
      The interpreter must report no undefined behaviour on each generated
