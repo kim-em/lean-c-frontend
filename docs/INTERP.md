@@ -484,10 +484,14 @@ small stand-in with the same role: binary32 and binary64 addition,
 subtraction, multiplication, division and square root, comparisons, and
 conversions between the formats and to and from integers, all correctly
 rounded to nearest, ties to even, with signed zeros, infinities and
-subnormals, computed exactly on rationals. Every operation that produces
-a NaN produces the default quiet NaN of x86 SSE (sign set, quiet bit set,
-zero payload), except a conversion between `float` and `double`, which
-keeps a NaN operand's sign and payload (quietened), as the hardware does. NaN payloads are unspecified, so any payload is a
+subnormals, computed exactly on rationals. An operation with a NaN
+operand returns it, quietened, with its sign and payload (the first one
+of two), and a conversion between `float` and `double` keeps a NaN's sign
+and leading payload bits, as the hardware of both targets does; an invalid
+operation (`∞ - ∞`, `0 × ∞`, `0/0`, `√-1`) produces the target's default
+quiet NaN (zero payload, the sign set on x86-64 and clear on AArch64). The
+signs matter beyond NaNs: complex division's recovery reads them with
+`copysign`. NaN payloads are unspecified, so any payload is a
 permitted observation; the interpreter explores this where the payload is
 printed: `printf` of a NaN is a choice between `nan` and `-nan`. The bytes
 of a NaN stored in memory are marked as such: they can be copied, and read
@@ -533,9 +537,8 @@ the real part `0·(FLT_MAX + FLT_MAX)`, a NaN, where binary64 would give
 **`double _Complex` division** (binary64): with `BIG = DBL_MAX/2`, `S =
 2^52`, `T = 2^-52`, `AB = max(|a|, |b|)`, `CD = max(|c|, |d|)`: if `CD ≥
 BIG`, all four are halved; else if `CD < T`, or `AB < BIG/S` and `CD <
-BIG/S`, all four are multiplied by `S`. (A NaN among them keeps its sign
-through the scaling, as the hardware passes a NaN operand through, rather
-than becoming the default NaN: the recovery reads it with `copysign`.) Then, if `|c| < |d|`: `r = c/d`,
+BIG/S`, all four are multiplied by `S` (a NaN among them keeps its sign).
+Then, if `|c| < |d|`: `r = c/d`,
 `den = c·r + d`, and if `|r| ≥ DBL_MIN`, `x = (a·r + b)/den`, `y = (b·r -
 a)/den`, else `x = (c·(a/d) + b)/den`, `y = (c·(b/d) - a)/den`.
 Otherwise: `r = d/c`, `den = d·r + c`, and if `|r| ≥ DBL_MIN`, `x = (b·r

@@ -1588,8 +1588,15 @@ def tests : List TestCase := [
   check "NaN and infinity text" (formatPrintf binary64 (defaultNaN binary64) 'f' none false == "nan" &&
     formatPrintf binary64 0x7ff0000000000000 'G' none false == "INF"),
   checkEq "default NaNs" (defaultNaN binary32, defaultNaN binary64) (0xFFC00000, 0xFFF8000000000000),
-  check "NaN results are the default NaN" (add binary64 0x7ff8000000000001 0x3ff0000000000000 ==
-    defaultNaN binary64 && sub binary64 0x7ff0000000000000 0x7ff0000000000000 == defaultNaN binary64),
+  checkEq "a NaN operand passes through, quietened, the first one of two"
+    (add binary64 0x7ff8000000000001 0x3ff0000000000000, mul binary64 0x3ff0000000000000 0xfff0000000000001,
+     sub binary64 0x7ff8000000000002 0xfff8000000000003, div binary32 0x3f800000 0x7f800001,
+     sqrt binary64 0xfff8000000000005)
+    (0x7ff8000000000001, 0xfff8000000000001, 0x7ff8000000000002, 0x7fc00001, 0xfff8000000000005),
+  checkEq "an invalid operation gives the target's default NaN"
+    (sub binary64 0x7ff0000000000000 0x7ff0000000000000, mul binary64 0 0x7ff0000000000000 (negNaN := false),
+     div binary32 0 0 (negNaN := false), fma binary64 0 0x7ff0000000000000 0x3ff0000000000000)
+    (defaultNaN binary64, 0x7ff8000000000000, 0x7fc00000, 0xfff8000000000000),
   checkEq "signed zeros" (add binary64 0x8000000000000000 0x8000000000000000,
     add binary64 0x3ff0000000000000 0xbff0000000000000, sqrt binary64 0x8000000000000000,
     mul binary64 0x8000000000000000 0x3ff0000000000000)

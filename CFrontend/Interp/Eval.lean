@@ -658,31 +658,32 @@ target. -/
 def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
   let f := if dbl then CFrontend.Float.binary64 else CFrontend.Float.binary32
   let fused := (← tgt).arch == "aarch64"
+  let nn := (← tgt).defaultNaNNegative
   let cdiv (a b c d : Nat) : Nat × Nat :=
-    if dbl then CFrontend.Float.Complex.divDouble fused a b c d
-    else CFrontend.Float.Complex.divFloat a b c d
+    if dbl then CFrontend.Float.Complex.divDouble fused a b c d nn
+    else CFrontend.Float.Complex.divFloat a b c d nn
   let pair (r : Nat × Nat) : Value := .complex r.1 r.2
   match a, b with
   | .complex x y, .complex u w =>
     match op with
-    | .add => return .complex (CFrontend.Float.add f x u) (CFrontend.Float.add f y w)
-    | .sub => return .complex (CFrontend.Float.sub f x u) (CFrontend.Float.sub f y w)
-    | .mul => return pair (CFrontend.Float.Complex.mul f x y u w)
+    | .add => return .complex (CFrontend.Float.add (negNaN := nn) f x u) (CFrontend.Float.add (negNaN := nn) f y w)
+    | .sub => return .complex (CFrontend.Float.sub (negNaN := nn) f x u) (CFrontend.Float.sub (negNaN := nn) f y w)
+    | .mul => return pair (CFrontend.Float.Complex.mul f x y u w nn)
     | .div => return pair (cdiv x y u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .float x, .complex u w =>
     match op with
-    | .add => return .complex (CFrontend.Float.add f x u) w
-    | .sub => return .complex (CFrontend.Float.sub f x u) (CFrontend.Float.negate f w)
-    | .mul => return .complex (CFrontend.Float.mul f x u) (CFrontend.Float.mul f x w)
+    | .add => return .complex (CFrontend.Float.add (negNaN := nn) f x u) w
+    | .sub => return .complex (CFrontend.Float.sub (negNaN := nn) f x u) (CFrontend.Float.negate f w)
+    | .mul => return .complex (CFrontend.Float.mul (negNaN := nn) f x u) (CFrontend.Float.mul (negNaN := nn) f x w)
     | .div => return pair (cdiv x 0 u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .complex x y, .float u =>
     match op with
-    | .add => return .complex (CFrontend.Float.add f x u) y
-    | .sub => return .complex (CFrontend.Float.sub f x u) y
-    | .mul => return .complex (CFrontend.Float.mul f x u) (CFrontend.Float.mul f y u)
-    | .div => return .complex (CFrontend.Float.div f x u) (CFrontend.Float.div f y u)
+    | .add => return .complex (CFrontend.Float.add (negNaN := nn) f x u) y
+    | .sub => return .complex (CFrontend.Float.sub (negNaN := nn) f x u) y
+    | .mul => return .complex (CFrontend.Float.mul (negNaN := nn) f x u) (CFrontend.Float.mul (negNaN := nn) f y u)
+    | .div => return .complex (CFrontend.Float.div (negNaN := nn) f x u) (CFrontend.Float.div (negNaN := nn) f y u)
     | _ => internal loc "a complex operator that is not + - * /"
   | .missing, _ | _, .missing =>
     ub "no-return-value" loc "use of the value of a function that returned without one"
@@ -694,13 +695,14 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
   | .complexFloat | .complexDouble => complexArith op (kind == .complexDouble) a b loc
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
+    let nn := (← tgt).defaultNaNNegative
     let x ← asFloat a loc
     let y ← asFloat b loc
     match op with
-    | .add => return .float (CFrontend.Float.add fmt x y)
-    | .sub => return .float (CFrontend.Float.sub fmt x y)
-    | .mul => return .float (CFrontend.Float.mul fmt x y)
-    | .div => return .float (CFrontend.Float.div fmt x y)
+    | .add => return .float (CFrontend.Float.add (negNaN := nn) fmt x y)
+    | .sub => return .float (CFrontend.Float.sub (negNaN := nn) fmt x y)
+    | .mul => return .float (CFrontend.Float.mul (negNaN := nn) fmt x y)
+    | .div => return .float (CFrontend.Float.div (negNaN := nn) fmt x y)
     | _ => internal loc "a floating operator that is not + - * /"
   | .signed w | .unsigned w =>
     let x ← forceInt a none loc
@@ -781,6 +783,7 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
     return cmpResult op (Ord.compare x y)
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
+    let nn := (← tgt).defaultNaNNegative
     let x ← asFloat a loc
     let y ← asFloat b loc
     match CFrontend.Float.compare? fmt x y with
@@ -1402,7 +1405,7 @@ partial def builtin (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value :
     while x > 0 do n := n + x % 2; x := x / 2
     return .int n
   | .fabs => return .float (CFrontend.Float.fabs CFrontend.Float.binary64 (← asFloat vs[0]! loc))
-  | .sqrt => return .float (CFrontend.Float.sqrt CFrontend.Float.binary64 (← asFloat vs[0]! loc))
+  | .sqrt => return .float (CFrontend.Float.sqrt (negNaN := (← tgt).defaultNaNNegative) CFrontend.Float.binary64 (← asFloat vs[0]! loc))
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>

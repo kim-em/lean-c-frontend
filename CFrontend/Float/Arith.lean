@@ -18,10 +18,15 @@ Values are IEEE 754 binary32 or binary64 bit patterns, as `Nat`s below
 `2 ^ f.width`. Every operation rounds to nearest, ties to even, computing
 the exact result on rationals and rounding once.
 
-**NaN payloads are unspecified.** Every operation that produces a NaN,
-apart from a conversion between the formats (which keeps the sign and
-payload of a NaN operand, quietened), returns `defaultNaN`, the x86 SSE default NaN (sign set, quiet bit set,
-zero payload). Any other NaN, of either sign, is a permitted observation.
+**NaNs.** An operation with a NaN operand returns it quietened, keeping
+its sign and payload, the first one when both operands are NaNs (as x86-64
+SSE and AArch64 do, without AArch64's default-NaN mode); a conversion
+between the formats keeps the sign and the leading payload bits. An invalid
+operation (`∞ - ∞`, `0 × ∞`, ...) returns the target's default NaN
+(`defaultNaN`, quiet with an empty payload): its sign is set on x86-64 and
+clear on AArch64 (the `negNaN` argument, `true` by default). The signs of
+NaNs are observable through `copysign`, which complex division's recovery
+reads (`CFrontend.Float.Complex`).
 -/
 
 namespace CFrontend.Float
@@ -37,9 +42,20 @@ def isNaN (f : Format) (x : Nat) : Bool :=
 /-- Whether a bit pattern is `+0` or `-0`. -/
 def isZero (f : Format) (x : Nat) : Bool := x % 2 ^ (f.width - 1) == 0
 
-/-- The x86 default NaN: sign set, quiet bit set, zero payload. -/
-def defaultNaN (f : Format) : Nat :=
-  2 ^ (f.width - 1) + f.infBits + 2 ^ (fracBits f - 1)
+/-- The default NaN: quiet bit set, zero payload, and the sign set (x86-64)
+or clear (AArch64, `negNaN := false`). -/
+def defaultNaN (f : Format) (negNaN : Bool := true) : Nat :=
+  (if negNaN then 2 ^ (f.width - 1) else 0) + f.infBits + 2 ^ (fracBits f - 1)
+
+/-- A NaN quietened: its quiet bit set, its sign and payload kept. -/
+def quietNaN (f : Format) (x : Nat) : Nat :=
+  let q := 2 ^ (fracBits f - 1)
+  if x / q % 2 == 1 then x else x + q
+
+/-- The NaN an operation with a NaN operand returns: the first NaN operand,
+quietened. -/
+private def nanOf (f : Format) (x y : Nat) : Nat :=
+  if isNaN f x then quietNaN f x else quietNaN f y
 
 /-- `±∞`. -/
 private def inf (f : Format) (neg : Bool) : Nat :=
@@ -59,11 +75,11 @@ private def exactOf (f : Format) (x : Nat) : Exact :=
 private def roundExact (f : Format) (v : Exact) (negZero : Bool) : Nat :=
   (ofExact f v negZero).bits
 
-def add (f : Format) (x y : Nat) : Nat :=
+def add (f : Format) (x y : Nat) (negNaN : Bool := true) : Nat :=
   let sx := isNegative f x
   let sy := isNegative f y
-  if isNaN f x || isNaN f y then defaultNaN f
-  else if isInf f x && isInf f y then (if sx == sy then x else defaultNaN f)
+  if isNaN f x || isNaN f y then nanOf f x y
+  else if isInf f x && isInf f y then (if sx == sy then x else defaultNaN f negNaN)
   else if isInf f x then x
   else if isInf f y then y
   else
@@ -71,33 +87,34 @@ def add (f : Format) (x y : Nat) : Nat :=
     -- (IEEE 754 §6.3, rounding to nearest).
     roundExact f ((exactOf f x).add (exactOf f y)) (sx && sy)
 
-def sub (f : Format) (x y : Nat) : Nat :=
-  add f x (if isNaN f y then y else negate f y)
+def sub (f : Format) (x y : Nat) (negNaN : Bool := true) : Nat :=
+  add f x (if isNaN f y then y else negate f y) negNaN
 
-def mul (f : Format) (x y : Nat) : Nat :=
+def mul (f : Format) (x y : Nat) (negNaN : Bool := true) : Nat :=
   let s := isNegative f x != isNegative f y
-  if isNaN f x || isNaN f y then defaultNaN f
+  if isNaN f x || isNaN f y then nanOf f x y
   else if isInf f x || isInf f y then
-    if isZero f x || isZero f y then defaultNaN f else inf f s
+    if isZero f x || isZero f y then defaultNaN f negNaN else inf f s
   else roundExact f ((exactOf f x).mul (exactOf f y)) s
 
-def div (f : Format) (x y : Nat) : Nat :=
+def div (f : Format) (x y : Nat) (negNaN : Bool := true) : Nat :=
   let s := isNegative f x != isNegative f y
-  if isNaN f x || isNaN f y then defaultNaN f
-  else if isInf f x then (if isInf f y then defaultNaN f else inf f s)
+  if isNaN f x || isNaN f y then nanOf f x y
+  else if isInf f x then (if isInf f y then defaultNaN f negNaN else inf f s)
   else if isInf f y then zero f s
-  else if isZero f y then (if isZero f x then defaultNaN f else inf f s)
+  else if isZero f y then (if isZero f x then defaultNaN f negNaN else inf f s)
   else roundExact f ((exactOf f x).div (exactOf f y)) s
 
 /-- `x × y + z` rounded once (IEEE 754 fusedMultiplyAdd). `∞ × 0` is an
 invalid operation whatever `z` is; an exact zero result is `-0` only when the
 exact product and `z` are both negative zeros (rounding to nearest). -/
-def fma (f : Format) (x y z : Nat) : Nat :=
+def fma (f : Format) (x y z : Nat) (negNaN : Bool := true) : Nat :=
   let s := isNegative f x != isNegative f y
-  if isNaN f x || isNaN f y || isNaN f z then defaultNaN f
-  else if (isInf f x && isZero f y) || (isZero f x && isInf f y) then defaultNaN f
+  if isNaN f x || isNaN f y then nanOf f x y
+  else if isNaN f z then quietNaN f z
+  else if (isInf f x && isZero f y) || (isZero f x && isInf f y) then defaultNaN f negNaN
   else if isInf f x || isInf f y then
-    if isInf f z && isNegative f z != s then defaultNaN f else inf f s
+    if isInf f z && isNegative f z != s then defaultNaN f negNaN else inf f s
   else if isInf f z then z
   else
     roundExact f (((exactOf f x).mul (exactOf f y)).add (exactOf f z))
@@ -112,14 +129,14 @@ partial def isqrt (n : Nat) : Nat :=
       if y ≥ x then x else go y
     go (2 ^ (n.log2 / 2 + 1))
 
-def sqrt (f : Format) (x : Nat) : Nat :=
-  if isNaN f x then defaultNaN f
+def sqrt (f : Format) (x : Nat) (negNaN : Bool := true) : Nat :=
+  if isNaN f x then quietNaN f x
   else if isZero f x then x
-  else if isNegative f x then defaultNaN f
+  else if isNegative f x then defaultNaN f negNaN
   else if isInf f x then x
   else
     match decode f x with
-    | none => defaultNaN f
+    | none => defaultNaN f negNaN
     | some d =>
       -- x = m × 2^e with e even; scale m by 4^k so that the root has at
       -- least p + 3 bits. Then √x = (r + δ) × 2^(e/2 − k) with 0 ≤ δ < 1,
