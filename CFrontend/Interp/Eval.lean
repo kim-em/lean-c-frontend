@@ -454,16 +454,21 @@ def readBitField (lv : LVal) (bf : BitFieldLayout) (loc : SrcPos) : M Value := d
   let (id, o) ← checkAccess (ptrOffset lv.ptr lo) (hi - lo) 1 false loc
   narrowLastAccess (8 * o + bf.bitPos % 8) (8 * o + bf.bitPos % 8 + bf.width)
   let bs ← readBytes id o (hi - lo)
+  let sh := bf.bitPos % 8
+  let mask := (2 ^ bf.width - 1) * 2 ^ sh
   let mut v := 0
+  let mut defined := 0
   for h : i in [0:bs.size] do
-    match ← byteValue bs[i] with
-    | some b => v := v + b * 2 ^ (8 * i)
-    | none => ub "indeterminate-read" loc "read of a bit-field whose value is indeterminate"
-  let raw := (v / 2 ^ (bf.bitPos % 8)) % 2 ^ bf.width
+    let (b, m) ← byteBits bs[i]
+    v := v + b * 2 ^ (8 * i)
+    defined := defined + m * 2 ^ (8 * i)
+  if defined &&& mask != mask then
+    ub "indeterminate-read" loc "read of a bit-field whose value is indeterminate"
+  let raw := (v / 2 ^ sh) % 2 ^ bf.width
   return .int (if bf.signed then ofBitsSigned bf.width raw else raw)
 
-/-- Write a bit-field; returns the value it then holds. Indeterminate bits
-around the field are taken as zero. -/
+/-- Write a bit-field; returns the value it then holds. The other bits of
+its bytes keep their values, determinate or not. -/
 def writeBitField (lv : LVal) (bf : BitFieldLayout) (v : Value) (init : Bool) (loc : SrcPos) :
     M Value := do
   let x ← forceInt v none loc
@@ -474,14 +479,18 @@ def writeBitField (lv : LVal) (bf : BitFieldLayout) (v : Value) (init : Bool) (l
   let a ← getAlloc id
   if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
   let bs ← readBytes id o (hi - lo)
-  let mut cur := 0
-  for h : i in [0:bs.size] do
-    cur := cur + ((← byteValue bs[i]).getD 0) * 2 ^ (8 * i)
   let sh := bf.bitPos % 8
   let bits := toBits bf.width x
   let mask := (2 ^ bf.width - 1) * 2 ^ sh
-  let new := cur - (cur &&& mask) + bits * 2 ^ sh
-  writeBytes id o (leBytes new (hi - lo))
+  let nv := bits * 2 ^ sh
+  let mut out : Array MByte := #[]
+  for h : i in [0:bs.size] do
+    let (b, m) ← byteBits bs[i]
+    let fm := mask / 2 ^ (8 * i) % 256
+    let b' := b - (b &&& fm) + (nv / 2 ^ (8 * i) % 256)
+    let m' := m ||| fm
+    out := out.push (if m' == 255 then .lit (UInt8.ofNat b') else .bits (UInt8.ofNat b') (UInt8.ofNat m'))
+  writeBytes id o out
   return .int (if bf.signed then ofBitsSigned bf.width bits else bits)
 
 def readLV (lv : LVal) (loc : SrcPos) : M Value := do

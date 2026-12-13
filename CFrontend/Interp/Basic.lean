@@ -47,6 +47,10 @@ inductive MByte where
   | lit (b : UInt8)
   /-- Byte `i` (little-endian) of the representation of pointer `p`. -/
   | frag (p : Ptr) (i : Nat)
+  /-- A byte of which only the bits set in `mask` are determinate (with the
+  values of `v`): a write to a bit-field leaves the other bits of its bytes
+  as they were. Never `mask = 0` or `mask = 255`. -/
+  | bits (v mask : UInt8)
   deriving BEq, Repr, Inhabited
 
 /-- A value. Scalars are decoded; aggregates are their bytes. -/
@@ -382,6 +386,15 @@ def byteValue (b : MByte) : M (Option Nat) := do
   | .undef => return none
   | .lit v => return some v.toNat
   | .frag p i => return some ((← ptrAddress p) / 2 ^ (8 * i) % 256)
+  | .bits .. => return none
+
+/-- The value of an abstract byte and the mask of its determinate bits. -/
+def byteBits (b : MByte) : M (Nat × Nat) := do
+  match b with
+  | .bits v m => return (v.toNat, m.toNat)
+  | _ => match ← byteValue b with
+    | some v => return (v, 255)
+    | none => return (0, 0)
 
 /-! ## Choices -/
 
