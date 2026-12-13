@@ -33,6 +33,9 @@ def isLineMarker (line : String) : Bool :=
     | [] => true
     | ' ' :: cs => ((String.ofList cs).splitOn " ").all fun f => isDigits f.toList
     | _ => false
+  -- Every other line is rejected before it is decoded: a line can be as long
+  -- as the whole preprocessed text (a string literal of many megabytes).
+  if !line.startsWith "# " then false else
   match (Str.trimRight line).toList with
   | '#' :: ' ' :: cs =>
     let (num, rest) := cs.span Char.isDigit
@@ -47,11 +50,17 @@ def isLineMarker (line : String) : Bool :=
 /-- Whether a line of preprocessed text carries no tokens: blank, or a
 line marker. -/
 def isTokenFreeLine (line : String) : Bool :=
-  (Str.trim line).isEmpty || isLineMarker line
+  line.all (fun c => c == ' ' || c == '\t' || c == '\r' || c == '\x0b' || c == '\x0c') ||
+    isLineMarker line
 
-/-- Whether preprocessed text is an empty translation unit. -/
-def isEmptyTranslationUnit (text : String) : Bool :=
-  (text.splitOn "\n").all isTokenFreeLine
+/-- Whether preprocessed text is an empty translation unit. The lines are
+views into `text`, and only line markers are copied, so a long line costs no
+memory. -/
+def isEmptyTranslationUnit (text : String) : Bool := Id.run do
+  for line in text.split '\n' do
+    let blank := line.all fun c => c == ' ' || c == '\t' || c == '\r' || c == '\x0b' || c == '\x0c'
+    if !blank && !(line.startsWith "# " && isLineMarker line.toString) then return false
+  return true
 
 /-- The outcome of running the frontend on a file. -/
 structure FrontendResult where

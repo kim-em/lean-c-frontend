@@ -30,6 +30,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-isystem DIR` | the directory of the frontend's own headers (see *The frontend's headers*) |
 | `-isystem DIR` … | the host compiler's own `#include <...>` search list, in its order, as probed (below) |
 | `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`LeanCFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
+| `-UNAME` … | the host's own macros that `-undef` keeps and that are neither standard macros nor predefined macros of this frontend: GCC 15 keeps `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` and `__STDC_EMBED_EMPTY__` in every dialect, which describe the host's `#embed`, whereas `#embed` belongs to the built-in preprocessor (PLAN.md). GCC warns `undefining "NAME"` for each; that warning is removed from its diagnostics |
 | `-U_FORTIFY_SOURCE` | no fortification wrappers, whatever a distribution's defaults are |
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
@@ -112,10 +113,17 @@ default `cc`), with the environment above, and records:
 | the frontend's header directory | written by the frontend itself (see *The frontend's headers*) |
 | dialect and `-std=` flag | the dialect of the options, and the first of the candidate flags for it that `CC -std=... -E -x c /dev/null` accepts |
 | macros kept under `-undef` | `CC -E -P -x c -std=... -undef -nostdinc -` on a generated file that prints, for each standard and predefined macro that is defined, its name and its stringised expansion |
+| host-only macros | `CC -dM -E -x c -std=... -undef -nostdinc /dev/null`: the macros it defines that are neither standard nor predefined macros (printed as `host-only-macro:`) |
 
 `lean-cfront --print-cpp-env` prints these facts (except the macros). The
 frontend refuses to run unless:
 
+- the target is one of the built-in targets, with its facts unchanged
+  (`Target.all`, compared with `Target.sameFacts`; this matters to library
+  callers, who can build other `Target` records): the host's headers make
+  ABI choices of their own, such as the type of `int_fast32_t` in glibc's
+  `<stdint.h>`, which agree with the built-in targets but would not follow
+  a modified record;
 - the triple starts with the target's architecture (`x86_64` for
   `--target=x86_64-linux`) and names Linux;
 - the host's own predefined macros (the second probe, without `-undef`)
@@ -453,6 +461,10 @@ against this list, and `tests/headers/stdarg-stddef.sh` those of
   `202000L`, and they do not accept `-std=c23`. The external
   preprocessor redefines it to `202311L` (see *Standard macros*), and the
   built-in preprocessor uses `202311L`.
+- Clang 15 keeps `__GCC_HAVE_DWARF2_CFI_ASM` under `-undef`, and its
+  driver defines it after the command line's `-U` options, so with
+  `--cc=clang` it stays defined (to 1). It is a host-only macro like GCC
+  15's `__STDC_EMBED_*` (above), which `-U` does remove.
 - Columns in diagnostics and AST locations are columns in the preprocessed
   text. Line numbers and file names are the original ones, from the line
   markers.
@@ -598,9 +610,9 @@ search list (as a compiler's builtin headers are), and is shown as
   never defined. An unselected association only names a function, so no
   `long double` value appears unless the argument is one, which the
   frontend rejects anyway. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
-  as in glibc. The comparisons are not quiet (a NaN may raise the invalid
-  exception), which matters only with `FENV_ACCESS`, which the frontend
-  does not support. The macros that C23 adds (`iscanonical`,
+  as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
+  detected with `!=`, which does not raise the invalid exception, before
+  any relational operator, which would. The macros that C23 adds (`iscanonical`,
   `issignaling`, `issubnormal`, `iszero`, `iseqsig`) are glibc's: they are
   not in the frontend's C23 subset. `tests/headers/math.sh` checks, with
   GCC and Clang in every dialect, that the expansion of every macro on
@@ -609,7 +621,8 @@ search list (as a compiler's builtin headers are), and is shown as
   those five glibc functions, none of them called, and that the macros
   give the host compiler's own results on NaNs, infinities, zeros,
   subnormal, normal and extreme values, with each argument evaluated
-  once.
+  once, and raise the invalid exception exactly when the host's do (never,
+  for a quiet NaN).
 - `<tgmath.h>`. glibc's version cannot be used. It stops with `#error
   "Unsupported combination of types for <tgmath.h>."` unless
   `__HAVE_FLOAT128` equals `__HAVE_FLOAT64X`; on x86-64 glibc's

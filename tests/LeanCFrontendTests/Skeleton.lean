@@ -387,8 +387,9 @@ def concurrentMaterialise : TestCase :=
 
 /-- The library path checks the ABI: for a host compiler that adds `-mx32`,
 `probeChecked` gives `cpp.target` and no `CheckedEnv`, and `preprocessFile`
-and `runFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). The
-plain compiler is accepted. -/
+and `runFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). So
+does a target record that is not a built-in one. The plain compiler is
+accepted. -/
 def libraryAbiCheck : TestCase :=
   { name := "probeChecked rejects an -mx32 wrapper", run := do
       let dir := System.FilePath.mk "/tmp" / s!"lcf-abi-test-{← Headers.uniqueSuffix}"
@@ -401,9 +402,15 @@ def libraryAbiCheck : TestCase :=
           match ← ExternalCpp.probeChecked { hostCC } with
           | .error d => return some d.id
           | .ok _ => return none
-        match ← check cc.toString, ← check "cc" with
-        | some "cpp.target", none => return none
-        | x32, plain => return some s!"x32 wrapper: {x32}, cc: {plain}"
+        -- A modified record that the ABI macros cannot tell apart from the
+        -- built-in one: glibc's <stdint.h> still makes int_fast32_t a long.
+        let custom : Target := { t with intFastN := fun n => if n == 32 then .int else t.intFastN n }
+        let customId ← match ← ExternalCpp.probeChecked { target := custom } with
+          | .error d => pure (some d.id)
+          | .ok _ => pure none
+        match ← check cc.toString, ← check "cc", customId with
+        | some "cpp.target", none, some "cpp.target" => return none
+        | x32, plain, c => return some s!"x32 wrapper: {x32}, cc: {plain}, custom record: {c}"
       finally
         try IO.FS.removeDirAll dir catch _ => pure () }
 

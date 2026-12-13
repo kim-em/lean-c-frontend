@@ -306,9 +306,9 @@ def math : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors.
    argument is one. Each argument is evaluated once. The comparisons use
    double for float arguments too, which compares the same values.
 
-   The comparison functions are not quiet in the sense of C11 7.12.14 (a
-   NaN argument may raise the invalid floating-point exception); like GCC,
-   the frontend does not support FENV_ACCESS. The macros that C23 adds
+   The comparison functions are quiet, as C11 7.12.14 requires: a NaN
+   argument does not raise the invalid floating-point exception. The
+   macros that C23 adds
    (iscanonical, issignaling, issubnormal, iszero, iseqsig) are not in the
    frontend's C23 subset and are glibc's. */
 
@@ -353,15 +353,27 @@ static inline int __lean_cfront_signbit (double __x) {
   union { double __f; unsigned long long __u; } __v = { __x };
   return (int) (__v.__u >> 63);
 }
-static inline int __lean_cfront_isgreater (double __x, double __y) { return __x > __y; }
-static inline int __lean_cfront_isgreaterequal (double __x, double __y) { return __x >= __y; }
-static inline int __lean_cfront_isless (double __x, double __y) { return __x < __y; }
-static inline int __lean_cfront_islessequal (double __x, double __y) { return __x <= __y; }
-static inline int __lean_cfront_islessgreater (double __x, double __y) {
-  return __x < __y || __x > __y;
-}
+/* The comparisons are quiet (C11 7.12.14): a NaN operand is detected with
+   != first, which never raises the invalid floating-point exception (IEC
+   60559), and the relational operators, which raise it for a NaN, are only
+   applied to numbers. */
 static inline int __lean_cfront_isunordered (double __x, double __y) {
   return __x != __x || __y != __y;
+}
+static inline int __lean_cfront_isgreater (double __x, double __y) {
+  return __lean_cfront_isunordered (__x, __y) ? 0 : __x > __y;
+}
+static inline int __lean_cfront_isgreaterequal (double __x, double __y) {
+  return __lean_cfront_isunordered (__x, __y) ? 0 : __x >= __y;
+}
+static inline int __lean_cfront_isless (double __x, double __y) {
+  return __lean_cfront_isunordered (__x, __y) ? 0 : __x < __y;
+}
+static inline int __lean_cfront_islessequal (double __x, double __y) {
+  return __lean_cfront_isunordered (__x, __y) ? 0 : __x <= __y;
+}
+static inline int __lean_cfront_islessgreater (double __x, double __y) {
+  return __lean_cfront_isunordered (__x, __y) ? 0 : __x != __y;
 }
 extern int __lean_cfront_isgreaterl (long double, long double);
 extern int __lean_cfront_isgreaterequall (long double, long double);

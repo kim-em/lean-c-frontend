@@ -108,6 +108,15 @@ expect std-c23 0 "" - -- -std=c23 c23.c
 expect std-gnu23 0 "" - -- -std=gnu23 c23.c
 expect std-c2x 0 "" - -- -std=c2x c23.c
 
+# #embed belongs to the built-in preprocessor (PLAN.md): the host's
+# __STDC_EMBED_* macros (GCC 15 keeps them under -undef) are undefined, with
+# no warning, in every dialect.
+printf '#if defined __STDC_EMBED_FOUND__ || defined __STDC_EMBED_NOT_FOUND__ || defined __STDC_EMBED_EMPTY__\n#error host-only embed macro\n#endif\n' > embed.c
+for s in c11 gnu17 c23 gnu23; do
+  expect "no-host-embed-$s" 0 "" - -- -std=$s embed.c
+done
+expect user-embed-define 1 "[cpp.error]" - -- -D__STDC_EMBED_FOUND__=1 embed.c
+
 # -E writes the preprocessed text.
 printf '#define V 42\nint v = V;\n' > pp.c
 expect preprocess 0 "" "int v = 42;" -- -E pp.c
@@ -330,21 +339,37 @@ expect long-diagnostic 0 "[cpp.warning]" - -- longdiag.c
 expect long-diagnostic-w 0 "" - -- -w longdiag.c
 [ $((SECONDS - start)) -le 20 ] || { fail=1; echo "FAIL long-diagnostic: took $((SECONDS - start)) s"; }
 
+# Many diagnostics in many presumed files cost time linear in their number:
+# 40,000 warnings, each after a #line naming a new file, well within 10 s
+# (indexing the file names for every diagnostic took about 20 s).
+for i in $(seq 40000); do printf '#line 1 "f%d.c"\n#warning w\n' "$i"; done > manyfiles.c
+start=$SECONDS
+expect many-files-w 0 "" - -- -w manyfiles.c
+expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- manyfiles.c
+[ $((SECONDS - start)) -le 10 ] || { fail=1; echo "FAIL many-files: took $((SECONDS - start)) s"; }
+
 # A long line costs memory in proportion to its length: the frontend's own
 # peak resident size (VmHWM, sampled while it runs) for a 16 MiB string
 # literal, with a warning so that the diagnostics are located, stays below
-# 200 MB. Decoding every line as a list of characters took over 400 MB.
+# 200 MB, with -E and without (where the translation unit is checked for
+# being empty). Decoding every line as a list of characters took over
+# 400 MB.
 { printf '#warning big\nconst char *s = "'; head -c 16777216 /dev/zero | tr '\0' a; printf '";\n'; } > big.c
-"$BIN" -E big.c > /dev/null 2> big-err.txt & pid=$!
-hwm=0
-while kill -0 $pid 2> /dev/null; do
-  v=$(awk '/^VmHWM:/ { print $2 }' /proc/$pid/status 2> /dev/null) && [ -n "$v" ] && hwm=$v
-  sleep 0.01
+for mode in -E run; do
+  args=(big.c); want=0
+  [ $mode = -E ] && args=(-E big.c)
+  [ $mode = run ] && want=1
+  "$BIN" "${args[@]}" > /dev/null 2> big-err.txt & pid=$!
+  hwm=0
+  while kill -0 $pid 2> /dev/null; do
+    v=$(awk '/^VmHWM:/ { print $2 }' /proc/$pid/status 2> /dev/null) && [ -n "$v" ] && hwm=$v
+    sleep 0.01
+  done
+  wait $pid; got=$?
+  if [ $got = $want ] && grep -qF "big.c:1:2: warning: #warning big" big-err.txt && [ "$hwm" -gt 0 ] &&
+      [ "$hwm" -lt 200000 ]; then
+    pass=$((pass+1)); else fail=1; echo "FAIL long-line memory $mode (exit $got, peak $hwm kB)"; cat big-err.txt; fi
 done
-wait $pid; got=$?
-if [ $got = 0 ] && grep -qF "big.c:1:2: warning: #warning big" big-err.txt && [ "$hwm" -gt 0 ] &&
-    [ "$hwm" -lt 200000 ]; then
-  pass=$((pass+1)); else fail=1; echo "FAIL long-line memory (exit $got, peak $hwm kB)"; cat big-err.txt; fi
 
 # The printed command is exactly the one that runs: running it gives the
 # same diagnostics as the frontend.

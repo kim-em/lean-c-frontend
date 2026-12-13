@@ -61,7 +61,7 @@ symbol. Such a program then fails to link with a duplicate-symbol error.
 This is also GCC's behaviour since GCC 10, which defaults to
 `-fno-common`. The cross-translation-unit tests cover tentative definitions
 merged within one file, with `extern` declarations of the object in the
-other files (PLAN.md, Testing 5, as clarified: no common symbols).
+other files (PLAN.md, Testing 5, as amended in #5: no common symbols).
 
 ## Integration fixture
 

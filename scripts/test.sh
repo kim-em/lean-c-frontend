@@ -13,6 +13,7 @@ run "unit tests" lake test
 run "CI preprocessing environment" tests/cli/ci-env.sh
 run "predefined macros" tests/cli/predefined.sh
 run "CLI" tests/cli/run.sh
+run "audit needs git" tests/cli/audit-git.sh
 run "headers" tests/headers/run.sh
 run "headers use CC on both sides" tests/headers/cc-selection.sh
 run "tgmath.h" tests/headers/tgmath.sh

@@ -71,10 +71,11 @@ for cc in $CCS; do
       *23) "$cc" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
     esac
     # <stdarg.h>.
+    vaok=1
     if ! "$BIN" --cc="$cc" -std=$std -E "$WORK/va.c" > "$WORK/va.i" 2> "$WORK/err.txt" \
         || [ -s "$WORK/err.txt" ]; then
       echo "FAIL [$tag] preprocessing va.c:"; head -5 "$WORK/err.txt"; fail=1
-      : > "$WORK/va.i"  # the <stddef.h> checks below still run
+      vaok=0  # reported; the <stddef.h> checks below still run
     fi
     # The text of va.c alone, on one line, without spaces.
     body=$(awk '/^# [0-9]+ "/ { here = (index($0, "va.c\"") > 0); next } here' "$WORK/va.i" |
@@ -88,7 +89,8 @@ for cc in $CCS; do
     esac
     starts=$(printf '%s\n' "$body" | grep -o '__builtin_va_start(' | wc -l || true)
     wanted=$(printf '%s\n' "$body" | grep -oF "$want" | wc -l || true)
-    if [ ! -s "$WORK/va.i" ]; then
+    # Text without the probe (empty, say) fails the builtin check.
+    if [ $vaok = 0 ]; then
       :
     elif [ "$builtins" != "$wantb" ]; then
       echo "FAIL [$tag] the varargs macros expand to the builtins '$builtins', not '$wantb'"; fail=1

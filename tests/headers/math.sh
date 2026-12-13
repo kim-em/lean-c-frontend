@@ -14,7 +14,12 @@
 #  - the macros give the same results as the host compiler's own (glibc's
 #    macros on its builtins) for NaNs, infinities, zeros, subnormal, normal
 #    and largest values of float and double, and pairs of them, and
-#    evaluate their arguments once. The host compiler compiles the test
+#    evaluate their arguments once;
+#  - the comparison macros are quiet (C11 7.12.14): after each, on every
+#    pair with a NaN, the invalid exception (fetestexcept (FE_INVALID)) is
+#    raised exactly when it is after the host's macro, and a control
+#    (NaN < 1 with the relational operator) shows that the exception is
+#    observable. The host compiler compiles the test
 #    with the frontend's header directory searched first (as
 #    tests/headers/tgmath.sh does: glibc's declarations for the frontend
 #    use typedefs such as _Float32 that are keywords in the host compiler).
@@ -40,6 +45,7 @@ CMP="isgreater isgreaterequal isless islessequal islessgreater isunordered"
     printf '  (void)%s(%s, %s);\n' "$m" "$a" "$b"; done; done; done
   printf '}\n'
 } > "$WORK/x.c"
+nuses=$(grep -c '^  (void)' "$WORK/x.c")
 
 # The semantic check. NaN and -NaN come from 0.0/0.0 at run time.
 cat > "$WORK/s.c" <<'EOF'
@@ -74,6 +80,32 @@ int main(void) {
 }
 EOF
 
+# The quietness check. The operands are volatile, so that no comparison is
+# folded away; Clang honours FENV_ACCESS, and GCC (which ignores the pragma)
+# keeps the exceptions of the code as written at -O0.
+cat > "$WORK/q.c" <<'EOF'
+#pragma STDC FENV_ACCESS ON
+#include <math.h>
+#include <fenv.h>
+extern int printf(const char *, ...);
+static volatile double vzero = 0.0, vone = 1.0;
+int main(void) {
+  volatile double nan = vzero / vzero;
+  volatile float fnan = (float) nan, fone = 1.0f;
+  int r;
+  feclearexcept (FE_ALL_EXCEPT);
+  r = nan < vone;
+  printf ("control %d %d\n", r, fetestexcept (FE_INVALID) != 0);
+#define Q(m, a, b) do { feclearexcept (FE_ALL_EXCEPT); r = !!m (a, b); \
+    printf ("%s %s %s %d %d\n", #m, #a, #b, r, fetestexcept (FE_INVALID) != 0); } while (0)
+#define QQ(m) Q (m, nan, vone); Q (m, vone, nan); Q (m, nan, nan); Q (m, fnan, fone); \
+    Q (m, fone, fnan); Q (m, fnan, vone)
+  QQ (isgreater); QQ (isgreaterequal); QQ (isless); QQ (islessequal);
+  QQ (islessgreater); QQ (isunordered);
+  return 0;
+}
+EOF
+
 dir=$("$BIN" --print-cpp-env | sed -n 's/^frontend-include-dir: //p')
 if [ -z "$dir" ] || [ ! -f "$dir/math.h" ]; then
   echo "FAIL: no frontend-include-dir with math.h in --print-cpp-env"; exit 1
@@ -99,13 +131,19 @@ for cc in $CCS; do
         || [ -s "$WORK/err.txt" ]; then
       echo "FAIL [$tag] preprocessing the macro uses:"; head -5 "$WORK/err.txt"; fail=1; continue
     fi
-    body=$(awk '/^# [0-9]+ "/ { here = (index($0, "x.c\"") > 0); next } here' "$WORK/x.i" |
-      tr '\n' ' ' | sed 's/.*lcf_begin//')
+    text=$(awk '/^# [0-9]+ "/ { here = (index($0, "x.c\"") > 0); next } here' "$WORK/x.i" |
+      tr '\n' ' ')
+    body=$(printf '%s\n' "$text" | sed 's/.*lcf_begin//')
+    # The probe survives: lcf_begin, and each of its uses as a generic
+    # selection (so that the checks below see every expansion).
+    uses=$(printf '%s\n' "$body" | grep -oE '\(void\) *\(? *_Generic' | wc -l || true)
     left=$(printf '%s\n' "$body" | grep -oE '\b_[A-Za-z_][A-Za-z0-9_]*' | grep -v '^__lean_cfront_' |
       grep -vxF -f "$WORK/allowed.txt" | sort -u | tr '\n' ' ' || true)
     calls=$(printf '%s\n' "$body" | grep -oE '\b__(fpclassify|finite|isinf|isnan|signbit)l *\(' |
       sort -u | tr '\n' ' ' || true)
-    if [ -n "$left" ]; then
+    if ! printf '%s\n' "$text" | grep -q 'void lcf_begin *( *void *)' || [ "$uses" != $nuses ]; then
+      echo "FAIL [$tag] the probe is not in the output ($uses of $nuses macro uses)"; fail=1
+    elif [ -n "$left" ]; then
       echo "FAIL [$tag] the macros expand to names outside the accepted set: $left"; fail=1
     elif [ -n "$calls" ]; then
       echo "FAIL [$tag] the macros call long double functions: $calls"; fail=1
@@ -118,11 +156,25 @@ for cc in $CCS; do
       echo "FAIL [$tag] the semantic test does not run"; fail=1
     elif ! cmp -s "$WORK/native.txt" "$WORK/front.txt"; then
       echo "FAIL [$tag] the frontend's macros differ from the host's:"
-      diff "$WORK/native.txt" "$WORK/front.txt" | head -10; fail=1
+      diff "$WORK/native.txt" "$WORK/front.txt" | head -10 || true; fail=1
     elif grep -qv ' 1$' <(grep -v '^fpclassify' "$WORK/front.txt" | awk '$1 ~ /^is(greater|less|unordered)/ { print ($NF == 2 ? "x 1" : "x 0"); next } { print ($NF == 1 ? "x 1" : "x 0") }'); then
       echo "FAIL [$tag] an argument is not evaluated exactly once"; fail=1
+    elif ! env -u CPATH -u C_INCLUDE_PATH "$cc" -std=$hoststd -O0 -w "$WORK/q.c" -o "$WORK/qnative" \
+        -lm 2> "$WORK/err.txt" ||
+        ! env -u CPATH -u C_INCLUDE_PATH "$cc" -std=$hoststd -O0 -w -isystem "$dir" "$WORK/q.c" \
+          -o "$WORK/qfront" -lm 2> "$WORK/err.txt"; then
+      echo "FAIL [$tag] the quietness test does not compile:"; head -5 "$WORK/err.txt"; fail=1
+    elif ! "$WORK/qnative" > "$WORK/qnative.txt" || ! "$WORK/qfront" > "$WORK/qfront.txt"; then
+      echo "FAIL [$tag] the quietness test does not run"; fail=1
+    elif ! grep -qx 'control 0 1' "$WORK/qnative.txt"; then
+      echo "FAIL [$tag] the invalid exception is not observable: $(head -1 "$WORK/qnative.txt")"
+      fail=1
+    elif ! cmp -s "$WORK/qnative.txt" "$WORK/qfront.txt"; then
+      echo "FAIL [$tag] the frontend's comparisons differ from the host's on NaNs:"
+      diff "$WORK/qnative.txt" "$WORK/qfront.txt" | head -10 || true; fail=1
     else
-      echo "ok [$tag] $(grep -c . "$WORK/front.txt") classification and comparison results agree"
+      echo "ok [$tag] $(grep -c . "$WORK/front.txt") classification and comparison results agree;" \
+        "$(grep -c ' 0$' "$WORK/qfront.txt") comparisons on NaNs are quiet"
     fi
   done
 done

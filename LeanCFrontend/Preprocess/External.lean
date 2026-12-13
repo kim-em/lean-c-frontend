@@ -77,6 +77,11 @@ structure CppEnv where
   preprocessor still defines under `-undef`, with their expansions as the
   host stringises them (`#` applied to the expansion). -/
   undefKept : Array (String × String) := #[]
+  /-- The macros that the host preprocessor defines under `-undef
+  -nostdinc` for the probed dialect and that are neither standard macros nor
+  predefined macros of this frontend (GCC 15's `__STDC_EMBED_FOUND__`, for
+  example): the command line undefines them. -/
+  hostOnlyMacros : Array String := #[]
   /-- The directories of `CPATH` from the frontend's environment. -/
   cpathDirs : Array String := #[]
   /-- The directories of `C_INCLUDE_PATH` from the frontend's environment. -/
@@ -298,12 +303,15 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
       (·.name)
     let kept := parseUndefProbe (← run1 #["-E", "-P", "-x", "c", stdFlag, "-undef", "-nostdinc",
       "-"] (some (undefProbeText names)))
+    let hostOnly := (parseDefines (← run1 #["-dM", "-E", "-x", "c", stdFlag, "-undef", "-nostdinc",
+      "/dev/null"])).filterMap fun (n, _) => if names.contains n then none else some n
     let cpath := splitSearchPath ((← IO.getEnv "CPATH").getD "")
     let cip := splitSearchPath ((← IO.getEnv "C_INCLUDE_PATH").getD "")
     let own ← ExceptT.mk Headers.materialise
     return { compiler := cc, version, family, majorVersion, triple, sysroot,
              builtinIncludeDir := builtin, systemIncludeDirs := dirs, nativeMacros := native,
-             dialect := opts.dialect, stdFlag, undefKept := kept, cpathDirs := cpath, cIncludePathDirs := cip,
+             dialect := opts.dialect, stdFlag, undefKept := kept, hostOnlyMacros := hostOnly,
+             cpathDirs := cpath, cIncludePathDirs := cip,
              frontendIncludeDir := own }
   go.run
 
@@ -323,9 +331,18 @@ def abiMacroNames (t : Target) : List String :=
 /-- Check that the probed host compiler preprocesses for the target `t`: its
 triple names the architecture and Linux, and its own predefined macros give
 the target's ABI (so that, for example, a wrapper adding `-mx32` or
-`-m32` is rejected). This checks the facts of `env` only; a `CheckedEnv`
-comes from `probeChecked`, which probes and checks in one step. -/
+`-m32` is rejected). The target must be one of the built-in targets
+(`Target.all`, compared with `Target.sameFacts`): the host's headers make
+choices of their own (glibc's `<stdint.h>` picks the type of
+`int_fast32_t`, for example) that agree with a built-in target, which the
+tests check, but not with an arbitrary record. This checks the facts of
+`env` only; a `CheckedEnv` comes from `probeChecked`, which probes and
+checks in one step. -/
 def validateTarget (env : CppEnv) (t : Target) : Except String Unit := do
+  unless Target.all.any (·.sameFacts t) do
+    throw s!"the target record '{t.name}' is not one of the built-in targets \
+      ({", ".intercalate (Target.all.map (·.name))}) with its facts unchanged; \
+      the external preprocessor supports only those"
   let tripleParts := env.triple.splitOn "-"
   if tripleParts.headD "" != t.arch then
     throw s!"host compiler '{env.compiler}' targets '{env.triple}', not {t.name}; \
@@ -424,6 +441,9 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
       -- warning is filtered out.
       if env.family == .clang then args := args.push ("-U" ++ m.name)
       args := args.push ("-D" ++ m.toDefineArg)
+  -- The host's own macros describe the host, not this frontend.
+  for n in env.hostOnlyMacros do
+    args := args.push ("-U" ++ n)
   -- Make sure no fortification wrapper is enabled by a distribution default.
   args := args.push "-U_FORTIFY_SOURCE"
   for d in opts.includeDirs do
@@ -478,6 +498,7 @@ def CppEnv.describe (env : CppEnv) : String :=
   lines "system-include-dir" env.systemIncludeDirs ++
   s!"frontend-include-dir: {env.frontendIncludeDir}\n" ++
   s!"dialect: {env.dialect}\nstd-flag: {env.stdFlag}\n" ++
+  lines "host-only-macro" env.hostOnlyMacros ++
   lines "cpath-dir" env.cpathDirs ++ lines "c-include-path-dir" env.cIncludePathDirs
 
 /-- The severity named by a word of a host diagnostic. -/
@@ -569,11 +590,25 @@ names of every file that the host preprocessor was in. -/
 def lineMarkerFiles (text : String) : Array String := Id.run do
   -- The lines are views into `text`: only line markers are copied.
   let mut files := #[]
+  let mut seen : Std.HashSet String := {}
   for line in text.split '\n' do
     if line.startsWith "# " then
       if let some f := lineMarkerFile? line.toString then
-        if !files.contains f then files := files.push f
+        if !seen.contains f then
+          seen := seen.insert f
+          files := files.push f
   return files
+
+/-- The known file names of a preprocessing run (`lineMarkerFiles`), indexed
+once for all its diagnostics: the names, and their lengths. -/
+structure KnownFiles where
+  files : Std.HashSet String := {}
+  lengths : Std.HashSet Nat := {}
+
+def KnownFiles.ofArray (fs : Array String) : KnownFiles :=
+  { files := Std.HashSet.ofArray fs, lengths := Std.HashSet.ofArray (fs.map String.length) }
+
+instance : Coe (Array String) KnownFiles := ⟨KnownFiles.ofArray⟩
 
 /-- Turn one line of host-compiler stderr into a diagnostic. Only header
 lines are diagnostics, recognised in this order:
@@ -602,7 +637,7 @@ lines are diagnostics, recognised in this order:
 The message may be empty (Clang prints `f.c:1:2: error:` for a bare
 `#error`). Context lines (`In file included from`, source excerpts, counts)
 are not diagnostics. `compiler` is the base name of the host compiler. -/
-def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : Array String := #[]) :
+def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
     Option Diagnostic :=
   let line := Str.trimRight line
   if line.isEmpty then none else
@@ -638,7 +673,7 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : Array S
   let located (k : Nat) (s : Severity) (known : Bool) : Option Diagnostic :=
     -- A known file is a location even if its name looks like an excerpt.
     (parseLocation? (prefixOf k) (excerptOk := known)).bind fun p =>
-      if !known || knownFiles.contains p.file then some (make s (some ⟨p, p⟩) (messageOf k))
+      if !known || knownFiles.files.contains p.file then some (make s (some ⟨p, p⟩) (messageOf k))
       else none
   -- A necessary condition for `parseLocation? (prefixOf k)` to succeed, from
   -- `parts[k-1]` alone (the line and column are its last `:`-separated
@@ -652,11 +687,10 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : Array S
     | _ => none
   -- In a known file: the file name has the length of a known one. File-name
   -- lengths grow with `k`, so each known length is tried at most twice.
-  let knownLengths : Std.HashSet Nat := Std.HashSet.ofArray (knownFiles.map String.length)
   let locatedKnown := candidates.findSome? fun (k, s) =>
     if k == 0 then none else
     (fileLengths k).bind fun ls =>
-      if ls.any knownLengths.contains then located k s true else none
+      if ls.any knownFiles.lengths.contains then located k s true else none
   -- In any file: the first candidate that gives a location. For `k ≥ 2`,
   -- once `fileLengths` holds, the file name is not empty and starts with
   -- `parts[0]` and `:`, so whether it looks like an excerpt is the same for
@@ -687,6 +721,14 @@ def filterRedefinitions (names : List String) (lines : List String) : List Strin
       else a :: go (b :: rest)
     | l => l
   go lines
+
+/-- Remove GCC's warning about each host-only macro that the command line
+undefines on purpose (`CppEnv.hostOnlyMacros`): `<command-line>: warning:
+undefining "M"` (GCC 15 quotes `'M'`). -/
+def filterUndefinitions (names : Array String) (lines : List String) : List String :=
+  lines.filter fun l => !(names.any fun m =>
+    Str.trimRight l == s!"<command-line>: warning: undefining \"{m}\"" ||
+    Str.trimRight l == s!"<command-line>: warning: undefining '{m}'")
 
 /-- The result of running the external preprocessor. -/
 structure Result where
@@ -743,10 +785,11 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
         s!"the preprocessed text of {name} exceeds \
           {opts.maxPreprocessedBytes} bytes (--max-preprocessed-size); nested calls of \
           <tgmath.h> macros, for example, double the text at each level"] }
-    let lines := filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n")
+    let lines := filterUndefinitions env.hostOnlyMacros
+      (filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n"))
     let rest := Str.trim ("\n".intercalate lines)
     -- The line markers locate diagnostics; without any, they are not read.
-    let known := if rest.isEmpty then #[] else lineMarkerFiles out.stdout
+    let known := KnownFiles.ofArray (if rest.isEmpty then #[] else lineMarkerFiles out.stdout)
     let mut diags : Array Diagnostic :=
       lines.toArray.filterMap (parseHostDiagnostic · (baseName env.compiler) known)
     -- Unrecognised output is kept whole, so nothing is lost.
