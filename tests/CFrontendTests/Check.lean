@@ -15,7 +15,7 @@ namespace CFrontendTests.CheckTests
 open CFrontend CFrontend.Ast CFrontend.Check
 
 def t := Target.x86_64_linux
-def pos : SrcPos := ⟨"t.c", 1, 1⟩
+def pos : SrcPos := { file := "t.c", line := 1, col := 1 }
 
 def ty (c : CType) : QualType := .ofType c
 def intT := ty (.int .int)
