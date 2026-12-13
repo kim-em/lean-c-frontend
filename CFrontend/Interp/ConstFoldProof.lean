@@ -30,9 +30,8 @@ values). Along the way:
   range of its arithmetic, as the per-operator lemmas of
   `ConstFoldOps.lean` need.
 
-The elaborator's side (that `Elab.evalIntConst`, folding without
-overflow, gives `iceVal`'s value) is not proved here: it is false for
-`INT_MIN % -1` (`foldIntArith_rem_min_neg_one`).
+The elaborator's side (that `Elab.evalIntConst` gives `iceVal`'s value)
+is not proved here yet.
 -/
 
 namespace CFrontend.Interp.ConstFold
@@ -1238,26 +1237,5 @@ theorem evalRV_iceVal (Γ : Check.Env) (ht : WidthsOK Γ.target) (e : Expr) (v :
   obtain ⟨he, -⟩ := frag Γ ht _ e v (Nat.lt_succ_self _) hwt hv
   obtain ⟨c, hc, h⟩ := he (8 * (s.fuel + 1)) s hp htg (by simp only [sz] at hf ⊢; omega) hf
   exact ⟨c, hc, by simp only [evalRV, depthBudget, bind_apply, get_apply, pure_apply, h]⟩
-
-/-! ## The elaborator's half is false -/
-
-/-- The interpreter reports `INT_MIN % -1` as a signed overflow. -/
-theorem arith_rem_min_neg_one (loc : SrcPos) (s : IState) :
-    ∃ msg, arith .rem (.signed 32) (.int (-2 ^ 31)) (.int (-1)) loc s =
-      .error (.ub "signed-overflow" loc msg) s := by
-  simp only [arith, bind_apply, forceInt, pure_apply]
-  simp [bind_apply, ub, throw, throwThe, MonadExceptOf.throw, EStateM.throw]
-
-/-- **The counterexample.** The elaborator folds `INT_MIN % -1` (32-bit
-`int`) to 0 without overflow, but its behaviour is undefined (C11
-6.5.5p6): the specification gives no value and the interpreter reports a
-signed overflow. So "`constEval e = some v` implies the interpreter
-evaluates `e` to `v`" fails for `(-2147483647 - 1) % -1`. -/
-theorem constFold_counterexample :
-    (Elab.foldIntArith default .rem (.signed 32) (-2 ^ 31) (-1)).run false = .ok (0, false) ∧
-    Check.evalArith (.signed 32) .rem (-2 ^ 31) (-1) = none ∧
-    ∀ loc s, ∃ msg, arith .rem (.signed 32) (.int (-2 ^ 31)) (.int (-1)) loc s =
-      .error (.ub "signed-overflow" loc msg) s :=
-  ⟨foldIntArith_rem_min_neg_one.1, foldIntArith_rem_min_neg_one.2, arith_rem_min_neg_one⟩
 
 end CFrontend.Interp.ConstFold

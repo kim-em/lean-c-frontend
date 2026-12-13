@@ -9,9 +9,9 @@ import CFrontend.Float.Literal
 # Integer constant expressions
 
 `evalIntConst` evaluates an elaborated expression as an integer constant
-expression (C11 6.6p6). `sizeof`, `_Alignof`, `offsetof` and enumeration
-constants have already been replaced by integer constants during
-elaboration, so what remains is integer constants, floating constants as
+expression (C11 6.6p6). `sizeof`, `_Alignof`, `offsetof`, enumeration
+constants and the reads of named constants (C23 6.6p7) have already been
+replaced by constants during elaboration, so what remains is integer constants, floating constants as
 immediate operands of casts, and the operators. Operands of `&&`, `||` and
 `?:` that are not evaluated need not be constant.
 
@@ -102,6 +102,9 @@ def foldIntArith (pos : SrcPos) (op : ArithOp) (kind : ArithKind) (a b : Int) : 
     normArith kind (Int.tdiv a b)
   | .rem =>
     if b == 0 then throw (ConstError.divByZero pos)
+    -- The quotient of the minimum by -1 overflows, so the remainder is
+    -- undefined too (C11 6.5.5p6); GCC diagnoses it as it does `/`.
+    if kind matches .signed _ && b == -1 && a == -((2 ^ (w - 1) : Nat) : Int) then set true
     normArith kind (Int.tmod a b)
   | .shl | .shr =>
     if b < 0 || b ≥ w then throw (.notConstant pos "a shift count that is negative or not less than the width")

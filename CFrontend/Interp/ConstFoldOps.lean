@@ -416,34 +416,30 @@ theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : Nat) (r 
 
 /-! ## The elaborator's operators
 
-The elaborator's folding (`normArith`, `foldIntArith`, `bitwise`, `wrapTo`,
-`fitsIn`, the casts of floating constants) gives, where it reports no
-overflow, the value the specification gives. Where the specification says
-the behaviour is undefined the elaborator reports an overflow, an error, or
-(for `INT_MIN % -1`, `foldIntArith_rem_min_neg_one`) folds it anyway.
+Where the specification gives a value, the elaborator's folding
+(`normArith`, `foldIntArith`, `bitwise`, `wrapTo`, `fitsIn`, the casts of
+floating constants) gives the same value and leaves the overflow flag as it
+was, from operands in the range of the arithmetic. Where the specification
+says the behaviour is undefined the elaborator reports an overflow or an
+error (for `INT_MIN % -1`, `foldIntArith_rem_min_neg_one`).
 -/
 
 section Elab
 open CFrontend.Elab
 
-theorem normArith_signed (w : Nat) (v r : Int)
-    (h : (normArith (.signed w) v).run false = .ok (r, false)) :
-    (-(2 ^ (w - 1) : Int) ≤ v ∧ v < 2 ^ (w - 1)) ∧ r = v := by
-  simp only [normArith, StateT.run] at h
-  split at h
-  · simp [set, StateT.set, bind, StateT.bind, Except.bind, pure, Except.pure, StateT.pure] at h
-  · rename_i hc
-    simp [pure, StateT.pure, Except.pure] at h
-    simp at hc
-    omega
+/-- A value in the range of a signed arithmetic is its own normal form. -/
+theorem normArith_signed_ok (w : Nat) (v : Int) (f : Bool)
+    (h : -(2 ^ (w - 1) : Int) ≤ v ∧ v < 2 ^ (w - 1)) :
+    (normArith (.signed w) v).run f = .ok (v, f) := by
+  simp only [normArith, StateT.run, two_pow_cast]
+  rw [ite_eq_right_iff.mpr (by intro h'; simp at h'; omega)]; rfl
 
-theorem normArith_unsigned (w : Nat) (v r : Int) (f f' : Bool)
-    (h : (normArith (.unsigned w) v).run f = .ok (r, f')) : r = v % 2 ^ w ∧ f' = f := by
-  simp [normArith, StateT.run, pure, StateT.pure, Except.pure] at h
+/-- Unsigned arithmetic reduces modulo `2 ^ w`. -/
+theorem normArith_unsigned_ok (w : Nat) (v : Int) (f : Bool) :
+    (normArith (.unsigned w) v).run f = .ok (v % 2 ^ w, f) := by
   have : (0 : Int) < 2 ^ w := Int.pow_pos (by decide)
   have := Int.emod_nonneg v (show (2:Int) ^ w ≠ 0 by omega)
-  simp [show ¬ (v % 2 ^ w < 0) by omega] at h
-  exact ⟨h.1.symm, h.2.symm⟩
+  simp [normArith, StateT.run, pure, StateT.pure, Except.pure, show ¬ (v % 2 ^ w < 0) by omega]
 
 @[simp] theorem except_error_bind {ε α β : Type} (e : ε) (f : α → Except ε β) :
     (Except.error e >>= f) = Except.error e := rfl
@@ -483,125 +479,90 @@ theorem bitwise_unsigned (w : Nat) (f : Nat → Nat → Nat) (a b : Int)
   simp only [bitwise]
   rw [bitsOf_eq w a (by omega), bitsOf_eq w b (by omega)]
 
-/-- The quotient of values of a signed width is one, except `min / -1`. -/
-theorem tdiv_in_range (w : Nat) (a b : Int) (ha : -(2 ^ (w - 1) : Int) ≤ a ∧ a < 2 ^ (w - 1))
-    (hb0 : b ≠ 0) (hx : ¬ (a = -2 ^ (w - 1) ∧ b = -1)) :
-    -(2 ^ (w - 1) : Int) ≤ a.tdiv b ∧ a.tdiv b < 2 ^ (w - 1) := by
-  have h1 := Int.natAbs_tdiv_le_natAbs a b
-  by_cases hb1 : b = -1
-  · subst hb1
-    rw [Int.tdiv_neg, Int.tdiv_one]
-    have : a ≠ -2 ^ (w - 1) := fun h => hx ⟨h, rfl⟩
-    omega
-  by_cases hb2 : b = 1
-  · subst hb2; rw [Int.tdiv_one]; omega
-  · have h2 : (a.tdiv b).natAbs ≤ a.natAbs / 2 := by
-      rw [Int.natAbs_tdiv]
-      exact Nat.div_le_div_left (by omega) (by decide)
-    omega
-
-theorem foldIntArith_signed (pos : SrcPos) (op : ArithOp) (w : Nat) (a b r : Int) (hw : 0 < w)
-    (ha : InRange (.signed w) a) (hb : InRange (.signed w) b)
-    (hrem : op = .rem → ¬ (a = -2 ^ (w - 1) ∧ b = -1))
-    (h : (foldIntArith pos op (.signed w) a b).run false = .ok (r, false)) :
-    Check.evalArith (.signed w) op a b = some r := by
+/-- A signed binary operator whose result the specification defines.
+The right operand of a shift need not be in the range of the arithmetic. -/
+theorem foldIntArith_signed_ok (pos : SrcPos) (op : ArithOp) (w : Nat) (a b v : Int) (f : Bool)
+    (hw : 0 < w) (ha : InRange (.signed w) a) (hb : op.isShift = false → InRange (.signed w) b)
+    (h : Check.evalArith (.signed w) op a b = some v) :
+    (foldIntArith pos op (.signed w) a b).run f = .ok (v, f) := by
   simp only [InRange] at ha hb
   have hq : (0 : Int) < 2 ^ (w - 1) := Int.pow_pos (by decide)
-  cases op <;> simp [foldIntArith, ArithKind.width?, StateT.run, bind] at h
+  cases op <;> simp [Check.evalArith] at h <;>
+    simp only [foldIntArith, ArithKind.width?, StateT.run, bind]
   case add | sub | mul =>
-    obtain ⟨hr, rfl⟩ := normArith_signed w _ _ h
-    simp [Check.evalArith, hr]
+    obtain ⟨hr, rfl⟩ := h; exact normArith_signed_ok w _ f hr
   case div =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hb0
-      obtain ⟨hr, rfl⟩ := normArith_signed w _ _ h
-      simp [Check.evalArith, hr, hb0]
+    obtain ⟨hb0, hr, rfl⟩ := h
+    simp only [hb0, beq_iff_eq, ↓reduceIte]
+    exact normArith_signed_ok w _ f hr
   case rem =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hb0
-      obtain ⟨hr, rfl⟩ := normArith_signed w _ _ h
-      have := tdiv_in_range w a b ha hb0 (hrem rfl)
-      simp [Check.evalArith, hb0, this]
+    have hb := hb rfl
+    obtain ⟨hb0, hr, rfl⟩ := h
+    have hx : ¬ (b = -1 ∧ a = -2 ^ (w - 1)) := by
+      rintro ⟨rfl, rfl⟩; rw [Int.tdiv_neg, Int.tdiv_one] at hr; omega
+    simp only [hb0, beq_iff_eq, ↓reduceIte, Bool.true_and, Bool.and_eq_true,
+      two_pow_cast, hx]
+    have ht := tmod_bounds a b hb0
+    have hnb : (b.natAbs : Int) ≤ 2 ^ (w - 1) := by omega
+    refine normArith_signed_ok w _ f ?_
+    by_cases h0 : 0 ≤ a
+    · have := ht.1 h0; omega
+    · have := ht.2 (by omega); omega
   case shl =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hc
-      simp only [show (ArithOp.shl == ArithOp.shl) = true from rfl, ↓reduceIte] at h
-      split at h
-      · simp [StateT.bind, set, StateT.set, normArith] at h
-        split at h <;> simp [Functor.map, StateT.map, pure, StateT.pure, Except.pure, StateT.set] at h
-      · rename_i ha0
-        obtain ⟨hr, rfl⟩ := normArith_signed w _ _ h
-        simp [Check.evalArith]
-        exact ⟨by omega, hr⟩
+    obtain ⟨⟨hb0, hbw, ha0⟩, hr, rfl⟩ := h
+    simp only [show ¬ b < 0 by omega, show ¬ b ≥ (w : Int) by omega, show ¬ a < 0 by omega, decide_false,
+      Bool.false_or, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    exact normArith_signed_ok w _ f hr
   case shr =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hc
-      simp [show (ArithOp.shr == ArithOp.shl) = false from rfl, pure, StateT.pure, Except.pure] at h
-      obtain ⟨rfl, -⟩ := h
-      simp [Check.evalArith]
-      have : (0 : Int) ≤ 2 ^ b.toNat := Int.pow_nonneg (by decide)
-      refine ⟨by omega, ?_⟩
-      rw [Int.fdiv_eq_ediv]; simp [this]
+    obtain ⟨⟨hb0, hbw⟩, rfl⟩ := h
+    simp only [show ¬ b < 0 by omega, show ¬ b ≥ (w : Int) by omega, decide_false,
+      Bool.false_or, Bool.false_eq_true, ↓reduceIte, show (ArithOp.shr == ArithOp.shl) = false from rfl]
+    have : (0 : Int) ≤ 2 ^ b.toNat := Int.pow_nonneg (by decide)
+    simp [pure, StateT.pure, Except.pure, Int.fdiv_eq_ediv, this]
   case bitAnd | bitOr | bitXor =>
-    simp [pure, StateT.pure, Except.pure] at h
-    obtain ⟨rfl, -⟩ := h
-    simp [Check.evalArith, bitwise_signed w hw _ a b ha hb]
+    subst h; simp [pure, StateT.pure, Except.pure, bitwise_signed w hw _ a b ha (hb rfl)]
 
-theorem foldIntArith_unsigned (pos : SrcPos) (op : ArithOp) (w : Nat) (a b r : Int)
-    (ha : InRange (.unsigned w) a) (hb : InRange (.unsigned w) b)
-    (h : (foldIntArith pos op (.unsigned w) a b).run false = .ok (r, false)) :
-    Check.evalArith (.unsigned w) op a b = some r := by
+/-- An unsigned binary operator whose result the specification defines. -/
+theorem foldIntArith_unsigned_ok (pos : SrcPos) (op : ArithOp) (w : Nat) (a b v : Int) (f : Bool)
+    (ha : InRange (.unsigned w) a) (hb : op.isShift = false → InRange (.unsigned w) b)
+    (h : Check.evalArith (.unsigned w) op a b = some v) :
+    (foldIntArith pos op (.unsigned w) a b).run f = .ok (v, f) := by
   simp only [InRange] at ha hb
   have hm : (0 : Int) < 2 ^ w := Int.pow_pos (by decide)
-  cases op <;> simp [foldIntArith, ArithKind.width?, StateT.run, bind] at h
-  case add | sub | mul =>
-    obtain ⟨rfl, -⟩ := normArith_unsigned w _ _ _ _ h
-    simp [Check.evalArith]
+  cases op <;> simp [Check.evalArith] at h <;>
+    simp only [foldIntArith, ArithKind.width?, StateT.run, bind]
+  case add | sub | mul => subst h; exact normArith_unsigned_ok w _ f
   case div =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hb0
-      obtain ⟨rfl, -⟩ := normArith_unsigned w _ _ _ _ h
-      simp [Check.evalArith, hb0, Int.tdiv_eq_ediv_of_nonneg ha.1]
-      have := Int.ediv_le_self b ha.1
-      have := Int.ediv_nonneg ha.1 hb.1
-      exact (Int.emod_eq_of_lt (by omega) (by omega)).symm
+    have hb := hb rfl
+    obtain ⟨hb0, rfl⟩ := h
+    simp only [hb0, beq_iff_eq, ↓reduceIte]
+    have := normArith_unsigned_ok w (a.tdiv b) f; simp only [StateT.run] at this; rw [this]
+    rw [Int.tdiv_eq_ediv_of_nonneg ha.1]
+    have h1 := Int.ediv_nonneg ha.1 hb.1
+    have h2 := Int.ediv_le_self b ha.1
+    rw [Int.emod_eq_of_lt h1 (by omega)]
   case rem =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hb0
-      obtain ⟨rfl, -⟩ := normArith_unsigned w _ _ _ _ h
-      simp [Check.evalArith, hb0, Int.tmod_eq_emod_of_nonneg ha.1]
-      have := Int.emod_nonneg a hb0
-      have := Int.emod_lt_of_pos a (show 0 < b by omega)
-      exact (Int.emod_eq_of_lt (by omega) (by omega)).symm
+    have hb := hb rfl
+    obtain ⟨hb0, rfl⟩ := h
+    simp only [hb0, beq_iff_eq, ↓reduceIte, Bool.false_and, Bool.false_eq_true]
+    have := normArith_unsigned_ok w (a.tmod b) f; simp only [StateT.run] at this; rw [this]
+    rw [Int.tmod_eq_emod_of_nonneg ha.1]
+    have h1 := Int.emod_nonneg a (show b ≠ 0 from hb0)
+    have h2 := Int.emod_lt_of_pos a (show 0 < b by omega)
+    rw [Int.emod_eq_of_lt h1 (by omega)]
   case shl =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hc
-      simp only [show (ArithOp.shl == ArithOp.shl) = true from rfl, ↓reduceIte] at h
-      have h := (show (normArith (.unsigned w) (a * 2 ^ b.toNat)).run false = .ok (r, false) from h)
-      obtain ⟨rfl, -⟩ := normArith_unsigned w _ _ _ _ h
-      simp [Check.evalArith]
-      omega
+    obtain ⟨⟨hb0, hbw⟩, rfl⟩ := h
+    simp only [show ¬ b < 0 by omega, show ¬ b ≥ (w : Int) by omega, decide_false,
+      Bool.false_or, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+    exact normArith_unsigned_ok w _ f
   case shr =>
-    split at h
-    · simp [StateT.bind, throw, throwThe, MonadExceptOf.throw, StateT.lift] at h
-    · rename_i hc
-      simp [show (ArithOp.shr == ArithOp.shl) = false from rfl, pure, StateT.pure, Except.pure] at h
-      obtain ⟨rfl, -⟩ := h
-      simp [Check.evalArith]
-      have : (0 : Int) ≤ 2 ^ b.toNat := Int.pow_nonneg (by decide)
-      refine ⟨by omega, ?_⟩
-      rw [Int.fdiv_eq_ediv]; simp [this]
+    obtain ⟨⟨hb0, hbw⟩, rfl⟩ := h
+    simp only [show ¬ b < 0 by omega, show ¬ b ≥ (w : Int) by omega, decide_false,
+      Bool.false_or, Bool.false_eq_true, ↓reduceIte, show (ArithOp.shr == ArithOp.shl) = false from rfl]
+    have : (0 : Int) ≤ 2 ^ b.toNat := Int.pow_nonneg (by decide)
+    simp [pure, StateT.pure, Except.pure, Int.fdiv_eq_ediv, this]
   case bitAnd | bitOr | bitXor =>
-    simp [pure, StateT.pure, Except.pure] at h
-    obtain ⟨rfl, -⟩ := h
-    simp [Check.evalArith, bitwise_unsigned w _ a b ha hb]
+    subst h; simp [pure, StateT.pure, Except.pure, bitwise_unsigned w _ a b ha (hb rfl)]
 
 /-! Conversions -/
 
@@ -636,32 +597,32 @@ theorem fitsIn_iff (t : Target) (k : IntKind) (hb : k ≠ .bool) (v : Int) :
 
 /-! Unary operators -/
 
-theorem unary_signed (op : UnaryArith) (w : Nat) (v r : Int)
-    (h : (match op with
-      | .neg => normArith (.signed w) (-v)
-      | .bitNot => normArith (.signed w) (-v - 1) : CEval Int).run false = .ok (r, false)) :
-    Check.evalUnary (.signed w) op v = some r := by
-  cases op <;> simp only at h <;> obtain ⟨hr, rfl⟩ := normArith_signed w _ _ h <;>
-    simp [Check.evalUnary, hr]
+/-- Unary `-` and `~` where the specification defines the result. -/
+theorem unary_ok (k : ArithKind) (op : UnaryArith) (v r : Int) (f : Bool) (hv : InRange k v)
+    (h : Check.evalUnary k op v = some r) :
+    (match op with
+      | .neg => normArith k (-v)
+      | .bitNot => normArith k (-v - 1) : CEval Int).run f = .ok (r, f) := by
+  cases k with
+  | signed w =>
+    simp only [InRange] at hv
+    cases op <;> simp [Check.evalUnary] at h
+    · obtain ⟨hr, rfl⟩ := h; exact normArith_signed_ok w _ f (by omega)
+    · subst h; exact normArith_signed_ok w _ f (by omega)
+  | unsigned w =>
+    simp only [InRange] at hv
+    cases op <;> simp [Check.evalUnary] at h
+    · subst h; exact normArith_unsigned_ok w _ f
+    · subst h; simp only [normArith_unsigned_ok]
+      rw [show -v - 1 = (2 ^ w - 1 - v) + (-1) * 2 ^ w by omega, Int.add_mul_emod_self_right]
+      rw [Int.emod_eq_of_lt (by omega) (by omega)]
+  | _ => cases op <;> simp [Check.evalUnary] at h
 
-theorem unary_unsigned (op : UnaryArith) (w : Nat) (v r : Int) (f f' : Bool) (hv : InRange (.unsigned w) v)
-    (h : (match op with
-      | .neg => normArith (.unsigned w) (-v)
-      | .bitNot => normArith (.unsigned w) (-v - 1) : CEval Int).run f = .ok (r, f')) :
-    Check.evalUnary (.unsigned w) op v = some r := by
-  simp only [InRange] at hv
-  cases op <;> simp only at h <;> obtain ⟨rfl, -⟩ := normArith_unsigned w _ _ _ _ h <;>
-    simp [Check.evalUnary]
-  rw [show -v - 1 = (2 ^ w - 1 - v) + (-1) * 2 ^ w by omega, Int.add_mul_emod_self_right]
-  exact (Int.emod_eq_of_lt (by omega) (by omega)).symm
-
-/-! The counterexample: `INT_MIN % -1` -/
-
-/-- The elaborator folds `INT_MIN % -1` to 0 without overflow, but its
-behaviour is undefined (C11 6.5.5p6), so the checker's `evalArith` gives
-`none` and the interpreter reports signed overflow. -/
+/-- The elaborator reports `INT_MIN % -1` as an overflow, as GCC does:
+its behaviour is undefined (C11 6.5.5p6), and the checker's `evalArith`
+gives `none`. -/
 theorem foldIntArith_rem_min_neg_one :
-    (foldIntArith default .rem (.signed 32) (-2 ^ 31) (-1)).run false = .ok (0, false) ∧
+    (foldIntArith default .rem (.signed 32) (-2 ^ 31) (-1)).run false = .ok (0, true) ∧
     Check.evalArith (.signed 32) .rem (-2 ^ 31) (-1) = none := by
   exact ⟨rfl, by decide⟩
 
