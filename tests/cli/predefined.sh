@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Cross-check the predefined macros against the host GCC.
 #
-# LCF_TARGET selects the target (--target=, default x86_64-linux), and CC the
+# CFRONTEND_TARGET selects the target (--target=, default x86_64-linux), and CC the
 # compiler for it: for example
-#   LCF_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/cli/predefined.sh
+#   CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/cli/predefined.sh
 #
 # Every macro this frontend predefines that the host compiler also defines
 # (matched by identifier) must have the same definition, except for the
@@ -19,7 +19,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 CC="${CC:-cc}"
-TARGET="${LCF_TARGET:-x86_64-linux}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 : > "$WORK/empty.c"

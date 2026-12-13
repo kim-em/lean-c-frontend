@@ -27,11 +27,11 @@
 # The feature queries (__has_builtin, __has_extension, __has_feature) are
 # checked too (below).
 #
-# LCF_TARGET selects another target than x86-64 Linux, with CC a compiler
-# for it (Clang is then not tried) and LCF_RUN the command that runs its
+# CFRONTEND_TARGET selects another target than x86-64 Linux, with CC a compiler
+# for it (Clang is then not tried) and CFRONTEND_RUN the command that runs its
 # programs, for example
-#   LCF_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc \
-#     LCF_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/headers/limits.sh
+#   CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc \
+#     CFRONTEND_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/headers/limits.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -39,8 +39,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 CCS="${CC:-cc}"
-TARGET="${LCF_TARGET:-x86_64-linux}"
-read -r -a RUN <<< "${LCF_RUN:-}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
+read -r -a RUN <<< "${CFRONTEND_RUN:-}"
 if [ "$TARGET" = x86_64-linux ]; then
   for c in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 clang-15 clang-14; do
     if command -v "$c" > /dev/null 2>&1; then CCS="$CCS $c"; break; fi

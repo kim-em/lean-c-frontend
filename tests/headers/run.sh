@@ -22,8 +22,8 @@
 #  7. the available headers, except those of NOT_ELABORATED and
 #     NOT_YET_ELABORATED, elaborate together without any diagnostic.
 #
-# LCF_TARGET selects the target (default x86_64-linux), with CC a compiler
-# for it: LCF_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/headers/run.sh
+# CFRONTEND_TARGET selects the target (default x86_64-linux), with CC a compiler
+# for it: CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/headers/run.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -57,7 +57,7 @@ NOT_YET_ELABORATED="stdatomic.h"
 # CC is the reference compiler, and the frontend uses the same one (--cc),
 # so that differences between compilers are not taken for regressions.
 CC="${CC:-cc}"
-TARGET="${LCF_TARGET:-x86_64-linux}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 fail=0
 : > "$WORK/empty.c"
 for std in c11 c17 c23 gnu11 gnu17 gnu23; do

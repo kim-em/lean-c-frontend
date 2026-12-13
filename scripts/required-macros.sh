@@ -5,11 +5,11 @@
 #   scripts/required-macros.sh scan [CC]     print `NAME DIALECT` pairs for CC
 #   scripts/required-macros.sh merge FILE... print the list from scan outputs
 #
-# LCF_TARGET selects the frontend's target (default x86_64-linux); CC must
+# CFRONTEND_TARGET selects the frontend's target (default x86_64-linux); CC must
 # then be a compiler for it. The x86-64 list is
 # tests/headers/required-macros.txt, the list for any other target
 # tests/headers/required-macros.TARGET.txt, for example
-#   LCF_TARGET=aarch64-linux scripts/required-macros.sh scan aarch64-linux-gnu-gcc
+#   CFRONTEND_TARGET=aarch64-linux scripts/required-macros.sh scan aarch64-linux-gnu-gcc
 #
 # The derivation looks at the host compiler and its headers only as a black
 # box, through the frontend's own preprocessing command
@@ -33,7 +33,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
-TARGET="${LCF_TARGET:-x86_64-linux}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 
 # Deliberate omissions: macros that headers test but this frontend does not
 # define, with the reason.

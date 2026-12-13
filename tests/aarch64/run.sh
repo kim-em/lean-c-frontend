@@ -29,7 +29,7 @@ for tool in "$CROSS" "${PREFIX}readelf" "${PREFIX}objcopy" qemu-aarch64; do
     echo "skipped: $tool is not installed (see tests/aarch64/run.sh)"; exit 0
   fi
 done
-export LCF_TARGET=aarch64-linux
+export CFRONTEND_TARGET=aarch64-linux
 LIBS="${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}"
 RUN="qemu-aarch64 -L $LIBS"
 "$CROSS" --version | head -1
@@ -42,8 +42,8 @@ run "CI preprocessing environment" env CC="$CROSS" "$ROOT/tests/cli/ci-env.sh"
 run "predefined macros" env CC="$CROSS" "$ROOT/tests/cli/predefined.sh"
 run "headers" env CC="$CROSS" "$ROOT/tests/headers/run.sh"
 run "headers use CC on both sides" env CC="$CROSS" "$ROOT/tests/headers/cc-selection.sh"
-run "header macro values" env CC="$CROSS" LCF_RUN="$RUN" "$ROOT/tests/headers/limits.sh"
-run "layout cross-checks" env GCC="$CROSS" LCF_RUN="$RUN" "$ROOT/tests/layout/run.sh"
+run "header macro values" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/headers/limits.sh"
+run "layout cross-checks" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/layout/run.sh"
 run "static data cross-checks" env GCC="$CROSS" READELF="${PREFIX}readelf" \
   OBJCOPY="${PREFIX}objcopy" "$ROOT/tests/staticdata/run.sh"
 if [ ${#failed[@]} -ne 0 ]; then

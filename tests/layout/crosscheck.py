@@ -30,9 +30,9 @@
 #     the value and type (with _Generic) of every enumeration constant.
 # Every mismatch is reported; the exit status is 1 if there is any.
 #
-# For a target other than x86-64 Linux, LCF_TARGET names it (lean-cfront
+# For a target other than x86-64 Linux, CFRONTEND_TARGET names it (lean-cfront
 # --target), GCC is a compiler for it (also used as lean-cfront --cc), and
-# LCF_RUN is the command that runs its programs (for example
+# CFRONTEND_RUN is the command that runs its programs (for example
 # `qemu-aarch64 -L /usr/aarch64-linux-gnu`).
 import os
 import re
@@ -258,7 +258,7 @@ def main():
         return 2
     cfront, gcc, std, path = sys.argv[1:]
     path = os.path.abspath(path)
-    target = os.environ.get("LCF_TARGET")
+    target = os.environ.get("CFRONTEND_TARGET")
     topts = ["--target=" + target, "--cc=" + gcc] if target else []
     r = subprocess.run([cfront] + topts + ["-std=" + std, "--emit=layout", path],
                        capture_output=True, text=True)
@@ -374,7 +374,7 @@ def main():
             print("FAIL %s [%s]: the generated check does not compile:\n%s"
                   % (path, std, c.stderr[:2000]), end="")
             return 1
-        x = subprocess.run(shlex.split(os.environ.get("LCF_RUN", "")) + [exe],
+        x = subprocess.run(shlex.split(os.environ.get("CFRONTEND_RUN", "")) + [exe],
                            capture_output=True, text=True)
         if x.returncode != 0 or "MISMATCH" in x.stdout:
             print("FAIL %s [%s]:\n%s" % (path, std, x.stdout), end="")

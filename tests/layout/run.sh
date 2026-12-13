@@ -10,10 +10,10 @@
 # rather than as frontend regressions. It also needs `readelf` (binutils),
 # for the inventory GCC's debugging information gives.
 #
-# For the second target (PLAN.md, Testing 13), LCF_TARGET names it, GCC is a
-# compiler for it and LCF_RUN runs its programs:
-#   LCF_TARGET=aarch64-linux GCC=aarch64-linux-gnu-gcc \
-#     LCF_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/layout/run.sh
+# For the second target (PLAN.md, Testing 13), CFRONTEND_TARGET names it, GCC is a
+# compiler for it and CFRONTEND_RUN runs its programs:
+#   CFRONTEND_TARGET=aarch64-linux GCC=aarch64-linux-gnu-gcc \
+#     CFRONTEND_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/layout/run.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -97,5 +97,5 @@ FAKE
   fi
 done
 
-if [ $fail = 0 ]; then echo "layout cross-checks (${LCF_TARGET:-x86_64-linux}): $pass passed"; else echo "layout cross-checks: FAILED"; fi
+if [ $fail = 0 ]; then echo "layout cross-checks (${CFRONTEND_TARGET:-x86_64-linux}): $pass passed"; else echo "layout cross-checks: FAILED"; fi
 exit $fail

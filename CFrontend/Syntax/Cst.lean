@@ -1,0 +1,348 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Syntax.Token
+
+/-!
+# The concrete syntax tree
+
+The parser's output: the grammar of C17 (6.5–6.9) with the GNU extensions
+and C23 additions this frontend accepts, before any typing. Typedef names
+have been told apart from other identifiers (the parser has to), but
+nothing else is resolved. Parentheses around expressions are not kept;
+alternative keyword spellings are not kept.
+
+Every node carries a `Loc`. Locations never take part in equality, so two
+trees are equal when they have the same syntax: that is what the
+parser-level round-trip tests compare.
+-/
+
+namespace CFrontend.Syntax
+
+/-- A source location annotation. Its `BEq` instance ignores the position:
+locations never take part in syntactic equality. -/
+structure Loc where
+  pos : SrcPos
+  deriving Repr, Inhabited
+
+instance : BEq Loc := ⟨fun _ _ => true⟩
+instance : Hashable Loc := ⟨fun _ => 0⟩
+
+inductive UnaryOp where
+  | preInc | preDec | addrOf | deref | plus | neg | bitNot | lognot
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+inductive BinaryOp where
+  | mul | div | mod | add | sub | shl | shr | lt | gt | le | ge | eq | ne
+  | bitAnd | bitXor | bitOr | logAnd | logOr
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- Assignment operators; `none` is plain `=`. -/
+abbrev AssignOp := Option BinaryOp
+
+inductive StorageClass where
+  | typedef | extern | static | threadLocal | auto | register | constexpr
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+inductive TypeQual where
+  | const | volatile | restrict | atomic
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+inductive FuncSpec where
+  | inline | noreturn
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- The basic type-specifier keywords (C11 6.7.2). -/
+inductive BaseTypeSpec where
+  | void | char | short | int | long | float | double | signed | unsigned
+  | bool | complex | imaginary | builtinVaList
+  /-- `__int128`, and GCC's type names `__int128_t` and `__uint128_t`. -/
+  | int128 | int128T | uint128T
+  /-- Recognised only to be rejected: `_BitInt`, `_DecimalN`, `__auto_type`. -/
+  | bitInt | decimalFloat | autoType
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+inductive AsmQual where
+  | volatile | inline | goto
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+mutual
+
+/-- An expression. -/
+inductive Expr where
+  | ident (loc : Loc) (name : String)
+  | int (loc : Loc) (lit : IntLit)
+  | float (loc : Loc) (lit : FloatLit)
+  | char (loc : Loc) (lit : CharLit)
+  /-- One or more adjacent string literals, concatenated. -/
+  | string (loc : Loc) (lit : StrLit)
+  /-- C23 `true` and `false`. -/
+  | bool (loc : Loc) (value : Bool)
+  /-- C23 `nullptr`. -/
+  | nullptr (loc : Loc)
+  | generic (loc : Loc) (ctrl : Expr) (assocs : Array GenericAssoc)
+  /-- GNU statement expression `({ ... })`; the statement is compound. -/
+  | stmtExpr (loc : Loc) (body : Stmt)
+  | index (loc : Loc) (arr idx : Expr)
+  | call (loc : Loc) (fn : Expr) (args : Array Expr)
+  | member (loc : Loc) (obj : Expr) (field : String)
+  | arrow (loc : Loc) (ptr : Expr) (field : String)
+  | postInc (loc : Loc) (e : Expr)
+  | postDec (loc : Loc) (e : Expr)
+  | compoundLit (loc : Loc) (ty : TypeName) (init : Array InitItem)
+  | unary (loc : Loc) (op : UnaryOp) (e : Expr)
+  | sizeofExpr (loc : Loc) (e : Expr)
+  | sizeofType (loc : Loc) (ty : TypeName)
+  /-- `_Alignof(T)`; `gnu` for the `__alignof__` spelling. -/
+  | alignofType (loc : Loc) (gnu : Bool) (ty : TypeName)
+  /-- GNU `__alignof__ expr`. -/
+  | alignofExpr (loc : Loc) (e : Expr)
+  | cast (loc : Loc) (ty : TypeName) (e : Expr)
+  | binary (loc : Loc) (op : BinaryOp) (lhs rhs : Expr)
+  | cond (loc : Loc) (c t e : Expr)
+  | assign (loc : Loc) (op : AssignOp) (lhs rhs : Expr)
+  | comma (loc : Loc) (lhs rhs : Expr)
+  | vaArg (loc : Loc) (ap : Expr) (ty : TypeName)
+  | offsetof (loc : Loc) (ty : TypeName) (path : Array Designator)
+  | typesCompatible (loc : Loc) (t1 t2 : TypeName)
+  /-- GNU `__extension__ expr`. -/
+  | extension (loc : Loc) (e : Expr)
+  /-- GNU `__real__` and `__imag__`, kept only to be rejected. -/
+  | realImag (loc : Loc) (imag : Bool) (e : Expr)
+
+/-- A `_Generic` association; `none` is `default`. -/
+inductive GenericAssoc where
+  | mk (loc : Loc) (ty : Option TypeName) (e : Expr)
+
+/-- A designator. For `__builtin_offsetof`, the first is always a field. -/
+inductive Designator where
+  | field (loc : Loc) (name : String)
+  | index (loc : Loc) (e : Expr)
+  /-- GNU `[lo ... hi]`. -/
+  | range (loc : Loc) (lo hi : Expr)
+
+/-- One element of an initializer list: designators, then the initializer. -/
+inductive InitItem where
+  | mk (designators : Array Designator) (init : Initializer)
+
+inductive Initializer where
+  | expr (e : Expr)
+  /-- A braced list; C23 allows it to be empty. -/
+  | list (loc : Loc) (items : Array InitItem)
+
+/-- An attribute argument list. GNU attribute arguments are expressions;
+arguments of unknown C23 attributes are kept as balanced token sequences. -/
+inductive AttrArgs where
+  | none
+  | exprs (args : Array Expr)
+  | tokens (toks : Array TokKind)
+
+/-- One attribute: `prefix::name(args)`. GNU attributes have no prefix.
+`std` is `true` for `[[...]]` and `false` for `__attribute__((...))`. -/
+inductive Attribute where
+  | mk (loc : Loc) (ns : Option String) (name : String) (args : AttrArgs) (std : Bool)
+
+inductive TypeSpec where
+  | base (loc : Loc) (s : BaseTypeSpec)
+  | struct (loc : Loc) (spec : StructSpec)
+  | enum (loc : Loc) (spec : EnumSpec)
+  | typedefName (loc : Loc) (name : String)
+  /-- `typeof(expr)`; `unqual` for `typeof_unqual`. -/
+  | typeofExpr (loc : Loc) (unqual : Bool) (e : Expr)
+  | typeofType (loc : Loc) (unqual : Bool) (ty : TypeName)
+  /-- `_Atomic(T)`. -/
+  | atomic (loc : Loc) (ty : TypeName)
+
+inductive DeclSpec where
+  | storage (loc : Loc) (s : StorageClass)
+  | type (spec : TypeSpec)
+  | qual (loc : Loc) (q : TypeQual)
+  | func (loc : Loc) (f : FuncSpec)
+  | alignasType (loc : Loc) (ty : TypeName)
+  | alignasExpr (loc : Loc) (e : Expr)
+  | attr (a : Attribute)
+
+/-- `struct`/`union` specifier; `members = none` for a reference. `attrs`
+are the attributes after the keyword, `trailing` those after the closing
+brace (whose arguments see the enumerators declared in the members). -/
+inductive StructSpec where
+  | mk (isUnion : Bool) (attrs : Array Attribute) (tag : Option String)
+    (members : Option (Array StructMember)) (trailing : Array Attribute)
+
+inductive StructMember where
+  | field (loc : Loc) (specs : Array DeclSpec) (decls : Array StructDeclarator)
+  | staticAssert (loc : Loc) (cond : Expr) (msg : Option StrLit)
+  /-- A `#pragma` line between member declarations, as GCC accepts (for
+  example `#pragma GCC diagnostic push`, or `#pragma pack`, which the
+  elaborator must not ignore). -/
+  | pragma (loc : Loc) (text : String)
+
+/-- A member declarator: optional declarator, optional bit-field width. -/
+inductive StructDeclarator where
+  | mk (loc : Loc) (decl : Option Declarator) (width : Option Expr) (attrs : Array Attribute)
+
+inductive EnumSpec where
+  | mk (attrs : Array Attribute) (tag : Option String) (underlying : Option TypeName)
+    (enumerators : Option (Array Enumerator))
+
+inductive Enumerator where
+  | mk (loc : Loc) (name : String) (attrs : Array Attribute) (value : Option Expr)
+
+/-- One `*` with its qualifiers and attributes. -/
+inductive Pointer where
+  | mk (loc : Loc) (quals : Array TypeQual) (attrs : Array Attribute)
+
+/-- A declarator (C11 6.7.6); abstract when it has no name. -/
+inductive Declarator where
+  | mk (ptrs : Array Pointer) (direct : DirectDecl)
+
+inductive DirectDecl where
+  | name (loc : Loc) (name : String) (attrs : Array Attribute)
+  /-- Nothing: the innermost part of an abstract declarator. -/
+  | abstract
+  | paren (attrs : Array Attribute) (d : Declarator)
+  | array (loc : Loc) (inner : DirectDecl) (quals : Array TypeQual) (isStatic : Bool)
+    (size : ArraySize) (attrs : Array Attribute)
+  | func (loc : Loc) (inner : DirectDecl) (params : Params) (attrs : Array Attribute)
+
+inductive ArraySize where
+  | none
+  /-- `[*]` -/
+  | star
+  | expr (e : Expr)
+
+inductive Params where
+  /-- A parameter type list, possibly with `, ...`. `(void)` is one
+  parameter of type `void`. C23 `(...)` has no parameters. -/
+  | prototype (params : Array ParamDecl) (variadic : Bool)
+  /-- A K&R identifier list (non-empty). -/
+  | identList (names : Array (Loc × String))
+  /-- `()` -/
+  | empty
+
+inductive ParamDecl where
+  | mk (loc : Loc) (specs : Array DeclSpec) (decl : Declarator)
+
+inductive TypeName where
+  | mk (loc : Loc) (specs : Array DeclSpec) (decl : Declarator)
+
+/-- An init-declarator. `lead` are the attributes written before a
+declarator other than the first (GCC applies them to it); `attrs` those
+after the declarator and its `asm` label. -/
+inductive InitDeclarator where
+  | mk (loc : Loc) (lead : Array Attribute) (decl : Declarator) (asmLabel : Option StrLit)
+    (attrs : Array Attribute) (init : Option Initializer)
+
+inductive Declaration where
+  | mk (loc : Loc) (specs : Array DeclSpec) (inits : Array InitDeclarator)
+  | staticAssert (loc : Loc) (cond : Expr) (msg : Option StrLit)
+
+/-- A GNU `asm` operand: `[name] "constraint" (expr)`. -/
+inductive AsmOperand where
+  | mk (loc : Loc) (name : Option String) (constraint : StrLit) (e : Expr)
+
+/-- A GNU `asm` statement. `extended` is false for basic `asm("...")`. -/
+inductive AsmStmt where
+  | mk (loc : Loc) (quals : Array AsmQual) (template : StrLit) (extended : Bool)
+    (outputs inputs : Array AsmOperand) (clobbers : Array StrLit) (labels : Array String)
+
+inductive ForInit where
+  | none
+  | expr (e : Expr)
+  | decl (d : Declaration)
+
+inductive BlockItem where
+  | decl (d : Declaration)
+  | stmt (s : Stmt)
+
+inductive Stmt where
+  /-- A labeled statement. `attrs` holds the label's attributes: C23
+  `[[...]]` attributes, written before the label, then GNU attributes,
+  written after the colon. -/
+  | labeled (loc : Loc) (label : String) (attrs : Array Attribute) (s : Stmt)
+  | case (loc : Loc) (e : Expr) (s : Stmt)
+  /-- GNU `case lo ... hi:` -/
+  | caseRange (loc : Loc) (lo hi : Expr) (s : Stmt)
+  | default (loc : Loc) (s : Stmt)
+  | compound (loc : Loc) (items : Array BlockItem)
+  /-- An expression statement; `none` is the null statement. Attributes
+  are those before it, such as `[[fallthrough]]` or
+  `__attribute__((fallthrough))`. -/
+  | expr (loc : Loc) (attrs : Array Attribute) (e : Option Expr)
+  | if (loc : Loc) (c : Expr) (t : Stmt) (e : Option Stmt)
+  | switch (loc : Loc) (e : Expr) (body : Stmt)
+  | while (loc : Loc) (c : Expr) (body : Stmt)
+  | doWhile (loc : Loc) (body : Stmt) (c : Expr)
+  | for (loc : Loc) (init : ForInit) (c : Option Expr) (step : Option Expr) (body : Stmt)
+  | goto (loc : Loc) (label : String)
+  | continue (loc : Loc)
+  | break (loc : Loc)
+  | return (loc : Loc) (e : Option Expr)
+  | asm (a : AsmStmt)
+  /-- A `#pragma` line as a block item. -/
+  | pragma (loc : Loc) (text : String)
+  /-- A `#pragma` line before a sub-statement (the body of a selection or
+  iteration statement, or of a label), as GCC accepts. It does not take
+  the statement's place: it applies to `s`, as `#pragma GCC unroll` does. -/
+  | withPragma (loc : Loc) (text : String) (s : Stmt)
+
+end
+
+deriving instance BEq for Expr, GenericAssoc, Designator, InitItem, Initializer, AttrArgs,
+  Attribute, TypeSpec, DeclSpec, StructSpec, StructMember, StructDeclarator, EnumSpec,
+  Enumerator, Pointer, Declarator, DirectDecl, ArraySize, Params, ParamDecl, TypeName,
+  InitDeclarator, Declaration, AsmOperand, AsmStmt, ForInit, BlockItem, Stmt
+
+instance : Inhabited Expr := ⟨.nullptr default⟩
+instance : Inhabited Stmt := ⟨.break default⟩
+instance : Inhabited DirectDecl := ⟨.abstract⟩
+instance : Inhabited Declarator := ⟨.mk #[] .abstract⟩
+instance : Inhabited TypeName := ⟨.mk default #[] default⟩
+instance : Inhabited Initializer := ⟨.list default #[]⟩
+instance : Inhabited Declaration := ⟨.mk default #[] #[]⟩
+instance : Inhabited Params := ⟨.empty⟩
+instance : Inhabited StructSpec := ⟨.mk false #[] none none #[]⟩
+instance : Inhabited EnumSpec := ⟨.mk #[] none none none⟩
+instance : Inhabited AsmStmt := ⟨.mk default #[] default false #[] #[] #[] #[]⟩
+instance : Inhabited BlockItem := ⟨.stmt default⟩
+instance : Inhabited TypeSpec := ⟨.base default .int⟩
+instance : Inhabited DeclSpec := ⟨.type default⟩
+instance : Inhabited Attribute := ⟨.mk default none "" .none false⟩
+instance : Inhabited InitDeclarator := ⟨.mk default #[] default none #[] none⟩
+instance : Inhabited ForInit := ⟨.none⟩
+instance : Inhabited Designator := ⟨.field default ""⟩
+instance : Inhabited InitItem := ⟨.mk #[] default⟩
+instance : Inhabited ArraySize := ⟨.none⟩
+instance : Inhabited StructMember := ⟨.field default #[] #[]⟩
+instance : Inhabited AttrArgs := ⟨.none⟩
+
+/-- A K&R or prototype function definition. -/
+structure FunctionDef where
+  loc : Loc
+  specs : Array DeclSpec
+  decl : Declarator
+  /-- K&R parameter declarations, between the declarator and the body. -/
+  krDecls : Array Declaration
+  /-- Always a compound statement. -/
+  body : Stmt
+  deriving BEq
+
+inductive ExternalDecl where
+  | decl (d : Declaration)
+  | func (f : FunctionDef)
+  /-- File-scope basic `asm("...")`. -/
+  | asm (loc : Loc) (template : StrLit)
+  | pragma (loc : Loc) (text : String)
+  /-- A stray `;` at file scope (accepted in GNU dialects). -/
+  | empty (loc : Loc)
+  deriving BEq, Inhabited
+
+structure TranslationUnit where
+  decls : Array ExternalDecl
+  /-- The source regions written under `__extension__` (first and last
+  token), where GNU extensions are accepted in every dialect. -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
+  deriving BEq
+
+end CFrontend.Syntax

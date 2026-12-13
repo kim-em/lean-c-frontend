@@ -1,4 +1,4 @@
-# Status of lean-c-frontend
+# Status of CFrontend
 
 ## Toolchain
 
@@ -26,7 +26,7 @@
   inline semantics, enums, integer constant expressions and layout.
   `lean-cfront --emit=summary FILE` lists the declarations and
   `--emit=layout FILE` the composite layouts and enum types. The type and
-  program AST (`LeanCFrontend.Ast`) is documented in `docs/AST.md`; it is
+  program AST (`CFrontend.Ast`) is documented in `docs/AST.md`; it is
   not yet stable, and expressions and statements arrive in milestones 4
   and 5.
 - Milestones 4 and 5 (in part) and 8: function bodies. Expressions with

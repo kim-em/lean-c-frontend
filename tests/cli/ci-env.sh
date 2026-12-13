@@ -27,14 +27,14 @@
 # CI and nightly workflows must run in the same container image, pinned by
 # digest.
 #
-# For the second target, LCF_TARGET=aarch64-linux and CC=aarch64-linux-gnu-gcc
+# For the second target, CFRONTEND_TARGET=aarch64-linux and CC=aarch64-linux-gnu-gcc
 # pin the cross compiler's environment, in tests/ci/cpp-env.aarch64-linux.expected,
 # with the cross packages gcc-aarch64-linux-gnu and libc6-dev-arm64-cross in
 # place of gcc and libc6-dev.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
-TARGET="${LCF_TARGET:-x86_64-linux}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 CC="${CC:-cc}"
 EXPECTED="$ROOT/tests/ci/cpp-env.expected"
 BASEPKGS="gcc libc6-dev"

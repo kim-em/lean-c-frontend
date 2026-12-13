@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The frontend's own <tgmath.h> (LeanCFrontend/Preprocess/Headers.lean),
+# The frontend's own <tgmath.h> (CFrontend/Preprocess/Headers.lean),
 # against C11 7.25p3: for every type-generic macro and every combination of
 # float, double, long double and int arguments for its generic parameters,
 # the call selects the function with suffix l if any of those arguments is
@@ -43,8 +43,8 @@ scalbln:sb tgamma:u trunc:u"
   printf 'static float af = 1; static double ad = 1; static long double al = 1; static int ai = 1;\n'
   printf 'static int e;\n'
   # An argument whose expansion has a comma outside parentheses.
-  printf 'struct lcf_pair { double a, b; };\n#define LCF_PAIR_A (struct lcf_pair){1, 2}.a\n'
-  printf '#define LCF_COMMA ai, af\n'
+  printf 'struct lcf_pair { double a, b; };\n#define CFRONTEND_PAIR_A (struct lcf_pair){1, 2}.a\n'
+  printf '#define CFRONTEND_COMMA ai, af\n'
   printf 'static void check(char want, const char *what) {\n'
   printf '  if (tag != want) { failures++; __builtin_printf("FAIL %%s called the %%c variant, not %%c\\n", what, tag ? tag : 0x3f, want); }\n'
   printf '  tag = 0;\n}\n'
@@ -65,7 +65,7 @@ scalbln:sb tgamma:u trunc:u"
     done
   done
   printf 'int main(void) {\n'
-  arg() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; c) echo LCF_PAIR_A;; k) echo LCF_COMMA;; esac; }
+  arg() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; c) echo CFRONTEND_PAIR_A;; k) echo CFRONTEND_COMMA;; esac; }
   for entry in $MACROS; do
     m=${entry%%:*}; k=${entry#*:}
     case $k in b|rq) g=2;; t) g=3;; *) g=1;; esac

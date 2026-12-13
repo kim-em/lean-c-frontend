@@ -1,6 +1,6 @@
 /* Unnamed and zero-width bit-fields in packed, explicitly aligned and union
    composites: the System V and AAPCS64 rules for their effect on the
-   composite's alignment differ (LeanCFrontend/Layout.lean, LayoutAbi). */
+   composite's alignment differ (CFrontend/Layout.lean, LayoutAbi). */
 struct u1 { char a; int : 3; char b; };
 struct u2 { char a; long long : 3; };
 struct u3 { char a; int : 3; char b; } __attribute__((packed));
