@@ -209,7 +209,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     match site with
     | .composite => return { info with packed := true }
     | .member => return { info with packed := true }
-    | .enum => fail pos "unsupported.attribute" "attribute 'packed' on an enum is not supported"
+    | .enum => return { info with packed := true }
     | _ =>
       warn pos "attr.ignored" "attribute 'packed' ignored here"
       return info
@@ -300,12 +300,23 @@ partial def qualify (t : QualType) (q : Quals) : QualType :=
     | .array e n => .mk (.array (qualify e q) n) {} t.written
     | _ => t.addQuals q
 
-def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
+/-- `restrict` only on pointers to object types (C11 6.7.3p2), checked where
+the qualifier ends up: on the elements of an array type (`restrict A`, with
+`A` a typedef of an array, qualifies the elements, C11 6.7.3p9). -/
+partial def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
   if t.quals.restrict then
     match t.ty with
     | .pointer p => if p.ty.isFunction then
         error pos "decl.restrict" "restrict requires a pointer to an object type"
     | _ => error pos "decl.restrict" "restrict requires a pointer type"
+  else if let .array e _ := t.ty then checkRestrict e pos
+
+/-- A type without its qualifiers, also those of array elements, which are
+the array type's own (C11 6.7.3p9): what C23 `typeof_unqual` gives. -/
+partial def unqualDeep (t : QualType) : QualType :=
+  match t.ty with
+  | .array e n => .ofType (.array (unqualDeep e) n)
+  | _ => t.unqual
 
 /-! ## Declaration specifiers -/
 
@@ -502,10 +513,10 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     | _ => fail l.pos "decl.unknown-type" s!"unknown type name '{n}'"
   | .typeofExpr _ unqual e =>
     let x ← H.raw e
-    return if unqual then x.ty.unqual else x.ty.withWritten none
+    return if unqual then unqualDeep x.ty else x.ty.withWritten none
   | .typeofType _ unqual tn =>
     let t ← elabTypeName H tn
-    return if unqual then t.unqual else t
+    return if unqual then unqualDeep t else t
   | .atomic l _ => fail l.pos "unsupported.atomic" "_Atomic is not supported yet (milestone 9)"
 
 -- ### Structures and unions
@@ -568,6 +579,9 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       fail pos "internal.flexible-array" "internal error: a flexible array member that is not last"
     let res ← match (← target).compositeLayout with
       | .sysv => pure (Layout.layout cspec)
+    let tg ← target
+    if res.size > tg.intMax tg.ptrdiffT then
+      fail pos "decl.type-too-large" s!"type '{kw} {tag.getD "<anonymous>"}' is too large"
     let placements := res.placements.toArray
     -- Every storage unit at once, in one linear pass (`Layout.bitFieldUnits`,
     -- whose properties `Layout.Theorems` proves for exactly these units).
@@ -649,6 +663,10 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
         | some we =>
           let some k ← intKindOfType d.type.ty
             | fail mpos "decl.bitfield-type" "bit-field has a non-integer type"
+          -- An enum declared but not yet defined (GNU) has no compatible
+          -- type yet, so no width or signedness.
+          if !(← isComplete d.type.ty) then
+            fail mpos "decl.incomplete-member" s!"bit-field '{name.getD ""}' has incomplete type"
           let w ← constInt H we "the bit-field width"
           let maxW := if k == .bool then 1 else t.intWidth k
           if w < 0 then fail mpos "decl.bitfield-width" "negative bit-field width"
@@ -725,8 +743,8 @@ partial def memberNames (t : CType) : ElabM (Array String) := do
 
 partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bool) :
     ElabM CType := do
-  let .mk attrs tag underlying enumerators := spec
-  let _ ← processAttrs H .enum attrs
+  let .mk attrs tag underlying enumerators trailing := spec
+  let ai0 ← processAttrs H .enum attrs
   let t ← target
   let fixed ← match underlying with
     | none => pure none
@@ -844,13 +862,20 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
         bound := bound.push name
       values := values.push (name, v)
       prev := some (v, (intKindOf? (← get) ty.ty).getD vk)
-    -- The compatible type: as GCC chooses it (see docs/AST.md).
+    -- Attributes after the closing brace see the constants.
+    let ai ← processAttrs H .enum trailing ai0
+    if ai.packed && fixed.isSome then
+      fail pos "unsupported.attribute" "attribute 'packed' on an enum with a fixed underlying type is not supported"
+    -- The compatible type: as GCC chooses it (see docs/AST.md); for a
+    -- packed enum, the smallest such type, from the character types up.
     let compat ← match fixed, t.enumRule with
       | some k, _ => pure k
       | none, .gcc =>
         let lo := values.foldl (fun m (_, v) => min m v) 0
         let hi := values.foldl (fun m (_, v) => max m v) 0
-        let cands := if lo ≥ 0 then [IntKind.uint, .ulong, .ullong, .uint128]
+        let small := if ai.packed then (if lo ≥ 0 then [IntKind.uchar, .ushort] else [IntKind.schar, .short])
+          else []
+        let cands := small ++ if lo ≥ 0 then [IntKind.uint, .ulong, .ullong, .uint128]
           else [IntKind.int, .long, .llong, .int128]
         match cands.find? (fun k => fitsIn t k lo && fitsIn t k hi) with
         | some k => pure k
@@ -911,13 +936,24 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         let s ← get
         match (evalIntConstExpr s x).run false with
         | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
-        | .ok (v, _) =>
+        | .ok (_, true) =>
+          -- An overflow makes the size not an integer constant expression
+          -- (C11 6.6p4), so the array would be variable length.
+          fail pos "decl.array-size-overflow"
+            "the size of the array overflows, so it is not an integer constant expression"
+        | .ok (v, false) =>
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← gnuOk pos) then
             error pos "decl.array-size-zero" "zero-size array"
           pure (ArrayLen.fixed v.toNat)
         | .error _ =>
           fail pos "unsupported.vla" "variable length arrays are not supported yet (milestone 10)"
+    -- No object may be larger than the target's largest `ptrdiff_t` (GCC's
+    -- limit), so neither may an array type.
+    if let (.fixed n, some el) := (len, ← layoutOf? t.ty) then
+      let tg ← target
+      if n * el.size > tg.intMax tg.ptrdiffT then
+        fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
     let aq ← quals qs pos
     let outer := isDirectName inner
     if (!aq.isNone || isStatic) && !(outer && site == .param) then

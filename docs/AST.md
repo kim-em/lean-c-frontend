@@ -210,6 +210,11 @@ dialect.
   and `__int128`. (Values beyond 64 bits need GCC 13 or later as the
   oracle; GCC 11 rejects them.) (So `enum { A = 1, B = 0x100000000 }`
   is compatible with `unsigned long`.)
+- An enum with `__attribute__((packed))` (after `enum` or after the closing
+  brace) considers `unsigned char` and `unsigned short` (or `signed char`
+  and `short`) first, so its compatible type is the smallest that holds
+  every value. `packed` with a fixed underlying type is rejected
+  (`unsupported.attribute`).
 
 **C23 with a fixed underlying type** (`enum E : T`).
 
@@ -262,7 +267,12 @@ Each `GlobalVar` records:
   and, for an object of array type of at least 16 bytes, 16 (System V
   AMD64 ABI §3.1.2, `Target.arrayObjectAlign`; the array type's own
   alignment, which `_Alignof` gives and array members use, is unchanged);
-- its `section`, `alias`, `weak`, `visibility` and `used` attributes.
+- its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
+  `section` or assembler name that conflicts with one an earlier
+  declaration gave is ignored with a warning (`attr.section-conflict`,
+  `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias
+  chain must end at a symbol defined here other than as an alias
+  (`decl.alias-undefined`, `decl.alias-cycle`).
 
 ### Functions
 
@@ -308,7 +318,7 @@ not a definition is an error (`decl.identifier-list`).
 
 These attributes are honoured:
 
-- `aligned`, `packed` (on structures, unions and their members),
+- `aligned`, `packed` (on structures, unions, their members and enums),
   `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
@@ -324,7 +334,7 @@ Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
 `transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
-list). So are `packed` on an enum and `aligned` on a typedef. Any other
+list). So is `aligned` on a typedef (see STATUS.md). Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.

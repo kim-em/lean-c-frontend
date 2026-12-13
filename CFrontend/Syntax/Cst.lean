@@ -182,9 +182,11 @@ inductive StructMember where
 inductive StructDeclarator where
   | mk (loc : Loc) (decl : Option Declarator) (width : Option Expr) (attrs : Array Attribute)
 
+/-- An enum specifier. `attrs` are the attributes after the keyword,
+`trailing` those after the closing brace; both apply to the type. -/
 inductive EnumSpec where
   | mk (attrs : Array Attribute) (tag : Option String) (underlying : Option TypeName)
-    (enumerators : Option (Array Enumerator))
+    (enumerators : Option (Array Enumerator)) (trailing : Array Attribute)
 
 inductive Enumerator where
   | mk (loc : Loc) (name : String) (attrs : Array Attribute) (value : Option Expr)
@@ -303,7 +305,7 @@ instance : Inhabited Initializer := ⟨.list default #[]⟩
 instance : Inhabited Declaration := ⟨.mk default #[] #[]⟩
 instance : Inhabited Params := ⟨.empty⟩
 instance : Inhabited StructSpec := ⟨.mk false #[] none none #[]⟩
-instance : Inhabited EnumSpec := ⟨.mk #[] none none none⟩
+instance : Inhabited EnumSpec := ⟨.mk #[] none none none #[]⟩
 instance : Inhabited AsmStmt := ⟨.mk default #[] default false #[] #[] #[] #[]⟩
 instance : Inhabited BlockItem := ⟨.stmt default⟩
 instance : Inhabited TypeSpec := ⟨.base default .int⟩
