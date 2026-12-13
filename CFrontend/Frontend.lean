@@ -84,11 +84,9 @@ def preprocessFull (env : ExternalCpp.CheckedEnv) (opts : Options) (file : Strin
     IO (Array Diagnostic × Option (String × Option InternalCpp.Provenance)) := do
   if opts.cpp == .internal then
     -- The same guard as `ExternalCpp.run`: the search list was probed and
-    -- checked for the target of the options.
-    if env.target.name != opts.target.name then
-      return (#[Diagnostic.error "cpp.target"
-        s!"the preprocessing environment was checked for {env.target.name}, not for \
-          {opts.target.name}"], none)
+    -- checked for the target record, the host compiler and the dialect of
+    -- the options.
+    if let some d := env.mismatch? opts then return (#[d], none)
     let r ← InternalCpp.run env.env opts file (track := true)
     return (r.diagnostics, if r.ok then some (r.text, r.provenance) else none)
   let r ← ExternalCpp.run env opts file

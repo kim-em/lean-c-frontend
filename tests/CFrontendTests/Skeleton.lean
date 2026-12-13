@@ -441,6 +441,30 @@ def libraryMismatch : TestCase :=
       finally
         try IO.FS.removeDirAll dir catch _ => pure () }
 
+/-- The built-in preprocessor, through `preprocessFile`, applies the same
+check as `ExternalCpp.run` (`CheckedEnv.mismatch?`): another dialect,
+another target record with the same name, or another host compiler is
+rejected. -/
+def libraryMismatchInternal : TestCase :=
+  { name := "preprocessFile --cpp=internal rejects options of another dialect or target record",
+    run := do
+      IO.FS.withTempDir fun dir => do
+        let file := (dir / "t.c").toString
+        IO.FS.writeFile file "\n"
+        let .ok checked ← ExternalCpp.probeChecked {} | return some "probeChecked failed"
+        let ids (opts : Options) : IO (Bool × List String) := do
+          let (ds, text?) ← preprocessFile checked { opts with cpp := .internal } file
+          return (text?.isSome, ds.toList.map (·.id))
+        let same ← ids {}
+        let dialect ← ids { dialect := ⟨.c11, false⟩ }
+        let target ← ids { target := { t with charSigned := false } }
+        let compiler ← ids { hostCC := "/nonexistent/cc" }
+        if same != (true, []) then return some s!"same options: {same}"
+        if compiler != (false, ["cpp.compiler"]) then return some s!"compiler: {compiler}"
+        if dialect != (false, ["cpp.dialect"]) then return some s!"c11: {dialect}"
+        if target != (false, ["cpp.target"]) then return some s!"target: {target}"
+        return none }
+
 /-- `ExternalCpp.runLimited` bounds the standard error as well as the
 standard output: a process that floods its standard error is stopped
 (`errExceeded`), and one within both limits is read whole. -/
@@ -477,7 +501,8 @@ def longDiagnosticLines : TestCase :=
       return if ms < 3000 then none else some s!"took {ms} ms" }
 
 def headerTests : List TestCase :=
-  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, limitedStderr, longDiagnosticLines,
+  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, libraryMismatchInternal, limitedStderr,
+   longDiagnosticLines,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix
        let b ← Headers.uniqueSuffix
