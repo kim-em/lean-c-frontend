@@ -10,7 +10,7 @@ Every fact about the target comes from a `Target` record. The elaborator
 reads it and never hard-codes a target property.
 -/
 
-namespace LeanCFrontend
+namespace CFrontend
 
 /-- The standard integer kinds of C11 6.2.5, plus `_Bool`. Enumerated types
 are not listed here: they are distinct types that refer to one of these as
@@ -295,4 +295,4 @@ def byName? (n : String) : Option Target := all.find? (·.name == n)
 
 end Target
 
-end LeanCFrontend
+end CFrontend

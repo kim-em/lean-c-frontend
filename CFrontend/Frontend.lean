@@ -2,9 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Preprocess.External
-import LeanCFrontend.Syntax.Parser
-import LeanCFrontend.Util.Str
+import CFrontend.Preprocess.External
+import CFrontend.Syntax.Parser
+import CFrontend.Util.Str
 
 /-!
 # The frontend driver
@@ -14,7 +14,7 @@ Preprocessing, followed by the later phases. Until the parser exists
 are accepted.
 -/
 
-namespace LeanCFrontend
+namespace CFrontend
 
 /-- Whether a line of preprocessed text is a line marker, in the form the
 host preprocessor writes it: in column 1, `# `, a decimal line number, and
@@ -94,4 +94,4 @@ def parseFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
   let (tu, ds) := Syntax.parseText opts.dialect (displayName file) text
   return { diagnostics := diags ++ ds, tu := some tu }
 
-end LeanCFrontend
+end CFrontend

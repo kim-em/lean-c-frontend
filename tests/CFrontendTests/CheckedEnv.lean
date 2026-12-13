@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend
+import CFrontend
 
 /-!
 # Compile-time tests: preprocessing needs a checked environment
@@ -16,8 +16,8 @@ checked. Each `#check_failure` below makes this module fail to build if the
 term it is given elaborates.
 -/
 
-namespace LeanCFrontendTests.CheckedEnv
-open LeanCFrontend
+namespace CFrontendTests.CheckedEnv
+open CFrontend
 
 #guard_msgs (drop info) in
 #check_failure (⟨default, Target.x86_64_linux⟩ : ExternalCpp.CheckedEnv)
@@ -47,4 +47,4 @@ open LeanCFrontend
 #guard_msgs (drop info) in
 #check_failure fun (e : ExternalCpp.CppEnv) => ExternalCpp.run e {} "f.c"
 
-end LeanCFrontendTests.CheckedEnv
+end CFrontendTests.CheckedEnv

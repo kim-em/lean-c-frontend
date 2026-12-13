@@ -2,13 +2,13 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend
-import LeanCFrontendTests.Harness
+import CFrontend
+import CFrontendTests.Harness
 
 /-! Unit tests for the milestone-1 skeleton. -/
 
-namespace LeanCFrontendTests.Skeleton
-open LeanCFrontend
+namespace CFrontendTests.Skeleton
+open CFrontend
 
 def t := Target.x86_64_linux
 
@@ -387,7 +387,7 @@ def concurrentMaterialise : TestCase :=
 
 /-- The library path checks the ABI: for a host compiler that adds `-mx32`,
 `probeChecked` gives `cpp.target` and no `CheckedEnv`, and `preprocessFile`
-and `parseFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). So
+and `parseFile` take nothing else (see `CFrontendTests.CheckedEnv`). So
 does a target record that is not a built-in one. The plain compiler is
 accepted. -/
 def libraryAbiCheck : TestCase :=
@@ -486,4 +486,4 @@ def suites : List (String × List TestCase) :=
   [("dialect", dialectTests), ("target", targetTests), ("macros", macroTests),
    ("external-cpp", cppTests), ("cli", cliTests), ("headers", headerTests)]
 
-end LeanCFrontendTests.Skeleton
+end CFrontendTests.Skeleton

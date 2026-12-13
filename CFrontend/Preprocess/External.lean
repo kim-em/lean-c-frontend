@@ -2,11 +2,11 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Options
-import LeanCFrontend.Diagnostic
-import LeanCFrontend.Preprocess.Predefined
-import LeanCFrontend.Preprocess.Headers
-import LeanCFrontend.Util.Str
+import CFrontend.Options
+import CFrontend.Diagnostic
+import CFrontend.Preprocess.Predefined
+import CFrontend.Preprocess.Headers
+import CFrontend.Util.Str
 import Std.Data.HashSet
 
 /-!
@@ -21,7 +21,7 @@ command line is documented in `docs/PREPROCESSING.md`. In outline:
 * `-undef -nostdinc`: the host compiler contributes no target macros, does
   not pre-include `stdc-predef.h`, and has no implicit include path;
 * `-isystem` for each `C_INCLUDE_PATH` directory, then for the directory of
-  the frontend's own headers (`LeanCFrontend.Headers`), then for each
+  the frontend's own headers (`CFrontend.Headers`), then for each
   directory of the host compiler's own `#include <...>` search list, in its
   order;
 * `-D` for each standard macro whose host value differs from ours, and for
@@ -35,7 +35,7 @@ command line is documented in `docs/PREPROCESSING.md`. In outline:
 The host environment is probed once per run and recorded in `CppEnv`.
 -/
 
-namespace LeanCFrontend.ExternalCpp
+namespace CFrontend.ExternalCpp
 
 /-- The kind of host compiler. -/
 inductive Family where
@@ -364,7 +364,7 @@ def validateTarget (env : CppEnv) (t : Target) : Except String Unit := do
 for `target`. Only `probeChecked` makes one (the constructor is private), and
 it checks the very environment it probed, so a `CppEnv` edited by a caller
 (another `compiler`, say) never becomes one. Preprocessing (`run`, and
-`preprocessFile` and `parseFile` in `LeanCFrontend.Frontend`) needs one, so no
+`preprocessFile` and `parseFile` in `CFrontend.Frontend`) needs one, so no
 caller can preprocess with the headers of another ABI. `run` also requires
 the options to give this same target record (`Target.sameFacts`), and the
 host compiler (`CppEnv.compiler`) and the dialect (`CppEnv.dialect`) the
@@ -801,4 +801,4 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
         s!"the external preprocessor exited with status {out.exitCode}")
     return { text := if ok then out.stdout else "", diagnostics := diags, ok }
 
-end LeanCFrontend.ExternalCpp
+end CFrontend.ExternalCpp

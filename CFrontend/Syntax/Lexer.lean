@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Syntax.Token
-import LeanCFrontend.Dialect
+import CFrontend.Syntax.Token
+import CFrontend.Dialect
 import Std.Data.HashMap
 
 /-!
@@ -28,7 +28,7 @@ allowed depends on `__extension__`, which only the parser sees.
 Columns are 1-based byte columns in the preprocessed text.
 -/
 
-namespace LeanCFrontend.Syntax
+namespace CFrontend.Syntax
 
 open Std
 
@@ -759,4 +759,4 @@ where
     st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, gnuOnly } }
     return (st, j)
 
-end LeanCFrontend.Syntax
+end CFrontend.Syntax

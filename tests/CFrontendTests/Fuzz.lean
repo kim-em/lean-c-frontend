@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend
+import CFrontend
 
 /-!
 # Robustness fuzzing of the lexer and parser
@@ -32,8 +32,8 @@ a panic is a crash. The run ends by reporting the number of threads the
 process has, which must stay small.
 -/
 
-namespace LeanCFrontendTests.Fuzz
-open LeanCFrontend LeanCFrontend.Syntax
+namespace CFrontendTests.Fuzz
+open CFrontend CFrontend.Syntax
 
 /-- A small deterministic generator (a 64-bit LCG). -/
 structure Rng where
@@ -276,6 +276,6 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"fuzz [{d.name}]: {inputs} inputs from {files.length} files ({cleanCount} parsed cleanly and were round-tripped), {failures} failures (seed {seed}); {threads} threads"
   return if failures == 0 then 0 else 1
 
-end LeanCFrontendTests.Fuzz
+end CFrontendTests.Fuzz
 
-def main (args : List String) : IO UInt32 := LeanCFrontendTests.Fuzz.main args
+def main (args : List String) : IO UInt32 := CFrontendTests.Fuzz.main args

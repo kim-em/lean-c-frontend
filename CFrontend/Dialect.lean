@@ -10,7 +10,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 same dialect with the GNU extensions enabled. The default is `gnu17`.
 -/
 
-namespace LeanCFrontend
+namespace CFrontend
 
 /-- The ISO base language of a dialect. -/
 inductive Standard where
@@ -76,4 +76,4 @@ def hostStdFlags (d : Dialect) : List String :=
 
 end Dialect
 
-end LeanCFrontend
+end CFrontend

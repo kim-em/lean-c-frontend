@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The frontend's own <stdarg.h> and <stddef.h> (LeanCFrontend/Preprocess/
+# The frontend's own <stdarg.h> and <stddef.h> (CFrontend/Preprocess/
 # Headers.lean), with the host compiler CC (default cc) and Clang when one
 # is installed, in every dialect:
 #  - <stdarg.h>: the varargs macros expand only to the varargs builtins

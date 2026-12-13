@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Diagnostic
+import CFrontend.Diagnostic
 
 /-!
 # Tokens
@@ -13,7 +13,7 @@ numbers, floating constants as an exact `mantissa × radix ^ exponent`, and
 character and string literals as sequences of code units and code points.
 -/
 
-namespace LeanCFrontend.Syntax
+namespace CFrontend.Syntax
 
 /-- Keywords, under their canonical names. Alternative spellings (`_Bool`
 and `bool`, `__inline__` and `inline`, ...) map to the same keyword. -/
@@ -225,4 +225,4 @@ structure Token where
   gnuOnly : Option (String × String) := none
   deriving Repr, Inhabited, BEq
 
-end LeanCFrontend.Syntax
+end CFrontend.Syntax

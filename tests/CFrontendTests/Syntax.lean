@@ -2,13 +2,13 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend
-import LeanCFrontendTests.Harness
+import CFrontend
+import CFrontendTests.Harness
 
 /-! Unit tests for the lexer and parser. -/
 
-namespace LeanCFrontendTests.SyntaxTests
-open LeanCFrontend LeanCFrontend.Syntax
+namespace CFrontendTests.SyntaxTests
+open CFrontend CFrontend.Syntax
 
 def kinds (d : Dialect) (s : String) : List TokKind :=
   ((lex d "t.c" s).1.toList.map (·.kind)).filter (· != .eof)
@@ -525,4 +525,4 @@ def reviewTests : List TestCase :=
 def suites : List (String × List TestCase) :=
   [("lexer", lexerTests), ("parser", parserTests), ("review", reviewTests)]
 
-end LeanCFrontendTests.SyntaxTests
+end CFrontendTests.SyntaxTests

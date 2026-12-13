@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Syntax.Cst
+import CFrontend.Syntax.Cst
 
 /-!
 # Printing the concrete syntax tree
@@ -15,7 +15,7 @@ bound. Keywords use spellings valid in every dialect (`_Bool`, `_Alignas`,
 `__typeof__`, `__asm__`, ...).
 -/
 
-namespace LeanCFrontend.Syntax.Print
+namespace CFrontend.Syntax.Print
 
 def hexDigits (n : Nat) : String := String.ofList (Nat.toDigits 16 n)
 
@@ -444,4 +444,4 @@ def translationUnit (tu : TranslationUnit) (guardGnu : Bool := false) : String :
       | _ => ""
     g ++ externalDecl d ++ "\n")
 
-end LeanCFrontend.Syntax.Print
+end CFrontend.Syntax.Print

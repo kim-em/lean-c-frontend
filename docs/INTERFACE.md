@@ -10,7 +10,7 @@ milestone 7).
 
 - **As a Lean library.** The core depends on this repository through Lake,
   pinned by commit in its `lake-manifest.json`, and calls
-  `LeanCFrontend.elaborate : Options → String → Except (Array Diagnostic)
+  `CFrontend.elaborate : Options → String → Except (Array Diagnostic)
   Program` (or the file/IO wrapper). The result has passed
   `checkWellTyped`.
 - **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
