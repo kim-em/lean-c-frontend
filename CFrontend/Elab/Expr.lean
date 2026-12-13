@@ -170,9 +170,22 @@ def voidPtr (p : AExpr) : AExpr :=
 
 def sizeArg (n : Nat) (pos : SrcPos) : ElabM AExpr := return intConstE n (← target).sizeT pos
 
+/-- The memory order argument of an atomic operation: a constant, or an
+`int` expression evaluated at run time (which only the generic `libatomic`
+functions take). -/
+inductive OrderArg where
+  | const (o : Ast.MemOrder)
+  | runtime (e : AExpr)
+
 def orderArg (o : Ast.MemOrder) (pos : SrcPos) : AExpr :=
   intConstE (match o with
     | .relaxed => 0 | .consume => 1 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5) .int pos
+
+/-- An order argument as a `libatomic` call argument. -/
+def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
+  match o with
+  | .const o => orderArg o pos
+  | .runtime e => e
 
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
 def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc

@@ -733,25 +733,34 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
 -- Atomic builtins (GCC manual, *__atomic Builtins* and *__sync Builtins*)
 
 /-- A memory order argument: a constant from 0 to 5 (`__ATOMIC_RELAXED` to
-`__ATOMIC_SEQ_CST`). A non-constant order without side effects is taken as
-`seq_cst`, as GCC does at run time; one with side effects is not supported,
-nor are the x86 HLE bits. Other values are invalid (GCC warns, and treats
+`__ATOMIC_SEQ_CST`), or an `int` evaluated at run time. The x86 HLE bits
+are not supported. Other constant values are invalid (GCC warns, and treats
 them as `seq_cst`), except that on a fence GCC accepts them silently, so
 there they are unsupported. -/
-partial def memOrderOf (x : Syntax.Expr) (fence : Bool) : ElabM Ast.MemOrder := do
+partial def memOrderArg (x : Syntax.Expr) (fence : Bool) : ElabM OrderArg := do
   let e ← elabRValue x
-  let e ← if e.ty.ty.isInteger then pure e else castTo e.loc (intType .int) e
+  let e ← castTo e.loc (intType .int) e
   match (evalIntConst (← get) e).run false with
   | .ok (v, _) =>
     if 0 ≤ v then
-      if let some o := Ast.MemOrder.ofNat? v.toNat then return o
+      if let some o := Ast.MemOrder.ofNat? v.toNat then return .const o
     if 65536 ≤ v && v < 4 * 65536 && v % 65536 ≤ 5 then
       fail e.loc "unsupported.atomic-hle" "the HLE bits of a memory order are not supported"
     if fence then fail e.loc "unsupported.atomic-order" s!"the memory order {v} is not supported"
     fail e.loc "atomic.invalid-order" s!"invalid memory model {v}"
-  | .error _ =>
+  | .error _ => return .runtime e
+
+/-- A memory order argument of an operation that has no `libatomic` form
+taking the order at run time (the read-modify-write and flag operations,
+the fences): a non-constant order without side effects is taken as
+`seq_cst`, which refines every order (GCC does the same at run time); one
+with side effects is not supported. -/
+partial def memOrderOf (x : Syntax.Expr) (fence : Bool) : ElabM Ast.MemOrder := do
+  match ← memOrderArg x fence with
+  | .const o => return o
+  | .runtime e =>
     if hasSideEffects e then
-      fail e.loc "unsupported.atomic-order" "a memory order argument with side effects is not supported"
+      fail e.loc "unsupported.atomic-order" "a memory order argument with side effects is not supported for this operation"
     return .seqCst
 
 partial def checkOrder (ok : Bool) (o : Ast.MemOrder) (n : String) (pos : SrcPos) : ElabM Unit := do
@@ -784,8 +793,8 @@ partial def weakOf (x : Syntax.Expr) : ElabM Bool := do
 `0` for any complete object type (the generic builtins), `1` for an integer
 or pointer type, `2` for one other than `_Bool` (the arithmetic ones).
 `write` is set when the builtin may store to the object. -/
-partial def atomicObjArg (n : String) (args : Array Syntax.Expr) (i kind : Nat) (write : Bool) :
-    ElabM (AExpr × AExpr × QualType × Nat × Bool) := do
+partial def atomicObjArg (n : String) (args : Array Syntax.Expr) (i kind : Nat) (write : Bool)
+    (fallback : Bool := false) : ElabM (AExpr × AExpr × QualType × Nat × Bool) := do
   let p ← elabRValue args[i]!
   let bad {α} : ElabM α := do
     fail p.loc "atomic.operand-type" s!"operand type '{← showType p.ty}' is incompatible with argument {i + 1} of '{n}'"
@@ -802,9 +811,66 @@ partial def atomicObjArg (n : String) (args : Array Syntax.Expr) (i kind : Nat) 
   -- packed structure may straddle the units an instruction accesses
   -- atomically.
   let lf := lockFreeObj (← get) obj
-  if kind > 0 && !lf then
+  -- The operations with a generic `libatomic` form (`fallback`) use it.
+  if kind > 0 && !lf && !fallback then
     fail p.loc "unsupported.atomic-object" s!"'{n}' on an object that is not lock-free is not supported"
   return (p, obj, vt, lay.size, lf)
+
+/-- Whether the buffer `b` (a pointer argument of a generic builtin) points
+to the object's value type `vt` itself, not volatile, so that the buffer
+can be read or written as an object of that type; otherwise the generic
+`libatomic` function copies its bytes. -/
+partial def typedBuf (b : AExpr) (vt : QualType) : Bool :=
+  match b.ty.ty with
+  | .pointer q => q.ty.same vt.ty && !q.quals.volatile
+  | _ => false
+
+/-- `(__atomic_load (n, p, &tmp, order), tmp)`. -/
+partial def genLoad (p : AExpr) (vt : QualType) (size : Nat) (o : OrderArg) (pos : SrcPos) :
+    ElabM AExpr := do
+  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic load outside a function"
+  let tmp ← atomicTemp vt pos
+  let c ← libatomicCall "__atomic_load" #[← sizeArg size pos, voidPtr p, voidAddr tmp, o.expr pos] pos
+  return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
+
+/-- `__atomic_store (n, p, &(T){v}, order)`. -/
+partial def genStore (p v : AExpr) (size : Nat) (o : OrderArg) (pos : SrcPos) : ElabM AExpr := do
+  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic store outside a function"
+  let (lit, _) ← valueTemp v pos
+  libatomicCall "__atomic_store" #[← sizeArg size pos, voidPtr p, voidAddr lit, o.expr pos] pos
+
+/-- `(__atomic_exchange (n, p, &(T){v}, &tmp, order), tmp)`. -/
+partial def genExchange (p v : AExpr) (vt : QualType) (size : Nat) (o : OrderArg) (pos : SrcPos) :
+    ElabM AExpr := do
+  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic exchange outside a function"
+  let (lit, _) ← valueTemp v pos
+  let tmp ← atomicTemp vt pos
+  let c ← libatomicCall "__atomic_exchange"
+    #[← sizeArg size pos, voidPtr p, voidAddr lit, voidAddr tmp, o.expr pos] pos
+  return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
+
+/-- `__atomic_compare_exchange (n, p, e, &(T){d}, success, failure)`, for
+the pointer `e` to the expected value. A weak compare-exchange is done as
+a strong one, which refines it. -/
+partial def genCas (p e d : AExpr) (size : Nat) (s f : OrderArg) (pos : SrcPos) : ElabM AExpr := do
+  if (← getFn).isNone then fail pos "expr.not-constant" "an atomic compare-exchange outside a function"
+  let (lit, _) ← valueTemp d pos
+  libatomicCall "__atomic_compare_exchange"
+    #[← sizeArg size pos, voidPtr p, voidPtr e, voidAddr lit, s.expr pos, f.expr pos] pos
+
+/-- The checks of the constant orders of a load, a store and a
+compare-exchange. -/
+partial def checkLoadOrder (o : OrderArg) (n : String) (pos : SrcPos) : ElabM Unit := do
+  if let .const o := o then checkOrder o.isLoadOrder o n pos
+partial def checkStoreOrder (o : OrderArg) (n : String) (pos : SrcPos) : ElabM Unit := do
+  if let .const o := o then checkOrder o.isStoreOrder o n pos
+partial def checkCasOrders (s f : OrderArg) (n : String) (pos : SrcPos) : ElabM Unit := do
+  match s, f with
+  | .const s, .const f => checkCmpxchgOrders s f n pos
+  | _, .const f =>
+    if f == .release || f == .acqRel then
+      fail pos "atomic.invalid-order" s!"invalid failure memory model 'memory_order_{f.name}' for '{n}'"
+  | _, _ => pure ()
 
 /-- A pointer argument of a generic atomic builtin to a buffer of `size`
 bytes, which it reads, or writes when `write` is set. -/
@@ -870,6 +936,27 @@ partial def atomicFetchOp (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Qua
     | some a => return mk (.arith a ak ct .assign .assign) v
     | none => return mk (.nand ak ct .assign .assign) v
 
+/-- `__atomic_always_lock_free (sz, p)` and `__atomic_is_lock_free (sz, p)`
+for a constant size `sz`: the pointer's pointed-to type gives the
+alignment, and a null pointer constant means the type's usual alignment.
+When the answer is not known, `__atomic_is_lock_free` asks the library. -/
+partial def lockFreeQuery (pos : SrcPos) (n : String) (sz : Int) (p : AExpr) : ElabM AExpr := do
+  let t ← target
+  let st ← get
+  let aligned ← if ← isNullPointerConstant p then pure true else
+    match p.ty.ty with
+    | .pointer pt => pure (match typeLayout st pt.ty with
+        | some l => sz.toNat ≤ l.align
+        | none => false)
+    | _ => fail p.loc "atomic.operand-type" s!"argument 2 of '{n}' must be a pointer"
+  let lf := 0 ≤ sz && t.isLockFree sz.toNat && aligned
+  if lf || n == "__atomic_always_lock_free" then
+    if hasSideEffects p then
+      fail p.loc "unsupported.atomic-order" s!"a pointer argument with side effects to '{n}' is not supported"
+    return intConstE (if lf then 1 else 0) .bool pos
+  let p ← if p.ty.ty.isPointer then pure p else castTo p.loc (.ofType (.pointer (.ofType .void))) p
+  libatomicCall "__atomic_is_lock_free" #[intConstE sz t.sizeT pos, voidPtr p] pos
+
 /-- The `__atomic_*` and `__sync_*` builtins. Returns `none` for a name that
 is not one. -/
 partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
@@ -912,75 +999,84 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
   match n with
   | "__atomic_load_n" =>
     nargs 2
-    let (_, obj, vt, _, _) ← atomicObjArg n args 0 1 false
-    let o ← memOrderOf args[1]! false
-    checkOrder o.isLoadOrder o n pos
-    return some (mk (.atomicLoad obj o) vt)
+    let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 false (fallback := true)
+    let o ← memOrderArg args[1]! false
+    checkLoadOrder o n pos
+    if let (true, .const o) := (lf, o) then return some (mk (.atomicLoad obj o) vt)
+    return some (← genLoad p vt size o pos)
   | "__atomic_store_n" =>
     nargs 3
-    let (_, obj, vt, _, _) ← atomicObjArg n args 0 1 true
+    let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 true (fallback := true)
     let v ← atomicValArg args 1 vt
-    let o ← memOrderOf args[2]! false
-    checkOrder o.isStoreOrder o n pos
-    return some (mk (.atomicStore obj v o) voidT)
+    let o ← memOrderArg args[2]! false
+    checkStoreOrder o n pos
+    if let (true, .const o) := (lf, o) then return some (mk (.atomicStore obj v o) voidT)
+    return some (← genStore p v size o pos)
   | "__atomic_exchange_n" =>
     nargs 3
-    let (_, obj, vt, _, _) ← atomicObjArg n args 0 1 true
+    let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 true (fallback := true)
     let v ← atomicValArg args 1 vt
-    let o ← memOrderOf args[2]! false
-    return some (mk (.atomicExchange obj v o) vt)
+    let o ← memOrderArg args[2]! false
+    if let (true, .const o) := (lf, o) then return some (mk (.atomicExchange obj v o) vt)
+    return some (← genExchange p v vt size o pos)
   | "__atomic_compare_exchange_n" =>
     nargs 6
-    let (_, obj, vt, size, _) ← atomicObjArg n args 0 1 true
+    let (p, obj, vt, size, lf) ← atomicObjArg n args 0 1 true (fallback := true)
     let e ← atomicBufArg n args 1 size true
     let d ← atomicValArg args 2 vt
     let w ← weakOf args[3]!
-    let s ← memOrderOf args[4]! false
-    let f ← memOrderOf args[5]! false
-    checkCmpxchgOrders s f n pos
-    return some (mk (.atomicCompareExchange obj (derefAs e vt) d w s f) boolT)
+    let s ← memOrderArg args[4]! false
+    let f ← memOrderArg args[5]! false
+    checkCasOrders s f n pos
+    if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
+      return some (mk (.atomicCompareExchange obj (derefAs e vt) d w s f) boolT)
+    return some (← genCas p e d size s f pos)
+  -- The generic forms: with typed buffers (`typedBuf`), constant orders and
+  -- a lock-free object, the operation on the object; otherwise the
+  -- `libatomic` function, which copies the buffers' bytes.
   | "__atomic_load" =>
     nargs 3
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 0 false
     let r ← atomicBufArg n args 1 size true
-    let o ← memOrderOf args[2]! false
-    checkOrder o.isLoadOrder o n pos
-    if lf then
+    let o ← memOrderArg args[2]! false
+    checkLoadOrder o n pos
+    if let (true, true, .const o) := (lf, typedBuf r vt, o) then
       let rd := derefAs r vt
       return some (toVoid (mk (.assign rd (mk (.atomicLoad obj o) vt)) vt))
-    return some (← libatomicCall "__atomic_load" #[← sizeArg size pos, voidPtr p, voidPtr r, orderArg o pos] pos)
+    return some (← libatomicCall "__atomic_load" #[← sizeArg size pos, voidPtr p, voidPtr r, o.expr pos] pos)
   | "__atomic_store" =>
     nargs 3
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 0 true
     let v ← atomicBufArg n args 1 size false
-    let o ← memOrderOf args[2]! false
-    checkOrder o.isStoreOrder o n pos
-    if lf then return some (mk (.atomicStore obj (readLvalue (derefAs v vt)) o) voidT)
-    return some (← libatomicCall "__atomic_store" #[← sizeArg size pos, voidPtr p, voidPtr v, orderArg o pos] pos)
+    let o ← memOrderArg args[2]! false
+    checkStoreOrder o n pos
+    if let (true, true, .const o) := (lf, typedBuf v vt, o) then
+      return some (mk (.atomicStore obj (readLvalue (derefAs v vt)) o) voidT)
+    return some (← libatomicCall "__atomic_store" #[← sizeArg size pos, voidPtr p, voidPtr v, o.expr pos] pos)
   | "__atomic_exchange" =>
     nargs 4
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 0 true
     let v ← atomicBufArg n args 1 size false
     let r ← atomicBufArg n args 2 size true
-    let o ← memOrderOf args[3]! false
-    if lf then
+    let o ← memOrderArg args[3]! false
+    if let (true, true, true, .const o) := (lf, typedBuf v vt, typedBuf r vt, o) then
       let x := mk (.atomicExchange obj (readLvalue (derefAs v vt)) o) vt
       return some (toVoid (mk (.assign (derefAs r vt) x) vt))
     return some (← libatomicCall "__atomic_exchange"
-      #[← sizeArg size pos, voidPtr p, voidPtr v, voidPtr r, orderArg o pos] pos)
+      #[← sizeArg size pos, voidPtr p, voidPtr v, voidPtr r, o.expr pos] pos)
   | "__atomic_compare_exchange" =>
     nargs 6
     let (p, obj, vt, size, lf) ← atomicObjArg n args 0 0 true
     let e ← atomicBufArg n args 1 size true
     let d ← atomicBufArg n args 2 size false
     let w ← weakOf args[3]!
-    let s ← memOrderOf args[4]! false
-    let f ← memOrderOf args[5]! false
-    checkCmpxchgOrders s f n pos
-    if lf then
+    let s ← memOrderArg args[4]! false
+    let f ← memOrderArg args[5]! false
+    checkCasOrders s f n pos
+    if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f) boolT)
     return some (← libatomicCall "__atomic_compare_exchange"
-      #[← sizeArg size pos, voidPtr p, voidPtr e, voidPtr d, orderArg s pos, orderArg f pos] pos)
+      #[← sizeArg size pos, voidPtr p, voidPtr e, voidPtr d, s.expr pos, f.expr pos] pos)
   | "__atomic_test_and_set" | "__atomic_clear" =>
     nargs 2
     let p ← elabRValue args[0]!
@@ -1000,27 +1096,25 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     nargs 1
     let o ← memOrderOf args[0]! true
     return some (mk (if n == "__atomic_thread_fence" then .atomicFence o else .atomicSignalFence o) voidT)
-  | "__atomic_always_lock_free" | "__atomic_is_lock_free" =>
+  | "__atomic_always_lock_free" =>
     nargs 2
     let sz ← constInt (hooks ()) args[0]! s!"argument 1 of '{n}'"
-    let p ← elabRValue args[1]!
+    return some (← lockFreeQuery pos n sz (← elabRValue args[1]!))
+  | "__atomic_is_lock_free" =>
+    nargs 2
     let t ← target
-    let st ← get
-    -- The pointer's pointed-to type gives the alignment; a null pointer
-    -- constant means the type's usual alignment.
-    let aligned ← if ← isNullPointerConstant p then pure true else
-      match p.ty.ty with
-      | .pointer pt => pure (match typeLayout st pt.ty with
-          | some l => sz.toNat ≤ l.align
-          | none => false)
-      | _ => fail p.loc "atomic.operand-type" s!"argument 2 of '{n}' must be a pointer"
-    let lf := 0 ≤ sz && t.isLockFree sz.toNat && aligned
-    if lf || n == "__atomic_always_lock_free" then
-      if hasSideEffects p then
-        fail p.loc "unsupported.atomic-order" s!"a pointer argument with side effects to '{n}' is not supported"
-      return some (intConstE (if lf then 1 else 0) .bool pos)
-    let p ← if p.ty.ty.isPointer then pure p else castTo p.loc (.ofType (.pointer (.ofType .void))) p
-    return some (← libatomicCall "__atomic_is_lock_free" #[intConstE sz t.sizeT pos, voidPtr p] pos)
+    let e ← elabRValue args[0]!
+    if !e.ty.ty.isInteger then fail e.loc "atomic.operand-type" s!"argument 1 of '{n}' must be an integer"
+    let e ← castTo e.loc (intType t.sizeT) e
+    let p ← elabRValue args[1]!
+    match (evalIntConst (← get) e).run false with
+    | .ok (sz, _) => return some (← lockFreeQuery pos n sz p)
+    | .error _ =>
+      -- A size known only at run time is passed to the library.
+      if !p.ty.ty.isPointer && !(← isNullPointerConstant p) then
+        fail p.loc "atomic.operand-type" s!"argument 2 of '{n}' must be a pointer"
+      let p ← if p.ty.ty.isPointer then pure p else castTo p.loc (.ofType (.pointer (.ofType .void))) p
+      return some (← libatomicCall "__atomic_is_lock_free" #[e, voidPtr p] pos)
   | "__sync_bool_compare_and_swap" | "__sync_val_compare_and_swap" =>
     syncArgs 3
     needFn

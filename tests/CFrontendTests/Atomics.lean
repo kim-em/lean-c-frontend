@@ -98,6 +98,12 @@ def sharedComposites : String :=
   String.join ((List.range 30).map fun i => s!"struct S{i + 1} \{ struct S{i} a, b; };\n") ++
   "struct S30 s;\n"
 
+/-- A call of the function `f`. -/
+def calls (f : String) (x : Expr) : Bool :=
+  match x.node with
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _)) _ _ _) _ _ => g == f
+  | _ => false
+
 /-- A comma expression whose left operand is a call. -/
 def callFirst (x : Expr) : Bool :=
   match x.node with
@@ -105,7 +111,28 @@ def callFirst (x : Expr) : Bool :=
   | _ => false
 
 def elabTests : List TestCase :=
-  [shape "a store to an object that is not lock-free evaluates its operands unsequenced"
+  [shape "a memory order evaluated at run time is passed to libatomic"
+     "int o(void); int x; int f(void) { return __atomic_load_n(&x, o()); }" "f" isCall
+     (calls "__atomic_load"),
+   shape "a generic load into a buffer of another type copies its bytes"
+     "int value; unsigned char buf[sizeof(int)]; void f(void) { __atomic_load(&value, &buf, 0); }" "f"
+     isCall (calls "__atomic_load"),
+   shape "a generic store from a volatile buffer copies its bytes"
+     "int value; volatile int vb; void f(void) { __atomic_store(&value, &vb, 0); }" "f"
+     isCall (calls "__atomic_store"),
+   shape "__atomic_load_n on a packed member calls libatomic"
+     "struct __attribute__((packed)) P { char c; int i; } s; int f(void) { return __atomic_load_n(&s.i, 5); }"
+     "f" isCall (calls "__atomic_load"),
+   shape "__atomic_load_n on an object that is not lock-free calls libatomic"
+     "unsigned __int128 big; unsigned __int128 f(void) { return __atomic_load_n(&big, 0); }" "f"
+     isCall (calls "__atomic_load"),
+   shape "__atomic_compare_exchange_n on an object that is not lock-free calls libatomic"
+     "unsigned __int128 big; _Bool f(unsigned __int128 *e) { return __atomic_compare_exchange_n(&big, e, 1, 0, 5, 5); }"
+     "f" isCall (calls "__atomic_compare_exchange"),
+   shape "__atomic_is_lock_free with a size known at run time calls libatomic"
+     "_Bool f(unsigned long n, void *p) { return __atomic_is_lock_free(n, p); }" "f"
+     isCall (calls "__atomic_is_lock_free"),
+   shape "a store to an object that is not lock-free evaluates its operands unsequenced"
      "_Atomic unsigned __int128 *dp(void); unsigned __int128 v(void); unsigned __int128 f(void) { return *dp() = v(); }"
      "f" (· matches .comma ..)
      callFirst,

@@ -18,7 +18,7 @@ object pa: struct P, external linkage, tentative definition, align 4
 object pb: struct P, external linkage, tentative definition, align 4
 object pc: struct P, external linkage, tentative definition, align 4
 function loads: int (void), external linkage, external definition
-  atomic operations: load acquire, load relaxed, load consume, load seq_cst, load seq_cst
+  atomic operations: load acquire, load relaxed, load consume, load seq_cst
 function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
 function stores: void (void), external linkage, external definition
   atomic operations: store release, store relaxed, store seq_cst, store seq_cst, store release
@@ -30,7 +30,7 @@ function __atomic_compare_exchange: _Bool (unsigned long, void *, void *, void *
 function rmw: long (void), external linkage, external definition
   atomic operations: fetch-add seq_cst, fetch-sub relaxed, fetch-and acquire, fetch-or release, fetch-xor acq_rel, fetch-nand seq_cst, add seq_cst, sub seq_cst, and seq_cst, or seq_cst, xor seq_cst, nand seq_cst, fetch-ptr-add 1 seq_cst, ptr-sub 1 seq_cst
 function fences: int (int), external linkage, external definition
-  atomic operations: fence seq_cst, signal-fence acquire, fence seq_cst, load seq_cst
+  atomic operations: fence seq_cst, signal-fence acquire, fence seq_cst
 function lockfree: int (void), external linkage, external definition
 function __atomic_is_lock_free: _Bool (unsigned long, void *), external linkage, no definition
 function sync: int (void), external linkage, external definition

@@ -20,7 +20,7 @@ int loads(void) {
   __atomic_load(&i, &r, __ATOMIC_SEQ_CST);
   __atomic_load(&pa, &pb, __ATOMIC_SEQ_CST);
   __atomic_load(&s3a, &s3b, __ATOMIC_SEQ_CST);
-  /* A buffer of another type of the same size. */
+  /* A buffer of another type of the same size: libatomic copies the bytes. */
   float f;
   __atomic_load(&i, &f, __ATOMIC_SEQ_CST);
   return r + (int)f;
@@ -71,7 +71,8 @@ long rmw(void) {
 int fences(int order) {
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
   __atomic_signal_fence(__ATOMIC_ACQUIRE);
-  /* A memory order that is not a constant counts as seq_cst. */
+  /* A memory order that is not a constant counts as seq_cst for a fence,
+     and is passed to libatomic for a load. */
   __atomic_thread_fence(order);
   return __atomic_load_n(&i, order);
 }
