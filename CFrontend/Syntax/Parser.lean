@@ -37,8 +37,8 @@ appears, is taken out of the token stream and kept at the next item
 boundary.
 
 **Syntax only.** The parser keeps syntax that the elaborator rejects, such as
-inline `asm` statements (rejected before milestone 13, with a diagnostic
-naming the enclosing function) and `_Complex` types, so the parse emits
+`asm goto` and `asm` constraints outside the supported subset, and
+`_Complex` types, so the parse emits
 (`--emit=parse`, `--emit=parse-roundtrip`) accept them.
 
 **Bounded nesting.** Every recursion on depth the input controls (nested

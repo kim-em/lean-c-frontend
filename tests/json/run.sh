@@ -88,8 +88,8 @@ edit() {  # edit PYTHON-EXPRESSION-ON-d OUT: apply to sample.json
   python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); $1; json.dump(d, open(sys.argv[2],'w'))" \
     "$WORK/sample.json" "$2"
 }
-edit 'd["version"] = 2' "$WORK/v2.json"; refuse "version 2" json.version "$WORK/v2.json"
-grep -qF "unsupported format version 2; this decoder reads version 1" "$WORK/err" || bad "version 2: unclear message"
+edit 'd["version"] = 3' "$WORK/v3.json"; refuse "version 3" json.version "$WORK/v3.json"
+grep -qF "unsupported format version 3; this decoder reads version 2" "$WORK/err" || bad "version 3: unclear message"
 edit 'd["version"] = 0' "$WORK/v0.json"; refuse "version 0" json.version "$WORK/v0.json"
 edit 'del d["version"]' "$WORK/nov.json"; refuse "no version" json.version "$WORK/nov.json"
 edit 'd["format"] = "something/else"' "$WORK/fmt.json"; refuse "other format" json.format "$WORK/fmt.json"
@@ -99,7 +99,7 @@ edit 'd["types"][0]["kind"] = "complex"' "$WORK/kind.json"; refuse "unknown kind
 edit 'd["types"].insert(0, {"kind": "pointer", "pointee": 0, "quals": {"const": False, "volatile": False, "restrict": False}, "written": None})' \
   "$WORK/fwd.json"; refuse "forward type reference" json.decode "$WORK/fwd.json"
 edit 'd["target"] = "vax-vms"' "$WORK/target.json"; refuse "unknown target" json.target "$WORK/target.json"
-printf '{"format": "cfrontend/ast", "version": 1, ' > "$WORK/trunc.json"; refuse "truncated" json.parse "$WORK/trunc.json"
+printf '{"format": "cfrontend/ast", "version": 2, ' > "$WORK/trunc.json"; refuse "truncated" json.parse "$WORK/trunc.json"
 printf '\xff\xfe' > "$WORK/binary.json"; refuse "binary" json.parse "$WORK/binary.json"
 python3 -c "import sys; sys.stdout.write('[' * 1000000)" > "$WORK/deep.json"; refuse "a million brackets" json.parse "$WORK/deep.json"
 grep -qF "too deeply nested" "$WORK/err" || bad "a million brackets: unclear message"

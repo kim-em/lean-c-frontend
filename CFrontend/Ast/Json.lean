@@ -23,7 +23,7 @@ program instead of writing a document that cannot be read back. The encoding is 
 The main points:
 
 * The document is an object whose first two members are `"format":
-  "cfrontend/ast"` and `"version": 1`. The decoder refuses any other
+  "cfrontend/ast"` and `"version": 2`. The decoder refuses any other
   format or version.
 * Every structure is an object whose keys are its Lean field names, in
   declaration order. A value of an inductive type whose constructors all
@@ -56,7 +56,7 @@ open Std
 /-- The `format` member of an encoded program. -/
 def formatName : String := "cfrontend/ast"
 /-- The version of the encoding this module writes and reads. -/
-def formatVersion : Nat := 1
+def formatVersion : Nat := 2
 
 /-- The largest magnitude written as a JSON number. -/
 def maxSafe : Nat := 2 ^ 53 - 1

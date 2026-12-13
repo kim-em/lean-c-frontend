@@ -204,7 +204,7 @@ def ast : List TestCase :=
    check "the encoding is deterministic" (JsonCodec.encodeString (elabC sample) == text),
    check "the text is compact with a final newline" (text.endsWith "}\n" && !(text.splitOn "\n ").length > 1),
    checkEq "format and version come first" (enc.render.take 50).toString
-     "{\"format\":\"cfrontend/ast\",\"version\":1,\"target\":\"x8",
+     "{\"format\":\"cfrontend/ast\",\"version\":2,\"target\":\"x8",
    check "2^64 - 1 is a string" ((text.splitOn "\"value\":\"18446744073709551615\"").length > 1),
    check "-2^63 is a string" ((text.splitOn "\"value\":\"-9223372036854775808\"").length > 1),
    check "4000000000 is a number" ((text.splitOn "\"value\":4000000000").length > 1),
@@ -223,10 +223,10 @@ def ast : List TestCase :=
      ((JsonCodec.encodeChecked (deepProgram 9990)).toOption.isSome),
    check "brackets in strings do not count" (JsonCodec.textDepth "[\"[[{\\\"\",{}]" == 2),
    check "a different program is not equal" (encodeDecode p != some (elabC "int x;")),
-   errorIs "unknown version refused" (withTop p "version" (.num 2)) "json.version"
-     "unsupported format version 2; this decoder reads version 1",
+   errorIs "unknown version refused" (withTop p "version" (.num 3)) "json.version"
+     "unsupported format version 3; this decoder reads version 2",
    errorIs "version 0 refused" (withTop p "version" (.num 0)) "json.version" "version 0",
-   errorIs "non-integer version refused" (withTop p "version" (.str "1")) "json.version" "must be an integer",
+   errorIs "non-integer version refused" (withTop p "version" (.str "2")) "json.version" "must be an integer",
    errorIs "other format refused" (withTop p "format" (.str "x")) "json.format" "not an encoded AST",
    errorIs "not an object" (.arr #[]) "json.format" "expected an object",
    errorIs "unknown member" (match enc with | .obj fs => .obj (fs.push ("extra", .null)) | j => j)

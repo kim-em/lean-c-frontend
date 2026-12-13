@@ -97,6 +97,25 @@
   `tests/cpp/agree.sh` compares the two preprocessors
   (`docs/PREPROCESSING.md`, *The agreement test*).
 
+- Milestone 13 (apart from the differential tests through the core): GNU
+  `asm` statements. Basic and extended `asm` and file-scope `asm`
+  (`Program.fileAsms`) become `Stmt.asm` nodes, with outputs (`=`/`+`,
+  early clobber), inputs, named operands, clobbers and the `volatile`
+  flag, and constraints parsed into a structured form (`CFrontend/Asm.lean`:
+  register classes `r q a b c d S D x`, `m`, `i`, `n`, matching `0`–`9`,
+  `&`) and checked per target (`Target.asm`: x86-64 has all the classes,
+  AArch64 `r` and `x`; the clobber names of each). Constraints outside the
+  subset, `asm goto` and the other restrictions are diagnosed
+  (`docs/AST.md`, *Inline assembly*). `WellTyped` (`AsmOK`), the checker
+  and its soundness proof cover them; the interpreter reports
+  `unsupported asm` when it executes one; `--emit=c`, `--emit=summary` and
+  JSON (version 2) print them. Tests: `tests/elab` (ok and fail fixtures),
+  `tests/emitc/progs/asm_x86.c` (the full `--emit=c` round trip),
+  `tests/asm/run.sh` (programs that execute their asm, original against
+  round trip, for x86-64 on the host and for AArch64 under qemu from
+  `tests/aarch64/run.sh`, and target-specific diagnostics), and
+  `tests/CFrontendTests/Asm.lean`.
+
 ## Waiting on
 
 - `kim-em/lean-x86-float`: literal conversion with its correctness
@@ -107,8 +126,26 @@
   milestone 1), needed for the milestone-2 integration gate (request:
   kim-em/lean-verified-c-compiler#4). Milestone 2 is otherwise done; it is
   listed as complete once the gate passes.
+- `kim-em/lean-verified-c-compiler`: inline assembly in the core (its
+  milestone 9 slice: operand allocation, template substitution with GCC's
+  operand modifiers, clobbers, file-scope `asm`), needed for milestone 13's
+  differential tests through the core (PLAN.md, Milestones 13). The
+  frontend side is done; what remains is to run `tests/emitc/progs/asm_x86.c`
+  and `tests/asm/x86_64-linux/*.c` through the core and compare with GCC.
+  No request issue has been opened yet.
 
 ## Notes for consumers
+
+- Milestone 13 (inline assembly): a new statement `Stmt.asm info outputs
+  inputs` (`AsmInfo`, `AsmOutput`, `AsmInput`, and `AsmConstraint`,
+  `AsmPlace`, `AsmReg` and `AsmOutputMode` in `CFrontend/Asm.lean`), a new
+  program field `fileAsms`, and a new `Target` field `asm` (`AsmTarget`:
+  register classes and clobber names). **The JSON encoding is now version
+  2** (a new statement kind `asm` and a new top-level member `fileAsms`);
+  decoders of version 1 refuse it. `--emit=summary` lists each function's
+  `asm` statements and the file-scope `asm` text. `--emit=c` prints the
+  `va_list` structure typedef for AArch64 too (`typedef __builtin_va_list
+  __lcf_va_tag;`), which the AArch64 asm round trip needs.
 
 - Milestone 9 (threads and atomics): a new type
   constructor `CType.atomic base size align` (the `_Atomic` qualifier is not
