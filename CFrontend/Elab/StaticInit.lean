@@ -196,13 +196,33 @@ def fltConvert (src dst : Float.Format) (bits : Nat) : Nat :=
 /-- Whether a floating value is finite. -/
 def isFiniteBits (f : Float.Format) (bits : Nat) : Bool := !Float.isInf f bits && !isNaN f bits
 
+/-- `x` rounded to `prec` significant bits, to nearest (ties to even),
+with an unbounded exponent range. -/
+def roundToPrecision (prec : Nat) (x : Float.Exact) : Float.Exact :=
+  if x.num == 0 then x else
+  let n := x.num.natAbs
+  let e := Float.floorLog2 n x.den
+  -- |x| = m · 2^(e + 1 - prec) with `m` of `prec` bits, rounded.
+  let sh : Int := (prec : Int) - 1 - e
+  let m := if sh ≥ 0 then Float.divRoundEven (n * 2 ^ sh.toNat) x.den
+    else Float.divRoundEven n (x.den * 2 ^ (-sh).toNat)
+  let v : Float.Exact := if sh ≥ 0 then ⟨m, 2 ^ sh.toNat⟩ else ⟨m * 2 ^ (-sh).toNat, 1⟩
+  if x.num < 0 then { v with num := -v.num } else v
+
+/-- A part of a folded complex product or quotient: GCC rounds the exact
+value to the format's precision with an unbounded exponent range, and
+then to the format, so a subnormal part is rounded twice (black-box
+tests). -/
+def roundPart (f : Float.Format) (x : Float.Exact) (negZero : Bool) : Nat :=
+  (Float.ofExact f (roundToPrecision f.precision x) negZero).bits
+
 /-- An exact sum `p + q` of two exact values that are the products
 `p` (sign `sp` when zero) and `q` (sign `sq`), rounded once to `f`; the
 sign of an exact zero is IEEE's for round to nearest: negative only when
 both are negative zeros. -/
 def roundSum (f : Float.Format) (p q : Float.Exact) (sp sq : Bool) : Nat :=
   let negZero := p.isZero && q.isZero && sp && sq
-  (Float.ofExact f (p.add q) negZero).bits
+  roundPart f (p.add q) negZero
 
 /-- An exact value with the sign of a zero: its own sign, or `neg` when
 zero. -/
@@ -240,8 +260,8 @@ def cpxMulDiv (f : Float.Format) (div : Bool) (a b c d : Nat) : Option (Nat × N
     let nim := bc.add (neg ad)
     let zre := ac.isZero && bd.isZero && (sa != sc) && (sb != sd)
     let zim := bc.isZero && ad.isZero && (sb != sc) && !(sa != sd)
-    let re := (Float.ofExact f (nre.div den) (signOf nre zre)).bits
-    let im := (Float.ofExact f (nim.div den) (signOf nim zim)).bits
+    let re := roundPart f (nre.div den) (signOf nre zre)
+    let im := roundPart f (nim.div den) (signOf nim zim)
     return (re, im)
 
 /-- The complex value of a constant, real or complex, in format `f`. -/

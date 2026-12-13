@@ -923,7 +923,9 @@ result for finite operands. Complex constant expressions fold as GCC
 folds them: addition, subtraction, negation and the mixed real/complex
 operations part by part, as above; the product and quotient of two complex
 constants (and a real constant divided by a complex one) exactly, each
-part rounded once from its exact value (overflowing to an infinity), with
+part rounded from its exact value to the format's precision with an
+unbounded exponent range and then to the format (so a subnormal part is
+rounded twice, as GCC does; overflowing to an infinity), with
 the sign of a zero part as the formula `(ac - bd) + (ad + bc)i` or
 `((ac + bd) + (bc - ad)i) / (c² + d²)` gives it in IEEE arithmetic on the
 exact products. A complex `*` or `/` with an infinite or NaN operand part,
