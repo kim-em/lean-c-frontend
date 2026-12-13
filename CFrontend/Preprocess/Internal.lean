@@ -227,9 +227,16 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
     mainLoop
   let (_, st) ← (try go catch e =>
       if e.toString == abortMessage then pure () else throw e).run st0
+  let text := st.w.finish
+  -- The final line break counts too.
+  let st := if !st.stopped && text.utf8ByteSize > cfg.limits.maxOutputBytes then
+      { st with stopped := true, errors := st.errors + 1,
+                diags := st.diags.push (Diagnostic.error "cpp.output-limit"
+                  s!"the preprocessed text exceeds {cfg.limits.maxOutputBytes} bytes") }
+    else st
   let ok := st.errors == 0 && !st.stopped
   let tokens := if cfg.collect then st.outToks.map (outToken st) else #[]
-  return ({ text := if ok then st.w.finish else "", diagnostics := st.diags, ok, tokens }, st)
+  return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens }, st)
 where
   outToken (st : St) (t : Tok) : OutToken := Id.run do
     let name (i : Nat) := st.names[i]?.getD ""

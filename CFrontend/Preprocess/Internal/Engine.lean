@@ -127,17 +127,24 @@ def isDefined (name : String) : PPM Bool := return (← get).macros.contains nam
 /-- Whether a macro's context is on the stack. -/
 @[inline] def disabled (st : St) (name : String) : Bool := st.ctxs.any (·.macro_ == name)
 
-/-- Write a token to the output. -/
-def emit (t : Tok) : PPM Unit := do
+/-- Stop when the output has grown beyond its limit. Called after every
+write to the output (tokens, directive lines and line markers), and the
+final line break is checked by `runWith`. -/
+def checkOutput (at_ : Option Tok) : PPM Unit := do
   let st ← get
   if st.w.buf.utf8ByteSize > st.cfg.limits.maxOutputBytes then
     fatal "cpp.output-limit"
-      s!"the preprocessed text exceeds {st.cfg.limits.maxOutputBytes} bytes" (some t)
+      s!"the preprocessed text exceeds {st.cfg.limits.maxOutputBytes} bytes" at_
+
+/-- Write a token to the output. -/
+def emit (t : Tok) : PPM Unit := do
   modify fun st => { st with w := st.w.token st.names t,
                              outToks := if st.cfg.collect then st.outToks.push t else st.outToks }
+  checkOutput (some t)
 
-def emitLine (text : String) (at_ : Tok) : PPM Unit :=
+def emitLine (text : String) (at_ : Tok) : PPM Unit := do
   modify fun st => { st with w := st.w.directiveLine st.names text at_.pfile at_.pline at_.sys }
+  checkOutput (some at_)
 
 /-- Spell tokens back as text: one space where white space was. -/
 def spell (ts : Array Tok) : String := Id.run do
@@ -473,6 +480,7 @@ partial def popFile : PPM Unit := do
     let line := (Int.ofNat g.lp.line + g.delta).toNat
     if f.kind != .preinclude || g.kind != .preinclude then
       modify fun st => { st with w := st.w.leave st.names g.fid line g.sys }
+      checkOutput none
 
 /-- The next token after macro replacement. -/
 partial def nextExpanded : PPM (Option Tok) := do
@@ -1295,6 +1303,7 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM Unit := do
   modify fun st =>
     let f := st.files.back!
     { st with w := st.w.marker st.names f.fid v f.sys }
+  checkOutput (some d)
 
 partial def undefDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
   let some n := rest[0]? | err "cpp.missing-name" "no macro name given in #undef directive" (some d)
@@ -1508,6 +1517,7 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
                          kind }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys }
+  checkOutput none
 
 /-- `#embed` (C23 6.10.4): the bytes of the resource as a comma-separated
 list of integer constants, with the `prefix` and `suffix` tokens, or the

@@ -382,6 +382,11 @@ def limits : List TestCase := [
     ["cpp.expansion-limit"] { limits := { maxExpansionTokens := 20 } },
   diags "output limit" (String.join (List.replicate 1000 "abcdef\n")) ["cpp.output-limit"]
     { limits := { maxOutputBytes := 100 } },
+  -- The limit applies to every write: the last token, and pragma lines.
+  diags "output limit on the last token" (String.mk (List.replicate 300 'a')) ["cpp.output-limit"]
+    { limits := { maxOutputBytes := 100 } },
+  diags "output limit on pragma lines" (String.join (List.replicate 50 "#pragma foo\n"))
+    ["cpp.output-limit"] { limits := { maxOutputBytes := 100 } },
   diags "nested pre-expansion" ("#define f(x) x\n" ++ String.join (List.replicate 5000 "f(") ++ "1" ++
     String.join (List.replicate 5000 ")")) ["cpp.expansion-depth"],
   pp "deep nesting within the limit" ("#define f(x) x\n" ++ String.join (List.replicate 500 "f(") ++ "1" ++
