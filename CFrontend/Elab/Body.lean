@@ -52,13 +52,28 @@ def designatorPos : Designator → SrcPos
 function body, as GCC does: only when its operands and result are finite
 (`docs/AST.md`, *Complex arithmetic*); anything else stays for run time. -/
 def foldComplexIn (s : State) (e : AExpr) : AExpr :=
-  match (evalArith s e).run false with
-  | .ok (.cpx f re im, _) =>
-    let builtin := e.node matches .builtin .complex _
-    if builtin || (isFiniteBits f re && isFiniteBits f im) then
-      .mk (.complexConst re im) e.ty .rvalue e.loc
-    else e
-  | _ => e
+  let ok (re im : Nat) : AExpr := .mk (.complexConst re im) e.ty .rvalue e.loc
+  match e.node, e.ty.ty with
+  | .builtin .complex _, _ =>
+    match (evalArith s e).run false with
+    | .ok (.cpx _ re im, _) => ok re im
+    | _ => e
+  | .arith op _ l r, .complex fk =>
+    match floatFormatOf s.target fk, (evalArith s l).run false, (evalArith s r).run false with
+    | some f, .ok (vl, _), .ok (vr, _) =>
+      let (a, b) := vl.toCpx f
+      let (c, d) := vr.toCpx f
+      if ![a, b, c, d].all (isFiniteBits f) then e else
+      -- In a function body GCC leaves an overflowing result to run time,
+      -- and so does the frontend with a part below the normal range.
+      match cpxMulDiv f (op == .div) a b c d with
+      | some (re, im) =>
+        if isFiniteBits f re && isFiniteBits f im && !cpxMulDivTiny f (op == .div) a b c d then
+          ok re im
+        else e
+      | none => e
+    | _, _, _ => e
+  | _, _ => e
 
 mutual
 

@@ -213,16 +213,16 @@ def roundToPrecision (prec : Nat) (x : Float.Exact) : Float.Exact :=
 value to the format's precision with an unbounded exponent range, and
 then to the format, so a subnormal part is rounded twice (black-box
 tests). -/
-def roundPart (f : Float.Format) (x : Float.Exact) (negZero : Bool) : Nat :=
-  (Float.ofExact f (roundToPrecision f.precision x) negZero).bits
+def roundPart (f : Float.Format) (x : Float.Exact) (negZero : Bool) (twice : Bool := true) : Nat :=
+  (Float.ofExact f (if twice then roundToPrecision f.precision x else x) negZero).bits
 
 /-- An exact sum `p + q` of two exact values that are the products
 `p` (sign `sp` when zero) and `q` (sign `sq`), rounded once to `f`; the
 sign of an exact zero is IEEE's for round to nearest: negative only when
 both are negative zeros. -/
-def roundSum (f : Float.Format) (p q : Float.Exact) (sp sq : Bool) : Nat :=
+def roundSum (f : Float.Format) (p q : Float.Exact) (sp sq : Bool) (twice : Bool := true) : Nat :=
   let negZero := p.isZero && q.isZero && sp && sq
-  roundPart f (p.add q) negZero
+  roundPart f (p.add q) negZero twice
 
 /-- An exact value with the sign of a zero: its own sign, or `neg` when
 zero. -/
@@ -233,7 +233,8 @@ folded exactly as GCC folds them (`docs/AST.md`, *Static and thread
 storage*): each part rounded once, overflowing to an infinity, the sign of a
 zero part as IEEE arithmetic on the exact products gives it. `none` for a
 division by zero. -/
-def cpxMulDiv (f : Float.Format) (div : Bool) (a b c d : Nat) : Option (Nat × Nat) := do
+def cpxMulDiv (f : Float.Format) (div : Bool) (a b c d : Nat) (twice : Bool := true) :
+    Option (Nat × Nat) := do
   let ea ← exactOf f a
   let eb ← exactOf f b
   let ec ← exactOf f c
@@ -249,8 +250,8 @@ def cpxMulDiv (f : Float.Format) (div : Bool) (a b c d : Nat) : Option (Nat × N
   let neg (x : Float.Exact) : Float.Exact := { x with num := -x.num }
   if !div then
     -- `(ac - bd) + (ad + bc)i`
-    let re := roundSum f ac (neg bd) (sa != sc) (!(sb != sd))
-    let im := roundSum f ad bc (sa != sd) (sb != sc)
+    let re := roundSum f ac (neg bd) (sa != sc) (!(sb != sd)) twice
+    let im := roundSum f ad bc (sa != sd) (sb != sc) twice
     return (re, im)
   else
     -- `((ac + bd) + (bc - ad)i) / (c² + d²)`
@@ -260,9 +261,29 @@ def cpxMulDiv (f : Float.Format) (div : Bool) (a b c d : Nat) : Option (Nat × N
     let nim := bc.add (neg ad)
     let zre := ac.isZero && bd.isZero && (sa != sc) && (sb != sd)
     let zim := bc.isZero && ad.isZero && (sb != sc) && !(sa != sd)
-    let re := roundPart f (nre.div den) (signOf nre zre)
-    let im := roundPart f (nim.div den) (signOf nim zim)
+    let re := roundPart f (nre.div den) (signOf nre zre) twice
+    let im := roundPart f (nim.div den) (signOf nim zim) twice
     return (re, im)
+
+/-- Whether a part of the exact product or quotient of two complex
+constants with finite parts is nonzero but below the normal range. The
+interpreter then computes the operation at run time in a function body:
+GCC leaves a part that underflows to zero to run time, and folds some
+subnormal parts in other ways (`docs/AST.md`). -/
+def cpxMulDivTiny (f : Float.Format) (div : Bool) (a b c d : Nat) : Bool := Id.run do
+  let some ea := exactOf f a | return false
+  let some eb := exactOf f b | return false
+  let some ec := exactOf f c | return false
+  let some ed := exactOf f d | return false
+  let neg (x : Float.Exact) : Float.Exact := { x with num := -x.num }
+  let parts : List Float.Exact :=
+    if !div then [(ea.mul ec).add (neg (eb.mul ed)), (ea.mul ed).add (eb.mul ec)]
+    else
+      let den := (ec.mul ec).add (ed.mul ed)
+      if den.isZero then [] else
+      [((ea.mul ec).add (eb.mul ed)).div den, ((eb.mul ec).add (neg (ea.mul ed))).div den]
+  let minNormal : Float.Exact := ⟨1, 2 ^ (f.bias - 1)⟩
+  return parts.any fun x => !x.isZero && ({ x with num := (x.num.natAbs : Int) } : Float.Exact).lt minNormal
 
 /-- The complex value of a constant, real or complex, in format `f`. -/
 def CVal.toCpx (f : Float.Format) : CVal → Nat × Nat

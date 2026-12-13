@@ -635,8 +635,14 @@ _Complex` (`float _Complex` with `f`); with `l`/`L`, or an integer
 imaginary constant (`2i`), it is rejected (`unsupported.complex`). The
 constant folding of complex operations is described under *Static and
 thread storage*; in function bodies, `*` and `/` on two complex constants
-fold only when the operands and the result are finite (as GCC does;
-otherwise the operation stays for run time).
+(and a real constant divided by a complex one) fold only when the
+operands and the result are finite, as GCC does, and no part of the exact
+result is below the normal range; otherwise the operation stays for run
+time. GCC leaves a part that underflows to zero to run time too, but folds
+some subnormal parts, and not always to the correctly rounded value (the
+imaginary part of `(-2.5 + 1e-310i) * (-2.5 + 1e-310i)` comes out one unit
+in the last place from it, with GCC 13 and 15): such a program is a known
+difference between the interpreter and GCC.
 
 **Parts.** `complexPart imag e` is GNU `__real__ e` (`imag` false) or
 `__imag__ e` (`imag` true) of an operand of complex type: the part, of the
