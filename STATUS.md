@@ -157,8 +157,11 @@
   nodes `complexConst re im` and `complexPart imag e`, and the builtin
   `complex`. A real operand of a complex `+ - * /` keeps its real type
   (the mixed operations of Annex G), and a complex compound assignment's
-  result has the complex type whatever its `computeType`. A complex
-  object's static data is two `float32` or `float64` items. See
+  result has the complex type whatever its `computeType`; `WellTyped`
+  requires an operand of complex arithmetic not to be an implicit
+  (`usualArith`) conversion from a real type, and a complex compound
+  assignment's `toC` and `fromC` to be `usualArith` and `assign` (or
+  `toBool`). A complex object's static data is two `float32` or `float64` items. See
   `docs/AST.md` (*Complex types*, *Complex arithmetic*) and
   `docs/INTERP.md` (*Complex multiplication and division*); the JSON
   encoding (still version 1) has the type kind `complex`, the kinds
