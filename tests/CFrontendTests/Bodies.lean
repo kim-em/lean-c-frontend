@@ -226,6 +226,8 @@ def constexprTests : List TestCase :=
      "typeof(nullptr) y = 1 ? nullptr : nullptr;" "c23",
    checked "a nullptr_t object initialised from a constexpr one"
      "constexpr typeof(nullptr) cn = nullptr; typeof(nullptr) y = cn;" "c23",
+   checked "nullptr == nullptr and nullptr != nullptr"
+     "int f(void) { return (nullptr == nullptr) + (nullptr != nullptr); }" "c23",
    checked "a nullptr_t object initialised by a cast of 0"
      "typeof(nullptr) y = (typeof(nullptr))0;" "c23"]
 

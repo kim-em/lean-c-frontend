@@ -517,6 +517,16 @@ def floatCastTests : List TestCase :=
    reject "(unsigned)-2.5 is undefined"
      (gPtr (addrAIdx (castD dm25 uintT)) #[.addr "a" 0])]
 
+/-- `int f(void) { return nullptr op nullptr; }`, compared with tag `pointer`. -/
+def cmpNull (op : CmpOp) : Program :=
+  let n := ic 0 (ty .nullptr)
+  prog #[fn "f" (.mk intT [] false true) #[] #[]
+    (some (.block #[] #[.ret (some (e (.cmp op .pointer n n) intT))]))]
+
+def nullptrCmpTests : List TestCase :=
+  [pass "nullptr == nullptr" (cmpNull .eq), pass "nullptr != nullptr" (cmpNull .ne),
+   reject "nullptr < nullptr" (cmpNull .lt)]
+
 def realCodeTests : List TestCase :=
   [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
    reject "(void *)1 is not a null pointer constant"
@@ -553,7 +563,8 @@ def suites : List (String × List TestCase) :=
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
-   ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests), ("checker: scale", scaleTests),
+   ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests),
+   ("checker: nullptr comparisons", nullptrCmpTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]
 
 end CFrontendTests.CheckTests

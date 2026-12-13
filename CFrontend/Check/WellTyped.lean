@@ -898,12 +898,13 @@ def cmpKindOf : ArithKind → CmpKind
 rvalues of the same type; either a promoted arithmetic type whose arithmetic
 the tag names (after the usual arithmetic conversions), or, with tag
 `pointer`, a pointer type (not to a function, for the relational operators,
-6.5.8p2). The result is an `int` rvalue. -/
+6.5.8p2), or for `==` and `!=` C23 `nullptr_t` (6.5.9p2). The result is an
+`int` rvalue. -/
 def CmpOK (op : CmpOp) (k : CmpKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int .int ∧
     l.ty.ty.erase = r.ty.ty.erase ∧
     (if k = .pointer then
-      isPointerTy l.ty.ty ∧
+      (isPointerTy l.ty.ty ∨ l.ty.ty = .nullptr) ∧
         (op.isRelational → match l.ty.ty with
           | .pointer q => isFunctionTy q.ty = false
           | _ => False)
