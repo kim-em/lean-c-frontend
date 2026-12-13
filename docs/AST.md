@@ -742,7 +742,11 @@ An object or local whose alignment is larger than its type's gets
   pointer of the AST on x86-64 (where `va_list` is an array, a pointer to
   its structure is what an array operand decays to), and `*ap` on targets
   whose `va_list` is not an array.
-- A GNU statement expression is `({ ...; value; })`. One without a value
+- A GNU statement expression is `({ ...; value; })`, and
+  `__extension__ ({ ... })` outside the GNU dialects (which also covers the
+  case ranges inside it). Likewise a local or member of a type that needs
+  it (an array of zero elements, or of structures with a flexible array
+  member) is declared after `__extension__`. One without a value
   ends with an empty statement `;`, so that its type stays `void` whatever
   its last printed statement is.
 - A block-scope compound literal is the local object it names, declared at

@@ -394,10 +394,27 @@ def arithOpStr : ArithOp → String
 def cmpOpStr : CmpOp → String
   | .lt => "<" | .gt => ">" | .le => "<=" | .ge => ">=" | .eq => "==" | .ne => "!="
 
+/-- Whether an object type uses a GNU extension that a strict dialect
+accepts only after `__extension__`: an array of zero elements, or an array
+of structures with a flexible array member. -/
+partial def needsExtension (c : Ctx) : CType → Bool
+  | .array e n =>
+    n == .fixed 0 ||
+    (match e.ty with
+     | .composite id => (c.p.composites[id]?.map (·.hasFlexibleArray)).getD false
+     | _ => false) ||
+    needsExtension c e.ty
+  | _ => false
+
+/-- `__extension__ ` for a declaration of an object of type `t` that needs
+it outside the GNU dialects. -/
+def extFor (c : Ctx) (t : CType) : String :=
+  if !c.dialect.gnu && needsExtension c t then "__extension__ " else ""
+
 def localDecl (c : Ctx) (v : LocalVar) : String :=
   let n := c.locals.getD v.name (mangle v.name)
   let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
-  tyDecl c v.type n ++ al ++ ";"
+  extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ ";"
 
 /-! ## Static initialisers -/
 
@@ -616,7 +633,7 @@ def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) 
 def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
   let n := c.locals.getD v.name (mangle v.name)
   let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
-  tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
+  extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
 
 /-- The precedence class of a binary operator node (left-associative in C):
 a left operand of the same class needs no parentheses, so that a long
@@ -719,7 +736,10 @@ partial def pe (e : Expr) : M (String × Bool) := do
     | none =>
       -- A trailing null statement keeps the value `void`.
       if !(body.back? matches some .null) then lines := lines.push ";"
-    return ("({ " ++ " ".intercalate (lines.toList.map CFrontend.Str.trim) ++ " })", false)
+    let se := "({ " ++ " ".intercalate (lines.toList.map CFrontend.Str.trim) ++ " })"
+    -- Outside the GNU dialects, a statement expression (and the GNU
+    -- extensions inside it, such as case ranges) needs `__extension__`.
+    if c.dialect.gnu then return (se, false) else wrap ("__extension__ " ++ se)
 
 /-- An expression with its outermost parentheses removed. -/
 partial def top (e : Expr) : M String := do
@@ -1025,18 +1045,6 @@ def outputPrelude (text : String) : Array String := Id.run do
     if found.contains w then out := out.push s!"#define {w} __lcf_kw_{w}"
   return out
 
-/-- Whether an object type uses a GNU extension that a strict dialect
-accepts only after `__extension__`: an array of zero elements, or an array
-of structures with a flexible array member. -/
-partial def needsExtension (c : Ctx) : CType → Bool
-  | .array e n =>
-    n == .fixed 0 ||
-    (match e.ty with
-     | .composite id => (c.p.composites[id]?.map (·.hasFlexibleArray)).getD false
-     | _ => false) ||
-    needsExtension c e.ty
-  | _ => false
-
 /-- The forward declaration and the definition (if any) of an object. -/
 def globalLines (g : GlobalVar) : M (String × Option String) := do
   let c ← read
@@ -1217,7 +1225,7 @@ partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String 
     match m.bitField, m.name with
     | some bf, n =>
       out := out.push (ind2 ++ tyDecl c m.type (n.getD "") ++ s!" : {bf.width}" ++ al ++ ";")
-    | none, some n => out := out.push (ind2 ++ tyDecl c m.type n ++ al ++ ";")
+    | none, some n => out := out.push (ind2 ++ extFor c m.type.ty ++ tyDecl c m.type n ++ al ++ ";")
     | none, none =>
       match m.type.ty with
       | .composite sub =>
