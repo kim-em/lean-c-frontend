@@ -67,7 +67,8 @@
   atomic object is one of these nodes, never a `conv lvalue` or `assign`;
   objects that are not lock-free are accessed through calls of the generic
   `libatomic` functions, which appear in `functions`. `__STDC_NO_ATOMICS__`
-  and `__STDC_NO_THREADS__` are no longer defined. `--emit=summary` lists
+  and `__STDC_NO_THREADS__` are no longer defined, and
+  `__has_extension(c_atomic)` is 1. `--emit=summary` lists
   each function's atomic operations and marks thread-local objects;
   `--emit=data` gives thread-local objects the kinds `tls-data` and
   `tls-zero`. See `docs/AST.md` (*Atomic types*, *Atomic operations*).

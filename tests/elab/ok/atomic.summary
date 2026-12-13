@@ -23,7 +23,7 @@ object aptr: _Atomic(int *), external linkage, tentative definition, align 8
 object auc: volatile _Atomic(unsigned char), external linkage, tentative definition, align 1
 object ab: _Atomic(_Bool), external linkage, tentative definition, align 1
 object ad: _Atomic(double), external linkage, tentative definition, align 8
-object at: atomic_int_t [4], external linkage, tentative definition, align 4
+object at: atomic_int_t [4], external linkage, tentative definition, align 16
 object s3: _Atomic(struct S3), external linkage, tentative definition, align 1
 object ap: _Atomic(struct P), external linkage, definition, align 8
   data: int4 1 int4 2
