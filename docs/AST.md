@@ -502,10 +502,16 @@ resolved to constants or to the selected expression. String literals are
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
 
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
-pointer to the `va_list` structure: the decayed `__builtin_va_list` array,
-or a parameter of the adjusted pointer type, on x86-64; the address of the
-`va_list` object (`addrOf`), or a pointer to one, on AArch64, where
-`va_list` is not an array. `__builtin_expect(e, c)` is
+pointer to the `va_list` structure. The source operand has the target's
+`va_list` type, as GCC requires (so `va_arg(*p, int)`, not `va_arg(p,
+int)`, for `va_list *p`), and is elaborated once. On x86-64 it is the
+decayed `__builtin_va_list` array, or a parameter of the adjusted pointer
+type. On AArch64, where `va_list` is a structure, it is the address
+(`addrOf`) of the `va_list` lvalue; a `va_list` rvalue (`va_copy(d,
+get())`, `va_arg(get(), int)`) is first stored in a fresh automatic object
+`__va_list.N` (a `compoundLit` with one `store`), whose address is taken.
+The operands that `va_start`, `va_end` and `va_copy` (its destination)
+modify must be lvalues (`expr.va-list-rvalue`), as in GCC. `__builtin_expect(e, c)` is
 `e` converted to `long`. `__builtin_huge_val`, `__builtin_inf` (and their
 `f` variants) are the constant positive infinity, and `__builtin_nan("")`
 and `__builtin_nanf("")` the default quiet NaN, as glibc's `<math.h>` uses

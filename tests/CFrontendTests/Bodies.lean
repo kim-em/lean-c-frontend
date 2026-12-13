@@ -14,8 +14,9 @@ namespace CFrontendTests.BodyTests
 open CFrontend CFrontend.Ast
 
 /-- Parse and elaborate `src` in dialect `std` (gnu17 by default). -/
-def elabC (src : String) (std : String := "gnu17") : Program × Array Diagnostic :=
-  let opts : Options := { dialect := (Dialect.parse? std).getD Dialect.default }
+def elabC (src : String) (std : String := "gnu17") (tg : Target := Target.x86_64_linux) :
+    Program × Array Diagnostic :=
+  let opts : Options := { dialect := (Dialect.parse? std).getD Dialect.default, target := tg }
   let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
   let (p, ds2) := Elab.elaborate opts sys tu
   (p, ds ++ ds2)
@@ -176,6 +177,44 @@ def miscTests : List TestCase :=
    checkEq "va_start before C23 names the last parameter" (warningIds d17) ["expr.va-start-last"],
    checkEq "GNU conditional with a pointer and a void operand" (errorIds dc) []]
 
+/-- `va_list` operands, on each target: the source operand has the
+target's `va_list` type and is elaborated once; on AArch64, where it is a
+structure, each operand node is the address of an lvalue, an rvalue being
+held in a fresh automatic object. -/
+def vaListTests : List TestCase :=
+  let a64 := Target.aarch64_linux
+  -- A function cannot return the x86-64 `va_list`, an array.
+  let pre (tg : Target) := "typedef __builtin_va_list va_list; " ++
+    if tg.name == "aarch64-linux" then "va_list get(void); " else ""
+  let ok (tg : Target) (src : String) := errorIds (elabC (pre tg ++ src) "gnu17" tg).2
+  let ptrArg := "int f(va_list *p) { return __builtin_va_arg(p, int); }"
+  let derefArg := "int f(va_list *p) { return __builtin_va_arg(*p, int); }"
+  let (pc, dc) := elabC (pre a64 ++ "void f(va_list ap) { __builtin_va_copy(ap, get()); }") "gnu17" a64
+  -- Every va_list operand (of va_copy here) is the address of an lvalue.
+  let operands := (nodesOf pc "f").filterMap fun e => match e.node with
+    | .builtin .vaCopy args => some args
+    | _ => none
+  let addrOfLvalue (x : Expr) := match x.node with
+    | .addrOf y => y.cat == .lvalue
+    | _ => false
+  let once := "int f(va_list ap) { return __builtin_va_arg(({ static int s; ap; }), int); }"
+  let statics (tg : Target) := ((elabC (pre tg ++ once) "gnu17" tg).1.globals.filter
+    fun g => g.name.startsWith "s").size
+  [checkEq "aarch64: va_arg of a va_list * is rejected" (ok a64 ptrArg) ["expr.va-list"],
+   checkEq "aarch64: va_arg of *p" (ok a64 derefArg) [],
+   checkEq "x86-64: va_arg of a va_list * is rejected" (ok .x86_64_linux ptrArg) ["expr.va-list"],
+   checkEq "x86-64: va_arg of *p" (ok .x86_64_linux derefArg) [],
+   checkEq "aarch64: va_copy from a call: no errors" (errorIds dc) [],
+   checkEq "aarch64: va_copy operands are addresses of lvalues"
+     (operands.map (·.all addrOfLvalue)) #[true],
+   checkEq "aarch64: va_arg of a call" (ok a64 "int f(void) { return __builtin_va_arg(get(), int); }") [],
+   checkEq "aarch64: va_end of a call is rejected"
+     (ok a64 "void f(void) { __builtin_va_end(get()); }") ["expr.va-list-rvalue"],
+   checkEq "aarch64: va_copy to a call is rejected"
+     (ok a64 "void f(va_list ap) { __builtin_va_copy(get(), ap); }") ["expr.va-list-rvalue"],
+   checkEq "aarch64: a va_list operand is elaborated once" (statics a64) 1,
+   checkEq "x86-64: a va_list operand is elaborated once" (statics .x86_64_linux) 1]
+
 /-- Sparse array initialisers: the resolved tree and the steps follow the
 supplied elements, and the typed form has a resource limit. -/
 def sparseTests : List TestCase :=
@@ -203,6 +242,7 @@ def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
-   ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests)]
+   ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
+   ("va_list operands", vaListTests)]
 
 end CFrontendTests.BodyTests
