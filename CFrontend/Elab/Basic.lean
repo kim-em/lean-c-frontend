@@ -175,11 +175,12 @@ def dialect : ElabM Dialect := return (← get).dialect
 def isC23 : ElabM Bool := return (← get).dialect.std == .c23
 def isGnu : ElabM Bool := return (← get).dialect.gnu
 
-/-- Whether `p` lies in the region from `a` to `b` of one file. -/
+/-- Whether the token at `p` lies in the region of tokens from `a` to `b`,
+by their offsets in the text the lexer read, so by token occurrence: a
+`#line` that maps a later token to the presumed position of an earlier one
+does not put it in the earlier one's region. -/
 def _root_.CFrontend.SrcPos.within (p a b : SrcPos) : Bool :=
-  p.file == a.file && p.file == b.file &&
-    (a.line < p.line || (a.line == p.line && a.col ≤ p.col)) &&
-    (p.line < b.line || (p.line == b.line && p.col ≤ b.col))
+  a.offset ≤ p.offset && p.offset ≤ b.offset
 
 /-- Whether a GNU extension that ISO C makes a constraint violation (a GCC
 pedantic error) is accepted at `pos`: in a GNU dialect, under

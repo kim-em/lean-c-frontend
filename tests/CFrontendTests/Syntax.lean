@@ -123,13 +123,13 @@ def lexerTests : List TestCase :=
    checkEq "stray" (errId "`") (some "lex.stray-character"),
    checkEq "line marker positions"
      (((lex Dialect.default "t.c" "# 7 \"f.h\" 1 3\n  x\n").1[0]?).map fun t => (t.pos, t.sysHeader))
-     (some (⟨"f.h", 7, 3⟩, true)),
+     (some (⟨"f.h", 7, 3, 16⟩, true)),
    checkEq "line 0 clamped"
      (((lex Dialect.default "t.c" "# 0 \"f.h\"\nx").1[0]?).map (·.pos.line)) (some 1),
    checkEq "line marker without a number"
      (errId "#line \"f.c\"\nx") (some "lex.bad-line-marker"),
    checkEq "malformed line marker keeps the location"
-     (((lex Dialect.default "t.c" "#line \"f.c\"\nx").1[0]?).map (·.pos)) (some ⟨"t.c", 2, 1⟩),
+     (((lex Dialect.default "t.c" "#line \"f.c\"\nx").1[0]?).map (·.pos)) (some ⟨"t.c", 2, 1, 12⟩),
    checkEq "line marker with a bad number"
      (errId "# 5x \"f.c\"\nx") (some "lex.bad-line-marker"),
    checkEq "escaped file name"
