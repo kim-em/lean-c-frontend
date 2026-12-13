@@ -14,25 +14,32 @@ value, its presumed file and line, and its system-header flag. White space
 is not compared. The lexer's diagnostics (identifier, file and line) are
 compared too.
 
-For the comparison, the built-in preprocessor answers the `__has_attribute`
-and `__has_c_attribute` queries as the host compiler does (asking it),
-since the external preprocessor's answers describe the host compiler; with
-`--frontend-queries` it answers them from this frontend, as in normal use.
+By default both preprocessors run as in normal use: the built-in
+preprocessor answers `__has_attribute` and `__has_c_attribute` for this
+frontend, the external one for the host compiler (docs/PREPROCESSING.md,
+*`__has_*` queries*). With `--host-queries` the built-in preprocessor
+answers those two by asking the host compiler, so that the two
+preprocessors' handling of the same answers is compared even where code
+tests an attribute that the host has and the frontend does not honour.
 (`__has_builtin`, `__has_feature` and `__has_extension` describe this
 frontend with both preprocessors, so they are never asked of the host.)
 
 It also checks the token-level interface: the tokens of
-`InternalCpp.preprocessTokens` must be the lexed tokens of the text, at the
-same presumed file and line.
+`InternalCpp.preprocessTokens` must be the lexed tokens of the text: the
+same number, each spelled as the text has it at the lexed token's offset,
+of the same kind, at the same presumed file and line, with the same
+system-header flag.
 
 `--mutate=N` (a self-test of the comparison) changes the built-in
-preprocessor's lexed tokens before comparing (1: delete a token, 2: move a
-token to the next line, 3: change a token's file, 4: swap two different
-adjacent tokens, 5: change a token's value); the comparison must then
-fail.
+preprocessor's output before comparing (1: delete a lexed token, 2: move a
+lexed token to the next line, 3: change a lexed token's file, 4: swap two
+different adjacent lexed tokens, 5: change a lexed token's value, 6: change
+the spelling of a token of the token-level interface, 7: change the
+system-header flag of one); the comparison must then fail.
 
 Output: one line per file (`ok FILE: N tokens` or `MISMATCH FILE: ...`),
-then a total. The exit status is 1 if any file disagrees.
+then a total. The exit status is 1 if any file disagrees, and 2 for a
+usage error, a failed probe or an empty list of files.
 -/
 
 open CFrontend
@@ -80,6 +87,17 @@ def showTok (t : Syntax.Token) : String :=
 def same (a b : Syntax.Token) : Bool :=
   a.kind == b.kind && a.pos.file == b.pos.file && a.pos.line == b.pos.line &&
     a.sysHeader == b.sysHeader
+
+/-- Whether a preprocessing token kind fits a lexed token's kind. -/
+def sameKind (a : InternalCpp.TK) (k : Syntax.TokKind) : Bool :=
+  match a, k with
+  | .ident, .ident _ | .ident, .kw _ => true
+  | .number, .int _ | .number, .float _ => true
+  | .char, .char _ => true
+  | .string, .str _ => true
+  | .punct, .punct _ => true
+  | .other, _ => true
+  | _, _ => false
 
 /-- A mutation of the internal tokens, for the self-test. -/
 def mutate (n : Nat) (ts : Array Syntax.Token) : Array Syntax.Token :=
@@ -133,7 +151,13 @@ def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : Stri
         answers.modify (·.insert q r)
         return r
     else .frontend
-  let int ← InternalCpp.preprocessTokens env opts file queries
+  let int0 ← InternalCpp.preprocessTokens env opts file queries
+  let int := if int0.tokens.size < 2 then int0 else
+    let k := int0.tokens.size / 2
+    match mutation with
+    | 6 => { int0 with tokens := int0.tokens.modify k fun t => { t with text := t.text ++ "x" } }
+    | 7 => { int0 with tokens := int0.tokens.modify k fun t => { t with sysHeader := !t.sysHeader } }
+    | _ => int0
   let name := if file == "-" then "<stdin>" else file
   let extErrors := ext.diagnostics.filter (·.severity == .error)
   let intErrors := int.diagnostics.filter (·.severity == .error)
@@ -152,7 +176,7 @@ def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : Stri
   let i0 := lexText opts.dialect name int.text
   let i := { i0 with toks := mutate mutation i0.toks }
   -- The token-level interface against the lexed text.
-  if mutation == 0 && i.diags.isEmpty then
+  if (mutation == 0 || mutation ≥ 6) && i.diags.isEmpty then
     let lexed := i.toks.filter fun t => match t.kind with
       | .pragma _ => false
       | _ => true
@@ -170,6 +194,20 @@ def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : Stri
       if a.file != l.pos.file || (a.line != l.pos.line && !kept) then
         return .error s!"token interface: token {k} '{a.text}' is at {a.file}:{a.line}, \
           but lexes at {l.pos.file}:{l.pos.line}"
+      -- Its value: the text has its spelling at the lexed token's offset,
+      -- not running into the next token, and the kinds agree.
+      let off := l.pos.offset
+      let stop := off + a.text.utf8ByteSize
+      let spelled := String.Pos.Raw.extract int.text ⟨off⟩ ⟨stop⟩ == a.text
+      let bounded := match lexed[k+1]? with
+        | some n => n.pos.offset ≥ stop
+        | none => true
+      if !spelled || !bounded || !sameKind a.kind l.kind then
+        return .error s!"token interface: token {k} is '{a.text}' ({repr a.kind}), but the text \
+          has {showTok l}"
+      if a.sysHeader != l.sysHeader then
+        return .error s!"token interface: token {k} '{a.text}' has system-header flag \
+          {a.sysHeader}, but lexes with {l.sysHeader}"
   let n := min e.toks.size i.toks.size
   for k in [0:n] do
     if !same e.toks[k]! i.toks[k]! then
@@ -198,17 +236,21 @@ def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : Stri
 
 def main (args : List String) : IO UInt32 := do
   let mut rest : List String := []
-  let mut hostQueries := true
+  let mut hostQueries := false
   let mut mutation := 0
   let mut elaborate := false
   for a in args do
-    if a == "--frontend-queries" then hostQueries := false
+    if a == "--host-queries" then hostQueries := true
     else if a.startsWith "--mutate=" then mutation := (Str.drop a 9).toNat!
     else if a == "--elaborate" then elaborate := true
     else rest := rest ++ [a]
   let cfg ← match Cli.parseArgs rest with
     | .ok c => pure c
     | .error e => IO.eprintln e; return 2
+  -- A run that compares nothing must not pass.
+  if cfg.files.isEmpty then
+    IO.eprintln "cpp-agree: no translation units given"
+    return 2
   let env ← match ← ExternalCpp.probeChecked cfg.opts with
     | .ok c => pure c
     | .error d => IO.eprintln d.message; return 2

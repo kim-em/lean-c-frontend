@@ -94,20 +94,21 @@ expect undef-predefined 0 "" - -- -U__GNUC__ nognuc.c
 expect pre-include 0 "" - -- -include pre.h pre.c
 expect include-dir 0 "" - -- -Iinc useinc.c
 expect include-dir-separate 0 "" - -- -I inc useinc.c
-expect include-missing 1 "[cpp.error]" - -- missing.c
+expect include-missing 1 "[cpp.error]" - -- --cpp=external missing.c
 expect warning 0 "warn.c:3:4: warning:" - -- warn.c
 expect warning-suppressed 0 "" - -- -w warn.c
 # -w suppresses a warning together with its notes (GCC follows the
-# redefinition warning with a note), but keeps the notes of an error.
-expect redefinition-warning 0 "[cpp.warning]" - -- -DFOO=1 -DFOO=2 empty.c
-expect redefinition-suppressed 0 "" - -- -w -DFOO=1 -DFOO=2 empty.c
+# redefinition warning with a note), but keeps the notes of an error: the
+# host's diagnostics, so with --cpp=external.
+expect redefinition-warning 0 "[cpp.warning]" - -- --cpp=external -DFOO=1 -DFOO=2 empty.c
+expect redefinition-suppressed 0 "" - -- --cpp=external -w -DFOO=1 -DFOO=2 empty.c
 printf '#define F(a, b) a\nF(1)\n' > argc.c
-expect error-note 1 "[cpp.note]" - -- argc.c
-expect error-note-kept 1 "[cpp.note]" - -- -w argc.c
+expect error-note 1 "[cpp.note]" - -- --cpp=external argc.c
+expect error-note-kept 1 "[cpp.note]" - -- --cpp=external -w argc.c
 grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL error-note-kept: no error"; }
 expect bad-max-size 1 "invalid size" - -- --max-preprocessed-size=lots empty.c
-expect max-size 1 "[cpp.output-limit]" - -- --max-preprocessed-size=10 empty.c
-expect max-size-ok 0 "" - -- --max-preprocessed-size=100000 empty.c
+expect max-size 1 "[cpp.output-limit]" - -- --cpp=external --max-preprocessed-size=10 empty.c
+expect max-size-ok 0 "" - -- --cpp=external --max-preprocessed-size=100000 empty.c
 expect max-size-internal 1 "[cpp.output-limit]" - -- --cpp=internal --max-preprocessed-size=10 decl.c
 expect max-size-internal-ok 0 "" - -- --cpp=internal --max-preprocessed-size=100000 decl.c
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
@@ -116,7 +117,8 @@ expect std-c11 0 "" - -- -std=c11 c11.c
 expect target-macros 0 "" - -- target.c
 expect strict-macros 0 "" - -- -std=c17 strict.c
 expect cpp-internal 0 "" - -- --cpp=internal empty.c
-expect cpp-internal-error 1 "needfoo.c:2:2: error: #error FOO is not defined [cpp.error]" - -- --cpp=internal needfoo.c
+expect cpp-internal-error 1 "[cpp.error]" - -- --cpp=internal needfoo.c
+grep -q '^needfoo.c:2:2: error: .*\[cpp.error\]$' err.txt || { fail=1; echo "FAIL cpp-internal-error-location"; cat err.txt; }
 expect cpp-internal-define 0 "" - -- --cpp=internal -DFOO needfoo.c
 # With the built-in preprocessor, diagnostics after parsing and elaboration
 # have exact columns (y is in column 26 of the source, not of the expanded
@@ -197,14 +199,19 @@ printf 'int x; typeof_unqual(x) y;\n' > c23kw2.c
 expect c23-keyword-note-back 1 "note: 'typeof_unqual' is a keyword in C23" - -- -std=gnu17 --emit=parse c23kw2.c
 expect c23-keyword-accepted 0 "" "_Bool b = 1;" -- -std=c23 --emit=parse c23kw.c
 
+# The tests from here to the end that pass --cpp=external deliberately
+# exercise the external preprocessor: how the host is run (its driver, its
+# environment, the limits on its output) and how its diagnostics are parsed.
+# The others run with the default, the built-in preprocessor.
+
 # Diagnostic parsing: only header lines are diagnostics.
 printf '#warning Note: error: example\n' > notee.c
-expect warning-words 0 "notee.c:1:2: warning:" - -- notee.c
+expect warning-words 0 "notee.c:1:2: warning:" - -- --cpp=external notee.c
 grep -qF "[cpp.error]" err.txt && { fail=1; echo "FAIL warning-words: an error was reported"; }
 [ "$(grep -c '\[cpp\.' err.txt)" = 1 ] || { fail=1; echo "FAIL warning-words: not exactly one diagnostic"; cat err.txt; }
 printf '\n#error colon\n' > 'we: ird.c'
-expect colon-in-name 1 "we: ird.c:2:2: error:" - -- 'we: ird.c'
-expect colon-in-name-json 1 '"file":"we: ird.c","line":2,"col":2' - -- --diagnostics=json 'we: ird.c'
+expect colon-in-name 1 "we: ird.c:2:2: error:" - -- --cpp=external 'we: ird.c'
+expect colon-in-name-json 1 '"file":"we: ird.c","line":2,"col":2' - -- --cpp=external --diagnostics=json 'we: ird.c'
 
 # Standard input.
 printf '#error x\n' | "$BIN" - > out.txt 2> err.txt; got=$?
@@ -219,11 +226,11 @@ if [ $got = 0 ] && [ ! -s err.txt ] && grep -qF "translation unit <stdin>: 0" ou
 # names the empty file, so a misread input would succeed.
 printf '#error at-file\n' > '@at.c'
 printf 'empty.c\n' > at.c
-expect at-file 1 "@at.c:1:2: error:" - -- '@at.c'
+expect at-file 1 "@at.c:1:2: error:" - -- --cpp=external '@at.c'
 mkdir '@inc' && printf '#define FROM_INC 1\n' > '@inc/h.h'
-expect at-include-dir 0 "" - -- -I '@inc' useinc.c
-expect empty-include-dir 0 "" - -- -I '' empty.c
-expect empty-include-dir-file 1 "[cpp.error]" - -- -I '' needfoo.c
+expect at-include-dir 0 "" - -- --cpp=external -I '@inc' useinc.c
+expect empty-include-dir 0 "" - -- --cpp=external -I '' empty.c
+expect empty-include-dir-file 1 "[cpp.error]" - -- --cpp=external -I '' needfoo.c
 
 # The host ABI is checked, not just the triple.
 expect abi-x32 1 "does not use the x86_64-linux ABI" - -- --cc=./x32cc empty.c
@@ -235,14 +242,14 @@ expect abi-unsigned-char 1 "__CHAR_UNSIGNED__" - -- --cc=./ucc empty.c
 printf '#!/bin/sh\nenv >> "%s/cc-env.txt"\necho ---- >> "%s/cc-env.txt"\nexec cc "$@"\n' "$WORK" "$WORK" > envcc
 chmod +x envcc
 LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de CPATH=/x C_INCLUDE_PATH=/y \
-  CPLUS_INCLUDE_PATH=/z OBJC_INCLUDE_PATH=/w "$BIN" --cc=./envcc needfoo.c > /dev/null 2>&1
+  CPLUS_INCLUDE_PATH=/z OBJC_INCLUDE_PATH=/w "$BIN" --cpp=external --cc=./envcc needfoo.c > /dev/null 2>&1
 runs=$(grep -c -- '^----$' cc-env.txt)
 if [ "$runs" -ge 5 ] && [ "$(grep -c '^LC_ALL=C$' cc-env.txt)" = "$runs" ] \
     && ! grep -qE '^(LANG|LANGUAGE|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|OBJC_INCLUDE_PATH)=' cc-env.txt; then
   pass=$((pass+1)); else fail=1; echo "FAIL host environment ($runs runs)"; grep -E '^(LC_|LANG|CPATH|C_INC|CPLUS|OBJC)' cc-env.txt; fi
 # Under a German locale the host's messages are still parsed.
 if locale -a 2>/dev/null | grep -qiE '^de_DE\.utf-?8$'; then
-  LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de "$BIN" needfoo.c > out.txt 2> err.txt; got=$?
+  LC_ALL=de_DE.UTF-8 LANG=de_DE.UTF-8 LANGUAGE=de "$BIN" --cpp=external needfoo.c > out.txt 2> err.txt; got=$?
   if [ $got = 1 ] && grep -qF "needfoo.c:2:2: error: #error FOO is not defined [cpp.error]" err.txt; then
     pass=$((pass+1)); else fail=1; echo "FAIL german-locale (exit $got)"; cat err.txt; fi
 else
@@ -280,12 +287,12 @@ for c in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 cl
 done
 if [ -n "$CLANG" ]; then
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
-    expect "clang-empty-$std" 0 "" "0 external declarations" -- --cc="$CLANG" -std=$std empty.c
+    expect "clang-empty-$std" 0 "" "0 external declarations" -- --cpp=external --cc="$CLANG" -std=$std empty.c
   done
-  expect clang-c23 0 "" - -- --cc="$CLANG" -std=c23 c23.c
-  expect clang-target 0 "" - -- --cc="$CLANG" target.c
-  expect clang-error 1 "needfoo.c:2:2: error:" - -- --cc="$CLANG" needfoo.c
-  expect clang-warning 0 "notee.c:1:2: warning:" - -- --cc="$CLANG" notee.c
+  expect clang-c23 0 "" - -- --cpp=external --cc="$CLANG" -std=c23 c23.c
+  expect clang-target 0 "" - -- --cpp=external --cc="$CLANG" target.c
+  expect clang-error 1 "needfoo.c:2:2: error:" - -- --cpp=external --cc="$CLANG" needfoo.c
+  expect clang-warning 0 "notee.c:1:2: warning:" - -- --cpp=external --cc="$CLANG" notee.c
   expect clang-env 0 "" "family: clang" -- --cc="$CLANG" --print-cpp-env
 else
   echo "skipped clang checks: no clang installed"
@@ -295,44 +302,44 @@ fi
 # operand that is a regular file as `cc1: warning: NAME: not a directory`
 # and succeeds, whatever NAME looks like.
 : > 'not-a-dir:3: error: huh'
-expect driver-warning 0 "[cpp.warning]" - -- -I 'not-a-dir:3: error: huh' empty.c
+expect driver-warning 0 "[cpp.warning]" - -- --cpp=external -I 'not-a-dir:3: error: huh' empty.c
 grep -qF "[cpp.error]" err.txt && { fail=1; echo "FAIL driver-warning: reported as an error"; }
 
 # A diagnostic with an empty message (Clang's bare #error) and a file name
 # that starts with a space both keep their location.
 printf '#error\n' > bare.c
-expect bare-error 1 "bare.c:1:2: error:" - -- bare.c
+expect bare-error 1 "bare.c:1:2: error:" - -- --cpp=external bare.c
 printf '\n#error leading\n' > ' leading.c'
-expect leading-space 1 " leading.c:2:2: error: #error leading [cpp.error]" - -- ' leading.c'
+expect leading-space 1 " leading.c:2:2: error: #error leading [cpp.error]" - -- --cpp=external ' leading.c'
 grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL leading-space: not located"; cat err.txt; }
 if [ -n "$CLANG" ]; then
-  expect clang-bare-error 1 "bare.c:1:2: error:  [cpp.error]" - -- --cc="$CLANG" bare.c
+  expect clang-bare-error 1 "bare.c:1:2: error:  [cpp.error]" - -- --cpp=external --cc="$CLANG" bare.c
   grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL clang-bare-error: not located"; cat err.txt; }
 fi
 
 # A file name that looks like a line of a source excerpt keeps the location
 # of a diagnostic in it: the line markers name the file.
 printf '#error hello\n' > '  27 | warn.c'
-expect excerpt-like-file-name 1 "  27 | warn.c:1:2: error: #error hello [cpp.error]" - -- '  27 | warn.c'
+expect excerpt-like-file-name 1 "  27 | warn.c:1:2: error: #error hello [cpp.error]" - -- --cpp=external '  27 | warn.c'
 grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL excerpt-like-file-name: not located"; cat err.txt; }
 
 # A file name that starts with a severity word keeps the location of a
 # diagnostic in it.
 printf '#line 20 "warning: generated.c"\n#error x\n' > sevname.c
-expect severity-file-name 1 "warning: generated.c:20:2: error: #error x [cpp.error]" - -- sevname.c
+expect severity-file-name 1 "warning: generated.c:20:2: error: #error x [cpp.error]" - -- --cpp=external sevname.c
 grep -qF -e "[cpp.failed]" -e "[cpp.warning]" err.txt && { fail=1; echo "FAIL severity-file-name: not located"; cat err.txt; }
 if [ -n "$CLANG" ]; then
-  expect clang-severity-file-name 1 "warning: generated.c:20:2: error: x [cpp.error]" - -- --cc="$CLANG" sevname.c
+  expect clang-severity-file-name 1 "warning: generated.c:20:2: error: x [cpp.error]" - -- --cpp=external --cc="$CLANG" sevname.c
 fi
 
 # A presumed file name that looks like a driver prefix keeps the location
 # and the severity of a diagnostic in it: GCC succeeds with a warning here.
 printf '#line 20 "cc: error: generated.c"\n#warning x\n' > drvname.c
-expect driver-like-file-name 0 "cc: error: generated.c:20:2: warning: #warning x" - -- drvname.c
+expect driver-like-file-name 0 "cc: error: generated.c:20:2: warning: #warning x" - -- --cpp=external drvname.c
 grep -qF "[cpp.warning]" err.txt && ! grep -qF "[cpp.error]" err.txt ||
   { fail=1; echo "FAIL driver-like-file-name: not a located warning"; cat err.txt; }
 if [ -n "$CLANG" ]; then
-  expect clang-driver-like-file-name 0 "cc: error: generated.c:20:2: warning: x" - -- --cc="$CLANG" drvname.c
+  expect clang-driver-like-file-name 0 "cc: error: generated.c:20:2: warning: x" - -- --cpp=external --cc="$CLANG" drvname.c
   grep -qF "[cpp.error]" err.txt && { fail=1; echo "FAIL clang-driver-like-file-name: an error"; cat err.txt; }
 fi
 
@@ -359,7 +366,7 @@ expect probe-text 1 "lean-cfront: error: cannot run '/nonexistent/cc'" - -- --cc
 
 # A compiler path containing `=`: the printed command still replays.
 printf '#!/bin/sh\nexec cc "$@"\n' > 'cc=local'; chmod +x 'cc=local'
-expect cc-with-equals 1 "FOO is not defined" - -- --cc=./cc=local needfoo.c
+expect cc-with-equals 1 "FOO is not defined" - -- --cpp=external --cc=./cc=local needfoo.c
 cmd=$("$BIN" --cc=./cc=local --print-cpp-command -DFOO needfoo.c)
 if (eval "$cmd") > replay.txt 2> replay-err.txt && grep -q '^# 1 "needfoo.c"' replay.txt; then
   pass=$((pass+1)); else fail=1; echo "FAIL cc-with-equals replay"; head -5 replay-err.txt; fi
@@ -377,18 +384,18 @@ expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
 line=$(printf 'x%.0s' $(seq 1000))
 for i in $(seq 2000); do printf '#warning %s\n' "$line"; done > flood.h
 for i in $(seq 10); do printf '#include "flood.h"\n'; done > flood.c
-expect diagnostic-limit 1 "[cpp.diagnostic-limit]" - -- flood.c
-expect diagnostic-limit-w 1 "[cpp.diagnostic-limit]" - -- -w flood.c
+expect diagnostic-limit 1 "[cpp.diagnostic-limit]" - -- --cpp=external flood.c
+expect diagnostic-limit-w 1 "[cpp.diagnostic-limit]" - -- --cpp=external -w flood.c
 printf '#include "flood.h"\n' > flood1.c
-expect diagnostic-below-limit 0 "[cpp.warning]" - -- flood1.c
+expect diagnostic-below-limit 0 "[cpp.warning]" - -- --cpp=external flood1.c
 
 # A long diagnostic line is parsed in linear time: a 1 MB warning with
 # a hundred thousand `: ` separators, with and without -w, well within 20 s
 # (a quadratic parse took about two seconds for 300 KB).
 { printf '#warning '; for i in $(seq 100000); do printf 'x:1: error: '; done; echo; } > longdiag.c
 start=$SECONDS
-expect long-diagnostic 0 "[cpp.warning]" - -- longdiag.c
-expect long-diagnostic-w 0 "" - -- -w longdiag.c
+expect long-diagnostic 0 "[cpp.warning]" - -- --cpp=external longdiag.c
+expect long-diagnostic-w 0 "" - -- --cpp=external -w longdiag.c
 [ $((SECONDS - start)) -le 20 ] || { fail=1; echo "FAIL long-diagnostic: took $((SECONDS - start)) s"; }
 
 # Many diagnostics in many presumed files cost time linear in their number:
@@ -396,8 +403,8 @@ expect long-diagnostic-w 0 "" - -- -w longdiag.c
 # (indexing the file names for every diagnostic took about 20 s).
 for i in $(seq 40000); do printf '#line 1 "f%d.c"\n#warning w\n' "$i"; done > manyfiles.c
 start=$SECONDS
-expect many-files-w 0 "" - -- -w manyfiles.c
-expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- manyfiles.c
+expect many-files-w 0 "" - -- --cpp=external -w manyfiles.c
+expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- --cpp=external manyfiles.c
 [ $((SECONDS - start)) -le 10 ] || { fail=1; echo "FAIL many-files: took $((SECONDS - start)) s"; }
 
 # A long line costs memory in proportion to its length: the frontend's own
@@ -427,8 +434,8 @@ for mode in -E run; do
     pass=$((pass+1)); else fail=1; echo "FAIL long-line memory $mode (exit $got, peak $hwm kB)"; cat big-err.txt; fi
 done
 
-# The printed command is exactly the one that runs: running it gives the
-# same diagnostics as the frontend.
+# The printed command is exactly the one that --cpp=external runs: running it
+# gives the same diagnostics as the frontend.
 cmd=$("$BIN" --print-cpp-command needfoo.c)
 if eval "$cmd" > /dev/null 2> direct.txt; then fail=1; echo "FAIL printed command succeeded"; fi
 grep -q "FOO is not defined" direct.txt || { fail=1; echo "FAIL printed command output"; }

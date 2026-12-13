@@ -2,12 +2,12 @@
 
 `lean-cfront` has two preprocessors, which must agree:
 
-- `--cpp=external` (the default until milestone 11) runs the host C
-  compiler's preprocessor (`cc -E`, GCC or Clang) with the command line
-  described here;
-- `--cpp=internal` is the built-in preprocessor (milestone 11), described in
-  *The built-in preprocessor* below. It starts from exactly the same
-  predefined macros and include search list. It is not yet the default.
+- `--cpp=internal`, the default since milestone 11, is the built-in
+  preprocessor, described in *The built-in preprocessor* below. It starts
+  from exactly the same predefined macros and include search list as the
+  external one;
+- `--cpp=external` runs the host C compiler's preprocessor (`cc -E`, GCC or
+  Clang) with the command line described here.
 
 ## The external command line
 
@@ -468,9 +468,10 @@ against this list, and `tests/headers/stdarg-stddef.sh` those of
   driver defines it after the command line's `-U` options, so with
   `--cc=clang` it stays defined (to 1). It is a host-only macro like GCC
   15's `__STDC_EMBED_*` (above), which `-U` does remove.
-- Columns in diagnostics and AST locations are columns in the preprocessed
-  text. Line numbers and file names are the original ones, from the line
-  markers.
+- With `--cpp=external`, columns in diagnostics and AST locations are
+  columns in the preprocessed text (with `--cpp=internal` they are exact,
+  *The output*). Line numbers and file names are the original ones, from
+  the line markers.
 
 ## Feature queries
 
@@ -708,8 +709,9 @@ preprocessor's source was consulted. Where the standard leaves a choice, or
 GCC and Clang differ, it follows GCC, the CI host, and the cases are listed
 under *Differences* below.
 
-The default stays `--cpp=external`. `tests/cpp/agree.sh` (below) checks
-that the two agree.
+It is the default (milestone 11: it passes the agreement test, below, on
+the whole corpus and the header tests); `--cpp=external` stays available.
+`tests/cpp/agree.sh` checks that the two agree.
 
 ### Configuration
 
@@ -759,8 +761,11 @@ apply across them), and then the main file.
   (`cpp.unterminated-comment`).
 - **Tokens** follow C11 6.4, longest match first, with digraphs.
   Identifiers may contain `$`, any byte from 0x80 (UTF-8) and universal
-  character names. pp-numbers follow 6.4.8, with C23 digit separators
-  (`1'000`) in C23 dialects. `::` is one punctuator in C23 dialects. The
+  character names; `\u00E9`, `\U000000E9` and `é` are the same identifier
+  (for macro names, parameters, `defined` and `#ifdef`), and the spelling
+  is kept for `#` and the output. pp-numbers follow 6.4.8, with C23 digit separators
+  (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
+  as for the frontend's lexer). `::` is one punctuator in C23 dialects. The
   encoding prefixes are `L`, `u`, `U` and `u8` (on character constants only
   in C23). A header name is recognised only after `#include`,
   `#include_next`, `#import` and `#embed`, and in the operand of
@@ -827,6 +832,12 @@ its `(` from what follows, so that `#define f(a) a*g` / `#define g(a) f(a)`
 / `f(2)(9)` gives `2*9*g`, as GCC and Clang (6.10.3.4p4 allows either
 result).
 
+Each argument is macro-replaced at most once, however many times its
+parameter occurs and whether or not `__VA_OPT__` looks at it, so that
+`__COUNTER__` in an argument is replaced once (as in GCC). As in GCC, a
+directive line between a function-like macro name and the `(` that would
+follow it ends the search for `(`: the name is not an invocation.
+
 `__VA_OPT__` checks whether the variable arguments, after macro
 replacement, have any tokens (so `F(EMP)` with an empty `EMP` gives
 `f(0)`, as in C23's example). Placemarkers (6.10.3.3) implement `##` with
@@ -868,14 +879,22 @@ macro-replaced first (Clang does not).
 
 `#pragma` lines and `_Pragma` operators are written to the output as
 `#pragma ...` lines on their own, which the frontend's lexer reads as
-pragma tokens, as with the external preprocessor. `_Pragma("...")`
+pragma tokens, as with the external preprocessor. The operand of `_Pragma`
+is macro-replaced (`_Pragma(ARG)` with `ARG` a string literal), and a
+`_Pragma` in a macro argument is carried out where the argument is
+substituted and rescanned, once for each use of the parameter (as in GCC).
+A `#pragma` line met while looking for the `(` of a function-like macro
+invocation is written after the macro name. `_Pragma("...")`
 destringises its operand (C11 6.10.9, deleting any encoding prefix, as C23
 specifies) and is written as GCC writes it, on a line of its own between
 line markers. As in GCC, the tokens of `#pragma GCC redefine_extname` and
 `#pragma message` are macro-replaced, and these are consumed rather than
 written: `once`, `push_macro` and `pop_macro`, `GCC system_header` (the
 rest of the file is a system header), `GCC poison`, `GCC warning`, `GCC
-error` and `GCC dependency`.
+error` and `GCC dependency`. A poisoned identifier is an error wherever it
+is written in active source text after the pragma (directives and macro
+arguments included, another `GCC poison` excepted), as in GCC; a token
+that comes from a macro defined before the pragma is not.
 
 ### `#embed`
 
@@ -883,7 +902,8 @@ C23 6.10.4, in C23 and GNU dialects (GCC 15 accepts it in all dialects;
 GCC 11 and 13 do not have it): the resource is found as for `#include` and
 becomes a comma-separated list of the values of its bytes, as integer
 constants, with the parameters `limit`, `prefix`, `suffix` and `if_empty`
-(and their `__X__` spellings). Unknown parameters are an error.
+(and their `__X__` spellings). Unknown parameters, and a parameter given
+twice (in either spelling), are errors.
 `__has_embed` gives `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` or
 `__STDC_EMBED_EMPTY__`. GCC 15 writes a large `#embed` in its `-E` output
 as a `#embed "..." base64` directive, which the frontend's lexer does not
@@ -948,11 +968,15 @@ input's size without a bound:
 | tokens produced by all macro replacements together | 200 000 000 | `cpp.expansion-limit` |
 | nested argument pre-expansion | 1000 | `cpp.expansion-depth` |
 | parentheses and unary operators nested in `#if` | 512 | `cpp.if-depth` |
-| bytes of preprocessed text | 64 MiB | `cpp.output-limit` |
+| bytes of preprocessed text | 64 MiB (`--max-preprocessed-size`) | `cpp.output-limit` |
 
-(The milestone-1 branch's `--max-preprocessed-size` for the external
-preprocessor is meant to set the output limit here too, once both are on
-the same branch.)
+The output limit is checked after every write: tokens, `#pragma` and
+`#ident` lines, line markers and the final line break. Since a replacement
+is built in memory before its tokens are written, the output limit also
+bounds the replacement work: beyond 8 tokens produced by replacement per
+byte of the limit (512 Mi tokens by default, more than the expansion limit,
+so this only matters for a lowered `--max-preprocessed-size`), preprocessing
+stops with `cpp.output-limit`.
 
 ### Diagnostics
 
@@ -1014,13 +1038,14 @@ results with `cpp-agree` (`tests/CFrontendTests/CppAgree.lean`). Both
 outputs are lexed with the frontend's lexer and must give the same tokens,
 each with the same presumed file and line and the same system-header flag,
 and the same lexer diagnostics; if both fail, their errors must be at the
-same places. The token-level interface must also match the text. So that
-the external preprocessor's `__has_*` answers are compared rather than
-this frontend's, `cpp-agree` answers `__has_attribute` and
-`__has_c_attribute` by asking the host compiler (`--frontend-queries`
-turns that off); `__has_builtin`, `__has_feature` and `__has_extension`
-describe the frontend with both preprocessors, so they are answered from
-this frontend. It covers:
+same places. The token-level interface must also match the text: the same
+tokens, each with the spelling the text has at its place, its kind, its
+presumed file and line and its system-header flag. Both preprocessors run
+as in normal use: the built-in one answers `__has_attribute` and
+`__has_c_attribute` for this frontend, the external one for the host
+compiler. `cpp-agree --host-queries` makes the built-in preprocessor ask
+the host instead, which compares the two preprocessors' handling of the
+same answers. The test covers:
 
 1. every `.c` file under `tests/`, in its dialect (`-std=` on its first
    line, `gnu17` otherwise), also elaborating both texts (`--elaborate`):
@@ -1028,20 +1053,35 @@ this frontend. It covers:
 2. every standard header, one translation unit each, in every dialect;
 3. the real code that `tests/realcode/run.sh` fetches (zlib, Lua, SQLite
    and c-testsuite), from its cache, with the same options as there, also
-   elaborating both texts;
-4. a mutation self-test: deleting a token, moving one to another line or
-   file, swapping two and changing one must each be reported;
+   elaborating both texts. One translation unit takes another path in
+   normal use, and is listed with its reason (`QUERY_DIFFERENCES`): SQLite
+   tests `__has_attribute(fallthrough)`, which GCC has and the frontend
+   ignores (on declarations, with a warning), so GCC's text has
+   `__attribute__((fallthrough));` where the built-in preprocessor's has an
+   empty statement. The test requires that it still differs (so the
+   exception cannot outlive its reason), and all of the real code is also
+   compared with `--host-queries`, where it must agree;
+4. a mutation self-test: on a fixture that agrees, deleting a token, moving
+   one to another line or file, swapping two, changing one, and changing
+   the spelling or system-header flag of a token of the token-level
+   interface must each be reported as a mismatch;
 5. `lean-cfront --cpp=internal` against `lean-cfront --cpp=external` on the
-   corpus: the same `--emit=summary` output, exit status and
-   non-preprocessor diagnostics. (Real code is compared with the host's
-   `__has_attribute` answers in 3 instead, since with `--cpp=internal` those
-   describe this frontend.)
+   corpus, the header translation units and the real code (SQLite
+   included): the same `--emit=summary` output, exit status and
+   non-preprocessor diagnostics (identifier, file and line; the columns
+   differ by design, *Known differences between hosts*);
+6. the header tests (`tests/headers/run.sh`, `limits.sh`, `tgmath.sh`,
+   `own-headers.sh`, `stdarg-stddef.sh` and `math.sh`, which check the
+   macro values and expansions of the headers) with each preprocessor.
 
-Results, with GCC 11.5 on the development host and GCC 15.2 in the CI
-image (`ubuntu-26.04`), both with all of the real code cached: every
-translation unit agrees. On GCC 11: corpus 172 files (15 368 tokens),
-headers 186 translation units (163 000 tokens), zlib 17 files (258 724
-tokens), Lua 34 (566 216), SQLite 2 (843 345), c-testsuite 220 (209 702).
+A run that finds no translation units, or cannot unpack the cached real
+code, fails.
+
+Results, with GCC 11.5 on the development host and GCC 13 and 15 in the
+CI images, all with the real code cached: every translation unit agrees.
+On GCC 11: corpus 340 files (23 775 tokens), headers 186 translation units
+(215 233 tokens), zlib 17 files (258 724 tokens), Lua 34 (569 564), SQLite 2
+(844 489, with `--host-queries`), c-testsuite 220 (210 260).
 
 ### Performance
 
