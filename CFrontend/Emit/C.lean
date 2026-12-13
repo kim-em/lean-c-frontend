@@ -238,6 +238,18 @@ def strEscape (s : String) : String :=
       "\\" ++ String.ofList ((Nat.toDigits 8 (u / 64 % 8)) ++ Nat.toDigits 8 (u / 8 % 8) ++ Nat.toDigits 8 (u % 8))
     else ch.toString)
 
+/-- Identifiers of strict C that are keywords of the GNU dialects the
+output is for. The output defines each one it uses as a macro for
+`__lcf_kw_<name>` (`outputPrelude`), so a declaration with such a name gets
+an `__asm__` label that keeps its symbol. -/
+def outputKeywords : List String := ["asm", "typeof"]
+
+/-- An `asm` operand name as printed: one of `outputKeywords` is spelled as
+the macro would rename it, in the operand list and in the template's
+references alike (the macro does not reach into the template). -/
+def asmOperandName (n : String) : String :=
+  if outputKeywords.contains n then "__lcf_kw_" ++ n else n
+
 def attrList (as : List String) : String :=
   if as.isEmpty then "" else " __attribute__((" ++ ", ".intercalate as ++ "))"
 
@@ -588,6 +600,7 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .switch x b => st (e acc x) b
   | .case _ _ b | .default b | .label _ b => st acc b
   | .ret (some x) => e acc x
+  | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end
 
@@ -1137,6 +1150,19 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .ret none => return #["return;"]
   | .ret (some e) => return #["return " ++ (← top e) ++ ";"]
   | .null => return #[";"]
+  | .asm a outs ins =>
+    if a.basic then return #["__asm__ (\"" ++ strEscape a.template ++ "\");"]
+    let tmpl := "\"" ++ strEscape (asmRenameRefs asmOperandName a.template) ++ "\""
+    let name (n : Option String) := match n with | some n => "[" ++ asmOperandName n ++ "] " | none => ""
+    let mut os := #[]
+    for (o, x) in a.outputs.zip outs do
+      os := os.push (name o.name ++ "\"" ++ o.constraint.renderOutput o.mode ++ "\" (" ++ (← top x) ++ ")")
+    let mut is := #[]
+    for (i, x) in a.inputs.zip ins do
+      is := is.push (name i.name ++ "\"" ++ i.constraint.renderInput ++ "\" (" ++ (← top x) ++ ")")
+    let cl := a.clobbers.toList.map fun c => "\"" ++ strEscape c ++ "\""
+    return #["__asm__ " ++ (if a.volatile then "__volatile__ " else "") ++ "(" ++ tmpl ++ " : " ++
+      ", ".intercalate os.toList ++ " : " ++ ", ".intercalate is.toList ++ " : " ++ ", ".intercalate cl ++ ");"]
 
 /-- An initialiser from `initPlan`. -/
 partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := do
@@ -1247,11 +1273,6 @@ def aliasAttr (a : SymbolAttrs) : List String :=
   | some s => [s!"alias(\"{strEscape s}\")"]
   | none => []
 
-/-- Identifiers of strict C that are keywords of the GNU dialects the
-output is for. The output defines each one it uses as a macro for
-`__lcf_kw_<name>` (`outputPrelude`), so a declaration with such a name gets
-an `__asm__` label that keeps its symbol. -/
-def outputKeywords : List String := ["asm", "typeof"]
 
 /-- Identifiers of strict C that are macros (`1`) in the GNU dialects. -/
 def outputMacros : List String := ["linux", "unix"]
@@ -1762,6 +1783,7 @@ partial def constStringsS (acc : Std.HashSet String) : Stmt → Std.HashSet Stri
   | .switch e b => constStringsS (constStringsE acc e) b
   | .case _ _ s | .default s | .label _ s => constStringsS acc s
   | .ret (some e) => constStringsE acc e
+  | .asm _ outs ins => ins.foldl constStringsE (outs.foldl constStringsE acc)
   | _ => acc
 
 partial def constStringsSI (acc : Std.HashSet String) : StaticInit → Std.HashSet String
@@ -1833,14 +1855,43 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let ctx : Ctx := { t := t, dialect := d, p := p, st := st, n := names }
   let run {α} (x : M α) (s : EState) : α × EState := (x.run ctx).run s
   let s0 : EState := { used := names.used }
-  -- Function definitions first, since they create objects.
+  -- Function definitions first, since they create objects. With
+  -- file-scope asm, the definitions are in source order (by the offsets of
+  -- their positions) with the asm among them where it was: GCC emits both in
+  -- that order (at -O0), and an assembler macro the file-scope asm defines
+  -- may be used by the inline asm after it. An asm after a definition is
+  -- in `.text`, as in the source.
+  let order : Array Nat :=
+    let idx := (Array.range p.functions.size).filter (p.functions[·]!.body.isSome)
+    if p.fileAsms.isEmpty then idx
+    else idx.qsort (fun i j =>
+      let (a, b) := (p.functions[i]!.loc.offset, p.functions[j]!.loc.offset)
+      a < b || (a == b && i < j))
+  let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ strEscape a.template ++ "\");"
+  -- The file-scope asm before the first function definition comes before
+  -- the objects' declarations: GCC does not change section around
+  -- file-scope asm, and outputs objects in the order of their first
+  -- declarations, so the asm is in the section the start of the output is
+  -- in (as at the start of the source), not an object's.
+  let firstDef : Option Nat := order[0]?.map (p.functions[·]!.loc.offset)
+  let nLead := (p.fileAsms.toList.takeWhile fun a => firstDef.all (a.loc.offset < ·)).length
+  let leadAsms : Array String :=
+    (p.fileAsms.extract 0 nLead).foldl (fun acc a => acc ++ #["", fileAsmLine a]) #[]
   let (defs, s1) := run (do
       let mut out : Array String := #[]
-      for h : i in [0:p.functions.size] do
-        let f := p.functions[i]
+      let mut k := nLead
+      for i in order do
+        let f := p.functions[i]!
         if let some b := f.body then
+          while h : k < p.fileAsms.size do
+            if p.fileAsms[k].loc.offset < f.loc.offset then
+              out := out ++ #["", fileAsmLine p.fileAsms[k]]
+              k := k + 1
+            else break
           out := out.push ""
           out := out ++ (← functionDef i f b)
+      if k < p.fileAsms.size then out := out.push ""
+      for a in p.fileAsms.extract k p.fileAsms.size do out := out.push (fileAsmLine a)
       return out) s0
   let zeros : Array GlobalVar := match s1.zeroName with
     | some z =>
@@ -1862,13 +1913,17 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         if let some b := b then dfs := dfs.push b
       return (fdecls, fwd, dfs) : M _).run ctx |>.run s1
   let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name} */"]
-  out := out.push s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
+  -- The `va_list` structure: the element of the array on x86-64, the
+  -- type itself on AArch64.
+  out := out.push (match t.vaList with
+    | .sysvX86_64 => s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
+    | .aapcs64 => s!"typedef __builtin_va_list {names.vaTag};")
   out := out ++ enumDefs ctx
   for h : i in [1:p.composites.size] do
     if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
   out := out ++ compositeDefs ctx
-  out := out ++ fdecls ++ gfwd ++ gdefs ++ defs
+  out := out ++ fdecls ++ leadAsms ++ gfwd ++ gdefs ++ defs
   let body := "\n".intercalate (out.toList.drop 1)
   let pre := outputPrelude body
   return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"

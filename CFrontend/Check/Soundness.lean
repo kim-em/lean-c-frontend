@@ -697,6 +697,12 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
   | C, hC, loc, .ret (some e), h => by
     simp only [checkStmt, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .retSome h.1.1 h.1.2 (checkExpr_sound C hC e h.2)
+  | C, hC, loc, .asm a ⟨outs⟩ ⟨ins⟩, h => by
+    simp only [checkStmt, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+      Bool.not_eq_true'] at h
+    obtain ⟨⟨hok, hcw⟩, ho, hi⟩ := h
+    exact .asm hok (checkExprs_sound C hC outs ho) (fun x hx => not_constWithin hC.consts (hcw x hx))
+      (checkExprs_sound C hC ins hi)
   | C, hC, loc, .null, _ => .null
 
 theorem checkStmts_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (ss : List Stmt),

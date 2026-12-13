@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import CFrontend.Asm
 
 /-!
 # Targets
@@ -226,6 +227,8 @@ structure Target where
   /-- Predefined macros outside the reserved namespace (`linux`, `unix`),
   defined only in GNU dialects. -/
   gnuOnlyMacros : List (String × String)
+  /-- The inline-assembly facts: register classes and clobber names. -/
+  asm : AsmTarget
 
 namespace Target
 
@@ -262,13 +265,13 @@ def sameFacts (a b : Target) : Bool :=
   | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, complexLayout, charSigned, sizeT, ptrdiffT,
       intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
       uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, atomicAlignSizes,
-      syncCasSizes, biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros⟩,
+      syncCasSizes, biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros, asm⟩,
     ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', complexLayout', charSigned', sizeT',
       ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
       sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
       lockFreeSizes', atomicAlignSizes', syncCasSizes', biggestAlignment', arrayObjectAlign',
       byteOrder', archMacros',
-      gnuOnlyMacros'⟩ =>
+      gnuOnlyMacros', asm'⟩ =>
     let widths := [8, 16, 32, 64]
     name == name' && arch == arch' &&
       IntKind.all.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
@@ -285,7 +288,7 @@ def sameFacts (a b : Target) : Bool :=
       syncCasSizes == syncCasSizes' &&
       biggestAlignment == biggestAlignment' && arrayObjectAlign == arrayObjectAlign' &&
       byteOrder == byteOrder' &&
-      archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros'
+      archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros' && asm == asm'
 
 /-- Whether objects of `size` bytes are lock-free. -/
 def isLockFree (t : Target) (size : Nat) : Bool := t.lockFreeSizes.contains size
@@ -376,6 +379,7 @@ def x86_64_linux : Target where
     ("__linux", "1"), ("__linux__", "1"), ("__gnu_linux__", "1"),
     ("__unix", "1"), ("__unix__", "1"), ("__ELF__", "1")]
   gnuOnlyMacros := [("linux", "1"), ("unix", "1")]
+  asm := .x86_64
 
 /-- AArch64 Linux (the AArch64 procedure call standard, AAPCS64, with the
 LP64 data model, and glibc). It differs from x86-64 Linux in that plain
@@ -468,6 +472,7 @@ def aarch64_linux : Target where
     ("__linux", "1"), ("__linux__", "1"), ("__gnu_linux__", "1"),
     ("__unix", "1"), ("__unix__", "1"), ("__ELF__", "1")]
   gnuOnlyMacros := [("linux", "1"), ("unix", "1")]
+  asm := .aarch64
 
 instance : Inhabited Target := ⟨x86_64_linux⟩
 
