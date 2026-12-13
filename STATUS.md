@@ -36,9 +36,11 @@
   against GCC); the C17 defect resolutions and the C23 subset, including
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
   (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate
-  (`tests/realcode`). Still to come for milestones 4 and 5: `WellTyped`,
-  the checker and its proof; `--emit=c`; cross-translation-unit tests and
-  idempotence. Float literals are converted exactly with rationals until
+  (`tests/realcode`). The `WellTyped` judgement
+  (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
+  (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
+  every output unless `--no-check`. Still to come for milestones 4 and 5:
+  `--emit=c`; cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
   `lean-x86-float`'s conversion is available.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.

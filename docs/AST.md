@@ -513,9 +513,13 @@ agree:
   folded constant (`intConst` or `floatConst` of the object's type), a
   null pointer, an integer-valued pointer, or an address constant built
   from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
-  `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`. An
-  integer object as wide as a pointer may hold `pointerToInt` of an
-  address constant, as GCC allows;
+  `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
+  well as the forms GCC folds: a conditional whose condition is constant
+  (only the selected arm counts), the lvalue conversion of a named
+  constant (a const object with a static initialiser, or a member of one)
+  and a null or integer-valued pointer plus a constant. An integer object
+  as wide as a pointer may hold `pointerToInt` of such a pointer constant,
+  as GCC allows;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol
