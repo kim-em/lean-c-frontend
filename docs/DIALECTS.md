@@ -64,7 +64,8 @@ The acceptance tests are `tests/elab/ok/c23.c` and
 |---|---|
 | `bool`, `true`, `false`, `alignas`, `alignof`, `static_assert`, `thread_local` as keywords | `thread_local` objects are milestone 9 |
 | `static_assert` without a message | |
-| `nullptr` and `nullptr_t` (`typeof(nullptr)`, and `<stddef.h>` with GCC 13 or later) | |
+| `nullptr` and `nullptr_t` (`typeof(nullptr)`, and `<stddef.h>` on every host: where the host's header has no `nullptr_t`, as with GCC 11 and Clang 15, the frontend's `<stddef.h>` declares it) | |
+| `va_start(ap, ...)` (glibc's `<stdarg.h>`: `__builtin_va_start(ap, 0)`) | arguments after the `va_list` are ignored, with no warning |
 | `[[deprecated]]`, `[[fallthrough]]`, `[[maybe_unused]]`, `[[nodiscard]]`, `[[noreturn]]`, `[[unsequenced]]`, `[[reproducible]]`, and `[[gnu::...]]` | `gnu::` attributes go through the GNU attribute handling |
 | `typeof`, `typeof_unqual` | `typeof` is also a GNU keyword |
 | binary constants, digit separators, `u8` character constants | binary constants are also GNU |

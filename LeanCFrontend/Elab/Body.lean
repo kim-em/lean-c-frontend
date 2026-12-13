@@ -37,7 +37,8 @@ def initPos : Initializer → SrcPos
 warning. Positions are paths of (block number, item index) pairs. -/
 structure Jumps where
   nextBlock : Nat := 0
-  inits : Std.HashMap Nat (List (Nat × String)) := {}
+  /-- For each block, its initialised objects by item index, in order. -/
+  inits : Std.HashMap Nat (Array (Nat × String)) := {}
   labels : Std.HashMap String (List (Nat × Nat)) := {}
   gotos : Array (String × List (Nat × Nat)) := #[]
   switchStack : Array (List (Nat × Nat)) := #[]
@@ -569,10 +570,13 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let some c ← getFn | fail pos "expr.va-start" "va_start used outside a function"
     if !c.variadic then fail pos "expr.va-start" "va_start used in a function with fixed arguments"
     let ap ← vaListPtr args[0]!
-    let last ← elabRaw args[1]!
-    match last.node, c.lastParam with
-    | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
-    | _, _ => warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
+    -- C23's `va_start` ignores any argument after the first (glibc passes
+    -- 0); before C23 it names the last parameter.
+    if !(← isC23) then
+      let last ← elabRaw args[1]!
+      match last.node, c.lastParam with
+      | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
+      | _, _ => warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
     return some (mk .vaStart #[ap] voidT)
   | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]!] voidT)
   | "__builtin_va_copy" =>
@@ -964,10 +968,12 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) :=
       return #[]
     let mut out := #[]
     for idecl in inits do
-      out := out ++ (← recovering (declOne s idecl) (pure #[]))
+      out := out ++ (← recovering (declOne s idecl (inits.size > 1)) (pure #[]))
     return out
 
-partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt) := do
+/-- One declarator of a declaration; `shared` when the declaration has
+others, which share its specifiers' type. -/
+partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array Ast.Stmt) := do
   let H := hooks ()
   let .mk l lead decl asmLabel attrs0 init := idecl
   -- Attributes before the declarator apply to the declared entity, as
@@ -989,6 +995,11 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
       -- its size. That is representable when the type is an anonymous
       -- structure or union, which only this declaration can name (glibc's
       -- `__pthread_unwind_buf_t`): the composite itself gets the alignment.
+      -- The AST has no alignment for a typedef apart from its type's, so
+      -- another declarator sharing the composite (which keeps its natural
+      -- alignment in GCC) cannot be represented.
+      if shared then
+        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is not supported in a declaration with other declarators"
       let ok ← match d.type.ty with
         | .composite id =>
           let c ← getComposite id
@@ -1299,18 +1310,15 @@ partial def addCase (pos : SrcPos) (lo hi : Int) : ElabM Int := do
     | do error pos "stmt.case-outside" "case label not within a switch statement"; return lo
   let lo ← wrapCase lo
   let hi ← wrapCase hi
-  -- Single values are kept in a set, so that a switch with many cases
-  -- takes linear time; ranges (rare) are compared one by one.
-  let clash := sw.ranges.any (fun (a, b) => !(hi < a || b < lo)) ||
-    (if lo == hi then sw.values.contains lo
-     else if hi - lo < sw.values.size then
-       (List.range (hi - lo + 1).toNat).any fun i => sw.values.contains (lo + i)
-     else sw.values.toList.any fun v => lo ≤ v && v ≤ hi)
+  -- The recorded ranges are disjoint, so only the one starting last at or
+  -- before `hi` can overlap `lo..hi`.
+  let clash : Bool := match sw.cases.getEntryLE? hi with
+    | some (_, b) => lo ≤ b
+    | none => false
   if clash then
     error pos "stmt.duplicate-case" "duplicate case value"
   let upd (sw : SwitchCtx) : SwitchCtx :=
-    if lo == hi then { sw with values := sw.values.insert lo }
-    else { sw with ranges := sw.ranges.push (lo, hi) }
+    if clash then sw else { sw with cases := sw.cases.insert lo hi }
   modifyFn fun c => { c with switches := c.switches.modify (c.switches.size - 1) upd }
   return lo
 
@@ -1495,9 +1503,9 @@ where
     | .block _ items =>
       let b := j.nextBlock
       let j := { j with nextBlock := b + 1 }
-      let inits := (List.range items.size).filterMap fun i => match items[i]! with
+      let inits := ((List.range items.size).filterMap fun i => match items[i]! with
         | .init x _ => some (i, x)
-        | _ => none
+        | _ => none).toArray
       let j := { j with inits := j.inits.insert b inits }
       let j := Id.run do
         let mut j := j
@@ -1520,6 +1528,23 @@ where
     | .while _ s | .doWhile s _ | .for _ _ s => go s rpath j
     | _ => ((), j)
 
+/-- The initialised objects of a block whose item index is in `lo..hi`
+(exclusive bounds; `lo = none` for no lower bound), found by binary search
+so that the work is proportional to the objects skipped. -/
+partial def initsBetween (inits : Array (Nat × String)) (lo : Option Nat) (hi : Nat) : Array String := Id.run do
+  -- The first entry with index above `lo`.
+  let mut a := 0
+  let mut b := inits.size
+  if let some l := lo then
+    while a < b do
+      let m := (a + b) / 2
+      if inits[m]!.1 ≤ l then a := m + 1 else b := m
+  let mut out := #[]
+  for h : k in [a:inits.size] do
+    if inits[k].1 ≥ hi then break
+    out := out.push inits[k].2
+  return out
+
 /-- The automatic objects whose initialisation a jump from `src` to `dst`
 skips while entering their scope. -/
 partial def skippedInits (j : Jumps) (src dst : List (Nat × Nat)) : Array String := Id.run do
@@ -1531,21 +1556,17 @@ partial def skippedInits (j : Jumps) (src dst : List (Nat × Nat)) : Array Strin
     match s, d with
     | a :: s', b :: d' => if a == b then s := s'; d := d' else break
     | _, _ => break
+  let enter (rest : List (Nat × Nat)) (out : Array String) : Array String :=
+    rest.foldl (fun out (b, i) => out ++ initsBetween (j.inits.getD b #[]) none i) out
   match s, d with
   | (bs, is) :: _, (bd, id) :: rest =>
     if bs == bd && is < id then
-      for (i, x) in j.inits.getD bd [] do
-        if is < i && i < id then out := out.push x
-    for (b, i) in rest do
-      for (k, x) in j.inits.getD b [] do
-        if k < i then out := out.push x
+      out := out ++ initsBetween (j.inits.getD bd #[]) (some is) id
+    out := enter rest out
   | [], (bd, id) :: rest =>
     -- The source is the enclosing statement itself (a `switch`).
-    for (k, x) in j.inits.getD bd [] do
-      if k < id then out := out.push x
-    for (b, i) in rest do
-      for (k, x) in j.inits.getD b [] do
-        if k < i then out := out.push x
+    out := out ++ initsBetween (j.inits.getD bd #[]) none id
+    out := enter rest out
   | _, _ => pure ()
   return out
 

@@ -798,15 +798,8 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
 
 /-- Whether some part of an object of this type is `volatile` or `restrict`
 qualified, which a `constexpr` object may not be (C23 6.7.1p5). -/
-partial def hasForbiddenConstexprQual (s : State) (t : QualType) : Bool :=
-  t.quals.volatile || t.quals.restrict ||
-  match t.ty with
-  | .array e _ => hasForbiddenConstexprQual s e
-  | .composite c =>
-    match s.composites[c]? with
-    | some comp => comp.members.any fun m => hasForbiddenConstexprQual s m.type
-    | none => false
-  | _ => false
+def hasForbiddenConstexprQual (s : State) (t : QualType) : Bool :=
+  anyQualPart s (fun q => q.volatile || q.restrict) t
 
 /-- The value of an arithmetic constant as an exact rational, when finite. -/
 def CVal.exact? : CVal → Option Float.Exact

@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import Std.Data.HashMap
 import Std.Data.HashSet
+import Std.Data.TreeMap
 import LeanCFrontend.Ast.Program
 import LeanCFrontend.Options
 import LeanCFrontend.Syntax.Cst
@@ -105,10 +106,10 @@ end ScopedMap
 structure SwitchCtx where
   /-- The promoted type of the controlling expression. -/
   kind : IntKind
-  /-- The single case values seen so far. -/
-  values : Std.HashSet Int := {}
-  /-- The GNU case ranges seen so far, inclusive. -/
-  ranges : Array (Int × Int) := #[]
+  /-- The case values seen so far, as inclusive ranges `lo ↦ hi` (a single
+  value is `v ↦ v`), ordered so that a new label is checked in logarithmic
+  time. -/
+  cases : Std.TreeMap Int Int := {}
   hasDefault : Bool := false
   /-- The statement expressions enclosing the `switch`, innermost first. -/
   stmtExprs : List Nat := []
@@ -626,16 +627,29 @@ partial def isConstObject (t : QualType) : Bool :=
   | .array e _ => isConstObject e
   | _ => false
 
+/-- Whether some part of an object of type `t` (the type, an element or
+a member, recursively) has qualifiers satisfying `p`. Each composite is
+visited once, so the work is linear in the type's description even when
+composites are shared. -/
+partial def anyQualPart (s : State) (p : Quals → Bool) (t : QualType) : Bool :=
+  (go t |>.run {}).1
+where
+  go (t : QualType) : StateM (Std.HashSet Nat) Bool := do
+    if p t.quals then return true
+    match t.ty with
+    | .array e _ => go e
+    | .composite c =>
+      -- A composite seen before had no such part (or the search would
+      -- have stopped).
+      if (← get).contains c then return false
+      modify (·.insert c)
+      match s.composites[c]? with
+      | some comp => comp.members.anyM fun m => go m.type
+      | none => return false
+    | _ => return false
+
 /-- Whether any part of an object of type `t` is `volatile`. -/
-partial def hasVolatilePart (s : State) (t : QualType) : Bool :=
-  t.quals.volatile ||
-  match t.ty with
-  | .array e _ => hasVolatilePart s e
-  | .composite c =>
-    match s.composites[c]? with
-    | some comp => comp.members.any fun m => hasVolatilePart s m.type
-    | none => false
-  | _ => false
+def hasVolatilePart (s : State) (t : QualType) : Bool := anyQualPart s (·.volatile) t
 
 /-- Whether an object with static storage of type `t` is placed in
 read-only storage: every part `const` (C11 6.7.3p4 allows the placement)

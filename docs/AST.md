@@ -412,6 +412,17 @@ designator overrides an earlier initialiser for the same subobject, the
 overridden expression is not evaluated (6.7.9p19 allows this), with a
 warning if it had side effects (`init.override`).
 
+The steps are performed in order. A GNU range designator (`[lo ... hi] =
+x`) evaluates `x` once, as in GCC: an expression in it with side effects is
+held in a temporary, an automatic object `__range.N` of the enclosing
+block. The first store (in layout order) that uses the value assigns the
+temporary (`assign`, whose value is the one stored); the later stores read
+it. If every element of the range is overridden, the expression is not
+evaluated.
+
+An initialised array has at most 2^24 elements (`unsupported.init-size`
+beyond), since both forms list every element.
+
 ### Static and thread storage
 
 A defined object's `GlobalInit` has two forms, which the checker verifies
@@ -463,7 +474,12 @@ a single member, `packed` on an enum, and `aligned` on a typedef of anything but
 an anonymous structure or union. On such a typedef (glibc's
 `__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
 without changing its size, as in GCC; an array of it is then an error if
-the size is not a multiple of the alignment. Any other
+the size is not a multiple of the alignment. (This is the one composite
+whose size need not be a multiple of its alignment.) A declaration that
+declares anything else with the same structure, such as
+`typedef struct { ... } A __attribute__((aligned(16))), B;`, is rejected:
+GCC gives `B` the natural alignment, and the AST has no place for an
+alignment that belongs to a typedef rather than to its type. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.

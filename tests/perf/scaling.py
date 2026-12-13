@@ -112,6 +112,58 @@ def gen_switch(n):
     return "\n".join(out) + "\n"
 
 
+def gen_case_ranges(n):
+    """One switch with n disjoint GNU case ranges, between single cases."""
+    out = ["int f(int x) {", "  switch (x) {"]
+    for i in range(n):
+        out.append(f"  case {10 * i} ... {10 * i + 5}: return {i % 7};")
+        out.append(f"  case {10 * i + 7}: return {i % 5};")
+    out += ["  default: return -1;", "  }", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_member_init(n):
+    """A structure of n members, initialised with one value per member,
+    statically and automatically."""
+    members = " ".join(f"int m{i};" for i in range(n))
+    values = ", ".join(str(i % 100) for i in range(n))
+    return (f"struct big {{ {members} }};\nstruct big g = {{ {values} }};\n"
+            f"int f(void) {{ struct big l = {{ {values} }}; return l.m0; }}\n")
+
+
+def gen_jumps(n):
+    """A function of n initialised objects, each followed by a forward goto
+    to the next statement."""
+    out = ["int f(void) {", "  int s = 0;"]
+    for i in range(n):
+        out.append(f"  int v{i} = {i}; goto L{i}; L{i}: s += v{i};")
+    out += ["  return s;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_shared_types(n):
+    """A chain of n structures, each with two members of the one before, and
+    const objects of the last: qualifier queries visit each structure once."""
+    # No part is volatile, so a query must visit every structure.
+    out = ["struct s0 { int v; int w; };"]
+    for i in range(1, n):
+        out.append(f"struct s{i} {{ struct s{i - 1} a, b; }};")
+    out.append(f"const struct s{n - 1} *p;")
+    out += [f"static const struct s{min(n - 1, 40)} c{k} = {{0}};" for k in range(16)]
+    return "\n".join(out) + "\n"
+
+
+def gen_arith_chains(n):
+    """Static initialisers that are long left-associated chains of integer
+    operators (the parser's nesting limit, 1024, bounds the length); one
+    chain has floating comparisons as operands."""
+    out = []
+    for k in range(128):
+        terms = " + ".join("(1.5 < 2.0)" if k == 0 and i % 3 == 0 else str(i % 9) for i in range(n))
+        out.append(f"int chain{k} = {terms};")
+    return "\n".join(out) + "\n"
+
+
 def gen_strings(n):
     """Long string literals: a pointer to one and an array initialised by
     one, each 8n bytes."""
@@ -138,6 +190,11 @@ SHAPES = [
     ("switch", gen_switch, [10000, 20000, 40000, 80000]),
     ("strings", gen_strings, [32768, 65536, 131072, 262144]),
     ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
+    ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
+    ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
+    ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
+    ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
+    ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
 ]
 
 

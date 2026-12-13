@@ -164,10 +164,45 @@ def symbolTests : List TestCase :=
    check "string relocations name the strings"
      (addrs.all fun a => q.strings.any (·.symbol == a))]
 
+def warningIds (ds : Array Diagnostic) : List String :=
+  (ds.filter (·.severity == .warning)).toList.map (·.id)
+
+def miscTests : List TestCase :=
+  let va := "void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, 0); __builtin_va_end(ap); }"
+  let (_, d23) := elabC va "c23"
+  let (_, d17) := elabC va "gnu17"
+  let (_, dc) := elabC "void f(int *p) { (void)(1 ? p : (void)0); (void)(1 ? (void)0 : p); }"
+  [checkEq "C23 va_start ignores its second argument" (warningIds d23 ++ errorIds d23) [],
+   checkEq "va_start before C23 names the last parameter" (warningIds d17) ["expr.va-start-last"],
+   checkEq "GNU conditional with a pointer and a void operand" (errorIds dc) []]
+
+/-- Sparse array initialisers: the resolved tree and the steps follow the
+supplied elements, and the typed form has a resource limit. -/
+def sparseTests : List TestCase :=
+  let (p, d) := elabC "int big[1 << 20] = { [5] = 1, [1000000] = 2 };"
+  let flat := ((p.globals.find? (·.name == "big")).bind (·.init)).map (·.flat)
+  let (_, dl) := elabC "char huge[1L << 40] = { [5] = 1 };"
+  let (_, dz) := elabC "char huge[1L << 40];"
+  let (pa, da) := elabC "void f(void) { int a[8] = { [6] = 1, [2 ... 3] = 2, [3] = 3 }; }"
+  let steps := initOf pa "f" "a"
+  let values := steps.filterMap fun
+    | .store _ v => match v.node with
+      | .intConst k => some k
+      | _ => none
+    | _ => none
+  [checkEq "sparse static: no errors" (errorIds d) [],
+   checkEq "sparse static: zero runs" flat
+     (some #[.zeros 20, .int 4 1, .zeros (4 * 999994), .int 4 2, .zeros (4 * 48575)]),
+   checkEq "a huge initialised array is a resource limit" (errorIds dl) ["unsupported.init-size"],
+   checkEq "a huge uninitialised array is fine" (errorIds dz) [],
+   checkEq "sparse automatic: no errors" (errorIds da) [],
+   checkEq "sparse automatic: one step per element" steps.size 8,
+   checkEq "sparse automatic: the values in order" values #[2, 3, 1]]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
-   ("symbols", symbolTests)]
+   ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests)]
 
 end LeanCFrontendTests.BodyTests
