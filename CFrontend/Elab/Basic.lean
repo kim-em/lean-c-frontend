@@ -502,7 +502,8 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
   | .float k => some (s.target.floatLayout k)
   | .pointer _ | .nullptr => some s.target.pointer
   | .array elem (.fixed n) => (typeLayout s elem.ty).map fun l => ⟨n * l.size, l.align⟩
-  | .array _ .incomplete => none
+  -- A variable length array has no constant size (`vmTypeAlign?`).
+  | .array _ _ => none
   | .function _ => none
   | .composite id =>
     match s.composites[id]? with
@@ -694,7 +695,13 @@ partial def compositeType (s : State) (a b : CType) : CType :=
   match a, b with
   | .pointer p, .pointer q => .pointer (compositeQual s p q)
   | .array e n, .array f m =>
-    .array (compositeQual s e f) (match n with | .incomplete => m | _ => n)
+    -- An array of known constant size wins over a variable length one
+    -- (6.2.7p3).
+    .array (compositeQual s e f) (match n, m with
+      | .fixed _, _ => n
+      | _, .fixed _ => m
+      | .incomplete, _ => m
+      | _, _ => n)
   | .function f, .function g => .function (compositeFun s f g)
   | .atomic x sz al, .atomic y _ _ => .atomic (compositeType s x y) sz al
   | _, _ => a
@@ -768,7 +775,8 @@ where
         go p (star ++ inner) true
       | .array e n =>
         let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
-        let len := match n with | .fixed k => toString k | .incomplete => ""
+        let len := match n with
+          | .fixed k => toString k | .incomplete => "" | .variable _ | .unspecified => "*"
         go e (i ++ "[" ++ len ++ "]") false
       | .function f =>
         let i := if innerIsPtr then "(" ++ inner ++ ")" else inner

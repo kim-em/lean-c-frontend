@@ -196,6 +196,8 @@ where
       let len := match n with
         | .fixed k => toString k
         | .incomplete => ""
+        | .variable b => c.locals.getD b (mangle b)
+        | .unspecified => "*"
       go (e.addQuals q.quals) (i ++ "[" ++ len ++ "]") false
     | .function f =>
       let i := if ptr then "(" ++ inner ++ ")" else inner
@@ -540,7 +542,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     r (r acc a) b
-  | .cond x a b => r (r (r acc x) a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
   | .builtin _ args => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
@@ -577,8 +579,8 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
       | none => acc
     st acc b
   | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b => st acc b
-  | .ret (some x) => e acc x
+  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
   | _ => acc
 end
 
@@ -726,7 +728,7 @@ def binClass : ExprNode → Option Nat
   | .arith op _ _ _ => some (match op with
     | .mul | .div | .rem => 1 | .add | .sub => 2 | .shl | .shr => 3
     | .bitAnd => 6 | .bitXor => 7 | .bitOr => 8)
-  | .ptrAdd .. | .ptrDiff .. => some 2
+  | .ptrAdd .. | .ptrDiff .. | .vmPtrAdd .. | .vmPtrDiff .. => some 2
   | .cmp op _ _ _ => some (match op with
     | .eq | .ne => 5
     | _ => 4)
@@ -783,6 +785,9 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .cmp op _ a b => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
   | .ptrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
   | .ptrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
+  -- C scales by the variably modified pointee's size itself.
+  | .vmPtrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
+  | .vmPtrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
   | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b => wrap ((← pe x).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
@@ -1120,6 +1125,14 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .ret none => return #["return;"]
   | .ret (some e) => return #["return " ++ (← top e) ++ ";"]
   | .null => return #[";"]
+  | .vlaBound b e =>
+    return #[(c.locals.getD b (mangle b)) ++ " = " ++ (← top e) ++ ";"]
+  | .vlaAlloc n _ _ =>
+    let some v := c.localVars[n]? | return #[";"]
+    return #[localDecl c v]
+  -- C frees variable length arrays when their scope is left.
+  | .vlaFree _ => return #[";"]
+  | .vlaExit _ j => stmtLines ind j
 
 /-- An initialiser from `initPlan`. -/
 partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := do
@@ -1708,7 +1721,8 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     constStringsE (constStringsE acc a) b
-  | .cond x a b => constStringsE (constStringsE (constStringsE acc x) a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
+    constStringsE (constStringsE (constStringsE acc x) a) b
   | .call f args _ => args.foldl constStringsE (constStringsE acc f)
   | .builtin _ args => args.foldl constStringsE acc
   | .compoundLit _ steps => steps.foldl constStringsI acc
@@ -1742,8 +1756,8 @@ partial def constStringsS (acc : Std.HashSet String) : Stmt → Std.HashSet Stri
       | none => acc
     constStringsS acc b
   | .switch e b => constStringsS (constStringsE acc e) b
-  | .case _ _ s | .default s | .label _ s => constStringsS acc s
-  | .ret (some e) => constStringsE acc e
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => constStringsS acc s
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => constStringsE acc e
   | _ => acc
 
 partial def constStringsSI (acc : Std.HashSet String) : StaticInit → Std.HashSet String

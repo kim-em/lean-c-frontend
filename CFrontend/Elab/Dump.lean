@@ -77,7 +77,8 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     exprAtomics (exprAtomics acc a) b
-  | .cond c a b | .atomicCompareExchange c a b .. => exprAtomics (exprAtomics (exprAtomics acc c) a) b
+  | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+    exprAtomics (exprAtomics (exprAtomics acc c) a) b
   | .call f args _ => args.foldl exprAtomics (exprAtomics acc f)
   | .builtin _ args => args.foldl exprAtomics acc
   | .compoundLit _ steps => steps.foldl stepAtomics acc
@@ -105,6 +106,8 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | .switch e b => stmtAtomics (exprAtomics acc e) b
   | .case _ _ s | .default s | .label _ s => stmtAtomics acc s
   | .ret (some e) => exprAtomics acc e
+  | .vlaBound _ e | .vlaAlloc _ e _ => exprAtomics acc e
+  | .vlaExit _ j => stmtAtomics acc j
   | _ => acc
 end
 

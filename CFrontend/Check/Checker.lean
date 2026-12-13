@@ -149,7 +149,7 @@ def isCompleteObjC (t : Target) (p : Program) : CType → Bool
     | some e => e.complete
     | none => false
   | .array (.mk e _ _) (.fixed _) => isCompleteObjC t p e
-  | .array _ .incomplete => false
+  | .array _ .incomplete | .array _ (.variable _) | .array _ .unspecified => false
   | .composite id =>
     match p.composites[id]? with
     | some c => c.complete
@@ -162,6 +162,8 @@ theorem isCompleteObj_eq_C (t : Target) (p : Program) :
     rw [isCompleteObjC, ← isCompleteObj_eq_C t p e]
     simp only [isCompleteObj, sizeOfTy, Option.isSome_map]
   | .array _ .incomplete => by simp [isCompleteObj, sizeOfTy, isCompleteObjC]
+  | .array _ (.variable _) => by simp [isCompleteObj, sizeOfTy, isCompleteObjC]
+  | .array _ .unspecified => by simp [isCompleteObj, sizeOfTy, isCompleteObjC]
   | .enum id => by
     simp only [isCompleteObj, sizeOfTy, isCompleteObjC]
     cases p.enums[id]? <;> simp; split <;> simp_all
@@ -756,6 +758,8 @@ end
 mutual
 
 def checkExpr (C : Ctx) : Expr → Check
+  | .mk (.vmPtrAdd ..) _ _ loc | .mk (.vmPtrDiff ..) _ _ loc =>
+    failAt loc (C.fnMsg "variably modified pointer arithmetic is not checked yet")
   | .mk (.var (.local n)) T cat loc => do
     common C T cat loc
     match C.vars[n]? with
@@ -1073,6 +1077,8 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
       (C.fnMsg "return: the value does not have the return type (6.8.6.4)")
     checkExpr C e
   | .null => .ok ()
+  | .vlaBound .. | .vlaAlloc .. | .vlaFree _ | .vlaExit .. =>
+    failAt loc (C.fnMsg "variable length arrays are not checked yet")
 
 def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
   | [] => .ok ()

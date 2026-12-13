@@ -242,7 +242,8 @@ def alignOfTy : CType → Option Nat
   | .float k => some (t.floatLayout k).align
   | .pointer _ | .nullptr => some t.pointer.align
   | .array (.mk e _ _) (.fixed _) => alignOfTy e
-  | .array _ .incomplete => none
+  | .array _ .incomplete | .array _ .unspecified => none
+  | .array (.mk e _ _) (.variable _) => alignOfTy e
   | .composite id =>
     match p.composites[id]? with
     | some c => if c.complete then some c.align else none
@@ -271,7 +272,7 @@ def sizeOfTy : CType → Option Nat
   | .float k => some (t.floatLayout k).size
   | .pointer _ | .nullptr => some t.pointer.size
   | .array (.mk e _ _) (.fixed n) => (sizeOfTy e).map (n * ·)
-  | .array _ .incomplete => none
+  | .array _ _ => none
   | .composite id =>
     match p.composites[id]? with
     | some c => if c.complete then some c.size else none
@@ -529,7 +530,8 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ => bindersE (bindersE (bindersE acc a) b) c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    bindersE (bindersE (bindersE acc a) b) c
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
   | .builtin _ ⟨args⟩ => bindersEs acc args
@@ -556,7 +558,10 @@ def bindersS (acc : List String × List String) : Stmt → List String × List S
   | .case _ _ s | .default s => bindersS acc s
   | .label n s => bindersS (acc.1, n :: acc.2) s
   | .ret e => bindersO acc e
-  | .goto _ | .break | .continue | .null => acc
+  | .goto _ | .break | .continue | .null | .vlaFree _ => acc
+  | .vlaBound _ e => bindersE acc e
+  | .vlaAlloc n e _ => bindersE (n :: acc.1, acc.2) e
+  | .vlaExit _ j => bindersS acc j
 def bindersSs (acc : List String × List String) : List Stmt → List String × List String
   | [] => acc
   | s :: ss => bindersSs (bindersS acc s) ss

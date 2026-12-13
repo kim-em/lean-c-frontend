@@ -88,6 +88,7 @@ partial def ty (q : QualType) (extra : Quals := {}) : N String := do
     let len := match n with
       | .fixed k => toString k
       | .incomplete => ""
+      | .variable _ | .unspecified => "*"
     return s!"[{len}]" ++ (← ty e qs)
   | .pointer p => return qualStr qs ++ "*" ++ (← ty p)
   | .function f => return qualStr qs ++ (← funTy f)

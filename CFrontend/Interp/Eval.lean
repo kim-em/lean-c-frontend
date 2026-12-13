@@ -104,7 +104,8 @@ partial def mayCall (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => mayCall pure a || mayCall pure b
-  | .cond c a b => mayCall pure c || mayCall pure a || mayCall pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+    mayCall pure c || mayCall pure a || mayCall pure b
   | .compoundLit _ steps => steps.any (stepMayCall pure)
   | .atomicLoad x _ => mayCall pure x
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => mayCall pure a || mayCall pure b
@@ -153,7 +154,8 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => exprPure pure a && exprPure pure b
-  | .cond c a b => exprPure pure c && exprPure pure a && exprPure pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+    exprPure pure c && exprPure pure a && exprPure pure b
   | .compoundLit _ steps => steps.all (stepPure pure)
   | .stmtExpr _ body v => body.all (stmtPure pure) && (v.map (exprPure pure)).getD true
   -- Atomic operations are treated as observable accesses.
@@ -173,8 +175,8 @@ partial def stmtPure (pure : Std.HashSet String) (st : Stmt) : Bool :=
   | .while c b | .doWhile b c => exprPure pure c && stmtPure pure b
   | .for c step b => (c.map (exprPure pure)).getD true && (step.map (exprPure pure)).getD true && stmtPure pure b
   | .switch e b => exprPure pure e && stmtPure pure b
-  | .case _ _ s | .default s | .label _ s => stmtPure pure s
-  | .ret (some e) => exprPure pure e
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtPure pure s
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprPure pure e
   | _ => true
 end
 
@@ -207,7 +209,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
-  | .cond c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
   | .builtin _ args => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
@@ -238,8 +240,8 @@ partial def exprsOfStmt (s : Stmt) (acc : Array Expr) : Array Expr :=
     let acc := match st with | some x => exprsOfExpr x acc | none => acc
     exprsOfStmt b acc
   | .switch e b => exprsOfStmt b (exprsOfExpr e acc)
-  | .case _ _ s | .default s | .label _ s => exprsOfStmt s acc
-  | .ret (some e) => exprsOfExpr e acc
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => exprsOfStmt s acc
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprsOfExpr e acc
   | _ => acc
 end
 
@@ -314,7 +316,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   | .bitField x _ _ => hasEffect ro x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
-  | .cond c a b => hasEffect ro c || hasEffect ro a || hasEffect ro b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => hasEffect ro c || hasEffect ro a || hasEffect ro b
   | .compoundLit _ steps => steps.any fun
     | .store _ v => hasEffect ro v
     | _ => false
@@ -336,8 +338,8 @@ partial def stmtReadOnly (pure ro : Std.HashSet String) (st : Stmt) : Bool :=
   | .while c b | .doWhile b c => ex c && stmtReadOnly pure ro b
   | .for c step b => (c.map ex).getD true && (step.map ex).getD true && stmtReadOnly pure ro b
   | .switch e b => ex e && stmtReadOnly pure ro b
-  | .case _ _ s | .default s | .label _ s => stmtReadOnly pure ro s
-  | .ret (some e) => ex e
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtReadOnly pure ro s
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => ex e
   | _ => true
 
 partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
@@ -360,7 +362,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   | .bitField x _ _ => ex x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
-  | .cond c a b => ex c && ex a && ex b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => ex c && ex a && ex b
   | .compoundLit _ steps => steps.all fun
     | .store _ v => ex v
     | _ => true
@@ -1072,6 +1074,16 @@ partial def evalRV (e : Expr) : M Value := do
   | .ptrDiff a b sz =>
     let (vs, _, _) ← evalOperands loc #[a, b]
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz loc)
+  | .vmPtrAdd pe ie se sub =>
+    let (vs, _, _) ← evalOperands loc #[pe, ie, se]
+    let q ← asPtr vs[0]! loc
+    let i ← forceInt vs[1]! none loc
+    let sz ← forceInt vs[2]! none loc
+    return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
+  | .vmPtrDiff a b se =>
+    let (vs, _, _) ← evalOperands loc #[a, b, se]
+    let sz ← forceInt vs[2]! none loc
+    return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .logAnd a b =>
     let st := (← get).log.size
     let x ← truthOf a.ty.ty (← evalRV a) loc
@@ -1545,7 +1557,7 @@ partial def runInit (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit
       let sub ← subobject lv path loc
       let .array et len := sub.ty.ty | internal loc "string initialiser of a non-array"
       let es ← typeSize et.ty
-      let total := match len with | .fixed n => n | .incomplete => units.size
+      let total := match len with | .fixed n => n | _ => units.size
       let mut bs : Array MByte := #[]
       for k in [0:total] do
         let u := if k < count then units[k]?.getD 0 else 0
@@ -1654,6 +1666,8 @@ partial def exec (st : Stmt) : M Flow := do
   | .ret none => return .ret .void
   | .ret (some e) => return .ret (← fullExpr e)
   | .null => return .normal
+  | .vlaBound .. | .vlaAlloc .. | .vlaFree _ | .vlaExit .. =>
+    unsupported "vla" default "variable length arrays are not interpreted yet"
 
 partial def switchBody (b : Stmt) (t : Seek) : M Flow := do
   match ← seekExec b t with
