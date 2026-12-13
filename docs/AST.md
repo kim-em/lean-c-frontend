@@ -1324,11 +1324,15 @@ typedef name a type was written with is not used.
   enumerator) already has is renamed. Enumeration constants are always
   printed as their values, so the names are only for readability.
 - Tags: the first composite or enum with a given tag keeps it; later ones
-  (block-scope tags that shadow) and untagged ones get `__lcf_anon` with a
-  suffix. An untagged one that a file-scope typedef names gets
-  `__lcf_anon_T` after the first such typedef `T` instead, so that the same
-  type from a header that several translation units include gets the same
-  tag in each output, and stays compatible across them (C11 6.2.7p1).
+  (block-scope tags that shadow) and untagged block-scope ones get
+  `__lcf_anon` with a suffix. An untagged file-scope one gets
+  `__lcf_anon_H`, where `H` is the 64-bit FNV-1a hash (16 hexadecimal
+  digits) of its contents (`Link.compositeKey`, `Link.enumKey`: kind,
+  members with their types, offsets and bit-field widths, size and
+  alignment; or compatible type and enumerators), so that a compatible type
+  in another translation unit, from a shared header or under another
+  typedef name, gets the same tag in its output, and the two stay
+  compatible (C11 6.2.7p1).
   Composites that are the type of an anonymous member are printed
   inline, without a tag.
 - An identifier `__lcf_kw_asm` (or `__lcf_kw_typeof`) outside string and
@@ -1619,7 +1623,11 @@ static data, and every function body, under the normalisation above:
   lv)`, which the output's `__builtin_memcpy` from a `__lcf_zeros` object
   also is, and a string step as `(string lv units)` without trailing zeros,
   which the output's `__builtin_memcpy` from its `__lcf_init` object also
-  is. A compound literal is the comma expression of its steps, then the
+  is. Such a copy is collapsed only when its byte count is a constant equal
+  to the size of the destination and the source is a `__lcf_zeros` object
+  at least that large whose initialiser is all zero bytes, or the
+  `__lcf_init` object of exactly that size; any other `__builtin_memcpy`
+  (a shortened copy, for example) is listed as the call. A compound literal is the comma expression of its steps, then the
   address of its object, dereferenced; `*&x` is `x`;
 - conversions are listed as casts to their type, without their kind;
   lvalue conversions and decays are not listed, and a conversion to the
@@ -1638,16 +1646,26 @@ static data, and every function body, under the normalisation above:
 - a split variably modified parameter (a local declared on entry with
   `vmDecl` and initialised from a parameter) is the parameter, and the
   bounds of its type, which the output recomputes on entry, are the bounds
-  of the parameter's type at the same positions;
-- an `asm` statement is listed with its structured form, operand names
-  and template references spelled `__lcf_kw_asm` being `asm`.
+  of the parameter's type at the same positions. This applies only to the
+  output's pattern: each bound must be set before the initialisation to
+  exactly the recomputation `sizeof (*P) / sizeof (*P)[0]`, elaborated as
+  `(w * B) / B` with `w` the parameter's bound and `B` the same
+  side-effect-free expression twice. Any other local initialised from a
+  parameter (`int (*q)[(++hits, n)] = p`, or `int (*q)[n] = p`) is listed
+  as written;
+- an `asm` statement is listed with its structured form, an operand name
+  `__lcf_kw_asm` being `asm`, both where the operand is declared and in
+  the template's references to it (`%[__lcf_kw_asm]`, with modifiers
+  `%x[...]`); the rest of the template, and a basic `asm`'s, is listed as
+  written.
 
 The script also runs the layout and static data cross-checks on the
 program and on the output, and checks that the output is a fixed point:
 `--emit=c` of the output is identical to it. Both hold with either
-preprocessor: the output is the same with `--cpp=external` as with the
-built-in one. The cross-translation-unit programs (`tests/emitc/multi`)
-are checked file by file in the same way, then linked: the originals, the
+preprocessor: the output, and `--emit=c` of the output, are the same with
+`--cpp=external` as with the built-in one. The cross-translation-unit
+programs (`tests/emitc/multi`) are checked file by file in the same way
+(cross-checks included), then linked: the originals, the
 outputs, and (with the interpreter) both sets of elaborated units must
 behave the same (`docs/INTERP.md`, *Several translation units*).
 

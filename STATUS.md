@@ -52,11 +52,11 @@
   output is a fixed point after one iteration, and the same with either
   preprocessor; all of it also for `aarch64-linux` under `qemu-aarch64`
   (`tests/aarch64/run.sh`). Cross-translation-unit tests
-  (`tests/emitc/multi`, 23 multi-file programs: shared declarations,
+  (`tests/emitc/multi`, 31 multi-file programs: shared declarations,
   tentative definitions, `extern` objects of incomplete type, C99 and GNU
   inline semantics, static locals, enums and typedefs, function pointers,
   thread-local objects (also in two threads), weak symbols and aliases,
-  and more): each file is checked as above, and the originals linked, the
+  forward-declared and untagged types, and more): each file is checked as above, and the originals linked, the
   outputs linked, and the interpreter on the linked units (`lean-cfront
   --run FILES`, `docs/INTERP.md`) behave the same. Float literals are
   converted exactly with rationals until `lean-hardware-float`'s conversion is

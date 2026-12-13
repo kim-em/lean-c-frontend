@@ -307,6 +307,28 @@ The bodies of the functions a program defines, under the normalisation of
 -/
 
 
+/-- An `asm` operand name without `--emit=c`'s `__lcf_kw_` prefix. -/
+def unKw (n : String) : String :=
+  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else n
+
+/-- An extended `asm` template with `__lcf_kw_` dropped from its operand
+references `%[NAME]` (with modifiers, `%x[NAME]`), and nowhere else. -/
+def unKwRefs (t : String) : String := Id.run do
+  let cs := t.toList.toArray
+  let mut out := ""
+  let mut i := 0
+  while i < cs.size do
+    let ch := cs[i]!
+    out := out.push ch
+    i := i + 1
+    if ch != '%' then continue
+    if cs[i]? == some '%' then out := out.push '%'; i := i + 1; continue
+    while (cs[i]?.any Char.isAlpha) do out := out.push cs[i]!; i := i + 1
+    if cs[i]? == some '[' then
+      out := out.push '['; i := i + 1
+      if String.mk (cs.extract i (i + 9)).toList == "__lcf_kw_" then i := i + 9
+  return out
+
 /-- The prototype a call without one is checked against in the output
 (`Emit.printedFunType`): a function's listed type, when it has a prototype
 there. -/
@@ -467,6 +489,11 @@ def pathLv (p : Program) (root : Expr) (path : Array SubobjectStep) : Expr := Id
 
 /-- The object a pointer designates, through conversions: `&x` or the
 decayed array `x`. -/
+partial def stripConvs (e : Expr) : Expr :=
+  match e.node with
+  | .conv _ x => stripConvs x
+  | _ => e
+
 partial def pointee? (e : Expr) : Option Expr :=
   match e.node with
   | .conv .arrayDecay x => some x
@@ -521,15 +548,24 @@ partial def px (e : Expr) : B String := do
       | _ => f
     return s!"(call {← px f'}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
   | .builtin .memcpy #[dst, src, n] =>
-    -- The output's zeroing and string copies.
-    match pointee? dst, pointee? src with
-    | some d, some (.mk (.var (.global g)) _ _ _) =>
-      if (c.p.globals.find? (·.symbol == g)).any (·.name.startsWith "__lcf_zeros") then
+    -- The output's zeroing and string copies: of the whole destination,
+    -- from a zero object (all zero, and as large) or from the string's
+    -- `__lcf_init` object (of the destination's size).
+    let plain := do return s!"(builtin memcpy {← px dst} {← px src} {← px n})"
+    let st := Elab.tablesState { target := c.t } c.p
+    let size (t : CType) : Option Nat := (Elab.typeLayout st t).map (·.size)
+    match pointee? dst, pointee? src, (stripConvs n).node with
+    | some d, some (.mk (.var (.global g)) _ _ _), .intConst k =>
+      let some gv := c.p.globals.find? (·.symbol == g) | plain
+      if k < 0 || size d.ty.ty != some k.toNat then return ← plain
+      let gsize := size gv.type.ty
+      if gv.name.startsWith "__lcf_zeros" && gsize.any (k.toNat ≤ ·) &&
+          gv.init.all (·.flat.all fun | .zeros _ => true | _ => false) then
         return s!"(zero {← px d})"
-      if (c.p.globals.find? (·.symbol == g)).any (·.name.startsWith "__lcf_init") then
+      if gv.name.startsWith "__lcf_init" && gsize == some k.toNat then
         if let some (_, us) := c.strs.map[g]? then return s!"(string {← px d} {(trimZeros us).toList})"
-      return s!"(builtin memcpy {← px dst} {← px src} {← px n})"
-    | _, _ => return s!"(builtin memcpy {← px dst} {← px src} {← px n})"
+      plain
+    | _, _, _ => plain
   | .builtin b args => return s!"(builtin {reprStr b}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
   | .vaArg ap => return s!"(va_arg {← tyB e.ty} {← px ap})"
   | .compoundLit name steps =>
@@ -651,9 +687,13 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   -- Where a declaration is: the output moves declarations.
   | .vmDecl _ => return #[]
   | .asm info outs ins =>
-    let info := { info with loc := default }
-    -- `--emit=c` spells operand names like keywords as `__lcf_kw_*`.
-    return #[s!"asm {(reprStr info).replace "__lcf_kw_" ""} outputs {← outs.toList.mapM px} inputs {← ins.toList.mapM px}"]
+    -- `--emit=c` spells operand names like keywords as `__lcf_kw_*`, in
+    -- their declarations and in the template's references to them.
+    let info := { info with
+      loc := default, template := if info.basic then info.template else unKwRefs info.template
+      outputs := info.outputs.map fun (o : AsmOutput) => { o with name := o.name.map unKw }
+      inputs := info.inputs.map fun (o : AsmInput) => { o with name := o.name.map unKw } }
+    return #[s!"asm {reprStr info} outputs {← outs.toList.mapM px} inputs {← ins.toList.mapM px}"]
 end
 
 /-- The pairs of bounds at the same positions of two variably modified
@@ -666,16 +706,34 @@ partial def matchBounds : CType → CType → List (String × String)
      | _, _ => []) ++ matchBounds x.ty y.ty
   | _, _ => []
 
-partial def stripConvs (e : Expr) : Expr :=
-  match e.node with
-  | .conv _ x => stripConvs x
-  | _ => e
+/-- Two expressions made only of constants, variables, conversions and
+arithmetic (so without side effects), the same up to locations. -/
+partial def pureSame (a b : Expr) : Bool :=
+  a.ty == b.ty && match a.node, b.node with
+  | .intConst x, .intConst y => x == y
+  | .var x, .var y => x == y
+  | .conv k x, .conv k' y => k == k' && pureSame x y
+  | .arith op k x y, .arith op' k' x' y' => op == op' && k == k' && pureSame x x' && pureSame y y'
+  | _, _ => false
+
+/-- Whether `e` is the bound the output recomputes from a split parameter
+whose bound at the same position is `w`: `sizeof (*P) / sizeof (*P)[0]`,
+elaborated as `(w * B) / B`. -/
+def recomputedBound (w : String) (e : Expr) : Bool :=
+  match (stripConvs e).node with
+  | .arith .div _ (.mk (.arith .mul _ x b) _ _ _) b' =>
+    (match (stripConvs x).node with
+     | .var (.local v) => v == w
+     | _ => false) && pureSame b b'
+  | _ => false
 
 /-- A variably modified parameter that `--emit=c` splits (`docs/AST.md`,
 *Variably modified types*): a local `L` of variably modified type,
 declared on entry (`vmDecl L`) and initialised from parameter `P`, is `P`,
 and the bounds of its type, which the output recomputes on entry from the
-parameter's type, are those of `P`'s type at the same positions. The
+parameter's type, are those of `P`'s type at the same positions. Only
+the output's pattern is collapsed: each such bound is set, before the
+initialisation, to exactly the recomputation (`recomputedBound`). The
 aliases, and the statements and locals to drop. -/
 def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet String) (ss : Array Stmt) :
     Std.HashMap String String × Array Stmt := Id.run do
@@ -693,10 +751,15 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
     if let some (l, v) := init? then
       if let .var (.local prm) := (stripConvs v).node then
         if let (true, some d, some lv, some pv) := (params.contains prm, declared[l]?, vars[l]?, vars[prm]?) then
-          if lv.type.ty.isVM && !alias.contains l then
+          let bounds := matchBounds lv.type.ty pv.type.ty
+          let recomputed := bounds.all fun (u, w) =>
+            (ss.extract 0 i).any fun
+              | .vlaBound n e => n == u && recomputedBound w e
+              | _ => false
+          if lv.type.ty.isVM && !alias.contains l && recomputed then
             alias := alias.insert l prm
             dropAt := (dropAt.insert d).insert i
-            for (u, w) in matchBounds lv.type.ty pv.type.ty do alias := alias.insert u w
+            for (u, w) in bounds do alias := alias.insert u w
   let mut out := #[]
   for h : i in [0:ss.size] do
     match ss[i] with

@@ -1,1 +1,3 @@
-pthread_create: the interpreter's libc model has no threads
+external-call [^ ]* -- call to 'pthread_create',
+The interpreter's libc model has no threads: the call to pthread_create
+is an unsupported external call, on the originals and on the outputs.

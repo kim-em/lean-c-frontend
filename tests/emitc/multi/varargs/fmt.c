@@ -18,5 +18,6 @@ double mean(int n, ...) {
   double first = n > 0 ? va_arg(again, double) : 0;
   va_end(again);
   va_end(ap);
-  return n ? s / n + first * 0 : 0;
+  /* The first argument again, read through the copy. */
+  return n ? s / n + 100 * first : 0;
 }

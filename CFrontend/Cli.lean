@@ -358,22 +358,28 @@ def writeRun (cfg : Config) (r : Interp.Result) : IO UInt32 := do
 /-- `--run` with several files: each is elaborated (and checked) as its own
 translation unit, and the units are linked (`Link.link`) and run. -/
 def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
+  -- As for one file, the output may not overwrite an input.
+  if let some out := cfg.output then
+    for file in cfg.files do
+      if ← sameFile file out then
+        (← IO.getStderr).putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+        return 1
   let mut units := #[]
   for file in cfg.files do
-    let (diags, p?) ← elaborateFile env cfg.opts file
+    let (diags, p?) ← timed cfg "elaborate" (elaborateFile env cfg.opts file)
     printDiagnostics cfg diags
     let some p := p? | return 1
     if diags.any (·.severity == .error) then return 1
     if !cfg.noCheck then
-      if let .error e := Check.checkWellTyped cfg.opts.target p then
+      if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
         printDiagnostics cfg #[Diagnostic.error "internal.check"
           s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
           (e.loc.map fun l => ⟨l, l⟩)]
         return 1
     units := units.push p
-  match Link.link units with
+  match ← timedPure cfg "link" fun _ => Link.link units with
   | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
-  | .ok p => writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
+  | .ok p => writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
 
 def main (args : List String) : IO UInt32 := do
   let stderr ← IO.getStderr

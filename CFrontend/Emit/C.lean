@@ -7,6 +7,7 @@ import CFrontend.Elab.ConstEval
 import CFrontend.Elab.StaticInit
 import CFrontend.Layout
 import CFrontend.Util.Str
+import CFrontend.Link
 
 /-!
 # `--emit=c`: the elaborated AST printed as C
@@ -2054,17 +2055,16 @@ def computeNames (p : Program) : Names := Id.run do
     if let some t := comp.tag then origTags := origTags.insert t
   for e in p.enums do
     if let some t := e.tag then origTags := origTags.insert t
-  -- An untagged composite or enum that a file-scope typedef names is
-  -- tagged after the (first) typedef, so that the same type in another
-  -- translation unit (from a shared header) gets the same tag, and the two
-  -- stay compatible (C11 6.2.7p1).
-  let mut compTd : Std.HashMap Nat String := {}
-  let mut enumTd : Std.HashMap Nat String := {}
-  for (n, q) in p.typedefs do
-    match q.ty with
-    | .composite i => if !compTd.contains i then compTd := compTd.insert i n
-    | .enum i => if !enumTd.contains i then enumTd := enumTd.insert i n
-    | _ => pure ()
+  -- An untagged file-scope composite or enum is tagged after a hash of its
+  -- contents, so that a compatible one in another translation unit (from a
+  -- shared header, or under another typedef name) gets the same tag in its
+  -- output, and the two stay compatible (C11 6.2.7p1).
+  let anonComp (i : Nat) (comp : Composite) : String :=
+    if comp.inFunction then "__lcf_anon"
+    else "__lcf_anon_" ++ Str.fnv1aHex (Link.compositeKey p i)
+  let anonEnum (e : EnumInfo) : String :=
+    if e.inFunction then "__lcf_anon"
+    else "__lcf_anon_" ++ Str.fnv1aHex (Link.enumKey e)
   let mut assigned : Std.HashSet String := {}
   let mut compTag : Array String := #[]
   for h : i in [0:p.composites.size] do
@@ -2072,9 +2072,7 @@ def computeNames (p : Program) : Names := Id.run do
     if i == 0 || inlineComp[i]! then compTag := compTag.push ""; continue
     let t := match comp.tag with
       | some t => if assigned.contains t then pick [origTags, assigned] t else t
-      | none => pick [origTags, assigned] (match compTd[i]? with
-        | some n => "__lcf_anon_" ++ n
-        | none => "__lcf_anon")
+      | none => pick [origTags, assigned] (anonComp i comp)
     assigned := assigned.insert t
     compTag := compTag.push t
   let mut enumTag : Array String := #[]
@@ -2082,9 +2080,7 @@ def computeNames (p : Program) : Names := Id.run do
     let e := p.enums[i]
     let t := match e.tag with
       | some t => if assigned.contains t then pick [origTags, assigned] t else t
-      | none => pick [origTags, assigned] (match enumTd[i]? with
-        | some n => "__lcf_anon_" ++ n
-        | none => "__lcf_anon")
+      | none => pick [origTags, assigned] (anonEnum e)
     assigned := assigned.insert t
     enumTag := enumTag.push t
   -- The typedefs of typedef-aligned composites are ordinary identifiers.

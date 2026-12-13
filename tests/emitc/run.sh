@@ -26,8 +26,8 @@
 #  (f) printing is idempotent: --emit=c of the output is the output (a
 #      fixed point after one iteration);
 #  (g) the output is the same with the external preprocessor
-#      (--cpp=external) as with the built-in one, so (c) to (f) hold for
-#      both.
+#      (--cpp=external) as with the built-in one, for the original and for
+#      the output (re-elaborated), so (c) to (f) hold for both.
 # The elaborator's ok tests (tests/elab/ok/*.c) and the interpreter's
 # programs (tests/interp/progs/*.c) go through (b) (compiled with -c), (c),
 # (d), (e), (f) and (g).
@@ -192,6 +192,12 @@ check() {  # check <file> <program|object>
   if ! diff -u "$w/e1.c" "$w/x1.c" > "$w/diff"; then
     report "$name" "--emit=c differs with --cpp=external" "$w/diff"; return
   fi
+  if ! fe --cpp=external -std="$std" --emit=c "$w/e1.c" > "$w/x2.c" 2> "$w/err" || [ -s "$w/err" ]; then
+    report "$name" "--emit=c of the output with --cpp=external failed" "$w/err"; return
+  fi
+  if ! diff -u "$w/e2.c" "$w/x2.c" > "$w/diff"; then
+    report "$name" "--emit=c of the output differs with --cpp=external" "$w/diff"; return
+  fi
   pass=$((pass+1))
 }
 
@@ -231,14 +237,16 @@ fi
 # Cross-translation-unit programs (PLAN.md, Testing 5): each directory of
 # multi/ is one program, its files (with the headers beside them) linked
 # together. For each file, --emit=c must succeed without diagnostics and be
-# a fixed point, the output must elaborate to the same declarations, data
-# and normalised bodies (--emit=decls), and define the same external
-# symbols. The originals linked, the --emit=c outputs linked, and the
+# a fixed point (with both preprocessors, from the original and from the
+# output), the output must elaborate to the same declarations, data and
+# normalised bodies (--emit=decls), define the same external symbols, and
+# pass the layout and static data cross-checks, as the original must. The originals linked, the --emit=c outputs linked, and the
 # interpreter running the linked units (`lean-cfront --run FILES`, of the
 # originals and of the outputs) must print the same and exit with the same
 # code. A directory whose program the interpreter cannot run has a file
-# `interp-unsupported` giving the reason; the interpreter must then report
-# an unsupported outcome.
+# `interp-unsupported`: its first line is an extended regular expression
+# the interpreter's outcome must match after `observation 1: unsupported `
+# (the kind, location and message), the rest the reason.
 # interp_agrees <report> <stdout> <code>: the interpreter found exactly one
 # observation, the exit with <code> and the output <stdout>.
 interp_agrees() {
@@ -265,6 +273,20 @@ for d in "$DIR"/multi/*/; do
        ! diff -u "$w/$b.e.c" "$w/$b.e2.c" > "$w/diff"; then
       report "$name" "--emit=c of $b.c is not a fixed point" "$w/diff"; ok=0; break
     fi
+    if ! fe --cpp=external -w --emit=c "$f" > "$w/$b.x1.c" 2> "$w/err" ||
+       ! fe --cpp=external --emit=c "$w/$b.e.c" > "$w/$b.x2.c" 2>> "$w/err" || [ -s "$w/err" ] ||
+       ! diff -u "$w/$b.e.c" "$w/$b.x1.c" > "$w/diff" || ! diff -u "$w/$b.e.c" "$w/$b.x2.c" >> "$w/diff"; then
+      report "$name" "--emit=c of $b.c (or of its output) differs with --cpp=external" "$w/diff"; ok=0; break
+    fi
+    for g in "$f" "$w/$b.e.c"; do
+      if ! GCC="$GCC" python3 "$ROOT/tests/layout/crosscheck.py" "$WORK/fe" "$GCC" gnu17 "$g" > "$w/err" 2>&1; then
+        report "$name" "the layout cross-check fails on $(basename "$g")" "$w/err"; ok=0; break
+      fi
+      if ! GCC="$GCC" CFRONTEND_CORPUS=1 python3 "$ROOT/tests/staticdata/crosscheck.py" "$WORK/fe" gnu17 "$g" > "$w/err" 2>&1; then
+        report "$name" "the static data cross-check fails on $(basename "$g")" "$w/err"; ok=0; break
+      fi
+    done
+    [ $ok = 1 ] || break
     if ! fe -w --emit=decls "$f" > "$w/$b.d0" 2> "$w/err" || ! fe --emit=decls "$w/$b.e.c" > "$w/$b.d1" 2>> "$w/err"; then
       report "$name" "--emit=decls of $b.c failed" "$w/err"; ok=0; break
     fi
@@ -293,8 +315,8 @@ for d in "$DIR"/multi/*/; do
     if [ $which = originals ]; then files=("$d"*.c); else files=("${objs[@]}"); fi
     "$BIN" --target="$TARGET" --cc="$GCC" -w --run "${files[@]}" > "$w/run.$which" 2> "$w/err"
     if [ -f "$d/interp-unsupported" ]; then
-      if ! sed -n 2p "$w/run.$which" | grep -q '^observation 1: unsupported '; then
-        report "$name" "the interpreter was expected to report an unsupported outcome ($(cat "$d/interp-unsupported")) on the $which" "$w/run.$which"; ok=0
+      if ! sed -n 2p "$w/run.$which" | grep -Eq "^observation 1: unsupported $(head -1 "$d/interp-unsupported")"; then
+        report "$name" "the interpreter was expected to report the unsupported outcome '$(head -1 "$d/interp-unsupported")' on the $which" "$w/run.$which"; ok=0
       fi
     elif ! interp_agrees "$w/run.$which" "$w/out.orig" "$co"; then
       cat "$w/err" >> "$w/run.$which"
@@ -340,6 +362,12 @@ selftest "a printer that changes the bytes of static data" "the --emit=c output 
   LEAN_CFRONT="$(mutant data 's/\[2\] = 3 }/[2] = 4 }/')" -- "$P/unobserved.c"
 selftest "a printer that changes the body of a function nothing calls" "the --emit=c output elaborates to different declarations or data" \
   LEAN_CFRONT="$(mutant body 's/^  return y - 1;/  return y - 2;/')" -- "$P/unobserved.c"
+selftest "a printer that shortens a string initialiser's copy" "the --emit=c output elaborates to different declarations or data" \
+  LEAN_CFRONT="$(mutant copy 's/__lcf_init), 4UL);/__lcf_init), 2UL);/')" -- "$P/unobserved.c"
+selftest "a printer that drops a side effect of a variably modified local's bound" "the --emit=c output elaborates to different declarations or data" \
+  LEAN_CFRONT="$(mutant bound 's/^\(  __vla_bound_[0-9]*\) = ((++hits), n);/\1 = n;/')" -- "$P/unobserved.c"
+selftest "a printer that adds __lcf_kw_ to an asm template's text" "the --emit=c output elaborates to different declarations or data" \
+  LEAN_CFRONT="$(mutant asm 's|/\* helper %0 \*/|/* __lcf_kw_helper %0 */|')" -- "$P/unobserved.c"
 selftest "a failing nm" "the symbol inventory failed" NM=false -- "$P/unobserved.c"
 selftest "a missing nm" "the symbol inventory failed" NM="$WORK/no-such-nm" -- "$P/unobserved.c"
 # The frontend preprocesses with $GCC: a $GCC that records its -E runs.
