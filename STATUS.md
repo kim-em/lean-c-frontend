@@ -46,7 +46,8 @@
   modules and its namespace are `CFrontend` (formerly `LeanCFrontend`):
   write `import CFrontend` and `CFrontend.Options`, `CFrontend.elaborate`
   and so on. The Lake package is `CFrontend`, the cache directories are
-  `~/.cache/cfrontend` and `~/.cache/cfrontend-tools`, the environment
-  variables start with `CFRONTEND_`, and the JSON format tag is
+  `~/.cache/cfrontend` and `~/.cache/cfrontend-tools`, environment
+  variables that started `LCF_` start `CFRONTEND_` (`LEAN_CFRONT`, which
+  selects the CLI binary in the test scripts, keeps its name), and the JSON format tag is
   `cfrontend/ast`. The repository (`kim-em/lean-c-frontend`) and the CLI
   (`lean-cfront`) keep their names.
