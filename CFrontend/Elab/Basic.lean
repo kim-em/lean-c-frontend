@@ -105,6 +105,10 @@ structure State where
   completion of a forward declaration. -/
   definingComposites : Std.HashSet CompositeId := {}
   definingEnums : Std.HashSet EnumId := {}
+  /-- The completed structures with a flexible array member, and the
+  completed unions that contain one (through unions), computed once when
+  each is completed (`containsFlexibleArray`). -/
+  flexContaining : Std.HashSet CompositeId := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited
@@ -313,17 +317,24 @@ def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (�
 def isComplete (t : CType) : ElabM Bool := return (typeLayout (← get) t).isSome
 
 /-- Whether a type is a structure with a flexible array member, or a union
-with such a member (through unions). -/
-partial def containsFlexibleArray (t : CType) : ElabM Bool := do
+with such a member (through unions). Each composite's answer is computed
+once, when it is completed (`noteFlexContaining`), so this takes constant
+time however the types share members. -/
+def containsFlexibleArray (t : CType) : ElabM Bool := do
   match t with
-  | .composite id =>
-    let c ← getComposite id
-    if c.hasFlexibleArray then return true
-    if c.isUnion then
-      for m in c.members do
-        if ← containsFlexibleArray m.type.ty then return true
-    return false
+  | .composite id => return (← get).flexContaining.contains id
   | _ => return false
+
+/-- Record whether a composite just completed contains a flexible array
+member: it has one itself, or it is a union with a member that does (whose
+answer is already recorded, as members are complete). -/
+def noteFlexContaining (id : CompositeId) : ElabM Unit := do
+  let c ← getComposite id
+  let mut yes := c.hasFlexibleArray
+  if c.isUnion && !yes then
+    for m in c.members do
+      if ← containsFlexibleArray m.type.ty then yes := true; break
+  if yes then modify fun s => { s with flexContaining := s.flexContaining.insert id }
 
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind

@@ -99,9 +99,12 @@ also has a `BitFieldLayout`:
   that unit lies inside the composite and shares no byte with another
   memory location of a structure (C11 3.14: an ordinary member, or a
   bit-field outside the field's run of adjacent nonzero-width bit-fields;
-  a member of size 0, such as a flexible array member, counts as reaching
-  the end of the structure). Otherwise it is the smallest run of bytes that
-  covers the field. A volatile access reads and writes exactly this unit,
+  a member of size 0 has no bytes, except the last one, such as a flexible
+  array member, which counts as reaching the end of the structure).
+  Otherwise it is the smallest run of bytes that covers the field. All the
+  units of a composite are computed in one linear pass
+  (`Layout.bitFieldUnits`), and `Layout/Theorems.lean` proves these
+  properties for exactly the units it computes. A volatile access reads and writes exactly this unit,
   so it never touches another member, as GCC does. In a union every member
   shares the storage, so only the first two conditions apply.
 - `bitPos`: the position of the field's least significant bit within the

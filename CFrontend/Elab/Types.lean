@@ -562,17 +562,23 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       error pos "decl.empty-struct" s!"{kw} has no members"
     let cspec : Layout.CompositeSpec :=
       { isUnion, packed := ai.packed, alignAttr := ai.aligned.getD 1, fields := specs.toList }
+    -- The layout theorems about flexible array members hold for the specs
+    -- that satisfy this, which the member checks above guarantee.
+    if !cspec.flexibleOk then
+      fail pos "internal.flexible-array" "internal error: a flexible array member that is not last"
     let res ← match (← target).compositeLayout with
       | .sysv => pure (Layout.layout cspec)
     let placements := res.placements.toArray
+    -- Every storage unit at once, in one linear pass (`Layout.bitFieldUnits`,
+    -- whose properties `Layout.Theorems` proves for exactly these units).
+    let units := (Layout.bitFieldUnits isUnion res.size res.placements).toArray
     let mut members : Array Member := #[]
     for h : i in [0:mems.size] do
       let (name, ty, isBit, signed) := mems[i]
       let p := placements[i]!
       let align := p.spec.effAlign (p.spec.isPacked ai.packed)
       if isBit then
-        let others := Layout.otherLocations isUnion res.size placements i
-        let (uo, us) := Layout.bitFieldUnit res.size others p.spec p.start
+        let (uo, us) := units[i]!
         members := members.push
           { name, type := ty, offset := p.start / 8, align,
             bitField := some { unitOffset := uo, unitSize := us, bitPos := p.start - 8 * uo,
@@ -581,6 +587,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
         members := members.push { name, type := ty, offset := p.start / 8, align }
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
                       complete := true, hasFlexibleArray := flexible, packed := ai.packed }
+    noteFlexContaining id
     return .composite id
 
 /-- Elaborate a member list: each member's name, type, whether it is a
@@ -674,7 +681,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             out := out.push (name, d.type, false, false)
             specs := specs.push { size := 0, natAlign := el.align, explicitAlign,
                                   alignGiven := s.alignas.isSome || ai.aligned.isSome,
-                                  packed := ai.packed }
+                                  packed := ai.packed, flexible := true }
           | ty =>
             let some lay ← layoutOf? ty
               | fail mpos "decl.incomplete-member" s!"member '{name.getD ""}' has incomplete type"
