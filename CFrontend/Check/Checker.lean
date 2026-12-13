@@ -247,15 +247,21 @@ instance : Decidable (Common Γ T cat) := by unfold Common; infer_instance
 instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_iff.symm
 instance : Decidable (FloatConstOK bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
+instance : Decidable (ComplexConstOK re im T cat) := by
+  unfold ComplexConstOK; repeat' (first | infer_instance | split)
+instance : Decidable (ComplexPartOK x T cat) := by
+  unfold ComplexPartOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvPairOK Γ k s d) := by
   unfold ConvPairOK; repeat' (first | infer_instance | split)
 instance : Decidable (IntPromotionOK Γ x T) := by
   unfold IntPromotionOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvOK Γ k x T) := by
   unfold ConvOK; repeat' (first | infer_instance | split)
-instance : Decidable (UnaryOK Γ op k x T cat) := by unfold UnaryOK; infer_instance
+instance : Decidable (UnaryOK Γ op k x T cat) := by
+  unfold UnaryOK; repeat' (first | infer_instance | split)
 instance : Decidable (LogNotOK Γ x T cat) := by unfold LogNotOK; infer_instance
-instance : Decidable (ArithOK Γ op k l r T cat) := by unfold ArithOK; infer_instance
+instance : Decidable (ArithOK Γ op k l r T cat) := by
+  unfold ArithOK; repeat' (first | infer_instance | split)
 instance : Decidable (CmpOK Γ op k l r T cat) := by
   unfold CmpOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrAddOK Γ p i sz T cat) := by unfold PtrAddOK; infer_instance
@@ -783,8 +789,14 @@ def checkExpr (C : Ctx) : Expr → Check
   | .mk (.floatConst bits) T cat loc => do
     common C T cat loc
     req (decide (FloatConstOK bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
-  | .mk (.complexConst ..) _ _ loc | .mk (.complexPart ..) _ _ loc =>
-    failAt loc (C.fnMsg "complex expressions are not yet checked")
+  | .mk (.complexConst re im) T cat loc => do
+    common C T cat loc
+    req (decide (ComplexConstOK re im T cat)) loc (C.fnMsg "malformed complex constant")
+  | .mk (.complexPart _ x) T cat loc => do
+    common C T cat loc
+    req (decide (ComplexPartOK x T cat)) loc
+      (C.fnMsg "__real__/__imag__: the operand is not complex, or the result is not its part")
+    checkExpr C x
   | .mk (.stringLit s) T cat loc => do
     common C T cat loc
     match C.syms[s]? with
