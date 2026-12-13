@@ -607,13 +607,52 @@ def _root_.CFrontend.Ast.StaticInit.isZero : StaticInit → Bool
   | .zero => true
   | _ => false
 
+/-- The static initialiser of a named constant (C23 6.6p7) that `x`
+designates: a const object with a static initialiser, or a member of one. -/
+partial def namedInit (p : Program) (x : Expr) : Option StaticInit :=
+  match x.node with
+  | .var (.global s) =>
+    match p.globals.find? (·.symbol == s) with
+    | some g => if g.type.quals.const then g.init.map (·.typed) else none
+    | none => none
+  | .member y _ i =>
+    match namedInit p y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i == j then some v else none
+    | some .zero => some .zero
+    | _ => none
+  | _ => none
+
+/-- A static scalar initialiser with every named constant it reads (a
+`constexpr` object, which C has no way to print as such) replaced by its
+value, so that the printed initialiser is a constant expression. `fuel`
+bounds the substitutions. -/
+partial def foldNamed (p : Program) (fuel : Nat) (e : Expr) : Expr :=
+  match fuel, e with
+  | 0, e => e
+  | n + 1, .mk node ty cat loc =>
+    match node with
+    | .conv .lvalue x =>
+      match namedInit p x with
+      | some (.scalar v) => foldNamed p n v
+      | some .zero =>
+        match ty.ty with
+        | .pointer _ =>
+          .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue loc)) ty .rvalue loc
+        | _ => .mk (.intConst 0) ty .rvalue loc
+      | _ => e
+    | .conv k x => .mk (.conv k (foldNamed p n x)) ty cat loc
+    | .cond a b d => .mk (.cond (foldNamed p n a) (foldNamed p n b) (foldNamed p n d)) ty cat loc
+    | .ptrAdd q k sz sub => .mk (.ptrAdd (foldNamed p n q) (foldNamed p n k) sz sub) ty cat loc
+    | _ => e
+
 mutual
 
 partial def initStr (t : QualType) (si : StaticInit) : M String := do
   let c ← read
   match si with
   | .zero => return if isAggregate t.ty then "{}" else "0"
-  | .scalar e => return (← pe e).1
+  | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
   | .string units =>
     let some (el, n, es) := charArrayInfo c t | return "{}"
     let us := trimUnits units n
