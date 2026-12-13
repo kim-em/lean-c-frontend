@@ -200,8 +200,10 @@ def check_inventory(lines, inv):
     """Mismatches between the dump's inventory and GCC's."""
     tagged, untagged_roots, enums, enumerators = inv
     comp_paths = {}
+    headers = set()
     for f in lines:
         if f[0] == "composite":
+            headers.add((f[1], f[2]))
             comp_paths.setdefault((f[1], f[2]), set())
         elif f[0] in ("member", "bitfield"):
             comp_paths.setdefault((f[1], f[2]), set()).add(f[3])
@@ -209,6 +211,11 @@ def check_inventory(lines, inv):
     # program cannot name at file scope, are listed for the inventory only.
     scoped = {(f[2], f[3]) for f in lines if f[:2] == ["scoped", "composite"]}
     errs = []
+    # Each composite needs its own record, which its size and alignment
+    # probes come from; member rows alone do not make one.
+    for key in sorted(comp_paths):
+        if key not in headers:
+            errs.append("%s %s has member rows but no composite record" % key)
     for key, ps in sorted(tagged.items()):
         if key in scoped:
             continue
@@ -305,9 +312,10 @@ def main():
             body.append("    __builtin_memset(&u, 0xff, sizeof u);")
             body.append("    for (i = %d; i < %d; i++) u.b[i / 8] &= ~(1u << (i %% 8));" % (bit, bit + width))
             check("u.s.%s == 0" % member, what + ": does not read as zero without its bits")
-            # Assigning -1 sets every claimed bit (other bits are unspecified).
-            body.append("    __builtin_memset(&u, 0, sizeof u);")
-            body.append("    u.s.%s = -1;" % member)
+            # Initialising it to -1 sets every claimed bit (other bits are
+            # unspecified). An initialiser, not an assignment, so that a
+            # const-qualified field (or one in a const member) can be probed.
+            body.append("    { %s w = { .%s = -1 }; __builtin_memcpy(&u, &w, sizeof w); }" % (ty, member))
             body.append("    for (i = %d; i < %d; i++) count += u.b[i / 8] >> (i %% 8) & 1;" % (bit, bit + width))
             check("count == %d" % width, what + ": assigning -1 does not set all its bits")
             check("(u.s.%s < 0) == %d" % (member, int(signed)),
