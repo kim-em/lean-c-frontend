@@ -424,8 +424,8 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     exact .ptrAdd h.1 h.2.1 (checkExpr_sound C hC ptr h.2.2.1) (checkExpr_sound C hC idx h.2.2.2)
   | C, hC, .mk (.ptrDiff l r sz) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨hc, ⟨⟨h1, h2, h3, h4, h5, h6⟩, hm⟩, hl, hr⟩ := h
-    exact .ptrDiff hc ⟨h1, h2, h3, h4, h5, h6, ptrPairCompat_sound _ _ _ _ hm⟩
+    obtain ⟨hc, ⟨⟨h1, h2, h3, h4, h5, h5', h6⟩, hm⟩, hl, hr⟩ := h
+    exact .ptrDiff hc ⟨h1, h2, h3, h4, h5, h5', h6, ptrPairCompat_sound _ _ _ _ hm⟩
       (checkExpr_sound C hC l hl) (checkExpr_sound C hC r hr)
   | C, hC, .mk (.logAnd l r) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h

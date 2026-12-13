@@ -753,7 +753,7 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     req (decide (cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
         T.ty = .int C.env.target.ptrdiffT ∧ ptrElemSize C.env.target C.env.prog l.ty.ty = some sz ∧
-        sz > 0) &&
+        ptrElemSize C.env.target C.env.prog r.ty.ty = some sz ∧ sz > 0) &&
       ptrPairCompat C.env.target C.env.prog l.ty.ty r.ty.ty) loc
       (C.fnMsg "pointer subtraction: incompatible pointers or wrong element size (6.5.6)")
     checkExpr C l

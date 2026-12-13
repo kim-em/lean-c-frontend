@@ -965,10 +965,12 @@ def PtrAddOK (ptr idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop 
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog ptr.ty.ty = some sz
 
 /-- Pointer minus pointer (6.5.6p3, p9): rvalues pointing to compatible types
-(qualifiers aside) of nonzero size `sz`; the result has type `ptrdiff_t`. -/
+(qualifiers aside), both complete, of nonzero size `sz`; the result has type
+`ptrdiff_t`. -/
 def PtrDiffOK (l r : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int Γ.target.ptrdiffT ∧
-    ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧ sz > 0 ∧
+    ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
+    ptrElemSize Γ.target Γ.prog r.ty.ty = some sz ∧ sz > 0 ∧
     PointeesCompatible Γ.target Γ.prog l.ty.ty r.ty.ty
 
 /-- `&&` and `||` (6.5.13, 6.5.14): scalar rvalues, an `int` result. -/

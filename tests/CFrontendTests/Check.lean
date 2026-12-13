@@ -566,6 +566,18 @@ def cmpNull (op : CmpOp) : Program :=
   prog #[fn "f" (.mk intT [] false true) #[] #[]
     (some (.block #[] #[.ret (some (e (.cmp op .pointer n n) intT))]))]
 
+/-- `int f(int (*p)[1], q) { return p - q; }` for `q` of type `qT`. -/
+def ptrDiffArr (qT : QualType) : Program :=
+  let pT := ptr (ty (.array intT (.fixed 1)))
+  prog #[fn "f" (.mk intT [pT, qT] false true) #[param "p" pT, param "q" qT] #[]
+    (some (.block #[] #[.ret (some (e (.conv .assign
+      (e (.ptrDiff (rd (local_ "p" pT)) (rd (local_ "q" qT)) 4) longT)) intT))]))]
+
+def ptrDiffTests : List TestCase :=
+  [pass "int (*p)[1] - int (*q)[1]" (ptrDiffArr (ptr (ty (.array intT (.fixed 1))))),
+   reject "int (*p)[1] - int (*q)[]: the right pointee is incomplete"
+     (ptrDiffArr (ptr (ty (.array intT .incomplete))))]
+
 def nullptrCmpTests : List TestCase :=
   [pass "nullptr == nullptr" (cmpNull .eq), pass "nullptr != nullptr" (cmpNull .ne),
    reject "nullptr < nullptr" (cmpNull .lt)]
@@ -607,7 +619,7 @@ def suites : List (String × List TestCase) :=
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
    ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests),
-   ("checker: nullptr comparisons", nullptrCmpTests),
+   ("checker: nullptr comparisons", nullptrCmpTests), ("checker: pointer subtraction", ptrDiffTests),
    ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]
 
