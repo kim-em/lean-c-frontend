@@ -117,6 +117,13 @@ def objectSymbols (d : Dialect) (text : String) : List (String × String × Opti
   let (p, _) := elaborate { dialect := d } {} tu
   p.globals.toList.map fun g => (g.name, g.symbol, g.attrs.sectionName)
 
+/-- The symbol and whether it is weak, of each function `text` declares,
+in `d`. -/
+def functionSymbols (d : Dialect) (text : String) : List (String × String × Bool) :=
+  let (tu, _) := parseText d "t.c" text
+  let (p, _) := elaborate { dialect := d } {} tu
+  p.functions.toList.map fun f => (f.name, f.symbol, f.attrs.weak)
+
 /-- C23 `nullptr` comparisons, as GCC 14 types them (the elaborator tests
 check against the host GCC, which may predate `nullptr`). -/
 def nullptrs : List TestCase :=
@@ -187,6 +194,9 @@ def review2 : List TestCase :=
      ["decl.asm-label-conflict", "decl.asm-label-conflict"],
    checkEq "the first assembler name is kept"
      (objectSymbols gnu17 "int y asm(\"y\"); extern int y asm(\"z\");") [("y", "y", none)],
+   checkEq "a weak declaration of another name and type with the symbol makes it weak"
+     (functionSymbols gnu17 "extern int f(int); extern long g(long) __asm__(\"f\") __attribute__((weak)); long h(void) { return g(1); }")
+     [("f", "f", true), ("h", "h", false)],
    checkEq "a label after a declaration without one is no conflict"
      (warningIds gnu17 "extern int y; extern int y asm(\"z\");") [],
    checkEq "typeof_unqual of an array of const removes the element qualifiers"

@@ -348,22 +348,12 @@ def functionRef (idx : Nat) : ElabM (VarRef × QualType) := do
   let f := (← get).functions[idx]!
   return (.global (linkKey true idx), .ofType (.function f.type))
 
-/-- The function designator for function `idx`. A function that shares its
-symbol with another of an incompatible type (`State.aliases`) designates
-that one's code through its own type: `*(T *)&g`, where `T` is its type. -/
+/-- The function designator for function `idx`, of its type. (A function
+whose assembler name makes it share its symbol with another entity is
+designated through that one's code by `resolveSymbols`.) -/
 def functionDesignator (idx : Nat) (pos : SrcPos) : ElabM AExpr := do
-  let st ← get
-  let f := st.functions[idx]!
-  let ty : QualType := .ofType (.function f.type)
-  match st.aliases[idx]? with
-  | none => return mkE (.var (.global (linkKey true idx))) ty .lvalue pos
-  | some j =>
-    let g := st.functions[j]!
-    let gty : QualType := .ofType (.function g.type)
-    let d := mkE (.conv .functionDecay (mkE (.var (.global (linkKey true j))) gty .lvalue pos))
-      (.ofType (.pointer gty)) .rvalue pos
-    let c := mkE (.conv .pointerToPointer d) (.ofType (.pointer ty)) .rvalue pos
-    return mkE (.deref c) ty .lvalue pos
+  let f := (← get).functions[idx]!
+  return mkE (.var (.global (linkKey true idx))) (.ofType (.function f.type)) .lvalue pos
 
 def arithBinop : BinaryOp → Option ArithOp
   | .mul => some .mul | .div => some .div | .mod => some .rem | .add => some .add

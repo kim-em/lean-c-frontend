@@ -1,7 +1,8 @@
-/* Two declarations relabelled to the same assembler name declare one
-   entity (GNU, as GCC). glibc's <stdlib.h> in C23 declares strtoq and
-   strtoll, then relabels both as __isoc23_strtoll; the same label may also
-   be repeated, and a later declaration may be named by the label. */
+/* Two declarations relabelled to the same assembler name share its symbol
+   (GNU, as GCC), and the program has one entity for it. glibc's <stdlib.h>
+   in C23 declares strtoq and strtoll, then relabels both as
+   __isoc23_strtoll; the same label may also be repeated, and a later
+   declaration may be named by the label. */
 long long strtoq_(const char *, char **, int);
 long long strtoll_(const char *, char **, int);
 long long strtoq_(const char *, char **, int) __asm__("isoc23_strtoll_");

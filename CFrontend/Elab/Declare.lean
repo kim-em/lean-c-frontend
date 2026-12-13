@@ -90,80 +90,15 @@ def priorLinked (name : String) : ElabM (Option OrdBinding) := do
   | some _ => return none
   | none => return (← get).linked[name]?
 
-/-- The entity that a declaration of `name` whose symbol (its assembler
-label, or else its name) is `sym` denotes through that symbol, when no prior
-declaration is found by name. As in GCC, a declaration whose assembler name
-is that of an earlier function or object with linkage declares the same
-entity (glibc's `__REDIRECT` declares `signal` as `__sysv_signal` this way).
-The generated symbol of a string literal or of an object without linkage
-does not count: it is renamed at the end (`resolveSymbols`). -/
-def priorBySymbol (name : String) (pos : SrcPos) (sym : String) : ElabM (Option OrdBinding) := do
-  let st ← get
-  let some o := st.symbols[sym]? | return none
-  let b : OrdBinding ← match o with
-    | .string => return none
-    | .global idx =>
-      if (st.globals[idx]?.map (·.linkage)) == some .none then return none else pure (.global idx)
-    | .function idx => pure (.function idx)
-  if let some b' ← lookupOrdinaryHere name then
-    if b' != b then
-      fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
-  return some b
-
-/-- Move entity `o` from symbol `old` to `new`, for a later declaration
-whose assembler label renames an earlier unlabelled one. -/
-def renameSymbol (name : String) (pos : SrcPos) (o : SymOwner) (old new : String) : ElabM Unit := do
+/-- Record `o` as the entity of symbol `new` (formerly `old`), for a later
+declaration whose assembler label renames an earlier unlabelled one. Other
+entities may share the symbol: each C name is its own entity, and
+`resolveSymbols` makes the entities of a symbol one at the end. -/
+def renameSymbol (o : SymOwner) (old new : String) : ElabM Unit := do
   if old == new then return
-  let st ← get
-  -- A generated symbol is renamed at the end (`resolveSymbols`).
-  let generated : SymOwner → Bool
-    | .string => true
-    | .global idx => (st.globals[idx]?.map (·.linkage)) == some .none
-    | .function _ => false
-  if let some o' := st.symbols[new]? then
-    if o' != o && !generated o' then
-      fail pos "decl.asm-label" s!"the assembler name '{new}' of '{name}' is already in use"
-  modify fun st => { st with symbols := (st.symbols.erase old).insert new o }
-
-/-- A later declaration of `name` whose assembler label `l` renames the
-unlabelled entity `b` it redeclares, when `l` is already the symbol of
-another entity of the same kind and a compatible type: the declaration
-declares that entity instead, and `name` is linked to it (as in GCC, where
-both declarations then denote the one symbol). glibc's `<stdlib.h>` in C23
-declares `strtoq` and then `strtoll` with the label `__isoc23_strtoll`.
-`compatible` decides whether the declaration's type is compatible with the
-entity's. The earlier entity, if not defined, stays in the program under
-its old symbol (references made before the renaming still use it).
-Returns the entity the declaration declares. -/
-def redirectByLabel (name : String) (b : OrdBinding) (asmLabel : Option String)
-    (compatible : State → OrdBinding → Bool) : ElabM OrdBinding := do
-  let st ← get
-  let some l := asmLabel | return b
-  let cand : Option OrdBinding := match b, st.symbols[l]? with
-    | .function idx, some (.function j) =>
-      match st.functions[idx]? with
-      | some f =>
-        if j != idx && f.symbol == f.name && f.symbol != l && !st.aliases.contains idx &&
-            !st.aliases.contains j && !((st.funAux[idx]?.map (·.defined)).getD false) &&
-            !((st.funAux[idx]?.map (·.asmLabeled)).getD false) then
-          some (.function j)
-        else none
-      | none => none
-    | .global idx, some (.global j) =>
-      match st.globals[idx]?, st.globals[j]? with
-      | some g, some g' =>
-        if j != idx && g.symbol == g.name && g.symbol != l && g.status != .definition &&
-            !st.asmLabeledGlobals.contains idx &&
-            g'.linkage != .none then some (.global j) else none
-      | _, _ => none
-    | _, _ => none
-  match cand with
-  | some b' =>
-    if compatible st b' then
-      modify fun st => { st with linked := st.linked.insert name b' }
-      return b'
-    return b
-  | none => return b
+  modify fun st =>
+    let symbols := if st.symbols[old]? == some o then st.symbols.erase old else st.symbols
+    { st with symbols := if symbols.contains new then symbols else symbols.insert new o }
 
 /-- Record `name` as having linkage to `b`, for a declaration found
 through its symbol. -/
@@ -252,12 +187,10 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   if isAlias && isDefinition then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
-  let byName ← priorLinked name
-  let prior ← match byName with
-    | some b => some <$> redirectByLabel name b asmLabel fun st b' => match b' with
-        | .function j => (st.functions[j]?.map fun g => compatibleFun st g.type ft).getD false
-        | _ => false
-    | none => priorBySymbol name pos (asmLabel.getD name)
+  -- The prior declaration is found by name only: a declaration of another
+  -- name with the same assembler name declares an entity of its own
+  -- (`resolveSymbols`).
+  let prior ← priorLinked name
   let st ← get
   let noreturn := s.noreturn || a.noreturn
   -- With `gnu_inline`, `extern inline` gives an inline definition only and
@@ -274,33 +207,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     if s.storage == some .static && f.linkage == .external then
       error pos "decl.linkage-conflict" s!"static declaration of '{name}' follows non-static declaration"
     if !compatibleFun st f.type ft then
-      if byName.isSome then
-        fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
-      -- A declaration of another name and an incompatible type whose
-      -- assembler name is the symbol of function `idx`: glibc declares
-      -- `int stat (const char *, struct stat *) __asm__ ("stat64")` next to
-      -- `int stat64 (const char *, struct stat64 *)`. GCC accepts it, and a
-      -- call through the new name runs `idx`'s code; the new name is kept
-      -- as an alias of `idx` with its own type (`functionDesignator`).
-      if isDefinition then
-        fail pos "unsupported.asm-alias-definition"
-          s!"definition of '{name}', whose assembler name '{f.symbol}' is that of '{f.name}' of an incompatible type"
-      let alias : FunctionDecl :=
-        { name, symbol := f.symbol, type := ft, linkage := f.linkage, definition := .none,
-          isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
-          attrs := symbolAttrs a, loc := pos }
-      let aidx := st.functions.size
-      modify fun st =>
-        { st with
-          functions := st.functions.push alias,
-          linked := st.linked.insert name (.function aidx),
-          aliases := st.aliases.insert aidx idx,
-          funAux := st.funAux.insert aidx { externOrNonInline } }
-      bindOrdinary name (.function aidx)
-      return aidx
-    if isDefinition && st.aliases.contains idx then
-      fail pos "unsupported.asm-alias-definition"
-        s!"definition of '{name}', whose assembler name '{f.symbol}' is that of a function of an incompatible type"
+      fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
     -- A prototype after a K&R definition must agree with its parameters.
     if let some promoted := st.krDefs[idx]? then
       if ft.prototyped && !protoMatchesKr st ft promoted then
@@ -325,7 +232,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
           pure f.symbol
         else pure l
       | none => pure f.symbol
-    renameSymbol name pos (.function idx) f.symbol symbol
+    renameSymbol (.function idx) f.symbol symbol
     linkName name (.function idx)
     let st ← get
     -- With `gnu_inline`, an `extern inline` body is only for inlining, so a
@@ -376,7 +283,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       { st with
         functions := st.functions.push f,
         linked := st.linked.insert name (.function idx),
-        symbols := st.symbols.insert f.symbol (.function idx),
+        symbols := if st.symbols.contains f.symbol then st.symbols else st.symbols.insert f.symbol (.function idx),
         funAux := st.funAux.insert idx aux }
     bindOrdinary name (.function idx)
     return idx
@@ -430,11 +337,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     error pos "decl.tentative-incomplete"
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
-  let prior ← match ← priorLinked name with
-    | some b => some <$> redirectByLabel name b asmLabel fun st b' => match b' with
-        | .global j => (st.globals[j]?.map fun g => compatibleQual st g.type t).getD false
-        | _ => false
-    | none => priorBySymbol name pos (asmLabel.getD name)
+  let prior ← priorLinked name
   let st ← get
   match prior with
   | some (.global idx) =>
@@ -459,7 +362,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
           pure g.symbol
         else pure l
       | none => pure g.symbol
-    renameSymbol name pos (.global idx) g.symbol symbol
+    renameSymbol (.global idx) g.symbol symbol
     linkName name (.global idx)
     let st ← get
     if asmLabel.isSome then
@@ -492,7 +395,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       { st with
         globals := st.globals.push g,
         linked := st.linked.insert name (.global idx),
-        symbols := st.symbols.insert g.symbol (.global idx),
+        symbols := if st.symbols.contains g.symbol then st.symbols else st.symbols.insert g.symbol (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
           else st.asmLabeledGlobals }
     bindOrdinary name (.global idx)

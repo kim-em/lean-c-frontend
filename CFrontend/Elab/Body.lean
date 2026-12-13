@@ -330,22 +330,14 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
     fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
   let ft : FunType := .mk (intType .int) [] false false
-  -- An earlier function whose assembler name is `n` is the one called.
-  let idx ← match (← get).symbols[n]? with
-    | some (.function idx) =>
-      let st ← get
-      if !compatibleFun st st.functions[idx]!.type ft then
-        fail pos "decl.conflicting-types" s!"conflicting types for '{n}'"
-      pure idx
-    | some _ => fail pos "decl.asm-label" s!"the assembler name '{n}' is already in use"
-    | none =>
-      let idx := (← get).functions.size
-      let fd : Ast.FunctionDecl :=
-        { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
-          isInline := false, noreturn := false, loc := pos }
-      modify fun s => { s with functions := s.functions.push fd }
-      addSymbol n (.function idx)
-      pure idx
+  -- A function of another name whose assembler name is `n` shares its
+  -- symbol (`resolveSymbols`).
+  let idx := (← get).functions.size
+  let fd : Ast.FunctionDecl :=
+    { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
+      isInline := false, noreturn := false, loc := pos }
+  modify fun s => { s with functions := s.functions.push fd }
+  addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)
   modify fun s => { s with linked := s.linked.insert n (.function idx) }
   lvalueConv (← functionDesignator idx pos)

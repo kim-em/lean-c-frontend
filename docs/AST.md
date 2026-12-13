@@ -249,7 +249,17 @@ Each `GlobalVar` records:
 
 - the C name and the symbol name. The symbol is the `__asm__` label if one
   was given, on this declaration or an earlier one. A label on a later
-  declaration renames an earlier unlabelled one, as in GCC;
+  declaration renames an earlier unlabelled one, as in GCC, for references
+  made before it too. Several C names may share a symbol through labels
+  (glibc's `__REDIRECT`). Each name keeps its own declarations (its type,
+  its label), as in GCC, but the program has one entity per symbol: the
+  one that defines the symbol, or else the first declared, carrying the
+  `weak`, `used`, visibility and section attributes of them all. A
+  reference through another of the names names that entity, and when its
+  type is not compatible with the entity's it is `*(T *)&x` (for a function,
+  through `x` decayed), where `T` is the type it was made with. Two
+  definitions of one symbol are an error (`decl.redefinition`), and so is a
+  symbol shared by an object and a function (`decl.redeclared`);
 - the type: the composite type of all its compatible declarations (C11
   6.2.7). An incomplete array becomes complete from an initialiser or a
   later declaration;
