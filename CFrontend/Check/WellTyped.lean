@@ -628,13 +628,38 @@ def floatToInt (fk : FloatKind) (k : IntKind) (bits : Nat) : Option Int :=
 
 variable (p : Program)
 
+/-- The conversion kinds an integer constant expression may contain. -/
+def iceConvKind (k : ConvKind) : Bool :=
+  k = .intPromotion || k = .usualArith || k = .assign || k = .cast || k = .toBool ||
+    k = .defaultArgPromotion
+
+/-- The form of an integer constant expression (6.6p6), whatever its
+operands' values: the nodes `iceVal` evaluates, and nothing else. An operand
+that is not evaluated must have this form too (6.6p3 lets it divide by zero,
+not read an object). -/
+def iceForm : Expr → Bool
+  | .mk (.intConst _) T _ _ => isIntegerTy p T.ty
+  | .mk (.conv k x) T _ _ =>
+    iceConvKind k && isIntegerTy p T.ty &&
+      match x with
+      | .mk (.floatConst _) X _ _ =>
+        (k = .cast || k = .toBool) && (X.ty = .float .float || X.ty = .float .double)
+      | _ => isIntegerTy p x.ty.ty && iceForm x
+  | .mk (.unary _ _ x) _ _ _ | .mk (.logNot x) _ _ _ => iceForm x
+  | .mk (.arith _ _ a b) _ _ _ | .mk (.logAnd a b) _ _ _ | .mk (.logOr a b) _ _ _ =>
+    iceForm a && iceForm b
+  | .mk (.cmp _ k a b) _ _ _ =>
+    (match k with | .signed _ | .unsigned _ => true | _ => false) && iceForm a && iceForm b
+  | .mk (.cond c a b) _ _ _ => iceForm c && iceForm a && iceForm b
+  | _ => false
+
 /-- The value of an integer constant expression (6.6p6): integer constants
 (the elaborator has already folded `sizeof`, `_Alignof`, enumeration and
 character constants into them), conversions between integer types, a
 floating constant as the immediate operand of a cast to an integer type,
 and the integer operators. `none` for anything else, or where evaluation is
-undefined. Operands that are not evaluated (`&&`, `||`, `?:`) are not
-examined. -/
+undefined. Operands that are not evaluated (`&&`, `||`, `?:`) must have the
+form of one (`iceForm`), but are not evaluated. -/
 def iceVal : Expr → Option Int
   | .mk (.intConst v) T _ _ => if isIntegerTy p T.ty then some v else none
   | .mk (.conv k x) T _ _ =>
@@ -667,18 +692,18 @@ def iceVal : Expr → Option Int
   | .mk (.logNot x) _ _ _ => (iceVal x).map fun v => if v = 0 then 1 else 0
   | .mk (.logAnd a b) _ _ _ =>
     match iceVal a with
-    | some 0 => some 0
+    | some 0 => if iceForm p b then some 0 else none
     | some _ => (iceVal b).map fun v => if v = 0 then 0 else 1
     | none => none
   | .mk (.logOr a b) _ _ _ =>
     match iceVal a with
     | some 0 => (iceVal b).map fun v => if v = 0 then 0 else 1
-    | some _ => some 1
+    | some _ => if iceForm p b then some 1 else none
     | none => none
   | .mk (.cond c a b) _ _ _ =>
     match iceVal c with
-    | some 0 => iceVal b
-    | some _ => iceVal a
+    | some 0 => if iceForm p a then iceVal b else none
+    | some _ => if iceForm p b then iceVal a else none
     | none => none
   | _ => none
 

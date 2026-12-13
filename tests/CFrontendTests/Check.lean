@@ -505,6 +505,18 @@ def retNull (v : Expr) : Program :=
   prog #[fn "f" (.mk (ptr intT) [] false true) #[] #[]
     (some (.block #[] #[.ret (some (e (.conv .nullToPointer v) (ptr intT)))]))]
 
+/-- `retNull v`, with a global `int g`. -/
+def retNullG (v : Expr) : Program := { retNull v with globals := #[gvar "g" intT none] }
+def readG : Expr := rd (lv (.var (.global "g")) intT)
+
+def unevaluatedTests : List TestCase :=
+  [pass "0 && (1 / 0) is a null pointer constant"
+     (retNullG (e (.logAnd (ic 0) (e (.arith .div (.signed 32) (ic 1) (ic 0)) intT)) intT)),
+   reject "0 && g reads an object" (retNullG (e (.logAnd (ic 0) readG) intT)),
+   reject "1 || g reads an object" (retNullG (e (.logNot (e (.logOr (ic 1) readG) intT)) intT)),
+   reject "1 ? 0 : g reads an object" (retNullG (e (.cond (ic 1) (ic 0) readG) intT)),
+   reject "0 ? g : 0 reads an object" (retNullG (e (.cond (ic 0) readG (ic 0)) intT))]
+
 def floatCastTests : List TestCase :=
   [pass "int *f(void) { return (int)0.5; }" (retNull (castD d05)),
    reject "(int)1.5 is not a null pointer constant" (retNull (castD d15)),
@@ -564,7 +576,8 @@ def suites : List (String × List TestCase) :=
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
    ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests),
-   ("checker: nullptr comparisons", nullptrCmpTests), ("checker: scale", scaleTests),
+   ("checker: nullptr comparisons", nullptrCmpTests),
+   ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]
 
 end CFrontendTests.CheckTests
