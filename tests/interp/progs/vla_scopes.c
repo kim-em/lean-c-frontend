@@ -1,4 +1,4 @@
-/* lean-cfront: --no-check (until the checker covers VLAs). VLAs in loops and nested blocks, left by break, continue, goto and
+/* VLAs in loops and nested blocks, left by break, continue, goto and
    return; sizeof with operands that are evaluated (VLA types) or not. */
 #include <stdio.h>
 static int depth(int n) {

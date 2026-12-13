@@ -159,6 +159,14 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     if let some b := f.body then
       let ops := stmtAtomics #[] b.body
       if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
+      let vmps := b.params.filter (·.var.type.ty.isVM)
+      if !vmps.isEmpty then
+        out := out ++ "  variably modified parameters: " ++
+          ", ".intercalate (vmps.toList.map fun q => s!"{q.var.name}: {ty q.var.type}") ++ "\n"
+      let vlas := b.locals.filter (·.type.ty.isVLA)
+      if !vlas.isEmpty then
+        out := out ++ "  variable length arrays: " ++
+          ", ".intercalate (vlas.toList.map fun v => s!"{v.name}: {ty v.type}") ++ "\n"
   return out
 
 /-- A member path of a composite, for `offsetof`. -/

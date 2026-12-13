@@ -1457,6 +1457,16 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
       if let some v := value then
         let v ← if cat == .lvalue then lvalueConv v else pure v
         cat := .rvalue
+        -- The value of an object other than the arrays is the same after
+        -- they are freed.
+        let plain := match v.node with
+          | .conv .lvalue (.mk (.var (.local x)) xt _ _) => !vlas.contains x && !xt.quals.volatile
+          | _ => false
+        if plain then
+          value := some v
+          stmts := stmts.push (.vlaFree vlas)
+          let locals ← popBlock
+          return mkE (.stmtExpr locals stmts value) v.ty.unqual cat pos
         let tmpName ← freshName "__stmt_expr_value"
         modifyFn fun c => { c with usedNames := c.usedNames.insert tmpName }
         let al := (typeAlign? (← get) v.ty.ty).getD 1

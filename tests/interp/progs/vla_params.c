@@ -1,4 +1,4 @@
-/* lean-cfront: --no-check (until the checker covers VLAs). Variably modified parameters: their bounds are evaluated on entry. */
+/* Variably modified parameters: their bounds are evaluated on entry. */
 #include <stdio.h>
 static int calls;
 static int f(int x) { calls++; return x; }

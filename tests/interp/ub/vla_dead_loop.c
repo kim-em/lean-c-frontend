@@ -1,5 +1,4 @@
 /* expect-ub: dead-object */
-/* lean-cfront: --no-check (until the checker covers VLAs) */
 #include <stdio.h>
 int main(void) {
   int *p = 0;

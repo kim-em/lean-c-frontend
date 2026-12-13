@@ -1460,6 +1460,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut lastEntry := 0
     for (_, (i, _)) in entry.toList do lastEntry := max lastEntry (i + 1)
     let mut dropped : Std.HashSet Nat := {}
+    let mut droppedBounds : Std.HashSet String := {}
     let mut replace : Std.HashMap String String := {}
     for h : k in [0:b.params.size] do
       let p := b.params[k]
@@ -1478,11 +1479,13 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         ps := ps.set! k (tyDecl cs p.var.type (cn p.var.name))
         -- Bounds nothing refers to are not printed.
         for bn in bs do
-          if let some (i, _) := entry[bn]? then dropped := dropped.insert i
+          if let some (i, _) := entry[bn]? then
+            dropped := dropped.insert i
+            droppedBounds := droppedBounds.insert bn
     let plist := if ps.isEmpty && !f.type.variadic then "void"
       else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
     let head := storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " "
-    let locals := locals.filter fun n => !(paramBounds.contains n && !referenced.contains n)
+    let locals := locals.filter fun n => !droppedBounds.contains n
     let mut body' : Array Stmt := #[]
     let mut lastKept := 0
     for h : i in [0:body.size] do

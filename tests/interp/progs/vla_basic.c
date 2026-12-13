@@ -1,4 +1,4 @@
-/* lean-cfront: --no-check (until the checker covers VLAs). Variable length arrays: one and two dimensions, runtime sizeof, pointer
+/* Variable length arrays: one and two dimensions, runtime sizeof, pointer
    to VLA arithmetic, typedefs capturing their bounds. */
 #include <stdio.h>
 #include <stddef.h>

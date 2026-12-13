@@ -286,6 +286,18 @@ def sizeOfTy : CType → Option Nat
 /-- A complete object type (6.2.5p1). -/
 def isCompleteObj (ty : CType) : Bool := (sizeOfTy t p ty).isSome
 
+/-- A length that is not an integer constant expression: a hidden bound,
+or `[*]` (6.7.6.2p4). -/
+def _root_.CFrontend.Ast.ArrayLen.nonConst : ArrayLen → Bool
+  | .variable _ | .unspecified => true
+  | _ => false
+
+/-- Variable length array types (6.7.6.2p4): arrays with a non-constant
+length, or of a variable length array element type. -/
+def isVLATy : CType → Bool
+  | .array (.mk e _ _) n => n.nonConst || isVLATy e
+  | _ => false
+
 /-- The size of a variable length array type as the canonical expression
 that computes it (`docs/AST.md`, *Variably modified types*): a `size_t`
 product `len * elemSize`, where `len` reads the hidden bound (or is the
@@ -300,9 +312,8 @@ def vlaSizeB : CType → Expr → Bool
        b == b' && T'.ty == .int t.sizeT && T''.ty == .int t.sizeT
      | .fixed k, .mk (.intConst k') T' .rvalue _ => k == k' && T'.ty == .int t.sizeT
      | _, _ => false) &&
-    (match el with
-     | .array .. => vlaSizeB el esz
-     | _ =>
+    (if isVLATy el then vlaSizeB el esz
+     else
        match esz, sizeOfTy t p el with
        | .mk (.intConst k) T' .rvalue _, some sz => k == sz && T'.ty == .int t.sizeT
        | _, _ => false)
@@ -415,18 +426,6 @@ inductive ConstWithin (p : Program) : QualType → Prop
   | member : q.ty = .composite c → p.composites[c]? = some C → m ∈ C.members.toList →
       ConstWithin p m.type → ConstWithin p q
   | atomic : q.ty = .atomic b sz al → ConstWithin p (.mk b {} none) → ConstWithin p q
-
-/-- A length that is not an integer constant expression: a hidden bound,
-or `[*]` (6.7.6.2p4). -/
-def _root_.CFrontend.Ast.ArrayLen.nonConst : ArrayLen → Bool
-  | .variable _ | .unspecified => true
-  | _ => false
-
-/-- Variable length array types (6.7.6.2p4): arrays with a non-constant
-length, or of a variable length array element type. -/
-def isVLATy : CType → Bool
-  | .array (.mk e _ _) n => n.nonConst || isVLATy e
-  | _ => false
 
 /-- Variably modified types (6.7.6p3): a variable length array type, or
 derived from one through arrays, pointers and function return types. -/
