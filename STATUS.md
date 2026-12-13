@@ -97,6 +97,19 @@
   `tests/cpp/agree.sh` compares the two preprocessors
   (`docs/PREPROCESSING.md`, *The agreement test*).
 
+- Milestone 10: variably modified types. Variable length arrays,
+  pointers to them, VLA typedefs and parameters (`[*]` in prototypes),
+  runtime `sizeof`, and freeing on every exit from their scope, through
+  every layer: the AST (`docs/AST.md`, *Variably modified types*), the
+  `WellTyped` judgement, checker and soundness proof (the scopes of
+  variably modified declarations, jumps into them rejected, frees on every
+  jump and at the end of each body, canonical runtime size expressions),
+  the interpreter (with UB detection for non-positive and too large sizes
+  and for use after the end of an array's lifetime), `--emit=c` and its
+  round trip, the JSON encoding (version 1, extended) and `--emit=summary`
+  (variably modified parameters and VLAs per function).
+  `__STDC_NO_VLA__` is no longer defined.
+
 ## Waiting on
 
 - `kim-em/lean-x86-float`: literal conversion with its correctness
@@ -109,6 +122,24 @@
   listed as complete once the gate passes.
 
 ## Notes for consumers
+
+- Milestone 10 (variably modified types): new `ArrayLen`s `variable bound`
+  (the length is held by a hidden `size_t` local) and `unspecified` (`[*]`,
+  in function types' parameters only), new expression nodes `vmPtrAdd` and
+  `vmPtrDiff` (pointer arithmetic scaled by a size expression) and new
+  statements `vlaBound`, `vlaAlloc`, `vlaFree` and `vlaExit`; the JSON
+  encoding stays at version 1 with these kinds added. VLA objects are in
+  `FunctionBody.locals` but in no block's `locals`: the core allocates them
+  at `vlaAlloc` and needs a dynamic stack area for that (`docs/INTERFACE.md`,
+  *Variable length arrays*). Identifiers beginning with `__vla_bound` are
+  reserved: the elaborator reads them back as bounds (`docs/AST.md`,
+  `--emit=c`). Not supported, each with an `unsupported.*` diagnostic:
+  block-scope `static` pointers to VLAs (GCC accepts them), old-style
+  definitions with variably modified parameters, `va_arg` of a variably
+  modified type, `++`/`--`/`+=`/`-=` on a variably modified pointer that is
+  not a named object. The
+  `--emit=c` round trip of a parameter bound with side effects is correct
+  but not a fixed point (`docs/AST.md`).
 
 - Milestone 9 (threads and atomics): a new type
   constructor `CType.atomic base size align` (the `_Atomic` qualifier is not
