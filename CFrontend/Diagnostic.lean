@@ -25,6 +25,11 @@ structure SrcPos where
   file : String
   line : Nat
   col : Nat
+  /-- The byte offset of the token in the text the lexer read (the
+  preprocessed translation unit), which identifies the token occurrence
+  even when `#line` gives two tokens the same presumed position; 0 for a
+  position that is not a token's. -/
+  offset : Nat := 0
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 instance : ToString SrcPos :=

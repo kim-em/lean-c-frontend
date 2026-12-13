@@ -20,7 +20,7 @@ The C23 table (C23 6.4.4.1p6) is the same for these suffixes.
 The second part specifies `intConstType`: the type is the first candidate
 whose range contains the value (`intConstType_eq_ok_iff`); when there is
 none, a decimal constant without `u` that fits `unsigned long long` is
-`decimalUnsigned` (GCC gives it that type with a warning) and anything else
+`decimalUnsigned` (GCC gives it the type `__int128`, with a warning) and anything else
 is `tooLarge`.
 -/
 

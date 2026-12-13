@@ -1,0 +1,32 @@
+composite #1 struct S1: size 16, align 16
+  c: char at byte 0
+  y: int at byte 4
+composite #2 struct P1: size 5, align 1, packed
+  c: char at byte 0
+  y: int at byte 1
+composite #3 struct S2: size 5, align 1
+  c: char at byte 0
+  y: int at byte 1
+composite #4 struct B: size 8, align 8
+  m: unsigned long : 32 at byte 0 (unit 0+8, bit 0)
+  n: long : 8 at byte 4 (unit 0+8, bit 32)
+object g1: int, external linkage, tentative definition, align 32
+object s1: struct S1, external linkage, tentative definition, align 16
+object p1: struct P1, external linkage, tentative definition, align 1
+object s2: struct S2, external linkage, tentative definition, align 1
+object g2: int [4], external linkage, tentative definition, align 32
+object g3: int, external linkage, tentative definition, align 64
+object t1: int, external linkage, definition, align 4
+  data: int4 1
+object a1: int, external linkage, definition, align 4
+object w1: int, external linkage, tentative definition, align 4
+object bb: struct B, external linkage, tentative definition, align 8
+function fal: void (void), external linkage, no definition, align 64
+function t2: void (void), external linkage, external definition
+function a2: void (void), external linkage, external definition
+function w2: void (void), external linkage, no definition
+function i1: int (void), external linkage, inline definition only, inline
+function i2: int (void), external linkage, inline definition only, inline
+function i3: int (void), external linkage, inline definition only, inline
+function i4: int (void), external linkage, external definition, inline
+function i5: int (void), internal linkage, no definition, inline

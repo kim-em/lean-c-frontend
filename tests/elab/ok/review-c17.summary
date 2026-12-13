@@ -1,0 +1,43 @@
+composite #1 struct T1: size 8, align 8
+  d: double at byte 0
+composite #2 struct F1: size 4, align 4, flexible array member
+  <anonymous>: struct <anonymous> at byte 0
+  a: int [] at byte 4
+composite #3 struct <anonymous>: size 4, align 4
+  x: int at byte 0
+composite #4 struct F2: size 4, align 4, flexible array member
+  x: int at byte 0
+  a: int [] at byte 4
+composite #5 union U1: size 8, align 8
+  s: struct F2 at byte 0
+  x: double at byte 0
+composite #6 struct A1: size 8, align 8
+  member: long at byte 0
+composite #7 struct A2: size 32, align 16
+  c: char at byte 0
+  i: int at byte 16
+composite #8 struct P: size 8, align 4
+  x: int at byte 0
+  y: int at byte 4
+composite #9 struct B: size 8, align 4
+  a: unsigned int : 3 at byte 0 (unit 0+4, bit 0)
+  d: unsigned int : 32 at byte 4 (unit 4+4, bit 0)
+composite #10 struct E1: size 0, align 1
+composite #11 struct T2: size 4, align 4
+  a: int at byte 0
+  s: struct E2 at byte 4
+composite #12 struct E2: size 0, align 1
+object t1: struct T1, external linkage, tentative definition, align 8
+object a1: struct A1, external linkage, tentative definition, align 8
+object pa2: struct P [2], external linkage, definition, align 16
+  data: int4 1 int4 2 int4 3 zeros 4
+object pa3: int [3][2], external linkage, definition, align 16
+  data: int4 1 int4 2 int4 3 int4 4 int4 5 zeros 4
+object pa4: char [3][3], external linkage, definition, align 1
+  data: int1 97 int1 98 zeros 1 int1 99 zeros 2 int1 100 zeros 2
+object bb: struct B, external linkage, tentative definition, align 4
+object z0: int [0], external linkage, tentative definition, align 4
+object fa2: struct F2 [2], external linkage, tentative definition, align 4
+function pa: void (int *, int *), external linkage, no definition
+function k1: int (int, double), external linkage, external definition
+function k2: int (void), external linkage, external definition

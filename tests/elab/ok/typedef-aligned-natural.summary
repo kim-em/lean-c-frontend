@@ -1,0 +1,2 @@
+object x: s128, external linkage, tentative definition, align 16
+object y: l8b, external linkage, tentative definition, align 8

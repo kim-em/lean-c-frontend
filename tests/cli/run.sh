@@ -152,7 +152,8 @@ expect cpp-internal-print-env 0 "" "system-include-dir:" -- --cpp=internal --pri
 expect cpp-internal-print-command 0 "" "-undef -nostdinc" -- --cpp=internal --print-cpp-command empty.c
 expect bad-cc 1 "cannot run" - -- --cc=/nonexistent/cc empty.c
 expect print-cpp-command 0 "" "-undef -nostdinc" -- --print-cpp-command -Iinc -DX=1 empty.c
-expect print-cpp-command-user 0 "" "-I inc -DX=1 empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
+expect print-cpp-command-user 0 "" "-I inc -DX=1 -include " -- --print-cpp-command -Iinc -DX=1 empty.c
+expect print-cpp-command-features 0 "" "/__lean_cfront_features.h empty.c" -- --print-cpp-command -Iinc -DX=1 empty.c
 expect print-cpp-command-env 0 "" "env -u LANG -u LANGUAGE -u CPATH -u C_INCLUDE_PATH" -- --print-cpp-command empty.c
 expect print-cpp-env 0 "" "system-include-dir:" -- --print-cpp-env
 
@@ -163,9 +164,37 @@ expect std-c23 0 "" - -- -std=c23 c23.c
 expect std-gnu23 0 "" - -- -std=gnu23 c23.c
 expect std-c2x 0 "" - -- -std=c2x c23.c
 
+# #embed belongs to the built-in preprocessor (PLAN.md): the host's
+# __STDC_EMBED_* macros (GCC 15 keeps them under -undef) are undefined, with
+# no warning, in every dialect.
+printf '#if defined __STDC_EMBED_FOUND__ || defined __STDC_EMBED_NOT_FOUND__ || defined __STDC_EMBED_EMPTY__\n#error host-only embed macro\n#endif\n' > embed.c
+for s in c11 gnu17 c23 gnu23; do
+  expect "no-host-embed-$s" 0 "" - -- -std=$s embed.c
+done
+expect user-embed-define 1 "[cpp.error]" - -- -D__STDC_EMBED_FOUND__=1 embed.c
+
 # -E writes the preprocessed text.
 printf '#define V 42\nint v = V;\n' > pp.c
 expect preprocess 0 "" "int v = 42;" -- -E pp.c
+
+# -o names the input: refused, as GCC does, through a symbolic or a hard
+# link too, and the source is left alone. -o - is standard output, and a
+# file named - is left alone.
+printf '#define V 42\nint v = V;\n' > keep.c
+cp keep.c keep.orig; ln -s keep.c keep-sym.c; ln keep.c keep-hard.c
+for o in keep.c ./keep.c keep-sym.c keep-hard.c; do
+  expect "output-is-input-$o" 1 "is the same as output file" - -- -E -o "$o" keep.c
+  cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-$o: the source was overwritten"; cp keep.orig keep.c; }
+done
+expect output-is-input-run 1 "is the same as output file" - -- -o keep.c keep.c
+cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-run: the source was overwritten"; }
+printf 'precious\n' > ./-
+expect output-stdout 0 "" "int v = 42;" -- -E -o - pp.c
+expect output-stdout-run 0 "" "0 external declarations" -- -o - empty.c
+[ "$(cat ./-)" = precious ] || { fail=1; echo "FAIL output-stdout: wrote the file named -"; }
+rm ./-
+expect output-other 0 "" - -- -E -o pp.i pp.c
+grep -q "int v = 42;" pp.i || { fail=1; echo "FAIL output-other: pp.i"; }
 
 # A `#` produced by macro expansion, followed by a number, is not a line
 # marker (GCC writes it as " # 123 foo"), so the translation unit is not empty.
@@ -291,6 +320,12 @@ if [ -n "$CLANG" ]; then
   grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL clang-bare-error: not located"; cat err.txt; }
 fi
 
+# A file name that looks like a line of a source excerpt keeps the location
+# of a diagnostic in it: the line markers name the file.
+printf '#error hello\n' > '  27 | warn.c'
+expect excerpt-like-file-name 1 "  27 | warn.c:1:2: error: #error hello [cpp.error]" - -- '  27 | warn.c'
+grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL excerpt-like-file-name: not located"; cat err.txt; }
+
 # A file name that starts with a severity word keeps the location of a
 # diagnostic in it.
 printf '#line 20 "warning: generated.c"\n#error x\n' > sevname.c
@@ -298,6 +333,17 @@ expect severity-file-name 1 "warning: generated.c:20:2: error: #error x [cpp.err
 grep -qF -e "[cpp.failed]" -e "[cpp.warning]" err.txt && { fail=1; echo "FAIL severity-file-name: not located"; cat err.txt; }
 if [ -n "$CLANG" ]; then
   expect clang-severity-file-name 1 "warning: generated.c:20:2: error: x [cpp.error]" - -- --cc="$CLANG" sevname.c
+fi
+
+# A presumed file name that looks like a driver prefix keeps the location
+# and the severity of a diagnostic in it: GCC succeeds with a warning here.
+printf '#line 20 "cc: error: generated.c"\n#warning x\n' > drvname.c
+expect driver-like-file-name 0 "cc: error: generated.c:20:2: warning: #warning x" - -- drvname.c
+grep -qF "[cpp.warning]" err.txt && ! grep -qF "[cpp.error]" err.txt ||
+  { fail=1; echo "FAIL driver-like-file-name: not a located warning"; cat err.txt; }
+if [ -n "$CLANG" ]; then
+  expect clang-driver-like-file-name 0 "cc: error: generated.c:20:2: warning: x" - -- --cc="$CLANG" drvname.c
+  grep -qF "[cpp.error]" err.txt && { fail=1; echo "FAIL clang-driver-like-file-name: an error"; cat err.txt; }
 fi
 
 # A CPATH entry `-` is the directory named `-` (not GCC's obsolete -I-,
@@ -334,6 +380,62 @@ expect tgmath 0 "" - -- -E tg.c
 expect tgmath-env 0 "" "frontend-include-dir: " -- --print-cpp-env
 own=$(sed -n 's/^frontend-include-dir: //p' out.txt)
 expect tgmath-own 0 "" "# 1 \"$own/tgmath.h\"" -- -E tg.c
+
+# The host's diagnostics are bounded (16 MiB by default), with -w too: a
+# flood of warnings stops the host preprocessor with cpp.diagnostic-limit,
+# however small the preprocessed text.
+line=$(printf 'x%.0s' $(seq 1000))
+for i in $(seq 2000); do printf '#warning %s\n' "$line"; done > flood.h
+for i in $(seq 10); do printf '#include "flood.h"\n'; done > flood.c
+expect diagnostic-limit 1 "[cpp.diagnostic-limit]" - -- flood.c
+expect diagnostic-limit-w 1 "[cpp.diagnostic-limit]" - -- -w flood.c
+printf '#include "flood.h"\n' > flood1.c
+expect diagnostic-below-limit 0 "[cpp.warning]" - -- flood1.c
+
+# A long diagnostic line is parsed in linear time: a 1 MB warning with
+# a hundred thousand `: ` separators, with and without -w, well within 20 s
+# (a quadratic parse took about two seconds for 300 KB).
+{ printf '#warning '; for i in $(seq 100000); do printf 'x:1: error: '; done; echo; } > longdiag.c
+start=$SECONDS
+expect long-diagnostic 0 "[cpp.warning]" - -- longdiag.c
+expect long-diagnostic-w 0 "" - -- -w longdiag.c
+[ $((SECONDS - start)) -le 20 ] || { fail=1; echo "FAIL long-diagnostic: took $((SECONDS - start)) s"; }
+
+# Many diagnostics in many presumed files cost time linear in their number:
+# 40,000 warnings, each after a #line naming a new file, well within 10 s
+# (indexing the file names for every diagnostic took about 20 s).
+for i in $(seq 40000); do printf '#line 1 "f%d.c"\n#warning w\n' "$i"; done > manyfiles.c
+start=$SECONDS
+expect many-files-w 0 "" - -- -w manyfiles.c
+expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- manyfiles.c
+[ $((SECONDS - start)) -le 10 ] || { fail=1; echo "FAIL many-files: took $((SECONDS - start)) s"; }
+
+# A long line costs memory in proportion to its length: the frontend's own
+# peak resident size (VmHWM, sampled while it runs) for a 16 MiB string
+# literal, with a warning so that the diagnostics are located, stays below
+# 200 MB with -E, and below 400 MB without, where the literal is also
+# lexed, parsed (one shared element per source byte; about 130 MB) and its
+# declaration elaborated, which turns the literal into its code units (one
+# array element per unit, about 130 MB more; the array is allocated once,
+# not grown, which had cost about 250 MB more). Decoding every line as a
+# list of characters took over 400 MB, and allocating an element for each
+# byte of the literal over 800 MB.
+{ printf '#warning big\nconst char *s = "'; head -c 16777216 /dev/zero | tr '\0' a; printf '";\n'; } > big.c
+for mode in -E run; do
+  args=(big.c); want=0
+  [ $mode = -E ] && args=(-E big.c)
+  limit=200000; [ $mode = run ] && limit=400000
+  "$BIN" "${args[@]}" > /dev/null 2> big-err.txt & pid=$!
+  hwm=0
+  while kill -0 $pid 2> /dev/null; do
+    v=$(awk '/^VmHWM:/ { print $2 }' /proc/$pid/status 2> /dev/null) && [ -n "$v" ] && hwm=$v
+    sleep 0.01
+  done
+  wait $pid; got=$?
+  if [ $got = $want ] && grep -qF "big.c:1:2: warning: #warning big" big-err.txt && [ "$hwm" -gt 0 ] &&
+      [ "$hwm" -lt "$limit" ]; then
+    pass=$((pass+1)); else fail=1; echo "FAIL long-line memory $mode (exit $got, peak $hwm kB)"; cat big-err.txt; fi
+done
 
 # The printed command is exactly the one that runs: running it gives the
 # same diagnostics as the frontend.

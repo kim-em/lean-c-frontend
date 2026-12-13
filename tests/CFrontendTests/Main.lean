@@ -6,6 +6,7 @@ import CFrontendTests.Skeleton
 import CFrontendTests.CheckedEnv
 import CFrontendTests.Syntax
 import CFrontendTests.Elab
+import CFrontendTests.Bodies
 import CFrontendTests.Check
 import CFrontendTests.Float
 import CFrontendTests.Interp
@@ -13,6 +14,7 @@ import CFrontendTests.Json
 
 def main : IO UInt32 :=
   CFrontendTests.runAll (CFrontendTests.Skeleton.suites ++ CFrontendTests.SyntaxTests.suites ++
-    CFrontendTests.ElabTests.suites ++ CFrontendTests.CheckTests.suites ++
+    CFrontendTests.ElabTests.suites ++ CFrontendTests.BodyTests.suites ++
+    CFrontendTests.CheckTests.suites ++
     CFrontendTests.FloatTests.suites ++ CFrontendTests.InterpTests.suites ++
     CFrontendTests.JsonTests.suites)

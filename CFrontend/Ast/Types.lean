@@ -99,8 +99,9 @@ def prototyped : FunType → Bool | .mk _ _ _ p => p
 end FunType
 
 mutual
-/-- Type identity, ignoring the typedef names types were written with. -/
-partial def CType.same : CType → CType → Bool
+/-- Type identity, ignoring the typedef names types were written with.
+Total, by structural recursion on the first type (#9). -/
+def CType.same : CType → CType → Bool
   | .void, .void => true
   | .int a, .int b => a == b
   | .enum a, .enum b => a == b
@@ -111,14 +112,23 @@ partial def CType.same : CType → CType → Bool
   | .composite a, .composite b => a == b
   | .nullptr, .nullptr => true
   | _, _ => false
+termination_by structural t => t
 
-partial def QualType.same (a b : QualType) : Bool :=
-  CType.same a.ty b.ty && a.quals == b.quals
+def QualType.same : QualType → QualType → Bool
+  | .mk t q _, .mk t' q' _ => CType.same t t' && q == q'
+termination_by structural a => a
 
-partial def FunType.same (f g : FunType) : Bool :=
-  QualType.same f.ret g.ret && f.params.length == g.params.length &&
-    (f.params.zip g.params).all (fun (a, b) => QualType.same a b) &&
-    f.variadic == g.variadic && f.prototyped == g.prototyped
+def FunType.same : FunType → FunType → Bool
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    QualType.same r r' && QualType.sameList ps ps' && v == v' && p == p'
+termination_by structural f => f
+
+/-- Pointwise `QualType.same` of two lists of the same length. -/
+def QualType.sameList : List QualType → List QualType → Bool
+  | [], [] => true
+  | a :: as, b :: bs => QualType.same a b && QualType.sameList as bs
+  | _, _ => false
+termination_by structural l => l
 end
 
 /-! ## The composite table -/
@@ -146,6 +156,12 @@ structure Member where
   its first bit. -/
   offset : Nat
   bitField : Option BitFieldLayout := none
+  /-- The alignment the member is placed at, in bytes: its type's
+  alignment, raised by `aligned` or `_Alignas`; for a packed member (of a
+  packed composite, or with its own `packed` attribute), the explicit
+  alignment alone (1 when there is none). This is what GNU `__alignof__`
+  gives for the member. -/
+  align : Nat := 1
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the composite table. -/
@@ -161,6 +177,9 @@ structure Composite where
   packed : Bool
   /-- Whether the tag was declared at file scope (and so is visible there). -/
   fileScope : Bool := true
+  /-- Whether it was declared inside a function body (in a block, or in a
+  parameter list there), so that it is local to the function. -/
+  inFunction : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/
@@ -180,6 +199,9 @@ structure EnumInfo where
   /-- Whether the enum was declared at file scope (and so its tag and
   constants are visible there). -/
   fileScope : Bool := true
+  /-- Whether it was declared inside a function body (in a block, or in a
+  parameter list there), so that it is local to the function. -/
+  inFunction : Bool := false
   deriving Repr, Inhabited, BEq
 
 end CFrontend.Ast

@@ -103,10 +103,12 @@ def llong : UInt8 := 7
 def float32 : UInt8 := 8
 def float64 : UInt8 := 9
 def ptr : UInt8 := 10
+def int128 : UInt8 := 11
 def name (t : UInt8) : String :=
   match t.toNat with
   | 2 => "a character type" | 3 => "_Bool" | 4 => "short" | 5 => "int" | 6 => "long"
-  | 7 => "long long" | 8 => "float" | 9 => "double" | 10 => "a pointer type" | _ => "no type"
+  | 7 => "long long" | 8 => "float" | 9 => "double" | 10 => "a pointer type"
+  | 11 => "__int128" | _ => "no type"
 end Tag
 
 structure Alloc where
@@ -273,6 +275,7 @@ def scalarTag (p : Program) : CType → UInt8
       | .int | .uint => Tag.int
       | .long | .ulong => Tag.long
       | .llong | .ullong => Tag.llong
+      | .int128 | .uint128 => Tag.int128
     | none => Tag.any
 
 /-- The tags of a declared object of type `ty`, written at `off`. -/

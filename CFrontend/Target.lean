@@ -12,9 +12,11 @@ reads it and never hard-codes a target property.
 
 namespace CFrontend
 
-/-- The standard integer kinds of C11 6.2.5, plus `_Bool`. Enumerated types
-are not listed here: they are distinct types that refer to one of these as
-their compatible type. -/
+/-- The standard integer kinds of C11 6.2.5, plus `_Bool`, plus GCC's
+`__int128` and `unsigned __int128` (`__int128_t` and `__uint128_t`), whose
+integer conversion rank is above `long long`. Enumerated types are not
+listed here: they are distinct types that refer to one of these as their
+compatible type. -/
 inductive IntKind where
   | bool
   | char
@@ -28,16 +30,22 @@ inductive IntKind where
   | ulong
   | llong
   | ullong
+  /-- GCC's `__int128` (also `signed __int128` and `__int128_t`). -/
+  | int128
+  /-- GCC's `unsigned __int128` (also `__uint128_t`). -/
+  | uint128
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace IntKind
 
 /-- Every integer kind. -/
 def all : List IntKind :=
-  [.bool, .char, .schar, .uchar, .short, .ushort, .int, .uint, .long, .ulong, .llong, .ullong]
+  [.bool, .char, .schar, .uchar, .short, .ushort, .int, .uint, .long, .ulong, .llong, .ullong,
+   .int128, .uint128]
 
 /-- The integer conversion rank of C11 6.3.1.1p1, as a natural number.
-`_Bool` has the lowest rank; the character types share one rank. -/
+`_Bool` has the lowest rank; the character types share one rank; `__int128`
+ranks above `long long`, as in GCC. -/
 def rank : IntKind → Nat
   | .bool => 0
   | .char | .schar | .uchar => 1
@@ -45,6 +53,7 @@ def rank : IntKind → Nat
   | .int | .uint => 3
   | .long | .ulong => 4
   | .llong | .ullong => 5
+  | .int128 | .uint128 => 6
 
 /-- The spelling used in the predefined type macros (GCC's order of words,
 so the spelling of every macro matches the host compiler's). -/
@@ -61,10 +70,13 @@ def macroSpelling : IntKind → String
   | .ulong => "long unsigned int"
   | .llong => "long long int"
   | .ullong => "long long unsigned int"
+  | .int128 => "__int128"
+  | .uint128 => "__int128 unsigned"
 
 /-- The integer-constant suffix that gives a constant of this type, for the
 types that have one (C11 6.4.4.1). Types of lower rank than `int` have no
-suffix; their constants are written as `int`. -/
+suffix; their constants are written as `int`. `__int128` has none either
+(GCC has no 128-bit integer constants). -/
 def constSuffix : IntKind → String
   | .uint => "U"
   | .long => "L"
@@ -81,6 +93,9 @@ inductive FloatKind where
   | double
   | longDouble
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Every real floating type. -/
+def FloatKind.all : List FloatKind := [.float, .double, .longDouble]
 
 /-- Binary floating-point formats. -/
 inductive FloatFormat where
@@ -115,6 +130,23 @@ inductive VaListRepr where
 inductive ByteOrder where
   | little
   | big
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The rules by which structures, unions and bit-fields are laid out. -/
+inductive CompositeLayoutRule where
+  /-- System V AMD64 ABI §3.1.2, as GCC implements it, including `packed`,
+  `aligned` and `_Alignas` (`CFrontend.Layout.layout`). -/
+  | sysv
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The rule for the compatible integer type of an enum without a fixed
+underlying type, and for the types of its constants. -/
+inductive EnumRule where
+  /-- GCC's rule, documented in `docs/AST.md` (*The enum table*): with no
+  negative value, the first of `unsigned int`, `unsigned long` and
+  `unsigned long long` that holds every value; otherwise the first of
+  `int`, `long` and `long long`. -/
+  | gcc
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- The target description. -/
@@ -152,10 +184,20 @@ structure Target where
   intFastN : Nat → IntKind
   uintFastN : Nat → IntKind
   vaList : VaListRepr
+  /-- The struct, union and bit-field layout rules. -/
+  compositeLayout : CompositeLayoutRule
+  /-- The rule for an enum's compatible type. -/
+  enumRule : EnumRule
   /-- The sizes, in bytes, for which atomic operations are lock-free. -/
   lockFreeSizes : List Nat
   /-- The largest alignment of any type (`__BIGGEST_ALIGNMENT__`). -/
   biggestAlignment : Nat
+  /-- The ABI's minimum alignment for an object of array type, as
+  `(size, align)`: an array object of at least `size` bytes with static
+  storage is aligned to at least `align` (System V AMD64 ABI §3.1.2:
+  16 and 16). It changes neither the array type's alignment (`_Alignof`)
+  nor that of array members. -/
+  arrayObjectAlign : Nat × Nat
   byteOrder : ByteOrder
   /-- Target-specific predefined macros (architecture and operating
   system), as `(name, body)` pairs, defined in every dialect. -/
@@ -176,8 +218,8 @@ def intWidth (t : Target) (k : IntKind) : Nat :=
 def isSigned (t : Target) : IntKind → Bool
   | .bool => false
   | .char => t.charSigned
-  | .schar | .short | .int | .long | .llong => true
-  | .uchar | .ushort | .uint | .ulong | .ullong => false
+  | .schar | .short | .int | .long | .llong | .int128 => true
+  | .uchar | .ushort | .uint | .ulong | .ullong | .uint128 => false
 
 /-- The largest value of an integer kind. -/
 def intMax (t : Target) (k : IntKind) : Nat :=
@@ -187,6 +229,39 @@ def intMax (t : Target) (k : IntKind) : Nat :=
 /-- The smallest value of an integer kind. -/
 def intMin (t : Target) (k : IntKind) : Int :=
   if t.isSigned k then -(2 ^ (t.intWidth k - 1) : Nat) else 0
+
+/-- Whether two target records agree on every fact: every field, with the
+function-valued fields compared on their whole meaningful domains (every
+integer kind, every floating kind, and the widths 8, 16, 32 and 64 for
+`intN`, `uintN`, `intFastN` and `uintFastN`). The records are taken apart
+with anonymous constructors, so adding a field to `Target` breaks this
+definition until the field is compared here too. -/
+def sameFacts (a b : Target) : Bool :=
+  match a, b with
+  | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, charSigned, sizeT, ptrdiffT,
+      intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
+      uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, biggestAlignment,
+      arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros⟩,
+    ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', charSigned', sizeT',
+      ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
+      sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
+      lockFreeSizes', biggestAlignment', arrayObjectAlign', byteOrder', archMacros',
+      gnuOnlyMacros'⟩ =>
+    let widths := [8, 16, 32, 64]
+    name == name' && arch == arch' &&
+      IntKind.all.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
+      FloatKind.all.all (fun k => floatLayout k == floatLayout' k && floatFormat k == floatFormat' k) &&
+      charSigned == charSigned' && sizeT == sizeT' && ptrdiffT == ptrdiffT' &&
+      intptrT == intptrT' && uintptrT == uintptrT' && intmaxT == intmaxT' &&
+      uintmaxT == uintmaxT' && wcharT == wcharT' && wintT == wintT' && char16T == char16T' &&
+      char32T == char32T' && sigAtomicT == sigAtomicT' &&
+      widths.all (fun n => intN n == intN' n && uintN n == uintN' n &&
+        intFastN n == intFastN' n && uintFastN n == uintFastN' n) &&
+      vaList == vaList' && compositeLayout == compositeLayout' && enumRule == enumRule' &&
+      lockFreeSizes == lockFreeSizes' &&
+      biggestAlignment == biggestAlignment' && arrayObjectAlign == arrayObjectAlign' &&
+      byteOrder == byteOrder' &&
+      archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros'
 
 /-- Whether objects of `size` bytes are lock-free. -/
 def isLockFree (t : Target) (size : Nat) : Bool := t.lockFreeSizes.contains size
@@ -204,6 +279,7 @@ def x86_64_linux : Target where
     | .short | .ushort => ⟨2, 2⟩
     | .int | .uint => ⟨4, 4⟩
     | .long | .ulong | .llong | .ullong => ⟨8, 8⟩
+    | .int128 | .uint128 => ⟨16, 16⟩
   pointer := ⟨8, 8⟩
   floatLayout
     | .float => ⟨4, 4⟩
@@ -242,8 +318,11 @@ def x86_64_linux : Target where
     | 8 => .uchar
     | _ => .ulong
   vaList := .sysvX86_64
+  compositeLayout := .sysv
+  enumRule := .gcc
   lockFreeSizes := [1, 2, 4, 8]
   biggestAlignment := 16
+  arrayObjectAlign := (16, 16)
   byteOrder := .little
   archMacros := [
     ("__x86_64", "1"), ("__x86_64__", "1"), ("__amd64", "1"), ("__amd64__", "1"),
