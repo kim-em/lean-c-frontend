@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/kim-em/lean-c-frontend/docs/ast.schema.json",
-  "title": "The JSON encoding of CFrontend's elaborated AST, version 2",
+  "title": "The JSON encoding of CFrontend's elaborated AST, version 1",
   "description": "Written by lean-cfront --emit=json. See docs/AST.md, section JSON encoding.",
   "type": "object",
   "properties": {
@@ -9,7 +9,7 @@
       "const": "cfrontend/ast"
     },
     "version": {
-      "const": 2
+      "const": 1
     },
     "target": {
       "type": "string"

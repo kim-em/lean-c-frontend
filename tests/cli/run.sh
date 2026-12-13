@@ -43,7 +43,7 @@ printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 expect help 0 "" "usage: lean-cfront" -- --help
 expect version 0 "" "lean-cfront 0." -- --version
 expect empty 0 "" "0 external declarations" -- empty.c
-expect empty-json 0 "" '{"format":"cfrontend/ast","version":2,"target":"x86_64-linux",' -- --emit=json empty.c
+expect empty-json 0 "" '{"format":"cfrontend/ast","version":1,"target":"x86_64-linux",' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
@@ -73,8 +73,8 @@ expect decode-json-c 1 "[cli.usage]" - -- --decode-json --emit=c decl.json
 expect decode-json-none 1 "[cli.usage]" - -- --decode-json
 expect decode-json-missing 1 "[json.read]" - -- --decode-json nonexistent.json
 expect decode-json-not-json 1 "[json.parse]" - -- --decode-json decl.c
-sed 's/"version":2/"version":7/' decl.json > v7.json
-expect decode-json-version 1 "unsupported format version 7; this decoder reads version 2 only [json.version]" - -- --decode-json v7.json
+sed 's/"version":1/"version":7/' decl.json > v7.json
+expect decode-json-version 1 "unsupported format version 7; this decoder reads version 1 only [json.version]" - -- --decode-json v7.json
 expect decode-json-version-json 1 '"id":"json.version"' - -- --diagnostics=json --decode-json v7.json
 # A decoded program is checked (Check.checkWellTyped) unless --no-check.
 printf 'int f(int a) { return a; }\n' > ret.c

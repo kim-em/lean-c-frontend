@@ -1292,17 +1292,16 @@ trip, and writes its summary (or, with `--emit=json`, its encoding again).
 The document is an object whose first members are
 
 ```json
-{"format":"cfrontend/ast","version":2, ...}
+{"format":"cfrontend/ast","version":1, ...}
 ```
 
-This document describes version 2 (version 1 lacked the `asm` statement
-and `fileAsms`). The version changes whenever the
+This document describes version 1. The version changes whenever the
 encoding changes in a way an existing decoder could misread: a new
 constructor, field or kind, a renamed one, or a change of meaning. Changes
 are announced in `STATUS.md` (*Notes for consumers*) before they land.
 `decode` checks `format` and `version` before anything else, and refuses any
 other format (`json.format`) or version (`json.version`, "unsupported
-format version N; this decoder reads version 2 only"). A consumer in another
+format version N; this decoder reads version 1 only"). A consumer in another
 language should do the same.
 
 ### General rules
@@ -1361,7 +1360,7 @@ language should do the same.
 | key | value |
 |---|---|
 | `format` | `"cfrontend/ast"` |
-| `version` | `2` |
+| `version` | `1` |
 | `target` | the target's name, `"x86_64-linux"` |
 | `files` | array of file names |
 | `types` | array of type entries (below) |

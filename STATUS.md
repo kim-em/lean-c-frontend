@@ -109,7 +109,7 @@
   (`docs/AST.md`, *Inline assembly*). `WellTyped` (`AsmOK`), the checker
   and its soundness proof cover them; the interpreter reports
   `unsupported asm` when it executes one; `--emit=c`, `--emit=summary` and
-  JSON (version 2) print them. Tests: `tests/elab` (ok and fail fixtures),
+  JSON print them. Tests: `tests/elab` (ok and fail fixtures),
   `tests/emitc/progs/asm_x86.c` (the full `--emit=c` round trip),
   `tests/asm/run.sh` (programs that execute their asm, original against
   round trip, for x86-64 on the host and for AArch64 under qemu from
@@ -140,9 +140,9 @@
   inputs` (`AsmInfo`, `AsmOutput`, `AsmInput`, and `AsmConstraint`,
   `AsmPlace`, `AsmReg` and `AsmOutputMode` in `CFrontend/Asm.lean`), a new
   program field `fileAsms`, and a new `Target` field `asm` (`AsmTarget`:
-  register classes and clobber names). **The JSON encoding is now version
-  2** (a new statement kind `asm` and a new top-level member `fileAsms`);
-  decoders of version 1 refuse it. `--emit=summary` lists each function's
+  register classes and clobber names). The JSON encoding gains a
+  statement kind `asm` and a top-level member `fileAsms`; it stays at
+  version 1, since the encoding is not yet released. `--emit=summary` lists each function's
   `asm` statements and the file-scope `asm` text. `--emit=c` prints the
   `va_list` structure typedef for AArch64 too (`typedef __builtin_va_list
   __lcf_va_tag;`), which the AArch64 asm round trip needs.

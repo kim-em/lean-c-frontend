@@ -27,7 +27,7 @@ encoding*).
   public types depends on the core.
 - **Versioning.** Breaking changes to the public types or the JSON
   encoding are announced under *Notes for consumers* in `STATUS.md` before
-  they land. The JSON encoding carries a format version (currently 2) and
+  they land. The JSON encoding carries a format version (currently 1) and
   decoders refuse unknown versions; so does the JSON form of diagnostics.
 
 ## Who supplies what

@@ -195,7 +195,7 @@ def is_expr(v):
 
 MUTATIONS = [
     ("an unknown version", lambda v: isinstance(v, dict) and "version" in v,
-     lambda v: v.__setitem__("version", 99)),
+     lambda v: v.__setitem__("version", 2)),
     ("a missing member", is_expr, lambda v: v.pop("type")),
     ("an unknown member", is_expr, lambda v: v.__setitem__("extra", 1)),
     ("an unknown value category", is_expr, lambda v: v.__setitem__("cat", "xvalue")),
