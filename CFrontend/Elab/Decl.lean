@@ -83,9 +83,12 @@ def finish : ElabM Unit := do
     let g := globals[i]!
     if let some l := typeLayout st g.type.ty then
       -- An array object of at least the target's size is aligned to at
-      -- least its minimum (System V AMD64 ABI §3.1.2), for the final type.
+      -- least its minimum (System V AMD64 ABI §3.1.2), for the final type,
+      -- unless a declaration gives it an explicit alignment, which GCC
+      -- uses instead (`_Alignas(4) char a[16]` is aligned to 4).
       let (minSize, arrAlign) := st.target.arrayObjectAlign
-      let al := if g.type.ty.isArray && l.size ≥ minSize then max l.align arrAlign else l.align
+      let al := if g.type.ty.isArray && l.size ≥ minSize && !st.alignedGlobals.contains i then
+        max l.align arrAlign else l.align
       if al > g.align then globals := globals.set! i { g with align := al }
   let mut functions := st.functions
   for i in [0:functions.size] do
@@ -100,7 +103,10 @@ def finish : ElabM Unit := do
         | some false => .inlineOnly
         | none => if aux.externOrNonInline then .external else .inlineOnly
     functions := functions.set! i { f with definition := d }
-    if f.isInline && f.linkage == .external && !aux.defined && !st.systemFiles.contains f.loc.file then
+    -- (Another name may define it, through an assembler name.)
+    if f.isInline && f.linkage == .external && !aux.defined && !st.systemFiles.contains f.loc.file &&
+        !((List.range st.functions.size).any fun j =>
+          j != i && st.functions[j]!.symbol == f.symbol && (st.funAux[j]?.map (·.defined)).getD false) then
       error f.loc "decl.inline-undefined" s!"inline function '{f.name}' declared but never defined"
   -- Every alias chain must end at a symbol this translation unit defines
   -- other than as an alias; a chain that returns to itself is a cycle,
@@ -130,9 +136,16 @@ def elabTranslationUnit (tu : TranslationUnit) : ElabM Unit := do
   for x in tu.decls do elabExternal x
   finish
 
+/-- What `elaborateFull` returns besides the program and diagnostics: the
+folded constant expressions (`Options.recordFolds`) and the values of the
+`constexpr` objects with static storage. -/
+structure FoldRecord where
+  folds : Array (Ast.Expr × Int)
+  constants : Std.HashMap String Ast.StaticInit
+
 /-- Elaborate a parsed translation unit. -/
-def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
-    Program × Array Diagnostic :=
+def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
+    Program × Array Diagnostic × FoldRecord :=
   let st := { initState opts systemFiles with extRegions := tu.extRegions }
   let st := match (elabTranslationUnit tu).run st with
     | .ok _ s => s
@@ -143,10 +156,14 @@ def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : Translat
     | _ => none
   ({ target := opts.target.name, composites := st.composites, enums := st.enums,
      globals := st.globals, strings := st.strings,
-     -- Aliases (see `State.aliases`) are not entities of their own.
-     functions := if st.aliases.isEmpty then st.functions else
-       (st.functions.zipIdx.filter fun (_, i) => !st.aliases.contains i).map (·.1),
+     functions := st.functions,
      typedefs := typedefs.qsort (·.1 < ·.1) },
-   st.diags)
+   st.diags, { folds := st.folds, constants := st.constants })
+
+/-- Elaborate a parsed translation unit. -/
+def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
+    Program × Array Diagnostic :=
+  let (p, ds, _) := elaborateFull opts systemFiles tu
+  (p, ds)
 
 end CFrontend.Elab

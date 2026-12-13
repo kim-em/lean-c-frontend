@@ -6,9 +6,11 @@ Released under the Apache License 2.0, see the file LICENSE.
 /-!
 # Structure and union layout
 
-The layout rules of the System V AMD64 ABI §3.1.2 (which the AArch64
-procedure call standard shares for everything used here), as GCC implements
-them, including `__attribute__((packed))`, `aligned` and `_Alignas`.
+The layout rules of the System V AMD64 ABI §3.1.2 and of the AArch64
+procedure call standard (AAPCS64), as GCC implements them, including
+`__attribute__((packed))`, `aligned` and `_Alignas`. The two ABIs place
+every member in the same way; they differ only in what unnamed bit-fields
+contribute to the alignment of the composite (`LayoutAbi`).
 
 The algorithm works in bits. Each member is described by a `FieldSpec`;
 `layout` returns where each one starts, and the size and alignment of the
@@ -25,11 +27,16 @@ Rules, for a structure:
   packed structure it always starts at the next bit. Explicit alignment on
   a bit-field rounds its start up first.
 * A zero-width bit-field moves the position to the next boundary of its
-  declared type's alignment.
+  explicit alignment, if any, and then to the next boundary of its declared
+  type's alignment, packed or not.
 * A flexible array member is an ordinary member of size 0.
 * Named bit-fields of nonzero width contribute their type's alignment to
   the structure's alignment (in a packed structure, only explicit
-  alignment); unnamed and zero-width bit-fields contribute nothing.
+  alignment). Under the System V ABI, unnamed and zero-width bit-fields
+  contribute nothing. Under AAPCS64, an unnamed bit-field of nonzero width
+  contributes like a named one, and a zero-width bit-field contributes its
+  declared type's alignment and its explicit alignment, even in a packed
+  structure.
 * The alignment is the maximum of the contributions and of the alignment
   attribute of the composite. The size is the smallest multiple of the
   alignment that covers every member.
@@ -45,6 +52,19 @@ def roundUp (n a : Nat) : Nat := if a = 0 then n else (n + a - 1) / a * a
 
 /-- `⌈n / 8⌉`, the bytes needed to hold `n` bits. -/
 def bytesOfBits (n : Nat) : Nat := (n + 7) / 8
+
+/-- The layout rules of a target ABI, as far as they differ between the
+targets: what unnamed bit-fields contribute to a composite's alignment. -/
+inductive LayoutAbi where
+  /-- System V AMD64 ABI §3.1.2: "unnamed bit-fields' types do not affect
+  the alignment of a structure or union". -/
+  | sysv
+  /-- AAPCS64, as `aarch64-linux-gnu-gcc` implements it: the declared type
+  of an unnamed bit-field counts like that of a named one, and a zero-width
+  bit-field's declared type (and explicit alignment) counts even in a packed
+  composite. -/
+  | aapcs64
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- A member, as far as layout is concerned. -/
 structure FieldSpec where
@@ -74,6 +94,8 @@ structure CompositeSpec where
   /-- Alignment from an `aligned` attribute on the type (1 when none). -/
   alignAttr : Nat := 1
   fields : List FieldSpec
+  /-- The target's rules. -/
+  abi : LayoutAbi := .sysv
   deriving DecidableEq, Repr, Inhabited, BEq
 
 namespace FieldSpec
@@ -103,12 +125,15 @@ def bitStartAlign (f : FieldSpec) : Nat :=
 to. -/
 def zeroWidthAlign (f : FieldSpec) : Nat := max f.natAlign f.explicitAlign
 
-/-- What the member contributes to the alignment of the composite (`packed`
-is whether the composite is packed). -/
-def alignContribution (packed : Bool) (f : FieldSpec) : Nat :=
+/-- What the member contributes to the alignment of the composite under the
+rules `abi` (`packed` is whether the composite is packed). -/
+def alignContribution (abi : LayoutAbi) (packed : Bool) (f : FieldSpec) : Nat :=
   match f.bitWidth with
   | none => f.effAlign (f.isPacked packed)
-  | some w => if f.named && w != 0 then f.effAlign (f.isPacked packed) else 1
+  | some w =>
+    match abi with
+    | .sysv => if f.named && w != 0 then f.effAlign (f.isPacked packed) else 1
+    | .aapcs64 => if w == 0 then f.zeroWidthAlign else f.effAlign (f.isPacked packed)
 
 end FieldSpec
 
@@ -147,7 +172,7 @@ def structEnd (packed : Bool) : Nat → List FieldSpec → Nat
 
 /-- The alignment of a composite. -/
 def compositeAlign (c : CompositeSpec) : Nat :=
-  c.fields.foldl (fun a f => max a (f.alignContribution c.packed)) c.alignAttr
+  c.fields.foldl (fun a f => max a (f.alignContribution c.abi c.packed)) c.alignAttr
 
 /-- The bits covered by the members. -/
 def coveredBits (c : CompositeSpec) : Nat :=
@@ -198,14 +223,17 @@ def naturalUnitStart (f : FieldSpec) (start : Nat) : Nat :=
 
 /-- The storage unit of a bit-field placed at bit `start`, as
 `(unitOffset, unitSize)` in bytes, given that the bytes `[lo, hi)` are free
-of every other memory location: the naturally aligned unit of its declared
-type that contains it, when that unit contains the field, lies within the
-composite and within `[lo, hi)`; otherwise the bytes that cover the
-field. -/
-def bitFieldUnit (compositeSize lo hi : Nat) (f : FieldSpec) (start : Nat) : Nat × Nat :=
+of every other memory location and that the composite is aligned to
+`compositeAlign`: the naturally aligned unit of its declared type that
+contains it, when that unit contains the field, lies within the composite
+and within `[lo, hi)`, and is aligned in every object of the composite (the
+composite's alignment is at least the declared type's, which a packed
+composite's may not be); otherwise the bytes that cover the field. -/
+def bitFieldUnit (compositeAlign compositeSize lo hi : Nat) (f : FieldSpec) (start : Nat) :
+    Nat × Nat :=
   let us := naturalUnitStart f start
   if f.natAlign > 0 && start + f.bits ≤ us + 8 * f.size && us / 8 + f.size ≤ compositeSize &&
-      lo ≤ us / 8 && us / 8 + f.size ≤ hi then
+      lo ≤ us / 8 && us / 8 + f.size ≤ hi && f.natAlign ≤ compositeAlign then
     (us / 8, f.size)
   else byteCover start f.bits
 
@@ -264,17 +292,20 @@ def runHighs (size : Nat) : List Placement → List Nat × Nat × Nat
 /-- The storage unit of every member of a composite of `size` bytes with
 placements `pls`, as `(unitOffset, unitSize)` (meaningful for bit-fields):
 the naturally aligned unit of the declared type when it lies within the
-composite and shares no byte with another memory location of a structure
-(an ordinary member, or a bit-field outside the member's run), otherwise
-the bytes that cover the field. In a union every member shares the
-storage, so only the first condition applies. A volatile access reads and
+composite, is aligned in every object of it (`align`, the composite's
+alignment, is at least the declared type's) and shares no byte with
+another memory location of a structure (an ordinary member, or a bit-field
+outside the member's run), otherwise the bytes that cover the field. In a
+union every member shares the storage, so the last condition does not
+apply. A volatile access reads and
 writes exactly this unit, so it never touches another member. Linear in
 the number of members. -/
-def bitFieldUnits (isUnion : Bool) (size : Nat) (pls : List Placement) : List (Nat × Nat) :=
-  if isUnion then pls.map fun p => bitFieldUnit size 0 size p.spec p.start
+def bitFieldUnits (isUnion : Bool) (align size : Nat) (pls : List Placement) :
+    List (Nat × Nat) :=
+  if isUnion then pls.map fun p => bitFieldUnit align size 0 size p.spec p.start
   else
     let los := runLows size 0 0 pls
     let his := (runHighs size pls).1
-    (pls.zip (los.zip his)).map fun (p, lo, hi) => bitFieldUnit size lo hi p.spec p.start
+    (pls.zip (los.zip his)).map fun (p, lo, hi) => bitFieldUnit align size lo hi p.spec p.start
 
 end CFrontend.Layout

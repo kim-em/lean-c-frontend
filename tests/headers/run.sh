@@ -22,6 +22,9 @@
 #  7. the available headers, except those of NOT_ELABORATED and
 #     NOT_YET_ELABORATED, elaborate together without any diagnostic, and
 #     pass the JSON round trip (decode (encode p) = p).
+#
+# CFRONTEND_TARGET selects the target (default x86_64-linux), with CC a compiler
+# for it: CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/headers/run.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -55,11 +58,12 @@ NOT_YET_ELABORATED="stdatomic.h"
 # CC is the reference compiler, and the frontend uses the same one (--cc),
 # so that differences between compilers are not taken for regressions.
 CC="${CC:-cc}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 fail=0
 : > "$WORK/empty.c"
 for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   # 1. Empty translation unit.
-  if ! "$BIN" --cc="$CC" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] empty translation unit:"; cat "$WORK/err.txt"; fail=1
   fi
@@ -81,7 +85,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     printf '#if __has_include(<%s>)\nlean_cfront_has %s\n#endif\n' "$h" "$h"
   done > "$WORK/has.c"
   found=""
-  if "$BIN" --cc="$CC" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" && [ ! -s "$WORK/err.txt" ]; then
+  if "$BIN" --target="$TARGET" --cc="$CC" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" && [ ! -s "$WORK/err.txt" ]; then
     found=" $(awk '$1 == "lean_cfront_has" { print $2 }' "$WORK/has.i" | tr '\n' ' ' | sed 's/ $//')"
   else
     echo "FAIL [$std] __has_include probe:"; cat "$WORK/err.txt"; fail=1
@@ -94,7 +98,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   fi
   # 4. Every available header, through the frontend.
   for h in $avail; do printf '#include <%s>\n' "$h"; done > "$WORK/all.c"
-  if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/all.c" > "$WORK/all.i" 2> "$WORK/err.txt" \
+  if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std -E "$WORK/all.c" > "$WORK/all.i" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] preprocessing every available standard header:"; cat "$WORK/err.txt"; fail=1
     continue
@@ -109,7 +113,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   excluded=""; clean=0
   for h in $avail; do
     printf '#include <%s>\n' "$h" > "$WORK/one.c"
-    if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/one.c" > "$WORK/one.i" 2> "$WORK/err.txt" \
+    if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std -E "$WORK/one.c" > "$WORK/one.i" 2> "$WORK/err.txt" \
         || [ -s "$WORK/err.txt" ]; then
       echo "FAIL [$std] preprocessing $h alone:"; head -5 "$WORK/err.txt"; fail=1; continue
     fi
@@ -130,7 +134,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   done
   # 6. Lex and parse without any diagnostic, and pass the parser-level
   #    round trip.
-  if ! "$BIN" --cc="$CC" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] parsing every available standard header:"; head -20 "$WORK/err.txt"; fail=1
     continue
@@ -142,17 +146,17 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     printf '#include <%s>\n' "$h"
   done > "$WORK/elab.c"
   m=$(grep -c . "$WORK/elab.c" || true)
-  if ! "$BIN" --cc="$CC" -std=$std --emit=summary "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std --emit=summary "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] elaborating the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
-  if ! "$BIN" --cc="$CC" -std=$std --emit=json-roundtrip "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std --emit=json-roundtrip "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] JSON round trip of the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
-  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly," \
+  echo "ok [$TARGET $std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly," \
     "parsed and round-tripped ($rt);" \
     "$clean without complex types; $m elaborated;" \
     "excluded from elaboration:${excluded:- none}; not yet elaborated: $NOT_YET_ELABORATED"

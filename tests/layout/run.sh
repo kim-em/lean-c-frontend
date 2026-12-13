@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The layout and enum cross-checks (PLAN.md, Testing 3): every composite and
 # enum in every program under tests/layout, and in the parser's valid corpus,
-# against GCC, in every dialect the program is written for.
+# against GCC, in every dialect the program is written for, and the
+# structure behind __builtin_va_list (valist.py).
 #
 # The oracle (GCC, or $GCC) must be GCC 13 or later: the enum fixtures use
 # fixed underlying types and implicit enumerators wider than int, which
@@ -9,6 +10,11 @@
 # such, up front, and the fixtures that need it fail with that reason
 # rather than as frontend regressions. It also needs `readelf` (binutils),
 # for the inventory GCC's debugging information gives.
+#
+# For the second target (PLAN.md, Testing 13), CFRONTEND_TARGET names it, GCC is a
+# compiler for it and CFRONTEND_RUN runs its programs:
+#   CFRONTEND_TARGET=aarch64-linux GCC=aarch64-linux-gnu-gcc \
+#     CFRONTEND_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/layout/run.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -99,5 +105,8 @@ FAKE
   fi
 done
 
-if [ $fail = 0 ]; then echo "layout cross-checks: $pass passed"; else echo "layout cross-checks: FAILED"; fi
+# The structure behind __builtin_va_list, which the dump does not list.
+if python3 "$ROOT/tests/layout/valist.py" "$BIN" "$GCC"; then pass=$((pass+1)); else fail=1; fi
+
+if [ $fail = 0 ]; then echo "layout cross-checks (${CFRONTEND_TARGET:-x86_64-linux}): $pass passed"; else echo "layout cross-checks: FAILED"; fi
 exit $fail

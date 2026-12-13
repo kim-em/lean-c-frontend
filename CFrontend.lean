@@ -12,6 +12,7 @@ import CFrontend.Preprocess.Headers
 import CFrontend.Preprocess.External
 import CFrontend.Frontend
 import CFrontend.Emit.C
+import CFrontend.Emit.Normal
 import CFrontend.Cli
 import CFrontend.Syntax.Lexer
 import CFrontend.Syntax.Cst
@@ -32,4 +33,5 @@ import CFrontend.Check.Checker
 import CFrontend.Check.Soundness
 import CFrontend.Float.Arith
 import CFrontend.Interp.Run
+import CFrontend.Interp.FlatInit
 import CFrontend.Interp.ConstFold

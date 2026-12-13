@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Interp.Eval
+import CFrontend.Interp.FlatInit
 
 /-!
 # Running a program
@@ -17,6 +18,52 @@ run whose choices are pseudo-random. See `docs/INTERP.md`.
 namespace CFrontend.Interp
 
 open Ast
+
+/-- The pointer types within `ty` (its own, and those of its pointees,
+elements and members), by `typeKey`, appended to `acc`. -/
+partial def ptrTypesIn (p : Program) (ty : CType) (seen : Std.HashSet Nat) (acc : Array (String × CType)) :
+    Std.HashSet Nat × Array (String × CType) :=
+  match ty with
+  | .pointer q =>
+    let k := typeKey p ty
+    let acc := if acc.any (·.1 == k) then acc else acc.push (k, ty)
+    if acc.size > 512 then (seen, acc) else ptrTypesIn p q.ty seen acc
+  | .array e _ => ptrTypesIn p e.ty seen acc
+  | .composite id =>
+    if seen.contains id then (seen, acc)
+    else
+      let seen := seen.insert id
+      ((p.composites[id]?.map (·.members)).getD #[]).foldl
+        (fun (sn, a) m => ptrTypesIn p m.type.ty sn a) (seen, acc)
+  | .function f =>
+    (f.ret :: f.params).foldl (fun (sn, a) q => ptrTypesIn p q.ty sn a) (seen, acc)
+  | _ => (seen, acc)
+
+/-- An effective-type tag for each object pointer type of the program (the
+types of its objects, members and expressions), so that an object of one
+pointer type read through an lvalue of an incompatible one is detected
+(C11 6.5p7). Past the tags available, the rest share `Tag.ptr`, which
+agrees with every pointer tag. -/
+def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String := Id.run do
+  let mut st : Std.HashSet Nat × Array (String × CType) := ({}, #[])
+  for g in p.globals do st := ptrTypesIn p g.type.ty st.1 st.2
+  for c in p.composites do
+    for m in c.members do st := ptrTypesIn p m.type.ty st.1 st.2
+  for fd in p.functions do
+    st := ptrTypesIn p (.function fd.type) st.1 st.2
+    if let some b := fd.body then
+      for prm in b.params do st := ptrTypesIn p prm.var.type.ty st.1 st.2
+      for l in b.locals do st := ptrTypesIn p l.type.ty st.1 st.2
+      for e in exprsOfStmt b.body #[] do st := ptrTypesIn p e.ty.ty st.1 st.2
+  let mut tags : PtrTags := {}
+  let mut names : Std.HashMap UInt8 String := {}
+  let mut next := Tag.firstPtr.toNat
+  for (k, _) in st.2 do
+    if next > 255 then break
+    tags := tags.insert k (UInt8.ofNat next)
+    names := names.insert (UInt8.ofNat next) s!"'{k}'"
+    next := next + 1
+  return (tags, names)
 
 /-- The per-program context. -/
 def mkCtx (p : Program) (t : Target) : Ctx := Id.run do
@@ -39,22 +86,22 @@ def mkCtx (p : Program) (t : Target) : Ctx := Id.run do
     info := info.push m
     priv := priv.push ps
   let pure := pureFunctions p
+  let (ptrTags, ptrTagNames) := pointerTags p
   return { prog := p, target := t, localInfo := info, funBySymbol := bySym, pureFns := pure,
-           readOnlyFns := readOnlyFunctions p pure, privateLocals := priv }
+           readOnlyFns := readOnlyFunctions p pure, privateLocals := priv, ptrTags, ptrTagNames }
 
-/-- The bytes a flattened static initialiser denotes. -/
+/-- The bytes a flattened static initialiser denotes (`denote`, whose
+zero-run merging is proved to preserve them in `Interp/FlatInit.lean`),
+with each address item the eight fragments of a pointer to its symbol's
+allocation. -/
 def flatBytes (items : Array DataItem) (loc : SrcPos) : M (Array MByte) := do
-  let mut out := #[]
+  let syms := (← get).symbols
   for it in items do
-    match it with
-    | .zeros n => out := out ++ Array.replicate n (.lit 0)
-    | .int w v => out := out ++ leBytes v w
-    | .float32 b => out := out ++ leBytes b 4
-    | .float64 b => out := out ++ leBytes b 8
-    | .addr sym off =>
-      let some id := (← get).symbols[sym]? | internal loc s!"unknown symbol '{sym}' in an initialiser"
-      out := out ++ (List.range 8).toArray.map (MByte.frag (.addr id off))
-  return out
+    if let .addr sym _ := it then
+      if !syms.contains sym then internal loc s!"unknown symbol '{sym}' in an initialiser"
+  let addr (sym : String) (off : Int) : List MByte :=
+    (List.range 8).map (MByte.frag (.addr (syms.getD sym 0) off))
+  return (denote addr items.toList).toArray
 
 /-- Lay out every function, string literal and object with static storage
 duration. -/
@@ -107,7 +154,7 @@ def setup : M Unit := do
   -- Initialisers.
   for g in p.globals do
     if let some gi := g.init then
-      let some (.addr id _) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
+      let some (.addr id ..) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
       let bs ← flatBytes gi.flat g.loc
       writeBytes id 0 (bs.extract 0 (sizeOf p t g.type.ty))
 

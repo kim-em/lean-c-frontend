@@ -7,6 +7,7 @@ import CFrontend.Elab.Dump
 import CFrontend.Check.Checker
 import CFrontend.Emit.C
 import CFrontend.Ast.Json
+import CFrontend.Emit.Normal
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
 import CFrontend.Interp.ConstFold
@@ -40,6 +41,9 @@ inductive Emit where
   | run
   /-- The constant-folding property test on the program (a test aid). -/
   | constfoldCheck
+  /-- The declarations, tables and static data, normalised for comparing a
+  program with the elaboration of its `--emit=c` output (a test aid). -/
+  | decls
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -100,6 +104,8 @@ options:
                           inline asm statements, are not checked.
   --emit=layout           the composite and enum tables (for cross-checks)
   --emit=data             the static data of every defined object (for cross-checks)
+  --emit=decls            the declarations, tables and static data, normalised
+                          for the --emit=c round trip (testing aid)
   --time-phases           report the time of each phase on standard error
   --run, --emit=run       run the program in the interpreter and print the
                           set of permitted observations (docs/INTERP.md)
@@ -185,6 +191,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
             else if a == "--seed" then { i with seed := some n }
             else if a == "--max-runs" then { i with maxRuns := n }
             else { i with maxDepth := n } }
+    else if a == "--emit=decls" then parseArgs rest { cfg with emit := .decls }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -414,7 +421,8 @@ def main (args : List String) : IO UInt32 := do
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
-  let (p, ds) ← timedPure cfg "elaborate" fun _ => Elab.elaborate cfg.opts sys tu
+  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
+  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ => Elab.elaborateFull elabOpts sys tu
   let diags := frontDiags ++ ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
@@ -446,6 +454,7 @@ def main (args : List String) : IO UInt32 := do
       | .error e =>
         printDiagnostics cfg #[Diagnostic.error "internal.json-roundtrip" e]
         return 1
+    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls p
     | _ => pure none
   if let some out := out? then
     writeOutput cfg out
@@ -462,23 +471,27 @@ def main (args : List String) : IO UInt32 := do
   | .run =>
     let r := Interp.run p cfg.opts.target cfg.interp
     match cfg.output with
-    | some f => IO.FS.writeBinFile f r.render
+    | some f => if f != "-" then IO.FS.writeBinFile f r.render else
+      let out ← IO.getStdout
+      out.write r.render
+      out.flush
     | none =>
       let out ← IO.getStdout
       out.write r.render
       out.flush
     return r.exitCode
   | .constfoldCheck =>
-    let r := Interp.checkConstFold cfg.opts p
+    let r := Interp.checkConstFold cfg.opts p folds
     for m in r.mismatches do
       (← IO.getStderr).putStrLn s!"constfold mismatch: {m}"
-    writeOutput cfg s!"constfold: {r.checked} checked, {r.mismatches.size} mismatches\nconstfold: {r.undefined} folded expressions have undefined evaluation\n"
+    writeOutput cfg (s!"constfold: {r.checked} checked, {r.mismatches.size} mismatches\n" ++
+      s!"constfold: {r.sites} of them where the elaborator folds a constant expression, {r.skipped} such expressions skipped (they name automatic constexpr objects)\n")
     return if r.mismatches.isEmpty then 0 else 1
   | _ =>
-    if empty then
-      writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
-    else
-      writeOutput cfg (Emit.emitC cfg.opts.target cfg.opts.dialect p)
+    let out ← timedPure cfg "serialise" fun _ =>
+      if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+      else Emit.emitC cfg.opts.target cfg.opts.dialect p
+    writeOutput cfg out
     return 0
 
 end CFrontend.Cli

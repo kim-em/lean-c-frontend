@@ -25,6 +25,10 @@ structure LVal where
   ty : QualType
   align : Nat
   bf : Option BitFieldLayout := none
+  /-- For an array that is a subobject whose bounds are enforced (see
+  `Ptr.addr`), its byte range in its allocation: pointers from its decay
+  carry it. -/
+  ext : Option (Int × Int) := none
   deriving Inhabited
 
 /-- The result of one operand evaluation. -/
@@ -50,7 +54,7 @@ inductive Seek where
 
 def ptrOffset (p : Ptr) (d : Int) : Ptr :=
   match p with
-  | .addr a o => .addr a (o + d)
+  | .addr a o b => .addr a (o + d) b
   | .int n => .int (((n : Int) + d).toNat)
   | .null => if d == 0 then .null else .int d.toNat
 
@@ -373,7 +377,8 @@ non-trivial operand has an effect. Otherwise every order gives the same
 result, or every order is undefined (conflicting accesses are reported
 whatever the order). Trivial operands keep their place; the non-trivial
 ones are permuted. -/
-def chooseOrder (es : Array Expr) (nontrivial : Array Bool) : M (Array Nat) := do
+def chooseOrder (es : Array Expr) (nontrivial : Array Bool) (indeterminate : Bool := false) :
+    M (Array Nat) := do
   let ctx := (← get).ctx
   let n := es.size
   let ident := (List.range n).toArray
@@ -381,8 +386,11 @@ def chooseOrder (es : Array Expr) (nontrivial : Array Bool) : M (Array Nat) := d
   if idx.size < 2 then return ident
   let eff := idx.map fun i => hasEffect ctx.readOnlyFns es[i]!
   let calls := idx.map fun i => mayCall ctx.pureFns es[i]!
-  let needed := (List.range idx.size).any fun a => calls[a]! &&
-    (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)
+  -- Indeterminately sequenced evaluations (6.7.9p23) never conflict, so any
+  -- effect makes the order observable.
+  let needed := if indeterminate then eff.any id
+    else (List.range idx.size).any fun a => calls[a]! &&
+      (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)
   if !needed then return ident
   let mut remaining := idx
   let mut perm := #[]
@@ -429,13 +437,14 @@ bytes have the effective type tag `T` may be accessed by an lvalue of a type
 with the same tag (signedness and qualifiers aside) or of character type. -/
 def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) : M Unit := do
   let s ← get
-  let tag := scalarTag s.ctx.prog ty
+  let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
   if tag == Tag.char || tag == Tag.any then return
   let a ← getAlloc id
+  let name (t : UInt8) : String := (s.ctx.ptrTagNames[t]?).getD (Tag.name t)
   for i in [off:off + n] do
     let tg := a.tags[i]!
-    if tg != Tag.none && tg != Tag.any && tg != tag then
-      ub "effective-type" loc s!"access to an object of effective type {Tag.name tg} in '{a.name}' through an lvalue of {Tag.name tag}"
+    if tg != Tag.none && tg != Tag.any && !Tag.agree tg tag then
+      ub "effective-type" loc s!"access to an object of effective type {name tg} in '{a.name}' through an lvalue of {name tag}"
 
 def isScalar : CType → Bool
   | .int _ | .enum _ | .float _ | .pointer _ | .nullptr => true
@@ -448,34 +457,45 @@ def readBitField (lv : LVal) (bf : BitFieldLayout) (loc : SrcPos) : M Value := d
   if bf.width == 0 then return .int 0
   let (lo, hi) := bitRange bf
   let (id, o) ← checkAccess (ptrOffset lv.ptr lo) (hi - lo) 1 false loc
+  narrowLastAccess (8 * o + bf.bitPos % 8) (8 * o + bf.bitPos % 8 + bf.width)
   let bs ← readBytes id o (hi - lo)
+  let sh := bf.bitPos % 8
+  let mask := (2 ^ bf.width - 1) * 2 ^ sh
   let mut v := 0
+  let mut defined := 0
   for h : i in [0:bs.size] do
-    match ← byteValue bs[i] with
-    | some b => v := v + b * 2 ^ (8 * i)
-    | none => ub "indeterminate-read" loc "read of a bit-field whose value is indeterminate"
-  let raw := (v / 2 ^ (bf.bitPos % 8)) % 2 ^ bf.width
+    let (b, m) ← byteBits bs[i] loc
+    v := v + b * 2 ^ (8 * i)
+    defined := defined + m * 2 ^ (8 * i)
+  if defined &&& mask != mask then
+    ub "indeterminate-read" loc "read of a bit-field whose value is indeterminate"
+  let raw := (v / 2 ^ sh) % 2 ^ bf.width
   return .int (if bf.signed then ofBitsSigned bf.width raw else raw)
 
-/-- Write a bit-field; returns the value it then holds. Indeterminate bits
-around the field are taken as zero. -/
+/-- Write a bit-field; returns the value it then holds. The other bits of
+its bytes keep their values, determinate or not. -/
 def writeBitField (lv : LVal) (bf : BitFieldLayout) (v : Value) (init : Bool) (loc : SrcPos) :
     M Value := do
   let x ← forceInt v none loc
   if bf.width == 0 then return .int 0
   let (lo, hi) := bitRange bf
   let (id, o) ← checkAccess (ptrOffset lv.ptr lo) (hi - lo) 1 true loc
+  narrowLastAccess (8 * o + bf.bitPos % 8) (8 * o + bf.bitPos % 8 + bf.width)
   let a ← getAlloc id
   if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
   let bs ← readBytes id o (hi - lo)
-  let mut cur := 0
-  for h : i in [0:bs.size] do
-    cur := cur + ((← byteValue bs[i]).getD 0) * 2 ^ (8 * i)
   let sh := bf.bitPos % 8
   let bits := toBits bf.width x
   let mask := (2 ^ bf.width - 1) * 2 ^ sh
-  let new := cur - (cur &&& mask) + bits * 2 ^ sh
-  writeBytes id o (leBytes new (hi - lo))
+  let nv := bits * 2 ^ sh
+  let mut out : Array MByte := #[]
+  for h : i in [0:bs.size] do
+    let (b, m) ← byteBits bs[i] loc
+    let fm := mask / 2 ^ (8 * i) % 256
+    let b' := b - (b &&& fm) + (nv / 2 ^ (8 * i) % 256)
+    let m' := m ||| fm
+    out := out.push (if m' == 255 then .lit (UInt8.ofNat b') else .bits (UInt8.ofNat b') (UInt8.ofNat m'))
+  writeBytes id o out
   return .int (if bf.signed then ofBitsSigned bf.width bits else bits)
 
 def readLV (lv : LVal) (loc : SrcPos) : M Value := do
@@ -487,7 +507,7 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
     match ty with
     | .function _ | .void => internal loc "reading an object of function or void type"
     | _ =>
-      let (id, o) ← checkAccess lv.ptr n (if isScalar ty then lv.align else 1) false loc
+      let (id, o) ← checkAccess lv.ptr n lv.align false loc
       if isScalar ty then effCheck id o n ty loc
       decode ty (← readBytes id o n) loc
 
@@ -500,16 +520,20 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
     let ty := lv.ty.ty
     let n ← typeSize ty
     let bs ← encode ty v loc
-    let (id, o) ← checkAccess lv.ptr n (if isScalar ty then lv.align else 1) true loc
+    let (id, o) ← checkAccess lv.ptr n lv.align true loc
     let a ← getAlloc id
     if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
     if isScalar ty then
       if a.declared then effCheck id o n ty loc
       else
         let s ← get
-        let tag := scalarTag s.ctx.prog ty
+        let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
         setTags id o n (if tag == Tag.char then Tag.none else tag)
-    else if !a.declared then setTags id o n Tag.none
+    else if !a.declared then
+      -- An aggregate store into allocated storage gives its bytes the
+      -- effective types of the aggregate's members (C11 6.5p6).
+      let s ← get
+      copyTags id o (declTags s.ctx.prog s.ctx.target s.ctx.ptrTags ty 0 (ByteArray.mk (Array.replicate n Tag.none)))
     writeBytes id o (bs.extract 0 n)
     return v
 
@@ -544,9 +568,16 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   match dst with
   | .void => return .void
   | .nullptr => return .ptr .null
-  | .pointer _ =>
+  | .pointer pt =>
     match v with
-    | .ptr q => return .ptr q
+    | .ptr q =>
+      -- A pointer to a character type or `void` may reach every byte of
+      -- the object (C11 6.3.2.3p7): it is not limited to a subarray.
+      match q with
+      | .addr a o (some _) =>
+        if pt.ty == .void || (intKindOf? p pt.ty).any isCharKind then return .ptr (.addr a o none)
+        else return .ptr q
+      | _ => return .ptr q
     | _ => return .ptr (← intToPtr (toBits 64 (← forceInt v (intKindOf? p src) loc)))
   | .float k =>
     let fmt := floatFmt k
@@ -584,8 +615,8 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
   match kind with
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
-    let .float x := a | internal loc "floating arithmetic on a non-floating value"
-    let .float y := b | internal loc "floating arithmetic on a non-floating value"
+    let x ← asFloat a loc
+    let y ← asFloat b loc
     match op with
     | .add => return .float (CFrontend.Float.add fmt x y)
     | .sub => return .float (CFrontend.Float.sub fmt x y)
@@ -633,6 +664,16 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
       let r := f (toBits w x) (toBits w y)
       return .int (if signed then ofBitsSigned w r else r)
 
+def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
+  match kind, op with
+  | .float, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary32 (← asFloat v loc))
+  | .double, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary64 (← asFloat v loc))
+  | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
+  | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
+  | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
+  | .unsigned w, .bitNot => return .int (toBits w (-(← forceInt v none loc) - 1))
+  | _, _ => internal loc "a bitwise complement of a floating value"
+
 def cmpResult (op : CmpOp) (o : Ordering) : Bool :=
   match op with
   | .lt => o == .lt | .gt => o == .gt | .le => o != .gt | .ge => o != .lt
@@ -646,8 +687,8 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
     return cmpResult op (Ord.compare x y)
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
-    let .float x := a | internal loc "floating comparison of a non-floating value"
-    let .float y := b | internal loc "floating comparison of a non-floating value"
+    let x ← asFloat a loc
+    let y ← asFloat b loc
     match CFrontend.Float.compare? fmt x y with
     | some o => return cmpResult op o
     | none => return op == .ne
@@ -659,7 +700,7 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
       let y ← ptrAddress q
       return (x == y) == (op == .eq)
     match p, q with
-    | .addr i o, .addr j o' =>
+    | .addr i o .., .addr j o' .. =>
       if i != j then ub "pointer-compare" loc "relational comparison of pointers to different objects"
       return cmpResult op (Ord.compare o o')
     | .addr .., _ | _, .addr .. =>
@@ -673,7 +714,7 @@ def ptrAddBytes (p : Ptr) (d : Int) (loc : SrcPos) : M Ptr := do
     if d == 0 then return .null
     ub "pointer-arithmetic" loc "arithmetic on a null pointer"
   | .int n => return .int (toBits 64 ((n : Int) + d))
-  | .addr id o =>
+  | .addr id o bounds =>
     let a ← getAlloc id
     if !a.live then
       if a.kind == .heap then ub "use-after-free" loc "arithmetic on a pointer to freed memory"
@@ -681,16 +722,62 @@ def ptrAddBytes (p : Ptr) (d : Int) (loc : SrcPos) : M Ptr := do
     let o' := o + d
     if o' < 0 || o' > a.size then
       ub "pointer-arithmetic" loc s!"pointer arithmetic to offset {o'} of '{a.name}' ({a.size} bytes)"
-    return .addr id o'
+    if let some (lo, hi) := bounds then
+      if o' < lo || o' > hi then
+        ub "pointer-arithmetic" loc s!"pointer arithmetic to offset {o'} of '{a.name}', outside its subarray at offsets {lo} to {hi}"
+    return .addr id o' bounds
 
 def ptrDiff (p q : Ptr) (elemSize : Nat) (loc : SrcPos) : M Int := do
   let d ← match p, q with
-    | .addr i o, .addr j o' =>
+    | .addr i o .., .addr j o' .. =>
       if i != j then ub "pointer-subtract" loc "subtraction of pointers to different objects"
+      let a ← getAlloc i
+      if !a.live then
+        if a.kind == .heap then ub "use-after-free" loc "subtraction of pointers to freed memory"
+        else ub "dead-object" loc s!"subtraction of pointers to '{a.name}' after the end of its lifetime"
       pure (o - o')
     | .addr .., _ | _, .addr .. => ub "pointer-subtract" loc "subtraction of pointers to different objects"
     | _, _ => pure ((← ptrAddress p : Int) - (← ptrAddress q))
   return if elemSize == 0 then d else Int.tdiv d elemSize
+
+/-! ## Interleaving calls with sibling evaluations
+
+A call is indeterminately sequenced with every evaluation in a sibling
+operand (C11 6.5.2.2p10), not with the operand as a whole: in
+`(i * 10 + i) + f()` the call may come between the two reads of `i`. The
+operands of an unsequenced node are therefore flattened through the nodes
+that only compute a value from their operands' values (arithmetic,
+comparisons, pointer arithmetic, unary operators and value conversions):
+their *leaves* are evaluated in a chosen order, and the values are then
+combined. -/
+
+/-- An operand, flattened: a leaf (by index) or a node combining values. -/
+inductive Plan where
+  | leaf (idx : Nat)
+  | node (e : Expr) (kids : Array Plan)
+  deriving Inhabited
+
+/-- The operands of `e` when it only combines their values, accessing no
+memory itself. -/
+def combinerKids? (e : Expr) : Option (Array Expr) :=
+  match e.node with
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
+  | .unary _ _ x | .logNot x => some #[x]
+  | .conv k x =>
+    match k with
+    | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
+    | _ => some #[x]
+  | _ => none
+
+/-- Flatten `e`, appending its leaves to `leaves`. -/
+partial def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
+  match combinerKids? e with
+  | some kids =>
+    let (ps, leaves) := kids.foldl (init := (#[], leaves)) fun (ps, ls) k =>
+      let (p, ls) := mkPlan k ls
+      (ps.push p, ls)
+    (.node e ps, leaves)
+  | none => (.leaf leaves.size, leaves.push e)
 
 /-! ## Functions -/
 
@@ -706,12 +793,27 @@ partial def compatT (p : Program) : CType → CType → Bool
   | .function f, .function g => compatFn p f g
   | a, b => a.same b
 
+/-- Function type compatibility (C11 6.7.6.3p15). When only one type has a
+prototype, it must not be variadic, and each parameter type must be
+unchanged by the default argument promotions. -/
 partial def compatFn (p : Program) (f g : FunType) : Bool :=
   compatQ p f.ret.unqual g.ret.unqual &&
   if f.prototyped && g.prototyped then
     f.params.length == g.params.length && f.variadic == g.variadic &&
       (f.params.zip g.params).all fun (a, b) => compatQ p a.unqual b.unqual
+  else if f.prototyped || g.prototyped then
+    let pr := if f.prototyped then f else g
+    !pr.variadic && pr.params.all (promotionInvariant p ·.ty)
   else true
+
+/-- Whether the default argument promotions (C11 6.5.2.2p6) leave `t`
+unchanged. -/
+partial def promotionInvariant (p : Program) (t : CType) : Bool :=
+  match t with
+  | .float .float => false
+  | _ => match intKindOf? p t with
+    | some k => !(k matches .bool | .char | .schar | .uchar | .short | .ushort)
+    | none => true
 end
 
 /-- Argument and parameter types agree for a call without a prototype
@@ -728,6 +830,26 @@ def argCompat (p : Program) (t : Target) (arg param : QualType) (v : Value) : Bo
   | .pointer a, .pointer b => charOrVoid a && charOrVoid b
   | _, _ =>
   match intKindOf? p arg.ty, intKindOf? p param.ty, v with
+  | some a, some b, .int x =>
+    a.rank == b.rank && t.isSigned a != t.isSigned b &&
+      t.intMin a ≤ x && x ≤ t.intMax a && t.intMin b ≤ x && x ≤ t.intMax b
+  | _, _, _ => false
+
+/-- The type `want` of a `va_arg` agrees with the type `arg` of the
+argument (C11 7.16.1.1p2): compatible; or one is a signed integer type and
+the other the corresponding unsigned type, with a value representable in
+both; or one is a pointer to `void` and the other a pointer to a character
+type; or, as C23 adds, both are pointers to qualified or unqualified
+versions of compatible types. -/
+def vaArgCompat (p : Program) (t : Target) (arg want : QualType) (v : Value) : Bool :=
+  let isVoid : QualType → Bool := fun q => q.ty matches .void
+  let isChar : QualType → Bool := fun q => (intKindOf? p q.ty).any isCharKind
+  compatQ p arg.unqual want.unqual ||
+  match arg.ty, want.ty with
+  | .pointer a, .pointer b =>
+    compatT p a.ty b.ty || (isVoid a && isChar b) || (isChar a && isVoid b)
+  | _, _ =>
+  match intKindOf? p arg.ty, intKindOf? p want.ty, v with
   | some a, some b, .int x =>
     a.rank == b.rank && t.isSigned a != t.isSigned b &&
       t.intMin a ≤ x && x ≤ t.intMax a && t.intMin b ≤ x && x ≤ t.intMax b
@@ -758,12 +880,44 @@ def localLV (name : String) (loc : SrcPos) : M LVal := do
       pure ids[0]!
   return { ptr := .addr id 0, ty := lv.type, align := alignOf s.ctx.prog s.ctx.target lv.type.ty }
 
+mutual
+/-- The alignment an access through the lvalue `e` needs: its type's,
+reduced by the placement of the members on its path (a packed member, or a
+member of a packed structure, is accessed unaligned, as GCC does). It is
+computed from the expression alone; a pointer that is not the decay of an
+array lvalue gives its pointee type's alignment. -/
+partial def lvalueAlign (e : Expr) : M Nat := do
+  match e.node with
+  | .member x c i =>
+    let some m := (← prog).composites[c]?.bind (·.members[i]?) | typeAlign e.ty.ty
+    let base ← if x.cat == .lvalue then lvalueAlign x else typeAlign x.ty.ty
+    return min (min base m.align) (← typeAlign e.ty.ty)
+  | .bitField .. => return 1
+  | .deref p => derefAlign p e.ty.ty
+  | _ => typeAlign e.ty.ty
+
+/-- The alignment of `*p` (of type `ty`): reduced when `p` is an element
+address of an array lvalue whose own alignment is reduced (`p.a[1]` for an
+array `a` in a packed structure). -/
+partial def derefAlign (p : Expr) (ty : CType) : M Nat := do
+  let natural ← typeAlign ty
+  let arr? : Option Expr := match p.node with
+    | .conv .arrayDecay y => some y
+    | .ptrAdd q _ _ _ => match q.node with
+      | .conv .arrayDecay y => some y
+      | _ => none
+    | _ => none
+  match arr? with
+  | some y => if y.cat == .lvalue then return min natural (← lvalueAlign y) else return natural
+  | none => return natural
+end
+
 partial def isConstType : CType → Quals → Bool
   | .array e _, q => q.const || isConstType e.ty e.quals
   | _, q => q.const
 
 def markReadOnly (p : Ptr) : M Unit := do
-  if let .addr id _ := p then
+  if let .addr id .. := p then
     modify fun s => { s with mem := s.mem.modify id fun a => { a with readOnly := true } }
 
 mutual
@@ -782,13 +936,28 @@ partial def evalLV (e : Expr) : M LVal := do
     return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
   | .deref x =>
     let p ← asPtr (← evalRV x) loc
-    return { ptr := p, ty := e.ty, align := ← typeAlign e.ty.ty }
+    -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
+    -- subarray.
+    let ext ← match p, e.ty.ty with
+      | .addr _ o .., .array _ (.fixed _) => pure (some (o, o + (← typeSize e.ty.ty)))
+      | _, _ => pure none
+    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext }
   | .member x c i =>
     let base ← objectOf x
     let (comp, m) ← getMember c i loc
     let ma ← typeAlign m.type.ty
-    let align := if comp.packed || base.align < comp.align then 1 else ma
-    return { ptr := ptrOffset base.ptr m.offset, ty := e.ty, align }
+    let ptr := ptrOffset base.ptr m.offset
+    -- An array member of a structure, other than its last (which code may
+    -- use as a flexible array), is a subarray.
+    let ext ← match ptr, m.type.ty with
+      | .addr _ o .., .array _ (.fixed _) =>
+        if !comp.isUnion && i + 1 < comp.members.size then
+          pure (some (o, o + (← typeSize m.type.ty)))
+        else pure none
+      | _, _ => pure none
+    -- A member is as aligned as its placement (`Member.align`, reduced for
+    -- a packed member) within its containing object.
+    return { ptr, ty := e.ty, align := min (min base.align m.align) ma, ext }
   | .bitField x c i =>
     let base ← objectOf x
     let (_, m) ← getMember c i loc
@@ -813,9 +982,39 @@ partial def materialize (e : Expr) : M LVal := do
   modify fun s => { s with temps := s.temps.push id }
   return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
 
+/-- Evaluate unsequenced operands, flattened (see `Plan`): the leaves of all
+of them in a chosen order, then the nodes that combine their values. -/
 partial def evalOperands (loc : SrcPos) (es : Array Expr) : M (Array Value × Nat × Nat) := do
-  let (rs, a, b) ← unseq loc es (es.map fun x => do return { v := ← evalRV x })
-  return (rs.map (·.v), a, b)
+  let (plans, leaves) := es.foldl (init := (#[], #[])) fun (ps, ls) e =>
+    let (p, ls) := mkPlan e ls
+    (ps.push p, ls)
+  let (rs, a, b) ← unseq loc leaves (leaves.map fun x => do return { v := ← evalRV x })
+  let vals := rs.map (·.v)
+  return (← plans.mapM (runPlan vals), a, b)
+
+/-- The value of a flattened operand, from the values of its leaves. -/
+partial def runPlan (vals : Array Value) : Plan → M Value
+  | .leaf i => return vals[i]!
+  | .node e kids => do
+    tick
+    let vs ← kids.mapM (runPlan vals)
+    combine e vs
+
+/-- The value of a node that only combines its operands' values `vs`. -/
+partial def combine (e : Expr) (vs : Array Value) : M Value := do
+  let loc := e.loc
+  match e.node with
+  | .arith op kind _ _ => arith op kind vs[0]! vs[1]! loc
+  | .cmp op kind _ _ => return .int (if (← compare op kind vs[0]! vs[1]! loc) then 1 else 0)
+  | .ptrAdd _ _ sz sub =>
+    let q ← asPtr vs[0]! loc
+    let i ← forceInt vs[1]! none loc
+    return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
+  | .ptrDiff _ _ sz => return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz loc)
+  | .unary op kind _ => unaryOp op kind vs[0]! loc
+  | .logNot x => return .int (if (← truthOf x.ty.ty vs[0]! loc) then 0 else 1)
+  | .conv _ x => convert x.ty.ty e.ty.ty vs[0]! loc
+  | _ => internal loc "combining the operands of a node that is not a value combinator"
 
 /-- The value of an expression. -/
 partial def evalRV (e : Expr) : M Value := do
@@ -827,28 +1026,19 @@ partial def evalRV (e : Expr) : M Value := do
   | .intConst v => if e.ty.ty == .nullptr then return .ptr .null else return .int v
   | .floatConst b => return .float b
   | .var _ | .stringLit _ | .deref _ | .member .. | .bitField .. | .compoundLit .. =>
-    readLV (← evalLV e) loc
+    lvalueConv e
   | .conv k x =>
     match k with
-    | .lvalue => readLV (← evalLV x) loc
-    | .arrayDecay | .functionDecay => return .ptr (← objectOf x).ptr
+    | .lvalue => lvalueConv x
+    | .arrayDecay | .functionDecay =>
+      let lv ← objectOf x
+      match lv.ptr, lv.ext with
+      | .addr a o _, some b => return .ptr (.addr a o (some b))
+      | p, _ => return .ptr p
     | .toVoid => let _ ← evalRV x; return .void
     | .nullToPointer => let _ ← evalRV x; return .ptr .null
     | _ => convert x.ty.ty e.ty.ty (← evalRV x) loc
-  | .unary op kind x =>
-    let v ← evalRV x
-    match kind, op with
-    | .float, .neg =>
-      let .float b := v | internal loc "negation"
-      return .float (CFrontend.Float.negate CFrontend.Float.binary32 b)
-    | .double, .neg =>
-      let .float b := v | internal loc "negation"
-      return .float (CFrontend.Float.negate CFrontend.Float.binary64 b)
-    | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
-    | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
-    | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
-    | .unsigned w, .bitNot => return .int (toBits w (-(← forceInt v none loc) - 1))
-    | _, _ => internal loc "a bitwise complement of a floating value"
+  | .unary op kind x => unaryOp op kind (← evalRV x) loc
   | .logNot x => return .int (if (← truthOf x.ty.ty (← evalRV x) loc) then 0 else 1)
   | .arith op kind a b =>
     let (vs, _, _) ← evalOperands loc #[a, b]
@@ -946,9 +1136,7 @@ partial def evalRV (e : Expr) : M Value := do
     let some (aty, v) := st.args[st.pos]?
       | ub "va-arg" loc "va_arg with no more variadic arguments"
     let t := (← get).ctx.target
-    let ok := argCompat p t aty e.ty v ||
-      (aty.ty matches .pointer _) && (e.ty.ty matches .pointer _)
-    if !ok then ub "va-arg" loc "va_arg with a type incompatible with the argument's"
+    if !vaArgCompat p t aty e.ty v then ub "va-arg" loc "va_arg with a type incompatible with the argument's"
     modify fun s => { s with vaLists := s.vaLists.modify h fun st => { st with pos := st.pos + 1 } }
     convert aty.ty e.ty.ty v loc
   | .stmtExpr locals body value =>
@@ -972,6 +1160,24 @@ partial def evalRV (e : Expr) : M Value := do
       return v
     modify fun s => { s with temps := savedTemps ++ s.temps }
     return v
+
+/-- Lvalue conversion (C11 6.3.2.1p2). Reading an indeterminate character
+is allowed (it copies the byte), except from an automatic object that could
+have been declared `register` (its address is never taken) and that has
+never been stored into: that is undefined. -/
+partial def lvalueConv (x : Expr) : M Value := do
+  let lv ← evalLV x
+  let v ← readLV lv x.loc
+  if let .raw b := v then
+    if (← byteValue b x.loc).isNone then
+      if let some n := localBase? x then
+        let s ← get
+        if ((s.ctx.privateLocals[s.frame.fn]?).map (·.contains n)).getD false then
+          if let .addr id .. := lv.ptr then
+            if !(← getAlloc id).written then
+              ub "indeterminate-read" x.loc
+                s!"read of the uninitialised automatic object '{(← getAlloc id).name}', whose address is never taken (C11 6.3.2.1p2)"
+  return v
 
 /-- The store of an assignment: sequenced after the value computations of
 its operands, unsequenced with their side effects (log range `r`). -/
@@ -1025,12 +1231,8 @@ partial def builtin (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value :
     let mut n := 0
     while x > 0 do n := n + x % 2; x := x / 2
     return .int n
-  | .fabs =>
-    let .float x := vs[0]! | internal loc "fabs"
-    return .float (CFrontend.Float.fabs CFrontend.Float.binary64 x)
-  | .sqrt =>
-    let .float x := vs[0]! | internal loc "sqrt"
-    return .float (CFrontend.Float.sqrt CFrontend.Float.binary64 x)
+  | .fabs => return .float (CFrontend.Float.fabs CFrontend.Float.binary64 (← asFloat vs[0]! loc))
+  | .sqrt => return .float (CFrontend.Float.sqrt CFrontend.Float.binary64 (← asFloat vs[0]! loc))
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>
@@ -1050,7 +1252,7 @@ partial def callPtr (fp : Ptr) (fnType : FunType) (args : Array (QualType × Val
     M Value := do
   match fp with
   | .null => ub "null-dereference" loc "call through a null function pointer"
-  | .addr id 0 =>
+  | .addr id 0 .. =>
     let a ← getAlloc id
     match a.kind with
     | .function idx => callFunction idx fnType args loc
@@ -1066,25 +1268,43 @@ partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType 
   -- The function's own type must be compatible with the type it is called
   -- through (C11 6.5.2.2p9); without a prototype, the promoted arguments
   -- must match the parameters (6.5.2.2p6).
-  let defParams : List QualType := match fd.body with
-    | some b => if b.knr then b.params.toList.map (·.incoming) else fd.type.params
-    | none => fd.type.params
-  let defProto := fd.type.prototyped || (fd.body.map (·.knr)).getD false
+  -- A definition without a prototype (an identifier list, or `()`): its
+  -- parameters' promoted types.
+  let noProtoDef : Option (List QualType) := match fd.body with
+    | some b => if b.knr || !fd.type.prototyped then some (b.params.toList.map (·.incoming)) else none
+    | none => none
   let bad (why : String) : M Unit :=
     ub "incompatible-call" loc s!"call to '{fd.name}' {why}"
   if !compatQ p fnType.ret.unqual fd.type.ret.unqual then
     bad "through a function type with an incompatible return type"
-  if fnType.prototyped && defProto then
-    if fnType.params.length != defParams.length || fnType.variadic != fd.type.variadic ||
-        !(fnType.params.zip defParams).all (fun (a, b) => compatQ p a.unqual b.unqual) then
-      bad "through an incompatible function type"
-  else if defProto then
-    if fd.type.variadic then bad "without a prototype, but the function is variadic"
-    if args.size != defParams.length then
-      bad s!"with {args.size} arguments, but it has {defParams.length} parameters"
-    for ((aty, v), pty) in args.toList.zip defParams do
+  match fnType.prototyped, noProtoDef with
+  | true, some ps =>
+    -- 6.7.6.3p15: the same number of parameters, each compatible with the
+    -- definition's promoted parameter type.
+    if fnType.variadic || fnType.params.length != ps.length ||
+        !(fnType.params.zip ps).all (fun (a, b) => compatQ p a.unqual b.unqual) then
+      bad "through a function type incompatible with its definition"
+  | true, none =>
+    if !compatFn p fnType fd.type then bad "through an incompatible function type"
+  | false, some ps =>
+    -- 6.5.2.2p6, for a definition without a prototype: the number of
+    -- arguments, and the promoted types with their two exceptions.
+    if args.size != ps.length then
+      bad s!"with {args.size} arguments, but it has {ps.length} parameters"
+    for ((aty, v), pty) in args.toList.zip ps do
       if !argCompat p t aty pty v then
         bad "with an argument whose promoted type does not match its parameter"
+  | false, none =>
+    -- 6.5.2.2p6, for a function with a prototype called without one: no
+    -- ellipsis, and each promoted argument type compatible with its
+    -- parameter's, without exceptions.
+    if fd.type.prototyped then
+      if fd.type.variadic then bad "without a prototype, but the function is variadic"
+      if args.size != fd.type.params.length then
+        bad s!"with {args.size} arguments, but it has {fd.type.params.length} parameters"
+      for ((aty, _), pty) in args.toList.zip fd.type.params do
+        if !compatQ p aty.unqual pty.unqual then
+          bad "without a prototype, with an argument whose promoted type is not compatible with its parameter"
   match fd.body with
   | none => isolated (callExternal fd.symbol args loc)
   | some body =>
@@ -1188,36 +1408,60 @@ partial def subobject (lv : LVal) (path : Array SubobjectStep) (loc : SrcPos) : 
   for st in path do
     match st with
     | .member c i =>
-      let (comp, m) ← getMember c i loc
+      let (_, m) ← getMember c i loc
       match m.bitField with
       | some bf => cur := { ptr := cur.ptr, ty := m.type, align := 1, bf := some bf }
       | none =>
         let ma ← typeAlign m.type.ty
-        let align := if comp.packed then 1 else ma
-        cur := { ptr := ptrOffset cur.ptr m.offset, ty := m.type, align }
+        cur := { ptr := ptrOffset cur.ptr m.offset, ty := m.type, align := min (min cur.align m.align) ma }
     | .element i =>
       let .array et _ := cur.ty.ty | internal loc "element of a non-array"
       let es ← typeSize et.ty
-      cur := { ptr := ptrOffset cur.ptr (i * es), ty := et, align := ← typeAlign et.ty }
+      cur := { ptr := ptrOffset cur.ptr (i * es), ty := et, align := min cur.align (← typeAlign et.ty) }
   return cur
 
 /-- Run the initialisation steps of an automatic object or compound literal
 (C11 6.7.9). The value expressions are indeterminately sequenced
-(6.7.9p23): when two of them may call functions, their order is a choice. -/
+(6.7.9p23): when one of them has an effect, their order is a choice. They
+are evaluated first, in the chosen order, and the subobjects are then
+written in layout order. A read of a GNU range temporary (`docs/AST.md`,
+*Initialisers*) depends on the store that assigns it, so it is evaluated
+with the writes, after every chosen evaluation. -/
 partial def runInit (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit := do
   let values := steps.map fun
     | .store _ v => v
     | _ => default
-  let s ← get
-  let priv := s.ctx.privateLocals[s.frame.fn]?.getD {}
-  let order ← chooseOrder values (steps.map fun
-    | .store _ v => !trivialExpr priv v
-    | _ => false)
+  -- The range temporaries assigned by these steps.
+  let assigned : Std.HashSet String := steps.foldl (init := {}) fun acc st =>
+    match st with
+    | .store _ v => match v.node with
+      | .assign x _ => match x.node with
+        | .var (.local n) => acc.insert n
+        | _ => acc
+      | _ => acc
+    | _ => acc
+  let rangeRead (v : Expr) : Bool := match v.node with
+    | .conv .lvalue x => match x.node with
+      | .var (.local n) => assigned.contains n
+      | _ => false
+    | _ => false
+  -- Only constants and addresses are trivial here: unlike unsequenced
+  -- operands, indeterminately sequenced evaluations may read and write the
+  -- same object in either order.
+  let early := steps.map fun
+    | .store _ v => !rangeRead v && !trivialExpr {} v
+    | _ => false
+  let order ← chooseOrder values early (indeterminate := true)
+  let mut vals : Array (Option Value) := Array.replicate steps.size none
   for i in order do
-    match steps[i]! with
+    if early[i]! then vals := vals.set! i (some (← evalRV values[i]!))
+  for h : i in [0:steps.size] do
+    match steps[i] with
     | .store path value =>
       let sub ← subobject lv path loc
-      let v ← evalRV value
+      let v ← match vals[i]! with
+        | some v => pure v
+        | none => evalRV value
       let _ ← writeLV sub v value.loc (init := true)
     | .zero path =>
       let sub ← subobject lv path loc

@@ -5,6 +5,12 @@
 #   scripts/required-macros.sh scan [CC]     print `NAME DIALECT` pairs for CC
 #   scripts/required-macros.sh merge FILE... print the list from scan outputs
 #
+# CFRONTEND_TARGET selects the frontend's target (default x86_64-linux); CC must
+# then be a compiler for it. The x86-64 list is
+# tests/headers/required-macros.txt, the list for any other target
+# tests/headers/required-macros.TARGET.txt, for example
+#   CFRONTEND_TARGET=aarch64-linux scripts/required-macros.sh scan aarch64-linux-gnu-gcc
+#
 # The derivation looks at the host compiler and its headers only as a black
 # box, through the frontend's own preprocessing command
 # (`lean-cfront --print-cpp-command`). For each dialect:
@@ -27,6 +33,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 
 # Deliberate omissions: macros that headers test but this frontend does not
 # define, with the reason.
@@ -74,7 +81,8 @@ scan() {
   # shellcheck disable=SC2064
   trap "rm -rf '$work'" RETURN
   : > "$work/empty.c"
-  echo "# host: $("$cc" --version | head -1) ($(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release 2> /dev/null))"
+  local for=""; [ "$TARGET" = x86_64-linux ] || for=" for $TARGET"
+  echo "# host: $("$cc" --version | head -1)$for ($(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release 2> /dev/null))"
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     hoststd=$std
     case $std in
@@ -89,11 +97,11 @@ scan() {
       if printf '#include <%s>\n' "$h" | env -u CPATH -u C_INCLUDE_PATH \
           "$cc" -std=$hoststd -E -x c - -o /dev/null 2> /dev/null &&
           printf '#include <%s>\n' "$h" > "$work/one.c" &&
-          "$BIN" --cc="$cc" -std=$std -E "$work/one.c" > /dev/null 2>&1; then
+          "$BIN" --target="$TARGET" --cc="$cc" -std=$std -E "$work/one.c" > /dev/null 2>&1; then
         printf '#include <%s>\n' "$h" >> "$work/inc.c"
       fi
     done
-    cmd=$("$BIN" --cc="$cc" -std=$std --print-cpp-command "$work/empty.c")
+    cmd=$("$BIN" --target="$TARGET" --cc="$cc" -std=$std --print-cpp-command "$work/empty.c")
     base=${cmd% "$work/empty.c"}
     eval "$base -dM $work/empty.c" 2> /dev/null > "$work/ours.dm"
     eval "$base -dM $work/inc.c" 2> /dev/null > "$work/inc.dm"

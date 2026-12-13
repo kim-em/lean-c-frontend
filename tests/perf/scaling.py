@@ -169,6 +169,17 @@ def gen_typedef_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_const_chain(n):
+    """A chain of n unions, each containing the one before by value, with
+    a const member at the leaf and an object of the outermost: the
+    composites with a const part are found in one pass."""
+    out = ["union u0 { const int v; float w; };"]
+    for i in range(1, n):
+        out.append(f"union u{i} {{ union u{i - 1} a; int b; }};")
+    out.append(f"union u{n - 1} g;")
+    return "\n".join(out) + "\n"
+
+
 def gen_arith_chains(n):
     """Static initialisers that are long left-associated chains of integer
     operators (the parser's nesting limit, 1024, bounds the length); one
@@ -197,6 +208,16 @@ def gen_expressions(n):
     return "\n".join(out) + "\n"
 
 
+def gen_flat_struct(n):
+    """A structure of n members (ordinary and bit-fields), printed with
+    --emit=c: the layout attributes and the static assertions."""
+    members = " ".join(f"int m{i};" if i % 3 else f"unsigned b{i} : 3;" for i in range(n))
+    return f"struct big {{ {members} }};\nstruct big g;\n"
+
+
+# Shapes measured with an option other than the default emit, by name.
+EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"]}
+
 SHAPES = [
     # name, generator, sizes (doubling)
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
@@ -210,7 +231,10 @@ SHAPES = [
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
+    ("const-chain", gen_const_chain, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
+    ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),
+    ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
 ]
 # Shapes measured with --emit=json only. typedef-chain: the checker's
@@ -273,8 +297,10 @@ def measure(exe, tmp, only=None):
     """Return {shape: [(size, {phase: ms})]} and {shape: calibration ms}.
     The largest size of each shape is measured alternately with the
     calibration workload (see `measure_largest`). Each shape is measured
-    twice: as NAME with the default output, and as NAME [json] with
-    --emit=json, keeping phase serialise (the JSON encoder) only. `only`
+    twice: as NAME with the output EMIT gives it (the default otherwise),
+    and as NAME [json] with --emit=json, keeping phase serialise (the JSON
+    encoder) only; the shapes of EMIT have no [json] variant, and those of
+    JSON_ONLY have only that one. `only`
     restricts the measurement to the shapes it names."""
     results, cals = {}, {}
     for name, gen, sizes in SHAPES:
@@ -282,8 +308,9 @@ def measure(exe, tmp, only=None):
         for n in sizes:
             with open(os.path.join(tmp, f"{name}-{n}.c"), "w") as f:
                 f.write(gen(n))
-        for shape, extra in ((name, []), (json_name, ["--emit=json"])):
-            if not extra and name in JSON_ONLY:
+        for shape, extra in ((name, EMIT.get(name, [])), (json_name, ["--emit=json"])):
+            is_json = shape == json_name
+            if (is_json and name in EMIT) or (not is_json and name in JSON_ONLY):
                 continue
             if only is not None and shape not in only:
                 continue
@@ -294,7 +321,7 @@ def measure(exe, tmp, only=None):
                     ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])
                 else:
                     ps, cals[shape] = measure_largest(exe, path, extra=extra)
-                if extra:
+                if is_json:
                     ps = {"serialise": ps["serialise"]}
                 rows.append((n, ps))
             results[shape] = rows
@@ -336,22 +363,19 @@ def normalised(results, cals):
 
 
 def baseline_failures(norm, base):
+    """Every phase long enough to measure is at most BASELINE_LIMIT times its
+    baseline; one without a baseline fails too, so that it cannot slow down
+    unnoticed."""
     fails = []
     for name, phases in norm.items():
         for phase, v in phases.items():
             b = base.get(name, {}).get(phase)
-            if b is not None and v > b * BASELINE_LIMIT:
+            if b is None:
+                fails.append(f"{name}: phase {phase} has no baseline ({v:.3f} calibration units)")
+            elif v > b * BASELINE_LIMIT:
                 fails.append(f"{name}: phase {phase} is {v / b:.2f}x the baseline "
                              f"({v:.3f} vs {b:.3f} calibration units)")
     return fails
-
-
-def missing_baselines(norm, base):
-    """Every measured shape must have a baseline entry (an empty one when no
-    phase reaches MIN_MS), so that a new shape cannot go unchecked. This does
-    not depend on the machine, so it is enforced everywhere."""
-    return [f"{name}: no stored baseline (re-record with --update on the CI runner)"
-            for name in norm if name not in base]
 
 
 def report(results, cals):
@@ -402,11 +426,9 @@ def self_test():
     assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
     assert not baseline_failures(normalised(ok, {"s": 100.0}), base), "a 10% slowdown was reported"
-    two = {"s": lin["s"], "t": lin["s"]}
-    assert missing_baselines(normalised(two, {"s": 100.0, "t": 100.0}), base), \
-        "a shape with no baseline was not reported"
-    assert not missing_baselines(normalised(lin, {"s": 100.0}), base), \
-        "a shape with a baseline was reported missing"
+    assert baseline_failures(normalised(lin, {"s": 100.0}), {}), "a phase without a baseline passed"
+    assert not baseline_failures(normalised(short, {"s": 100.0}), {}), \
+        "a phase too short to measure needed a baseline"
     print("performance self-tests passed")
 
 
@@ -463,7 +485,7 @@ def main():
         for name in again:
             results[name] = keep_faster(results[name], r2[name])
         sfails = scaling_failures(results)
-    fails = sfails + missing_baselines(norm, base) + fails
+    fails = sfails + fails
     for msg in fails:
         print("FAIL " + msg)
     if fails:

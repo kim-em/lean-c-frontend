@@ -96,6 +96,12 @@ def addOneTests : List TestCase :=
        (some (.block #[] #[.ret (some (rd (local_ "y" intT)))]))]),
    reject "duplicate local names"
      (fWith #[.ret (some (ic 0))] #[var "x" intT]),
+   pass "x >>= 1u computed in int"
+     (fWith #[.expr (e (.compoundAssign .shr (.signed 32) (local_ "x" intT) (ic 1 uintT) intT
+       .intPromotion .assign) intT), .ret (some (ic 0))]),
+   reject "x >>= 1u computed in unsigned int"
+     (fWith #[.expr (e (.compoundAssign .shr (.unsigned 32) (local_ "x" intT) (ic 1 uintT) uintT
+       .usualArith .assign) intT), .ret (some (ic 0))]),
    reject "break outside a loop" (fWith #[.break, .ret (some (ic 0))]),
    pass "break inside a loop" (fWith #[.while (ic 1) (.block #[] #[.break]), .ret (some (ic 0))]),
    reject "continue in a switch outside a loop"
@@ -136,8 +142,13 @@ def addrA2 : Expr :=
   let dec := e (.conv .arrayDecay a) (ptr intT)
   e (.addrOf (lv (.deref (e (.ptrAdd dec (ic 2) 4 false) (ptr intT))) intT)) (ptr intT)
 
-def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) : Program :=
-  withGlobals #[gvar "s" (ty (.array charT (.fixed n))) (some (gi (.string units) flat))]
+def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) (el : QualType := charT) : Program :=
+  withGlobals #[gvar "s" (ty (.array el (.fixed n))) (some (gi (.string units) flat))]
+
+/-- `el s[n];` initialised in a function by `.string [] units count`. -/
+def strL (el : QualType) (n : Nat) (units : Array Nat) (count : Nat) : Program :=
+  prog #[fn "f" fType #[param "x" intT] #[var "s" (ty (.array el (.fixed n)))]
+    (some (.block #["s"] #[.init "s" #[.string #[] units count], .ret (some (ic 0))]))]
 
 /-- `c ? &g : &a[2]` -/
 def condAddr (c : Expr) : Expr := e (.cond c addrG addrA2) (ptr intT)
@@ -156,12 +167,25 @@ def initTests : List TestCase :=
   [pass "int *p = 1 ? &g : &a[2];" (gPtr (condAddr (ic 1)) #[.addr "g" 0]),
    pass "int *p = 0 ? &g : &a[2];" (gPtr (condAddr (ic 0)) #[.addr "a" 8]),
    reject "conditional address constant, the other arm" (gPtr (condAddr (ic 1)) #[.addr "a" 8]),
+   pass "int *p = 0.5 ? &g : &a[2];"
+     (gPtr (condAddr (e (.floatConst 0x3FE0000000000000) (ty (.float .double)))) #[.addr "g" 0]),
+   pass "int *p = -0.0 ? &g : &a[2];"
+     (gPtr (condAddr (e (.floatConst 0x8000000000000000) (ty (.float .double)))) #[.addr "a" 8]),
+   reject "int *p = -0.0 ? &g : &a[2]; selecting the first arm"
+     (gPtr (condAddr (e (.floatConst 0x8000000000000000) (ty (.float .double)))) #[.addr "g" 0]),
    reject "conditional address constant, a condition that is not constant"
      (gPtr (condAddr (rd (lv (.var (.global "g")) intT))) #[.addr "g" 0]),
    pass "int *const q = &g; int *p = q;" (gNamed (.scalar addrG) true #[.addr "g" 0]),
    pass "int *const q = 0; int *p = q;" (gNamed .zero true #[.zeros 8]),
    reject "named constant that is not const" (gNamed (.scalar addrG) false #[.addr "g" 0]),
    reject "named constant with the wrong value" (gNamed .zero true #[.addr "g" 0]),
+   pass "int *p = (void *)((unsigned __int128)1 << 64) ? &g : &a[2]; (a null condition)"
+     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128)))) (ptr voidT))) #[.addr "a" 8]),
+   reject "an integer-valued pointer tested before narrowing to pointer width"
+     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128)))) (ptr voidT))) #[.addr "g" 0]),
+   pass "typeof(nullptr) y = 1 ? nullptr : nullptr;"
+     (withGlobals #[gvar "y" (ty .nullptr) (some (gi (.scalar (e (.cond (ic 1) (ic 0 (ty .nullptr))
+       (ic 0 (ty .nullptr))) (ty .nullptr))) #[.zeros 8]))]),
    pass "int *p = (int *)0 + 2;"
      (gPtr (e (.ptrAdd (e (.conv .nullToPointer (ic 0)) (ptr intT)) (ic 2) 4 false) (ptr intT)) #[.int 8 8]),
    pass "int g = 0x01020304;" (gInt #[.int 4 0x01020304]),
@@ -185,6 +209,14 @@ def initTests : List TestCase :=
    pass "int *p = 0;" (gPtr (e (.conv .nullToPointer (ic 0)) (ptr intT)) #[.zeros 8]),
    reject "null pointer from a nonzero constant" (gPtr (e (.conv .nullToPointer (ic 1)) (ptr intT)) #[.zeros 8]),
    pass "char s[4] = \"ab\";" (strG #[97, 98, 0] 4 #[.int 1 97, .int 1 98, .zeros 2]),
+   pass "int s[2] = L\"a\";" (strG #[97, 0] 2 #[.int 4 97, .zeros 4] intT),
+   reject "a string initialising a _Bool array" (strG #[97, 0] 2 #[.int 1 97, .zeros 1] (ty (.int .bool))),
+   reject "a code unit that does not fit the element" (strG #[300, 0] 2 #[.int 1 44, .zeros 1]),
+   pass "char s[2] = \"a\"; in a function" (strL charT 2 #[97, 0] 2),
+   pass "unsigned short s[2] = u\"a\"; in a function" (strL (ty (.int .ushort)) 2 #[97, 0] 2),
+   reject "a string initialising a _Bool array in a function" (strL (ty (.int .bool)) 2 #[97, 0] 2),
+   reject "a string initialising a long array in a function" (strL (ty (.int .long)) 2 #[97, 0] 2),
+   reject "a code unit that does not fit the element in a function" (strL charT 2 #[300, 0] 2),
    reject "string initialiser too long for the array" (strG #[97, 98, 99, 100, 0] 4 #[.int 1 97, .int 1 98, .int 1 99, .int 1 100]),
    reject "unknown symbol in an address constant"
      (withGlobals #[gvar "p" (ptr intT) (some (gi (.scalar addrG) #[.addr "g" 0]))])]
@@ -209,6 +241,13 @@ def bitS : Composite :=
       { name := some "c", type := intT, offset := 4 }] }
 
 def withMember (i : Nat) (m : Member) : Composite := { bitS with members := bitS.members.set! i m }
+
+/-- `bitS` with an unnamed zero-width bit-field `int : 0` as member 3. -/
+def bitZ : Composite :=
+  let z : Member :=
+    { name := none, type := uintT, offset := 4,
+      bitField := some { unitOffset := 4, unitSize := 0, bitPos := 0, width := 0, signed := false } }
+  { bitS with members := bitS.members.push z }
 
 def sT := ty (.composite 0)
 def gS (flat : Array DataItem) (cs : Array Composite := #[bitS]) : Program :=
@@ -236,6 +275,13 @@ def bitTests : List TestCase :=
    reject "ordinary member read through a bit-field node"
      (getB (fun s => lv (.bitField s 0 2) intT) (retT := intT)),
    reject "member index out of range" (getB fun s => lv (.bitField s 0 5) uintT),
+   pass "p->b with a zero-width bit-field in the composite"
+     (getB (fun s => lv (.bitField s 0 1) uintT) #[bitZ]),
+   reject "a read of a zero-width bit-field" (getB (fun s => lv (.bitField s 0 3) uintT) #[bitZ]),
+   reject "a store to a zero-width bit-field"
+     (prog #[fn "f" fType #[param "x" intT] #[var "s" sT]
+       (some (.block #["s"] #[.init "s" #[.store #[.member 0 3] (ic 0 uintT)], .ret (some (ic 0))]))]
+       #[] #[bitZ]),
    reject "composite reference out of range" (getB fun s => lv (.bitField s 3 1) uintT),
    reject "address of a bit-field"
      (let p := rd (local_ "p" (ptr sT))
@@ -265,6 +311,7 @@ def promotedC : Expr := e (.conv .defaultArgPromotion (rd (local_ "c" charT))) i
 def callTests : List TestCase :=
   [pass "printf(\"%d\", c)" (callP #[fmtArg, promotedC]),
    reject "variadic argument not promoted" (callP #[fmtArg, rd (local_ "c" charT)]),
+   reject "a void variadic argument" (callP #[fmtArg, e (.conv .toVoid (ic 0)) voidT]),
    reject "too few arguments" (callP #[]),
    reject "argument of the wrong type" (callP #[promotedC, promotedC]),
    reject "recorded function type differs from the callee's"
@@ -309,12 +356,36 @@ def printArg (arg : Expr) : Stmt := .expr (e (.call printfFn #[fmtArg, arg] prin
 def promoteArg (x : Expr) (q : QualType) : Stmt := printArg (e (.conv .defaultArgPromotion (rd x)) q)
 def exprS (n : ExprNode) (q : QualType) : Stmt := .expr (e n q)
 
+/-- `int h(void) { return make().a + 1; }` for `struct B make(void);`, with
+the read of the bit-field of the rvalue promoted to `q`. -/
+def rvalueBitField (q : QualType) (k : ArithKind) : Program :=
+  let mk : FunType := .mk bT [] false true
+  let call := e (.call (e (.conv .functionDecay (lv (.var (.global "make")) (ty (.function mk))))
+    (ptr (ty (.function mk)))) #[] mk) bT
+  let rd := e (.bitField call 0 0) uintT
+  prog #[fn "make" mk,
+         fn "h" (.mk q [] false true) #[] #[]
+           (some (.block #[] #[.ret (some (e (.arith .add k (e (.conv .intPromotion rd) q) (ic 1 q)) q))]))]
+    #[] #[bitB]
+
 def bitPromotionTests : List TestCase :=
   [pass "printf(\"%d\", p->a): unsigned : 3 promotes to int" (onB #[promoteArg bA intT]),
-   pass "printf(\"%u\", p->a) without a conversion" (onB #[printArg (rd bA)]),
+   reject "printf(\"%u\", p->a) without the promotion to int" (onB #[printArg (rd bA)]),
+   reject "unsigned : 3 promoted as its declared type"
+     (onB #[exprS (.conv .intPromotion (rd bA)) uintT]),
+   reject "unsigned : 3 promoted to unsigned int as a variadic argument"
+     (onB #[promoteArg bA uintT]),
+   reject "p->a + 1u without the promotion to int"
+     (onB #[exprS (.arith .add (.unsigned 32) (rd bA) (ic 1 uintT)) uintT]),
+   reject "p->a < 1u without the promotion to int"
+     (onB #[exprS (.cmp .lt (.unsigned 32) (rd bA) (ic 1 uintT)) intT]),
+   pass "printf(\"%u\", p->w): unsigned long : 32 promoted to unsigned int as a variadic argument"
+     (onB #[promoteArg bW uintT]),
    pass "printf(\"%u\", p->w): unsigned long : 32 promotes to unsigned int" (onB #[promoteArg bW uintT]),
    reject "unsigned long : 32 promoted to int" (onB #[promoteArg bW intT]),
    reject "unsigned long long : 40 promoted to int" (onB #[promoteArg bX intT]),
+   pass "make().a + 1: a bit-field of an rvalue promotes to int" (rvalueBitField intT (.signed 32)),
+   reject "make().a + 1 computed in unsigned int" (rvalueBitField uintT (.unsigned 32)),
    pass "p->a + 1 in int"
      (onB #[exprS (.arith .add (.signed 32) (e (.conv .intPromotion (rd bA)) intT) (ic 1)) intT]),
    pass "p->w promotes to unsigned int" (onB #[exprS (.conv .intPromotion (rd bW)) uintT]),
@@ -366,6 +437,19 @@ def seTests : List TestCase :=
        #[var "y" intT] false),
    reject "statement expression rebinding a local in scope"
      (fWith #[.expr (e (.stmtExpr #["y"] #[] none) voidT), .ret (some (ic 0))] #[var "y" intT]),
+   pass "a block-local y"
+     (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .ret (some (ic 0))] #[var "y" intT] false),
+   reject "one local bound by two sibling blocks"
+     (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .block #["y"] #[.init "y" #[.store #[] (ic 2)]],
+       .ret (some (ic 0))] #[var "y" intT] false),
+   reject "one local bound by two sibling statement expressions"
+     (fWith #[.expr (e (.stmtExpr #["y"] #[] none) voidT), .expr (e (.stmtExpr #["y"] #[] none) voidT),
+       .ret (some (ic 0))] #[var "y" intT] false),
+   pass "a label in a statement expression"
+     (fWith #[.expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
+   reject "one label in two sibling statement expressions"
+     (fWith #[.expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT),
+       .expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
    reject "goto into a statement expression"
      (fWith #[.goto "L", .expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
    pass "compound literal (struct P){1, 2}.b"
@@ -407,9 +491,32 @@ def assignDoubling (n : Nat) (aT : QualType := intT) : Program :=
 
 def constDeep : Program := assignDoubling 61 (.mk (.int .int) { const := true } none)
 
+/-- `union U0 { aT a; }` and `union Uk { union Uk-1 x; }` for `k < n`. -/
+def unionChain (n : Nat) (aT : QualType) : Array Composite :=
+  (List.range (n - 1)).foldl (fun cs i =>
+      cs.push { mkStruct s!"U{i + 1}" 4 #[mem "x" (ty (.composite i)) 0] with isUnion := true })
+    #[{ mkStruct "U0" 4 #[mem "a" aT 0] with isUnion := true }]
+
+/-- `s = s` for a local `s` of the outermost of the composites `cs`. -/
+def assignOuter (cs : Array Composite) : Program :=
+  let T := ty (.composite (cs.size - 1))
+  prog #[fn "f" fType #[param "x" intT] #[var "s" T]
+    (some (.block #["s"] #[.expr (e (.assign (local_ "s" T) (rd (local_ "s" T))) T),
+      .ret (some (ic 0))]))] #[] cs
+
 def compositeScaleTests : List TestCase :=
   [pass "struct assignment through 2^60 member paths" (assignDoubling 61),
-   reject "struct assignment with a const member 60 levels down" constDeep]
+   reject "struct assignment with a const member 60 levels down" constDeep,
+   pass "union assignment through a chain of 20000 unions" (assignOuter (unionChain 20000 intT)),
+   reject "union assignment with a const member 20000 unions down"
+     (assignOuter (unionChain 20000 (.mk (.int .int) { const := true } none))),
+   pass "struct S { struct S *p; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "p" (ptr (ty (.composite 0))) 0]]),
+   reject "struct S { struct S s; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "s" (ty (.composite 0)) 0]]),
+   reject "struct S { struct T t[1]; } and struct T { struct S s; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "t" (ty (.array (ty (.composite 1)) (.fixed 1))) 0],
+       mkStruct "T" 8 #[mem "s" (ty (.composite 0)) 0]])]
 
 def scaleTests : List TestCase :=
   let nested (n : Nat) : Program :=
@@ -480,10 +587,75 @@ def dupSymbol : TestCase :=
       | .error err => if ((toString err).splitOn "'g'").length > 1 then none
         else some s!"the message does not name the symbol: {err}" }
 
+/-- `(int)v` for a `double` constant of bits `b`. -/
+def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst b) (ty (.float .double)))) q
+/-- The bits of 0.5, 1.5 and -2.5 as `double`. -/
+def d05 : Nat := 0x3FE0000000000000
+def d15 : Nat := 0x3FF8000000000000
+def dm25 : Nat := 0xC004000000000000
+
+/-- `int *f(void) { return v; }` with `v` converted as a null pointer constant. -/
+def retNull (v : Expr) : Program :=
+  prog #[fn "f" (.mk (ptr intT) [] false true) #[] #[]
+    (some (.block #[] #[.ret (some (e (.conv .nullToPointer v) (ptr intT)))]))]
+
+/-- `retNull v`, with a global `int g`. -/
+def retNullG (v : Expr) : Program := { retNull v with globals := #[gvar "g" intT none] }
+def readG : Expr := rd (lv (.var (.global "g")) intT)
+
+def unevaluatedTests : List TestCase :=
+  [pass "0 && (1 / 0) is a null pointer constant"
+     (retNullG (e (.logAnd (ic 0) (e (.arith .div (.signed 32) (ic 1) (ic 0)) intT)) intT)),
+   reject "0 && g reads an object" (retNullG (e (.logAnd (ic 0) readG) intT)),
+   reject "1 || g reads an object" (retNullG (e (.logNot (e (.logOr (ic 1) readG) intT)) intT)),
+   reject "1 ? 0 : g reads an object" (retNullG (e (.cond (ic 1) (ic 0) readG) intT)),
+   reject "0 ? g : 0 reads an object" (retNullG (e (.cond (ic 0) readG (ic 0)) intT))]
+
+def floatCastTests : List TestCase :=
+  [pass "int *f(void) { return (int)0.5; }" (retNull (castD d05)),
+   reject "(int)1.5 is not a null pointer constant" (retNull (castD d15)),
+   reject "a floating constant converted implicitly is not an integer constant expression"
+     (retNull (e (.conv .assign (e (.floatConst d05) (ty (.float .double)))) intT)),
+   pass "int *p = &a[(int)1.5];" (gPtr (addrAIdx (castD d15)) #[.addr "a" 4]),
+   reject "int *p = &a[(int)1.5]; at the rounded offset" (gPtr (addrAIdx (castD d15)) #[.addr "a" 8]),
+   pass "int *p = &a[(int)-2.5 + 3];"
+     (gPtr (addrAIdx (e (.arith .add (.signed 32) (castD dm25) (ic 3)) intT)) #[.addr "a" 4]),
+   reject "(unsigned)-2.5 is undefined"
+     (gPtr (addrAIdx (castD dm25 uintT)) #[.addr "a" 0])]
+
+/-- `int f(void) { return nullptr op nullptr; }`, compared with tag `pointer`. -/
+def cmpNull (op : CmpOp) : Program :=
+  let n := ic 0 (ty .nullptr)
+  prog #[fn "f" (.mk intT [] false true) #[] #[]
+    (some (.block #[] #[.ret (some (e (.cmp op .pointer n n) intT))]))]
+
+/-- `int f(int (*p)[1], q) { return p - q; }` for `q` of type `qT`. -/
+def ptrDiffArr (qT : QualType) : Program :=
+  let pT := ptr (ty (.array intT (.fixed 1)))
+  prog #[fn "f" (.mk intT [pT, qT] false true) #[param "p" pT, param "q" qT] #[]
+    (some (.block #[] #[.ret (some (e (.conv .assign
+      (e (.ptrDiff (rd (local_ "p" pT)) (rd (local_ "q" qT)) 4) longT)) intT))]))]
+
+def ptrDiffTests : List TestCase :=
+  [pass "int (*p)[1] - int (*q)[1]" (ptrDiffArr (ptr (ty (.array intT (.fixed 1))))),
+   reject "int (*p)[1] - int (*q)[]: the right pointee is incomplete"
+     (ptrDiffArr (ptr (ty (.array intT .incomplete))))]
+
+def nullptrCmpTests : List TestCase :=
+  [pass "nullptr == nullptr" (cmpNull .eq), pass "nullptr != nullptr" (cmpNull .ne),
+   reject "nullptr < nullptr" (cmpNull .lt)]
+
+def typedefTests : List TestCase :=
+  [pass "typedef struct P T;" { withGlobals #[] #[pairS] with typedefs := #[("T", ty (.composite 0))] },
+   reject "a typedef of a missing composite"
+     { withGlobals #[] with typedefs := #[("T", ty (.composite 999))] }]
+
 def realCodeTests : List TestCase :=
   [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
+   pass "int (*fp)(int) = (void *)1;, converted as a pointer"
+     (gFp (e (.conv .pointerToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.int 1 1, .zeros 7]),
    reject "(void *)1 is not a null pointer constant"
-     (gFp (e (.conv .nullToPointer (voidNull 1)) fpT) #[.zeros 8]),
+     (gFp (e (.conv .nullToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.zeros 8]),
    reject "(int *)0 is not a null pointer constant"
      (gFp (e (.conv .nullToPointer (e (.conv .nullToPointer (ic 0)) (ptr intT))) fpT) #[.zeros 8]),
    pass "int *p = &a[1 + 1];" (gPtr (addrAIdx onePlusOne) #[.addr "a" 8]),
@@ -516,7 +688,10 @@ def suites : List (String × List TestCase) :=
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
-   ("checker: forms from real code", realCodeTests), ("checker: scale", scaleTests),
+   ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests),
+   ("checker: nullptr comparisons", nullptrCmpTests), ("checker: pointer subtraction", ptrDiffTests),
+   ("checker: typedefs", typedefTests),
+   ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]
 
 end CFrontendTests.CheckTests

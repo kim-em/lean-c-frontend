@@ -1,0 +1,21 @@
+composite #1 struct <anonymous>: size 32, align 4
+  a: int [8] at byte 0
+composite #2 struct <anonymous>: size 260, align 4
+  in: struct <anonymous> at byte 0
+  j: int at byte 256
+composite #3 struct <anonymous>: size 256, align 4
+  b: int [64] at byte 0
+object table: const int [3], none linkage, definition, align 4, symbol table.2, read-only
+  data: int4 10 int4 20 int4 30
+object words: const char *const [2], none linkage, definition, align 16, symbol words.3, read-only
+  data: addr .str.4+0 addr .str.5+0
+string .str.0: 3 units of char
+string .str.1: 3 units of char
+string .str.4: 2 units of char
+string .str.5: 2 units of char
+string .str.6: 3 units of int
+function name: const char *(void), external linkage, inline definition only, inline
+function fn: const char *(void), external linkage, inline definition only, inline
+function pick: int (int), external linkage, inline definition only, inline
+function wide: int (void), external linkage, inline definition only, inline
+function use: int (void), external linkage, external definition

@@ -203,6 +203,8 @@ cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-run: the source 
 printf 'precious\n' > ./-
 expect output-stdout 0 "" "int v = 42;" -- -E -o - pp.c
 expect output-stdout-run 0 "" "0 external declarations" -- -o - empty.c
+printf 'int main(void) { return 0; }\n' > main0.c
+expect output-stdout-interp 0 "" "observation 1: exit 0" -- --run -o - main0.c
 [ "$(cat ./-)" = precious ] || { fail=1; echo "FAIL output-stdout: wrote the file named -"; }
 rm ./-
 expect output-other 0 "" - -- -E -o pp.i pp.c
