@@ -2,17 +2,23 @@
 """Check an interpreter run (`lean-cfront --run` output) against expectations.
 
 usage:
-  compare.py prog RUN_OUTPUT GCC_STDOUT GCC_STATUS
-      PASS (exit 0) iff some observation is `exit S` with byte-identical
-      stdout (or `abort` when GCC died by a signal, status > 128), and no
-      observation is `ub` or `unsupported`. Exit 2 means skipped: every
-      observation is out-of-fuel.
+  compare.py prog RUN_OUTPUT GCC_STDOUT GCC_STATUS [EXPECT]
+      GCC_STATUS is what runprog.py printed: `exit N` or `signal N`.
+      PASS (exit 0) iff some observation is `exit N` (or `abort`, when GCC
+      was killed by SIGABRT) with byte-identical stdout, and no observation
+      is `ub` or `unsupported`. Exit 2 means skipped: every observation is
+      out-of-fuel. With EXPECT (a file listing the results valid C allows:
+      for each, a line `exit N` or `abort` and a line with its stdout as a
+      Python string literal), GCC's result must be one of them, and the
+      interpreter's observations must be exactly those results when its
+      exploration is complete, and some of them otherwise.
   compare.py ub RUN_OUTPUT REASON
       PASS iff every observation is `ub REASON`.
   compare.py unsupported RUN_OUTPUT WHAT
       PASS iff every observation is `unsupported WHAT`.
 Failures print one line of detail and exit 1.
 """
+import ast
 import sys
 
 
@@ -54,6 +60,28 @@ def parse(data):
     return obs
 
 
+def complete(data):
+    return data[:data.find(b"\n")].endswith(b"(complete)")
+
+
+def parse_expect(path):
+    with open(path, encoding="utf-8") as f:
+        lines = [l for l in f.read().split("\n") if l.strip()]
+    if len(lines) % 2:
+        raise ValueError("an expect file has pairs of lines")
+    return {(lines[i], ast.literal_eval(lines[i + 1]).encode("latin-1"))
+            for i in range(0, len(lines), 2)}
+
+
+def gcc_outcome(status):
+    """The interpreter outcome matching runprog.py's status, or None."""
+    if status.startswith("exit "):
+        return status
+    if status == "signal 6":
+        return "abort"
+    return None
+
+
 def kind(outcome):
     return outcome.split(" ", 1)[0]
 
@@ -79,7 +107,7 @@ def main():
     if mode == "prog":
         with open(sys.argv[3], "rb") as f:
             gout = f.read()
-        status = int(sys.argv[4])
+        status = sys.argv[4]
         bad = [o for o, _ in obs if kind(o) in ("ub", "unsupported")]
         if bad:
             print("interpreter reports: %s" % bad[0])
@@ -87,13 +115,29 @@ def main():
         if all(kind(o) == "out-of-fuel" for o, _ in obs):
             print("skipped: out of fuel")
             return 2
+        g = gcc_outcome(status)
+        if g is None:
+            print("gcc's program ended with %s, which no interpreter outcome matches" % status)
+            return 1
+        if len(sys.argv) > 5:
+            allowed = parse_expect(sys.argv[5])
+            if (g, gout) not in allowed:
+                print("gcc gave %s with stdout %r, which the expect file does not allow" % (g, gout[:120]))
+                return 1
+            found = {(o, out) for o, out in obs if kind(o) != "out-of-fuel"}
+            extra = found - allowed
+            if extra:
+                print("interpreter observation not in the expect file: %r" % sorted(extra)[0:1])
+                return 1
+            if complete(data) and found != allowed:
+                print("complete exploration missed allowed results: %r" % sorted(allowed - found))
+                return 1
+            return 0
         for o, out in obs:
-            if status > 128 and o == "abort":
+            if o == g and out == gout:
                 return 0
-            if o == "exit %d" % status and out == gout:
-                return 0
-        print("gcc gave status %d with stdout %r; interpreter observations: %s; first stdout %r"
-              % (status, gout[:120], summary(obs), obs[0][1][:120]))
+        print("gcc gave %s with stdout %r; interpreter observations: %s; first stdout %r"
+              % (g, gout[:120], summary(obs), obs[0][1][:120]))
         return 1
     expect = sys.argv[3]
     for o, _ in obs:
