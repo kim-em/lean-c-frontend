@@ -364,7 +364,7 @@ def validateTarget (env : CppEnv) (t : Target) : Except String Unit := do
 for `target`. Only `probeChecked` makes one (the constructor is private), and
 it checks the very environment it probed, so a `CppEnv` edited by a caller
 (another `compiler`, say) never becomes one. Preprocessing (`run`, and
-`preprocessFile` and `runFile` in `LeanCFrontend.Frontend`) needs one, so no
+`preprocessFile` and `parseFile` in `LeanCFrontend.Frontend`) needs one, so no
 caller can preprocess with the headers of another ABI. `run` also requires
 the options to give this same target record (`Target.sameFacts`), and the
 host compiler (`CppEnv.compiler`) and the dialect (`CppEnv.dialect`) the

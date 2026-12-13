@@ -145,7 +145,7 @@ A failure of the probe (diagnostic `cpp.probe`) or of these checks
 environment it has just probed (`ExternalCpp.validateTarget`), is the only
 way to obtain an `ExternalCpp.CheckedEnv` (its constructor is private, and
 no function turns a `CppEnv`, whose fields a caller can change, into one),
-and `ExternalCpp.run`, `preprocessFile` and `runFile` take a `CheckedEnv`,
+and `ExternalCpp.run`, `preprocessFile` and `parseFile` take a `CheckedEnv`,
 not a bare probed `CppEnv` (`tests/LeanCFrontendTests/CheckedEnv.lean`
 checks at compile time that nothing else is accepted). They also reject
 (`CheckedEnv.mismatch?`) options whose target record differs in any field

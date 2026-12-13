@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontendTests.Skeleton
 import LeanCFrontendTests.CheckedEnv
+import LeanCFrontendTests.Syntax
 
 def main : IO UInt32 :=
-  LeanCFrontendTests.runAll LeanCFrontendTests.Skeleton.suites
+  LeanCFrontendTests.runAll (LeanCFrontendTests.Skeleton.suites ++ LeanCFrontendTests.SyntaxTests.suites)

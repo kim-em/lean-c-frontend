@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Preprocess.External
+import LeanCFrontend.Syntax.Parser
 import LeanCFrontend.Util.Str
 
 /-!
@@ -65,8 +66,8 @@ def isEmptyTranslationUnit (text : String) : Bool := Id.run do
 /-- The outcome of running the frontend on a file. -/
 structure FrontendResult where
   diagnostics : Array Diagnostic
-  /-- The number of external declarations, when elaboration succeeded. -/
-  declarations : Option Nat
+  /-- The syntax tree, when preprocessing succeeded. -/
+  tu : Option Syntax.TranslationUnit
 
 /-- How a file is named in messages: `-` is the standard input. -/
 def displayName (file : String) : String := if file == "-" then "<stdin>" else file
@@ -83,17 +84,14 @@ def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : Strin
   let r ← ExternalCpp.run env opts file
   return (r.diagnostics, if r.ok then some r.text else none)
 
-/-- Run the frontend on a file, with the external preprocessor environment
-already probed and checked (`ExternalCpp.probeChecked`). `-` is the standard
-input. -/
-def runFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+/-- Run the preprocessor, lexer and parser on a file, with the external
+preprocessor environment already probed and checked
+(`ExternalCpp.probeChecked`). `-` is the standard input. -/
+def parseFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO FrontendResult := do
   let (diags, text?) ← preprocessFile env opts file
-  let some text := text? | return { diagnostics := diags, declarations := none }
-  if isEmptyTranslationUnit text then
-    return { diagnostics := diags, declarations := some 0 }
-  let d := Diagnostic.error "unsupported.parser"
-    s!"{displayName file}: only empty translation units are accepted until the parser is implemented"
-  return { diagnostics := diags.push d, declarations := none }
+  let some text := text? | return { diagnostics := diags, tu := none }
+  let (tu, ds) := Syntax.parseText opts.dialect (displayName file) text
+  return { diagnostics := diags ++ ds, tu := some tu }
 
 end LeanCFrontend

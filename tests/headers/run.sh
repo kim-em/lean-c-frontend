@@ -17,8 +17,10 @@
 #     diagnostic, and none expands to `_Complex` or `_Imaginary` (or GNU
 #     `__complex__`), which PLAN.md rejects permanently (Non-goals), except
 #     those of NOT_ELABORATED below, each of which must still do so.
-# Step 4 becomes full elaboration once the parser and elaborator exist, for
-# every available header except those of NOT_ELABORATED.
+#  6. the available headers lex and parse together without any diagnostic,
+#     and pass the parser-level round trip.
+# Step 6 becomes full elaboration once the elaborator exists, for every
+# available header except those of NOT_ELABORATED.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -121,7 +123,15 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
         fi;;
     esac
   done
-  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly;" \
+  # 6. Lex and parse without any diagnostic, and pass the parser-level
+  #    round trip.
+  if ! "$BIN" --cc="$CC" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] parsing every available standard header:"; head -20 "$WORK/err.txt"; fail=1
+    continue
+  fi
+  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly," \
+    "parsed and round-tripped ($(cat "$WORK/out.txt"));" \
     "$clean without complex types," \
     "excluded from elaboration:${excluded:- none}"
 done

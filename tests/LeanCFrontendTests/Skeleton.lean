@@ -387,7 +387,7 @@ def concurrentMaterialise : TestCase :=
 
 /-- The library path checks the ABI: for a host compiler that adds `-mx32`,
 `probeChecked` gives `cpp.target` and no `CheckedEnv`, and `preprocessFile`
-and `runFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). So
+and `parseFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). So
 does a target record that is not a built-in one. The plain compiler is
 accepted. -/
 def libraryAbiCheck : TestCase :=

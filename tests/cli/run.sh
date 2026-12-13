@@ -47,7 +47,9 @@ expect empty-json 0 "" '"items":[]' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
-expect decl-unsupported 1 "[unsupported.parser]" - -- decl.c
+expect decl-unsupported 1 "[unsupported.elaborator]" - -- decl.c
+expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
+expect decl-roundtrip 0 "" "round trip ok: 1 external" -- --emit=parse-roundtrip decl.c
 expect no-input 1 "expected exactly one input file" - --
 expect two-inputs 1 "expected exactly one input file" - -- empty.c decl.c
 expect unknown-option 1 "unknown option" - -- --frobnicate empty.c
@@ -143,7 +145,13 @@ grep -q "int v = 42;" pp.i || { fail=1; echo "FAIL output-other: pp.i"; }
 # A `#` produced by macro expansion, followed by a number, is not a line
 # marker (GCC writes it as " # 123 foo"), so the translation unit is not empty.
 printf '#define H #\nH 123 foo\n' > hash.c
-expect hash-not-marker 1 "[unsupported.parser]" - -- hash.c
+expect hash-not-marker 1 "[parse.expected-declaration]" - -- hash.c
+# A C23 keyword used before C23 gets a note saying so.
+printf 'bool b = 1;\n' > c23kw.c
+expect c23-keyword-note 1 "note: 'bool' is a keyword in C23" - -- -std=c17 --emit=parse c23kw.c
+printf 'int x; typeof_unqual(x) y;\n' > c23kw2.c
+expect c23-keyword-note-back 1 "note: 'typeof_unqual' is a keyword in C23" - -- -std=gnu17 --emit=parse c23kw2.c
+expect c23-keyword-accepted 0 "" "_Bool b = 1;" -- -std=c23 --emit=parse c23kw.c
 
 # Diagnostic parsing: only header lines are diagnostics.
 printf '#warning Note: error: example\n' > notee.c
@@ -351,14 +359,17 @@ expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- manyfiles.c
 # A long line costs memory in proportion to its length: the frontend's own
 # peak resident size (VmHWM, sampled while it runs) for a 16 MiB string
 # literal, with a warning so that the diagnostics are located, stays below
-# 200 MB, with -E and without (where the translation unit is checked for
-# being empty). Decoding every line as a list of characters took over
-# 400 MB.
+# 200 MB with -E, and below 300 MB without, where the literal is also
+# lexed and parsed (one shared element per source byte; about 130 MB) before
+# the translation unit is checked for being empty. Decoding every line as a
+# list of characters took over 400 MB, and allocating an element for each
+# byte of the literal over 800 MB.
 { printf '#warning big\nconst char *s = "'; head -c 16777216 /dev/zero | tr '\0' a; printf '";\n'; } > big.c
 for mode in -E run; do
   args=(big.c); want=0
   [ $mode = -E ] && args=(-E big.c)
   [ $mode = run ] && want=1
+  limit=200000; [ $mode = run ] && limit=300000
   "$BIN" "${args[@]}" > /dev/null 2> big-err.txt & pid=$!
   hwm=0
   while kill -0 $pid 2> /dev/null; do
@@ -367,7 +378,7 @@ for mode in -E run; do
   done
   wait $pid; got=$?
   if [ $got = $want ] && grep -qF "big.c:1:2: warning: #warning big" big-err.txt && [ "$hwm" -gt 0 ] &&
-      [ "$hwm" -lt 200000 ]; then
+      [ "$hwm" -lt "$limit" ]; then
     pass=$((pass+1)); else fail=1; echo "FAIL long-line memory $mode (exit $got, peak $hwm kB)"; cat big-err.txt; fi
 done
 

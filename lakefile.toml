@@ -26,3 +26,8 @@ name = "audit"
 srcDir = "scripts"
 root = "Audit.Main"
 supportInterpreter = true
+
+[[lean_exe]]
+name = "fuzz"
+srcDir = "tests"
+root = "LeanCFrontendTests.Fuzz"
