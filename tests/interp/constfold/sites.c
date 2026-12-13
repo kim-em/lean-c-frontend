@@ -1,9 +1,10 @@
 /* lean-cfront: -std=gnu23 */
-/* constfold-min: 19 12 */
+/* constfold-min: 16 12 */
 /* Integer constant expressions at the places the elaborator folds them,
    naming C23 constexpr objects: an enumerator, a bit-field width, an array
    size, a static assertion, an alignment, a designator and case labels;
-   and in a function body. */
+   and in a function body. (Reads of the constexpr objects are themselves
+   integer constants in the AST, so they are not counted separately.) */
 constexpr int c = 21;
 constexpr unsigned u = 7u;
 enum { A = 3 << 2, B = A + (int)u };
