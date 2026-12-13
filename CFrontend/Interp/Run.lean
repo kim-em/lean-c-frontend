@@ -162,6 +162,10 @@ def setup : M Unit := do
 /-- Call `main`; its status. -/
 def runMain : M Nat := do
   let p ← prog
+  -- File-scope asm can change anything (define symbols, add constructors
+  -- to `.init_array`, ...), so a program with any is not run.
+  if let some a := p.fileAsms[0]? then
+    unsupported "asm" a.loc "file-scope asm (the interpreter cannot model assembly)"
   let some idx := p.functions.findIdx? (fun fd => fd.name == "main" && fd.body.isSome)
     | unsupported "no-main" default "the program defines no function main"
   let fd := p.functions[idx]!

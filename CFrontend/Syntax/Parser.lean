@@ -1834,8 +1834,9 @@ partial def externalDecl : P ExternalDecl := do
     let a ← asmBody l
     expectPunct .semi "after file-scope asm"
     match a with
-    | .mk _ _ tmpl false _ _ _ _ => return .asm l tmpl
-    | _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have operands"
+    | .mk _ #[] tmpl false _ _ _ _ => return .asm l tmpl
+    | .mk _ #[] _ _ _ _ _ _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have operands"
+    | _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have qualifiers (volatile, inline or goto)"
   | .kw .staticAssert =>
     let (c, m) ← staticAssertBody
     return .decl (.staticAssert l c m)

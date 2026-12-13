@@ -52,22 +52,38 @@ def refs : List TestCase :=
   [checkEq "references" (asmTemplateRefs "mov %1, %0; %%2 %= %[a] %w3 %k[b] %c12 %{%|%}")
      [.num 1, .num 0, .name "a", .num 3, .name "b", .num 12],
    checkEq "a trailing number" (asmTemplateRefs "add %0") [.num 0],
-   checkEq "no references" (asmTemplateRefs "nop %% %=") []]
+   checkEq "no references" (asmTemplateRefs "nop %% %=") [],
+   checkEq "an unterminated name" (asmTemplateRefs "# %[a")
+     [.bad "an operand name without its closing ']'"],
+   checkEq "a modifier without an operand" (asmTemplateRefs "%c x %w")
+     [.bad "an operand modifier without an operand", .bad "an operand modifier without an operand"],
+   checkEq "a trailing %" (asmTemplateRefs "# %") [.bad "a '%' at the end of the template"],
+   checkEq "% before a space" (asmTemplateRefs "% x") [.bad "a '%' before whitespace"],
+   checkEq "punctuation" (asmTemplateRefs "%; %0") [.punct ';', .num 0],
+   checkEq "renaming names" (asmRenameRefs (· ++ "_") "%[asm] %w[a] %%[b] %0 [c] %[d")
+     "%[asm_] %w[a_] %%[b] %0 [c] %[d"]
 
 def elabC (src : String) (tg : Target := Target.x86_64_linux) : Program :=
   let opts : Options := { target := tg }
   let (tu, _, sys) := Syntax.parseTextFull opts.dialect "t.c" src
   (Elab.elaborate opts sys tu).1
 
-/-- Apply `f` to every `asm` statement of every function body. -/
-partial def mapAsm (f : AsmInfo → Array Expr → Array Expr → Stmt) : Stmt → Stmt
-  | .asm a o i => f a o i
-  | .block ls body => .block ls (body.map (mapAsm f))
-  | s => s
+/-- Apply `f` to the `asm` statement number `k` (in the order of the
+blocks), leaving the others. -/
+partial def mapAsm (k : Nat) (f : AsmInfo → Array Expr → Array Expr → Stmt) : Stmt → StateM Nat Stmt
+  | .asm a o i => do
+    let n ← modifyGet fun n => (n, n + 1)
+    return if n == k then f a o i else .asm a o i
+  | .block ls body => return .block ls (← body.mapM (mapAsm k f))
+  | s => pure s
 
-def mutate (p : Program) (f : AsmInfo → Array Expr → Array Expr → Stmt) : Program :=
-  { p with functions := p.functions.map fun fd =>
-      { fd with body := fd.body.map fun b => { b with body := mapAsm f b.body } } }
+/-- Mutate asm statement `k` (the first by default) of the program. -/
+def mutate (p : Program) (f : AsmInfo → Array Expr → Array Expr → Stmt) (k : Nat := 0) : Program :=
+  let (fs, _) := (p.functions.mapM fun fd => do
+      match fd.body with
+      | some b => return { fd with body := some { b with body := ← mapAsm k f b.body } }
+      | none => return fd : StateM Nat _).run 0
+  { p with functions := fs }
 
 def src : String :=
   "int g; int f(int x) { int y; __asm__(\"mov %1, %0\" : \"=r\"(y) : \"r\"(x) : \"cc\"); " ++
@@ -77,9 +93,27 @@ def passes (name : String) (p : Program) (tg : Target := Target.x86_64_linux) : 
   check name (checkWellTyped tg p).isOk "the checker rejects it"
 def fails (name : String) (p : Program) (tg : Target := Target.x86_64_linux) : TestCase :=
   check s!"{name} (must fail)" (!(checkWellTyped tg p).isOk) "the checker accepts it"
+/-- `p` passes, and fails after the mutation. -/
+def onlyFails (name : String) (p : Program) (f : AsmInfo → Array Expr → Array Expr → Stmt)
+    (tg : Target := Target.x86_64_linux) : List TestCase :=
+  [passes s!"{name}: the unmutated program" p tg, fails name (mutate p f) tg]
 
 def setOut (c : AsmConstraint) : AsmInfo → Array Expr → Array Expr → Stmt := fun a o i =>
   .asm { a with outputs := a.outputs.map ({ · with constraint := c }) } o i
+
+def setIn (k : Nat) (c : AsmConstraint) : AsmInfo → Array Expr → Array Expr → Stmt := fun a o i =>
+  .asm { a with inputs := a.inputs.modify k ({ · with constraint := c }) } o i
+
+def readWrite (o : AsmOutput) : AsmOutput := { o with mode := .readWrite }
+
+def raIn (x : AsmInput) : AsmInput := { x with constraint := { places := [.reg .r, .reg .a] } }
+
+def clobberEaxRA (a : AsmInfo) : AsmInfo :=
+  { a with clobbers := a.clobbers.push "eax", inputs := a.inputs.map raIn }
+
+/-- Make the outputs read-write and reference operand `n`. -/
+def rwRef (n : Nat) (a : AsmInfo) : AsmInfo :=
+  { a with template := a.template ++ s!" %{n}", outputs := a.outputs.map readWrite }
 
 def earlyClobbered (x : AsmInput) : AsmInput :=
   { x with constraint := { x.constraint with earlyClobber := true } }
@@ -87,9 +121,18 @@ def earlyClobbered (x : AsmInput) : AsmInput :=
 def clobberEax (a : AsmInfo) : AsmInfo :=
   { a with clobbers := a.clobbers.push "eax", inputs := a.inputs.map fun x => { x with constraint := { places := [.reg .a] } } }
 
+/-- Eleven register outputs and an input matching the first. -/
+def srcEleven : String :=
+  "int f(int x) { int a,b,c,d,e,g,h,i,j,k,l; __asm__(\"\" : \"=r\"(a), \"=r\"(b), \"=r\"(c), " ++
+  "\"=r\"(d), \"=r\"(e), \"=r\"(g), \"=r\"(h), \"=r\"(i), \"=r\"(j), \"=r\"(k), \"=r\"(l) : \"0\"(x)); " ++
+  "return a+b+c+d+e+g+h+i+j+k+l; }"
+
 def checker : List TestCase :=
   let p := elabC src
   let pa := elabC src Target.aarch64_linux
+  let basic := elabC "void f(void) { __asm__(\"nop\"); }"
+  let two := elabC "int f(int x, int y) { int o; __asm__(\"\" : \"=r\"(o) : \"0\"(x), \"r\"(y)); return o; }"
+  let eleven := elabC srcEleven
   [passes "the elaborated program" p,
    passes "the elaborated program (aarch64)" pa Target.aarch64_linux,
    fails "a register class the target lacks" (mutate pa (setOut { places := [.reg .a] })) Target.aarch64_linux,
@@ -98,18 +141,27 @@ def checker : List TestCase :=
    fails "no places" (mutate p (setOut { places := [] })),
    fails "an operand missing" (mutate p fun a o i => .asm a o (i.extract 0 0)),
    fails "an rvalue output" (mutate p fun a o i => .asm a (o.map fun x => .mk (.conv .lvalue x) x.ty.unqual .rvalue x.loc) i),
-   fails "not volatile without outputs" (mutate p fun a o i => .asm { a with volatile := false } o i),
+   fails "not volatile without outputs" (mutate p (fun a o i => .asm { a with volatile := false } o i) 1),
    fails "an unknown clobber" (mutate p fun a o i => .asm { a with clobbers := a.clobbers.push "foo" } o i),
    fails "a clobber of an operand's register"
      (mutate p fun a o i => .asm (clobberEax a) o i),
+   passes "a clobber of one of an operand's registers"
+     (mutate p fun a o i => .asm (clobberEaxRA a) o i),
    fails "a reference out of range" (mutate p fun a o i => .asm { a with template := a.template ++ " %5" } o i),
    fails "an undefined name" (mutate p fun a o i => .asm { a with template := a.template ++ " %[q]" } o i),
-   fails "a matching constraint to a missing output"
-     (mutate p fun a o i => .asm { a with inputs := a.inputs.map ({ · with constraint := { places := [.matching 3] } }) } o i),
+   fails "an unterminated name" (mutate p fun a o i => .asm { a with template := a.template ++ " # %[a" } o i),
+   fails "a modifier without an operand" (mutate p fun a o i => .asm { a with template := a.template ++ " %c" } o i),
+   passes "the implicit input of a '+' output"
+     (mutate p fun a o i => .asm (rwRef 2 a) o i),
+   fails "beyond the implicit inputs"
+     (mutate p fun a o i => .asm (rwRef 3 a) o i),
+   fails "a matching constraint to a missing output" (mutate p (setIn 0 { places := [.matching 3] })),
    fails "an early-clobbered input"
-     (mutate p fun a o i => .asm { a with inputs := a.inputs.map earlyClobbered } o i),
-   fails "a basic asm with clobbers"
-     (mutate p fun a o i => .asm { a with basic := true } o i)]
+     (mutate p fun a o i => .asm { a with inputs := a.inputs.map earlyClobbered } o i)] ++
+  onlyFails "a basic asm with clobbers" basic (fun a o i => .asm { a with clobbers := #["cc"] } o i) ++
+  onlyFails "two inputs matching one output" two (setIn 1 { places := [.matching 0] }) ++
+  [passes "matching output 9" (mutate eleven (setIn 0 { places := [.matching 9] }))] ++
+  onlyFails "matching output 10" eleven (setIn 0 { places := [.matching 10] })
 
 def suites : List (String × List TestCase) :=
   [("asm: constraints", parsing), ("asm: template references", refs), ("asm: checker", checker)]

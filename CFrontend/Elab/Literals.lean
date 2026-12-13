@@ -125,19 +125,24 @@ def stringUnits (pos : SrcPos) (lit : StrLit) : ElabM (Array Nat × IntKind) := 
   return (units.map (· % limit) |>.push 0, ek)
 
 /-- The text of a string literal in an `asm` statement (template,
-constraint or clobber): an ordinary string literal, whose characters are
-the text; a byte escape above 0x7f, or a null character, is rejected. -/
+constraint or clobber): an ordinary string literal, whose bytes (characters
+in UTF-8, and byte escapes) are the text. Bytes that are not UTF-8, and a
+null character, are rejected. -/
 def asmText (pos : SrcPos) (what : String) (lit : StrLit) : ElabM String := do
   if lit.pfx != .none then
     fail pos "asm.string" s!"{what} must be an ordinary string literal, without an encoding prefix"
-  let mut cs : Array Char := #[]
+  let mut bs : ByteArray := .empty
   for x in lit.elems do
     match x with
     | .unit u =>
-      if u == 0 || u ≥ 0x80 then
-        fail pos "unsupported.asm-string" s!"{what} contains a null character or a byte escape above 0x7f"
-      cs := cs.push (Char.ofNat u)
-    | .codePoint c => cs := cs.push (Char.ofNat c)
-  return String.ofList cs.toList
+      if u == 0 || u ≥ 0x100 then
+        fail pos "unsupported.asm-string" s!"{what} contains a null character or an escape above 0xff"
+      bs := bs.push u.toUInt8
+    | .codePoint c =>
+      if c == 0 then fail pos "unsupported.asm-string" s!"{what} contains a null character"
+      bs := bs ++ (Char.ofNat c).toString.toUTF8
+  match String.fromUTF8? bs with
+  | some s => return s
+  | none => fail pos "unsupported.asm-string" s!"{what} contains bytes that are not UTF-8 text"
 
 end CFrontend.Elab

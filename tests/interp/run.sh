@@ -42,9 +42,12 @@ declare -A KNOWN_UB=()
 # Programs of the emit-c corpus that the interpreter cannot run, with what it
 # reports: for them every observation must be that unsupported outcome.
 # Programs with asm statements execute assembly (PLAN.md, Statements).
-declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm)
+declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_keyword_names.c]=asm)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
+# The dialect GCC compiles the original in: its own (a strict C program may
+# use identifiers the GNU dialects make keywords, such as `asm`).
+origstd() { case $1 in c23) echo c2x ;; gnu23) echo gnu2x ;; *) echo "$1" ;; esac; }
 # Why `lean-cfront --run` printed no report, from its stderr ($1): the
 # checker rejecting the elaborated program is named as such.
 noreport() {
@@ -64,7 +67,7 @@ for f in "${progs[@]}"; do
   std=$(dialect "$f"); gstd=$(gccstd "$std")
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then c23skipped=$((c23skipped+1)); continue; fi
   ptotal=$((ptotal+1))
-  if ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/prog" "$f" -latomic 2> "$TMP/gccerr"; then
+  if ! "$GCC" -O0 -std="$(origstd "$std")" -w -o "$TMP/prog" "$f" -latomic 2> "$TMP/gccerr"; then
     echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
   fi
   status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")

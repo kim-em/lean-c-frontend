@@ -115,6 +115,22 @@
   round trip, for x86-64 on the host and for AArch64 under qemu from
   `tests/aarch64/run.sh`, and target-specific diagnostics), and
   `tests/CFrontendTests/Asm.lean`.
+  Not supported, with explicit diagnostics: symbolic immediates
+  (`"i"(&g)`, `"i"("str")`, which GCC accepts on x86-64:
+  `unsupported.asm-immediate`; they need an address-constant operand form
+  in the AST and `AsmOK`), an output allowing a register and memory whose
+  type does not fit a register (`"=rm"` of a structure:
+  `unsupported.asm-operand`), an immediate among an output's places
+  (`"=ri"`: `unsupported.asm-constraint`), clobbers that take every
+  register of an operand allowing other places too (`unsupported.asm-clobber-conflict`),
+  `%` and punctuation in a template (`unsupported.asm-template`), template
+  bytes that are not UTF-8 (`unsupported.asm-string`), `asm goto`, and
+  `asm` labels on block-scope register variables. `--emit=c` keeps
+  file-scope `asm` in order with the function definitions, but not with
+  object definitions: one that relies on running in the section of the
+  object defined before it is not reproduced (`docs/AST.md`). A `register` object as a
+  memory operand is rejected by the elaborator only (the AST does not
+  record `register`).
 
 ## Waiting on
 
@@ -140,9 +156,13 @@
   inputs` (`AsmInfo`, `AsmOutput`, `AsmInput`, and `AsmConstraint`,
   `AsmPlace`, `AsmReg` and `AsmOutputMode` in `CFrontend/Asm.lean`), a new
   program field `fileAsms`, and a new `Target` field `asm` (`AsmTarget`:
-  register classes and clobber names). The JSON encoding gains a
-  statement kind `asm` and a top-level member `fileAsms`; it stays at
-  version 1, since the encoding is not yet released. `--emit=summary` lists each function's
+  register classes with their registers, and clobber names). The JSON
+  encoding gains a statement kind `asm` and an optional top-level member
+  `fileAsms` (absent means none; it is omitted when empty, so a program
+  without file-scope `asm` is encoded as before, and a document without it
+  decodes); it stays at version 1. With file-scope `asm`, `--emit=c`
+  prints the function definitions in definition order with the `asm`
+  among them (by `loc.offset`). `--emit=summary` lists each function's
   `asm` statements and the file-scope `asm` text. `--emit=c` prints the
   `va_list` structure typedef for AArch64 too (`typedef __builtin_va_list
   __lcf_va_tag;`), which the AArch64 asm round trip needs.

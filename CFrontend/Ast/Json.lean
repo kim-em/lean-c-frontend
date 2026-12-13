@@ -560,7 +560,10 @@ def encodeString (p : Program) : String :=
     key "functions"; wArr p.functions wFunction
     key "strings"; wArr p.strings wStringData
     key "typedefs"; wArr p.typedefs fun (n, t) => do openObj "name"; wStr n; key "type"; typeRef t; close
-    key "fileAsms"; wArr p.fileAsms fun a => do openObj "template"; wStr a.template; key "loc"; wPos a.loc; close
+    -- Optional, omitted when empty (a program without file-scope asm is
+    -- encoded as before the member was added).
+    if !p.fileAsms.isEmpty then
+      key "fileAsms"; wArr p.fileAsms fun a => do openObj "template"; wStr a.template; key "loc"; wPos a.loc; close
     close
   let ((), st) := body.run {}
   let head := Json.renderString
@@ -721,6 +724,26 @@ def fields (j : Json) (what : String) (keys : Array String) : DecM (Array (Strin
   for (k, _) in fs do
     unless keys.contains k do fail s!"{what}: unexpected member {Json.render (.str k)}"
   fail s!"{what}: duplicate member"
+
+/-- The members of an object: all of `keys`, and any of `optional` (in any
+order, each at most once). -/
+def fieldsOpt (j : Json) (what : String) (keys optional : Array String) :
+    DecM (Array (String × Json)) := do
+  let .obj fs := j | fail s!"expected {what} (an object), found {describe j}"
+  for k in keys do
+    unless fs.any (·.1 == k) do fail s!"{what}: missing member \"{k}\""
+  for h : i in [0:fs.size] do
+    let k := fs[i].1
+    unless keys.contains k || optional.contains k do fail s!"{what}: unexpected member {Json.render (.str k)}"
+    if (fs.extract 0 i).any (·.1 == k) then fail s!"{what}: duplicate member"
+  return fs
+
+/-- Decode member `k` of `fs` with `f`, or `d` when it is absent. -/
+@[inline] def fldD (fs : Array (String × Json)) (k : String) (d : α) (f : Json → DecM α) : DecM α :=
+  within s!".{k}" do
+    match fs.find? (·.1 == k) with
+    | some (_, v) => f v
+    | none => pure d
 
 /-- Decode member `k` of `fs` with `f`. -/
 @[inline] def fld (fs : Array (String × Json)) (k : String) (f : Json → DecM α) : DecM α :=
@@ -1219,8 +1242,8 @@ def decode (j : Json) : Except DecError Program := do
                       msg := "the format version must be an integer" }
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
-    let fs ← fields j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs", "fileAsms"]
+    let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
+      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms"]
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr
@@ -1248,7 +1271,7 @@ def decode (j : Json) : Except DecError Program := do
                functions := ← fld fs "functions" (decArrayOf decFunction),
                strings := ← fld fs "strings" (decArrayOf decStringData),
                typedefs := ← fld fs "typedefs" (decArrayOf decTypedef),
-               fileAsms := ← fld fs "fileAsms" (decArrayOf decFileAsm) }
+               fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm) }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier

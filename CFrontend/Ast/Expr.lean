@@ -277,16 +277,26 @@ counts twice (GCC manual, *Extended Asm*). -/
 def weight (a : AsmInfo) : Nat :=
   (a.outputs.toList.map fun o => if o.mode = .readWrite then 2 else 1).sum + a.inputs.size
 
-/-- An operand reference of the template names an operand: operands are
-numbered outputs first, then inputs. -/
-def refOK (a : AsmInfo) : AsmRef → Bool
-  | .num n => decide (n < a.outputs.size + a.inputs.size)
-  | .name s => a.operandNames.contains s
+/-- The number of read-write (`+`) outputs: each has an implicit input,
+numbered after the explicit operands (GCC manual, *Extended Asm*). -/
+def readWriteCount (a : AsmInfo) : Nat :=
+  (a.outputs.toList.filter (·.mode == .readWrite)).length
 
-/-- Whether some operand constraint allows the register class. -/
-def usesClass (a : AsmInfo) (cls : AsmReg) : Bool :=
-  a.outputs.any (fun o => o.constraint.places.contains (.reg cls)) ||
-    a.inputs.any (fun i => i.constraint.places.contains (.reg cls))
+/-- An operand reference of the template names an operand: operands are
+numbered outputs first, then inputs, then the implicit inputs of read-write
+outputs. A `punct` or `bad` entry is not a reference this accepts. -/
+def refOK (a : AsmInfo) : AsmRef → Bool
+  | .num n => decide (n < a.outputs.size + a.inputs.size + a.readWriteCount)
+  | .name s => a.operandNames.contains s
+  | .punct _ | .bad _ => false
+
+/-- The constraints of the operands, outputs then inputs. -/
+def constraints (a : AsmInfo) : List AsmConstraint :=
+  a.outputs.toList.map (·.constraint) ++ a.inputs.toList.map (·.constraint)
+
+/-- The output operands the matching constraints of the inputs name. -/
+def matchedOutputs (a : AsmInfo) : List Nat :=
+  a.inputs.toList.filterMap (·.constraint.matching?)
 end AsmInfo
 
 mutual

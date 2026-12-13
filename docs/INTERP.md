@@ -106,7 +106,8 @@ other unmodelled conversions), `nan-payload` (the representation of a NaN
 is inspected: see *Floating point*), `stmt-expr-jump` (`return`, `break`,
 `continue` or `goto` out of a statement expression), `asm` (an `asm`
 statement is executed: the interpreter cannot run assembly; one that is
-never reached does not matter), `main-signature`, `no-main`, and
+never reached does not matter; and a program with file-scope `asm`, which
+may define symbols or run code before `main`, is not run at all), `main-signature`, `no-main`, and
 `internal` (an interpreter error; please report it). Constructs the
 elaborator rejects (variable-length arrays, `long double` values, `asm
 goto`) never reach the interpreter.

@@ -27,6 +27,9 @@ A `Program` (`Ast/Program.lean`) has:
   name;
 - `fileAsms`: the file-scope basic `asm` statements (GNU), in source order,
   each its assembler text (`template`) and position (*Inline assembly*).
+  Their order relative to the function definitions is that of the
+  positions' offsets (`loc.offset`, the byte offset in the preprocessed
+  translation unit; a defined function's `loc` is its definition's).
 
 Entry 0 of the composite table is the structure behind
 `__builtin_va_list`. On x86-64 this is `struct __va_list_tag { unsigned
@@ -496,8 +499,11 @@ apart from its operand expressions:
   operand references: `%` and an operand number, or `%[name]`, optionally
   with operand modifier letters between (`%w0`, `%k[x]`, `%c1`), and the
   escapes `%%`, `%=`, `%{`, `%|` and `%}`. The backend substitutes them as
-  GCC does. A basic `asm`'s template is passed through as written, `%`
-  included;
+  GCC does. Any other `%` sequence is rejected: `%` at the end or before
+  whitespace, modifier letters without an operand, and an unterminated
+  `%[name` (`asm.template`), and `%` followed by other punctuation, which
+  some targets give a meaning (`unsupported.asm-template`). A basic
+  `asm`'s template is passed through as written, `%` included;
 - `basic`: a basic `asm` (written without a colon); it has no operands or
   clobbers;
 - `volatile`: written `volatile`, or implicitly volatile, as a basic `asm`
@@ -506,19 +512,25 @@ apart from its operand expressions:
   not volatile may be removed when its outputs are unused, or moved;
 - `outputs` (`AsmOutput`: `name`, `mode`, `constraint`) and `inputs`
   (`AsmInput`: `name`, `constraint`): one entry per operand, in order.
-  Operands are numbered outputs first, then inputs; `name` is the
-  `[name]` an operand may have;
+  Operands are numbered outputs first, then inputs, then one implicit
+  input for each `+` output, in order (the value it reads; GCC manual,
+  *Extended Asm*); `name` is the `[name]` an operand may have;
 - `clobbers`: `memory`, `cc`, and register names of the target, as written
   without a leading `%`;
 - `loc`: the position of the `asm` keyword.
 
-`outputs[i]` is the lvalue of output `info.outputs[i]`, a modifiable
-lvalue (not `const`, not an array, not atomic). `mode` is `write` for `=`
-(the asm writes it) and `readWrite` for `+` (it reads it, then writes it).
-`inputs[i]` is the operand of input `info.inputs[i]`: the object itself, an
-lvalue, when its constraint allows memory and no register; otherwise an
-rvalue, converted to nothing beyond the usual lvalue conversion and decay
-(so it has the type of the C expression); and an `intConst` node when the
+`outputs[i]` is the lvalue of output `info.outputs[i]`, not `const` (in
+any part) and not atomic: a modifiable lvalue when the constraint allows a
+register, and any object when it allows only memory (GNU `m` names the
+storage: an array, or an object of incomplete type, is allowed). `mode` is
+`write` for `=` (the asm writes it) and `readWrite` for `+` (it reads it,
+then writes it). `inputs[i]` is the operand of input `info.inputs[i]`: the
+object itself, an lvalue (a *memory operand*), when its constraint allows
+memory and no register, or when it allows both and the operand is an
+lvalue too big for a register that is not an array (a structure with
+`"rm"`); otherwise an rvalue, converted to nothing beyond the usual lvalue
+conversion and decay (so it has the type of the C expression; an array
+with `"rm"` is its address, as with GCC); and an `intConst` node when the
 constraint allows only immediates. The operands are evaluated, unsequenced
 with respect to each other, before the assembly, and the outputs are
 stored after it (*Sequencing*).
@@ -561,20 +573,30 @@ each has a diagnostic:
   `double`) of at most 8 bytes (`unsupported.asm-operand` otherwise:
   structures, `__int128`, `long double`); a memory operand is not a
   bit-field (`asm.bit-field`);
-- a memory-only input is an lvalue of complete type (`asm.memory-input`);
+- a memory operand is an lvalue designating an object (`asm.memory-input`;
+  any object type), not declared `register` (`expr.register-address`,
+  checked by the elaborator: the AST does not record `register`);
   an immediate-only input is an integer constant expression
-  (`const.not-constant`; a non-integer one is `unsupported.asm-immediate`);
-- a matching constraint names an output (`asm.matching`) that is
+  (`const.not-constant`; a non-integer one, such as the symbolic immediate
+  `"i"(&g)` GCC accepts, is `unsupported.asm-immediate`); an output
+  allows no immediate (`asm.constraint` when it allows nothing else,
+  `unsupported.asm-constraint` for `"=ri"`);
+- a matching constraint names an output `0`–`9` (`asm.matching`) that is
   write-only (`asm.matching` for `+`, which GCC rejects) and allows a
-  register (`unsupported.asm-matching`; GCC only warns);
+  register (`unsupported.asm-matching`; GCC only warns); no two inputs
+  match the same output (`asm.matching`);
 - no input is early-clobbered;
 - at most 30 operands, a `+` output counting twice
   (`asm.too-many-operands`), with distinct names (`asm.operand-name`);
 - every operand reference of an extended template names an operand
   (`asm.operand-number`, `asm.operand-name`);
 - a clobber is `memory`, `cc` or a register name of the target
-  (`asm.clobber`), and not the register of an operand's fixed class, such
-  as `eax` with an `a` operand (`asm.clobber-conflict`). The names are, on
+  (`asm.clobber`), and the clobbers leave every operand whose constraint
+  allows registers one of them: `eax` with an `a` operand is
+  `asm.clobber-conflict`, with `ra` it is accepted (another general
+  register remains), and with `am` it is `unsupported.asm-clobber-conflict`
+  (GCC's acceptance of the other places depends on its register
+  allocation). The register sets are `AsmTarget.regClasses`. The names are, on
   x86-64, `rax`–`rdi` (not `rsp` and `rbp`) by all their GCC names (`eax`,
   `ax`, `al`, `ah`, ...), `r8`–`r15`, `xmm0`–`xmm15`, `st`, `st(1)`–`st(7)`,
   `mm0`–`mm7`, `fpsr` and `flags`; on AArch64, `x0`–`x28` and `x30` and
@@ -585,11 +607,15 @@ each has a diagnostic:
 - a basic `asm`, or one without outputs, is volatile.
 
 The strings of an `asm` are ordinary string literals (`asm.string`
-otherwise); a byte escape above 0x7f or a null character in them is
-`unsupported.asm-string`.
+otherwise). Their text is their bytes as UTF-8, however they are spelled
+(`é` and `\xC3\xA9` alike); bytes that are not UTF-8, and a null
+character, are `unsupported.asm-string`. File-scope `asm` takes no
+qualifiers (`parse.file-scope-asm`, as GCC).
 
 The interpreter cannot execute assembly: a run that reaches an `asm`
-statement ends in `unsupported asm` (`docs/INTERP.md`).
+statement ends in `unsupported asm`, and a program with file-scope `asm`
+(which may define symbols, or run code before `main`) is not run at all
+(`unsupported asm`; `docs/INTERP.md`).
 
 ## Expressions
 
@@ -1186,8 +1212,24 @@ An object or local whose alignment is larger than its type's gets
 - An `asm` statement is printed as `__asm__ __volatile__ ("template" :
   outputs : inputs : clobbers);` (without `__volatile__` when it is not
   volatile), its constraints from the structured form and its operands as
-  expressions; a basic `asm` as `__asm__ ("template");`. File-scope `asm`
-  statements are printed at the end of the file, in order.
+  expressions; a basic `asm` as `__asm__ ("template");`. An operand named
+  like one of the keywords the output renames (`asm`, `typeof`, in strict
+  C) is printed as `__lcf_kw_asm`, in the operand list and in the
+  template's references alike. File-scope `asm` statements are printed
+  among the function definitions, in source order (by `loc.offset`): GCC
+  emits both in that order at `-O0`, and an assembler macro a file-scope
+  `asm` defines may be used by the inline asm of a later function. With
+  file-scope `asm` the function definitions are printed in the order of
+  their definitions. GCC does not change section around a file-scope
+  `asm`: it runs in the section the output before it leaves, and objects
+  are output in the order of their first declarations. So the `asm`
+  before the first function definition is printed before the objects'
+  declarations (it runs in the section the start of the output is in, as
+  at the start of the source), and one after a function definition after
+  that function (in `.text`, as in the source). A file-scope `asm` that
+  relies on following an object definition, and so on running in that
+  object's section, is not reproduced: the objects are declared before
+  all function definitions.
 
 ### Declarations
 
@@ -1370,7 +1412,7 @@ language should do the same.
 | `functions` | array of `FunctionDecl` |
 | `strings` | array of `StringData` |
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
-| `fileAsms` | array of `{"template":S,"loc":P}`, the file-scope `asm` statements |
+| `fileAsms` | array of `{"template":S,"loc":P}`, the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 

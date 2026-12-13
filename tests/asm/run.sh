@@ -6,9 +6,9 @@
 # them).
 #  TARGET/*.c       programs whose asm statements the target executes:
 #                   (a) the original, compiled by $GCC -O0, and the
-#                   `--emit=c` output, compiled the same way, print the same
-#                   and exit with the same status (the differential test
-#                   available on the frontend side);
+#                   `--emit=c` output, compiled the same way, both run to
+#                   completion, exit with status 0 and print TARGET/*.expected
+#                   (the differential test available on the frontend side);
 #                   (b) the output elaborates again without diagnostics, and
 #                   printing it again is a fixed point;
 #                   (c) the interpreter reports `unsupported asm`;
@@ -39,6 +39,12 @@ for f in "$DIR"/*.c; do
   n="$TARGET/$(basename "$f")"
   if ! "$GCC" -O0 -std=gnu17 -w -o "$WORK/orig" "$f" 2> "$WORK/err"; then bad "$n" "gcc rejects it" "$WORK/err"; continue; fi
   st=$(runprog "$WORK/orig" "$WORK/orig.out")
+  # A launcher that fails, or a program that crashes, prints nothing and
+  # does not exit with 0: neither run may count as an observation.
+  if [ ! -f "${f%.c}.expected" ]; then bad "$n" "no ${f%.c}.expected"; continue; fi
+  if [ "$st" != 0 ] || ! cmp -s "${f%.c}.expected" "$WORK/orig.out"; then
+    bad "$n" "the original exits $st (or its stdout is not the .expected)"; diff "${f%.c}.expected" "$WORK/orig.out" | head -5; continue
+  fi
   if ! fe --emit=c "$f" > "$WORK/e1.c" 2> "$WORK/err" || [ -s "$WORK/err" ]; then bad "$n" "--emit=c failed or warned" "$WORK/err"; continue; fi
   if ! "$GCC" -O0 -std=gnu17 -w -o "$WORK/emit" "$WORK/e1.c" 2> "$WORK/err"; then bad "$n" "gcc rejects the --emit=c output" "$WORK/err"; continue; fi
   est=$(runprog "$WORK/emit" "$WORK/emit.out")
