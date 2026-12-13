@@ -65,10 +65,17 @@ def maxAlign (a b : Option Nat) : Option Nat :=
   | some x, some y => some (max x y)
   | x, y => x <|> y
 
-def mergeSymbolAttrs (old new : SymbolAttrs) : SymbolAttrs :=
-  { sectionName := new.sectionName <|> old.sectionName, aliasOf := new.aliasOf <|> old.aliasOf,
-    weak := old.weak || new.weak, visibility := new.visibility <|> old.visibility,
-    used := old.used || new.used }
+/-- The symbol attributes of a redeclaration merged with the earlier ones.
+A `section` that conflicts with an earlier one is ignored with a warning,
+as GCC ignores it (the earlier section is kept). -/
+def mergeSymbolAttrs (pos : SrcPos) (name : String) (old new : SymbolAttrs) : ElabM SymbolAttrs := do
+  if let (some a, some b) := (old.sectionName, new.sectionName) then
+    if a != b then
+      warn pos "attr.section-conflict"
+        s!"section '{b}' of '{name}' ignored: it conflicts with the earlier section '{a}'"
+  return { sectionName := old.sectionName <|> new.sectionName, aliasOf := new.aliasOf <|> old.aliasOf,
+           weak := old.weak || new.weak, visibility := new.visibility <|> old.visibility,
+           used := old.used || new.used }
 
 /-- The prior declaration of `name` with linkage that a new declaration
 refers to (C11 6.2.2p4): the visible one, or one recorded with linkage. -/
@@ -122,11 +129,17 @@ partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer)
 
 /-- The type an object definition has once its initialiser completes an
 array of unknown size. -/
-def completeFromInit (H : Hooks) (t : QualType) (init : Option Initializer) : ElabM QualType := do
+def completeFromInit (H : Hooks) (t : QualType) (init : Option Initializer) (pos : SrcPos) :
+    ElabM QualType := do
   match t.ty, init with
   | .array e .incomplete, some i =>
     match ← initializerLength H e i with
-    | some n => return .mk (.array e (.fixed n)) t.quals t.written
+    | some n =>
+      let tg ← target
+      if let some el ← layoutOf? e.ty then
+        if n * el.size > tg.intMax tg.ptrdiffT then
+          fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
+      return .mk (.array e (.fixed n)) t.quals t.written
     | none => return t
   | _, _ => return t
 
@@ -190,13 +203,23 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
             s!"'gnu_inline' is on some inline declarations of '{name}' but not on this one"
     -- A label on a later declaration renames an earlier unlabelled one, as
     -- in GCC (glibc relies on this).
+    -- A label that conflicts with one an earlier declaration gave
+    -- explicitly (even one equal to the C name) is ignored with a warning,
+    -- as in GCC, which keeps the first.
     let symbol ← match asmLabel with
       | some l =>
-        if f.symbol != f.name && l != f.symbol then
-          error pos "decl.asm-label" s!"conflicting assembler names for '{name}'"
-        pure l
+        if aux.asmLabeled && l != f.symbol then
+          warn pos "decl.asm-label-conflict"
+            s!"assembler name '{l}' for '{name}' ignored: it conflicts with the earlier '{f.symbol}'"
+          pure f.symbol
+        else pure l
       | none => pure f.symbol
-    if isDefinition && aux.defined then
+    -- With `gnu_inline`, an `extern inline` body is only for inlining, so a
+    -- later definition that emits the symbol may follow it (GCC manual,
+    -- "Common Function Attributes"); it then decides the definition kind.
+    let replacesInlineOnly := isDefinition && aux.defined && aux.gnuDef == some false &&
+      gnuDef != some false && !isAlias
+    if isDefinition && aux.defined && !replacesInlineOnly then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
     let f' : FunctionDecl :=
      { f with
@@ -206,13 +229,15 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       noreturn := f.noreturn || noreturn,
       alwaysInline := f.alwaysInline || a.alwaysInline,
       noinline := f.noinline || a.noinline,
-      attrs := mergeSymbolAttrs f.attrs (symbolAttrs a),
+      attrs := ← mergeSymbolAttrs pos name f.attrs (symbolAttrs a),
       align := maxAlign f.align a.aligned,
       loc := if isDefinition then pos else f.loc }
     let aux' : FunAux :=
       { externOrNonInline := aux.externOrNonInline || externOrNonInline,
-        defined := aux.defined || isDefinition, gnuDef := gnuDef <|> aux.gnuDef,
-        gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none) }
+        defined := aux.defined || isDefinition,
+        gnuDef := if replacesInlineOnly then gnuDef else gnuDef <|> aux.gnuDef,
+        gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none),
+        asmLabeled := aux.asmLabeled || asmLabel.isSome }
     modify fun st =>
       { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux' }
     if (← lookupOrdinaryHere name) != some (.function idx) then
@@ -231,7 +256,8 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     let idx := st.functions.size
     let aux : FunAux :=
       { externOrNonInline, defined := isDefinition, gnuDef,
-        gnuInline := if s.isInline then some a.gnuInline else none }
+        gnuInline := if s.isInline then some a.gnuInline else none,
+        asmLabeled := asmLabel.isSome }
     modify fun st =>
       { st with
         functions := st.functions.push f,
@@ -253,11 +279,23 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
   | _ => pure ()
   if t.ty.isVoid && (init.isSome || s.storage != some .extern) then
     fail pos "decl.void-object" s!"variable '{name}' declared void"
-  let t ← completeFromInit H t init
+  -- The identifier is in scope from the end of its declarator (C11
+  -- 6.2.1p7), so its initialiser may name it (`int a[] = { [sizeof a[0]] =
+  -- 7 };`): while the initialiser completes the type, the name denotes the
+  -- object with its incomplete type, unless it already denotes it.
+  let t ← if init.isSome && !(← isComplete t.ty) then
+      match ← lookupOrdinary name with
+      | some (.global _) => completeFromInit H t init pos
+      | _ => withScope .block do
+          bindOrdinary name (.local name t)
+          completeFromInit H t init pos
+    else pure t
   -- An alias is a definition of the symbol (GCC manual, "Common Variable
   -- Attributes"); it cannot also be defined normally, tentatively or not.
+  -- With `static` (or `extern`) and no initialiser, the declaration is only
+  -- the alias, with that linkage.
   let isAlias := a.aliasOf.isSome
-  if isAlias && (init.isSome || s.storage != some .extern) then
+  if isAlias && (init.isSome || s.storage.isNone) then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let status : DefStatus :=
     if init.isSome || isAlias then .definition
@@ -269,6 +307,13 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     fail pos "decl.block-extern-init" s!"'{name}' has both 'extern' and an initializer"
   if init.isSome && !(← isComplete t.ty) then
     fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
+  -- C11 6.9.2p3: a tentative definition with internal linkage has a
+  -- complete type. GCC accepts an incomplete array as an extension (it gets
+  -- one element at the end of the translation unit).
+  if status == .tentative && s.storage == some .static && t.ty.isArray &&
+      !(← isComplete t.ty) && !(← gnuOk pos) then
+    error pos "decl.tentative-incomplete"
+      s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
   let prior ← priorLinked name
   let st ← get
@@ -289,10 +334,14 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
     let symbol ← match asmLabel with
       | some l =>
-        if g.symbol != g.name && l != g.symbol then
-          error pos "decl.asm-label" s!"conflicting assembler names for '{name}'"
-        pure l
+        if st.asmLabeledGlobals.contains idx && l != g.symbol then
+          warn pos "decl.asm-label-conflict"
+            s!"assembler name '{l}' for '{name}' ignored: it conflicts with the earlier '{g.symbol}'"
+          pure g.symbol
+        else pure l
       | none => pure g.symbol
+    if asmLabel.isSome then
+      modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
@@ -301,7 +350,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
      { g with
       symbol,
       type := compositeQual st g.type t, status := status', align := max g.align align,
-      attrs := mergeSymbolAttrs g.attrs (symbolAttrs a),
+      attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
       loc := if status == .definition then pos else g.loc }
     modify fun st => { st with globals := st.globals.set! idx g' }
     if (← lookupOrdinaryHere name) != some (.global idx) then
@@ -320,7 +369,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     modify fun st =>
       { st with
         globals := st.globals.push g,
-        linked := st.linked.insert name (.global idx) }
+        linked := st.linked.insert name (.global idx),
+        asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
+          else st.asmLabeledGlobals }
     bindOrdinary name (.global idx)
     return idx
 

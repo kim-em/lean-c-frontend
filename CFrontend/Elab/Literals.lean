@@ -12,8 +12,9 @@ The type of an integer constant (C11 6.4.4.1p5) is the first type of its
 candidate list in which its value is representable. The candidate lists
 depend on the suffix and on whether the constant is decimal. When no
 candidate fits, a decimal constant without `u` that fits `unsigned long
-long` takes that type with a warning (as GCC does); otherwise the constant
-is too large, an error.
+long` takes the type `__int128` with a warning (as GCC does, C11
+6.4.4.1p6); otherwise the constant is too large, an error (GCC has no
+larger integer constants).
 -/
 
 namespace CFrontend.Elab
@@ -34,7 +35,9 @@ def intCandidates (lit : IntLit) : List IntKind :=
 /-- The type of an integer constant: `ok k`, or the reason it has none. -/
 inductive IntConstType where
   | ok (k : IntKind)
-  /-- A decimal constant that fits only `unsigned long long`. -/
+  /-- A decimal constant without `u` that fits no candidate but fits
+  `unsigned long long`. It has type `__int128` (as in GCC), with GCC's
+  warning that it is so large that it is unsigned. -/
   | decimalUnsigned
   | tooLarge
   deriving Repr, BEq
@@ -81,6 +84,14 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
   let c23 ← isC23
   let units := encodeElems lit.pfx lit.elems
   let ek := elemKind t c23 lit.pfx
+  -- C11 6.4.4.4p9: an escape's value must be representable in the unsigned
+  -- type corresponding to the constant's code unit (`unsigned char` for
+  -- plain and UTF-8 constants); the bits are then read in the unit's type.
+  let unitKind := match lit.pfx with
+    | .none | .utf8 => IntKind.char
+    | _ => ek
+  if units.any (· ≥ 2 ^ t.intWidth unitKind) then
+    fail pos "const.escape-out-of-range" "escape sequence out of range for the character constant's type"
   match lit.pfx with
   | .none =>
     if units.size == 1 then
@@ -98,10 +109,7 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
     -- like GCC, the value is that of the last one.
     if units.size != 1 then
       warn pos "const.char-too-long" "character constant too long for its type"
-    let v := units.back?.getD 0
-    if v > t.intMax ek then
-      fail pos "const.char-out-of-range" "character constant out of range for its type"
-    return (wrapTo t ek v, ek)
+    return (wrapTo t ek (units.back?.getD 0), ek)
 
 /-- The code units of a string literal including the terminating null, and
 its element kind. Each unit must fit its element type. -/

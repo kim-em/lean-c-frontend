@@ -1,4 +1,9 @@
-# lean-c-frontend: a C frontend in Lean 4
+# CFrontend: a C frontend in Lean 4
+
+The project is CFrontend: the Lean library, namespace and Lake package are
+`CFrontend`. The repository (`kim-em/lean-c-frontend`) and the CLI
+(`lean-cfront`) keep their names; elsewhere `lean-c-frontend` names the
+repository.
 
 ## Goal
 
@@ -22,8 +27,8 @@ testing and for the backend.
 ## Ground rules
 
 - **Licence:** Apache-2.0. Add `LICENSE` (the full Apache License 2.0
-  text) and a `NOTICE` file with copyright "the lean-c-frontend
-  contributors" in the first commit. Every file is original work.
+  text) and a `NOTICE` file with copyright "Lean FRO, LLC" in the first
+  commit; every file's copyright header names Lean FRO, LLC. Every file is original work.
 - **Provenance:** write the implementation from the ISO C standards (N1570
   for C11, and the C17 and C23 final drafts), the System V AMD64 ABI
   document, the AArch64 procedure call standard (for the second target),
@@ -270,7 +275,9 @@ diagnostic, not a crash:
 - `_BitInt`, decimal floating point and the remaining C23 features not
   listed above;
 - attributes not listed below that change the ABI or the type system:
-  `ms_abi`, `sysv_abi`, `regparm`, `vector_size`, `mode`,
+  `ms_abi`, `sysv_abi`, `regparm`, `vector_size`, `mode` (apart from
+  the integer modes `QI`, `HI`, `SI`, `DI`, `byte`, `word` and `pointer`,
+  which glibc uses and which are honoured exactly as GCC does),
   `transparent_union`, `scalar_storage_order` and similar. These must be
   rejected, never ignored, because ignoring them would silently
   miscompile.
@@ -287,7 +294,10 @@ The following are included explicitly:
   milestone 10;
 - `_Atomic` (as a qualifier and as a specifier) and `<stdatomic.h>`, from
   milestone 9;
-- `_Thread_local`, and GNU `__thread`, from milestone 9.
+- `_Thread_local`, and GNU `__thread`, from milestone 9;
+- `__int128` and `unsigned __int128` (with the `__int128_t` and
+  `__uint128_t` names), as GCC defines them on both targets: 16 bytes,
+  16-aligned, with integer conversion rank above `long long`.
 
 GNU extensions required for glibc and common code:
 - `__attribute__((...))`. Honour `aligned`, `packed`, `noreturn`,
@@ -360,8 +370,9 @@ enumerator constants, which are three distinct things in the AST:
   compatible type is `unsigned int` if no value is negative and `int`
   otherwise, matching GCC.
 - In GNU modes, values outside `int` are accepted with a warning. The
-  compatible type is then the first of `unsigned int`, `long` and
-  `unsigned long` that fits, and each enumerator constant has the
+  compatible type is then, as GCC chooses it, the first of `unsigned int`
+  and `unsigned long` that holds every value if no value is negative, and
+  otherwise the first of `int` and `long`; each enumerator constant has the
   compatible type.
 - In C23 mode, the C23 rules apply, including fixed underlying types.
 
@@ -589,7 +600,7 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
 
 ## Semantics
 
-Write `LeanCFrontend.Interp`, an executable interpreter for the elaborated
+Write `CFrontend.Interp`, an executable interpreter for the elaborated
 AST. It defines what each node means, and it is a test oracle.
 
 - **Memory model.** Memory is a set of allocations, each a sequence of
@@ -736,7 +747,7 @@ bug.
     main correctness oracle.
 - `--emit=summary`: a short, human-readable dump for debugging.
 - `--print-cpp-command`: the exact external preprocessor command.
-- As a library: `LeanCFrontend.elaborate : Options → String → Except
+- As a library: `CFrontend.elaborate : Options → String → Except
   (Array Diagnostic) Program`, plus a file/IO wrapper. `Options` carries
   the `Target`, the dialect and the preprocessor choice.
 
@@ -816,7 +827,11 @@ under `tests/` (Apache-2.0).
 5. **Cross-translation-unit tests.** These are multi-file programs linked
    together. They cover:
    - `inline`, `extern inline` and `static inline` definitions;
-   - tentative definitions merged across files;
+   - tentative definitions merged within a file, with `extern`
+     declarations of the object in other files (ISO C makes a tentative
+     definition in more than one file undefined, and GCC's default
+     `-fno-common` rejects it; tentative definitions become ordinary
+     zero-initialised definitions, never common symbols);
    - compatible redeclarations, and `extern` objects with incomplete and
      complete types;
    - weak symbols and aliases;

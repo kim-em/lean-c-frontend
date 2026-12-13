@@ -173,6 +173,9 @@ structure FunAux where
   /-- Whether the `inline` declarations have `gnu_inline`, from the first
   one; GCC requires them to agree. -/
   gnuInline : Option Bool := none
+  /-- Whether some declaration gave it an assembler name, even one equal to
+  its C name. -/
+  asmLabeled : Bool := false
   deriving Inhabited
 
 structure State where
@@ -213,6 +216,19 @@ structure State where
   before C23) (by index), the promoted types of its parameters, against
   which a prototype is checked (C11 6.7.6.3p15). -/
   krDefs : Std.HashMap Nat (Array QualType) := {}
+  /-- The structures, unions and enums whose definitions are being
+  elaborated (their member or enumerator lists are open), so that a nested
+  definition of the same tag is rejected rather than taken for a
+  completion of a forward declaration. -/
+  definingComposites : Std.HashSet CompositeId := {}
+  definingEnums : Std.HashSet EnumId := {}
+  /-- The completed structures with a flexible array member, and the
+  completed unions that contain one (through unions), computed once when
+  each is completed (`containsFlexibleArray`). -/
+  flexContaining : Std.HashSet CompositeId := {}
+  /-- The objects (by index into `globals`) that some declaration gave an
+  assembler name, even one equal to the C name. -/
+  asmLabeledGlobals : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited
@@ -262,16 +278,29 @@ def checkOnly (x : ElabM α) : ElabM Unit := do
     restore (← get)
     throw e
 
+/-- Run `x` with `enter` applied to the state, and `leave` applied after it,
+whether it succeeds or fails. -/
+def whileDefining (enter leave : State → State) (x : ElabM α) : ElabM α := do
+  modify enter
+  try
+    let r ← x
+    modify leave
+    return r
+  catch e =>
+    modify leave
+    throw e
+
 def target : ElabM Target := return (← get).target
 def dialect : ElabM Dialect := return (← get).dialect
 def isC23 : ElabM Bool := return (← get).dialect.std == .c23
 def isGnu : ElabM Bool := return (← get).dialect.gnu
 
-/-- Whether `p` lies in the region from `a` to `b` of one file. -/
+/-- Whether the token at `p` lies in the region of tokens from `a` to `b`,
+by their offsets in the text the lexer read, so by token occurrence: a
+`#line` that maps a later token to the presumed position of an earlier one
+does not put it in the earlier one's region. -/
 def _root_.CFrontend.SrcPos.within (p a b : SrcPos) : Bool :=
-  p.file == a.file && p.file == b.file &&
-    (a.line < p.line || (a.line == p.line && a.col ≤ p.col)) &&
-    (p.line < b.line || (p.line == b.line && p.col ≤ b.col))
+  a.offset ≤ p.offset && p.offset ≤ b.offset
 
 /-- Whether a GNU extension that ISO C makes a constraint violation (a GCC
 pedantic error) is accepted at `pos`: in a GNU dialect, under
@@ -451,17 +480,24 @@ def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (�
 def isComplete (t : CType) : ElabM Bool := return (typeLayout (← get) t).isSome
 
 /-- Whether a type is a structure with a flexible array member, or a union
-with such a member (through unions). -/
-partial def containsFlexibleArray (t : CType) : ElabM Bool := do
+with such a member (through unions). Each composite's answer is computed
+once, when it is completed (`noteFlexContaining`), so this takes constant
+time however the types share members. -/
+def containsFlexibleArray (t : CType) : ElabM Bool := do
   match t with
-  | .composite id =>
-    let c ← getComposite id
-    if c.hasFlexibleArray then return true
-    if c.isUnion then
-      for m in c.members do
-        if ← containsFlexibleArray m.type.ty then return true
-    return false
+  | .composite id => return (← get).flexContaining.contains id
   | _ => return false
+
+/-- Record whether a composite just completed contains a flexible array
+member: it has one itself, or it is a union with a member that does (whose
+answer is already recorded, as members are complete). -/
+def noteFlexContaining (id : CompositeId) : ElabM Unit := do
+  let c ← getComposite id
+  let mut yes := c.hasFlexibleArray
+  if c.isUnion && !yes then
+    for m in c.members do
+      if ← containsFlexibleArray m.type.ty then yes := true; break
+  if yes then modify fun s => { s with flexContaining := s.flexContaining.insert id }
 
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind
@@ -517,6 +553,7 @@ def _root_.CFrontend.IntKind.toUnsigned : IntKind → IntKind
   | .int => .uint
   | .long => .ulong
   | .llong => .ullong
+  | .int128 => .uint128
   | k => k
 
 /-- The common integer kind of the usual arithmetic conversions, for two
@@ -647,6 +684,7 @@ where
       | .uchar => "unsigned char" | .short => "short" | .ushort => "unsigned short"
       | .int => "int" | .uint => "unsigned int" | .long => "long"
       | .ulong => "unsigned long" | .llong => "long long" | .ullong => "unsigned long long"
+      | .int128 => "__int128" | .uint128 => "unsigned __int128"
     | .enum id => match s.enums[id]? >>= (·.tag) with
       | some t => s!"enum {t}"
       | none => "enum <anonymous>"

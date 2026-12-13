@@ -30,7 +30,6 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 
 # Deliberate omissions: macros that headers test but this frontend does not
 # define, with the reason.
-#  __SIZEOF_INT128__        no __int128 (PLAN.md, Accepted language)
 #  __BITINT_MAXWIDTH__      no _BitInt
 #  __FLT16_* __FLT32_* __FLT64_* __FLT128_* __FLT32X_* __FLT64X_* __BFLT16_*
 #  __SIZEOF_FLOAT80__ __SIZEOF_FLOAT128__ __HAVE_SPECULATION_SAFE_VALUE
@@ -60,7 +59,7 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 #  _STDC_PREDEF_H           the include guard of glibc's <stdc-predef.h>, which
 #                           the host pre-includes and the frontend does not
 #                           (its macros are predefined instead)
-OMIT='^(_STDC_PREDEF_H|__SIZEOF_INT128__|__BITINT_MAXWIDTH__|__B?FLT(16|32|64|128|32X|64X|128X)_.*|__SIZEOF_FLOAT(80|128)__|__HAVE_SPECULATION_SAFE_VALUE|__DEC(32|64|128|64X)_.*|__DEC_EVAL_METHOD__|__DECIMAL_BID_FORMAT__|__OPTIMIZE(_SIZE)?__|__(PIC|pic|PIE|pie)__|__GCC_ASM_FLAG_OUTPUTS__|__SEG_[FG]S|__SSP(_STRONG|_ALL|_EXPLICIT)?__|__CET__|__SHSTK__|__GCC_HAVE_DWARF2_CFI_ASM|__GCC_(CON|DE)STRUCTIVE_SIZE|__code_model_.*|__k8(__)?|__tune_.*|__clang.*|__llvm__|__apple_build_version__|__STDC_EMBED_.*|__GNUC_(WIDE_)?EXECUTION_CHARSET_NAME|__GCC_ATOMIC_.*|__GCC_HAVE_SYNC_COMPARE_AND_SWAP_.*|__CLANG_ATOMIC_.*)$'
+OMIT='^(_STDC_PREDEF_H|__BITINT_MAXWIDTH__|__B?FLT(16|32|64|128|32X|64X|128X)_.*|__SIZEOF_FLOAT(80|128)__|__HAVE_SPECULATION_SAFE_VALUE|__DEC(32|64|128|64X)_.*|__DEC_EVAL_METHOD__|__DECIMAL_BID_FORMAT__|__OPTIMIZE(_SIZE)?__|__(PIC|pic|PIE|pie)__|__GCC_ASM_FLAG_OUTPUTS__|__SEG_[FG]S|__SSP(_STRONG|_ALL|_EXPLICIT)?__|__CET__|__SHSTK__|__GCC_HAVE_DWARF2_CFI_ASM|__GCC_(CON|DE)STRUCTIVE_SIZE|__code_model_.*|__k8(__)?|__tune_.*|__clang.*|__llvm__|__apple_build_version__|__STDC_EMBED_.*|__GNUC_(WIDE_)?EXECUTION_CHARSET_NAME|__GCC_ATOMIC_.*|__GCC_HAVE_SYNC_COMPARE_AND_SWAP_.*|__CLANG_ATOMIC_.*)$'
 
 # Every standard header (C11 and the C23 additions), in every dialect: the
 # availability check below decides which ones a host provides.

@@ -37,13 +37,18 @@ import tempfile
 
 GENERIC_TYPES = ["_Bool", "char", "signed char", "unsigned char", "short", "unsigned short",
                  "int", "unsigned int", "long", "unsigned long", "long long",
-                 "unsigned long long"]
+                 "unsigned long long", "__int128", "unsigned __int128"]
 
 
 def c_int(v):
-    if v < 0:
+    if -2 ** 63 <= v < 0:
         return "(-%dLL - 1)" % (-v - 1)
-    return "%dULL" % v
+    if 0 <= v < 2 ** 64:
+        return "%dULL" % v
+    # A 128-bit value: there are no 128-bit integer constants.
+    u = v % 2 ** 128
+    e = "(((unsigned __int128)%dULL << 64) | %dULL)" % (u >> 64, u % 2 ** 64)
+    return "((__int128)%s)" % e if v < 0 else e
 
 
 def c_string(s):
@@ -195,8 +200,10 @@ def check_inventory(lines, inv):
     """Mismatches between the dump's inventory and GCC's."""
     tagged, untagged_roots, enums, enumerators = inv
     comp_paths = {}
+    headers = set()
     for f in lines:
         if f[0] == "composite":
+            headers.add((f[1], f[2]))
             comp_paths.setdefault((f[1], f[2]), set())
         elif f[0] in ("member", "bitfield"):
             comp_paths.setdefault((f[1], f[2]), set()).add(f[3])
@@ -204,6 +211,11 @@ def check_inventory(lines, inv):
     # program cannot name at file scope, are listed for the inventory only.
     scoped = {(f[2], f[3]) for f in lines if f[:2] == ["scoped", "composite"]}
     errs = []
+    # Each composite needs its own record, which its size and alignment
+    # probes come from; member rows alone do not make one.
+    for key in sorted(comp_paths):
+        if key not in headers:
+            errs.append("%s %s has member rows but no composite record" % key)
     for key, ps in sorted(tagged.items()):
         if key in scoped:
             continue
@@ -300,9 +312,10 @@ def main():
             body.append("    __builtin_memset(&u, 0xff, sizeof u);")
             body.append("    for (i = %d; i < %d; i++) u.b[i / 8] &= ~(1u << (i %% 8));" % (bit, bit + width))
             check("u.s.%s == 0" % member, what + ": does not read as zero without its bits")
-            # Assigning -1 sets every claimed bit (other bits are unspecified).
-            body.append("    __builtin_memset(&u, 0, sizeof u);")
-            body.append("    u.s.%s = -1;" % member)
+            # Initialising it to -1 sets every claimed bit (other bits are
+            # unspecified). An initialiser, not an assignment, so that a
+            # const-qualified field (or one in a const member) can be probed.
+            body.append("    { %s w = { .%s = -1 }; __builtin_memcpy(&u, &w, sizeof w); }" % (ty, member))
             body.append("    for (i = %d; i < %d; i++) count += u.b[i / 8] >> (i %% 8) & 1;" % (bit, bit + width))
             check("count == %d" % width, what + ": assigning -1 does not set all its bits")
             check("(u.s.%s < 0) == %d" % (member, int(signed)),

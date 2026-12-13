@@ -23,7 +23,7 @@ dialects_of() {
   local d
   d=$(sed -n 's|^/\* dialects: \(.*\) \*/$|\1|p' "$1" | head -1)
   [ -z "$d" ] && d=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p')
-  case "$1" in */tests/parse/ok/*) d=${d:-gnu17} ;; esac
+  case "$1" in */tests/parse/ok/*|*/tests/elab/ok/*) d=${d:-gnu17} ;; esac
   echo "${d:-$ALL}"
 }
 
@@ -46,7 +46,8 @@ if "$GCC" -std=c2x -fsyntax-only "$WORK/oracle.c" 2>/dev/null; then oracle_enums
   echo "      the fixtures that need them (/* needs: gcc13 */) fail. Set GCC to GCC 13 or later."
 fi
 
-for f in "$ROOT"/tests/layout/*.c "$ROOT"/tests/parse/ok/*.c; do
+# The elaborator's valid fixtures are cross-checked too, in their dialect.
+for f in "$ROOT"/tests/layout/*.c "$ROOT"/tests/parse/ok/*.c "$ROOT"/tests/elab/ok/*.c; do
   case " $EXCLUDE " in *" ${f#$ROOT/} "*) echo "skip ${f#$ROOT/} (excluded; see run.sh)"; continue ;; esac
   if [ $oracle_enums = 0 ] && grep -q '^/\* needs: gcc13 \*/$' "$f"; then
     echo "FAIL ${f#$ROOT/}: the oracle is older than GCC 13 (see above), not a frontend failure"; fail=1; continue
@@ -69,6 +70,7 @@ for mutation in 's/^\(member .* offset \)\([0-9]*\)\( size .*\)$/\1999\3/' \
                 's/^\(bitfield .* unit \)\([0-9]*\) \([0-9]*\)/\1\2 99\3/' \
                 '/^bitfield struct b1 c /d' \
                 '/^member struct u4 s /d' \
+                '/^composite struct b1 /d' \
                 '/^composite struct b2 /,/^bitfield struct b2 c /d' \
                 '/^enumerator E2A /d' \
                 '/^composite type __typeof__((0,(\*(T1\*)0))) /,/ u offset /d' \

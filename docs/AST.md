@@ -54,7 +54,10 @@ fully expanded.
 | `nullptr` | C23 `nullptr_t` |
 
 The integer kinds are `bool`, `char`, `schar`, `uchar`, `short`, `ushort`,
-`int`, `uint`, `long`, `ulong`, `llong` and `ullong`. A kind's size,
+`int`, `uint`, `long`, `ulong`, `llong` and `ullong`, plus GCC's `int128`
+(`__int128`, `signed __int128`, `__int128_t`) and `uint128`
+(`unsigned __int128`, `__uint128_t`), whose integer conversion rank is
+above `long long`. A kind's size,
 alignment and signedness come from the target, never from the kind itself.
 Kinds with the same representation are still different types: on x86-64,
 `long` and `long long` are both 64-bit signed but distinct. `char` is
@@ -72,7 +75,8 @@ A function type (`FunType`) records:
   has no parameter list. In C23, `()` means `(void)`.
 
 Sizes and alignments (x86-64): `_Bool` and the character types are 1 byte;
-`short` is 2; `int` is 4; `long`, `long long` and pointers are 8; `float` is
+`short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
+128-bit kinds are 16, aligned to 16; `float` is
 4; `double` is 8; `long double` is 16 (x87 extended precision, aligned to
 16). Values of type `long double` are rejected, but declarations and
 `sizeof` of `long double` are accepted.
@@ -99,9 +103,12 @@ also has a `BitFieldLayout`:
   that unit lies inside the composite and shares no byte with another
   memory location of a structure (C11 3.14: an ordinary member, or a
   bit-field outside the field's run of adjacent nonzero-width bit-fields;
-  a member of size 0, such as a flexible array member, counts as reaching
-  the end of the structure). Otherwise it is the smallest run of bytes that
-  covers the field. A volatile access reads and writes exactly this unit,
+  a member of size 0 has no bytes, except the last one, such as a flexible
+  array member, which counts as reaching the end of the structure).
+  Otherwise it is the smallest run of bytes that covers the field. All the
+  units of a composite are computed in one linear pass
+  (`Layout.bitFieldUnits`), and `Layout/Theorems.lean` proves these
+  properties for exactly the units it computes. A volatile access reads and writes exactly this unit,
   so it never touches another member, as GCC does. In a union every member
   shares the storage, so only the first two conditions apply.
 - `bitPos`: the position of the field's least significant bit within the
@@ -189,9 +196,9 @@ dialect.
   if its value fits `int`. Otherwise it has the type of the expression that
   gave its value, or for an implicit value (the previous one plus 1) the
   previous constant's type. If the implicit value does not fit that type,
-  it is widened to the first of `int`, `long` and `long long` (or of
-  `unsigned int`, `unsigned long` and `unsigned long long`, when that type
-  is unsigned) that holds it, keeping its signedness as GCC 13 and later
+  it is widened to the first of `int`, `long`, `long long` and `__int128`
+  (or of `unsigned int`, `unsigned long`, `unsigned long long` and
+  `unsigned __int128`, when that type is unsigned) that holds it, keeping its signedness as GCC 13 and later
   do; if none does, it is an error (`enum.overflow`).
 - In C11 and C17, a value outside `int` is a constraint violation
   (`enum.value-out-of-range`). In GNU dialects it is accepted with a
@@ -201,10 +208,17 @@ dialect.
   negative, and `int` otherwise.
 - If some value does not fit `int`, every constant has the enumerated type.
   The compatible type is then the smallest unsigned type of
-  `unsigned int`, `unsigned long` and `unsigned long long` that holds every
-  value, when no value is negative. Otherwise it is the smallest signed type
-  of `int`, `long` and `long long`. (So `enum { A = 1, B = 0x100000000 }`
+  `unsigned int`, `unsigned long`, `unsigned long long` and
+  `unsigned __int128` that holds every value, when no value is negative.
+  Otherwise it is the smallest signed type of `int`, `long`, `long long`
+  and `__int128`. (Values beyond 64 bits need GCC 13 or later as the
+  oracle; GCC 11 rejects them.) (So `enum { A = 1, B = 0x100000000 }`
   is compatible with `unsigned long`.)
+- An enum with `__attribute__((packed))` (after `enum` or after the closing
+  brace) considers `unsigned char` and `unsigned short` (or `signed char`
+  and `short`) first, so its compatible type is the smallest that holds
+  every value. `packed` with a fixed underlying type is rejected
+  (`unsupported.attribute`).
 
 **C23 with a fixed underlying type** (`enum E : T`).
 
@@ -253,8 +267,16 @@ Each `GlobalVar` records:
   supported from milestone 9);
 - its alignment in bytes: the largest of the type's alignment (of the
   final type, so a tentative definition of a structure completed later has
-  that structure's alignment), any `_Alignas` and any `aligned` attribute;
-- its `section`, `alias`, `weak`, `visibility` and `used` attributes.
+  that structure's alignment), any `_Alignas` and any `aligned` attribute,
+  and, for an object of array type of at least 16 bytes, 16 (System V
+  AMD64 ABI §3.1.2, `Target.arrayObjectAlign`; the array type's own
+  alignment, which `_Alignof` gives and array members use, is unchanged);
+- its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
+  `section` or assembler name that conflicts with one an earlier
+  declaration gave is ignored with a warning (`attr.section-conflict`,
+  `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias
+  chain must end at a symbol defined here other than as an alias
+  (`decl.alias-undefined`, `decl.alias-cycle`).
 
 ### Functions
 
@@ -499,7 +521,8 @@ agree:
   bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol
   offset` (pointer-sized). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
-  byte.
+  byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
+  significant first.
 
 A tentative definition has no initialiser; it is zero-initialised. A
 block-scope `static` object without an initialiser gets an explicit zero
@@ -514,14 +537,14 @@ result for finite operands.
 
 These attributes are honoured:
 
-- `aligned`, `packed` (on structures, unions and their members),
+- `aligned`, `packed` (on structures, unions, their members and enums),
   `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
-- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `word`
-  and `pointer` select the integer type of that size with the declared
-  type's signedness: `signed char`, `short`, `int` or `long`, or their
-  unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
+- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `TI`,
+  `word` and `pointer` select the integer type of that size with the
+  declared type's signedness: `signed char`, `short`, `int`, `long` or
+  `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
   Every other mode is rejected (with `unsupported.attribute`), including
   the floating, complex and vector modes: this is the policy, and those
   modes would need types PLAN.md does not support.
@@ -530,8 +553,8 @@ Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
 `transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
-list). So are `packed` on an enum, and `aligned` on a typedef of anything
-but an anonymous structure or union. On such a typedef (glibc's
+list). So is `aligned` on a typedef of anything but an anonymous
+structure or union (see STATUS.md). On such a typedef (glibc's
 `__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
 without changing its size, as in GCC; an array of it is then an error if
 the size is not a multiple of the alignment. (This is the one composite
