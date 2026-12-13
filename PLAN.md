@@ -39,13 +39,13 @@ testing and for the backend.
   Download them at test time, at pinned versions with checksums, and
   record each one's licence at that version (see Testing).
 - **Language and dependencies:** Lean 4, built with Lake. Depend only on
-  Lean core, `Std` and `github.com/kim-em/lean-x86-float`; no Mathlib.
-  - Use `lean-x86-float` for every floating-point computation: literal
+  Lean core, `Std` and `github.com/kim-em/lean-hardware-float`; no Mathlib.
+  - Use `lean-hardware-float` for every floating-point computation: literal
     conversion, constant evaluation and the interpreter. If it isn't ready
     when milestone 4 starts, put a temporary implementation behind a
     single module with the same interface, then switch over.
   - **Toolchain: `leanprover/lean4:v4.37.0-rc2`.** All four repositories
-    (`lean-c-frontend`, `lean-verified-asm`, `lean-x86-float`,
+    (`lean-c-frontend`, `lean-verified-asm`, `lean-hardware-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
     everything builds in one process.
     - Upstream Kraken `main` is on an older nightly. Until it moves, take
@@ -521,7 +521,7 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
 - Integer constants get the type that C11 6.4.4.1 dictates. In C23 mode,
   that includes binary literals and digit separators.
 - Floating constants (decimal and hexadecimal) are converted to the
-  correctly rounded binary32/binary64 bit pattern using `lean-x86-float`.
+  correctly rounded binary32/binary64 bit pattern using `lean-hardware-float`.
   Store the bits, not a host float. An `f` suffix rounds directly to
   binary32, never through binary64.
 - Character constants and the UTF-8, `u`, `U` and `L` string prefixes are
@@ -619,7 +619,7 @@ AST. It defines what each node means, and it is a test oracle.
 - **Atomics.** Atomic operations act as sequentially consistent operations
   on one thread. Programs whose result depends on concurrent interleavings
   are out of scope.
-- **Floating point.** All floating-point operations use `lean-x86-float`'s
+- **Floating point.** All floating-point operations use `lean-hardware-float`'s
   C view, which leaves NaN payloads unspecified. Where a program's output
   depends on a NaN payload, every permitted payload is a permitted
   observation.
@@ -700,9 +700,9 @@ bug.
   matches the table in C11 6.4.4.1 (and C23 6.4.4.1 in C23 mode), stated
   as a list of candidate types per suffix and base.
 - **Float literals.** Converting a literal gives the bit pattern that
-  `lean-x86-float`'s rounding specification assigns to its exact value.
+  `lean-hardware-float`'s rounding specification assigns to its exact value.
   That covers finite results, overflow to infinity and subnormals. Reuse
-  `lean-x86-float`'s theorems; don't restate rounding here.
+  `lean-hardware-float`'s theorems; don't restate rounding here.
 - **Constant folding.** For a well-typed integer constant expression whose
   evaluation is defined, `constEval e = some v` implies the interpreter
   evaluates `e` to `v` in any environment and memory state. Also test this
@@ -933,7 +933,7 @@ under `tests/` (Apache-2.0).
 
 This project is four repositories, each built by its own agent running
 `/goal PLAN.md`, all at the same time:
-- `kim-em/lean-x86-float`;
+- `kim-em/lean-hardware-float`;
 - `kim-em/lean-c-frontend`;
 - `kim-em/lean-verified-asm`;
 - `kim-em/lean-verified-c-compiler`.
@@ -1018,16 +1018,16 @@ requests.
 
 | Consumer milestone | Needs |
 |---|---|
-| `lean-x86-float`, all | nothing |
+| `lean-hardware-float`, all | nothing |
 | `lean-c-frontend` 1 | nothing |
-| `lean-c-frontend` 4 | nothing: a stand-in for `lean-x86-float` 6 and 7 (literals, C view) is used until they exist, and replaced when they land |
+| `lean-c-frontend` 4 | nothing: a stand-in for `lean-hardware-float` 6 and 7 (literals, C view) is used until they exist, and replaced when they land |
 | `lean-verified-asm` 1 | the Kraken branch |
 | `lean-verified-asm` 2 (integration gate) | `lean-verified-c-compiler` 1 |
-| `lean-verified-asm` 3 (SSE instructions) | `lean-x86-float` 3, and 7 for the C view |
+| `lean-verified-asm` 3 (SSE instructions) | `lean-hardware-float` 3, and 7 for the C view |
 | `lean-verified-c-compiler` 1 | nothing (it uses its allowed stand-ins) |
 | `lean-verified-c-compiler` 2 | the Kraken branch |
 | `lean-verified-c-compiler` 3 | `lean-c-frontend` 5 and 6, and `lean-verified-asm` 3–5 |
-| `lean-verified-c-compiler` floats slice | `lean-x86-float` 7 |
+| `lean-verified-c-compiler` floats slice | `lean-hardware-float` 7 |
 | `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main`; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
@@ -1037,7 +1037,7 @@ integration gate, so it goes first. End-to-end tests of
 `lean-c-frontend`'s features belong to `lean-verified-c-compiler`'s
 milestones: no
 `lean-c-frontend` milestone waits for another repository.
-`lean-x86-float` milestones 3, 6 and 7 unblock the most
+`lean-hardware-float` milestones 3, 6 and 7 unblock the most
 work in other repositories, so they take priority within its plan.
 
 ## Milestones
@@ -1056,7 +1056,7 @@ work in other repositories, so they take priority within its plan.
    inline semantics and layout. The layout proofs. The layout and enum
    cross-checks passing.
 4. **Expressions:** typing and explicit conversions, sequencing, constant
-   evaluation and float literal conversion via `lean-x86-float`. The
+   evaluation and float literal conversion via `lean-hardware-float`. The
    `WellTyped` judgement and the checker, with its soundness proof. The
    integer constant typing and float literal proofs.
 5. **Statements, functions and initialisers:** including lifetimes, both

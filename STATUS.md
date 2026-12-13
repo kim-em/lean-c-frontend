@@ -52,7 +52,7 @@
   emitted translation units link (`tests/emitc/multi`), and printing
   reaches a fixed point. Still to come for milestone 5: see the follow-ups
   below. Float literals are converted exactly with rationals until
-  `lean-x86-float`'s conversion is available.
+  `lean-hardware-float`'s conversion is available.
 - `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model and the constant-folding property test
@@ -62,7 +62,7 @@
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
   and on Csmith and YARPGen programs (`tests/generators/interp.sh`). Floating
   point uses a temporary stand-in (`CFrontend/Float/Arith.lean`) until
-  `lean-x86-float` provides its C view.
+  `lean-hardware-float` provides its C view.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 - Milestone 12 (in part): the second target, `--target=aarch64-linux`
@@ -179,9 +179,9 @@
 
 ## Waiting on
 
-- `kim-em/lean-x86-float`: literal conversion with its correctness
+- `kim-em/lean-hardware-float`: literal conversion with its correctness
   theorems, and the C view (its milestones 6 and 7), needed by milestone 4
-  (request: kim-em/lean-x86-float#3). A temporary stand-in module is
+  (request: kim-em/lean-hardware-float#3). A temporary stand-in module is
   allowed until it is ready.
 - `kim-em/lean-verified-c-compiler`: the compiler core's skeleton (its
   milestone 1), needed for the milestone-2 integration gate (request:

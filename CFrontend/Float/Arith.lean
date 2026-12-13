@@ -7,7 +7,7 @@ import CFrontend.Float.Literal
 /-!
 # Floating-point arithmetic (temporary)
 
-PLAN.md: every floating-point computation uses `lean-x86-float`'s C view.
+PLAN.md: every floating-point computation uses `lean-hardware-float`'s C view.
 Until it is available, this module is the temporary stand-in, with a small
 interface (`add`, `sub`, `mul`, `div`, `fma`, `sqrt`, `fabs`, `copysign`,
 `isFinite`, `compare?`, `convert`, `toIntTrunc?`, `formatPrintf`; `isNaN`,
