@@ -198,6 +198,17 @@ structure St where
   /-- Collecting macro arguments or looking for `(`: do not leave the
   current file at its end. -/
   inArgs : Nat := 0
+  /-- Macro-replacing an argument before substitution: `_Pragma` is not
+  carried out but kept, so that it is carried out where the argument is
+  substituted and rescanned (as GCC does). -/
+  argPrescan : Nat := 0
+  /-- Looking past a function-like macro name for `(` (`lookParen`). -/
+  lookahead : Nat := 0
+  /-- Directive lines written while looking ahead, to be written after the
+  next token (they follow it in the source). -/
+  deferred : Array (String × Tok) := #[]
+  /-- The number of directive lines processed so far. -/
+  directives : Nat := 0
   /-- Reading stops at the end of a file when no more than this many files
   are open (1: the main file; 2 while a `-include` file is read). -/
   floor : Nat := 1

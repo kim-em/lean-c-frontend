@@ -279,6 +279,22 @@ def builtins : List TestCase := [
   pp "_Pragma is removed from the tokens" "a _Pragma(\"foo bar\") b" "a b",
   custom "_Pragma becomes a #pragma line" "a _Pragma(\"foo \\\"x\\\"\") b" fun r =>
     if (r.text.splitOn "#pragma foo \"x\"").length == 2 then none else some r.text,
+  -- The operand of _Pragma is macro-replaced.
+  custom "_Pragma with a macro operand" "#define ARG \"foo bar\"\n_Pragma(ARG) z" fun r =>
+    if r.ok && (r.text.splitOn "#pragma foo bar\n").length == 2 && texts r == ["z"] then none
+    else some s!"{ids r}: {r.text}",
+  -- _Pragma in an argument is carried out where the argument is used: once
+  -- before each use here, as GCC does.
+  custom "_Pragma in an argument" "#define M(x) x x\nM(_Pragma(\"message \\\"word\\\"\") int a;)" fun r =>
+    let ls := (r.text.splitOn "\n").filter fun l => l.startsWith "#pragma" || (l.splitOn "int").length > 1
+    if ls.map (·.trimAscii.toString) == ["#pragma message \"word\"", "int a;", "#pragma message \"word\"", "int a;"]
+    then none else some r.text,
+  -- As in GCC, a directive between a function-like macro name and `(` ends
+  -- the search for `(`: the name is not replaced, and a pragma comes after it.
+  custom "a directive after a function-like macro name" "#define F(x) [x]\nint F\n#pragma unknown\n;\nF\n#define Q\n(1)" fun r =>
+    let ls := (r.text.splitOn "\n").filter fun l => !l.startsWith "# " && !l.trimAscii.isEmpty
+    if ls.map (·.trimAscii.toString) == ["int F", "#pragma unknown", ";", "F", "(1)"] then none
+    else some r.text,
   custom "#pragma is passed through" "#pragma weak sym\nx" fun r =>
     if (r.text.splitOn "#pragma weak sym").length == 2 then none else some r.text
 ]

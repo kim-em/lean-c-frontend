@@ -202,6 +202,7 @@ def mainLoop : PPM Unit := do
   repeat
     let some t ← nextExpanded | break
     emit t
+  flushDeferred
   -- The end of the main file.
   while !(← get).files.isEmpty do popFile
 
@@ -260,6 +261,7 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
       repeat
         let some t ← nextExpanded | break
         emit t
+      flushDeferred
       modify fun st => { st with floor := 1 }
       if (← get).files.size == 2 then popFile
     mainLoop

@@ -151,6 +151,25 @@ def checkOutput (at_ : Option Tok) : PPM Unit := do
     fatal "cpp.output-limit"
       s!"the preprocessed text exceeds {st.cfg.limits.maxOutputBytes} bytes" at_
 
+def writeLine (text : String) (at_ : Tok) : PPM Unit := do
+  modify fun st => { st with w := st.w.directiveLine st.names text at_.pfile at_.pline at_.sys }
+  checkOutput (some at_)
+
+/-- Write a directive line (`#pragma`, `#ident`). While looking ahead for
+the `(` of a macro invocation it is kept until the token before it has been
+written. -/
+def emitLine (text : String) (at_ : Tok) : PPM Unit := do
+  if (← get).lookahead > 0 then
+    modify fun st => { st with deferred := st.deferred.push (text, at_) }
+  else writeLine text at_
+
+/-- Write the directive lines kept by `emitLine`. -/
+def flushDeferred : PPM Unit := do
+  let ds := (← get).deferred
+  if ds.isEmpty then return
+  modify fun st => { st with deferred := #[] }
+  for (text, at_) in ds do writeLine text at_
+
 /-- Write a token to the output. -/
 def emit (t : Tok) : PPM Unit := do
   modify fun st => { st with w := st.w.token st.names t,
@@ -158,10 +177,7 @@ def emit (t : Tok) : PPM Unit := do
                              trackCols := if st.cfg.track then st.trackCols.push t.pcol else st.trackCols,
                              trackExps := if st.cfg.track then st.trackExps.push t.exp else st.trackExps }
   checkOutput (some t)
-
-def emitLine (text : String) (at_ : Tok) : PPM Unit := do
-  modify fun st => { st with w := st.w.directiveLine st.names text at_.pfile at_.pline at_.sys }
-  checkOutput (some at_)
+  flushDeferred
 
 /-- Spell tokens back as text: one space where white space was. -/
 def spell (ts : Array Tok) : String := Id.run do
@@ -524,15 +540,22 @@ partial def nextExpanded : PPM (Option Tok) := do
     else expandObj m t
   return none
 
-/-- Is the next token `(`? If not, it is pushed back. -/
+/-- Is the next token `(`? If not, it is pushed back. As in GCC, a
+directive line between the name and the `(` ends the search: the name is
+not an invocation, and what the directive writes (a `#pragma` line) comes
+after it. -/
 partial def lookParen : PPM Bool := do
-  modify fun st => { st with inArgs := st.inArgs + 1 }
+  let before := (← get).directives
+  modify fun st => { st with inArgs := st.inArgs + 1, lookahead := st.lookahead + 1 }
   let n? ← nextRaw
-  modify fun st => { st with inArgs := st.inArgs - 1 }
+  modify fun st => { st with inArgs := st.inArgs - 1, lookahead := st.lookahead - 1 }
+  let crossed := (← get).directives != before
   match n? with
   | none => return false
   | some n =>
-    if n.isPunct "(" then return true
+    if n.isPunct "(" && !crossed then
+      flushDeferred
+      return true
     pushBack n
     return false
 
@@ -656,7 +679,9 @@ partial def expandArgOnce (cache : IO.Ref (Array (Option (Array Tok × Bool))))
   if let some (some r) := (← cache.get)[i]? then return r
   let a := args[i]!
   let a := if a.isEmpty then a else a.modify 0 fun t => { t with ws := false }
+  modify fun st => { st with argPrescan := st.argPrescan + 1 }
   let r ← expandList a name
+  modify fun st => { st with argPrescan := st.argPrescan - 1 }
   cache.modify fun c => if i < c.size then c.set! i (some r) else c
   return r
 
@@ -932,6 +957,10 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
       | none => n
     return some (mkTok .string (quote base) t)
   | .pragma =>
+    -- In an argument being replaced before substitution, `_Pragma` is
+    -- kept, and carried out where the argument is rescanned (GCC: once for
+    -- each use of the parameter).
+    if st.argPrescan > 0 then return some { t with painted := false }
     pragmaOperator t
     return none
   | .hasInclude | .hasIncludeNext | .hasEmbed =>
@@ -976,11 +1005,13 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
 partial def pragmaOperator (t : Tok) : PPM Unit := do
   let bad (at_ : Tok) : PPM Unit :=
     err "cpp.pragma-operator" "_Pragma takes a parenthesized string literal" (some at_)
-  let some a ← nextRaw | bad t
+  -- The operand is macro-replaced (GCC accepts `_Pragma(ARG)` with `ARG`
+  -- a string literal).
+  let some a ← nextExpanded | bad t
   if !a.isPunct "(" then pushBack a; bad a; return
-  let some s ← nextRaw | bad t
+  let some s ← nextExpanded | bad t
   if s.kind != .string then pushBack s; bad s; return
-  let some c ← nextRaw | bad t
+  let some c ← nextExpanded | bad t
   if !c.isPunct ")" then pushBack c; bad c; return
   -- Remove the encoding prefix and the quotes, and undo the escapes.
   let text := destringise (stringContents s)
@@ -1146,6 +1177,7 @@ partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM (Opt
 /-- Process a directive line (`ts[0]` is `#`). `skipping`: the current group
 is skipped, so only conditional directives matter. -/
 partial def directive (ts : Array Tok) (skipping : Bool) : PPM Unit := do
+  modify fun st => { st with directives := st.directives + 1 }
   let hash := ts[0]!
   let some d := ts[1]? | return  -- the null directive
   let st ← get
