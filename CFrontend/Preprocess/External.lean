@@ -327,7 +327,11 @@ def abiMacroNames (t : Target) : List String :=
    -- The format of `long double`, not just its size: x87 extended precision
    -- (64-bit significand) on x86-64, so `-mlong-double-128` is rejected, and
    -- binary128 (113-bit significand) on AArch64.
-   "__LDBL_MANT_DIG__"]
+   "__LDBL_MANT_DIG__",
+   -- The size of the smallest enumerated type: 4 on AArch64 (AAPCS64), 1
+   -- under `-fshort-enums`, which would lay enumerations out differently.
+   -- GCC does not define it on x86-64.
+   "__ARM_SIZEOF_MINIMAL_ENUM"]
 
 /-- Check that the probed host compiler preprocesses for the target `t`: its
 triple names the architecture and Linux, and its own predefined macros give

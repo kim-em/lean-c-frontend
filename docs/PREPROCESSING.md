@@ -135,10 +135,12 @@ frontend refuses to run unless:
   `wchar_t` and `wint_t`, `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`,
   `__WCHAR_TYPE__`, `__BYTE_ORDER__` and `__LDBL_MANT_DIG__` (64: the x87
   extended format of `long double` on x86-64, not only its size; 113,
-  binary128, on AArch64) must each be
+  binary128, on AArch64) and `__ARM_SIZEOF_MINIMAL_ENUM` (4 on AArch64,
+  undefined on x86-64) must each be
   defined with the same body as in this frontend's list, or be undefined in
   both. This rejects, for example, a compiler wrapper that adds `-mx32`,
-  `-m32`, `-mlong-double-64`, `-mlong-double-128` or `-funsigned-char`,
+  `-m32`, `-mlong-double-64`, `-mlong-double-128`, `-funsigned-char` or
+  (on AArch64) `-fshort-enums`,
   whose headers would describe another ABI.
 
 A failure of the probe (diagnostic `cpp.probe`) or of these checks

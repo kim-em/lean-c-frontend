@@ -186,7 +186,10 @@ def aarch64Tests : List TestCase :=
        a64 |>.isOk) false,
    checkEq "x87 long double rejected for aarch64"
      (ExternalCpp.validateTarget (envA64 (nativeA64.map fun (n, b) =>
-       if n == "__LDBL_MANT_DIG__" then (n, "64") else (n, b))) a64 |>.isOk) false]
+       if n == "__LDBL_MANT_DIG__" then (n, "64") else (n, b))) a64 |>.isOk) false,
+   checkEq "short enums (-fshort-enums) rejected for aarch64"
+     (ExternalCpp.validateTarget (envA64 (nativeA64.map fun (n, b) =>
+       if n == "__ARM_SIZEOF_MINIMAL_ENUM" then (n, "1") else (n, b))) a64 |>.isOk) false]
 
 def adjacent (args : Array String) (a b : String) : Bool :=
   (List.range args.size).any fun i => args[i]? == some a && args[i+1]? == some b

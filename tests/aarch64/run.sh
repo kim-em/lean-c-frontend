@@ -11,7 +11,8 @@
 #     <limits.h>, <stdint.h>, <float.h> and <stdbool.h> macros
 #     (tests/headers/limits.sh);
 #   - the layout and enum cross-checks (tests/layout/run.sh);
-#   - the static data cross-check (tests/staticdata/run.sh).
+#   - the static data cross-check (tests/staticdata/run.sh);
+#   - a cross compiler configured for -fshort-enums is rejected.
 #
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), and
 # QEMU_LD_PREFIX its target libraries for qemu-aarch64 (default
@@ -46,6 +47,20 @@ run "header macro values" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/head
 run "layout cross-checks" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/layout/run.sh"
 run "static data cross-checks" env GCC="$CROSS" READELF="${PREFIX}readelf" \
   OBJCOPY="${PREFIX}objcopy" "$ROOT/tests/staticdata/run.sh"
+# A cross compiler configured for short enums (-fshort-enums: one-byte
+# enumerations, __ARM_SIZEOF_MINIMAL_ENUM 1) does not use the AAPCS64
+# layout, so the frontend rejects it rather than lay enums out at 4 bytes.
+short_enums() {
+  local w; w="$(mktemp -d)"
+  printf '#!/bin/sh\nexec %s -fshort-enums "$@"\n' "$CROSS" > "$w/cc"; chmod +x "$w/cc"
+  printf 'enum Color { red, blue } c;\n' > "$w/e.c"
+  local out; out=$("$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$w/cc" "$w/e.c" 2>&1)
+  local code=$?; rm -rf "$w"
+  if [ $code = 1 ] && grep -q "__ARM_SIZEOF_MINIMAL_ENUM" <<< "$out"; then
+    echo "ok -fshort-enums compiler rejected"
+  else echo "FAIL -fshort-enums compiler accepted (exit $code): $out" | head -3; return 1; fi
+}
+run "short enums rejected" short_enums
 if [ ${#failed[@]} -ne 0 ]; then
   echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
 fi
