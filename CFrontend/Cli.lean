@@ -274,7 +274,7 @@ def main (args : List String) : IO UInt32 := do
     | .json =>
       -- The encoding of an empty program; the general encoding arrives with
       -- the AST (milestone 7).
-      writeOutput cfg "{\"format\":\"lean-c-frontend/ast\",\"version\":0,\"items\":[]}\n"
+      writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
     | _ =>
       writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
     return 0
