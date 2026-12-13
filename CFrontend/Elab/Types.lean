@@ -386,6 +386,9 @@ structure Declared where
   /-- Qualifiers inside the brackets of an outermost array derivation,
   which apply to the pointer a parameter is adjusted to. -/
   arrayQuals : Quals := {}
+  /-- Whether `_Atomic` is among those qualifiers (the adjusted pointer is
+  then atomic, C11 6.7.6.3p7), at this position. -/
+  arrayAtomic : Option SrcPos := none
   attrs : AttrInfo := {}
   /-- For the same case, the enumeration constants and tags declared in the
   parameter list, which a function definition's body also sees (C11
@@ -1071,13 +1074,11 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       if n * el.size > tg.intMax tg.ptrdiffT then
         fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
     let (aq, aa) := quals qs
-    if aa then
-      fail pos "unsupported.atomic-array-parameter" "'_Atomic' in the brackets of an array parameter is not supported"
     let outer := isDirectName inner
-    if (!aq.isNone || isStatic) && !(outer && site == .param) then
+    if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
       error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
     let r ← directDecl H (.ofType (.array t len)) inner site
-    return if outer then { r with arrayQuals := aq } else r
+    return if outer then { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none } else r
   | .func l inner ps attrs =>
     let pos := l.pos
     let ai ← processAttrs H .decl attrs
@@ -1134,6 +1135,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           if !ns.isEmpty then
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
         let adj := adjustParam d.type d.arrayQuals
+        -- `_Atomic` in the brackets makes the adjusted pointer atomic.
+        let adj ← match d.arrayAtomic with
+          | some p => makeAtomic adj p
+          | none => pure adj
         if let some (nm, p) := d.name then
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"

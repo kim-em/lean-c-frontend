@@ -41,3 +41,5 @@ function ops: int (void), external linkage, external definition
   atomic operations: load seq_cst, store seq_cst, add seq_cst, sub seq_cst, mul seq_cst, div seq_cst, rem seq_cst, and seq_cst, or seq_cst, xor seq_cst, shl seq_cst, shr seq_cst, fetch-add seq_cst, fetch-sub seq_cst, add seq_cst, sub seq_cst, store seq_cst, ptr-add 4 seq_cst, ptr-sub 4 seq_cst, fetch-ptr-add 4 seq_cst, store seq_cst, fetch-add seq_cst, store seq_cst, mul seq_cst, fetch-add seq_cst, store seq_cst, add seq_cst, load seq_cst, store seq_cst, add seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst
 function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
 function __atomic_store: void (unsigned long, void *, void *, int), external linkage, no definition
+function array_param: int (_Atomic(int *)), external linkage, external definition
+  atomic operations: load seq_cst

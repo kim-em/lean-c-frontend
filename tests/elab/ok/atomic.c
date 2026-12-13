@@ -78,3 +78,10 @@ int ops(void) {
 unsigned long sz = sizeof ai + _Alignof(_Atomic struct P);
 typeof(ai) another;
 int g = _Generic(ai, int: 1, default: 0);
+
+/* _Atomic in the brackets of an array parameter qualifies the adjusted
+   pointer (C11 6.7.6.3p7). */
+int array_param(int a[_Atomic 4]) {
+  _Static_assert(_Generic(&a, int *_Atomic *: 1, default: 0), "atomic pointer");
+  return a[0];
+}
