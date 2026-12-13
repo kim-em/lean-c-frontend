@@ -373,7 +373,8 @@ non-trivial operand has an effect. Otherwise every order gives the same
 result, or every order is undefined (conflicting accesses are reported
 whatever the order). Trivial operands keep their place; the non-trivial
 ones are permuted. -/
-def chooseOrder (es : Array Expr) (nontrivial : Array Bool) : M (Array Nat) := do
+def chooseOrder (es : Array Expr) (nontrivial : Array Bool) (indeterminate : Bool := false) :
+    M (Array Nat) := do
   let ctx := (← get).ctx
   let n := es.size
   let ident := (List.range n).toArray
@@ -381,8 +382,11 @@ def chooseOrder (es : Array Expr) (nontrivial : Array Bool) : M (Array Nat) := d
   if idx.size < 2 then return ident
   let eff := idx.map fun i => hasEffect ctx.readOnlyFns es[i]!
   let calls := idx.map fun i => mayCall ctx.pureFns es[i]!
-  let needed := (List.range idx.size).any fun a => calls[a]! &&
-    (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)
+  -- Indeterminately sequenced evaluations (6.7.9p23) never conflict, so any
+  -- effect makes the order observable.
+  let needed := if indeterminate then eff.any id
+    else (List.range idx.size).any fun a => calls[a]! &&
+      (eff[a]! || (List.range idx.size).any fun b => b != a && eff[b]!)
   if !needed then return ident
   let mut remaining := idx
   let mut perm := #[]
@@ -633,6 +637,20 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
       let r := f (toBits w x) (toBits w y)
       return .int (if signed then ofBitsSigned w r else r)
 
+def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
+  match kind, op with
+  | .float, .neg =>
+    let .float b := v | internal loc "negation"
+    return .float (CFrontend.Float.negate CFrontend.Float.binary32 b)
+  | .double, .neg =>
+    let .float b := v | internal loc "negation"
+    return .float (CFrontend.Float.negate CFrontend.Float.binary64 b)
+  | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
+  | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
+  | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
+  | .unsigned w, .bitNot => return .int (toBits w (-(← forceInt v none loc) - 1))
+  | _, _ => internal loc "a bitwise complement of a floating value"
+
 def cmpResult (op : CmpOp) (o : Ordering) : Bool :=
   match op with
   | .lt => o == .lt | .gt => o == .gt | .le => o != .gt | .ge => o != .lt
@@ -691,6 +709,45 @@ def ptrDiff (p q : Ptr) (elemSize : Nat) (loc : SrcPos) : M Int := do
     | .addr .., _ | _, .addr .. => ub "pointer-subtract" loc "subtraction of pointers to different objects"
     | _, _ => pure ((← ptrAddress p : Int) - (← ptrAddress q))
   return if elemSize == 0 then d else Int.tdiv d elemSize
+
+/-! ## Interleaving calls with sibling evaluations
+
+A call is indeterminately sequenced with every evaluation in a sibling
+operand (C11 6.5.2.2p10), not with the operand as a whole: in
+`(i * 10 + i) + f()` the call may come between the two reads of `i`. The
+operands of an unsequenced node are therefore flattened through the nodes
+that only compute a value from their operands' values (arithmetic,
+comparisons, pointer arithmetic, unary operators and value conversions):
+their *leaves* are evaluated in a chosen order, and the values are then
+combined. -/
+
+/-- An operand, flattened: a leaf (by index) or a node combining values. -/
+inductive Plan where
+  | leaf (idx : Nat)
+  | node (e : Expr) (kids : Array Plan)
+  deriving Inhabited
+
+/-- The operands of `e` when it only combines their values, accessing no
+memory itself. -/
+def combinerKids? (e : Expr) : Option (Array Expr) :=
+  match e.node with
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
+  | .unary _ _ x | .logNot x => some #[x]
+  | .conv k x =>
+    match k with
+    | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
+    | _ => some #[x]
+  | _ => none
+
+/-- Flatten `e`, appending its leaves to `leaves`. -/
+partial def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
+  match combinerKids? e with
+  | some kids =>
+    let (ps, leaves) := kids.foldl (init := (#[], leaves)) fun (ps, ls) k =>
+      let (p, ls) := mkPlan k ls
+      (ps.push p, ls)
+    (.node e ps, leaves)
+  | none => (.leaf leaves.size, leaves.push e)
 
 /-! ## Functions -/
 
@@ -813,9 +870,39 @@ partial def materialize (e : Expr) : M LVal := do
   modify fun s => { s with temps := s.temps.push id }
   return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
 
+/-- Evaluate unsequenced operands, flattened (see `Plan`): the leaves of all
+of them in a chosen order, then the nodes that combine their values. -/
 partial def evalOperands (loc : SrcPos) (es : Array Expr) : M (Array Value × Nat × Nat) := do
-  let (rs, a, b) ← unseq loc es (es.map fun x => do return { v := ← evalRV x })
-  return (rs.map (·.v), a, b)
+  let (plans, leaves) := es.foldl (init := (#[], #[])) fun (ps, ls) e =>
+    let (p, ls) := mkPlan e ls
+    (ps.push p, ls)
+  let (rs, a, b) ← unseq loc leaves (leaves.map fun x => do return { v := ← evalRV x })
+  let vals := rs.map (·.v)
+  return (← plans.mapM (runPlan vals), a, b)
+
+/-- The value of a flattened operand, from the values of its leaves. -/
+partial def runPlan (vals : Array Value) : Plan → M Value
+  | .leaf i => return vals[i]!
+  | .node e kids => do
+    tick
+    let vs ← kids.mapM (runPlan vals)
+    combine e vs
+
+/-- The value of a node that only combines its operands' values `vs`. -/
+partial def combine (e : Expr) (vs : Array Value) : M Value := do
+  let loc := e.loc
+  match e.node with
+  | .arith op kind _ _ => arith op kind vs[0]! vs[1]! loc
+  | .cmp op kind _ _ => return .int (if (← compare op kind vs[0]! vs[1]! loc) then 1 else 0)
+  | .ptrAdd _ _ sz sub =>
+    let q ← asPtr vs[0]! loc
+    let i ← forceInt vs[1]! none loc
+    return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
+  | .ptrDiff _ _ sz => return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz loc)
+  | .unary op kind _ => unaryOp op kind vs[0]! loc
+  | .logNot x => return .int (if (← truthOf x.ty.ty vs[0]! loc) then 0 else 1)
+  | .conv _ x => convert x.ty.ty e.ty.ty vs[0]! loc
+  | _ => internal loc "combining the operands of a node that is not a value combinator"
 
 /-- The value of an expression. -/
 partial def evalRV (e : Expr) : M Value := do
@@ -835,20 +922,7 @@ partial def evalRV (e : Expr) : M Value := do
     | .toVoid => let _ ← evalRV x; return .void
     | .nullToPointer => let _ ← evalRV x; return .ptr .null
     | _ => convert x.ty.ty e.ty.ty (← evalRV x) loc
-  | .unary op kind x =>
-    let v ← evalRV x
-    match kind, op with
-    | .float, .neg =>
-      let .float b := v | internal loc "negation"
-      return .float (CFrontend.Float.negate CFrontend.Float.binary32 b)
-    | .double, .neg =>
-      let .float b := v | internal loc "negation"
-      return .float (CFrontend.Float.negate CFrontend.Float.binary64 b)
-    | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
-    | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
-    | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
-    | .unsigned w, .bitNot => return .int (toBits w (-(← forceInt v none loc) - 1))
-    | _, _ => internal loc "a bitwise complement of a floating value"
+  | .unary op kind x => unaryOp op kind (← evalRV x) loc
   | .logNot x => return .int (if (← truthOf x.ty.ty (← evalRV x) loc) then 0 else 1)
   | .arith op kind a b =>
     let (vs, _, _) ← evalOperands loc #[a, b]
@@ -1203,21 +1277,46 @@ partial def subobject (lv : LVal) (path : Array SubobjectStep) (loc : SrcPos) : 
 
 /-- Run the initialisation steps of an automatic object or compound literal
 (C11 6.7.9). The value expressions are indeterminately sequenced
-(6.7.9p23): when two of them may call functions, their order is a choice. -/
+(6.7.9p23): when one of them has an effect, their order is a choice. They
+are evaluated first, in the chosen order, and the subobjects are then
+written in layout order. A read of a GNU range temporary (`docs/AST.md`,
+*Initialisers*) depends on the store that assigns it, so it is evaluated
+with the writes, after every chosen evaluation. -/
 partial def runInit (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit := do
   let values := steps.map fun
     | .store _ v => v
     | _ => default
-  let s ← get
-  let priv := s.ctx.privateLocals[s.frame.fn]?.getD {}
-  let order ← chooseOrder values (steps.map fun
-    | .store _ v => !trivialExpr priv v
-    | _ => false)
+  -- The range temporaries assigned by these steps.
+  let assigned : Std.HashSet String := steps.foldl (init := {}) fun acc st =>
+    match st with
+    | .store _ v => match v.node with
+      | .assign x _ => match x.node with
+        | .var (.local n) => acc.insert n
+        | _ => acc
+      | _ => acc
+    | _ => acc
+  let rangeRead (v : Expr) : Bool := match v.node with
+    | .conv .lvalue x => match x.node with
+      | .var (.local n) => assigned.contains n
+      | _ => false
+    | _ => false
+  -- Only constants and addresses are trivial here: unlike unsequenced
+  -- operands, indeterminately sequenced evaluations may read and write the
+  -- same object in either order.
+  let early := steps.map fun
+    | .store _ v => !rangeRead v && !trivialExpr {} v
+    | _ => false
+  let order ← chooseOrder values early (indeterminate := true)
+  let mut vals : Array (Option Value) := Array.replicate steps.size none
   for i in order do
-    match steps[i]! with
+    if early[i]! then vals := vals.set! i (some (← evalRV values[i]!))
+  for h : i in [0:steps.size] do
+    match steps[i] with
     | .store path value =>
       let sub ← subobject lv path loc
-      let v ← evalRV value
+      let v ← match vals[i]! with
+        | some v => pure v
+        | none => evalRV value
       let _ ← writeLV sub v value.loc (init := true)
     | .zero path =>
       let sub ← subobject lv path loc
