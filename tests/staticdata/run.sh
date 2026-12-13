@@ -9,7 +9,7 @@ fail=0
 for std in gnu17 gnu23; do
   python3 "$DIR/crosscheck.py" "$BIN" "$std" "$DIR"/*.c || fail=1
 done
-for m in int addr size string; do
+for m in int addr size string string-addend string-end; do
   if LCF_MUTATE=$m python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/addresses.c" "$DIR/aggregates.c" > /dev/null; then
     echo "FAIL mutation '$m' was not detected"; fail=1
   else echo "ok mutation '$m' detected"; fi
