@@ -256,6 +256,10 @@ def builtins : List TestCase := [
   -- The line of the macro name (as GCC; the standard leaves it open).
   pp "__LINE__ in a multi-line invocation" "#define f(x) x __LINE__\nf(a\n\n)" "a 2",
   pp "#line" "#line 100 \"foo.c\"\n__LINE__ __FILE__\n__LINE__" "100 \"foo.c\" 101",
+  -- Every #line gives a line marker, as with GCC, even one that names the
+  -- line the text is already on: the next token starts a line of its own.
+  custom "#line to the same line" "a b;\n#line 1\nc;\n#line 1\n" fun r =>
+    if r.text.endsWith "a b;\n# 1 \"main.c\"\nc;\n# 1 \"main.c\"\n" then none else some r.text,
   pp "__COUNTER__" "__COUNTER__ __COUNTER__ __COUNTER__" "0 1 2",
   pp "__INCLUDE_LEVEL__ and __BASE_FILE__" "__INCLUDE_LEVEL__\n#include \"a.h\""
     "0 1 \"main.c\" \"a.h\"" { files := [("a.h", "__INCLUDE_LEVEL__ __BASE_FILE__ __FILE__\n")] },

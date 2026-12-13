@@ -13,8 +13,9 @@ preprocessors, which the lexer (`CFrontend/Syntax/Lexer.lean`) reads:
 * line markers `# N "file" flags` in column 1, with flag `1` on entering an
   included file, `2` on returning to the includer and `3` in a system
   header. A marker is written whenever the presumed file or the system
-  status changes, and whenever the next token's presumed line cannot be
-  reached with at most 8 line breaks;
+  status changes, for every `#line` directive or line marker of the source,
+  and whenever the next token's presumed line cannot be reached with at
+  most 8 line breaks;
 * each token on the line of its presumed position (a token produced by
   macro expansion: that of the outermost macro name, as GCC writes it);
 * the first token of a line, and every token that comes directly from the

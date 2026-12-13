@@ -1281,6 +1281,12 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM Unit := do
   modifyFile fun f =>
     { f with delta := Int.ofNat v - Int.ofNat f.lp.line, fid := fid?.getD f.fid,
              sys := sys.getD f.sys }
+  -- As GCC does, every `#line` directive and line marker gives a line
+  -- marker in the output, even one that sets the line the text is already
+  -- on (so a token after `#line N` never joins the line before it).
+  modify fun st =>
+    let f := st.files.back!
+    { st with w := st.w.marker st.names f.fid v f.sys }
 
 partial def undefDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
   let some n := rest[0]? | err "cpp.missing-name" "no macro name given in #undef directive" (some d)

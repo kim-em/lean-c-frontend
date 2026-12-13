@@ -894,7 +894,9 @@ presumed file and line, with its system-header flag:
 
 - line markers `# N "file" flags` (flag 1 on entering a file, 2 on
   returning to it, 3 in a system header), and up to 8 empty lines instead
-  of a marker when the next line is close;
+  of a marker when the next line is close; every `#line` directive and
+  line marker in the source gives a marker, as with GCC, even one that
+  names the line the text is already on;
 - a token from a macro replacement, including the tokens of its
   arguments, is written on the line of the outermost macro name; a source
   token after a multi-line invocation starts a new line; a source token
