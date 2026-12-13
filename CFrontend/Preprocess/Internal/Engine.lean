@@ -472,12 +472,22 @@ partial def readLine : PPM Bool := do
     | none => false
   let cfg := lexCfgOf st.cfg f
   if skipping then
-    let (lp', dir) := skipLine f.src f.lp
+    let (lp', dir, unterminated) := skipLine f.src f.lp
     if dir then
       let o := lexLine f.src cfg f.lp
       setLp o.next
+      for d in o.diags do
+        if d.id == "cpp.unterminated-comment" then
+          let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
+                           sline := (Int.ofNat d.line + f.delta).toNat, col := d.col }
+          err d.id d.msg (some t)
       directive o.toks true
-    else setLp lp'
+    else
+      setLp lp'
+      if let some (line, col) := unterminated then
+        let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
+                         sline := (Int.ofNat line + f.delta).toNat, col }
+        err "cpp.unterminated-comment" "unterminated comment" (some t)
     return true
   let o := lexLine f.src cfg f.lp
   if o.eof then return false

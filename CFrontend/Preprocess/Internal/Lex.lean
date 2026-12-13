@@ -482,22 +482,27 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
   go lp.pos (lp.line - 1) true {}
 
 /-- Skip one logical line in a skipped group. Returns the position after it,
-and whether the line starts with `#` (or `%:`), so that it may be a
-directive; such a line is then lexed again with `lexLine`. -/
-partial def skipLine (s : Src) (lp : LexPos) : LexPos × Bool :=
+whether the line starts with `#` (or `%:`), so that it may be a directive
+(such a line is then lexed again with `lexLine`), and the position (physical
+line and column) of an unterminated comment: comments are recognised before
+conditional inclusion (C11 5.1.1.2), so one is an error even in a skipped
+group. -/
+partial def skipLine (s : Src) (lp : LexPos) : LexPos × Bool × Option (Nat × Nat) :=
   let bs := s.buf
   let n := bs.size
-  let rec go (i : Nat) (first : Bool) : LexPos × Bool :=
-    if i ≥ n then ({ pos := n, line := s.lineFrom (lp.line - 1) n + 1 }, false) else
+  let rec go (i : Nat) (first : Bool) : LexPos × Bool × Option (Nat × Nat) :=
+    if i ≥ n then ({ pos := n, line := s.lineFrom (lp.line - 1) n + 1 }, false, none) else
     let ch := rawAt bs i
-    if ch == 10 then ({ pos := i + 1, line := s.lineFrom (lp.line - 1) (i + 1) + 1 }, false)
+    if ch == 10 then ({ pos := i + 1, line := s.lineFrom (lp.line - 1) (i + 1) + 1 }, false, none)
     else if isHSpaceB ch then go (i + 1) first
     else if ch == 47 && rawAt bs (i + 1) == 42 && i + 1 < n then
       match blockCommentEnd bs i with
       | some j => go j first
-      | none => go n first
+      | none =>
+        let l := s.lineFrom (lp.line - 1) i
+        ({ pos := n, line := s.lineFrom l n + 1 }, false, some (l + 1, s.col l i))
     else if ch == 47 && rawAt bs (i + 1) == 47 && i + 1 < n then go (lineEnd bs i) first
-    else if first && (ch == 35 || (ch == 37 && rawAt bs (i + 1) == 58)) then (lp, true)
+    else if first && (ch == 35 || (ch == 37 && rawAt bs (i + 1) == 58)) then (lp, true, none)
     else if ch == 34 || ch == 39 then go (quotedEnd bs ch i).1 false
     else go (rawSkip bs (i + 1) fun b => b == 10 || b == 34 || b == 39 || b == 47) false
   go lp.pos true

@@ -371,6 +371,12 @@ def phases : List TestCase := [
     ["cpp.if-number", "cpp.if-number", "cpp.if-number"] c23,
   pp "header names only after #include" "#define x <a.h>\nx" "< a . h >",
   diags "unterminated comment" "a /* b" ["cpp.unterminated-comment"],
+  -- Comments are recognised before conditional inclusion, so an
+  -- unterminated one is an error in a skipped group too (with its place).
+  custom "unterminated comment in a skipped group" "#if 0\nx /* y\n#endif\n" fun r =>
+    match r.diagnostics.toList.map fun d => (d.id, d.range.map (·.start.line), d.range.map (·.start.col)) with
+    | [("cpp.unterminated-comment", some 2, some 3), ("cpp.unterminated-conditional", _, _)] => none
+    | l => some s!"{l}",
   diags "unterminated literal" "a 'b\n" ["cpp.unterminated-literal"]
 ]
 
