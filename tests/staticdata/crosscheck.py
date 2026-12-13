@@ -322,10 +322,13 @@ def check_file(binary, std, path):
                     errors.append(f"{name}: byte {i} is {ours[i]:#04x}, GCC {gbytes[i]:#04x}"
                                   + ("" if mask[i] == 0xff else f" (defined bits {mask[i]:#04x})"))
                     break
-        # Every object GCC defines must be one of ours.
+        # Every object GCC defines must be one of ours. ELF mapping symbols
+        # ($d, $x) are not objects, although on AArch64 the assembler types
+        # those in TLS sections as TLS.
         ours_names = {base_name(n) for n in objects}
         for s in defined:
             if s["type"] in ("OBJECT", "TLS") and base_name(s["name"]) not in ours_names \
+                    and not s["name"].startswith("$") \
                     and not s["name"].startswith("__func__") and not s["name"].startswith("__PRETTY"):
                 errors.append(f"GCC defines {s['name']}, the frontend does not")
     return errors
