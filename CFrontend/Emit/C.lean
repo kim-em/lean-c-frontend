@@ -691,6 +691,18 @@ def aliasAttr (a : SymbolAttrs) : List String :=
 def asmLabel (name symbol : String) : String :=
   if name == symbol then "" else s!" __asm__(\"{strEscape symbol}\")"
 
+/-- Whether an object type uses a GNU extension that a strict dialect
+accepts only after `__extension__`: an array of zero elements, or an array
+of structures with a flexible array member. -/
+partial def needsExtension (c : Ctx) : CType → Bool
+  | .array e n =>
+    n == .fixed 0 ||
+    (match e.ty with
+     | .composite id => (c.p.composites[id]?.map (·.hasFlexibleArray)).getD false
+     | _ => false) ||
+    needsExtension c e.ty
+  | _ => false
+
 /-- The forward declaration and the definition (if any) of an object. -/
 def globalLines (g : GlobalVar) : M (String × Option String) := do
   let c ← read
@@ -702,9 +714,14 @@ def globalLines (g : GlobalVar) : M (String × Option String) := do
      | some m => [s!"tls_model(\"{tlsName m}\")"]
      | none => [])
   let core := (if g.threadLocal then "_Thread_local " else "") ++ tyDecl c g.type cname ++ label
-  let storage := if g.linkage == .external then "" else "static "
+  let ext := if needsExtension c g.type.ty then "__extension__ " else ""
+  let storage := ext ++ if g.linkage == .external then "" else "static "
   let alias := attrList (attrs ++ aliasAttr g.attrs)
-  let fwd := (if g.linkage == .external then "extern " else "static ") ++ core ++ attrList attrs ++ ";"
+  let fwd := ext ++ (if g.linkage == .external then "extern " else "static ") ++ core ++ attrList attrs ++ ";"
+  -- An alias defines its symbol as the target's; it has no initialiser.
+  if g.attrs.aliasOf.isSome && g.status != .declaration then
+    let st := if g.linkage == .external then ext ++ "extern " else storage
+    return (fwd, some (st ++ core ++ alias ++ ";"))
   match g.status with
   | .definition =>
     let init ← match g.init with
@@ -713,7 +730,7 @@ def globalLines (g : GlobalVar) : M (String × Option String) := do
     return (fwd, some (storage ++ core ++ alias ++ " = " ++ init ++ ";"))
   | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
   | .declaration =>
-    if g.attrs.aliasOf.isSome then return (fwd, some ("extern " ++ core ++ alias ++ ";"))
+    if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))
     return (fwd, none)
 
 /-- The function type a declaration is printed with: for a K&R
@@ -786,11 +803,17 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
 
 /-! ## Composites and enums -/
 
-def memberSpec (c : Ctx) (m : Member) : Layout.FieldSpec :=
+/-- Whether a member of a composite that is not packed has a `packed`
+attribute of its own: it is placed below its type's alignment. -/
+def memberPacked (c : Ctx) (comp : Composite) (m : Member) : Bool :=
+  !comp.packed && m.bitField.isNone && m.align < naturalAlign c m.type.ty
+
+def memberSpec (c : Ctx) (comp : Composite) (m : Member) : Layout.FieldSpec :=
   let (size, al) := match layoutOf c m.type.ty with
     | some l => (l.size, l.align)
     | none => (0, naturalAlign c m.type.ty)
-  { size, natAlign := max al 1, bitWidth := m.bitField.map (·.width), named := m.name.isSome }
+  { size, natAlign := max al 1, bitWidth := m.bitField.map (·.width), named := m.name.isSome,
+    packed := memberPacked c comp m }
 
 def memberStart (m : Member) : Nat :=
   match m.bitField with
@@ -805,17 +828,18 @@ def inferAlignments (c : Ctx) (comp : Composite) : Array Nat × Nat := Id.run do
   let mut specs : List Layout.FieldSpec := []
   let mut pos := 0
   for m in comp.members do
-    let spec := memberSpec c m
+    let spec := memberSpec c comp m
+    let pk := spec.isPacked comp.packed
     if comp.isUnion || m.bitField.map (·.width) == some 0 then
       aligns := aligns.push 1
       specs := specs ++ [spec]
-      if !comp.isUnion then pos := Layout.placeField comp.packed pos spec
+      if !comp.isUnion then pos := Layout.placeField pk pos spec
       continue
     let actual := memberStart m
     let mut a := 1
-    if Layout.placeField comp.packed pos spec != actual then
+    if Layout.placeField pk pos spec != actual then
       for k in [1:29] do
-        if Layout.placeField comp.packed pos { spec with explicitAlign := 2 ^ k } == actual then
+        if Layout.placeField pk pos { spec with explicitAlign := 2 ^ k } == actual then
           a := 2 ^ k
           break
     aligns := aligns.push a
@@ -838,7 +862,8 @@ partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String 
   let mut out : Array String := #["{"]
   for h : i in [0:comp.members.size] do
     let m := comp.members[i]
-    let al := if aligns[i]!  > 1 then attrList [s!"aligned({aligns[i]!})"] else ""
+    let al := attrList ((if memberPacked c comp m then ["packed"] else []) ++
+      (if aligns[i]! > 1 then [s!"aligned({aligns[i]!})"] else []))
     match m.bitField, m.name with
     | some bf, n =>
       out := out.push (ind2 ++ tyDecl c m.type (n.getD "") ++ s!" : {bf.width}" ++ al ++ ";")
@@ -849,7 +874,8 @@ partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String 
         let sc := c.p.composites[sub]!
         let (attrs, _) := compAttrs c sc
         let qs := " ".intercalate (qualWords m.type.quals)
-        let head := (if qs.isEmpty then "" else qs ++ " ") ++ compKeyword c sub ++ " " ++ attrs
+        let ext := if sc.members.isEmpty then "__extension__ " else ""
+        let head := ext ++ (if qs.isEmpty then "" else qs ++ " ") ++ compKeyword c sub ++ " " ++ attrs
         let body := compBody c sub ind2
         out := out.push (ind2 ++ head ++ body[0]!) ++ (body.extract 1 body.size).pop
         out := out.push (body.back! ++ al ++ ";")
@@ -909,7 +935,9 @@ partial def compositeDefs (c : Ctx) : Array String := Id.run do
     let kw := compKeyword c id
     let tag := c.n.compTag[id]!
     let body := compBody c id ""
-    out := out.push (kw ++ " " ++ attrs ++ tag ++ " " ++ body[0]!) ++ (body.extract 1 body.size).pop
+    -- An empty member list is a GNU extension.
+    let ext := if comp.members.isEmpty then "__extension__ " else ""
+    out := out.push (ext ++ kw ++ " " ++ attrs ++ tag ++ " " ++ body[0]!) ++ (body.extract 1 body.size).pop
     out := out.push "};"
     let ty := kw ++ " " ++ tag
     out := out.push s!"_Static_assert(sizeof({ty}) == {comp.size}, \"size of {ty}\");"
@@ -932,7 +960,10 @@ def enumDefs (c : Ctx) : Array String := Id.run do
       let (_, v) := e.enumerators[j]!
       let k := if e.constantsHaveEnumType then e.compatible else .int
       s!"{names[j]!} = {(intLit c.t k v).1}"
-    out := out.push s!"enum {tag}{fixed} \{ {", ".intercalate items} };"
+    -- A packed enum (GNU) has a compatible type narrower than `int`.
+    let packed := !e.fixedUnderlying && (c.t.intLayout e.compatible).size < (c.t.intLayout .int).size
+    let pk := if packed then "__attribute__((packed)) " else ""
+    out := out.push s!"enum {pk}{tag}{fixed} \{ {", ".intercalate items} };"
     let size := (c.t.intLayout e.compatible).size
     let sg := if c.t.isSigned e.compatible then 1 else 0
     out := out.push s!"_Static_assert(sizeof(enum {tag}) == {size}, \"size of enum {tag}\");"
