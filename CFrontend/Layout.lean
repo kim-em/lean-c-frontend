@@ -223,14 +223,17 @@ def naturalUnitStart (f : FieldSpec) (start : Nat) : Nat :=
 
 /-- The storage unit of a bit-field placed at bit `start`, as
 `(unitOffset, unitSize)` in bytes, given that the bytes `[lo, hi)` are free
-of every other memory location: the naturally aligned unit of its declared
-type that contains it, when that unit contains the field, lies within the
-composite and within `[lo, hi)`; otherwise the bytes that cover the
-field. -/
-def bitFieldUnit (compositeSize lo hi : Nat) (f : FieldSpec) (start : Nat) : Nat × Nat :=
+of every other memory location and that the composite is aligned to
+`compositeAlign`: the naturally aligned unit of its declared type that
+contains it, when that unit contains the field, lies within the composite
+and within `[lo, hi)`, and is aligned in every object of the composite (the
+composite's alignment is at least the declared type's, which a packed
+composite's may not be); otherwise the bytes that cover the field. -/
+def bitFieldUnit (compositeAlign compositeSize lo hi : Nat) (f : FieldSpec) (start : Nat) :
+    Nat × Nat :=
   let us := naturalUnitStart f start
   if f.natAlign > 0 && start + f.bits ≤ us + 8 * f.size && us / 8 + f.size ≤ compositeSize &&
-      lo ≤ us / 8 && us / 8 + f.size ≤ hi then
+      lo ≤ us / 8 && us / 8 + f.size ≤ hi && f.natAlign ≤ compositeAlign then
     (us / 8, f.size)
   else byteCover start f.bits
 
@@ -289,17 +292,20 @@ def runHighs (size : Nat) : List Placement → List Nat × Nat × Nat
 /-- The storage unit of every member of a composite of `size` bytes with
 placements `pls`, as `(unitOffset, unitSize)` (meaningful for bit-fields):
 the naturally aligned unit of the declared type when it lies within the
-composite and shares no byte with another memory location of a structure
-(an ordinary member, or a bit-field outside the member's run), otherwise
-the bytes that cover the field. In a union every member shares the
-storage, so only the first condition applies. A volatile access reads and
+composite, is aligned in every object of it (`align`, the composite's
+alignment, is at least the declared type's) and shares no byte with
+another memory location of a structure (an ordinary member, or a bit-field
+outside the member's run), otherwise the bytes that cover the field. In a
+union every member shares the storage, so the last condition does not
+apply. A volatile access reads and
 writes exactly this unit, so it never touches another member. Linear in
 the number of members. -/
-def bitFieldUnits (isUnion : Bool) (size : Nat) (pls : List Placement) : List (Nat × Nat) :=
-  if isUnion then pls.map fun p => bitFieldUnit size 0 size p.spec p.start
+def bitFieldUnits (isUnion : Bool) (align size : Nat) (pls : List Placement) :
+    List (Nat × Nat) :=
+  if isUnion then pls.map fun p => bitFieldUnit align size 0 size p.spec p.start
   else
     let los := runLows size 0 0 pls
     let his := (runHighs size pls).1
-    (pls.zip (los.zip his)).map fun (p, lo, hi) => bitFieldUnit size lo hi p.spec p.start
+    (pls.zip (los.zip his)).map fun (p, lo, hi) => bitFieldUnit align size lo hi p.spec p.start
 
 end CFrontend.Layout

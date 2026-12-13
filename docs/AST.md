@@ -151,7 +151,10 @@ also has a `BitFieldLayout`:
 
 - `unitOffset` and `unitSize`: the storage unit, in bytes. This is the
   naturally aligned unit of the declared type that contains the field, when
-  that unit lies inside the composite and shares no byte with another
+  that unit lies inside the composite, is aligned in every object of it
+  (the composite's alignment is at least the declared type's, which a
+  packed composite's may not be: GCC then accesses the bytes that hold the
+  field, on AArch64 too) and shares no byte with another
   memory location of a structure (C11 3.14: an ordinary member, or a
   bit-field outside the field's run of adjacent nonzero-width bit-fields;
   a member of size 0 has no bytes, except the last one, such as a flexible
@@ -161,7 +164,7 @@ also has a `BitFieldLayout`:
   (`Layout.bitFieldUnits`), and `Layout/Theorems.lean` proves these
   properties for exactly the units it computes. A volatile access reads and writes exactly this unit,
   so it never touches another member, as GCC does. In a union every member
-  shares the storage, so only the first two conditions apply.
+  shares the storage, so only the first three conditions apply.
 - `bitPos`: the position of the field's least significant bit within the
   unit, counting from the least significant bit of the unit read as a
   little-endian integer;

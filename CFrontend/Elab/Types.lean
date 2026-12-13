@@ -617,7 +617,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     let placements := res.placements.toArray
     -- Every storage unit at once, in one linear pass (`Layout.bitFieldUnits`,
     -- whose properties `Layout.Theorems` proves for exactly these units).
-    let units := (Layout.bitFieldUnits isUnion res.size res.placements).toArray
+    let units := (Layout.bitFieldUnits isUnion res.align res.size res.placements).toArray
     let mut members : Array Member := #[]
     for h : i in [0:mems.size] do
       let (name, ty, isBit, signed) := mems[i]
