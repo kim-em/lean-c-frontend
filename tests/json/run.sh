@@ -4,8 +4,8 @@
 #  1. The schema validator's self-test: tests/json/sample.c's encoding is
 #     valid, and corrupted copies of it are rejected.
 #  2. Every program of the corpus (tests/json, tests/elab/ok, tests/layout,
-#     tests/staticdata, tests/cli/jumps.c), in every dialect it is written
-#     for:
+#     tests/staticdata, tests/cli/jumps.c, tests/interp/progs,
+#     tests/emitc/progs), in every dialect it is written for:
 #     - `--emit=json-roundtrip` passes: decode (encode p) = p;
 #     - the `--emit=json` output validates against docs/ast.schema.json;
 #     - `--decode-json` reads it back: with --emit=json it reproduces the
@@ -40,7 +40,8 @@ dialects_of() {
 jsons=()
 n=0
 for f in "$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*.c \
-         "$ROOT"/tests/staticdata/*.c "$ROOT/tests/cli/jumps.c"; do
+         "$ROOT"/tests/staticdata/*.c "$ROOT/tests/cli/jumps.c" \
+         "$ROOT"/tests/interp/progs/*.c "$ROOT"/tests/emitc/progs/*.c; do
   for std in $(dialects_of "$f"); do
     name="$(basename "$(dirname "$f")")-$(basename "$f" .c)-$std"
     n=$((n+1))
