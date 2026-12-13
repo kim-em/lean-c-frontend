@@ -541,6 +541,7 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
     | some e => if e.complete then some (s.target.intLayout e.compatible) else none
     | none => none
   | .float k => some (s.target.floatLayout k)
+  | .complex k => some (s.target.complexLayout k)
   | .pointer _ | .nullptr => some s.target.pointer
   | .array elem (.fixed n) => (typeLayout s elem.ty).map fun l => ⟨n * l.size, l.align⟩
   -- A variable length array has no constant size (`vmTypeAlign?`).
@@ -691,12 +692,22 @@ def _root_.CFrontend.Ast.CType.isInteger : CType → Bool
   | .int _ | .enum _ => true
   | _ => false
 
+/-- Arithmetic types (C11 6.2.5p18): integer, real floating and complex. -/
 def _root_.CFrontend.Ast.CType.isArithmetic : CType → Bool
+  | .int _ | .enum _ | .float _ | .complex _ => true
+  | _ => false
+
+/-- Real types (C11 6.2.5p17): integer and real floating types. -/
+def _root_.CFrontend.Ast.CType.isReal : CType → Bool
   | .int _ | .enum _ | .float _ => true
   | _ => false
 
+def _root_.CFrontend.Ast.CType.isComplex : CType → Bool
+  | .complex _ => true
+  | _ => false
+
 def _root_.CFrontend.Ast.CType.isScalar : CType → Bool
-  | .int _ | .enum _ | .float _ | .pointer _ | .nullptr => true
+  | .int _ | .enum _ | .float _ | .complex _ | .pointer _ | .nullptr => true
   | _ => false
 
 def _root_.CFrontend.Ast.CType.isPointer : CType → Bool
@@ -715,8 +726,10 @@ def _root_.CFrontend.Ast.CType.isArray : CType → Bool
   | .array _ _ => true
   | _ => false
 
+/-- `long double` and `long double _Complex`, whose values are not
+supported. -/
 def _root_.CFrontend.Ast.CType.isLongDouble : CType → Bool
-  | .float .longDouble => true
+  | .float .longDouble | .complex .longDouble => true
   | _ => false
 
 def intType (k : IntKind) : QualType := .ofType (.int k)
@@ -778,6 +791,7 @@ partial def compatibleType (s : State) (a b : CType) : Bool :=
   | .enum x, .int k | .int k, .enum x =>
     (s.enums[x]?.bind fun e => if e.complete then some e.compatible else none) == some k
   | .float x, .float y => x == y
+  | .complex x, .complex y => x == y
   | .pointer p, .pointer q => compatibleQual s p q
   | .array e n, .array f m =>
     compatibleQual s e f &&
@@ -881,6 +895,9 @@ where
     | .float .float => "float"
     | .float .double => "double"
     | .float .longDouble => "long double"
+    | .complex .float => "float _Complex"
+    | .complex .double => "double _Complex"
+    | .complex .longDouble => "long double _Complex"
     | .composite id => match s.composites[id]? with
       | some c => (if c.isUnion then "union " else "struct ") ++ (c.tag.getD "<anonymous>")
       | none => "struct <unknown>"

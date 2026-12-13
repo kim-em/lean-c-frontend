@@ -236,8 +236,8 @@ def ast : List TestCase :=
    errorIs "forward type reference" (withTop p "types" (.arr #[.obj #[("kind", .str "pointer"),
        ("pointee", .num 0), ("quals", JsonCodec.encQuals {}), ("written", .null)]]))
      "json.decode" "at $.types[0].pointee: type index 0 is not an earlier entry",
-   errorIs "unknown type kind" (withTop p "types" (.arr #[.obj #[("kind", .str "complex")]]))
-     "json.decode" "unknown type kind \"complex\"",
+   errorIs "unknown type kind" (withTop p "types" (.arr #[.obj #[("kind", .str "imaginary")]]))
+     "json.decode" "unknown type kind \"imaginary\"",
    errorIs "bad file index" (withTop p "files" (.arr #[])) "json.decode" "file index 0 is out of range",
    errorIs "a negative size" (withTop (elabC "struct t { int a; } v;") "composites"
        (.arr #[.obj #[("tag", .null), ("isUnion", .bool false), ("members", .arr #[]),

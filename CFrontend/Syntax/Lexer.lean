@@ -150,6 +150,31 @@ def parseIntSuffix (s : String) : Option (Bool × LongSuffix) :=
   | "ull" | "uLL" | "Ull" | "ULL" | "llu" | "llU" | "LLu" | "LLU" => some (true, .longLong)
   | _ => none
 
+/-- The suffix of a floating constant `s`: `f`, `l` or none, in either
+case, and whether it is a GNU imaginary constant: one of `i`, `j`, `I`,
+`J` before or after the other letter. An imaginary `long double` constant
+is rejected (no `long double _Complex` values). -/
+def floatSuffixOf (s suf : String) : Except (String × String) (FloatSuffix × Bool) := do
+  let cs := suf.toList
+  let isIm (c : Char) : Bool := c == 'i' || c == 'j' || c == 'I' || c == 'J'
+  let ims := cs.filter isIm
+  let rest := String.ofList (cs.filter (!isIm ·))
+  if ims.length > 1 || cs.length > 2 then
+    throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on floating constant '{s}'")
+  let im := ims.length == 1
+  match rest with
+  | "" => return (.none, im)
+  | "f" | "F" => return (.f, im)
+  | "l" | "L" =>
+    if im then
+      throw ("unsupported.complex",
+        s!"imaginary constant '{s}': long double _Complex values are not supported")
+    return (.l, false)
+  | "df" | "dd" | "dl" | "DF" | "DD" | "DL" =>
+    if im then throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on floating constant '{s}'")
+    throw ("unsupported.decimal-float", s!"decimal floating constant '{s}' is not supported")
+  | _ => throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on floating constant '{s}'")
+
 /-- Classify and evaluate a preprocessing number. Digit separators have
 already been checked and removed. Returns the token or an error message
 (with a diagnostic identifier). -/
@@ -159,17 +184,8 @@ def parsePPNumber (_d : Dialect) (s : String) : Except (String × String) TokKin
     (l.takeWhile p, l.dropWhile p)
   let natOf (radix : Nat) (ds : List Char) : Nat :=
     ds.foldl (fun acc c => acc * radix + (hexVal c.toNat.toUInt8)) 0
-  let floatSuffix (suf : String) : Except (String × String) FloatSuffix :=
-    match suf with
-    | "" => pure .none
-    | "f" | "F" => pure .f
-    | "l" | "L" => pure .l
-    | "i" | "j" | "fi" | "if" | "Fi" | "iF" | "li" | "il" | "Li" | "iL" | "I" | "J" =>
-      throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
-    | "df" | "dd" | "dl" | "DF" | "DD" | "DL" =>
-      throw ("unsupported.decimal-float", s!"decimal floating constant '{s}' is not supported")
-    | _ =>
-      throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on floating constant '{s}'")
+  let floatSuffix (suf : String) : Except (String × String) (FloatSuffix × Bool) :=
+    floatSuffixOf s suf
   let intOf (base : IntBase) (value : Nat) (suf : String) : Except (String × String) TokKind :=
     match parseIntSuffix suf with
     | some (u, l) => pure (.int { value, base, unsigned := u, long := l })
@@ -179,7 +195,7 @@ def parsePPNumber (_d : Dialect) (s : String) : Except (String × String) TokKin
         throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
       else if suf == "i" || suf == "j" || suf.endsWith "i" || suf.endsWith "j" ||
           suf.startsWith "i" || suf.startsWith "j" then
-        throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
+        throw ("unsupported.complex", s!"integer imaginary constant '{s}' is not supported")
       else
         throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
   match cs with
@@ -202,9 +218,9 @@ def parsePPNumber (_d : Dialect) (s : String) : Except (String × String) TokKin
           if ed.isEmpty then
             throw ("lex.bad-number", s!"exponent of '{s}' has no digits")
           let e : Int := sign * (natOf 10 ed : Int)
-          let fs ← floatSuffix (String.ofList suf)
+          let (fs, im) ← floatSuffix (String.ofList suf)
           return .float { hex := true, mantissa := natOf 16 (d1 ++ d2),
-                          exponent := e - 4 * (d2.length : Int), suffix := fs }
+                          exponent := e - 4 * (d2.length : Int), suffix := fs, imaginary := im }
         else if hasPoint then
           throw ("lex.bad-number", s!"hexadecimal floating constant '{s}' requires an exponent")
         else
@@ -253,18 +269,9 @@ where
             pure (sign * (natOf 10 ed : Int), suf)
           else pure ((0 : Int), r2)
         | [] => pure (0, [])
-      let fs ← match String.ofList suf with
-        | "" => pure FloatSuffix.none
-        | "f" | "F" => pure .f
-        | "l" | "L" => pure .l
-        | sf =>
-          if sf.contains 'i' || sf.contains 'j' then
-            throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
-          else if sf == "df" || sf == "dd" || sf == "dl" || sf == "DF" || sf == "DD" || sf == "DL" then
-            throw ("unsupported.decimal-float", s!"decimal floating constant '{s}' is not supported")
-          else throw ("lex.bad-suffix", s!"invalid suffix '{sf}' on floating constant '{s}'")
+      let (fs, im) ← floatSuffixOf s (String.ofList suf)
       return .float { hex := false, mantissa := natOf 10 (d1 ++ d2),
-                      exponent := e - (d2.length : Int), suffix := fs }
+                      exponent := e - (d2.length : Int), suffix := fs, imaginary := im }
     else
       let suf := String.ofList r1
       let mkInt (base : IntBase) (v : Nat) : Except (String × String) TokKind :=
@@ -272,7 +279,7 @@ where
         | some (u, l) => pure (.int { value := v, base, unsigned := u, long := l })
         | none =>
           if suf.contains 'i' || suf.contains 'j' then
-            throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
+            throw ("unsupported.complex", s!"integer imaginary constant '{s}' is not supported")
           else if suf.toLower.startsWith "wb" || suf.toLower.startsWith "uwb" then
             throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
           else throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
@@ -558,6 +565,13 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
             else
               let g := some ("lex.binary-constant",
                 s!"binary constant '{s}' requires C23, a GNU dialect or '__extension__'")
+              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, gnuOnly := g }
+              st := { st with tokens := st.tokens.push t }
+          | .float { imaginary := true, .. } =>
+            if d.gnu then st := push st k
+            else
+              let g := some ("lex.imaginary-constant",
+                s!"imaginary constant '{s}' requires a GNU dialect or '__extension__'")
               let t : Token := { kind := k, pos, sysHeader := st.sysHeader, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
           | _ => st := push st k

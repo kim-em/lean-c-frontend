@@ -84,9 +84,10 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
     | some n => acc.push n
     | none => acc
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ | .atomicFence _ | .atomicSignalFence _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .atomicFence _
+  | .atomicSignalFence _ => acc
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _ | .bitField x _ _
-  | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
+  | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>

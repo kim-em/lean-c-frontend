@@ -447,6 +447,12 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
   | C, hC, .mk (.floatConst b) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .floatConst h.1 h.2
+  | C, hC, .mk (.complexConst re im) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .complexConst h.1 h.2
+  | C, hC, .mk (.complexPart im x) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .complexPart h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
   | C, hC, .mk (.stringLit s) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     obtain ⟨hc, h⟩ := h

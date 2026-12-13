@@ -1,0 +1,12 @@
+object z: const double _Complex, internal linkage, definition, align 8, read-only
+  data: f64 0x3ff8000000000000 f64 0xc000000000000000
+object im: const double, internal linkage, definition, align 8, read-only
+  data: f64 0xc000000000000000
+object re: const double, internal linkage, definition, align 8, read-only
+  data: f64 0x3ff8000000000000
+object r: const double, internal linkage, definition, align 8, read-only
+  data: f64 0x3ff0000000000000
+object fz: const float _Complex, internal linkage, definition, align 4, read-only
+  data: f32 0x40000000 zeros 4
+object dz: const double _Complex, internal linkage, definition, align 8, read-only
+  data: f64 0x3fe0000000000000 f64 0x3fd0000000000000

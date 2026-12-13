@@ -43,7 +43,7 @@ partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stm
   | .mk n ty cat loc => return .mk (← nodeM g n) ty cat loc
 where
   nodeM (g : Array Stmt → m (Array Stmt)) : ExprNode → m ExprNode
-    | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.stringLit _)
+    | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) => pure n
     | .conv k e => return .conv k (← exprM g e)
     | .unary op k e => return .unary op k (← exprM g e)
@@ -62,6 +62,7 @@ where
     | .addrOf e => return .addrOf (← exprM g e)
     | .member e c i => return .member (← exprM g e) c i
     | .bitField e c i => return .bitField (← exprM g e) c i
+    | .complexPart im e => return .complexPart im (← exprM g e)
     | .assign a b => return .assign (← exprM g a) (← exprM g b)
     | .compoundAssign op k a b ct ck bk => return .compoundAssign op k (← exprM g a) (← exprM g b) ct ck bk
     | .ptrCompoundAssign a i sz sub => return .ptrCompoundAssign (← exprM g a) (← exprM g i) sz sub

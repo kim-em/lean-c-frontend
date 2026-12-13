@@ -31,8 +31,6 @@ trap 'rm -rf "$WORK"' EXIT
 #      GCC writes ((double)VALUEL), a long double constant; the frontend writes
 #      the same digits as a double constant, because it does not accept
 #      long double values;
-#  __GCC_IEC_559_COMPLEX
-#      complex types are not supported;
 #  __STDC_ISO_10646__
 #      fixed here; glibc's value depends on its version;
 #  __BIGGEST_ALIGNMENT__
@@ -42,7 +40,7 @@ trap 'rm -rf "$WORK"' EXIT
 #      1 here (C23 5.2.5.3.3: the type has an IEC 60559 format); GCC 11 and
 #      12 used 2 with a different meaning.
 DIFFER=" __GNUC__ __GNUC_MINOR__ __GNUC_PATCHLEVEL__ __VERSION__ __DBL_MAX__ __DBL_MIN__ \
-__DBL_EPSILON__ __DBL_DENORM_MIN__ __DBL_NORM_MAX__ __GCC_IEC_559_COMPLEX \
+__DBL_EPSILON__ __DBL_DENORM_MIN__ __DBL_NORM_MAX__ \
 __STDC_ISO_10646__ __BIGGEST_ALIGNMENT__ __FLT_IS_IEC_60559__ __DBL_IS_IEC_60559__ \
 __LDBL_IS_IEC_60559__ "
 
@@ -61,15 +59,15 @@ REQUIRED_LIST="$ROOT/tests/headers/required-macros.txt"
 [ "$TARGET" = x86_64-linux ] || REQUIRED_LIST="$ROOT/tests/headers/required-macros.$TARGET.txt"
 REQUIRED="__${TARGET%%-*}__ __linux__ __LP64__ __CHAR_BIT__ __SIZEOF_INT__ __SIZEOF_LONG__ \
 __SIZEOF_POINTER__ __INT_MAX__ __LONG_MAX__ __SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__ \
-__STDC_NO_COMPLEX__ __STDC_VERSION__ \
+__STDC_VERSION__ \
 __GNUC__ __ORDER_LITTLE_ENDIAN__ __BYTE_ORDER__ __FLT_MANT_DIG__ __DBL_MANT_DIG__ __STDC__ \
 __STDC_HOSTED__"
 
 # Macros that must not be defined in any dialect: the opt-outs of features
 # the frontend supports (milestone 9: atomics and threads; milestone 10:
-# variable length arrays). The host comparison alone would not notice them,
-# as GCC does not define them.
-ABSENT="__STDC_NO_ATOMICS__ __STDC_NO_THREADS__ __STDC_NO_VLA__"
+# variable length arrays; milestone 14: complex types). The host comparison
+# alone would not notice them, as GCC does not define them.
+ABSENT="__STDC_NO_ATOMICS__ __STDC_NO_THREADS__ __STDC_NO_VLA__ __STDC_NO_COMPLEX__"
 
 # normalise FILE: the `#define` lines of FILE as NAME<TAB>DEFINITION, where a
 # function-like macro's definition is its parameter list and body with the

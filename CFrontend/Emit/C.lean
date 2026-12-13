@@ -179,6 +179,9 @@ def baseName (c : Ctx) : CType → String
   | .float .float => "float"
   | .float .double => "double"
   | .float .longDouble => "long double"
+  | .complex .float => "float _Complex"
+  | .complex .double => "double _Complex"
+  | .complex .longDouble => "long double _Complex"
   | .composite id =>
     if id == 0 then c.n.vaTag
     else match c.n.compTypedef[id]? with
@@ -325,7 +328,13 @@ def floatStr (fk : FloatKind) (bits : Nat) : String × Bool :=
   let frac := if frac.isEmpty then "" else "." ++ frac
   let (body, wrapped) :=
     if e == 2 ^ eb - 1 then
-      (if m == 0 then s!"(0x1p+0{sfx} / 0x0p+0{sfx})" else s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
+      -- A quiet NaN with an empty payload is `__builtin_nan("")`, whose
+      -- sign is kept (`0.0 / 0.0` computed at run time would be the
+      -- target's default NaN, negative on x86-64).
+      (if m == 0 then s!"(0x1p+0{sfx} / 0x0p+0{sfx})"
+       else if m == 2 ^ (mb - 1) then
+         (if fk == .float then "__builtin_nanf(\"\")" else "__builtin_nan(\"\")")
+       else s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
     else if e == 0 then
       (if m == 0 then s!"0x0p+0{sfx}" else s!"0x0{frac}p-{bias - 1}{sfx}", false)
     else
@@ -556,9 +565,9 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     r (r acc a) b
@@ -795,6 +804,13 @@ partial def pe (e : Expr) : M (String × Bool) := do
     match e.ty.ty with
     | .float fk => return floatStr fk b
     | _ => return (toString b, false)
+  -- `__builtin_complex` keeps the parts exactly, signed zeros, infinities
+  -- and NaNs included, which `re + im * 1.0i` would not.
+  | .complexConst re im =>
+    match e.ty.ty with
+    | .complex fk => return (s!"__builtin_complex({(floatStr fk re).1}, {(floatStr fk im).1})", false)
+    | _ => return (s!"{re}, {im}", true)
+  | .complexPart im x => wrap ((if im then "__imag__ " else "__real__ ") ++ (← pe x).1)
   | .conv k x =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay => pe x
@@ -1043,6 +1059,7 @@ partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
   | .popcount w => call ("__builtin_popcount" ++ sfx w) as
   | .fabs => call "__builtin_fabs" as
   | .sqrt => call "__builtin_sqrt" as
+  | .complex => call "__builtin_complex" as
   | .memcpy => call "__builtin_memcpy" as
   | .overflow .add => call "__builtin_add_overflow" as
   | .overflow .sub => call "__builtin_sub_overflow" as
@@ -1948,9 +1965,10 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     match e.ty.ty with
     | .array el _ => if el.quals.const then acc.insert s else acc
     | _ => acc
-  | .var _ | .intConst _ | .floatConst _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. => acc
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => constStringsE acc x
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
+    constStringsE acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     constStringsE (constStringsE acc a) b

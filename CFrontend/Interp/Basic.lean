@@ -69,6 +69,9 @@ inductive Value where
   computation on an indeterminate one is undefined (see `docs/INTERP.md`). -/
   | raw (b : MByte)
   | float (bits : Nat)
+  /-- A value of complex type: the bit patterns of its real and imaginary
+  parts, each in the format of the corresponding real type. -/
+  | complex (re im : Nat)
   | ptr (p : Ptr)
   /-- A structure or union value: its bytes. -/
   | agg (bytes : Array MByte)
@@ -116,11 +119,16 @@ def float32 : UInt8 := 8
 def float64 : UInt8 := 9
 def ptr : UInt8 := 10
 def int128 : UInt8 := 11
+def complex32 : UInt8 := 12
+def complex64 : UInt8 := 13
 def name (t : UInt8) : String :=
   match t.toNat with
   | 2 => "a character type" | 3 => "_Bool" | 4 => "short" | 5 => "int" | 6 => "long"
   | 7 => "long long" | 8 => "float" | 9 => "double" | 10 => "a pointer type"
-  | 11 => "__int128" | _ => "no type"
+  | 11 => "__int128" | 12 => "float _Complex" | 13 => "double _Complex" | _ => "no type"
+/-- The real part type's tag of a complex tag. -/
+def partOf (t : UInt8) : UInt8 :=
+  if t == complex32 then float32 else if t == complex64 then float64 else t
 end Tag
 
 structure Alloc where
@@ -266,6 +274,7 @@ partial def sizeOf : CType → Nat
   | .int k => (t.intLayout k).size
   | .enum id => (t.intLayout ((p.enums[id]?.map (·.compatible)).getD .uint)).size
   | .float k => (t.floatLayout k).size
+  | .complex k => (t.complexLayout k).size
   | .pointer _ | .nullptr => t.pointer.size
   | .array e (.fixed n) => n * sizeOf e.ty
   | .array _ _ => 0
@@ -278,6 +287,7 @@ partial def alignOf : CType → Nat
   | .int k => (t.intLayout k).align
   | .enum id => (t.intLayout ((p.enums[id]?.map (·.compatible)).getD .uint)).align
   | .float k => (t.floatLayout k).align
+  | .complex k => (t.complexLayout k).align
   | .pointer _ | .nullptr => t.pointer.align
   | .array e _ => alignOf e.ty
   | .function _ => 1
@@ -293,6 +303,8 @@ partial def typeKey (p : Program) : CType → String
   | .int k => IntKind.macroSpelling k
   | .enum id => IntKind.macroSpelling ((p.enums[id]?.map (·.compatible)).getD .uint)
   | .float k => match k with | .float => "float" | .double => "double" | _ => "long double"
+  | .complex k => match k with
+    | .float => "float _Complex" | .double => "double _Complex" | _ => "long double _Complex"
   | .pointer q => s!"{typeKey p q.ty} *"
   | .array e _ => s!"{typeKey p e.ty} []"
   | .function _ => "function"
@@ -312,12 +324,22 @@ def firstPtr : UInt8 := 16
 def isPtr (t : UInt8) : Bool := t == ptr || t ≥ firstPtr
 /-- Two tags agree: equal, or both pointer tags with one of them generic. -/
 def agree (a b : UInt8) : Bool := a == b || (isPtr a && isPtr b && (a == ptr || b == ptr))
+/-- Whether bytes of tag `obj` may be accessed by an lvalue of tag `acc`: the
+tags agree, or the bytes are of a complex object and the lvalue of its
+corresponding real type, which reaches its parts (C11 6.2.5p13). -/
+def allows (obj acc : UInt8) : Bool := agree obj acc || partOf obj == acc && obj != acc
 end Tag
 
-/-- The effective-type tag of a scalar type. -/
+/-- The effective-type tag of a scalar type. A complex object's bytes have
+the complex type's tag: an lvalue of the corresponding real type may reach
+them (its parts, `Tag.allows`), but a complex lvalue may not reach an
+array of two real elements, which only has the same representation (C11
+6.2.5p13). -/
 def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .float .float => Tag.float32
   | .float _ => Tag.float64
+  | .complex .float => Tag.complex32
+  | .complex _ => Tag.complex64
   | .nullptr => Tag.ptr
   | ty@(.pointer _) => (pt[typeKey p ty]?).getD Tag.ptr
   | ty => match intKindOf? p ty with
@@ -345,7 +367,7 @@ partial def declTags (p : Program) (t : Target) (pt : PtrTags) (ty : CType) (off
     if es == 0 then tags
     else
       match e.ty with
-      | .int _ | .enum _ | .float _ | .pointer _ =>
+      | .int _ | .enum _ | .float _ | .complex _ | .pointer _ =>
         -- A scalar array: fill in one pass.
         fill (scalarTag p pt e.ty) (n * es) tags
       | _ => Id.run do
@@ -608,6 +630,31 @@ def floatFmt : FloatKind → CFrontend.Float.Format
   | .float => CFrontend.Float.binary32
   | _ => CFrontend.Float.binary64
 
+/-- The `n` bytes of a floating value of kind `fk`, those of a NaN marked
+(`MByte.nan`). -/
+def floatBytes (fk : Option FloatKind) (bits n : Nat) : Array MByte :=
+  let nan := match fk with
+    | some k => CFrontend.Float.isNaN (floatFmt k) bits
+    | none => false
+  let bs := leBytes bits n
+  if nan then bs.map fun | .lit b => .nan b | b => b else bs
+
+/-- Decode bytes as a floating value of kind `k`. -/
+def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M Nat := do
+  let mut v := 0
+  let mut nan := 0
+  for h : i in [0:bs.size] do
+    if let .nan b := bs[i] then
+      v := v + b.toNat * 2 ^ (8 * i); nan := nan + 1
+    else
+      match ← byteValue bs[i] loc with
+      | some b => v := v + b * 2 ^ (8 * i)
+      | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
+  -- Bytes of a NaN combined with others could spell a value of their own.
+  if nan > 0 && (nan < bs.size || !CFrontend.Float.isNaN (floatFmt k) v) then
+    unsupported "nan-payload" loc "a floating object holds part of the representation of a NaN"
+  return v
+
 /-- Encode a scalar or aggregate value of type `ty`. -/
 def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
   let s ← get
@@ -619,11 +666,15 @@ def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
   | .raw b => return #[b]
   | .int x => return leBytes (toBits (8 * n) x) n
   | .float bits =>
-    let nan := match ty with
-      | .float k => CFrontend.Float.isNaN (floatFmt k) bits
-      | _ => false
-    let bs := leBytes bits n
-    return if nan then bs.map fun | .lit b => .nan b | b => b else bs
+    let fk := match ty with
+      | .float k => some k
+      | _ => none
+    return floatBytes fk bits n
+  | .complex re im =>
+    let fk := match ty with
+      | .complex k => some k
+      | _ => none
+    return floatBytes fk re (n / 2) ++ floatBytes fk im (n / 2)
   | .ptr .null => return leBytes 0 n
   | .ptr (.int a) => return leBytes a n
   | .ptr q@(.addr ..) => return (List.range n).toArray.map (MByte.frag q)
@@ -651,20 +702,11 @@ def decode (ty : CType) (bs : Array MByte) (loc : SrcPos) : M Value := do
   | .pointer _ => return .ptr (← decodePtr bs loc)
   | .nullptr => return .ptr .null
   | .composite _ | .array .. => return .agg bs
-  | .float k =>
-    let mut v := 0
-    let mut nan := 0
-    for h : i in [0:bs.size] do
-      if let .nan b := bs[i] then
-        v := v + b.toNat * 2 ^ (8 * i); nan := nan + 1
-      else
-        match ← byteValue bs[i] loc with
-        | some b => v := v + b * 2 ^ (8 * i)
-        | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
-    -- Bytes of a NaN combined with others could spell a value of their own.
-    if nan > 0 && (nan < bs.size || !CFrontend.Float.isNaN (floatFmt k) v) then
-      unsupported "nan-payload" loc "a floating object holds part of the representation of a NaN"
-    return .float v
+  | .float k => return .float (← decodeFloat k bs loc)
+  | .complex k =>
+    -- The two parts, real first, each a value of the real type.
+    let h := bs.size / 2
+    return .complex (← decodeFloat k (bs.extract 0 h) loc) (← decodeFloat k (bs.extract h bs.size) loc)
   | _ =>
     match intKindOf? p ty with
     | none => internal loc "decoding a value of non-scalar type"
@@ -707,5 +749,12 @@ def asFloat (v : Value) (loc : SrcPos) : M Nat := do
   | .float b => return b
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected a floating value, got {repr v}"
+
+/-- The parts of a complex value. -/
+def asComplex (v : Value) (loc : SrcPos) : M (Nat × Nat) := do
+  match v with
+  | .complex re im => return (re, im)
+  | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
+  | _ => internal loc s!"expected a complex value, got {repr v}"
 
 end CFrontend.Interp

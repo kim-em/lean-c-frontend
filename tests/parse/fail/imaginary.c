@@ -1,2 +1,2 @@
 /* expect: unsupported.complex */
-double d = 1.0i;
+double _Complex d = 2i;

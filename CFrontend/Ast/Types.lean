@@ -66,6 +66,12 @@ inductive CType where
   /-- An enumerated type, by its entry in the enum table. -/
   | enum (id : EnumId)
   | float (k : FloatKind)
+  /-- The complex type whose corresponding real type is the floating type
+  `k` (C11 6.2.5p11): `float _Complex`, `double _Complex`, or `long double
+  _Complex`, of which only declarations are supported. Its value is a real
+  part and an imaginary part, laid out as two consecutive objects of type
+  `k` (6.2.5p13). -/
+  | complex (k : FloatKind)
   | pointer (pointee : QualType)
   | array (elem : QualType) (len : ArrayLen)
   | function (f : FunType)
@@ -142,6 +148,7 @@ def CType.same : CType → CType → Bool
   | .int a, .int b => a == b
   | .enum a, .enum b => a == b
   | .float a, .float b => a == b
+  | .complex a, .complex b => a == b
   | .pointer a, .pointer b => QualType.same a b
   | .array a n, .array b m => QualType.same a b && n == m
   | .function f, .function g => FunType.same f g

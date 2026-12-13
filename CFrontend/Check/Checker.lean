@@ -113,7 +113,8 @@ theorem eqEraseC_iff : (a b : CType) → (eqEraseC a b = true ↔ a.erase = b.er
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseF_iff f]
   | .atomic x s a, b => by
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseC_iff x, and_assoc]
-  | .void, b | .int _, b | .enum _, b | .float _, b | .composite _, b | .nullptr, b => by
+  | .void, b | .int _, b | .enum _, b | .float _, b | .complex _, b | .composite _, b
+  | .nullptr, b => by
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS]
 theorem eqEraseQ_iff : (a b : QualType) → (eqEraseQ a b = true ↔ a.erase = b.erase)
   | .mk t q w, .mk t' q' w' => by simp [eqEraseQ, QualType.erase, eqEraseC_iff t t']
@@ -143,7 +144,7 @@ below answer the same questions without the `Option`. -/
 /-- `isCompleteObj` without building the size. -/
 def isCompleteObjC (t : Target) (p : Program) : CType → Bool
   | .void | .function _ => false
-  | .int _ | .float _ | .pointer _ | .nullptr => true
+  | .int _ | .float _ | .complex _ | .pointer _ | .nullptr => true
   | .enum id =>
     match p.enums[id]? with
     | some e => e.complete
@@ -170,7 +171,7 @@ theorem isCompleteObj_eq_C (t : Target) (p : Program) :
   | .composite id => by
     simp only [isCompleteObj, sizeOfTy, isCompleteObjC]
     cases p.composites[id]? <;> simp; split <;> simp_all
-  | .void | .function _ | .int _ | .float _ | .pointer _ | .nullptr => by
+  | .void | .function _ | .int _ | .float _ | .complex _ | .pointer _ | .nullptr => by
     simp [isCompleteObj, sizeOfTy, isCompleteObjC]
   | .atomic .. => by simp [isCompleteObj, isCompleteObjC]
 
@@ -248,15 +249,21 @@ instance : Decidable (Common Γ T cat) := by unfold Common; infer_instance
 instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_iff.symm
 instance : Decidable (FloatConstOK bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
+instance : Decidable (ComplexConstOK re im T cat) := by
+  unfold ComplexConstOK; repeat' (first | infer_instance | split)
+instance : Decidable (ComplexPartOK x T cat) := by
+  unfold ComplexPartOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvPairOK Γ k s d) := by
   unfold ConvPairOK; repeat' (first | infer_instance | split)
 instance : Decidable (IntPromotionOK Γ x T) := by
   unfold IntPromotionOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvOK Γ k x T) := by
   unfold ConvOK; repeat' (first | infer_instance | split)
-instance : Decidable (UnaryOK Γ op k x T cat) := by unfold UnaryOK; infer_instance
+instance : Decidable (UnaryOK Γ op k x T cat) := by
+  unfold UnaryOK; repeat' (first | infer_instance | split)
 instance : Decidable (LogNotOK Γ x T cat) := by unfold LogNotOK; infer_instance
-instance : Decidable (ArithOK Γ op k l r T cat) := by unfold ArithOK; infer_instance
+instance : Decidable (ArithOK Γ op k l r T cat) := by
+  unfold ArithOK; repeat' (first | infer_instance | split)
 instance : Decidable (CmpOK Γ op k l r T cat) := by
   unfold CmpOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrAddOK Γ p i sz T cat) := by unfold PtrAddOK; infer_instance
@@ -851,6 +858,14 @@ def checkExpr (C : Ctx) : Expr → Check
   | .mk (.floatConst bits) T cat loc => do
     common C T cat loc
     req (decide (FloatConstOK bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
+  | .mk (.complexConst re im) T cat loc => do
+    common C T cat loc
+    req (decide (ComplexConstOK re im T cat)) loc (C.fnMsg "malformed complex constant")
+  | .mk (.complexPart _ x) T cat loc => do
+    common C T cat loc
+    req (decide (ComplexPartOK x T cat)) loc
+      (C.fnMsg "__real__/__imag__: the operand is not complex, or the result is not its part")
+    checkExpr C x
   | .mk (.stringLit s) T cat loc => do
     common C T cat loc
     match C.syms[s]? with

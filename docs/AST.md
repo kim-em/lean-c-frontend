@@ -85,6 +85,7 @@ fully expanded.
 | `int k` | an integer type of kind `k` (a standard kind, or GCC's `__int128`) |
 | `enum id` | the enumerated type at entry `id` of the enum table |
 | `float k` | `float`, `double` or `long double` |
+| `complex k` | `float _Complex`, `double _Complex` or `long double _Complex` |
 | `pointer q` | pointer to `q` |
 | `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types; see *Variably modified types*) |
 | `function f` | a function type |
@@ -162,6 +163,21 @@ may be bit-field types (any width up to 128), enumeration underlying types,
 list but fits `unsigned long long` has type `__int128` (C11 6.4.4.1p6;
 GCC's choice), with GCC's warning `const.decimal-unsigned`. The predefined
 macro `__SIZEOF_INT128__` is 16.
+
+**Complex types.** `complex k` is the complex type whose *corresponding
+real type* is `float k` (C11 6.2.5p11): `float _Complex`, `double
+_Complex` (also spelled `_Complex double`, `__complex__ double`, and plain
+`_Complex` or `__complex__`, which GCC takes as `double _Complex`), and
+`long double _Complex`. A complex value is an array of two elements of the
+real type, the real part first (6.2.5p13), so `float _Complex` is 8 bytes
+aligned to 4, `double _Complex` 16 aligned to 8, and `long double _Complex`
+32 aligned to 16, on both targets (`Target.complexLayout`). Complex types
+are arithmetic and scalar types but not real types (6.2.5p17, p18, p21).
+Values of type `long double _Complex` are rejected, as for `long double`,
+but declarations and `sizeof` are accepted. Not supported: `_Imaginary`
+(Annex G imaginary types, which GCC does not implement), GCC's integer
+complex types (`_Complex int`), and `_Atomic` complex types
+(`unsupported.complex`).
 
 ## The composite table
 
@@ -749,12 +765,14 @@ to constants) and the left of compound assignment.
 ### Operators
 
 - `arith op kind a b`: `kind` is `signed w` (overflow undefined),
-  `unsigned w` (modulo 2^w), `float` or `double`; both operands already
-  have the common type. For shifts, the left operand has its promoted type
-  and the right operand its own.
+  `unsigned w` (modulo 2^w), `float`, `double`, `complexFloat` or
+  `complexDouble`; both operands already have the common type. For shifts,
+  the left operand has its promoted type and the right operand its own.
+  Complex arithmetic is described below.
 - `unary neg|bitNot kind e`, `logNot e` (type `int`).
 - `cmp op kind a b`, with `kind` `signed w`, `unsigned w`, `float`,
-  `double` or `pointer`; type `int`.
+  `double`, `complexFloat`, `complexDouble` (`==` and `!=` only) or
+  `pointer`; type `int`.
 - `ptrAdd p i elemSize subtract` (pointer plus or minus an integer,
   scaled), `ptrDiff a b elemSize` (type `ptrdiff_t`).
 - `logAnd`, `logOr`, `cond`, `comma` keep their structure.
@@ -776,6 +794,114 @@ to constants) and the left of compound assignment.
   statement, or `void`; as in GCC, an lvalue when the body is only that
   expression, which is an lvalue not of array, function or bit-field
   type).
+
+### Complex arithmetic
+
+Complex values follow C11 6.3.1.6–6.3.1.8 and Annex G as GCC applies it by
+default (`-O0`, no `-ffast-math`, `-fcx-fortran-rules` or
+`-fcx-limited-range`).
+
+**Conversions.** A real or integer value converts to a complex type with
+an imaginary part of `+0` (the integer first converts to the real type);
+a complex value converts to a real or integer type by discarding the
+imaginary part and converting the real part (6.3.1.7), to `_Bool` by
+being nonzero when either part is (`toBool`, 6.3.1.2; a NaN part is
+nonzero), and to another complex type part by part (6.3.1.6). The usual
+arithmetic conversions (`usualArith`) work on the *domain* separately:
+the common real type of the operands' real types (a complex operand
+contributes its corresponding real type) is computed as for real operands,
+and each operand converts to the type of that real type in its own
+domain: a complex operand to the complex type, a real or integer operand
+to the real type (6.3.1.8p1). So `f + dz` (`float`, `double _Complex`)
+converts `f` to `double`, `fz + d` converts `fz` to `double _Complex`,
+and `i * fz` (`int`) converts `i` to `float`.
+
+**Arithmetic.** `arith op complexFloat|complexDouble a b`, with `op` one of
+`add`, `sub`, `mul` and `div`, has the complex type `T` of `kind` (`float
+_Complex` or `double _Complex`); each operand has type `T` or its
+corresponding real type `R`, and at least one has type `T`. A real operand
+takes part as a real value, not as a complex value with a zero imaginary
+part, as GCC computes (Annex G.5.1): with `x` real and `z = a + bi`,
+
+| expression | real part | imaginary part |
+|---|---|---|
+| `x + z`, `z + x` | `x + a`, `a + x` | `b` |
+| `x - z`, `z - x` | `x - a`, `a - x` | `-b`, `b` |
+| `x * z`, `z * x` | `x * a`, `a * x` | `x * b`, `b * x` |
+| `z / x` | `a / x` | `b / x` |
+| `x / z` | as `(x + 0i) / z` | |
+
+each in `R`'s format. `z * w` and `z / w` with two complex operands, and
+`x / z`, use GCC's algorithms, including its handling of infinities and
+NaNs (`docs/INTERP.md`, *Complex multiplication and division*), which
+differ between the targets for `double _Complex` division. Addition and
+subtraction of two complex values are part by part. `unary neg kind e` with
+a complex kind negates both parts; `~` on a complex value (GCC's
+conjugation) is not supported (`unsupported.complex`). `++` and `--` on a
+complex lvalue are rejected (a C constraint, 6.5.2.4p1, 6.5.3.1p1; GCC
+accepts them as an extension; `unsupported.complex`).
+
+`cmp eq|ne complexFloat|complexDouble a b`: both operands have the complex
+type (a real operand is converted, `usualArith`), and they are equal when
+both parts are equal. The ordered comparisons, `%`, shifts and the bitwise
+operators are rejected on complex operands (`expr.type`).
+
+`compoundAssign op kind lhs rhs computeType toCompute fromCompute` with a
+complex `kind` is `lhs = lhs op rhs` with the complex rules: the value of
+`lhs` converts (`toCompute`, `usualArith`) to `computeType`, which is `T`
+when `lhs` has a complex type and `R` when it has a real or integer type;
+`rhs` has type `T` or `R`; at least one of them has type `T`; the result,
+of type `T`, converts back to the type of `lhs` with `fromCompute`
+(`assign`, or `toBool` for `_Bool`). So `y *= z` with `double y` computes
+`y * z` as a mixed product and stores its real part. A compound
+assignment to an atomic complex lvalue cannot occur: atomic complex types
+are rejected.
+
+The conditions of `if`, `while`, `do`, `for`, `?:`, `!`, `&&` and `||` may
+be complex rvalues: they are true when either part is nonzero. The second
+and third operands of `?:` with a complex and a real arithmetic type are
+both converted (`usualArith`) to the complex type of their common real
+type. A complex value may be a variadic argument; it is not promoted
+(6.5.2.2p6 promotes only `float`).
+
+**Constants.** `complexConst re im`, of type `float _Complex` or `double
+_Complex`, holds the bit patterns of the two parts. A GNU imaginary
+constant (a floating constant with the suffix `i` or `j`, in either case,
+before or after `f`/`F`: `2.0i`, `1.0iF`) is the `complexConst` with a
+`+0` real part and the constant as its imaginary part, of type `double
+_Complex` (`float _Complex` with `f`); with `l`/`L`, or an integer
+imaginary constant (`2i`), it is rejected (`unsupported.complex`). The
+constant folding of complex operations is described under *Static and
+thread storage*; in function bodies, `*` and `/` on two complex constants
+(and a real constant divided by a complex one) fold only when the
+operands and the result are finite, as GCC does, and each part of the exact
+result, rounded to the format's precision with an unbounded exponent range,
+is representable in the format (so it is not rounded a second time below
+the normal range; the folded part is then the correctly rounded value).
+Otherwise the operation stays for run time, including when a part
+underflows to zero (black-box tests on 3000 random operations, GCC 13 and
+15 agreeing; GCC 11 folds differently). An enclosing constant expression
+(`__builtin_complex(__real__(z * w), 0.0)`, `(z * w) * v`) is not folded
+around an operation left for run time, nor around a signed overflow in
+its operands.
+
+**Parts.** `complexPart imag e` is GNU `__real__ e` (`imag` false) or
+`__imag__ e` (`imag` true) of an operand of complex type: the part, of the
+corresponding real type with `e`'s qualifiers; an lvalue when `e` is (the
+real part is the object at offset 0 of `e`'s object, the imaginary part
+the one at offset `sizeof (R)`), so `&__imag__ z` and `__real__ z = 1` are
+valid. On an operand of real or integer type, `__real__ e` is `e`
+itself (an lvalue when `e` is), and `__imag__ e` is the rvalue
+`comma (conv toVoid e) 0`, with `0` of `e`'s unqualified type (not
+promoted: `sizeof (__imag__ (char)1)` is 1), as in GCC: `e` is still
+evaluated.
+
+**`__builtin_complex(re, im)`** (`Builtin.complex`; `<complex.h>`'s
+`CMPLX`, `CMPLXF`): both operands are rvalues of the same real floating
+type `R`, `float` or `double` (GCC requires the same type and does not
+convert, `expr.type`); the value, of type `R _Complex`, has them as its
+parts, without any arithmetic (so `CMPLX(0.0, INFINITY)` is exact, unlike
+`0.0 + INFINITY * I`).
 
 ### Atomic operations
 
@@ -1012,7 +1138,7 @@ agree:
 - `typed`, a `StaticInit` following the object's type: `scalar e`, `array
   elems` (every element), `string units`, `struct members` (every member;
   unnamed bit-fields `zero`), `union index init` and `zero`. A scalar is a
-  folded constant (`intConst` or `floatConst` of the object's type), a
+  folded constant (`intConst`, `floatConst` or `complexConst` of the object's type), a
   null pointer, an integer-valued pointer (its value modulo 2^64), or an address constant built
   from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
   `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
@@ -1028,7 +1154,8 @@ agree:
   offset` (pointer-sized). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
   byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
-  significant first.
+  significant first. A complex value is two `float32` or `float64` items,
+  the real part first.
 
 An object of atomic type is initialised as its non-atomic type; the
 initialisation is not an atomic operation (7.17.2.1p2), in static and
@@ -1044,7 +1171,25 @@ one.
 Arithmetic constant expressions in static initialisers are folded exactly:
 integers with the target's wrap-around, floating values on rationals and
 rounded once to nearest (ties to even), which is the correctly rounded IEEE
-result for finite operands.
+result for finite operands. Complex constant expressions fold as GCC
+folds them: addition, subtraction, negation and the mixed real/complex
+operations part by part, as above; the product and quotient of two complex
+constants (and a real constant divided by a complex one) exactly, each
+part rounded from its exact value to the format's precision with an
+unbounded exponent range and then to the format (so a subnormal part is
+rounded twice, as GCC does; overflowing to an infinity), with
+the sign of a zero part as the formula `(ac - bd) + (ad + bc)i` or
+`((ac + bd) + (bc - ad)i) / (c² + d²)` gives it in IEEE arithmetic on the
+exact products. A complex `*` or `/` with an infinite or NaN operand part,
+or a division by zero, folds as GCC folds it (black-box tests, GCC 11, 13
+and 15 agreeing), which differs from its run-time results: the same formula
+on extended reals, exactly (`0 × ∞` and `∞ - ∞` are NaNs, a finite part
+rounded as above), and then, when both parts are NaNs, C11 G.5.1's
+recovery of infinities (Examples 1 and 2, as at run time, but exactly). A
+NaN part is the positive quiet NaN with an empty payload. When a part adds
+infinities of opposite signs and the other part is not a NaN, GCC's result
+is not established (it is sometimes the first infinity), and the
+initialiser is rejected (`unsupported.complex-constant`).
 
 ## Attributes
 
@@ -1506,7 +1651,8 @@ language should do the same.
 - **Floating-point bit patterns** (`floatConst`, `float32`, `float64`) are
   strings: `0x` and lowercase hexadecimal digits, zero-padded to 8 digits
   for binary32 and 16 for binary64 (the width of a `floatConst` follows the
-  node's type: 8 for `float`, 16 otherwise). For example `1.5f` is
+  node's type: 8 for `float`, 16 otherwise, and that of a `complexConst`'s
+  parts: 8 for `float _Complex`, 16 otherwise). For example `1.5f` is
   `"0x3fc00000"` and `-2.25` is `"0xc002000000000000"`. The pattern is
   exact: NaN payloads and the sign of zero are kept.
 - **Types are interned.** Every `QualType` that occurs in the program is
@@ -1556,6 +1702,7 @@ constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
 | `int` | `k`: integer kind |
 | `enum` | `id`: index into `enums` |
 | `float` | `k`: `"float"`, `"double"` or `"longDouble"` |
+| `complex` | `k`: `"float"`, `"double"` or `"longDouble"` (the corresponding real type) |
 | `pointer` | `pointee`: type reference |
 | `array` | `elem`: type reference; `len`: `{"kind":"fixed","n":N}`, `{"kind":"incomplete"}`, `{"kind":"variable","bound":S}` or `{"kind":"unspecified"}` |
 | `function` | `f`: a function type |
@@ -1605,6 +1752,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `var` | `v`: `{"kind":"local","name":S}` or `{"kind":"global","symbol":S}` |
 | `intConst` | `value`: I |
 | `floatConst` | `bits`: bit pattern |
+| `complexConst` | `re`, `im`: bit patterns of the parts |
 | `stringLit` | `symbol`: S |
 | `conv` | `convKind`: conversion kind; `e`: E |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
@@ -1619,6 +1767,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `cond` | `c`; `t`; `e` |
 | `deref`, `addrOf` | `e` |
 | `member`, `bitField` | `e`; `composite`: N; `index`: N |
+| `complexPart` | `imag`: B; `e` |
 | `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
 | `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
@@ -1642,7 +1791,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   `"shl"`, `"shr"`, `"bitAnd"`, `"bitXor"`, `"bitOr"`. Comparison
   operators: `"lt"`, `"gt"`, `"le"`, `"ge"`, `"eq"`, `"ne"`.
 - `arithKind`: `{"kind":"signed","width":N}`, `{"kind":"unsigned",
-  "width":N}`, `{"kind":"float"}` or `{"kind":"double"}`. `cmpKind`: the
+  "width":N}`, `{"kind":"float"}`, `{"kind":"double"}`,
+  `{"kind":"complexFloat"}` or `{"kind":"complexDouble"}`. `cmpKind`: the
   same, or `{"kind":"pointer"}`.
 - Memory orders: `"relaxed"`, `"consume"`, `"acquire"`, `"release"`,
   `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
@@ -1651,7 +1801,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "toCompute":C,"fromCompute":C}` or `{"kind":"ptrAdd","elemSize":N,
   "subtract":B}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
-  `trap`, `fabs`, `sqrt` and `memcpy`; `{"kind":K,"width":N}` for `bswap`,
+  `trap`, `fabs`, `sqrt`, `memcpy` and `complex`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`.
 

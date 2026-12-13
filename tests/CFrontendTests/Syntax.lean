@@ -24,8 +24,9 @@ def errId (s : String) (d : Dialect := Dialect.default) : Option String :=
 def int (v : Nat) (b : IntBase) (u : Bool := false) (l : LongSuffix := .none) : Option TokKind :=
   some (.int { value := v, base := b, unsigned := u, long := l })
 
-def flt (hex : Bool) (m : Nat) (e : Int) (s : FloatSuffix := .none) : Option TokKind :=
-  some (.float { hex, mantissa := m, exponent := e, suffix := s })
+def flt (hex : Bool) (m : Nat) (e : Int) (s : FloatSuffix := .none) (im : Bool := false) :
+    Option TokKind :=
+  some (.float { hex, mantissa := m, exponent := e, suffix := s, imaginary := im })
 
 def c23 : Dialect := ⟨.c23, false⟩
 def c17 : Dialect := ⟨.c17, false⟩
@@ -80,7 +81,14 @@ def lexerTests : List TestCase :=
    checkEq "hex float no frac" (one "0x1p-2") (flt true 1 (-2)),
    checkEq "hex float frac only" (one "0x.8p0") (flt true 8 (-4)),
    checkEq "hex float needs exponent" (errId "0x1.8") (some "lex.bad-number"),
-   checkEq "imaginary rejected" (errId "1.0i") (some "unsupported.complex"),
+   checkEq "imaginary" (one "1.0i") (flt false 10 (-1) .none true),
+   checkEq "imaginary float" (one "2.5Fj") (flt false 25 (-1) .f true),
+   checkEq "imaginary iF" (one "1.0iF") (flt false 10 (-1) .f true),
+   checkEq "imaginary tagged in c17" ((lex c17 "t.c" "1.0i").1[0]?.map (·.gnuOnly.map (·.1)))
+     (some (some "lex.imaginary-constant")),
+   checkEq "two imaginary letters" (errId "1.0ij") (some "lex.bad-suffix"),
+   checkEq "imaginary long double rejected" (errId "1.0il") (some "unsupported.complex"),
+   checkEq "integer imaginary rejected" (errId "2i") (some "unsupported.complex"),
    checkEq "decimal float rejected" (errId "1.0df") (some "unsupported.decimal-float"),
    checkEq "char" (one "'a'") (some (.char { pfx := .none, elems := #[.unit 97] })),
    checkEq "char escapes" (one "'\\n'") (some (.char { pfx := .none, elems := #[.unit 10] })),

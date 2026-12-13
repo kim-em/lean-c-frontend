@@ -14,9 +14,9 @@
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
 #     every one of them appears in the output;
 #  5. every available header preprocesses on its own without any
-#     diagnostic, and none expands to `_Complex` or `_Imaginary` (or GNU
-#     `__complex__`), which PLAN.md rejects permanently (Non-goals), except
-#     those of NOT_ELABORATED below, each of which must still do so.
+#     diagnostic, and none expands to `_Imaginary`, which the frontend
+#     rejects (complex types are accepted since milestone 14; the report
+#     counts the headers that use them).
 #  6. the available headers lex and parse together without any diagnostic,
 #     and pass the parser-level round trip.
 #  7. the available headers, except those of NOT_ELABORATED and
@@ -43,13 +43,9 @@ threads.h time.h uchar.h wchar.h wctype.h stdbit.h stdckdint.h"
 # docs/PREPROCESSING.md), and tests/headers/tgmath.sh checks its macros.
 #
 # Excluded from elaboration, with the reason for each (PLAN.md, Definition
-# of done: every exclusion is listed with its reason):
-#   complex.h  glibc's declares the functions on _Complex types even though
-#              the frontend defines __STDC_NO_COMPLEX__ (by C11 6.10.8.3 it
-#              then provides no complex types, and need not provide
-#              <complex.h> at all), and _Complex is a permanent non-goal
-#              (PLAN.md, Non-goals), so including it cannot elaborate.
-NOT_ELABORATED="complex.h"
+# of done: every exclusion is listed with its reason): none (<complex.h>
+# elaborates since milestone 14).
+NOT_ELABORATED=""
 # Not elaborated until a later milestone, with the reason for each (none:
 # <stdatomic.h> elaborates since milestone 9).
 NOT_YET_ELABORATED=""
@@ -108,7 +104,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       echo "FAIL [$std] $h does not appear in the preprocessed output"; fail=1
     fi
   done
-  # 5. Complex types, header by header.
+  # 5. Header by header; _Imaginary, which the frontend rejects, nowhere.
   excluded=""; clean=0
   for h in $avail; do
     printf '#include <%s>\n' "$h" > "$WORK/one.c"
@@ -116,20 +112,12 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
         || [ -s "$WORK/err.txt" ]; then
       echo "FAIL [$std] preprocessing $h alone:"; head -5 "$WORK/err.txt"; fail=1; continue
     fi
-    c=$(grep -v '^#' "$WORK/one.i" | grep -cE '\b(_Complex|_Imaginary|__complex__)\b' || true)
+    if grep -v '^#' "$WORK/one.i" | grep -qE '\b_Imaginary\b'; then
+      echo "FAIL [$std] $h uses _Imaginary, which the frontend rejects"; fail=1
+    fi
+    c=$(grep -v '^#' "$WORK/one.i" | grep -cE '\b(_Complex|__complex__)\b' || true)
     [ "$c" = 0 ] && clean=$((clean+1))
-    case " $NOT_ELABORATED " in
-      *" $h "*)
-        if [ "$c" = 0 ]; then
-          echo "FAIL [$std] $h no longer uses complex types: remove it from NOT_ELABORATED"; fail=1
-        fi
-        excluded="$excluded $h";;
-      *)
-        if [ "$c" != 0 ]; then
-          echo "FAIL [$std] $h uses complex types, which the frontend rejects, so it cannot elaborate"
-          fail=1
-        fi;;
-    esac
+    case " $NOT_ELABORATED " in *" $h "*) excluded="$excluded $h";; esac
   done
   # 6. Lex and parse without any diagnostic, and pass the parser-level
   #    round trip.

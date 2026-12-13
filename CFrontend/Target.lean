@@ -172,6 +172,11 @@ structure Target where
   floatLayout : FloatKind → ScalarLayout
   /-- The format of each floating type. -/
   floatFormat : FloatKind → FloatFormat
+  /-- Size and alignment of each complex type, by its corresponding real
+  type (C11 6.2.5p13: the real part, then the imaginary part, each laid out
+  as the real type; both targets give it twice the real type's size and the
+  real type's alignment). -/
+  complexLayout : FloatKind → ScalarLayout
   /-- Whether plain `char` is signed. -/
   charSigned : Bool
   sizeT : IntKind
@@ -257,11 +262,11 @@ with anonymous constructors, so adding a field to `Target` breaks this
 definition until the field is compared here too. -/
 def sameFacts (a b : Target) : Bool :=
   match a, b with
-  | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, charSigned, sizeT, ptrdiffT,
+  | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, complexLayout, charSigned, sizeT, ptrdiffT,
       intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
       uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, atomicAlignSizes,
       syncCasSizes, biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros, asm⟩,
-    ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', charSigned', sizeT',
+    ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', complexLayout', charSigned', sizeT',
       ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
       sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
       lockFreeSizes', atomicAlignSizes', syncCasSizes', biggestAlignment', arrayObjectAlign',
@@ -270,7 +275,8 @@ def sameFacts (a b : Target) : Bool :=
     let widths := [8, 16, 32, 64]
     name == name' && arch == arch' &&
       IntKind.all.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
-      FloatKind.all.all (fun k => floatLayout k == floatLayout' k && floatFormat k == floatFormat' k) &&
+      FloatKind.all.all (fun k => floatLayout k == floatLayout' k && floatFormat k == floatFormat' k &&
+        complexLayout k == complexLayout' k) &&
       charSigned == charSigned' && sizeT == sizeT' && ptrdiffT == ptrdiffT' &&
       intptrT == intptrT' && uintptrT == uintptrT' && intmaxT == intmaxT' &&
       uintmaxT == uintmaxT' && wcharT == wcharT' && wintT == wintT' && char16T == char16T' &&
@@ -298,6 +304,10 @@ alignment (its size is the type's): the size, for the sizes in
 def atomicAlign (t : Target) (size align : Nat) : Nat :=
   if t.atomicAlignSizes.contains size then max size align else align
 
+/-- Whether the default NaN an invalid floating operation produces has its
+sign set: on x86-64 (SSE), not on AArch64. -/
+def defaultNaNNegative (t : Target) : Bool := t.arch != "aarch64"
+
 /-- LP64: `long` and pointers are 64 bits, `int` is 32. -/
 def isLP64 (t : Target) : Bool :=
   (t.intLayout .long).size == 8 && t.pointer.size == 8 && (t.intLayout .int).size == 4
@@ -321,6 +331,10 @@ def x86_64_linux : Target where
     | .float => .binary32
     | .double => .binary64
     | .longDouble => .x87Extended
+  complexLayout
+    | .float => ⟨8, 4⟩
+    | .double => ⟨16, 8⟩
+    | .longDouble => ⟨32, 16⟩
   charSigned := true
   sizeT := .ulong
   ptrdiffT := .long
@@ -393,6 +407,10 @@ def aarch64_linux : Target where
     | .float => .binary32
     | .double => .binary64
     | .longDouble => .binary128
+  complexLayout
+    | .float => ⟨8, 4⟩
+    | .double => ⟨16, 8⟩
+    | .longDouble => ⟨32, 16⟩
   charSigned := false
   sizeT := .ulong
   ptrdiffT := .long

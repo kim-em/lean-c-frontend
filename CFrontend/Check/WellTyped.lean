@@ -37,8 +37,13 @@ Conventions. Types are compared with `QualType.erase`/`CType.erase`, which
 forget the typedef names types were written with (they are for diagnostics
 only). "Rvalue" is the AST's value category `.rvalue`; function designators
 are recorded with category `.lvalue`. `long double` values are not supported
-(PLAN.md, *Accepted language*), so `long double` is not an arithmetic type of
-a value here, and no rvalue has type `long double`.
+(PLAN.md, *Accepted language*), so `long double` and `long double _Complex`
+are not arithmetic types of values here, and no rvalue has either type.
+Complex types (`float _Complex`, `double _Complex`) are arithmetic and
+scalar but not real types (6.2.5p17, p18, p21): `isRealTy` excludes them,
+`isArithTy` and `isScalarTy` include them, and the complex rules
+(docs/AST.md, *Complex arithmetic*) are the `complexOf?` branches of
+`ArithOK`, `UnaryOK`, `CmpOK` and `CompoundAssignOK`.
 -/
 
 namespace CFrontend.Ast
@@ -69,6 +74,7 @@ def CType.beqS : CType → CType → Bool
   | .int a, .int b => decide (a = b)
   | .enum a, .enum b => decide (a = b)
   | .float a, .float b => decide (a = b)
+  | .complex a, .complex b => decide (a = b)
   | .pointer a, .pointer b => QualType.beqS a b
   | .array a n, .array b m => QualType.beqS a b && decide (n = m)
   | .function f, .function g => FunType.beqS f g
@@ -93,6 +99,7 @@ theorem CType.beqS_iff : (a b : CType) → (CType.beqS a b = true ↔ a = b)
   | .int x, b => by cases b <;> simp [CType.beqS]
   | .enum x, b => by cases b <;> simp [CType.beqS]
   | .float x, b => by cases b <;> simp [CType.beqS]
+  | .complex x, b => by cases b <;> simp [CType.beqS]
   | .pointer x, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
   | .array x n, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
   | .function f, b => by cases b <;> simp [CType.beqS, FunType.beqS_iff f]
@@ -204,10 +211,20 @@ def intKindOf : CType → Option IntKind
 /-- Integer types (6.2.5p17): the standard kinds and enumerated types. -/
 def isIntegerTy (ty : CType) : Bool := (intKindOf p ty).isSome
 
-/-- Arithmetic types of values (6.2.5p18): integer types, `float` and
-`double` (not `long double`, whose values are unsupported). -/
-def isArithTy (ty : CType) : Bool :=
+/-- Real types of values (6.2.5p17): integer types, `float` and `double`
+(not `long double`, whose values are unsupported). -/
+def isRealTy (ty : CType) : Bool :=
   isIntegerTy p ty || ty = .float .float || ty = .float .double
+
+/-- Complex types of values (6.2.5p11): `float _Complex` and `double
+_Complex` (not `long double _Complex`, whose values are unsupported). -/
+def isComplexTy : CType → Bool
+  | .complex .float | .complex .double => true
+  | _ => false
+
+/-- Arithmetic types of values (6.2.5p18): the real and the complex
+types. -/
+def isArithTy (ty : CType) : Bool := isRealTy p ty || isComplexTy ty
 
 /-- Scalar types (6.2.5p21), plus C23 `nullptr_t`. -/
 def isScalarTy (ty : CType) : Bool :=
@@ -240,6 +257,7 @@ def alignOfTy : CType → Option Nat
     | some e => if e.complete then some (t.intLayout e.compatible).align else none
     | none => none
   | .float k => some (t.floatLayout k).align
+  | .complex k => some (t.complexLayout k).align
   | .pointer _ | .nullptr => some t.pointer.align
   | .array (.mk e _ _) (.fixed _) => alignOfTy e
   | .array _ .incomplete | .array _ .unspecified => none
@@ -251,9 +269,12 @@ def alignOfTy : CType → Option Nat
   | .atomic _ _ al => some al
 
 /-- The types that may be made atomic (6.7.2.4p3, 6.7.3p3): not an array,
-a function, `void` or an atomic type. -/
+a function, `void` or an atomic type; and not a complex type, which the
+frontend does not support atomic. -/
 def isAtomicBase : CType → Bool
   | .array .. | .function _ | .void | .atomic .. => false
+  -- `_Atomic` complex types are not supported (docs/AST.md, *Complex types*).
+  | .complex _ => false
   | _ => true
 
 /-- The size in bytes of a complete object type, `none` for `void`,
@@ -270,6 +291,7 @@ def sizeOfTy : CType → Option Nat
     | some e => if e.complete then some (t.intLayout e.compatible).size else none
     | none => none
   | .float k => some (t.floatLayout k).size
+  | .complex k => some (t.complexLayout k).size
   | .pointer _ | .nullptr => some t.pointer.size
   | .array (.mk e _ _) (.fixed n) => (sizeOfTy e).map (n * ·)
   | .array _ _ => none
@@ -372,6 +394,13 @@ def commonReal (a b : CType) : Option CType :=
     match intKindOf p a, intKindOf p b with
     | some x, some y => some (.int (commonInt t (promoteKind t x) (promoteKind t y)))
     | _, _ => none
+
+/-- The corresponding real type of a complex type (6.2.5p11); any other
+type is its own. The usual arithmetic conversions compute the common real
+type of the operands' corresponding real types (6.3.1.8p1). -/
+def corrReal : CType → CType
+  | .complex k => .float k
+  | ty => ty
 
 /-- The default argument promotions (6.5.2.2p6): `float` becomes `double`,
 an integer type its integer promotion; other types are unchanged. -/
@@ -597,9 +626,9 @@ whole expression, whatever the scope. -/
 def bindersE (acc : List String × List String) : Expr → List String × List String
   | .mk n _ _ _ => bindersN acc n
 def bindersN (acc : List String × List String) : ExprNode → List String × List String
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
   | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
-  | .bitField e _ _ | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     bindersE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
@@ -931,11 +960,12 @@ section
 variable (Γ : Env)
 
 /-- Every node: its type refers only to existing composites and enums; no
-value has type `long double`; no value has an atomic type (the value of
-an atomic object has the non-atomic type, 6.3.2.1p2); and the hidden bounds
-its type reads are objects in scope. -/
+value has type `long double` or `long double _Complex`; no value has an
+atomic type (the value of an atomic object has the non-atomic type,
+6.3.2.1p2); and the hidden bounds its type reads are objects in scope. -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
-  tyOK Γ.target Γ.prog T.ty = true ∧ (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty.isAtomic = false) ∧
+  tyOK Γ.target Γ.prog T.ty = true ∧
+    (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) ∧
     ∀ b ∈ typeBounds T.ty, b ∈ Γ.scope
 
 /-- An integer constant (6.4.4.1, 6.4.4.3, 6.4.4.4): an rvalue whose value is
@@ -958,6 +988,16 @@ def FloatConstOK (bits : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   | .float .double => bits < 2 ^ 64
   | _ => False
 
+/-- A complex constant (docs/AST.md, *Complex arithmetic*): a `float
+_Complex` or `double _Complex` rvalue whose two bit patterns, the real and
+imaginary parts, fit the format of the corresponding real type. -/
+def ComplexConstOK (re im : Nat) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧
+  match T.ty with
+  | .complex .float => re < 2 ^ 32 ∧ im < 2 ^ 32
+  | .complex .double => re < 2 ^ 64 ∧ im < 2 ^ 64
+  | _ => False
+
 /-- The type of a string literal's array object (6.4.5p6): array of the
 element type with one element per code unit, the null included. -/
 def stringType (sd : StringData) : QualType :=
@@ -978,10 +1018,17 @@ instance : Decidable (StringTypeOK sd T) := by unfold StringTypeOK; infer_instan
 
 /-- The type part of the conversions that relate two types only:
 * integer promotion (6.3.1.1p2): to the promotion of an integer type;
-* the usual arithmetic conversions (6.3.1.8): from an arithmetic type to the
-  common real type of it and the target, which is the target;
+* the usual arithmetic conversions (6.3.1.8): from an arithmetic type to a
+  target whose corresponding real type (`corrReal`) is the common real type
+  of it and the source's, and which is complex if the source is. So a real
+  operand converts to the common real type, a complex one to the complex
+  type of it (6.3.1.8p1); and a real operand may also convert to the
+  complex type of the common real type, as the operands of `==`, `!=` and
+  `?:` with a complex other operand do (docs/AST.md, *Complex
+  arithmetic*). The other operand is not seen here, so this is looser than
+  6.3.1.8 for complex targets;
 * conversion as if by assignment (6.5.16.1p2) and by a cast (6.5.4p2):
-  between arithmetic types;
+  between arithmetic types (6.3.1.6, 6.3.1.7 for complex types);
 * conversion to `_Bool` (6.3.1.2): from a scalar type. -/
 def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
   match k with
@@ -990,7 +1037,8 @@ def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
     | some s => dst = .int (promoteKind Γ.target s)
     | none => False
   | .usualArith =>
-    isArithTy Γ.prog src ∧ isArithTy Γ.prog dst ∧ commonReal Γ.target Γ.prog src dst = some dst
+    isArithTy Γ.prog src ∧ isArithTy Γ.prog dst ∧ (isComplexTy src = true → isComplexTy dst = true) ∧
+      commonReal Γ.target Γ.prog (corrReal src) (corrReal dst) = some (corrReal dst)
   | .assign | .cast => isArithTy Γ.prog src ∧ isArithTy Γ.prog dst
   | .toBool => isScalarTy Γ.prog src ∧ dst = .int .bool
   | _ => False
@@ -1101,13 +1149,45 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
     ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨ IntPromotionOK Γ x T.ty)
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
 
+/-- The floating kind of the parts of a complex arithmetic. -/
+def _root_.CFrontend.Ast.ArithKind.complexOf? : ArithKind → Option FloatKind
+  | .complexFloat => some .float
+  | .complexDouble => some .double
+  | _ => none
+
+/-- The floating kind of the parts of a complex comparison. -/
+def _root_.CFrontend.Ast.CmpKind.complexOf? : CmpKind → Option FloatKind
+  | .complexFloat => some .float
+  | .complexDouble => some .double
+  | _ => none
+
+/-- An operand of complex arithmetic whose parts have floating kind `fk`:
+of the complex type or of its corresponding real type (docs/AST.md,
+*Complex arithmetic*). -/
+def isComplexOperand (fk : FloatKind) (ty : CType) : Bool :=
+  ty = .complex fk || ty = .float fk
+
+/-- Whether `x` is an implicit conversion (`usualArith`) of a real value to a
+complex type. An operand of complex arithmetic keeps its domain (Annex
+G.5.1: a real operand takes part as a real value, without a zero imaginary
+part), so this is not one; an explicit cast is. -/
+def isRealToComplexUsual (x : Expr) : Bool :=
+  match x.node with
+  | .conv .usualArith y => !isComplexTy y.ty.ty && isComplexTy x.ty.ty
+  | _ => false
+
 /-- Unary `-` and `~` (6.5.3.3): on a promoted arithmetic rvalue (an integer
 one for `~`), giving an unqualified rvalue of the same type, computed in that
-type's arithmetic. -/
+type's arithmetic. With a complex kind, only `-`, on a value of that complex
+type (`~`, GCC's conjugation, is not supported). -/
 def UnaryOK (op : UnaryArith) (k : ArithKind) (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ x.cat = .rvalue ∧ NoPendingPromotion Γ x ∧ T.quals = {} ∧ T.ty.erase = x.ty.ty.erase ∧
-    isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
-    (op = .bitNot → isIntegerTy Γ.prog T.ty)
+  cat = .rvalue ∧ x.cat = .rvalue ∧ T.quals = {} ∧
+  match k.complexOf? with
+  | some fk => op = .neg ∧ T.ty = .complex fk ∧ x.ty.ty = .complex fk
+  | none =>
+    NoPendingPromotion Γ x ∧ T.ty.erase = x.ty.ty.erase ∧
+      isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
+      (op = .bitNot → isIntegerTy Γ.prog T.ty)
 
 /-- `!x` (6.5.3.3p5): a scalar rvalue; the result is an `int` rvalue. -/
 def LogNotOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
@@ -1123,18 +1203,37 @@ def _root_.CFrontend.Ast.ArithOp.needsInteger : ArithOp → Bool
   | .rem | .bitAnd | .bitXor | .bitOr | .shl | .shr => true
   | _ => false
 
+/-- The operators of complex arithmetic: `+`, `-`, `*`, `/` (6.5.5p2,
+6.5.6p2). -/
+def _root_.CFrontend.Ast.ArithOp.isComplexOp : ArithOp → Bool
+  | .add | .sub | .mul | .div => true
+  | _ => false
+
 /-- A binary arithmetic operator (6.5.5–6.5.7, 6.5.10–6.5.12). The result
 type `T` is a promoted arithmetic type and the tag `k` is its arithmetic.
 For all but the shifts both operands have type `T` (after the usual
 arithmetic conversions, 6.3.1.8); for shifts the left operand has type `T`
-and the right one its own promoted integer type (6.5.7p3). -/
+and the right one its own promoted integer type (6.5.7p3).
+
+With a complex kind (docs/AST.md, *Complex arithmetic*), the operator is
+`+`, `-`, `*` or `/`, the result type `T` is the kind's complex type, and
+each operand has type `T` or its corresponding real type `R` (which takes
+part as a real value, Annex G.5.1), at least one of them `T`, and neither
+is an implicit conversion of a real value to `T` (`isRealToComplexUsual`). -/
 def ArithOK (op : ArithOp) (k : ArithKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧
-    isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
-    l.ty.ty.erase = T.ty.erase ∧
-    (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty
-     else r.ty.ty.erase = T.ty.erase) ∧
-    (op.needsInteger → isIntegerTy Γ.prog T.ty)
+  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
+  match k.complexOf? with
+  | some fk =>
+    op.isComplexOp = true ∧ T.ty = .complex fk ∧ isComplexOperand fk l.ty.ty = true ∧
+      isComplexOperand fk r.ty.ty = true ∧ (l.ty.ty = .complex fk ∨ r.ty.ty = .complex fk) ∧
+      isRealToComplexUsual l = false ∧ isRealToComplexUsual r = false
+  | none =>
+    NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧
+      isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
+      l.ty.ty.erase = T.ty.erase ∧
+      (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty
+       else r.ty.ty.erase = T.ty.erase) ∧
+      (op.needsInteger → isIntegerTy Γ.prog T.ty)
 
 def _root_.CFrontend.Ast.CmpOp.isRelational : CmpOp → Bool
   | .lt | .gt | .le | .ge => true
@@ -1145,13 +1244,16 @@ def cmpKindOf : ArithKind → CmpKind
   | .unsigned w => .unsigned w
   | .float => .float
   | .double => .double
+  | .complexFloat => .complexFloat
+  | .complexDouble => .complexDouble
 
 /-- Relational and equality operators (6.5.8, 6.5.9): both operands are
 rvalues of the same type; either a promoted arithmetic type whose arithmetic
 the tag names (after the usual arithmetic conversions), or, with tag
 `pointer`, a pointer type (not to a function, for the relational operators,
-6.5.8p2), or for `==` and `!=` C23 `nullptr_t` (6.5.9p2). The result is an
-`int` rvalue. -/
+6.5.8p2), or for `==` and `!=` C23 `nullptr_t` (6.5.9p2); or, with a complex
+tag, for `==` and `!=` only, the tag's complex type (6.5.9p2, 6.5.8p2). The
+result is an `int` rvalue. -/
 def CmpOK (op : CmpOp) (k : CmpKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int .int ∧
     NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧ l.ty.ty.erase = r.ty.ty.erase ∧
@@ -1160,8 +1262,10 @@ def CmpOK (op : CmpOp) (k : CmpKind) (l r : Expr) (T : QualType) (cat : ValueCat
         (op.isRelational → match l.ty.ty with
           | .pointer q => isFunctionTy q.ty = false
           | _ => False)
-     else isPromotedArith Γ.target l.ty.ty ∧
-       (arithKindOf Γ.target Γ.prog l.ty.ty).map cmpKindOf = some k)
+     else match k.complexOf? with
+       | some fk => op.isRelational = false ∧ l.ty.ty = .complex fk
+       | none => isPromotedArith Γ.target l.ty.ty ∧
+           (arithKindOf Γ.target Γ.prog l.ty.ty).map cmpKindOf = some k)
 
 /-- Pointer plus or minus an integer (6.5.6p2, p8): a pointer rvalue and a
 promoted integer rvalue; the result has the pointer's (unqualified) type and
@@ -1263,6 +1367,16 @@ def MemberOK (bit : Bool) (x : Expr) (c : CompositeId) (i : Nat) (T : QualType) 
       T.erase = (qualifyT m.type x.ty.quals).erase
   | none => False
 
+/-- GNU `__real__ x` and `__imag__ x` of an operand of complex type
+(docs/AST.md, *Complex arithmetic*): the part has the corresponding real
+type with `x`'s qualifiers, and `x`'s value category (the part's object
+when `x` is an lvalue). -/
+def ComplexPartOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = x.cat ∧
+  match x.ty.ty with
+  | .complex fk => T.erase = (QualType.mk (.float fk) x.ty.quals none).erase
+  | _ => False
+
 /-- The lvalue part of a modifiable lvalue (6.3.2.1p1): an lvalue of complete
 object type that is not an array. (The other part, that no part of the type
 is `const`, is `¬ ConstWithin`, a separate premise.) -/
@@ -1296,22 +1410,40 @@ right operand in `ct`'s arithmetic (the right operand has type `ct`, or its
 own promoted type for shifts), and converted back with `fromC`. For a
 bit-field, `toC` may instead be a conversion from its promoted type
 (`bitFieldOperandTy?`), the type its value takes part with. A shift is
-computed in the promoted type of the left operand (6.5.7p3). -/
+computed in the promoted type of the left operand (6.5.7p3).
+
+With a complex kind (docs/AST.md, *Complex arithmetic*), whose complex type
+is `T'` and corresponding real type `R`: the operator is `+`, `-`, `*` or
+`/`; the left operand has a (real or complex) arithmetic type, and `ct` is
+complex exactly when it is; `ct` and the right operand each have type `T'`
+or `R`, at least one of them `T'`, the right operand not converted
+implicitly from a real type (`isRealToComplexUsual`); `toC` is the usual
+arithmetic conversion (so the left operand is not narrowed); the
+operation's result has type `T'`, so `fromC` converts from `T'` (not from
+`ct`) to the left operand's type, as if by assignment (or to `_Bool`). -/
 def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (toC fromC : ConvKind) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isArithTy Γ.prog l.ty.ty ∧ r.cat = .rvalue ∧
-    isArithTy Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
-    arithKindOf Γ.target Γ.prog ct.ty = some k ∧
-    (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty ∧
-       NoPendingPromotion Γ r ∧ promotedLvalueTy? Γ l = some ct.ty
-     else r.ty.ty.erase = ct.ty.erase) ∧
-    (op.needsInteger → isIntegerTy Γ.prog l.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty) ∧
-    (ConvPairOK Γ toC l.ty.ty ct.ty ∨
-      match bitFieldOperandTy? Γ l with
-      | some bt => ConvPairOK Γ toC bt ct.ty
-      | none => False) ∧
-    ConvPairOK Γ fromC ct.ty l.ty.ty ∧
-    T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
+  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ r.cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase ∧
+  match k.complexOf? with
+  | some fk =>
+    op.isComplexOp = true ∧ isArithTy Γ.prog l.ty.ty = true ∧
+      isComplexTy ct.ty = isComplexTy l.ty.ty ∧
+      isComplexOperand fk ct.ty = true ∧ isComplexOperand fk r.ty.ty = true ∧
+      (ct.ty = .complex fk ∨ r.ty.ty = .complex fk) ∧ isRealToComplexUsual r = false ∧
+      toC = .usualArith ∧ ConvPairOK Γ toC l.ty.ty ct.ty ∧
+      (fromC = .assign ∨ fromC = .toBool) ∧ ConvPairOK Γ fromC (.complex fk) l.ty.ty
+  | none =>
+    isRealTy Γ.prog l.ty.ty ∧ isRealTy Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
+      arithKindOf Γ.target Γ.prog ct.ty = some k ∧
+      (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty ∧
+         NoPendingPromotion Γ r ∧ promotedLvalueTy? Γ l = some ct.ty
+       else r.ty.ty.erase = ct.ty.erase) ∧
+      (op.needsInteger → isIntegerTy Γ.prog l.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty) ∧
+      (ConvPairOK Γ toC l.ty.ty ct.ty ∨
+        match bitFieldOperandTy? Γ l with
+        | some bt => ConvPairOK Γ toC bt ct.ty
+        | none => False) ∧
+      ConvPairOK Γ fromC ct.ty l.ty.ty
 
 /-- `p += n`, `p -= n` (6.5.16.2p1, 6.5.6): a pointer lvalue and a promoted
 integer rvalue, with the pointee's element size. -/
@@ -1320,11 +1452,12 @@ def PtrCompoundAssignOK (l idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
-/-- `++`/`--` on an arithmetic lvalue (6.5.2.4, 6.5.3.1): computed as `+= 1`,
+/-- `++`/`--` on a real lvalue (6.5.2.4, 6.5.3.1; not a complex one, which
+GCC accepts as an extension): computed as `+= 1`,
 in the common type of the operand and `int` (for a bit-field, the operand
 may take part with its promoted type, `bitFieldOperandTy?`). -/
 def IncDecOK (l : Expr) (k : ArithKind) (ct : QualType) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isArithTy Γ.prog l.ty.ty ∧
+  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isRealTy Γ.prog l.ty.ty ∧
     (commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty ∨
       match bitFieldOperandTy? Γ l with
       | some bt => commonReal Γ.target Γ.prog bt (.int .int) = some ct.ty
@@ -1385,6 +1518,8 @@ C11 7.16.1 for the `va_` macros), with fixed operand types:
 * `clz`, `ctz`, `popcount` at width 32 or 64: an unsigned operand of that
   width, an `int` result;
 * `fabs`, `sqrt`: `double` to `double`;
+* `complex(re, im)`: `re` and `im` of the same real floating type `R`,
+  `float` or `double` (not converted); the result `R _Complex`;
 * `memcpy(d, s, n)`: pointers to `void` and a `size_t`; the result is `d`'s
   type;
 * `{add,sub,mul}_overflow(a, b, r)`: integer operands and a pointer to a
@@ -1402,6 +1537,10 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (T : QualType) (cat : ValueCat) 
   | .clz w, [x] | .ctz w, [x] | .popcount w, [x] =>
     (w = 32 ∨ w = 64) ∧ isUnsignedOfWidth Γ w x.ty.ty ∧ T.ty = .int .int
   | .fabs, [x] | .sqrt, [x] => x.ty.ty = .float .double ∧ T.ty = .float .double
+  | .complex, [re, im] =>
+    match re.ty.ty with
+    | .float fk => (fk = .float ∨ fk = .double) ∧ im.ty.ty = .float fk ∧ T.ty = .complex fk
+    | _ => False
   | .memcpy, [d, s, n] =>
     (match d.ty.ty, s.ty.ty with
      | .pointer a, .pointer b => a.ty = .void ∧ b.ty = .void
@@ -1428,7 +1567,8 @@ mutual
 /-- Whether the lvalue `x` may be less aligned than its type: it is reached
 through a member whose alignment in its composite is less than its type's
 (a member of a packed structure, GCC manual, *Common Type Attributes*), by
-member selection, subscripting or `*&`. With no fuel left, it may be. -/
+member selection, subscripting, `*&` or a part of a complex lvalue. With no
+fuel left, it may be. -/
 def underAligned (t : Target) (p : Program) : Nat → Expr → Bool
   | 0, _ => true
   | n + 1, .mk (.member x c i) _ _ _ =>
@@ -1439,6 +1579,7 @@ def underAligned (t : Target) (p : Program) : Nat → Expr → Bool
        | none => true
      | none => true) || underAligned t p n x
   | n + 1, .mk (.deref q) _ _ _ => ptrUnderAligned t p n q
+  | n + 1, .mk (.complexPart _ x) _ _ _ => underAligned t p n x
   | _ + 1, _ => false
 /-- `underAligned` for the object a pointer points to: through `&`, array
 decay, pointer conversion and pointer arithmetic. -/
@@ -1490,7 +1631,7 @@ arithmetic on a pointer, scaled by the pointee's size or by 1. -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
   | .arith o k ct toC fromC =>
-    isArithTy Γ.prog A ∧ isArithTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
+    isRealTy Γ.prog A ∧ isRealTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
       (if o.isShift then isPromotedArith Γ.target v.ty.ty ∧ isIntegerTy Γ.prog v.ty.ty ∧
          (intKindOf Γ.prog A).map (fun k => CType.int (promoteKind Γ.target k)) = some ct.ty
@@ -1722,6 +1863,8 @@ inductive ExprWT : Env → Expr → Prop
   | intConst : Common Γ T cat → IntConstOK Γ v T cat → ExprWT Γ (.mk (.intConst v) T cat loc)
   | floatConst : Common Γ T cat → FloatConstOK bits T cat →
       ExprWT Γ (.mk (.floatConst bits) T cat loc)
+  | complexConst : Common Γ T cat → ComplexConstOK re im T cat →
+      ExprWT Γ (.mk (.complexConst re im) T cat loc)
   /-- A string literal: an lvalue of its array object's type (6.4.5p6), or
   of that type with `const` elements (`__func__`, see `StringTypeOK`). -/
   | stringLit : Common Γ T cat → cat = .lvalue → sd ∈ Γ.prog.strings.toList → sd.symbol = s →
@@ -1759,6 +1902,9 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ (.mk (.member x c i) T cat loc)
   | bitField : Common Γ T cat → MemberOK Γ true x c i T cat → ExprWT Γ x →
       ExprWT Γ (.mk (.bitField x c i) T cat loc)
+  /-- GNU `__real__`/`__imag__` of a complex operand. -/
+  | complexPart : Common Γ T cat → ComplexPartOK x T cat → ExprWT Γ x →
+      ExprWT Γ (.mk (.complexPart im x) T cat loc)
   /-- Simple assignment to a modifiable lvalue (6.5.16p2). -/
   | assign : Common Γ T cat → AssignOK Γ l r T cat → ¬ ConstWithin Γ.prog l.ty →
       ExprWT Γ l → ExprWT Γ r → ExprWT Γ (.mk (.assign l r) T cat loc)
@@ -2039,13 +2185,21 @@ def namedInit : Expr → Option StaticInit
 /-- Whether an arithmetic constant expression (6.6p8) is nonzero, for the
 condition of a conditional in a pointer constant: an integer constant
 expression (`iceVal`), or a floating constant (nonzero unless it is a zero
-of either sign), possibly negated. -/
+of either sign) or complex constant (nonzero unless both parts are),
+possibly negated. -/
 def arithTruth : Expr → Option Bool
   | .mk (.floatConst b) C _ _ =>
     match C.ty with
     | .float fk => (floatFields fk).map fun (eb, fb) => b % 2 ^ (eb + fb) ≠ 0
     | _ => none
-  | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _ => arithTruth x
+  | .mk (.complexConst re im) C _ _ =>
+    match C.ty with
+    | .complex fk =>
+      (floatFields fk).map fun (eb, fb) => decide (re % 2 ^ (eb + fb) ≠ 0 ∨ im % 2 ^ (eb + fb) ≠ 0)
+    | _ => none
+  | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
+  | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
+    arithTruth x
   | c => (iceVal t p c).map (· ≠ 0)
 
 /-- The bound on the steps of `lvalAddr` and `ptrVal`: an expression whose
@@ -2054,7 +2208,8 @@ def addrFuel : Nat := 2 ^ 20
 
 mutual
 /-- The address an lvalue of an address constant designates (6.6p9):
-`symbol + offset`. -/
+`symbol + offset`. A part of a complex lvalue (`__real__`, `__imag__`) is
+at offset 0 or the size of the real type. -/
 def lvalAddr : Nat → Expr → Option (String × Int)
   | 0, _ => none
   | n + 1, .mk (.var (.global s)) _ _ _ => some (s, 0)
@@ -2067,6 +2222,10 @@ def lvalAddr : Nat → Expr → Option (String × Int)
     match ptrVal n x with
     | some (.addr s o) => some (s, o)
     | _ => none
+  | n + 1, .mk (.complexPart im x) _ _ _ =>
+    match lvalAddr n x, x.ty.ty with
+    | some (s, o), .complex fk => some (s, if im then o + (t.floatLayout fk).size else o)
+    | _, _ => none
   | _ + 1, _ => none
 /-- The value of a pointer constant (6.6p7, p9): `&` of an lvalue, a
 decayed array or function, a pointer conversion, a null pointer constant
@@ -2112,7 +2271,7 @@ end
 
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`
-constants; pointer constants (`ptrVal`): an integer value as its bytes (a
+constants; complex constants, the real part then the imaginary part (6.2.5p13); pointer constants (`ptrVal`): an integer value as its bytes (a
 null pointer as zero bytes), an address as a relocation (8 bytes); for
 `nullptr_t`, a pointer constant whose value is 0 (C23 6.3.2.4); and, in
 an integer object of pointer size, a pointer constant converted to an
@@ -2133,6 +2292,14 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   | .float .double =>
     match e.node with
     | .floatConst b => some (bytesAt pos (leBytes 8 b) [])
+    | _ => none
+  | .complex .float =>
+    match e.node with
+    | .complexConst re im => some (bytesAt (pos + 4) (leBytes 4 im) (bytesAt pos (leBytes 4 re) []))
+    | _ => none
+  | .complex .double =>
+    match e.node with
+    | .complexConst re im => some (bytesAt (pos + 8) (leBytes 8 im) (bytesAt pos (leBytes 8 re) []))
     | _ => none
   | .pointer _ => ptr e
   | .nullptr =>

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The frontend's own <tgmath.h> (CFrontend/Preprocess/Headers.lean),
 # against C11 7.25p3: for every type-generic macro and every combination of
-# float, double, long double and int arguments for its generic parameters,
+# float, double, long double and int arguments for its generic parameters
+# (and, for the macros with complex counterparts and those of 7.25p6, of
+# complex arguments too, below),
 # the call selects the function with suffix l if any of those arguments is
 # long double, otherwise the one without suffix if any is double or an
 # integer, and otherwise the one with suffix f. Each macro is also called
@@ -116,6 +118,100 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   fi
   echo "ok [$std] $(grep -c 'check(' "$WORK/t.c") type-generic calls select the C11 7.25p3 function"
 done
+
+# The complex half (C11 7.25p4, p6): with a complex argument for a generic
+# parameter, the macros of 7.25p4 select the complex function (fabs: cabs),
+# of the type that the real types and complex types of all those arguments
+# determine (7.25p3); those of 7.25p6 always select the complex function.
+# The complex functions record F, D or L.
+CMACROS="acos:cacos:u asin:casin:u atan:catan:u acosh:cacosh:u asinh:casinh:u
+atanh:catanh:u cos:ccos:u sin:csin:u tan:ctan:u cosh:ccosh:u sinh:csinh:u
+tanh:ctanh:u exp:cexp:u log:clog:u pow:cpow:b sqrt:csqrt:u fabs:cabs:r
+carg:carg:r cimag:cimag:r conj:conj:u cproj:cproj:u creal:creal:r"
+{
+  printf '#include <tgmath.h>\n'
+  printf 'static char tag;\nstatic int failures;\nstatic volatile long double _Complex sink;\n'
+  printf 'static float af = 1; static double ad = 1; static long double al = 1; static int ai = 1;\n'
+  printf 'static float _Complex cf = 1; static double _Complex cd = 1; static long double _Complex cl = 1;\n'
+  printf 'static void check(char want, const char *what) {\n'
+  printf '  if (tag != want) { failures++; __builtin_printf("FAIL %%s called the %%c variant, not %%c\\n", what, tag ? tag : 0x3f, want); }\n'
+  printf '  tag = 0;\n}\n'
+  for entry in $CMACROS; do
+    m=${entry%%:*}; rest=${entry#*:}; c=${rest%%:*}; k=${rest#*:}
+    for v in F D L; do
+      case $v in F) T=float; s=f;; D) T=double; s=;; L) T="long double"; s=l;; esac
+      case $k in
+        u) sig="$T _Complex (${c}$s)($T _Complex a)";;
+        b) sig="$T _Complex (${c}$s)($T _Complex a, $T _Complex b)";;
+        r) sig="$T (${c}$s)($T _Complex a)";;
+      esac
+      printf '%s { tag = '"'"'%s'"'"'; return 0; }\n' "$sig" "$v"
+    done
+    # The real functions of 7.25p4, for the real arguments.
+    if [ "$m" != "$c" ]; then
+      for v in f d l; do
+        case $v in f) T=float; s=f;; d) T=double; s=;; l) T="long double"; s=l;; esac
+        case $k in b) sig="$T (${m}$s)($T a, $T b)";; *) sig="$T (${m}$s)($T a)";; esac
+        printf '%s { tag = '"'"'%s'"'"'; return 0; }\n' "$sig" "$v"
+      done
+    fi
+  done
+  printf 'int main(void) {\n'
+  carg_() { case $1 in f) echo af;; d) echo ad;; l) echo al;; i) echo ai;; F) echo cf;; D) echo cd;; L) echo cl;; esac; }
+  for entry in $CMACROS; do
+    m=${entry%%:*}; rest=${entry#*:}; c=${rest%%:*}; k=${rest#*:}
+    if [ $k = b ]; then
+      combos=$(for a in f d l i F D L; do for b in f d l i F D L; do echo "$a$b"; done; done)
+    else combos="f d l i F D L"; fi
+    for co in $combos; do
+      args=""; prec=f; cpx=0
+      for ((j = 0; j < ${#co}; j++)); do
+        t=${co:j:1}; args="$args${args:+, }$(carg_ "$t")"
+        case $t in F|D|L) cpx=1;; esac
+        case $t in l|L) prec=l;; d|i|D) [ $prec = l ] || prec=d;; esac
+      done
+      [ "$m" = "$c" ] && cpx=1
+      want=$prec
+      [ $cpx = 1 ] && want=$(echo $prec | tr fdl FDL)
+      printf '  sink = %s(%s); check('"'"'%s'"'"', "%s(%s)");\n' "$m" "$args" "$want" "$m" "$co"
+    done
+  done
+  printf '  return failures != 0;\n}\n'
+} > "$WORK/c.c"
+for std in c11 gnu17; do
+  if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/c.c" > "$WORK/c.i" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] preprocessing the complex <tgmath.h> test:"; head -5 "$WORK/err.txt"; fail=1; continue
+  fi
+  if ! env -u CPATH -u C_INCLUDE_PATH "$CC" -std=$std -isystem "$dir" -O0 -fno-builtin -w \
+      "$WORK/c.c" -o "$WORK/c" 2> "$WORK/err.txt"; then
+    echo "FAIL [$std] compiling the complex <tgmath.h> test:"; head -20 "$WORK/err.txt"; fail=1; continue
+  fi
+  if ! "$WORK/c" > "$WORK/out.txt"; then
+    echo "FAIL [$std] wrong complex functions selected:"; head -20 "$WORK/out.txt"; fail=1; continue
+  fi
+  echo "ok [$std] $(grep -c 'check(' "$WORK/c.c") type-generic calls with complex arguments select the C11 7.25p3 function"
+done
+# And the frontend elaborates such calls (without long double values).
+{
+  printf '#include <tgmath.h>\n'
+  printf 'float af; double ad; int ai; float _Complex cf; double _Complex cd;\n'
+  printf 'void f(void) {\n'
+  for entry in $CMACROS; do
+    m=${entry%%:*}; rest=${entry#*:}; k=${rest#*:}
+    for t in af ad ai cf cd; do
+      if [ $k = b ]; then printf '  (void)%s(%s, cf);\n  (void)%s(cd, %s);\n' "$m" $t "$m" $t
+      else printf '  (void)%s(%s);\n' "$m" $t; fi
+    done
+  done
+  printf '}\n'
+} > "$WORK/ce.c"
+if ! "$BIN" --cc="$CC" "$WORK/ce.c" > /dev/null 2> "$WORK/err.txt" || [ -s "$WORK/err.txt" ]; then
+  echo "FAIL the frontend does not elaborate type-generic calls with complex arguments:"
+  head -5 "$WORK/err.txt"; fail=1
+else
+  echo "ok $(grep -c '(void)' "$WORK/ce.c") type-generic calls with complex arguments elaborate"
+fi
 
 # No long double value in the expansion of a call without long double
 # arguments (the frontend rejects long double values, PLAN.md, Accepted

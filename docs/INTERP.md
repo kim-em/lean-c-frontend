@@ -125,6 +125,10 @@ elaborator rejects (`long double` values, `asm goto`) never reach the interprete
   (increasing, aligned to at least 16, with a gap of at least 16 bytes
   between allocations, so one-past-the-end of one is never the start of
   another).
+- **Values.** A complex value is the bit patterns of its two parts, and is
+  stored as them, real part first, each in its real type's format (a NaN
+  part's bytes marked as for a floating NaN). `__real__` and `__imag__` of
+  a complex lvalue designate the part objects at offset 0 and `sizeof (R)`.
 - **Bytes.** Each byte of an allocation is indeterminate, a literal value,
   byte *i* of the representation of a pointer (a *pointer fragment*,
   which keeps the pointer's provenance), a byte of which only some bits are
@@ -272,6 +276,16 @@ pointer types, the rest share a tag that agrees with every pointer tag.
   Any other scalar access (read, or store into a declared object) is
   `ub effective-type` unless every byte's tag is none, any, or that of the
   lvalue's type.
+
+A complex object has the representation of an array of two elements of
+its corresponding real type (6.2.5p13), but not its type: its bytes carry
+the complex type's tag. A part may be accessed through the real type
+(`__real__`, `__imag__`, or a `double *` into a `double _Complex`), but a
+complex lvalue may not access objects of the real type (`*(double _Complex
+*)a` for `double a[2]` is `effective-type`). In allocated storage, a
+complex store, or a store to a part through `__real__` or `__imag__`,
+tags the bytes of the complex object as complex, and a store through a
+real lvalue to a part of a complex object keeps them complex.
 
 Accesses through structure or union lvalues are not checked, and `long`
 and `long long` are distinct (as ISO C says).
@@ -495,9 +509,14 @@ small stand-in with the same role: binary32 and binary64 addition,
 subtraction, multiplication, division and square root, comparisons, and
 conversions between the formats and to and from integers, all correctly
 rounded to nearest, ties to even, with signed zeros, infinities and
-subnormals, computed exactly on rationals. Every operation that produces
-a NaN produces the default quiet NaN of x86 SSE (sign set, quiet bit set,
-zero payload). NaN payloads are unspecified, so any payload is a
+subnormals, computed exactly on rationals. An operation with a NaN
+operand returns it, quietened, with its sign and payload (the first one
+of two), and a conversion between `float` and `double` keeps a NaN's sign
+and leading payload bits, as the hardware of both targets does; an invalid
+operation (`∞ - ∞`, `0 × ∞`, `0/0`, `√-1`) produces the target's default
+quiet NaN (zero payload, the sign set on x86-64 and clear on AArch64). The
+signs matter beyond NaNs: complex division's recovery reads them with
+`copysign`. NaN payloads are unspecified, so any payload is a
 permitted observation; the interpreter explores this where the payload is
 printed: `printf` of a NaN is a choice between `nan` and `-nan`. The bytes
 of a NaN stored in memory are marked as such: they can be copied, and read
@@ -506,6 +525,69 @@ integer, a character, or a part of another floating value) is
 `unsupported nan-payload`, since the interpreter does not enumerate the
 payloads. (Static initialisers are laid out from their constant bit
 patterns.)
+
+### Complex multiplication and division
+
+A complex value is its two parts, each a binary32 (`float _Complex`) or
+binary64 (`double _Complex`) value computed with the operations above.
+Addition, subtraction, negation and the mixed real/complex operations are
+part by part (`docs/AST.md`, *Complex arithmetic*). The product and the
+quotient of two complex values, and a real value divided by a complex one
+(as `x + 0i`), compute what GCC's generated code computes at `-O0`
+without `-ffast-math`, `-fcx-limited-range` or `-fcx-fortran-rules`
+(GCC 13 and 15 on x86-64, GCC 15 on AArch64; established by black-box
+tests over millions of random and special operands, with no difference
+apart from NaN payloads). This is the profile entry for complex `*` and
+`/` that issue #11 asks for. Below, `fl` is the part format, and every
+operation rounds in `fl` unless said otherwise; `fma(x, y, z)` is `x*y + z`
+rounded once.
+
+**Multiplication** `(a + bi)(c + di)`, both formats, both targets: `x =
+ac - bd`, `y = ad + bc` (each product rounded, no fused multiply-add). If
+`x` and `y` are both NaN, C11 G.5.1 Example 1 recovers infinities: if `a`
+or `b` is infinite, they become `copysign(isinf ? 1 : 0, ·)` and a NaN `c`
+or `d` becomes `copysign(0, ·)`; likewise with the roles swapped; if
+neither applied but one of the four products `ac`, `bd`, `ad`, `bc`
+overflowed to an infinity, every NaN among `a`, `b`, `c`, `d` becomes
+`copysign(0, ·)`; and if any of these applied, `x = ∞·(ac - bd)`, `y =
+∞·(ad + bc)` on the new values.
+
+**`float _Complex` division**, both targets: `a`, `b`, `c`, `d` convert
+to binary64; `x = (ac + bd)/(c² + d²)`, `y = (bc - ad)/(c² + d²)` in
+binary64, and each part rounds to binary32; then the recovery below, in
+binary32 on the original parts (so `(FLT_MAX + FLT_MAX i)/(∞ + ∞i)` has
+the real part `0·(FLT_MAX + FLT_MAX)`, a NaN, where binary64 would give
+`0`).
+
+**`double _Complex` division** (binary64): with `BIG = DBL_MAX/2`, `S =
+2^52`, `T = 2^-52`, `AB = max(|a|, |b|)`, `CD = max(|c|, |d|)`: if `CD ≥
+BIG`, all four are halved; else if `CD < T`, or `AB < BIG/S` and `CD <
+BIG/S`, all four are multiplied by `S` (a NaN among them keeps its sign).
+Then, if `|c| < |d|`: `r = c/d`,
+`den = c·r + d`, and if `|r| ≥ DBL_MIN`, `x = (a·r + b)/den`, `y = (b·r -
+a)/den`, else `x = (c·(a/d) + b)/den`, `y = (c·(b/d) - a)/den`.
+Otherwise: `r = d/c`, `den = d·r + c`, and if `|r| ≥ DBL_MIN`, `x = (b·r
++ a)/den`, `y = (b - a·r)/den`, else `x = (a + d·(b/c))/den`, `y = (b -
+d·(a/c))/den`. On x86-64 each `p·q + s` is a product then a sum; on
+AArch64 GCC contracts each into a fused multiply-add: `den = fma(c, r,
+d)`, `x = fma(a, r, b)/den`, `y = fma(b, r, -a)/den`, `x = fma(c, a/d,
+b)/den`, `y = fma(c, b/d, -a)/den`, and in the other branch `den = fma(d,
+r, c)`, `x = fma(b, r, a)/den`, `y = fma(-a, r, b)/den`, `x = fma(d, b/c,
+a)/den`, `y = fma(-d, a/c, b)/den`. Then the recovery, on the scaled
+values.
+
+**Division recovery** (C11 G.5.1 Example 2), when `x` and `y` are both
+NaN: if `c = d = 0` and `a` or `b` is not NaN, `x = copysign(∞, c)·a`, `y
+= copysign(∞, c)·b`; else if `a` or `b` is infinite and `c` and `d` are
+finite, `a` and `b` become `copysign(isinf ? 1 : 0, ·)` and `x =
+∞·(ac + bd)`, `y = ∞·(bc - ad)`; else if `c` or `d` is infinite and `a`
+and `b` are finite, `c` and `d` become `copysign(isinf ? 1 : 0, ·)` and
+`x = 0·(ac + bd)`, `y = 0·(bc - ad)`.
+
+GCC 11 (and so the host compiler of some test machines) computes `double
+_Complex` division without the scaling and the `|r| < DBL_MIN`
+alternative, and `float _Complex` division in binary32 the same way; the
+differential tests that depend on the difference require GCC 12 or later.
 
 ## Resource limits
 

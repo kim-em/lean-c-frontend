@@ -97,6 +97,34 @@
   `tests/cpp/agree.sh` compares the two preprocessors
   (`docs/PREPROCESSING.md`, *The agreement test*).
 
+- Milestone 14 (in part): complex arithmetic. `float _Complex` and
+  `double _Complex` (and `long double _Complex` declarations), GNU
+  imaginary constants, `__real__`, `__imag__` and `__builtin_complex`,
+  conversions, the mixed real/complex operations, GCC's multiplication and
+  division (infinities and NaNs as GCC 13 and 15 compute them at `-O0`, on
+  x86-64 and, with fused multiply-adds for `double _Complex` division,
+  AArch64), equality, constant folding and static initialisers, in the
+  AST, `WellTyped`, the checker and its proof, the interpreter, `--emit=c`
+  and JSON; `<complex.h>` elaborates (with C11's `CMPLX`), and the own
+  `<tgmath.h>` has its complex half. `__STDC_NO_COMPLEX__` is no longer
+  defined. Still to come: calls and returns of complex values through the
+  core (see *Waiting on*), and these parts of milestone 14, each rejected
+  with `unsupported.complex` or `unsupported.complex-constant` for now:
+  - atomic complex objects (`_Atomic double _Complex`): their layout,
+    lock-free and `libatomic` accesses, and read-modify-write compound
+    assignment, in the elaborator, `WellTyped`, the interpreter and
+    `--emit=c`;
+  - a complex compound assignment to an atomic real object
+    (`_Atomic double x; x += 2.0i;`, an atomic read-modify-write that
+    stores the real part): `WellTyped`'s read-modify-write rule has no
+    complex kinds yet;
+  - a static product or quotient one of whose parts adds infinities of
+    opposite signs while the other part is not a NaN (`(-∞ + 3i)(∞ + i)`):
+    GCC's result is sometimes the first infinity rather than a NaN, and
+    black-box tests have not established when (`docs/AST.md`, *Static and
+    thread storage*). Every other static complex product and quotient,
+    with infinite or NaN parts or by zero, folds as GCC folds it.
+
 - Milestone 10: variably modified types. Variable length arrays,
   pointers to them, VLA typedefs and parameters (`[*]` in prototypes),
   runtime `sizeof`, and freeing on every exit from their scope, through
@@ -167,7 +195,32 @@
   and `tests/asm/x86_64-linux/*.c` through the core and compare with GCC.
   (request: kim-em/lean-verified-c-compiler#23).
 
+- `kim-em/lean-verified-c-compiler`: its complex slice (the SysV and
+  AAPCS64 conventions for complex arguments and return values), needed to
+  test milestone 14's calls and returns through the core. The frontend's
+  side (AST, layout, interpreter) is on `main` first, as issue #11 agreed.
+  The profile entry for complex `*` and `/` (issue #11) is written in
+  `docs/INTERP.md`, *Complex multiplication and division*; it still has to
+  be added to that repository's `docs/PROFILE.md`.
+
 ## Notes for consumers
+
+- Milestone 14 (complex arithmetic): a new type constructor `CType.complex
+  k` (layout `Target.complexLayout`: two parts, aligned as the part), the
+  arithmetic and comparison kinds `complexFloat` and `complexDouble`, the
+  nodes `complexConst re im` and `complexPart imag e`, and the builtin
+  `complex`. A real operand of a complex `+ - * /` keeps its real type
+  (the mixed operations of Annex G), and a complex compound assignment's
+  result has the complex type whatever its `computeType`; `WellTyped`
+  requires an operand of complex arithmetic not to be an implicit
+  (`usualArith`) conversion from a real type, and a complex compound
+  assignment's `toC` and `fromC` to be `usualArith` and `assign` (or
+  `toBool`). A complex object's static data is two `float32` or `float64` items. See
+  `docs/AST.md` (*Complex types*, *Complex arithmetic*) and
+  `docs/INTERP.md` (*Complex multiplication and division*); the JSON
+  encoding (still version 1) has the type kind `complex`, the kinds
+  `complexFloat` and `complexDouble`, the builtin `complex` and the nodes
+  `complexConst` and `complexPart`.
 
 - Milestone 10 (variably modified types): new `ArrayLen`s `variable bound`
   (the length is held by a hidden `size_t` local) and `unspecified` (`[*]`,

@@ -169,6 +169,8 @@ structure FloatLit where
   mantissa : Nat
   exponent : Int
   suffix : FloatSuffix
+  /-- A GNU imaginary constant: the suffix also has `i`, `j`, `I` or `J`. -/
+  imaginary : Bool := false
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- The encoding prefix of a character constant or string literal. -/

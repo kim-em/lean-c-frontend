@@ -80,7 +80,8 @@ def intLit (i : IntLit) : String :=
   digits ++ suf
 
 def floatLit (f : FloatLit) : String :=
-  let suf := match f.suffix with | .none => "" | .f => "f" | .l => "l"
+  let suf := (match f.suffix with | .none => "" | .f => "f" | .l => "l") ++
+    (if f.imaginary then "i" else "")
   if f.hex then s!"0x{hexDigits f.mantissa}p{f.exponent}{suf}"
   else s!"{f.mantissa}e{f.exponent}{suf}"
 

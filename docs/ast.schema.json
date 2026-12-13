@@ -420,6 +420,30 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "complex"
+            },
+            "k": {
+              "$ref": "#/$defs/floatKind"
+            },
+            "quals": {
+              "$ref": "#/$defs/quals"
+            },
+            "written": {
+              "$ref": "#/$defs/optString"
+            }
+          },
+          "required": [
+            "kind",
+            "k",
+            "quals",
+            "written"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "pointer"
             },
             "pointee": {
@@ -852,6 +876,30 @@
             "kind"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "complexFloat"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "complexDouble"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -907,6 +955,30 @@
           "properties": {
             "kind": {
               "const": "double"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "complexFloat"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "complexDouble"
             }
           },
           "required": [
@@ -1173,6 +1245,18 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "complex"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "overflow"
             },
             "op": {
@@ -1276,6 +1360,72 @@
             "cat",
             "loc",
             "bits"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "complexConst"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "re": {
+              "type": "string",
+              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16})$"
+            },
+            "im": {
+              "type": "string",
+              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16})$"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "re",
+            "im"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "complexPart"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "imag": {
+              "type": "boolean"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "imag",
+            "e"
           ],
           "additionalProperties": false
         },

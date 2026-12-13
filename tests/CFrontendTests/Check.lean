@@ -683,6 +683,93 @@ def realCodeTests : List TestCase :=
                  (ptr (ty (.function (.mk intT [] false false))))))]))]),
    dupSymbol]
 
+/-! ## Complex arithmetic -/
+
+def dT := ty (.float .double)
+def dzT := ty (.complex .double)
+def fzT := ty (.complex .float)
+def one : Nat := 0x3FF0000000000000
+def two : Nat := 0x4000000000000000
+
+/-- `double _Complex f(double _Complex z, double x) { body }`, with locals. -/
+def cplxFn (body : Array Stmt) (locals : Array LocalVar := #[]) : Program :=
+  prog #[fn "f" (.mk dzT [dzT, dT] false true) #[param "z" dzT, param "x" dT] locals
+    (some (.block (locals.map (·.name)) body))]
+def zR := rd (local_ "z" dzT)
+def xR := rd (local_ "x" dT)
+def retZ := Stmt.ret (some zR)
+def cplxExpr (x : Expr) : Program := cplxFn #[.expr x, retZ]
+
+def complexTests : List TestCase :=
+  [pass "double _Complex g = 1.0 + 2.0i;"
+     (withGlobals #[gvar "g" dzT (some (gi (.scalar (e (.complexConst one two) dzT)) #[.float64 one, .float64 two]))]),
+   reject "double _Complex g = 1.0 + 2.0i; with the parts swapped"
+     (withGlobals #[gvar "g" dzT (some (gi (.scalar (e (.complexConst one two) dzT)) #[.float64 two, .float64 one]))]),
+   pass "float _Complex g = 1.0fi;"
+     (withGlobals #[gvar "g" fzT (some (gi (.scalar (e (.complexConst 0 0x3F800000) fzT)) #[.zeros 4, .float32 0x3F800000]))]),
+   reject "a float _Complex constant with a part too wide"
+     (withGlobals #[gvar "g" fzT (some (gi (.scalar (e (.complexConst 0 (2 ^ 32)) fzT)) #[.zeros 8]))]),
+   pass "return z * x;" (cplxFn #[.ret (some (e (.arith .mul .complexDouble zR xR) dzT))]),
+   pass "return x / z;" (cplxFn #[.ret (some (e (.arith .div .complexDouble xR zR) dzT))]),
+   reject "complex arithmetic with no complex operand"
+     (cplxFn #[.ret (some (e (.arith .mul .complexDouble xR xR) dzT))]),
+   reject "complex arithmetic tagged at the wrong kind"
+     (cplxFn #[.ret (some (e (.arith .add .complexFloat zR zR) dzT))]),
+   reject "complex remainder" (cplxFn #[.ret (some (e (.arith .rem .complexDouble zR zR) dzT))]),
+   reject "complex arithmetic at a real kind" (cplxFn #[.ret (some (e (.arith .add .double zR zR) dzT))]),
+   pass "return -z;" (cplxFn #[.ret (some (e (.unary .neg .complexDouble zR) dzT))]),
+   reject "return ~z;" (cplxFn #[.ret (some (e (.unary .bitNot .complexDouble zR) dzT))]),
+   pass "z == x" (cplxExpr (e (.cmp .eq .complexDouble zR (e (.conv .usualArith xR) dzT)) intT)),
+   reject "z < x" (cplxExpr (e (.cmp .lt .complexDouble zR (e (.conv .usualArith xR) dzT)) intT)),
+   reject "a complex conversion to a real type under the usual arithmetic conversions"
+     (cplxExpr (e (.conv .usualArith zR) dT)),
+   reject "a double _Complex to float _Complex conversion under the usual arithmetic conversions"
+     (cplxExpr (e (.conv .usualArith zR) fzT)),
+   pass "(float _Complex)z" (cplxExpr (e (.conv .cast zR) fzT)),
+   pass "x = z" (cplxExpr (e (.assign (local_ "x" dT) (e (.conv .assign zR) dT)) dT)),
+   pass "(_Bool)z" (cplxExpr (e (.conv .toBool zR) (ty (.int .bool)))),
+   pass "if (z)" (cplxFn #[.ite zR .null .null, retZ]),
+   pass "__real__ z = 1.0"
+     (cplxExpr (e (.assign (lv (.complexPart false (local_ "z" dzT)) dT) (e (.floatConst one) dT)) dT)),
+   reject "__imag__ of a real operand" (cplxExpr (e (.complexPart true xR) dT)),
+   reject "__imag__ z as an rvalue of an lvalue operand"
+     (cplxExpr (e (.complexPart true (local_ "z" dzT)) dT)),
+   reject "__imag__ z without z's qualifiers"
+     (cplxFn #[.expr (e (.conv .lvalue (lv (.complexPart true (local_ "c" (.mk (.complex .double) { const := true } none))) dT)) dT), retZ]
+       #[var "c" (.mk (.complex .double) { const := true } none)]),
+   pass "x *= z"
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dT .usualArith .assign) dT)),
+   pass "z += x"
+     (cplxExpr (e (.compoundAssign .add .complexDouble (local_ "z" dzT) xR dzT .usualArith .assign) dzT)),
+   reject "x *= x at a complex kind"
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) xR dT .usualArith .assign) dT)),
+   reject "x *= z computed in the complex type"
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dzT .usualArith .assign) dT)),
+   reject "z++" (cplxExpr (e (.incDec false true (local_ "z" dzT) .complexDouble dzT) dzT)),
+   reject "x * z with x converted implicitly to double _Complex"
+     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .usualArith xR) dzT) zR) dzT))]),
+   pass "(double _Complex)x * z"
+     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .cast xR) dzT) zR) dzT))]),
+   reject "z *= x with x converted implicitly to double _Complex"
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "z" dzT) (e (.conv .usualArith xR) dzT)
+       dzT .usualArith .assign) dzT)),
+   pass "x += w (w float _Complex), computed in double _Complex"
+     (cplxFn #[.expr (e (.compoundAssign .add .complexDouble (local_ "x" dT)
+       (e (.conv .usualArith (rd (local_ "w" fzT))) dzT) dT .usualArith .assign) dT), retZ]
+       #[var "w" fzT]),
+   reject "x += w computed in float _Complex, x narrowed by a cast"
+     (cplxFn #[.expr (e (.compoundAssign .add .complexFloat (local_ "x" dT) (rd (local_ "w" fzT))
+       (ty (.float .float)) .cast .assign) dT), retZ] #[var "w" fzT]),
+   reject "x += w computed in float _Complex, x narrowed by the usual conversions"
+     (cplxFn #[.expr (e (.compoundAssign .add .complexFloat (local_ "x" dT) (rd (local_ "w" fzT))
+       (ty (.float .float)) .usualArith .assign) dT), retZ] #[var "w" fzT]),
+   reject "x *= z converted back by a cast"
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dT .usualArith .cast) dT)),
+   pass "__builtin_complex(x, x)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, xR]) dzT))]),
+   reject "__builtin_complex(x, 1)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, ic 1]) dzT))]),
+   reject "a long double _Complex value"
+     (cplxFn #[.expr (e (.conv .cast zR) (ty (.complex .longDouble))), retZ])]
+
 def suites : List (String × List TestCase) :=
   [("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
@@ -692,6 +779,6 @@ def suites : List (String × List TestCase) :=
    ("checker: nullptr comparisons", nullptrCmpTests), ("checker: pointer subtraction", ptrDiffTests),
    ("checker: typedefs", typedefTests),
    ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
-   ("checker: nested composites", compositeScaleTests)]
+   ("checker: nested composites", compositeScaleTests), ("checker: complex arithmetic", complexTests)]
 
 end CFrontendTests.CheckTests
