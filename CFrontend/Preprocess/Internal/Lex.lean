@@ -428,7 +428,12 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
           if isPfx then some d else none
         | none => if ch == 34 || ch == 39 then some i else none
       match idEnd, qStart with
-      | some d, none => go d l false { acc with toks := toks.push (mk .ident d) }
+      | some d, none =>
+        let t := mk .ident d
+        -- An identifier with a universal character name (`\` is not
+        -- otherwise part of one).
+        let t := if (rawSkip bs i fun b => b == 92) < d then { t with ucn := true } else t
+        go d l false { acc with toks := toks.push t }
       | _, some qi =>
         -- Character constants and string literals (possibly after a prefix).
         let q := rawAt bs qi

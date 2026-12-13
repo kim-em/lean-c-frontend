@@ -329,6 +329,11 @@ def phases : List TestCase := [
   pp "comments" "a/**/b // c\nd /* multi\nline */ e" "a b d e",
   pp "a line comment continued by a splice" "a // c \\\nd\ne" "a e",
   pp "pp-numbers" "1.2e+3 0x1p-2 1..2 .5x 1_a" "1.2e+3 0x1p-2 1..2 .5x 1_a",
+  -- C11 6.4.3: `\u00E9`, `\U000000E9` and `é` are the same identifier; the
+  -- spelling is kept for `#` and the output, as GCC does.
+  pp "universal character names in macro names"
+    "#define \\u00E9 1\n#ifdef é\nyes\n#endif\n#if defined(\\U000000e9)\nyes2\n#endif\n#define s(x) #x\ns(\\u00E9) \\u00E9 é \\U000000E9\n#define f(\\u00E9) [é]\nf(2)\n#undef é\n\\u00E9"
+    "yes yes2 \"\\u00E9\" 1 1 1 [2] \\u00E9",
   pp "digraphs" "x %: %:%: <: :> <% %>\n%:define D 1\nD" "x %: %:%: <: :> <% %> 1",
   pp "C23 digit separators in #if" "#if 1'000 == 1000\nyes\n#endif" "yes" c23,
   pp "header names only after #include" "#define x <a.h>\nx" "< a . h >",

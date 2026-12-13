@@ -60,12 +60,48 @@ structure Tok where
   pcol : Nat := 0
   /-- The expansion record that produced the token (0: none). -/
   exp : Nat := 0
+  /-- An identifier spelled with a universal character name (`\u00E9`):
+  its name (`Tok.name`) is not its spelling. -/
+  ucn : Bool := false
   deriving Inhabited, Repr
+
+/-- The identifier that a spelling with universal character names denotes
+(C11 6.4.3, 6.4.2.1): each `\uXXXX` and `\UXXXXXXXX` replaced by the
+character it names, so that `\u00E9`, `\U000000E9` and `é` are the same
+identifier. -/
+def ucnName (s : String) : String := Id.run do
+  let cs := s.toList.toArray
+  let hex (c : Char) : Option Nat :=
+    if c.isDigit then some (c.toNat - 48)
+    else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 87)
+    else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 55)
+    else none
+  let mut o := ""
+  let mut i := 0
+  for _ in [0:cs.size + 1] do
+    if i ≥ cs.size then break
+    let c := cs[i]!
+    let k := if c == '\\' && i + 1 < cs.size then
+        (if cs[i+1]! == 'u' then 4 else if cs[i+1]! == 'U' then 8 else 0) else 0
+    if k > 0 && i + 2 + k ≤ cs.size then
+      let v := (cs.extract (i + 2) (i + 2 + k)).foldl (fun (acc : Option Nat) d =>
+        acc.bind fun a => (hex d).map (a * 16 + ·)) (some 0)
+      if let some v := v then
+        o := o.push (Char.ofNat v)
+        i := i + 2 + k
+        continue
+    o := o.push c
+    i := i + 1
+  return o
 
 namespace Tok
 
+/-- The identifier a token denotes, for macro names and parameters: its
+spelling, with universal character names replaced (`ucnName`). -/
+@[inline] def name (t : Tok) : String := if t.ucn then ucnName t.text else t.text
+
 @[inline] def isPunct (t : Tok) (s : String) : Bool := t.kind == .punct && t.text == s
-@[inline] def isIdent (t : Tok) (s : String) : Bool := t.kind == .ident && t.text == s
+@[inline] def isIdent (t : Tok) (s : String) : Bool := t.kind == .ident && t.name == s
 /-- `#` or its digraph `%:`. -/
 @[inline] def isHash (t : Tok) : Bool := t.kind == .punct && (t.text == "#" || t.text == "%:")
 /-- `##` or its digraph `%:%:`. -/

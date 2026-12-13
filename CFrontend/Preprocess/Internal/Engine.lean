@@ -239,7 +239,7 @@ def unescapeFileName (s : String) : String := Id.run do
   return bytesToString o
 
 def mkTok (kind : TK) (text : String) (at_ : Tok) : Tok :=
-  { at_ with kind, text, painted := false }
+  { at_ with kind, text, painted := false, ucn := false }
 
 /-- The C string literal for a text. -/
 def quote (s : String) : String := Id.run do
@@ -372,8 +372,8 @@ def rawStep (st : St) : RawStep × St :=
     let t := withPending st.pending top.toks[top.pos]!
     -- An identifier naming a macro whose context is on the stack is
     -- painted (C11 6.10.3.4p2).
-    let paint := t.kind == .ident && !t.painted && st.macros.contains t.text &&
-      disabled st t.text
+    let paint := t.kind == .ident && !t.painted && st.macros.contains t.name &&
+      disabled st t.name
     let t := if paint then { t with painted := true } else t
     (.tok t, { st with ctxs := st.ctxs.modify (n - 1) (fun c => { c with pos := c.pos + 1 }),
                        pending := false })
@@ -480,9 +480,9 @@ partial def nextExpanded : PPM (Option Tok) := do
     let some t ← nextRaw | return none
     if t.kind != .ident || t.painted then return some t
     let st ← get
-    let some m := st.macros.get? t.text |
+    let some m := st.macros.get? t.name |
       if st.inIf && t.text == "defined" then return some (← evalDefined t)
-      if st.poisoned.contains t.text then
+      if st.poisoned.contains t.name then
         err "cpp.poisoned" s!"attempt to use poisoned \"{t.text}\"" (some t)
       return some t
     if m.builtin != .none then
@@ -613,7 +613,7 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM (Array Tok) := do
   let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, sfile := l.sfile }
   if ts.size == 1 && ts[0]!.text == text && ds.isEmpty && !unterminated &&
       ts[0]!.kind != .other then
-    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_ }]
+    return #[{ l with kind := ts[0]!.kind, text, painted := false, exp := rec_, ucn := ts[0]!.ucn }]
   err "cpp.invalid-paste"
     s!"pasting \"{l.text}\" and \"{r.text}\" does not give a valid preprocessing token"
     (some { l with exp := rec_ })
@@ -798,7 +798,7 @@ partial def evalDefined (t : Tok) : PPM Tok := do
         err "cpp.defined" "missing ')' after \"defined\"" (some c)
         pushBack c
     | none => err "cpp.defined" "missing ')' after \"defined\"" (some nameTok)
-  let d ← definedForIf nameTok.text
+  let d ← definedForIf nameTok.name
   return mkTok .number (if d then "1" else "0") t
 
 /-- Whether a name is defined, for `defined` and `#ifdef`. -/
@@ -1012,9 +1012,9 @@ partial def pragma (ts : Array Tok) (at_ : Tok) : PPM Unit := do
         if x.kind != .ident then
           err "cpp.pragma" "invalid #pragma GCC poison directive" (some x)
           break
-        if (← get).macros.contains x.text then
+        if (← get).macros.contains x.name then
           warn "cpp.poisoned" s!"poisoning existing macro \"{x.text}\"" (some x)
-        modify fun st => { st with poisoned := st.poisoned.insert x.text }
+        modify fun st => { st with poisoned := st.poisoned.insert x.name }
       return
     if w1 == "warning" || w1 == "error" then
       let msg := match ts[2]? with
@@ -1126,7 +1126,7 @@ partial def directive (ts : Array Tok) (skipping : Bool) : PPM Unit := do
   let depth := (st.files.back?.map (·.conds.size)).getD 0
   if depth == 0 && !skipping then
     let isGuard := d.isIdent "ifndef" && (ts[2]?.map (·.kind == .ident)).getD false
-    let g := if isGuard then ts[2]!.text else ""
+    let g := if isGuard then ts[2]!.name else ""
     modifyFile fun f =>
       let mi := match f.mi with
         | .start => if isGuard then .inGuard g else .invalid
@@ -1233,7 +1233,7 @@ partial def ifdefCond (rest : Array Tok) (d : Tok) : PPM Bool := do
     return false
   if rest.size > 1 then
     warn "cpp.extra-tokens" s!"extra tokens at end of #{d.text} directive" (some rest[1]!)
-  let v ← definedForIf n.text
+  let v ← definedForIf n.name
   return if d.text == "ifndef" || d.text == "elifndef" then !v else v
 
 /-- Evaluate a `#if` or `#elif` condition. -/
@@ -1302,9 +1302,9 @@ partial def undefDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
   if n.text == "defined" then
     err "cpp.bad-macro-name" "\"defined\" cannot be used as a macro name" (some n); return
   if rest.size > 1 then warn "cpp.extra-tokens" "extra tokens at end of #undef directive" (some rest[1]!)
-  if let some m := (← get).macros.get? n.text then
+  if let some m := (← get).macros.get? n.name then
     if m.builtin != .none then warn "cpp.undef-builtin" s!"undefining \"{n.text}\"" (some n)
-  modify fun st => { st with macros := st.macros.erase n.text }
+  modify fun st => { st with macros := st.macros.erase n.name }
 
 /-- `#define` (C11 6.10.3). -/
 partial def defineDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
@@ -1313,7 +1313,7 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
   if n.text == "defined" || ((← get).cfg.c23 && (n.text == "__has_c_attribute" ||
       n.text == "__has_include" || n.text == "__has_embed")) then
     err "cpp.bad-macro-name" s!"\"{n.text}\" cannot be used as a macro name" (some n); return
-  if (← get).poisoned.contains n.text then
+  if (← get).poisoned.contains n.name then
     err "cpp.poisoned" s!"attempt to use poisoned \"{n.text}\"" (some n); return
   let mut i := 1
   let mut fnLike := false
@@ -1347,9 +1347,9 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
         err "cpp.macro-params" s!"expected parameter name, found '{t.text}'" (some t); return
       if t.text == "__VA_ARGS__" then
         err "cpp.macro-params" "__VA_ARGS__ can not be used as a parameter name" (some t); return
-      if params.contains t.text then
+      if params.contains t.name then
         err "cpp.macro-params" s!"duplicate macro parameter \"{t.text}\"" (some t); return
-      params := params.push t.text
+      params := params.push t.name
       expectParam := false
       -- GNU named variable arguments: `name...`.
       if (rest[i]?.map (·.isPunct "...")).getD false then
@@ -1366,11 +1366,11 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
   let body := rest.extract i rest.size
   let body := body.modify 0 fun t => { t with ws := false }
   let some items ← compileBody body params variadic fnLike | return
-  let m : Macro := { name := n.text, fnLike, params, variadic, body, items,
+  let m : Macro := { name := n.name, fnLike, params, variadic, body, items,
                      hasPaste := body.any (·.isHashHash), file := n.sfile, line := n.sline,
                      col := n.col }
   let st ← get
-  if let some old := st.macros.get? n.text then
+  if let some old := st.macros.get? n.name then
     if old.builtin != .none then
       warn "cpp.builtin-redefined" s!"redefining builtin macro \"{n.text}\"" (some n)
     else if !sameDefinition old m then
@@ -1381,7 +1381,7 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
             message := s!"\"{n.text}\" redefined",
             notes := [{ range := some ⟨p, p⟩, message := "this is the location of the previous definition" }] }
         modify fun st => { st with diags := st.diags.push dg }
-  modify fun st => { st with macros := st.macros.insert n.text m }
+  modify fun st => { st with macros := st.macros.insert n.name m }
 
 /-- C11 6.10.3p2: two definitions are the same if their parameters and
 replacement lists are identical, white space separations included. -/
@@ -1399,7 +1399,7 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
     PPM (Option (Array BItem)) := do
   let st ← get
   let paramIdx (t : Tok) : Option Nat :=
-    if t.kind != .ident then none else params.findIdx? (· == t.text)
+    if t.kind != .ident then none else params.findIdx? (· == t.name)
   let mut items : Array BItem := #[]
   let mut i := 0
   while i < body.size do
