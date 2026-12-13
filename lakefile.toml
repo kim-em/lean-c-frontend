@@ -31,3 +31,8 @@ supportInterpreter = true
 name = "fuzz"
 srcDir = "tests"
 root = "CFrontendTests.Fuzz"
+
+[[lean_exe]]
+name = "cpp-agree"
+srcDir = "tests"
+root = "CFrontendTests.CppAgree"

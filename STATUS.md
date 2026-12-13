@@ -10,6 +10,9 @@
   test, `docs/INTERFACE.md`)
 - 3 (target, types, declarations, linkage, inline semantics and layout;
   the layout proofs; the layout and enum cross-checks)
+- 11 (the built-in preprocessor, including `#embed`; it agrees with the
+  external one on the whole corpus, the headers and the real code, and is
+  the default)
 
 ## Available
 
@@ -68,8 +71,10 @@
   `va_list` structure, AAPCS64 bit-field alignment rules), preprocessed
   with a cross compiler (`--cc=aarch64-linux-gnu-gcc`). Its predefined
   macros, headers, layouts, enums and static data are cross-checked
-  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI).
-  Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
+  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI),
+  which also runs the preprocessor agreement test for it: the built-in
+  preprocessor (the default for both targets) takes the cross compiler's
+  search list and agrees with it. Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
   Testing 13), once `--emit=c` is available.
 - `lean-cfront --emit=json FILE`: the elaborated AST as versioned JSON
   (`"format":"cfrontend/ast","version":1`, milestone 7), with interned
@@ -82,6 +87,15 @@
 - `lean-cfront --diagnostics=json`: diagnostics as JSON lines
   (`"format":"cfrontend/diagnostic","version":1`), documented in
   `docs/INTERFACE.md` with the schema `docs/diagnostics.schema.json`.
+
+- Milestone 11: the built-in preprocessor (`--cpp=internal`, now the
+  default; `--cpp=external` runs the host's `cc -E` as before). Translation
+  phases 1 to 4 in Lean (`CFrontend/Preprocess/Internal*`), with exact
+  columns and macro-expansion chains carried through parsing and
+  elaboration into diagnostics (as notes, also in `--diagnostics=json`),
+  and the token-level interface `InternalCpp.preprocessTokens`.
+  `tests/cpp/agree.sh` compares the two preprocessors
+  (`docs/PREPROCESSING.md`, *The agreement test*).
 
 ## Waiting on
 
@@ -110,9 +124,7 @@
   each function's atomic operations and marks thread-local objects;
   `--emit=data` gives thread-local objects the kinds `tls-data` and
   `tls-zero`. See `docs/AST.md` (*Atomic types*, *Atomic operations*).
-  Follow-ups on later milestones: the JSON form of the atomic types and
-  nodes (milestone 5), their semantics in the interpreter (milestone 6)
-  and their `--emit=c` printing (milestone 7).
+  The JSON encoding, the interpreter and `--emit=c` cover them too.
 - Open milestone-9 follow-ups from the Codex review of PR #17. Each is
   rejected with an `unsupported.*` diagnostic, never miscompiled:
   - Read-modify-write operations on objects that are not lock-free:
@@ -138,6 +150,18 @@
     records the atomic type's size and alignment when it is formed.
     Deferring them needs atomic types without a recorded layout, or
     rewriting every such type once the base is completed.
+- The built-in preprocessor is the default (milestone 11). With it,
+  `__has_attribute` and `__has_c_attribute` describe this frontend, not the
+  host compiler (with `--cpp=external` they describe the host), so code
+  that tests an attribute the frontend ignores takes its portable path: of
+  the real code, only SQLite's `__has_attribute(fallthrough)` is affected,
+  and it elaborates to the same program either way. Columns in diagnostics
+  and AST locations are exact (with `--cpp=external` they are columns in the
+  preprocessed text), and diagnostics at tokens produced by macro
+  replacement have "in expansion of macro" notes.
+  `Frontend.preprocessFull` and `Frontend.lexPreprocessed` give library
+  callers the same provenance.
+
 - The program's `target` may now be `aarch64-linux`. A core that targets
   x86-64 only must refuse such a program (`docs/INTERFACE.md`).
 - A bit-field's storage unit (which a volatile access reads and writes)
@@ -158,6 +182,16 @@
   defined-bit mask; a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`).
+- `tests/perf` now measures the preprocessing phase (the built-in
+  preprocessor's, which includes the host probe) and has two preprocessor
+  shapes, `macro-chain` and `macro-argument`. Their baselines, and those
+  of the phases that the development host measures and the stored
+  baselines lack (the lex phase of arithmetic chains and shared types,
+  the check phase of case ranges and member-by-member initialisers, the
+  parse phase of `macro-argument`), are estimates as below: the larger of
+  two runs on a development host, scaled by the shape's median ratio of
+  stored baselines to that host's measurements (the median over all
+  shapes, 0.59, for the two new ones).
 - Since the review of the checker (PR #12): each C name with linkage is
   its own entity, even when `__asm__` labels give two of them one symbol.
   Entities sharing a symbol are merged at the end of the translation unit
@@ -177,7 +211,7 @@
   of a definition compatible (not identical) with the prototype's.
 - The scaling tests' baselines for the newer shapes (case ranges,
   member-by-member initialisers, jumps, shared composite types, arithmetic
-  chains, const chains, typedef chains) are estimates from a development host, scaled to
+  chains, const chains, typedef chains, and the preprocessing phase and shapes above) are estimates from a development host, scaled to
   the CI runner by the ratio of the stored baselines to that host's
   measurements; CI's measurements should replace them
   (`tests/perf/scaling.py --update`). A measurable phase without a

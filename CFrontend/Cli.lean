@@ -89,8 +89,9 @@ options:
   -E                      preprocess only: write the preprocessed text
   -std=STD                c11, c17, c23, gnu11, gnu17 (default) or gnu23
   --target=TARGET         x86_64-linux (default)
-  --cpp=external|internal choose the preprocessor (default external)
-  --cc=CC                 the host compiler for --cpp=external (default cc)
+  --cpp=internal|external choose the preprocessor (default internal)
+  --cc=CC                 the host compiler, probed for the search list and
+                          run by --cpp=external (default cc)
   --max-preprocessed-size=BYTES
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
@@ -362,12 +363,6 @@ def main (args : List String) : IO UInt32 := do
         return 1
     return ← decodeJsonMain cfg
   | _ => pure ()
-  -- The built-in preprocessor does not exist yet; say so before probing a
-  -- host compiler that was not selected.
-  if (cfg.action == .run || cfg.action == .preprocess) && cfg.opts.cpp == .internal then
-    printDiagnostics cfg #[Diagnostic.error "unsupported.cpp-internal"
-      "the built-in preprocessor (--cpp=internal) is not implemented yet"]
-    return 1
   -- Probe failures are diagnostics like any other, in the selected format.
   let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
     match ← ExternalCpp.probeChecked cfg.opts with
@@ -410,20 +405,20 @@ def main (args : List String) : IO UInt32 := do
         printDiagnostics cfg #[Diagnostic.error "internal.parse-roundtrip" msg]; return 1
   -- The phases are run one at a time here (rather than through
   -- `elaborateFile`) so that `--time-phases` can measure each of them.
-  let (cppDiags, text?) ← timed cfg "preprocess" (preprocessFile env cfg.opts file)
-  let some text := text? | printDiagnostics cfg cppDiags; return 1
-  let (toks, lexDiags) ← timedPure cfg "lex" fun _ =>
-    Syntax.lex cfg.opts.dialect (displayName file) text
+  let (cppDiags, pre?) ← timed cfg "preprocess" (preprocessFull env cfg.opts file)
+  let some (text, prov?) := pre? | printDiagnostics cfg cppDiags; return 1
+  let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
+    lexPreprocessed cfg.opts.dialect (displayName file) text prov?
   let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
     if t.sysHeader then acc.insert t.pos.file else acc) {}
   let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
-  let frontDiags := cppDiags ++ lexDiags.map (fun ld =>
-    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags
+  let frontDiags := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (fun ld =>
+    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
   let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
   let (p, ds, folds) ← timedPure cfg "elaborate" fun _ => Elab.elaborateFull elabOpts sys tu
-  let diags := frontDiags ++ ds
+  let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
   -- The independent checker (PLAN.md, WellTyped); a failure is a bug in the

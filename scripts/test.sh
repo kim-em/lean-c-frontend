@@ -3,7 +3,7 @@
 # earlier one fails, so one run shows every failure.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-lake build && lake build fuzz || exit 1
+lake build && lake build fuzz cpp-agree || exit 1
 failed=()
 run() {  # run <name> <command...>
   echo "== $1"
@@ -31,6 +31,7 @@ run "static data cross-checks" tests/staticdata/run.sh
 run "second target (aarch64-linux)" tests/aarch64/run.sh
 run "JSON interface" tests/json/run.sh
 run "real code" tests/realcode/run.sh
+run "preprocessor agreement" tests/cpp/agree.sh
 run "performance" tests/perf/run.sh
 run "determinism" tests/determinism/run.sh
 run "fuzzing" tests/robustness/fuzz.sh
