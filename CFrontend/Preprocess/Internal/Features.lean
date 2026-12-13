@@ -66,8 +66,13 @@ def hasCAttribute (name : String) : Nat :=
 def hasBuiltin (name : String) : Nat :=
   if supportedBuiltins.contains name then 1 else 0
 
-/-- `__has_feature` and `__has_extension`: 0, as with the external
-preprocessor (the frontend claims no extension or feature through them). -/
+/-- `__has_feature`: 0, as with the external preprocessor (the frontend
+claims no feature through it). -/
 def hasFeature (_name : String) : Nat := 0
+
+/-- `__has_extension`: 1 for `c_atomic` (`_Atomic` and the `__c11_atomic`
+builtins, milestone 9) and 0 for any other name, as with the external
+preprocessor's features header. -/
+def hasExtension (name : String) : Nat := if name == "c_atomic" then 1 else 0
 
 end CFrontend.InternalCpp
