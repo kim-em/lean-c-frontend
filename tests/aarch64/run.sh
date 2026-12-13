@@ -73,6 +73,28 @@ short_enums() {
 }
 run "short enums rejected" short_enums
 run "preprocessor agreement" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/cpp/agree.sh"
+# Complex arithmetic, whose double division GCC computes with fused
+# multiply-adds on AArch64 (docs/INTERP.md): the interpreter's observations
+# for the target include the cross-compiled program's, run under qemu.
+complex_interp() {
+  local w f n ok=0 bad=0 st; w="$(mktemp -d)"
+  for f in "$ROOT"/tests/interp/progs/complex_*.c; do
+    n=$(basename "$f")
+    if ! "$CROSS" -O0 -w -o "$w/p" "$f" -lm 2> "$w/err"; then
+      echo "FAIL $n: the cross compiler rejects it"; head -3 "$w/err"; bad=$((bad+1)); continue
+    fi
+    $RUN "$w/p" > "$w/gcc.out"; st="exit $?"
+    timeout 300 "$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$CROSS" -w --run "$f" \
+      > "$w/run.out" 2> "$w/run.err"
+    if d=$(python3 -I "$ROOT/tests/interp/compare.py" prog "$w/run.out" "$w/gcc.out" "$st"); then
+      ok=$((ok+1))
+    else echo "FAIL $n: $d" | head -3; bad=$((bad+1)); fi
+  done
+  rm -rf "$w"
+  echo "complex programs on aarch64-linux: $ok agree with the cross compiler, $bad fail"
+  [ $bad = 0 ]
+}
+run "complex arithmetic through the interpreter" complex_interp
 if [ ${#failed[@]} -ne 0 ]; then
   echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
 fi
