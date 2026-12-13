@@ -1012,6 +1012,8 @@ requests.
 | `lean-c-frontend` 2 (integration gate) | `lean-verified-c-compiler` 1 |
 | `lean-c-frontend` 4 | `lean-x86-float` 6 and 7 (literals, C view). A temporary stand-in is allowed until then |
 | `lean-c-frontend` 9, 10 (tests through the core) | `lean-verified-asm` 10, 11, and the matching `lean-verified-c-compiler` slices |
+| `lean-c-frontend` 14 (complex), its SysV tests through the core | the `lean-verified-c-compiler` complex slice |
+| `lean-c-frontend` 14 (complex), its AArch64 tests through the core | `lean-verified-c-compiler` 13 |
 | `lean-verified-asm` 1 | the Kraken branch |
 | `lean-verified-asm` 2 (integration gate) | `lean-verified-c-compiler` 1 |
 | `lean-verified-asm` 3 (SSE instructions) | `lean-x86-float` 3, and 7 for the C view |
@@ -1019,10 +1021,9 @@ requests.
 | `lean-verified-c-compiler` 2 | the Kraken branch |
 | `lean-verified-c-compiler` 3 | `lean-c-frontend` 5 and 6, and `lean-verified-asm` 3–5 |
 | `lean-verified-c-compiler` floats slice | `lean-x86-float` 7 |
+| `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main` before its tests through the core; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
-| `lean-c-frontend` 14 (tests through the core) | `lean-verified-c-compiler`'s complex slice |
-| `lean-verified-c-compiler` complex slice | `lean-c-frontend` 14 (the AST nodes), and `lean-x86-float` for the part arithmetic |
 
 `lean-verified-c-compiler` milestone 1 unblocks two integration gates, so
 it goes first. `lean-x86-float` milestones 3, 6 and 7 unblock the most
