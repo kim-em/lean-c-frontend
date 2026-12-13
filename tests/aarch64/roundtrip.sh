@@ -44,7 +44,8 @@ gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 origstd() { case $1 in c23) echo c2x ;; gnu23) echo gnu2x ;; *) echo "$1" ;; esac; }
 # Runs a program, with a time limit: stdout to $2, `exit N` on stdout.
-runp() { timeout 120 "${RUN[@]}" "$1" > "$2" 2> "$2.err"; echo "exit $?"; }
+# Without core files (qemu writes them to the working directory).
+runp() { ulimit -c 0; timeout 120 "${RUN[@]}" "$1" > "$2" 2> "$2.err"; echo "exit $?"; }
 
 # one <file>: prints `ok`, `skip REASON` or `FAIL ...` lines.
 one() {
