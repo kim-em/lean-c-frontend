@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
+import CFrontend.Ast.TypeIntern
 import CFrontend.Util.Json
 import Std.Data.HashMap
 
@@ -158,7 +159,9 @@ structure EncState where
   /-- The type table entries written so far, separated by commas. -/
   types : String := ""
   ntypes : Nat := 0
-  typeIds : HashMap QualType Nat := {}
+  /-- The index of every type in the table, by `TypeKey` (which takes
+  linear time on types that share components). -/
+  typeIds : HashMap TypeIntern.TypeKey Nat := {}
   files : Array String := #[]
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
@@ -251,13 +254,13 @@ mutual
 /-- Write the index of `q` in the type table, adding it (after its
 component types) when it is new. -/
 partial def typeRef (q : QualType) : EncM Unit := do
-  if let some i ← modifyGet fun s => (s.typeIds.get? q, s) then return ← wNat i
+  if let some i ← modifyGet fun s => (s.typeIds.get? ⟨q⟩, s) then return ← wNat i
   let entry ← capture do
     cType q.ty; key "quals"; wQuals q.quals; key "written"; wStrOpt q.written; close
   let (i, types, ids) ← modifyGet fun st =>
     ((st.ntypes, st.types, st.typeIds), { st with types := "", typeIds := {} })
   let types := if i == 0 then types ++ entry else types.push ',' ++ entry
-  let ids := ids.insert q i
+  let ids := ids.insert ⟨q⟩ i
   modify fun st => { st with types, typeIds := ids, ntypes := i + 1 }
   wNat i
 

@@ -156,6 +156,19 @@ def gen_shared_types(n):
     return "\n".join(out) + "\n"
 
 
+def gen_typedef_chain(n):
+    """log2(n) typedefs, each naming a pointer to a function from the one
+    before to the one before (so the last is exponentially larger as a tree
+    than in memory), and n objects of the last: the JSON encoder interns
+    each type in time proportional to its size in memory."""
+    d = max(1, int(math.log2(n)))
+    out = ["typedef int T0;"]
+    for i in range(1, d + 1):
+        out.append(f"typedef T{i - 1} (*T{i})(T{i - 1});")
+    out += [f"T{d} g{k};" for k in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def gen_arith_chains(n):
     """Static initialisers that are long left-associated chains of integer
     operators (the parser's nesting limit, 1024, bounds the length); one
@@ -198,7 +211,11 @@ SHAPES = [
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
+    ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
 ]
+# Shapes measured with --emit=json only. typedef-chain: the checker's
+# time on it is a known milestone-4 follow-up (quadratic, STATUS.md).
+JSON_ONLY = {"typedef-chain"}
 
 
 def parse_phases(stderr, expected):
@@ -266,6 +283,8 @@ def measure(exe, tmp, only=None):
             with open(os.path.join(tmp, f"{name}-{n}.c"), "w") as f:
                 f.write(gen(n))
         for shape, extra in ((name, []), (json_name, ["--emit=json"])):
+            if not extra and name in JSON_ONLY:
+                continue
             if only is not None and shape not in only:
                 continue
             rows = []
