@@ -36,7 +36,9 @@ dialects_of() {
 # Excluded, with the reason for each:
 #   tests/parse/ok/gnu.c: uses file-scope asm (milestone 13).
 #   tests/parse/ok/declarators.c: uses a variable length array (milestone 10).
-EXCLUDE="tests/parse/ok/gnu.c tests/parse/ok/declarators.c"
+#   tests/parse/ok/c23.c: a parser fixture that is not a valid translation
+#     unit (fnd is declared int(void) and defined int(int); GCC rejects it too).
+EXCLUDE="tests/parse/ok/gnu.c tests/parse/ok/declarators.c tests/parse/ok/c23.c"
 
 # Whether the oracle has the C23 enum features: a fixed underlying type, and
 # an implicit enumerator after INT_MAX, which becomes a long.
