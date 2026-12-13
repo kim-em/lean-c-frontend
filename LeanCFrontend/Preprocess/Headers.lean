@@ -1,5 +1,5 @@
 /-
-Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Version
@@ -23,7 +23,7 @@ compiler's own search list (as a compiler's builtin headers are).
 namespace LeanCFrontend.Headers
 
 /-- The text of `<tgmath.h>`. -/
-def tgmath : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <tgmath.h> for lean-c-frontend: the type-generic macros of C11 and C17
