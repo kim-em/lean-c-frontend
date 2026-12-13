@@ -32,6 +32,10 @@ times the largest real translation units (the SQLite amalgamation is about
 9 MB preprocessed). -/
 def defaultMaxPreprocessedBytes : Nat := 64 * 1024 * 1024
 
+/-- The limit on the size of the external preprocessor's diagnostics (its
+standard error): 16 MiB, room for a hundred thousand diagnostic lines. -/
+def defaultMaxDiagnosticBytes : Nat := 16 * 1024 * 1024
+
 /-- Options that determine the meaning of a translation unit. -/
 structure Options where
   target : Target := Target.x86_64_linux
@@ -50,6 +54,9 @@ structure Options where
   /-- `--max-preprocessed-size=BYTES`: the largest preprocessed text accepted
   from the external preprocessor (diagnostic `cpp.output-limit` beyond it). -/
   maxPreprocessedBytes : Nat := defaultMaxPreprocessedBytes
+  /-- The most diagnostic text (standard error) accepted from the external
+  preprocessor (diagnostic `cpp.diagnostic-limit` beyond it). -/
+  maxDiagnosticBytes : Nat := defaultMaxDiagnosticBytes
 
 instance : Inhabited Options := ⟨{}⟩
 

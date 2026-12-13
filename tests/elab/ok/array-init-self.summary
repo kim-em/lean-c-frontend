@@ -1,0 +1,2 @@
+object a: int [5], external linkage, definition, align 16
+  data: zeros 16 int4 7

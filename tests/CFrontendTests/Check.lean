@@ -15,7 +15,7 @@ namespace CFrontendTests.CheckTests
 open CFrontend CFrontend.Ast CFrontend.Check
 
 def t := Target.x86_64_linux
-def pos : SrcPos := ⟨"t.c", 1, 1⟩
+def pos : SrcPos := { file := "t.c", line := 1, col := 1 }
 
 def ty (c : CType) : QualType := .ofType c
 def intT := ty (.int .int)
@@ -139,8 +139,32 @@ def addrA2 : Expr :=
 def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) : Program :=
   withGlobals #[gvar "s" (ty (.array charT (.fixed n))) (some (gi (.string units) flat))]
 
+/-- `c ? &g : &a[2]` -/
+def condAddr (c : Expr) : Expr := e (.cond c addrG addrA2) (ptr intT)
+
+/-- `const int *q = ...;` and `int *p = q;` -/
+def gNamed (qInit : StaticInit) (qConst : Bool) (flat : Array DataItem) : Program :=
+  let qT : QualType := if qConst then .mk (.pointer intT) { const := true } none else ptr intT
+  let qFlat : Array DataItem := match qInit with
+    | .scalar _ => #[.addr "g" 0]
+    | _ => #[.zeros 8]
+  withGlobals #[gvar "g" intT none, gvar "a" (ty (.array intT (.fixed 4))) none,
+    gvar "q" qT (some (gi qInit qFlat)),
+    gvar "p" (ptr intT) (some (gi (.scalar (e (.conv .lvalue (lv (.var (.global "q")) qT)) (ptr intT))) flat))]
+
 def initTests : List TestCase :=
-  [pass "int g = 0x01020304;" (gInt #[.int 4 0x01020304]),
+  [pass "int *p = 1 ? &g : &a[2];" (gPtr (condAddr (ic 1)) #[.addr "g" 0]),
+   pass "int *p = 0 ? &g : &a[2];" (gPtr (condAddr (ic 0)) #[.addr "a" 8]),
+   reject "conditional address constant, the other arm" (gPtr (condAddr (ic 1)) #[.addr "a" 8]),
+   reject "conditional address constant, a condition that is not constant"
+     (gPtr (condAddr (rd (lv (.var (.global "g")) intT))) #[.addr "g" 0]),
+   pass "int *const q = &g; int *p = q;" (gNamed (.scalar addrG) true #[.addr "g" 0]),
+   pass "int *const q = 0; int *p = q;" (gNamed .zero true #[.zeros 8]),
+   reject "named constant that is not const" (gNamed (.scalar addrG) false #[.addr "g" 0]),
+   reject "named constant with the wrong value" (gNamed .zero true #[.addr "g" 0]),
+   pass "int *p = (int *)0 + 2;"
+     (gPtr (e (.ptrAdd (e (.conv .nullToPointer (ic 0)) (ptr intT)) (ic 2) 4 false) (ptr intT)) #[.int 8 8]),
+   pass "int g = 0x01020304;" (gInt #[.int 4 0x01020304]),
    pass "int g = 0x01020304; as bytes" (gInt #[.int 1 4, .int 1 3, .int 1 2, .int 1 1]),
    reject "flat initialiser too short" (gInt #[.int 2 0x0304]),
    reject "flat initialiser too long" (gInt #[.int 4 0x01020304, .zeros 4]),

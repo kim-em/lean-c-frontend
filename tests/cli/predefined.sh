@@ -95,7 +95,7 @@ missing() {
   { for m in $REQUIRED; do echo "$m"; done
     awk -v std="$2" '!/^#/ { for (i = 2; i <= NF; i++) if ($i == std) print $1 }' "$REQUIRED_LIST"
   } | sort -u | while read -r m; do
-    cut -f1 "$1" | grep -qxF "$m" || echo "$m"
+    cut -f1 "$1" | grep -xF "$m" > /dev/null || echo "$m"
   done
 }
 
@@ -158,19 +158,19 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       echo "FAIL [$std] self-check: no -D__FLT_RADIX__=2 in the printed command"; fail=1
     else
       eval "$mutcmd -dM" 2> /dev/null | normalise /dev/stdin > "$WORK/mut.tsv"
-      if ! missing "$WORK/mut.tsv" $std | grep -qxF __FLT_RADIX__; then
+      if ! missing "$WORK/mut.tsv" $std | grep -xF __FLT_RADIX__ > /dev/null; then
         echo "FAIL [$std] self-check: a deleted __FLT_RADIX__ is not reported"; fail=1
       fi
     fi
     sed -E 's/^#define __UINTMAX_C\(c\) .*/#define __UINTMAX_C(value) 42/' "$WORK/ours.txt" |
       normalise /dev/stdin > "$WORK/mut.tsv"
-    if ! compare "$WORK/mut.tsv" "$WORK/host.tsv" "$skip" | cut -f1 | grep -qxF __UINTMAX_C; then
+    if ! compare "$WORK/mut.tsv" "$WORK/host.tsv" "$skip" | cut -f1 | grep -xF __UINTMAX_C > /dev/null; then
       echo "FAIL [$std] self-check: a changed body of __UINTMAX_C is not detected"; fail=1
     fi
     sed -E 's/^#define __UINTMAX_C\(c\) c (.*)/#define __UINTMAX_C(value) value \1/' "$WORK/ours.txt" |
       normalise /dev/stdin > "$WORK/mut.tsv"
     if ! grep -q "^__UINTMAX_C"$'\t' "$WORK/mut.tsv" \
-        || compare "$WORK/mut.tsv" "$WORK/host.tsv" "$skip" | cut -f1 | grep -qxF __UINTMAX_C; then
+        || compare "$WORK/mut.tsv" "$WORK/host.tsv" "$skip" | cut -f1 | grep -xF __UINTMAX_C > /dev/null; then
       echo "FAIL [$std] self-check: a renamed parameter of __UINTMAX_C is reported"; fail=1
     fi
   fi

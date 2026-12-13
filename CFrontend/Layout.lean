@@ -55,10 +55,17 @@ structure FieldSpec where
   natAlign : Nat
   /-- Explicit alignment from `aligned` or `_Alignas` (1 when none). -/
   explicitAlign : Nat := 1
+  /-- Whether an explicit alignment was given at all. On a bit-field even
+  `aligned(1)` matters: it starts the bit-field on a byte boundary. -/
+  alignGiven : Bool := false
+  /-- Whether the member has a `packed` attribute of its own. -/
+  packed : Bool := false
   /-- The width, for a bit-field. -/
   bitWidth : Option Nat := none
   /-- Whether the member has a name (unnamed bit-fields do not). -/
   named : Bool := true
+  /-- Whether the member is a flexible array member (C11 6.7.2.1p18). -/
+  flexible : Bool := false
   deriving DecidableEq, Repr, Inhabited, BEq
 
 structure CompositeSpec where
@@ -71,7 +78,11 @@ structure CompositeSpec where
 
 namespace FieldSpec
 
-/-- The alignment an ordinary member is placed at. -/
+/-- Whether the member is packed, in a structure that is (`packed`) or not. -/
+def isPacked (packed : Bool) (f : FieldSpec) : Bool := packed || f.packed
+
+/-- The alignment an ordinary member is placed at, given whether it is
+packed. -/
 def effAlign (packed : Bool) (f : FieldSpec) : Nat :=
   if packed then f.explicitAlign else max f.natAlign f.explicitAlign
 
@@ -82,25 +93,32 @@ def bits (f : FieldSpec) : Nat :=
   | some w => w
 
 /-- The boundary, in bits, that a bit-field's start is rounded up to before
-any other rule: its explicit alignment if it has one, and otherwise no
-rounding at all (a boundary of 1 bit). -/
+any other rule: its explicit alignment if one was given (even 1, which
+means a byte boundary), and otherwise no rounding at all (a boundary of 1
+bit). -/
 def bitStartAlign (f : FieldSpec) : Nat :=
-  if f.explicitAlign ≤ 1 then 1 else 8 * f.explicitAlign
+  if f.alignGiven then 8 * f.explicitAlign else 1
 
-/-- What the member contributes to the alignment of the composite. -/
+/-- The boundary, in bytes, that a zero-width bit-field moves the position
+to. -/
+def zeroWidthAlign (f : FieldSpec) : Nat := max f.natAlign f.explicitAlign
+
+/-- What the member contributes to the alignment of the composite (`packed`
+is whether the composite is packed). -/
 def alignContribution (packed : Bool) (f : FieldSpec) : Nat :=
   match f.bitWidth with
-  | none => f.effAlign packed
-  | some w => if f.named && w != 0 then f.effAlign packed else 1
+  | none => f.effAlign (f.isPacked packed)
+  | some w => if f.named && w != 0 then f.effAlign (f.isPacked packed) else 1
 
 end FieldSpec
 
 /-- Where a structure member starts, in bits, when the previous members end
-at bit `pos`. -/
+at bit `pos`; `packed` is whether the member is packed
+(`FieldSpec.isPacked`). -/
 def placeField (packed : Bool) (pos : Nat) (f : FieldSpec) : Nat :=
   match f.bitWidth with
   | none => roundUp pos (8 * f.effAlign packed)
-  | some 0 => roundUp pos (8 * f.natAlign)
+  | some 0 => roundUp pos (8 * f.zeroWidthAlign)
   | some w =>
     let p := roundUp pos f.bitStartAlign
     if packed then p
@@ -119,13 +137,13 @@ def Placement.stop (p : Placement) : Nat := p.start + p.spec.bits
 def structPlacements (packed : Bool) : Nat → List FieldSpec → List Placement
   | _, [] => []
   | pos, f :: fs =>
-    let s := placeField packed pos f
+    let s := placeField (f.isPacked packed) pos f
     ⟨f, s⟩ :: structPlacements packed (s + f.bits) fs
 
 /-- The bit position after the last structure member. -/
 def structEnd (packed : Bool) : Nat → List FieldSpec → Nat
   | pos, [] => pos
-  | pos, f :: fs => structEnd packed (placeField packed pos f + f.bits) fs
+  | pos, f :: fs => structEnd packed (placeField (f.isPacked packed) pos f + f.bits) fs
 
 /-- The alignment of a composite. -/
 def compositeAlign (c : CompositeSpec) : Nat :=
@@ -147,6 +165,17 @@ structure Result where
   align : Nat
   deriving Repr, Inhabited
 
+/-- The well-formedness of flexible array members that C requires (C11
+6.7.2.1p3, p18) and the elaborator checks before it lays out a composite
+(`Elab.structSpec`): only the last member of a structure may be a flexible
+array member, and it is an ordinary member of size 0 with a positive
+explicit alignment. The layout theorems about flexible array members
+assume exactly this. -/
+def CompositeSpec.flexibleOk (c : CompositeSpec) : Bool :=
+  c.fields.dropLast.all (fun f => !f.flexible) &&
+    c.fields.getLast?.all fun f =>
+      !f.flexible || (!c.isUnion && f.bitWidth == none && f.size == 0 && 0 < f.explicitAlign)
+
 /-- Lay out a structure or union. -/
 def layout (c : CompositeSpec) : Result :=
   let align := compositeAlign c
@@ -154,19 +183,98 @@ def layout (c : CompositeSpec) : Result :=
     size := roundUp (bytesOfBits (coveredBits c)) align,
     align }
 
-/-- The storage unit of a bit-field placed at `start`: the naturally aligned
-unit of its declared type that contains it, if that unit lies within the
-composite; otherwise the bytes that cover the field. Returns
-`(unitOffset, unitSize)` in bytes. -/
-def bitFieldUnit (compositeSize : Nat) (f : FieldSpec) (start : Nat) : Nat × Nat :=
-  let w := f.bits
-  let a := 8 * f.natAlign
-  let unitStart := if a = 0 then start else start / a * a
-  if f.natAlign > 0 && start + w ≤ unitStart + 8 * f.size &&
-      unitStart / 8 + f.size ≤ compositeSize then
-    (unitStart / 8, f.size)
+/-- The bytes `[start / 8, ⌈(start + w) / 8⌉)` that cover `w` bits from bit
+`start`, as `(offset, size)`. -/
+def byteCover (start w : Nat) : Nat × Nat :=
+  (start / 8, bytesOfBits (start + w) - start / 8)
+
+/-- Whether the byte ranges `[a, a + n)` and `[lo, hi)` are disjoint. -/
+def bytesDisjoint (a n lo hi : Nat) : Bool := hi ≤ a || a + n ≤ lo
+
+/-- The start, in bits, of the naturally aligned unit of a bit-field's
+declared type that contains bit `start`. -/
+def naturalUnitStart (f : FieldSpec) (start : Nat) : Nat :=
+  start / (8 * f.natAlign) * (8 * f.natAlign)
+
+/-- The storage unit of a bit-field placed at bit `start`, as
+`(unitOffset, unitSize)` in bytes, given that the bytes `[lo, hi)` are free
+of every other memory location: the naturally aligned unit of its declared
+type that contains it, when that unit contains the field, lies within the
+composite and within `[lo, hi)`; otherwise the bytes that cover the
+field. -/
+def bitFieldUnit (compositeSize lo hi : Nat) (f : FieldSpec) (start : Nat) : Nat × Nat :=
+  let us := naturalUnitStart f start
+  if f.natAlign > 0 && start + f.bits ≤ us + 8 * f.size && us / 8 + f.size ≤ compositeSize &&
+      lo ≤ us / 8 && us / 8 + f.size ≤ hi then
+    (us / 8, f.size)
+  else byteCover start f.bits
+
+/-- Whether a placement belongs to a run of adjacent bit-fields of nonzero
+width (C11 3.14: such a run is one memory location). -/
+def Placement.inRun (p : Placement) : Bool :=
+  match p.spec.bitWidth with
+  | some w => w != 0
+  | none => false
+
+/-- The bytes `[lo, hi)` of a structure member as a memory location (C11
+3.14), or `none` for a zero-width bit-field, which is none. An ordinary
+member covers its bytes; a member of size 0 has none, except the last one
+(a flexible array member), which reaches the end of the structure; a
+bit-field covers the bytes that hold its bits. `last` is whether it is the
+last member. -/
+def Placement.location (size : Nat) (last : Bool) (p : Placement) : Option (Nat × Nat) :=
+  match p.spec.bitWidth with
+  | none =>
+    let o := p.start / 8
+    some (o, if p.spec.size == 0 then (if last then max size o else o) else o + p.spec.size)
+  | some 0 => none
+  | some w => some (p.start / 8, bytesOfBits (p.start + w))
+
+/-- The end of a memory location, 0 for none. -/
+def locEnd : Option (Nat × Nat) → Nat
+  | some r => r.2
+  | none => 0
+
+/-- The start of a memory location; `dflt` for none. -/
+def locStart (dflt : Nat) : Option (Nat × Nat) → Nat
+  | some r => r.1
+  | none => dflt
+
+/-- For each member, from the left: the end of the memory locations before
+it that are not in its run. `cur` is the largest end of every location so
+far, `base` the largest end of the locations up to the last member not in a
+run. One pass, so linear in the number of members. -/
+def runLows (size : Nat) : Nat → Nat → List Placement → List Nat
+  | _, _, [] => []
+  | cur, base, p :: rest =>
+    let cur' := max cur (locEnd (p.location size rest.isEmpty))
+    base :: runLows size cur' (if p.inRun then base else cur') rest
+
+/-- For each member, from the right: the start of the memory locations after
+it that are not in its run, with the start of every location in the list
+and of those from the first member not in a run on (`size` when there are
+none). One pass, so linear in the number of members. -/
+def runHighs (size : Nat) : List Placement → List Nat × Nat × Nat
+  | [] => ([], size, size)
+  | p :: rest =>
+    let (hs, cur, base) := runHighs size rest
+    let cur' := min cur (locStart size (p.location size rest.isEmpty))
+    (base :: hs, cur', if p.inRun then base else cur')
+
+/-- The storage unit of every member of a composite of `size` bytes with
+placements `pls`, as `(unitOffset, unitSize)` (meaningful for bit-fields):
+the naturally aligned unit of the declared type when it lies within the
+composite and shares no byte with another memory location of a structure
+(an ordinary member, or a bit-field outside the member's run), otherwise
+the bytes that cover the field. In a union every member shares the
+storage, so only the first condition applies. A volatile access reads and
+writes exactly this unit, so it never touches another member. Linear in
+the number of members. -/
+def bitFieldUnits (isUnion : Bool) (size : Nat) (pls : List Placement) : List (Nat × Nat) :=
+  if isUnion then pls.map fun p => bitFieldUnit size 0 size p.spec p.start
   else
-    let first := start / 8
-    (first, bytesOfBits (start + w) - first)
+    let los := runLows size 0 0 pls
+    let his := (runHighs size pls).1
+    (pls.zip (los.zip his)).map fun (p, lo, hi) => bitFieldUnit size lo hi p.spec p.start
 
 end CFrontend.Layout

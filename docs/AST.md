@@ -21,7 +21,9 @@ A `Program` (`Ast/Program.lean`) has:
   `__clit.N`, linkage `none`). Fresh symbols contain a `.`, so they never
   collide with a C identifier;
 - `functions`: every function declared or defined;
-- `strings`: the anonymous read-only arrays that hold string literals.
+- `strings`: the anonymous read-only arrays that hold string literals;
+- `typedefs`: the file-scope typedef names with their types, sorted by
+  name.
 
 Entry 0 of the composite table is the structure behind
 `__builtin_va_list`. On x86-64 this is `struct __va_list_tag { unsigned
@@ -52,7 +54,10 @@ fully expanded.
 | `nullptr` | C23 `nullptr_t` |
 
 The integer kinds are `bool`, `char`, `schar`, `uchar`, `short`, `ushort`,
-`int`, `uint`, `long`, `ulong`, `llong` and `ullong`. A kind's size,
+`int`, `uint`, `long`, `ulong`, `llong` and `ullong`, plus GCC's `int128`
+(`__int128`, `signed __int128`, `__int128_t`) and `uint128`
+(`unsigned __int128`, `__uint128_t`), whose integer conversion rank is
+above `long long`. A kind's size,
 alignment and signedness come from the target, never from the kind itself.
 Kinds with the same representation are still different types: on x86-64,
 `long` and `long long` are both 64-bit signed but distinct. `char` is
@@ -70,7 +75,8 @@ A function type (`FunType`) records:
   has no parameter list. In C23, `()` means `(void)`.
 
 Sizes and alignments (x86-64): `_Bool` and the character types are 1 byte;
-`short` is 2; `int` is 4; `long`, `long long` and pointers are 8; `float` is
+`short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
+128-bit kinds are 16, aligned to 16; `float` is
 4; `double` is 8; `long double` is 16 (x87 extended precision, aligned to
 16). Values of type `long double` are rejected, but declarations and
 `sizeof` of `long double` are accepted.
@@ -85,17 +91,26 @@ Each entry (`Composite`) has:
 - `size` and `align` in bytes;
 - `complete`: false for a declared but not yet defined tag;
 - `hasFlexibleArray`;
-- `packed`: whether `__attribute__((packed))` applies.
+- `packed`: whether `__attribute__((packed))` applies to the type.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
-members), a type and a byte offset. A bit-field also has a
-`BitFieldLayout`:
+members), a type, a byte offset and an alignment (`align`): the alignment
+it was placed at, which is what GNU `__alignof__` gives for it. A bit-field
+also has a `BitFieldLayout`:
 
 - `unitOffset` and `unitSize`: the storage unit, in bytes. This is the
   naturally aligned unit of the declared type that contains the field, when
-  that unit lies inside the composite. Otherwise, in packed structures, it
-  is the smallest run of bytes that covers the field. A volatile access
-  reads and writes exactly this unit.
+  that unit lies inside the composite and shares no byte with another
+  memory location of a structure (C11 3.14: an ordinary member, or a
+  bit-field outside the field's run of adjacent nonzero-width bit-fields;
+  a member of size 0 has no bytes, except the last one, such as a flexible
+  array member, which counts as reaching the end of the structure).
+  Otherwise it is the smallest run of bytes that covers the field. All the
+  units of a composite are computed in one linear pass
+  (`Layout.bitFieldUnits`), and `Layout/Theorems.lean` proves these
+  properties for exactly the units it computes. A volatile access reads and writes exactly this unit,
+  so it never touches another member, as GCC does. In a union every member
+  shares the storage, so only the first two conditions apply.
 - `bitPos`: the position of the field's least significant bit within the
   unit, counting from the least significant bit of the unit read as a
   little-endian integer;
@@ -118,39 +133,56 @@ long`. This difference is not yet resolved.)
 
 The backend takes every layout from the table and never recomputes one.
 The table is produced by `CFrontend.Layout.layout`, which implements the
-System V AMD64 ABI §3.1.2 rules as GCC applies them. The properties PLAN.md
-lists are proved in `CFrontend/Layout/Proofs.lean`.
+System V AMD64 ABI §3.1.2 rules as GCC applies them (the target's
+`compositeLayout` rule, `sysv`). The properties PLAN.md lists are proved in
+`CFrontend/Layout/Proofs.lean` and restated in
+`CFrontend/Layout/Theorems.lean`.
+
+A member is packed when the structure is, or when it has
+`__attribute__((packed))` itself.
 
 - An ordinary member starts at the next multiple of its alignment. That
   alignment is the larger of its type's alignment and any explicit
-  alignment (`aligned`, `_Alignas`). In a packed structure it is the
+  alignment (`aligned`, `_Alignas`). For a packed member it is the
   explicit alignment alone, so 1 when there is none.
 - A bit-field of nonzero width starts at the next free bit, unless it would
   cross a boundary of a unit of its declared type (units are aligned to the
-  type's alignment). In that case it starts at that boundary. In a packed
-  structure it always starts at the next free bit. An explicit alignment
-  greater than 1 on a bit-field first rounds its start up to that
-  alignment.
-- A zero-width bit-field moves the position to the next boundary of its
-  declared type's alignment, and occupies nothing.
+  type's alignment). In that case it starts at that boundary. A packed
+  bit-field always starts at the next free bit. A bit-field with an
+  explicit alignment (even `aligned(1)`) first has its start rounded up to
+  that alignment, so to a byte at least.
+- A zero-width bit-field moves the position to the next boundary of the
+  larger of its declared type's alignment and its explicit alignment, and
+  occupies nothing. Its explicit alignment does not raise the composite's.
 - A flexible array member is placed like an ordinary member of size 0, and
   must be last.
 - The alignment of a composite is the largest of:
   - the alignments of its ordinary members;
   - the type alignments of its named nonzero-width bit-fields (only their
-    explicit alignments, in a packed structure);
+    explicit alignments, for packed ones);
   - any `aligned` attribute on the type.
 
   Unnamed and zero-width bit-fields don't contribute.
 - The size is the smallest multiple of the alignment that covers every
   member. In a union every member starts at offset 0.
 
-GNU extensions accepted in GNU dialects:
+GNU extensions accepted in GNU dialects, in system headers, and inside
+`__extension__` (the declaration, or the expression, that follows it) in
+every dialect:
 
 - zero-length arrays;
 - empty structures and unions, of size 0;
-- a structure with a flexible array member as a member of another
-  structure.
+- a structure with a flexible array member (or a union containing one) as
+  a member of another structure, or as an array element;
+- enumeration values outside `int`, and forward references to enum tags;
+- `sizeof` and `_Alignof` of `void` and of function types, and pointer
+  arithmetic on them.
+
+Outside these, the ISO rules apply. A flexible array member must also be
+the last member of a structure (not a union) with another named member;
+its declaration declares nothing else. An `_Alignas` on a member, like one
+on an object, cannot reduce the alignment its type requires
+(`decl.alignas-too-small`).
 
 ## The enum table
 
@@ -171,7 +203,11 @@ dialect.
 - While the enum is being defined, each enumeration constant has type `int`
   if its value fits `int`. Otherwise it has the type of the expression that
   gave its value, or for an implicit value (the previous one plus 1) the
-  previous constant's type, widened if needed.
+  previous constant's type. If the implicit value does not fit that type,
+  it is widened to the first of `int`, `long`, `long long` and `__int128`
+  (or of `unsigned int`, `unsigned long`, `unsigned long long` and
+  `unsigned __int128`, when that type is unsigned) that holds it, keeping its signedness as GCC 13 and later
+  do; if none does, it is an error (`enum.overflow`).
 - In C11 and C17, a value outside `int` is a constraint violation
   (`enum.value-out-of-range`). In GNU dialects it is accepted with a
   warning, and in C23 it is accepted.
@@ -180,10 +216,17 @@ dialect.
   negative, and `int` otherwise.
 - If some value does not fit `int`, every constant has the enumerated type.
   The compatible type is then the smallest unsigned type of
-  `unsigned int`, `unsigned long` and `unsigned long long` that holds every
-  value, when no value is negative. Otherwise it is the smallest signed type
-  of `int`, `long` and `long long`. (So `enum { A = 1, B = 0x100000000 }`
+  `unsigned int`, `unsigned long`, `unsigned long long` and
+  `unsigned __int128` that holds every value, when no value is negative.
+  Otherwise it is the smallest signed type of `int`, `long`, `long long`
+  and `__int128`. (Values beyond 64 bits need GCC 13 or later as the
+  oracle; GCC 11 rejects them.) (So `enum { A = 1, B = 0x100000000 }`
   is compatible with `unsigned long`.)
+- An enum with `__attribute__((packed))` (after `enum` or after the closing
+  brace) considers `unsigned char` and `unsigned short` (or `signed char`
+  and `short`) first, so its compatible type is the smallest that holds
+  every value. `packed` with a fixed underlying type is rejected
+  (`unsupported.attribute`).
 
 **C23 with a fixed underlying type** (`enum E : T`).
 
@@ -193,9 +236,18 @@ dialect.
   definition.
 - Every value must be representable in `T`.
 
+Completing an enum declared with a fixed underlying type without one, or
+the reverse, is an error (`decl.enum-underlying`). An enumeration constant
+whose name is already declared in the scope is an error, and the earlier
+declaration stays in force.
+
 In GNU dialects, a reference to an `enum` tag that has not been defined
 declares an incomplete enumerated type, as GCC does. In ISO dialects it is
-an error.
+an error. The compatible type of a GNU enum follows GCC (the target's
+`enumRule`, `gcc`), as above. An incomplete enumerated type is compatible
+with no integer type: only once it is complete is it compatible with its
+compatible type (so `void f(enum E *); void f(unsigned *);` conflicts
+before the definition of `enum E`, as in GCC).
 
 ## Declarations
 
@@ -221,15 +273,26 @@ Each `GlobalVar` records:
   unknown size gets one element, with a warning;
 - whether it is thread-local, and its TLS model (thread-local objects are
   supported from milestone 9);
-- its alignment in bytes: the largest of the type's alignment, any
-  `_Alignas` and any `aligned` attribute;
-- its `section`, `alias`, `weak`, `visibility` and `used` attributes.
+- its alignment in bytes: the largest of the type's alignment (of the
+  final type, so a tentative definition of a structure completed later has
+  that structure's alignment), any `_Alignas` and any `aligned` attribute,
+  and, for an object of array type of at least 16 bytes, 16 (System V
+  AMD64 ABI §3.1.2, `Target.arrayObjectAlign`; the array type's own
+  alignment, which `_Alignof` gives and array members use, is unchanged);
+- its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
+  `section` or assembler name that conflicts with one an earlier
+  declaration gave is ignored with a warning (`attr.section-conflict`,
+  `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias
+  chain must end at a symbol defined here other than as an alias
+  (`decl.alias-undefined`, `decl.alias-cycle`).
 
 ### Functions
 
 Each `FunctionDecl` records the name, the symbol, the composite type, the
 linkage, `inline`, `_Noreturn`, `always_inline` and `noinline` (passed on as
-hints), and the symbol attributes. It also records what this translation
+hints), the symbol attributes, and the alignment from an `aligned`
+attribute (`align`, none without one; `_Alignas` cannot apply to a
+function). It also records what this translation
 unit provides (C11 6.7.4p7):
 
 - `none`: no definition;
@@ -245,7 +308,23 @@ unit provides (C11 6.7.4p7):
 With `__attribute__((gnu_inline))` on a definition, the GNU rule applies to
 it instead: `extern inline` gives an inline definition only, and plain
 `inline` gives an external definition. Other declarations don't change
-this.
+this. As in GCC, every `inline` declaration must agree on `gnu_inline`
+with the definition (`decl.gnu-inline-mismatch`), and a function declared
+`inline` with external linkage must be defined in the translation unit
+(`decl.inline-undefined`, outside system headers).
+
+An `alias` attribute makes the declaration a definition of its symbol: the
+target must be defined in the translation unit (`decl.alias-undefined`),
+and a function or object with an alias cannot also be defined
+(`decl.alias-definition`, or `decl.redefinition` for a function). `weak`
+requires external linkage (`decl.weak-internal`).
+
+An old-style definition (`int f(a) long a; { ... }`) gives the function a
+type without a prototype. A prototype declared before or after it must
+have the same number of parameters, each compatible with the promoted type
+of the old-style one (C11 6.7.6.3p15). A definition with empty
+parentheses has no parameters. An identifier list in a declaration that is
+not a definition is an error (`decl.identifier-list`).
 
 ## Function bodies
 
@@ -339,7 +418,9 @@ to constants) and the left of compound assignment.
   compound literal: the automatic object `name` of the enclosing block,
   initialised each time the literal is evaluated; an lvalue),
   `stmtExpr locals body value` (GNU; the value of the last expression
-  statement, or `void`).
+  statement, or `void`; as in GCC, an lvalue when the body is only that
+  expression, which is an lvalue not of array, function or bit-field
+  type).
 
 `sizeof`, `_Alignof`, `offsetof`, enumeration constants,
 `__builtin_types_compatible_p`, `__builtin_constant_p` and `_Generic` are
@@ -418,6 +499,17 @@ designator overrides an earlier initialiser for the same subobject, the
 overridden expression is not evaluated (6.7.9p19 allows this), with a
 warning if it had side effects (`init.override`).
 
+The steps are performed in order. A GNU range designator (`[lo ... hi] =
+x`) evaluates `x` once, as in GCC: an expression in it with side effects is
+held in a temporary, an automatic object `__range.N` of the enclosing
+block. The first store (in layout order) that uses the value assigns the
+temporary (`assign`, whose value is the one stored); the later stores read
+it. If every element of the range is overridden, the expression is not
+evaluated.
+
+An initialised array has at most 2^24 elements (`unsupported.init-size`
+beyond), since both forms list every element.
+
 ### Static and thread storage
 
 A defined object's `GlobalInit` has two forms, which the checker verifies
@@ -429,15 +521,20 @@ agree:
   folded constant (`intConst` or `floatConst` of the object's type), a
   null pointer, an integer-valued pointer, or an address constant built
   from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
-  `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`. An
-  integer object as wide as a pointer may hold `pointerToInt` of an
-  address constant, as GCC allows;
+  `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
+  well as the forms GCC folds: a conditional whose condition is constant
+  (only the selected arm counts), the lvalue conversion of a named
+  constant (a const object with a static initialiser, or a member of one)
+  and a null or integer-valued pointer plus a constant. An integer object
+  as wide as a pointer may hold `pointerToInt` of such a pointer constant,
+  as GCC allows;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol
   offset` (pointer-sized). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
-  byte.
+  byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
+  significant first.
 
 A tentative definition has no initialiser; it is zero-initialised. A
 block-scope `static` object without an initialiser gets an explicit zero
@@ -452,24 +549,33 @@ result for finite operands.
 
 These attributes are honoured:
 
-- `aligned`, `packed` (on structures and unions), `noreturn`, `section`,
+- `aligned`, `packed` (on structures, unions, their members and enums),
+  `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
-- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `word`
-  and `pointer` select the integer type of that size with the declared
-  type's signedness: `signed char`, `short`, `int` or `long`, or their
-  unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
-  Every other mode is rejected.
+- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `TI`,
+  `word` and `pointer` select the integer type of that size with the
+  declared type's signedness: `signed char`, `short`, `int`, `long` or
+  `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
+  Every other mode is rejected (with `unsupported.attribute`), including
+  the floating, complex and vector modes: this is the policy, and those
+  modes would need types PLAN.md does not support.
 
 Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
-`transparent_union`, `ms_abi`, `regparm`, `cleanup` and `constructor`
-(`rejectedAttrs` in `Elab/Types.lean` has the full list). So are `packed` on
-a single member, `packed` on an enum, and `aligned` on a typedef of anything but
-an anonymous structure or union. On such a typedef (glibc's
+`transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
+`hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
+list). So is `aligned` on a typedef of anything but an anonymous
+structure or union (see STATUS.md), unless it requests the type's own
+alignment, which changes nothing. On such a typedef (glibc's
 `__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
 without changing its size, as in GCC; an array of it is then an error if
-the size is not a multiple of the alignment. Any other
+the size is not a multiple of the alignment. (This is the one composite
+whose size need not be a multiple of its alignment.) A declaration that
+declares anything else with the same structure, such as
+`typedef struct { ... } A __attribute__((aligned(16))), B;`, is rejected:
+GCC gives `B` the natural alignment, and the AST has no place for an
+alignment that belongs to a typedef rather than to its type. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.
@@ -480,14 +586,32 @@ A line-oriented dump of the tables, which the cross-checks read
 (`tests/layout/crosscheck.py`). It has one line per fact:
 
 ```
-composite <struct|union> TAG size N align N
-member <struct|union> TAG PATH offset N
-bitfield <struct|union> TAG PATH bit N width N signed 0|1
+composite DESIG size N align N
+member DESIG PATH offset N size N|flexible
+bitfield DESIG PATH bit N width N signed 0|1 unit OFFSET SIZE inunion 0|1
 enum TAG size N compatible TYPE
 enumerator NAME value N type TYPE
+scoped composite <struct|union> TAG
+scoped enum TAG
+scoped enumerator NAME
 ```
 
-- Only tagged, complete composites and enums are listed.
+- `DESIG` is `struct TAG` or `union TAG` for a tagged, complete composite
+  declared at file scope, or `type T` for an untagged one that a
+  file-scope typedef or object reaches through pointers and arrays. `T` is
+  a GNU C type without spaces that denotes it, such as
+  `__typeof__((0,(*(T*)0)))`.
+- Only complete enums declared at file scope get `enum` and `enumerator`
+  lines.
+- The `scoped` lines list the complete composites, enums and enumerators
+  declared outside file scope in a parameter list, which a file-scope
+  program cannot name; the inventory check uses them. Types declared inside
+  a function body (`Composite.inFunction`, `EnumInfo.inFunction`) are local
+  to it and not listed.
+- `size` is the size of the member's type, or `flexible` for a flexible
+  array member.
+- `unit` is the storage unit of a bit-field, in bytes from the start of the
+  object. `inunion` is 1 when some composite on the path is a union.
 - A `PATH` reaches members through anonymous members and through named
   members of untagged structure or union type (`a.b`). It is a valid
   `offsetof` designator.

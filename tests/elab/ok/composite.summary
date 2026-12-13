@@ -2,7 +2,7 @@ enum #0 E: compatible type unsigned int
   A = 0
   B = 1
 object fp: int (*)[5], external linkage, tentative definition, align 8
-object arr: int [10], external linkage, declaration, align 4
+object arr: int [10], external linkage, declaration, align 16
 object e1: enum E, external linkage, tentative definition, align 4
 function f: int (int, char *), external linkage, no definition
 function g: int (int *), external linkage, no definition

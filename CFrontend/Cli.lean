@@ -99,7 +99,7 @@ options:
                           (default: explore every order, up to --max-runs)
   --max-runs N            exploration bound (default 64)
   --max-depth N           deepest call nesting (default 100000)
-  -o FILE                 write the output to FILE
+  -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
   --no-check              do not run the checker on the output
@@ -228,9 +228,11 @@ def printDiagnostics (cfg : Config) (ds : Array Diagnostic) : IO Unit := do
         | none => ""
       stderr.putStrLn s!"\{\"id\":\"{esc d.id}\",\"severity\":\"{d.severity}\",\"message\":\"{esc d.message}\"{loc}}"
 
+/-- Write the output: to the `-o` file, or to standard output without `-o`
+and with `-o -` (as GCC does). -/
 def writeOutput (cfg : Config) (s : String) : IO Unit := do
   match cfg.output with
-  | some f => IO.FS.writeFile f s
+  | some f => if f == "-" then (← IO.getStdout).putStr s else IO.FS.writeFile f s
   | none => (← IO.getStdout).putStr s
 
 /-- Run `act`; with `--time-phases`, report its wall-clock time on standard
@@ -266,6 +268,26 @@ def calibration (n : Nat) : Nat := Id.run do
   a := a.qsort (· < ·)
   return sum + a[0]!
 
+/-- Whether the `-o` file `output` is the input file `input`, which GCC
+refuses to overwrite: the same file after resolving symbolic links, or a
+hard link to it. Lean's file metadata have no inode number, so a hard link
+is recognised by a link count above 1 and metadata (type, size, link count,
+access and modification times, to the nanosecond) equal to the input's; a
+distinct file with all of those equal is refused too, never overwritten.
+Standard input and output (`-`) are never the same file. -/
+def sameFile (input output : String) : IO Bool := do
+  if input == "-" || output == "-" then return false
+  try
+    let a ← IO.FS.realPath input
+    let b ← IO.FS.realPath output
+    if a == b then return true
+    let ma ← a.metadata
+    let mb ← b.metadata
+    return ma.type == .file && mb.type == .file && ma.numLinks > 1 &&
+      ma.numLinks == mb.numLinks && ma.byteSize == mb.byteSize &&
+      ma.modified == mb.modified && ma.accessed == mb.accessed
+  catch _ => return false
+
 def main (args : List String) : IO UInt32 := do
   let stderr ← IO.getStderr
   let cfg ← match parseArgs args with
@@ -290,12 +312,9 @@ def main (args : List String) : IO UInt32 := do
     return 1
   -- Probe failures are diagnostics like any other, in the selected format.
   let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
-    match ← ExternalCpp.probe cfg.opts with
-    | .error e => printDiagnostics cfg #[Diagnostic.error "cpp.probe" e]; return none
-    | .ok env =>
-      match ExternalCpp.checkTarget env cfg.opts.target with
-      | .error e => printDiagnostics cfg #[Diagnostic.error "cpp.target" e]; return none
-      | .ok checked => return some checked
+    match ← ExternalCpp.probeChecked cfg.opts with
+    | .error d => printDiagnostics cfg #[d]; return none
+    | .ok checked => return some checked
   let some env ← probeEnv | return 1
   match cfg.action with
   | .printCppEnv => IO.print env.env.describe; return 0
@@ -305,6 +324,10 @@ def main (args : List String) : IO UInt32 := do
   | _ => pure ()
   let #[file] := cfg.files
     | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1
+  if let some out := cfg.output then
+    if ← sameFile file out then
+      stderr.putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+      return 1
   if cfg.action == .preprocess then
     let (diags, text?) ← preprocessFile env cfg.opts file
     printDiagnostics cfg diags

@@ -1,0 +1,7 @@
+enum #0 a: compatible type unsigned char
+  A0 = 255
+enum #1 b: compatible type short
+  B0 = -1
+  B1 = 200
+enum #2 c: compatible type unsigned short
+  C0 = 256
