@@ -22,8 +22,8 @@ testing and for the backend.
 ## Ground rules
 
 - **Licence:** Apache-2.0. Add `LICENSE` (the full Apache License 2.0
-  text) and a `NOTICE` file with copyright "the lean-c-frontend
-  contributors" in the first commit. Every file is original work.
+  text) and a `NOTICE` file with copyright "Lean FRO, LLC" in the first
+  commit; every file's copyright header names Lean FRO, LLC. Every file is original work.
 - **Provenance:** write the implementation from the ISO C standards (N1570
   for C11, and the C17 and C23 final drafts), the System V AMD64 ABI
   document, the AArch64 procedure call standard (for the second target),
