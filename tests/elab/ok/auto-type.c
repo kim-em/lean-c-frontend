@@ -21,3 +21,13 @@ int f(void) {
   _Static_assert(_Generic(&y, const long *: 1, default: 0), "const");
   return x + (int)y + z + s[0] + (int)a + *b + c[0] + d(0);
 }
+
+/* The qualifiers and _Atomic of the declaration apply to the inferred
+   type: restrict to a pointer, _Atomic to the inferred int. */
+int g(void) {
+  restrict __auto_type p = &arr[0];
+  _Atomic __auto_type q = 1;
+  _Static_assert(_Generic(&p, int *restrict *: 1, default: 0), "restrict");
+  _Static_assert(_Generic(&q, _Atomic int *: 1, default: 0), "atomic");
+  return *p + q;
+}

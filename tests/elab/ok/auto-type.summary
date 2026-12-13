@@ -14,3 +14,5 @@ string .str.0: 4 units of char
 function fn: int (int), external linkage, no definition
 function f: int (void), external linkage, external definition
   atomic operations: load seq_cst
+function g: int (void), external linkage, external definition
+  atomic operations: load seq_cst

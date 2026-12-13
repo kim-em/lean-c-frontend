@@ -1154,7 +1154,13 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   return if same then some (.list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9). -/
-partial def elabInitializer (t : QualType) (init : Initializer) : ElabM ITree := do
+partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
+    ElabM ITree := do
+  -- An `__auto_type` initialiser, elaborated already (`autoTypeOf`).
+  if let some v := pre then
+    if (aggKind (← get) t).isSome && !compatibleType (← get) v.ty.ty t.ty.nonAtomic then
+      fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
+    return .expr (← convertAssign v t.unqual "initialization") v
   if let .expr e := init then
     if let some i ← compoundAsList? t e then return ← elabInitializer t i
   if let .array _ .incomplete := t.ty then
@@ -1348,8 +1354,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
     fail pos "init.too-deep" "initializer nested too deeply"
 
 /-- The initialiser of an object with static or thread storage: both forms. -/
-partial def elabStaticInit (t : QualType) (init : Initializer) : ElabM Ast.GlobalInit := do
-  let tree ← elabInitializer t init
+partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
+    ElabM Ast.GlobalInit := do
+  let tree ← elabInitializer t init pre
   let s ← get
   if denseTooLarge s t tree then
     fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
@@ -1395,7 +1402,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- in source order, as what it declares is visible to what follows.
   let la ← processAttrs H .decl lead
   let d ← declarator H s.type decl .decl
-  let d ← if s.autoType then autoTypeOf s decl d init l.pos else pure d
+  let (d, pre) ← if s.autoType then autoTypeOf s decl d init l.pos else pure (d, none)
   let a ← processAttrs H .decl attrs0 ((s.attrs.merge la).merge d.attrs)
   let d := { d with type := ← applyMode d.type a }
   let some (name, pos) := d.name
@@ -1450,14 +1457,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if s.isInline || s.noreturn then
     error pos "decl.object-function-specifier" s!"function specifier on variable '{name}'"
   if s.constexpr then
-    return ← constexprObject s d.type a name pos (asmName asmLabel) init
+    return ← constexprObject s d.type a name pos (asmName asmLabel) init pre
   let file ← atFileScope
   if file || s.storage == some .extern then
     let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
     if let some i := init then
       if file then
         let g := (← get).globals[idx]!
-        let gi ← elabStaticInit g.type i
+        let gi ← elabStaticInit g.type i pre
         let ro := isReadOnlyObject (← get) g.type
         modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
     return #[]
@@ -1485,7 +1492,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
     let gi ← match init with
-      | some i => elabStaticInit t i
+      | some i => elabStaticInit t i pre
       | none => pure { typed := .zero, flat := pushZeros #[] lay.size }
     let ro := isReadOnlyObject (← get) t
     modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
@@ -1500,45 +1507,43 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   match init with
   | none => return #[]
   | some i =>
-    let tree ← elabInitializer t i
+    let tree ← elabInitializer t i pre
     return #[.init un (← autoSteps pos t tree)]
 
 /-- The type of an object declared with GCC's `__auto_type`: that of its
 initialiser after lvalue conversion and decay, which drops qualifiers and
-atomicity, with the declaration's qualifiers (GCC manual, *Typeof*). The
-declarator is a plain identifier. The initialiser is elaborated here only
-for its type; the declaration elaborates it again, so that state changes
-are discarded. -/
+atomicity, with the declaration's qualifiers and `_Atomic` (GCC manual,
+*Typeof*). The declarator is a plain identifier. The initialiser is
+elaborated once, here, before the declared name is in scope; the converted
+value is returned for the declaration to use. -/
 partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Option Initializer)
-    (pos : SrcPos) : ElabM Declared := do
+    (pos : SrcPos) : ElabM (Declared × Option AExpr) := do
   let .mk ptrs dd := decl
   if !ptrs.isEmpty || !(dd matches .name ..) then
     fail pos "decl.auto-type" "'__auto_type' requires a plain identifier as declarator"
   if s.storage == some .typedef then fail pos "decl.auto-type" "'__auto_type' in a typedef"
   let some (.expr e) := init
     | fail pos "decl.auto-type" "'__auto_type' requires an initialized data declaration"
-  let s0 ← get
-  let r ← tryCatch (do
-      let x ← elabRaw e
-      if isBitField x then return some none
-      let v ← lvalueConv x
-      pure (some (some v.ty))) fun _ => pure none
-  set s0
-  if r == some none then fail pos "decl.auto-type" "'__auto_type' used with a bit-field initializer"
-  let some (some t) := r | do
-    -- Elaborate again to report the error.
-    let _ ← elabRValue e
-    fail pos "decl.auto-type" "the initializer of an '__auto_type' declaration is invalid"
+  let x ← elabRaw e
+  if isBitField x then fail pos "decl.auto-type" "'__auto_type' used with a bit-field initializer"
+  let v ← lvalueConv x
+  let t := v.ty
   if t.ty.isVoid then fail pos "decl.void-object" "variable declared void"
-  return { d with type := qualify (t.unqual.withWritten t.written) s.type.quals }
+  let base := t.unqual.withWritten t.written
+  let base ← match s.autoAtomic with
+    | some p => makeAtomic base p
+    | none => pure base
+  let ty := qualify base s.autoQuals
+  checkRestrict ty pos
+  return ({ d with type := ty }, some v)
 
 /-- An object declared `constexpr` (C23 6.7.1): `const`, initialised by
 constant expressions that its member types represent exactly, and usable as
 a named constant. At file scope it has internal linkage; at block scope it
 is automatic unless also `static`. -/
 partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : String)
-    (pos : SrcPos) (asmLabel : Option String) (init : Option Initializer) :
-    ElabM (Array Ast.Stmt) := do
+    (pos : SrcPos) (asmLabel : Option String) (init : Option Initializer)
+    (pre : Option AExpr := none) : ElabM (Array Ast.Stmt) := do
   let H := hooks ()
   if asmLabel.isSome then
     fail pos "unsupported.asm-label" s!"assembler name on the constexpr object '{name}'"
@@ -1556,7 +1561,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
-  let tree ← elabInitializer t i
+  let tree ← elabInitializer t i pre
   let st ← get
   if denseTooLarge st t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
@@ -1811,6 +1816,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
       | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
       | .mk l specs inits =>
         let s ← elabSpecs H specs l.pos inits.isEmpty .decl
+        if s.autoType then fail l.pos "decl.auto-type" "'__auto_type' in a parameter declaration"
         if (s.storage.isSome && s.storage != some .register) || s.threadLocal then
           error l.pos "decl.param-storage" "storage class specified for a parameter"
         if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
@@ -1834,6 +1840,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
 partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let H := hooks ()
   let s ← elabSpecs H f.specs f.loc.pos false .decl
+  if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
   let d ← declarator H s.type f.decl .decl
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty

@@ -350,9 +350,12 @@ structure Specs where
   isInline : Bool := false
   noreturn : Bool := false
   type : QualType
-  /-- GCC's `__auto_type`: `type` is a placeholder (`int`, with the
-  qualifiers); the declarator's initialiser gives the type. -/
+  /-- GCC's `__auto_type`: `type` is a placeholder (an unqualified `int`);
+  the declarator's initialiser gives the type, to which `autoQuals` and
+  (if `autoAtomic` gives its position) `_Atomic` are applied. -/
   autoType : Bool := false
+  autoQuals : Quals := {}
+  autoAtomic : Option SrcPos := none
   /-- The largest `_Alignas` alignment, if any (0 means none was given). -/
   alignas : Option Nat := none
   attrs : AttrInfo := {}
@@ -494,13 +497,19 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let autoType := bases.any (·.1 == .autoType)
   if autoType && (bases.size != 1 || !other.isEmpty) then
     fail pos "decl.invalid-type-spec" "'__auto_type' with another type specifier"
-  let base ← if autoType then pure (intType .int) else baseType bases other pos
+  if autoType && !(site matches .decl) then
+    fail pos "decl.auto-type" "'__auto_type' outside a data declaration"
+  let attrs ← processAttrs H site attrList
+  if autoType then
+    -- The qualifiers apply to the inferred type (`autoTypeOf`).
+    return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
+             autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
+  let base ← baseType bases other pos
   let base ← match atomicQual with
     | some p => makeAtomic base p
     | none => pure base
   let ty := qualify base q
   checkRestrict ty pos
-  let attrs ← processAttrs H site attrList
   return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
@@ -674,14 +683,25 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     noteFlexContaining id
     return .composite id
 
-/-- Whether an object of this type has an atomic part. -/
-partial def containsAtomic (s : State) : CType → Bool
-  | .atomic .. => true
-  | .array e _ => containsAtomic s e.ty
-  | .composite c => match s.composites[c]? with
-    | some comp => comp.members.any fun m => containsAtomic s m.type.ty
-    | none => false
-  | _ => false
+/-- Whether an object of this type has an atomic part. Each composite is
+visited once, so the work is linear in the type's description even when
+composites are shared (as `anyQualPart`). -/
+partial def containsAtomic (s : State) (t : CType) : Bool :=
+  (go t |>.run {}).1
+where
+  go (t : CType) : StateM (Std.HashSet Nat) Bool := do
+    match t with
+    | .atomic .. => return true
+    | .array e _ => go e.ty
+    | .composite c =>
+      -- A composite seen before had no atomic part (or the search would
+      -- have stopped).
+      if (← get).contains c then return false
+      modify (·.insert c)
+      match s.composites[c]? with
+      | some comp => comp.members.anyM fun m => go m.type.ty
+      | none => return false
+    | _ => return false
 
 /-- Elaborate a member list: each member's name, type, whether it is a
 bit-field and its signedness, with its layout description. -/
@@ -1129,6 +1149,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
 partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   let .mk l specs decl := tn
   let s ← elabSpecs H specs l.pos false .decl
+  if s.autoType then fail l.pos "decl.auto-type" "'__auto_type' in a type name"
   if s.storage.isSome || s.threadLocal || s.constexpr then
     error l.pos "decl.typename-storage" "storage class in a type name"
   let d ← declarator H s.type decl .decl

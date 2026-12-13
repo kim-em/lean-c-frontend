@@ -86,8 +86,32 @@ def isXchg : ExprNode → Bool | .atomicExchange .. => true | _ => false
 def isCas : ExprNode → Bool | .atomicCompareExchange .. => true | _ => false
 def isCall : ExprNode → Bool | .call .. => true | _ => false
 
+/-- 30 nested `__auto_type` declarations in statement expressions: each
+initialiser is elaborated once, not once per level of inference. -/
+def nestedAutoType : String :=
+  "int f(void) { __auto_type r = ({ __auto_type v29 = ({ __auto_type v28 = ({ __auto_type v27 = ({ __auto_type v26 = ({ __auto_type v25 = ({ __auto_type v24 = ({ __auto_type v23 = ({ __auto_type v22 = ({ __auto_type v21 = ({ __auto_type v20 = ({ __auto_type v19 = ({ __auto_type v18 = ({ __auto_type v17 = ({ __auto_type v16 = ({ __auto_type v15 = ({ __auto_type v14 = ({ __auto_type v13 = ({ __auto_type v12 = ({ __auto_type v11 = ({ __auto_type v10 = ({ __auto_type v9 = ({ __auto_type v8 = ({ __auto_type v7 = ({ __auto_type v6 = ({ __auto_type v5 = ({ __auto_type v4 = ({ __auto_type v3 = ({ __auto_type v2 = ({ __auto_type v1 = ({ __auto_type v0 = 1; v0; }); v1; }); v2; }); v3; }); v4; }); v5; }); v6; }); v7; }); v8; }); v9; }); v10; }); v11; }); v12; }); v13; }); v14; }); v15; }); v16; }); v17; }); v18; }); v19; }); v20; }); v21; }); v22; }); v23; }); v24; }); v25; }); v26; }); v27; }); v28; }); v29; }); return r; }"
+
+/-- 30 structures, each with two members of the one before: the atomic
+member check visits each composite once. -/
+def sharedComposites : String :=
+  "struct S0 { int a; };\n" ++
+  String.join ((List.range 30).map fun i => s!"struct S{i + 1} \{ struct S{i} a, b; };\n") ++
+  "struct S30 s;\n"
+
 def elabTests : List TestCase :=
-  [shape "reading an _Atomic int is a seq_cst load of int"
+  [{ name := "the atomic member check is linear in shared composites", run := pure <|
+       let (_, ds) := elabSrc sharedComposites
+       if ds.isEmpty then none else some s!"diagnostics: {ds.toList.map (·.message)}" },
+   shape "an __auto_type initialiser sees the outer declaration of its name"
+     "int x = 5; int f(void) { __auto_type x = x; return x; }" "f"
+     (· matches .var (.global _)) (fun _ => true),
+   { name := "nested __auto_type initialisers are elaborated once each", run := pure <|
+       let (p, ds) := elabSrc nestedAutoType
+       if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+       else match checkWellTyped Target.x86_64_linux p with
+         | .error err => some s!"checker: {err}"
+         | .ok () => none },
+   shape "reading an _Atomic int is a seq_cst load of int"
      "_Atomic int x; int f(void) { return x; }" "f" isLoad fun x =>
        x.node matches .atomicLoad _ .seqCst && x.ty.ty == .int .int && x.cat == .rvalue,
    shape "assignment to an _Atomic int is a seq_cst store whose value is the int"
