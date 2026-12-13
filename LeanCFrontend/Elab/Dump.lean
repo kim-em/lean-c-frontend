@@ -78,46 +78,91 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
   for f in p.functions do
     out := out ++ s!"function {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
-      (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++ "\n"
+      (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
+      (match f.align with | some a => s!", align {a}" | none => "") ++ "\n"
   return out
 
+/-- A member path of a composite, for `offsetof`. -/
+inductive PathFact where
+  /-- An ordinary member at a byte offset, with its size (none for a
+  flexible array member). -/
+  | ordinary (offset : Nat) (size : Option Nat)
+  /-- A bit-field: its first bit, width and signedness, and its storage
+  unit (byte offset and size), all from the start of the outer object;
+  `inUnion` when some composite on the path is a union, where members
+  share storage. -/
+  | bitField (bit width : Nat) (signed : Bool) (unitOffset unitSize : Nat) (inUnion : Bool)
+
 /-- Member paths of a composite for `offsetof`: named members, and the
-members of anonymous members and of untagged nested composites. Ordinary
-members give `(path, offset, none)`; bit-fields give their first bit and
-their width and signedness. -/
-partial def memberPaths (p : Program) (id : CompositeId) (prefix_ : String) (base : Nat) :
-    Array (String × Nat × Option (Nat × Bool)) := Id.run do
+members of anonymous members and of untagged nested composites. -/
+partial def memberPaths (st : State) (p : Program) (id : CompositeId) (prefix_ : String) (base : Nat)
+    (inUnion : Bool := false) : Array (String × PathFact) := Id.run do
   let c := p.composites[id]!
+  let inUnion := inUnion || c.isUnion
   let mut out := #[]
   for m in c.members do
     match m.name, m.bitField with
     | some n, some b =>
-      out := out.push (prefix_ ++ n, 8 * (base + b.unitOffset) + b.bitPos, some (b.width, b.signed))
+      out := out.push (prefix_ ++ n, .bitField (8 * (base + b.unitOffset) + b.bitPos) b.width
+        b.signed (base + b.unitOffset) b.unitSize inUnion)
     | some n, none =>
-      out := out.push (prefix_ ++ n, base + m.offset, none)
+      out := out.push (prefix_ ++ n, .ordinary (base + m.offset) ((typeLayout st m.type.ty).map (·.size)))
       if let .composite cid := m.type.ty then
         if (p.composites[cid]!).tag.isNone then
-          out := out ++ memberPaths p cid (prefix_ ++ n ++ ".") (base + m.offset)
+          out := out ++ memberPaths st p cid (prefix_ ++ n ++ ".") (base + m.offset) inUnion
     | none, none =>
       if let .composite cid := m.type.ty then
-        out := out ++ memberPaths p cid prefix_ (base + m.offset)
+        out := out ++ memberPaths st p cid prefix_ (base + m.offset) inUnion
     | none, some _ => pure ()
+  return out
+
+/-- The untagged composites that a file-scope typedef or object reaches
+through pointers and arrays, each with a GNU C type that denotes it
+(`__typeof__(...)`, without spaces). -/
+partial def untaggedRoots (p : Program) : Array (CompositeId × String) := Id.run do
+  let mut out : Array (CompositeId × String) := #[]
+  let mut seen : Std.HashSet CompositeId := {}
+  let roots := p.typedefs.map (fun (n, t) => (t, s!"(*({n}*)0)")) ++
+    p.globals.map (fun g => (g.type, g.name))
+  for (t, e) in roots do
+    let mut t := t
+    let mut e := e
+    for _ in [0:8] do
+      match t.ty with
+      | .pointer q => t := q; e := s!"(*{e})"
+      | .array q _ => t := q; e := s!"({e})[0]"
+      | .composite id =>
+        let c := p.composites[id]!
+        if c.tag.isNone && c.complete && !seen.contains id then
+          seen := seen.insert id
+          -- The comma drops qualifiers, so the probes can assign members.
+          out := out.push (id, s!"__typeof__((0,{e}))")
+        break
+      | _ => break
   return out
 
 def layout (opts : Options) (p : Program) : String := Id.run do
   let t := opts.target
+  let st := tablesState opts p
   let mut out := ""
+  let mut comps : Array (CompositeId × String) := #[]
   for h : i in [1:p.composites.size] do
     let c := p.composites[i]
     let some tag := c.tag | continue
     if !c.complete || !c.fileScope then continue
-    let kw := if c.isUnion then "union" else "struct"
-    out := out ++ s!"composite {kw} {tag} size {c.size} align {c.align}\n"
-    for (path, off, bf) in memberPaths p i "" 0 do
-      match bf with
-      | none => out := out ++ s!"member {kw} {tag} {path} offset {off}\n"
-      | some (w, sg) =>
-        out := out ++ s!"bitfield {kw} {tag} {path} bit {off} width {w} signed {if sg then 1 else 0}\n"
+    comps := comps.push (i, s!"{if c.isUnion then "union" else "struct"} {tag}")
+  for (i, e) in untaggedRoots p do comps := comps.push (i, s!"type {e}")
+  for (i, ty) in comps do
+    let c := p.composites[i]!
+    out := out ++ s!"composite {ty} size {c.size} align {c.align}\n"
+    for (path, fact) in memberPaths st p i "" 0 do
+      match fact with
+      | .ordinary off sz =>
+        let size := match sz with | some n => toString n | none => "flexible"
+        out := out ++ s!"member {ty} {path} offset {off} size {size}\n"
+      | .bitField bit w sg uo us inUnion =>
+        out := out ++ s!"bitfield {ty} {path} bit {bit} width {w} signed {if sg then 1 else 0}" ++
+          s!" unit {uo} {us} inunion {if inUnion then 1 else 0}\n"
   for e in p.enums do
     let some tag := e.tag | continue
     if !e.complete || !e.fileScope then continue
@@ -128,6 +173,17 @@ def layout (opts : Options) (p : Program) : String := Id.run do
     let ct := if e.constantsHaveEnumType then intKindSpelling e.compatible else "int"
     for (n, v) in e.enumerators do
       out := out ++ s!"enumerator {n} value {v} type {ct}\n"
+  -- Complete types declared outside file scope (in a parameter list), which
+  -- a program at file scope cannot name: listed for the inventory only.
+  for h : i in [1:p.composites.size] do
+    let c := p.composites[i]
+    let some tag := c.tag | continue
+    if c.complete && !c.fileScope then
+      out := out ++ s!"scoped composite {if c.isUnion then "union" else "struct"} {tag}\n"
+  for e in p.enums do
+    if !e.complete || e.fileScope then continue
+    if let some tag := e.tag then out := out ++ s!"scoped enum {tag}\n"
+    for (n, _) in e.enumerators do out := out ++ s!"scoped enumerator {n}\n"
   return out
 
 /-- The bits of an explicitly initialised object of type `t` that C

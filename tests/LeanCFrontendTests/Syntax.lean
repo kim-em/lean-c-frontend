@@ -348,7 +348,7 @@ def parserTests : List TestCase :=
      (Print.charLit { pfx := .wide, elems := #[.unit 0x1234, .unit 0x61] }) "L'\\x1234\\141'",
    check "character constant with a hex escape round-trips"
      (match parseText Dialect.default "t.c" "int c = L'\\x1234\\141';" with
-      | (tu@{ decls := #[.decl (.mk _ _ #[.mk _ _ _ _ _ (some (.expr (.char _ c)))])] }, #[]) =>
+      | (tu@{ decls := #[.decl (.mk _ _ #[.mk _ _ _ _ _ (some (.expr (.char _ c)))])], .. }, #[]) =>
         c.elems == #[.unit 0x1234, .unit 0x61] && (checkRoundTrip Dialect.default tu).isNone
       | _ => false),
    checkEq "a lone zero prints as 0" (Print.intLit { value := 0, base := .octal, unsigned := false, long := .none }) "0",
@@ -431,7 +431,7 @@ def reviewTests : List TestCase :=
      (roundTrips "void f(int a) {\n while (a)\n#pragma GCC unroll 4\n a--;\n L:\n#pragma GCC diagnostic pop\n a = 4;\n}"),
    check "a pragma GCC ignores, inside a declaration, is kept after it"
      (match parseText Dialect.default "t.c" "int\n#pragma foo\nx = 1 +\n#pragma bar\n2;\nint y;" with
-      | ({ decls := #[.decl _, .pragma _ "foo", .pragma _ "bar", .decl _] }, #[]) => true
+      | ({ decls := #[.decl _, .pragma _ "foo", .pragma _ "bar", .decl _], .. }, #[]) => true
       | _ => false),
    check "a pragma GCC ignores, inside an if, round-trips"
      (roundTrips "void f(int a) {\n if (a)\n#pragma baz\n a = 1;\n else a = 2;\n}\nint\n#pragma foo\nx;"),

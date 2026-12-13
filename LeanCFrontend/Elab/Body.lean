@@ -148,7 +148,23 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   | .alignofExpr l x =>
     let x ← elabRaw x
     if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
-    return intConstE (← alignOfType x.ty l.pos) (← target).sizeT l.pos
+    -- GNU `__alignof__` of a declared object or a member is the alignment
+    -- it was declared with (`aligned`, `_Alignas`, `packed`); of any other
+    -- expression, its type's alignment.
+    let st ← get
+    let declared := match x.node with
+      | .var (.global sym) =>
+        let byKey := (List.range st.globals.size).find? (linkKey false · == sym)
+        match byKey with
+        | some i => st.globals[i]?.map (·.align)
+        | none => (st.globals.find? (·.symbol == sym)).map (·.align)
+      | .var (.local n) => (st.fn.bind fun c => c.locals.find? (·.name == n)).map (·.align)
+      | .member _ cid i => (st.composites[cid]?.bind (·.members[i]?)).map (·.align)
+      | _ => none
+    let a ← match declared with
+      | some a => pure a
+      | none => alignOfType x.ty l.pos
+    return intConstE a (← target).sizeT l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
   | .cond l c a b => conditional l.pos c a b
@@ -214,15 +230,15 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   -- conversion selects the association (C17 6.5.1.1p2).
   let c ← elabRValue ctrl
   let ct := c.ty.unqual
-  let mut chosen : Option Syntax.Expr := none
-  let mut dflt : Option Syntax.Expr := none
+  let mut chosen : Option Nat := none
+  let mut dflt : Option Nat := none
   let mut seen : Array QualType := #[]
-  for a in assocs do
-    let .mk l ty x := a
+  for h : i in [0:assocs.size] do
+    let .mk l ty _ := assocs[i]
     match ty with
     | none =>
       if dflt.isSome then error l.pos "expr.generic-default" "duplicate default association"
-      dflt := some x
+      dflt := some i
     | some tn =>
       let t ← elabTypeName (hooks ()) tn
       if t.ty.isFunction || (!(← isComplete t.ty)) then
@@ -231,10 +247,17 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       if seen.any (fun u => compatibleQual s u t) then
         error l.pos "expr.generic-duplicate" "two associations have compatible types"
       seen := seen.push t
-      if compatibleQual s ct t then chosen := some x
-  match chosen <|> dflt with
-  | some x => elabRaw x
-  | none => fail pos "expr.generic-no-match" s!"no association matches the type '{← showType ct}'"
+      if compatibleQual s ct t then chosen := some i
+  let some sel := chosen <|> dflt
+    | fail pos "expr.generic-no-match" s!"no association matches the type '{← showType ct}'"
+  -- The other associations are not evaluated, but they are expressions,
+  -- so their constraints are checked (C17 6.5.1.1p3).
+  for h : i in [0:assocs.size] do
+    if i != sel then
+      let .mk _ _ x := assocs[i]
+      checkOnly (elabRaw x)
+  let some (.mk _ _ x) := assocs[sel]? | fail pos "expr.generic-no-match" "no association selected"
+  elabRaw x
 
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
   -- Builtins with special typing.
@@ -242,21 +265,28 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     match n with
     | "__builtin_expect" =>
       if h : args.size = 2 then
+        -- `long __builtin_expect(long, long)`: the value of the first
+        -- argument, converted to `long`; the hint is dropped.
         let a ← elabRValue args[0]
-        let _ ← elabRValue args[1]
+        let b ← elabRValue args[1]
+        let _ ← convertAssign b (intType .long) "argument 2 of __builtin_expect"
         return ← convertAssign a (intType .long) "argument 1 of __builtin_expect"
       else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
     | "__builtin_constant_p" =>
       if h : args.size = 1 then
-        let s ← get
-        let r ← recovering (do
-            let a ← elabRValue args[0]
-            pure (match (evalIntConst (← get) a).run false with
-              | .ok _ => true
-              | .error _ => match a.node with
-                | .floatConst _ => true
-                | _ => false))
-          (do set s; pure false)
+        -- The argument is not evaluated, but it must be a valid
+        -- expression; a valid one that is not constant folds to 0. What
+        -- elaborating it adds to the state, apart from diagnostics, is
+        -- discarded.
+        let s0 ← get
+        let a ← elabRValue args[0]
+        let s1 ← get
+        let r := match (evalIntConst s1 a).run false with
+          | .ok _ => true
+          | .error _ => match a.node with
+            | .floatConst _ => true
+            | _ => false
+        set { s0 with diags := s1.diags, errors := s1.errors }
         return intConstE (if r then 1 else 0) .int pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
@@ -449,7 +479,7 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
     if p.ty.isVoid || q.ty.isVoid then
       let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-    permissiveError pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
+    error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
     let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
     return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
   | .pointer _, _ =>
@@ -994,6 +1024,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let d := { d with type := ← applyMode d.type a }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
+  -- C11 6.7.6.3p3: an identifier list only in a function definition.
+  if let some ns := d.krNames then
+    if !ns.isEmpty then
+      error pos "decl.identifier-list" "parameter names (without types) in a function declaration"
   if s.storage == some .typedef then
     if init.isSome then fail pos "decl.typedef-init" s!"typedef '{name}' is initialized"
     if s.isInline || s.noreturn then
@@ -1458,6 +1492,14 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       ps := ps.push { var := { name := un, source := p.name.getD "", type := p.adjusted,
                                align := ← layoutAlign p.adjusted, loc := p.pos },
                       incoming := p.adjusted }
+    -- A definition with `()` before C23 is old-style too: it has no
+    -- parameters, which a prototype must agree with.
+    if !ft.prototyped then
+      let st ← get
+      if let some fd := st.functions[idx]? then
+        if fd.type.prototyped && !protoMatchesKr st fd.type #[] then
+          error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
+      modify fun st => { st with krDefs := st.krDefs.insert idx #[] }
   modifyFn fun c => { c with lastParam := ps.back?.map (·.var.name) }
   let .compound _ items := f.body | fail f.loc.pos "internal.body" "function body is not a compound statement"
   let mut stmts ← blockItems items

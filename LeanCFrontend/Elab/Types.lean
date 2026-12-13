@@ -66,7 +66,7 @@ def constValue (e : Ast.Expr) (what : String) : ElabM Int := do
   let s ← get
   if !e.ty.ty.isInteger then
     fail e.loc "const.not-integer" s!"{what} must have integer type"
-  match (evalIntConst s e).run false with
+  match (evalIntConstExpr s e).run false with
   | .ok (v, ovf) =>
     if ovf then warn e.loc "const.overflow" "integer overflow in constant expression"
     return v
@@ -149,7 +149,7 @@ def normAttrName (n : String) : String :=
 /-- Attributes that change the ABI, the type system or the program's
 behaviour, so that ignoring them would silently miscompile. -/
 def rejectedAttrs : List String :=
-  ["ms_abi", "sysv_abi", "regparm", "vector_size", "transparent_union",
+  ["ms_abi", "sysv_abi", "regparm", "vector_size", "transparent_union", "hardbool", "strub",
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
    "destructor", "weakref", "common", "copy", "target", "target_clones", "ext_vector_type",
@@ -211,8 +211,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
   | "packed" =>
     match site with
     | .composite => return { info with packed := true }
-    | .member =>
-      fail pos "unsupported.attribute" "attribute 'packed' on a member is not supported"
+    | .member => return { info with packed := true }
     | .enum => fail pos "unsupported.attribute" "attribute 'packed' on an enum is not supported"
     | _ =>
       warn pos "attr.ignored" "attribute 'packed' ignored here"
@@ -296,11 +295,11 @@ def quals (qs : Array TypeQual) (pos : SrcPos) : ElabM Quals := do
   return q
 
 /-- Qualify a type. Qualifiers on an array type apply to its elements
-(C11 6.7.3p9). -/
+(C11 6.7.3p9); the typedef name the array type was written with is kept. -/
 partial def qualify (t : QualType) (q : Quals) : QualType :=
   if q.isNone then t
   else match t.ty with
-    | .array e n => .mk (.array (qualify e q) n) {} none
+    | .array e n => .mk (.array (qualify e q) n) {} t.written
     | _ => t.addQuals q
 
 def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
@@ -396,7 +395,10 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut noreturn := false
   let mut q : Quals := {}
   let mut bases : Array (BaseTypeSpec × SrcPos) := #[]
-  let mut other : Array TypeSpec := #[]
+  -- Type specifiers other than the keywords, elaborated in source order, so
+  -- that a later specifier (`_Alignas(struct S)`) sees the tags and
+  -- constants an earlier one declares.
+  let mut other : Array QualType := #[]
   let mut alignas : Option Nat := none
   let mut attrList : Array Syntax.Attribute := #[]
   for s in specs do
@@ -416,7 +418,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | .type ts =>
       match ts with
       | .base l b => bases := bases.push (b, l.pos)
-      | _ => other := other.push ts
+      | _ => other := other.push (← typeSpec H ts declOnly)
     | .qual l tq => q := q.union (← quals #[tq] l.pos)
     | .func _ .inline => isInline := true
     | .func _ .noreturn => noreturn := true
@@ -453,19 +455,19 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | none | some .static | some .extern =>
       fail pos "unsupported.thread-local" "_Thread_local is not supported yet (milestone 9)"
     | _ => error pos "decl.thread-local-storage" "_Thread_local can only be combined with static or extern"
-  let base ← baseType H bases other pos declOnly
+  let base ← baseType bases other pos
   let ty := qualify base q
   checkRestrict ty pos
   let attrs ← processAttrs H site attrList
   return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, alignas, attrs, pos }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
-partial def baseType (H : Hooks) (bases : Array (BaseTypeSpec × SrcPos)) (other : Array TypeSpec)
-    (pos : SrcPos) (declOnly : Bool) : ElabM QualType := do
+partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array QualType)
+    (pos : SrcPos) : ElabM QualType := do
   if other.size > 1 || (other.size == 1 && !bases.isEmpty) then
     fail pos "decl.invalid-type-spec" "two or more data types in declaration specifiers"
   if h : other.size = 1 then
-    return ← typeSpec H other[0] declOnly
+    return other[0]
   if bases.isEmpty then
     permissiveError pos "decl.implicit-int" "type specifier missing (implicit int is not allowed)"
     return intType .int
@@ -571,24 +573,27 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       | none => newIncomplete
     let (mems, specs, flexible) ← structMembers H isUnion ms
     let ai ← processAttrs H .composite trailing ai
-    if mems.isEmpty && !(← isGnu) then
+    if mems.isEmpty && !(← gnuOk pos) then
       error pos "decl.empty-struct" s!"{kw} has no members"
     let cspec : Layout.CompositeSpec :=
       { isUnion, packed := ai.packed, alignAttr := ai.aligned.getD 1, fields := specs.toList }
-    let res := Layout.layout cspec
+    let res ← match (← target).compositeLayout with
+      | .sysv => pure (Layout.layout cspec)
     let placements := res.placements.toArray
     let mut members : Array Member := #[]
     for h : i in [0:mems.size] do
       let (name, ty, isBit, signed) := mems[i]
       let p := placements[i]!
+      let align := p.spec.effAlign (p.spec.isPacked ai.packed)
       if isBit then
-        let (uo, us) := Layout.bitFieldUnit res.size p.spec p.start
+        let others := Layout.otherLocations isUnion res.size placements i
+        let (uo, us) := Layout.bitFieldUnit res.size others p.spec p.start
         members := members.push
-          { name, type := ty, offset := p.start / 8,
+          { name, type := ty, offset := p.start / 8, align,
             bitField := some { unitOffset := uo, unitSize := us, bitPos := p.start - 8 * uo,
                                width := p.spec.bits, signed } }
       else
-        members := members.push { name, type := ty, offset := p.start / 8 }
+        members := members.push { name, type := ty, offset := p.start / 8, align }
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
                       complete := true, hasFlexibleArray := flexible, packed := ai.packed }
     return .composite id
@@ -603,19 +608,22 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
   let mut flexible := false
   let mut flexPos : Option SrcPos := none
   let t ← target
+  let flexNotLast (p : SrcPos) : ElabM Unit :=
+    fail p "decl.flexible-not-last" "flexible array member not at end of struct"
   for m in ms do
     match m with
     | .staticAssert l c msg => staticAssert H l c msg
     | .pragma l text => elabPragma l.pos text
     | .field l sp decls =>
-      if let some p := flexPos then
-        fail p "decl.flexible-not-last" "flexible array member not at end of struct"
+      if let some p := flexPos then flexNotLast p
       let s ← elabSpecs H sp l.pos decls.isEmpty .member
       if s.storage.isSome || s.isInline || s.noreturn then
         error l.pos "decl.member-storage" "storage class or function specifier on a member"
       if decls.isEmpty then
         if hasAnonymousComposite sp then
           let some lay ← layoutOf? s.type.ty | fail l.pos "decl.incomplete-member" "incomplete member"
+          checkMemberAlignas s lay.align l.pos
+          if !isUnion then checkFlexibleMember s.type.ty l.pos
           -- Names of the anonymous member's members join this one's.
           for n in ← memberNames s.type.ty do
             if names.contains n then
@@ -623,11 +631,16 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             names := names.insert n l.pos
           out := out.push (none, s.type, false, false)
           specs := specs.push { size := lay.size, natAlign := lay.align,
-                                explicitAlign := max (s.alignas.getD 1) (s.attrs.aligned.getD 1) }
+                                explicitAlign := max (s.alignas.getD 1) (s.attrs.aligned.getD 1),
+                                alignGiven := s.alignas.isSome || s.attrs.aligned.isSome,
+                                packed := s.attrs.packed }
         else
           warn l.pos "decl.does-not-declare" "declaration does not declare anything"
         continue
       for sd in decls do
+        -- A flexible array member must be last, also among the declarators
+        -- of one declaration.
+        if let some p := flexPos then flexNotLast p
         let .mk dl decl width dattrs := sd
         let d ← match decl with
           | some d => declarator H s.type d .member
@@ -656,7 +669,8 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
           out := out.push (name, d.type, true, t.isSigned k)
           specs := specs.push
             { size := lay.size, natAlign := lay.align,
-              explicitAlign := ai.aligned.getD 1, bitWidth := some w.toNat, named := name.isSome }
+              explicitAlign := ai.aligned.getD 1, alignGiven := ai.aligned.isSome,
+              bitWidth := some w.toNat, named := name.isSome, packed := ai.packed }
         | none =>
           if name.isNone then
             fail mpos "decl.does-not-declare" "member has no name"
@@ -664,22 +678,42 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
           | .function _ => fail mpos "decl.function-member" "member has function type"
           | .array e .incomplete =>
             if isUnion then fail mpos "decl.flexible-union" "flexible array member in a union"
-            if out.isEmpty then
+            -- C11 6.7.2.1p18: more than one named member, counting the
+            -- members of anonymous members.
+            if names.size < 2 then
               fail mpos "decl.flexible-alone" "flexible array member in a struct with no named members"
             let some el ← layoutOf? e.ty | fail mpos "decl.incomplete-member" "member has incomplete type"
+            checkMemberAlignas s el.align mpos
             flexible := true
             flexPos := some mpos
             out := out.push (name, d.type, false, false)
-            specs := specs.push { size := 0, natAlign := el.align, explicitAlign }
+            specs := specs.push { size := 0, natAlign := el.align, explicitAlign,
+                                  alignGiven := s.alignas.isSome || ai.aligned.isSome,
+                                  packed := ai.packed }
           | ty =>
             let some lay ← layoutOf? ty
               | fail mpos "decl.incomplete-member" s!"member '{name.getD ""}' has incomplete type"
-            if let .composite cid := ty then
-              if (← getComposite cid).hasFlexibleArray && !(← isGnu) then
-                error mpos "decl.flexible-nested" "member with a flexible array member"
+            checkMemberAlignas s lay.align mpos
+            if !isUnion then checkFlexibleMember ty mpos
             out := out.push (name, d.type, false, false)
-            specs := specs.push { size := lay.size, natAlign := lay.align, explicitAlign }
+            specs := specs.push { size := lay.size, natAlign := lay.align, explicitAlign,
+                                  alignGiven := s.alignas.isSome || ai.aligned.isSome,
+                                  packed := ai.packed }
   return (out, specs, flexible)
+
+/-- `_Alignas` cannot reduce a member's alignment below its type's (C11
+6.7.5p4). -/
+partial def checkMemberAlignas (s : Specs) (natural : Nat) (pos : SrcPos) : ElabM Unit := do
+  if let some al := s.alignas then
+    if al != 0 && al < natural then
+      error pos "decl.alignas-too-small" "_Alignas cannot reduce the alignment of a member"
+
+/-- A structure with a flexible array member, or a union containing one
+(through unions), cannot be a member of a structure (C11 6.7.2.1p3), which
+GNU C allows. -/
+partial def checkFlexibleMember (t : CType) (pos : SrcPos) : ElabM Unit := do
+  if (← containsFlexibleArray t) && !(← gnuOk pos) then
+    error pos "decl.flexible-nested" "member with a flexible array member"
 
 /-- The member names reachable from a composite, through anonymous
 members. -/
@@ -727,7 +761,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
                            complete := true }
         bindTag n (.enum id)
         return .enum id
-      if !(← isGnu) then
+      if !(← gnuOk pos) then
         error pos "decl.enum-forward" s!"forward reference to 'enum {n}'"
       let id ← newEnum { tag, compatible := .uint, fixedUnderlying := false, enumerators := #[],
                          complete := false }
@@ -741,6 +775,12 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
           let e ← getEnum id
           if !e.enumerators.isEmpty || (e.complete && !e.fixedUnderlying) then
             fail pos "decl.redefinition" s!"redefinition of 'enum {n}'"
+          -- C23 6.7.2.2p6: every declaration of an enum with a fixed
+          -- underlying type specifies it, so neither kind of declaration
+          -- can complete the other.
+          if e.fixedUnderlying != fixed.isSome then
+            fail pos "decl.enum-underlying"
+              s!"enum '{n}' declared both with and without a fixed underlying type"
           if e.fixedUnderlying && fixed != some e.compatible then
             fail pos "decl.enum-underlying" s!"enum '{n}' redeclared with a different underlying type"
           pure id
@@ -756,9 +796,11 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
                   enumerators := #[], complete := fixed.isSome }
     let enumTy : QualType := .ofType (.enum id)
     let mut values : Array (String × Int) := #[]
+    -- The constants this definition bound (not those it failed to bind
+    -- because the name was already declared).
+    let mut bound : Array String := #[]
     let mut prev : Option (Int × IntKind) := none
     let c23 ← isC23
-    let gnu ← isGnu
     for en in list do
       let .mk l name eattrs value := en
       let _ ← processAttrs H .enumerator eattrs
@@ -776,10 +818,13 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
             if let some k := fixed then
               if !fitsIn t k v then
                 fail l.pos "enum.overflow" s!"overflow in enumeration value '{name}'"
-            let k := if fitsIn t pk v then pk else
-              ([IntKind.int, .uint, .long, .ulong, .llong, .ullong].find? (fitsIn t · v)).getD .ullong
-            if !fitsIn t k v then
-              fail l.pos "enum.overflow" s!"overflow in enumeration value '{name}'"
+            -- The previous constant's type, or if the value does not fit
+            -- it, the first wider type of the same signedness that holds it
+            -- (C23 6.7.2.2p11, which GCC also applies in earlier dialects).
+            let wider := if t.isSigned pk then [IntKind.int, .long, .llong]
+              else [IntKind.uint, .ulong, .ullong]
+            let some k := if fitsIn t pk v then some pk else wider.find? (fitsIn t · v)
+              | fail l.pos "enum.overflow" s!"overflow in enumeration value '{name}'"
             pure (v, k)
       let ty ← match fixed with
         | some k =>
@@ -790,20 +835,24 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
           if fitsIn t .int v then pure (intType .int)
           else
             if !c23 then
-              if gnu then
+              if ← gnuOk l.pos then
                 warn l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"
               else
                 error l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"
             pure (intType vk)
+      -- On a clash the earlier declaration keeps the name, so that later
+      -- diagnostics are about the program as written.
       if (← lookupOrdinaryHere name).isSome then
         error l.pos "decl.redeclared" s!"redeclaration of '{name}'"
-      bindOrdinary name (.enumConst v ty)
+      else
+        bindOrdinary name (.enumConst v ty)
+        bound := bound.push name
       values := values.push (name, v)
       prev := some (v, (intKindOf? (← get) ty.ty).getD vk)
     -- The compatible type: as GCC chooses it (see docs/AST.md).
-    let compat ← match fixed with
-      | some k => pure k
-      | none =>
+    let compat ← match fixed, t.enumRule with
+      | some k, _ => pure k
+      | none, .gcc =>
         let lo := values.foldl (fun m (_, v) => min m v) 0
         let hi := values.foldl (fun m (_, v) => max m v) 0
         let cands := if lo ≥ 0 then [IntKind.uint, .ulong, .ullong] else [IntKind.int, .long, .llong]
@@ -815,7 +864,8 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
                  enumerators := values, complete := true,
                  constantsHaveEnumType := fixed.isSome || !allInt }
     if fixed.isNone && !allInt then
-      for (n, v) in values do bindOrdinary n (.enumConst v enumTy)
+      for (n, v) in values do
+        if bound.contains n then bindOrdinary n (.enumConst v enumTy)
     return .enum id
 
 -- ### Declarators
@@ -856,6 +906,10 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       -- the alignment; GCC rejects arrays of it.
       if l.size % l.align != 0 then
         fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
+    -- C11 6.7.2.1p3: a structure with a flexible array member (or a union
+    -- containing one) is not an array element; GNU C allows it.
+    if (← containsFlexibleArray t.ty) && !(← gnuOk pos) then
+      error pos "decl.flexible-array-element" "array of a structure with a flexible array member"
     let len ← match size with
       | .none => pure ArrayLen.incomplete
       | .star => fail pos "unsupported.vla" "variable length arrays are not supported yet (milestone 10)"
@@ -864,7 +918,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         if !x.ty.ty.isInteger then
           fail pos "decl.array-size-type" "size of array has non-integer type"
         let s ← get
-        match (evalIntConst s x).run false with
+        match (evalIntConstExpr s x).run false with
         | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
         | .ok (_, true) =>
           -- GCC does not treat a size whose evaluation overflows as an
@@ -874,7 +928,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
             "integer overflow in the array size, so it is not an integer constant expression"
         | .ok (v, false) =>
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
-          if v == 0 && !(← isGnu) then
+          if v == 0 && !(← gnuOk pos) then
             error pos "decl.array-size-zero" "zero-size array"
           pure (ArrayLen.fixed v.toNat)
         | .error _ =>
@@ -894,6 +948,11 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     | _ => pure ()
     let ret := t.unqual.withWritten t.written
     let (ft, infos, kr, scope) ← funParams H ret ps pos
+    -- C11 6.7.6.3p3: an identifier list only in the declarator of a
+    -- function definition, so never in a nested function declarator.
+    if let some ns := kr then
+      if !ns.isEmpty && !isDirectName inner then
+        error pos "decl.identifier-list" "parameter names (without types) in a function declaration"
     let r ← directDecl H (.ofType (.function ft)) inner site
     let r := { r with attrs := r.attrs.merge ai }
     if isDirectName inner then
@@ -932,11 +991,16 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone then
             return (.mk ret [] false true, #[], none, (#[], #[]))
           fail dpos "decl.void-param" "parameter has type void"
+        if let some ns := d.krNames then
+          if !ns.isEmpty then
+            error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
         let adj := adjustParam d.type d.arrayQuals
         if let some (nm, p) := d.name then
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"
-          bindOrdinary nm (.local nm d.type)
+          -- Later parameters see the adjusted type (C11 6.7.6.3p7): in
+          -- `int a[], int b[sizeof a]`, `sizeof a` is the size of a pointer.
+          bindOrdinary nm (.local nm adj)
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos, register := s.storage == some .register }
       let ft : FunType := .mk ret (infos.toList.map fun i => i.adjusted.unqual.withWritten i.adjusted.written) variadic true
       let (ords, tags) ← innermostBindings
@@ -948,6 +1012,9 @@ partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   let s ← elabSpecs H specs l.pos false .decl
   if s.storage.isSome then error l.pos "decl.typename-storage" "storage class in a type name"
   let d ← declarator H s.type decl .decl
+  if let some ns := d.krNames then
+    if !ns.isEmpty then
+      error l.pos "decl.identifier-list" "parameter names (without types) in a type name"
   return d.type
 
 end

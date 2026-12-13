@@ -151,7 +151,7 @@ def usualArith (a b : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr × CType) :=
 def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   let s ← get
   let isZero (x : AExpr) : Bool :=
-    x.ty.ty.isInteger && (match (evalIntConst s x).run false with
+    x.ty.ty.isInteger && (match (evalIntConstExpr s x).run false with
       | .ok (0, _) => true
       | _ => false)
   if isZero e then return true
@@ -213,7 +213,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, .pointer _ =>
     if tt.isInteger then
-      permissiveError pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
+      -- Not one of the conversions `-fpermissive` downgrades (PLAN.md,
+      -- Diagnostics): those are integer-to-pointer, not the reverse.
+      error pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
       return conv .pointerToInt e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, _ =>
@@ -307,10 +309,10 @@ def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
 def sizeOfType (t : QualType) (pos : SrcPos) (what : String) : ElabM Nat := do
   match t.ty with
   | .function _ =>
-    if ← isGnu then return 1
+    if ← gnuOk pos then return 1
     fail pos "expr.sizeof-function" s!"{what} applied to a function type"
   | .void =>
-    if ← isGnu then return 1
+    if ← gnuOk pos then return 1
     fail pos "expr.sizeof-incomplete" s!"{what} applied to void"
   | ty =>
     match ← layoutOf? ty with
@@ -320,7 +322,7 @@ def sizeOfType (t : QualType) (pos : SrcPos) (what : String) : ElabM Nat := do
 def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
   match t.ty with
   | .function _ | .void =>
-    if ← isGnu then return 1
+    if ← gnuOk pos then return 1
     fail pos "expr.alignof-incomplete" "_Alignof applied to an incomplete type"
   | ty =>
     match ← layoutOf? ty with
@@ -354,7 +356,7 @@ def pointeeSize (t : CType) (pos : SrcPos) : ElabM Nat := do
   | .pointer p =>
     match p.ty with
     | .void | .function _ =>
-      if ← isGnu then return 1
+      if ← gnuOk pos then return 1
       fail pos "expr.pointer-arith" "arithmetic on a pointer to void or to a function"
     | ty =>
       match ← layoutOf? ty with
@@ -411,8 +413,9 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
     let s ← get
     let ok := compatibleType s p.ty q.ty ||
       (eq && (p.ty.isVoid || q.ty.isVoid))
+    -- `-fpermissive` downgrades incompatible pointer *assignment* only.
     if !ok then
-      permissiveError pos "conv.incompatible-pointer" "comparison of distinct pointer types"
+      error pos "conv.incompatible-pointer" "comparison of distinct pointer types"
     if !eq && (p.ty.isFunction || q.ty.isFunction) then
       error pos "expr.type" "ordered comparison of function pointers"
     -- Convert both to a common pointer type when they differ.
@@ -420,7 +423,7 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
     return mkE (.cmp op .pointer a b) res .rvalue pos
   | .pointer _, _ =>
     if ← isNullPointerConstant b then
-      if !eq then permissiveError pos "conv.int-to-pointer" "ordered comparison of a pointer with a null pointer constant"
+      if !eq then error pos "expr.type" "ordered comparison of a pointer with a null pointer constant"
       return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual)) res .rvalue pos
     if bt.isInteger then
       permissiveError pos "conv.int-to-pointer" "comparison between a pointer and an integer"
@@ -428,11 +431,24 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
     fail pos "expr.type" "invalid operands to a comparison"
   | _, .pointer _ =>
     if ← isNullPointerConstant a then
-      if !eq then permissiveError pos "conv.int-to-pointer" "ordered comparison of a pointer with a null pointer constant"
+      if !eq then error pos "expr.type" "ordered comparison of a pointer with a null pointer constant"
       return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b) res .rvalue pos
     if at_.isInteger then
       permissiveError pos "conv.int-to-pointer" "comparison between a pointer and an integer"
       return mkE (.cmp op .pointer (conv .intToPointer a b.ty.unqual) b) res .rvalue pos
+    fail pos "expr.type" "invalid operands to a comparison"
+  -- C23 6.5.9p2: two `nullptr_t` operands, or one and a null pointer
+  -- constant, compare equal.
+  | .nullptr, .nullptr =>
+    if !eq then fail pos "expr.type" "ordered comparison of nullptr_t values"
+    return mkE (.cmp op .pointer a b) res .rvalue pos
+  | .nullptr, _ =>
+    if eq && (← isNullPointerConstant b) then
+      return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual)) res .rvalue pos
+    fail pos "expr.type" "invalid operands to a comparison"
+  | _, .nullptr =>
+    if eq && (← isNullPointerConstant a) then
+      return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b) res .rvalue pos
     fail pos "expr.type" "invalid operands to a comparison"
   | _, _ => fail pos "expr.type" "invalid operands to a comparison"
 

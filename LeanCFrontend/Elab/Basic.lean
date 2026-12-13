@@ -159,6 +159,22 @@ structure FnCtx where
   funcName : Option String := none
   deriving Inhabited
 
+/-- What the declarations of a function seen so far say, beyond its
+`FunctionDecl`. -/
+structure FunAux where
+  /-- Whether some file-scope declaration has `extern` or lacks `inline`
+  (C11 6.7.4p7). -/
+  externOrNonInline : Bool := false
+  /-- Whether it is defined (an alias counts as a definition). -/
+  defined : Bool := false
+  /-- For a definition with `gnu_inline`, whether that definition is
+  external. -/
+  gnuDef : Option Bool := none
+  /-- Whether the `inline` declarations have `gnu_inline`, from the first
+  one; GCC requires them to agree. -/
+  gnuInline : Option Bool := none
+  deriving Inhabited
+
 structure State where
   target : Target
   dialect : Dialect
@@ -181,10 +197,9 @@ structure State where
   /-- The type `__builtin_va_list`. -/
   vaList : QualType := default
   fresh : Nat := 0
-  /-- Per function (by index): whether some file-scope declaration has
-  `extern` or lacks `inline` (C11 6.7.4p7); whether it is defined; and,
-  for a definition with `gnu_inline`, whether that definition is external. -/
-  funAux : Std.HashMap Nat (Bool × Bool × Option Bool) := {}
+  /-- Per function (by index), what its declarations so far say
+  (`FunAux`). -/
+  funAux : Std.HashMap Nat FunAux := {}
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
@@ -194,9 +209,12 @@ structure State where
   reference key (`linkKey`) (C23 6.7.1); they are named constants in
   constant expressions (6.6). -/
   constants : Std.HashMap String StaticInit := {}
-  /-- For each function defined K&R style (by index), the promoted types of
-  its parameters, against which a prototype is checked (C11 6.7.6.3p15). -/
+  /-- For each function defined old-style (an identifier list, or `()`
+  before C23) (by index), the promoted types of its parameters, against
+  which a prototype is checked (C11 6.7.6.3p15). -/
   krDefs : Std.HashMap Nat (Array QualType) := {}
+  /-- The source regions written under `__extension__`. -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -232,10 +250,36 @@ def permissiveError (pos : SrcPos) (id msg : String) : ElabM Unit := do
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
   tryCatch x fun _ => recover
 
+/-- Run `x` for its diagnostics only: every other change it makes to the
+state is undone, whether it succeeds or fails. -/
+def checkOnly (x : ElabM α) : ElabM Unit := do
+  let s ← get
+  let restore := fun (s' : State) => set { s with diags := s'.diags, errors := s'.errors }
+  try
+    let _ ← x
+    restore (← get)
+  catch e =>
+    restore (← get)
+    throw e
+
 def target : ElabM Target := return (← get).target
 def dialect : ElabM Dialect := return (← get).dialect
 def isC23 : ElabM Bool := return (← get).dialect.std == .c23
 def isGnu : ElabM Bool := return (← get).dialect.gnu
+
+/-- Whether `p` lies in the region from `a` to `b` of one file. -/
+def _root_.LeanCFrontend.SrcPos.within (p a b : SrcPos) : Bool :=
+  p.file == a.file && p.file == b.file &&
+    (a.line < p.line || (a.line == p.line && a.col ≤ p.col)) &&
+    (p.line < b.line || (p.line == b.line && p.col ≤ b.col))
+
+/-- Whether a GNU extension that ISO C makes a constraint violation (a GCC
+pedantic error) is accepted at `pos`: in a GNU dialect, under
+`__extension__`, or in a system header, as GCC accepts it. -/
+def gnuOk (pos : SrcPos) : ElabM Bool := do
+  let s ← get
+  return s.dialect.gnu || s.systemFiles.contains pos.file ||
+    s.extRegions.any fun (a, b) => pos.within a b
 
 /-! ## Scopes -/
 
@@ -406,6 +450,19 @@ def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (�
 
 def isComplete (t : CType) : ElabM Bool := return (typeLayout (← get) t).isSome
 
+/-- Whether a type is a structure with a flexible array member, or a union
+with such a member (through unions). -/
+partial def containsFlexibleArray (t : CType) : ElabM Bool := do
+  match t with
+  | .composite id =>
+    let c ← getComposite id
+    if c.hasFlexibleArray then return true
+    if c.isUnion then
+      for m in c.members do
+        if ← containsFlexibleArray m.type.ty then return true
+    return false
+  | _ => return false
+
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind
   | .int k => some k
@@ -497,7 +554,10 @@ partial def compatibleType (s : State) (a b : CType) : Bool :=
   | .void, .void => true
   | .int x, .int y => x == y
   | .enum x, .enum y => x == y
-  | .enum x, .int k | .int k, .enum x => (s.enums[x]?.map (·.compatible)) == some k
+  -- An incomplete enum (a GNU forward declaration) is compatible with no
+  -- integer type: its compatible type is not known yet.
+  | .enum x, .int k | .int k, .enum x =>
+    (s.enums[x]?.bind fun e => if e.complete then some e.compatible else none) == some k
   | .float x, .float y => x == y
   | .pointer p, .pointer q => compatibleQual s p q
   | .array e n, .array f m =>
@@ -573,6 +633,10 @@ where
   quals (q : Quals) : String :=
     " ".intercalate ((if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
       (if q.restrict then ["restrict"] else []))
+  elemQuals (q : QualType) : Quals :=
+    match q.ty with
+    | .array e _ => e.quals.union (elemQuals e)
+    | _ => {}
   withInner (base inner : String) : String :=
     if inner.isEmpty then base else base ++ " " ++ inner
   baseName : CType → String
@@ -594,7 +658,9 @@ where
       | none => "struct <unknown>"
     | _ => "?"
   go (q : QualType) (inner : String) (innerIsPtr : Bool) : String :=
-    let qs := quals q.quals
+    -- An array type written with a typedef name and qualified (`const A`)
+    -- carries the qualifiers on its elements.
+    let qs := quals (if q.written.isSome then q.quals.union (elemQuals q) else q.quals)
     match q.written with
     | some n => withInner (if qs.isEmpty then n else qs ++ " " ++ n) inner
     | none =>
