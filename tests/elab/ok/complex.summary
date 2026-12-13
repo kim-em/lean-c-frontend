@@ -1,4 +1,3 @@
-translation unit tests/elab/ok/complex.c: 151 external declarations
 composite #1 struct s: size 32, align 8
   c: char at byte 0
   z: double _Complex at byte 8
