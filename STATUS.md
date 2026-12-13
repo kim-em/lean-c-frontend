@@ -38,7 +38,8 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 Not yet complete, and what remains for each:
 
 - 4 (expressions): float literal conversion through `lean-hardware-float`
-  (its literal conversion and C view are available), replacing the stand-in `CFrontend/Float/Literal.lean`,
+  (its literal conversion and C view are available), replacing the
+  stand-in `CFrontend/Float/Literal.lean`,
   and the float literal theorem reusing its rounding theorems (PLAN.md,
   Ground rules and *Proofs: Float literals*). Bit-fields of type `long`
   wider than 32 bits promote to their declared type, where GCC computes at
