@@ -13,8 +13,8 @@
 #  3. The decoder refuses other versions and formats, malformed JSON and
 #     corrupted encodings, each with its diagnostic identifier.
 #  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
-#     line validates against docs/diagnostics.schema.json, and the expected
-#     identifier is among them.
+#     line validates against docs/diagnostics.schema.json, the expected
+#     identifier is among them, and the exit status is 1.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -109,8 +109,10 @@ for f in "$ROOT"/tests/elab/fail/*.c; do
   first=$(head -1 "$f")
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
   std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
-  "$BIN" -std="$std" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"
-  if ! python3 -I -c "import json,sys; sys.exit(0 if any(json.loads(l)['id'] == sys.argv[2] for l in open(sys.argv[1])) else 1)" \
+  "$BIN" -std="$std" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"; code=$?
+  if [ $code != 1 ]; then
+    bad "$(basename "$f"): exit $code with --diagnostics=json, expected 1"
+  elif ! python3 -I -c "import json,sys; sys.exit(0 if any(json.loads(l)['id'] == sys.argv[2] for l in open(sys.argv[1])) else 1)" \
       "$WORK/diag-$nd.jsonl" "$id"; then
     bad "$(basename "$f"): no diagnostic [$id] in the JSON output:"; head -3 "$WORK/diag-$nd.jsonl"
   fi
