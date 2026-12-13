@@ -54,13 +54,18 @@ def mangle (s : String) : String :=
   | c :: _ => if c.isDigit then "_" ++ r else r
   | [] => "_"
 
-/-- `base`, or the first of `base_1`, `base_2`, ... that is not used. -/
-def pick (used : String → Bool) (base : String) (bound : Nat) : String := Id.run do
-  if !used base then return base
-  for k in [1:bound + 2] do
+/-- `base`, or the first of `base_1`, `base_2`, ... that is in none of the
+sets `used`. Of the `n + 1` candidates up to `base_n`, where `n` is the
+total size of the sets, one is free, so the search always succeeds (the
+final fallback is unreachable). -/
+def pick (used : List (Std.HashSet String)) (base : String) : String := Id.run do
+  let taken (x : String) := used.any (·.contains x)
+  if !taken base then return base
+  let bound := used.foldl (· + ·.size) 0
+  for k in [1:bound + 1] do
     let c := s!"{base}_{k}"
-    if !used c then return c
-  return s!"{base}_{bound + 2}"
+    if !taken c then return c
+  return s!"{base}_{bound + 1}"
 
 structure Names where
   /-- Per composite: its tag in the output (empty for composite 0 and for
@@ -111,7 +116,7 @@ abbrev M := ReaderT Ctx (StateM EState)
 
 def freshGlobal (base : String) : M String := do
   let s ← get
-  let n := pick (s.used.contains ·) base s.used.size
+  let n := pick [s.used] base
   set { s with used := s.used.insert n }
   return n
 
@@ -1225,8 +1230,7 @@ def computeNames (p : Program) : Names := Id.run do
     if let some b := f.body then
       for q in b.params do all := all.insert q.var.name
       for v in b.locals do all := all.insert v.name
-  let bound := all.size + p.strings.size + p.globals.size + 16
-  let vaTag := pick (all.contains ·) "__lcf_va_tag" bound
+  let vaTag := pick [all] "__lcf_va_tag"
   file := file.insert vaTag
   all := all.insert vaTag
   -- A reference by symbol prints the name of the first declaration with
@@ -1237,19 +1241,19 @@ def computeNames (p : Program) : Names := Id.run do
   for f in p.functions do
     if !sym.contains f.symbol then sym := sym.insert f.symbol f.name
   for s in p.strings do
-    let n := pick (all.contains ·) (mangle s.symbol) bound
+    let n := pick [all] (mangle s.symbol)
     all := all.insert n; file := file.insert n
     sym := sym.insert s.symbol n
   for g in p.globals do
     if g.linkage == .none then
-      let n := pick (all.contains ·) (mangle g.symbol) bound
+      let n := pick [all] (mangle g.symbol)
       all := all.insert n; file := file.insert n
       sym := sym.insert g.symbol n
   let mut enumerators : Array (Array String) := #[]
   for e in p.enums do
     let mut ns := #[]
     for (n, _) in e.enumerators do
-      let m := if !file.contains n then n else pick (all.contains ·) n bound
+      let m := if !file.contains n then n else pick [all] n
       file := file.insert m; all := all.insert m
       ns := ns.push m
     enumerators := enumerators.push ns
@@ -1266,21 +1270,20 @@ def computeNames (p : Program) : Names := Id.run do
   for e in p.enums do
     if let some t := e.tag then origTags := origTags.insert t
   let mut assigned : Std.HashSet String := {}
-  let tagBound := origTags.size + p.composites.size + p.enums.size + 4
   let mut compTag : Array String := #[]
   for h : i in [0:p.composites.size] do
     let comp := p.composites[i]
     if i == 0 || inlineComp[i]! then compTag := compTag.push ""; continue
     let t := match comp.tag with
-      | some t => if assigned.contains t then pick (fun x => origTags.contains x || assigned.contains x) t tagBound else t
-      | none => pick (fun x => origTags.contains x || assigned.contains x) "__lcf_anon" tagBound
+      | some t => if assigned.contains t then pick [origTags, assigned] t else t
+      | none => pick [origTags, assigned] "__lcf_anon"
     assigned := assigned.insert t
     compTag := compTag.push t
   let mut enumTag : Array String := #[]
   for e in p.enums do
     let t := match e.tag with
-      | some t => if assigned.contains t then pick (fun x => origTags.contains x || assigned.contains x) t tagBound else t
-      | none => pick (fun x => origTags.contains x || assigned.contains x) "__lcf_anon" tagBound
+      | some t => if assigned.contains t then pick [origTags, assigned] t else t
+      | none => pick [origTags, assigned] "__lcf_anon"
     assigned := assigned.insert t
     enumTag := enumTag.push t
   -- Locals: a local keeps its name unless it is not an identifier or a
@@ -1293,18 +1296,16 @@ def computeNames (p : Program) : Names := Id.run do
       for q in b.params do orig := orig.insert q.var.name
       for v in b.locals do orig := orig.insert v.name
       let mut taken : Std.HashSet String := {}
-      let lbound := orig.size + 4
       let vars := b.params.map (·.var) ++ b.locals
       for v in vars do
         let n := if isIdent v.name && !file.contains v.name then v.name
-          else pick (fun x => file.contains x || orig.contains x || taken.contains x) (mangle v.name) lbound
+          else pick [file, orig, taken] (mangle v.name)
         taken := taken.insert n
         m := m.insert v.name n
       if b.knr then
         for q in b.params do
           if !q.incoming.same q.var.type then
-            let n := pick (fun x => file.contains x || orig.contains x || taken.contains x)
-              (mangle q.var.name ++ "_in") lbound
+            let n := pick [file, orig, taken] (mangle q.var.name ++ "_in")
             taken := taken.insert n
             m := m.insert s!"{q.var.name}#in" n
       for n in taken do all := all.insert n
