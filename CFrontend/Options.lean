@@ -40,8 +40,11 @@ def defaultMaxDiagnosticBytes : Nat := 16 * 1024 * 1024
 structure Options where
   target : Target := Target.x86_64_linux
   dialect : Dialect := Dialect.default
-  cpp : CppMode := .external
-  /-- The host C compiler used for `--cpp=external`. -/
+  /-- The built-in preprocessor by default (milestone 11); `--cpp=external`
+  selects the host's. -/
+  cpp : CppMode := .internal
+  /-- The host C compiler: the external preprocessor, and the probe of the
+  `#include <...>` search list for both preprocessors. -/
   hostCC : String := "cc"
   includeDirs : Array String := #[]
   macros : Array MacroOption := #[]
