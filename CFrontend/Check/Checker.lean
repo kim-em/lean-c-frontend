@@ -1033,6 +1033,10 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
+    req (insertFresh {} (bodyBinders b.body).1).isSome f.loc
+      s!"function '{f.name}': a local bound by two blocks or statement expressions"
+    req (insertFresh {} (bodyBinders b.body).2).isSome f.loc
+      s!"function '{f.name}': duplicate label (6.8.1p3)"
     match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
       checkStmt { env := Γ, syms := C0.syms, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,

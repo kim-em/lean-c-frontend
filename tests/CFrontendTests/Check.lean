@@ -437,6 +437,19 @@ def seTests : List TestCase :=
        #[var "y" intT] false),
    reject "statement expression rebinding a local in scope"
      (fWith #[.expr (e (.stmtExpr #["y"] #[] none) voidT), .ret (some (ic 0))] #[var "y" intT]),
+   pass "a block-local y"
+     (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .ret (some (ic 0))] #[var "y" intT] false),
+   reject "one local bound by two sibling blocks"
+     (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .block #["y"] #[.init "y" #[.store #[] (ic 2)]],
+       .ret (some (ic 0))] #[var "y" intT] false),
+   reject "one local bound by two sibling statement expressions"
+     (fWith #[.expr (e (.stmtExpr #["y"] #[] none) voidT), .expr (e (.stmtExpr #["y"] #[] none) voidT),
+       .ret (some (ic 0))] #[var "y" intT] false),
+   pass "a label in a statement expression"
+     (fWith #[.expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
+   reject "one label in two sibling statement expressions"
+     (fWith #[.expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT),
+       .expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
    reject "goto into a statement expression"
      (fWith #[.goto "L", .expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
    pass "compound literal (struct P){1, 2}.b"

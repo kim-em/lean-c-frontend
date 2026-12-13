@@ -1260,7 +1260,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     · exact h2
   · rw [hb] at h3
     simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true, Bool.and_eq_true] at h3
-    obtain ⟨hn, hv, hp, hbl, h3⟩ := h3
+    obtain ⟨hn, hv, hp, hbl, hb1, hb2, h3⟩ := h3
     split at h3
     next sc ls hsc hls =>
       obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
@@ -1273,7 +1273,11 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             labels := ls, fnName := f.name } :=
         ⟨hC.syms, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
           fun x => by simpa using hls' x, hln, hC.consts⟩
-      exact ⟨hn', hv, paramsOKB_sound _ _ _ _ hp, hln, hbl, checkStmt_sound _ hV _ _ h3⟩
+      obtain ⟨_, hb1'⟩ := Option.isSome_iff_exists.1 hb1
+      obtain ⟨_, hb2'⟩ := Option.isSome_iff_exists.1 hb2
+      exact ⟨hn', hv, paramsOKB_sound _ _ _ _ hp, hln,
+        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl,
+        checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3
 

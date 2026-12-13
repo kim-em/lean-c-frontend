@@ -468,6 +468,55 @@ end
 def labelsOf (sc : List String) (ss : List Stmt) : List (String × List String) :=
   labelsList sc [] ss
 
+mutual
+/-- The binders of an expression, onto `acc`: the locals of its blocks and
+statement expressions (first component) and its labels (second), across the
+whole expression, whatever the scope. -/
+def bindersE (acc : List String × List String) : Expr → List String × List String
+  | .mk n _ _ _ => bindersN acc n
+def bindersN (acc : List String × List String) : ExprNode → List String × List String
+  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .bitField e _ _ | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e => bindersE acc e
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+    bindersE (bindersE acc a) b
+  | .cond a b c => bindersE (bindersE (bindersE acc a) b) c
+  | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
+  | .builtin _ ⟨args⟩ => bindersEs acc args
+  | .compoundLit _ ⟨steps⟩ => bindersIs acc steps
+  | .stmtExpr ls ⟨body⟩ v => bindersO (bindersSs (ls.toList ++ acc.1, acc.2) body) v
+def bindersO (acc : List String × List String) : Option Expr → List String × List String
+  | none => acc
+  | some e => bindersE acc e
+def bindersEs (acc : List String × List String) : List Expr → List String × List String
+  | [] => acc
+  | e :: es => bindersEs (bindersE acc e) es
+def bindersIs (acc : List String × List String) : List InitStep → List String × List String
+  | [] => acc
+  | .store _ v :: ss => bindersIs (bindersE acc v) ss
+  | _ :: ss => bindersIs acc ss
+def bindersS (acc : List String × List String) : Stmt → List String × List String
+  | .expr e => bindersE acc e
+  | .init _ ⟨steps⟩ => bindersIs acc steps
+  | .block ls ⟨body⟩ => bindersSs (ls.toList ++ acc.1, acc.2) body
+  | .ite c a b => bindersS (bindersS (bindersE acc c) a) b
+  | .while c s | .switch c s => bindersS (bindersE acc c) s
+  | .doWhile s c => bindersE (bindersS acc s) c
+  | .for c st s => bindersS (bindersO (bindersO acc c) st) s
+  | .case _ _ s | .default s => bindersS acc s
+  | .label n s => bindersS (acc.1, n :: acc.2) s
+  | .ret e => bindersO acc e
+  | .goto _ | .break | .continue | .null => acc
+def bindersSs (acc : List String × List String) : List Stmt → List String × List String
+  | [] => acc
+  | s :: ss => bindersSs (bindersS acc s) ss
+end
+
+/-- The locals bound by the blocks and statement expressions of a function
+body, and its labels, wherever they are. -/
+def bodyBinders (body : Stmt) : List String × List String := bindersS ([], []) body
+
 /-- A `case` range or `default` label. -/
 inductive CaseLabel where
   | range (lo hi : Int)
@@ -1867,14 +1916,19 @@ def isBlockStmt : Stmt → Bool
 
 /-- A function body: unique names for its automatic objects (PLAN.md,
 *Names*), each of a complete object type (6.7p7, 6.9.1p7); parameters that
-agree with the type; label names unique in the function (6.8.1p3); and a
-well-typed body, which is a block. -/
+agree with the type; label names unique in the function (6.8.1p3), and
+each local bound by one block or statement expression; and a well-typed
+body, which is a block. -/
 structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop where
   namesUnique : ((Env.ofFunction t p f b).vars.map (·.name)).Nodup
   varTypes : ∀ v ∈ (Env.ofFunction t p f b).vars,
     tyOK p v.type.ty = true ∧ isCompleteObj t p v.type.ty = true
   params : ParamsOK t p f b
   labelsUnique : ((Env.ofFunction t p f b).labels.map Prod.fst).Nodup
+  /-- Each local is bound by one block or statement expression of the body,
+  and each label defined once, across sibling scopes and statement
+  expressions too (PLAN.md, *Names*; 6.8.1p3). -/
+  bindersUnique : (bodyBinders b.body).1.Nodup ∧ (bodyBinders b.body).2.Nodup
   isBlock : isBlockStmt b.body = true
   body : StmtWT (Env.ofFunction t p f b) b.body
 
