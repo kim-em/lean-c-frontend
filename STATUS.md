@@ -148,7 +148,7 @@
   differential tests through the core (PLAN.md, Milestones 13). The
   frontend side is done; what remains is to run `tests/emitc/progs/asm_x86.c`
   and `tests/asm/x86_64-linux/*.c` through the core and compare with GCC.
-  No request issue has been opened yet.
+  (request: kim-em/lean-verified-c-compiler#23).
 
 ## Notes for consumers
 
