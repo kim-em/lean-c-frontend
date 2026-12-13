@@ -1047,9 +1047,12 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       -- The AST has no alignment for a typedef apart from its type's, so
       -- another declarator sharing the composite (which keeps its natural
       -- alignment in GCC) cannot be represented.
-      if shared then
+      -- The type's own alignment changes nothing (Linux's `__s128`,
+      -- `aligned(16)` on `__int128`), whatever the type.
+      let natural := (← layoutOf? d.type.ty).map (·.align)
+      if shared && natural != some al then
         fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is not supported in a declaration with other declarators"
-      let ok ← match d.type.ty with
+      let ok ← if natural == some al then pure true else match d.type.ty with
         | .composite id =>
           let c ← getComposite id
           if c.tag.isNone && c.complete then

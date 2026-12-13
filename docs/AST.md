@@ -554,7 +554,8 @@ are rejected with `unsupported.attribute`. This includes `vector_size`,
 `transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
 list). So is `aligned` on a typedef of anything but an anonymous
-structure or union (see STATUS.md). On such a typedef (glibc's
+structure or union (see STATUS.md), unless it requests the type's own
+alignment, which changes nothing. On such a typedef (glibc's
 `__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
 without changing its size, as in GCC; an array of it is then an error if
 the size is not a multiple of the alignment. (This is the one composite
