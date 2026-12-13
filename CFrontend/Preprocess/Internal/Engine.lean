@@ -588,7 +588,7 @@ partial def pushExpansion (m : Macro) (ts : Array Tok) (trail : Bool) (name : To
 partial def expandObj (m : Macro) (name : Tok) : PPM Unit := do
   let rec_ ← newExp m.name name
   if m.hasPaste then
-    let (ts, trail) ← substitute m name rec_ #[] false m.items true
+    let (ts, trail) ← substitute m name rec_ #[] false m.items true (← IO.mkRef #[])
     pushExpansion m ts (trail || (ts.isEmpty && name.ws)) name
   else
     let ts := m.body.mapIdx fun i t =>
@@ -600,7 +600,8 @@ partial def expandObj (m : Macro) (name : Tok) : PPM Unit := do
 partial def expandFn (m : Macro) (name : Tok) (args : Array (Array Tok)) (omitted : Bool) :
     PPM Unit := do
   let rec_ ← newExp m.name name
-  let (ts, trail) ← substitute m name rec_ args omitted m.items true
+  let cache ← IO.mkRef (Array.replicate args.size none)
+  let (ts, trail) ← substitute m name rec_ args omitted m.items true cache
   pushExpansion m ts (trail || (ts.isEmpty && name.ws)) name
 
 /-- Paste two tokens (C11 6.10.3.3p3). -/
@@ -618,11 +619,27 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM (Array Tok) := do
     (some { l with exp := rec_ })
   return #[l, { r with ws := true }]
 
+/-- An argument, macro-replaced (C11 6.10.3.1p1), with its first token
+taken to have no white space before it. Each argument of an invocation is
+replaced at most once, however many times its parameter occurs (and
+`__VA_OPT__` looks at it), so that a macro with side effects such as
+`__COUNTER__` is replaced once, as in GCC. -/
+partial def expandArgOnce (cache : IO.Ref (Array (Option (Array Tok × Bool))))
+    (args : Array (Array Tok)) (i : Nat) (name : Tok) : PPM (Array Tok × Bool) := do
+  if let some (some r) := (← cache.get)[i]? then return r
+  let a := args[i]!
+  let a := if a.isEmpty then a else a.modify 0 fun t => { t with ws := false }
+  let r ← expandList a name
+  cache.modify fun c => if i < c.size then c.set! i (some r) else c
+  return r
+
 /-- Argument substitution, `#`, `##` and `__VA_OPT__` (C11 6.10.3.1 to
 6.10.3.3, C23 6.10.4.1). Returns the replacement (without placemarkers
-when `top`) and the white space that its end passes on. -/
+when `top`) and the white space that its end passes on. `cache` holds the
+arguments already macro-replaced (`expandArgOnce`). -/
 partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Array Tok))
-    (omitted : Bool) (items : Array BItem) (top : Bool) : PPM (Array Tok × Bool) := do
+    (omitted : Bool) (items : Array BItem) (top : Bool)
+    (cache : IO.Ref (Array (Option (Array Tok × Bool)))) : PPM (Array Tok × Bool) := do
   let st ← get
   let gnu := st.cfg.dialect.gnu
   let place (ws : Bool) : Tok := { name with kind := .placemarker, text := "", ws, exp := rec_ }
@@ -635,10 +652,6 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
   let mut pend := false
   let mut pasteOp : Option Tok := none
   let mut first := top
-  -- Each argument, macro-replaced, for the two white-space variants of its
-  -- first token.
-  let mut expT : Array (Option (Array Tok × Bool)) := Array.replicate args.size none
-  let mut expF : Array (Option (Array Tok × Bool)) := Array.replicate args.size none
   let vaIdx := m.params.size - 1
   for item in items do
     -- The sequence this item contributes, and the white space for its first
@@ -670,15 +683,9 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
         else
           seq := if a.isEmpty then #[place pws] else a.modify 0 fun t => { t with ws := pws }
       else
-        let cached := if pws then expT[i]! else expF[i]!
-        let (e, trail) ← match cached with
-          | some r => pure r
-          | none =>
-            let a := args[i]!
-            let a := if a.isEmpty then a else a.modify 0 fun t => { t with ws := pws }
-            let r ← expandList a name
-            pure r
-        if pws then expT := expT.set! i (some (e, trail)) else expF := expF.set! i (some (e, trail))
+        let (e, trail) ← expandArgOnce cache args i name
+        -- The white space of the parameter goes to the first token.
+        let e := if pws && !e.isEmpty then e.modify 0 fun t => { t with ws := true } else e
         if e.isEmpty then
           pend := pend || pws || trail
           first := false
@@ -705,7 +712,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
           first := false
           continue
       else
-        let (r, trail) ← substitute m name rec_ args omitted its false
+        let (r, trail) ← substitute m name rec_ args omitted its false cache
         let r := if r.isEmpty then (if raw then #[place pws] else #[]) else
           r.modify 0 fun t => { t with ws := pws }
         if r.isEmpty then
@@ -716,7 +723,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
     | .strVaopt its p =>
       let va ← vaExpanded vaIdx args
       let r ← if va.isEmpty then pure #[] else
-        (·.1) <$> substitute m name rec_ args omitted its false
+        (·.1) <$> substitute m name rec_ args omitted its false cache
       let (s, _) := stringify r
       -- A stringified token is new: it is in a system header when the macro name is.
       seq := #[{ fromBody p with kind := .string, text := s, sys := name.sys, ws := if first then name.ws else p.ws }]
@@ -741,7 +748,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
 where
   vaExpanded (vaIdx : Nat) (args : Array (Array Tok)) : PPM (Array Tok) := do
     match args[vaIdx]? with
-    | some a => if a.isEmpty then return #[] else return (← expandList a name).1
+    | some a => if a.isEmpty then return #[] else return (← expandArgOnce cache args vaIdx name).1
     | none => return #[]
   adjustArgs (seq : Array Tok) : PPM (Array Tok) := do
     return (← adjustArgsWith seq #[]).1

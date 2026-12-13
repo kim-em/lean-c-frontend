@@ -246,6 +246,12 @@ def replacement : List TestCase := [
   diags "__VA_ARGS__ outside a variadic macro" "#define f(x) __VA_ARGS__" ["cpp.va-args"],
   diags "defined as a macro name" "#define defined 1" ["cpp.bad-macro-name"],
   diags "a redefined built-in" "#define __LINE__ 1" ["cpp.builtin-redefined"],
+  -- An argument is macro-replaced once, however often it is used, and
+  -- whatever white space precedes each use (GCC gives `{0, 0}, 1`).
+  pp "an argument is replaced once" "#define DUP(x) x, x\n{DUP(__COUNTER__)}, __COUNTER__"
+    "{0, 0}, 1",
+  pp "__VA_OPT__ does not replace the arguments again"
+    "#define V(...) __VA_OPT__(a) __VA_ARGS__\nV(__COUNTER__) __COUNTER__" "a 0 1" c23,
   pp "100000 empty macros" ("#define E\n" ++ String.join (List.replicate 100000 "E ") ++ "x") "x"
 ]
 
