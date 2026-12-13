@@ -591,8 +591,10 @@ scoped enumerator NAME
 - Only complete enums declared at file scope get `enum` and `enumerator`
   lines.
 - The `scoped` lines list the complete composites, enums and enumerators
-  declared outside file scope (in a parameter list), which a file-scope
-  program cannot name; the inventory check uses them.
+  declared outside file scope in a parameter list, which a file-scope
+  program cannot name; the inventory check uses them. Types declared inside
+  a function body (`Composite.inFunction`, `EnumInfo.inFunction`) are local
+  to it and not listed.
 - `size` is the size of the member's type, or `flexible` for a flexible
   array member.
 - `unit` is the storage unit of a bit-field, in bytes from the start of the

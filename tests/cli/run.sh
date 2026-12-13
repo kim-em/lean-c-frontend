@@ -387,16 +387,18 @@ expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- manyfiles.c
 # A long line costs memory in proportion to its length: the frontend's own
 # peak resident size (VmHWM, sampled while it runs) for a 16 MiB string
 # literal, with a warning so that the diagnostics are located, stays below
-# 200 MB with -E, and below 300 MB without, where the literal is also
+# 200 MB with -E, and below 400 MB without, where the literal is also
 # lexed, parsed (one shared element per source byte; about 130 MB) and its
-# declaration elaborated. Decoding every line as a
+# declaration elaborated, which turns the literal into its code units (one
+# array element per unit, about 130 MB more; the array is allocated once,
+# not grown, which had cost about 250 MB more). Decoding every line as a
 # list of characters took over 400 MB, and allocating an element for each
 # byte of the literal over 800 MB.
 { printf '#warning big\nconst char *s = "'; head -c 16777216 /dev/zero | tr '\0' a; printf '";\n'; } > big.c
 for mode in -E run; do
   args=(big.c); want=0
   [ $mode = -E ] && args=(-E big.c)
-  limit=200000; [ $mode = run ] && limit=300000
+  limit=200000; [ $mode = run ] && limit=400000
   "$BIN" "${args[@]}" > /dev/null 2> big-err.txt & pid=$!
   hwm=0
   while kill -0 $pid 2> /dev/null; do

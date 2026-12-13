@@ -64,7 +64,9 @@ def elemKind (t : Target) (c23 : Bool) : EncPrefix → IntKind
 
 /-- The code units of a literal's elements, in its encoding. -/
 def encodeElems (pfx : EncPrefix) (elems : Array StrElem) : Array Nat := Id.run do
-  let mut out := #[]
+  -- Room for one unit per element and a terminating null, so that a long
+  -- literal is not copied as the array grows.
+  let mut out := Array.mkEmpty (elems.size + 1)
   for e in elems do
     match e with
     | .unit v => out := out.push v

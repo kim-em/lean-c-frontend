@@ -345,6 +345,10 @@ def withScope (k : ScopeKind) (x : ElabM α) : ElabM α := do
 
 def atFileScope : ElabM Bool := return (← get).scopes.size == 1
 
+/-- Whether some open scope is a block: what is declared now is inside a
+function body. -/
+def inFunctionScope : ElabM Bool := return (← get).scopes.any (·.kind == .block)
+
 def currentScopeKind : ElabM ScopeKind := do
   let s ← get
   return (s.scopes.back?.map (·.kind)).getD .file
@@ -433,11 +437,11 @@ def getComposite (id : CompositeId) : ElabM Composite := do
 /-- Replace a composite-table entry, keeping where it was declared. -/
 def setComposite (id : CompositeId) (c : Composite) : ElabM Unit :=
   modify fun s =>
-    let keep := fun (old : Composite) => { c with fileScope := old.fileScope }
+    let keep := fun (old : Composite) => { c with fileScope := old.fileScope, inFunction := old.inFunction }
     { s with composites := s.composites.modify id keep }
 
 def newComposite (c : Composite) : ElabM CompositeId := do
-  let c := { c with fileScope := ← atFileScope }
+  let c := { c with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
   -- `modifyGet`, so that the state is not shared while the array grows.
   modifyGet fun s => (s.composites.size, { s with composites := s.composites.push c })
 
@@ -446,11 +450,11 @@ def getEnum (id : EnumId) : ElabM EnumInfo := return (← get).enums[id]!
 /-- Replace an enum-table entry, keeping where it was declared. -/
 def setEnum (id : EnumId) (e : EnumInfo) : ElabM Unit :=
   modify fun s =>
-    let keep := fun (old : EnumInfo) => { e with fileScope := old.fileScope }
+    let keep := fun (old : EnumInfo) => { e with fileScope := old.fileScope, inFunction := old.inFunction }
     { s with enums := s.enums.modify id keep }
 
 def newEnum (e : EnumInfo) : ElabM EnumId := do
-  let e := { e with fileScope := ← atFileScope }
+  let e := { e with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
   -- `modifyGet`, so that the state is not shared while the array grows.
   modifyGet fun s => (s.enums.size, { s with enums := s.enums.push e })
 

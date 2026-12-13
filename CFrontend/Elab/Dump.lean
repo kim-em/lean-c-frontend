@@ -174,15 +174,16 @@ def layout (opts : Options) (p : Program) : String := Id.run do
     let ct := if e.constantsHaveEnumType then intKindSpelling e.compatible else "int"
     for (n, v) in e.enumerators do
       out := out ++ s!"enumerator {n} value {v} type {ct}\n"
-  -- Complete types declared outside file scope (in a parameter list), which
-  -- a program at file scope cannot name: listed for the inventory only.
+  -- Complete types declared outside file scope in a parameter list (not in
+  -- a function body), which a program at file scope cannot name: listed
+  -- for the inventory only.
   for h : i in [1:p.composites.size] do
     let c := p.composites[i]
     let some tag := c.tag | continue
-    if c.complete && !c.fileScope then
+    if c.complete && !c.fileScope && !c.inFunction then
       out := out ++ s!"scoped composite {if c.isUnion then "union" else "struct"} {tag}\n"
   for e in p.enums do
-    if !e.complete || e.fileScope then continue
+    if !e.complete || e.fileScope || e.inFunction then continue
     if let some tag := e.tag then out := out ++ s!"scoped enum {tag}\n"
     for (n, _) in e.enumerators do out := out ++ s!"scoped enumerator {n}\n"
   return out
