@@ -134,6 +134,9 @@ def typeEq (a b : QualType) : Bool := typeEqFn.1 a b
 
 theorem typeEq_refl (a : QualType) : typeEq a a = true := typeEqFn.2 a
 
+/-- How many parameters of a function type `hashQ` looks at. -/
+def hashParams : Nat := 8
+
 /-- A hash of the first `d` levels of a type. -/
 def hashQ : Nat → QualType → UInt64
   | 0, _ => 7
@@ -146,7 +149,9 @@ def hashQ : Nat → QualType → UInt64
       | .pointer a => mixHash 23 (hashQ d a)
       | .array a n => mixHash 29 (mixHash (hashQ d a) (hash n))
       | .function (.mk r ps v p) =>
-        mixHash 31 (mixHash (hashQ d r) (mixHash (hash ps.length) (mixHash (hash v) (hash p))))
+        -- The first `hashParams` parameters, so that the cost stays bounded.
+        let hp := (ps.take hashParams).foldl (fun h a => mixHash h (hashQ d a)) (hash ps.length)
+        mixHash 31 (mixHash (hashQ d r) (mixHash hp (mixHash (hash v) (hash p))))
       | .composite i => mixHash 37 (hash i)
       | .nullptr => 41
     mixHash ht (mixHash (hash q) (hash w))

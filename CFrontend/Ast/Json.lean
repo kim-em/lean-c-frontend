@@ -506,24 +506,27 @@ def encodeString (p : Program) : String :=
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
   head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n"
 
+/-- The scan behind `textDepth`, from byte `i`: `depth` arrays and objects
+are open, `deepest` is the most so far, `inStr` and `esc` the string state. -/
+def textDepthAux (b : String) (i depth deepest : Nat) (inStr esc : Bool) : Nat :=
+  if h : i < b.utf8ByteSize then
+    let c := b.getUTF8Byte ⟨i⟩ h
+    if inStr then
+      if esc then textDepthAux b (i + 1) depth deepest true false
+      else if c == 92 then textDepthAux b (i + 1) depth deepest true true      -- `\`
+      else if c == 34 then textDepthAux b (i + 1) depth deepest false false   -- `"`
+      else textDepthAux b (i + 1) depth deepest true false
+    else if c == 34 then textDepthAux b (i + 1) depth deepest true false
+    else if c == 91 || c == 123 then                                         -- `[`, `{`
+      textDepthAux b (i + 1) (depth + 1) (max deepest (depth + 1)) false false
+    else if c == 93 || c == 125 then textDepthAux b (i + 1) (depth - 1) deepest false false
+    else textDepthAux b (i + 1) depth deepest false false
+  else deepest
+termination_by b.utf8ByteSize - i
+
 /-- The deepest nesting of arrays and objects in a JSON text (brackets in
 strings do not count). -/
-def textDepth (s : String) : Nat := Id.run do
-  let mut depth := 0
-  let mut deepest := 0
-  let mut inStr := false
-  let mut esc := false
-  for b in s.toUTF8 do
-    if inStr then
-      if esc then esc := false
-      else if b == 92 then esc := true     -- `\`
-      else if b == 34 then inStr := false  -- `"`
-    else if b == 34 then inStr := true
-    else if b == 91 || b == 123 then       -- `[`, `{`
-      depth := depth + 1
-      deepest := max deepest depth
-    else if b == 93 || b == 125 then depth := depth - 1
-  return deepest
+def textDepth (s : String) : Nat := textDepthAux s 0 0 0 false false
 
 /-- The encoding of a program as text, refused when it nests arrays and
 objects more deeply than the decoder accepts (`Json.Limits.maxDepth`):
