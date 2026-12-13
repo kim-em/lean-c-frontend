@@ -243,6 +243,10 @@ structure State where
   /-- The objects (by index into `globals`) that some declaration gave an
   assembler name, even one equal to the C name. -/
   asmLabeledGlobals : Std.HashSet Nat := {}
+  /-- The objects (by index into `globals`) that some declaration gave an
+  explicit alignment (`_Alignas` or `aligned`), which replaces the ABI's
+  minimum for an array object (`Target.arrayObjectAlign`), as in GCC. -/
+  alignedGlobals : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited

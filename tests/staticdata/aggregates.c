@@ -22,7 +22,7 @@ char str[] = "hello";
 char str4[4] = "abcd";
 char strbig[10] = { "hi" };
 unsigned char ustr[] = "\xff\x80";
-int wide[] = L"wide";
+__WCHAR_TYPE__ wide[] = L"wide";
 const char *const strs[] = { "one", "two", "" };
 struct S { int len; char name[6]; } sarr[] = { { 1, "a" }, { 2, "bb" } };
 /* A later designator into an array initialised from a string literal keeps

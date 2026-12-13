@@ -277,7 +277,7 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
       obj "__GCC_ATOMIC_POINTER_LOCK_FREE"
         (if t.isLockFree t.pointer.size then "2" else "1"),
       obj "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL" "1"]
-    for n in t.lockFreeSizes do
+    for n in t.syncCasSizes do
       ms := ms.push (obj s!"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{n}" "1")
   return ms.toList
 

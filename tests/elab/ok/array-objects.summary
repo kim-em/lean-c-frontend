@@ -9,3 +9,5 @@ object local: char [32], internal linkage, tentative definition, align 16
 object ext: char [16], external linkage, declaration, align 16
 object tent: char [20], external linkage, tentative definition, align 16
 object h: struct holder, external linkage, tentative definition, align 1
+object zero: char [16], external linkage, definition, align 16
+  data: int1 1 zeros 15

@@ -37,7 +37,10 @@ def vaListComposite (t : Target) : Composite × Bool :=
   let specs := fields.map fun (_, q) =>
     let l := lay q
     ({ size := l.size, natAlign := l.align } : Layout.FieldSpec)
-  let res := Layout.layout { isUnion := false, packed := false, fields := specs }
+  let abi : Layout.LayoutAbi := match t.compositeLayout with
+    | .sysv => .sysv
+    | .aapcs64 => .aapcs64
+  let res := Layout.layout { isUnion := false, packed := false, fields := specs, abi }
   let members := (fields.zip res.placements).toArray.map fun ((n, q), p) =>
     ({ name := some n, type := q, offset := p.start / 8 } : Member)
   ({ tag := some tag, isUnion := false, members, size := res.size, align := res.align,
@@ -176,6 +179,11 @@ def tlsModelCheck (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM AttrInfo := 
     warn pos "attr.ignored" "attribute 'tls_model' ignored: the object is not thread-local"
     return { a with tlsModel := none }
   return a
+/-- Whether an object's declaration specifies its alignment, which then
+replaces the ABI's minimum for array objects (`Decl.finish`). `_Alignas(0)`
+has no effect (C11 6.7.5p6), so it does not count. -/
+def explicitAlign (s : Specs) (a : AttrInfo) : Bool :=
+  s.alignas.any (· != 0) || a.aligned.isSome
 
 /-- Declare or redeclare a function. Returns its index. -/
 def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
@@ -380,6 +388,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     let st ← get
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
+    if explicitAlign s a then
+      modify fun st => { st with alignedGlobals := st.alignedGlobals.insert idx }
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
@@ -411,7 +421,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         linked := st.linked.insert name (.global idx),
         symbols := if st.symbols.contains g.symbol then st.symbols else st.symbols.insert g.symbol (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
-          else st.asmLabeledGlobals }
+          else st.asmLabeledGlobals,
+        alignedGlobals := if explicitAlign s a then st.alignedGlobals.insert idx
+          else st.alignedGlobals }
     bindOrdinary name (.global idx)
     return idx
 

@@ -26,10 +26,23 @@
 # elsewhere the host environment is the developer's own. Everywhere, the
 # CI and nightly workflows must run in the same container image, pinned by
 # digest.
+#
+# For the second target, CFRONTEND_TARGET=aarch64-linux and CC=aarch64-linux-gnu-gcc
+# pin the cross compiler's environment, in tests/ci/cpp-env.aarch64-linux.expected,
+# with the cross packages gcc-aarch64-linux-gnu and libc6-dev-arm64-cross in
+# place of gcc and libc6-dev.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
+CC="${CC:-cc}"
 EXPECTED="$ROOT/tests/ci/cpp-env.expected"
+BASEPKGS="gcc libc6-dev"
+if [ "$TARGET" != x86_64-linux ]; then
+  EXPECTED="$ROOT/tests/ci/cpp-env.$TARGET.expected"
+  BASEPKGS="gcc-aarch64-linux-gnu libc6-dev-arm64-cross"
+fi
+TOPTS=(--target="$TARGET" --cc="$CC")
 images=$(for w in ci nightly; do
   sed -n 's/^ *image: *//p' "$ROOT/.github/workflows/$w.yml" | sed 's/ *$//' | sed "s/^/$w /"
 done)
@@ -43,7 +56,7 @@ if [ "${CI:-}" != true ]; then
   echo "ok: one pinned image; environment check skipped: CI is not 'true' (it pins the CI environment)"
   exit 0
 fi
-if ! env_out=$("$BIN" --print-cpp-env); then
+if ! env_out=$("$BIN" "${TOPTS[@]}" --print-cpp-env); then
   echo "FAIL: lean-cfront --print-cpp-env failed"; exit 1
 fi
 got=$(printf '%s\n' "$env_out" |
@@ -59,15 +72,15 @@ trap 'rm -rf "$WORK"' EXIT
 own=$(printf '%s\n' "$env_out" | sed -n 's/^frontend-include-dir: //p')
 if [ -z "$own" ]; then echo "FAIL: --print-cpp-env shows no frontend-include-dir"; exit 1; fi
 {
-  readlink -f "$(command -v cc)"
-  readlink -f "$(cc -print-prog-name=cc1)"
+  readlink -f "$(command -v "$CC")"
+  readlink -f "$("$CC" -print-prog-name=cc1)"
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     for h in assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h limits.h \
         locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h stdbool.h stddef.h \
         stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h \
         wchar.h wctype.h stdbit.h stdckdint.h; do
       printf '#include <%s>\n' "$h" > "$WORK/one.c"
-      "$BIN" -std=$std -E "$WORK/one.c" 2> /dev/null | sed -n 's/^# [0-9]* "\(\/[^"]*\)".*/\1/p'
+      "$BIN" "${TOPTS[@]}" -std=$std -E "$WORK/one.c" 2> /dev/null | sed -n 's/^# [0-9]* "\(\/[^"]*\)".*/\1/p'
     done
   done
 } | grep -vF -e "$own/" -e "$WORK/" | sort -u > "$WORK/files"
@@ -86,7 +99,7 @@ if [ -n "$(unowned "$WORK/files")" ]; then
   echo "FAIL: no package owns these files of the preprocessing environment:"
   unowned "$WORK/files" | sed 's/^/  /'; exit 1
 fi
-pkgs=$( { echo gcc; echo libc6-dev
+pkgs=$( { for p in $BASEPKGS; do echo "$p"; done
   xargs -r dpkg-query -S < "$WORK/files" 2> /dev/null | grep -v '^diversion by ' | sed 's/:.*//' |
     tr ',' '\n' | sed 's/^ *//'
 } | sort -u)
@@ -95,15 +108,15 @@ if ! versions=$(dpkg-query -W -f='package: ${Package} ${Version}\n' $pkgs); then
   echo "FAIL: dpkg-query cannot report the versions of: $pkgs"; exit 1
 fi
 got=$(printf '%s\n%s\n' "$got" "$(printf '%s\n' "$versions" | sort -u)")
-for p in gcc libc6-dev; do
+for p in $BASEPKGS; do
   if ! grep -q "^package: $p " "$EXPECTED"; then
-    echo "FAIL: tests/ci/cpp-env.expected does not pin the version of $p"; exit 1
+    echo "FAIL: ${EXPECTED#$ROOT/} does not pin the version of $p"; exit 1
   fi
 done
 if [ "$got" != "$(cat "$EXPECTED")" ]; then
-  echo "FAIL: the preprocessing environment differs from tests/ci/cpp-env.expected:"
+  echo "FAIL: the preprocessing environment differs from ${EXPECTED#$ROOT/}:"
   diff <(cat "$EXPECTED") <(printf '%s\n' "$got") | sed 's/^/  /'
-  echo "If the runner changed deliberately, update tests/ci/cpp-env.expected."
+  echo "If the runner changed deliberately, update ${EXPECTED#$ROOT/}."
   exit 1
 fi
-echo "ok: the preprocessing environment matches tests/ci/cpp-env.expected"
+echo "ok: the preprocessing environment matches ${EXPECTED#$ROOT/}"

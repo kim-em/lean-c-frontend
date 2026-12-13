@@ -118,6 +118,79 @@ def nativeX32 : Array (String × String) :=
     if n == "__SIZEOF_POINTER__" || n == "__SIZEOF_LONG__" then (n, "4") else (n, b)) ++
   #[("__ILP32__", "1"), ("_ILP32", "1")]
 
+def a64 := Target.aarch64_linux
+
+def findA (d : Dialect) (n : String) : Option String :=
+  (predefinedMacros a64 d).find? (·.name == n) |>.map (·.body)
+
+/-- The AArch64 native macros that `validateTarget` compares. -/
+def nativeA64 : Array (String × String) :=
+  ((predefinedMacros a64 Dialect.default).filter fun m =>
+    (ExternalCpp.abiMacroNames a64).contains m.name).toArray.map fun m => (m.name, m.body)
+
+/-- A probed AArch64 cross compiler with the given native macros. -/
+def envA64 (native : Array (String × String)) : ExternalCpp.CppEnv :=
+  { env with triple := "aarch64-linux-gnu", nativeMacros := native }
+
+/-- `struct { char a; int : 0; char b; }`, optionally packed, under an ABI's
+rules: (size, align, offset of b). -/
+def zeroWidthLayout (abi : Layout.LayoutAbi) (packed : Bool) : Nat × Nat × Nat :=
+  let r := Layout.layout { isUnion := false, packed, abi, fields :=
+    [{ size := 1, natAlign := 1 }, { size := 4, natAlign := 4, bitWidth := some 0, named := false },
+     { size := 1, natAlign := 1 }] }
+  (r.size, r.align, (r.placements[2]?.map (·.start / 8)).getD 0)
+
+def aarch64Tests : List TestCase :=
+  (Dialect.all.map fun d =>
+    let names := (predefinedMacros a64 d).map (·.name)
+    check s!"no duplicate aarch64 macros [{d}]" (names.eraseDups.length == names.length)) ++
+  [checkEq "by name" ((Target.byName? "aarch64-linux").map (·.name)) (some "aarch64-linux"),
+   checkEq "zero-width bit-field, System V" (zeroWidthLayout .sysv false) (5, 1, 4),
+   checkEq "zero-width bit-field, AAPCS64" (zeroWidthLayout .aapcs64 false) (8, 4, 4),
+   checkEq "zero-width bit-field, packed AAPCS64" (zeroWidthLayout .aapcs64 true) (8, 4, 4),
+   check "LP64" a64.isLP64,
+   checkEq "char unsigned" (a64.intMin .char) 0,
+   checkEq "char max" (a64.intMax .char) 255,
+   checkEq "wchar_t unsigned int" a64.wcharT .uint,
+   checkEq "long double size" (a64.floatLayout .longDouble) ⟨16, 16⟩,
+   checkEq "long double format" (a64.floatFormat .longDouble) .binary128,
+   checkEq "va_list" a64.vaList .aapcs64,
+   checkEq "layout rules" a64.compositeLayout .aapcs64,
+   check "not lock-free 16" (!a64.isLockFree 16),
+   checkEq "__aarch64__" (findA Dialect.default "__aarch64__") (some "1"),
+   checkEq "no __x86_64__" (findA Dialect.default "__x86_64__") none,
+   checkEq "__CHAR_UNSIGNED__" (findA ⟨.c11, false⟩ "__CHAR_UNSIGNED__") (some "1"),
+   checkEq "__WCHAR_TYPE__" (findA Dialect.default "__WCHAR_TYPE__") (some "unsigned int"),
+   checkEq "__WCHAR_MIN__" (findA Dialect.default "__WCHAR_MIN__") (some "0U"),
+   checkEq "__WCHAR_MAX__" (findA Dialect.default "__WCHAR_MAX__") (some "0xffffffffU"),
+   checkEq "__LDBL_MANT_DIG__" (findA Dialect.default "__LDBL_MANT_DIG__") (some "113"),
+   checkEq "__DECIMAL_DIG__" (findA Dialect.default "__DECIMAL_DIG__") (some "36"),
+   checkEq "16-byte __sync CAS with atomics"
+     ((predefinedMacros a64 Dialect.default { Features.current with atomics := true }).find?
+       (·.name == "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16") |>.map (·.body)) (some "1"),
+   checkEq "no 16-byte __sync CAS on x86-64"
+     ((predefinedMacros t Dialect.default { Features.current with atomics := true }).find?
+       (·.name == "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16") |>.isSome) false,
+   checkEq "va_list composite"
+     ((fun (c, arr) => (c.size, c.align, c.members.size, arr)) (Elab.vaListComposite a64))
+     (32, 8, 5, false),
+   checkEq "x86-64 va_list composite"
+     ((fun (c, arr) => (c.size, c.align, c.members.size, arr)) (Elab.vaListComposite t))
+     (24, 8, 4, true),
+   checkEq "aarch64 target accepted"
+     (ExternalCpp.validateTarget (envA64 nativeA64) a64 |>.isOk) true,
+   checkEq "x86-64 compiler rejected for aarch64"
+     (ExternalCpp.validateTarget env a64 |>.isOk) false,
+   checkEq "signed char rejected for aarch64"
+     (ExternalCpp.validateTarget (envA64 (nativeA64.filter (fun m => m.1 != "__CHAR_UNSIGNED__")))
+       a64 |>.isOk) false,
+   checkEq "x87 long double rejected for aarch64"
+     (ExternalCpp.validateTarget (envA64 (nativeA64.map fun (n, b) =>
+       if n == "__LDBL_MANT_DIG__" then (n, "64") else (n, b))) a64 |>.isOk) false,
+   checkEq "short enums (-fshort-enums) rejected for aarch64"
+     (ExternalCpp.validateTarget (envA64 (nativeA64.map fun (n, b) =>
+       if n == "__ARM_SIZEOF_MINIMAL_ENUM" then (n, "1") else (n, b))) a64 |>.isOk) false]
+
 def adjacent (args : Array String) (a b : String) : Bool :=
   (List.range args.size).any fun i => args[i]? == some a && args[i+1]? == some b
 
@@ -485,6 +558,7 @@ def headerTests : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("dialect", dialectTests), ("target", targetTests), ("macros", macroTests),
+   ("aarch64", aarch64Tests),
    ("external-cpp", cppTests), ("cli", cliTests), ("headers", headerTests)]
 
 end CFrontendTests.Skeleton

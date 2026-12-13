@@ -655,13 +655,14 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       fail pos "internal.flexible-array" "internal error: a flexible array member that is not last"
     let res ← match (← target).compositeLayout with
       | .sysv => pure (Layout.layout cspec)
+      | .aapcs64 => pure (Layout.layout { cspec with abi := .aapcs64 })
     let tg ← target
     if res.size > tg.intMax tg.ptrdiffT then
       fail pos "decl.type-too-large" s!"type '{kw} {tag.getD "<anonymous>"}' is too large"
     let placements := res.placements.toArray
     -- Every storage unit at once, in one linear pass (`Layout.bitFieldUnits`,
     -- whose properties `Layout.Theorems` proves for exactly these units).
-    let units := (Layout.bitFieldUnits isUnion res.size res.placements).toArray
+    let units := (Layout.bitFieldUnits isUnion res.align res.size res.placements).toArray
     let mut members : Array Member := #[]
     for h : i in [0:mems.size] do
       let (name, ty, isBit, signed) := mems[i]

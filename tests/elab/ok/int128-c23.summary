@@ -1,0 +1,10 @@
+enum #0 fixed: compatible type unsigned __int128 (fixed)
+  FA = 340282366920938463463374607431768211455
+  FB = 1
+enum #1 fixed_signed: compatible type __int128 (fixed)
+  SA = -1267650600228229401496703205376
+  SB = -1267650600228229401496703205375
+object e: enum fixed_signed, external linkage, definition, align 16
+  data: int8 1 int8 18446744004990074880
+object u: unsigned __int128, external linkage, definition, align 16
+  data: int8 18446744073709551615 int8 18446744073709551615

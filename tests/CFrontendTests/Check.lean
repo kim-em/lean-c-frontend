@@ -142,8 +142,13 @@ def addrA2 : Expr :=
   let dec := e (.conv .arrayDecay a) (ptr intT)
   e (.addrOf (lv (.deref (e (.ptrAdd dec (ic 2) 4 false) (ptr intT))) intT)) (ptr intT)
 
-def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) : Program :=
-  withGlobals #[gvar "s" (ty (.array charT (.fixed n))) (some (gi (.string units) flat))]
+def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) (el : QualType := charT) : Program :=
+  withGlobals #[gvar "s" (ty (.array el (.fixed n))) (some (gi (.string units) flat))]
+
+/-- `el s[n];` initialised in a function by `.string [] units count`. -/
+def strL (el : QualType) (n : Nat) (units : Array Nat) (count : Nat) : Program :=
+  prog #[fn "f" fType #[param "x" intT] #[var "s" (ty (.array el (.fixed n)))]
+    (some (.block #["s"] #[.init "s" #[.string #[] units count], .ret (some (ic 0))]))]
 
 /-- `c ? &g : &a[2]` -/
 def condAddr (c : Expr) : Expr := e (.cond c addrG addrA2) (ptr intT)
@@ -204,6 +209,14 @@ def initTests : List TestCase :=
    pass "int *p = 0;" (gPtr (e (.conv .nullToPointer (ic 0)) (ptr intT)) #[.zeros 8]),
    reject "null pointer from a nonzero constant" (gPtr (e (.conv .nullToPointer (ic 1)) (ptr intT)) #[.zeros 8]),
    pass "char s[4] = \"ab\";" (strG #[97, 98, 0] 4 #[.int 1 97, .int 1 98, .zeros 2]),
+   pass "int s[2] = L\"a\";" (strG #[97, 0] 2 #[.int 4 97, .zeros 4] intT),
+   reject "a string initialising a _Bool array" (strG #[97, 0] 2 #[.int 1 97, .zeros 1] (ty (.int .bool))),
+   reject "a code unit that does not fit the element" (strG #[300, 0] 2 #[.int 1 44, .zeros 1]),
+   pass "char s[2] = \"a\"; in a function" (strL charT 2 #[97, 0] 2),
+   pass "unsigned short s[2] = u\"a\"; in a function" (strL (ty (.int .ushort)) 2 #[97, 0] 2),
+   reject "a string initialising a _Bool array in a function" (strL (ty (.int .bool)) 2 #[97, 0] 2),
+   reject "a string initialising a long array in a function" (strL (ty (.int .long)) 2 #[97, 0] 2),
+   reject "a code unit that does not fit the element in a function" (strL charT 2 #[300, 0] 2),
    reject "string initialiser too long for the array" (strG #[97, 98, 99, 100, 0] 4 #[.int 1 97, .int 1 98, .int 1 99, .int 1 100]),
    reject "unknown symbol in an address constant"
      (withGlobals #[gvar "p" (ptr intT) (some (gi (.scalar addrG) #[.addr "g" 0]))])]
@@ -424,6 +437,19 @@ def seTests : List TestCase :=
        #[var "y" intT] false),
    reject "statement expression rebinding a local in scope"
      (fWith #[.expr (e (.stmtExpr #["y"] #[] none) voidT), .ret (some (ic 0))] #[var "y" intT]),
+   pass "a block-local y"
+     (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .ret (some (ic 0))] #[var "y" intT] false),
+   reject "one local bound by two sibling blocks"
+     (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .block #["y"] #[.init "y" #[.store #[] (ic 2)]],
+       .ret (some (ic 0))] #[var "y" intT] false),
+   reject "one local bound by two sibling statement expressions"
+     (fWith #[.expr (e (.stmtExpr #["y"] #[] none) voidT), .expr (e (.stmtExpr #["y"] #[] none) voidT),
+       .ret (some (ic 0))] #[var "y" intT] false),
+   pass "a label in a statement expression"
+     (fWith #[.expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
+   reject "one label in two sibling statement expressions"
+     (fWith #[.expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT),
+       .expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
    reject "goto into a statement expression"
      (fWith #[.goto "L", .expr (e (.stmtExpr #[] #[.label "L" .null] none) voidT), .ret (some (ic 0))]),
    pass "compound literal (struct P){1, 2}.b"
@@ -465,9 +491,32 @@ def assignDoubling (n : Nat) (aT : QualType := intT) : Program :=
 
 def constDeep : Program := assignDoubling 61 (.mk (.int .int) { const := true } none)
 
+/-- `union U0 { aT a; }` and `union Uk { union Uk-1 x; }` for `k < n`. -/
+def unionChain (n : Nat) (aT : QualType) : Array Composite :=
+  (List.range (n - 1)).foldl (fun cs i =>
+      cs.push { mkStruct s!"U{i + 1}" 4 #[mem "x" (ty (.composite i)) 0] with isUnion := true })
+    #[{ mkStruct "U0" 4 #[mem "a" aT 0] with isUnion := true }]
+
+/-- `s = s` for a local `s` of the outermost of the composites `cs`. -/
+def assignOuter (cs : Array Composite) : Program :=
+  let T := ty (.composite (cs.size - 1))
+  prog #[fn "f" fType #[param "x" intT] #[var "s" T]
+    (some (.block #["s"] #[.expr (e (.assign (local_ "s" T) (rd (local_ "s" T))) T),
+      .ret (some (ic 0))]))] #[] cs
+
 def compositeScaleTests : List TestCase :=
   [pass "struct assignment through 2^60 member paths" (assignDoubling 61),
-   reject "struct assignment with a const member 60 levels down" constDeep]
+   reject "struct assignment with a const member 60 levels down" constDeep,
+   pass "union assignment through a chain of 20000 unions" (assignOuter (unionChain 20000 intT)),
+   reject "union assignment with a const member 20000 unions down"
+     (assignOuter (unionChain 20000 (.mk (.int .int) { const := true } none))),
+   pass "struct S { struct S *p; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "p" (ptr (ty (.composite 0))) 0]]),
+   reject "struct S { struct S s; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "s" (ty (.composite 0)) 0]]),
+   reject "struct S { struct T t[1]; } and struct T { struct S s; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "t" (ty (.array (ty (.composite 1)) (.fixed 1))) 0],
+       mkStruct "T" 8 #[mem "s" (ty (.composite 0)) 0]])]
 
 def scaleTests : List TestCase :=
   let nested (n : Nat) : Program :=

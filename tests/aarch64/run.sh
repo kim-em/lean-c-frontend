@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# The second target (PLAN.md, Testing 13): the checks that compare the
+# frontend with GCC, run for Target.aarch64_linux against the cross compiler
+# aarch64-linux-gnu-gcc. Generated probes are run under qemu-aarch64 (user
+# mode); the static data check only inspects object files.
+#
+#   - the pinned CI preprocessing environment (tests/cli/ci-env.sh);
+#   - the predefined macros, in every dialect (tests/cli/predefined.sh);
+#   - the header smoke test, also with no `cc` to fall back on
+#     (tests/headers/run.sh, cc-selection.sh), and the values of the
+#     <limits.h>, <stdint.h>, <float.h> and <stdbool.h> macros
+#     (tests/headers/limits.sh);
+#   - the layout and enum cross-checks (tests/layout/run.sh);
+#   - the static data cross-check (tests/staticdata/run.sh);
+#   - a cross compiler configured for -fshort-enums is rejected.
+#
+# AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
+# readelf and objcopy are TRIPLE-readelf and TRIPLE-objcopy for the triple
+# it reports (-dumpmachine) unless AARCH64_READELF and AARCH64_OBJCOPY name
+# them, and
+# QEMU_LD_PREFIX its target libraries for qemu-aarch64 (default
+# /usr/aarch64-linux-gnu). Without the cross compiler or qemu-aarch64 the
+# checks are skipped, except in CI (CI=true), where that is a failure. On
+# Ubuntu: apt-get install gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+# binutils-aarch64-linux-gnu qemu-user.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+CROSS="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+missing() {
+  if [ "${CI:-}" = true ]; then echo "FAIL: $1 is not installed"; exit 1; fi
+  echo "skipped: $1 is not installed (see tests/aarch64/run.sh)"; exit 0
+}
+command -v "$CROSS" > /dev/null 2>&1 || missing "$CROSS"
+# The cross binutils are named after the compiler's target triple, whatever
+# the compiler's own file name (aarch64-linux-gnu-gcc-15, a wrapper).
+TRIPLE="$("$CROSS" -dumpmachine)"
+READELF="${AARCH64_READELF:-$TRIPLE-readelf}"
+OBJCOPY="${AARCH64_OBJCOPY:-$TRIPLE-objcopy}"
+for tool in "$READELF" "$OBJCOPY" qemu-aarch64; do
+  command -v "$tool" > /dev/null 2>&1 || missing "$tool"
+done
+export CFRONTEND_TARGET=aarch64-linux
+LIBS="${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}"
+RUN="qemu-aarch64 -L $LIBS"
+"$CROSS" --version | head -1
+failed=()
+run() {  # run <name> <command...>
+  echo "-- $1"
+  if ! "${@:2}"; then failed+=("$1"); fi
+}
+run "CI preprocessing environment" env CC="$CROSS" "$ROOT/tests/cli/ci-env.sh"
+run "predefined macros" env CC="$CROSS" "$ROOT/tests/cli/predefined.sh"
+run "headers" env CC="$CROSS" "$ROOT/tests/headers/run.sh"
+run "headers use CC on both sides" env CC="$CROSS" "$ROOT/tests/headers/cc-selection.sh"
+run "header macro values" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/headers/limits.sh"
+run "layout cross-checks" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/layout/run.sh"
+run "static data cross-checks" env GCC="$CROSS" READELF="$READELF" \
+  OBJCOPY="$OBJCOPY" "$ROOT/tests/staticdata/run.sh"
+# A cross compiler configured for short enums (-fshort-enums: one-byte
+# enumerations, __ARM_SIZEOF_MINIMAL_ENUM 1) does not use the AAPCS64
+# layout, so the frontend rejects it rather than lay enums out at 4 bytes.
+short_enums() {
+  local w; w="$(mktemp -d)"
+  printf '#!/bin/sh\nexec %s -fshort-enums "$@"\n' "$CROSS" > "$w/cc"; chmod +x "$w/cc"
+  printf 'enum Color { red, blue } c;\n' > "$w/e.c"
+  local out; out=$("$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$w/cc" "$w/e.c" 2>&1)
+  local code=$?; rm -rf "$w"
+  if [ $code = 1 ] && grep -q "__ARM_SIZEOF_MINIMAL_ENUM" <<< "$out"; then
+    echo "ok -fshort-enums compiler rejected"
+  else echo "FAIL -fshort-enums compiler accepted (exit $code): $out" | head -3; return 1; fi
+}
+run "short enums rejected" short_enums
+if [ ${#failed[@]} -ne 0 ]; then
+  echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
+fi
+echo "-- aarch64-linux: all cross-checks passed"

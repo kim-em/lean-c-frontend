@@ -366,27 +366,69 @@ def constCTyB (T : Array Bool) : CType → Bool
   | _ => false
 end
 
+/-- The state of the depth-first walk of the composites by by-value
+containment (`rankVisit`): for each composite, 0 if unvisited, 1 while on
+the walk's path, and `r + 2` when finished with rank `r`; and whether some
+part of it is `const`, set when it is finished. -/
+structure RankSt where
+  state : Array Nat
+  const : Array Bool
+
+/-- Visit composite `c` (at most `fuel` deep): finish the composites it
+contains by value, then `c`, one above the highest of them, computing its
+`const` entry from theirs. On a cycle the ranks come out inconsistent,
+which `acyclicB` rejects. -/
+def rankVisit (p : Program) : Nat → Nat → RankSt → RankSt
+  | 0, _, s => s
+  | fuel + 1, c, s =>
+    if s.state[c]?.getD 1 != 0 then s else
+    match p.composites[c]? with
+    | none => s
+    | some C =>
+      let s := { s with state := s.state.set! c 1 }
+      let s := C.members.foldl (fun s m =>
+        match valueComposite? m.type.ty with
+        | some d => rankVisit p fuel d s
+        | none => s) s
+      let r := C.members.foldl (fun r m =>
+        match valueComposite? m.type.ty with
+        | some d => max r ((s.state[d]?.getD 2) - 1)
+        | none => r) 0
+      let k := C.members.any fun m => constTyB s.const m.type
+      { state := s.state.set! c (r + 2), const := s.const.set! c k }
+
+/-- The walk over every composite. -/
+def compositeRanks (p : Program) : RankSt :=
+  let n := p.composites.size
+  (List.range n).foldl (fun s c => rankVisit p (n + 1) c s)
+    { state := Array.replicate n 0, const := Array.replicate n false }
+
+/-- The rank of a composite after the walk. -/
+def RankSt.rank (s : RankSt) (c : Nat) : Nat := s.state[c]?.getD 0 - 2
+
+/-- Decide that `rank` witnesses `CompositesAcyclic` (`acyclicB_sound`). -/
+def acyclicB (p : Program) (rank : Nat → Nat) : Bool :=
+  (List.range p.composites.size).all fun c =>
+    match p.composites[c]? with
+    | some C => C.members.toList.all fun m =>
+        match valueComposite? m.type.ty with
+        | some d => decide (rank d < rank c)
+        | none => true
+    | none => true
+
 /-- One round of computing the composites with a `const` part. -/
 def constStep (p : Program) (T : Array Bool) : Array Bool :=
   p.composites.map fun C => C.members.any fun m => constTyB T m.type
 
-/-- Iterate `constStep` from `T` until nothing changes, at most `k` times;
-the fixed point if one is reached. From all `false`, the table only grows,
-so the nesting depth of composites bounds the number of rounds. -/
-def constFix (p : Program) : Nat → Array Bool → Option (Array Bool)
-  | 0, _ => none
-  | k + 1, T =>
-    let T' := constStep p T
-    if T' == T then some T else constFix p k T'
-
-/-- For each composite, whether some part of it is `const`: the least fixed
-point of `constStep` (a fixed point marks every composite with a member
-with a `const` part: `constTable_stable`); if none is reached, every
-composite (which only makes the checker stricter). Linear in the size of
-the composite table times its nesting depth. -/
+/-- For each composite, whether some part of it is `const`: as computed by
+the walk `compositeRanks`, in containment order, if it is a fixed point of
+`constStep` (which marks every composite with a member with a `const` part:
+`constTable_stable`); otherwise (only for cyclic containment, which the
+checker rejects) every composite, which only makes the checker stricter.
+Linear in the size of the composite table. -/
 def constTable (p : Program) : Array Bool :=
-  let n := p.composites.size
-  (constFix p (n + 1) (Array.replicate n false)).getD (Array.replicate n true)
+  let T := (compositeRanks p).const
+  if constStep p T == T then T else Array.replicate p.composites.size true
 
 mutual
 /-- Decide `Compatible` (sound: `compatB_sound`). -/
@@ -496,7 +538,10 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
     match T.nonAtomic with
     | .array el (.fixed n) =>
       match intKindOf p el.ty with
-      | some k => if units.size ≤ n then some (unitsAt (t.intLayout k).size pos [] units.toList) else none
+      | some k =>
+        if isStringElemKind t k && unitsFit t k units && units.size ≤ n then
+          some (unitsAt (t.intLayout k).size pos [] units.toList)
+        else none
       | none => none
     | _ => none
   | T, pos, .array elems =>
@@ -1096,6 +1141,10 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
+    req (insertFresh {} (bodyBinders b.body).1).isSome f.loc
+      s!"function '{f.name}': a local bound by two blocks or statement expressions"
+    req (insertFresh {} (bodyBinders b.body).2).isSome f.loc
+      s!"function '{f.name}': duplicate label (6.8.1p3)"
     match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
       checkStmt { env := Γ, syms := C0.syms, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
@@ -1129,6 +1178,8 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
     s!"two entities with the same symbol '{(firstDup {} (allSymbols p)).getD ""}'"
   forAllA (fun c => req (compositeWFB t p c) none
     s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites 0
+  req (acyclicB p (compositeRanks p).rank) none
+    "a composite contains itself by value (6.7.2.1p3)"
   forAllA (fun e => req (enumWFB t e) none
     s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums 0
   forAllA (fun s => req (stringWFB t s) none
