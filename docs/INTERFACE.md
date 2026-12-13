@@ -3,8 +3,8 @@
 This document is `CFrontend`'s side of the contract with the
 downstream compiler core (`kim-em/lean-verified-c-compiler`). It states who
 supplies each fact that crosses the interface. The elaborated AST itself is
-documented in `docs/AST.md` (milestone 5 onwards; the JSON encoding in
-milestone 7).
+documented in `docs/AST.md`, including its JSON encoding (section *JSON
+encoding*).
 
 ## How the core consumes the frontend
 
@@ -14,15 +14,21 @@ milestone 7).
   Program` (or the file/IO wrapper). The result has passed
   `checkWellTyped`.
 - **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
-  documented, versioned encoding, for backends in other languages. The core
-  may use either route; they carry the same information.
+  documented, versioned encoding, for backends in other languages: see
+  `docs/AST.md` (*JSON encoding*) and the JSON Schema
+  `docs/ast.schema.json`. Decoding gives back the identical `Program`
+  (`CFrontend.Ast.JsonCodec.decode`, or `lean-cfront --decode-json
+  FILE`). The core may use either route; they carry the same information.
+  Integers beyond 2^53 - 1 in magnitude are decimal strings and floating
+  bit patterns are hexadecimal strings, so a consumer whose JSON library
+  reads numbers as doubles still gets every value exactly.
 - **The adapter** that turns the elaborated AST into the core's input
   language lives in the core's repository. Nothing in this repository's
   public types depends on the core.
 - **Versioning.** Breaking changes to the public types or the JSON
   encoding are announced under *Notes for consumers* in `STATUS.md` before
-  they land. The JSON encoding carries a format version and decoders refuse
-  unknown versions.
+  they land. The JSON encoding carries a format version (currently 1) and
+  decoders refuse unknown versions; so does the JSON form of diagnostics.
 
 ## Who supplies what
 
@@ -89,3 +95,40 @@ goes through a hand-built elaborated AST. The fixture grows with each
 milestone: string literals and static pointers (milestone 5), floating
 point (milestone 4 onwards), TLS and atomics (milestone 9), VLAs
 (milestone 10) and inline assembly (milestone 13).
+
+## Diagnostics
+
+With `--diagnostics=text` (the default), each diagnostic is written to
+standard error as `file:line:col: severity: message [id]`, followed by its
+notes, one per line.
+
+With `--diagnostics=json`, each diagnostic is written to standard error as
+one line holding one JSON object (JSON Lines), described by the JSON Schema
+`docs/diagnostics.schema.json`. Its members, in this order:
+
+| key | value |
+|---|---|
+| `format` | `"cfrontend/diagnostic"` |
+| `version` | `1`; a consumer must refuse other versions |
+| `id` | the stable identifier, for example `"decl.array-size-negative"`. Identifiers never change meaning; tests assert them, never the message |
+| `severity` | `"error"`, `"warning"` or `"note"` |
+| `message` | the message, as in the text form |
+| `range` | `null` (no location), or `{"start":P,"end":P}`, where `end` is the position of the last character, and `P` is `{"file":S,"line":N,"col":N}` |
+| `notes` | array of `{"message":S,"range":R}` |
+| `expansion` | the chain of macro expansions the diagnostic arose in, innermost first: array of `{"macro":S,"range":R}`, the macro's name and where it was expanded |
+
+Lines and columns are 1-based. A column of 0 means the column is unknown
+(a host-compiler diagnostic that gives only a line). With the external
+preprocessor, columns are columns in the preprocessed text, and
+`expansion` is always empty: only the built-in preprocessor (milestone 11)
+records expansions. Warnings are omitted under `-w`, as in the text form.
+The exit status does not depend on the format.
+
+For example:
+
+```json
+{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error","message":"#error FOO is not defined","range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}},"notes":[],"expansion":[]}
+```
+
+`tests/json/run.sh` validates the JSON diagnostics of every must-fail test
+against the schema and checks that each carries its expected identifier.

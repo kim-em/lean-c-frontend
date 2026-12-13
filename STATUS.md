@@ -71,6 +71,17 @@
   against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI).
   Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
   Testing 13), once `--emit=c` is available.
+- `lean-cfront --emit=json FILE`: the elaborated AST as versioned JSON
+  (`"format":"cfrontend/ast","version":1`, milestone 7), with interned
+  types and a files table; documented in `docs/AST.md` with the schema
+  `docs/ast.schema.json`. `--decode-json FILE` (or `-` for standard input)
+  reads it back with a strict decoder, checks the round trip and runs the
+  checker. The Lean API is `CFrontend.Ast.JsonCodec` (`encodeChecked`,
+  `decode`). A program nested deeper than the decoder's limit (10000) is
+  refused when encoding (`unsupported.json-depth`).
+- `lean-cfront --diagnostics=json`: diagnostics as JSON lines
+  (`"format":"cfrontend/diagnostic","version":1`), documented in
+  `docs/INTERFACE.md` with the schema `docs/diagnostics.schema.json`.
 
 ## Waiting on
 
@@ -124,7 +135,7 @@
   of a definition compatible (not identical) with the prototype's.
 - The scaling tests' baselines for the newer shapes (case ranges,
   member-by-member initialisers, jumps, shared composite types, arithmetic
-  chains, const chains) are estimates from a development host, scaled to
+  chains, const chains, typedef chains) are estimates from a development host, scaled to
   the CI runner by the ratio of the stored baselines to that host's
   measurements; CI's measurements should replace them
   (`tests/perf/scaling.py --update`). A measurable phase without a
@@ -138,6 +149,9 @@
   (`ptrVal`, `scalarWrites`, `typedWrites`, `InitAgrees`) or a parallel
   checker evaluator with an equivalence proof; deferred as a redesign.
   Such chains do not occur in the real-code corpus.
+- The checker's time is quadratic on a long chain of typedefs that each
+  refer to the last (the `typedef-chain` scaling shape), so that shape
+  measures JSON serialisation only. This is a milestone-4 follow-up.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,

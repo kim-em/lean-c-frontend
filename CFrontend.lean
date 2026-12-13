@@ -24,6 +24,9 @@ import CFrontend.Layout
 import CFrontend.Layout.Proofs
 import CFrontend.Layout.Theorems
 import CFrontend.Ast.Expr
+import CFrontend.Ast.Json
+import CFrontend.Ast.TypeIntern
+import CFrontend.Util.Json
 import CFrontend.Elab.LiteralProofs
 import CFrontend.Check.WellTyped
 import CFrontend.Check.Checker

@@ -20,7 +20,8 @@ fetch() { # name url sha256
   echo "$3  $f" | sha256sum -c --quiet - || { echo "FAIL checksum of $1"; rm -f "$f"; return 1; }
 }
 
-# elab DIR STD FLAGS... -- FILES...: every file elaborates without errors.
+# elab DIR STD FLAGS... -- FILES...: every file elaborates without errors,
+# and its JSON encoding decodes to the same program.
 # An empty list of files is a failure: it means that the extraction, or the
 # layout of the sources, is not what this script expects.
 elab() {
@@ -34,6 +35,9 @@ elab() {
   for f in "$@"; do
     if ! (cd "$dir" && "$BIN" -std="$std" "${flags[@]}" -w --emit=summary "$f" > /dev/null 2> "$CACHE/err.txt"); then
       echo "FAIL $(basename "$dir")/$f:"; head -5 "$CACHE/err.txt"; bad=1
+    # The JSON encoding decodes to the same program (PLAN.md, Testing 6).
+    elif ! (cd "$dir" && "$BIN" -std="$std" "${flags[@]}" -w --emit=json-roundtrip "$f" > /dev/null 2> "$CACHE/err.txt"); then
+      echo "FAIL $(basename "$dir")/$f: JSON round trip:"; head -5 "$CACHE/err.txt"; bad=1
     fi
     n=$((n+1))
   done
@@ -75,6 +79,10 @@ if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amal
   echo -n "sqlite3.c budget: "
   python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
     "$BIN" -std=gnu17 -DSQLITE_THREADSAFE=0 "-D__has_extension(x)=0" -w "$d/sqlite3.c" || fail=1
+  # The same, writing the JSON encoding.
+  echo -n "sqlite3.c budget with --emit=json: "
+  python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
+    "$BIN" -std=gnu17 -DSQLITE_THREADSAFE=0 "-D__has_extension(x)=0" -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
 else fail=1; fi
 
 # c-testsuite single-exec tests (MIT; some cases are LGPL, from TinyCC:

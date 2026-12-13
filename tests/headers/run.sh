@@ -20,7 +20,8 @@
 #  6. the available headers lex and parse together without any diagnostic,
 #     and pass the parser-level round trip.
 #  7. the available headers, except those of NOT_ELABORATED and
-#     NOT_YET_ELABORATED, elaborate together without any diagnostic.
+#     NOT_YET_ELABORATED, elaborate together without any diagnostic, and
+#     pass the JSON round trip (decode (encode p) = p).
 #
 # CFRONTEND_TARGET selects the target (default x86_64-linux), with CC a compiler
 # for it: CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/headers/run.sh
@@ -148,6 +149,11 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std --emit=summary "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] elaborating the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
+    continue
+  fi
+  if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std --emit=json-roundtrip "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] JSON round trip of the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
   echo "ok [$TARGET $std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly," \

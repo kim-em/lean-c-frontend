@@ -62,6 +62,11 @@ for f in "$ROOT"/tests/layout/*.c "$ROOT"/tests/parse/ok/*.c "$ROOT"/tests/elab/
     # Programs written in C23 syntax run only in C23 modes.
     case "$(basename "$f")" in c23.c) case $std in c23|gnu23) ;; *) continue ;; esac ;; esac
     if python3 "$CHECK" "$BIN" "$GCC" "$std" "$f"; then pass=$((pass+1)); else fail=1; fi
+    # The JSON encoding of every program checked here decodes to the same
+    # program (PLAN.md, Testing 6).
+    if ! out=$("$BIN" -std="$std" -w --emit=json-roundtrip "$f" 2>&1); then
+      echo "FAIL ${f#$ROOT/} [-std=$std]: JSON round trip:"; echo "$out" | head -5; fail=1
+    fi
   done
 done
 
