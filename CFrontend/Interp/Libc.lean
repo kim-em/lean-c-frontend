@@ -244,6 +244,10 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       | "" | "h" | "hh" => some 4
       | "l" | "ll" | "z" | "j" | "t" => some 8
       | _ => none
+    if (conv == 'c' || conv == 's') && len != "" then
+      if len == "l" then
+        unsupported "printf-conversion" loc s!"printf: the wide conversion '%l{conv}' is not supported"
+      ub "printf-format" loc s!"printf: the length modifier '{len}' with the conversion '%{conv}'"
     match conv with
     | '%' => out := out.push '%'.toUInt8
     | 'd' | 'i' | 'u' | 'x' | 'X' | 'o' =>
