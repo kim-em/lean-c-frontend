@@ -16,7 +16,8 @@
 #    x86-64 GCC, and any later one, such as a cross toolchain's), which the
 #    CI environment checks (tests/cli/ci-env.sh) then compare with what is
 #    installed;
-#  - the other tools that CI needs (git, curl, g++, cmake, m4, make, zstd),
+#  - the other tools that CI needs (git, curl, g++, cmake, m4, make, zstd,
+#    and python3 for the layout cross-checks of tests/layout/run.sh),
 #    at whatever versions the snapshot has.
 #
 # The image has no CA certificates, which the snapshot archive's HTTPS
@@ -30,7 +31,7 @@ set -euo pipefail
 SNAPSHOT=20261212T000000Z
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXPECTED=("$ROOT"/tests/ci/*.expected)
-OTHER="ca-certificates git curl g++ cmake m4 make zstd"
+OTHER="ca-certificates git curl g++ cmake m4 make zstd python3"
 
 pinned=$(awk '$1 == "package:" { print $2 "=" $3 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')
 names=$(awk '$1 == "package:" { print $2 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')
