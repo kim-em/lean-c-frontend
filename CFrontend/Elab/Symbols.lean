@@ -267,7 +267,7 @@ def resolveSymbols : ElabM Unit := do
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := st.folds.map fun (e, v) => (Symbols.expr f e, v)
-  let constants := st.constants.fold (init := {}) fun m k v => m.insert (f k) (Symbols.staticInit f v)
+  let constants := st.constants.fold (init := {}) fun m k v => m.insert (sym k) (Symbols.staticInit f v)
   -- Only the owner of each symbol is an entity of the program.
   if !dropG.isEmpty then
     globals := (globals.zipIdx.filter fun (_, i) => !dropG.contains i).map (·.1)
