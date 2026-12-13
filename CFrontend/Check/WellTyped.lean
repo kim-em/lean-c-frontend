@@ -1223,13 +1223,41 @@ def VaArgOK (ap : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 
 /-! ### Atomic operations (C11 7.17; GCC manual, *__atomic Builtins*) -/
 
+mutual
+/-- Whether the lvalue `x` may be less aligned than its type: it is reached
+through a member whose alignment in its composite is less than its type's
+(a member of a packed structure, GCC manual, *Common Type Attributes*), by
+member selection, subscripting or `*&`. With no fuel left, it may be. -/
+def underAligned (t : Target) (p : Program) : Nat → Expr → Bool
+  | 0, _ => true
+  | n + 1, .mk (.member x c i) _ _ _ =>
+    (match memberOf p c i with
+     | some (_, m) =>
+       match alignOfTy t p m.type.ty with
+       | some a => decide (m.align < a)
+       | none => true
+     | none => true) || underAligned t p n x
+  | n + 1, .mk (.deref q) _ _ _ => ptrUnderAligned t p n q
+  | _ + 1, _ => false
+/-- `underAligned` for the object a pointer points to: through `&`, array
+decay, pointer conversion and pointer arithmetic. -/
+def ptrUnderAligned (t : Target) (p : Program) : Nat → Expr → Bool
+  | 0, _ => true
+  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x) _ _ _ => underAligned t p n x
+  | n + 1, .mk (.conv .pointerToPointer q) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
+    ptrUnderAligned t p n q
+  | _ + 1, _ => false
+end
+
 /-- The object operand of an atomic operation: an lvalue, not a bit-field,
 of a complete non-array object type, atomic or not, whose size and
 alignment make it lock-free on the target (`Target.isLockFreeObj`; other
-objects are accessed through the generic `libatomic` functions, by calls).
--/
+objects are accessed through the generic `libatomic` functions, by calls),
+and which is not reached through an under-aligned member
+(`underAligned`), so that it has its type's alignment. -/
 def AtomicObjOK (x : Expr) : Prop :=
   x.cat = .lvalue ∧ x.isBitFieldB = false ∧ isArrayTy x.ty.ty = false ∧
+  underAligned Γ.target Γ.prog 64 x = false ∧
   match sizeOfTy Γ.target Γ.prog x.ty.ty, alignOfTy Γ.target Γ.prog x.ty.ty with
   | some s, some a => Γ.target.isLockFreeObj s a = true
   | _, _ => False

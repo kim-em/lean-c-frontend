@@ -184,6 +184,20 @@ def s3 : Composite :=
     hasFlexibleArray := false, packed := false,
     members := #[{ name := some "c", type := ty (.array (ty (.int .char)) (.fixed 3)), offset := 0 }] }
 
+/-- `struct __attribute__((packed)) P { char c; int i; }` -/
+def packedP : Composite :=
+  { tag := some "P", isUnion := false, size := 5, align := 1, complete := true,
+    hasFlexibleArray := false, packed := true,
+    members := #[{ name := some "c", type := ty (.int .char), offset := 0, align := 1 },
+                 { name := some "i", type := intT, offset := 1, align := 1 }] }
+
+/-- `struct P { char c; int i; }` -/
+def alignedP : Composite :=
+  { tag := some "P", isUnion := false, size := 8, align := 4, complete := true,
+    hasFlexibleArray := false, packed := false,
+    members := #[{ name := some "c", type := ty (.int .char), offset := 0, align := 1 },
+                 { name := some "i", type := intT, offset := 4, align := 4 }] }
+
 /-- `int f(void) { return BODY; }` with the global `a` of type `at`. -/
 def withA (at_ : QualType) (body : Expr) (retT : QualType := intT) (cs : Array Composite := #[]) : Program :=
   prog #[fn "f" (.mk retT [] false true) #[] #[] (some (.block #[] #[.ret (some body)]))]
@@ -192,7 +206,14 @@ def withA (at_ : QualType) (body : Expr) (retT : QualType := intT) (cs : Array C
 def ga (q : QualType := aInt) : Expr := lv (.var (.global "a")) q
 
 def checkTests : List TestCase :=
-  [pass "atomic load" (withA aInt (e (.atomicLoad (ga) .seqCst) intT)),
+  [reject "atomic load of a packed member"
+     (withA (ty (.composite 0))
+       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst) intT) intT #[packedP]),
+   pass "atomic load of an aligned member"
+     (withA (ty (.composite 0))
+       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst) intT) intT
+       #[alignedP]),
+   pass "atomic load" (withA aInt (e (.atomicLoad (ga) .seqCst) intT)),
    reject "plain read of an atomic object" (withA aInt (e (.conv .lvalue (ga)) intT)),
    reject "plain read of an atomic object, typed atomic" (withA aInt (e (.conv .lvalue (ga)) aInt)),
    reject "atomic load with a release order" (withA aInt (e (.atomicLoad (ga) .release) intT)),

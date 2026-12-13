@@ -386,7 +386,7 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
 sequentially consistent, on a lock-free object only. -/
 partial def atomicRMWOn (pos : SrcPos) (lhs : AExpr) (op : Ast.AtomicRMWOp) (v : AExpr)
     (fetchOld : Bool) : ElabM AExpr := do
-  if !lockFreeType (← get) lhs.ty.ty then
+  if !lockFreeObj (← get) lhs then
     fail pos "unsupported.atomic-rmw" "a compound operation on an atomic object that is not lock-free is not supported"
   return mkE (.atomicRMW op lhs v fetchOld .seqCst) lhs.ty.valueType .rvalue pos
 
@@ -797,10 +797,14 @@ partial def atomicObjArg (n : String) (args : Array Syntax.Expr) (i kind : Nat) 
   if kind > 1 && vt.ty == .int .bool then bad
   if write && pt.quals.const then
     fail p.loc "atomic.const-object" s!"argument {i + 1} of '{n}' discards the 'const' qualifier"
-  let lf := lockFreeType (← get) pt.ty
+  let obj := mkE (.deref p) pt .lvalue p.loc
+  -- The object's alignment counts, not only its type's: a member of a
+  -- packed structure may straddle the units an instruction accesses
+  -- atomically.
+  let lf := lockFreeObj (← get) obj
   if kind > 0 && !lf then
     fail p.loc "unsupported.atomic-object" s!"'{n}' on an object that is not lock-free is not supported"
-  return (p, mkE (.deref p) pt .lvalue p.loc, vt, lay.size, lf)
+  return (p, obj, vt, lay.size, lf)
 
 /-- A pointer argument of a generic atomic builtin to a buffer of `size`
 bytes, which it reads, or writes when `write` is set. -/

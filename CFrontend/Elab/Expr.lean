@@ -55,6 +55,39 @@ def lockFreeType (s : State) (t : CType) : Bool :=
   | some l => s.target.isLockFreeObj l.size l.align
   | none => false
 
+mutual
+/-- Whether the lvalue `x` may be less aligned than its type, as
+`Check.underAligned` decides it: reached through a member less aligned in
+its composite than its type (a packed member). -/
+partial def underAligned (s : State) : Nat → AExpr → Bool
+  | 0, _ => true
+  | n + 1, .mk (.member x c i) _ _ _ =>
+    (match s.composites[c]?.bind (·.members[i]?) with
+     | some m =>
+       match typeLayout s m.type.ty with
+       | some l => decide (m.align < l.align)
+       | none => true
+     | none => true) || underAligned s n x
+  | n + 1, .mk (.deref q) _ _ _ => ptrUnderAligned s n q
+  | _ + 1, _ => false
+partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
+  | 0, _ => true
+  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x) _ _ _ => underAligned s n x
+  | n + 1, .mk (.conv .pointerToPointer q) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
+    ptrUnderAligned s n q
+  | _ + 1, _ => false
+end
+
+/-- The fuel of `underAligned`, as the checker's. -/
+def underAlignedFuel : Nat := 64
+
+/-- Whether the object `x` designates is accessed atomically by
+instructions: its type is lock-free (`lockFreeType`) and it is not reached
+through an under-aligned member (`underAligned`). -/
+def lockFreeObj (s : State) (x : AExpr) : Bool :=
+  lockFreeType s x.ty.ty && !underAligned s underAlignedFuel x
+
+
 /-- The generic `libatomic` functions (GCC manual, *__atomic Builtins*, and
 the libatomic ABI): every argument after the size is a pointer, the orders
 are `int`s.
@@ -149,7 +182,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     if base.isLongDouble then
       fail e.loc "unsupported.long-double" "long double values are not supported"
     let vt := e.ty.valueType
-    if lockFreeType (← get) e.ty.ty then
+    if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
     if (← getFn).isNone then return mkE (.conv .lvalue e) vt .rvalue e.loc
     let tmp ← atomicTemp vt e.loc
@@ -183,7 +216,7 @@ node whose value is the stored value, or for an object that is not
 lock-free `(tmp = v, __atomic_store (n, &x, &tmp, 5), tmp)`. -/
 def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
   let vt := x.ty.valueType
-  if lockFreeType (← get) x.ty.ty then
+  if lockFreeObj (← get) x then
     return mkE (.atomicStore x v .seqCst) vt .rvalue pos
   let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
   if (← getFn).isNone then fail pos "expr.not-constant" "assignment outside a function"
