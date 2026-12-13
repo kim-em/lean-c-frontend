@@ -1096,7 +1096,8 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
 complete non-array object type, and is the (unqualified) result type; every
-argument is an rvalue; for a prototyped callee, there are as many arguments
+argument is an rvalue of a complete non-array object type (6.5.2.2p4: it
+passes a value, so not `void`); for a prototyped callee, there are as many arguments
 as parameters (at least as many when variadic) and each corresponding
 argument has the parameter's type (6.5.2.2p2, p7); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
@@ -1107,7 +1108,8 @@ def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : 
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
     (ft.ret.ty = .void ∨ (isCompleteObj Γ.target Γ.prog ft.ret.ty ∧ isArrayTy ft.ret.ty = false)) ∧
     T.quals = {} ∧ T.ty.erase = ft.ret.ty.erase ∧
-    (∀ a ∈ args.toList, a.cat = .rvalue) ∧
+    (∀ a ∈ args.toList, a.cat = .rvalue ∧ isCompleteObj Γ.target Γ.prog a.ty.ty ∧
+      isArrayTy a.ty.ty = false) ∧
     (ft.prototyped →
       args.size = ft.params.length ∨ (ft.variadic ∧ args.size > ft.params.length)) ∧
     (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),

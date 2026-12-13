@@ -318,6 +318,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     if ft.prototyped && i < params.size then
       out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
     else
+      -- A variadic or unprototyped argument passes a value (6.5.2.2p4).
+      if a.ty.ty.isVoid then
+        fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
   if ret.ty.isLongDouble then
     fail pos "unsupported.long-double" "long double values are not supported"

@@ -284,6 +284,7 @@ def promotedC : Expr := e (.conv .defaultArgPromotion (rd (local_ "c" charT))) i
 def callTests : List TestCase :=
   [pass "printf(\"%d\", c)" (callP #[fmtArg, promotedC]),
    reject "variadic argument not promoted" (callP #[fmtArg, rd (local_ "c" charT)]),
+   reject "a void variadic argument" (callP #[fmtArg, e (.conv .toVoid (ic 0)) voidT]),
    reject "too few arguments" (callP #[]),
    reject "argument of the wrong type" (callP #[promotedC, promotedC]),
    reject "recorded function type differs from the callee's"
