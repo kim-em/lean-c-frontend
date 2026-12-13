@@ -333,6 +333,18 @@ CPATH=":/nonexistent" expect cpath-empty-element 0 "" - -- cwd.c
 expect cpath-unset 1 "[cpp.include-not-found]" - -- cwd.c
 CPATH=$WORK/cp expect cpath-printed 0 "" "-I ii -I $WORK/cp" -- --print-cpp-command -I ii w1.c
 C_INCLUDE_PATH=$WORK/cip expect cip-printed 0 "" "-isystem $WORK/cip -isystem" -- --print-cpp-command w1.c
+# const.overflow is reported in system headers too (lean-c-frontend#20);
+# other warnings there are not.
+mkdir -p "$WORK/ovf"
+printf 'static int ovf_h = 2147483647 + 1;\n' > "$WORK/ovf/ovf.h"
+printf '#include <ovf.h>\nint use(void) { return ovf_h; }\n' > ovfsys.c
+C_INCLUDE_PATH=$WORK/ovf expect const-overflow-system-header 0 "ovf.h:1:" - -- ovfsys.c
+grep -q "\[const.overflow\]" err.txt || { fail=1; echo "FAIL const-overflow-system-header-id"; cat err.txt; }
+printf 'int;\n' > "$WORK/ovf/quiet.h"
+printf '#include <quiet.h>\nint q(void) { return 0; }\n' > quietsys.c
+C_INCLUDE_PATH=$WORK/ovf expect other-warnings-quiet-in-system-header 0 "" - -- quietsys.c
+printf 'int;\n' > quietuser.c
+expect other-warning-outside-system-header 0 "quietuser.c:1:" - -- quietuser.c
 
 # Clang as the host compiler, when one is installed.
 CLANG=""

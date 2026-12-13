@@ -110,6 +110,11 @@
   defined. Still to come: calls and returns of complex values through the
   core (see *Waiting on*).
 
+- `const.overflow` (a constant expression whose folding overflowed,
+  C17 6.6p4) is reported even where the constant comes from a system
+  header; other warnings in system headers are still not reported
+  (lean-c-frontend#20).
+
 ## Waiting on
 
 - `kim-em/lean-x86-float`: literal conversion with its correctness
