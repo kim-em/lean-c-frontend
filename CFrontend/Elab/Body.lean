@@ -1489,10 +1489,12 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       let ty := adjustParam ty {}
-      let incoming : QualType := match ty.ty with
-        | .float .float => .ofType (.float .double)
-        | .int k => intType (promoteKind t k)
-        | _ => ty.unqual
+      -- The default argument promotions; an enumerated type promotes as
+      -- its compatible integer type.
+      let incoming : QualType := match ty.ty, intKindOf? (← get) ty.ty with
+        | .float .float, _ => .ofType (.float .double)
+        | _, some k => intType (promoteKind t k)
+        | _, none => ty.unqual
       let un ← uniqueLocal n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
