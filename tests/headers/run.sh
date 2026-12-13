@@ -4,53 +4,64 @@
 # For every dialect:
 #  1. an empty translation unit elaborates without diagnostics;
 #  2. the headers available on this host are determined with a reference
-#     probe that runs the host compiler directly, in its default
-#     configuration, on `#include <h>` for each header;
+#     probe that runs the host compiler ($CC, default cc) directly, in its
+#     default configuration, on `#include <h>` for each header of the whole
+#     list (the C11 headers and the C23 additions, in every dialect: a host
+#     may provide a C23 header in earlier dialects too, and this probe
+#     decides);
 #  3. the frontend's `__has_include` must find exactly the available set;
 #  4. a translation unit that includes every available header preprocesses
 #     through the frontend (`lean-cfront -E`) without any diagnostic, and
-#     every one of them appears in the output.
-#  5. it lexes and parses without any diagnostic, and passes the
-#     parser-level round trip;
-#  6. the available headers, apart from the exclusions listed at step 6,
-#     elaborate without any diagnostic.
+#     every one of them appears in the output;
+#  5. every available header preprocesses on its own without any
+#     diagnostic, and none expands to `_Complex` or `_Imaginary` (or GNU
+#     `__complex__`), which PLAN.md rejects permanently (Non-goals), except
+#     those of NOT_ELABORATED below, each of which must still do so.
+#  6. the available headers lex and parse together without any diagnostic,
+#     and pass the parser-level round trip.
+#  7. the available headers, except those of NOT_ELABORATED and
+#     NOT_YET_ELABORATED, elaborate together without any diagnostic.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# The C11 headers (C11 7.1.2), plus the C23 additions.
-HEADERS_C11="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
+# The C11 headers (C11 7.1.2), plus the C23 additions, all probed in every
+# dialect.
+HEADERS="assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h iso646.h
 limits.h locale.h math.h setjmp.h signal.h stdalign.h stdarg.h stdatomic.h
 stdbool.h stddef.h stdint.h stdio.h stdlib.h stdnoreturn.h string.h tgmath.h
-threads.h time.h uchar.h wchar.h wctype.h"
-HEADERS_C23="stdbit.h stdckdint.h"
+threads.h time.h uchar.h wchar.h wctype.h stdbit.h stdckdint.h"
 
-# Exclusions, each with its reason:
-#  tgmath.h  glibc's <tgmath.h> stops with #error "Unsupported combination of
-#            types for <tgmath.h>" unless __HAVE_FLOAT128 equals
-#            __HAVE_FLOAT64X. On x86-64 glibc sets __HAVE_FLOAT64X to 1
-#            unconditionally and __HAVE_FLOAT128 to 1 exactly when
-#            __GNUC_PREREQ (4, 3), so any GCC version that gets past the
-#            #error also enables _Float128, which this frontend does not
-#            support. Its type-generic macros are in any case built from
-#            __builtin_tgmath (GCC 8 and later) or from _Complex, __real__ and
-#            __builtin_classify_type, none of which this frontend accepts.
-EXCLUDED="tgmath.h"
-HEADERS_C11=$(for h in $HEADERS_C11; do case " $EXCLUDED " in *" $h "*) ;; *) echo "$h";; esac; done)
+# No header is excluded from preprocessing. <tgmath.h> is the frontend's own
+# (glibc's cannot be preprocessed for this frontend; see
+# docs/PREPROCESSING.md), and tests/headers/tgmath.sh checks its macros.
+#
+# Excluded from elaboration, with the reason for each (PLAN.md, Definition
+# of done: every exclusion is listed with its reason):
+#   complex.h  glibc's declares the functions on _Complex types even though
+#              the frontend defines __STDC_NO_COMPLEX__ (by C11 6.10.8.3 it
+#              then provides no complex types, and need not provide
+#              <complex.h> at all), and _Complex is a permanent non-goal
+#              (PLAN.md, Non-goals), so including it cannot elaborate.
+NOT_ELABORATED="complex.h"
+# Not elaborated until a later milestone, with the reason for each (none:
+# <stdatomic.h> elaborates since milestone 9).
+NOT_YET_ELABORATED=""
 
+# CC is the reference compiler, and the frontend uses the same one (--cc),
+# so that differences between compilers are not taken for regressions.
 CC="${CC:-cc}"
 fail=0
 : > "$WORK/empty.c"
 for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   # 1. Empty translation unit.
-  if ! "$BIN" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] empty translation unit:"; cat "$WORK/err.txt"; fail=1
   fi
-  hs="$HEADERS_C11"
-  case $std in *23) hs="$hs $HEADERS_C23";; esac
+  hs="$HEADERS"
   hoststd=$std
   case $std in
     *23) "$CC" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
@@ -68,7 +79,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     printf '#if __has_include(<%s>)\nlean_cfront_has %s\n#endif\n' "$h" "$h"
   done > "$WORK/has.c"
   found=""
-  if "$BIN" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" && [ ! -s "$WORK/err.txt" ]; then
+  if "$BIN" --cc="$CC" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" && [ ! -s "$WORK/err.txt" ]; then
     found=" $(awk '$1 == "lean_cfront_has" { print $2 }' "$WORK/has.i" | tr '\n' ' ' | sed 's/ $//')"
   else
     echo "FAIL [$std] __has_include probe:"; cat "$WORK/err.txt"; fail=1
@@ -81,7 +92,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   fi
   # 4. Every available header, through the frontend.
   for h in $avail; do printf '#include <%s>\n' "$h"; done > "$WORK/all.c"
-  if ! "$BIN" -std=$std -E "$WORK/all.c" > "$WORK/all.i" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/all.c" > "$WORK/all.i" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] preprocessing every available standard header:"; cat "$WORK/err.txt"; fail=1
     continue
@@ -92,30 +103,51 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
       echo "FAIL [$std] $h does not appear in the preprocessed output"; fail=1
     fi
   done
-  # 5. Lex and parse without any diagnostic, and pass the parser-level
+  # 5. Complex types, header by header.
+  excluded=""; clean=0
+  for h in $avail; do
+    printf '#include <%s>\n' "$h" > "$WORK/one.c"
+    if ! "$BIN" --cc="$CC" -std=$std -E "$WORK/one.c" > "$WORK/one.i" 2> "$WORK/err.txt" \
+        || [ -s "$WORK/err.txt" ]; then
+      echo "FAIL [$std] preprocessing $h alone:"; head -5 "$WORK/err.txt"; fail=1; continue
+    fi
+    c=$(grep -v '^#' "$WORK/one.i" | grep -cE '\b(_Complex|_Imaginary|__complex__)\b' || true)
+    [ "$c" = 0 ] && clean=$((clean+1))
+    case " $NOT_ELABORATED " in
+      *" $h "*)
+        if [ "$c" = 0 ]; then
+          echo "FAIL [$std] $h no longer uses complex types: remove it from NOT_ELABORATED"; fail=1
+        fi
+        excluded="$excluded $h";;
+      *)
+        if [ "$c" != 0 ]; then
+          echo "FAIL [$std] $h uses complex types, which the frontend rejects, so it cannot elaborate"
+          fail=1
+        fi;;
+    esac
+  done
+  # 6. Lex and parse without any diagnostic, and pass the parser-level
   #    round trip.
-  if ! "$BIN" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std --emit=parse-roundtrip "$WORK/all.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] parsing every available standard header:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
   rt=$(cat "$WORK/out.txt")
-  # 6. Elaborate, without any diagnostic. Not elaborated, with the reason for
-  #    each:
-  #     complex.h    declares functions on _Complex types, which this frontend
-  #                  rejects; it defines __STDC_NO_COMPLEX__, so by C11
-  #                  6.10.8.3 it provides no complex types.
-  #     tgmath.h     includes <complex.h>.
+  # 7. Elaborate, without any diagnostic.
   for h in $avail; do
-    case " complex.h tgmath.h " in *" $h "*) continue ;; esac
+    case " $NOT_ELABORATED $NOT_YET_ELABORATED " in *" $h "*) continue ;; esac
     printf '#include <%s>\n' "$h"
   done > "$WORK/elab.c"
   m=$(grep -c . "$WORK/elab.c" || true)
-  if ! "$BIN" -std=$std --emit=summary "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+  if ! "$BIN" --cc="$CC" -std=$std --emit=summary "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] elaborating the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
-  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly, parsed and round-tripped ($rt); $m elaborated"
+  echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly," \
+    "parsed and round-tripped ($rt);" \
+    "$clean without complex types; $m elaborated;" \
+    "excluded from elaboration:${excluded:- none}; not yet elaborated: $NOT_YET_ELABORATED"
 done
 exit $fail

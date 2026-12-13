@@ -1,0 +1,11 @@
+composite #1 struct w: size 24, align 8
+  a: unsigned int : 3 at byte 0 (unit 0+4, bit 0)
+  b: unsigned long : 32 at byte 0 (unit 0+8, bit 3)
+  c: long : 32 at byte 8 (unit 8+8, bit 0)
+  d: unsigned long long : 40 at byte 16 (unit 16+8, bit 0)
+  e: unsigned char : 8 at byte 21 (unit 21+1, bit 0)
+  f: _Bool : 1 at byte 22 (unit 22+1, bit 0)
+  g: int : 4 at byte 22 (unit 20+4, bit 17)
+string .str.0: 24 units of char
+function printf: int (const char *, ...), external linkage, no definition
+function main: int (void), external linkage, external definition

@@ -1,0 +1,281 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Elab.Basic
+
+/-!
+# Final symbol names
+
+During elaboration a reference to an object or function with a
+declaration (`VarRef.global`) names it by a stable key, `linkKey`, rather
+than by its symbol: a later declaration can still give it an assembler
+name (`extern int g; int *p = &g; extern int g __asm__("h");` refers to
+`h`, as in GCC). At the end of the translation unit every key is replaced
+by the final symbol.
+
+Generated symbols (string literals, compound literals and lifted block-scope
+objects) contain a `.`, which no C identifier does, but an assembler name
+can; one that collides with a user symbol is renamed then, in either source
+order.
+-/
+
+namespace CFrontend.Elab
+
+open Ast
+
+/-- The key by which references name global `idx` (or function `idx`)
+until the end of the translation unit. It starts with a NUL character,
+which no symbol contains. -/
+def linkKey (isFunction : Bool) (idx : Nat) : String :=
+  s!"\x00{if isFunction then "f" else "g"}{idx}"
+
+namespace Symbols
+
+/-- How references are renamed: `sym` gives the final symbol of a symbol or
+key, and `retarget` the replacement of a reference (of the given type) to a
+key whose entity is not the symbol's owner, when its type needs one. -/
+structure Renaming where
+  sym : String → String
+  retarget : String → QualType → SrcPos → Option Expr := fun _ _ _ => none
+
+mutual
+partial def expr (f : Renaming) : Expr → Expr
+  | .mk n@(.var (.global s)) ty cat loc =>
+    match f.retarget s ty loc with
+    | some e => e
+    | none => .mk (node f n) ty cat loc
+  | .mk n ty cat loc => .mk (node f n) ty cat loc
+
+partial def node (f : Renaming) : ExprNode → ExprNode
+  | .var (.global s) => .var (.global (f.sym s))
+  | .stringLit s => .stringLit (f.sym s)
+  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) => n
+  | .conv k e => .conv k (expr f e)
+  | .unary op k e => .unary op k (expr f e)
+  | .logNot e => .logNot (expr f e)
+  | .arith op k a b => .arith op k (expr f a) (expr f b)
+  | .cmp op k a b => .cmp op k (expr f a) (expr f b)
+  | .ptrAdd p i sz sub => .ptrAdd (expr f p) (expr f i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (expr f a) (expr f b) sz
+  | .logAnd a b => .logAnd (expr f a) (expr f b)
+  | .logOr a b => .logOr (expr f a) (expr f b)
+  | .cond c a b => .cond (expr f c) (expr f a) (expr f b)
+  | .comma a b => .comma (expr f a) (expr f b)
+  | .deref e => .deref (expr f e)
+  | .addrOf e => .addrOf (expr f e)
+  | .member e c i => .member (expr f e) c i
+  | .bitField e c i => .bitField (expr f e) c i
+  | .assign a b => .assign (expr f a) (expr f b)
+  | .compoundAssign op k a b ct ck bk => .compoundAssign op k (expr f a) (expr f b) ct ck bk
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (expr f a) (expr f i) sz sub
+  | .incDec pre inc e k ct => .incDec pre inc (expr f e) k ct
+  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
+  | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
+  | .builtin b args => .builtin b (args.map (expr f))
+  | .vaArg e => .vaArg (expr f e)
+  | .compoundLit n steps => .compoundLit n (steps.map (step f))
+  | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
+  | .atomicLoad o m => .atomicLoad (expr f o) m
+  | .atomicStore o v m => .atomicStore (expr f o) (expr f v) m
+  | .atomicExchange o v m => .atomicExchange (expr f o) (expr f v) m
+  | .atomicRMW op o v old m => .atomicRMW op (expr f o) (expr f v) old m
+  | .atomicCompareExchange o e d w s fl =>
+    .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
+
+partial def step (f : Renaming) : InitStep → InitStep
+  | .store p v => .store p (expr f v)
+  | s => s
+
+partial def stmt (f : Renaming) : Stmt → Stmt
+  | .expr e => .expr (expr f e)
+  | .init n steps => .init n (steps.map (step f))
+  | .block ls body => .block ls (body.map (stmt f))
+  | .ite c t e => .ite (expr f c) (stmt f t) (stmt f e)
+  | .while c b => .while (expr f c) (stmt f b)
+  | .doWhile b c => .doWhile (stmt f b) (expr f c)
+  | .for c s b => .for (c.map (expr f)) (s.map (expr f)) (stmt f b)
+  | .switch e b => .switch (expr f e) (stmt f b)
+  | .case lo hi s => .case lo hi (stmt f s)
+  | .default s => .default (stmt f s)
+  | .label n s => .label n (stmt f s)
+  | .ret e => .ret (e.map (expr f))
+  | s => s
+end
+
+partial def staticInit (f : Renaming) : StaticInit → StaticInit
+  | .scalar e => .scalar (expr f e)
+  | .array es => .array (es.map (staticInit f))
+  | .struct ms => .struct (ms.map (staticInit f))
+  | .union i x => .union i (staticInit f x)
+  | x => x
+
+def dataItem (f : String → String) : DataItem → DataItem
+  | .addr s o => .addr (f s) o
+  | x => x
+
+end Symbols
+
+/-- A symbol's user entities, functions or objects with linkage, by index:
+the one the program keeps for the symbol (`owner`), and the others. -/
+structure SymGroup where
+  isFunction : Bool
+  members : Array Nat := #[]
+
+/-- The reference `*(T *)&x` to the owner `x` of a symbol, of type `own`,
+for a reference of type `T` made through another entity of the symbol: the
+owner's object or code, through the type the reference was made with. A
+function designator is decayed rather than having its address taken. -/
+def retargetRef (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
+  let x : Expr := .mk (.var (.global sym)) own .lvalue loc
+  let addr : Expr :=
+    if isFunction then .mk (.conv .functionDecay x) (.ofType (.pointer own)) .rvalue loc
+    else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr) (.ofType (.pointer T)) .rvalue loc)) T .lvalue loc
+
+/-- Replace every `linkKey` by the final symbol, after renaming each
+generated symbol that an assembler name also uses.
+
+Each C name with linkage is its own entity, with its own type and
+declaration history, even when an assembler name makes several share a
+symbol (as in GCC, where the assembler joins them; glibc's `__REDIRECT`
+declares `signal` with the label `__sysv_signal`). Here the entities of each
+symbol become one: the one that defines it (two definitions are an error),
+or else the first declared, is kept, with the symbol attributes (`weak`,
+`used`, visibility, section) of all of them; references through the others
+name it, through their own type (`retargetRef`) when that is not
+compatible with its type. -/
+def resolveSymbols : ElabM Unit := do
+  let st ← get
+  -- The entities of each user symbol.
+  let mut groups : Std.HashMap String SymGroup := {}
+  let mut order : Array String := #[]
+  for h : i in [0:st.globals.size] do
+    let g := st.globals[i]
+    if g.linkage != .none then
+      match groups[g.symbol]? with
+      | some grp =>
+        if grp.isFunction then
+          error g.loc "decl.redeclared" s!"'{g.name}' redeclared as a different kind of symbol: its assembler name '{g.symbol}' is that of a function"
+        else groups := groups.insert g.symbol { grp with members := grp.members.push i }
+      | none =>
+        groups := groups.insert g.symbol { isFunction := false, members := #[i] }
+        order := order.push g.symbol
+  for h : i in [0:st.functions.size] do
+    let fd := st.functions[i]
+    match groups[fd.symbol]? with
+    | some grp =>
+      if !grp.isFunction then
+        error fd.loc "decl.redeclared" s!"'{fd.name}' redeclared as a different kind of symbol: its assembler name '{fd.symbol}' is that of an object"
+      else groups := groups.insert fd.symbol { grp with members := grp.members.push i }
+    | none =>
+      groups := groups.insert fd.symbol { isFunction := true, members := #[i] }
+      order := order.push fd.symbol
+  -- The owner of each symbol shared by several entities, and the others.
+  let emits (fd : FunctionDecl) : Bool := fd.definition == .external || fd.definition == .internal
+  let defines (isFunction : Bool) (i : Nat) : Bool :=
+    if isFunction then (st.functions[i]?.map fun fd => fd.definition != .none).getD false
+    else (st.globals[i]?.map (·.status != .declaration)).getD false
+  let mut globals := st.globals
+  let mut functions := st.functions
+  -- Non-owner entity (by key) ↦ its owner's index.
+  let mut ownerOf : Std.HashMap String Nat := {}
+  let mut dropG : Std.HashSet Nat := {}
+  let mut dropF : Std.HashSet Nat := {}
+  for sym in order do
+    let some grp := groups[sym]? | continue
+    if grp.members.size < 2 then continue
+    let isF := grp.isFunction
+    let defs := grp.members.filter (defines isF)
+    -- An inline definition emits no symbol: one that does is preferred.
+    let emitting := if isF then defs.filter fun i => (functions[i]?.map emits).getD false else defs
+    if emitting.size > 1 then
+      let i := emitting[1]!
+      let (n, loc) := if isF then (functions[i]!.name, functions[i]!.loc) else (globals[i]!.name, globals[i]!.loc)
+      error loc "decl.redefinition" s!"redefinition of the symbol '{sym}' by '{n}' (assembler names make them one symbol)"
+    let owner := (emitting[0]? <|> defs[0]?).getD grp.members[0]!
+    for i in grp.members do
+      if i == owner then continue
+      ownerOf := ownerOf.insert (linkKey isF i) owner
+      let merge (a b : SymbolAttrs) : SymbolAttrs :=
+        { a with weak := a.weak || b.weak, used := a.used || b.used,
+                 visibility := a.visibility <|> b.visibility,
+                 sectionName := a.sectionName <|> b.sectionName }
+      if isF then
+        dropF := dropF.insert i
+        functions := functions.modify owner fun o => { o with attrs := merge o.attrs functions[i]!.attrs }
+      else
+        dropG := dropG.insert i
+        globals := globals.modify owner fun o => { o with attrs := merge o.attrs globals[i]!.attrs }
+  -- The symbols the program's own declarations define or refer to.
+  let mut user : Std.HashSet String := {}
+  for g in globals do
+    if g.linkage != .none then user := user.insert g.symbol
+  for fd in functions do user := user.insert fd.symbol
+  let mut taken := user
+  for g in globals do taken := taken.insert g.symbol
+  for s in st.strings do taken := taken.insert s.symbol
+  -- Generated symbols that collide get a fresh suffix.
+  let mut fresh := st.fresh
+  let mut renamed : Std.HashMap String String := {}
+  let rename (sym : String) (fresh : Nat) (taken : Std.HashSet String) : String × Nat := Id.run do
+    let mut k := fresh
+    while taken.contains s!"{sym}.{k}" do k := k + 1
+    return (s!"{sym}.{k}", k + 1)
+  let mut strings := st.strings
+  for i in [0:strings.size] do
+    let s := strings[i]!
+    if user.contains s.symbol then
+      let (n, k) := rename s.symbol fresh taken
+      fresh := k
+      taken := taken.insert n
+      renamed := renamed.insert s.symbol n
+      strings := strings.set! i { s with symbol := n }
+  for i in [0:globals.size] do
+    let g := globals[i]!
+    if g.linkage == .none && user.contains g.symbol then
+      let (n, k) := rename g.symbol fresh taken
+      fresh := k
+      taken := taken.insert n
+      renamed := renamed.insert g.symbol n
+      globals := globals.set! i { g with symbol := n }
+  let mut keys : Std.HashMap String String := {}
+  for h : i in [0:globals.size] do keys := keys.insert (linkKey false i) globals[i].symbol
+  for h : i in [0:functions.size] do keys := keys.insert (linkKey true i) functions[i].symbol
+  let sym (s : String) : String :=
+    if s.startsWith "\x00" then keys.getD s s else renamed.getD s s
+  -- A reference through a non-owner names the owner, through its own type
+  -- when that is not compatible with the owner's.
+  let globals0 := globals
+  let functions0 := functions
+  let retarget (s : String) (T : QualType) (loc : SrcPos) : Option Expr := do
+    let o ← ownerOf[s]?
+    let isF := s.startsWith "\x00f"
+    let own : QualType ←
+      if isF then functions0[o]?.map fun fd => QualType.ofType (.function fd.type)
+      else globals0[o]?.map (·.type)
+    let compatible := if isF then
+        match T.ty, own.ty with
+        | .function a, .function b => compatibleFun st a b
+        | _, _ => false
+      else compatibleQual st T own
+    let osym := sym (linkKey isF o)
+    if compatible then some (.mk (.var (.global osym)) T .lvalue loc)
+    else some (retargetRef isF osym own T loc)
+  let f : Symbols.Renaming := { sym, retarget }
+  let fixInit (gi : GlobalInit) : GlobalInit :=
+    { typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }
+  -- Generated block-scope objects keep a `.var (.global symbol)` reference
+  -- only through their key, so renaming the object is enough for them.
+  globals := globals.map fun g => { g with init := g.init.map fixInit }
+  functions := functions.map fun fd =>
+    { fd with body := fd.body.map fun b => { b with body := Symbols.stmt f b.body } }
+  -- Only the owner of each symbol is an entity of the program.
+  if !dropG.isEmpty then
+    globals := (globals.zipIdx.filter fun (_, i) => !dropG.contains i).map (·.1)
+  if !dropF.isEmpty then
+    functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
+  set { (← get) with globals, functions, strings, fresh }
+
+end CFrontend.Elab

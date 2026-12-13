@@ -1,6 +1,6 @@
 # Interface between the frontend and the compiler core
 
-This document is `lean-c-frontend`'s side of the contract with the
+This document is `CFrontend`'s side of the contract with the
 downstream compiler core (`kim-em/lean-verified-c-compiler`). It states who
 supplies each fact that crosses the interface. The elaborated AST itself is
 documented in `docs/AST.md` (milestone 5 onwards; the JSON encoding in
@@ -10,7 +10,7 @@ milestone 7).
 
 - **As a Lean library.** The core depends on this repository through Lake,
   pinned by commit in its `lake-manifest.json`, and calls
-  `LeanCFrontend.elaborate : Options → String → Except (Array Diagnostic)
+  `CFrontend.elaborate : Options → String → Except (Array Diagnostic)
   Program` (or the file/IO wrapper). The result has passed
   `checkWellTyped`.
 - **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
@@ -33,13 +33,13 @@ milestone 7).
 | Linkage | frontend | Each global records external, internal or no linkage, as finally determined by C11 6.2.2 after all redeclarations. |
 | Definition status | frontend | Each global is a definition, a declaration only, or a merged tentative definition (C11 6.9.2), which the core emits as a zero-initialised definition (never as a common symbol; see *Tentative definitions* below). Each function records whether this translation unit provides an external definition, an inline definition only (C11 6.7.4p7: no symbol is emitted for it), or an internal definition. |
 | Visibility, weak, alias, section, used | frontend | From `__attribute__`: `visibility`, `weak`, `alias("target")`, `section("name")` and `used`. The core turns them into symbol attributes and directives. |
-| Thread-local storage | frontend | Thread storage duration (`GlobalVar.threadLocal`) and the TLS model `tls_model` requested, if any; with none, the core uses the default for the object's linkage and definition status. Every declaration of an object agrees on it. The core places initialised thread-local objects in `.tdata` and zero ones in `.tbss`. |
-| Alignment | frontend | Every global records its alignment in bytes, including the effect of `_Alignas` and `aligned`. |
+| Thread-local storage | frontend records, core chooses the default | Thread storage duration, and the TLS model only when the source requests one (`__attribute__((tls_model("...")))`); otherwise the model is recorded as unspecified. The frontend never fills in a default: the right one depends on code-generation options that belong to the core (an external TLS reference is global-dynamic under PIC but initial-exec without it, for example), so the core chooses the model for every object without a requested one. Every declaration of an object agrees on its thread storage duration. The core places initialised thread-local objects in `.tdata` and zero ones in `.tbss`. |
+| Alignment | frontend | Every global records its alignment in bytes, including the effect of `_Alignas` and `aligned`, and the ABI's minimum for an array object of 16 bytes or more (16 on x86-64, `Target.arrayObjectAlign`). |
 | Composite layouts | frontend | Every struct and union type refers by unique tag to the composite table, which gives each member's offset, each bit-field's storage unit, bit position, width and signedness, and the size, alignment, completeness and flexible-array member. **The core takes layouts from this table and never recomputes them.** |
 | Scalar sizes and alignments | frontend | Every type node determines its size and alignment through the `Target` record the program was elaborated for, which the program records. |
 | Target options | shared | The frontend records the `Target` (by name and with all its fields) in the program. The core must be configured for the same target and must refuse a program elaborated for another one. Code-generation options (PIC, PIE, code model, optimisation) belong to the core alone and do not affect the AST. |
 | Static data | frontend | Every object with static or thread storage duration and an initialiser has both a typed initialiser and a flattened list of data items: zero runs, integers of width 1, 2, 4 or 8, `float`/`double` bit patterns, and symbol-plus-offset addresses. The items cover the object exactly, padding included; zero runs are merged. The core emits the flattened form directly (`.zero`, `.byte`…`.quad`, relocations), choosing `.bss` or `.tbss` for all-zero objects. |
-| Read-only data | frontend | String literals (other than those initialising `char` arrays) are anonymous read-only globals. `const`-qualified objects with static storage are marked read-only. The core places both in a read-only section unless they need relocations it cannot place there. |
+| Read-only data | frontend | String literals (other than those initialising `char` arrays) are anonymous read-only globals. Objects with static storage duration whose type is `const`-qualified and not `volatile`-qualified are marked read-only; a `const volatile` object is not, because its value may change in ways the program does not see (C11 6.7.3, footnote 132, allows read-only placement only for `const` objects that are not volatile; GCC puts `const volatile int reg = 1;` in writable data). The core places the objects marked read-only in a read-only section unless they need relocations it cannot place there, and places every other object in writable storage. |
 | Implicit conversions, operator typing | frontend | Explicit in the AST. The core never applies C's conversion rules. |
 | Sequencing | frontend | Fixed per node kind, documented in `docs/AST.md`. The core may choose any order the AST permits. |
 | Calling convention, register allocation, instruction selection | core | Including the System V classification of struct arguments and returns, which uses the composite table. |
@@ -61,7 +61,7 @@ symbol. Such a program then fails to link with a duplicate-symbol error.
 This is also GCC's behaviour since GCC 10, which defaults to
 `-fno-common`. The cross-translation-unit tests cover tentative definitions
 merged within one file, with `extern` declarations of the object in the
-other files.
+other files (PLAN.md, Testing 5, as amended in #5: no common symbols).
 
 ## Integration fixture
 

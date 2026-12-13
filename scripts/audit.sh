@@ -8,7 +8,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 pattern='\bsorry\b|\badmit\b|^\s*(private |protected |noncomputable |unsafe )*axiom\b|@\[\s*extern|implemented_by'
-files=$(git ls-files '*.lean' | grep -v '^scripts/Audit/' || true)
+# A failing git (not a repository, or one that git refuses to read, such
+# as a checkout owned by another user) stops the audit: it must not audit
+# an empty file list.
+if ! tracked=$(git ls-files '*.lean'); then
+  echo "audit: git ls-files failed (see above); the audit needs the git repository"; exit 1
+fi
+if [ -z "$tracked" ]; then
+  echo "audit: git ls-files lists no Lean files; the audit needs the git repository"; exit 1
+fi
+files=$(printf '%s\n' "$tracked" | grep -v '^scripts/Audit/' || true)
 if [ -n "$files" ] && grep -nE "$pattern" $files; then
   echo "audit: forbidden construct found (see above)"; exit 1
 fi
@@ -17,7 +26,7 @@ echo "audit: textual check passed ($(echo "$files" | wc -l) files)"
 # its path relative to the target's srcDir (`tests` for the test library and
 # runner, `scripts` for the audit, the root otherwise).
 modules=()
-for f in $(git ls-files '*.lean'); do
+for f in $tracked; do
   case $f in
     tests/*) m=${f#tests/};;
     scripts/*) m=${f#scripts/};;
@@ -37,5 +46,5 @@ for r in $roots; do
     echo "audit: target root $r is not a tracked Lean module"; exit 1;;
   esac
 done
-lake build LeanCFrontend LeanCFrontendTests lean-cfront tests audit
+lake build CFrontend CFrontendTests lean-cfront tests audit
 lake exe audit "${modules[@]}"

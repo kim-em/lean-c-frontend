@@ -1,0 +1,615 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Elab.Types
+import CFrontend.Elab.Symbols
+
+/-!
+# Elaboration of expressions
+
+Every node gets its type and value category, every implicit conversion
+becomes a `conv` node, and every operator is resolved to a typed form.
+`sizeof`, `_Alignof`, `offsetof`, enumeration constants and `_Generic` are
+resolved here.
+
+`elabRaw` gives an expression as written, without lvalue conversion or
+decay; `elabRValue` applies them, which is what every operand context
+except `sizeof`, `_Alignof`, `typeof`, `&`, the left of `.` and the
+operands of `++`, `--` and assignment wants.
+-/
+
+namespace CFrontend.Elab
+
+open Syntax
+open CFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
+  ExprNode ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
+  CompositeId EnumId)
+
+abbrev AExpr := Ast.Expr
+
+def mkE (node : ExprNode) (ty : QualType) (cat : ValueCat) (pos : SrcPos) : AExpr :=
+  .mk node ty cat pos
+
+def intConstE (v : Int) (k : IntKind) (pos : SrcPos) : AExpr :=
+  mkE (.intConst v) (intType k) .rvalue pos
+
+/-! ## Conversions -/
+
+def isBitField (e : AExpr) : Bool :=
+  match e.node with
+  | .bitField .. => true
+  | _ => false
+
+def conv (k : ConvKind) (e : AExpr) (t : QualType) : AExpr :=
+  mkE (.conv k e) t .rvalue e.loc
+
+/-! ## Atomic objects -/
+
+/-- Whether an object of type `t` is accessed atomically by instructions
+(`Target.isLockFreeObj`): its size is a lock-free size and the type is
+aligned to it. Other objects go through the generic `libatomic`
+functions. -/
+def lockFreeType (s : State) (t : CType) : Bool :=
+  match typeLayout s t with
+  | some l => s.target.isLockFreeObj l.size l.align
+  | none => false
+
+/-- The generic `libatomic` functions (GCC manual, *__atomic Builtins*, and
+the libatomic ABI): every argument after the size is a pointer, the orders
+are `int`s.
+* `void __atomic_load (size_t, void *obj, void *ret, int order)`
+* `void __atomic_store (size_t, void *obj, void *val, int order)`
+* `void __atomic_exchange (size_t, void *obj, void *val, void *ret, int order)`
+* `_Bool __atomic_compare_exchange (size_t, void *obj, void *expected, void *desired, int success, int failure)`
+* `_Bool __atomic_is_lock_free (size_t, void *obj)` -/
+def libatomicType (s : State) (name : String) : Option FunType :=
+  let sz := intType s.target.sizeT
+  let vp : QualType := .ofType (.pointer (.ofType .void))
+  let i := intType .int
+  let v : QualType := .ofType .void
+  let b := intType .bool
+  match name with
+  | "__atomic_load" | "__atomic_store" => some (.mk v [sz, vp, vp, i] false true)
+  | "__atomic_exchange" => some (.mk v [sz, vp, vp, vp, i] false true)
+  | "__atomic_compare_exchange" => some (.mk b [sz, vp, vp, vp, i, i] false true)
+  | "__atomic_is_lock_free" => some (.mk b [sz, vp] false true)
+  | _ => none
+
+/-- A call of a generic `libatomic` function, declared as an external
+function on first use (it is not visible as a name to the program). The
+arguments are already of the parameter types. -/
+def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let st ← get
+  let some ft := libatomicType st name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
+  let idx ← match st.symbols[name]? with
+    | some (.function idx) =>
+      if !compatibleFun st st.functions[idx]!.type ft then
+        fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than libatomic's"
+      pure idx
+    | some _ => fail pos "decl.asm-label" s!"the libatomic name '{name}' is already in use"
+    | none =>
+      let idx := st.functions.size
+      let fd : Ast.FunctionDecl :=
+        { name, symbol := name, type := ft, linkage := .external, definition := .none,
+          isInline := false, noreturn := false, loc := pos }
+      modify fun s => { s with functions := s.functions.push fd }
+      addSymbol name (.function idx)
+      pure idx
+  let f := (← get).functions[idx]!
+  let fty : QualType := .ofType (.function f.type)
+  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos))
+    (.ofType (.pointer fty)) .rvalue pos
+  return mkE (.call fe args f.type) f.type.ret .rvalue pos
+
+/-- A fresh automatic object of type `t`, uninitialised, for the value a
+generic `libatomic` function reads or writes; the current function must
+exist. An lvalue. -/
+def atomicTemp (t : QualType) (pos : SrcPos) : ElabM AExpr := do
+  let some lay ← layoutOf? t.ty | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
+  let name ← freshName "__atomic_tmp"
+  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  addLocal { name, type := t, align := lay.align, loc := pos }
+  return mkE (.var (.local name)) t .lvalue pos
+
+/-- `(void *)&x`, for an lvalue `x`. -/
+def voidAddr (x : AExpr) : AExpr :=
+  let a := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc
+  conv .pointerToPointer a (.ofType (.pointer (.ofType .void)))
+
+/-- `(void *)p`, for a pointer `p`. -/
+def voidPtr (p : AExpr) : AExpr :=
+  if p.ty.ty.same (.pointer (.ofType .void)) then p
+  else conv .pointerToPointer p (.ofType (.pointer (.ofType .void)))
+
+def sizeArg (n : Nat) (pos : SrcPos) : ElabM AExpr := return intConstE n (← target).sizeT pos
+
+def orderArg (o : Ast.MemOrder) (pos : SrcPos) : AExpr :=
+  intConstE (match o with
+    | .relaxed => 0 | .consume => 1 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5) .int pos
+
+/-- The plain rvalue read of an lvalue of non-atomic type. -/
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+
+/-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
+an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
+7.17.7.2); of a lock-free one, an `atomicLoad` node, and otherwise a call
+of `__atomic_load` into a temporary, `(__atomic_load (n, &x, &tmp, 5), tmp)`.
+Outside a function (where the value is never evaluated, or the expression
+is not constant) there is no temporary, and the read stays a `conv .lvalue`
+of the value type. -/
+def lvalueConv (e : AExpr) : ElabM AExpr := do
+  match e.ty.ty with
+  | .array elem _ =>
+    return mkE (.conv .arrayDecay e) (.ofType (.pointer elem)) .rvalue e.loc
+  | .function _ =>
+    return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
+  | .atomic base size _ =>
+    if e.cat != .lvalue then return e
+    if base.isLongDouble then
+      fail e.loc "unsupported.long-double" "long double values are not supported"
+    let vt := e.ty.valueType
+    if lockFreeType (← get) e.ty.ty then
+      return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
+    if (← getFn).isNone then return mkE (.conv .lvalue e) vt .rvalue e.loc
+    let tmp ← atomicTemp vt e.loc
+    let c ← libatomicCall "__atomic_load"
+      #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
+    return mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc
+  | ty =>
+    if e.cat == .lvalue then
+      if ty.isLongDouble then
+        fail e.loc "unsupported.long-double" "long double values are not supported"
+      if !(← isComplete ty) && !ty.isVoid then
+        fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
+      -- The value of a named constant of integer or `nullptr_t` type (a
+      -- C23 `constexpr` object, or a member of one, not a bit-field) is its
+      -- initialiser's: the read is that constant, so that the AST shows
+      -- the integer constant expression it is part of (C23 6.6p6, p8).
+      if ty.isInteger || ty matches .nullptr then
+        if !(e.node matches .bitField ..) then
+          let v? : Option Int := match namedConstant (← get) e with
+            | some (.scalar (.mk (.intConst v) _ _ _)) => some v
+            | some .zero => some 0
+            | _ => none
+          if let some v := v? then
+            return mkE (.intConst v) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
+      return mkE (.conv .lvalue e) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
+    else return e
+
+/-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
+sequentially consistent, as assignment does (6.5.16.1p2): an `atomicStore`
+node whose value is the stored value, or for an object that is not
+lock-free `(tmp = v, __atomic_store (n, &x, &tmp, 5), tmp)`. -/
+def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let vt := x.ty.valueType
+  if lockFreeType (← get) x.ty.ty then
+    return mkE (.atomicStore x v .seqCst) vt .rvalue pos
+  let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
+  if (← getFn).isNone then fail pos "expr.not-constant" "assignment outside a function"
+  let tmp ← atomicTemp vt pos
+  let set := mkE (.assign tmp v) vt .rvalue pos
+  let c ← libatomicCall "__atomic_store"
+    #[← sizeArg lay.size pos, voidAddr x, voidAddr tmp, orderArg .seqCst pos] pos
+  return mkE (.comma set (mkE (.comma c (readLvalue tmp)) vt .rvalue pos)) vt .rvalue pos
+
+
+/-- The arithmetic of an arithmetic type (after promotion). -/
+def arithKind (t : CType) (pos : SrcPos) : ElabM ArithKind := do
+  let s ← get
+  match t with
+  | .float .float => return .float
+  | .float .double => return .double
+  | .float .longDouble => fail pos "unsupported.long-double" "long double arithmetic is not supported"
+  | _ =>
+    match intKindOf? s t with
+    | some k => return if s.target.isSigned k then .signed (s.target.intWidth k) else .unsigned (s.target.intWidth k)
+    | none => fail pos "expr.type" "arithmetic on a non-arithmetic type"
+
+def cmpKindOf : ArithKind → CmpKind
+  | .signed w => .signed w
+  | .unsigned w => .unsigned w
+  | .float => .float
+  | .double => .double
+
+/-- The type a bit-field promotes to (C11 6.3.1.1p2): `int` when `int`
+can represent every value of the field, as restricted by its width, and
+`unsigned int` for an unsigned field as wide as `int`. This applies to
+bit-fields of any declared type, as in GCC. `e` is the bit-field lvalue or
+its lvalue conversion; `none` for anything else, and for a field wider than
+`int`, which keeps its declared type. -/
+def bitFieldPromotion (s : State) (e : AExpr) : Option IntKind :=
+  let x := match e.node with
+    | .conv .lvalue x => x
+    | _ => e
+  match x.node with
+  | .bitField _ c i =>
+    match (s.composites[c]?.bind (·.members[i]?)).bind (·.bitField) with
+    | some bf =>
+      let w := s.target.intWidth .int
+      if bf.width < w || (bf.signed && bf.width == w) then some .int
+      else if bf.width == w then some .uint
+      else none
+    | none => none
+  | _ => none
+
+/-- The promoted type of the value of `e` (an lvalue or rvalue of integer
+type), taking bit-fields into account. -/
+def promotedKind? (s : State) (e : AExpr) : Option IntKind :=
+  match bitFieldPromotion s e with
+  | some k => some k
+  | none => (intKindOf? s e.ty.ty).map (promoteKind s.target)
+
+/-- Integer promotion of an rvalue (C11 6.3.1.1p2). -/
+def promote (e : AExpr) : ElabM AExpr := do
+  let s ← get
+  if let some k := bitFieldPromotion s e then
+    if e.ty.ty.same (.int k) then return e
+    return conv .intPromotion e (intType k)
+  match intKindOf? s e.ty.ty with
+  | some k =>
+    let p := promoteKind s.target k
+    if e.ty.ty.same (.int p) then return e
+    return conv .intPromotion e (intType p)
+  | none => return e
+
+/-- The common real type of the usual arithmetic conversions (6.3.1.8). -/
+def commonType (a b : CType) (pos : SrcPos) : ElabM CType := do
+  let s ← get
+  match a, b with
+  | .float x, .float y =>
+    if x == .longDouble || y == .longDouble then return .float .longDouble
+    if x == .double || y == .double then return .float .double
+    return .float .float
+  | .float x, _ => return .float x
+  | _, .float y => return .float y
+  | _, _ =>
+    match intKindOf? s a, intKindOf? s b with
+    | some x, some y =>
+      return .int (commonIntKind s.target (promoteKind s.target x) (promoteKind s.target y))
+    | _, _ => fail pos "expr.type" "invalid operands to a binary operator"
+
+def convTo (k : ConvKind) (e : AExpr) (t : CType) : AExpr :=
+  if e.ty.ty.same t then e else conv k e (.ofType t)
+
+/-- Apply the usual arithmetic conversions to two rvalues. -/
+def usualArith (a b : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr × CType) := do
+  -- Promote first, so that promotions appear as their own nodes, and so
+  -- that a bit-field takes part with its promoted type.
+  let a ← promote a
+  let b ← promote b
+  let t ← commonType a.ty.ty b.ty.ty pos
+  return (convTo .usualArith a t, convTo .usualArith b t, t)
+
+/-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). -/
+def isNullPointerConstant (e : AExpr) : ElabM Bool := do
+  let s ← get
+  let isZero (x : AExpr) : Bool :=
+    x.ty.ty.isInteger && (match (evalIntConstExpr s x).run false with
+      | .ok (0, _) => true
+      | _ => false)
+  if isZero e then return true
+  if e.ty.ty == .nullptr then return true
+  match e.node, e.ty.ty with
+  | .conv .nullToPointer x, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
+  | _, _ => return false
+
+/-- Pointees of which one is `void` and the other an object type. -/
+def voidAndObject (p q : QualType) : Bool :=
+  (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
+
+/-- Pointees of which one is `void` and the other a function type. -/
+def voidAndFunction (p q : QualType) : Bool :=
+  (p.ty.isVoid && q.ty.isFunction) || (q.ty.isVoid && p.ty.isFunction)
+
+def isVoidPointer (t : CType) : Bool :=
+  match t with
+  | .pointer p => p.ty.isVoid
+  | _ => false
+
+/-- Convert an rvalue as if by assignment to `target` (C11 6.5.16.1),
+reporting constraint violations. `what` names the context. -/
+def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr := do
+  let s ← get
+  -- The value stored in an atomic object has its non-atomic type.
+  let target := if target.ty.isAtomic then target.valueType else target
+  let tt := target.ty
+  let et := e.ty.ty
+  let pos := e.loc
+  let t := target.unqual.withWritten target.written
+  if tt.isArithmetic && et.isArithmetic then
+    if tt.isLongDouble || et.isLongDouble then
+      fail pos "unsupported.long-double" "long double values are not supported"
+    if et.same tt then return e
+    if tt == .int .bool then return conv .toBool e t
+    return conv .assign e t
+  match tt, et with
+  | .composite x, .composite y =>
+    if x == y then return e
+    fail pos "conv.incompatible" s!"incompatible types in {what}"
+  | .int .bool, .pointer _ | .int .bool, .nullptr => return conv .toBool e t
+  | .nullptr, .nullptr => return e
+  | .nullptr, _ =>
+    if ← isNullPointerConstant e then return conv .nullToPointer e t
+    fail pos "conv.incompatible" s!"incompatible types in {what}"
+  | .pointer p, .pointer q =>
+    -- `(void *)0` is a null pointer constant, which converts to every
+    -- pointer type, including function pointers (6.3.2.3p3).
+    if q.ty.isVoid && !p.ty.isVoid then
+      if ← isNullPointerConstant e then return conv .nullToPointer e t
+    -- Between `void *` and a function pointer is a GNU extension (ISO C
+    -- 6.5.16.1p1 allows `void *` only with object pointers).
+    let gnuFn := s.dialect.gnu && ((p.ty.isVoid && q.ty.isFunction) || (q.ty.isVoid && p.ty.isFunction))
+    let okPointee := compatibleType s p.ty q.ty || gnuFn ||
+      (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
+    if !okPointee then
+      permissiveError pos "conv.incompatible-pointer"
+        s!"incompatible pointer types in {what}: '{← showType e.ty}' to '{← showType target}'"
+    else if !p.quals.includes q.quals then
+      error pos "conv.discards-qualifiers" s!"{what} discards qualifiers from the pointed-to type"
+    if et.same tt then return e
+    return conv .pointerToPointer e t
+  | .pointer _, _ =>
+    if ← isNullPointerConstant e then return conv .nullToPointer e t
+    if et.isInteger then
+      permissiveError pos "conv.int-to-pointer" s!"{what} makes a pointer from an integer without a cast"
+      return conv .intToPointer e t
+    fail pos "conv.incompatible" s!"incompatible types in {what}"
+  | _, .pointer _ =>
+    if tt.isInteger then
+      -- Not one of the conversions `-fpermissive` downgrades (PLAN.md,
+      -- Diagnostics): those are integer-to-pointer, not the reverse.
+      error pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
+      return conv .pointerToInt e t
+    fail pos "conv.incompatible" s!"incompatible types in {what}"
+  | _, _ =>
+    if tt.same et then return e
+    fail pos "conv.incompatible"
+      s!"incompatible types in {what}: '{← showType e.ty}' to '{← showType target}'"
+
+/-- Default argument promotions (C11 6.5.2.2p6). -/
+def defaultArgPromote (e : AExpr) : ElabM AExpr := do
+  match e.ty.ty with
+  | .float .float => return conv .defaultArgPromotion e (.ofType (.float .double))
+  | .float .longDouble => fail e.loc "unsupported.long-double" "long double values are not supported"
+  | _ =>
+    let s ← get
+    match promotedKind? s e with
+    | some p =>
+      if e.ty.ty.same (.int p) then return e
+      return conv .defaultArgPromotion e (intType p)
+    | none => return e
+
+/-- Whether a composite has a const member, recursively (6.3.2.1p1). -/
+partial def hasConstMember (id : CompositeId) : ElabM Bool := do
+  let c ← getComposite id
+  for m in c.members do
+    if m.type.quals.const then return true
+    if let .composite cid := m.type.ty.nonAtomic then
+      if ← hasConstMember cid then return true
+    if let .array e _ := m.type.ty then
+      if e.quals.const then return true
+  return false
+
+/-- Check that an expression is a modifiable lvalue. -/
+def checkModifiable (e : AExpr) (what : String) : ElabM Unit := do
+  if e.cat != .lvalue || e.ty.ty.isFunction then
+    fail e.loc "expr.not-lvalue" s!"lvalue required as {what}"
+  if e.ty.ty.isArray then fail e.loc "expr.not-modifiable" s!"{what} of an array"
+  if e.ty.quals.const then fail e.loc "expr.read-only" s!"{what} of a read-only object"
+  if !(← isComplete e.ty.ty) then fail e.loc "expr.incomplete" s!"{what} of an incomplete type"
+  if let .composite id := e.ty.ty.nonAtomic then
+    if ← hasConstMember id then fail e.loc "expr.read-only" s!"{what} of an object with a const member"
+
+/-! ## Members -/
+
+/-- Find a member by name, through anonymous members: the path of member
+indices from the outer composite. -/
+partial def findMember (id : CompositeId) (name : String) : ElabM (Option (List (CompositeId × Nat))) := do
+  let c ← getComposite id
+  for h : i in [0:c.members.size] do
+    let m := c.members[i]
+    if m.name == some name then return some [(id, i)]
+    if m.name.isNone then
+      if let .composite cid := m.type.ty then
+        if let some p ← findMember cid name then return some ((id, i) :: p)
+  return none
+
+/-- Apply a member path to an object expression. -/
+def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos) : ElabM AExpr := do
+  let mut e := obj
+  for (cid, i) in path do
+    let c ← getComposite cid
+    let m := c.members[i]!
+    let q := e.ty.quals.union m.type.quals
+    let ty := (qualify (m.type.withQuals {}) q).withWritten m.type.written
+    let node := if m.bitField.isSome then ExprNode.bitField e cid i else .member e cid i
+    e := mkE node ty e.cat pos
+  return e
+
+/-! ## Literals -/
+
+def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
+  match lit.suffix with
+  | .l => fail pos "unsupported.long-double" "long double constants are not supported"
+  | sfx =>
+    let fk : FloatKind := if sfx == .f then .float else .double
+    let some fmt := floatFormatOf (← target) fk
+      | fail pos "unsupported.float-format" "unsupported floating format"
+    let r := Float.roundLiteral fmt lit.hex lit.mantissa lit.exponent
+    if r.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
+    else if r.underflow then warn pos "const.float-underflow" "floating constant truncated to zero"
+    return mkE (.floatConst r.bits) (.ofType (.float fk)) .rvalue pos
+
+def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
+  let (units, ek) ← stringUnits pos lit
+  let sym ← freshName ".str"
+  modify fun s => { s with strings := s.strings.push { symbol := sym, elem := ek, units } }
+  addSymbol sym .string
+  let elemTy := intType ek
+  return mkE (.stringLit sym) (.ofType (.array elemTy (.fixed units.size))) .lvalue pos
+
+/-! ## Expressions -/
+
+def sizeOfType (t : QualType) (pos : SrcPos) (what : String) : ElabM Nat := do
+  match t.ty with
+  | .function _ =>
+    if ← gnuOk pos then return 1
+    fail pos "expr.sizeof-function" s!"{what} applied to a function type"
+  | .void =>
+    if ← gnuOk pos then return 1
+    fail pos "expr.sizeof-incomplete" s!"{what} applied to void"
+  | ty =>
+    match ← layoutOf? ty with
+    | some l => return l.size
+    | none => fail pos "expr.sizeof-incomplete" s!"{what} applied to an incomplete type '{← showType t}'"
+
+def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
+  match t.ty with
+  | .function _ | .void =>
+    if ← gnuOk pos then return 1
+    fail pos "expr.alignof-incomplete" "_Alignof applied to an incomplete type"
+  | ty =>
+    match ← layoutOf? ty with
+    | some l => return l.align
+    | none => fail pos "expr.alignof-incomplete" s!"_Alignof applied to an incomplete type '{← showType t}'"
+
+/-- The symbol of a global, as used in `VarRef.global`. -/
+def globalRef (idx : Nat) : ElabM (VarRef × QualType) := do
+  let g := (← get).globals[idx]!
+  -- By key: a later declaration can still rename it (`Elab/Symbols.lean`).
+  return (.global (linkKey false idx), g.type)
+
+def functionRef (idx : Nat) : ElabM (VarRef × QualType) := do
+  let f := (← get).functions[idx]!
+  return (.global (linkKey true idx), .ofType (.function f.type))
+
+/-- The function designator for function `idx`, of its type. (A function
+whose assembler name makes it share its symbol with another entity is
+designated through that one's code by `resolveSymbols`.) -/
+def functionDesignator (idx : Nat) (pos : SrcPos) : ElabM AExpr := do
+  let f := (← get).functions[idx]!
+  return mkE (.var (.global (linkKey true idx))) (.ofType (.function f.type)) .lvalue pos
+
+def arithBinop : BinaryOp → Option ArithOp
+  | .mul => some .mul | .div => some .div | .mod => some .rem | .add => some .add
+  | .sub => some .sub | .shl => some .shl | .shr => some .shr | .bitAnd => some .bitAnd
+  | .bitXor => some .bitXor | .bitOr => some .bitOr
+  | _ => none
+
+def cmpBinop : BinaryOp → Option CmpOp
+  | .lt => some .lt | .gt => some .gt | .le => some .le | .ge => some .ge
+  | .eq => some .eq | .ne => some .ne
+  | _ => none
+
+/-- The element size for pointer arithmetic on `p`. -/
+def pointeeSize (t : CType) (pos : SrcPos) : ElabM Nat := do
+  match t with
+  | .pointer p =>
+    match p.ty with
+    | .void | .function _ =>
+      if ← gnuOk pos then return 1
+      fail pos "expr.pointer-arith" "arithmetic on a pointer to void or to a function"
+    | ty =>
+      match ← layoutOf? ty with
+      | some l => return l.size
+      | none => fail pos "expr.pointer-arith" "arithmetic on a pointer to an incomplete type"
+  | _ => fail pos "expr.type" "expected a pointer"
+
+/-- Arithmetic and pointer arithmetic for `+` and `-`, and the other
+arithmetic operators, on rvalues. -/
+def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let at_ := a.ty.ty
+  let bt := b.ty.ty
+  if op == .add || op == .sub then
+    if at_.isPointer && bt.isInteger then
+      let sz ← pointeeSize at_ pos
+      return mkE (.ptrAdd a (← promote b) sz (op == .sub)) a.ty.unqual .rvalue pos
+    if op == .add && at_.isInteger && bt.isPointer then
+      let sz ← pointeeSize bt pos
+      return mkE (.ptrAdd b (← promote a) sz false) b.ty.unqual .rvalue pos
+    if op == .sub && at_.isPointer && bt.isPointer then
+      let (.pointer p, .pointer q) := (at_, bt) | unreachable!
+      if !compatibleType (← get) p.ty q.ty then
+        fail pos "expr.pointer-diff" "subtraction of pointers to incompatible types"
+      let sz ← pointeeSize at_ pos
+      if sz == 0 then fail pos "expr.pointer-diff" "subtraction of pointers to a zero-size type"
+      return mkE (.ptrDiff a b sz) (intType (← target).ptrdiffT) .rvalue pos
+  if op == .shl || op == .shr then
+    if !at_.isInteger || !bt.isInteger then
+      fail pos "expr.type" "shift operands must have integer type"
+    let a ← promote a
+    let b ← promote b
+    let k ← arithKind a.ty.ty pos
+    return mkE (.arith op k a b) a.ty .rvalue pos
+  let needInt := op == .rem || op == .bitAnd || op == .bitOr || op == .bitXor
+  if needInt && (!at_.isInteger || !bt.isInteger) then
+    fail pos "expr.type" "operands must have integer type"
+  if !at_.isArithmetic || !bt.isArithmetic then
+    fail pos "expr.type" s!"invalid operands to a binary operator ('{← showType a.ty}' and '{← showType b.ty}')"
+  let (a, b, t) ← usualArith a b pos
+  let k ← arithKind t pos
+  return mkE (.arith op k a b) (.ofType t) .rvalue pos
+
+def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let at_ := a.ty.ty
+  let bt := b.ty.ty
+  let res := intType .int
+  if at_.isArithmetic && bt.isArithmetic then
+    let (a, b, t) ← usualArith a b pos
+    let k ← arithKind t pos
+    return mkE (.cmp op (cmpKindOf k) a b) res .rvalue pos
+  let eq := op == .eq || op == .ne
+  match at_, bt with
+  | .pointer p, .pointer q =>
+    let s ← get
+    -- C11 6.5.9p2: `void *` against a pointer to an object, or a null
+    -- pointer constant against any pointer. `void *` against a function
+    -- pointer is a GNU extension.
+    let ok := compatibleType s p.ty q.ty ||
+      (eq && (voidAndObject p q || (← isNullPointerConstant a) || (← isNullPointerConstant b) ||
+        (voidAndFunction p q && (← gnuOk pos))))
+    -- `-fpermissive` downgrades incompatible pointer *assignment* only.
+    if !ok then
+      error pos "conv.incompatible-pointer" "comparison of distinct pointer types"
+    if !eq && (p.ty.isFunction || q.ty.isFunction) then
+      error pos "expr.type" "ordered comparison of function pointers"
+    -- Convert both to a common pointer type when they differ.
+    let b := if bt.same at_ then b else conv .pointerToPointer b a.ty.unqual
+    return mkE (.cmp op .pointer a b) res .rvalue pos
+  | .pointer _, _ =>
+    if ← isNullPointerConstant b then
+      if !eq then error pos "expr.type" "ordered comparison of a pointer with a null pointer constant"
+      return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual)) res .rvalue pos
+    if bt.isInteger then
+      permissiveError pos "conv.int-to-pointer" "comparison between a pointer and an integer"
+      return mkE (.cmp op .pointer a (conv .intToPointer b a.ty.unqual)) res .rvalue pos
+    fail pos "expr.type" "invalid operands to a comparison"
+  | _, .pointer _ =>
+    if ← isNullPointerConstant a then
+      if !eq then error pos "expr.type" "ordered comparison of a pointer with a null pointer constant"
+      return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b) res .rvalue pos
+    if at_.isInteger then
+      permissiveError pos "conv.int-to-pointer" "comparison between a pointer and an integer"
+      return mkE (.cmp op .pointer (conv .intToPointer a b.ty.unqual) b) res .rvalue pos
+    fail pos "expr.type" "invalid operands to a comparison"
+  -- C23 6.5.9p2: two `nullptr_t` operands, or one and a null pointer
+  -- constant, compare equal.
+  | .nullptr, .nullptr =>
+    if !eq then fail pos "expr.type" "ordered comparison of nullptr_t values"
+    return mkE (.cmp op .pointer a b) res .rvalue pos
+  | .nullptr, _ =>
+    if eq && (← isNullPointerConstant b) then
+      return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual)) res .rvalue pos
+    fail pos "expr.type" "invalid operands to a comparison"
+  | _, .nullptr =>
+    if eq && (← isNullPointerConstant a) then
+      return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b) res .rvalue pos
+    fail pos "expr.type" "invalid operands to a comparison"
+  | _, _ => fail pos "expr.type" "invalid operands to a comparison"
+
+def requireScalar (e : AExpr) (what : String) : ElabM Unit := do
+  if !e.ty.ty.isScalar then fail e.loc "expr.type" s!"{what} must have scalar type"
+  if e.ty.ty.isLongDouble then fail e.loc "unsupported.long-double" "long double values are not supported"
+
+end CFrontend.Elab

@@ -1,0 +1,763 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Syntax.Token
+import CFrontend.Dialect
+import Std.Data.HashMap
+
+/-!
+# The lexer
+
+Converts preprocessed text (translation phase 7's input) into tokens. It
+works directly on the UTF-8 bytes. It understands:
+
+* line markers `# N "file" flags` from the preprocessor, which set the
+  presumed file and line of the following lines (flag 3 marks a system
+  header);
+* `#pragma` lines, which become `pragma` tokens, and `#ident` lines, which
+  are ignored;
+* comments, in case the input was not preprocessed;
+* digraphs;
+* dialect-dependent keywords, binary constants and digit separators.
+
+GNU spellings outside the GNU dialects (binary constants before C23, the
+`\e` escape) are lexed and tagged (`Token.gnuOnly`): whether they are
+allowed depends on `__extension__`, which only the parser sees.
+
+Columns are 1-based byte columns in the preprocessed text.
+-/
+
+namespace CFrontend.Syntax
+
+open Std
+
+/-- The keyword table for a dialect. -/
+def keywordTable (d : Dialect) : HashMap String Keyword := Id.run do
+  let mut m : HashMap String Keyword := {}
+  let base : List (String × Keyword) := [
+    ("auto", .auto), ("break", .break), ("case", .case), ("char", .char),
+    ("const", .const), ("continue", .continue), ("default", .default), ("do", .do),
+    ("double", .double), ("else", .else), ("enum", .enum), ("extern", .extern),
+    ("float", .float), ("for", .for), ("goto", .goto), ("if", .if), ("inline", .inline),
+    ("int", .int), ("long", .long), ("register", .register), ("restrict", .restrict),
+    ("return", .return), ("short", .short), ("signed", .signed), ("sizeof", .sizeof),
+    ("static", .static), ("struct", .struct), ("switch", .switch), ("typedef", .typedef),
+    ("union", .union), ("unsigned", .unsigned), ("void", .void), ("volatile", .volatile),
+    ("while", .while), ("_Alignas", .alignas), ("_Alignof", .alignof), ("_Atomic", .atomic),
+    ("_Bool", .bool), ("_Complex", .complex), ("_Generic", .generic),
+    ("_Imaginary", .imaginary), ("_Noreturn", .noreturn),
+    ("_Static_assert", .staticAssert), ("_Thread_local", .threadLocal),
+    -- Reserved-namespace GNU spellings, keywords in every dialect.
+    ("__alignof__", .gnuAlignof), ("__alignof", .gnuAlignof),
+    ("__attribute__", .attribute), ("__attribute", .attribute),
+    ("__extension__", .extension), ("__inline__", .inline), ("__inline", .inline),
+    ("__restrict__", .restrict), ("__restrict", .restrict), ("__const__", .const),
+    ("__const", .const), ("__signed__", .signed), ("__signed", .signed),
+    ("__volatile__", .volatile), ("__volatile", .volatile), ("__typeof__", .typeof),
+    ("__typeof", .typeof), ("__asm__", .asm), ("__asm", .asm), ("__thread", .threadLocal),
+    ("__complex__", .complex), ("__builtin_va_arg", .builtinVaArg),
+    ("__builtin_offsetof", .builtinOffsetof), ("__builtin_va_list", .builtinVaList),
+    ("__builtin_types_compatible_p", .builtinTypesCompatibleP),
+    ("__real__", .real), ("__real", .real), ("__imag__", .imag), ("__imag", .imag),
+    ("__int128", .int128), ("__int128_t", .int128T), ("__uint128_t", .uint128T),
+    ("__auto_type", .autoType), ("__label__", .label),
+    ("_BitInt", .bitInt), ("_Decimal32", .decimalFloat), ("_Decimal64", .decimalFloat),
+    ("_Decimal128", .decimalFloat)]
+  for (s, k) in base do m := m.insert s k
+  if d.std == .c23 then
+    for (s, k) in [("alignas", Keyword.alignas), ("alignof", .alignof), ("bool", .bool),
+        ("constexpr", .constexpr), ("false", .false), ("nullptr", .nullptr),
+        ("static_assert", .staticAssert), ("thread_local", .threadLocal), ("true", .true),
+        ("typeof", .typeof), ("typeof_unqual", .typeofUnqual)] do
+      m := m.insert s k
+  if d.gnu then
+    m := m.insert "asm" .asm
+    m := m.insert "typeof" .typeof
+  return m
+
+/-- A lexical error or warning. -/
+structure LexDiag where
+  pos : SrcPos
+  id : String
+  message : String
+  deriving Repr, Inhabited
+
+private def isDigit (b : UInt8) : Bool := b ≥ 48 && b ≤ 57
+private def isAlpha (b : UInt8) : Bool := (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122)
+private def isIdStart (b : UInt8) : Bool := isAlpha b || b == 95 || b == 36 || b ≥ 0x80
+private def isIdCont (b : UInt8) : Bool := isIdStart b || isDigit b
+private def isHexDigit (b : UInt8) : Bool :=
+  isDigit b || (b ≥ 65 && b ≤ 70) || (b ≥ 97 && b ≤ 102)
+private def hexVal (b : UInt8) : Nat :=
+  if isDigit b then (b - 48).toNat
+  else if b ≥ 97 then (b - 97 + 10).toNat
+  else (b - 65 + 10).toNat
+/-- An ASCII hexadecimal digit. The test is on the character itself, so a
+non-ASCII character never passes for a digit through truncation. -/
+private def isHexChar (c : Char) : Bool :=
+  c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
+private def isHSpace (b : UInt8) : Bool := b == 32 || b == 9 || b == 11 || b == 12 || b == 13
+
+/-- Decode one UTF-8 character at `i`; returns the code point and its
+length, or `none` if the bytes are not valid UTF-8. -/
+def decodeUtf8 (bs : ByteArray) (i : Nat) : Option (Nat × Nat) :=
+  let b0 := bs[i]!.toNat
+  let cont (k : Nat) : Option Nat :=
+    if i + k < bs.size then
+      let b := bs[i + k]!.toNat
+      if b &&& 0xC0 == 0x80 then some (b &&& 0x3F) else none
+    else none
+  if b0 < 0x80 then some (b0, 1)
+  else if b0 &&& 0xE0 == 0xC0 then do
+    let c1 ← cont 1
+    let cp := ((b0 &&& 0x1F) <<< 6) ||| c1
+    if cp < 0x80 then none else some (cp, 2)
+  else if b0 &&& 0xF0 == 0xE0 then do
+    let c1 ← cont 1; let c2 ← cont 2
+    let cp := ((b0 &&& 0x0F) <<< 12) ||| (c1 <<< 6) ||| c2
+    if cp < 0x800 || (cp ≥ 0xD800 && cp ≤ 0xDFFF) then none else some (cp, 3)
+  else if b0 &&& 0xF8 == 0xF0 then do
+    let c1 ← cont 1; let c2 ← cont 2; let c3 ← cont 3
+    let cp := ((b0 &&& 0x07) <<< 18) ||| (c1 <<< 12) ||| (c2 <<< 6) ||| c3
+    if cp < 0x10000 || cp > 0x10FFFF then none else some (cp, 4)
+  else none
+
+/-- Encode a code point as UTF-8. -/
+def encodeUtf8 (cp : Nat) : List UInt8 :=
+  if cp < 0x80 then [cp.toUInt8]
+  else if cp < 0x800 then [(0xC0 ||| (cp >>> 6)).toUInt8, (0x80 ||| (cp &&& 0x3F)).toUInt8]
+  else if cp < 0x10000 then
+    [(0xE0 ||| (cp >>> 12)).toUInt8, (0x80 ||| ((cp >>> 6) &&& 0x3F)).toUInt8,
+     (0x80 ||| (cp &&& 0x3F)).toUInt8]
+  else
+    [(0xF0 ||| (cp >>> 18)).toUInt8, (0x80 ||| ((cp >>> 12) &&& 0x3F)).toUInt8,
+     (0x80 ||| ((cp >>> 6) &&& 0x3F)).toUInt8, (0x80 ||| (cp &&& 0x3F)).toUInt8]
+
+/-- Whether a universal character name is valid (C11 6.4.3p2). -/
+def validUcn (cp : Nat) : Bool :=
+  (cp ≥ 0xA0 || cp == 0x24 || cp == 0x40 || cp == 0x60) &&
+    !(cp ≥ 0xD800 && cp ≤ 0xDFFF) && cp ≤ 0x10FFFF
+
+/-- Parse the suffix of an integer constant (C11 6.4.4.1). -/
+def parseIntSuffix (s : String) : Option (Bool × LongSuffix) :=
+  match s with
+  | "" => some (false, .none)
+  | "u" | "U" => some (true, .none)
+  | "l" | "L" => some (false, .long)
+  | "ul" | "uL" | "Ul" | "UL" | "lu" | "lU" | "Lu" | "LU" => some (true, .long)
+  | "ll" | "LL" => some (false, .longLong)
+  | "ull" | "uLL" | "Ull" | "ULL" | "llu" | "llU" | "LLu" | "LLU" => some (true, .longLong)
+  | _ => none
+
+/-- Classify and evaluate a preprocessing number. Digit separators have
+already been checked and removed. Returns the token or an error message
+(with a diagnostic identifier). -/
+def parsePPNumber (_d : Dialect) (s : String) : Except (String × String) TokKind := do
+  let cs := s.toList
+  let digitsWhile (p : Char → Bool) (l : List Char) : List Char × List Char :=
+    (l.takeWhile p, l.dropWhile p)
+  let natOf (radix : Nat) (ds : List Char) : Nat :=
+    ds.foldl (fun acc c => acc * radix + (hexVal c.toNat.toUInt8)) 0
+  let floatSuffix (suf : String) : Except (String × String) FloatSuffix :=
+    match suf with
+    | "" => pure .none
+    | "f" | "F" => pure .f
+    | "l" | "L" => pure .l
+    | "i" | "j" | "fi" | "if" | "Fi" | "iF" | "li" | "il" | "Li" | "iL" | "I" | "J" =>
+      throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
+    | "df" | "dd" | "dl" | "DF" | "DD" | "DL" =>
+      throw ("unsupported.decimal-float", s!"decimal floating constant '{s}' is not supported")
+    | _ =>
+      throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on floating constant '{s}'")
+  let intOf (base : IntBase) (value : Nat) (suf : String) : Except (String × String) TokKind :=
+    match parseIntSuffix suf with
+    | some (u, l) => pure (.int { value, base, unsigned := u, long := l })
+    | none =>
+      if suf == "wb" || suf == "WB" || suf == "uwb" || suf == "UWB" || suf == "wbu" ||
+          suf == "WBU" || suf == "uWB" || suf == "Uwb" || suf == "wbU" || suf == "WBu" then
+        throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
+      else if suf == "i" || suf == "j" || suf.endsWith "i" || suf.endsWith "j" ||
+          suf.startsWith "i" || suf.startsWith "j" then
+        throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
+      else
+        throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
+  match cs with
+  | '0' :: x :: rest =>
+    if x == 'x' || x == 'X' then
+      let (d1, r1) := digitsWhile isHexChar rest
+      let (d2, r2, hasPoint) := match r1 with
+        | '.' :: r => let (a, b) := digitsWhile isHexChar r; (a, b, true)
+        | _ => ([], r1, false)
+      match r2 with
+      | p :: r3 =>
+        if p == 'p' || p == 'P' then
+          if d1.isEmpty && d2.isEmpty then
+            throw ("lex.bad-number", s!"hexadecimal floating constant '{s}' has no digits")
+          let (sign, r4) := match r3 with
+            | '+' :: r => (1, r)
+            | '-' :: r => (-1, r)
+            | r => (1, r)
+          let (ed, suf) := digitsWhile Char.isDigit r4
+          if ed.isEmpty then
+            throw ("lex.bad-number", s!"exponent of '{s}' has no digits")
+          let e : Int := sign * (natOf 10 ed : Int)
+          let fs ← floatSuffix (String.ofList suf)
+          return .float { hex := true, mantissa := natOf 16 (d1 ++ d2),
+                          exponent := e - 4 * (d2.length : Int), suffix := fs }
+        else if hasPoint then
+          throw ("lex.bad-number", s!"hexadecimal floating constant '{s}' requires an exponent")
+        else
+          if d1.isEmpty then throw ("lex.bad-number", s!"invalid integer constant '{s}'")
+          intOf .hex (natOf 16 d1) (String.ofList r2)
+      | [] =>
+        if hasPoint then
+          throw ("lex.bad-number", s!"hexadecimal floating constant '{s}' requires an exponent")
+        if d1.isEmpty then throw ("lex.bad-number", s!"invalid integer constant '{s}'")
+        intOf .hex (natOf 16 d1) ""
+    else if x == 'b' || x == 'B' then
+      -- Binary constants outside C23 and the GNU dialects are tagged by the
+      -- lexer (see `Token.gnuOnly`), not rejected here.
+      let (d1, r1) := digitsWhile (fun c => c == '0' || c == '1') rest
+      if d1.isEmpty then throw ("lex.bad-number", s!"invalid binary constant '{s}'")
+      if r1.head?.any Char.isDigit then
+        throw ("lex.bad-number", s!"invalid digit in binary constant '{s}'")
+      intOf .binary (natOf 2 d1) (String.ofList r1)
+    else decimalOrOctal s cs
+  | _ => decimalOrOctal s cs
+where
+  decimalOrOctal (s : String) (cs : List Char) : Except (String × String) TokKind := do
+    let digitsWhile (p : Char → Bool) (l : List Char) : List Char × List Char :=
+      (l.takeWhile p, l.dropWhile p)
+    let natOf (radix : Nat) (ds : List Char) : Nat :=
+      ds.foldl (fun acc c => acc * radix + (c.toNat - 48)) 0
+    let (d1, r1) := digitsWhile Char.isDigit cs
+    let isFloat := match r1 with
+      | '.' :: _ => true
+      | c :: _ => c == 'e' || c == 'E'
+      | [] => false
+    if isFloat then
+      let (d2, r2) := match r1 with
+        | '.' :: r => digitsWhile Char.isDigit r
+        | r => ([], r)
+      if d1.isEmpty && d2.isEmpty then throw ("lex.bad-number", s!"invalid constant '{s}'")
+      let (e, suf) ← match r2 with
+        | c :: r3 =>
+          if c == 'e' || c == 'E' then do
+            let (sign, r4) := match r3 with
+              | '+' :: r => ((1 : Int), r)
+              | '-' :: r => (-1, r)
+              | r => (1, r)
+            let (ed, suf) := digitsWhile Char.isDigit r4
+            if ed.isEmpty then throw ("lex.bad-number", s!"exponent of '{s}' has no digits")
+            pure (sign * (natOf 10 ed : Int), suf)
+          else pure ((0 : Int), r2)
+        | [] => pure (0, [])
+      let fs ← match String.ofList suf with
+        | "" => pure FloatSuffix.none
+        | "f" | "F" => pure .f
+        | "l" | "L" => pure .l
+        | sf =>
+          if sf.contains 'i' || sf.contains 'j' then
+            throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
+          else if sf == "df" || sf == "dd" || sf == "dl" || sf == "DF" || sf == "DD" || sf == "DL" then
+            throw ("unsupported.decimal-float", s!"decimal floating constant '{s}' is not supported")
+          else throw ("lex.bad-suffix", s!"invalid suffix '{sf}' on floating constant '{s}'")
+      return .float { hex := false, mantissa := natOf 10 (d1 ++ d2),
+                      exponent := e - (d2.length : Int), suffix := fs }
+    else
+      let suf := String.ofList r1
+      let mkInt (base : IntBase) (v : Nat) : Except (String × String) TokKind :=
+        match parseIntSuffix suf with
+        | some (u, l) => pure (.int { value := v, base, unsigned := u, long := l })
+        | none =>
+          if suf.contains 'i' || suf.contains 'j' then
+            throw ("unsupported.complex", s!"imaginary constant '{s}': complex types are not supported")
+          else if suf.toLower.startsWith "wb" || suf.toLower.startsWith "uwb" then
+            throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
+          else throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
+      -- A leading `0` makes an octal constant, including a lone `0`
+      -- (C11 6.4.4.1: `octal-constant: 0 | octal-constant octal-digit`).
+      if d1.head? == some '0' then
+        if d1.any (fun c => c == '8' || c == '9') then
+          throw ("lex.bad-number", s!"invalid digit in octal constant '{s}'")
+        mkInt .octal (d1.foldl (fun acc c => acc * 8 + (c.toNat - 48)) 0)
+      else mkInt .decimal (natOf 10 d1)
+
+/-- Whether every digit separator `'` in the spelling `cs` of a
+preprocessing number sits between two digits of the digit sequence it
+occupies (C23 6.4.4.1, 6.4.4.2): hexadecimal digits in the mantissa of a
+hexadecimal constant, decimal digits elsewhere (binary digits are checked
+when the constant is evaluated). A separator in the prefix, next to the
+point, the exponent marker or its sign, or in a suffix is invalid. -/
+def digitSeparatorsValid (cs : List Char) : Bool :=
+  let (hex, binary, body) : Bool × Bool × List Char := match cs with
+    | '0' :: x :: r =>
+      if x == 'x' || x == 'X' then (true, false, r)
+      else if x == 'b' || x == 'B' then (false, true, r)
+      else (false, false, cs)
+    | _ => (false, false, cs)
+  let digit : Char → Bool := if hex then isHexChar else Char.isDigit
+  -- Separators in a run must have a digit of the run's class on each side.
+  let runOk (cls : Char → Bool) (run : List Char) : Bool :=
+    let a := run.toArray
+    (List.range a.size).all fun i =>
+      a[i]! != '\'' || (i > 0 && cls a[i-1]! && i + 1 < a.size && cls a[i+1]!)
+  let mantissa := body.takeWhile fun c => digit c || c == '.' || c == '\''
+  let rest := body.dropWhile fun c => digit c || c == '.' || c == '\''
+  let isExp (c : Char) : Bool :=
+    if hex then c == 'p' || c == 'P' else !binary && (c == 'e' || c == 'E')
+  let (exponent, suffix) : List Char × List Char := match rest with
+    | c :: r =>
+      if isExp c then
+        let r' := match r with
+          | '+' :: r'' | '-' :: r'' => r''
+          | _ => r
+        -- A separator directly after the marker or sign has no digit before it.
+        if r'.head? == some '\'' then (['\''], [])
+        else (r'.takeWhile fun c => c.isDigit || c == '\'', r'.dropWhile fun c => c.isDigit || c == '\'')
+      else ([], rest)
+    | [] => ([], [])
+  runOk digit mantissa && runOk Char.isDigit exponent && !suffix.contains '\''
+
+/-- The lexer's state. -/
+structure LexState where
+  /-- The presumed file of the current line. -/
+  file : String
+  /-- The presumed line number of the current line. -/
+  line : Nat
+  /-- Byte index of the start of the current physical line. -/
+  lineStart : Nat
+  sysHeader : Bool
+  tokens : Array Token
+  diags : Array LexDiag
+
+/-- The literal elements for the bytes below 0x80, built once. -/
+def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
+
+/-- Lex `src`. `file` is the initial presumed file name. -/
+def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexDiag := Id.run do
+  let bs := src.toUTF8
+  let n := bs.size
+  let kws := keywordTable d
+  let get (i : Nat) : UInt8 := if i < n then bs[i]! else 0
+  let mut st : LexState :=
+    { file, line := 1, lineStart := 0, sysHeader := false, tokens := #[], diags := #[] }
+  let mut i := 0
+  let mut atLineStart := true
+  -- `fuel` bounds the loop: every iteration consumes at least one byte.
+  for _ in [0:n+1] do
+    if i ≥ n then break
+    let b := get i
+    let pos : SrcPos :=
+      { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
+    let push (st : LexState) (k : TokKind) : LexState :=
+      { st with tokens := st.tokens.push { kind := k, pos, sysHeader := st.sysHeader } }
+    let err (st : LexState) (id msg : String) : LexState :=
+      { st with diags := st.diags.push { pos, id, message := msg } }
+    if b == 10 then
+      i := i + 1
+      st := { st with line := st.line + 1, lineStart := i }
+      atLineStart := true
+      continue
+    if isHSpace b then
+      i := i + 1
+      continue
+    -- Directive lines: line markers, `#pragma`, `#ident`. The preprocessor
+    -- writes these at column 1; a `#` elsewhere (for example one produced
+    -- by macro expansion after leading spaces) is an ordinary punctuator.
+    if b == 35 && atLineStart && i == st.lineStart then
+      let mut j := i + 1
+      while j < n && isHSpace (get j) do j := j + 1
+      let mut e := j
+      while e < n && get e != 10 do e := e + 1
+      let lineText := String.fromUTF8? (bs.extract j e) |>.getD ""
+      let mut k := j
+      while k < n && isAlpha (get k) do k := k + 1
+      let word := String.fromUTF8? (bs.extract j k) |>.getD ""
+      if isDigit (get j) || word == "line" then
+        -- `# N "file" flags` or `#line N "file"`.
+        let mut p := if word == "line" then k else j
+        while p < e && isHSpace (get p) do p := p + 1
+        let mut num := 0
+        let numStart := p
+        while p < e && isDigit (get p) do
+          num := num * 10 + (get p - 48).toNat
+          p := p + 1
+        -- A marker needs its line number; a malformed one is reported and
+        -- leaves the presumed location unchanged.
+        if numStart == p || (p < e && !isHSpace (get p)) then
+          st := err st "lex.bad-line-marker" s!"malformed line marker '#{lineText}'"
+          i := if e < n then e + 1 else e
+          st := { st with line := st.line + 1, lineStart := i }
+          atLineStart := true
+          continue
+        while p < e && isHSpace (get p) do p := p + 1
+        let mut fname := st.file
+        if p < e && get p == 34 then
+          -- File name with C escapes.
+          let mut q := p + 1
+          let mut out : ByteArray := .empty
+          while q < e && get q != 34 do
+            if get q == 92 && q + 1 < e then
+              let c := get (q + 1)
+              if c ≥ 48 && c ≤ 55 then
+                let mut v := 0
+                let mut r := q + 1
+                let mut cnt := 0
+                while cnt < 3 && r < e && get r ≥ 48 && get r ≤ 55 do
+                  v := v * 8 + (get r - 48).toNat
+                  r := r + 1
+                  cnt := cnt + 1
+                out := out.push v.toUInt8
+                q := r
+              else
+                out := out.push c
+                q := q + 2
+            else
+              out := out.push (get q)
+              q := q + 1
+          fname := String.fromUTF8? out |>.getD fname
+          p := q + 1
+        let flags := (String.fromUTF8? (bs.extract p e) |>.getD "").splitOn " "
+        -- GCC emits `# 0 "file"` for its initial pseudo-lines; positions are
+        -- clamped to line 1 below, so every location is valid.
+        st := { st with file := fname, line := num, sysHeader := flags.contains "3" }
+        -- The marker's own newline does not advance the line.
+        i := if e < n then e + 1 else e
+        st := { st with lineStart := i }
+        atLineStart := true
+        continue
+      else if word == "pragma" then
+        let text := (String.fromUTF8? (bs.extract k e) |>.getD "").trimAscii.toString
+        st := push st (.pragma text)
+        i := e
+        continue
+      else if word == "ident" || word == "sccs" then
+        i := e
+        continue
+      else if word.isEmpty && (j ≥ e) then
+        -- A null directive.
+        i := e
+        continue
+      else
+        st := err st "lex.directive" s!"unexpected directive '#{lineText}' in preprocessed input"
+        i := e
+        continue
+    atLineStart := false
+    -- Comments.
+    if b == 47 && get (i + 1) == 42 then
+      let mut j := i + 2
+      let mut closed := false
+      while j + 1 < n + 1 && !closed do
+        if j + 1 < n && get j == 42 && get (j + 1) == 47 then
+          closed := true
+          j := j + 2
+        else
+          if get j == 10 then
+            st := { st with line := st.line + 1, lineStart := j + 1 }
+          j := j + 1
+      if !closed then st := err st "lex.unterminated-comment" "unterminated comment"
+      i := j
+      continue
+    if b == 47 && get (i + 1) == 47 then
+      let mut j := i + 2
+      while j < n && get j != 10 do j := j + 1
+      i := j
+      continue
+    -- Identifiers, keywords and prefixed literals.
+    if isIdStart b || (b == 92 && (get (i + 1) == 117 || get (i + 1) == 85)) then
+      let mut j := i
+      let mut name : ByteArray := .empty
+      let mut ok := true
+      while j < n && ok && (isIdCont (get j) || (get j == 92 && (get (j + 1) == 117 || get (j + 1) == 85))) do
+        let c := get j
+        if c == 92 then
+          -- A universal character name.
+          let len := if get (j + 1) == 117 then 4 else 8
+          let mut v := 0
+          let mut good := true
+          for t in [0:len] do
+            let h := get (j + 2 + t)
+            if isHexDigit h then v := v * 16 + hexVal h else good := false
+          if !good || !validUcn v then
+            st := err st "lex.bad-ucn" "invalid universal character name in identifier"
+            ok := false
+          else
+            for x in encodeUtf8 v do name := name.push x
+            j := j + 2 + len
+        else if c ≥ 0x80 then
+          match decodeUtf8 bs j with
+          | some (_, len) =>
+            for t in [0:len] do name := name.push (get (j + t))
+            j := j + len
+          | none =>
+            st := err st "lex.bad-utf8" "invalid UTF-8 in identifier"
+            ok := false
+        else
+          name := name.push c
+          j := j + 1
+      if j == i then j := i + 1  -- unreachable: guarantees progress
+      let s := String.fromUTF8? name |>.getD "?"
+      -- Encoding prefixes of literals.
+      let nextQ := get j
+      let pfx? : Option EncPrefix :=
+        if nextQ == 34 || nextQ == 39 then
+          match s with
+          | "L" => some .wide
+          | "u" => some .utf16
+          | "U" => some .utf32
+          | "u8" => some .utf8
+          | _ => none
+        else none
+      match pfx? with
+      | some pfx =>
+        i := j
+        -- Fall through to the literal code below, with the prefix.
+        let (st', i') := lexQuoted d bs i pfx pos st
+        st := st'
+        i := i'
+      | none =>
+        let kind := match kws.get? s with
+          | some k => TokKind.kw k
+          | none => .ident s
+        st := push st kind
+        i := j
+      continue
+    -- Character constants and string literals without a prefix.
+    if b == 34 || b == 39 then
+      let (st', i') := lexQuoted d bs i .none pos st
+      st := st'
+      i := i'
+      continue
+    -- Preprocessing numbers.
+    if isDigit b || (b == 46 && isDigit (get (i + 1))) then
+      let mut j := i + 1
+      let mut text : ByteArray := ByteArray.empty.push b
+      let mut hasSep := false
+      while j < n && (isIdCont (get j) || get j == 46 ||
+          ((get j == 43 || get j == 45) &&
+            (let p := get (j - 1); p == 101 || p == 69 || p == 112 || p == 80)) ||
+          (get j == 39 && isIdCont (get (j + 1)))) do
+        if get j == 39 then
+          -- A digit separator (C23 6.4.4.1), validated below.
+          hasSep := true
+        else text := text.push (get j)
+        j := j + 1
+      let s := String.fromUTF8? text |>.getD "0"
+      let raw := String.fromUTF8? (bs.extract i j) |>.getD ""
+      let badSep := hasSep && (d.std != .c23 || !digitSeparatorsValid raw.toList)
+      if badSep then
+        st := err st "lex.digit-separator" s!"invalid digit separator in '{s}' (C23 only, between digits)"
+      else
+        match parsePPNumber d s with
+        | .ok k =>
+          match k with
+          | .int { base := .binary, .. } =>
+            if d.gnu || d.std == .c23 then st := push st k
+            else
+              let g := some ("lex.binary-constant",
+                s!"binary constant '{s}' requires C23, a GNU dialect or '__extension__'")
+              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, gnuOnly := g }
+              st := { st with tokens := st.tokens.push t }
+          | _ => st := push st k
+        | .error (id, msg) => st := err st id msg
+      i := j
+      continue
+    -- Punctuators, longest match first.
+    let c1 := get (i + 1)
+    let c2 := get (i + 2)
+    let c3 := get (i + 3)
+    let p3? : Option Punct :=
+      if b == 46 && c1 == 46 && c2 == 46 then some .ellipsis
+      else if b == 60 && c1 == 60 && c2 == 61 then some .shlAssign
+      else if b == 62 && c1 == 62 && c2 == 61 then some .shrAssign
+      else none
+    -- `%:%:` is the digraph for `##`.
+    if b == 37 && c1 == 58 && c2 == 37 && c3 == 58 then
+      st := push st (.punct .hashhash)
+      i := i + 4
+      continue
+    match p3? with
+    | some p =>
+      st := push st (.punct p)
+      i := i + 3
+      continue
+    | none => pure ()
+    let p2? : Option Punct :=
+      match b.toNat, c1.toNat with
+      | 45, 62 => some .arrow    -- ->
+      | 43, 43 => some .inc
+      | 45, 45 => some .dec
+      | 60, 60 => some .shl
+      | 62, 62 => some .shr
+      | 60, 61 => some .le
+      | 62, 61 => some .ge
+      | 61, 61 => some .eqeq
+      | 33, 61 => some .ne
+      | 38, 38 => some .ampamp
+      | 124, 124 => some .pipepipe
+      | 42, 61 => some .mulAssign
+      | 47, 61 => some .divAssign
+      | 37, 61 => some .modAssign
+      | 43, 61 => some .addAssign
+      | 45, 61 => some .subAssign
+      | 38, 61 => some .andAssign
+      | 94, 61 => some .xorAssign
+      | 124, 61 => some .orAssign
+      | 35, 35 => some .hashhash
+      | 58, 58 => if d.std == .c23 then some .coloncolon else none
+      | 60, 58 => some .lbracket  -- <:
+      | 58, 62 => some .rbracket  -- :>
+      | 60, 37 => some .lbrace    -- <%
+      | 37, 62 => some .rbrace    -- %>
+      | 37, 58 => some .hash      -- %:
+      | _, _ => none
+    match p2? with
+    | some p =>
+      st := push st (.punct p)
+      i := i + 2
+      continue
+    | none => pure ()
+    let p1? : Option Punct :=
+      match b.toNat with
+      | 91 => some .lbracket | 93 => some .rbracket | 40 => some .lparen
+      | 41 => some .rparen | 123 => some .lbrace | 125 => some .rbrace
+      | 46 => some .dot | 38 => some .amp | 42 => some .star | 43 => some .plus
+      | 45 => some .minus | 126 => some .tilde | 33 => some .bang | 47 => some .slash
+      | 37 => some .percent | 60 => some .lt | 62 => some .gt | 94 => some .caret
+      | 124 => some .pipe | 63 => some .question | 58 => some .colon | 59 => some .semi
+      | 61 => some .assign | 44 => some .comma | 35 => some .hash
+      | _ => none
+    match p1? with
+    | some p =>
+      st := push st (.punct p)
+      i := i + 1
+    | none =>
+      let shown := if b ≥ 32 && b < 127 then s!"'{Char.ofNat b.toNat}'" else s!"byte 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+      st := err st "lex.stray-character" s!"stray {shown} in program"
+      i := i + 1
+  let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1 }
+  let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader }
+  return (toks, st.diags)
+where
+  /-- The element for a source byte below 0x80, shared rather than allocated
+  for each occurrence. -/
+  asciiUnit (c : UInt8) : StrElem := asciiUnits[c.toNat]!
+  /-- Lex a character constant or string literal whose opening quote is at
+  `i`. -/
+  lexQuoted (d : Dialect) (bs : ByteArray) (i : Nat) (pfx : EncPrefix) (pos : SrcPos)
+      (st : LexState) : LexState × Nat := Id.run do
+    let n := bs.size
+    let get (k : Nat) : UInt8 := if k < n then bs[k]! else 0
+    let q := get i
+    let isChar := q == 39
+    let mut st := st
+    let err (st : LexState) (id msg : String) : LexState :=
+      { st with diags := st.diags.push { pos, id, message := msg } }
+    if isChar && pfx == .utf8 && d.std != .c23 then
+      st := err st "lex.u8-char" "'u8' character constants require C23"
+    let mut j := i + 1
+    -- At most one element per source byte up to the closing quote or the
+    -- end of the line: reserve that much, so that a long literal costs one
+    -- pointer per element rather than the slack of repeated doubling.
+    let mut bound := 0
+    let mut scan := j
+    while scan < n && get scan != q && get scan != 10 do
+      scan := scan + (if get scan == 92 then 2 else 1)
+      bound := bound + 1
+    let mut elems : Array StrElem := Array.mkEmpty bound
+    let mut closed := false
+    let mut bad := false
+    -- A GNU `\e` escape outside the GNU dialects (see `Token.gnuOnly`).
+    let mut gnuEscape := false
+    while j < n && !closed do
+      let c := get j
+      if c == q then
+        closed := true
+        j := j + 1
+      else if c == 10 then
+        break
+      else if c == 92 then
+        let e := get (j + 1)
+        let simple : Option Nat :=
+          match e.toNat with
+          | 39 => some 39 | 34 => some 34 | 63 => some 63 | 92 => some 92
+          | 97 => some 7 | 98 => some 8 | 102 => some 12 | 110 => some 10
+          | 114 => some 13 | 116 => some 9 | 118 => some 11
+          | 101 | 69 => some 27   -- GNU \e (tagged below outside the GNU dialects)
+          | _ => none
+        match simple with
+        | some v =>
+          if (e == 101 || e == 69) && !d.gnu then gnuEscape := true
+          elems := elems.push (.unit v)
+          j := j + 2
+        | none =>
+          if e ≥ 48 && e ≤ 55 then
+            let mut v := 0
+            let mut k := j + 1
+            let mut cnt := 0
+            while cnt < 3 && get k ≥ 48 && get k ≤ 55 do
+              v := v * 8 + (get k - 48).toNat
+              k := k + 1
+              cnt := cnt + 1
+            elems := elems.push (.unit v)
+            j := k
+          else if e == 120 then
+            let mut v := 0
+            let mut k := j + 2
+            while k < n && isHexDigit (get k) do
+              v := v * 16 + hexVal (get k)
+              k := k + 1
+            if k == j + 2 then
+              st := err st "lex.bad-escape" "\\x used with no following hex digits"
+              bad := true
+            elems := elems.push (.unit v)
+            j := k
+          else if e == 117 || e == 85 then
+            let len := if e == 117 then 4 else 8
+            let mut v := 0
+            let mut good := true
+            for t in [0:len] do
+              let h := get (j + 2 + t)
+              if isHexDigit h then v := v * 16 + hexVal h else good := false
+            if !good || !validUcn v then
+              st := err st "lex.bad-ucn" "invalid universal character name"
+              bad := true
+              j := j + 2
+            else
+              elems := elems.push (if v < 0x80 then .unit v else .codePoint v)
+              j := j + 2 + len
+          else
+            let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}" else "\\"
+            st := err st "lex.bad-escape" s!"unknown escape sequence '{shown}'"
+            bad := true
+            j := j + 2
+      else if c ≥ 0x80 then
+        match decodeUtf8 bs j with
+        | some (cp, len) =>
+          elems := elems.push (.codePoint cp)
+          j := j + len
+        | none =>
+          st := err st "lex.bad-utf8" "invalid UTF-8 in literal"
+          bad := true
+          j := j + 1
+      else
+        elems := elems.push (asciiUnit c)
+        j := j + 1
+    if !closed then
+      st := err st (if isChar then "lex.unterminated-char" else "lex.unterminated-string")
+        (if isChar then "missing terminating ' character" else "missing terminating \" character")
+      return (st, j)
+    if bad then return (st, j)
+    if isChar && elems.isEmpty then
+      st := err st "lex.empty-char" "empty character constant"
+      return (st, j)
+    let kind : TokKind := if isChar then .char { pfx, elems } else .str { pfx, elems }
+    let gnuOnly := if gnuEscape then
+        some ("lex.bad-escape", "the escape sequence '\\e' requires a GNU dialect or '__extension__'")
+      else none
+    st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, gnuOnly } }
+    return (st, j)
+
+end CFrontend.Syntax
