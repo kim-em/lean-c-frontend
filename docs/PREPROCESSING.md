@@ -1082,7 +1082,9 @@ A run that finds no translation units, or cannot unpack the cached real
 code, fails.
 
 Results, with GCC 11.5 on the development host and GCC 13 and 15 in the
-CI images, all with the real code cached: every translation unit agrees.
+CI images, all with the real code cached: every translation unit agrees,
+in normal use or (the ones listed above) with `--host-queries`, and
+elaborates the same with either preprocessor.
 On GCC 11: corpus 340 files (23 775 tokens), headers 186 translation units
 (215 233 tokens), zlib 17 files (258 724 tokens), Lua 34 (569 564), SQLite 2
 (844 489, with `--host-queries`), c-testsuite 220 (210 260).
