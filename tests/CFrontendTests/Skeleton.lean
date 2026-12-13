@@ -49,7 +49,8 @@ def targetTests : List TestCase :=
    check "a field changed" (!t.sameFacts { t with charSigned := false }),
    check "a function-valued field changed"
      (!t.sameFacts { t with intN := fun n => if n == 8 then .char else t.intN n }),
-   check "a renamed copy" (!t.sameFacts { t with name := "other" })]
+   check "a renamed copy" (!t.sameFacts { t with name := "other" }),
+   check "another array object alignment" (!t.sameFacts { t with arrayObjectAlign := (32, 32) })]
 
 def macroTests : List TestCase :=
   (Dialect.all.map fun d =>

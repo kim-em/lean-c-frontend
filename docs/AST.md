@@ -258,7 +258,10 @@ Each `GlobalVar` records:
   supported from milestone 9);
 - its alignment in bytes: the largest of the type's alignment (of the
   final type, so a tentative definition of a structure completed later has
-  that structure's alignment), any `_Alignas` and any `aligned` attribute;
+  that structure's alignment), any `_Alignas` and any `aligned` attribute,
+  and, for an object of array type of at least 16 bytes, 16 (System V
+  AMD64 ABI §3.1.2, `Target.arrayObjectAlign`; the array type's own
+  alignment, which `_Alignof` gives and array members use, is unchanged);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes.
 
 ### Functions
