@@ -346,17 +346,17 @@ it is taken from the host compiler. Groups:
   on x86-64 from GCC 4.3). `__VERSION__` names the frontend.
 - **Dialect.** `__STRICT_ANSI__` in `c11`, `c17` and `c23`. The
   non-reserved `linux` and `unix` only in GNU dialects.
-- **Conditional features.** `__STDC_NO_COMPLEX__` always.
-  `__STDC_NO_VLA__` until the milestone that implements variable length
+- **Conditional features.** `__STDC_NO_VLA__` until the milestone that implements variable length
   arrays (`Features.current` in `CFrontend/Version.lean`). Atomics and
-  threads are supported (milestone 9), so `__STDC_NO_ATOMICS__` and
-  `__STDC_NO_THREADS__` are not defined.
+  threads are supported (milestone 9), and so are complex types
+  (milestone 14), so `__STDC_NO_ATOMICS__`, `__STDC_NO_THREADS__` and
+  `__STDC_NO_COMPLEX__` are not defined.
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
-  `__GCC_IEC_559_COMPLEX` 0 and `__STDC_ISO_10646__` 201706L. These are
+  `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
+  as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
   what glibc's `stdc-predef.h` gives every program that the host compiler
   compiles normally (it is pre-included unless `-nostdinc` is given, and
-  `-nostdinc` suppresses it here), except that complex arithmetic is not
-  claimed. `float` and `double` follow IEC 60559 and Annex F for the
+  `-nostdinc` suppresses it here). `float` and `double` follow IEC 60559 and Annex F for the
   operations this frontend supports; `long double` values are rejected
   with a diagnostic (PLAN.md, *Accepted language*).
 - **Target.** Architecture and OS macros from `Target.archMacros`
@@ -550,19 +550,13 @@ may provide a C23 header in earlier dialects: GCC 15 and glibc 2.43 provide
 both in C11 and C17 too). The frontend's `__has_include` must find
 exactly that set, and a translation unit including all of them must
 preprocess through `lean-cfront -E` without any diagnostic. No header is
-excluded from that; `<float.h>`, `<limits.h>`, `<math.h>`, `<stdarg.h>`,
-`<stddef.h>` and `<tgmath.h>` are the frontend's own (below). Each available
-header must also preprocess on its own without any diagnostic. One header is excluded
-from the elaboration that the test adds once the parser and elaborator
-exist (PLAN.md, Testing 10), with its reason: `<complex.h>`. glibc's
-declares the functions on `_Complex` types even though the frontend
-defines `__STDC_NO_COMPLEX__` (by C11 6.10.8.3 an implementation that
-defines it provides no complex types, and need not provide `<complex.h>`),
-and `_Complex` is a permanent non-goal (PLAN.md, *Non-goals*), so a
-translation unit that includes it cannot elaborate. The test checks, header
-by header, that no other available header expands to `_Complex`,
-`_Imaginary` or `__complex__`, and that `<complex.h>` still does, so the
-exclusion can neither hide another header nor outlive its reason. The test uses the reference
+excluded from that; `<complex.h>`, `<float.h>`, `<limits.h>`, `<math.h>`,
+`<stdarg.h>`, `<stddef.h>` and `<tgmath.h>` are the frontend's own (below).
+Each available header must also preprocess on its own without any
+diagnostic, and none may expand to `_Imaginary`, which the frontend
+rejects. No header is excluded from the elaboration that the test adds
+once the parser and elaborator exist (PLAN.md, Testing 10): `<complex.h>`,
+the last exclusion, elaborates since milestone 14. The test uses the reference
 compiler `CC` (default `cc`) on both sides: the frontend runs with
 `--cc="$CC"` (`tests/headers/cc-selection.sh` checks that, with a failing
 `cc` on `PATH`).
@@ -583,6 +577,12 @@ after the `C_INCLUDE_PATH` directories and before the host compiler's own
 search list (as a compiler's builtin headers are), and is shown as
 `frontend-include-dir` by `--print-cpp-env`.
 
+- `<complex.h>`. The host's, through `#include_next`, with C11's `CMPLX`,
+  `CMPLXF` and `CMPLXL` (7.3.9.3) where the host's header does not define
+  them: glibc defines them only for GCC 4.7 and later, and the frontend
+  presents itself as GCC 4.2.1. They are `__builtin_complex` of the two
+  arguments converted to the real type, as in glibc, so that
+  `CMPLX(0.0, INFINITY)` is exact.
 - `<float.h>` and `<limits.h>`. These are the host compiler's, through
   `#include_next`, with one change each, because Clang's versions expand
   to something this frontend does not accept:
@@ -677,18 +677,29 @@ search list (as a compiler's builtin headers are), and is shown as
   C version that gets past the `#error` also makes glibc declare
   `_Float128` (through `__float128` and a `mode` attribute, which PLAN.md
   rejects). Its type-generic macros are also built from `__builtin_tgmath`
-  or from `_Complex`, `__real__` and `__builtin_classify_type`, none of
-  which this frontend accepts. (Clang, too, ships its own `<tgmath.h>`.)
-  The frontend's version implements C11 and C17 7.25 for real arguments,
-  with generic selections (C11 6.5.1.1): it includes `<math.h>`, and
-  defines the macros of 7.25p4 and 7.25p5, which select the `l` function if
-  any argument for a generic parameter is `long double`, otherwise the
-  unsuffixed function if any is `double` or of integer type, and otherwise
-  the `f` function (7.25p3). Each argument is evaluated once. Because
-  `__STDC_NO_COMPLEX__` is defined (no complex types, C11 6.10.8.3), it does
-  not include `<complex.h>` and does not define the complex-only macros of
-  7.25p6 (`carg`, `cimag`, `conj`, `cproj`, `creal`). The C23 additions to
+  or from `__builtin_classify_type`, neither of which this frontend
+  accepts. (Clang, too, ships its own `<tgmath.h>`.)
+  The frontend's version implements C11 and C17 7.25 for real and complex
+  arguments, with generic selections (C11 6.5.1.1): it includes `<math.h>`
+  and `<complex.h>`, and defines the macros of 7.25p4, 7.25p5 and 7.25p6,
+  which select the `l` function if any argument for a generic parameter is
+  `long double` (or `long double _Complex`), otherwise the unsuffixed
+  function if any is `double`, `double _Complex` or of integer type, and
+  otherwise the `f` function (7.25p3); a macro of 7.25p4 selects the
+  complex function (`fabs`: `cabs`) when any of those arguments is
+  complex, and those of 7.25p6 (`carg`, `cimag`, `conj`, `cproj`,
+  `creal`) always do. Each argument is evaluated once. The C23 additions to
   `<tgmath.h>` are not in this frontend's C23 subset.
+
+  A one-argument macro of 7.25p4 and 7.25p6 is one generic selection on
+  the argument, with an association for each real and complex floating
+  type. `pow`, the only two-argument macro of 7.25p4, selects on a pointer
+  to an array whose length stands for the argument types: the bitwise or
+  of an integer constant per argument (1 for `float`, 3 for `double` and
+  the integer types, 7 for `long double`, plus 8 for a complex type), which
+  has the bits of the highest precision and the complex bit if any
+  argument is complex. Both forms keep each argument to two occurrences.
+  The macros of 7.25p5 use the scheme below.
 
   Each argument for a generic parameter appears exactly twice in the
   expansion: once in the controlling expression of one generic selection,

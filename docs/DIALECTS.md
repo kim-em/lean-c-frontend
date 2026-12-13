@@ -38,7 +38,7 @@ test).
 The other resolutions in C17 affect only:
 - the library;
 - the floating-point environment;
-- `<complex.h>`, which is not supported (PLAN.md, Accepted language);
+- the functions of `<complex.h>` (the complex types and `CMPLX` follow C17);
 - wording, with no change in behaviour.
 
 DR 476, on what counts as a volatile access, concerns code generation. In
