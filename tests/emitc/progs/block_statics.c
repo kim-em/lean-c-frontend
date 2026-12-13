@@ -14,7 +14,8 @@ int shadow(void) {
 int *addr(void) { static int keep = 7; return &keep; }
 int main(void) {
   counter(); counter();
-  printf("%d %d %d\n", counter(), counter2(), counter2());
+  int c1 = counter(), c2 = counter2(), c3 = counter2();
+  printf("%d %d %d\n", c1, c2, c3);
   printf("%s %s %d\n", label(1), label(2), shadow());
   *addr() += 1;
   printf("%d\n", *addr());
