@@ -199,6 +199,35 @@ for std in gnu17 gnu23; do
 done
 summary
 
+# Cross-translation-unit programs (PLAN.md, Testing 5): each directory of
+# multi/ is one program, its files linked together. The originals, linked,
+# and the --emit=c outputs of every file, linked, must print the same and
+# exit with the same code.
+for d in "$DIR"/multi/*/; do
+  name="multi-$(basename "$d")"; w="$WORK/$name"; mkdir -p "$w"
+  if ! "$GCC" -O0 -std=gnu17 -w "$d"*.c -o "$w/orig" 2> "$w/err"; then
+    report "$name" "GCC rejects the original" "$w/err"; continue
+  fi
+  ok=1; objs=()
+  for f in "$d"*.c; do
+    b=$(basename "$f" .c)
+    if ! "$BIN" --cc="$GCC" --emit=c "$f" > "$w/$b.e.c" 2> "$w/err" || [ -s "$w/err" ]; then
+      report "$name" "--emit=c of $b.c failed" "$w/err"; ok=0; break
+    fi
+    objs+=("$w/$b.e.c")
+  done
+  [ $ok = 1 ] || continue
+  if ! "$GCC" -O0 -std=gnu17 "${objs[@]}" -o "$w/emitted" 2> "$w/err"; then
+    report "$name" "the --emit=c outputs do not compile and link" "$w/err"; continue
+  fi
+  "$w/orig" > "$w/out.orig"; co=$?
+  "$w/emitted" > "$w/out.emit"; ce=$?
+  if [ $co -ne $ce ] || ! diff -u "$w/out.orig" "$w/out.emit" > "$w/diff"; then
+    report "$name" "the linked outputs behave differently (exit $ce, expected $co)" "$w/diff"; continue
+  fi
+  echo "ok $name"
+done
+
 # Self-tests: the harness must reject a printer that changes what running
 # the programs cannot observe, and must not pass when a check cannot run.
 selftest() {  # selftest <description> <expected failure> <env...> -- <file>
