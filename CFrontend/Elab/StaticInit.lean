@@ -265,12 +265,13 @@ def cpxMulDiv (f : Float.Format) (div : Bool) (a b c d : Nat) (twice : Bool := t
     let im := roundPart f (nim.div den) (signOf nim zim) twice
     return (re, im)
 
-/-- Whether a part of the exact product or quotient of two complex
-constants with finite parts is nonzero but below the normal range. The
-interpreter then computes the operation at run time in a function body:
-GCC leaves a part that underflows to zero to run time, and folds some
-subnormal parts in other ways (`docs/AST.md`). -/
-def cpxMulDivTiny (f : Float.Format) (div : Bool) (a b c d : Nat) : Bool := Id.run do
+/-- Whether every part of the exact product or quotient of two complex
+constants with finite parts, rounded to the format's precision with an
+unbounded exponent range, is representable in the format: then rounding it
+again to the format changes nothing. GCC folds such an operation in a
+function body, and leaves any other to run time, including a part that
+underflows to zero (black-box tests, `docs/AST.md`). -/
+def cpxMulDivExact (f : Float.Format) (div : Bool) (a b c d : Nat) : Bool := Id.run do
   let some ea := exactOf f a | return false
   let some eb := exactOf f b | return false
   let some ec := exactOf f c | return false
@@ -282,8 +283,11 @@ def cpxMulDivTiny (f : Float.Format) (div : Bool) (a b c d : Nat) : Bool := Id.r
       let den := (ec.mul ec).add (ed.mul ed)
       if den.isZero then [] else
       [((ea.mul ec).add (eb.mul ed)).div den, ((eb.mul ec).add (neg (ea.mul ed))).div den]
-  let minNormal : Float.Exact := ⟨1, 2 ^ (f.bias - 1)⟩
-  return parts.any fun x => !x.isZero && ({ x with num := (x.num.natAbs : Int) } : Float.Exact).lt minNormal
+  return parts.all fun x =>
+    let r := roundToPrecision f.precision x
+    r.isZero || match exactOf f (Float.ofExact f r).bits with
+      | some y => y.num * r.den == r.num * y.den
+      | none => false
 
 /-- The complex value of a constant, real or complex, in format `f`. -/
 def CVal.toCpx (f : Float.Format) : CVal → Nat × Nat
@@ -556,7 +560,9 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
     | .ok (.flt _ bits, ovf) =>
       if ovf then modify (·.push e.loc)
       return mk (.floatConst bits)
-    | .ok (.cpx _ re im, _) => return mk (.complexConst re im)
+    | .ok (.cpx _ re im, ovf) =>
+      if ovf then modify (·.push e.loc)
+      return mk (.complexConst re im)
     | .error (.unsupported p id msg) => throw (p, id, msg)
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of

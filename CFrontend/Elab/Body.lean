@@ -48,27 +48,44 @@ structure Jumps where
 def designatorPos : Designator → SrcPos
   | .field l _ | .index l _ | .range l _ _ => l.pos
 
+/-- Whether `e` contains a complex `*` or `/` left for run time: folding
+an expression around it would fold it too, against the decision made for
+it (`foldComplexIn`). -/
+partial def hasRuntimeComplex (e : AExpr) : Bool :=
+  match e.node with
+  | .arith op _ l r =>
+    ((op == .mul || op == .div) && e.ty.ty matches .complex _) ||
+      hasRuntimeComplex l || hasRuntimeComplex r
+  | .conv _ x | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
+  | .cmp _ _ l r | .logAnd l r | .logOr l r | .comma l r => hasRuntimeComplex l || hasRuntimeComplex r
+  | .cond c t f => hasRuntimeComplex c || hasRuntimeComplex t || hasRuntimeComplex f
+  | .builtin _ args => args.any hasRuntimeComplex
+  | _ => false
+
 /-- Fold a complex `*` or `/` (or `__builtin_complex`) of constants in a
-function body, as GCC does: only when its operands and result are finite
-(`docs/AST.md`, *Complex arithmetic*); anything else stays for run time. -/
+function body, as GCC does (`docs/AST.md`, *Complex arithmetic*): only when
+its operands and result are finite, every part of the exact result rounded
+to the format's precision is representable (so a part is not rounded again
+below the normal range), the operands contain no complex `*` or `/` left
+for run time and no signed overflow; anything else stays for run time. -/
 def foldComplexIn (s : State) (e : AExpr) : AExpr :=
   let ok (re im : Nat) : AExpr := .mk (.complexConst re im) e.ty .rvalue e.loc
   match e.node, e.ty.ty with
-  | .builtin .complex _, _ =>
+  | .builtin .complex args, _ =>
+    if args.any hasRuntimeComplex then e else
     match (evalArith s e).run false with
-    | .ok (.cpx _ re im, _) => ok re im
+    | .ok (.cpx _ re im, false) => ok re im
     | _ => e
   | .arith op _ l r, .complex fk =>
+    if hasRuntimeComplex l || hasRuntimeComplex r then e else
     match floatFormatOf s.target fk, (evalArith s l).run false, (evalArith s r).run false with
-    | some f, .ok (vl, _), .ok (vr, _) =>
+    | some f, .ok (vl, false), .ok (vr, false) =>
       let (a, b) := vl.toCpx f
       let (c, d) := vr.toCpx f
       if ![a, b, c, d].all (isFiniteBits f) then e else
-      -- In a function body GCC leaves an overflowing result to run time,
-      -- and so does the frontend with a part below the normal range.
       match cpxMulDiv f (op == .div) a b c d with
       | some (re, im) =>
-        if isFiniteBits f re && isFiniteBits f im && !cpxMulDivTiny f (op == .div) a b c d then
+        if isFiniteBits f re && isFiniteBits f im && cpxMulDivExact f (op == .div) a b c d then
           ok re im
         else e
       | none => e

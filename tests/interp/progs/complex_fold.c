@@ -1,9 +1,8 @@
 /* needs-gcc: 13 */
 /* Complex products and quotients of constants in a function body, which GCC
-   folds when the result is finite and normal (docs/AST.md, Complex
-   arithmetic): the operands of tests/staticdata/complex-fold.c, without v98,
-   a known difference (a subnormal part that GCC folds one unit in the last
-   place from the correctly rounded value). */
+   folds when the result is finite and each part, rounded to the format's
+   precision, is representable (docs/AST.md, Complex arithmetic): the
+   operands of tests/staticdata/complex-fold.c. */
 #include <math.h>
 #include <stdio.h>
 #define C(x, y) __builtin_complex((double)(x), (double)(y))
@@ -108,6 +107,7 @@ int main(void) {
   { float _Complex v95 = CF(0.0f, 3.0f) * CF(3.0f, -0.0f); p(__real__ v95, __imag__ v95); }
   { double _Complex v96 = C(0.0, -0.0) * C(7e-300, -0.0); p(__real__ v96, __imag__ v96); }
   { double _Complex v97 = C(0.1, 1e-310) / C(1.0, 0.0); p(__real__ v97, __imag__ v97); }
+  { double _Complex v98 = C(-2.5, 1e-310) * C(-2.5, 1e-310); p(__real__ v98, __imag__ v98); }
   { double _Complex v99 = C(-1e308, 0.0) * C(0.0, 0.0); p(__real__ v99, __imag__ v99); }
   { double _Complex v100 = C(-1.0, -2.5) * C(-2.5, 0.0); p(__real__ v100, __imag__ v100); }
   { float _Complex v101 = CF(3.0f, 0.0f) * CF(0.0f, 0.1f); p(__real__ v101, __imag__ v101); }
