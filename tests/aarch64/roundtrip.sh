@@ -34,12 +34,17 @@ W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 # x86-64 assembly: the asm statements of AArch64 are tested by
 # tests/asm/aarch64-linux (tests/asm/run.sh).
-declare -A EXCLUDED=([emitc/progs/asm_x86.c]="x86-64 asm statements")
+# atomic_libatomic.c: GCC inlines its atomic accesses to misaligned members
+# of packed structures as instructions that fault on AArch64 (the
+# original dies of SIGBUS); the frontend calls libatomic for them, since
+# they are not lock-free (PLAN.md, Expressions), and the output runs.
+declare -A EXCLUDED=([emitc/progs/asm_x86.c]="x86-64 asm statements"
+  [interp/progs/atomic_libatomic.c]="misaligned atomic accesses, which GCC's code does not survive on AArch64")
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 origstd() { case $1 in c23) echo c2x ;; gnu23) echo gnu2x ;; *) echo "$1" ;; esac; }
 # Runs a program, with a time limit: stdout to $2, `exit N` on stdout.
-runp() { timeout 120 "${RUN[@]}" "$1" > "$2"; echo "exit $?"; }
+runp() { timeout 120 "${RUN[@]}" "$1" > "$2" 2> "$2.err"; echo "exit $?"; }
 
 # one <file>: prints `ok`, `skip REASON` or `FAIL ...` lines.
 one() {
