@@ -43,8 +43,8 @@ def floatFormatOf (t : Target) : FloatKind → Option Float.Format
 /-- The value of a named constant (C23 6.6p7): an lvalue that designates a
 `constexpr` object, or a member of one, with the initialiser it was given.
 Array elements are not named constants. -/
-partial def namedConstant (s : State) (x : Expr) : Option StaticInit :=
-  match x.node with
+def namedConstant (s : State) (x : Expr) : Option StaticInit :=
+  match _h : x.node with
   | .var (.global sym) => s.constants[sym]?
   | .var (.local n) => s.fn.bind (·.constants[n]?)
   | .member y _ i | .bitField y _ i =>
@@ -54,6 +54,8 @@ partial def namedConstant (s : State) (x : Expr) : Option StaticInit :=
     | some .zero => some .zero
     | _ => none
   | _ => none
+termination_by x
+decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt x; rw [_h] at this; simp at this; omega)
 
 /-- Normalise `v` to the arithmetic `k`; record overflow for signed. -/
 def normArith (k : ArithKind) (v : Int) : CEval Int := do
@@ -114,14 +116,19 @@ def foldIntArith (pos : SrcPos) (op : ArithOp) (kind : ArithKind) (a b : Int) : 
   | .bitOr => return bitwise kind w (· ||| ·) a b
   | .bitXor => return bitwise kind w (· ^^^ ·) a b
 
-partial def evalIntConst (s : State) (e : Expr) : CEval Int := do
+/-- `evalIntConst` with a budget of `fuel` named constants to enter: each
+named constant's initialiser is evaluated with one less. -/
+def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   let t := s.target
   let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
-  match e.node with
+  match _h : e.node with
   | .intConst v => return v
   | .conv .lvalue x =>
     match namedConstant s x with
-    | some (.scalar v) => evalIntConst s v
+    | some (.scalar v) =>
+      match fuel with
+      | 0 => notC "a named constant whose value depends on itself"
+      | fuel + 1 => evalIntConstN fuel s v
     | some .zero => if e.ty.ty.isInteger then return 0 else notC "a value of non-integer type"
     | _ => notC "an object's value"
   | .conv kind x =>
@@ -145,7 +152,7 @@ partial def evalIntConst (s : State) (e : Expr) : CEval Int := do
               return v
         | _, _ =>
           if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
-          let v ← evalIntConst s x
+          let v ← evalIntConstN fuel s x
           return wrapTo t k v
       | .toBool =>
         -- `(_Bool)0.5`: a floating constant converts to 1 unless it is
@@ -159,43 +166,59 @@ partial def evalIntConst (s : State) (e : Expr) : CEval Int := do
             -- Infinities (and NaNs, which no literal gives) are nonzero.
             | none => return 1
         if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
-        let v ← evalIntConst s x
+        let v ← evalIntConstN fuel s x
         return if v == 0 then 0 else 1
       | _ => notC "a conversion that is not allowed in an integer constant expression"
     | none => notC "a value of non-integer type"
   | .unary op kind x =>
-    let v ← evalIntConst s x
+    let v ← evalIntConstN fuel s x
     match op with
     | .neg => normArith kind (-v)
     | .bitNot => normArith kind (-v - 1)
   | .logNot x =>
-    let v ← evalIntConst s x
+    let v ← evalIntConstN fuel s x
     return if v == 0 then 1 else 0
   | .arith op kind l r =>
-    let a ← evalIntConst s l
-    let b ← evalIntConst s r
+    let a ← evalIntConstN fuel s l
+    let b ← evalIntConstN fuel s r
     foldIntArith e.loc op kind a b
   | .cmp op _ l r =>
-    let a ← evalIntConst s l
-    let b ← evalIntConst s r
+    let a ← evalIntConstN fuel s l
+    let b ← evalIntConstN fuel s r
     let res : Bool := match op with
       | .lt => a < b | .gt => a > b | .le => a ≤ b | .ge => a ≥ b
       | .eq => a == b | .ne => a != b
     return if res then 1 else 0
   | .logAnd l r =>
-    if (← evalIntConst s l) == 0 then return 0
-    return if (← evalIntConst s r) == 0 then 0 else 1
+    if (← evalIntConstN fuel s l) == 0 then return 0
+    return if (← evalIntConstN fuel s r) == 0 then 0 else 1
   | .logOr l r =>
-    if (← evalIntConst s l) != 0 then return 1
-    return if (← evalIntConst s r) == 0 then 0 else 1
+    if (← evalIntConstN fuel s l) != 0 then return 1
+    return if (← evalIntConstN fuel s r) == 0 then 0 else 1
   | .cond c a b =>
-    if (← evalIntConst s c) != 0 then evalIntConst s a else evalIntConst s b
+    if (← evalIntConstN fuel s c) != 0 then evalIntConstN fuel s a else evalIntConstN fuel s b
   | .comma .. => notC "a comma operator"
   | .call .. => notC "a function call"
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. => notC "an assignment"
   | .incDec .. | .ptrIncDec .. => notC "an increment or decrement"
   | .var _ => notC "a variable"
   | _ => notC "an expression that is not an integer constant"
+termination_by (fuel, e)
+decreasing_by
+  all_goals first
+    | exact Prod.Lex.left _ _ (Nat.lt_succ_self _)
+    | (apply Prod.Lex.right; have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
+
+/-- The number of named constants `s` knows: no chain of named constants
+whose initialisers name the next is longer, since an initialiser names
+only constants declared before it. -/
+def constantCount (s : State) : Nat :=
+  s.constants.size + (s.fn.map (·.constants.size)).getD 0
+
+/-- The value of `e` as an integer constant expression, without the operand
+rules (see `checkIntConstForm`). -/
+def evalIntConst (s : State) (e : Expr) : CEval Int :=
+  evalIntConstN (constantCount s) s e
 
 /-- The operand rules of integer constant expressions (C11 6.6p6), which
 hold for every operand, evaluated or not: each operand has integer type and
@@ -206,12 +229,12 @@ comma operators may appear in operands that are not evaluated (6.6p3),
 but the operands of all but the comma are objects or functions, which no
 integer constant expression has; `evalIntConst` rejects an evaluated
 comma. -/
-partial def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
+def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   let notC {α} (why : String) : Except ConstError α := throw (.notConstant e.loc why)
   let integer (x : Expr) : Except ConstError Unit :=
     if x.ty.ty.isInteger then pure () else throw (.notConstant x.loc "an operand of non-integer type")
   integer e
-  match e.node with
+  match _h : e.node with
   | .intConst _ => pure ()
   -- A named constant (C23 6.6p7): the value of a `constexpr` object, or
   -- of a member of one, is an operand like an integer constant.
@@ -238,6 +261,8 @@ partial def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit :=
   | .var _ => notC "a variable"
   | .floatConst _ => notC "a floating constant that is not the operand of a cast"
   | _ => notC "an expression that is not an integer constant"
+termination_by e
+decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
 
 /-- The value of an integer constant expression: its operands are checked
 (`checkIntConstForm`), then it is evaluated, skipping the operands of `&&`,
