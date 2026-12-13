@@ -9,8 +9,10 @@ import CFrontend.Float.Literal
 
 PLAN.md: every floating-point computation uses `lean-x86-float`'s C view.
 Until it is available, this module is the temporary stand-in, with a small
-interface (`add`, `sub`, `mul`, `div`, `sqrt`, `fabs`, `compare?`,
-`convert`, `toIntTrunc?`, `formatPrintf`) to be swapped for it.
+interface (`add`, `sub`, `mul`, `div`, `fma`, `sqrt`, `fabs`, `copysign`,
+`isFinite`, `compare?`, `convert`, `toIntTrunc?`, `formatPrintf`; `isNaN`,
+`isZero`, `isInf`, `isNegative`, `negate` in `CFrontend.Float.Literal`) to be
+swapped for it.
 
 Values are IEEE 754 binary32 or binary64 bit patterns, as `Nat`s below
 `2 ^ f.width`. Every operation rounds to nearest, ties to even, computing
@@ -86,6 +88,20 @@ def div (f : Format) (x y : Nat) : Nat :=
   else if isZero f y then (if isZero f x then defaultNaN f else inf f s)
   else roundExact f ((exactOf f x).div (exactOf f y)) s
 
+/-- `x × y + z` rounded once (IEEE 754 fusedMultiplyAdd). `∞ × 0` is an
+invalid operation whatever `z` is; an exact zero result is `-0` only when the
+exact product and `z` are both negative zeros (rounding to nearest). -/
+def fma (f : Format) (x y z : Nat) : Nat :=
+  let s := isNegative f x != isNegative f y
+  if isNaN f x || isNaN f y || isNaN f z then defaultNaN f
+  else if (isInf f x && isZero f y) || (isZero f x && isInf f y) then defaultNaN f
+  else if isInf f x || isInf f y then
+    if isInf f z && isNegative f z != s then defaultNaN f else inf f s
+  else if isInf f z then z
+  else
+    roundExact f (((exactOf f x).mul (exactOf f y)).add (exactOf f z))
+      (s && isNegative f z)
+
 /-- `⌊√n⌋`, by Newton's iteration from above. -/
 partial def isqrt (n : Nat) : Nat :=
   if n < 2 then n
@@ -118,6 +134,13 @@ def sqrt (f : Format) (x : Nat) : Nat :=
       roundExact f v false
 
 def fabs (f : Format) (x : Nat) : Nat := x % 2 ^ (f.width - 1)
+
+/-- `x` with the sign of `y` (C11 7.12.11.1), NaNs included. -/
+def copysign (f : Format) (x y : Nat) : Nat :=
+  if isNegative f y then fabs f x + 2 ^ (f.width - 1) else fabs f x
+
+/-- Whether a bit pattern is finite (neither an infinity nor a NaN). -/
+def isFinite (f : Format) (x : Nat) : Bool := !(isInf f x || isNaN f x)
 
 /-- IEEE comparison: `none` when unordered (either operand is a NaN);
 `-0` and `+0` are equal. -/
