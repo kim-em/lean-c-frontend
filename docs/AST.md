@@ -651,13 +651,14 @@ typedef name a type was written with is not used.
 ### Names
 
 - Globals and functions keep their C names. An `__asm__` label is printed
-  as `__asm__("symbol")` on each declaration.
+  as `__asm__("symbol")` on each declaration. A control character in a
+  label or attribute string is a three-digit octal escape.
 - Generated names contain a `.`, which no C identifier contains: string
   literals `.str.N`, lifted block-scope statics `x.N`, compound literals
   `__clit.N`, and locals renamed to resolve shadowing, `x.N`. They are
   mangled: every character that cannot appear in an identifier becomes
   `_`, and a leading `.` gives `__` (`.str.4` is `__str_4`, `x.3` is
-  `x_3`). If the result is already the name of something in the output,
+  `x_3`). If the result is already the name or symbol of something in the output,
   `_1`, `_2`, ... is appended, so the mangling never collides. Names are
   allocated in a fixed order (strings, lifted objects, enumerators, then
   each function's locals), which makes the result deterministic.
@@ -719,7 +720,9 @@ An object or local whose alignment is larger than its type's gets
   it as `const`, as for `__func__`). Every non-printable character, `"`,
   `\` and `?` is an octal escape.
 - Builtins are printed back as `__builtin_*` calls; `__builtin_va_start`
-  gets the function's last named parameter as its second argument.
+  gets the function's last named parameter as its second argument, or `0`
+  when it has none (C23 `f(...)`, as in `<stdarg.h>`). Each operand is
+  printed once.
   `__builtin_va_arg(ap, T)` and the `va_*` builtins get the `va_list`
   pointer of the AST on x86-64 (where `va_list` is an array, a pointer to
   its structure is what an array operand decays to), and `*ap` on targets
@@ -780,8 +783,8 @@ An object or local whose alignment is larger than its type's gets
 - Static data is printed from the typed initialiser (`StaticInit`):
   designators for every member (`.m = v`, members of anonymous members
   directly) and element (`[i] = v`), so union members and pointers keep
-  their C form. Zero members and elements are omitted; a zero aggregate is
-  `{}`. A character array from a string is a string literal (without its
+  their C form. Zero members and elements are omitted, except the member a
+  union initialiser selects; a zero aggregate is `{}`. A character array from a string is a string literal (without its
   trailing zeros); a wide one is a braced list of its nonzero code units.
 - Inline functions (C11 6.7.4p7): the declaration printed first has
   `inline` exactly when the function has an inline definition only

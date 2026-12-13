@@ -187,11 +187,15 @@ def naturalAlign (c : Ctx) (t : CType) : Nat :=
     | .array e _ => ((layoutOf c e.ty).map (·.align)).getD 1
     | _ => 1
 
+/-- A string as the contents of a string literal (in an attribute or an
+`__asm__` label). A control character is a three-digit octal escape, so
+that a digit after it is not read as part of it. -/
 def strEscape (s : String) : String :=
   String.join (s.toList.map fun ch =>
     if ch == '"' then "\\\"" else if ch == '\\' then "\\\\"
     else if ch.toNat < 0x20 || ch.toNat == 0x7f then
-      "\\" ++ String.ofList (Nat.toDigits 8 ch.toNat)
+      let u := ch.toNat
+      "\\" ++ String.ofList ((Nat.toDigits 8 (u / 64 % 8)) ++ Nat.toDigits 8 (u / 8 % 8) ++ Nat.toDigits 8 (u % 8))
     else ch.toString)
 
 def attrList (as : List String) : String :=
@@ -424,6 +428,14 @@ partial def foldNamed (p : Program) (fuel : Nat) (e : Expr) : Expr :=
     | .conv k x => .mk (.conv k (foldNamed p n x)) ty cat loc
     | .cond a b d => .mk (.cond (foldNamed p n a) (foldNamed p n b) (foldNamed p n d)) ty cat loc
     | .ptrAdd q k sz sub => .mk (.ptrAdd (foldNamed p n q) (foldNamed p n k) sz sub) ty cat loc
+    | .ptrDiff a b sz => .mk (.ptrDiff (foldNamed p n a) (foldNamed p n b) sz) ty cat loc
+    | .arith op k a b => .mk (.arith op k (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .cmp op k a b => .mk (.cmp op k (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .unary op k a => .mk (.unary op k (foldNamed p n a)) ty cat loc
+    | .logNot a => .mk (.logNot (foldNamed p n a)) ty cat loc
+    | .logAnd a b => .mk (.logAnd (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .logOr a b => .mk (.logOr (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .comma a b => .mk (.comma (foldNamed p n a) (foldNamed p n b)) ty cat loc
     | _ => e
 
 /-! ## Expressions, statements and initialisation steps -/
@@ -687,7 +699,11 @@ partial def vaOperand (ap : Expr) : M String := do
 
 partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
   let c ← read
-  let as ← args.toList.mapM fun a => return (← pe a).1
+  -- Printing is stateful (it creates objects), so each operand is printed
+  -- once: the `va_*` operands by `vaOperand`, the others here.
+  let as : List String ← match b with
+    | .vaStart | .vaEnd | .vaCopy => pure []
+    | _ => args.toList.mapM fun a => return (← pe a).1
   let call (n : String) (xs : List String) : M (String × Bool) :=
     wrap (n ++ "(" ++ ", ".intercalate xs ++ ")")
   let sfx (w : Nat) : String :=
@@ -696,7 +712,8 @@ partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
     | some a => if a.ty.ty == .int .ullong then "ll" else "l"
     | none => "l"
   match b with
-  | .vaStart => call "__builtin_va_start" [← vaOperand args[0]!, c.lastParam]
+  -- Without a named parameter (C23 `f(...)`), `0`, as in `<stdarg.h>`.
+  | .vaStart => call "__builtin_va_start" [← vaOperand args[0]!, if c.lastParam.isEmpty then "0" else c.lastParam]
   | .vaEnd => call "__builtin_va_end" [← vaOperand args[0]!]
   | .vaCopy => call "__builtin_va_copy" [← vaOperand args[0]!, ← vaOperand args[1]!]
   | .unreachable => call "__builtin_unreachable" []
@@ -881,14 +898,24 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
 members of an anonymous member are designated directly (C11 6.7.2.1p13). -/
 partial def designators (cid : CompositeId) (si : StaticInit) : M (Array String) := do
   let c ← read
+  -- The member a union initialiser selects is kept even when it is zero.
+  let isUnion := (c.p.composites[cid]?.map (·.isUnion)).getD false
   let one (i : Nat) (v : StaticInit) : M (Array String) := do
     let some m := memberOf c cid i | return #[]
-    if v.isZero then return #[]
+    if v.isZero && !isUnion then return #[]
     match m.name with
     | some n => return #[s!".{n} = {← initStr m.type v}"]
     | none =>
       match m.type.ty, m.bitField with
-      | .composite sub, none => designators sub v
+      | .composite sub, none =>
+        let ds ← designators sub v
+        -- A zero anonymous member selected in a union: its first named
+        -- member, as a zero initialiser.
+        if ds.isEmpty && isUnion then
+          match (c.p.composites[sub]?.map (·.members.toList)).getD [] |>.find? (·.name.isSome) with
+          | some fm => return #[s!".{fm.name.getD ""} = {← initStr fm.type .zero}"]
+          | none => return #[]
+        return ds
       | _, _ => return #[]
   match si with
   | .struct members =>
@@ -1228,6 +1255,11 @@ def computeNames (p : Program) : Names := Id.run do
   for g in p.globals do
     if g.linkage != .none then file := file.insert g.name
   for f in p.functions do file := file.insert f.name
+  -- The symbols (`__asm__` labels) too: a generated object named like one
+  -- would define the symbol twice.
+  for g in p.globals do
+    if g.linkage != .none then file := file.insert g.symbol
+  for f in p.functions do file := file.insert f.symbol
   let mut all := file
   for f in p.functions do
     if let some b := f.body then

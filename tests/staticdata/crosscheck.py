@@ -116,9 +116,12 @@ def elf(path):
         m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+"
                      r"\s+[0-9a-f]+\s+([A-Za-z]*)\s+\d+\s+(\d+)\s+\d+\s*$", line)
         if m:
-            sections[int(m.group(1))] = m.group(2)
-            secinfo[m.group(2)] = {"type": m.group(3), "flags": m.group(4),
-                                   "info": int(m.group(5))}
+            # readelf prints a control character in a name as ^X (^? for
+            # DEL); objcopy needs the name itself.
+            name = re.sub(r"\^([@-_?])", lambda c: chr(ord(c.group(1)) ^ 0x40), m.group(2))
+            sections[int(m.group(1))] = name
+            secinfo[name] = {"type": m.group(3), "flags": m.group(4),
+                             "info": int(m.group(5))}
     symbols = []
     for line in run(["readelf", "-sW", path]).stdout.splitlines():
         w = line.split()

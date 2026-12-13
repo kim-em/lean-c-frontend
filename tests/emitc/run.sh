@@ -43,12 +43,15 @@ fail=0; pass=0; same=0; skipped=0
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 report() { echo "FAIL $1: $2"; [ -n "${3:-}" ] && head -20 "$3" | sed 's/^/  /'; fail=1; }
-# The frontend, preprocessing with $GCC (also for the cross-checks).
-fe() { "$BIN" --cc="$GCC" "$@"; }
+# The frontend, preprocessing with $GCC (also for the cross-checks), with
+# the current test's options (`fx`).
+fx=()
+fe() { "$BIN" --cc="$GCC" "${fx[@]}" "$@"; }
 # The cross-checks require a frontend run without diagnostics; the warnings
 # a program provokes on purpose are checked above.
 printf '#!/usr/bin/env bash\nexec "%s" --cc="%s" -w "$@"\n' "$BIN" "$GCC" > "$WORK/fe"
-chmod +x "$WORK/fe"
+printf '#!/usr/bin/env bash\nexec "%s" --cc="%s" -w --no-check "$@"\n' "$BIN" "$GCC" > "$WORK/fe-nc"
+chmod +x "$WORK/fe" "$WORK/fe-nc"
 
 # The external symbols an object defines, and their kinds.
 symbols() {  # symbols <object> <out>
@@ -62,6 +65,9 @@ check() {  # check <file> <program|object>
   name=$(basename "$f" .c)
   std=$(head -1 "$f" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
   gstd=$(gccstd "$std")
+  # `--no-check` on the first line: the frontend runs without the checker.
+  local xfe="$WORK/fe"; fx=()
+  if head -1 "$f" | grep -q -- '--no-check'; then fx=(--no-check); xfe="$WORK/fe-nc"; fi
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then skipped=$((skipped+1)); return; fi
   local w="$WORK/$name"
   mkdir -p "$w"
@@ -78,6 +84,11 @@ check() {  # check <file> <program|object>
     mv "$w/err.f" "$w/err"
   done
   if [ -s "$w/err" ]; then report "$name" "--emit=c of the original printed diagnostics" "$w/err"; return; fi
+  # Every object generated for an initialiser is used: declared, defined
+  # and referenced.
+  local unused
+  unused=$(grep -o '\b__lcf_init[_0-9]*\b' "$w/e1.c" | sort | uniq -c | awk '$1 < 3 { print $2 }')
+  if [ -n "$unused" ]; then report "$name" "generated objects are not used: $unused"; return; fi
   if [ "$kind" = program ]; then
     # (a) the original
     if ! "$GCC" -O0 -std="$gstd" -w "$f" -o "$w/orig" 2> "$w/err"; then
@@ -132,10 +143,10 @@ check() {  # check <file> <program|object>
     # generated check's member paths in the original; the output has no
     # macros, and (d) relates the two.
     if ! { [ "$g" = "$f" ] && [[ $name == headers_* ]]; } &&
-       ! GCC="$GCC" python3 "$ROOT/tests/layout/crosscheck.py" "$WORK/fe" "$GCC" "$std" "$g" > "$w/err" 2>&1; then
+       ! GCC="$GCC" python3 "$ROOT/tests/layout/crosscheck.py" "$xfe" "$GCC" "$std" "$g" > "$w/err" 2>&1; then
       report "$name" "the layout cross-check fails on $(basename "$g")" "$w/err"; return
     fi
-    if ! GCC="$GCC" CFRONTEND_CORPUS=1 python3 "$ROOT/tests/staticdata/crosscheck.py" "$WORK/fe" "$std" "$g" > "$w/err" 2>&1; then
+    if ! GCC="$GCC" CFRONTEND_CORPUS=1 python3 "$ROOT/tests/staticdata/crosscheck.py" "$xfe" "$std" "$g" > "$w/err" 2>&1; then
       report "$name" "the static data cross-check fails on $(basename "$g")" "$w/err"; return
     fi
   done

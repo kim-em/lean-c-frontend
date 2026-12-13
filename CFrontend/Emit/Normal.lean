@@ -30,7 +30,8 @@ The normalisation:
   sorted by their contents. Tags and enumerator names are not printed;
 - a function with a body has the prototype its body gives (for a K&R or
   `()` definition, of the incoming parameter types);
-- static data is the flattened initialiser (`GlobalInit.flat`).
+- static data is the flattened initialiser (`GlobalInit.flat`), with the
+  union members the typed initialiser selects.
 -/
 
 namespace CFrontend.Emit.Normal
@@ -181,6 +182,14 @@ def listedType (f : FunctionDecl) : FunType :=
     else .mk f.type.ret (b.params.toList.map (·.incoming.withQuals {})) f.type.variadic true
   | none => f.type
 
+/-- The union members a static initialiser selects, by path (member and
+element indices), which the flattened data does not show. -/
+partial def unionSels (path : String) : StaticInit → List String
+  | .union i v => s!"{path}:{i}" :: unionSels s!"{path}.{i}" v
+  | .struct ms | .array ms =>
+    (List.range ms.size).flatMap fun j => unionSels s!"{path}.{j}" ms[j]!
+  | _ => []
+
 def objectLines (ext : Std.HashSet String) (strs : Strings) (g : GlobalVar) : N (Array String) := do
   let link := if g.linkage == .external then "external" else "internal"
   let status := match g.status with
@@ -194,6 +203,8 @@ def objectLines (ext : Std.HashSet String) (strs : Strings) (g : GlobalVar) : N 
   let mut out := #[s!"object {symName ext g.symbol} {link} {status} align {g.align}{tls}{model}{ro}{symAttrs g.attrs} : {← ty g.type}"]
   if let some gi := g.init then
     for it in gi.flat do out := out.push ("  " ++ dataItem ext strs it)
+    let us := unionSels "" gi.typed
+    if !us.isEmpty then out := out.push s!"  unions {us}"
   return out
 
 def functionLine (ext : Std.HashSet String) (f : FunctionDecl) : N String := do
