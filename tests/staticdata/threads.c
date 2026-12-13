@@ -13,3 +13,6 @@ struct P { int a, b; };
 _Atomic struct P apair = { 3, 4 };
 struct H { char c; _Atomic short s; _Atomic(char) d; } h = { 1, 2, 3 };
 _Thread_local _Atomic int tla = 9;
+/* A thread-local object in a section of its own: thread-local by the ELF
+   metadata, whatever the section's name. */
+_Thread_local int tsec __attribute__((section(".my_tls"))) = 7;

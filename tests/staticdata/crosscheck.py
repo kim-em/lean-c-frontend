@@ -222,7 +222,10 @@ def check_file(binary, std, path):
                 pass
             elif (o["kind"] == "rodata") != ro:
                 errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
-            tls = sec.startswith(".tdata") or sec.startswith(".tbss")
+            # Thread-local by the ELF metadata (a TLS symbol, in a section
+            # with the TLS flag), not the section's name: a `section`
+            # attribute can name it anything.
+            tls = g["type"] == "TLS" or "T" in info["flags"]
             if o["kind"].startswith("tls-") != tls:
                 errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
             if info["type"] == "NOBITS":

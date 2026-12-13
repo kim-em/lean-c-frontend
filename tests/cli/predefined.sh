@@ -58,6 +58,11 @@ __STDC_NO_COMPLEX__ __STDC_NO_VLA__ __STDC_VERSION__ \
 __GNUC__ __ORDER_LITTLE_ENDIAN__ __BYTE_ORDER__ __FLT_MANT_DIG__ __DBL_MANT_DIG__ __STDC__ \
 __STDC_HOSTED__"
 
+# Macros that must not be defined in any dialect: the opt-outs of features
+# the frontend supports (milestone 9: atomics and threads). The host
+# comparison alone would not notice them, as GCC does not define them.
+ABSENT="__STDC_NO_ATOMICS__ __STDC_NO_THREADS__"
+
 # normalise FILE: the `#define` lines of FILE as NAME<TAB>DEFINITION, where a
 # function-like macro's definition is its parameter list and body with the
 # parameters renamed to $1, $2, ... (a named variadic parameter `p...` is
@@ -133,6 +138,11 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   normalise "$WORK/host.txt" > "$WORK/host.tsv"
   for m in $(missing "$WORK/ours.tsv" $std); do
     echo "FAIL [$std] required macro $m is not defined"; fail=1; stdfail=1
+  done
+  for m in $ABSENT; do
+    if cut -f1 "$WORK/ours.tsv" | grep -xF "$m" > /dev/null; then
+      echo "FAIL [$std] $m is defined"; fail=1; stdfail=1
+    fi
   done
   case $std in
     *11) want=201112L;; *17) want=201710L;; *23) want=202311L;;
