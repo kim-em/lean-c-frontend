@@ -55,8 +55,14 @@ for f in "$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*
         || ! cmp -s "$j" "$WORK/re.json"; then
       bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue
     fi
-    if ! diff <("$BIN" -std="$std" -w --emit=summary "$f" | tail -n +2) \
-              <("$BIN" --decode-json "$j" | tail -n +2) > "$WORK/diff"; then
+    # Both summaries must succeed (and say something) before they are compared.
+    if ! "$BIN" -std="$std" -w --emit=summary -o "$WORK/s1.txt" "$f" 2> "$WORK/err" || [ ! -s "$WORK/s1.txt" ]; then
+      bad "$name: --emit=summary failed"; head -3 "$WORK/err"; continue
+    fi
+    if ! "$BIN" --decode-json -o "$WORK/s2.txt" "$j" 2> "$WORK/err" || [ ! -s "$WORK/s2.txt" ]; then
+      bad "$name: --decode-json failed"; head -3 "$WORK/err"; continue
+    fi
+    if ! diff <(tail -n +2 "$WORK/s1.txt") <(tail -n +2 "$WORK/s2.txt") > "$WORK/diff"; then
       bad "$name: the decoded program's summary differs:"; head -10 "$WORK/diff"; continue
     fi
     ok
