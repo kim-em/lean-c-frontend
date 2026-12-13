@@ -1502,11 +1502,11 @@ def AsmOutputOK (o : AsmOutput) (x : Expr) : Prop :=
 
 instance : Decidable (AsmOutputOK Γ o x) := by unfold AsmOutputOK LvalueShapeOK; infer_instance
 
-/-- The output a matching constraint names: a write-only (`=`) output that
-may be in a register and is not early-clobbered (GCC rejects the others). -/
+/-- The output a matching constraint names: a write-only (`=`) output (GCC
+rejects a read-write one) that may be in a register. -/
 def asmMatchedOK (outs : Array AsmOutput) (n : Nat) : Bool :=
   match outs[n]? with
-  | some o => o.mode == .write && o.constraint.hasReg && !o.constraint.earlyClobber
+  | some o => o.mode == .write && o.constraint.hasReg
   | none => false
 
 def _root_.CFrontend.Ast.Expr.isIntConstB (x : Expr) : Bool :=

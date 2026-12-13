@@ -2009,6 +2009,12 @@ partial def asmPlacesOnTarget (pos : SrcPos) (text : String) (c : AsmConstraint)
       if !t.asm.regClasses.contains cls then
         fail pos "asm.constraint" s!"the constraint \"{text}\": '{cls.letter}' is not a register class of {t.name}"
 
+/-- Report a constraint that does not parse. -/
+partial def asmConstraintError {α} (pos : SrcPos) (what text : String) : AsmConstraint.ParseError → ElabM α
+  | .invalid why => fail pos "asm.constraint" s!"invalid asm {what} constraint \"{text}\": {why}"
+  | .unsupported why =>
+    fail pos "unsupported.asm-constraint" s!"the asm {what} constraint \"{text}\" is outside the supported subset: {why}"
+
 /-- A GNU `asm` statement (GCC manual, *Extended Asm*), with the constraints
 of the documented subset (`CFrontend.Asm`). -/
 partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
@@ -2028,14 +2034,14 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     let text ← asmText opos "an asm constraint" ctext
     let (mode, c) ← match AsmConstraint.parseOutput text with
       | .ok r => pure r
-      | .error why => fail opos "asm.constraint" s!"the output constraint \"{text}\" is outside the supported subset: {why}"
+      | .error e => asmConstraintError opos "output" text e
     asmPlacesOnTarget opos text c
     let x ← elabRaw e
     checkModifiable x s!"asm output {k}"
     if x.ty.ty.isAtomic then
       fail opos "unsupported.asm-atomic" s!"asm output {k} is an atomic object"
     if c.hasReg && !(← asmRegType x.ty.ty) then
-      fail opos "asm.operand-type" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {(← target).asm.regOperandSize} bytes"
+      fail opos "unsupported.asm-operand" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {(← target).asm.regOperandSize} bytes"
     if c.hasMem && isBitField x then
       fail opos "asm.bit-field" s!"asm output {k} is a bit-field, which has no address for a memory constraint"
     outInfo := outInfo.push { name, mode, constraint := c }
@@ -2050,17 +2056,19 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     let text ← asmText ipos "an asm constraint" ctext
     let c ← match AsmConstraint.parseInput text with
       | .ok r => pure r
-      | .error why => fail ipos "asm.constraint" s!"the input constraint \"{text}\" is outside the supported subset: {why}"
+      | .error e => asmConstraintError ipos "input" text e
     let x ← match c.matching? with
       | some m =>
         match outInfo[m]? with
         | none => fail ipos "asm.matching" s!"the matching constraint of asm operand {n} names operand {m}, which is not an output"
         | some o =>
-          if o.mode != .write || !o.constraint.hasReg || o.constraint.earlyClobber then
-            fail ipos "asm.matching" s!"the matching constraint of asm operand {n} names output {m}, which must be a write-only ('=') output that allows a register and is not early-clobbered"
+          if o.mode != .write then
+            fail ipos "asm.matching" s!"the matching constraint of asm operand {n} names the read-write ('+') output {m}"
+          if !o.constraint.hasReg then
+            fail ipos "unsupported.asm-matching" s!"the matching constraint of asm operand {n} names output {m}, which does not allow a register"
           let x ← elabRValue e
           if !(← asmRegType x.ty.ty) then
-            fail ipos "asm.operand-type" s!"asm operand {n} cannot be in a register: its type is not a scalar of at most {(← target).asm.regOperandSize} bytes"
+            fail ipos "unsupported.asm-operand" s!"asm operand {n} cannot be in a register: its type is not a scalar of at most {(← target).asm.regOperandSize} bytes"
           pure x
       | none =>
         asmPlacesOnTarget ipos text c
@@ -2078,11 +2086,11 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
         else
           let x ← elabRValue e
           if !(← asmRegType x.ty.ty) then
-            fail ipos "asm.operand-type" s!"asm operand {n} cannot be in a register or an immediate: its type is not a scalar of at most {(← target).asm.regOperandSize} bytes"
+            fail ipos "unsupported.asm-operand" s!"asm operand {n} cannot be in a register or an immediate: its type is not a scalar of at most {(← target).asm.regOperandSize} bytes"
           if c.hasReg then pure x
           else
             if !x.ty.ty.isInteger then
-              fail ipos "asm.immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type"
+              fail ipos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type"
             let v ← constValue x s!"asm operand {n} (an immediate)"
             pure (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
     inInfo := inInfo.push { name, constraint := c }
@@ -2096,7 +2104,10 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     let nm := asmClobberName raw
     if nm != "memory" && nm != "cc" then
       match t.asm.clobberRegs.lookup nm with
-      | none => fail pos "asm.clobber" s!"unknown register name '{raw}' in asm clobbers (for {t.name})"
+      | none =>
+        if t.asm.unsupportedClobbers.contains nm then
+          fail pos "unsupported.asm-clobber" s!"the register '{raw}' is not supported in asm clobbers (for {t.name})"
+        fail pos "asm.clobber" s!"unknown register name '{raw}' in asm clobbers (for {t.name})"
       | some (some cls) =>
         if info0.usesClass cls then
           fail pos "asm.clobber-conflict" s!"the clobbered register '{raw}' is the register of the constraint '{cls.letter}' of an operand"

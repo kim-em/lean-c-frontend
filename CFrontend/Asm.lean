@@ -125,12 +125,19 @@ def renderInput (c : AsmConstraint) : String := c.renderBody
 def renderOutput (m : AsmOutputMode) (c : AsmConstraint) : String :=
   (match m with | .write => "=" | .readWrite => "+") ++ c.renderBody
 
+/-- Why a constraint is refused: it is `invalid` (GCC rejects it too) or
+outside the supported subset (`unsupported`, which GCC may accept). -/
+inductive ParseError where
+  | invalid (msg : String)
+  | unsupported (msg : String)
+  deriving Repr, Inhabited, BEq
+
 /-- The places of a constraint body (after any `=`, `+` and `&`). -/
-def parsePlaces (cs : List Char) : Except String (List AsmPlace) := do
-  if cs.isEmpty then throw "an empty constraint"
+def parsePlaces (cs : List Char) : Except ParseError (List AsmPlace) := do
+  if cs.isEmpty then throw (.unsupported "an empty constraint")
   if cs.all Char.isDigit then
     if cs.length == 1 then return [.matching (cs[0]!.toNat - '0'.toNat)]
-    throw "a matching constraint of more than one digit"
+    throw (.unsupported "a matching constraint of more than one digit")
   let mut out := #[]
   for ch in cs do
     match ch with
@@ -141,33 +148,34 @@ def parsePlaces (cs : List Char) : Except String (List AsmPlace) := do
       match AsmReg.ofLetter? ch with
       | some cls => out := out.push (.reg cls)
       | none =>
-        if ch.isDigit then throw "a matching constraint combined with other places"
-        if ch == ',' then throw "several constraint alternatives"
-        throw s!"the constraint letter '{ch}'"
+        if ch.isDigit then throw (.unsupported "a matching constraint combined with other places")
+        if ch == ',' then throw (.unsupported "several constraint alternatives")
+        throw (.unsupported s!"the constraint letter '{ch}'")
   return out.toList
 
-/-- Parse an output constraint. The error describes what is outside the
-subset. -/
-def parseOutput (s : String) : Except String (AsmOutputMode × AsmConstraint) := do
+/-- Parse an output constraint. -/
+def parseOutput (s : String) : Except ParseError (AsmOutputMode × AsmConstraint) := do
   let cs := s.toList
   let (mode, rest) ← match cs with
     | '=' :: r => pure (AsmOutputMode.write, r)
     | '+' :: r => pure (.readWrite, r)
     | _ =>
-      if cs.contains '=' || cs.contains '+' then throw "'=' or '+' not at the start of an output constraint"
-      throw "an output constraint without '=' or '+'"
+      if cs.contains '=' || cs.contains '+' then
+        throw (.unsupported "'=' or '+' not at the start of an output constraint")
+      throw (.invalid "an output constraint without '=' or '+'")
   let (ec, rest) := match rest with
     | '&' :: r => (true, r)
     | r => (false, r)
+  if rest.all Char.isDigit && rest.length == 1 then
+    throw (.invalid "a matching constraint on an output")
   let places ← parsePlaces rest
-  if places.any AsmPlace.isMatching then throw "a matching constraint on an output"
   return (mode, { places, earlyClobber := ec })
 
 /-- Parse an input constraint. -/
-def parseInput (s : String) : Except String AsmConstraint := do
+def parseInput (s : String) : Except ParseError AsmConstraint := do
   let cs := s.toList
-  if cs.contains '=' || cs.contains '+' then throw "'=' or '+' in an input constraint"
-  if cs.contains '&' then throw "'&' in an input constraint"
+  if cs.contains '=' || cs.contains '+' then throw (.invalid "'=' or '+' in an input constraint")
+  if cs.contains '&' then throw (.invalid "'&' in an input constraint")
   return { places := ← parsePlaces cs }
 end AsmConstraint
 
@@ -179,6 +187,10 @@ structure AsmTarget where
   dropped), each with the class that names only that register, if any. The
   stack and frame pointers are not among them. -/
   clobberRegs : List (String × Option AsmReg)
+  /-- Register names GCC accepts in a clobber list (or warns about), which
+  are not supported: the stack and frame pointers and the vector registers
+  of extensions beyond the baseline. -/
+  unsupportedClobbers : List String := []
   /-- The largest operand, in bytes, a register holds. -/
   regOperandSize : Nat := 8
   deriving Inhabited, BEq, DecidableEq
@@ -200,6 +212,10 @@ def x86_64 : AsmTarget where
     [("st", none)] ++ ((List.range 7).map fun i => (s!"st({i + 1})", none)) ++
     ((List.range 8).map fun i => (s!"mm{i}", none)) ++
     [("fpsr", none), ("flags", none)]
+  unsupportedClobbers :=
+    ["rsp", "esp", "sp", "spl", "rbp", "ebp", "bp", "bpl"] ++
+    ((List.range 16).map fun i => s!"xmm{i + 16}") ++ ((List.range 32).map fun i => s!"ymm{i}") ++
+    ((List.range 32).map fun i => s!"zmm{i}") ++ ((List.range 8).map fun i => s!"k{i}")
 
 /-- AArch64: the classes `r` and `x`, and the registers `x0`–`x28` and `x30`
 (not the frame pointer `x29` or the stack pointer), their `w` names, and
@@ -211,6 +227,8 @@ def aarch64 : AsmTarget where
     let gp := (List.range 31).filter (· != 29)
     (gp.map fun i => (s!"x{i}", none)) ++ (gp.map fun i => (s!"w{i}", none)) ++
     (["v", "q", "d", "s", "h", "b"].flatMap fun p => (List.range 32).map fun i => (s!"{p}{i}", none))
+  unsupportedClobbers :=
+    ["sp", "x29", "w29"] ++ ((List.range 32).map fun i => s!"z{i}") ++ ((List.range 16).map fun i => s!"p{i}")
 
 end AsmTarget
 

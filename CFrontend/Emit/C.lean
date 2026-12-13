@@ -1758,6 +1758,7 @@ partial def constStringsS (acc : Std.HashSet String) : Stmt → Std.HashSet Stri
   | .switch e b => constStringsS (constStringsE acc e) b
   | .case _ _ s | .default s | .label _ s => constStringsS acc s
   | .ret (some e) => constStringsE acc e
+  | .asm _ outs ins => ins.foldl constStringsE (outs.foldl constStringsE acc)
   | _ => acc
 
 partial def constStringsSI (acc : Std.HashSet String) : StaticInit → Std.HashSet String

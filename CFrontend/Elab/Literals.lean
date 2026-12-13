@@ -135,7 +135,7 @@ def asmText (pos : SrcPos) (what : String) (lit : StrLit) : ElabM String := do
     match x with
     | .unit u =>
       if u == 0 || u ≥ 0x80 then
-        fail pos "asm.string" s!"{what} contains a null character or a byte escape above 0x7f"
+        fail pos "unsupported.asm-string" s!"{what} contains a null character or a byte escape above 0x7f"
       cs := cs.push (Char.ofNat u)
     | .codePoint c => cs := cs.push (Char.ofNat c)
   return String.ofList cs.toList

@@ -101,6 +101,7 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | .default s => .default (stmt f s)
   | .label n s => .label n (stmt f s)
   | .ret e => .ret (e.map (expr f))
+  | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s
 end
 

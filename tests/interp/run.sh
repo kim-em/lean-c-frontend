@@ -19,6 +19,8 @@
 #  tests/emitc/progs/*.c, when that directory exists, are run like progs.
 # Programs of the emit-c corpus that have undefined behaviour are listed in
 # KNOWN_UB below with the reason; for them every observation must be that ub.
+# Those the interpreter cannot run are listed in KNOWN_UNSUPPORTED, with what
+# every observation must report.
 # Programs are linked with libatomic, for atomic objects that are not
 # lock-free.
 # The dialect of a program is given on its first line: `lean-cfront: -std=STD`
@@ -37,6 +39,10 @@ fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; upass=0; utotal=0; npass=0; 
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 # None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
 declare -A KNOWN_UB=()
+# Programs of the emit-c corpus that the interpreter cannot run, with what it
+# reports: for them every observation must be that unsupported outcome.
+# Programs with asm statements execute assembly (PLAN.md, Statements).
+declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 # Why `lean-cfront --run` printed no report, from its stderr ($1): the
@@ -70,6 +76,8 @@ for f in "${progs[@]}"; do
   expect=(); [ -e "${f%.c}.expect" ] && expect=("${f%.c}.expect")
   if [ -n "${KNOWN_UB[$name]:-}" ]; then
     detail=$("${CMP[@]}" ub "$TMP/run.out" "${KNOWN_UB[$name]}"); r=$?
+  elif [ -n "${KNOWN_UNSUPPORTED[$name]:-}" ]; then
+    detail=$("${CMP[@]}" unsupported "$TMP/run.out" "${KNOWN_UNSUPPORTED[$name]}"); r=$?
   else
     detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/gcc.out" "$status" "${expect[@]}"); r=$?
   fi
