@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.StaticInit
+import CFrontend.Elab.VLA
 
 /-!
 # Elaboration of expressions, initialisers, declarations and statements
@@ -92,6 +93,109 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
     | _, _, _ => e
   | _, _ => e
 
+/-! ## Variable length array bounds -/
+
+/-- Run `x`, taking the hidden bounds of the variable length array
+declarators it elaborates (`variableBound`), in order. -/
+def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) := do
+  let saved := (← get).pendingBounds
+  modify fun s => { s with pendingBounds := #[] }
+  try
+    let r ← x
+    let bs := (← get).pendingBounds
+    modify fun s => { s with pendingBounds := saved }
+    return (r, bs)
+  catch e =>
+    modify fun s => { s with pendingBounds := saved }
+    throw e
+
+mutual
+/-- A `sizeof` operand of variable length array type that is not evaluated
+(`docs/AST.md`): a named object, or reached from a named pointer by `*` and
+subscripts by zero (`*p`, `(*p)[0]`), whose evaluation would only read the
+pointer. -/
+partial def trivialSizeofOperand (e : AExpr) : Bool :=
+  match e.node with
+  | .var _ => true
+  | .deref p => trivialSizeofPointer p
+  | _ => false
+partial def trivialSizeofPointer (p : AExpr) : Bool :=
+  match p.node with
+  | .conv .lvalue x => (x.node matches .var _)
+  | .conv .arrayDecay x => trivialSizeofOperand x
+  | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && trivialSizeofPointer a
+  | _ => false
+end
+
+/-- Run `x`, elaborating a type name whose bounds need not be evaluated
+(`State.vmTypeName`); in a function, this changes nothing. -/
+def vmTypeName (x : ElabM α) : ElabM α := do
+  let saved := (← get).vmTypeName
+  modify fun s => { s with vmTypeName := true }
+  try
+    let r ← x
+    modify fun s => { s with vmTypeName := saved }
+    return r
+  catch e =>
+    modify fun s => { s with vmTypeName := saved }
+    throw e
+
+/-- The statements that set the hidden bounds `bs` (C11 6.7.6.2p5): each
+bound is a `size_t` object of the innermost block, set from its promoted
+size expression. -/
+def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array Ast.Stmt) := do
+  if bs.isEmpty then return #[]
+  let some _ ← getFn
+    | if (← currentScopeKind) == .file then
+        fail pos "decl.vla-file-scope" "variably modified type at file scope"
+      else fail pos "unsupported.vla" "a variable length array type is not supported here"
+  let st ← sizeTType
+  let al := ((← target).intLayout (← target).sizeT).align
+  bs.mapM fun (b, e, p) => do
+    -- An operand of `typeof` evaluated for its effects.
+    if b.isEmpty then
+      return .expr (mkE (.conv .toVoid (← lvalueConv e)) (.ofType .void) .rvalue p)
+    modifyFn fun c => { c with usedNames := c.usedNames.insert b }
+    addLocal { name := b, type := st, align := al, loc := p }
+    return .vlaBound b (← promote e)
+
+/-- Enter the scope of a variably modified declaration (`FnCtx.vmLive`). -/
+def pushLive (name : String) (vla : Bool) : ElabM Unit :=
+  modifyFn fun c => { c with vmLive := (name, vla) :: c.vmLive }
+
+/-- The statements setting bounds `bs` of a declaration, whose scope then
+begins. -/
+def declBounds (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array Ast.Stmt) := do
+  let out ← boundStmts bs pos
+  for (b, _, _) in bs do
+    if !b.isEmpty then pushLive b false
+  return out
+
+/-- An expression evaluating `x` after the statements `pre` that set the
+bounds of a type name in it: `(({ pre }), x)`. -/
+def afterBounds (pre : Array Ast.Stmt) (x : AExpr) (pos : SrcPos) : AExpr :=
+  if pre.isEmpty then x
+  else mkE (.comma (mkE (.stmtExpr #[] pre none) (.ofType .void) .rvalue pos) x) x.ty .rvalue pos
+
+/-- The variable length arrays allocated since `vmLive` was `saved`
+(innermost first), for the `vlaFree` ending a block. -/
+def vlasSince (saved : List (String × Bool)) : ElabM (Array String) := do
+  let some c ← getFn | return #[]
+  return (((c.vmLive.take (c.vmLive.length - saved.length)).filter (·.2)).toArray.map (·.1))
+
+/-- The variable length arrays a jump from the current point to a point
+where `vmLive` is `target` leaves, innermost first: `none` if the jump
+enters the scope of a variably modified declaration. -/
+def leavesTo (target : List (String × Bool)) : ElabM (Option (Array String)) := do
+  let some c ← getFn | return some #[]
+  let cur := c.vmLive
+  if target.length > cur.length || cur.drop (cur.length - target.length) != target then return none
+  return some (((cur.take (cur.length - target.length)).filter (·.2)).toArray.map (·.1))
+
+/-- A jump that leaves the variable length arrays `frees`. -/
+def jumpFreeing (frees : Array String) (j : Ast.Stmt) : Ast.Stmt :=
+  if frees.isEmpty then j else .vlaExit frees j
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -150,9 +254,8 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     let (p, n) := if a.ty.ty.isPointer then (a, i) else (i, a)
     if !p.ty.ty.isPointer || !n.ty.ty.isInteger then
       fail l.pos "expr.subscript" "subscripted value is neither array nor pointer"
-    let sz ← pointeeSize p.ty.ty l.pos
     let .pointer pt := p.ty.ty | unreachable!
-    let sum := mkE (.ptrAdd p (← promote n) sz false) p.ty.unqual .rvalue l.pos
+    let sum ← ptrAddE p n false l.pos
     return mkE (.deref sum) pt .lvalue l.pos
   | .call l fn args => call l.pos fn args
   | .member l obj field =>
@@ -184,14 +287,29 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   | .sizeofExpr l x =>
     let x ← elabRaw x
     if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
+    -- The operand of variable length array type is evaluated (6.5.3.4p2):
+    -- its value is not needed, but its evaluation may have side effects or
+    -- be undefined (`sizeof a[3]`). Evaluating a named array does nothing;
+    -- nor, but for reading the pointer, does `*p`, which is not evaluated,
+    -- for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
+    -- --emit=c prints, `sizeof (*p)[0]`).
+    if let some sz ← vmSizeOf? x.ty l.pos then
+      if trivialSizeofOperand x then return sz
+      let v := mkE (.conv .toVoid (← lvalueConv x)) (.ofType .void) .rvalue l.pos
+      return mkE (.comma v sz) sz.ty .rvalue l.pos
     let n ← sizeOfType x.ty l.pos "sizeof"
     return intConstE n (← target).sizeT l.pos
   | .sizeofType l tn =>
-    let t ← elabTypeName (hooks ()) tn
+    let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
+    -- The size expressions of a variable length array type name are
+    -- evaluated (6.5.3.4p2); of another type, whether they are is
+    -- unspecified (6.7.6.2p5), and they are not.
+    if let some sz ← vmSizeOf? t l.pos then
+      return afterBounds (← boundStmts bs l.pos) sz l.pos
     let n ← sizeOfType t l.pos "sizeof"
     return intConstE n (← target).sizeT l.pos
   | .alignofType l _ tn =>
-    let t ← elabTypeName (hooks ()) tn
+    let (t, _) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     return intConstE (← alignOfType t l.pos) (← target).sizeT l.pos
   | .alignofExpr l x =>
     let x ← elabRaw x
@@ -223,15 +341,20 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     return mkE (.comma a b) b.ty .rvalue l.pos
   | .vaArg l ap tn =>
     let ap ← vaListPtr ap false
-    let t ← elabTypeName (hooks ()) tn
+    let (t, bs) ← withBounds (elabTypeName (hooks ()) tn)
+    if t.ty.isVLA then
+      fail l.pos "unsupported.vla" "va_arg of a variable length array type is not supported"
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
     if t.ty.isLongDouble then fail l.pos "unsupported.long-double" "long double values are not supported"
-    return mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos
+    -- The bounds of a pointer to a variable length array are evaluated
+    -- with the `va_arg`, as with a cast.
+    let pre ← if t.ty.isVM then boundStmts bs l.pos else pure #[]
+    return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
-    let a ← elabTypeName (hooks ()) a
-    let b ← elabTypeName (hooks ()) b
+    let (a, _) ← withBounds (elabTypeName (hooks ()) a)
+    let (b, _) ← withBounds (elabTypeName (hooks ()) b)
     let r := compatibleType (← get) a.ty b.ty
     return intConstE (if r then 1 else 0) .int l.pos
   | .extension _ x => elabRaw x
@@ -265,7 +388,12 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
   | some (.local name ty) => return mkE (.var (.local name)) ty .lvalue pos
   | some (.global idx) =>
     let (r, ty) ← globalRef idx
-    return mkE (.var r) ty .lvalue pos
+    let g := mkE (.var r) ty .lvalue pos
+    -- A block-scope static object of variably modified type, as declared.
+    if let some vt := (← getFn).bind (·.staticViews[idx]?) then
+      let a := mkE (.addrOf g) (.ofType (.pointer ty)) .rvalue pos
+      return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt)))) vt .lvalue pos
+    return g
   | some (.function idx) => functionDesignator idx pos
   | some (.typedef _) => fail pos "expr.typedef" s!"unexpected type name '{n}'"
   | none =>
@@ -309,8 +437,10 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       if dflt.isSome then error l.pos "expr.generic-default" "duplicate default association"
       dflt := some i
     | some tn =>
-      let t ← elabTypeName (hooks ()) tn
-      if t.ty.isFunction || (!(← isComplete t.ty)) then
+      let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
+      if t.ty.isVM then
+        error l.pos "expr.generic-type" "association type must not be variably modified"
+      else if t.ty.isFunction || (!(← isComplete t.ty)) then
         error l.pos "expr.generic-type" "association type must be a complete object type"
       let s ← get
       if seen.any (fun u => compatibleQual s u t) then
@@ -426,7 +556,8 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
   checkModifiable lhs (if inc then "increment operand" else "decrement operand")
   if lhs.ty.ty.isAtomic then return ← atomicIncDec pos pre inc lhs
   match lhs.ty.ty with
-  | .pointer _ =>
+  | .pointer q =>
+    if q.ty.isVLA then return ← vmPtrUpdate pos lhs (intConstE 1 .int pos) (!inc) (!pre)
     let sz ← pointeeSize lhs.ty.ty pos
     return mkE (.ptrIncDec pre inc lhs sz) lhs.ty.unqual .rvalue pos
   | t =>
@@ -440,6 +571,24 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
     let ct ← commonType t (.int .int) pos
     let k ← arithKind ct pos
     return mkE (.incDec pre inc lhs k (.ofType ct)) lhs.ty.unqual .rvalue pos
+
+/-- `p += n`, `p -= n`, `++` and `--` on a pointer to a variable length
+array, which the AST has no node for: `p = p ± n`, and for the postfix
+forms the old value, `(p = p ± 1) ∓ 1` (the pointer is read once and
+written once). An lvalue other than a named object is evaluated once, into
+a temporary: `((void)(T **){&lv}, *t = *t ± n)`. -/
+partial def vmPtrUpdate (pos : SrcPos) (lhs n : AExpr) (sub post : Bool) : ElabM AExpr := do
+  let (pre, lv) ← if lhs.node matches .var _ then pure (none, lhs) else do
+    let addr := mkE (.addrOf lhs) (.ofType (.pointer lhs.ty)) .rvalue pos
+    let (lit, ref) ← valueTemp addr pos
+    pure (some (mkE (.conv .toVoid (readLvalue lit)) (.ofType .void) .rvalue pos),
+      mkE (.deref (readLvalue ref)) lhs.ty .lvalue pos)
+  let new ← ptrAddE (readLvalue lv) n sub pos
+  let asg := mkE (.assign lv new) lhs.ty.unqual .rvalue pos
+  let r ← if post then ptrAddE asg (intConstE 1 .int pos) (!sub) pos else pure asg
+  match pre with
+  | some p => return mkE (.comma p r) r.ty .rvalue pos
+  | none => return r
 
 /-- `++` and `--` on an atomic object: an atomic read-modify-write, as
 `x += 1` (6.5.2.4p2, 6.5.3.1p2), whose value is the old value for the
@@ -516,8 +665,11 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
     return mkE (.logNot e) (intType .int) .rvalue pos
 
 partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr := do
-  let t ← elabTypeName (hooks ()) tn
-  castTo pos t (← elabRValue x)
+  let (t, bs) ← withBounds (elabTypeName (hooks ()) tn)
+  -- The bounds of a variably modified type name are evaluated with the
+  -- cast (6.7.6.2p5), before its operand (the order is unspecified).
+  let pre ← if t.ty.isVM then boundStmts bs pos else pure #[]
+  return afterBounds pre (← castTo pos t (← elabRValue x)) pos
 
 /-- Convert an rvalue as a cast to `t` does (C11 6.5.4). -/
 partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
@@ -648,6 +800,8 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
       else return mkE (.compoundAssign op k lhs r ct toC fromC) lhs.ty.unqual .rvalue pos
     if (o == .add || o == .sub) && lt.isPointer then
       if !rhs.ty.ty.isInteger then fail pos "expr.type" "invalid operands to compound assignment"
+      if let .pointer q := lt then
+        if q.ty.isVLA && !atomic then return ← vmPtrUpdate pos lhs rhs (o == .sub) false
       let sz ← pointeeSize lt pos
       if atomic then return ← atomicRMWOn pos lhs (.ptrAdd sz (o == .sub)) (← promote rhs) false
       return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
@@ -684,7 +838,7 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     mkCompound o k r (.ofType ct) .usualArith .assign
 
 partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : ElabM AExpr := do
-  let t ← elabTypeName (hooks ()) tn
+  let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
   let mut cur := t
   let mut off : Nat := 0
   for d in path do
@@ -1387,7 +1541,15 @@ block inside a function, a static object at file scope. -/
 partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array InitItem) :
     ElabM AExpr := do
   let pos := l.pos
-  let t0 ← elabTypeName (hooks ()) tn
+  let (t0, bs) ← withBounds (elabTypeName (hooks ()) tn)
+  -- C11 6.5.2.5p1.
+  if t0.ty.isVLA then
+    fail pos "expr.compound-literal-vla" "compound literal has variable size"
+  -- The bounds of a variably modified type (a pointer to a variable
+  -- length array) are evaluated with the literal, as with a cast.
+  if !bs.isEmpty && !t0.ty.isVM then
+    fail pos "unsupported.vla" "a compound literal whose type name has variable length arrays is not supported"
+  let pre ← if t0.ty.isVM then boundStmts bs pos else pure #[]
   let init : Initializer := .list l items
   let t ← completeFromInit (hooks ()) t0 (some init) pos
   if t.ty.isFunction || t.ty.isVoid then
@@ -1400,7 +1562,13 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     addLocal { name, type := t, align := lay.align, loc := pos }
     let tree ← elabInitializer t init
-    return mkE (.compoundLit name (← autoSteps pos t tree)) t .lvalue pos
+    let lit := mkE (.compoundLit name (← autoSteps pos t tree)) t .lvalue pos
+    if pre.isEmpty then return lit
+    -- An lvalue: the bounds are set by a statement expression before it,
+    -- `*(({ pre }), &lit)`.
+    let pt : QualType := .ofType (.pointer t)
+    let addr := mkE (.addrOf lit) pt .rvalue pos
+    return mkE (.deref (afterBounds pre addr pos)) t .lvalue pos
   | none =>
     let gi ← elabStaticInit t init
     let sym ← freshName "__compound_literal"
@@ -1429,6 +1597,7 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
 partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr := do
   withScope .block do
     pushBlock
+    let live := ((← getFn).map (·.vmLive)).getD []
     let (init, last) := if items.isEmpty then (items, none) else (items.pop, items.back?)
     let mut stmts ← blockItems init
     let mut value : Option AExpr := none
@@ -1449,8 +1618,35 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
       else value := some (← lvalueConv raw)
     | some it => stmts := stmts ++ (← blockItems #[it])
     | none => pure ()
-    let locals ← popBlock
+    -- The variable length arrays of the body are freed at its end, after
+    -- the value is computed: into a temporary of the statement
+    -- expression, when there is one.
+    let vlas ← vlasSince live
+    modifyFn fun c => { c with vmLive := live }
+    if !vlas.isEmpty then
+      if let some v := value then
+        let v ← if cat == .lvalue then lvalueConv v else pure v
+        cat := .rvalue
+        -- The value of an object other than the arrays is the same after
+        -- they are freed.
+        let plain := match v.node with
+          | .conv .lvalue (.mk (.var (.local x)) xt _ _) => !vlas.contains x && !xt.quals.volatile
+          | _ => false
+        if plain then
+          value := some v
+          stmts := stmts.push (.vlaFree vlas)
+          let locals ← popBlockKeeping (vmBounds v.ty.ty)
+          return mkE (.stmtExpr locals stmts value) v.ty.unqual cat pos
+        let tmpName ← freshName "__stmt_expr_value"
+        modifyFn fun c => { c with usedNames := c.usedNames.insert tmpName }
+        let al := (typeAlign? (← get) v.ty.ty).getD 1
+        addLocal { name := tmpName, type := v.ty.unqual, align := al, loc := pos }
+        let tmp := mkE (.var (.local tmpName)) v.ty.unqual .lvalue pos
+        stmts := stmts.push (.init tmpName #[.store #[] v])
+        value := some (readLvalue tmp)
+      stmts := stmts.push (.vlaFree vlas)
     let ty := (value.map fun v => if cat == .lvalue then v.ty else v.ty.unqual).getD (.ofType .void)
+    let locals ← popBlockKeeping (vmBounds ty.ty)
     return mkE (.stmtExpr locals stmts value) ty cat pos
 
 -- Initialisers
@@ -1718,14 +1914,16 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) :=
     -- An attribute declaration with only empty specifiers (`[[]];` or
     -- `__attribute__(());`) declares nothing and needs no diagnostic.
     if specs.isEmpty && inits.isEmpty then return #[]
-    let s ← elabSpecs H specs l.pos inits.isEmpty .decl
+    -- The bounds of variable length array types in the specifiers
+    -- (`typeof(int[n])`) are evaluated once, before the declarators'.
+    let (s, sb) ← withBounds (elabSpecs H specs l.pos inits.isEmpty .decl)
     if inits.isEmpty then
       if !declaresTag specs then
         warn l.pos "decl.does-not-declare" "declaration does not declare anything"
       return #[]
     if s.autoType && inits.size > 1 then
       fail l.pos "decl.auto-type" "'__auto_type' may only be used with a single declarator"
-    let mut out := #[]
+    let mut out ← declBounds sb l.pos
     for idecl in inits do
       out := out ++ (← recovering (declOne s idecl (inits.size > 1)) (pure #[]))
     return out
@@ -1739,7 +1937,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- those after it do (GCC manual, "Attribute Syntax"). Each is processed
   -- in source order, as what it declares is visible to what follows.
   let la ← processAttrs H .decl lead
-  let d ← declarator H s.type decl .decl
+  let (d, db) ← withBounds (declarator H s.type decl .decl)
   let (d, pre) ← if s.autoType then autoTypeOf s decl d init l.pos else pure (d, none)
   let a ← processAttrs H .decl attrs0 ((s.attrs.merge la).merge d.attrs)
   let d := { d with type := ← applyMode d.type a }
@@ -1782,11 +1980,22 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     | some (.typedef old) =>
       if !old.same d.type then
         fail pos "decl.typedef-redefinition" s!"conflicting types for typedef '{name}'"
+      -- C11 6.7p3: only a typedef name of a type that is not variably
+      -- modified may be redefined.
+      if old.ty.isVM then
+        fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
-    return #[]
+    -- A variably modified typedef's bounds are evaluated here, once
+    -- (6.7.8p3).
+    return ← declBounds db pos
+  -- C11 6.7.6.2p2: an identifier of variably modified type has no
+  -- linkage.
+  let vmLinkage : ElabM Unit :=
+    fail pos "decl.vm-linkage" s!"'{name}' has a variably modified type and linkage"
   match d.type.ty with
   | .function ft =>
+    if d.type.ty.isVM then vmLinkage
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     let _ ← declareFunction name pos ft s a (asmName asmLabel) false
@@ -1798,6 +2007,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     return ← constexprObject s d.type a name pos (asmName asmLabel) init pre
   let file ← atFileScope
   if file || s.storage == some .extern then
+    if d.type.ty.isVM then vmLinkage
     let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
     if let some i := init then
       if file then
@@ -1813,6 +2023,39 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let a ← tlsModelCheck s a pos
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.redeclared" s!"redefinition of '{name}'"
+  if d.type.ty.isVM && s.storage == some .static then
+    if d.type.ty.isVLA then
+      fail pos "decl.vla-static" s!"storage size of '{name}' isn't constant"
+    -- A static pointer to a variable length array (6.7.6.2p2 allows it in
+    -- a block): its bounds are set each time the declaration is reached;
+    -- the lifted global has a type without them (`staticVMType?`). The
+    -- scope of the identifier is that of the bounds the declaration sets,
+    -- for the jump rules: one that sets none is not supported.
+    let all := (vmBounds d.type.ty).all fun b => db.any (·.1 == b)
+    match staticVMType? d.type.ty with
+    | some gt =>
+      if !all then
+        fail pos "unsupported.vla-static" s!"the static object '{name}' of variably modified type without bounds of its own is not supported"
+      return ← staticVMObject s a name pos d.type gt db init pre
+    | none =>
+      fail pos "unsupported.vla-static" s!"the static object '{name}' of this variably modified type is not supported"
+  if d.type.ty.isVLA then
+    -- A variable length array object (6.7.6.2p4), allocated when the
+    -- declaration is reached (6.2.4p7). It has no initialiser (6.7.9p3).
+    if init.isSome then
+      fail pos "init.vla" s!"variable-sized object '{name}' may not be initialized"
+    let t := d.type
+    let bstmts ← declBounds db pos
+    let some size ← vmSizeOf? t pos | fail pos "internal.vla" "no size for a variable length array"
+    let align ← objectAlign t s a pos
+    let un ← uniqueLocal name
+    modifyFn fun c => { c with locals := c.locals.push { name := un, source := name, type := t, align, loc := pos } }
+    if s.storage == some .register then
+      modifyFn fun c => { c with registers := c.registers.insert un }
+    bindOrdinary name (.local un t)
+    pushLive un true
+    return bstmts.push (.vlaAlloc un size align)
+  let bstmts ← declBounds db pos
   let t ← completeFromInit H d.type init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   let some lay ← layoutOf? t.ty
@@ -1842,11 +2085,41 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   bindOrdinary name (.local un t)
+  -- The scope of a variably modified object begins here, for the jump
+  -- rules (6.8.6.1p1), whether or not its declarator set bounds.
+  let bstmts ← if t.ty.isVM then do pushLive un false; pure (bstmts.push (.vmDecl un))
+    else pure bstmts
   match init with
-  | none => return #[]
+  | none => return bstmts
   | some i =>
     let tree ← elabInitializer t i pre
-    return #[.init un (← autoSteps pos t tree)]
+    return bstmts.push (.init un (← autoSteps pos t tree))
+
+/-- A block-scope static object of variably modified type `t`: a global of
+type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
+whose bounds `db` are set when the declaration is reached. -/
+partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : SrcPos) (t : QualType)
+    (gt : CType) (db : Array (String × AExpr × SrcPos)) (init : Option Initializer)
+    (pre : Option AExpr) : ElabM (Array Ast.Stmt) := do
+  let bstmts ← declBounds db pos
+  let gq : QualType := .mk gt t.quals none
+  let some lay ← layoutOf? gt | fail pos "internal.vla" "no layout for a static pointer"
+  let align ← objectAlign gq s a pos
+  let sym ← freshName name
+  let idx := (← get).globals.size
+  let g : Ast.GlobalVar :=
+    { name, symbol := sym, type := gq, linkage := .none, status := .definition,
+      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
+  modify fun st => { st with globals := st.globals.push g }
+  addSymbol sym (.global idx)
+  bindOrdinary name (.global idx)
+  modifyFn fun c => { c with staticViews := c.staticViews.insert idx t }
+  let gi ← match init with
+    | some i => elabStaticInit gq i pre
+    | none => pure { typed := .zero, flat := pushZeros #[] lay.size }
+  let ro := isReadOnlyObject (← get) gq
+  modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
+  return bstmts
 
 /-- The type of an object declared with GCC's `__auto_type`: that of its
 initialiser after lvalue conversion and decay, which drops qualifiers and
@@ -1938,6 +2211,18 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
 
 partial def pushBlock : ElabM Unit := modifyFn fun c => { c with blocks := c.blocks.push #[] }
 
+/-- `popBlock`, keeping the locals `keep` in the enclosing block: the
+bounds of a statement expression's variably modified result type, which
+are read after it. -/
+partial def popBlockKeeping (keep : List String) : ElabM (Array String) := do
+  let names ← popBlock
+  if keep.isEmpty then return names
+  let (kept, rest) := names.partition keep.contains
+  modifyFn fun c =>
+    let bs := if c.blocks.isEmpty then c.blocks else c.blocks.modify (c.blocks.size - 1) (· ++ kept)
+    { c with blocks := bs }
+  return rest
+
 partial def popBlock : ElabM (Array String) := do
   -- Take the names before popping, so that the context is not shared while
   -- it is modified (sharing would copy it).
@@ -1972,11 +2257,15 @@ partial def elabStmt (st : Syntax.Stmt) : ElabM Ast.Stmt :=
   recovering (stmt st) (pure .null)
 
 partial def loopBody (body : Syntax.Stmt) : ElabM Ast.Stmt := do
-  modifyFn fun c => { c with loopDepth := c.loopDepth + 1, breakDepth := c.breakDepth + 1 }
+  modifyFn fun c => { c with loopDepth := c.loopDepth + 1, breakDepth := c.breakDepth + 1,
+                             breakLives := c.vmLive :: c.breakLives,
+                             continueLives := c.vmLive :: c.continueLives }
+  let restore := modifyFn fun c => { c with loopDepth := c.loopDepth - 1, breakDepth := c.breakDepth - 1,
+                                            breakLives := c.breakLives.tail, continueLives := c.continueLives.tail }
   let r ← tryCatch (asBlock (elabStmt body)) fun e => do
-    modifyFn fun c => { c with loopDepth := c.loopDepth - 1, breakDepth := c.breakDepth - 1 }
+    restore
     throw e
-  modifyFn fun c => { c with loopDepth := c.loopDepth - 1, breakDepth := c.breakDepth - 1 }
+  restore
   return r
 
 partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
@@ -1985,7 +2274,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .labeled l name _ s =>
     if c.labels.contains name then
       error l.pos "stmt.duplicate-label" s!"duplicate label '{name}'"
-    modifyFn fun c => { c with labels := c.labels.insert name l.pos, labelStmtExprs := c.labelStmtExprs.insert name c.stmtExprs }
+    modifyFn fun c => { c with labels := c.labels.insert name l.pos, labelStmtExprs := c.labelStmtExprs.insert name c.stmtExprs,
+                               labelLives := c.labelLives.insert name c.vmLive }
     return .label name (← elabStmt s)
   | .case l e s =>
     let v ← constInt (hooks ()) e "case label"
@@ -2018,11 +2308,27 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .compound _ items =>
     withScope .block do
       pushBlock
+      let live := c.vmLive
       let body ← tryCatch (blockItems items) fun e => do let _ ← popBlock; throw e
       let locals ← popBlock
-      return .block locals body
+      -- The end of the block ends the lifetimes of the variable length
+      -- arrays it allocated (6.2.4p7).
+      let vlas ← vlasSince live
+      modifyFn fun c => { c with vmLive := live }
+      return .block locals (if vlas.isEmpty then body else body.push (.vlaFree vlas))
   | .expr _ _ none => return .null
-  | .expr _ _ (some e) => return .expr (← elabRValue e)
+  | .expr _ _ (some e) =>
+    -- Setting a `__vla_bound` object (in the reserved name space) of the
+    -- --emit=c output sets a bound.
+    if let .assign _ none (.ident _ nm) rhs := e then
+      if nm.startsWith "__vla_bound" then
+        if let some (.local u ut) ← lookupOrdinary nm then
+          if ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
+            let r ← elabRValue rhs
+            if r.ty.ty.isInteger then
+              pushLive u false
+              return .vlaBound u (← promote r)
+    return .expr (← elabRValue e)
   | .if _ cnd t e =>
     asBlock do
       let cnd ← condition cnd
@@ -2037,8 +2343,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       if !v.ty.ty.isInteger then fail l.pos "stmt.switch-type" "switch quantity not an integer"
       let v ← promote v
       let some k := intKindOf? (← get) v.ty.ty | fail l.pos "stmt.switch-type" "switch quantity not an integer"
-      modifyFn fun c => { c with switches := c.switches.push { kind := k, stmtExprs := c.stmtExprs }, breakDepth := c.breakDepth + 1 }
-      let restore := modifyFn fun c => { c with switches := c.switches.pop, breakDepth := c.breakDepth - 1 }
+      modifyFn fun c => { c with switches := c.switches.push { kind := k, stmtExprs := c.stmtExprs, live := c.vmLive },
+                                 breakDepth := c.breakDepth + 1, breakLives := c.vmLive :: c.breakLives }
+      let restore := modifyFn fun c => { c with switches := c.switches.pop, breakDepth := c.breakDepth - 1,
+                                                breakLives := c.breakLives.tail }
       let b ← tryCatch (asBlock (elabStmt body)) fun ex => do restore; throw ex
       restore
       return .switch v b
@@ -2053,6 +2361,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .for l init cnd step body =>
     withScope .block do
       pushBlock
+      let live := c.vmLive
       let r ← tryCatch (do
           let initStmts ← match init with
             | .none => pure #[]
@@ -2069,28 +2378,35 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
         fun e => do let _ ← popBlock; throw e
       let locals ← popBlock
       let (initStmts, loop) := r
+      let vlas ← vlasSince live
+      modifyFn fun c => { c with vmLive := live }
       if initStmts.isEmpty && locals.isEmpty then return loop
-      return .block locals (initStmts.push loop)
+      let body := initStmts.push loop
+      return .block locals (if vlas.isEmpty then body else body.push (.vlaFree vlas))
   | .goto l name =>
-    modifyFn fun c => { c with gotos := c.gotos.push (name, l.pos), gotoStmtExprs := c.gotoStmtExprs.push c.stmtExprs }
+    modifyFn fun c => { c with gotos := c.gotos.push (name, l.pos), gotoStmtExprs := c.gotoStmtExprs.push c.stmtExprs,
+                               gotoLives := c.gotoLives.push c.vmLive }
     return .goto name
   | .continue l =>
     if c.loopDepth == 0 then fail l.pos "stmt.continue-outside" "continue statement not within a loop"
-    return .continue
+    let frees := (← leavesTo (c.continueLives.headD [])).getD #[]
+    return jumpFreeing frees .continue
   | .break l =>
     if c.breakDepth == 0 then fail l.pos "stmt.break-outside" "break statement not within loop or switch"
-    return .break
+    let frees := (← leavesTo (c.breakLives.headD [])).getD #[]
+    return jumpFreeing frees .break
   | .return l e =>
+    let frees := (← leavesTo []).getD #[]
     match e with
     | none =>
       if !c.ret.ty.isVoid then
         error l.pos "stmt.return-no-value" "'return' with no value, in function returning non-void"
-      return .ret none
+      return jumpFreeing frees (.ret none)
     | some e =>
       let v ← elabRValue e
       if c.ret.ty.isVoid then
         fail l.pos "stmt.return-value" "'return' with a value, in function returning void"
-      return .ret (some (← convertAssign v c.ret.unqual "return"))
+      return jumpFreeing frees (.ret (some (← convertAssign v c.ret.unqual "return")))
   | .asm a => asmStatement a
   | .pragma l text =>
     pragma l text
@@ -2314,6 +2630,8 @@ partial def caseLabelAt (pos : SrcPos) : ElabM Unit := do
   if let some sw := c.switches.back? then
     if sw.stmtExprs != c.stmtExprs then
       error pos "stmt.jump-into-stmt-expr" "switch jumps into a statement expression"
+    else if sw.live != c.vmLive then
+      error pos "stmt.jump-into-vm-scope" "switch jumps into the scope of an identifier with variably modified type"
   modifyFn fun c => { c with caseLabels := c.caseLabels.push pos }
 
 partial def wrapCase (v : Int) : ElabM Int := do
@@ -2330,15 +2648,18 @@ an earlier one (`int b[sizeof a]`); they bind nothing outside. A parameter
 declared twice, with a storage class other than `register`, or with an
 initialiser is an error. -/
 partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos)) :
-    ElabM (Std.HashMap String (QualType × Bool)) := do
+    ElabM (Std.HashMap String (QualType × Bool) × Array (String × AExpr × SrcPos)) := do
   let H := hooks ()
   withScope .block do
     let mut out : Std.HashMap String (QualType × Bool) := {}
+    -- The bounds of the variably modified parameters, in declaration order.
+    let mut bounds : Array (String × AExpr × SrcPos) := #[]
     for d in decls do
       match d with
       | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
       | .mk l specs inits =>
-        let s ← elabSpecs H specs l.pos inits.isEmpty .decl
+        let (s, sb) ← withBounds (elabSpecs H specs l.pos inits.isEmpty .decl)
+        bounds := bounds ++ sb
         if s.autoType then fail l.pos "decl.auto-type" "'__auto_type' in a parameter declaration"
         if (s.storage.isSome && s.storage != some .register) || s.threadLocal then
           error l.pos "decl.param-storage" "storage class specified for a parameter"
@@ -2347,7 +2668,8 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
         for idecl in inits do
           let .mk il _ decl _ _ init := idecl
-          let dd ← declarator H s.type decl .decl
+          let (dd, db) ← withBounds (declarator H s.type decl .decl)
+          bounds := bounds ++ db
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
           if !names.any (·.1 == n) then
@@ -2357,7 +2679,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           else
             bindOrdinary n (.local n (adjustParam dd.type {}))
             out := out.insert n (dd.type, s.storage == some .register)
-    return out
+    return (out, bounds)
 
 /-- A function definition (C11 6.9.1). -/
 partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
@@ -2379,6 +2701,8 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     error pos "unsupported.long-double" "functions returning long double are not supported"
   if let some ps := d.params then
     for p in ps do
+      if hasUnspecifiedBound p.declared.ty then
+        error p.pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
       if p.name.isNone then
         if !(← isC23) then error p.pos "decl.param-name" "parameter name omitted"
       if !(← isComplete p.adjusted.ty) then
@@ -2404,12 +2728,15 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let t ← target
   let mut ps : Array Ast.Param := #[]
   let mut knr := false
+  -- The bounds of the parameters' declarations, evaluated on entry.
+  let mut pbounds : Array (Array (String × AExpr × SrcPos) × List String) := #[]
   let layoutAlign (q : QualType) : ElabM Nat := do
     return ((← layoutOf? q.ty).map (·.align)).getD 1
   match d.krNames with
   | some names =>
     knr := true
-    let declared ← krParamTypes f.krDecls names
+    let (declared, kb) ← krParamTypes f.krDecls names
+    pbounds := #[(kb, (declared.toList.map fun (_, (t, _)) => vmBounds (adjustParam t {}).ty).flatten)]
     for (n, p) in names do
       let (ty, reg) ← match declared[n]? with
         | some d => pure d
@@ -2417,6 +2744,10 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       let ty := adjustParam ty {}
+      -- A variably modified parameter is printed by --emit=c as an
+      -- incoming pointer to an incomplete array (`staticVMType?`).
+      if ty.ty.isVM && (staticVMType? ty.ty).isNone then
+        fail p "unsupported.vla-knr" s!"the variably modified type of the old-style parameter '{n}' is not supported"
       -- The default argument promotions; an enumerated type promotes as
       -- its compatible integer type.
       let incoming : QualType := match ty.ty, intKindOf? (← get) ty.ty with
@@ -2457,7 +2788,19 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       modify fun st => { st with krDefs := st.krDefs.insert idx #[] }
   modifyFn fun c => { c with lastParam := ps.back?.map (·.var.name) }
   let .compound _ items := f.body | fail f.loc.pos "internal.body" "function body is not a compound statement"
-  let mut stmts ← blockItems items
+  -- On entry, the size expressions of the variably modified parameters
+  -- are evaluated (6.9.1p10). Those of an outermost array derivation,
+  -- which the parameter's adjustment drops, are evaluated only for their
+  -- side effects.
+  let mut entry : Array Ast.Stmt := #[]
+  if !knr then
+    pbounds := (d.params.getD #[]).map fun p => (p.bounds, vmBounds p.adjusted.ty)
+  for (bs, used) in pbounds do
+    for (b, e, bp) in bs do
+      if used.contains b || b.isEmpty then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
+      else if hasSideEffects e then
+        entry := entry.push (.expr (mkE (.conv .toVoid e) (.ofType .void) .rvalue bp))
+  let mut stmts := entry ++ (← blockItems items)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
   for h : k in [0:c.gotos.size] do
     let (n, p) := c.gotos[k]
@@ -2467,10 +2810,24 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       let g := c.gotoStmtExprs[k]?.getD []
       if !(l.length ≤ g.length && g.drop (g.length - l.length) == l) then
         error p "stmt.jump-into-stmt-expr" s!"jump into a statement expression (to label '{n}')"
+      else
+        -- No jump into the scope of a variably modified declaration
+        -- (6.8.6.1p1); one out of variable length arrays frees them.
+        let L := c.labelLives.getD n []
+        let G := c.gotoLives[k]?.getD []
+        if !(L.length ≤ G.length && G.drop (G.length - L.length) == L) then
+          error p "stmt.jump-into-vm-scope"
+            s!"jump into the scope of an identifier with variably modified type (to label '{n}')"
+        else if (G.take (G.length - L.length)).any (·.2) then
+          modifyFn fun c => { c with gotoFrees := true }
   -- Reaching the end of `main` returns 0 (C11 5.1.2.2.3).
+  let vlas ← vlasSince []
   if name == "main" && ft.ret.ty == .int .int then
-    stmts := stmts.push (.ret (some (intConstE 0 .int f.loc.pos)))
+    stmts := stmts.push (jumpFreeing vlas (.ret (some (intConstE 0 .int f.loc.pos))))
+  if !vlas.isEmpty then stmts := stmts.push (.vlaFree vlas)
+  let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
   let body : Ast.Stmt := .block (c.blocks[0]?.getD #[]) stmts
+  let body := if c.gotoFrees then VLA.placeGotoFrees body else body
   warnJumpsPastInit f.loc.pos body
   return { params := ps, locals := c.locals, knr, body }
 

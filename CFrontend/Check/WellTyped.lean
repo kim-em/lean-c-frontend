@@ -260,7 +260,8 @@ def alignOfTy : CType → Option Nat
   | .complex k => some (t.complexLayout k).align
   | .pointer _ | .nullptr => some t.pointer.align
   | .array (.mk e _ _) (.fixed _) => alignOfTy e
-  | .array _ .incomplete => none
+  | .array _ .incomplete | .array _ .unspecified => none
+  | .array (.mk e _ _) (.variable _) => alignOfTy e
   | .composite id =>
     match p.composites[id]? with
     | some c => if c.complete then some c.align else none
@@ -293,7 +294,7 @@ def sizeOfTy : CType → Option Nat
   | .complex k => some (t.complexLayout k).size
   | .pointer _ | .nullptr => some t.pointer.size
   | .array (.mk e _ _) (.fixed n) => (sizeOfTy e).map (n * ·)
-  | .array _ .incomplete => none
+  | .array _ _ => none
   | .composite id =>
     match p.composites[id]? with
     | some c => if c.complete then some c.size else none
@@ -306,6 +307,39 @@ def sizeOfTy : CType → Option Nat
 
 /-- A complete object type (6.2.5p1). -/
 def isCompleteObj (ty : CType) : Bool := (sizeOfTy t p ty).isSome
+
+/-- A length that is not an integer constant expression: a hidden bound,
+or `[*]` (6.7.6.2p4). -/
+def _root_.CFrontend.Ast.ArrayLen.nonConst : ArrayLen → Bool
+  | .variable _ | .unspecified => true
+  | _ => false
+
+/-- Variable length array types (6.7.6.2p4): arrays with a non-constant
+length, or of a variable length array element type. -/
+def isVLATy : CType → Bool
+  | .array (.mk e _ _) n => n.nonConst || isVLATy e
+  | _ => false
+
+/-- The size of a variable length array type as the canonical expression
+that computes it (`docs/AST.md`, *Variably modified types*): a `size_t`
+product `len * elemSize`, where `len` reads the hidden bound (or is the
+constant length) and `elemSize` is the element's size, computed the same
+way for a variable length array element and constant otherwise. Source
+positions are not compared. -/
+def vlaSizeB : CType → Expr → Bool
+  | .array (.mk el _ _) n, .mk (.arith .mul (.unsigned w) len esz) T .rvalue _ =>
+    w == t.intWidth t.sizeT && T.ty == .int t.sizeT &&
+    (match n, len with
+     | .variable b, .mk (.conv .lvalue (.mk (.var (.local b')) T' .lvalue _)) T'' .rvalue _ =>
+       b == b' && T'.ty == .int t.sizeT && T''.ty == .int t.sizeT
+     | .fixed k, .mk (.intConst k') T' .rvalue _ => k == k' && T'.ty == .int t.sizeT
+     | _, _ => false) &&
+    (if isVLATy el then vlaSizeB el esz
+     else
+       match esz, sizeOfTy t p el with
+       | .mk (.intConst k) T' .rvalue _, some sz => k == sz && T'.ty == .int t.sizeT
+       | _, _ => false)
+  | _, _ => false
 
 mutual
 /-- Every composite and enum reference in a type is in range of its table,
@@ -422,15 +456,25 @@ inductive ConstWithin (p : Program) : QualType → Prop
       ConstWithin p m.type → ConstWithin p q
   | atomic : q.ty = .atomic b sz al → ConstWithin p (.mk b {} none) → ConstWithin p q
 
-/-- Variably modified types (6.7.6p3). The AST has no variable length array
-types yet (`ArrayLen` is fixed or incomplete until milestone 10), so this
-predicate has no base case and holds of no type; milestone 10 adds the
-variable length array constructor. The jump rules below are stated in terms
-of it, so they are vacuously satisfied now and extend unchanged. -/
-inductive VariablyModified : CType → Prop
-  | pointer : VariablyModified q.ty → VariablyModified (.pointer q)
-  | array : VariablyModified e.ty → VariablyModified (.array e n)
-  | function : VariablyModified f.ret.ty → VariablyModified (.function f)
+/-- Variably modified types (6.7.6p3): a variable length array type, or
+derived from one through arrays, pointers, function return types and
+atomic types. -/
+def isVMTy : CType → Bool
+  | .array (.mk e _ _) n => n.nonConst || isVMTy e
+  | .pointer (.mk e _ _) => isVMTy e
+  | .function (.mk (.mk r _ _) _ _ _) => isVMTy r
+  | .atomic b _ _ => isVMTy b
+  | _ => false
+
+/-- The hidden bounds a type reads: those of its variable length arrays,
+through arrays, pointers, function return types and atomic types. -/
+def typeBounds : CType → List String
+  | .array (.mk e _ _) (.variable b) => b :: typeBounds e
+  | .array (.mk e _ _) _ => typeBounds e
+  | .pointer (.mk e _ _) => typeBounds e
+  | .function (.mk (.mk r _ _) _ _ _) => typeBounds r
+  | .atomic b _ _ => typeBounds b
+  | _ => []
 
 /-- A parameter type that is compatible with its default argument promotion
 (6.7.6.3p15): not `float`, and an integer or enumerated type only if the
@@ -448,7 +492,9 @@ mutual
 /-- Compatible types (6.2.7p1): the same type; an enumerated type and its
 compatible integer type (6.7.2.2p4); pointers to compatible, identically
 qualified types (6.7.6.1p2); arrays of compatible, identically qualified
-element types whose lengths agree when both are known (6.7.6.2p6); function
+element types whose lengths agree when both are integer constants
+(6.7.6.2p6: when one is not, the program is undefined if they differ when
+evaluated); function
 types with compatible, identically qualified return types whose parameters
 agree as 6.7.6.3p15 requires: with both prototyped, the same number of
 parameters, each pair compatible (unqualified), and the same variadicness;
@@ -461,7 +507,8 @@ inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
   | intEnum : intKindOf p (.enum e) = some k → Compatible t p (.int k) (.enum e)
   | pointer : a.quals = b.quals → Compatible t p a.ty b.ty → Compatible t p (.pointer a) (.pointer b)
   | array : a.quals = b.quals → Compatible t p a.ty b.ty →
-      (n = m ∨ n = .incomplete ∨ m = .incomplete) → Compatible t p (.array a n) (.array b m)
+      (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst) →
+      Compatible t p (.array a n) (.array b m)
   | funProto : r.quals = r'.quals → Compatible t p r.ty r'.ty → ParamsCompatible t p ps qs →
       Compatible t p (.function (.mk r ps v true)) (.function (.mk r' qs v true))
   | funOld : r.quals = r'.quals → Compatible t p r.ty r'.ty →
@@ -492,6 +539,24 @@ def PointeesCompatible (t : Target) (p : Program) : CType → CType → Prop
 
 /-! ## Environments -/
 
+/-- The variably modified declarations in scope at a point of a function
+body (`docs/AST.md`, *Variably modified types*): innermost first, each
+marked when it is a variable length array object (whose storage a jump out
+of its scope frees). A `vlaBound` or `vlaAlloc` statement of a block's or
+statement expression's body begins the scope of its declaration, which
+lasts to the end of that body. -/
+abbrev Live := List (String × Bool)
+
+/-- The scope after statement `s` of a body. -/
+def Live.after (live : Live) : Stmt → Live
+  | .vlaBound b _ => (b, false) :: live
+  | .vlaAlloc x _ _ => (x, true) :: live
+  | .vmDecl x => (x, false) :: live
+  | _ => live
+
+/-- The variable length array objects among declarations. -/
+def vlaNames (l : Live) : List String := l.filterMap fun d => if d.2 then some d.1 else none
+
 /-- What an expression or statement is judged in. -/
 structure Env where
   target : Target
@@ -506,8 +571,20 @@ structure Env where
   ret : QualType := .ofType .void
   /-- Whether the current function is variadic. -/
   variadic : Bool := false
-  /-- The labels a `goto` may target, each with the names in scope at it. -/
-  labels : List (String × List String) := []
+  /-- The labels a `goto` may target, each with the variably modified
+  declarations in scope at it. -/
+  labels : List (String × Live) := []
+  /-- The variably modified declarations in scope. -/
+  vmLive : Live := []
+  /-- `vmLive` at the start of the innermost block or statement expression
+  body. -/
+  blockLive : Live := []
+  /-- `vmLive` at the innermost enclosing loop or `switch`, and loop. -/
+  breakLive : Live := []
+  continueLive : Live := []
+  /-- The variable length arrays the jump being judged frees (inside its
+  `vlaExit`). -/
+  frees : List String := []
   /-- Inside a loop or `switch` (6.8.6.3p1). -/
   canBreak : Bool := false
   /-- Inside a loop (6.8.6.2p1). -/
@@ -522,26 +599,25 @@ def Env.global (t : Target) (p : Program) : Env := { target := t, prog := p }
 /-! ## Labels and `case` labels -/
 
 mutual
-/-- The labels of a statement, with the names in scope at each (starting
-from `sc`), onto `acc`. Labels inside statement expressions belong to those
-statement expressions (GCC does not allow jumping into one). -/
-def labelsAcc (sc : List String) (acc : List (String × List String)) :
-    Stmt → List (String × List String)
-  | .label n s => labelsAcc sc ((n, sc) :: acc) s
-  | .block ls ⟨body⟩ => labelsList (ls.toList ++ sc) acc body
-  | .ite _ a b => labelsAcc sc (labelsAcc sc acc a) b
+/-- The labels of a statement, with the variably modified declarations in
+scope at each (starting from `live`), onto `acc`. Labels inside statement
+expressions belong to those statement expressions (GCC does not allow
+jumping into one). -/
+def labelsAcc (live : Live) (acc : List (String × Live)) : Stmt → List (String × Live)
+  | .label n s => labelsAcc live ((n, live) :: acc) s
+  | .block _ ⟨body⟩ => labelsList live acc body
+  | .ite _ a b => labelsAcc live (labelsAcc live acc a) b
   | .while _ s | .doWhile s _ | .for _ _ s | .switch _ s | .case _ _ s | .default s =>
-    labelsAcc sc acc s
+    labelsAcc live acc s
   | _ => acc
-def labelsList (sc : List String) (acc : List (String × List String)) :
-    List Stmt → List (String × List String)
+def labelsList (live : Live) (acc : List (String × Live)) : List Stmt → List (String × Live)
   | [] => acc
-  | s :: ss => labelsList sc (labelsAcc sc acc s) ss
+  | s :: ss => labelsList (live.after s) (labelsAcc live acc s) ss
 end
 
 /-- The labels of a statement list, with their scopes. -/
-def labelsOf (sc : List String) (ss : List Stmt) : List (String × List String) :=
-  labelsList sc [] ss
+def labelsOf (live : Live) (ss : List Stmt) : List (String × Live) :=
+  labelsList live [] ss
 
 mutual
 /-- The binders of an expression, onto `acc`: the locals of its blocks and
@@ -558,7 +634,8 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
-  | .cond a b c | .atomicCompareExchange a b c _ _ _ => bindersE (bindersE (bindersE acc a) b) c
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    bindersE (bindersE (bindersE acc a) b) c
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
   | .builtin _ ⟨args⟩ => bindersEs acc args
@@ -585,7 +662,10 @@ def bindersS (acc : List String × List String) : Stmt → List String × List S
   | .case _ _ s | .default s => bindersS acc s
   | .label n s => bindersS (acc.1, n :: acc.2) s
   | .ret e => bindersO acc e
-  | .goto _ | .break | .continue | .null => acc
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ => acc
+  | .vlaBound _ e => bindersE acc e
+  | .vlaAlloc n e _ => bindersE (n :: acc.1, acc.2) e
+  | .vlaExit _ j => bindersS acc j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => bindersEs (bindersEs acc outs) ins
 def bindersSs (acc : List String × List String) : List Stmt → List String × List String
   | [] => acc
@@ -605,63 +685,69 @@ inductive CaseLabel where
 mutual
 /-- The `case` and `default` labels belonging to a `switch` whose body is the
 statement: those not inside a nested `switch` (6.8.4.2p3) or a statement
-expression; each with the names in scope at it. -/
-def casesAcc (sc : List String) (acc : List (CaseLabel × List String)) :
-    Stmt → List (CaseLabel × List String)
-  | .case lo hi s => casesAcc sc ((.range lo hi, sc) :: acc) s
-  | .default s => casesAcc sc ((.dflt, sc) :: acc) s
-  | .block ls ⟨body⟩ => casesList (ls.toList ++ sc) acc body
-  | .ite _ a b => casesAcc sc (casesAcc sc acc a) b
-  | .while _ s | .doWhile s _ | .for _ _ s | .label _ s => casesAcc sc acc s
+expression; each with the variably modified declarations in scope at it. -/
+def casesAcc (live : Live) (acc : List (CaseLabel × Live)) : Stmt → List (CaseLabel × Live)
+  | .case lo hi s => casesAcc live ((.range lo hi, live) :: acc) s
+  | .default s => casesAcc live ((.dflt, live) :: acc) s
+  | .block _ ⟨body⟩ => casesList live acc body
+  | .ite _ a b => casesAcc live (casesAcc live acc a) b
+  | .while _ s | .doWhile s _ | .for _ _ s | .label _ s => casesAcc live acc s
   | _ => acc
-def casesList (sc : List String) (acc : List (CaseLabel × List String)) :
-    List Stmt → List (CaseLabel × List String)
+def casesList (live : Live) (acc : List (CaseLabel × Live)) : List Stmt → List (CaseLabel × Live)
   | [] => acc
-  | s :: ss => casesList sc (casesAcc sc acc s) ss
+  | s :: ss => casesList (live.after s) (casesAcc live acc s) ss
 end
 
 def CaseLabel.range? : CaseLabel → Option (Int × Int)
   | .range lo hi => some (lo, hi)
   | .dflt => none
 
-/-- The variably modified jump rule (6.8.6.1p1, 6.8.4.2p2): a jump to a
-label whose scope is `target` must not enter the scope of an object of
-variably modified type, i.e. every such object in scope at the label is
-already in scope at the jump. -/
-def JumpVMOK (Γ : Env) (target : List String) : Prop :=
-  ∀ x ∈ target, (∃ v ∈ Γ.vars, v.name = x ∧ VariablyModified v.type.ty) → x ∈ Γ.scope
+/-- The variably modified jump rule (6.8.6.1p1, 6.8.4.2p2, 6.8.6p4): a jump
+to a point whose variably modified declarations in scope are `target` does
+not enter the scope of one, i.e. `target` is what is in scope at the jump
+less the innermost declarations `pre` it leaves; and `fs` are the variable
+length arrays among those, which the jump frees (6.2.4p7). -/
+def LeavesOK (Γ : Env) (target : Live) (fs : List String) : Prop :=
+  ∃ pre, Γ.vmLive = pre ++ target ∧ fs = vlaNames pre
 
 /-- The labels of one `switch` (6.8.4.2p3): no two `case` ranges share a
 value, there is at most one `default`, and no label is a jump into the scope
-of a variably modified object. -/
-structure CasesOK (Γ : Env) (cs : List (CaseLabel × List String)) : Prop where
+of a variably modified declaration (6.8.4.2p2): each has the switch's
+declarations in scope. -/
+structure CasesOK (Γ : Env) (cs : List (CaseLabel × Live)) : Prop where
   distinct : (cs.filterMap (·.1.range?)).Pairwise fun a b => a.2 < b.1 ∨ b.2 < a.1
   oneDefault : (cs.filter (·.1 = .dflt)).length ≤ 1
-  vm : ∀ c ∈ cs, JumpVMOK Γ c.2
+  vm : ∀ c ∈ cs, c.2 = Γ.vmLive
 
 /-! ## Environment updates -/
 
 namespace Env
 /-- Entering a block whose lifetime bounds `locals` (6.2.4p6, 6.2.1p4). -/
 def enterBlock (Γ : Env) (locals : Array String) : Env :=
-  { Γ with scope := locals.toList ++ Γ.scope }
+  { Γ with scope := locals.toList ++ Γ.scope, blockLive := Γ.vmLive }
 /-- Entering a loop body. -/
-def enterLoop (Γ : Env) : Env := { Γ with canBreak := true, canContinue := true }
+def enterLoop (Γ : Env) : Env :=
+  { Γ with canBreak := true, canContinue := true, breakLive := Γ.vmLive, continueLive := Γ.vmLive }
 /-- Entering a `switch` body with promoted controlling type `k`. -/
-def enterSwitch (Γ : Env) (k : IntKind) : Env := { Γ with canBreak := true, switchKind := some k }
+def enterSwitch (Γ : Env) (k : IntKind) : Env :=
+  { Γ with canBreak := true, switchKind := some k, breakLive := Γ.vmLive }
 /-- Entering a GNU statement expression: its locals come into scope, its
 labels become visible, and `case` labels of an enclosing `switch` may not
 appear in it. -/
 def enterStmtExpr (Γ : Env) (locals : Array String) (body : Array Stmt) : Env :=
-  let sc := locals.toList ++ Γ.scope
-  { Γ with scope := sc, labels := labelsOf sc body.toList ++ Γ.labels, switchKind := none }
+  { Γ with scope := locals.toList ++ Γ.scope, labels := labelsOf Γ.vmLive body.toList ++ Γ.labels,
+           switchKind := none, blockLive := Γ.vmLive, frees := [] }
+/-- The environment after statement `s` of a body. -/
+def after (Γ : Env) (s : Stmt) : Env := { Γ with vmLive := Γ.vmLive.after s }
 end Env
 
 /-- The `locals` of a block or statement expression: distinct automatic
 objects of the function, none of them already in scope (so each object is
-bound once on any path, and no parameter is rebound). -/
+bound once on any path, and no parameter is rebound), of complete types (a
+variable length array is allocated by `vlaAlloc` instead). -/
 def BlockLocalsOK (Γ : Env) (locals : Array String) : Prop :=
-  locals.toList.Nodup ∧ ∀ x ∈ locals.toList, x ∉ Γ.scope ∧ ∃ v ∈ Γ.vars, v.name = x
+  locals.toList.Nodup ∧ ∀ x ∈ locals.toList, x ∉ Γ.scope ∧
+    ∃ v ∈ Γ.vars, v.name = x ∧ isCompleteObj Γ.target Γ.prog v.type.ty = true
 
 /-! ## Integer constant expressions (6.6p6) and null pointer constants (6.3.2.3p3) -/
 
@@ -874,12 +960,13 @@ section
 variable (Γ : Env)
 
 /-- Every node: its type refers only to existing composites and enums; no
-value has type `long double` or `long double _Complex`; and no value has an
+value has type `long double` or `long double _Complex`; no value has an
 atomic type (the value of an atomic object has the non-atomic type,
-6.3.2.1p2). -/
+6.3.2.1p2); and the hidden bounds its type reads are objects in scope. -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
   tyOK Γ.target Γ.prog T.ty = true ∧
-    (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false)
+    (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) ∧
+    ∀ b ∈ typeBounds T.ty, b ∈ Γ.scope
 
 /-- An integer constant (6.4.4.1, 6.4.4.3, 6.4.4.4): an rvalue whose value is
 representable in its integer type; or C23 `nullptr` (the constant 0 of type
@@ -1187,6 +1274,39 @@ def PtrAddOK (ptr idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop 
   cat = .rvalue ∧ ptr.cat = .rvalue ∧ idx.cat = .rvalue ∧ NoPendingPromotion Γ idx ∧ T.quals = {} ∧
     T.ty.erase = ptr.ty.ty.erase ∧ isIntegerTy Γ.prog idx.ty.ty ∧
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog ptr.ty.ty = some sz
+
+/-- Pointer plus or minus integer where the pointee is a variable length
+array type (6.5.6p8): as `PtrAddOK`, scaled by `elemSize`, the canonical
+expression of the pointee's size. -/
+def VMPtrAddOK (ptr idx elemSize : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ ptr.cat = .rvalue ∧ idx.cat = .rvalue ∧ NoPendingPromotion Γ idx ∧ T.quals = {} ∧
+    T.ty.erase = ptr.ty.ty.erase ∧ isIntegerTy Γ.prog idx.ty.ty ∧
+    isPromotedArith Γ.target idx.ty.ty ∧
+    ∃ q, ptr.ty.ty = .pointer q ∧ vlaSizeB Γ.target Γ.prog q.ty elemSize = true
+
+/-- A pointee type that pointer subtraction may scale by: complete, or a
+variable length array type. -/
+def SizedPointee (ty : CType) : Prop :=
+  ∃ q, ty = .pointer q ∧ (isCompleteObj Γ.target Γ.prog q.ty = true ∨ isVLATy q.ty = true)
+
+/-- Pointer minus pointer where a pointee is a variable length array type
+(6.5.6p9): as `PtrDiffOK`, scaled by `elemSize`, the canonical expression
+of the size of one of the pointees (both have it when the program is
+defined, 6.7.6.2p6). -/
+def VMPtrDiffOK (l r elemSize : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int Γ.target.ptrdiffT ∧
+    SizedPointee Γ l.ty.ty ∧ SizedPointee Γ r.ty.ty ∧
+    PointeesCompatible Γ.target Γ.prog l.ty.ty r.ty.ty ∧
+    ∃ q, (l.ty.ty = .pointer q ∨ r.ty.ty = .pointer q) ∧
+      vlaSizeB Γ.target Γ.prog q.ty elemSize = true
+
+/-- The size of a `vlaBound` statement (6.7.6.2p5): an rvalue of promoted
+integer type. -/
+def BoundSizeOK (e : Expr) : Prop :=
+  e.cat = .rvalue ∧ NoPendingPromotion Γ e ∧ isIntegerTy Γ.prog e.ty.ty ∧
+    isPromotedArith Γ.target e.ty.ty
+
+instance : Decidable (BoundSizeOK Γ e) := by unfold BoundSizeOK; infer_instance
 
 /-- Pointer minus pointer (6.5.6p3, p9): rvalues pointing to compatible types
 (qualifiers aside), both complete, of nonzero size `sz`; the result has type
@@ -1557,8 +1677,8 @@ def StmtExprValueOK (value : Option Expr) (T : QualType) (cat : ValueCat) : Prop
 /-- The labels of a statement expression are distinct from each other and
 from the labels already visible (6.8.1p3: label names are unique in a
 function). -/
-def LabelsFreshOK (locals : Array String) (body : Array Stmt) : Prop :=
-  ((labelsOf (locals.toList ++ Γ.scope) body.toList).map Prod.fst ++ Γ.labels.map Prod.fst).Nodup
+def LabelsFreshOK (body : Array Stmt) : Prop :=
+  ((labelsOf Γ.vmLive body.toList).map Prod.fst ++ Γ.labels.map Prod.fst).Nodup
 
 /-- The type of the subobject at the end of a path (6.7.9p17–20): array
 elements by index, below a fixed length; members of complete structures and
@@ -1716,12 +1836,18 @@ end
 
 /-! ## The judgements -/
 
+/-- The jumps (6.8.6.1–6.8.6.4). -/
+def _root_.CFrontend.Ast.Stmt.isJump : Stmt → Bool
+  | .goto _ | .break | .continue | .ret _ => true
+  | _ => false
+
 mutual
 
 /-- Well-typed expressions. -/
 inductive ExprWT : Env → Expr → Prop
   /-- An automatic object in scope, by its unique name (6.5.1p2). -/
-  | varLocal : Common Γ T cat → cat = .lvalue → n ∈ Γ.scope → v ∈ Γ.vars → v.name = n →
+  | varLocal : Common Γ T cat → cat = .lvalue → (n ∈ Γ.scope ∨ (n, true) ∈ Γ.vmLive) →
+      v ∈ Γ.vars → v.name = n →
       T.erase = v.type.erase → ExprWT Γ (.mk (.var (.local n)) T cat loc)
   /-- An object with static or thread storage duration, by symbol. Its
   type is the one declared where it is referred to, which is compatible
@@ -1757,6 +1883,10 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ (.mk (.ptrAdd ptr idx sz sub) T cat loc)
   | ptrDiff : Common Γ T cat → PtrDiffOK Γ l r sz T cat → ExprWT Γ l → ExprWT Γ r →
       ExprWT Γ (.mk (.ptrDiff l r sz) T cat loc)
+  | vmPtrAdd : Common Γ T cat → VMPtrAddOK Γ ptr idx sz T cat → ExprWT Γ ptr → ExprWT Γ idx →
+      ExprWT Γ sz → ExprWT Γ (.mk (.vmPtrAdd ptr idx sz sub) T cat loc)
+  | vmPtrDiff : Common Γ T cat → VMPtrDiffOK Γ l r sz T cat → ExprWT Γ l → ExprWT Γ r →
+      ExprWT Γ sz → ExprWT Γ (.mk (.vmPtrDiff l r sz) T cat loc)
   | logAnd : Common Γ T cat → LogicOK Γ l r T cat → ExprWT Γ l → ExprWT Γ r →
       ExprWT Γ (.mk (.logAnd l r) T cat loc)
   | logOr : Common Γ T cat → LogicOK Γ l r T cat → ExprWT Γ l → ExprWT Γ r →
@@ -1800,8 +1930,8 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ (.mk (.compoundLit n init) T cat loc)
   /-- A GNU statement expression. -/
   | stmtExpr : Common Γ T cat → StmtExprValueOK value T cat → BlockLocalsOK Γ locals →
-      LabelsFreshOK Γ locals body →
-      (∀ s ∈ body.toList, StmtWT (Γ.enterStmtExpr locals body) s) →
+      LabelsFreshOK Γ body →
+      StmtsWT (Γ.enterStmtExpr locals body) body.toList →
       (∀ v, value = some v → ExprWT (Γ.enterStmtExpr locals body) v) →
       ExprWT Γ (.mk (.stmtExpr locals body value) T cat loc)
   /-- An atomic load (7.17.7.2), including the lvalue conversion of an
@@ -1839,7 +1969,7 @@ inductive StmtWT : Env → Stmt → Prop
   /-- The initialisation of an automatic object in scope (6.7.9, 6.8p3). -/
   | init : n ∈ Γ.scope → v ∈ Γ.vars → v.name = n → (∀ s ∈ steps.toList, InitStepWT Γ v.type.ty s) →
       StmtWT Γ (.init n steps)
-  | block : BlockLocalsOK Γ locals → (∀ s ∈ body.toList, StmtWT (Γ.enterBlock locals) s) →
+  | block : BlockLocalsOK Γ locals → StmtsWT (Γ.enterBlock locals) body.toList →
       StmtWT Γ (.block locals body)
   | ite : CondExprOK Γ c → ExprWT Γ c → StmtWT Γ a → StmtWT Γ b → StmtWT Γ (.ite c a b)
   | while : CondExprOK Γ c → ExprWT Γ c → StmtWT Γ.enterLoop s → StmtWT Γ (.while c s)
@@ -1849,7 +1979,7 @@ inductive StmtWT : Env → Stmt → Prop
   /-- `switch` (6.8.4.2): a promoted integer controlling rvalue; the labels
   of the body satisfy `CasesOK`. -/
   | switch : e.cat = .rvalue → switchKindOf Γ.target e.ty.ty = some k → ExprWT Γ e →
-      CasesOK Γ (casesAcc Γ.scope [] s) → StmtWT (Γ.enterSwitch k) s → StmtWT Γ (.switch e s)
+      CasesOK Γ (casesAcc Γ.vmLive [] s) → StmtWT (Γ.enterSwitch k) s → StmtWT Γ (.switch e s)
   /-- `case lo ... hi:` inside a `switch`, with values of the promoted
   controlling type (6.8.4.2p3, p5) and `lo ≤ hi` (GCC). -/
   | case : Γ.switchKind = some k → Representable Γ.target k lo → Representable Γ.target k hi →
@@ -1857,22 +1987,55 @@ inductive StmtWT : Env → Stmt → Prop
   | default : Γ.switchKind.isSome → StmtWT Γ s → StmtWT Γ (.default s)
   | label : StmtWT Γ s → StmtWT Γ (.label n s)
   /-- `goto` a visible label (6.8.6.1p1), without entering the scope of a
-  variably modified object. -/
-  | goto : (n, sc) ∈ Γ.labels → JumpVMOK Γ sc → StmtWT Γ (.goto n)
-  | «break» : Γ.canBreak = true → StmtWT Γ .break
-  | «continue» : Γ.canContinue = true → StmtWT Γ .continue
+  variably modified declaration; a jump frees the variable length arrays it
+  leaves, inside its `vlaExit` (`Env.frees`). -/
+  | goto : (n, T) ∈ Γ.labels → LeavesOK Γ T Γ.frees → StmtWT Γ (.goto n)
+  | «break» : Γ.canBreak = true → LeavesOK Γ Γ.breakLive Γ.frees → StmtWT Γ .break
+  | «continue» : Γ.canContinue = true → LeavesOK Γ Γ.continueLive Γ.frees → StmtWT Γ .continue
   /-- `return;` only in a function returning `void` (6.8.6.4p1). -/
-  | retNone : Γ.ret.ty = .void → StmtWT Γ (.ret none)
+  | retNone : Γ.ret.ty = .void → LeavesOK Γ [] Γ.frees → StmtWT Γ (.ret none)
   /-- `return e;`: `e` is an rvalue converted to the (non-atomic) return
   type (6.8.6.4p3). -/
-  | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.nonAtomic.erase → ExprWT Γ e →
-      StmtWT Γ (.ret (some e))
+  | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.nonAtomic.erase → LeavesOK Γ [] Γ.frees →
+      ExprWT Γ e → StmtWT Γ (.ret (some e))
   | null : StmtWT Γ .null
+  /-- A jump that leaves variable length arrays `fs`, which it frees. -/
+  | vlaExit : fs.toList ≠ [] → Γ.frees = [] → j.isJump = true → StmtWT { Γ with frees := fs.toList } j →
+      StmtWT Γ (.vlaExit fs j)
+
   /-- An `asm` statement (GCC manual, *Extended Asm*): `AsmOK`, and well-typed
   operand expressions; no part of an output is `const` (6.3.2.1p1). -/
   | asm : AsmOK Γ a outs ins → (∀ x ∈ outs.toList, ExprWT Γ x) →
       (∀ x ∈ outs.toList, ¬ ConstWithin Γ.prog x.ty) → (∀ x ∈ ins.toList, ExprWT Γ x) →
       StmtWT Γ (.asm a outs ins)
+
+/-- The statements of a block or statement expression body, each in the
+scope the ones before it leave (`Env.after`). The statements that begin
+the scope of a variably modified declaration are statements of a body
+only (not under a label or inside another statement), so that the scope
+is the rest of the body. At its end the body frees the variable length
+arrays it allocated, with a last `vlaFree` (6.2.4p7). -/
+inductive StmtsWT : Env → List Stmt → Prop
+  | nil : LeavesOK Γ Γ.blockLive [] → StmtsWT Γ []
+  | free : fs.toList ≠ [] → LeavesOK Γ Γ.blockLive fs.toList → StmtsWT Γ [.vlaFree fs]
+  | cons : StmtWT Γ s → StmtsWT (Γ.after s) ss → StmtsWT Γ (s :: ss)
+  /-- Setting a hidden bound (6.7.6.2p5): a `size_t` automatic object in
+  scope, from a promoted integer size. -/
+  | bound : b ∈ Γ.scope → v ∈ Γ.vars → v.name = b → v.type.ty = .int Γ.target.sizeT →
+      v.type.quals = {} → BoundSizeOK Γ e → ExprWT Γ e →
+      StmtsWT (Γ.after (.vlaBound b e)) ss → StmtsWT Γ (.vlaBound b e :: ss)
+  /-- Allocating a variable length array object `x` (6.2.4p7), not bound by
+  a block, of the size its type gives, whose bounds are set in scope, and of
+  an alignment that its type's divides. -/
+  | alloc : v ∈ Γ.vars → v.name = x → x ∉ Γ.scope → isVLATy v.type.ty = true →
+      vlaSizeB Γ.target Γ.prog v.type.ty size = true → v.align = align →
+      (∀ b ∈ typeBounds v.type.ty, (b, false) ∈ Γ.vmLive) →
+      (∃ a, alignOfTy Γ.target Γ.prog v.type.ty = some a ∧ align % a = 0) → ExprWT Γ size →
+      StmtsWT (Γ.after (.vlaAlloc x size align)) ss → StmtsWT Γ (.vlaAlloc x size align :: ss)
+  /-- The declaration of an automatic object `x` in scope of a variably
+  modified type other than a variable length array (6.7.6p3). -/
+  | vmDecl : x ∈ Γ.scope → v ∈ Γ.vars → v.name = x → isVMTy v.type.ty = true →
+      isVLATy v.type.ty = false → StmtsWT (Γ.after (.vmDecl x)) ss → StmtsWT Γ (.vmDecl x :: ss)
 
 end
 
@@ -2370,13 +2533,16 @@ structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
     InitAgrees t p g.type gi ∧ ∀ e ∈ scalarExprs [] gi.typed, ExprWT (Env.global t p) e
   noThreadLocalAddr : ∀ gi, g.init = some gi → ∀ it ∈ gi.flat.toList, addrNotThreadLocal p it
   tlsModel : g.tlsModel.isSome → g.threadLocal = true
+  /-- No object with static storage duration or linkage has a variably
+  modified type (6.7.6.2p2). -/
+  notVM : isVMTy g.type.ty = false
 
 /-- The environment of a function body: its parameters and locals, the
 parameters in scope, its return type, and the labels of its body. -/
 def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Env :=
-  let sc := b.params.toList.map (·.var.name)
-  { target := t, prog := p, vars := b.params.toList.map (·.var) ++ b.locals.toList, scope := sc,
-    ret := f.type.ret, variadic := f.type.variadic, labels := labelsOf sc [b.body] }
+  { target := t, prog := p, vars := b.params.toList.map (·.var) ++ b.locals.toList,
+    scope := b.params.toList.map (·.var.name), ret := f.type.ret, variadic := f.type.variadic,
+    labels := labelsOf [] [b.body] }
 
 /-- The parameters of a definition agree with its type (6.9.1): for a
 prototyped type, one per parameter type, each of a type compatible with it
@@ -2399,14 +2565,15 @@ def isBlockStmt : Stmt → Bool
   | _ => false
 
 /-- A function body: unique names for its automatic objects (PLAN.md,
-*Names*), each of a complete object type (6.7p7, 6.9.1p7); parameters that
+*Names*), each of a complete object type (6.7p7, 6.9.1p7) or a variable
+length array type (allocated by `vlaAlloc`); parameters that
 agree with the type; label names unique in the function (6.8.1p3), and
 each local bound by one block or statement expression; and a well-typed
 body, which is a block. -/
 structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop where
   namesUnique : ((Env.ofFunction t p f b).vars.map (·.name)).Nodup
   varTypes : ∀ v ∈ (Env.ofFunction t p f b).vars,
-    tyOK t p v.type.ty = true ∧ isCompleteObj t p v.type.ty = true
+    tyOK t p v.type.ty = true ∧ (isCompleteObj t p v.type.ty = true ∨ isVLATy v.type.ty = true)
   params : ParamsOK t p f b
   labelsUnique : ((Env.ofFunction t p f b).labels.map Prod.fst).Nodup
   /-- Each local is bound by one block or statement expression of the body,

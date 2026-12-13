@@ -163,9 +163,9 @@ def completeFromInit (H : Hooks) (t : QualType) (init : Option Initializer) (pos
 
 def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM Nat := do
   let st ← get
-  let natural := ((typeLayout st t.ty).map (·.align)).getD
+  let natural := (typeAlign? st t.ty).getD
     (match t.ty with
-     | .array e _ => ((typeLayout st e.ty).map (·.align)).getD 1
+     | .array e _ => (typeAlign? st e.ty).getD 1
      | _ => 1)
   if let some al := s.alignas then
     if al != 0 && al < natural then

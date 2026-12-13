@@ -58,6 +58,8 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .cmp op k a b => .cmp op k (expr f a) (expr f b)
   | .ptrAdd p i sz sub => .ptrAdd (expr f p) (expr f i) sz sub
   | .ptrDiff a b sz => .ptrDiff (expr f a) (expr f b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (expr f p) (expr f i) (expr f sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (expr f a) (expr f b) (expr f sz)
   | .logAnd a b => .logAnd (expr f a) (expr f b)
   | .logOr a b => .logOr (expr f a) (expr f b)
   | .cond c a b => .cond (expr f c) (expr f a) (expr f b)
@@ -102,6 +104,9 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | .default s => .default (stmt f s)
   | .label n s => .label n (stmt f s)
   | .ret e => .ret (e.map (expr f))
+  | .vlaBound b e => .vlaBound b (expr f e)
+  | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
+  | .vlaExit ns j => .vlaExit ns (stmt f j)
   | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s
 end

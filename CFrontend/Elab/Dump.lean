@@ -92,7 +92,8 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     exprAtomics (exprAtomics acc a) b
-  | .cond c a b | .atomicCompareExchange c a b .. => exprAtomics (exprAtomics (exprAtomics acc c) a) b
+  | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+    exprAtomics (exprAtomics (exprAtomics acc c) a) b
   | .call f args _ => args.foldl exprAtomics (exprAtomics acc f)
   | .builtin _ args => args.foldl exprAtomics acc
   | .compoundLit _ steps => steps.foldl stepAtomics acc
@@ -120,6 +121,8 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | .switch e b => stmtAtomics (exprAtomics acc e) b
   | .case _ _ s | .default s | .label _ s => stmtAtomics acc s
   | .ret (some e) => exprAtomics acc e
+  | .vlaBound _ e | .vlaAlloc _ e _ => exprAtomics acc e
+  | .vlaExit _ j => stmtAtomics acc j
   | .asm a outs ins => ins.foldl exprAtomics (outs.foldl exprAtomics (acc.push (asmSummary a)))
   | _ => acc
 end
@@ -173,6 +176,14 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       let all := stmtAtomics #[] b.body
       let ops := all.filter (!·.startsWith "asm")
       if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
+      let vmps := b.params.filter (·.var.type.ty.isVM)
+      if !vmps.isEmpty then
+        out := out ++ "  variably modified parameters: " ++
+          ", ".intercalate (vmps.toList.map fun q => s!"{q.var.name}: {ty q.var.type}") ++ "\n"
+      let vlas := b.locals.filter (·.type.ty.isVLA)
+      if !vlas.isEmpty then
+        out := out ++ "  variable length arrays: " ++
+          ", ".intercalate (vlas.toList.map fun v => s!"{v.name}: {ty v.type}") ++ "\n"
       for a in all.filter (·.startsWith "asm") do out := out ++ "  " ++ a ++ "\n"
   for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
   return out

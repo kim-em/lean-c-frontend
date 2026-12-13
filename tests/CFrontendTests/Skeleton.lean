@@ -61,12 +61,12 @@ def macroTests : List TestCase :=
    checkEq "linux only in GNU modes" (find ⟨.c11, false⟩ "linux") none,
    checkEq "linux in gnu11" (find ⟨.c11, true⟩ "linux") (some "1"),
    checkEq "__STDC_NO_COMPLEX__" (find Dialect.default "__STDC_NO_COMPLEX__") none,
-   checkEq "__STDC_NO_VLA__" (find Dialect.default "__STDC_NO_VLA__") (some "1"),
+   checkEq "__STDC_NO_VLA__" (find Dialect.default "__STDC_NO_VLA__") none,
    checkEq "__STDC_NO_ATOMICS__" (find Dialect.default "__STDC_NO_ATOMICS__") none,
    checkEq "__STDC_NO_THREADS__" (find Dialect.default "__STDC_NO_THREADS__") none,
-   checkEq "no __STDC_NO_VLA__ with VLAs"
-     ((predefinedMacros t Dialect.default { Features.current with vla := true }).find?
-       (·.name == "__STDC_NO_VLA__") |>.isSome) false,
+   checkEq "__STDC_NO_VLA__ without VLAs"
+     ((predefinedMacros t Dialect.default { Features.current with vla := false }).find?
+       (·.name == "__STDC_NO_VLA__") |>.isSome) true,
    checkEq "__INT_MAX__" (find Dialect.default "__INT_MAX__") (some "0x7fffffff"),
    checkEq "__SIZE_MAX__" (find Dialect.default "__SIZE_MAX__") (some "0xffffffffffffffffUL"),
    checkEq "__SIZE_TYPE__" (find Dialect.default "__SIZE_TYPE__") (some "long unsigned int"),

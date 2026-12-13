@@ -1,0 +1,15 @@
+composite #1 struct <anonymous>: size 32, align 16
+  __max_align_ll: long long at byte 0
+  __max_align_ld: long double at byte 16
+function sum: int (int, int, int (*)[*]), external linkage, external definition
+  variably modified parameters: a: int (*)[*]
+function fill: void (int, int (*)[*]), external linkage, external definition
+  variably modified parameters: p: int (*)[*]
+function rows: size_t (int, int (*)[*]), external linkage, external definition
+  variably modified parameters: a: int (*)[*]
+function diff: ptrdiff_t (int, int), external linkage, external definition
+  variable length arrays: a: int [*][*]
+function sizes: size_t (int), external linkage, external definition
+  variable length arrays: x: T
+function jumps: int (int), external linkage, external definition
+  variable length arrays: d: double [*], v: int [*], c: char [*]

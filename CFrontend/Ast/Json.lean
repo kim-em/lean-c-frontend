@@ -296,6 +296,8 @@ partial def cType : CType → EncM Unit
     match len with
     | .fixed n => do kindObj "fixed"; key "n"; wNat n; close
     | .incomplete => kindOnly "incomplete"
+    | .variable b => do kindObj "variable"; key "bound"; wStr b; close
+    | .unspecified => kindOnly "unspecified"
   | .function f => do kindObj "function"; key "f"; funType f
   | .composite id => do kindObj "composite"; key "id"; wNat id
   | .nullptr => kindObj "nullptr"
@@ -396,7 +398,7 @@ def nodeKind : ExprNode → String
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .conv .. => "conv" | .unary .. => "unary"
   | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
-  | .ptrDiff .. => "ptrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
+  | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
   | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
   | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
   | .ptrCompoundAssign .. => "ptrCompoundAssign" | .incDec .. => "incDec"
@@ -433,6 +435,8 @@ partial def wNode (n : ExprNode) (ty : QualType) : EncM Unit := do
   | .cmp op k a b => do key "op"; wEnum op; key "cmpKind"; wCmpKind k; e "lhs" a; e "rhs" b
   | .ptrAdd p i sz sub => do e "ptr" p; e "idx" i; nat "elemSize" sz; bool "subtract" sub
   | .ptrDiff a b sz => do e "lhs" a; e "rhs" b; nat "elemSize" sz
+  | .vmPtrAdd p i sz sub => do e "ptr" p; e "idx" i; e "elemSize" sz; bool "subtract" sub
+  | .vmPtrDiff a b sz => do e "lhs" a; e "rhs" b; e "elemSize" sz
   | .logAnd a b | .logOr a b | .comma a b | .assign a b => do e "lhs" a; e "rhs" b
   | .cond c t f => do e "c" c; e "t" t; e "e" f
   | .deref x | .addrOf x => e "e" x
@@ -484,6 +488,12 @@ partial def wStmt : Stmt → EncM Unit
   | .continue => kindOnly "continue"
   | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
   | .null => kindOnly "null"
+  | .vlaBound b e => do kindObj "vlaBound"; key "bound"; wStr b; key "size"; wExpr e; close
+  | .vlaAlloc n e al => do
+    kindObj "vlaAlloc"; key "name"; wStr n; key "size"; wExpr e; key "align"; wNat al; close
+  | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
+  | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
+  | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
   | .asm a outs ins => do
     kindObj "asm"; key "info"; wAsmInfo a; key "outputs"; wArr outs wExpr; key "inputs"; wArr ins wExpr
     close
@@ -798,6 +808,9 @@ def decArrayLen (j : Json) : DecM ArrayLen := do
   match ← kindOf j "an array length" with
   | "fixed" => let fs ← fields j "an array length" #["kind", "n"]; return .fixed (← fld fs "n" decNat)
   | "incomplete" => let _ ← fields j "an array length" #["kind"]; return .incomplete
+  | "variable" =>
+    let fs ← fields j "an array length" #["kind", "bound"]; return .variable (← fld fs "bound" decStr)
+  | "unspecified" => let _ ← fields j "an array length" #["kind"]; return .unspecified
   | k => fail s!"unknown array length kind \"{k}\""
 
 /-- A type table entry. -/
@@ -962,6 +975,8 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "cmp" => fields j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"])
     | "ptrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
     | "ptrDiff" => fields j "an expression" (ks #["lhs", "rhs", "elemSize"])
+    | "vmPtrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
+    | "vmPtrDiff" => fields j "an expression" (ks #["lhs", "rhs", "elemSize"])
     | "logAnd" | "logOr" | "comma" | "assign" => fields j "an expression" (ks #["lhs", "rhs"])
     | "cond" => fields j "an expression" (ks #["c", "t", "e"])
     | "member" | "bitField" => fields j "an expression" (ks #["e", "composite", "index"])
@@ -1016,6 +1031,14 @@ partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode :
     return .cmp op ck (← e "lhs") (← e "rhs")
   | "ptrAdd" => return .ptrAdd (← e "ptr") (← e "idx") (← nat "elemSize") (← bool "subtract")
   | "ptrDiff" => return .ptrDiff (← e "lhs") (← e "rhs") (← nat "elemSize")
+  | "vmPtrAdd" =>
+    let p ← e "ptr"
+    let i ← e "idx"
+    return .vmPtrAdd p i (← e "elemSize") (← bool "subtract")
+  | "vmPtrDiff" =>
+    let a ← e "lhs"
+    let b ← e "rhs"
+    return .vmPtrDiff a b (← e "elemSize")
   | "logAnd" => return .logAnd (← e "lhs") (← e "rhs")
   | "logOr" => return .logOr (← e "lhs") (← e "rhs")
   | "cond" => return .cond (← e "c") (← e "t") (← e "e")
@@ -1112,6 +1135,18 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "continue" => let _ ← fields j w #["kind"]; return .continue
   | "ret" => let fs ← fields j w #["kind", "e"]; return .ret (← fld fs "e" (decOpt decExpr))
   | "null" => let _ ← fields j w #["kind"]; return .null
+  | "vlaBound" =>
+    let fs ← fields j w #["kind", "bound", "size"]
+    return .vlaBound (← fld fs "bound" decStr) (← e fs "size")
+  | "vlaAlloc" =>
+    let fs ← fields j w #["kind", "name", "size", "align"]
+    return .vlaAlloc (← fld fs "name" decStr) (← e fs "size") (← fld fs "align" decNat)
+  | "vlaFree" =>
+    let fs ← fields j w #["kind", "names"]; return .vlaFree (← fld fs "names" (decArrayOf decStr))
+  | "vlaExit" =>
+    let fs ← fields j w #["kind", "names", "jump"]
+    return .vlaExit (← fld fs "names" (decArrayOf decStr)) (← s fs "jump")
+  | "vmDecl" => let fs ← fields j w #["kind", "name"]; return .vmDecl (← fld fs "name" decStr)
   | "asm" =>
     let fs ← fields j w #["kind", "info", "outputs", "inputs"]
     return .asm (← fld fs "info" decAsmInfo) (← fld fs "outputs" (decArrayOf decExpr))

@@ -62,9 +62,34 @@ def ptrOffset (p : Ptr) (d : Int) : Ptr :=
   | .int n => .int (((n : Int) + d).toNat)
   | .null => if d == 0 then .null else .int d.toNat
 
-def typeSize (ty : CType) : M Nat := do
+/-- Whether a type has a variable length array type in it (through array
+element types only: the other derivations have constant sizes). -/
+partial def hasVariableLen : CType → Bool
+  | .array e n => n matches .variable _ || hasVariableLen e.ty
+  | _ => false
+
+/-- The element count a hidden bound of the current function holds
+(C11 6.7.6.2p5: set once, when its declaration is reached). -/
+def boundValue (b : String) (loc : SrcPos := default) : M Nat := do
   let s ← get
-  return sizeOf s.ctx.prog s.ctx.target ty
+  let some id := s.frame.locals[b]? | internal loc s!"the bound '{b}' is not live"
+  let a ← getAlloc id
+  if !a.live then internal loc s!"the bound '{b}' is not live"
+  let n := (s.ctx.target.intLayout s.ctx.target.sizeT).size
+  let bs ← readBytes id 0 n
+  match ← decode (.int s.ctx.target.sizeT) bs loc with
+  | .int v => return v.toNat
+  | _ => internal loc s!"the bound '{b}' is not set"
+
+/-- The size of a type; a variable length array's is its bounds' values
+times its element size. -/
+partial def typeSize (ty : CType) : M Nat := do
+  let s ← get
+  if !hasVariableLen ty then return sizeOf s.ctx.prog s.ctx.target ty
+  match ty with
+  | .array e (.variable b) => return (← boundValue b) * (← typeSize e.ty)
+  | .array e (.fixed n) => return n * (← typeSize e.ty)
+  | _ => return 0
 
 def typeAlign (ty : CType) : M Nat := do
   let s ← get
@@ -109,7 +134,8 @@ partial def mayCall (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => mayCall pure a || mayCall pure b
-  | .cond c a b => mayCall pure c || mayCall pure a || mayCall pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+    mayCall pure c || mayCall pure a || mayCall pure b
   | .compoundLit _ steps => steps.any (stepMayCall pure)
   | .atomicLoad x _ => mayCall pure x
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => mayCall pure a || mayCall pure b
@@ -158,7 +184,8 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => exprPure pure a && exprPure pure b
-  | .cond c a b => exprPure pure c && exprPure pure a && exprPure pure b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
+    exprPure pure c && exprPure pure a && exprPure pure b
   | .compoundLit _ steps => steps.all (stepPure pure)
   | .stmtExpr _ body v => body.all (stmtPure pure) && (v.map (exprPure pure)).getD true
   -- Atomic operations are treated as observable accesses.
@@ -178,8 +205,8 @@ partial def stmtPure (pure : Std.HashSet String) (st : Stmt) : Bool :=
   | .while c b | .doWhile b c => exprPure pure c && stmtPure pure b
   | .for c step b => (c.map (exprPure pure)).getD true && (step.map (exprPure pure)).getD true && stmtPure pure b
   | .switch e b => exprPure pure e && stmtPure pure b
-  | .case _ _ s | .default s | .label _ s => stmtPure pure s
-  | .ret (some e) => exprPure pure e
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtPure pure s
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprPure pure e
   | .asm .. => false
   | _ => true
 end
@@ -214,7 +241,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
-  | .cond c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
   | .builtin _ args => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
@@ -245,8 +272,8 @@ partial def exprsOfStmt (s : Stmt) (acc : Array Expr) : Array Expr :=
     let acc := match st with | some x => exprsOfExpr x acc | none => acc
     exprsOfStmt b acc
   | .switch e b => exprsOfStmt b (exprsOfExpr e acc)
-  | .case _ _ s | .default s | .label _ s => exprsOfStmt s acc
-  | .ret (some e) => exprsOfExpr e acc
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => exprsOfStmt s acc
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprsOfExpr e acc
   | .asm _ outs ins => ins.foldl (fun acc e => exprsOfExpr e acc) (outs.foldl (fun acc e => exprsOfExpr e acc) acc)
   | _ => acc
 end
@@ -322,7 +349,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
-  | .cond c a b => hasEffect ro c || hasEffect ro a || hasEffect ro b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => hasEffect ro c || hasEffect ro a || hasEffect ro b
   | .compoundLit _ steps => steps.any fun
     | .store _ v => hasEffect ro v
     | _ => false
@@ -344,8 +371,8 @@ partial def stmtReadOnly (pure ro : Std.HashSet String) (st : Stmt) : Bool :=
   | .while c b | .doWhile b c => ex c && stmtReadOnly pure ro b
   | .for c step b => (c.map ex).getD true && (step.map ex).getD true && stmtReadOnly pure ro b
   | .switch e b => ex e && stmtReadOnly pure ro b
-  | .case _ _ s | .default s | .label _ s => stmtReadOnly pure ro s
-  | .ret (some e) => ex e
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtReadOnly pure ro s
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => ex e
   | .asm .. => false
   | _ => true
 
@@ -369,7 +396,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
-  | .cond c a b => ex c && ex a && ex b
+  | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => ex c && ex a && ex b
   | .compoundLit _ steps => steps.all fun
     | .store _ v => ex v
     | _ => true
@@ -876,6 +903,7 @@ memory itself. -/
 def combinerKids? (e : Expr) : Option (Array Expr) :=
   match e.node with
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
+  | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
   | .conv k x =>
     match k with
@@ -903,7 +931,11 @@ partial def compatQ (p : Program) (a b : QualType) : Bool :=
 partial def compatT (p : Program) : CType → CType → Bool
   | .enum e, .int k | .int k, .enum e => intKindOf? p (.enum e) == some k
   | .pointer a, .pointer b => compatQ p a b
-  | .array a n, .array b m => compatQ p a b && (n == m || n == .incomplete || m == .incomplete)
+  | .array a n, .array b m =>
+    -- 6.7.6.2p6: arrays whose sizes are not both constant are compatible
+    -- (they must have the same size when used together: not checked).
+    let notConst (l : ArrayLen) := l matches .incomplete | .variable _ | .unspecified
+    compatQ p a b && (n == m || notConst n || notConst m)
   | .function f, .function g => compatFn p f g
   | a, b => a.same b
 
@@ -968,6 +1000,14 @@ def vaArgCompat (p : Program) (t : Target) (arg want : QualType) (v : Value) : B
     a.rank == b.rank && t.isSigned a != t.isSigned b &&
       t.intMin a ≤ x && x ≤ t.intMax a && t.intMin b ≤ x && x ≤ t.intMax b
   | _, _, _ => false
+
+/-- The largest variable length array the interpreter allocates. -/
+def vlaLimit : Nat := 2 ^ 28
+
+/-- The element type of a (multidimensional) array that is not an array. -/
+partial def innermostElem : CType → CType
+  | .array e _ => innermostElem e.ty
+  | t => t
 
 /-- Allocate a block's objects. -/
 def enterLocals (names : Array String) (loc : SrcPos) : M (Array AllocId) := do
@@ -1056,7 +1096,8 @@ partial def evalLV (e : Expr) : M LVal := do
     -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
     -- subarray.
     let ext ← match p, e.ty.ty with
-      | .addr _ o .., .array _ (.fixed _) => pure (some (o, o + (← typeSize e.ty.ty)))
+      | .addr _ o .., .array _ (.fixed _) | .addr _ o .., .array _ (.variable _) =>
+        pure (some (o, o + (← typeSize e.ty.ty)))
       | _, _ => pure none
     return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext }
   | .member x c i =>
@@ -1138,6 +1179,14 @@ partial def combine (e : Expr) (vs : Array Value) : M Value := do
     let i ← forceInt vs[1]! none loc
     return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
   | .ptrDiff _ _ sz => return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz loc)
+  | .vmPtrAdd _ _ _ sub =>
+    let q ← asPtr vs[0]! loc
+    let i ← forceInt vs[1]! none loc
+    let sz ← forceInt vs[2]! none loc
+    return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
+  | .vmPtrDiff .. =>
+    let sz ← forceInt vs[2]! none loc
+    return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .unary op kind _ => unaryOp op kind vs[0]! loc
   | .logNot x => return .int (if (← truthOf x.ty.ty vs[0]! loc) then 0 else 1)
   | .conv _ x => convert x.ty.ty e.ty.ty vs[0]! loc
@@ -1187,6 +1236,16 @@ partial def evalRV (e : Expr) : M Value := do
   | .ptrDiff a b sz =>
     let (vs, _, _) ← evalOperands loc #[a, b]
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz loc)
+  | .vmPtrAdd pe ie se sub =>
+    let (vs, _, _) ← evalOperands loc #[pe, ie, se]
+    let q ← asPtr vs[0]! loc
+    let i ← forceInt vs[1]! none loc
+    let sz ← forceInt vs[2]! none loc
+    return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
+  | .vmPtrDiff a b se =>
+    let (vs, _, _) ← evalOperands loc #[a, b, se]
+    let sz ← forceInt vs[2]! none loc
+    return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .logAnd a b =>
     let st := (← get).log.size
     let x ← truthOf a.ty.ty (← evalRV a) loc
@@ -1667,7 +1726,7 @@ partial def runInit (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit
       let sub ← subobject lv path loc
       let .array et len := sub.ty.ty | internal loc "string initialiser of a non-array"
       let es ← typeSize et.ty
-      let total := match len with | .fixed n => n | .incomplete => units.size
+      let total := match len with | .fixed n => n | _ => units.size
       let mut bs : Array MByte := #[]
       for k in [0:total] do
         let u := if k < count then units[k]?.getD 0 else 0
@@ -1776,8 +1835,65 @@ partial def exec (st : Stmt) : M Flow := do
   | .ret none => return .ret .void
   | .ret (some e) => return .ret (← fullExpr e)
   | .null => return .normal
+  | .vlaBound b e =>
+    -- C11 6.7.6.2p5: the size must be greater than zero.
+    let t ← tgt
+    let n ← forceInt (← fullExpr e) none e.loc
+    if n ≤ 0 then
+      ub "vla-size" e.loc s!"variable length array bound {n} is not positive"
+    if n > t.intMax t.sizeT then
+      ub "vla-size" e.loc s!"variable length array bound {n} is too large"
+    let lv ← localLV b e.loc
+    let _ ← writeLV lv (.int n) e.loc (init := true)
+    return .normal
+  | .vlaAlloc name size align =>
+    let t ← tgt
+    let sz ← forceInt (← fullExpr size) none size.loc
+    let info := (← get).ctx.localInfo[(← get).frame.fn]?.getD {}
+    let some v := info[name]? | internal size.loc s!"unknown local object '{name}'"
+    -- The size computation is in `size_t`: compare with the exact size.
+    let exact ← typeSize v.type.ty
+    if exact > t.intMax t.ptrdiffT || sz != exact then
+      ub "vla-size" size.loc s!"variable length array '{v.source}' of {exact} bytes is too large"
+    if exact > vlaLimit then
+      unsupported "vla-large" size.loc
+        s!"variable length array '{v.source}' of {exact} bytes is larger than the interpreter allows"
+    -- A previous instance (reached again without leaving its scope cannot
+    -- happen: every jump out of it frees it).
+    if let some old := (← get).frame.locals[name]? then
+      if (← getAlloc old).live then killAlloc old
+    let id ← newAlloc (if v.source.isEmpty then name else v.source) .auto exact (max align v.align)
+      (Array.replicate exact .undef) (some v.type.ty)
+    -- Effective types: those of the innermost element type, repeated.
+    let s ← get
+    let el := innermostElem v.type.ty
+    let es := sizeOf s.ctx.prog s.ctx.target el
+    if es > 0 then
+      let mut tags := ByteArray.mk (Array.replicate exact Tag.none)
+      match el with
+      | .int _ | .enum _ | .float _ | .pointer _ =>
+        let tg := scalarTag s.ctx.prog s.ctx.ptrTags el
+        tags := ByteArray.mk (Array.replicate exact tg)
+      | _ =>
+        for i in [0:exact / es] do
+          tags := declTags s.ctx.prog s.ctx.target s.ctx.ptrTags el (i * es) tags
+      modify fun s => { s with mem := s.mem.modify id fun a => { a with tags } }
+    modify fun s => { s with frame := { s.frame with locals := s.frame.locals.insert name id } }
+    return .normal
+  | .vlaFree names => freeVLAs names; return .normal
+  | .vmDecl _ => return .normal
+  | .vlaExit names j =>
+    let f ← exec j
+    freeVLAs names
+    return f
   | .asm a _ _ =>
     unsupported "asm" a.loc "an asm statement (the interpreter cannot execute assembly)"
+
+/-- End the lifetimes of variable length arrays (C11 6.2.4p7). -/
+partial def freeVLAs (names : Array String) : M Unit := do
+  for n in names do
+    if let some id := (← get).frame.locals[n]? then
+      if (← getAlloc id).live then killAlloc id
 
 partial def switchBody (b : Stmt) (t : Seek) : M Flow := do
   match ← seekExec b t with

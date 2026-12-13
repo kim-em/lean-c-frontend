@@ -93,7 +93,10 @@ without one, C11 6.9.1p12), `memcpy-overlap` (`memcpy`, `strcpy`),
 `invalid-bool` (a `_Bool` object holding neither 0 nor 1, a trap
 representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0),
 `ctype-domain` (a `<ctype.h>` function called with a value that is neither
-`EOF` nor representable as `unsigned char`, C11 7.4p1).
+`EOF` nor representable as `unsigned char`, C11 7.4p1), `vla-size` (a
+variable length array bound that is not positive, C11 6.7.6.2p5, or one
+greater than `SIZE_MAX`, or a variable length array object larger than
+`PTRDIFF_MAX` bytes).
 
 ### Unsupported
 
@@ -102,15 +105,15 @@ nor in the libc model), `external-object` (an access to an object declared
 but not defined, such as `environ`, or to the opaque `FILE` object of a
 standard stream), `stream` (output to `stdin` or to a stream other than the
 standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
-other unmodelled conversions), `nan-payload` (the representation of a NaN
+other unmodelled conversions), `vla-large` (a variable length array object
+larger than 2^28 bytes, the interpreter's limit), `nan-payload` (the representation of a NaN
 is inspected: see *Floating point*), `stmt-expr-jump` (`return`, `break`,
 `continue` or `goto` out of a statement expression), `asm` (an `asm`
 statement is executed: the interpreter cannot run assembly; one that is
 never reached does not matter; and a program with file-scope `asm`, which
 may define symbols or run code before `main`, is not run at all), `main-signature`, `no-main`, and
 `internal` (an interpreter error; please report it). Constructs the
-elaborator rejects (variable-length arrays, `long double` values, `asm
-goto`) never reach the interpreter.
+elaborator rejects (`long double` values, `asm goto`) never reach the interpreter.
 
 ## Memory model
 
@@ -173,6 +176,23 @@ goto`) never reach the interpreter.
   a temporary that dies at the end of the full expression. A dead
   allocation keeps its identity, so any later access, pointer arithmetic
   or `free` through a pointer to it is reported.
+- **Variably modified types** (docs/AST.md). A `vlaBound` statement
+  evaluates its size expression once, checks that it is positive and at
+  most `SIZE_MAX` (`vla-size` otherwise), and stores it in its hidden
+  `size_t` bound, an ordinary object of its block. The size of a variable
+  length array type is computed when needed from the current values of its
+  bounds (subarray limits, accesses, copies): a later change to a variable
+  the size expression read does not change it. A `vlaAlloc` statement
+  creates the array's object each time it is reached, with the size it
+  evaluates (which must equal the exact size: a `size_t` computation that
+  wrapped is `vla-size`) and the effective types of its innermost element
+  type; `vlaFree`, at the end of the block, and `vlaExit`, around a jump
+  out of its scope (after a `return`'s value is computed), end its
+  lifetime, as does the end of the call. Rows of a variable length array
+  reached through a pointer (`p[i]` of `int (*p)[n]`) are subarrays as for
+  fixed lengths. Arrays whose lengths are not both constants are
+  compatible (6.7.6.2p6); that their sizes agree at run time is not
+  checked.
 - **Read-only objects.** String literals, `const` objects with static
   storage duration (`GlobalVar.readOnly`), and automatic objects of
   `const`-qualified type after their initialisation, are read-only.

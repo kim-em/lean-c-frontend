@@ -277,7 +277,7 @@ partial def sizeOf : CType → Nat
   | .complex k => (t.complexLayout k).size
   | .pointer _ | .nullptr => t.pointer.size
   | .array e (.fixed n) => n * sizeOf e.ty
-  | .array _ .incomplete => 0
+  | .array _ _ => 0
   | .function _ => 1
   | .composite id => (p.composites[id]?.map (·.size)).getD 0
   | .atomic _ size _ => size
@@ -375,7 +375,7 @@ partial def declTags (p : Program) (t : Target) (pt : PtrTags) (ty : CType) (off
         for i in [0:n] do
           tags := declTags p t pt e.ty (off + i * es) tags
         return tags
-  | .array _ .incomplete => tags
+  | .array _ _ => tags
   | .composite id =>
     match p.composites[id]? with
     | none => tags
