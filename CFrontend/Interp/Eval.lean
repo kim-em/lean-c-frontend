@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Interp.Libc
+import CFrontend.Float.Complex
 
 /-!
 # The interpreter: expressions, statements and calls
@@ -466,7 +467,7 @@ def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) : M Unit :
       ub "effective-type" loc s!"access to an object of effective type {name tg} in '{a.name}' through an lvalue of {name tag}"
 
 def isScalar : CType → Bool
-  | .int _ | .enum _ | .float _ | .pointer _ | .nullptr => true
+  | .int _ | .enum _ | .float _ | .complex _ | .pointer _ | .nullptr => true
   | _ => false
 
 def bitRange (bf : BitFieldLayout) : Nat × Nat :=
@@ -564,6 +565,9 @@ def truthy (v : Value) (loc : SrcPos) : M Bool := do
   | .int x => return x != 0
   | .raw _ => return (← forceInt v none loc) != 0
   | .float b => return !CFrontend.Float.isZero CFrontend.Float.binary64 b
+  | .complex re im =>
+    return !CFrontend.Float.isZero CFrontend.Float.binary64 re ||
+      !CFrontend.Float.isZero CFrontend.Float.binary64 im
   | .ptr p => return p != .null
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc "a condition that is not scalar"
@@ -576,6 +580,8 @@ def floatNonzero (k : FloatKind) (b : Nat) : Bool :=
 def truthOf (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
   match ty, v with
   | .float k, .float b => return floatNonzero k b
+  -- Nonzero when either part is (a NaN is nonzero).
+  | .complex k, .complex re im => return floatNonzero k re || floatNonzero k im
   | _, _ => truthy v loc
 
 /-- Convert `v` from type `src` to type `dst` (C11 6.3). -/
@@ -603,7 +609,19 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
     let fmt := floatFmt k
     match v, src with
     | .float b, .float k' => return .float (if floatFmt k' == fmt then b else CFrontend.Float.convert (floatFmt k') fmt b)
+    -- A complex value: its real part (C11 6.3.1.7p2).
+    | .complex re _, .complex k' => return .float (if floatFmt k' == fmt then re else CFrontend.Float.convert (floatFmt k') fmt re)
     | _, _ => return .float (CFrontend.Float.ofInt fmt (← forceInt v (intKindOf? p src) loc))
+  | .complex k =>
+    -- Part by part from a complex value; a real or integer value becomes
+    -- the real part, with a `+0` imaginary part (C11 6.3.1.6, 6.3.1.7p1).
+    let fmt := floatFmt k
+    let part (k' : FloatKind) (b : Nat) : Nat :=
+      if floatFmt k' == fmt then b else CFrontend.Float.convert (floatFmt k') fmt b
+    match v, src with
+    | .complex re im, .complex k' => return .complex (part k' re) (part k' im)
+    | .float b, .float k' => return .complex (part k' b) 0
+    | _, _ => return .complex (CFrontend.Float.ofInt fmt (← forceInt v (intKindOf? p src) loc)) 0
   | .composite _ | .array .. | .function _ => return v
   | _ =>
     let some k := intKindOf? p dst | internal loc "conversion to a non-scalar type"
@@ -616,8 +634,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
       | some sk => if isCharKind k && isCharKind sk then return v
                    else return .int (wrapKind t k (← forceInt v (some sk) loc))
       | none => return .int (wrapKind t k (← forceInt v none loc))
-    | .float b =>
-      let fk := match src with | .float fk => fk | _ => .double
+    | .float b | .complex b _ =>
+      -- A complex value converts through its real part (C11 6.3.1.7p2).
+      let fk := match src with | .float fk | .complex fk => fk | _ => .double
       match CFrontend.Float.toIntTrunc? (floatFmt fk) b with
       | some x =>
         if t.intMin k ≤ x && x ≤ (t.intMax k : Int) then return .int x
@@ -630,11 +649,49 @@ def opName : ArithOp → String
   | .add => "+" | .sub => "-" | .mul => "*" | .div => "/" | .rem => "%" | .shl => "<<"
   | .shr => ">>" | .bitAnd => "&" | .bitXor => "^" | .bitOr => "|"
 
+/-- Complex arithmetic (`docs/AST.md`, *Complex arithmetic*): each operand
+is a complex value or a real value of the corresponding real type, which
+takes part as a real value (C11 G.5.1). The products and quotients of two
+complex values, and a real value divided by a complex one, are GCC's
+(`CFrontend.Float.Complex`); `double _Complex` division depends on the
+target. -/
+def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+  let f := if dbl then CFrontend.Float.binary64 else CFrontend.Float.binary32
+  let fused := (← tgt).arch == "aarch64"
+  let cdiv (a b c d : Nat) : Nat × Nat :=
+    if dbl then CFrontend.Float.Complex.divDouble fused a b c d
+    else CFrontend.Float.Complex.divFloat a b c d
+  let pair (r : Nat × Nat) : Value := .complex r.1 r.2
+  match a, b with
+  | .complex x y, .complex u w =>
+    match op with
+    | .add => return .complex (CFrontend.Float.add f x u) (CFrontend.Float.add f y w)
+    | .sub => return .complex (CFrontend.Float.sub f x u) (CFrontend.Float.sub f y w)
+    | .mul => return pair (CFrontend.Float.Complex.mul f x y u w)
+    | .div => return pair (cdiv x y u w)
+    | _ => internal loc "a complex operator that is not + - * /"
+  | .float x, .complex u w =>
+    match op with
+    | .add => return .complex (CFrontend.Float.add f x u) w
+    | .sub => return .complex (CFrontend.Float.sub f x u) (CFrontend.Float.negate f w)
+    | .mul => return .complex (CFrontend.Float.mul f x u) (CFrontend.Float.mul f x w)
+    | .div => return pair (cdiv x 0 u w)
+    | _ => internal loc "a complex operator that is not + - * /"
+  | .complex x y, .float u =>
+    match op with
+    | .add => return .complex (CFrontend.Float.add f x u) y
+    | .sub => return .complex (CFrontend.Float.sub f x u) y
+    | .mul => return .complex (CFrontend.Float.mul f x u) (CFrontend.Float.mul f y u)
+    | .div => return .complex (CFrontend.Float.div f x u) (CFrontend.Float.div f y u)
+    | _ => internal loc "a complex operator that is not + - * /"
+  | .missing, _ | _, .missing =>
+    ub "no-return-value" loc "use of the value of a function that returned without one"
+  | _, _ => internal loc s!"complex arithmetic on {repr a} and {repr b}"
+
 /-- Integer and floating arithmetic in the tagged kind. -/
 def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value := do
   match kind with
-  | .complexFloat | .complexDouble =>
-    unsupported "complex" loc "complex arithmetic is not yet interpreted"
+  | .complexFloat | .complexDouble => complexArith op (kind == .complexDouble) a b loc
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
     let x ← asFloat a loc
@@ -690,11 +747,15 @@ def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M 
   match kind, op with
   | .float, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary32 (← asFloat v loc))
   | .double, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary64 (← asFloat v loc))
+  | .complexFloat, .neg | .complexDouble, .neg =>
+    let f := if kind == .complexFloat then CFrontend.Float.binary32 else CFrontend.Float.binary64
+    let (re, im) ← asComplex v loc
+    return .complex (CFrontend.Float.negate f re) (CFrontend.Float.negate f im)
   | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
   | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
   | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
   | .unsigned w, .bitNot => return .int (toBits w (-(← forceInt v none loc) - 1))
-  | _, _ => internal loc "a bitwise complement of a floating value"
+  | _, _ => internal loc "a bitwise complement of a floating or complex value"
 
 def cmpResult (op : CmpOp) (o : Ordering) : Bool :=
   match op with
@@ -704,7 +765,16 @@ def cmpResult (op : CmpOp) (o : Ordering) : Bool :=
 def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool := do
   match kind with
   | .complexFloat | .complexDouble =>
-    unsupported "complex" loc "complex comparison is not yet interpreted"
+    -- Equal when both parts are (IEEE equality: `-0 == +0`, a NaN is
+    -- unequal to everything).
+    let f := if kind == .complexFloat then CFrontend.Float.binary32 else CFrontend.Float.binary64
+    let (x, y) ← asComplex a loc
+    let (u, w) ← asComplex b loc
+    let eq := CFrontend.Float.compare? f x u == some .eq && CFrontend.Float.compare? f y w == some .eq
+    match op with
+    | .eq => return eq
+    | .ne => return !eq
+    | _ => internal loc "an ordered comparison of complex values"
   | .signed _ | .unsigned _ =>
     let x ← forceInt a none loc
     let y ← forceInt b none loc
@@ -918,6 +988,9 @@ partial def lvalueAlign (e : Expr) : M Nat := do
     return min (min base m.align) (← typeAlign e.ty.ty)
   | .bitField .. => return 1
   | .deref p => derefAlign p e.ty.ty
+  | .complexPart _ x =>
+    if x.cat == .lvalue then return min (← lvalueAlign x) (← typeAlign e.ty.ty)
+    else typeAlign e.ty.ty
   | _ => typeAlign e.ty.ty
 
 /-- The alignment of `*p` (of type `ty`): reduced when `p` is an element
@@ -986,6 +1059,15 @@ partial def evalLV (e : Expr) : M LVal := do
     let base ← objectOf x
     let (_, m) ← getMember c i loc
     return { ptr := base.ptr, ty := e.ty, align := 1, bf := m.bitField }
+  | .complexPart imag x =>
+    -- The part object: offset 0 (real) or `sizeof (R)` (imaginary) of the
+    -- complex object, of the real type.
+    let base ← evalLV x
+    match x.ty.ty with
+    | .complex _ =>
+      let off ← if imag then typeSize e.ty.ty else pure 0
+      return { ptr := ptrOffset base.ptr off, ty := e.ty, align := min base.align (← typeAlign e.ty.ty) }
+    | _ => internal loc "the part of an lvalue that is not complex"
   | .compoundLit n steps =>
     let lv ← localLV n loc
     runInit lv steps loc
@@ -1049,8 +1131,12 @@ partial def evalRV (e : Expr) : M Value := do
   match e.node with
   | .intConst v => if e.ty.ty == .nullptr then return .ptr .null else return .int v
   | .floatConst b => return .float b
-  | .complexConst .. | .complexPart .. =>
-    unsupported "complex" loc "complex arithmetic is not yet interpreted"
+  | .complexConst re im => return .complex re im
+  | .complexPart imag x =>
+    if x.cat == .lvalue then lvalueConv e
+    else
+      let (re, im) ← asComplex (← evalRV x) loc
+      return .float (if imag then im else re)
   | .var _ | .stringLit _ | .deref _ | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv e
   | .conv k x =>
@@ -1117,7 +1203,13 @@ partial def evalRV (e : Expr) : M Value := do
     let some lv := rs[0]!.lv | internal loc "compound assignment"
     let old ← convert lhs.ty.ty cty.ty rs[0]!.v loc
     let r ← arith op kind old rs[1]!.v loc
-    store lv (← convert cty.ty lhs.ty.ty r loc) (a, b) loc
+    -- A complex operation's result has the complex type, whether the
+    -- computation type is it or its real type.
+    let rty : CType := match kind with
+      | .complexFloat => .complex .float
+      | .complexDouble => .complex .double
+      | _ => cty.ty
+    store lv (← convert rty lhs.ty.ty r loc) (a, b) loc
   | .ptrCompoundAssign lhs ie sz sub =>
     let (rs, a, b) ← unseq loc #[lhs, ie] #[do
         let lv ← evalLV lhs
@@ -1270,7 +1362,7 @@ partial def builtin (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value :
   let (vs, _, _) ← evalOperands loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
-  | .complex => unsupported "complex" loc "__builtin_complex is not yet interpreted"
+  | .complex => return .complex (← asFloat vs[0]! loc) (← asFloat vs[1]! loc)
   | .vaStart =>
     let ap ← asPtr vs[0]! loc
     let s ← get

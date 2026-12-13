@@ -13,10 +13,11 @@ import CFrontendTests.Atomics
 import CFrontendTests.Float
 import CFrontendTests.Interp
 import CFrontendTests.Json
+import CFrontendTests.Complex
 
 def main : IO UInt32 :=
   CFrontendTests.runAll (CFrontendTests.Skeleton.suites ++ CFrontendTests.SyntaxTests.suites ++
     CFrontendTests.ElabTests.suites ++ CFrontendTests.BodyTests.suites ++
     CFrontendTests.CppTests.suites ++ CFrontendTests.CheckTests.suites ++ CFrontendTests.AtomicTests.suites ++
     CFrontendTests.FloatTests.suites ++ CFrontendTests.InterpTests.suites ++
-    CFrontendTests.JsonTests.suites)
+    CFrontendTests.JsonTests.suites ++ CFrontendTests.ComplexTests.suites)
