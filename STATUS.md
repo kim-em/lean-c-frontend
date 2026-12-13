@@ -42,6 +42,15 @@
   `lean-x86-float`'s conversion is available.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
+- Milestone 12 (in part): the second target, `--target=aarch64-linux`
+  (`Target.aarch64_linux`: AAPCS64, LP64, glibc; plain `char` and
+  `wchar_t` unsigned, `long double` binary128, the 32-byte AAPCS64
+  `va_list` structure, AAPCS64 bit-field alignment rules), preprocessed
+  with a cross compiler (`--cc=aarch64-linux-gnu-gcc`). Its predefined
+  macros, headers, layouts, enums and static data are cross-checked
+  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI).
+  Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
+  Testing 13), once `--emit=c` is available.
 
 ## Waiting on
 
@@ -56,6 +65,14 @@
 
 ## Notes for consumers
 
+- The program's `target` may now be `aarch64-linux`. A core that targets
+  x86-64 only must refuse such a program (`docs/INTERFACE.md`).
+- A bit-field's storage unit (which a volatile access reads and writes)
+  is its declared type's only when the composite's alignment is at least
+  that type's; in a packed composite it is otherwise the bytes that hold
+  the field, as GCC accesses them. On AArch64 a `va_list` operand that is
+  an rvalue is the address of a fresh automatic object (a `compoundLit`)
+  holding it (`docs/AST.md`, *Builtins*).
 - The elaborated AST covers types, composites, enums, globals, functions
   with their bodies, and static data (`docs/AST.md`). It is not yet
   stable. `docs/INTERFACE.md` states who supplies what across

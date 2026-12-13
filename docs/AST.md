@@ -11,8 +11,8 @@ tables, declarations (milestone 3), expressions and their sequencing
 
 A `Program` (`Ast/Program.lean`) has:
 
-- `target`: the name of the `Target` it was elaborated for, for example
-  `x86_64-linux`;
+- `target`: the name of the `Target` it was elaborated for: `x86_64-linux`
+  or `aarch64-linux` (see *Targets* below);
 - `composites`: the composite table (structures and unions);
 - `enums`: the enum table;
 - `globals`: every object with static storage duration: those with
@@ -28,8 +28,39 @@ A `Program` (`Ast/Program.lean`) has:
 Entry 0 of the composite table is the structure behind
 `__builtin_va_list`. On x86-64 this is `struct __va_list_tag { unsigned
 gp_offset; unsigned fp_offset; void *overflow_arg_area; void
-*reg_save_area; }` (24 bytes, alignment 8). The type `__builtin_va_list` is
-`struct __va_list_tag [1]`. User code cannot name this tag.
+*reg_save_area; }` (24 bytes, alignment 8), and the type
+`__builtin_va_list` is `struct __va_list_tag [1]`. On AArch64 it is the
+AAPCS64 structure `struct __va_list { void *__stack; void *__gr_top; void
+*__vr_top; int __gr_offs; int __vr_offs; }` (32 bytes, alignment 8), and
+`__builtin_va_list` is that structure itself, not an array. User code
+cannot name either tag.
+
+## Targets
+
+Every target fact comes from the `Target` record (`CFrontend/Target.lean`)
+named by the program's `target`. There are two, selected with `--target=`:
+
+| | `x86_64-linux` | `aarch64-linux` |
+|---|---|---|
+| ABI | System V AMD64, LP64 | AAPCS64, LP64 |
+| plain `char` | signed | unsigned |
+| `wchar_t` | `int` | `unsigned int` |
+| `wint_t`, `char16_t`, `char32_t` | `unsigned int`, `unsigned short`, `unsigned int` | the same |
+| `size_t`, `ptrdiff_t`, `intptr_t`, `intmax_t` | `unsigned long`, `long`, `long`, `long` | the same |
+| `long double` | 16 bytes, aligned to 16, x87 extended | 16 bytes, aligned to 16, IEEE binary128 |
+| `__int128`, `unsigned __int128` | 16 bytes, aligned to 16, rank above `long long` | the same |
+| `__builtin_va_list` | `struct __va_list_tag [1]` (24-byte structure) | `struct __va_list` (32 bytes) |
+| minimum alignment of an array object (`arrayObjectAlign`) | 16 from 16 bytes | none |
+| enum compatible type rule (`enumRule`) | `gcc` | `gcc` |
+| composite layout rule (`compositeLayout`) | `sysv` | `aapcs64` (unnamed and zero-width bit-fields count towards the alignment) |
+| lock-free atomic sizes | 1, 2, 4, 8 | 1, 2, 4, 8 (16-byte `__sync` compare-and-swap only) |
+| byte order | little-endian | little-endian |
+| host compiler (`--cc`) | an `x86_64-*-linux-*` GCC or Clang | an `aarch64-*-linux-*` one, such as `aarch64-linux-gnu-gcc` |
+
+All other scalar sizes are the same on both (below). Values of `long
+double` are rejected on both targets, whatever their format. The external preprocessor refuses a host compiler
+whose triple or ABI macros do not match the target
+(`docs/PREPROCESSING.md`).
 
 ## Types
 
@@ -44,7 +75,7 @@ fully expanded.
 | constructor | meaning |
 |---|---|
 | `void` | `void` |
-| `int k` | a standard integer type of kind `k` |
+| `int k` | an integer type of kind `k` (a standard kind, or GCC's `__int128`) |
 | `enum id` | the enumerated type at entry `id` of the enum table |
 | `float k` | `float`, `double` or `long double` |
 | `pointer q` | pointer to `q` |
@@ -74,12 +105,32 @@ A function type (`FunType`) records:
 - whether it is prototyped. An unprototyped type (`int f()` before C23)
   has no parameter list. In C23, `()` means `(void)`.
 
-Sizes and alignments (x86-64): `_Bool` and the character types are 1 byte;
-`short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
-128-bit kinds are 16, aligned to 16; `float` is
-4; `double` is 8; `long double` is 16 (x87 extended precision, aligned to
-16). Values of type `long double` are rejected, but declarations and
-`sizeof` of `long double` are accepted.
+Sizes and alignments (both targets): `_Bool` and the character types are 1
+byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
+128-bit kinds are 16, aligned to 16; `float` is 4; `double` is 8; `long
+double` is 16 (x87 extended precision on x86-64, IEEE binary128 on
+AArch64, aligned to 16 on both). Values of type `long double` are
+rejected, but declarations and `sizeof` of `long double` are accepted.
+
+**`__int128`.** GCC's `__int128` (also `signed __int128` and the type name
+`__int128_t`) is the kind `int128`, and `unsigned __int128` (the type name
+`__uint128_t`) is `uint128`, on both targets. They are integer types like
+the others, as GCC defines them: 128 bits wide with no padding, two's
+complement, with an integer conversion rank above `long long`. So they take
+part in the integer promotions (they promote to themselves) and the usual
+arithmetic conversions (`long long` with `__int128` gives `__int128`,
+`unsigned long long` with `__int128` gives `__int128`, `__int128` with
+`unsigned __int128` gives `unsigned __int128`), and every operator, `arith`
+and `cmp` node may be at width 128 (`signed 128`, `unsigned 128`). They
+may be bit-field types (any width up to 128), enumeration underlying types,
+`_Generic` associations, `typeof` operands and the result of the integer
+`mode(TI)` attribute. Integer constant expressions are evaluated exactly at
+128 bits. There are no 128-bit integer constants: a constant too large for
+`unsigned long long` is an error (`const.too-large`), as in GCC with
+`-pedantic-errors`. A decimal constant without `u` that fits no type of its
+list but fits `unsigned long long` has type `__int128` (C11 6.4.4.1p6;
+GCC's choice), with GCC's warning `const.decimal-unsigned`. The predefined
+macro `__SIZEOF_INT128__` is 16.
 
 ## The composite table
 
@@ -100,7 +151,10 @@ also has a `BitFieldLayout`:
 
 - `unitOffset` and `unitSize`: the storage unit, in bytes. This is the
   naturally aligned unit of the declared type that contains the field, when
-  that unit lies inside the composite and shares no byte with another
+  that unit lies inside the composite, is aligned in every object of it
+  (the composite's alignment is at least the declared type's, which a
+  packed composite's may not be: GCC then accesses the bytes that hold the
+  field, on AArch64 too) and shares no byte with another
   memory location of a structure (C11 3.14: an ordinary member, or a
   bit-field outside the field's run of adjacent nonzero-width bit-fields;
   a member of size 0 has no bytes, except the last one, such as a flexible
@@ -110,7 +164,7 @@ also has a `BitFieldLayout`:
   (`Layout.bitFieldUnits`), and `Layout/Theorems.lean` proves these
   properties for exactly the units it computes. A volatile access reads and writes exactly this unit,
   so it never touches another member, as GCC does. In a union every member
-  shares the storage, so only the first two conditions apply.
+  shares the storage, so only the first three conditions apply.
 - `bitPos`: the position of the field's least significant bit within the
   unit, counting from the least significant bit of the unit read as a
   little-endian integer;
@@ -125,9 +179,11 @@ accesses to a chain of member accesses.
 
 The backend takes every layout from the table and never recomputes one.
 The table is produced by `CFrontend.Layout.layout`, which implements the
-System V AMD64 ABI §3.1.2 rules as GCC applies them (the target's
-`compositeLayout` rule, `sysv`). The properties PLAN.md lists are proved in
-`CFrontend/Layout/Proofs.lean` and restated in
+System V AMD64 ABI §3.1.2 rules and the AAPCS64 rules as GCC applies them
+(the target's `compositeLayout` rule, `sysv` or `aapcs64`). Both place
+members alike; they differ only in what unnamed bit-fields contribute to a
+composite's alignment (below). The properties PLAN.md lists are proved, for
+both, in `CFrontend/Layout/Proofs.lean` and restated in
 `CFrontend/Layout/Theorems.lean`.
 
 A member is packed when the structure is, or when it has
@@ -152,9 +208,15 @@ A member is packed when the structure is, or when it has
   - the alignments of its ordinary members;
   - the type alignments of its named nonzero-width bit-fields (only their
     explicit alignments, for packed ones);
-  - any `aligned` attribute on the type.
+  - any `aligned` attribute on the type;
+  - on AArch64 only (`aapcs64`): the type alignments of unnamed
+    nonzero-width bit-fields, like named ones (only their explicit
+    alignments, for packed ones), and the type and explicit alignments of
+    zero-width bit-fields, *even in a packed structure*.
 
-  Unnamed and zero-width bit-fields don't contribute.
+  On x86-64 (`sysv`), unnamed and zero-width bit-fields don't contribute.
+  For example `struct { char a; int : 0; char b; }` has size 5 and
+  alignment 1 on x86-64, but size 8 and alignment 4 on AArch64.
 - The size is the smallest multiple of the alignment that covers every
   member. In a union every member starts at offset 0.
 
@@ -268,9 +330,12 @@ Each `GlobalVar` records:
 - its alignment in bytes: the largest of the type's alignment (of the
   final type, so a tentative definition of a structure completed later has
   that structure's alignment), any `_Alignas` and any `aligned` attribute,
-  and, for an object of array type of at least 16 bytes, 16 (System V
-  AMD64 ABI §3.1.2, `Target.arrayObjectAlign`; the array type's own
-  alignment, which `_Alignof` gives and array members use, is unchanged);
+  and, on x86-64, for an object of array type of at least 16 bytes that
+  no declaration gives an explicit alignment, 16 (System V AMD64 ABI
+  §3.1.2, `Target.arrayObjectAlign`; with `_Alignas` or `aligned`, GCC uses
+  that alignment instead, so `_Alignas(4) char a[16]` is aligned to 4;
+  AAPCS64 has no such minimum; the array type's own alignment, which `_Alignof` gives and
+  array members use, is unchanged);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
   `section` or assembler name that conflicts with one an earlier
   declaration gave is ignored with a warning (`attr.section-conflict`,
@@ -434,11 +499,19 @@ resolved to constants or to the selected expression. String literals are
 | `clz w`, `ctz w`, `popcount w` | `__builtin_clz` etc., with `l`/`ll` | unsigned of width `w` | `int` |
 | `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
-| `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers, pointer to integer | `_Bool` |
+| `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
 
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
-pointer to the `va_list` structure: the decayed `__builtin_va_list` array,
-or a parameter of the adjusted pointer type. `__builtin_expect(e, c)` is
+pointer to the `va_list` structure. The source operand has the target's
+`va_list` type, as GCC requires (so `va_arg(*p, int)`, not `va_arg(p,
+int)`, for `va_list *p`), and is elaborated once. On x86-64 it is the
+decayed `__builtin_va_list` array, or a parameter of the adjusted pointer
+type. On AArch64, where `va_list` is a structure, it is the address
+(`addrOf`) of the `va_list` lvalue; a `va_list` rvalue (`va_copy(d,
+get())`, `va_arg(get(), int)`) is first stored in a fresh automatic object
+`__va_list.N` (a `compoundLit` with one `store`), whose address is taken.
+The operands that `va_start`, `va_end` and `va_copy` (its destination)
+modify must be lvalues (`expr.va-list-rvalue`), as in GCC. `__builtin_expect(e, c)` is
 `e` converted to `long`. `__builtin_huge_val`, `__builtin_inf` (and their
 `f` variants) are the constant positive infinity, and `__builtin_nan("")`
 and `__builtin_nanf("")` the default quiet NaN, as glibc's `<math.h>` uses
