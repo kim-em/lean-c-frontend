@@ -192,6 +192,10 @@ structure Ctx where
   /-- For each function, its automatic objects (and parameters) whose
   address is never taken. -/
   privateLocals : Array (Std.HashSet String) := #[]
+  /-- The effective-type tag of each pointer type of the program (by
+  `typeKey`), and the name of each such tag. -/
+  ptrTags : Std.HashMap String UInt8 := {}
+  ptrTagNames : Std.HashMap UInt8 String := {}
   deriving Inhabited
 
 structure IState where
@@ -272,11 +276,39 @@ partial def alignOf : CType → Nat
 
 end Types
 
+/-- A key identifying a type up to qualifiers, array lengths and function
+parameters: object pointer types with different keys are not compatible. -/
+partial def typeKey (p : Program) : CType → String
+  | .void => "void"
+  | .int k => IntKind.macroSpelling k
+  | .enum id => IntKind.macroSpelling ((p.enums[id]?.map (·.compatible)).getD .uint)
+  | .float k => match k with | .float => "float" | .double => "double" | _ => "long double"
+  | .pointer q => s!"{typeKey p q.ty} *"
+  | .array e _ => s!"{typeKey p e.ty} []"
+  | .function _ => "function"
+  | .composite id => match p.composites[id]? with
+    | some c => s!"{if c.isUnion then "union" else "struct"} {c.tag.getD "<anonymous>"} #{id}"
+    | none => s!"composite #{id}"
+  | .nullptr => "nullptr_t"
+
+/-- The pointer types of a program, each with its own effective-type tag
+(from `Tag.firstPtr`; `Tag.ptr` is shared by the rest). -/
+abbrev PtrTags := Std.HashMap String UInt8
+
+namespace Tag
+/-- The first tag of a specific pointer type. -/
+def firstPtr : UInt8 := 16
+def isPtr (t : UInt8) : Bool := t == ptr || t ≥ firstPtr
+/-- Two tags agree: equal, or both pointer tags with one of them generic. -/
+def agree (a b : UInt8) : Bool := a == b || (isPtr a && isPtr b && (a == ptr || b == ptr))
+end Tag
+
 /-- The effective-type tag of a scalar type. -/
-def scalarTag (p : Program) : CType → UInt8
+def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .float .float => Tag.float32
   | .float _ => Tag.float64
-  | .pointer _ | .nullptr => Tag.ptr
+  | .nullptr => Tag.ptr
+  | ty@(.pointer _) => (pt[typeKey p ty]?).getD Tag.ptr
   | ty => match intKindOf? p ty with
     | some k => match k with
       | .char | .schar | .uchar => Tag.char
@@ -289,7 +321,7 @@ def scalarTag (p : Program) : CType → UInt8
     | none => Tag.any
 
 /-- The tags of a declared object of type `ty`, written at `off`. -/
-partial def declTags (p : Program) (t : Target) (ty : CType) (off : Nat) (tags : ByteArray) :
+partial def declTags (p : Program) (t : Target) (pt : PtrTags) (ty : CType) (off : Nat) (tags : ByteArray) :
     ByteArray :=
   let fill (tg : UInt8) (n : Nat) (tags : ByteArray) : ByteArray := Id.run do
     let mut tags := tags
@@ -304,11 +336,11 @@ partial def declTags (p : Program) (t : Target) (ty : CType) (off : Nat) (tags :
       match e.ty with
       | .int _ | .enum _ | .float _ | .pointer _ =>
         -- A scalar array: fill in one pass.
-        fill (scalarTag p e.ty) (n * es) tags
+        fill (scalarTag p pt e.ty) (n * es) tags
       | _ => Id.run do
         let mut tags := tags
         for i in [0:n] do
-          tags := declTags p t e.ty (off + i * es) tags
+          tags := declTags p t pt e.ty (off + i * es) tags
         return tags
   | .array _ .incomplete => tags
   | .composite id =>
@@ -325,10 +357,10 @@ partial def declTags (p : Program) (t : Target) (ty : CType) (off : Nat) (tags :
               let lo := off + bf.unitOffset + bf.bitPos / 8
               for i in [lo:off + bf.unitOffset + (bf.bitPos + bf.width - 1) / 8 + 1] do
                 if i < tags.size then tags := tags.set! i Tag.any
-          | none => tags := declTags p t m.type.ty (off + m.offset) tags
+          | none => tags := declTags p t pt m.type.ty (off + m.offset) tags
         return tags
   | .void | .function _ => tags
-  | ty => fill (scalarTag p ty) (sizeOf p t ty) tags
+  | ty => fill (scalarTag p pt ty) (sizeOf p t ty) tags
 
 /-! ## Allocations -/
 
@@ -341,7 +373,7 @@ def newAlloc (name : String) (kind : AllocKind) (size align : Nat) (bytes : Arra
   let base := roundUp s.nextBase (max align 16)
   let tags0 := ByteArray.mk (Array.replicate size Tag.none)
   let tags := match declaredType with
-    | some ty => declTags s.ctx.prog s.ctx.target ty 0 tags0
+    | some ty => declTags s.ctx.prog s.ctx.target s.ctx.ptrTags ty 0 tags0
     | none => tags0
   let a : Alloc := { name, kind, base, size, bytes, tags, readOnly, declared := declaredType.isSome }
   let id := s.mem.size

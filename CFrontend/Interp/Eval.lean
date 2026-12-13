@@ -433,13 +433,14 @@ bytes have the effective type tag `T` may be accessed by an lvalue of a type
 with the same tag (signedness and qualifiers aside) or of character type. -/
 def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) : M Unit := do
   let s ← get
-  let tag := scalarTag s.ctx.prog ty
+  let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
   if tag == Tag.char || tag == Tag.any then return
   let a ← getAlloc id
+  let name (t : UInt8) : String := (s.ctx.ptrTagNames[t]?).getD (Tag.name t)
   for i in [off:off + n] do
     let tg := a.tags[i]!
-    if tg != Tag.none && tg != Tag.any && tg != tag then
-      ub "effective-type" loc s!"access to an object of effective type {Tag.name tg} in '{a.name}' through an lvalue of {Tag.name tag}"
+    if tg != Tag.none && tg != Tag.any && !Tag.agree tg tag then
+      ub "effective-type" loc s!"access to an object of effective type {name tg} in '{a.name}' through an lvalue of {name tag}"
 
 def isScalar : CType → Bool
   | .int _ | .enum _ | .float _ | .pointer _ | .nullptr => true
@@ -522,13 +523,13 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
       if a.declared then effCheck id o n ty loc
       else
         let s ← get
-        let tag := scalarTag s.ctx.prog ty
+        let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
         setTags id o n (if tag == Tag.char then Tag.none else tag)
     else if !a.declared then
       -- An aggregate store into allocated storage gives its bytes the
       -- effective types of the aggregate's members (C11 6.5p6).
       let s ← get
-      copyTags id o (declTags s.ctx.prog s.ctx.target ty 0 (ByteArray.mk (Array.replicate n Tag.none)))
+      copyTags id o (declTags s.ctx.prog s.ctx.target s.ctx.ptrTags ty 0 (ByteArray.mk (Array.replicate n Tag.none)))
     writeBytes id o (bs.extract 0 n)
     return v
 
@@ -824,13 +825,15 @@ def argCompat (p : Program) (t : Target) (arg param : QualType) (v : Value) : Bo
 argument (C11 7.16.1.1p2): compatible; or one is a signed integer type and
 the other the corresponding unsigned type, with a value representable in
 both; or one is a pointer to `void` and the other a pointer to a character
-type. -/
+type; or, as C23 adds, both are pointers to qualified or unqualified
+versions of compatible types. -/
 def vaArgCompat (p : Program) (t : Target) (arg want : QualType) (v : Value) : Bool :=
   let isVoid : QualType → Bool := fun q => q.ty matches .void
   let isChar : QualType → Bool := fun q => (intKindOf? p q.ty).any isCharKind
   compatQ p arg.unqual want.unqual ||
   match arg.ty, want.ty with
-  | .pointer a, .pointer b => (isVoid a && isChar b) || (isChar a && isVoid b)
+  | .pointer a, .pointer b =>
+    compatT p a.ty b.ty || (isVoid a && isChar b) || (isChar a && isVoid b)
   | _, _ =>
   match intKindOf? p arg.ty, intKindOf? p want.ty, v with
   | some a, some b, .int x =>
