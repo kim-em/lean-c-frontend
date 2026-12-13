@@ -887,9 +887,10 @@ language should do the same.
   Equal types (equal including the typedef name they were written with)
   share one entry.
 - **Source files are interned** in the top-level `files` table, and a
-  `SrcPos` is written as the array `[file, line, col]`, where `file` is an
-  index into `files`. As in `SrcPos`, lines and columns are 1-based and
-  column 0 means unknown.
+  `SrcPos` is written as the array `[file, line, col, offset]`, where
+  `file` is an index into `files`. As in `SrcPos`, lines and columns are
+  1-based, column 0 means unknown, and `offset` is the token's byte offset
+  in the lexed text (0 for a position that is not a token's).
 - The tables `types` and `files` list entries in order of first use: the
   encoder writes the document in order, and adds a type (or file) to its
   table when it first writes a reference to it, after the type's own
@@ -911,6 +912,7 @@ language should do the same.
 | `globals` | array of `GlobalVar` |
 | `functions` | array of `FunctionDecl` |
 | `strings` | array of `StringData` |
+| `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
 
 ### Types
 
@@ -938,8 +940,8 @@ For example `const char *` is two entries:
 ```
 
 An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
-`"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"llong"` and
-`"ullong"`.
+`"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"llong"`,
+`"ullong"`, `"int128"` and `"uint128"`.
 
 A function type (`FunType`) is not interned on its own: it is the object
 `{"ret":T,"params":[T...],"variadic":B,"prototyped":B}` with type
@@ -949,13 +951,14 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 ### The tables
 
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
-  `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`.
+  `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
+  `inFunction`.
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
-  "signed"}`).
+  "signed"}`), `align`.
 - `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
-  `complete`, `fileScope`.
+  `complete`, `fileScope`, `inFunction`.
 
 ### Expressions
 
@@ -1069,7 +1072,8 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 - `FunctionDecl`: `name`, `symbol`, `type` (a function type, not a
   reference), `linkage`, `definition` (`"none"`, `"external"`,
   `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,
-  `noinline`, `attrs`, `body` (null or a `FunctionBody`), `loc`.
+  `noinline`, `attrs`, `align` (null or N), `body` (null or a
+  `FunctionBody`), `loc`.
 - `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
   (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`.

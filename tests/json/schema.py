@@ -218,7 +218,7 @@ MUTATIONS = [
     ("a boolean as a number", lambda v: isinstance(v, dict) and "isUnion" in v,
      lambda v: v.__setitem__("isUnion", 0)),
     ("an unknown integer kind", lambda v: isinstance(v, dict) and v.get("kind") == "int" and "k" in v,
-     lambda v: v.__setitem__("k", "int128")),
+     lambda v: v.__setitem__("k", "int256")),
     ("a statement without its kind", lambda v: isinstance(v, dict) and v.get("kind") == "block",
      lambda v: v.pop("kind")),
 ]

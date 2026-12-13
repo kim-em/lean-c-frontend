@@ -204,7 +204,7 @@ def ast : List TestCase :=
    check "the encoding is deterministic" (JsonCodec.encodeString (elabC sample) == text),
    check "the text is compact with a final newline" (text.endsWith "}\n" && !(text.splitOn "\n ").length > 1),
    checkEq "format and version come first" (enc.render.take 50).toString
-     "{\"format\":\"cfrontend/ast\",\"version\":1,\"targe",
+     "{\"format\":\"cfrontend/ast\",\"version\":1,\"target\":\"x8",
    check "2^64 - 1 is a string" ((text.splitOn "\"value\":\"18446744073709551615\"").length > 1),
    check "-2^63 is a string" ((text.splitOn "\"value\":\"-9223372036854775808\"").length > 1),
    check "4000000000 is a number" ((text.splitOn "\"value\":4000000000").length > 1),
@@ -238,7 +238,7 @@ def ast : List TestCase :=
        (.arr #[.obj #[("tag", .null), ("isUnion", .bool false), ("members", .arr #[]),
          ("size", .num (-1)), ("align", .num 1), ("complete", .bool true),
          ("hasFlexibleArray", .bool false), ("packed", .bool false),
-         ("fileScope", .bool true)]]))
+         ("fileScope", .bool true), ("inFunction", .bool false)]]))
      "json.decode" "at $.composites[0].size: expected a non-negative integer",
    check "integers as strings are accepted"
      ((JsonCodec.decInt (.str "-12") { types := #[], files := #[] }).toOption == some (-12)),

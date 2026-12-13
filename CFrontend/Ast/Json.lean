@@ -70,6 +70,7 @@ instance : JsonEnum IntKind where
     | .bool => "bool" | .char => "char" | .schar => "schar" | .uchar => "uchar"
     | .short => "short" | .ushort => "ushort" | .int => "int" | .uint => "uint"
     | .long => "long" | .ulong => "ulong" | .llong => "llong" | .ullong => "ullong"
+    | .int128 => "int128" | .uint128 => "uint128"
 
 instance : JsonEnum FloatKind where
   all := [.float, .double, .longDouble]
@@ -238,7 +239,7 @@ def wPos (p : SrcPos) : EncM Unit := do
   let id ← match last with
     | some i => pure i
     | none => fileId p.file
-  raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw "]"
+  raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw ","; wNat p.offset; raw "]"
 
 /-- Run `m` with an empty output buffer; return what it wrote. -/
 def capture (m : EncM Unit) : EncM String := do
@@ -417,20 +418,21 @@ def wBitField (b : BitFieldLayout) : EncM Unit := do
 
 def wMember (m : Member) : EncM Unit := do
   openObj "name"; wStrOpt m.name; key "type"; typeRef m.type; key "offset"; wNat m.offset
-  key "bitField"; wOpt wBitField m.bitField; close
+  key "bitField"; wOpt wBitField m.bitField; key "align"; wNat m.align; close
 
 def wComposite (c : Composite) : EncM Unit := do
   openObj "tag"; wStrOpt c.tag; key "isUnion"; wBool c.isUnion
   key "members"; wArr c.members wMember; key "size"; wNat c.size; key "align"; wNat c.align
   key "complete"; wBool c.complete; key "hasFlexibleArray"; wBool c.hasFlexibleArray
-  key "packed"; wBool c.packed; key "fileScope"; wBool c.fileScope; close
+  key "packed"; wBool c.packed; key "fileScope"; wBool c.fileScope
+  key "inFunction"; wBool c.inFunction; close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
   openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
   key "fixedUnderlying"; wBool e.fixedUnderlying
   key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
   key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
-  key "fileScope"; wBool e.fileScope; close
+  key "fileScope"; wBool e.fileScope; key "inFunction"; wBool e.inFunction; close
 
 def wAttrs (a : SymbolAttrs) : EncM Unit := do
   openObj "sectionName"; wStrOpt a.sectionName; key "aliasOf"; wStrOpt a.aliasOf
@@ -475,7 +477,8 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   key "linkage"; wEnum f.linkage; key "definition"; wEnum f.definition
   key "isInline"; wBool f.isInline; key "noreturn"; wBool f.noreturn
   key "alwaysInline"; wBool f.alwaysInline; key "noinline"; wBool f.noinline
-  key "attrs"; wAttrs f.attrs; key "body"; wOpt wBody f.body; key "loc"; wPos f.loc; close
+  key "attrs"; wAttrs f.attrs; key "align"; wOpt wNat f.align; key "body"; wOpt wBody f.body
+  key "loc"; wPos f.loc; close
 
 def wStringData (s : StringData) : EncM Unit := do
   openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
@@ -488,6 +491,7 @@ def encodeString (p : Program) : String :=
     key "globals"; wArr p.globals wGlobal
     key "functions"; wArr p.functions wFunction
     key "strings"; wArr p.strings wStringData
+    key "typedefs"; wArr p.typedefs fun (n, t) => do openObj "name"; wStr n; key "type"; typeRef t; close
     close
   let ((), st) := body.run {}
   let head := Json.renderString
@@ -640,10 +644,11 @@ def decTypeRef (j : Json) : DecM QualType := do
 
 def decPos (j : Json) : DecM SrcPos := do
   let a ← decArr j
-  let #[f, l, c] := a | fail "expected a position [file, line, col]"
+  let #[f, l, c, o] := a | fail "expected a position [file, line, col, offset]"
   let fi ← within "[0]" (decNat f)
   let some file := (← read).files[fi]? | within "[0]" (fail s!"file index {fi} is out of range")
-  return { file, line := ← within "[1]" (decNat l), col := ← within "[2]" (decNat c) }
+  return { file, line := ← within "[1]" (decNat l), col := ← within "[2]" (decNat c),
+           offset := ← within "[3]" (decNat o) }
 
 def decQuals (j : Json) : DecM Quals := do
   let fs ← fields j "qualifiers" #["const", "volatile", "restrict"]
@@ -893,19 +898,21 @@ def decBitField (j : Json) : DecM BitFieldLayout := do
            signed := ← fld fs "signed" decBool }
 
 def decMember (j : Json) : DecM Member := do
-  let fs ← fields j "a member" #["name", "type", "offset", "bitField"]
+  let fs ← fields j "a member" #["name", "type", "offset", "bitField", "align"]
   return { name := ← fld fs "name" (decOpt decStr), type := ← fld fs "type" decTypeRef,
-           offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField) }
+           offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField),
+           align := ← fld fs "align" decNat }
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fields j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope"]
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"]
   return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
            hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
            packed := ← fld fs "packed" decBool,
-           fileScope := ← fld fs "fileScope" decBool }
+           fileScope := ← fld fs "fileScope" decBool,
+           inFunction := ← fld fs "inFunction" decBool }
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]
@@ -913,14 +920,15 @@ def decEnumerator (j : Json) : DecM (String × Int) := do
 
 def decEnumInfo (j : Json) : DecM EnumInfo := do
   let fs ← fields j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
-    "constantsHaveEnumType", "complete", "fileScope"]
+    "constantsHaveEnumType", "complete", "fileScope", "inFunction"]
   return { tag := ← fld fs "tag" (decOpt decStr),
            compatible := ← fld fs "compatible" (decEnum "integer kind"),
            fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
            enumerators := ← fld fs "enumerators" (decArrayOf decEnumerator),
            constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
            complete := ← fld fs "complete" decBool,
-           fileScope := ← fld fs "fileScope" decBool }
+           fileScope := ← fld fs "fileScope" decBool,
+           inFunction := ← fld fs "inFunction" decBool }
 
 def decAttrs (j : Json) : DecM SymbolAttrs := do
   let fs ← fields j "symbol attributes" #["sectionName", "aliasOf", "weak", "visibility", "used"]
@@ -986,14 +994,19 @@ def decBody (j : Json) : DecM FunctionBody := do
 
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fields j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
-    "noreturn", "alwaysInline", "noinline", "attrs", "body", "loc"]
+    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"]
   return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
            type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
            definition := ← fld fs "definition" (decEnum "function definition"),
            isInline := ← fld fs "isInline" decBool, noreturn := ← fld fs "noreturn" decBool,
            alwaysInline := ← fld fs "alwaysInline" decBool,
            noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
+           align := ← fld fs "align" (decOpt decNat),
            body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos }
+
+def decTypedef (j : Json) : DecM (String × QualType) := do
+  let fs ← fields j "a typedef" #["name", "type"]
+  return (← fld fs "name" decStr, ← fld fs "type" decTypeRef)
 
 def decStringData (j : Json) : DecM StringData := do
   let fs ← fields j "a string literal object" #["symbol", "elem", "units"]
@@ -1022,7 +1035,7 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fields j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings"]
+      "enums", "globals", "functions", "strings", "typedefs"]
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr
@@ -1036,7 +1049,8 @@ def decode (j : Json) : Except DecError Program := do
                enums := ← fld fs "enums" (decArrayOf decEnumInfo),
                globals := ← fld fs "globals" (decArrayOf decGlobal),
                functions := ← fld fs "functions" (decArrayOf decFunction),
-               strings := ← fld fs "strings" (decArrayOf decStringData) }
+               strings := ← fld fs "strings" (decArrayOf decStringData),
+               typedefs := ← fld fs "typedefs" (decArrayOf decTypedef) }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -1057,7 +1071,7 @@ def firstDifference (p q : Program) : Option String :=
   if p.target != q.target then some "target"
   else arr "composites" p.composites q.composites <|> arr "enums" p.enums q.enums <|>
     arr "globals" p.globals q.globals <|> arr "functions" p.functions q.functions <|>
-    arr "strings" p.strings q.strings
+    arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs
 
 /-- Encode `p`, decode the text, and check that the result is `p`. Returns
 the text. -/
