@@ -26,7 +26,7 @@ int asms(int x) {
   int y;
   __asm__ volatile ("" ::: "memory");
   __asm__ ("mov %1, %0" : "=r"(y) : "r"(x));
-  __asm__ __volatile__ ("add %[a], %[b]" : [b] "+r"(y) : [a] "rm"(x) : "cc");
+  __asm__ __volatile__ ("# add %[a], %[b]" : [b] "+r"(y) : [a] "rm"(x) : "cc");
   asm ("nop");
   return __builtin_expect(y, 0);
 }

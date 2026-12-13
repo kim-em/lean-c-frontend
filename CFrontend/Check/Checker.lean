@@ -1073,6 +1073,11 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
       (C.fnMsg "return: the value does not have the return type (6.8.6.4)")
     checkExpr C e
   | .null => .ok ()
+  | .asm a ⟨outs⟩ ⟨ins⟩ => do
+    req (decide (AsmOK C.env a ⟨outs⟩ ⟨ins⟩) && outs.all (fun x => !constTyB C.consts x.ty)) a.loc
+      (C.fnMsg "asm: an operand or clobber does not fit its constraint, or an output is not modifiable (GCC manual, Extended Asm)")
+    checkExprs C outs
+    checkExprs C ins
 
 def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
   | [] => .ok ()

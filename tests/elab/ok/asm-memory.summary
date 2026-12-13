@@ -1,0 +1,14 @@
+composite #1 struct big: size 32, align 8
+  a: long [4] at byte 0
+composite #2 struct incomplete: incomplete
+object ea: int [], external linkage, declaration, align 4
+function f: int (int, int, int *, const char *, struct big, struct incomplete *), external linkage, external definition
+  asm "# %0 %1"; outputs +r; inputs none; clobbers none
+  asm "# %0 %1 %2"; outputs +r; inputs r; clobbers none
+  asm ""; outputs +m; inputs none; clobbers none
+  asm volatile ""; outputs none; inputs m; clobbers none
+  asm ""; outputs =m =m; inputs none; clobbers none
+  asm volatile ""; outputs none; inputs rm m m; clobbers none
+  asm ""; outputs +ra; inputs none; clobbers eax
+  asm volatile ""; outputs none; inputs ar; clobbers eax ecx
+file-scope asm ".pushsection .note.lcf2, \"a\"\n\t.ascii \"é é\"\n\t.popsection"

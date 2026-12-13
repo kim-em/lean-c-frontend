@@ -1984,9 +1984,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       if c.ret.ty.isVoid then
         fail l.pos "stmt.return-value" "'return' with a value, in function returning void"
       return .ret (some (← convertAssign v c.ret.unqual "return"))
-  | .asm (.mk l ..) =>
-    fail l.pos "unsupported.asm"
-      s!"asm statements are not supported yet (milestone 13); move the asm in function '{c.name}' to a separate file"
+  | .asm a => asmStatement a
   | .pragma l text =>
     pragma l text
     return .null
@@ -1994,6 +1992,192 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     -- The pragma applies to the statement; it is diagnosed like any other.
     pragma l text
     stmt s
+
+/-- An operand of an `asm` statement in a register: a scalar of at most the
+target's register size (not `long double`, whose values are unsupported). -/
+partial def asmRegType (t : CType) : ElabM Bool := do
+  if !t.isScalar || t.isLongDouble then return false
+  match typeLayout (← get) t with
+  | some l => return l.size ≤ (← target).asm.regOperandSize
+  | none => return false
+
+/-- Check that every place of a constraint is one the target has. -/
+partial def asmPlacesOnTarget (pos : SrcPos) (text : String) (c : AsmConstraint) : ElabM Unit := do
+  let t ← target
+  for pl in c.places do
+    if let .reg cls := pl then
+      if !t.asm.hasClass cls then
+        fail pos "asm.constraint" s!"the constraint \"{text}\": '{cls.letter}' is not a register class of {t.name}"
+
+/-- Report a constraint that does not parse. -/
+partial def asmConstraintError {α} (pos : SrcPos) (what text : String) : AsmConstraint.ParseError → ElabM α
+  | .invalid why => fail pos "asm.constraint" s!"invalid asm {what} constraint \"{text}\": {why}"
+  | .unsupported why =>
+    fail pos "unsupported.asm-constraint" s!"the asm {what} constraint \"{text}\" is outside the supported subset: {why}"
+
+/-- Whether an lvalue designates (part of) an object declared `register`,
+whose address cannot be taken. -/
+partial def asmInRegister (x : AExpr) : ElabM Bool := do
+  match x.node with
+  | .stmtExpr _ _ (some v) => if x.cat == .lvalue then asmInRegister v else return false
+  | .member b _ _ => asmInRegister b
+  | .var (.local n) =>
+    match ← getFn with
+    | some c => return c.registers.contains n
+    | none => return false
+  | _ => return false
+
+/-- Whether some part of an object type is `const` (an element of an
+array, or a member). -/
+partial def asmConstWithin (q : Ast.QualType) : ElabM Bool := do
+  if q.quals.const then return true
+  match q.ty with
+  | .array e _ => asmConstWithin e
+  | .composite id => hasConstMember id
+  | _ => return false
+
+/-- Check an operand in memory (`asmMemOperand` of `CFrontend.Check`): an
+lvalue designating an object, not a bit-field, not atomic, and not declared
+`register`. -/
+partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) : ElabM Unit := do
+  if x.cat != .lvalue || x.ty.ty.isFunction then
+    fail pos "asm.memory-input" s!"{what} is in memory, but is not directly addressable (not an lvalue)"
+  if isBitField x then
+    fail pos "asm.bit-field" s!"{what} is a bit-field, which has no address for a memory constraint"
+  if x.ty.ty.isAtomic then
+    fail pos "unsupported.asm-atomic" s!"{what} is an atomic object"
+  if ← asmInRegister x then
+    fail pos "expr.register-address" s!"{what} is in memory, but is a register variable, whose address cannot be taken"
+
+/-- A GNU `asm` statement (GCC manual, *Extended Asm*), with the constraints
+of the documented subset (`CFrontend.Asm`). -/
+partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
+  let .mk l quals tmpl extended outs ins clobs labels := a
+  let pos := l.pos
+  if quals.contains .goto || !labels.isEmpty then
+    fail pos "unsupported.asm-goto" "asm goto is not supported"
+  let template ← asmText pos "the asm template" tmpl
+  if !extended then
+    return .asm { template, basic := true, volatile := true, loc := pos } #[] #[]
+  let t ← target
+  let regSize := t.asm.regOperandSize
+  -- Outputs.
+  let mut outInfo : Array Ast.AsmOutput := #[]
+  let mut outEs : Array AExpr := #[]
+  for h : k in [0:outs.size] do
+    let .mk ol name ctext e := outs[k]
+    let opos := ol.pos
+    let text ← asmText opos "an asm constraint" ctext
+    let (mode, c) ← match AsmConstraint.parseOutput text with
+      | .ok r => pure r
+      | .error e => asmConstraintError opos "output" text e
+    asmPlacesOnTarget opos text c
+    let x ← elabRaw e
+    if c.hasReg then
+      checkModifiable x s!"asm output {k}"
+    else
+      -- In memory only: the object itself, an array or of incomplete type
+      -- included.
+      if x.cat != .lvalue || x.ty.ty.isFunction then
+        fail opos "expr.not-lvalue" s!"lvalue required as asm output {k}"
+      if ← asmConstWithin x.ty then
+        fail opos "expr.read-only" s!"asm output {k} is (or has a part that is) read-only"
+    if x.ty.ty.isAtomic then
+      fail opos "unsupported.asm-atomic" s!"asm output {k} is an atomic object"
+    if c.hasReg && !(← asmRegType x.ty.ty) then
+      fail opos "unsupported.asm-operand" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {regSize} bytes"
+    if c.hasMem && isBitField x then
+      fail opos "asm.bit-field" s!"asm output {k} is a bit-field, which has no address for a memory constraint"
+    if !c.hasReg then asmMemoryOperand opos s!"asm output {k}" x
+    outInfo := outInfo.push { name, mode, constraint := c }
+    outEs := outEs.push x
+  -- Inputs.
+  let mut inInfo : Array Ast.AsmInput := #[]
+  let mut inEs : Array AExpr := #[]
+  for h : k in [0:ins.size] do
+    let .mk il name ctext e := ins[k]
+    let ipos := il.pos
+    let n := outs.size + k
+    let text ← asmText ipos "an asm constraint" ctext
+    let c ← match AsmConstraint.parseInput text with
+      | .ok r => pure r
+      | .error e => asmConstraintError ipos "input" text e
+    let x ← match c.matching? with
+      | some m =>
+        match outInfo[m]? with
+        | none => fail ipos "asm.matching" s!"the matching constraint of asm operand {n} names operand {m}, which is not an output"
+        | some o =>
+          if o.mode != .write then
+            fail ipos "asm.matching" s!"the matching constraint of asm operand {n} names the read-write ('+') output {m}"
+          if !o.constraint.hasReg then
+            fail ipos "unsupported.asm-matching" s!"the matching constraint of asm operand {n} names output {m}, which does not allow a register"
+          if inInfo.any (·.constraint.matching? == some m) then
+            fail ipos "asm.matching" s!"asm operand {n} and an earlier input both match output {m}"
+          let x ← elabRValue e
+          if !(← asmRegType x.ty.ty) then
+            fail ipos "unsupported.asm-operand" s!"asm operand {n} cannot be in a register: its type is not a scalar of at most {regSize} bytes"
+          pure x
+      | none =>
+        asmPlacesOnTarget ipos text c
+        if c.hasMem && !c.hasReg then
+          let x ← elabRaw e
+          asmMemoryOperand ipos s!"memory input {n}" x
+          pure x
+        else
+          let raw ← elabRaw e
+          if c.hasMem && raw.cat == .lvalue && !raw.ty.ty.isArray && !raw.ty.ty.isFunction &&
+              !isBitField raw && !(← asmRegType raw.ty.ty) then
+            -- Too big for a register, so in memory (an array would be
+            -- passed by its address, in a register).
+            if raw.ty.ty.isAtomic then
+              fail ipos "unsupported.asm-atomic" s!"asm input {n} is an atomic object"
+            if ← asmInRegister raw then
+              fail ipos "unsupported.asm-operand" s!"asm operand {n} is a register variable too big for a register"
+            pure raw
+          else
+          let x ← lvalueConv raw
+          if !(← asmRegType x.ty.ty) then
+            fail ipos "unsupported.asm-operand" s!"asm operand {n} cannot be in a register or an immediate: its type is not a scalar of at most {regSize} bytes"
+          if c.hasReg then pure x
+          else
+            if !x.ty.ty.isInteger then
+              fail ipos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type (symbolic immediates are not supported)"
+            let v ← constValue x s!"asm operand {n} (an immediate)"
+            pure (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
+    inInfo := inInfo.push { name, constraint := c }
+    inEs := inEs.push x
+  -- Clobbers.
+  let mut clobbers : Array String := #[]
+  for cl in clobs do
+    let raw ← asmText pos "an asm clobber" cl
+    let nm := asmClobberName raw
+    if nm != "memory" && nm != "cc" && (t.asm.clobberRegs.lookup nm).isNone then
+      if t.asm.unsupportedClobbers.contains nm then
+        fail pos "unsupported.asm-clobber" s!"the register '{raw}' is not supported in asm clobbers (for {t.name})"
+      fail pos "asm.clobber" s!"unknown register name '{raw}' in asm clobbers (for {t.name})"
+    clobbers := clobbers.push nm
+  let info : Ast.AsmInfo :=
+    { template, volatile := quals.contains .volatile || outInfo.isEmpty, outputs := outInfo,
+      inputs := inInfo, clobbers, loc := pos }
+  for h : k in [0:info.constraints.length] do
+    let c := info.constraints[k]
+    if t.asm.regsClobbered clobbers.toList c then
+      if c.places.all AsmPlace.isReg then
+        fail pos "asm.clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows"
+      fail pos "unsupported.asm-clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows (whether GCC uses its other places depends on its register allocation)"
+  if info.weight > 30 then
+    fail pos "asm.too-many-operands" "more than 30 operands in asm (a '+' output counts twice)"
+  let names := info.operandNames
+  if let some d := names.find? (fun nm => names.count nm > 1) then
+    fail pos "asm.operand-name" s!"duplicate asm operand name '{d}'"
+  for r in asmTemplateRefs template do
+    if !info.refOK r then
+      match r with
+      | .num m => fail pos "asm.operand-number" s!"operand number {m} out of range in the asm template ({outs.size + ins.size + info.readWriteCount} operands, counting the implicit inputs of '+' outputs)"
+      | .name nm => fail pos "asm.operand-name" s!"undefined named operand '{nm}' in the asm template"
+      | .bad why => fail pos "asm.template" s!"invalid asm template: {why}"
+      | .punct ch => fail pos "unsupported.asm-template" s!"the asm template uses '%{ch}', which is outside the supported subset"
+  return .asm info outEs inEs
 
 /-- Record a `case` range in the innermost `switch`, converted to its
 promoted type; returns the converted low value. -/

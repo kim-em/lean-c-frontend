@@ -37,8 +37,8 @@ appears, is taken out of the token stream and kept at the next item
 boundary.
 
 **Syntax only.** The parser keeps syntax that the elaborator rejects, such as
-inline `asm` statements (rejected before milestone 13, with a diagnostic
-naming the enclosing function) and `_Complex` types, so the parse emits
+`asm goto` and `asm` constraints outside the supported subset, and
+`_Complex` types, so the parse emits
 (`--emit=parse`, `--emit=parse-roundtrip`) accept them.
 
 **Bounded nesting.** Every recursion on depth the input controls (nested
@@ -1834,8 +1834,9 @@ partial def externalDecl : P ExternalDecl := do
     let a ← asmBody l
     expectPunct .semi "after file-scope asm"
     match a with
-    | .mk _ _ tmpl false _ _ _ _ => return .asm l tmpl
-    | _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have operands"
+    | .mk _ #[] tmpl false _ _ _ _ => return .asm l tmpl
+    | .mk _ #[] _ _ _ _ _ _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have operands"
+    | _ => failAt l "parse.file-scope-asm" "file-scope asm cannot have qualifiers (volatile, inline or goto)"
   | .kw .staticAssert =>
     let (c, m) ← staticAssertBody
     return .decl (.staticAssert l c m)
