@@ -1917,7 +1917,14 @@ partial def compositeDefs (c : Ctx) : Array String := Id.run do
   let n := c.p.composites.size
   let mut done : Array Bool := Array.replicate n false
   let mut order : Array CompositeId := #[]
-  for root in [1:n] do
+  -- The composites with a tag in the output first, in the order of the
+  -- table (and of their forward declarations), then those named by a
+  -- typedef: elaborating the output creates the latter at their
+  -- definitions, after every forward declaration, so this order is the
+  -- output's own (a fixed point).
+  let roots := (List.range n).filter (fun i => i != 0 && ((c.n.compTypedef[i]?).getD "").isEmpty) ++
+    (List.range n).filter (fun i => i != 0 && !((c.n.compTypedef[i]?).getD "").isEmpty)
+  for root in roots do
     if c.n.inlineComp[root]! || done[root]! then continue
     -- Iterative depth-first search, post-order.
     let mut stack : Array (CompositeId × Bool) := #[(root, false)]
@@ -2042,6 +2049,17 @@ def computeNames (p : Program) : Names := Id.run do
     if let some t := comp.tag then origTags := origTags.insert t
   for e in p.enums do
     if let some t := e.tag then origTags := origTags.insert t
+  -- An untagged composite or enum that a file-scope typedef names is
+  -- tagged after the (first) typedef, so that the same type in another
+  -- translation unit (from a shared header) gets the same tag, and the two
+  -- stay compatible (C11 6.2.7p1).
+  let mut compTd : Std.HashMap Nat String := {}
+  let mut enumTd : Std.HashMap Nat String := {}
+  for (n, q) in p.typedefs do
+    match q.ty with
+    | .composite i => if !compTd.contains i then compTd := compTd.insert i n
+    | .enum i => if !enumTd.contains i then enumTd := enumTd.insert i n
+    | _ => pure ()
   let mut assigned : Std.HashSet String := {}
   let mut compTag : Array String := #[]
   for h : i in [0:p.composites.size] do
@@ -2049,14 +2067,19 @@ def computeNames (p : Program) : Names := Id.run do
     if i == 0 || inlineComp[i]! then compTag := compTag.push ""; continue
     let t := match comp.tag with
       | some t => if assigned.contains t then pick [origTags, assigned] t else t
-      | none => pick [origTags, assigned] "__lcf_anon"
+      | none => pick [origTags, assigned] (match compTd[i]? with
+        | some n => "__lcf_anon_" ++ n
+        | none => "__lcf_anon")
     assigned := assigned.insert t
     compTag := compTag.push t
   let mut enumTag : Array String := #[]
-  for e in p.enums do
+  for h : i in [0:p.enums.size] do
+    let e := p.enums[i]
     let t := match e.tag with
       | some t => if assigned.contains t then pick [origTags, assigned] t else t
-      | none => pick [origTags, assigned] "__lcf_anon"
+      | none => pick [origTags, assigned] (match enumTd[i]? with
+        | some n => "__lcf_anon_" ++ n
+        | none => "__lcf_anon")
     assigned := assigned.insert t
     enumTag := enumTag.push t
   -- The typedefs of typedef-aligned composites are ordinary identifiers.

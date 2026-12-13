@@ -21,10 +21,15 @@
 #      (tests/staticdata/crosscheck.py: per symbol, extent, defined bytes and
 #      relocations) on both. With (d), GCC lays out the output's composites
 #      and data as the frontend does the original's;
-#  (f) printing is idempotent from the second iteration on: --emit=c of
-#      the second output equals the second output.
+#  (d) also compares the function bodies, normalised (locals, initialisation
+#      steps and casts; docs/AST.md, *Idempotence*);
+#  (f) printing is idempotent: --emit=c of the output is the output (a
+#      fixed point after one iteration);
+#  (g) the output is the same with the external preprocessor
+#      (--cpp=external) as with the built-in one, so (c) to (f) hold for
+#      both.
 # The elaborator's ok tests (tests/elab/ok/*.c) go through (b) (compiled
-# with -c, since they are not programs), (c), (d), (e) and (f).
+# with -c, since they are not programs), (c), (d), (e), (f) and (g).
 #
 # Every frontend invocation preprocesses with $GCC (--cc), the compiler the
 # programs are compiled with. The dialect of a test is given on its first
@@ -32,7 +37,8 @@
 # $GCC lacks gnu2x features they need (GCC < 13).
 #
 # With file arguments, only those files are checked (programs under
-# progs/, objects otherwise), and the self-tests are not run.
+# progs/, objects otherwise), and the self-tests are not run. With
+# `--multi`, only the cross-translation-unit programs are checked.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -41,7 +47,7 @@ NM="${NM:-nm}"
 DIR="$ROOT/tests/emitc"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-fail=0; pass=0; same=0; skipped=0
+fail=0; pass=0; skipped=0
 # The dialect GCC compiles the output in (PLAN.md: gnu17, or gnu2x for C23
 # input), and the one it compiles the original in (its own).
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
@@ -162,19 +168,24 @@ check() {  # check <file> <program|object>
       report "$name" "the static data cross-check fails on $(basename "$g")" "$w/err"; return
     fi
   done
-  # (f) idempotence from the second iteration on
-  if ! fe -std="$std" --emit=c "$w/e2.c" > "$w/e3.c" 2> "$w/err" || [ -s "$w/err" ]; then
-    report "$name" "the second --emit=c output does not elaborate cleanly" "$w/err"; return
+  # (f) idempotence: the output is a fixed point
+  if ! diff -u "$w/e1.c" "$w/e2.c" > "$w/diff"; then
+    report "$name" "--emit=c is not idempotent (the output of the output differs)" "$w/diff"; return
   fi
-  if ! diff -u "$w/e2.c" "$w/e3.c" > "$w/diff"; then
-    report "$name" "--emit=c is not idempotent" "$w/diff"; return
+  # (g) the external preprocessor gives the same output
+  if ! fe --cpp=external -std="$std" -w --emit=c "$f" > "$w/x1.c" 2> "$w/err"; then
+    report "$name" "--emit=c with --cpp=external failed" "$w/err"; return
   fi
-  if cmp -s "$w/e1.c" "$w/e2.c"; then same=$((same+1)); fi
+  if ! diff -u "$w/e1.c" "$w/x1.c" > "$w/diff"; then
+    report "$name" "--emit=c differs with --cpp=external" "$w/diff"; return
+  fi
   pass=$((pass+1))
 }
 
-summary() { echo "$pass --emit=c round trips passed ($same already a fixed point after one iteration, $skipped skipped)"; }
+summary() { echo "$pass --emit=c round trips passed (each a fixed point, with both preprocessors; $skipped skipped)"; }
 
+only_multi=0
+if [ "${1:-}" = --multi ]; then only_multi=1; shift; fi
 if [ $# -gt 0 ]; then
   for f in "$@"; do
     case "$f" in */progs/*) check "$f" program ;; *) check "$f" object ;; esac
@@ -182,6 +193,7 @@ if [ $# -gt 0 ]; then
   summary; exit $fail
 fi
 
+if [ $only_multi = 0 ]; then
 for f in "$DIR"/progs/*.c; do check "$f" program; done
 for f in "$ROOT"/tests/elab/ok/*.c; do check "$f" object; done
 # Every standard header that elaborates (see tests/headers/run.sh), as one
@@ -198,35 +210,87 @@ for std in gnu17 gnu23; do
   check "$f" object
 done
 summary
+fi
 
 # Cross-translation-unit programs (PLAN.md, Testing 5): each directory of
-# multi/ is one program, its files linked together. The originals, linked,
-# and the --emit=c outputs of every file, linked, must print the same and
-# exit with the same code.
+# multi/ is one program, its files (with the headers beside them) linked
+# together. For each file, --emit=c must succeed without diagnostics and be
+# a fixed point, the output must elaborate to the same declarations, data
+# and normalised bodies (--emit=decls), and define the same external
+# symbols. The originals linked, the --emit=c outputs linked, and the
+# interpreter running the linked units (`lean-cfront --run FILES`, of the
+# originals and of the outputs) must print the same and exit with the same
+# code. A directory whose program the interpreter cannot run has a file
+# `interp-unsupported` giving the reason; the interpreter must then report
+# an unsupported outcome.
+# interp_agrees <report> <stdout> <code>: the interpreter found exactly one
+# observation, the exit with <code> and the output <stdout>.
+interp_agrees() {
+  local n
+  n=$(wc -c < "$2")
+  [ "$(sed -n 2p "$1")" = "observation 1: exit $3" ] && [ "$(sed -n 3p "$1")" = "stdout $n" ] &&
+    head -1 "$1" | grep -q '^run: 1 observation ' &&
+    cmp -s <(tail -n +4 "$1" | head -c "$n") "$2"
+}
+multi_pass=0
 for d in "$DIR"/multi/*/; do
   name="multi-$(basename "$d")"; w="$WORK/$name"; mkdir -p "$w"
-  if ! "$GCC" -O0 -std=gnu17 -w "$d"*.c -o "$w/orig" 2> "$w/err"; then
+  if ! "$GCC" -O0 -std=gnu17 -w -pthread "$d"*.c -o "$w/orig" 2> "$w/err"; then
     report "$name" "GCC rejects the original" "$w/err"; continue
   fi
+  "$w/orig" > "$w/out.orig"; co=$?
   ok=1; objs=()
   for f in "$d"*.c; do
-    b=$(basename "$f" .c)
-    if ! "$BIN" --cc="$GCC" --emit=c "$f" > "$w/$b.e.c" 2> "$w/err" || [ -s "$w/err" ]; then
-      report "$name" "--emit=c of $b.c failed" "$w/err"; ok=0; break
+    b=$(basename "$f" .c); fx=()
+    if ! fe -w --emit=c "$f" > "$w/$b.e.c" 2> "$w/err" || [ -s "$w/err" ]; then
+      report "$name" "--emit=c of $b.c failed or printed diagnostics" "$w/err"; ok=0; break
+    fi
+    if ! fe --emit=c "$w/$b.e.c" > "$w/$b.e2.c" 2> "$w/err" || [ -s "$w/err" ] ||
+       ! diff -u "$w/$b.e.c" "$w/$b.e2.c" > "$w/diff"; then
+      report "$name" "--emit=c of $b.c is not a fixed point" "$w/diff"; ok=0; break
+    fi
+    if ! fe -w --emit=decls "$f" > "$w/$b.d0" 2> "$w/err" || ! fe --emit=decls "$w/$b.e.c" > "$w/$b.d1" 2>> "$w/err"; then
+      report "$name" "--emit=decls of $b.c failed" "$w/err"; ok=0; break
+    fi
+    if ! diff -u "$w/$b.d0" "$w/$b.d1" > "$w/diff"; then
+      report "$name" "the --emit=c output of $b.c elaborates to different declarations, data or bodies" "$w/diff"; ok=0; break
+    fi
+    if ! "$GCC" -O0 -std=gnu17 -w -c "$f" -o "$w/$b.o" 2> "$w/err" ||
+       ! "$GCC" -O0 -std=gnu17 -w -c "$w/$b.e.c" -o "$w/$b.e.o" 2>> "$w/err" ||
+       ! symbols "$w/$b.o" "$w/$b.sym0" 2>> "$w/err" || ! symbols "$w/$b.e.o" "$w/$b.sym1" 2>> "$w/err"; then
+      report "$name" "the symbol inventory of $b.c failed" "$w/err"; ok=0; break
+    fi
+    if ! diff -u "$w/$b.sym0" "$w/$b.sym1" > "$w/diff"; then
+      report "$name" "the defined external symbols of $b.c differ" "$w/diff"; ok=0; break
     fi
     objs+=("$w/$b.e.c")
   done
   [ $ok = 1 ] || continue
-  if ! "$GCC" -O0 -std=gnu17 "${objs[@]}" -o "$w/emitted" 2> "$w/err"; then
+  if ! "$GCC" -O0 -std=gnu17 -pthread "${objs[@]}" -o "$w/emitted" 2> "$w/err"; then
     report "$name" "the --emit=c outputs do not compile and link" "$w/err"; continue
   fi
-  "$w/orig" > "$w/out.orig"; co=$?
   "$w/emitted" > "$w/out.emit"; ce=$?
   if [ $co -ne $ce ] || ! diff -u "$w/out.orig" "$w/out.emit" > "$w/diff"; then
     report "$name" "the linked outputs behave differently (exit $ce, expected $co)" "$w/diff"; continue
   fi
+  for which in originals outputs; do
+    if [ $which = originals ]; then files=("$d"*.c); else files=("${objs[@]}"); fi
+    "$BIN" --cc="$GCC" -w --run "${files[@]}" > "$w/run.$which" 2> "$w/err"
+    if [ -f "$d/interp-unsupported" ]; then
+      if ! sed -n 2p "$w/run.$which" | grep -q '^observation 1: unsupported '; then
+        report "$name" "the interpreter was expected to report an unsupported outcome ($(cat "$d/interp-unsupported")) on the $which" "$w/run.$which"; ok=0
+      fi
+    elif ! interp_agrees "$w/run.$which" "$w/out.orig" "$co"; then
+      cat "$w/err" >> "$w/run.$which"
+      report "$name" "the interpreter disagrees with GCC on the linked $which (expected exit $co)" "$w/run.$which"; ok=0
+    fi
+  done
+  [ $ok = 1 ] || continue
+  multi_pass=$((multi_pass+1))
   echo "ok $name"
 done
+echo "$multi_pass cross-translation-unit programs passed"
+[ $only_multi = 1 ] && exit $fail
 
 # Self-tests: the harness must reject a printer that changes what running
 # the programs cannot observe, and must not pass when a check cannot run.

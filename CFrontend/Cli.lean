@@ -8,6 +8,7 @@ import CFrontend.Check.Checker
 import CFrontend.Emit.C
 import CFrontend.Ast.Json
 import CFrontend.Emit.Normal
+import CFrontend.Link
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
 import CFrontend.Interp.ConstFold
@@ -340,6 +341,39 @@ def sameFile (input output : String) : IO Bool := do
       ma.modified == mb.modified && ma.accessed == mb.accessed
   catch _ => return false
 
+/-- Write the interpreter's report. -/
+def writeRun (cfg : Config) (r : Interp.Result) : IO UInt32 := do
+  match cfg.output with
+  | some f => if f != "-" then IO.FS.writeBinFile f r.render else
+    let out ← IO.getStdout
+    out.write r.render
+    out.flush
+  | none =>
+    let out ← IO.getStdout
+    out.write r.render
+    out.flush
+  return r.exitCode
+
+/-- `--run` with several files: each is elaborated (and checked) as its own
+translation unit, and the units are linked (`Link.link`) and run. -/
+def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
+  let mut units := #[]
+  for file in cfg.files do
+    let (diags, p?) ← elaborateFile env cfg.opts file
+    printDiagnostics cfg diags
+    let some p := p? | return 1
+    if diags.any (·.severity == .error) then return 1
+    if !cfg.noCheck then
+      if let .error e := Check.checkWellTyped cfg.opts.target p then
+        printDiagnostics cfg #[Diagnostic.error "internal.check"
+          s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
+          (e.loc.map fun l => ⟨l, l⟩)]
+        return 1
+    units := units.push p
+  match Link.link units with
+  | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
+  | .ok p => writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
+
 def main (args : List String) : IO UInt32 := do
   let stderr ← IO.getStderr
   let cfg ← match parseArgs args with
@@ -375,6 +409,8 @@ def main (args : List String) : IO UInt32 := do
     let file := cfg.files[0]?.getD "file.c"
     IO.println (ExternalCpp.cppCommandLine env.env cfg.opts file); return 0
   | _ => pure ()
+  if cfg.emit == .run && cfg.files.size > 1 && cfg.action != .preprocess then
+    return ← runLinked env cfg
   let #[file] := cfg.files
     | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1
   if let some out := cfg.output then
@@ -449,7 +485,7 @@ def main (args : List String) : IO UInt32 := do
       | .error e =>
         printDiagnostics cfg #[Diagnostic.error "internal.json-roundtrip" e]
         return 1
-    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls p
+    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls cfg.opts.target p
     | _ => pure none
   if let some out := out? then
     writeOutput cfg out
@@ -463,18 +499,7 @@ def main (args : List String) : IO UInt32 := do
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
-  | .run =>
-    let r := Interp.run p cfg.opts.target cfg.interp
-    match cfg.output with
-    | some f => if f != "-" then IO.FS.writeBinFile f r.render else
-      let out ← IO.getStdout
-      out.write r.render
-      out.flush
-    | none =>
-      let out ← IO.getStdout
-      out.write r.render
-      out.flush
-    return r.exitCode
+  | .run => writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
   | .constfoldCheck =>
     let r := Interp.checkConstFold cfg.opts p folds
     for m in r.mismatches do
