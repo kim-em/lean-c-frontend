@@ -37,7 +37,7 @@ namespace CFrontend.Headers
 def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <tgmath.h> for lean-c-frontend: the type-generic macros of C11 and C17
+/* <tgmath.h> for CFrontend: the type-generic macros of C11 and C17
    7.25, for real floating and integer arguments.
 
    The frontend predefines __STDC_NO_COMPLEX__, so there are no complex
@@ -161,7 +161,7 @@ integer constant. -/
 def float : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <float.h> for lean-c-frontend: the host compiler's <float.h>, which
+/* <float.h> for CFrontend: the host compiler's <float.h>, which
    takes its values from the frontend's predefined macros, with one
    change.
 
@@ -186,7 +186,7 @@ def float : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserv
 def limits : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <limits.h> for lean-c-frontend: the host compiler's <limits.h>, which
+/* <limits.h> for CFrontend: the host compiler's <limits.h>, which
    takes its values from the frontend's predefined macros, with one
    change.
 
@@ -214,7 +214,7 @@ on `__builtin_va_start`. -/
 def stdarg : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <stdarg.h> for lean-c-frontend: the host compiler's <stdarg.h>, with one
+/* <stdarg.h> for CFrontend: the host compiler's <stdarg.h>, with one
    change in C23.
 
    In C23, va_start takes the va_list and any further arguments, which are
@@ -245,7 +245,7 @@ where the host's has none. -/
 def stddef : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <stddef.h> for lean-c-frontend: the host compiler's <stddef.h>, with one
+/* <stddef.h> for CFrontend: the host compiler's <stddef.h>, with one
    addition in C23.
 
    C23 7.21 declares nullptr_t, the type of nullptr, in <stddef.h>. GCC 13
@@ -282,7 +282,7 @@ macros of C11 7.12.3 and 7.12.14 on functions written in C. -/
 def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* <math.h> for lean-c-frontend: glibc's <math.h>, with the macros of C11
+/* <math.h> for CFrontend: glibc's <math.h>, with the macros of C11
    7.12.3 (fpclassify, isfinite, isinf, isnan, isnormal, signbit) and 7.12.14
    (isgreater, isgreaterequal, isless, islessequal, islessgreater,
    isunordered) defined here.
@@ -435,7 +435,7 @@ def features : String :=
   "/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
-/* Included first by every preprocessing command of lean-c-frontend
+/* Included first by every preprocessing command of CFrontend
    (-include). The host preprocessor evaluates __has_builtin,
    __has_extension and __has_feature itself, for the host compiler; here
    they are redefined to describe this frontend (docs/PREPROCESSING.md,
@@ -470,13 +470,13 @@ def dirName : String :=
   let hex := String.ofList (Nat.toDigits 16 h.toNat)
   s!"include-{versionString}-{hex}"
 
-/-- The directory that holds the headers: `lean-c-frontend/<dirName>` under
+/-- The directory that holds the headers: `cfrontend/<dirName>` under
 `$XDG_CACHE_HOME`, or under `$HOME/.cache`. -/
 def directory : IO (Except String System.FilePath) := do
   let nonEmpty (v : Option String) := v.bind fun d => if d.isEmpty then none else some d
   match nonEmpty (← IO.getEnv "XDG_CACHE_HOME"), nonEmpty (← IO.getEnv "HOME") with
-  | some c, _ => return .ok (System.FilePath.mk c / "lean-c-frontend" / dirName)
-  | none, some h => return .ok (System.FilePath.mk h / ".cache" / "lean-c-frontend" / dirName)
+  | some c, _ => return .ok (System.FilePath.mk c / "cfrontend" / dirName)
+  | none, some h => return .ok (System.FilePath.mk h / ".cache" / "cfrontend" / dirName)
   | none, none => return .error "neither XDG_CACHE_HOME nor HOME is set, so the frontend's \
       own headers cannot be written"
 

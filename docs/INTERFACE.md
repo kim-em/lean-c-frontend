@@ -1,6 +1,6 @@
 # Interface between the frontend and the compiler core
 
-This document is `lean-c-frontend`'s side of the contract with the
+This document is `CFrontend`'s side of the contract with the
 downstream compiler core (`kim-em/lean-verified-c-compiler`). It states who
 supplies each fact that crosses the interface. The elaborated AST itself is
 documented in `docs/AST.md` (milestone 5 onwards; the JSON encoding in
