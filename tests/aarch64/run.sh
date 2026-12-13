@@ -14,7 +14,10 @@
 #   - the static data cross-check (tests/staticdata/run.sh);
 #   - a cross compiler configured for -fshort-enums is rejected.
 #
-# AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), and
+# AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
+# readelf and objcopy are TRIPLE-readelf and TRIPLE-objcopy for the triple
+# it reports (-dumpmachine) unless AARCH64_READELF and AARCH64_OBJCOPY name
+# them, and
 # QEMU_LD_PREFIX its target libraries for qemu-aarch64 (default
 # /usr/aarch64-linux-gnu). Without the cross compiler or qemu-aarch64 the
 # checks are skipped, except in CI (CI=true), where that is a failure. On
@@ -23,12 +26,18 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CROSS="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
-PREFIX="${CROSS%gcc}"
-for tool in "$CROSS" "${PREFIX}readelf" "${PREFIX}objcopy" qemu-aarch64; do
-  if ! command -v "$tool" > /dev/null 2>&1; then
-    if [ "${CI:-}" = true ]; then echo "FAIL: $tool is not installed"; exit 1; fi
-    echo "skipped: $tool is not installed (see tests/aarch64/run.sh)"; exit 0
-  fi
+missing() {
+  if [ "${CI:-}" = true ]; then echo "FAIL: $1 is not installed"; exit 1; fi
+  echo "skipped: $1 is not installed (see tests/aarch64/run.sh)"; exit 0
+}
+command -v "$CROSS" > /dev/null 2>&1 || missing "$CROSS"
+# The cross binutils are named after the compiler's target triple, whatever
+# the compiler's own file name (aarch64-linux-gnu-gcc-15, a wrapper).
+TRIPLE="$("$CROSS" -dumpmachine)"
+READELF="${AARCH64_READELF:-$TRIPLE-readelf}"
+OBJCOPY="${AARCH64_OBJCOPY:-$TRIPLE-objcopy}"
+for tool in "$READELF" "$OBJCOPY" qemu-aarch64; do
+  command -v "$tool" > /dev/null 2>&1 || missing "$tool"
 done
 export CFRONTEND_TARGET=aarch64-linux
 LIBS="${QEMU_LD_PREFIX:-/usr/aarch64-linux-gnu}"
@@ -45,8 +54,8 @@ run "headers" env CC="$CROSS" "$ROOT/tests/headers/run.sh"
 run "headers use CC on both sides" env CC="$CROSS" "$ROOT/tests/headers/cc-selection.sh"
 run "header macro values" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/headers/limits.sh"
 run "layout cross-checks" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/layout/run.sh"
-run "static data cross-checks" env GCC="$CROSS" READELF="${PREFIX}readelf" \
-  OBJCOPY="${PREFIX}objcopy" "$ROOT/tests/staticdata/run.sh"
+run "static data cross-checks" env GCC="$CROSS" READELF="$READELF" \
+  OBJCOPY="$OBJCOPY" "$ROOT/tests/staticdata/run.sh"
 # A cross compiler configured for short enums (-fshort-enums: one-byte
 # enumerations, __ARM_SIZEOF_MINIMAL_ENUM 1) does not use the AAPCS64
 # layout, so the frontend rejects it rather than lay enums out at 4 bytes.
