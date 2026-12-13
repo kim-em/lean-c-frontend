@@ -1454,6 +1454,18 @@ def namedInit : Expr → Option StaticInit
     | _ => none
   | _ => none
 
+/-- Whether an arithmetic constant expression (6.6p8) is nonzero, for the
+condition of a conditional in a pointer constant: an integer constant
+expression (`iceVal`), or a floating constant (nonzero unless it is a zero
+of either sign), possibly negated. -/
+def arithTruth : Expr → Option Bool
+  | .mk (.floatConst b) C _ _ =>
+    match C.ty with
+    | .float fk => (floatFields fk).map fun (eb, fb) => b % 2 ^ (eb + fb) ≠ 0
+    | _ => none
+  | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _ => arithTruth x
+  | c => (iceVal t p c).map (· ≠ 0)
+
 /-- The bound on the steps of `lvalAddr` and `ptrVal`: an expression whose
 value takes more steps is not accepted. -/
 def addrFuel : Nat := 2 ^ 20
@@ -1478,7 +1490,8 @@ def lvalAddr : Nat → Expr → Option (String × Int)
 decayed array or function, a pointer conversion, a null pointer constant
 converted to a pointer, an integer constant expression (`iceVal`)
 converted to a pointer, a named constant (`namedInit`), the selected arm of
-a conditional whose condition is constant, or such a pointer plus or minus
+a conditional whose condition is constant (a pointer constant, or an
+arithmetic constant, `arithTruth`), or such a pointer plus or minus
 an integer constant expression scaled by the element size. An integer
 value is a pointer's bits: converting an integer to a pointer, or moving an
 integer-valued pointer, keeps the value modulo 2^(pointer width)
@@ -1500,7 +1513,7 @@ def ptrVal : Nat → Expr → Option PtrVal
     let nz : Option Bool :=
       if (match c.ty.ty with | .pointer _ | .nullptr => true | _ => false) then
         (ptrVal n c).map fun | .int v => v ≠ 0 | .addr .. => true
-      else (iceVal t p c).map (· ≠ 0)
+      else arithTruth t p c
     match nz with
     | some true => ptrVal n a
     | some false => ptrVal n b

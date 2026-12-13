@@ -156,6 +156,12 @@ def initTests : List TestCase :=
   [pass "int *p = 1 ? &g : &a[2];" (gPtr (condAddr (ic 1)) #[.addr "g" 0]),
    pass "int *p = 0 ? &g : &a[2];" (gPtr (condAddr (ic 0)) #[.addr "a" 8]),
    reject "conditional address constant, the other arm" (gPtr (condAddr (ic 1)) #[.addr "a" 8]),
+   pass "int *p = 0.5 ? &g : &a[2];"
+     (gPtr (condAddr (e (.floatConst 0x3FE0000000000000) (ty (.float .double)))) #[.addr "g" 0]),
+   pass "int *p = -0.0 ? &g : &a[2];"
+     (gPtr (condAddr (e (.floatConst 0x8000000000000000) (ty (.float .double)))) #[.addr "a" 8]),
+   reject "int *p = -0.0 ? &g : &a[2]; selecting the first arm"
+     (gPtr (condAddr (e (.floatConst 0x8000000000000000) (ty (.float .double)))) #[.addr "g" 0]),
    reject "conditional address constant, a condition that is not constant"
      (gPtr (condAddr (rd (lv (.var (.global "g")) intT))) #[.addr "g" 0]),
    pass "int *const q = &g; int *p = q;" (gNamed (.scalar addrG) true #[.addr "g" 0]),
