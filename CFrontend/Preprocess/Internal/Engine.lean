@@ -325,12 +325,14 @@ def findInclude (name : String) (quoted next : Bool) : PPM (Option (String × Op
       | some i => i + 1
       | none => 0
     else 0
-  if quoted && !(next && (cur?.bind (·.dirIdx)).isSome) then
+  -- `#include_next` never looks in the current file's directory (GCC: a
+  -- file found there continues with the whole search list).
+  if quoted && !next then
     if let some cur := cur? then
-      -- The directory of the current file; a file included by
-      -- `-include` is looked for in the working directory first.
-      let base := if cur.kind == .preinclude then "" else dirOf cur.path
-      let p := joinPath base name
+      -- The directory of the current file (also for a file given with
+      -- `-include`: only that file itself is looked for in the working
+      -- directory first, `findPreinclude`).
+      let p := joinPath (dirOf cur.path) name
       if ← fileExists p then return some (p, none, cur.sys)
   for i in [start:dirs.size] do
     let d := dirs[i]!
@@ -439,7 +441,7 @@ partial def nextFileTok : PPM (Option Tok) := do
       if !(← get).ctxs.isEmpty then return ← nextRaw
       continue
     -- The end of the current file.
-    if (← get).inArgs > 0 || (← get).files.size ≤ 1 then return none
+    if (← get).inArgs > 0 || (← get).files.size ≤ (← get).floor then return none
     popFile
   return none
 

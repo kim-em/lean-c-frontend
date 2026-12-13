@@ -356,6 +356,23 @@ def inclusion : List TestCase := [
   pp "#pragma once" "#include \"o.h\"\n#include \"o.h\"" "o" { files := [("o.h", "#pragma once\no\n")] },
   pp "include guards" "#include \"g.h\"\n#include \"g.h\"" "g"
     { files := [("g.h", "#ifndef G\n#define G\ng\n#endif\n")] },
+  -- A quoted #include in a -include file looks in that file's directory
+  -- (only the -include file itself is looked for in the working directory).
+  pp "quoted include in a -include file" "main" "fromdir main"
+    { files := [("dir/pre.h", "#include \"inner.h\"\n"), ("dir/inner.h", "fromdir\n"),
+                ("inner.h", "fromcwd\n")], preIncludes := #["dir/pre.h"] },
+  -- -include files are read one after the other, each at include level 1,
+  -- and #pragma once in one applies to the next.
+  pp "-include files are siblings" "main" "1 a 1 b o main"
+    { files := [("a.h", "__INCLUDE_LEVEL__ a\n"), ("b.h", "__INCLUDE_LEVEL__ b\n"),
+                ("o.h", "#pragma once\no\n")],
+      preIncludes := #["a.h", "b.h", "o.h", "o.h"] },
+  -- A file found in its includer's directory continues with the whole
+  -- search list: one/sub/b.h's #include_next "b.h" finds one/b.h (GCC).
+  pp "quoted #include_next skips the includer's directory" "#include <sub/a.h>" "top sub"
+    { files := [("one/sub/a.h", "#include \"b.h\"\n"),
+                ("one/sub/b.h", "#include_next \"b.h\"\nsub\n"), ("one/b.h", "top\n")],
+      dirs := [("one", false)] },
   diags "not found" "#include <nonexistent-header.h>\nafter" ["cpp.include-not-found"],
   diags "include depth" "#include \"main.c\"" ["cpp.include-depth"] { limits := { maxIncludeDepth := 20 } },
   custom "system headers are marked" "#include <s.h>\nu" (fun r =>

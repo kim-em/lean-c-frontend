@@ -198,6 +198,9 @@ structure St where
   /-- Collecting macro arguments or looking for `(`: do not leave the
   current file at its end. -/
   inArgs : Nat := 0
+  /-- Reading stops at the end of a file when no more than this many files
+  are open (1: the main file; 2 while a `-include` file is read). -/
+  floor : Nat := 1
   /-- Expanding a `#if` line: `defined` and the `__has_include` operators
   are evaluated. -/
   inIf : Bool := false

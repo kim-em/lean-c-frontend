@@ -240,13 +240,28 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
       { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 }, fid, path, key,
         kind := .main }
     modify fun st => { st with files := #[mainState], w := st.w.marker st.names fid 1 false }
-    for f in preIncludes.reverse do
+    -- Each `-include` file is read to its end, as if included by the main
+    -- file before its first line, one after the other (so each is at
+    -- include level 1, and `#pragma once` or a guard in one is seen by the
+    -- next).
+    for f in preIncludes do
       let tok : Tok := { kind := .ident, text := "include", sfile := cmdFid, sline := 1 }
       let some (path, idx, sys) ← findPreinclude f |
         fatal "cpp.include-not-found" s!"{f}: No such file or directory" (some tok)
+      let key ← realKey path
+      let st ← get
+      if st.once.contains key then continue
+      if let some g := st.guards.get? key then
+        if st.macros.contains g then continue
       let some bytes ← readFileCached path |
         fatal "cpp.include-not-found" s!"{f}: cannot read the file" (some tok)
-      pushFile path (← realKey path) bytes sys idx .preinclude
+      pushFile path key bytes sys idx .preinclude
+      modify fun st => { st with floor := 2 }
+      repeat
+        let some t ← nextExpanded | break
+        emit t
+      modify fun st => { st with floor := 1 }
+      if (← get).files.size == 2 then popFile
     mainLoop
   let (_, st) ← (try go catch e =>
       if e.toString == abortMessage then pure () else throw e).run st0

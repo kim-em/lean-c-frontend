@@ -729,18 +729,21 @@ the system directories. A header found through a system directory is a
 system header. The file name is the directory, `/` (unless the directory
 ends in one) and the name as written, as GCC spells it in line markers.
 `#include_next` searches from the directory after the one where the
-current file was found; in a file not found through the search list it
-searches the whole list, and in the main file it is `#include` (with the
-warning `cpp.include-next-main`, as GCC).
+current file was found, and never the current file's own directory; in a
+file not found through the search list it searches the whole list, and in
+the main file it is `#include` (with the warning `cpp.include-next-main`,
+as GCC).
 
 The macros are defined in this order, as for the external preprocessor:
 the dynamic macros (below), the standard macros and the predefined macros
 of *Predefined macros* (at `<built-in>`), `__STDC_EMBED_NOT_FOUND__` 0,
 `__STDC_EMBED_FOUND__` 1 and `__STDC_EMBED_EMPTY__` 2 where `#embed` is
 available, then the user's `-D` and `-U` options in command-line order (at
-`<command-line>`). Then the `-include` files are read, in order (each is
-looked for in the current directory and then on the search list), and then
-the main file.
+`<command-line>`). Then the `-include` files are read, in order, each to
+its end before the next (each is looked for in the current directory and
+then on the search list; it is at include level 1, a quoted `#include` in
+it looks in its own directory first, and `#pragma once` and include guards
+apply across them), and then the main file.
 
 ### Phases 1 to 3
 
