@@ -264,9 +264,14 @@ instance : Inhabited (ElabM α) := ⟨throw ()⟩
 
 def rangeAt (p : SrcPos) : Option SrcRange := some ⟨p, p⟩
 
+/-- Warnings that are reported in system headers too: `const.overflow`
+(C17 6.6p4: a core that rejects programs whose constant folding overflowed
+must see it wherever the constant is, lean-c-frontend#20). -/
+def reportedInSystemHeaders (id : String) : Bool := id == "const.overflow"
+
 def report (d : Diagnostic) : ElabM Unit := modify fun s =>
   let inSystem := match d.range with
-    | some r => s.systemFiles.contains r.start.file
+    | some r => s.systemFiles.contains r.start.file && !reportedInSystemHeaders d.id
     | none => false
   if d.severity == .warning && (s.opts.noWarnings || inSystem) then s
   else { s with diags := s.diags.push d,
