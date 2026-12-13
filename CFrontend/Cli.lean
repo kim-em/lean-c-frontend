@@ -234,6 +234,20 @@ def writeOutput (cfg : Config) (s : String) : IO Unit := do
   | some f => if f == "-" then (← IO.getStdout).putStr s else IO.FS.writeFile f s
   | none => (← IO.getStdout).putStr s
 
+/-- End the process with exit code 0 once the output is written, without
+freeing `keep` (what the phases built): freeing the syntax tree and the
+program of a large translation unit takes about a twentieth of the run
+(0.1 s of SQLite's), and the process ends anyway. `keep` is held in a
+reference that is used after the exit, so that the compiler does not free
+it (or drop the argument) before. -/
+def exitKeeping (keep : α) : IO UInt32 := do
+  let r ← IO.mkRef (some keep)
+  (← IO.getStdout).flush
+  (← IO.getStderr).flush
+  let code : UInt32 ← IO.Process.exit 0
+  r.set none
+  return code
+
 /-- Run `act`; with `--time-phases`, report its wall-clock time on standard
 error as `phase NAME MS`. -/
 def timed (cfg : Config) (name : String) (act : IO α) : IO α := do
@@ -494,12 +508,12 @@ def main (args : List String) : IO UInt32 := do
   if let some out := out? then
     writeOutput cfg out
     if cfg.timePhases then
-      -- This uses what every phase built, so none of it is freed inside a
-      -- measured phase (freeing a large structure takes time of its own).
       (← IO.getStderr).putStrLn (s!"sizes: {text.utf8ByteSize} bytes, {toks.size} tokens, " ++
         s!"{tu.decls.size} external declarations, {p.globals.size} objects, " ++
         s!"{p.functions.size} functions")
-    return 0
+    -- This holds what every phase built, so none of it is freed inside a
+    -- measured phase, nor at all.
+    return ← exitKeeping (text, toks, tu, p, out, origins, diags)
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
@@ -527,6 +541,6 @@ def main (args : List String) : IO UInt32 := do
       if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
       else Emit.emitC cfg.opts.target cfg.opts.dialect p
     writeOutput cfg out
-    return 0
+    exitKeeping (text, toks, tu, p, out, origins, diags)
 
 end CFrontend.Cli

@@ -79,7 +79,8 @@ see `tests/THIRD_PARTY.md`.
 The performance tests divide each phase's time by that of a fixed
 calibration workload (shaped like the frontend's own work) and compare the
 result with `tests/perf/baseline.json`. The baseline is CI's: each run
-prints its measurements on a `measured:` line, and after a deliberate change
+prints on a `measured:` line the measurements its verdict used (after
+any re-measuring), and after a deliberate change
 in speed `python3 tests/perf/scaling.py --from-logs tests/perf/baseline.json
 LOG...` takes the largest value of each phase over the CI logs given (`gh
 run view RUN --log > LOG`, for several runs of the same commit).

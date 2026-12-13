@@ -378,6 +378,16 @@
   body (atomic operations, milestone 9); these are the cost of the
   features. The built-in preprocessor takes about twice the lexer's time,
   which is most of the growth of the SQLite time since milestone 11.
+  SQLite's time (PLAN.md's 2 s budget; 1.99 s on one CI runner) also fell
+  by about 12% from three changes: the process no longer frees what the
+  phases built before exiting (a tenth of the run), the host-compiler
+  probe starts its nine runs at once, and the JSON encoder counts the
+  nesting depth as it writes instead of scanning its 48 MB output again,
+  and finds types by their table entry (the JSON run, about 15% faster,
+  has a budget of its own, 3 s: ours, not PLAN.md's). The rest of
+  SQLite's time, on a development host: preprocessing 35%, lexing 16%,
+  parsing 14%, elaboration 19%, checking 11%, the summary 2%, the probe
+  and start-up 5%.
 - A measurable phase without a baseline fails the performance check (in
   CI).
 - Open follow-up from the review of the checker: named pointer
@@ -394,7 +404,12 @@
   #19): the checker decides `tyOK` once per distinct function type
   (`tyOKFast`, through `@[csimp]`) and once per distinct object type, so
   objects of such types are checked in linear time (the `typedef-chain`
-  scaling shape now measures every phase). Expressions of such types are
+  scaling shape now measures every phase). Both caches (`TyCache`) are
+  indexed by a hash of a type's first levels and keep at most 8 types per
+  hash, so that types agreeing in their first levels cost a bounded
+  number of comparisons each (the `pointer-arrays` and `callback-params`
+  shapes); the types beyond the bound are walked again, in time
+  proportional to their size. Expressions of such types are
   still exponential, in the elaborator (type compatibility and composite
   types) and in the checker (`eqErase`, `compatB`): `a = b` with `a` and
   `b` of the 14th such typedef takes seconds. Both compare types

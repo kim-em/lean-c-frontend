@@ -17,7 +17,8 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
     are divided by the time of a fixed calibration workload (`lean-cfront
     --calibrate=N`, shaped like the frontend's own work) measured in the
     same run, so the baseline does not depend on the speed of the machine.
-    The baseline is CI's `measured:` line (printed by every run), taken
+    The baseline is CI's `measured:` line (printed by every run: the
+    times the verdict used, after any re-measuring), taken
     over several runs (the largest value of each phase).
 
 Usage: scaling.py EXE BASELINE [--update] [--self-test]
@@ -177,6 +178,23 @@ def gen_typedef_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_pointer_arrays(n):
+    """n objects of distinct types that agree in their first levels
+    (pointers to pointers to arrays of distinct lengths): the checker's
+    cache of object types must not compare each with all the others."""
+    return "\n".join(f"extern int (****g{i})[{i + 1}];" for i in range(n)) + "\n"
+
+
+def gen_callback_params(n):
+    """A prototype with n callback parameters, each taking a pointer to a
+    distinct struct: the checker's memo of function types must not compare
+    each with all the others."""
+    out = [f"struct s{i} {{ int v; }};" for i in range(n)]
+    params = ", ".join(f"void (*cb{i})(struct s{i} *)" for i in range(n))
+    out.append(f"void f({params});")
+    return "\n".join(out) + "\n"
+
+
 def gen_const_chain(n):
     """A chain of n unions, each containing the one before by value, with
     a const member at the leaf and an object of the outermost: the
@@ -260,6 +278,8 @@ SHAPES = [
     ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),
     ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
+    ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
+    ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
 ]
 # Shapes measured with --emit=json only.
 JSON_ONLY = set()
@@ -484,8 +504,10 @@ def main():
                 lines += [l for l in f if "measured: " in l]
         if not lines:
             sys.exit("no measured: line in the logs")
+        # Parsed before BASELINE is opened, so that a bad log leaves it be.
+        merged = merge_measured(lines)
         with open(args[1], "w") as f:
-            json.dump(merge_measured(lines), f, indent=2, sort_keys=True)
+            json.dump(merged, f, indent=2, sort_keys=True)
             f.write("\n")
         print(f"wrote {args[1]} from {len(lines)} runs")
         return
@@ -500,8 +522,6 @@ def main():
                 f.write("\n")
             print(f"wrote {baseline_path}")
             return
-        # Printed so that a baseline can be taken from a CI log.
-        print("measured: " + json.dumps(norm, sort_keys=True))
         with open(baseline_path) as f:
             base = json.load(f)
         fails = baseline_failures(norm, base)
@@ -518,6 +538,9 @@ def main():
                     if phase in n2.get(name, {}):
                         norm[name][phase] = min(norm[name][phase], n2[name][phase])
             fails = baseline_failures(norm, base)
+        # The times the verdict used (after any re-measuring), printed so
+        # that a baseline can be taken from a CI log.
+        print("measured: " + json.dumps(norm, sort_keys=True))
     # The baseline was measured on a CI runner, so it is enforced there (or
     # when CFRONTEND_PERF_STRICT is set); elsewhere, a slowdown is only reported.
     # A busy shared machine slows the frontend's memory-bound work much more

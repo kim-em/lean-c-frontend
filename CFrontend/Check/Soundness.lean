@@ -1376,14 +1376,13 @@ theorem addrOK_sound {p : Program} {it : DataItem} (h : addrOK (threadLocalSymbo
   cases it <;> simp_all [addrOK, addrNotThreadLocal]
 
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
-    {tys : Std.HashSet TypeIntern.TypeKey}
-    (htys : ∀ k, tys.contains k = true → tyOK C.env.target C.env.prog k.q.ty = true)
+    {tys : TyCache} (htys : tys.All (fun q => tyOK C.env.target C.env.prog q.ty = true))
     (g : GlobalVar) (h : checkGlobal C (threadLocalSymbols C.env.prog) tys g = .ok ()) :
     GlobalWT C.env.target C.env.prog g := by
   simp only [checkGlobal, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
   obtain ⟨h1, h2, h3, h5, hvm, h4⟩ := h
-  refine ⟨h1.elim (htys _) id, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_, hvm⟩
+  refine ⟨h1.elim (TyCache.has_ok htys) id, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_, hvm⟩
   · rcases h2 with h2 | h2
     · simp [h2] at hs
     · exact h2
