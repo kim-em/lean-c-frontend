@@ -378,10 +378,10 @@ def main (args : List String) : IO UInt32 := do
     writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
     return 0
   | _ =>
-    if empty then
-      writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
-    else
-      writeOutput cfg (Emit.emitC cfg.opts.target cfg.opts.dialect p)
+    let out ← timedPure cfg "serialise" fun _ =>
+      if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+      else Emit.emitC cfg.opts.target cfg.opts.dialect p
+    writeOutput cfg out
     return 0
 
 end CFrontend.Cli

@@ -1036,56 +1036,67 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
 
 /-! ## Composites and enums -/
 
-/-- Whether a member of a composite that is not packed has a `packed`
-attribute of its own: it is placed below its type's alignment. -/
-def memberPacked (c : Ctx) (comp : Composite) (m : Member) : Bool :=
-  !comp.packed && m.bitField.isNone && m.align < naturalAlign c m.type.ty
+/-- The attributes printed on a member. -/
+structure MemberAttrs where
+  packed : Bool := false
+  aligned : Option Nat := none
+  deriving Inhabited
 
-def memberSpec (c : Ctx) (comp : Composite) (m : Member) : Layout.FieldSpec :=
+def MemberAttrs.list (a : MemberAttrs) : List String :=
+  (if a.packed then ["packed"] else []) ++
+  (match a.aligned with
+   | some n => [s!"aligned({n})"]
+   | none => [])
+
+def memberSpec (c : Ctx) (m : Member) : Layout.FieldSpec :=
   let (size, al) := match layoutOf c m.type.ty with
     | some l => (l.size, l.align)
     | none => (0, naturalAlign c m.type.ty)
   { size, natAlign := max al 1, bitWidth := m.bitField.map (·.width), named := m.name.isSome,
-    packed := memberPacked c comp m }
+    flexible := m.type.ty matches .array _ .incomplete }
 
 def memberStart (m : Member) : Nat :=
   match m.bitField with
   | some bf => 8 * bf.unitOffset + bf.bitPos
   | none => 8 * m.offset
 
-/-- Explicit alignments that make the layout algorithm place every member
-where the composite table says, and the alignment attribute of the
-composite (1 for none). -/
-def inferAlignments (c : Ctx) (comp : Composite) : Array Nat × Nat := Id.run do
-  let mut aligns : Array Nat := #[]
-  let mut specs : List Layout.FieldSpec := []
+/-- The member attributes (`packed`, `aligned`) that make the layout
+algorithm place every member where the composite table says, with the
+alignment the table gives it, and the alignment attribute of the composite
+(1 for none). The table records neither attribute, so they are searched
+for: for each member the first of no attribute, then `packed`, each with no
+`aligned` and then `aligned(1)`, `aligned(2)`, ..., that gives the member's
+start and alignment (`Member.align`). `aligned(1)` matters on a bit-field:
+it starts it on a byte boundary. -/
+def inferAlignments (c : Ctx) (comp : Composite) : Array MemberAttrs × Nat := Id.run do
+  let mut attrs : Array MemberAttrs := #[]
+  let mut specs : Array Layout.FieldSpec := #[]
   let mut pos := 0
   for m in comp.members do
-    let spec := memberSpec c comp m
-    let pk := spec.isPacked comp.packed
-    if comp.isUnion || m.bitField.map (·.width) == some 0 then
-      aligns := aligns.push 1
-      specs := specs ++ [spec]
-      if !comp.isUnion then pos := Layout.placeField pk pos spec
-      continue
+    let base := memberSpec c m
     let actual := memberStart m
-    let mut a := 1
-    if Layout.placeField pk pos spec != actual then
-      for k in [1:29] do
-        if Layout.placeField pk pos { spec with explicitAlign := 2 ^ k } == actual then
-          a := 2 ^ k
-          break
-    aligns := aligns.push a
-    let spec := { spec with explicitAlign := a }
-    specs := specs ++ [spec]
-    pos := actual + spec.bits
-  let al := Layout.compositeAlign { isUnion := comp.isUnion, packed := comp.packed, fields := specs }
-  return (aligns, if al < comp.align then comp.align else 1)
+    let places (f : Layout.FieldSpec) : Bool :=
+      comp.isUnion || Layout.placeField (f.isPacked comp.packed) pos f == actual
+    let aligns : List (Bool × Nat) := (false, 1) :: (List.range 29).map fun k => (true, 2 ^ k)
+    let packs := if comp.packed then [false] else [false, true]
+    let cands := packs.flatMap fun pk => aligns.map fun (g, a) =>
+      { base with packed := pk, alignGiven := g, explicitAlign := a }
+    let chosen := match cands.find? (fun f => places f && f.effAlign (f.isPacked comp.packed) == m.align) with
+      | some f => f
+      | none => (cands.find? places).getD base
+    attrs := attrs.push
+      { packed := chosen.packed,
+        aligned := if chosen.alignGiven && (chosen.explicitAlign > 1 || m.bitField.isSome)
+          then some chosen.explicitAlign else none }
+    specs := specs.push chosen
+    if !comp.isUnion then pos := actual + chosen.bits
+  let al := Layout.compositeAlign { isUnion := comp.isUnion, packed := comp.packed, fields := specs.toList }
+  return (attrs, if al < comp.align then comp.align else 1)
 
-def compAttrs (c : Ctx) (comp : Composite) : String × Array Nat :=
-  let (aligns, ca) := inferAlignments c comp
+def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
+  let (attrs, ca) := inferAlignments c comp
   let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else [])
-  (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", aligns)
+  (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
 
 /-- The lines of the body of a composite: `{`, members, `}`. -/
 partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String := Id.run do
@@ -1095,8 +1106,7 @@ partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String 
   let mut out : Array String := #["{"]
   for h : i in [0:comp.members.size] do
     let m := comp.members[i]
-    let al := attrList ((if memberPacked c comp m then ["packed"] else []) ++
-      (if aligns[i]! > 1 then [s!"aligned({aligns[i]!})"] else []))
+    let al := attrList (aligns[i]?.getD {}).list
     match m.bitField, m.name with
     | some bf, n =>
       out := out.push (ind2 ++ tyDecl c m.type (n.getD "") ++ s!" : {bf.width}" ++ al ++ ";")

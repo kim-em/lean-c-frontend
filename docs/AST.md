@@ -678,12 +678,17 @@ typedef name a type was written with is not used.
 A composite is printed with all its members in order: bit-fields with
 their widths, unnamed bit-fields, anonymous members inline, flexible array
 members as `T m[]`. `packed` is printed as `__attribute__((packed))`. The
-explicit alignments that are not recorded in the table are reconstructed:
-when the layout algorithm (`Layout.placeField`) does not place a member
-where the table says, the member gets the smallest
-`__attribute__((aligned(N)))` that does; when the members' alignments
+member attributes, which the table does not record, are reconstructed: each
+member gets the first of no attribute, `packed`, and either of them with
+`aligned(1)`, `aligned(2)`, ... for which the layout algorithm
+(`Layout.placeField`) places it where the table says (its start bit, for a
+bit-field) with the alignment the table gives it (`Member.align`).
+`aligned(1)` is printed only on a bit-field, where it means a byte
+boundary; zero-width bit-fields are included. When the members' alignments
 give a smaller alignment than the table's, the composite gets
-`__attribute__((aligned(N)))`. The static assertions check the result.
+`__attribute__((aligned(N)))`. The static assertions check the sizes,
+alignments and offsets; the bit positions are checked by running the
+layout cross-check on the output (`tests/emitc/run.sh`).
 
 An object or local whose alignment is larger than its type's gets
 `__attribute__((aligned(N)))`.
