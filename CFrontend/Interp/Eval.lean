@@ -491,7 +491,7 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
     match ty with
     | .function _ | .void => internal loc "reading an object of function or void type"
     | _ =>
-      let (id, o) ← checkAccess lv.ptr n (if isScalar ty then lv.align else 1) false loc
+      let (id, o) ← checkAccess lv.ptr n lv.align false loc
       if isScalar ty then effCheck id o n ty loc
       decode ty (← readBytes id o n) loc
 
@@ -504,7 +504,7 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
     let ty := lv.ty.ty
     let n ← typeSize ty
     let bs ← encode ty v loc
-    let (id, o) ← checkAccess lv.ptr n (if isScalar ty then lv.align else 1) true loc
+    let (id, o) ← checkAccess lv.ptr n lv.align true loc
     let a ← getAlloc id
     if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
     if isScalar ty then
@@ -815,6 +815,38 @@ def localLV (name : String) (loc : SrcPos) : M LVal := do
       pure ids[0]!
   return { ptr := .addr id 0, ty := lv.type, align := alignOf s.ctx.prog s.ctx.target lv.type.ty }
 
+mutual
+/-- The alignment an access through the lvalue `e` needs: its type's,
+reduced by the placement of the members on its path (a packed member, or a
+member of a packed structure, is accessed unaligned, as GCC does). It is
+computed from the expression alone; a pointer that is not the decay of an
+array lvalue gives its pointee type's alignment. -/
+partial def lvalueAlign (e : Expr) : M Nat := do
+  match e.node with
+  | .member x c i =>
+    let some m := (← prog).composites[c]?.bind (·.members[i]?) | typeAlign e.ty.ty
+    let base ← if x.cat == .lvalue then lvalueAlign x else typeAlign x.ty.ty
+    return min (min base m.align) (← typeAlign e.ty.ty)
+  | .bitField .. => return 1
+  | .deref p => derefAlign p e.ty.ty
+  | _ => typeAlign e.ty.ty
+
+/-- The alignment of `*p` (of type `ty`): reduced when `p` is an element
+address of an array lvalue whose own alignment is reduced (`p.a[1]` for an
+array `a` in a packed structure). -/
+partial def derefAlign (p : Expr) (ty : CType) : M Nat := do
+  let natural ← typeAlign ty
+  let arr? : Option Expr := match p.node with
+    | .conv .arrayDecay y => some y
+    | .ptrAdd q _ _ _ => match q.node with
+      | .conv .arrayDecay y => some y
+      | _ => none
+    | _ => none
+  match arr? with
+  | some y => if y.cat == .lvalue then return min natural (← lvalueAlign y) else return natural
+  | none => return natural
+end
+
 partial def isConstType : CType → Quals → Bool
   | .array e _, q => q.const || isConstType e.ty e.quals
   | _, q => q.const
@@ -839,13 +871,14 @@ partial def evalLV (e : Expr) : M LVal := do
     return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
   | .deref x =>
     let p ← asPtr (← evalRV x) loc
-    return { ptr := p, ty := e.ty, align := ← typeAlign e.ty.ty }
+    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty }
   | .member x c i =>
     let base ← objectOf x
-    let (comp, m) ← getMember c i loc
+    let (_, m) ← getMember c i loc
     let ma ← typeAlign m.type.ty
-    let align := if comp.packed || base.align < comp.align then 1 else ma
-    return { ptr := ptrOffset base.ptr m.offset, ty := e.ty, align }
+    -- A member is as aligned as its placement (`Member.align`, reduced for
+    -- a packed member) within its containing object.
+    return { ptr := ptrOffset base.ptr m.offset, ty := e.ty, align := min (min base.align m.align) ma }
   | .bitField x c i =>
     let base ← objectOf x
     let (_, m) ← getMember c i loc
@@ -1262,17 +1295,16 @@ partial def subobject (lv : LVal) (path : Array SubobjectStep) (loc : SrcPos) : 
   for st in path do
     match st with
     | .member c i =>
-      let (comp, m) ← getMember c i loc
+      let (_, m) ← getMember c i loc
       match m.bitField with
       | some bf => cur := { ptr := cur.ptr, ty := m.type, align := 1, bf := some bf }
       | none =>
         let ma ← typeAlign m.type.ty
-        let align := if comp.packed then 1 else ma
-        cur := { ptr := ptrOffset cur.ptr m.offset, ty := m.type, align }
+        cur := { ptr := ptrOffset cur.ptr m.offset, ty := m.type, align := min (min cur.align m.align) ma }
     | .element i =>
       let .array et _ := cur.ty.ty | internal loc "element of a non-array"
       let es ← typeSize et.ty
-      cur := { ptr := ptrOffset cur.ptr (i * es), ty := et, align := ← typeAlign et.ty }
+      cur := { ptr := ptrOffset cur.ptr (i * es), ty := et, align := min cur.align (← typeAlign et.ty) }
   return cur
 
 /-- Run the initialisation steps of an automatic object or compound literal
