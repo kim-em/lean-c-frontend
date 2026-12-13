@@ -123,7 +123,7 @@ def a64 := Target.aarch64_linux
 def findA (d : Dialect) (n : String) : Option String :=
   (predefinedMacros a64 d).find? (·.name == n) |>.map (·.body)
 
-/-- The AArch64 native macros that `checkTarget` compares. -/
+/-- The AArch64 native macros that `validateTarget` compares. -/
 def nativeA64 : Array (String × String) :=
   ((predefinedMacros a64 Dialect.default).filter fun m =>
     (ExternalCpp.abiMacroNames a64).contains m.name).toArray.map fun m => (m.name, m.body)
@@ -178,14 +178,14 @@ def aarch64Tests : List TestCase :=
      ((fun (c, arr) => (c.size, c.align, c.members.size, arr)) (Elab.vaListComposite t))
      (24, 8, 4, true),
    checkEq "aarch64 target accepted"
-     (ExternalCpp.checkTarget (envA64 nativeA64) a64 |>.isOk) true,
+     (ExternalCpp.validateTarget (envA64 nativeA64) a64 |>.isOk) true,
    checkEq "x86-64 compiler rejected for aarch64"
-     (ExternalCpp.checkTarget env a64 |>.isOk) false,
+     (ExternalCpp.validateTarget env a64 |>.isOk) false,
    checkEq "signed char rejected for aarch64"
-     (ExternalCpp.checkTarget (envA64 (nativeA64.filter (fun m => m.1 != "__CHAR_UNSIGNED__")))
+     (ExternalCpp.validateTarget (envA64 (nativeA64.filter (fun m => m.1 != "__CHAR_UNSIGNED__")))
        a64 |>.isOk) false,
    checkEq "x87 long double rejected for aarch64"
-     (ExternalCpp.checkTarget (envA64 (nativeA64.map fun (n, b) =>
+     (ExternalCpp.validateTarget (envA64 (nativeA64.map fun (n, b) =>
        if n == "__LDBL_MANT_DIG__" then (n, "64") else (n, b))) a64 |>.isOk) false]
 
 def adjacent (args : Array String) (a b : String) : Bool :=
