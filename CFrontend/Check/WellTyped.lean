@@ -1039,18 +1039,28 @@ is not the lvalue's own: for a bit-field, its promotion by width
 def bitFieldOperandTy? (l : Expr) : Option CType :=
   ((bitFieldOf? Γ l).bind (bitFieldPromotion? Γ)).map CType.int
 
+/-- The type the value of an integer lvalue has after the integer
+promotions (6.3.1.1p2): its promotion by width for a bit-field that has one
+(`bitFieldOperandTy?`), otherwise its type's promotion. -/
+def promotedLvalueTy? (l : Expr) : Option CType :=
+  match bitFieldOperandTy? Γ l with
+  | some bt => some bt
+  | none => (intKindOf Γ.prog l.ty.ty).map fun k => .int (promoteKind Γ.target k)
+
 /-- Compound assignment on arithmetic operands (6.5.16.2): the left operand's
 value is converted to the computation type `ct` with `toC`, combined with the
 right operand in `ct`'s arithmetic (the right operand has type `ct`, or its
 own promoted type for shifts), and converted back with `fromC`. For a
 bit-field, `toC` may instead be a conversion from its promoted type
-(`bitFieldOperandTy?`), the type its value takes part with. -/
+(`bitFieldOperandTy?`), the type its value takes part with. A shift is
+computed in the promoted type of the left operand (6.5.7p3). -/
 def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (toC fromC : ConvKind) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isArithTy Γ.prog l.ty.ty ∧ r.cat = .rvalue ∧
     isArithTy Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
     arithKindOf Γ.target Γ.prog ct.ty = some k ∧
-    (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty
+    (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty ∧
+       NoPendingPromotion Γ r ∧ promotedLvalueTy? Γ l = some ct.ty
      else r.ty.ty.erase = ct.ty.erase) ∧
     (op.needsInteger → isIntegerTy Γ.prog l.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty) ∧
     (ConvPairOK Γ toC l.ty.ty ct.ty ∨

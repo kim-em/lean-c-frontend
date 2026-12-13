@@ -96,6 +96,12 @@ def addOneTests : List TestCase :=
        (some (.block #[] #[.ret (some (rd (local_ "y" intT)))]))]),
    reject "duplicate local names"
      (fWith #[.ret (some (ic 0))] #[var "x" intT]),
+   pass "x >>= 1u computed in int"
+     (fWith #[.expr (e (.compoundAssign .shr (.signed 32) (local_ "x" intT) (ic 1 uintT) intT
+       .intPromotion .assign) intT), .ret (some (ic 0))]),
+   reject "x >>= 1u computed in unsigned int"
+     (fWith #[.expr (e (.compoundAssign .shr (.unsigned 32) (local_ "x" intT) (ic 1 uintT) uintT
+       .usualArith .assign) intT), .ret (some (ic 0))]),
    reject "break outside a loop" (fWith #[.break, .ret (some (ic 0))]),
    pass "break inside a loop" (fWith #[.while (ic 1) (.block #[] #[.break]), .ret (some (ic 0))]),
    reject "continue in a switch outside a loop"

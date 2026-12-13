@@ -218,7 +218,10 @@ def bitFieldTests : List TestCase :=
      "struct B { unsigned x : 3; }; struct B make(void); void v(int, ...); void f(void) { v(1, make().x); }",
    checked "a bit-field as a variadic argument and in comparisons"
      "struct B { unsigned x : 3; unsigned long w : 32; } b; void v(int, ...);
-      int f(void) { v(1, b.x, b.w); return (b.x < -1) + (b.w < 1u) + (1 << b.x) + -b.x + b.x * 2u; }"]
+      int f(void) { v(1, b.x, b.w); return (b.x < -1) + (b.w < 1u) + (1 << b.x) + -b.x + b.x * 2u; }",
+   checked "compound shifts compute in the promoted left operand's type"
+     "struct B { unsigned a : 3; } b; char c; unsigned short s; long l; int x;
+      void f(void) { c <<= 1; s >>= 2L; b.a <<= 1u; l >>= 1; x >>= 1u; x <<= b.a; }"]
 
 /-- C23 named constants (`constexpr`) in integer constant expressions. -/
 def constexprTests : List TestCase :=
