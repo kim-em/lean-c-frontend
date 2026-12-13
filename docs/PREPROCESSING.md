@@ -346,11 +346,11 @@ it is taken from the host compiler. Groups:
   on x86-64 from GCC 4.3). `__VERSION__` names the frontend.
 - **Dialect.** `__STRICT_ANSI__` in `c11`, `c17` and `c23`. The
   non-reserved `linux` and `unix` only in GNU dialects.
-- **Conditional features.** `__STDC_NO_COMPLEX__` always.
-  `__STDC_NO_VLA__` until the milestone that implements variable length
-  arrays (`Features.current` in `CFrontend/Version.lean`). Atomics and
-  threads are supported (milestone 9), so `__STDC_NO_ATOMICS__` and
-  `__STDC_NO_THREADS__` are not defined.
+- **Conditional features.** `__STDC_NO_COMPLEX__` always. Variable
+  length arrays (milestone 10), atomics and threads (milestone 9) are
+  supported, so `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` and
+  `__STDC_NO_THREADS__` are not defined (`Features.current` in
+  `CFrontend/Version.lean`).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 0 and `__STDC_ISO_10646__` 201706L. These are
   what glibc's `stdc-predef.h` gives every program that the host compiler

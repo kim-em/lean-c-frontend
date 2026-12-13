@@ -97,6 +97,18 @@
   `tests/cpp/agree.sh` compares the two preprocessors
   (`docs/PREPROCESSING.md`, *The agreement test*).
 
+- Milestone 10: variably modified types. Variable length arrays,
+  pointers to them, VLA typedefs and parameters (`[*]` in prototypes),
+  runtime `sizeof`, and freeing on every exit from their scope, through
+  every layer: the AST (`docs/AST.md`, *Variably modified types*), the
+  `WellTyped` judgement, checker and soundness proof (the scopes of
+  variably modified declarations, jumps into them rejected, frees on every
+  jump and at the end of each body, canonical runtime size expressions),
+  the interpreter (with UB detection for non-positive and too large sizes
+  and for use after the end of an array's lifetime), `--emit=c` and its
+  round trip, the JSON encoding (version 1, extended) and `--emit=summary`
+  (variably modified parameters and VLAs per function).
+  `__STDC_NO_VLA__` is no longer defined.
 - Milestone 13 (apart from the differential tests through the core): GNU
   `asm` statements. Basic and extended `asm` and file-scope `asm`
   (`Program.fileAsms`) become `Stmt.asm` nodes, with outputs (`=`/`+`,
@@ -157,6 +169,37 @@
 
 ## Notes for consumers
 
+- Milestone 10 (variably modified types): new `ArrayLen`s `variable bound`
+  (the length is held by a hidden `size_t` local) and `unspecified` (`[*]`,
+  in function types' parameters only), new expression nodes `vmPtrAdd` and
+  `vmPtrDiff` (pointer arithmetic scaled by a size expression) and new
+  statements `vlaBound`, `vlaAlloc`, `vlaFree` and `vlaExit`; the JSON
+  encoding stays at version 1 with these kinds added. VLA objects are in
+  `FunctionBody.locals` but in no block's `locals`: the core allocates them
+  at `vlaAlloc` and needs a dynamic stack area for that (`docs/INTERFACE.md`,
+  *Variable length arrays*). Identifiers beginning with `__vla_bound` are
+  reserved: the elaborator reads them back as bounds (`docs/AST.md`,
+  `--emit=c`). A statement `vmDecl name` begins the scope of an automatic
+  object of variably modified type that is not a VLA (a pointer to one);
+  it does nothing at run time. Declaration statements (`vlaBound`,
+  `vlaAlloc`, `vmDecl`) are direct statements of a body, never under a
+  label. A block-scope `static` pointer to a VLA is a global whose type
+  has the VLA incomplete (`int (*)[]`), referred to in the function as
+  `*(int (**)[n])&g`; an old-style parameter of variably modified type has
+  an incoming type with its bounds, and `--emit=c` prints it as a pointer
+  to an incomplete array. Not supported, each with an `unsupported.*`
+  diagnostic: a VLA type in a size expression of a parameter's declarator
+  (`int (*a)[sizeof (int[n])]`, `unsupported.vla`: the parameter's bounds
+  are elaborated before the function's body exists, where the inner bound
+  has no object to live in, and substituting its expression would lose the
+  check of its value); a block-scope `static` pointer to a VLA whose
+  declaration sets no bounds of its own (`typedef int A[n]; static A *p;`)
+  or whose type is not a pointer to a one-dimensional VLA, and old-style
+  parameters of such types (`unsupported.vla-static`,
+  `unsupported.vla-knr`: the lifted global's type, and the printed
+  incoming one, must be an incomplete array type, which C allows only
+  outermost); `va_arg` of a VLA type itself; atomic arithmetic on a pointer
+  to a VLA (`unsupported.vla-pointer-update`).
 - Milestone 13 (inline assembly): a new statement `Stmt.asm info outputs
   inputs` (`AsmInfo`, `AsmOutput`, `AsmInput`, and `AsmConstraint`,
   `AsmPlace`, `AsmReg` and `AsmOutputMode` in `CFrontend/Asm.lean`), a new

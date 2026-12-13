@@ -88,6 +88,7 @@ partial def ty (q : QualType) (extra : Quals := {}) : N String := do
     let len := match n with
       | .fixed k => toString k
       | .incomplete => ""
+      | .variable _ | .unspecified => "*"
     return s!"[{len}]" ++ (← ty e qs)
   | .pointer p => return qualStr qs ++ "*" ++ (← ty p)
   | .function f => return qualStr qs ++ (← funTy f)
@@ -205,7 +206,7 @@ def listedType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
     if f.type.prototyped && !b.knr then f.type
-    else .mk f.type.ret (b.params.toList.map (·.incoming.withQuals {})) f.type.variadic true
+    else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrIncoming p).withQuals {}) f.type.variadic true
   | none => f.type
 
 /-- The union members a static initialiser selects, by path (member and

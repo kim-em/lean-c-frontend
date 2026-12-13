@@ -290,6 +290,34 @@
             "kind"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "variable"
+            },
+            "bound": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "bound"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "unspecified"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1518,6 +1546,82 @@
             },
             "elemSize": {
               "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "lhs",
+            "rhs",
+            "elemSize"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vmPtrAdd"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "idx": {
+              "$ref": "#/$defs/expr"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/expr"
+            },
+            "subtract": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "ptr",
+            "idx",
+            "elemSize",
+            "subtract"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vmPtrDiff"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "lhs": {
+              "$ref": "#/$defs/expr"
+            },
+            "rhs": {
+              "$ref": "#/$defs/expr"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/expr"
             }
           },
           "required": [
@@ -2838,6 +2942,108 @@
           },
           "required": [
             "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vlaBound"
+            },
+            "bound": {
+              "type": "string"
+            },
+            "size": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "bound",
+            "size"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vlaAlloc"
+            },
+            "name": {
+              "type": "string"
+            },
+            "size": {
+              "$ref": "#/$defs/expr"
+            },
+            "align": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "size",
+            "align"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vmDecl"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vlaFree"
+            },
+            "names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "names"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vlaExit"
+            },
+            "names": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "jump": {
+              "$ref": "#/$defs/stmt"
+            }
+          },
+          "required": [
+            "kind",
+            "names",
+            "jump"
           ],
           "additionalProperties": false
         },

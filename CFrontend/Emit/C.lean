@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Dump
 import CFrontend.Elab.ConstEval
+import CFrontend.Elab.StaticInit
 import CFrontend.Layout
 import CFrontend.Util.Str
 
@@ -107,6 +108,13 @@ structure Ctx where
   n : Names
   locals : Std.HashMap String String := {}
   localVars : Std.HashMap String LocalVar := {}
+  /-- Per bound: the text its `vlaBound` statement sets it to, instead of
+  its expression. -/
+  boundText : Std.HashMap String String := {}
+  /-- In a parameter declarator: per bound of an earlier parameter, the
+  dimension of it whose length it is (`(*p)`), whose size is printed as
+  `sizeof`. -/
+  sizeOfBound : Std.HashMap String String := {}
   lastParam : String := ""
   switchKind : IntKind := .int
   /-- The automatic objects (and compound literals) of the function that
@@ -196,6 +204,8 @@ where
       let len := match n with
         | .fixed k => toString k
         | .incomplete => ""
+        | .variable b => c.locals.getD b (mangle b)
+        | .unspecified => "*"
       go (e.addQuals q.quals) (i ++ "[" ++ len ++ "]") false
     | .function f =>
       let i := if ptr then "(" ++ inner ++ ")" else inner
@@ -217,11 +227,11 @@ def typeName (c : Ctx) (q : QualType) : String := tyDecl c q ""
 def layoutOf (c : Ctx) (t : CType) : Option ScalarLayout := Elab.typeLayout c.st t
 
 /-- The alignment a declaration of type `t` has without attributes. -/
-def naturalAlign (c : Ctx) (t : CType) : Nat :=
+partial def naturalAlign (c : Ctx) (t : CType) : Nat :=
   match layoutOf c t with
   | some l => l.align
   | none => match t with
-    | .array e _ => ((layoutOf c e.ty).map (·.align)).getD 1
+    | .array e _ => naturalAlign c e.ty
     | _ => 1
 
 /-- A string as the contents of a string literal (in an attribute or an
@@ -552,7 +562,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     r (r acc a) b
-  | .cond x a b => r (r (r acc x) a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
   | .builtin _ args => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
@@ -589,8 +599,8 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
       | none => acc
     st acc b
   | .switch x b => st (e acc x) b
-  | .case _ _ b | .default b | .label _ b => st acc b
-  | .ret (some x) => e acc x
+  | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end
@@ -672,6 +682,18 @@ def initPlan (c : Ctx) (t : QualType) (steps : Array InitStep) (braced : Bool) :
       prev := prev.push path
   return some items
 
+/-- The object a `vmDecl` statement declares, through labels. -/
+def vmDeclOf : Stmt → Option String
+  | .vmDecl n => some n
+  | .label _ s | .case _ _ s | .default s => vmDeclOf s
+  | _ => none
+
+/-- The hidden bound a statement sets, through labels. -/
+def setsBound : Stmt → Option String
+  | .vlaBound b _ => some b
+  | .label _ s | .case _ _ s | .default s => setsBound s
+  | _ => none
+
 /-- The objects of a function body that are declared with an initialiser
 (`Ctx.declAtInit`). -/
 def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) :
@@ -739,7 +761,7 @@ def binClass : ExprNode → Option Nat
   | .arith op _ _ _ => some (match op with
     | .mul | .div | .rem => 1 | .add | .sub => 2 | .shl | .shr => 3
     | .bitAnd => 6 | .bitXor => 7 | .bitOr => 8)
-  | .ptrAdd .. | .ptrDiff .. => some 2
+  | .ptrAdd .. | .ptrDiff .. | .vmPtrAdd .. | .vmPtrDiff .. => some 2
   | .cmp op _ _ _ => some (match op with
     | .eq | .ne => 5
     | _ => 4)
@@ -789,13 +811,29 @@ partial def pe (e : Expr) : M (String × Bool) := do
           return ← atomicCall "__atomic_exchange" [← addrE obj, ← addrE l, ← addrE rd, orderMacro o]
         wrap ("(void)" ++ (← pe x).1)
       | _ => wrap ("(void)" ++ (← pe x).1)
-    | _ => wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+    | _ =>
+      -- A conversion to a parameter type with `[*]` bounds (an argument
+      -- conversion: the bounds of a variably modified parameter type are
+      -- erased in the function type) cannot be written as a cast outside a
+      -- prototype; C converts the argument implicitly.
+      if Elab.hasUnspecifiedBound e.ty.ty then pe x
+      else wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
   | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
   | .logNot x => wrap ("!" ++ (← pe x).1)
-  | .arith op _ a b => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
+  | .arith op _ a b =>
+    -- The size of an earlier parameter's dimension, in a declarator.
+    match op, a.node with
+    | .mul, .conv .lvalue (.mk (.var (.local pb)) _ _ _) =>
+      match c.sizeOfBound[pb]? with
+      | some d => wrap ("sizeof " ++ d)
+      | none => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
+    | _, _ => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
   | .cmp op _ a b => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
   | .ptrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
   | .ptrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
+  -- C scales by the variably modified pointee's size itself.
+  | .vmPtrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
+  | .vmPtrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
   | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b => wrap ((← pe x).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
@@ -867,8 +905,12 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .atomicRMW op obj v fetchOld o => atomicRMW e op obj v fetchOld o
   | .stmtExpr locals body value =>
     let mut lines : Array String := #[]
+    -- Those of variably modified type are declared by their `vmDecl`.
+    let declared := body.foldl (fun acc s => match vmDeclOf s with
+      | some n => acc.insert n
+      | none => acc) ({} : Std.HashSet String)
     for n in locals do
-      if c.declAtInit.contains n then continue
+      if c.declAtInit.contains n || declared.contains n then continue
       if let some v := c.localVars[n]? then lines := lines.push (localDecl c v)
     for s in body do lines := lines ++ (← stmtLines "" s)
     match value with
@@ -1057,19 +1099,39 @@ partial def zeroObject (size : Nat) : M String := do
 /-- A block: `{`, declarations of `locals`, `body`, `}`. The first line is
 not indented; the others are indented for depth `ind`. -/
 partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt)
-    (pre : Array String := #[]) (preStmts : Array String := #[]) : M (Array String) := do
+    (pre : Array String := #[]) (preStmts : Array String := #[])
+    (after : Array (Nat × String) := #[]) : M (Array String) := do
   let c ← read
   let ind2 := ind ++ "  "
   let mut out : Array String := #["{"]
   for l in pre do out := out.push (ind2 ++ l)
+  -- C fixes a variably modified type when its declaration is reached: an
+  -- object whose type refers to bounds set in this block is declared
+  -- after the last of them is set.
+  let mut boundAt : Std.HashMap String Nat := {}
+  for h : i in [0:body.size] do
+    if let some b := setsBound body[i] then boundAt := boundAt.insert b i
+  let mut later : Array (Nat × String) := after
+  let declared := body.foldl (fun acc s => match vmDeclOf s with
+    | some n => acc.insert n
+    | none => acc) ({} : Std.HashSet String)
   for n in locals do
-    if c.declAtInit.contains n then continue
-    if let some v := c.localVars[n]? then out := out.push (ind2 ++ localDecl c v)
+    if c.declAtInit.contains n || declared.contains n then continue
+    if let some v := c.localVars[n]? then
+      let pos := (Elab.vmBounds v.type.ty).foldl (fun m b =>
+        match boundAt[b]? with
+        | some i => some (max i (m.getD 0))
+        | none => m) none
+      match pos with
+      | some i => later := later.push (i, localDecl c v)
+      | none => out := out.push (ind2 ++ localDecl c v)
   for l in preStmts do out := out.push (ind2 ++ l)
-  for s in body do
-    let ls ← stmtLines ind2 s
+  for h : i in [0:body.size] do
+    let ls ← stmtLines ind2 body[i]
     if h : 0 < ls.size then
       out := out.push (ind2 ++ ls[0]) ++ ls.extract 1 ls.size
+    for (j, l) in later do
+      if j == i then out := out.push (ind2 ++ l)
   return out.push (ind ++ "}")
 
 /-- A sub-statement, always printed as a block. -/
@@ -1133,6 +1195,23 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .ret none => return #["return;"]
   | .ret (some e) => return #["return " ++ (← top e) ++ ";"]
   | .null => return #[";"]
+  | .vlaBound b e =>
+    let rhs ← match c.boundText[b]? with
+      | some x => pure x
+      | none => pure (← pe e).1
+    return #[(c.locals.getD b (mangle b)) ++ " = " ++ rhs ++ ";"]
+  | .vlaAlloc n _ _ =>
+    let some v := c.localVars[n]? | return #[";"]
+    return #[localDecl c v]
+  -- C frees variable length arrays when their scope is left.
+  | .vlaFree _ => return #[]
+  | .vlaExit _ j => stmtLines ind j
+  -- A variably modified object is declared where its scope begins: C
+  -- fixes its type there.
+  | .vmDecl n =>
+    let some v := c.localVars[n]? | return #[]
+    if c.declAtInit.contains n then return #[]
+    return #[localDecl c v]
   | .asm a outs ins =>
     if a.basic then return #["__asm__ (\"" ++ strEscape a.template ++ "\");"]
     let tmpl := "\"" ++ strEscape (asmRenameRefs asmOperandName a.template) ++ "\""
@@ -1316,12 +1395,16 @@ def globalLines (g : GlobalVar) : M (String × Option String) := do
     if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))
     return (fwd, none)
 
+/-- Whether a K&R parameter is declared in the body, from an incoming one. -/
+def knrConverted (p : Param) : Bool :=
+  !p.incoming.same p.var.type || p.var.type.ty.isVM
+
 /-- The function type a declaration is printed with: for a K&R
 definition, the prototype of its incoming parameter types. -/
 def printedFunType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
-    if b.knr then .mk f.type.ret (b.params.toList.map (·.incoming)) false true else f.type
+    if b.knr then .mk f.type.ret (b.params.toList.map Elab.knrIncoming) false true else f.type
   | none => f.type
 
 def functionDeclLine (f : FunctionDecl) : M String := do
@@ -1337,10 +1420,34 @@ def functionDeclLine (f : FunctionDecl) : M String := do
   return storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
+/-- The parameter bound whose dimension a bound's expression computes, as
+`sizeof (*p) / sizeof (*p)[0]` elaborates (`dimOf`): the division of a size
+that reads the bound. -/
+def dimQuotient (e : Expr) : Option String :=
+  match e.node with
+  | .arith .div _ (.mk (.arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _)) _ _ _) _) _ _ _) _ =>
+    some pb
+  | _ => none
+
+/-- The value of bound `b` of the type `t` of object `x`, as C computes
+it from `x`'s type: `sizeof (D) / sizeof ((D)[0])` for the dimension `D`
+(`*x`, `(*x)[0]`, ...) it bounds. -/
+partial def dimOf (t : CType) (b : String) (x : String) : Option String :=
+  (dimDesignator t b x).map fun d => s!"sizeof {d} / sizeof {d}[0]"
+where
+  /-- The dimension (`*x`, `(*x)[0]`, ...) bound `b` is the length of. -/
+  dimDesignator (t : CType) (b : String) (x : String) : Option String :=
+    match t with
+    | .pointer q => dimDesignator q.ty b ("(*" ++ x ++ ")")
+    | .array e n =>
+      if n == .variable b then some x
+      else dimDesignator e.ty b (x ++ "[0]")
+    | _ => none
+
 def isMainReturn (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
     (match s with
-     | .ret (some e) => (match e.node with
+     | .ret (some e) | .vlaExit _ (.ret (some e)) => (match e.node with
        | .intConst 0 => true
        | _ => false)
      | _ => false)
@@ -1352,28 +1459,80 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   for p in b.params do vars := vars.insert p.var.name p.var
   for v in b.locals do vars := vars.insert v.name v
   let cn (n : String) : String := names.getD n (mangle n)
+  -- Variably modified parameters: their bounds are set by the leading
+  -- `vlaBound` statements of the body, from expressions printed in the
+  -- declarators. A parameter whose bounds the body refers to is declared
+  -- in the body, after them, from an incoming parameter, and the body sets
+  -- its bounds from the incoming parameter's type (as C saved them).
+  let vmParam (p : Param) : Bool := p.var.type.ty.isVM && !b.knr
+  let mut owner : Std.HashMap String Nat := {}
+  for h : k in [0:b.params.size] do
+    if vmParam b.params[k] then
+      for bn in Elab.vmBounds b.params[k].var.type.ty do owner := owner.insert bn k
+  let topBody := match b.body with
+    | .block _ ss => ss
+    | s => #[s]
+  let mut entry : Std.HashMap String (Nat × Expr) := {}
+  -- Bounds set from a parameter's dimension (`sizeof (*p) / sizeof
+  -- (*p)[0]`, as printed below), by their parameter bound.
+  let mut quotient : Std.HashMap String String := {}
+  let mut skip : Std.HashSet Nat := {}
+  for h : i in [0:topBody.size] do
+    match topBody[i] with
+    | .vlaBound bn e =>
+      if owner.contains bn then
+        entry := entry.insert bn (i, e); skip := skip.insert i
+      else if let some pb := dimQuotient e then
+        if owner.contains pb then
+          quotient := quotient.insert bn pb; skip := skip.insert i
+    | _ => pure ()
+  let referenced : Std.HashSet String :=
+    if owner.isEmpty then {} else
+    let viaType (acc : Std.HashSet String) (t : CType) :=
+      (Elab.vmBounds t).foldl (·.insert ·) acc
+    let acc := b.locals.foldl (fun acc v => viaType acc v.type.ty) {}
+    let fe (acc : Std.HashSet String) (e : Expr) := match e.node with
+      | .var (.local n) => acc.insert n
+      | .conv .lvalue _ | .conv .arrayDecay _ | .conv .functionDecay _ | .conv .toVoid _ => acc
+      | .conv _ _ | .compoundLit _ _ | .vaArg _ => viaType acc e.ty.ty
+      | _ => acc
+    let rec go (acc : Std.HashSet String) (i : Nat) (fuel : Nat) : Std.HashSet String :=
+      match fuel with
+      | 0 => acc
+      | fuel + 1 =>
+        if h : i < topBody.size then
+          go (if skip.contains i then acc else foldS fe (fun acc _ => acc) acc topBody[i]) (i + 1) fuel
+        else acc
+    go acc 0 topBody.size
+  let split (k : Nat) : Bool := match b.params[k]? with
+    | some p => vmParam p && (Elab.vmBounds p.var.type.ty).any referenced.contains
+    | none => false
+  let printedName (k : Nat) : String := match b.params[k]? with
+    | some p => if split k then cn s!"{p.var.name}#in" else cn p.var.name
+    | none => ""
   let mut ps : Array String := #[]
   -- A K&R parameter whose type changes: the declared parameter is a local
   -- initialised (not assigned, since it may be `const`) from the incoming one.
   let mut conv : Array (LocalVar × Expr) := #[]
+  -- Those of variably modified type, declared after the bounds are set.
+  let mut vmConv : Array (LocalVar × Expr) := #[]
   for p in b.params do
-    if b.knr && !p.incoming.same p.var.type then
+    if b.knr && knrConverted p then
       let inName := s!"{p.var.name}#in"
-      ps := ps.push (tyDecl c p.incoming (cn inName))
-      conv := conv.push (p.var,
-        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) p.incoming .lvalue)) p.incoming.unqual))
+      let inc := Elab.knrIncoming p
+      ps := ps.push (tyDecl c inc (cn inName))
+      let x := (p.var,
+        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue)) inc.unqual))
           p.var.type.unqual)
+      if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
+    else if vmParam p then
+      ps := ps.push ""
     else
       ps := ps.push (tyDecl c (if b.knr then p.incoming else p.var.type) (cn p.var.name))
-  let plist := if ps.isEmpty && !f.type.variadic then "void"
-    else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
   let storage := if f.linkage == .internal then "static " else ""
   let inl := if f.isInline then "inline " else ""
   let cname := f.name
-  let head := storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " "
-  let lastParam := match b.params.back? with
-    | some p => cn p.var.name
-    | none => ""
+  let lastParam := if b.params.isEmpty then "" else printedName (b.params.size - 1)
   let declAtInit := declaredAtInit c vars b.body
   let inlineOnly := f.definition == .inlineOnly
   -- The lifted block-scope statics an inline definition refers to.
@@ -1387,6 +1546,64 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let (locals, body) := match b.body with
       | .block ls ss => (ls, ss)
       | s => (#[], #[s])
+    -- The declarators of variably modified parameters: their own bounds
+    -- are their expressions, those of earlier parameters their dimensions.
+    let mut subst := c.locals
+    let mut sizes : Std.HashMap String String := {}
+    let mut ps := ps
+    let mut inBody : Array String := #[]
+    let mut lastEntry := 0
+    let mut dropped : Std.HashSet Nat := {}
+    let mut droppedBounds : Std.HashSet String := {}
+    let mut replace : Std.HashMap String String := {}
+    for h : k in [0:b.params.size] do
+      let p := b.params[k]
+      if !vmParam p then continue
+      let bs := Elab.vmBounds p.var.type.ty
+      let mut own := subst
+      for bn in bs do
+        if let some (_, e) := entry[bn]? then
+          own := own.insert bn ("(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes }) (top e)) ++ ")")
+      ps := ps.set! k (tyDecl { c with locals := own } p.var.type (printedName k))
+      for bn in bs do
+        if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
+          sizes := sizes.insert bn d
+        if let some x := dimOf p.var.type.ty bn (printedName k) then
+          subst := subst.insert bn ("(" ++ x ++ ")")
+          if split k then replace := replace.insert bn x
+        if let some (i, _) := entry[bn]? then
+          if split k then lastEntry := max lastEntry (i + 1)
+          else
+            dropped := dropped.insert i
+            droppedBounds := droppedBounds.insert bn
+      if split k then inBody := inBody.push (localDeclWith c p.var (printedName k))
+    -- K&R parameters of variably modified type: after the statements
+    -- setting their bounds.
+    for (v, e) in vmConv do
+      let bs := Elab.vmBounds v.type.ty
+      for h : i in [0:topBody.size] do
+        if let .vlaBound bn _ := topBody[i] then
+          if bs.contains bn then lastEntry := max lastEntry (i + 1)
+      inBody := inBody.push (localDeclWith c v (← top e))
+    for (bn, pb) in quotient.toList do
+      if let some k := owner[pb]? then
+        if let some p := b.params[k]? then
+          if let some x := dimOf p.var.type.ty pb (printedName k) then replace := replace.insert bn x
+    let plist := if ps.isEmpty && !f.type.variadic then "void"
+      else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
+    let head := storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " "
+    let locals := locals.filter fun n => !droppedBounds.contains n
+    let mut body' : Array Stmt := #[]
+    let mut lastKept := 0
+    for h : i in [0:body.size] do
+      if dropped.contains i then continue
+      body' := body'.push body[i]
+      if i < lastEntry then lastKept := body'.size
+    lastEntry := lastKept
+    let body := body'
+    let body := match body.back? with
+      | some (.vlaFree _) => body.pop
+      | _ => body
     let body := match body.back? with
       | some s => if isMainReturn f s then body.pop else body
       | none => body
@@ -1397,7 +1614,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     for g in lifted do
       if let (_, some d) ← globalLines g then statics := statics.push d
       modify fun s => { s with moved := s.moved.insert g.symbol }
-    let ls ← blockLines "" locals body knrDecls
+    -- A bound with side effects is evaluated once, in the declarator; the
+    -- body reads it from the parameter's type.
+    let ls ← withReader (fun c => { c with boundText := replace }) do
+      blockLines "" locals body knrDecls (after := inBody.map (lastEntry - 1, ·))
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
     let ls := if inlineOnly && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
     return attach head ls
@@ -1703,9 +1923,14 @@ def computeNames (p : Program) : Names := Id.run do
           else pick [file, orig, taken] (mangle v.name)
         taken := taken.insert n
         m := m.insert v.name n
+      for q in b.params do
+        if !b.knr && q.var.type.ty.isVM then
+          let n := pick [file, orig, taken] (mangle q.var.name ++ "_in")
+          taken := taken.insert n
+          m := m.insert s!"{q.var.name}#in" n
       if b.knr then
         for q in b.params do
-          if !q.incoming.same q.var.type then
+          if knrConverted q then
             let n := pick [file, orig, taken] (mangle q.var.name ++ "_in")
             taken := taken.insert n
             m := m.insert s!"{q.var.name}#in" n
@@ -1729,7 +1954,8 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     constStringsE (constStringsE acc a) b
-  | .cond x a b => constStringsE (constStringsE (constStringsE acc x) a) b
+  | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
+    constStringsE (constStringsE (constStringsE acc x) a) b
   | .call f args _ => args.foldl constStringsE (constStringsE acc f)
   | .builtin _ args => args.foldl constStringsE acc
   | .compoundLit _ steps => steps.foldl constStringsI acc
@@ -1763,8 +1989,8 @@ partial def constStringsS (acc : Std.HashSet String) : Stmt → Std.HashSet Stri
       | none => acc
     constStringsS acc b
   | .switch e b => constStringsS (constStringsE acc e) b
-  | .case _ _ s | .default s | .label _ s => constStringsS acc s
-  | .ret (some e) => constStringsE acc e
+  | .case _ _ s | .default s | .label _ s | .vlaExit _ s => constStringsS acc s
+  | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => constStringsE acc e
   | .asm _ outs ins => ins.foldl constStringsE (outs.foldl constStringsE acc)
   | _ => acc
 

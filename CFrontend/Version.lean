@@ -28,6 +28,6 @@ structure Features where
   deriving DecidableEq, Repr, Inhabited, BEq
 
 /-- The features implemented so far. -/
-def Features.current : Features := { vla := false, atomics := true, threads := true }
+def Features.current : Features := { vla := true, atomics := true, threads := true }
 
 end CFrontend

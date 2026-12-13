@@ -149,7 +149,7 @@ def isCompleteObjC (t : Target) (p : Program) : CType → Bool
     | some e => e.complete
     | none => false
   | .array (.mk e _ _) (.fixed _) => isCompleteObjC t p e
-  | .array _ .incomplete => false
+  | .array _ .incomplete | .array _ (.variable _) | .array _ .unspecified => false
   | .composite id =>
     match p.composites[id]? with
     | some c => c.complete
@@ -162,6 +162,8 @@ theorem isCompleteObj_eq_C (t : Target) (p : Program) :
     rw [isCompleteObjC, ← isCompleteObj_eq_C t p e]
     simp only [isCompleteObj, sizeOfTy, Option.isSome_map]
   | .array _ .incomplete => by simp [isCompleteObj, sizeOfTy, isCompleteObjC]
+  | .array _ (.variable _) => by simp [isCompleteObj, sizeOfTy, isCompleteObjC]
+  | .array _ .unspecified => by simp [isCompleteObj, sizeOfTy, isCompleteObjC]
   | .enum id => by
     simp only [isCompleteObj, sizeOfTy, isCompleteObjC]
     cases p.enums[id]? <;> simp; split <;> simp_all
@@ -440,7 +442,8 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
     | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
     | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq = yq) && compatB t p x y
     | .array (.mk x xq _) n, .array (.mk y yq _) m =>
-      decide (xq = yq) && compatB t p x y && decide (n = m ∨ n = .incomplete ∨ m = .incomplete)
+      decide (xq = yq) && compatB t p x y &&
+        decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
     | .atomic x xs xa, .atomic y ys ya => decide (xs = ys ∧ xa = ya) && compatB t p x y
     | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
       decide (rq = rq') && compatB t p r r' &&
@@ -703,7 +706,45 @@ def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bo
   flat.all itemWF && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
   (chunkedOK t p T gi || wholeOK t p T gi)
 
+/-! ## Variably modified types -/
+
+/-- Decide `LeavesOK`: `target` is a suffix of what is in scope, and `fs`
+the variable length arrays of the rest. -/
+def leavesB (live target : Live) (fs : List String) : Bool :=
+  let k := live.length - target.length
+  decide (target.length ≤ live.length ∧ live.drop k = target ∧ vlaNames (live.take k) = fs)
+
+/-- Decide `VMPtrAddOK`. -/
+def vmPtrAddB (Γ : Env) (ptr idx sz : Expr) (T : QualType) (cat : ValueCat) : Bool :=
+  decide (cat = .rvalue ∧ ptr.cat = .rvalue ∧ idx.cat = .rvalue ∧ NoPendingPromotion Γ idx ∧
+    T.quals = {} ∧ T.ty.erase = ptr.ty.ty.erase ∧ isIntegerTy Γ.prog idx.ty.ty ∧
+    isPromotedArith Γ.target idx.ty.ty) &&
+  match ptr.ty.ty with
+  | .pointer q => vlaSizeB Γ.target Γ.prog q.ty sz
+  | _ => false
+
+/-- Decide `SizedPointee`. -/
+def sizedPointeeB (Γ : Env) : CType → Bool
+  | .pointer q => isCompleteObj Γ.target Γ.prog q.ty || isVLATy q.ty
+  | _ => false
+
+/-- Whether `sz` is the canonical size of the pointee of a pointer type. -/
+def pointeeSizeB (Γ : Env) (sz : Expr) : CType → Bool
+  | .pointer q => vlaSizeB Γ.target Γ.prog q.ty sz
+  | _ => false
+
 /-! ## Contexts -/
+
+/-- The arrays of a last statement that frees them. -/
+def lastFree? : Stmt → List Stmt → Option (Array String)
+  | .vlaFree fs, [] => some fs
+  | _, _ => none
+
+theorem lastFree?_eq {s : Stmt} {ss : List Stmt} {fs : Array String} (h : lastFree? s ss = some fs) :
+    s = .vlaFree fs ∧ ss = [] := by
+  unfold lastFree? at h
+  split at h <;> simp_all
+
 
 /-- What a symbol names. -/
 inductive Sym where
@@ -720,6 +761,8 @@ structure Ctx where
   block's. -/
   scope : Std.TreeSet String compare := ∅
   labels : Std.HashSet String := {}
+  /-- The variably modified declarations in scope at each label. -/
+  labelLive : Std.HashMap String Live := {}
   /-- The enclosing function, for messages. -/
   fnName : String := ""
   /-- `constTable` of the program. -/
@@ -727,6 +770,12 @@ structure Ctx where
 
 def Ctx.fnMsg (C : Ctx) (m : String) : String :=
   if C.fnName.isEmpty then m else s!"in function '{C.fnName}': {m}"
+
+def vlaJumpMsg : String :=
+  "a jump that enters the scope of a variably modified declaration, or frees the wrong arrays (6.8.6)"
+
+def vlaEndMsg : String :=
+  "the end of a body does not free exactly the variable length arrays it allocated (6.2.4p7)"
 
 def buildSyms (p : Program) : Std.HashMap String Sym :=
   let m := p.globals.toList.foldl (fun m g => m.insert g.symbol (.global g)) {}
@@ -739,7 +788,9 @@ def buildVars (vs : List LocalVar) : Std.HashMap String LocalVar :=
 /-- The locals of a block or statement expression: fresh in scope, distinct,
 and objects of the function. Returns the new scope set. -/
 def localsFresh (C : Ctx) (locals : Array String) : Option (Std.TreeSet String compare) :=
-  if locals.toList.all (fun x => (C.vars[x]?).isSome) then insertFreshT C.scope locals.toList
+  if locals.toList.all (fun x => match C.vars[x]? with
+      | some v => isCompleteObj C.env.target C.env.prog v.type.ty
+      | none => false) then insertFreshT C.scope locals.toList
   else none
 
 /-! ## Expressions and statements -/
@@ -756,11 +807,29 @@ end
 mutual
 
 def checkExpr (C : Ctx) : Expr → Check
+  | .mk (.vmPtrAdd ptr idx sz _) T cat loc => do
+    common C T cat loc
+    req (vmPtrAddB C.env ptr idx sz T cat) loc
+      (C.fnMsg "pointer arithmetic on a variable length array pointee: operand types or size expression wrong (6.5.6)")
+    checkExpr C ptr
+    checkExpr C idx
+    checkExpr C sz
+  | .mk (.vmPtrDiff l r sz) T cat loc => do
+    common C T cat loc
+    req (decide (cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int C.env.target.ptrdiffT) &&
+        sizedPointeeB C.env l.ty.ty && sizedPointeeB C.env r.ty.ty &&
+        ptrPairCompat C.env.target C.env.prog l.ty.ty r.ty.ty &&
+        (pointeeSizeB C.env sz l.ty.ty || pointeeSizeB C.env sz r.ty.ty)) loc
+      (C.fnMsg "pointer subtraction on a variable length array pointee: incompatible pointers or wrong size expression (6.5.6)")
+    checkExpr C l
+    checkExpr C r
+    checkExpr C sz
   | .mk (.var (.local n)) T cat loc => do
     common C T cat loc
     match C.vars[n]? with
     | some v =>
-      req (decide (cat = .lvalue ∧ v.name = n ∧ T.erase = v.type.erase) && C.scope.contains n) loc
+      req (decide (cat = .lvalue ∧ v.name = n ∧ T.erase = v.type.erase) &&
+          (C.scope.contains n || decide ((n, true) ∈ C.env.vmLive))) loc
         (C.fnMsg s!"local '{n}': not in scope, not an lvalue, or wrong type (6.5.1)")
     | none => failAt loc (C.fnMsg s!"reference to an unknown local '{n}'")
   | .mk (.var (.global s)) T cat loc => do
@@ -969,11 +1038,11 @@ def checkExpr (C : Ctx) : Expr → Check
       (C.fnMsg "statement expression: result type is not the value's")
     match localsFresh C locals with
     | some sc =>
-      let sc' := locals.toList ++ C.env.scope
-      let newLabels := labelsOf sc' body
+      let newLabels := labelsOf C.env.vmLive body
       match insertFresh C.labels (newLabels.map Prod.fst) with
       | some ls =>
-        let C' : Ctx := { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, labels := ls }
+        let ll := newLabels.foldl (fun m x => m.insert x.1 x.2) C.labelLive
+        let C' : Ctx := { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, labels := ls, labelLive := ll }
         checkStmts C' loc body
         checkOptExpr C' value
       | none => failAt loc (C.fnMsg "statement expression: duplicate label (6.8.1)")
@@ -1046,10 +1115,12 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     | some k => do
       req (decide (e.cat = .rvalue)) e.loc (C.fnMsg "switch: the controlling expression is not an rvalue")
       checkExpr C e
-      let cs := casesAcc C.env.scope [] s
+      let cs := casesAcc C.env.vmLive [] s
       req (rangesDisjointB (cs.filterMap (·.1.range?)) &&
           decide ((cs.filter (·.1 = .dflt)).length ≤ 1)) e.loc
         (C.fnMsg "switch: duplicate case value or default label (6.8.4.2p3)")
+      req (cs.all fun c => decide (c.2 = C.env.vmLive)) e.loc
+        (C.fnMsg "switch: a case label in the scope of a variably modified declaration (6.8.4.2p2)")
       checkStmt { C with env := C.env.enterSwitch k } e.loc s
     | none => failAt e.loc (C.fnMsg "switch: the controlling expression is not of a promoted integer type (6.8.4.2)")
   | .case lo hi s =>
@@ -1063,25 +1134,78 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     req C.env.switchKind.isSome loc (C.fnMsg "default label outside a switch (6.8.1p2)")
     checkStmt C loc s
   | .label _ s => checkStmt C loc s
-  | .goto n => req (C.labels.contains n) loc (C.fnMsg s!"goto to an undefined label '{n}' (6.8.6.1)")
-  | .break => req C.env.canBreak loc (C.fnMsg "break outside a loop or switch (6.8.6.3)")
-  | .continue => req C.env.canContinue loc (C.fnMsg "continue outside a loop (6.8.6.2)")
-  | .ret none => req (decide (C.env.ret.ty = .void)) loc
+  | .goto n =>
+    match C.labelLive[n]? with
+    | some T => req (leavesB C.env.vmLive T C.env.frees) loc
+        (C.fnMsg s!"goto '{n}' enters the scope of a variably modified declaration, or frees the wrong arrays (6.8.6.1)")
+    | none => failAt loc (C.fnMsg s!"goto to an undefined label '{n}' (6.8.6.1)")
+  | .break => do
+    req C.env.canBreak loc (C.fnMsg "break outside a loop or switch (6.8.6.3)")
+    req (leavesB C.env.vmLive C.env.breakLive C.env.frees) loc (C.fnMsg vlaJumpMsg)
+  | .continue => do
+    req C.env.canContinue loc (C.fnMsg "continue outside a loop (6.8.6.2)")
+    req (leavesB C.env.vmLive C.env.continueLive C.env.frees) loc (C.fnMsg vlaJumpMsg)
+  | .ret none => do
+    req (decide (C.env.ret.ty = .void)) loc
       (C.fnMsg "return without a value in a function not returning void (6.8.6.4)")
+    req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
   | .ret (some e) => do
     req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.nonAtomic.erase)) e.loc
       (C.fnMsg "return: the value does not have the return type (6.8.6.4)")
+    req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
     checkExpr C e
   | .null => .ok ()
+  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ =>
+    failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body")
+  | .vlaFree _ => failAt loc (C.fnMsg "vlaFree that does not end a block")
+  | .vlaExit fs j => do
+    req (!fs.toList.isEmpty && C.env.frees.isEmpty && j.isJump) loc
+      (C.fnMsg "vlaExit: no arrays, nested, or not around a jump")
+    checkStmt { C with env := { C.env with frees := fs.toList } } loc j
   | .asm a ⟨outs⟩ ⟨ins⟩ => do
     req (decide (AsmOK C.env a ⟨outs⟩ ⟨ins⟩) && outs.all (fun x => !constTyB C.consts x.ty)) a.loc
       (C.fnMsg "asm: an operand or clobber does not fit its constraint, or an output is not modifiable (GCC manual, Extended Asm)")
     checkExprs C outs
     checkExprs C ins
 
+/-- Check the statements of a body, each in the scope the ones before it
+leave; at the end, the arrays the body allocated are freed. -/
 def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
-  | [] => .ok ()
-  | s :: ss => do checkStmt C loc s; checkStmts C loc ss
+  | [] => req (leavesB C.env.vmLive C.env.blockLive []) loc (C.fnMsg vlaEndMsg)
+  | s :: ss =>
+    match lastFree? s ss with
+    | some fs => req (!fs.toList.isEmpty && leavesB C.env.vmLive C.env.blockLive fs.toList) loc
+        (C.fnMsg vlaEndMsg)
+    | none =>
+      bind (match s with
+      | .vlaBound b e =>
+        match C.vars[b]? with
+        | some v => do
+          req (C.scope.contains b && decide (v.name = b ∧ v.type.ty = .int C.env.target.sizeT ∧
+              v.type.quals = {} ∧ BoundSizeOK C.env e)) loc
+            (C.fnMsg s!"bound '{b}': not a size_t object in scope, or the size is not a promoted integer (6.7.6.2)")
+          checkExpr C e
+        | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
+      | .vlaAlloc x size align =>
+        match C.vars[x]? with
+        | some v => do
+          req (!C.scope.contains x && isVLATy v.type.ty &&
+              vlaSizeB C.env.target C.env.prog v.type.ty size && decide (v.name = x ∧ v.align = align) &&
+              decide (∀ b ∈ typeBounds v.type.ty, (b, false) ∈ C.env.vmLive) &&
+              (match alignOfTy C.env.target C.env.prog v.type.ty with
+               | some a => align % a == 0
+               | none => false)) loc
+            (C.fnMsg s!"variable length array '{x}': bound by a block, not of a variable length array type, with bounds not set, or the wrong size or alignment (6.7.6.2)")
+          checkExpr C size
+        | none => failAt loc (C.fnMsg s!"allocation of an unknown object '{x}'")
+      | .vmDecl x =>
+        match C.vars[x]? with
+        | some v =>
+          req (C.scope.contains x && isVMTy v.type.ty && !isVLATy v.type.ty && decide (v.name = x)) loc
+            (C.fnMsg s!"variably modified declaration of '{x}': not an object in scope of such a type (6.7.6)")
+        | none => failAt loc (C.fnMsg s!"declaration of an unknown object '{x}'")
+      | s => checkStmt C loc s) fun _ =>
+      checkStmts { C with env := C.env.after s } loc ss
 
 end
 
@@ -1119,6 +1243,8 @@ def checkGlobal (C : Ctx) (tls : List String) (g : GlobalVar) : Check := do
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
   req (!g.tlsModel.isSome || g.threadLocal) g.loc
     s!"object '{g.name}': a TLS model on an object that is not thread-local"
+  req (!isVMTy g.type.ty) g.loc
+    s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
   | some gi => do
     req (initAgreesB t p g.type gi) g.loc
@@ -1141,7 +1267,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     let Γ := Env.ofFunction t p f b
     req ((insertFresh {} (Γ.vars.map (·.name))).isSome) f.loc
       s!"function '{f.name}': two automatic objects with the same name"
-    req (Γ.vars.all fun v => tyOK t p v.type.ty && isCompleteObj t p v.type.ty) f.loc
+    req (Γ.vars.all fun v => tyOK t p v.type.ty && (isCompleteObj t p v.type.ty || isVLATy v.type.ty)) f.loc
       s!"function '{f.name}': an automatic object of incomplete type or with a dangling type reference"
     req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
@@ -1153,6 +1279,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
       checkStmt { env := Γ, syms := C0.syms, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
+                  labelLive := Γ.labels.foldl (fun m x => m.insert x.1 x.2) {},
                   fnName := f.name } f.loc b.body
     | some _, none => failAt f.loc s!"function '{f.name}': duplicate label (6.8.1p3)"
     | none, _ => failAt f.loc s!"function '{f.name}': duplicate parameter name"

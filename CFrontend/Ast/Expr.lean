@@ -330,6 +330,13 @@ inductive ExprNode where
   | ptrAdd (ptr idx : Expr) (elemSize : Nat) (subtract : Bool)
   /-- Pointer minus pointer, divided by `elemSize`; type `ptrdiff_t`. -/
   | ptrDiff (lhs rhs : Expr) (elemSize : Nat)
+  /-- `ptrAdd` on a pointer to a variable length array type: the element
+  size is the value of `elemSize`, a `size_t` rvalue computed from the
+  saved bounds (`docs/AST.md`, *Variably modified types*). -/
+  | vmPtrAdd (ptr idx : Expr) (elemSize : Expr) (subtract : Bool)
+  /-- `ptrDiff` of pointers to a variable length array type, with the
+  element size as for `vmPtrAdd`. -/
+  | vmPtrDiff (lhs rhs : Expr) (elemSize : Expr)
   | logAnd (lhs rhs : Expr)
   | logOr (lhs rhs : Expr)
   | cond (c t e : Expr)
@@ -456,6 +463,33 @@ inductive Stmt where
   /-- `return`, with the value converted to the return type. -/
   | ret (e : Option Expr)
   | null
+  /-- The evaluation of the size expression of a variable length array
+  declarator, when the declaration is reached (C11 6.7.6.2p5): `size` is an
+  rvalue of promoted integer type whose value must be positive (otherwise
+  the behaviour is undefined); it is stored, converted to `size_t`, in the
+  hidden object `bound`, a `size_t` local of an enclosing block. The scope
+  of the variably modified declaration begins here, for the jump rules. -/
+  | vlaBound (bound : String) (size : Expr)
+  /-- The allocation of the variable length array object `name` (a local of
+  the function that no block lists): `size` bytes, a `size_t` rvalue
+  computed from the saved bounds, aligned to `align`. Its lifetime begins
+  here and ends when its scope is left (6.2.4p7): at the `vlaFree` ending
+  its block, or at a `vlaExit` that jumps out. -/
+  | vlaAlloc (name : String) (size : Expr) (align : Nat)
+  /-- The end of a block (or statement expression) that allocated the
+  variable length arrays `names` (innermost first): it frees them. It is the
+  last statement of the block. -/
+  | vlaFree (names : Array String)
+  /-- A jump (`goto`, `break`, `continue` or `return`) out of the scope of
+  the variable length arrays `names` (innermost first), which it frees after
+  evaluating a returned value and before transferring control. -/
+  | vlaExit (names : Array String) (jump : Stmt)
+  /-- The declaration of the automatic object `name` (a local of an
+  enclosing block) of a variably modified type that is not a variable
+  length array, such as a pointer to one: the scope of the declaration
+  begins here, for the jump rules (6.8.6.1p1). It does nothing when
+  executed. -/
+  | vmDecl (name : String)
   /-- An `asm` statement (GNU extension). `outputs[i]` is the lvalue of
   output operand `info.outputs[i]`, and `inputs[i]` the expression of input
   operand `info.inputs[i]`: an lvalue for a memory-only constraint (the

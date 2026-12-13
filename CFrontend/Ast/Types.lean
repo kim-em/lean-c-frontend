@@ -46,6 +46,14 @@ inductive ArrayLen where
   | fixed (n : Nat)
   /-- An incomplete array type, `T[]`. -/
   | incomplete
+  /-- A variable length array (C11 6.7.6.2p4): the element count is the
+  value of the hidden automatic object `bound`, of type `size_t`, which a
+  `Stmt.vlaBound` sets when the declarator is reached. -/
+  | variable (bound : String)
+  /-- A variable length array of unspecified size, `T[*]`: only in the
+  parameter types of a function type (6.7.6.2p4, 6.7.6.3p12), where every
+  variable bound of a parameter's type is unspecified. -/
+  | unspecified
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 mutual

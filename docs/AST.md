@@ -86,7 +86,7 @@ fully expanded.
 | `enum id` | the enumerated type at entry `id` of the enum table |
 | `float k` | `float`, `double` or `long double` |
 | `pointer q` | pointer to `q` |
-| `array q len` | array of `q`: `fixed n`, or `incomplete` (`T[]`) |
+| `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types; see *Variably modified types*) |
 | `function f` | a function type |
 | `composite id` | the structure or union at entry `id` of the composite table |
 | `nullptr` | C23 `nullptr_t` |
@@ -489,6 +489,109 @@ A defined function's `FunctionBody` has:
 
 Conditions are scalar rvalues, compared with 0.
 
+### Variably modified types
+
+A variable length array type (C11 6.7.6.2p4) is `array q (variable b)`:
+the length is not stored in the type but in `b`, a hidden automatic object
+of type `size_t` (a `locals` entry of the function, bound by the block of
+the declaration, named `__vla_bound.N`). Types derived from one (pointers
+to it, arrays of it, functions returning such pointers) are variably
+modified (6.7.6p3). The frontend lowers everything C evaluates for them
+into statements and expressions; the AST has no type-dependent evaluation
+left:
+
+- `vlaBound b size`: evaluates `size` (the declarator's size expression, a
+  promoted integer rvalue) once, where the declarator is reached
+  (6.7.6.2p5, 6.8p3), and stores it in `b`. A value that is not positive
+  is undefined behaviour (6.7.6.2p5), and so is one whose product with the
+  element size exceeds the target's limits. Every variably modified
+  declaration has its bounds set by such statements just before it: an
+  object, a typedef (whose size is fixed when its declaration is reached,
+  not when the typedef name is used), a type name in `sizeof`, a cast or a
+  compound literal's type (as a `stmtExpr` with these statements in a
+  comma before the operand), and a parameter (on entry to the body: the
+  leading statements of the body block). The order of the bounds of one
+  declarator is GCC's: innermost dimension first.
+- `vlaAlloc x size align`: allocates the variable length array object `x`
+  (a `locals` entry not bound by any block) of `size` bytes and alignment
+  `align`, where its declaration is reached (6.2.4p7). `size` is the
+  canonical size expression of `x`'s type (below); `align` is a multiple
+  of the element type's alignment.
+- `vmDecl x`: the declaration of the automatic object `x` of variably
+  modified type other than a variable length array (a pointer to one, say)
+  is reached. It does nothing at run time; its scope begins here, after
+  the bounds it sets, if any: `typedef int A[n]; A *p;` sets none.
+- `vlaFree names`: the last statement of a block or statement expression
+  body that allocated variable length arrays: their lifetimes end, the
+  innermost first. A statement expression whose value is computed in that
+  scope stores it in a temporary first (unless it reads an object that
+  outlives the arrays).
+- `vlaExit names j`: the jump `j` (`goto`, `break`, `continue`, `return`)
+  leaves the scope of the arrays `names` and frees them, after evaluating
+  a returned value.
+- The size of a variable length array type is the canonical expression
+  `len * elemSize` (an `arith mul` at `size_t`), where `len` is the lvalue
+  conversion of `b` (or the constant length, for an array of a variable
+  length array) and `elemSize` is the element's size computed the same
+  way, or a constant. `sizeof` of such a type or object is that expression
+  (6.5.3.4p2), evaluated at run time; the operand of `sizeof expr` is
+  evaluated (as `(void)` in a comma before the size) unless it is a named
+  object, or `*p` or `(*p)[0]` for a named pointer `p` (whose evaluation
+  would only read `p`: `int (*p)[n] = malloc(sizeof *p)` is the common
+  idiom). An operand
+  of `typeof` of variably modified type is evaluated the same way, with the
+  declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
+  name are constant and evaluate nothing; at file scope, such a type name,
+  or one in a `sizeof` of a type of constant size (`sizeof (int (*)[n])`),
+  may be variably modified (6.7.6.2p2 constrains identifiers only).
+- `vmPtrAdd ptr idx elemSize subtract` and `vmPtrDiff lhs rhs elemSize`
+  are pointer arithmetic on pointers to a variable length array, scaled by
+  the canonical size expression of the pointee (6.5.6p8, p9). `p++`,
+  `p--`, `p += n` and `p -= n` on such a pointer `p` are assignments of
+  `vmPtrAdd`s; for an lvalue other than a named object, through a
+  pointer to it evaluated once into a compound literal,
+  `((void)(T **){&lv}, *t = *t + n)`. (Atomic ones are not supported.)
+- A block-scope `static` pointer to a variable length array is a global
+  whose type has the variable length array incomplete (`int (*)[]`,
+  compatible with it); in the function, the name refers to it as
+  declared, `*(int (**)[n])&g`. Its bounds are set when the declaration
+  is reached, by the declaration's own `vlaBound`s (one without bounds of
+  its own is not supported). A `va_arg` or compound literal of a pointer
+  to a variable length array sets its bounds as a cast does.
+- A statement expression whose result's type has bounds set inside it
+  (`({ int n = 2; (int (*)[n])a; })`) keeps those bounds in the
+  enclosing block, where the result is used.
+
+The scope of a variably modified declaration begins at its `vlaBound`,
+`vlaAlloc` or `vmDecl` statement, a direct statement of a block's or
+statement expression's body (never under a label or nested in another
+statement), and ends at the end of that body. A type's bounds are in
+scope wherever it is used, and those of an allocated array set. `WellTyped` follows
+the declarations in scope at each point, innermost first (`Env.vmLive`):
+no `goto` or `switch` label jumps into the scope of one (6.8.6.1p1,
+6.8.4.2p2), each jump out of the scope of variable length arrays is
+wrapped in the `vlaExit` that frees exactly them, and each body that
+allocates them ends with its `vlaFree`.
+
+A function type has no bounds: the variably modified parameter types of a
+prototype or definition are recorded in the `FunctionDecl.type` with every
+bound replaced by `unspecified` (`[*]`, 6.7.6.2p4 and 6.7.6.3p12), and the
+body's parameter has the adjusted type with the real bounds, set on entry.
+An outermost dimension that the adjustment drops (`int a[f()]`) is still
+evaluated on entry, as an expression statement, when it has side effects.
+Types with `unspecified` lengths are compatible with any length
+(6.7.6.2p6); so are variable lengths, and the program is undefined if the
+lengths differ when evaluated.
+
+Not supported (diagnosed): variably modified objects with static storage
+(`unsupported.vla-static` for a block-scope `static` pointer to a VLA,
+which GCC accepts), old-style (K&R) definitions with variably modified
+parameters (`unsupported.vla-knr`), `va_arg` of a variably modified type,
+and `++`/`--`/`+=`/`-=` on a variably modified pointer that is not a named
+object (`unsupported.vla-pointer-update`). Variable length array compound
+literals and initialisers are constraint violations
+(`expr.compound-literal-vla`, `init.vla`), as are variably modified
+members (`decl.vm-member`) and objects with linkage (`decl.vm-linkage`).
 ### Inline assembly
 
 A GNU `asm` statement (GCC manual, *Basic Asm* and *Extended Asm*) is
@@ -1209,6 +1312,33 @@ An object or local whose alignment is larger than its type's gets
   controlling expression; ranges as `case lo ... hi:`.
 - The `return 0` the elaborator adds at the end of `main` is not printed
   (the next elaboration adds it again).
+- Variably modified types (*Variably modified types* above): a hidden
+  bound is a `size_t` local `__vla_bound_N`, declared at the start of its
+  block, and `vlaBound b e` is the assignment `__vla_bound_N = e;`. A
+  variable length array is declared at its `vlaAlloc`, `T a[__vla_bound_N]`,
+  and another variably modified object at its `vmDecl` (C fixes the type
+  when the declaration is reached).
+  `vlaFree` prints nothing and `vlaExit` its jump: C frees the arrays
+  itself. `vmPtrAdd` and `vmPtrDiff` are `p + i` and `p - q` (C scales
+  them). A cast to a parameter type with `[*]` (an argument conversion) is
+  not printed, since a cast cannot spell `[*]`. Identifiers starting with
+  `__vla_bound` are reserved, and the elaborator reads them back as
+  bounds: an expression statement `__vla_bound_N = e;` (with a `size_t`
+  local of that name) is a `vlaBound`, and an array size that reads such a
+  local is `variable` of it, so the output elaborates to the same AST.
+- A definition's variably modified parameter is printed with its bounds'
+  expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
+  earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
+  (*p)[0]` (or `sizeof *p` for an element size). When the body refers to
+  its bounds, the declarator names the incoming parameter `a_in`, and the
+  body sets each bound from the incoming type, `__vla_bound_N = sizeof
+  (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
+  entry), then declares `T a = a_in;`. Printing that output again
+  recognises such bounds and prints them the same way, so the output is a
+  fixed point. `va_start` names the incoming parameter. A K&R parameter of
+  variably modified type is printed as an incoming pointer to an
+  incomplete array (`int (*p_in)[]`), declared in the body after its
+  bounds are set: `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`.
 - An `asm` statement is printed as `__asm__ __volatile__ ("template" :
   outputs : inputs : clobbers);` (without `__volatile__` when it is not
   volatile), its constraints from the structured form and its operands as
@@ -1427,7 +1557,7 @@ constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
 | `enum` | `id`: index into `enums` |
 | `float` | `k`: `"float"`, `"double"` or `"longDouble"` |
 | `pointer` | `pointee`: type reference |
-| `array` | `elem`: type reference; `len`: `{"kind":"fixed","n":N}` or `{"kind":"incomplete"}` |
+| `array` | `elem`: type reference; `len`: `{"kind":"fixed","n":N}`, `{"kind":"incomplete"}`, `{"kind":"variable","bound":S}` or `{"kind":"unspecified"}` |
 | `function` | `f`: a function type |
 | `composite` | `id`: index into `composites` |
 | `nullptr` | |
@@ -1483,6 +1613,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `cmp` | `op`: comparison operator; `cmpKind`; `lhs`; `rhs` |
 | `ptrAdd` | `ptr`; `idx`; `elemSize`: N; `subtract`: B |
 | `ptrDiff` | `lhs`; `rhs`; `elemSize` |
+| `vmPtrAdd` | `ptr`; `idx`; `elemSize`: E; `subtract`: B |
+| `vmPtrDiff` | `lhs`; `rhs`; `elemSize`: E |
 | `logAnd`, `logOr`, `comma`, `assign` | `lhs`; `rhs` |
 | `cond` | `c`; `t`; `e` |
 | `deref`, `addrOf` | `e` |
@@ -1560,6 +1692,11 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 | `goto` | `name` |
 | `break`, `continue`, `null` | |
 | `ret` | `e`: E or null |
+| `vlaBound` | `bound`: S; `size`: E |
+| `vlaAlloc` | `name`: S; `size`: E; `align`: N |
+| `vmDecl` | `name`: S |
+| `vlaFree` | `names`: [S...] |
+| `vlaExit` | `names`: [S...]; `jump`: statement |
 | `asm` | `info`: an `AsmInfo`; `outputs`: [E...]; `inputs`: [E...] |
 
 An `AsmInfo` is `{"template":S,"basic":B,"volatile":B,"outputs":[...],

@@ -23,6 +23,8 @@
 # every observation must report.
 # Programs are linked with libatomic, for atomic objects that are not
 # lock-free.
+# `--no-check` on one of the first two lines of a test: the frontend runs
+# without the checker.
 # The dialect of a program is given on its first line: `lean-cfront: -std=STD`
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
@@ -44,6 +46,7 @@ declare -A KNOWN_UB=()
 # Programs with asm statements execute assembly (PLAN.md, Statements).
 declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_keyword_names.c]=asm)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
+nocheck() { if head -2 "$1" | grep -q -- '--no-check'; then echo --no-check; fi; }
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
 # The dialect GCC compiles the original in: its own (a strict C program may
 # use identifiers the GNU dialects make keywords, such as `asm`).
@@ -71,7 +74,7 @@ for f in "${progs[@]}"; do
     echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
   fi
   status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")
-  timeout 120 "$BIN" -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  timeout 120 "$BIN" $(nocheck "$f") -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     # No report: an elaboration error, a checker failure, a crash or the timeout.
     echo "FAIL $name: $(noreport "$TMP/run.err" $rc)"; fail=1; continue
@@ -94,7 +97,7 @@ for f in "${progs[@]}"; do
   # round-tripped by tests/emitc/run.sh).
   if [ "${name#emitc/}" = "$name" ] && [ -z "${KNOWN_UB[$name]:-}" ]; then
     etotal=$((etotal+1))
-    if ! "$BIN" -std="$std" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
+    if ! "$BIN" $(nocheck "$f") -std="$std" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
       echo "FAIL $name: --emit=c failed:"; head -5 "$TMP/e.err"; fail=1
     elif ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/eprog" "$TMP/e.c" -latomic 2> "$TMP/gccerr"; then
       echo "FAIL $name: gcc rejects the --emit=c output:"; head -5 "$TMP/gccerr"; fail=1
@@ -109,7 +112,7 @@ for f in "${progs[@]}"; do
       fi
     fi
   fi
-  cf=$(timeout 120 "$BIN" -std="$std" -w --emit=constfold-check "$f" 2>&1); r=$?
+  cf=$(timeout 120 "$BIN" $(nocheck "$f") -std="$std" -w --emit=constfold-check "$f" 2>&1); r=$?
   n=$(echo "$cf" | sed -n 's/^constfold: \([0-9]*\) checked, \([0-9]*\) mismatches$/\1/p' | head -1)
   if [ $r -ne 0 ] || [ -z "$n" ]; then
     echo "FAIL $name: constant folding check:"; echo "$cf" | head -5; fail=1
@@ -122,7 +125,7 @@ for f in "$DIR"/ub/*.c; do
   [ -e "$f" ] || continue
   utotal=$((utotal+1))
   reason=$(head -1 "$f" | sed -n 's|.*expect-ub: \([a-z0-9-]*\).*|\1|p')
-  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  timeout 120 "$BIN" $(nocheck "$f") -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     echo "FAIL ub/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
   fi
@@ -134,7 +137,7 @@ for f in "$DIR"/unsupported/*.c; do
   [ -e "$f" ] || continue
   ntotal=$((ntotal+1))
   what=$(head -1 "$f" | sed -n 's|.*expect-unsupported: \([a-z0-9-]*\).*|\1|p')
-  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  timeout 120 "$BIN" $(nocheck "$f") -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
   if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
     echo "FAIL unsupported/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
   fi

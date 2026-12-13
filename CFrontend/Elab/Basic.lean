@@ -123,6 +123,9 @@ structure SwitchCtx where
   hasDefault : Bool := false
   /-- The statement expressions enclosing the `switch`, innermost first. -/
   stmtExprs : List Nat := []
+  /-- `FnCtx.vmLive` at the `switch`: its labels may not be in the scope of
+  more variably modified declarations (C11 6.8.4.2p2). -/
+  live : List (String × Bool) := []
   deriving Inhabited
 
 /-- The function definition whose body is being elaborated. -/
@@ -167,6 +170,27 @@ structure FnCtx where
   rangeTemps : Std.HashMap String Ast.Expr := {}
   /-- The symbol of the function's `__func__` array, once referred to. -/
   funcName : Option String := none
+  /-- The variably modified declarations whose scope the current point is
+  in, innermost first: the hidden bounds (`false`) and the variable length
+  array objects (`true`), as `docs/AST.md` (*Variably modified types*)
+  defines the scope of each. -/
+  vmLive : List (String × Bool) := []
+  /-- The block-scope static objects of variably modified type, by global
+  index: their declared types. The global's own type has the variable
+  length arrays incomplete (`staticVMType?`); a reference to the object is
+  to its declared type, `*(T *)&g`. -/
+  staticViews : Std.HashMap Nat QualType := {}
+  /-- `vmLive` at each enclosing loop and `switch`, innermost first: where
+  `break` (and, for loops, `continue`) jumps to. -/
+  breakLives : List (List (String × Bool)) := []
+  continueLives : List (List (String × Bool)) := []
+  /-- `vmLive` at each label, and at each `goto` (in the order of
+  `gotos`). -/
+  labelLives : Std.HashMap String (List (String × Bool)) := {}
+  gotoLives : Array (List (String × Bool)) := #[]
+  /-- Whether some `goto` leaves the scope of a variable length array, so
+  that the body's `goto`s get their frees (`Elab/VLA.lean`). -/
+  gotoFrees : Bool := false
   deriving Inhabited
 
 /-- What the declarations of a function seen so far say, beyond its
@@ -258,6 +282,16 @@ structure State where
   alignedGlobals : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
+  /-- The size expressions of the variable length array declarators
+  elaborated so far whose hidden bounds are not yet set by a statement:
+  each bound's name, its (rvalue) size expression and position. The
+  declaration, type name or parameter list that contains the declarators
+  takes them (`Elab/Body.lean`, `takeBounds`). -/
+  pendingBounds : Array (String × Ast.Expr × SrcPos) := #[]
+  /-- In the type name of a `sizeof` or `_Alignof` at file scope, whose
+  variably modified types are allowed when their bounds are not evaluated:
+  `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
+  vmTypeName : Bool := false
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -509,13 +543,96 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
   | .float k => some (s.target.floatLayout k)
   | .pointer _ | .nullptr => some s.target.pointer
   | .array elem (.fixed n) => (typeLayout s elem.ty).map fun l => ⟨n * l.size, l.align⟩
-  | .array _ .incomplete => none
+  -- A variable length array has no constant size (`vmTypeAlign?`).
+  | .array _ _ => none
   | .function _ => none
   | .composite id =>
     match s.composites[id]? with
     | some c => if c.complete then some ⟨c.size, c.align⟩ else none
     | none => none
   | .atomic _ size align => some ⟨size, align⟩
+
+/-! ## Variably modified types -/
+
+/-- Whether an array length is a variable one (`[n]` or `[*]`). -/
+def _root_.CFrontend.Ast.ArrayLen.isVariable : ArrayLen → Bool
+  | .variable _ | .unspecified => true
+  | _ => false
+
+/-- Variable length array types (C11 6.7.6.2p4): arrays whose length is
+variable, or whose element type is one. Their size is not constant. -/
+partial def _root_.CFrontend.Ast.CType.isVLA : CType → Bool
+  | .array e n => n.isVariable || e.ty.isVLA
+  | _ => false
+
+/-- Variably modified types (C11 6.7.6p3): a variable length array type
+in the nested sequence of declarators (arrays, pointers and function
+return types). -/
+partial def _root_.CFrontend.Ast.CType.isVM : CType → Bool
+  | .array e n => n.isVariable || e.ty.isVM
+  | .pointer q => q.ty.isVM
+  | .function f => f.ret.ty.isVM
+  | .atomic b _ _ => b.isVM
+  | _ => false
+
+/-- The type of the global object lifted from a block-scope static object
+of variably modified type `t`: the variable length array pointees made
+incomplete arrays, compatible with them (C11 6.7.6.2p6). `none` when an
+array of unknown size could not take the place of one (`int (*)[n][m]`). -/
+partial def staticVMType? : CType → Option CType
+  | .pointer q =>
+    match q.ty with
+    | .array e (.variable _) => if e.ty.isVM then none else some (.pointer (.mk (.array e .incomplete) q.quals none))
+    | t => if !t.isVM then some (.pointer q) else (staticVMType? t).map fun t' => .pointer (.mk t' q.quals none)
+  | .array e n =>
+    if n.isVariable then none else (staticVMType? e.ty).map fun t' => .array (.mk t' e.quals none) n
+  | t => if t.isVM then none else some t
+
+/-- The printed incoming type of a K&R parameter (`--emit=c`, and the
+prototype `--emit=decls` lists): for a variably modified one, its variable
+length arrays incomplete (`staticVMType?`), as the body sets the bounds. -/
+def knrIncoming (p : Param) : QualType :=
+  if p.incoming.ty.isVM then
+    match staticVMType? p.incoming.ty with
+    | some t => .mk t p.incoming.quals none
+    | none => p.incoming
+  else p.incoming
+
+mutual
+/-- The type with every variable bound replaced by `[*]`: the type of a
+parameter in a function type (6.7.6.3p12), which callers see. -/
+partial def eraseBounds (q : QualType) : QualType :=
+  .mk (eraseBoundsT q.ty) q.quals q.written
+partial def eraseBoundsT : CType → CType
+  | .array e n => .array (eraseBounds e) (if n.isVariable then .unspecified else n)
+  | .pointer q => .pointer (eraseBounds q)
+  | .function (.mk r ps v p) => .function (.mk (eraseBounds r) ps v p)
+  | t => t
+end
+
+/-- Whether a type has a `[*]` bound, through arrays, pointers and
+function return types. -/
+partial def hasUnspecifiedBound : CType → Bool
+  | .array e n => n matches .unspecified || hasUnspecifiedBound e.ty
+  | .pointer q => hasUnspecifiedBound q.ty
+  | .function f => hasUnspecifiedBound f.ret.ty
+  | _ => false
+
+/-- The hidden bounds a type refers to, through arrays, pointers and
+function return types. -/
+partial def vmBounds : CType → List String
+  | .array e (.variable b) => b :: vmBounds e.ty
+  | .array e _ => vmBounds e.ty
+  | .pointer q => vmBounds q.ty
+  | .function f => vmBounds f.ret.ty
+  | .atomic b _ _ => vmBounds b
+  | _ => []
+
+/-- The alignment of a complete object type, a variable length array
+type included (whose size is not constant, so `typeLayout` has none). -/
+partial def typeAlign? (s : State) : CType → Option Nat
+  | .array e n => if n.isVariable || e.ty.isVLA then typeAlign? s e.ty else (typeLayout s (.array e n)).map (·.align)
+  | t => (typeLayout s t).map (·.align)
 
 /-- The atomic version of a type (C11 6.2.5p27): its size, and the
 alignment the target gives it. `none` for an incomplete base. -/
@@ -701,7 +818,13 @@ partial def compositeType (s : State) (a b : CType) : CType :=
   match a, b with
   | .pointer p, .pointer q => .pointer (compositeQual s p q)
   | .array e n, .array f m =>
-    .array (compositeQual s e f) (match n with | .incomplete => m | _ => n)
+    -- An array of known constant size wins over a variable length one
+    -- (6.2.7p3).
+    .array (compositeQual s e f) (match n, m with
+      | .fixed _, _ => n
+      | _, .fixed _ => m
+      | .incomplete, _ => m
+      | _, _ => n)
   | .function f, .function g => .function (compositeFun s f g)
   | .atomic x sz al, .atomic y _ _ => .atomic (compositeType s x y) sz al
   | _, _ => a
@@ -775,7 +898,8 @@ where
         go p (star ++ inner) true
       | .array e n =>
         let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
-        let len := match n with | .fixed k => toString k | .incomplete => ""
+        let len := match n with
+          | .fixed k => toString k | .incomplete => "" | .variable _ | .unspecified => "*"
         go e (i ++ "[" ++ len ++ "]") false
       | .function f =>
         let i := if innerIsPtr then "(" ++ inner ++ ")" else inner

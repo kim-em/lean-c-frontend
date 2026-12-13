@@ -61,14 +61,15 @@ REQUIRED_LIST="$ROOT/tests/headers/required-macros.txt"
 [ "$TARGET" = x86_64-linux ] || REQUIRED_LIST="$ROOT/tests/headers/required-macros.$TARGET.txt"
 REQUIRED="__${TARGET%%-*}__ __linux__ __LP64__ __CHAR_BIT__ __SIZEOF_INT__ __SIZEOF_LONG__ \
 __SIZEOF_POINTER__ __INT_MAX__ __LONG_MAX__ __SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__ \
-__STDC_NO_COMPLEX__ __STDC_NO_VLA__ __STDC_VERSION__ \
+__STDC_NO_COMPLEX__ __STDC_VERSION__ \
 __GNUC__ __ORDER_LITTLE_ENDIAN__ __BYTE_ORDER__ __FLT_MANT_DIG__ __DBL_MANT_DIG__ __STDC__ \
 __STDC_HOSTED__"
 
 # Macros that must not be defined in any dialect: the opt-outs of features
-# the frontend supports (milestone 9: atomics and threads). The host
-# comparison alone would not notice them, as GCC does not define them.
-ABSENT="__STDC_NO_ATOMICS__ __STDC_NO_THREADS__"
+# the frontend supports (milestone 9: atomics and threads; milestone 10:
+# variable length arrays). The host comparison alone would not notice them,
+# as GCC does not define them.
+ABSENT="__STDC_NO_ATOMICS__ __STDC_NO_THREADS__ __STDC_NO_VLA__"
 
 # normalise FILE: the `#define` lines of FILE as NAME<TAB>DEFINITION, where a
 # function-like macro's definition is its parameter list and body with the
