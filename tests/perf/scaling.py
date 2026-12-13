@@ -13,9 +13,12 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
     failing doubling is measured again, keeping the faster time at each
     size);
   * baseline: at the largest size, no phase is more than 25% slower than the
-    stored baseline (enforced in CI, where the baseline is measured). Times are divided by the time of a fixed calibration
-    workload (`lean-cfront --calibrate=N`) measured in the same run, so the
-    baseline does not depend on the speed of the machine.
+    stored baseline (enforced in CI, where the baseline is measured). Times
+    are divided by the time of a fixed calibration workload (`lean-cfront
+    --calibrate=N`, shaped like the frontend's own work) measured in the
+    same run, so the baseline does not depend on the speed of the machine.
+    The baseline is CI's `measured:` line (printed by every run), taken
+    over several runs (the largest value of each phase).
 
 Usage: scaling.py EXE BASELINE [--update] [--self-test]
   --update     write the measured values to BASELINE instead of comparing
@@ -36,7 +39,7 @@ RUNS = 3
 MIN_MS = 40.0
 DOUBLING_LIMIT = 2.5
 BASELINE_LIMIT = 1.25
-CALIBRATION_N = 300000
+CALIBRATION_N = 100000
 # The phases `--time-phases` reports, in order: every successful run must
 # report each of them exactly once, and no other. The preprocessing phase is the built-in
 # preprocessor's, except for shapes run with `--cpp=external`, where it is
@@ -161,7 +164,8 @@ def gen_typedef_chain(n):
     """log2(n) typedefs, each naming a pointer to a function from the one
     before to the one before (so the last is exponentially larger as a tree
     than in memory), and n objects of the last: the JSON encoder interns
-    each type in time proportional to its size in memory."""
+    each type, and the checker checks it, in time proportional to its size
+    in memory (issue #19)."""
     d = max(1, int(math.log2(n)))
     out = ["typedef int T0;"]
     for i in range(1, d + 1):
@@ -254,9 +258,8 @@ SHAPES = [
     ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
 ]
-# Shapes measured with --emit=json only. typedef-chain: the checker's
-# time on it is a known milestone-4 follow-up (quadratic, STATUS.md).
-JSON_ONLY = {"typedef-chain"}
+# Shapes measured with --emit=json only.
+JSON_ONLY = set()
 
 
 def parse_phases(stderr, expected):
@@ -470,10 +473,11 @@ def main():
         with open(baseline_path) as f:
             base = json.load(f)
         fails = baseline_failures(norm, base)
-        if fails:
-            # A slowdown must persist: measure the shapes concerned again,
-            # so that a burst of load on a shared machine does not fail.
-            again = sorted({msg.split(":")[0] for msg in fails})
+        # A slowdown must persist: measure the shapes concerned again, so
+        # that a burst of load on a shared machine does not fail. (A missing
+        # baseline stays missing.)
+        again = sorted({msg.split(":")[0] for msg in fails if "has no baseline" not in msg})
+        if again:
             print("re-measuring " + ", ".join(again))
             r2, c2 = measure(exe, tmp, only=again)
             n2 = normalised(r2, c2)
