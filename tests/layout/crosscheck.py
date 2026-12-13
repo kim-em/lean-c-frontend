@@ -188,7 +188,8 @@ def dwarf_inventory(gcc, std, path, tmp):
             if name in ("__va_list_tag", "__va_list"):
                 # GCC's structure behind __builtin_va_list (`__va_list_tag`
                 # on x86-64, `__va_list` on AArch64), which the frontend
-                # has too (composite 0, docs/AST.md) but does not list.
+                # has too (composite 0, docs/AST.md) but does not list;
+                # valist.py checks its layout.
                 continue
             if name is not None:
                 tagged[(kinds[d["tag"]], name)] = paths(off)

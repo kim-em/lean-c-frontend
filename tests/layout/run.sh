@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The layout and enum cross-checks (PLAN.md, Testing 3): every composite and
 # enum in every program under tests/layout, and in the parser's valid corpus,
-# against GCC, in every dialect the program is written for.
+# against GCC, in every dialect the program is written for, and the
+# structure behind __builtin_va_list (valist.py).
 #
 # The oracle (GCC, or $GCC) must be GCC 13 or later: the enum fixtures use
 # fixed underlying types and implicit enumerators wider than int, which
@@ -98,6 +99,9 @@ FAKE
     pass=$((pass+1))
   fi
 done
+
+# The structure behind __builtin_va_list, which the dump does not list.
+if python3 "$ROOT/tests/layout/valist.py" "$BIN" "$GCC"; then pass=$((pass+1)); else fail=1; fi
 
 if [ $fail = 0 ]; then echo "layout cross-checks (${CFRONTEND_TARGET:-x86_64-linux}): $pass passed"; else echo "layout cross-checks: FAILED"; fi
 exit $fail
