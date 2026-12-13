@@ -276,7 +276,17 @@ def decodeJsonMain (cfg : Config) : IO UInt32 := do
   let #[file] := cfg.files | err "cli.usage" "expected exactly one input file"
   unless cfg.emit == .summary || cfg.emit == .json do
     return ← err "cli.usage" "--decode-json writes --emit=summary or --emit=json only"
-  let bytes ← try IO.FS.readBinFile file catch e => return ← err "json.read" s!"{file}: {e}"
+  -- `-` is standard input, as for C input.
+  let readAll : IO ByteArray := do
+    if file != "-" then return ← IO.FS.readBinFile file
+    let stdin ← IO.getStdin
+    let mut acc := ByteArray.empty
+    repeat
+      let chunk ← stdin.read 65536
+      if chunk.isEmpty then break
+      acc := acc ++ chunk
+    return acc
+  let bytes ← try readAll catch e => return ← err "json.read" s!"{file}: {e}"
   let p ← match Ast.JsonCodec.decodeBytes bytes with
     | .ok p => pure p
     | .error e => return ← err e.id s!"{file}: {e}"
