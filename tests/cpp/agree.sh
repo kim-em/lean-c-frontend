@@ -32,7 +32,9 @@
 #     frontend's own headers and the rest) with each preprocessor.
 #
 # CFRONTEND_TARGET and CC select another target and its compiler (as for
-# tests/headers/limits.sh); tests/aarch64/run.sh runs this for aarch64-linux.
+# tests/headers/limits.sh, with CFRONTEND_RUN to run its programs);
+# tests/aarch64/run.sh runs this for aarch64-linux, with the header tests
+# that support another target.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -229,11 +231,14 @@ echo "real code:"
 rcrun same
 
 # 6. The header tests with each preprocessor (scripts/test.sh runs them with
-# the default one too).
+# the default one too). For another target, only those that support one:
+# tgmath.sh, stdarg-stddef.sh and math.sh run their programs on the host.
+HEADER_TESTS="run limits tgmath own-headers stdarg-stddef math"
+[ -n "${CFRONTEND_TARGET:-}" ] && HEADER_TESTS="run limits own-headers"
 for mode in internal external; do
   printf '#!/bin/sh\nexec "%s" --cpp=%s "$@"\n' "$BIN" "$mode" > "$WORK/lean-cfront-$mode"
   chmod +x "$WORK/lean-cfront-$mode"
-  for t in run limits tgmath own-headers stdarg-stddef math; do
+  for t in $HEADER_TESTS; do
     if LEAN_CFRONT="$WORK/lean-cfront-$mode" bash "$ROOT/tests/headers/$t.sh" > "$WORK/h.txt" 2>&1; then
       echo "ok tests/headers/$t.sh with --cpp=$mode"
     else

@@ -53,8 +53,10 @@
   `va_list` structure, AAPCS64 bit-field alignment rules), preprocessed
   with a cross compiler (`--cc=aarch64-linux-gnu-gcc`). Its predefined
   macros, headers, layouts, enums and static data are cross-checked
-  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI).
-  Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
+  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI),
+  which also runs the preprocessor agreement test for it: the built-in
+  preprocessor (the default for both targets) takes the cross compiler's
+  search list and agrees with it. Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
   Testing 13), once `--emit=c` is available.
 
 - Milestone 11: the built-in preprocessor (`--cpp=internal`, now the

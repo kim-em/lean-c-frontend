@@ -766,8 +766,14 @@ external one: for `#include "..."` the directory of the including file
 (which keeps the including file's system-header flag), then the `-I`
 directories, then the system ones; for `#include <...>` the `-I` and then
 the system directories. A header found through a system directory is a
-system header. The file name is the directory, `/` (unless the directory
-ends in one) and the name as written, as GCC spells it in line markers.
+system header. The file name is the directory, `/` and the name as
+written, as GCC spells it in line markers, with the directory named as GCC
+names it: without trailing slashes, and for an absolute system directory
+also without `.` and empty components and without `d/..` where `d` is a
+directory and not a symbolic link (the cross compiler's search list has
+`/usr/lib/gcc-cross/aarch64-linux-gnu/15/../../../../aarch64-linux-gnu/include`,
+which GCC names `/usr/aarch64-linux-gnu/include`). Other directories are
+named as written.
 `#include_next` searches from the directory after the one where the
 current file was found, and never the current file's own directory; in a
 file not found through the search list it searches the whole list, and in
@@ -1117,12 +1123,16 @@ empty statement. The test covers:
    macro values and expansions of the headers) with each preprocessor.
 
 A run that finds no translation units, or cannot unpack the cached real
-code, fails.
+code, fails. With `CFRONTEND_TARGET` and `CC` (a compiler for that
+target) every run is for that target; `tests/aarch64/run.sh` runs the
+test so for `aarch64-linux` with the cross compiler, with the header tests
+that support another target (`run.sh`, `limits.sh` and `own-headers.sh`).
 
 Results, with GCC 11.5 on the development host and GCC 13 and 15 in the
 CI images, all with the real code cached: every translation unit agrees,
 in normal use or (the ones listed above) with `--host-queries`, and
-elaborates the same with either preprocessor.
+elaborates the same with either preprocessor; so does every one for
+`aarch64-linux` with the cross compiler (GCC 15) of the AArch64 image.
 On GCC 11: corpus 340 files (23 775 tokens), headers 186 translation units
 (215 233 tokens), zlib 17 files (258 724 tokens), Lua 34 (569 564), SQLite 2
 (844 489, with `--host-queries`), c-testsuite 220 (210 260).

@@ -52,10 +52,12 @@ tests/perf/run.sh          # just the performance and scaling tests
 scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
 ```
 
-The AArch64 target needs a cross compiler as the external preprocessor:
+The AArch64 target needs a cross compiler, whose search list and headers
+both preprocessors use (and which runs `--cpp=external`):
 `lean-cfront --target=aarch64-linux --cc=aarch64-linux-gnu-gcc file.c`.
 `tests/aarch64/run.sh` (part of `scripts/test.sh`) runs the predefined
-macro, header, layout, enum and static data cross-checks for it against
+macro, header, layout, enum, static data and preprocessor agreement
+cross-checks for it against
 `aarch64-linux-gnu-gcc`, running the generated probes under
 `qemu-aarch64`. It needs `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`,
 `binutils-aarch64-linux-gnu` and `qemu-user` (Ubuntu), and is skipped when
