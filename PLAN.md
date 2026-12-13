@@ -777,12 +777,19 @@ interface between them is settled first.
 - Keep the adapter that converts the elaborated AST into the core's input
   language on the core's side. The public types here don't depend on the
   core.
-- As soon as the compiler core's skeleton exists, and as a gate on
-  finishing milestone 2, a fixture program goes through this frontend and
-  the core, then GCC's assembler and linker, and runs. Until the skeleton
-  exists, carry on with other work. Never build a stand-in core here. It has two translation
-  units, an external call and initialised data. The fixture grows with
-  each milestone.
+- An integration fixture lives here: a program with two translation
+  units, an external call and initialised data, with a hand-built AST,
+  that grows with each milestone. Running it through the core, then GCC's
+  assembler and linker, is a gate on the core's milestones, not on this
+  repository's. Never build a stand-in core here.
+- **Tests through the core belong to the core.** This repository's
+  milestones are complete when their frontend-side tests pass: GCC, the
+  interpreter and the `--emit=c` round trip (Testing). Each milestone here
+  supplies the test programs, with their expected observations, that the
+  matching `lean-verified-c-compiler` slice runs through the core. A
+  milestone here never waits for a milestone of another repository to
+  finish, and an end-to-end failure found by the core is reported here
+  as an issue.
 
 ## Testing
 
@@ -798,13 +805,14 @@ under `tests/` (Apache-2.0).
 2. **Differential testing.** For each test program, compare:
    - GCC: the original compiled with `gcc -O0`;
    - the core: the program through this frontend and the downstream
-     compiler core;
+     compiler core, run by `lean-verified-c-compiler`'s tests for the
+     features it supports (not a gate on this repository's milestones);
    - the interpreter: the elaborated AST run by `Interp`;
    - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`.
 
    The observations (stdout and exit code) must be permitted by the
-   interpreter's set, and must agree among GCC, the core and the round
-   trip. Where valid C permits several results, the test lists the
+   interpreter's set, and must agree among GCC, the core (where it runs)
+   and the round trip. Where valid C permits several results, the test lists the
    allowed results explicitly. Cover at least:
    - a hand-written corpus of at least 300 programs exercising every
      feature listed above, plus every diagnostic as a must-fail test;
@@ -866,8 +874,8 @@ under `tests/` (Apache-2.0).
    preprocessor's own unit tests for the cases where host compilers differ
    from the standard.
 9. **Real code.** These must elaborate without errors, pass the checker,
-   and pass each project's own tests through both the core and the
-   `--emit=c` round trip:
+   and pass each project's own tests through the `--emit=c` round trip
+   (and, in `lean-verified-c-compiler`'s tests, through the core):
    - the SQLite amalgamation (`sqlite3.c`, public domain) and its shell,
      with a smoke query script;
    - Lua 5.4 (MIT), with its own test suite in the basic mode;
@@ -875,8 +883,9 @@ under `tests/` (Apache-2.0).
    - musl libc (MIT). Elaborate every C file in `src/` with musl's own
      headers. Files that rely on inline assembly or on unsupported
      features are excluded, with the reason for each listed. Then build
-     the elaborated files into a static library through the core and run
-     `libc-test` against it;
+     the `--emit=c` output into a static library with GCC and run
+     `libc-test` against it (building it through the core and running
+     `libc-test` is the core's test);
    - Redis or curl, as a larger application. Pin a release whose licence
      is permissive, and record that licence: Redis up to 7.2 is BSD-3;
      later releases are not, so use 7.2.x or Valkey (BSD-3). curl is
@@ -1009,11 +1018,7 @@ requests.
 |---|---|
 | `lean-x86-float`, all | nothing |
 | `lean-c-frontend` 1 | nothing |
-| `lean-c-frontend` 2 (integration gate) | `lean-verified-c-compiler` 1 |
-| `lean-c-frontend` 4 | `lean-x86-float` 6 and 7 (literals, C view). A temporary stand-in is allowed until then |
-| `lean-c-frontend` 9, 10 (tests through the core) | `lean-verified-asm` 10, 11, and the matching `lean-verified-c-compiler` slices |
-| `lean-c-frontend` 14 (complex), its SysV tests through the core | the `lean-verified-c-compiler` complex slice |
-| `lean-c-frontend` 14 (complex), its AArch64 tests through the core | `lean-verified-c-compiler` 13 |
+| `lean-c-frontend` 4 | nothing: a stand-in for `lean-x86-float` 6 and 7 (literals, C view) is used until they exist, and replaced when they land |
 | `lean-verified-asm` 1 | the Kraken branch |
 | `lean-verified-asm` 2 (integration gate) | `lean-verified-c-compiler` 1 |
 | `lean-verified-asm` 3 (SSE instructions) | `lean-x86-float` 3, and 7 for the C view |
@@ -1021,12 +1026,15 @@ requests.
 | `lean-verified-c-compiler` 2 | the Kraken branch |
 | `lean-verified-c-compiler` 3 | `lean-c-frontend` 5 and 6, and `lean-verified-asm` 3–5 |
 | `lean-verified-c-compiler` floats slice | `lean-x86-float` 7 |
-| `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main` before its tests through the core; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
+| `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main`; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 
-`lean-verified-c-compiler` milestone 1 unblocks two integration gates, so
-it goes first. `lean-x86-float` milestones 3, 6 and 7 unblock the most
+`lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
+integration gate, so it goes first. Tests through the core of
+`lean-c-frontend`'s features belong to the core's milestones: no
+`lean-c-frontend` milestone waits for another repository.
+`lean-x86-float` milestones 3, 6 and 7 unblock the most
 work in other repositories, so they take priority within its plan.
 
 ## Milestones
@@ -1037,9 +1045,9 @@ work in other repositories, so they take priority within its plan.
    This milestone doesn't depend on any other repository.
 2. **Lexer and parser:** the full accepted C17 grammar and GNU extensions,
    with source positions and parser-level round-trip tests. The robustness
-   fuzzing harness. **Integration gate:** the two-translation-unit
-   fixture runs end to end, through a hand-built AST and the downstream
-   core (see *Integration with the compiler core*).
+   fuzzing harness. The two-translation-unit integration fixture, with
+   its hand-built AST, for the core's skeleton to run (see *Integration
+   with the compiler core*).
 3. **Target, types and declarations:** the `Target` record and its x86-64
    instance, types with standard kinds, declarations, scopes, linkage,
    inline semantics and layout. The layout proofs. The layout and enum
@@ -1063,20 +1071,20 @@ work in other repositories, so they take priority within its plan.
    subset (apart from `#embed`).
 9. **Threads and atomics:** `_Thread_local`/`__thread`, `_Atomic` and
    `<stdatomic.h>`, and the atomic builtins. Drop `__STDC_NO_ATOMICS__` and
-   `__STDC_NO_THREADS__`. The TLS and atomic code paths need the
-   thread-local storage and atomic instruction support of
-   `lean-verified-asm`; test them through the core with distinct per-thread
-   values in two threads.
+   `__STDC_NO_THREADS__`. Supply test programs with distinct per-thread
+   values in two threads, for the core to run once its TLS and atomic code
+   paths (which need `lean-verified-asm`) exist.
 10. **Variably modified types:** VLAs, pointers to VLAs, VLA typedefs and
     parameters, runtime `sizeof`, and scoped cleanup on every exit. Drop
-    `__STDC_NO_VLA__`. Needs `lean-verified-asm`'s dynamic stack area.
+    `__STDC_NO_VLA__`. (The core's VLA support needs `lean-verified-asm`'s
+    dynamic stack area.)
 11. **Built-in preprocessor:** including `#embed`. It passes the
     agreement test on the whole corpus and the headers, and becomes the
     default.
 12. **Second target:** `Target.aarch64_linux`, with its cross-checks.
 13. **Inline assembly:** `Asm` nodes, constraint parsing for the
-    documented subset, `--emit=c` round trip of `asm` statements, and
-    differential tests through the core.
+    documented subset, `--emit=c` round trip of `asm` statements, and the
+    differential test programs that the core's inline-asm slice runs.
 14. **Complex arithmetic:** `float _Complex` and `double _Complex` (C11
     6.2.5, 6.3.1.6–6.3.1.8, Annex G as GCC applies it by default), their
     layout in `Target`, GNU imaginary constants (`1.0i`), `__real__`,
@@ -1086,9 +1094,9 @@ work in other repositories, so they take priority within its plan.
     does by default, established by black-box tests. `WellTyped`, the
     checker and its proof, the interpreter, `--emit=c`, JSON and the
     complex half of the own `<tgmath.h>` cover them, and `<complex.h>`
-    elaborates. Drop `__STDC_NO_COMPLEX__`. Calls and returns through the
-    core need `lean-verified-c-compiler`'s complex slice (the SysV and
-    AArch64 conventions for complex values); test them through the core.
+    elaborates. Drop `__STDC_NO_COMPLEX__`. Supply test programs for
+    calls and returns of complex values, which the core's complex slice
+    (the SysV and AArch64 conventions for complex values) runs.
 
 ## Definition of done
 
