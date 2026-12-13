@@ -199,10 +199,35 @@ def sparseTests : List TestCase :=
    checkEq "sparse automatic: one step per element" steps.size 8,
    checkEq "sparse automatic: the values in order" values #[2, 3, 1]]
 
+/-- `src` elaborates in `std` without errors, and the checker accepts the
+program. -/
+def checked (name src : String) (std : String := "gnu17") : TestCase :=
+  { name, run := pure <|
+      let (p, ds) := elabC src std
+      match errorIds ds with
+      | [] => match Check.checkWellTyped Target.x86_64_linux p with
+        | .ok () => none
+        | .error e => some s!"the checker rejects it: {e}"
+      | es => some s!"elaboration errors {es}" }
+
+/-- C23 named constants (`constexpr`) in integer constant expressions. -/
+def constexprTests : List TestCase :=
+  [checked "a local constexpr int as a null pointer constant"
+     "int *f(void) { constexpr int z = 0; return z; }" "c23",
+   checked "a file-scope constexpr int as an array index in an address constant"
+     "int a[4]; constexpr int one = 1; int *p = &a[one];" "c23",
+   checked "a constexpr structure member as an array index in an address constant"
+     "int a[4]; struct S { int k; }; constexpr struct S cs = { 2 }; int *p = &a[cs.k];" "c23",
+   checked "a constexpr int in a static local's address constant"
+     "int a[4]; int g(void) { constexpr int w = 3; static int *q = &a[w]; return *q; }" "c23",
+   checked "a file-scope constexpr int 0 as a null pointer constant"
+     "constexpr int zero = 0; int *n = zero;" "c23"]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
-   ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests)]
+   ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
+   ("named constants", constexprTests)]
 
 end CFrontendTests.BodyTests

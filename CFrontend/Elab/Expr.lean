@@ -54,6 +54,18 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
         fail e.loc "unsupported.long-double" "long double values are not supported"
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
+      -- The value of a named constant of integer or `nullptr_t` type (a
+      -- C23 `constexpr` object, or a member of one, not a bit-field) is its
+      -- initialiser's: the read is that constant, so that the AST shows
+      -- the integer constant expression it is part of (C23 6.6p6, p8).
+      if ty.isInteger || ty matches .nullptr then
+        if !(e.node matches .bitField ..) then
+          let v? : Option Int := match namedConstant (← get) e with
+            | some (.scalar (.mk (.intConst v) _ _ _)) => some v
+            | some .zero => some 0
+            | _ => none
+          if let some v := v? then
+            return mkE (.intConst v) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
       return mkE (.conv .lvalue e) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
     else return e
 

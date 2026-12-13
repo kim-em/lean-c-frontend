@@ -389,7 +389,10 @@ conversion: the value of the object, of the unqualified type), `arrayDecay`,
 including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an explicit arithmetic cast) and
-`toVoid`. Operands of operators are rvalues; the only lvalue operands are
+`toVoid`. The value of a C23 named constant of integer or `nullptr_t` type
+(a `constexpr` object, or a non-bit-field member of one) is not an lvalue
+conversion but the `intConst` it holds, so that integer constant
+expressions using it are visible as such (C23 6.6). Operands of operators are rvalues; the only lvalue operands are
 those of `&`, `.`, assignment, `++`/`--`, `sizeof`/`_Alignof` (resolved
 to constants) and the left of compound assignment.
 
@@ -521,7 +524,7 @@ agree:
   elems` (every element), `string units`, `struct members` (every member;
   unnamed bit-fields `zero`), `union index init` and `zero`. A scalar is a
   folded constant (`intConst` or `floatConst` of the object's type), a
-  null pointer, an integer-valued pointer, or an address constant built
+  null pointer, an integer-valued pointer (its value modulo 2^64), or an address constant built
   from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
   `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
   well as the forms GCC folds: a conditional whose condition is constant
