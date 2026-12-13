@@ -1,0 +1,1665 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Elab.Dump
+import CFrontend.Elab.ConstEval
+import CFrontend.Layout
+import CFrontend.Util.Str
+
+/-!
+# `--emit=c`: the elaborated AST printed as C
+
+`emitC` prints an elaborated program as C that GCC accepts with
+`-std=gnu17` (`-std=gnu2x` for C23 input). The output makes the
+elaboration visible:
+
+- every conversion node is an explicit cast, except lvalue conversion and
+  decay, which C syntax cannot spell; `toVoid` is `(void)`;
+- every operator is fully parenthesised;
+- every composite is defined with all its members, with the attributes
+  that make GCC reproduce its layout, and the layout is checked with
+  `_Static_assert` on `sizeof`, `_Alignof` and the `offsetof` of every
+  ordinary member;
+- static data is printed from its typed initialiser, with designators;
+- automatic initialisers are printed as their `InitStep`s, in order;
+- generated names (string literals, lifted block-scope statics, compound
+  literals, renamed locals) are mangled to C identifiers.
+
+The conventions are documented in `docs/AST.md` (*`--emit=c`*). The output
+is deterministic: it depends only on the program.
+-/
+
+namespace CFrontend.Emit
+
+open CFrontend.Ast
+
+/-! ## Names -/
+
+def isIdentChar (c : Char) : Bool := c.isAlphanum || c == '_'
+
+def isIdent (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => (c.isAlpha || c == '_') && cs.all isIdentChar
+
+/-- The base of the C name of a generated name: every character that cannot
+appear in an identifier becomes `_`, and a leading `.` gives `__`
+(`.str.4` becomes `__str_4`, `x.3` becomes `x_3`). Collisions are resolved
+by `pick`. -/
+def mangle (s : String) : String :=
+  let r := String.ofList (s.toList.map fun c => if isIdentChar c then c else '_')
+  let r := if s.startsWith "." then "_" ++ r else r
+  match r.toList with
+  | c :: _ => if c.isDigit then "_" ++ r else r
+  | [] => "_"
+
+/-- `s` without trailing `_N` suffixes (`x_3_1` is `x`). -/
+def stripNumSuffixes (s : String) : String := Id.run do
+  let mut parts := s.splitOn "_"
+  while parts.length > 1 && (parts.getLast?.map fun t => !t.isEmpty && t.all Char.isDigit).getD false do
+    parts := parts.dropLast
+  let r := "_".intercalate parts
+  return if r.isEmpty then s else r
+
+/-- `base`, or the first of `base_1`, `base_2`, ... that is in none of the
+sets `used`. Of the `n + 1` candidates up to `base_n`, where `n` is the
+total size of the sets, one is free, so the search always succeeds (the
+final fallback is unreachable). -/
+def pick (used : List (Std.HashSet String)) (base : String) : String := Id.run do
+  let taken (x : String) := used.any (·.contains x)
+  if !taken base then return base
+  let bound := used.foldl (· + ·.size) 0
+  for k in [1:bound + 1] do
+    let c := s!"{base}_{k}"
+    if !taken c then return c
+  return s!"{base}_{bound + 1}"
+
+structure Names where
+  /-- Per composite: its tag in the output (empty for composite 0 and for
+  anonymous members, which are printed inline). -/
+  compTag : Array String
+  /-- Per composite: the typedef it is printed as, when its alignment comes
+  from an `aligned` typedef (`typedefAligned`); empty otherwise. -/
+  compTypedef : Array String := #[]
+  /-- Per composite: whether it is the type of an anonymous member. -/
+  inlineComp : Array Bool
+  enumTag : Array String
+  enumerators : Array (Array String)
+  /-- Symbol (of a global, function or string) to C identifier. -/
+  sym : Std.HashMap String String
+  /-- Per function: unique local name to C identifier. The incoming
+  parameter of a K&R parameter whose type changes is under `name#in`. -/
+  fnLocals : Array (Std.HashMap String String)
+  /-- The typedef for the structure behind `__builtin_va_list`. -/
+  vaTag : String
+  /-- Every ordinary identifier the output declares. -/
+  used : Std.HashSet String
+  deriving Inhabited
+
+/-! ## The printing monad -/
+
+structure Ctx where
+  t : Target
+  dialect : Dialect
+  p : Program
+  st : Elab.State
+  n : Names
+  locals : Std.HashMap String String := {}
+  localVars : Std.HashMap String LocalVar := {}
+  lastParam : String := ""
+  switchKind : IntKind := .int
+  /-- The automatic objects (and compound literals) of the function that
+  have a `const` subobject: declared with an initialiser at the point of
+  their initialisation, since assigning to them is invalid. -/
+  declAtInit : Std.HashSet String := {}
+  /-- Printing an inline definition with external linkage (`inlineOnly`),
+  which must not refer to identifiers with internal linkage (C11 6.7.4p3):
+  string literals are printed as literals, and the objects it needs (lifted
+  statics, initialiser sources) are `static const` objects of its body. -/
+  inlineOnly : Bool := false
+
+structure EState where
+  used : Std.HashSet String
+  /-- Global objects created while printing function bodies: the
+  initialisers of character arrays from string literals. -/
+  extras : Array GlobalVar := #[]
+  /-- The all-zero object that zero-initialising steps copy from. -/
+  zeroName : Option String := none
+  zeroSize : Nat := 1
+  /-- The definitions of block-scope statics for the body of the inline
+  definition being printed (`Ctx.inlineOnly`). -/
+  localStatics : Array String := #[]
+  /-- The lifted statics printed inside an inline definition, by symbol,
+  which are not printed at file scope. -/
+  moved : Std.HashSet String := {}
+
+abbrev M := ReaderT Ctx (StateM EState)
+
+def freshGlobal (base : String) : M String := do
+  let s ← get
+  let n := pick [s.used] base
+  set { s with used := s.used.insert n }
+  return n
+
+/-! ## Types -/
+
+def qualWords (q : Quals) : List String :=
+  (if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
+    (if q.restrict then ["restrict"] else [])
+
+def intKindName : IntKind → String := Elab.intKindSpelling
+
+def intSuffix : IntKind → String
+  | .uint => "U" | .long => "L" | .ulong => "UL" | .llong => "LL" | .ullong => "ULL"
+  | _ => ""
+
+def compKeyword (c : Ctx) (id : CompositeId) : String :=
+  if (c.p.composites[id]?.map (·.isUnion)).getD false then "union" else "struct"
+
+/-- Whether a composite's alignment comes from an `aligned` attribute on a
+typedef of it (GCC gives the typedef the alignment without rounding the
+size up, which only an untagged structure can get here): its size is not a
+multiple of its alignment. It is printed as a typedef. -/
+def typedefAligned (comp : Composite) : Bool :=
+  comp.complete && comp.tag.isNone && comp.align > 0 && comp.size % comp.align != 0
+
+def baseName (c : Ctx) : CType → String
+  | .void => "void"
+  | .int k => intKindName k
+  | .enum id => "enum " ++ c.n.enumTag[id]!
+  | .float .float => "float"
+  | .float .double => "double"
+  | .float .longDouble => "long double"
+  | .composite id =>
+    if id == 0 then c.n.vaTag
+    else match c.n.compTypedef[id]? with
+      | some t => if t.isEmpty then compKeyword c id ++ " " ++ c.n.compTag[id]! else t
+      | none => compKeyword c id ++ " " ++ c.n.compTag[id]!
+  | .nullptr => "__typeof__(nullptr)"
+  | _ => "void"
+
+/-- A declaration of `inner` with type `q` (an abstract declarator when
+`inner` is empty). Typedef names are never used: types are printed
+expanded. -/
+partial def tyDecl (c : Ctx) (q : QualType) (inner : String) : String :=
+  go q inner false
+where
+  go (q : QualType) (inner : String) (ptr : Bool) : String :=
+    let qs := " ".intercalate (qualWords q.quals)
+    match q.ty with
+    | .pointer p =>
+      let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
+      go p (star ++ inner) true
+    | .array e n =>
+      let i := if ptr then "(" ++ inner ++ ")" else inner
+      let len := match n with
+        | .fixed k => toString k
+        | .incomplete => ""
+      go (e.addQuals q.quals) (i ++ "[" ++ len ++ "]") false
+    | .function f =>
+      let i := if ptr then "(" ++ inner ++ ")" else inner
+      let ps :=
+        if !f.prototyped then ""
+        else if f.params.isEmpty && !f.variadic then "void"
+        else ", ".intercalate (f.params.map (go · "" false) ++ (if f.variadic then ["..."] else []))
+      go f.ret (i ++ "(" ++ ps ++ ")") false
+    | t =>
+      let b := (if qs.isEmpty then "" else qs ++ " ") ++ baseName c t
+      if inner.isEmpty then b else b ++ " " ++ inner
+
+def typeName (c : Ctx) (q : QualType) : String := tyDecl c q ""
+
+def layoutOf (c : Ctx) (t : CType) : Option ScalarLayout := Elab.typeLayout c.st t
+
+/-- The alignment a declaration of type `t` has without attributes. -/
+def naturalAlign (c : Ctx) (t : CType) : Nat :=
+  match layoutOf c t with
+  | some l => l.align
+  | none => match t with
+    | .array e _ => ((layoutOf c e.ty).map (·.align)).getD 1
+    | _ => 1
+
+/-- A string as the contents of a string literal (in an attribute or an
+`__asm__` label). A control character is a three-digit octal escape, so
+that a digit after it is not read as part of it. -/
+def strEscape (s : String) : String :=
+  String.join (s.toList.map fun ch =>
+    if ch == '"' then "\\\"" else if ch == '\\' then "\\\\"
+    else if ch.toNat < 0x20 || ch.toNat == 0x7f then
+      let u := ch.toNat
+      "\\" ++ String.ofList ((Nat.toDigits 8 (u / 64 % 8)) ++ Nat.toDigits 8 (u / 8 % 8) ++ Nat.toDigits 8 (u % 8))
+    else ch.toString)
+
+def attrList (as : List String) : String :=
+  if as.isEmpty then "" else " __attribute__((" ++ ", ".intercalate as ++ "))"
+
+/-! ## Constants -/
+
+/-- A nonnegative constant `a < 2^128` of a 128-bit kind `ty`, which C has
+no literal for: a cast of an `unsigned long long` constant, or of the high
+half shifted left by 64 and combined with the low half. -/
+def lit128 (ty : String) (a : Nat) : String :=
+  let hi := a / 2 ^ 64
+  let lo := a % 2 ^ 64
+  if hi == 0 then s!"(({ty}){lo}ULL)"
+  else s!"(({ty})((((unsigned __int128){hi}ULL) << 64) | {lo}ULL))"
+
+/-- An integer constant of a kind of rank at least that of `int`. A negative
+value is a negation, and the most negative value `(-M) - 1`. A 128-bit
+constant outside the range of `long long` is built by `lit128`. -/
+def intLit (t : Target) (k : IntKind) (v : Int) : String × Bool :=
+  let sfx := intSuffix k
+  if (k == .int128 || k == .uint128) && (v ≥ 2 ^ 63 || v ≤ -(2 ^ 63)) then
+    let ty := Elab.intKindSpelling k
+    if v ≥ 0 then (lit128 ty v.toNat, true)
+    else
+      let a := (-v).toNat
+      if a ≤ t.intMax k then (s!"(-{lit128 ty a})", true)
+      else (s!"((-{lit128 ty (a - 1)}) - 1)", true)
+  else if v ≥ 0 then (s!"{v}{sfx}", false)
+  else
+    let a := (-v).toNat
+    if a ≤ t.intMax k then (s!"(-{a}{sfx})", true)
+    else (s!"((-{a - 1}{sfx}) - 1{sfx})", true)
+
+def intConstStr (c : Ctx) (ty : CType) (v : Int) : String × Bool :=
+  match ty with
+  | .int k =>
+    if k.rank ≥ IntKind.int.rank then intLit c.t k v
+    else (s!"(({intKindName k}){(intLit c.t .int v).1})", true)
+  | .enum id =>
+    let k := (c.p.enums[id]?.map (·.compatible)).getD .int
+    (s!"(({baseName c ty}){(intLit c.t k v).1})", true)
+  | .nullptr => ("nullptr", false)
+  | _ => intLit c.t .int v
+
+def hexDigit (d : Nat) : Char :=
+  if d < 10 then Char.ofNat (48 + d) else Char.ofNat (87 + d)
+
+/-- `n` as exactly `w` hexadecimal digits, trailing zeros removed. -/
+def hexFraction (n w : Nat) : String := Id.run do
+  let mut ds : List Char := []
+  let mut x := n
+  for _ in [0:w] do
+    ds := hexDigit (x % 16) :: ds
+    x := x / 16
+  let rev := (ds.reverse.dropWhile (· == '0')).reverse
+  return String.ofList rev
+
+/-- A floating constant as an exact hexadecimal floating constant. -/
+def floatStr (fk : FloatKind) (bits : Nat) : String × Bool :=
+  let (mb, eb, bias) : Nat × Nat × Nat := if fk == .float then (23, 8, 127) else (52, 11, 1023)
+  let sfx := if fk == .float then "F" else ""
+  let sign := bits / 2 ^ (mb + eb) % 2 == 1
+  let e := bits / 2 ^ mb % 2 ^ eb
+  let m := bits % 2 ^ mb
+  let digits := (mb + 3) / 4
+  let frac := hexFraction (m * 2 ^ (4 * digits - mb)) digits
+  let frac := if frac.isEmpty then "" else "." ++ frac
+  let (body, wrapped) :=
+    if e == 2 ^ eb - 1 then
+      (if m == 0 then s!"(0x1p+0{sfx} / 0x0p+0{sfx})" else s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
+    else if e == 0 then
+      (if m == 0 then s!"0x0p+0{sfx}" else s!"0x0{frac}p-{bias - 1}{sfx}", false)
+    else
+      let ex : Int := (e : Int) - bias
+      (s!"0x1{frac}p{if ex ≥ 0 then "+" else "-"}{ex.natAbs}{sfx}", false)
+  if sign then (s!"(-{body})", true) else (body, wrapped)
+
+def octal3 (u : Nat) : String :=
+  "\\" ++ String.ofList [hexDigit (u / 64 % 8), hexDigit (u / 8 % 8), hexDigit (u % 8)]
+
+/-- A narrow string literal holding `units`. -/
+def narrowLit (units : Array Nat) : String :=
+  "\"" ++ String.join (units.toList.map fun u =>
+    if 0x20 ≤ u && u < 0x7f && u != 34 && u != 92 && u != 63 then (Char.ofNat u).toString
+    else octal3 u) ++ "\""
+
+/-- A string literal of the program as a literal (without its terminating
+null, which the literal adds), when C has one for its element type. -/
+def stringLiteral (t : Target) (d : Dialect) (sd : StringData) : Option String :=
+  let us := if sd.units.back? == some 0 then sd.units.pop else sd.units
+  let wide (pre : String) : String :=
+    pre ++ "\"" ++ String.join (us.toList.map fun u => "\\x" ++ String.ofList (Nat.toDigits 16 u)) ++ "\""
+  if sd.elem == .char then some (narrowLit us)
+  else if sd.elem == .uchar && d.std == .c23 then some ("u8" ++ narrowLit us)
+  else if sd.elem == t.wcharT then some (wide "L")
+  else if sd.elem == t.char16T then some (wide "u")
+  else if sd.elem == t.char32T then some (wide "U")
+  else none
+
+/-- The code units a character array of length `n` is initialised with,
+without the trailing zeros (which the literal or the zero fill supply). -/
+def trimUnits (units : Array Nat) (n : Nat) : Array Nat :=
+  let us := units.extract 0 n
+  Id.run do
+    let mut k := us.size
+    while k > 0 && us[k - 1]! == 0 do k := k - 1
+    return us.extract 0 k
+
+/-! ## Expression helpers -/
+
+def mkE (node : ExprNode) (ty : QualType) (cat : ValueCat := .rvalue) : Expr :=
+  .mk node ty cat default
+
+def ptrTo (q : QualType) : QualType := .ofType (.pointer q)
+
+def voidPtr : QualType := ptrTo (.ofType .void)
+def constVoidPtr : QualType := ptrTo (.mk .void { const := true } none)
+
+/-- Qualify a type; qualifiers on an array apply to its elements. -/
+partial def qualify (t : QualType) (q : Quals) : QualType :=
+  if q.isNone then t
+  else match t.ty with
+    | .array e n => .mk (.array (qualify e q) n) {} none
+    | _ => t.addQuals q
+
+def memberOf (c : Ctx) (cid : CompositeId) (i : Nat) : Option Member :=
+  c.p.composites[cid]? >>= (·.members[i]?)
+
+/-- The lvalue at `path` from `root`. -/
+def pathExpr (c : Ctx) (root : Expr) (path : Array SubobjectStep) : Expr := Id.run do
+  let mut e := root
+  for st in path do
+    match st with
+    | .member cid i =>
+      let some m := memberOf c cid i | continue
+      let ty := qualify (m.type.withQuals {}) (e.ty.quals.union m.type.quals)
+      let node := if m.bitField.isSome then ExprNode.bitField e cid i else .member e cid i
+      e := mkE node ty .lvalue
+    | .element i =>
+      let .array el _ := e.ty.ty | continue
+      let sz := ((layoutOf c el.ty).map (·.size)).getD 0
+      let ptr := mkE (.conv .arrayDecay e) (ptrTo el)
+      let sum := mkE (.ptrAdd ptr (mkE (.intConst i) (.ofType (.int .int))) sz false) (ptrTo el)
+      e := mkE (.deref sum) el .lvalue
+  return e
+
+def isBitFieldE (e : Expr) : Bool :=
+  match e.node with
+  | .bitField .. => true
+  | _ => false
+
+/-- The zero value of a scalar type. -/
+def zeroOf (t : QualType) : Expr :=
+  let u := t.unqual
+  match t.ty with
+  | .float _ => mkE (.floatConst 0) u
+  | .pointer _ => mkE (.conv .nullToPointer (mkE (.intConst 0) (.ofType (.int .int)))) u
+  | _ => mkE (.intConst 0) u
+
+def unconst (x : Expr) : Expr :=
+  let w := x.ty.withQuals { x.ty.quals with const := false }
+  mkE (.deref (mkE (.conv .pointerToPointer (mkE (.addrOf x) (ptrTo x.ty))) (ptrTo w))) w .lvalue
+
+/-- An assignment to `tgt`; a `const` target is written through a pointer
+to its type without `const` (for a bit-field, through a pointer to the
+object that contains it). -/
+def assignTo (tgt v : Expr) : Expr :=
+  let lhs :=
+    if !tgt.ty.quals.const then tgt
+    else match tgt.node with
+      | .bitField x c i =>
+        if x.ty.quals.const then
+          let x' := unconst x
+          mkE (.bitField x' c i) (tgt.ty.withQuals { tgt.ty.quals with const := false }) .lvalue
+        else tgt
+      | _ => unconst tgt
+  mkE (.assign lhs v) tgt.ty.unqual
+
+/-- `__builtin_memcpy(&tgt, src, n)`. -/
+def memcpyTo (tgt src : Expr) (n : Nat) : Expr :=
+  let dst := mkE (.conv .pointerToPointer (mkE (.addrOf tgt) (ptrTo tgt.ty))) voidPtr
+  let src := mkE (.conv .pointerToPointer src) constVoidPtr
+  mkE (.builtin .memcpy #[dst, src, mkE (.intConst n) (.ofType (.int .ulong))]) voidPtr
+
+def isAggregate (t : CType) : Bool :=
+  match t with
+  | .array .. | .composite _ => true
+  | _ => false
+
+def arithOpStr : ArithOp → String
+  | .add => "+" | .sub => "-" | .mul => "*" | .div => "/" | .rem => "%" | .shl => "<<"
+  | .shr => ">>" | .bitAnd => "&" | .bitXor => "^" | .bitOr => "|"
+
+def cmpOpStr : CmpOp → String
+  | .lt => "<" | .gt => ">" | .le => "<=" | .ge => ">=" | .eq => "==" | .ne => "!="
+
+/-- Whether an object type uses a GNU extension that a strict dialect
+accepts only after `__extension__`: an array of zero elements, or an array
+of structures with a flexible array member. -/
+partial def needsExtension (c : Ctx) : CType → Bool
+  | .array e n =>
+    n == .fixed 0 ||
+    (match e.ty with
+     | .composite id => (c.p.composites[id]?.map (·.hasFlexibleArray)).getD false
+     | _ => false) ||
+    needsExtension c e.ty
+  | _ => false
+
+/-- `__extension__ ` for a declaration of an object of type `t` that needs
+it outside the GNU dialects. -/
+def extFor (c : Ctx) (t : CType) : String :=
+  if !c.dialect.gnu && needsExtension c t then "__extension__ " else ""
+
+def localDecl (c : Ctx) (v : LocalVar) : String :=
+  let n := c.locals.getD v.name (mangle v.name)
+  let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
+  extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ ";"
+
+/-! ## Static initialisers -/
+
+def _root_.CFrontend.Ast.StaticInit.isZero : StaticInit → Bool
+  | .zero => true
+  | _ => false
+
+/-- The static initialiser of a named constant (C23 6.6p7) that `x`
+designates: a const object with a static initialiser, or a member of one. -/
+partial def namedInit (p : Program) (x : Expr) : Option StaticInit :=
+  match x.node with
+  | .var (.global s) =>
+    match p.globals.find? (·.symbol == s) with
+    | some g => if g.type.quals.const then g.init.map (·.typed) else none
+    | none => none
+  | .member y _ i =>
+    match namedInit p y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i == j then some v else none
+    | some .zero => some .zero
+    | _ => none
+  | _ => none
+
+/-- A static scalar initialiser with every named constant it reads (a
+`constexpr` object, which C has no way to print as such) replaced by its
+value, so that the printed initialiser is a constant expression. `fuel`
+bounds the substitutions. -/
+partial def foldNamed (p : Program) (fuel : Nat) (e : Expr) : Expr :=
+  match fuel, e with
+  | 0, e => e
+  | n + 1, .mk node ty cat loc =>
+    match node with
+    | .conv .lvalue x =>
+      match namedInit p x with
+      | some (.scalar v) => foldNamed p n v
+      | some .zero =>
+        match ty.ty with
+        | .pointer _ =>
+          .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue loc)) ty .rvalue loc
+        | _ => .mk (.intConst 0) ty .rvalue loc
+      | _ => e
+    | .conv k x => .mk (.conv k (foldNamed p n x)) ty cat loc
+    | .cond a b d => .mk (.cond (foldNamed p n a) (foldNamed p n b) (foldNamed p n d)) ty cat loc
+    | .ptrAdd q k sz sub => .mk (.ptrAdd (foldNamed p n q) (foldNamed p n k) sz sub) ty cat loc
+    | .ptrDiff a b sz => .mk (.ptrDiff (foldNamed p n a) (foldNamed p n b) sz) ty cat loc
+    | .arith op k a b => .mk (.arith op k (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .cmp op k a b => .mk (.cmp op k (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .unary op k a => .mk (.unary op k (foldNamed p n a)) ty cat loc
+    | .logNot a => .mk (.logNot (foldNamed p n a)) ty cat loc
+    | .logAnd a b => .mk (.logAnd (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .logOr a b => .mk (.logOr (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .comma a b => .mk (.comma (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | _ => e
+
+/-! ## Expressions, statements and initialisation steps -/
+
+/-- `head` followed by the lines `ls` (whose first line is not indented). -/
+def attach (head : String) (ls : Array String) : Array String :=
+  if h : 0 < ls.size then #[head ++ ls[0]] ++ ls.extract 1 ls.size else #[head]
+
+def wrap (s : String) : M (String × Bool) := pure ("(" ++ s ++ ")", true)
+
+/-- The element kind of a character array, by size. -/
+def charArrayInfo (c : Ctx) (t : QualType) : Option (QualType × Nat × Nat) :=
+  match t.ty with
+  | .array e (.fixed n) => (layoutOf c e.ty).map fun l => (e, n, l.size)
+  | _ => none
+
+/-- A label cannot label a declaration before C23: a null statement goes
+between them. -/
+def declGuard (c : Ctx) : Stmt → String
+  | .init n _ => if c.declAtInit.contains n then "; " else ""
+  | _ => ""
+
+/-! ### Traversal -/
+
+mutual
+/-- Fold `f` over every expression and `g` over every statement in `e`,
+outermost first. -/
+partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+  let acc := f acc e
+  let r := foldE f g
+  match e.node with
+  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+    r (r acc a) b
+  | .cond x a b => r (r (r acc x) a) b
+  | .call fn args _ => args.foldl r (r acc fn)
+  | .builtin _ args => args.foldl r acc
+  | .compoundLit _ steps => steps.foldl (foldI f g) acc
+  | .stmtExpr _ body v =>
+    let acc := body.foldl (foldS f g) acc
+    match v with
+    | some v => r acc v
+    | none => acc
+
+partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
+  | .store _ v => foldE f g acc v
+  | _ => acc
+
+partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+  let acc := g acc s
+  let e := foldE f g
+  let st := foldS f g
+  match s with
+  | .expr x => e acc x
+  | .init _ steps => steps.foldl (foldI f g) acc
+  | .block _ body => body.foldl st acc
+  | .ite c t el => st (st (e acc c) t) el
+  | .while c b | .doWhile b c => st (e acc c) b
+  | .for c step b =>
+    let acc := match c with
+      | some c => e acc c
+      | none => acc
+    let acc := match step with
+      | some x => e acc x
+      | none => acc
+    st acc b
+  | .switch x b => st (e acc x) b
+  | .case _ _ b | .default b | .label _ b => st acc b
+  | .ret (some x) => e acc x
+  | _ => acc
+end
+
+/-! ### Initialisers of objects with `const` subobjects -/
+
+/-- Whether a type is `const` or has a `const` subobject. -/
+partial def hasConst (c : Ctx) (t : QualType) : Bool :=
+  t.quals.const ||
+  match t.ty with
+  | .array e _ => hasConst c e
+  | .composite id =>
+    id != 0 && ((c.p.composites[id]?.map fun comp => comp.members.any (hasConst c ·.type)).getD false)
+  | _ => false
+
+/-- `{}`, or `{0}` in a dialect without empty initialiser braces. -/
+def emptyInit (c : Ctx) : String :=
+  if c.dialect.gnu || c.dialect.std == .c23 then "{}" else "{0}"
+
+/-- The designator of the subobject at `path`; the members of an anonymous
+member are designated directly (C11 6.7.2.1p13). -/
+def designatorOf (c : Ctx) (path : Array SubobjectStep) : String :=
+  String.join (path.toList.map fun st => match st with
+    | .member cid i => match (memberOf c cid i).bind (·.name) with
+      | some n => "." ++ n
+      | none => ""
+    | .element i => s!"[{i}]")
+
+/-- An element of an initialiser printed from initialisation steps, with
+its designator (empty for the whole object). -/
+inductive InitItem where
+  | value (desig : String) (v : Expr)
+  | zero (desig : String) (aggregate : Bool)
+  | str (desig : String) (t : QualType) (units : Array Nat)
+
+def InitItem.desig : InitItem → String
+  | .value d _ | .zero d _ | .str d _ _ => d
+
+def pathsOverlap (a b : Array SubobjectStep) : Bool :=
+  let n := min a.size b.size
+  a.extract 0 n == b.extract 0 n
+
+/-- The initialiser that performs `steps` on an object of type `t`: one
+item for the whole object, or the designated elements of a braced list
+(empty for an all-zero object). `none` when designators cannot express the
+steps. A `zero` step is left implicit unless an earlier element overlaps
+it. `braced`: the initialiser of a compound literal, which must be a braced
+list. -/
+def initPlan (c : Ctx) (t : QualType) (steps : Array InitStep) (braced : Bool) :
+    Option (Array InitItem) := Id.run do
+  let root := mkE (.var (.local "")) t .lvalue
+  match steps with
+  | #[.store #[] v] => return if braced && isAggregate t.ty then none else some #[.value "" v]
+  | #[.string #[] us n] => return some #[.str "" t (us.extract 0 n)]
+  | #[.zero #[]] => return some #[]
+  | _ => pure ()
+  let mut items : Array InitItem := #[]
+  let mut prev : Array (Array SubobjectStep) := #[]
+  for st in steps do
+    match st with
+    | .store path v =>
+      let d := designatorOf c path
+      if d.isEmpty then return none
+      items := items.push (.value d v); prev := prev.push path
+    | .zero path =>
+      if prev.any (pathsOverlap path) then
+        let d := designatorOf c path
+        if d.isEmpty then return none
+        items := items.push (.zero d (isAggregate (pathExpr c root path).ty.ty))
+        prev := prev.push path
+    | .string path us n =>
+      let d := designatorOf c path
+      if d.isEmpty then return none
+      items := items.push (.str d (pathExpr c root path).ty (us.extract 0 n))
+      prev := prev.push path
+  return some items
+
+/-- The objects of a function body that are declared with an initialiser
+(`Ctx.declAtInit`). -/
+def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) :
+    Std.HashSet String :=
+  foldS (fun acc e => match e.node with
+      | .compoundLit n steps =>
+        if hasConst c e.ty && (initPlan c e.ty steps true).isSome then acc.insert n else acc
+      | _ => acc)
+    (fun acc s => match s with
+      | .init n steps =>
+        match vars[n]? with
+        | some v => if hasConst c v.type && (initPlan c v.type steps false).isSome then acc.insert n else acc
+        | none => acc
+      | _ => acc) {} body
+
+def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
+  let n := c.locals.getD v.name (mangle v.name)
+  let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
+  extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
+
+/-- The precedence class of a binary operator node (left-associative in C):
+a left operand of the same class needs no parentheses, so that a long
+chain such as `a + b + c` is printed flat rather than nested. -/
+def binClass : ExprNode → Option Nat
+  | .arith op _ _ _ => some (match op with
+    | .mul | .div | .rem => 1 | .add | .sub => 2 | .shl | .shr => 3
+    | .bitAnd => 6 | .bitXor => 7 | .bitOr => 8)
+  | .ptrAdd .. | .ptrDiff .. => some 2
+  | .cmp op _ _ _ => some (match op with
+    | .eq | .ne => 5
+    | _ => 4)
+  | .logAnd .. => some 9
+  | .logOr .. => some 10
+  | .comma .. => some 11
+  | _ => none
+
+mutual
+
+/-- The left operand of the binary operator node `parent`, without its
+parentheses when it is an operator of the same class. -/
+partial def peLeft (parent : ExprNode) (a : Expr) : M String := do
+  let (s, w) ← pe a
+  if w && (binClass a.node).isSome && binClass a.node == binClass parent then
+    return String.ofList ((s.toList.drop 1).dropLast)
+  return s
+
+partial def pe (e : Expr) : M (String × Bool) := do
+  let c ← read
+  match e.node with
+  | .var (.local n) => return (c.locals.getD n (mangle n), false)
+  | .var (.global s) => return (c.n.sym.getD s (mangle s), false)
+  | .stringLit s =>
+    if c.inlineOnly then
+      if let some sd := c.p.strings.find? (·.symbol == s) then
+        if let some lit := stringLiteral c.t c.dialect sd then return (lit, false)
+    return (c.n.sym.getD s (mangle s), false)
+  | .intConst v => return intConstStr c e.ty.ty v
+  | .floatConst b =>
+    match e.ty.ty with
+    | .float fk => return floatStr fk b
+    | _ => return (toString b, false)
+  | .conv k x =>
+    match k with
+    | .lvalue | .arrayDecay | .functionDecay => pe x
+    | .toVoid => wrap ("(void)" ++ (← pe x).1)
+    | _ => wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+  | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
+  | .logNot x => wrap ("!" ++ (← pe x).1)
+  | .arith op _ a b => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
+  | .cmp op _ a b => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
+  | .ptrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
+  | .ptrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
+  | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
+  | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
+  | .cond x a b => wrap ((← pe x).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
+  | .comma a b => wrap ((← peLeft e.node a) ++ ", " ++ (← pe b).1)
+  | .deref x => wrap ("*" ++ (← pe x).1)
+  | .addrOf x => wrap ("&" ++ (← pe x).1)
+  | .member x cid i | .bitField x cid i =>
+    match (memberOf c cid i).bind (·.name) with
+    | some n => wrap ((← pe x).1 ++ "." ++ n)
+    -- An anonymous member is reached implicitly in C.
+    | none => pe x
+  | .assign l r => wrap ((← pe l).1 ++ " = " ++ (← pe r).1)
+  | .compoundAssign op _ l r _ _ _ =>
+    wrap ((← pe l).1 ++ " " ++ arithOpStr op ++ "= " ++ (← pe r).1)
+  | .ptrCompoundAssign l i _ sub =>
+    wrap ((← pe l).1 ++ (if sub then " -= " else " += ") ++ (← pe i).1)
+  | .incDec pre inc l _ _ | .ptrIncDec pre inc l _ =>
+    let op := if inc then "++" else "--"
+    let l := (← pe l).1
+    wrap (if pre then op ++ l else l ++ op)
+  | .call f args _ =>
+    let as ← args.toList.mapM fun a => return (← pe a).1
+    wrap ((← pe f).1 ++ "(" ++ ", ".intercalate as ++ ")")
+  | .builtin b args => builtin b args
+  | .vaArg ap => wrap ("__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
+  | .compoundLit name steps =>
+    if c.declAtInit.contains name then
+      if let some items := initPlan c e.ty steps true then
+        return ("((" ++ typeName c e.ty ++ ")" ++ (← initFromPlan items true) ++ ")", true)
+    -- `(*(step, ..., &name))`: the steps, then the object as an lvalue.
+    let root := mkE (.var (.local name)) e.ty .lvalue
+    let mut acc : Option Expr := none
+    for st in steps do
+      for x in ← stepExprs root st do
+        acc := some (match acc with
+          | some a => mkE (.comma a x) x.ty
+          | none => x)
+    let addr := mkE (.addrOf root) (ptrTo e.ty)
+    let whole := match acc with
+      | some a => mkE (.comma a addr) addr.ty
+      | none => addr
+    pe (mkE (.deref whole) e.ty .lvalue)
+  | .stmtExpr locals body value =>
+    let mut lines : Array String := #[]
+    for n in locals do
+      if c.declAtInit.contains n then continue
+      if let some v := c.localVars[n]? then lines := lines.push (localDecl c v)
+    for s in body do lines := lines ++ (← stmtLines "" s)
+    match value with
+    | some v => lines := lines.push ((← top v) ++ ";")
+    | none =>
+      -- A trailing null statement keeps the value `void`.
+      if !(body.back? matches some .null) then lines := lines.push ";"
+    let se := "({ " ++ " ".intercalate (lines.toList.map CFrontend.Str.trim) ++ " })"
+    -- Outside the GNU dialects, a statement expression (and the GNU
+    -- extensions inside it, such as case ranges) needs `__extension__`.
+    if c.dialect.gnu then return (se, false) else wrap ("__extension__ " ++ se)
+
+/-- An expression with its outermost parentheses removed. -/
+partial def top (e : Expr) : M String := do
+  let (s, w) ← pe e
+  if w then return String.ofList ((s.toList.drop 1).dropLast) else return s
+
+/-- The `va_list` operand: a pointer to the structure on x86-64 (where
+`va_list` is an array, so the pointer is what an array operand decays to),
+the structure itself where `va_list` is not an array. -/
+partial def vaOperand (ap : Expr) : M String := do
+  let c ← read
+  match c.t.vaList with
+  | .sysvX86_64 => return (← pe ap).1
+  | .aapcs64 => return "(*" ++ (← pe ap).1 ++ ")"
+
+partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
+  let c ← read
+  -- Printing is stateful (it creates objects), so each operand is printed
+  -- once: the `va_*` operands by `vaOperand`, the others here.
+  let as : List String ← match b with
+    | .vaStart | .vaEnd | .vaCopy => pure []
+    | _ => args.toList.mapM fun a => return (← pe a).1
+  let call (n : String) (xs : List String) : M (String × Bool) :=
+    wrap (n ++ "(" ++ ", ".intercalate xs ++ ")")
+  let sfx (w : Nat) : String :=
+    if w == 32 then "" else
+    match args[0]? with
+    | some a => if a.ty.ty == .int .ullong then "ll" else "l"
+    | none => "l"
+  match b with
+  -- Without a named parameter (C23 `f(...)`), `0`, as in `<stdarg.h>`.
+  | .vaStart => call "__builtin_va_start" [← vaOperand args[0]!, if c.lastParam.isEmpty then "0" else c.lastParam]
+  | .vaEnd => call "__builtin_va_end" [← vaOperand args[0]!]
+  | .vaCopy => call "__builtin_va_copy" [← vaOperand args[0]!, ← vaOperand args[1]!]
+  | .unreachable => call "__builtin_unreachable" []
+  | .trap => call "__builtin_trap" []
+  | .bswap w => call s!"__builtin_bswap{w}" as
+  | .clz w => call ("__builtin_clz" ++ sfx w) as
+  | .ctz w => call ("__builtin_ctz" ++ sfx w) as
+  | .popcount w => call ("__builtin_popcount" ++ sfx w) as
+  | .fabs => call "__builtin_fabs" as
+  | .sqrt => call "__builtin_sqrt" as
+  | .memcpy => call "__builtin_memcpy" as
+  | .overflow .add => call "__builtin_add_overflow" as
+  | .overflow .sub => call "__builtin_sub_overflow" as
+  | .overflow .mul => call "__builtin_mul_overflow" as
+
+/-- The expressions that perform one initialisation step. -/
+partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
+  let c ← read
+  match st with
+  | .store path v => return #[assignTo (pathExpr c root path) v]
+  | .zero path =>
+    let tgt := pathExpr c root path
+    if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf tgt.ty)]
+    let size := ((layoutOf c tgt.ty.ty).map (·.size)).getD 0
+    let z ← if c.inlineOnly then do
+        let z ← freshGlobal "__lcf_zeros"
+        modify fun s => { s with localStatics := s.localStatics.push s!"static const unsigned char {z}[{max size 1}];" }
+        pure z
+      else zeroObject size
+    return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global z)) (.ofType .void) .lvalue))
+      (ptrTo (.ofType (.int .uchar)))) size]
+  | .string path units count =>
+    let tgt := pathExpr c root path
+    let some (el, n, es) := charArrayInfo c tgt.ty | return #[]
+    if n == 0 then return #[]
+    let arrTy : QualType := .ofType (.array el.unqual (.fixed n))
+    let name ← freshGlobal "__lcf_init"
+    let us := units.extract 0 count
+    if c.inlineOnly then
+      let cty : QualType := .ofType (.array (el.unqual.withQuals { const := true }) (.fixed n))
+      let line := "static " ++ tyDecl c cty name ++ " = " ++ (← initStr cty (.string us)) ++ ";"
+      modify fun s => { s with localStatics := s.localStatics.push line }
+      return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) cty .lvalue))
+        (ptrTo (el.unqual.withQuals { const := true }))) (n * es)]
+    let g : GlobalVar :=
+      { name, symbol := name, type := arrTy, linkage := .internal, status := .definition,
+        threadLocal := false, align := naturalAlign c arrTy.ty,
+        init := some { typed := .string us, flat := #[] }, loc := default }
+    modify fun s => { s with extras := s.extras.push g }
+    return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) arrTy .lvalue))
+      (ptrTo el.unqual)) (n * es)]
+
+/-- The all-zero object, at least `size` bytes long. -/
+partial def zeroObject (size : Nat) : M String := do
+  match (← get).zeroName with
+  | some z =>
+    modify fun s => { s with zeroSize := max s.zeroSize size }
+    return z
+  | none =>
+    let z ← freshGlobal "__lcf_zeros"
+    modify fun s => { s with zeroName := some z, zeroSize := max s.zeroSize size }
+    return z
+
+/-- A block: `{`, declarations of `locals`, `body`, `}`. The first line is
+not indented; the others are indented for depth `ind`. -/
+partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt)
+    (pre : Array String := #[]) (preStmts : Array String := #[]) : M (Array String) := do
+  let c ← read
+  let ind2 := ind ++ "  "
+  let mut out : Array String := #["{"]
+  for l in pre do out := out.push (ind2 ++ l)
+  for n in locals do
+    if c.declAtInit.contains n then continue
+    if let some v := c.localVars[n]? then out := out.push (ind2 ++ localDecl c v)
+  for l in preStmts do out := out.push (ind2 ++ l)
+  for s in body do
+    let ls ← stmtLines ind2 s
+    if h : 0 < ls.size then
+      out := out.push (ind2 ++ ls[0]) ++ ls.extract 1 ls.size
+  return out.push (ind ++ "}")
+
+/-- A sub-statement, always printed as a block. -/
+partial def subBlock (ind : String) (s : Stmt) : M (Array String) := do
+  match s with
+  | .block locals body => blockLines ind locals body
+  | s => blockLines ind #[] #[s]
+
+/-- The lines of a statement. The first line is not indented. -/
+partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
+  let c ← read
+  match s with
+  | .expr e => return #[(← top e) ++ ";"]
+  | .init name steps =>
+    let some v := c.localVars[name]? | return #[]
+    if c.declAtInit.contains name then
+      if let some items := initPlan c v.type steps false then
+        return #[localDeclWith c v (← initFromPlan items false)]
+    let root := mkE (.var (.local name)) v.type .lvalue
+    let mut out : Array String := #[]
+    for st in steps do
+      for x in ← stepExprs root st do
+        out := out.push ((if out.isEmpty then "" else ind) ++ (← top x) ++ ";")
+    return if out.isEmpty then #[";"] else out
+  | .block locals body => blockLines ind locals body
+  | .ite cnd t e =>
+    let tl ← subBlock ind t
+    let head := "if (" ++ (← top cnd) ++ ") "
+    match e with
+    | .null => return attach head tl
+    | _ =>
+      let el ← subBlock ind e
+      let tl := attach head tl
+      return tl.pop ++ attach (ind ++ "} else ") el
+  | .while cnd b => return attach ("while (" ++ (← top cnd) ++ ") ") (← subBlock ind b)
+  | .doWhile b cnd =>
+    let bl ← subBlock ind b
+    return (attach "do " bl).pop.push (ind ++ "} while (" ++ (← top cnd) ++ ");")
+  | .for cnd step b =>
+    let cs ← match cnd with
+      | some x => pure (" " ++ (← top x))
+      | none => pure ""
+    let ss ← match step with
+      | some x => pure (" " ++ (← top x))
+      | none => pure ""
+    return attach ("for (;" ++ cs ++ ";" ++ ss ++ ") ") (← subBlock ind b)
+  | .switch e b =>
+    let k := (Elab.intKindOf? c.st e.ty.ty).getD .int
+    let head := "switch (" ++ (← top e) ++ ") "
+    let bl ← withReader (fun c => { c with switchKind := k }) (subBlock ind b)
+    return attach head bl
+  | .case lo hi s =>
+    let k := c.switchKind
+    let l := "case " ++ (intLit c.t k lo).1 ++ (if lo == hi then "" else " ... " ++ (intLit c.t k hi).1) ++ ": "
+    return attach (l ++ declGuard c s) (← stmtLines ind s)
+  | .default s => return attach ("default: " ++ declGuard c s) (← stmtLines ind s)
+  | .label n s => return attach (n ++ ": " ++ declGuard c s) (← stmtLines ind s)
+  | .goto n => return #["goto " ++ n ++ ";"]
+  | .break => return #["break;"]
+  | .continue => return #["continue;"]
+  | .ret none => return #["return;"]
+  | .ret (some e) => return #["return " ++ (← top e) ++ ";"]
+  | .null => return #[";"]
+
+/-- An initialiser from `initPlan`. -/
+partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := do
+  let c ← read
+  let one (it : InitItem) : M String := match it with
+    | .value _ v => return (← pe v).1
+    | .zero _ agg => return if agg then emptyInit c else "0"
+    | .str _ t us => initStr t (.string us)
+  if items.isEmpty then return emptyInit c
+  if h : items.size = 1 then
+    if items[0].desig.isEmpty then
+      let s ← one items[0]
+      return if braced && !s.startsWith "{" then "{ " ++ s ++ " }" else s
+  let mut out : Array String := #[]
+  for it in items do out := out.push (it.desig ++ " = " ++ (← one it))
+  return "{ " ++ ", ".intercalate out.toList ++ " }"
+
+partial def initStr (t : QualType) (si : StaticInit) : M String := do
+  let c ← read
+  match si with
+  | .zero => return if isAggregate t.ty then emptyInit c else "0"
+  | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
+  | .string units =>
+    let some (el, n, es) := charArrayInfo c t | return emptyInit c
+    let us := trimUnits units n
+    if es == 1 then return narrowLit us
+    let items := (List.range us.size).filterMap fun i =>
+      let u : Nat := us[i]!
+      if u == 0 then none
+      else
+        let v : Int := match el.ty with
+          | .int k => Elab.wrapTo c.t k u
+          | _ => (u : Int)
+        some s!"[{i}] = {(intConstStr c el.ty v).1}"
+    return if items.isEmpty then emptyInit c else "{ " ++ ", ".intercalate items ++ " }"
+  | .array elems =>
+    let et := match t.ty with
+      | .array e _ => e
+      | _ => t
+    let mut items : Array String := #[]
+    for h : i in [0:elems.size] do
+      if !elems[i].isZero then items := items.push s!"[{i}] = {← initStr et elems[i]}"
+    return if items.isEmpty then emptyInit c else "{ " ++ ", ".intercalate items.toList ++ " }"
+  | .struct _ | .union .. =>
+    let .composite cid := t.ty | return emptyInit c
+    let items ← designators cid si
+    return if items.isEmpty then emptyInit c else "{ " ++ ", ".intercalate items.toList ++ " }"
+
+/-- The designated initialisers of a structure or union initialiser. The
+members of an anonymous member are designated directly (C11 6.7.2.1p13). -/
+partial def designators (cid : CompositeId) (si : StaticInit) : M (Array String) := do
+  let c ← read
+  -- The member a union initialiser selects is kept even when it is zero.
+  let isUnion := (c.p.composites[cid]?.map (·.isUnion)).getD false
+  let one (i : Nat) (v : StaticInit) : M (Array String) := do
+    let some m := memberOf c cid i | return #[]
+    if v.isZero && !isUnion then return #[]
+    match m.name with
+    | some n => return #[s!".{n} = {← initStr m.type v}"]
+    | none =>
+      match m.type.ty, m.bitField with
+      | .composite sub, none =>
+        let ds ← designators sub v
+        -- A zero anonymous member selected in a union: its first named
+        -- member, as a zero initialiser.
+        if ds.isEmpty && isUnion then
+          match (c.p.composites[sub]?.map (·.members.toList)).getD [] |>.find? (·.name.isSome) with
+          | some fm => return #[s!".{fm.name.getD ""} = {← initStr fm.type .zero}"]
+          | none => return #[]
+        return ds
+      | _, _ => return #[]
+  match si with
+  | .struct members =>
+    let mut out := #[]
+    for h : i in [0:members.size] do out := out ++ (← one i members[i])
+    return out
+  | .union idx v => one idx v
+  | _ => return #[]
+
+end
+
+/-! ## Declarations -/
+
+def visibilityName : Visibility → String
+  | .default => "default" | .hidden => "hidden" | .protectedVis => "protected"
+  | .internalVis => "internal"
+
+def tlsName : TlsModel → String
+  | .globalDynamic => "global-dynamic" | .localDynamic => "local-dynamic"
+  | .initialExec => "initial-exec" | .localExec => "local-exec"
+
+def symAttrs (a : SymbolAttrs) : List String :=
+  (match a.sectionName with
+   | some s => [s!"section(\"{strEscape s}\")"]
+   | none => []) ++
+  (if a.weak then ["weak"] else []) ++
+  (match a.visibility with
+   | some v => [s!"visibility(\"{visibilityName v}\")"]
+   | none => []) ++
+  (if a.used then ["used"] else [])
+
+def aliasAttr (a : SymbolAttrs) : List String :=
+  match a.aliasOf with
+  | some s => [s!"alias(\"{strEscape s}\")"]
+  | none => []
+
+/-- Identifiers of strict C that are keywords of the GNU dialects the
+output is for. The output defines each one it uses as a macro for
+`__lcf_kw_<name>` (`outputPrelude`), so a declaration with such a name gets
+an `__asm__` label that keeps its symbol. -/
+def outputKeywords : List String := ["asm", "typeof"]
+
+/-- Identifiers of strict C that are macros (`1`) in the GNU dialects. -/
+def outputMacros : List String := ["linux", "unix"]
+
+def asmLabel (name symbol : String) : String :=
+  if name == symbol && !outputKeywords.contains name then "" else s!" __asm__(\"{strEscape symbol}\")"
+
+/-- The lines that make the identifiers of `outputKeywords` and
+`outputMacros` that `text` uses ordinary identifiers again: `#undef` for a
+macro, a macro renaming a keyword. Uses in string literals are counted too,
+which is harmless. -/
+def outputPrelude (text : String) : Array String := Id.run do
+  let words := outputKeywords ++ outputMacros
+  -- The identifier being read (reversed, at most 8 characters, which the
+  -- words are shorter than), whether it is longer, and the words found.
+  let step (st : List Char × Bool × Std.HashSet String) (ch : Char) :=
+    let (cur, long, found) := st
+    if ch.isAlphanum || ch == '_' then
+      if long || cur.length ≥ 8 then ([], true, found) else (ch :: cur, false, found)
+    else
+      let w := String.ofList cur.reverse
+      ([], false, if !long && words.contains w then found.insert w else found)
+  let (_, _, found) := step ((text.foldl step ([], false, {}))) ' '
+  let mut out := #[]
+  for w in outputMacros do
+    if found.contains w then out := out.push s!"#undef {w}"
+  for w in outputKeywords do
+    if found.contains w then out := out.push s!"#define {w} __lcf_kw_{w}"
+  return out
+
+/-- The forward declaration and the definition (if any) of an object. -/
+def globalLines (g : GlobalVar) : M (String × Option String) := do
+  let c ← read
+  let cname := if g.linkage == .none then c.n.sym.getD g.symbol (mangle g.symbol) else g.name
+  let label := if g.linkage == .none then "" else asmLabel g.name g.symbol
+  let attrs := symAttrs g.attrs ++
+    (if g.align > naturalAlign c g.type.ty then [s!"aligned({g.align})"] else []) ++
+    (match g.tlsModel with
+     | some m => [s!"tls_model(\"{tlsName m}\")"]
+     | none => [])
+  let core := (if g.threadLocal then "_Thread_local " else "") ++ tyDecl c g.type cname ++ label
+  let ext := if needsExtension c g.type.ty then "__extension__ " else ""
+  let storage := ext ++ if g.linkage == .external then "" else "static "
+  let alias := attrList (attrs ++ aliasAttr g.attrs)
+  let fwd := ext ++ (if g.linkage == .external then "extern " else "static ") ++ core ++ attrList attrs ++ ";"
+  -- An alias defines its symbol as the target's; it has no initialiser.
+  if g.attrs.aliasOf.isSome && g.status != .declaration then
+    let st := if g.linkage == .external then ext ++ "extern " else storage
+    return (fwd, some (st ++ core ++ alias ++ ";"))
+  match g.status with
+  | .definition =>
+    let init ← match g.init with
+      | some gi => initStr g.type gi.typed
+      | none => pure (if isAggregate g.type.ty then emptyInit c else "0")
+    return (fwd, some (storage ++ core ++ alias ++ " = " ++ init ++ ";"))
+  | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
+  | .declaration =>
+    if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))
+    return (fwd, none)
+
+/-- The function type a declaration is printed with: for a K&R
+definition, the prototype of its incoming parameter types. -/
+def printedFunType (f : FunctionDecl) : FunType :=
+  match f.body with
+  | some b =>
+    if b.knr then .mk f.type.ret (b.params.toList.map (·.incoming)) false true else f.type
+  | none => f.type
+
+def functionDeclLine (f : FunctionDecl) : M String := do
+  let c ← read
+  let cname := f.name
+  let storage := if f.linkage == .internal then "static " else ""
+  let inl := if f.definition == .inlineOnly then "inline " else ""
+  let attrs := (if f.noreturn then ["noreturn"] else []) ++ (if f.noinline then ["noinline"] else []) ++
+    (if f.alwaysInline then ["always_inline"] else []) ++
+    (match f.align with
+     | some a => [s!"aligned({a})"]
+     | none => []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
+  return storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
+    asmLabel f.name f.symbol ++ attrList attrs ++ ";"
+
+def isMainReturn (f : FunctionDecl) (s : Stmt) : Bool :=
+  f.name == "main" && f.type.ret.ty == .int .int &&
+    (match s with
+     | .ret (some e) => (match e.node with
+       | .intConst 0 => true
+       | _ => false)
+     | _ => false)
+
+def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array String) := do
+  let c ← read
+  let names := c.n.fnLocals[fi]?.getD {}
+  let mut vars : Std.HashMap String LocalVar := {}
+  for p in b.params do vars := vars.insert p.var.name p.var
+  for v in b.locals do vars := vars.insert v.name v
+  let cn (n : String) : String := names.getD n (mangle n)
+  let mut ps : Array String := #[]
+  -- A K&R parameter whose type changes: the declared parameter is a local
+  -- initialised (not assigned, since it may be `const`) from the incoming one.
+  let mut conv : Array (LocalVar × Expr) := #[]
+  for p in b.params do
+    if b.knr && !p.incoming.same p.var.type then
+      let inName := s!"{p.var.name}#in"
+      ps := ps.push (tyDecl c p.incoming (cn inName))
+      conv := conv.push (p.var,
+        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) p.incoming .lvalue)) p.incoming.unqual))
+          p.var.type.unqual)
+    else
+      ps := ps.push (tyDecl c (if b.knr then p.incoming else p.var.type) (cn p.var.name))
+  let plist := if ps.isEmpty && !f.type.variadic then "void"
+    else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
+  let storage := if f.linkage == .internal then "static " else ""
+  let inl := if f.isInline then "inline " else ""
+  let cname := f.name
+  let head := storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " "
+  let lastParam := match b.params.back? with
+    | some p => cn p.var.name
+    | none => ""
+  let declAtInit := declaredAtInit c vars b.body
+  let inlineOnly := f.definition == .inlineOnly
+  -- The lifted block-scope statics an inline definition refers to.
+  let refs := foldS (fun acc e => match e.node with
+      | .var (.global s) => acc.insert s
+      | _ => acc) (fun acc _ => acc) ({} : Std.HashSet String) b.body
+  let lifted := if inlineOnly then c.p.globals.filter fun g => g.linkage == .none && refs.contains g.symbol
+    else #[]
+  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly }) do
+    let c ← read
+    let (locals, body) := match b.body with
+      | .block ls ss => (ls, ss)
+      | s => (#[], #[s])
+    let body := match body.back? with
+      | some s => if isMainReturn f s then body.pop else body
+      | none => body
+    let mut knrDecls := #[]
+    for (v, e) in conv do knrDecls := knrDecls.push (localDeclWith c v (← top e))
+    modify fun s => { s with localStatics := #[] }
+    let mut statics := #[]
+    for g in lifted do
+      if let (_, some d) ← globalLines g then statics := statics.push d
+      modify fun s => { s with moved := s.moved.insert g.symbol }
+    let ls ← blockLines "" locals body knrDecls
+    let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
+    let ls := if inlineOnly && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
+    return attach head ls
+
+/-! ## Composites and enums -/
+
+/-- The attributes printed on a member. -/
+structure MemberAttrs where
+  packed : Bool := false
+  aligned : Option Nat := none
+  deriving Inhabited
+
+def MemberAttrs.list (a : MemberAttrs) : List String :=
+  (if a.packed then ["packed"] else []) ++
+  (match a.aligned with
+   | some n => [s!"aligned({n})"]
+   | none => [])
+
+def memberSpec (c : Ctx) (m : Member) : Layout.FieldSpec :=
+  let (size, al) := match layoutOf c m.type.ty with
+    | some l => (l.size, l.align)
+    | none => (0, naturalAlign c m.type.ty)
+  { size, natAlign := max al 1, bitWidth := m.bitField.map (·.width), named := m.name.isSome,
+    flexible := m.type.ty matches .array _ .incomplete }
+
+def memberStart (m : Member) : Nat :=
+  match m.bitField with
+  | some bf => 8 * bf.unitOffset + bf.bitPos
+  | none => 8 * m.offset
+
+/-- The member attributes (`packed`, `aligned`) that make the layout
+algorithm place every member where the composite table says, with the
+alignment the table gives it, and the alignment attribute of the composite
+(1 for none). The table records neither attribute, so they are searched
+for: for each member the first of no attribute, then `packed`, each with no
+`aligned` and then `aligned(1)`, `aligned(2)`, ..., that gives the member's
+start and alignment (`Member.align`). `aligned(1)` matters on a bit-field:
+it starts it on a byte boundary. -/
+def inferAlignments (c : Ctx) (comp : Composite) : Array MemberAttrs × Nat := Id.run do
+  let mut attrs : Array MemberAttrs := #[]
+  let mut specs : Array Layout.FieldSpec := #[]
+  let mut pos := 0
+  for m in comp.members do
+    let base := memberSpec c m
+    let actual := memberStart m
+    let places (f : Layout.FieldSpec) : Bool :=
+      comp.isUnion || Layout.placeField (f.isPacked comp.packed) pos f == actual
+    let aligns : List (Bool × Nat) := (false, 1) :: (List.range 29).map fun k => (true, 2 ^ k)
+    let packs := if comp.packed then [false] else [false, true]
+    let cands := packs.flatMap fun pk => aligns.map fun (g, a) =>
+      { base with packed := pk, alignGiven := g, explicitAlign := a }
+    let chosen := match cands.find? (fun f => places f && f.effAlign (f.isPacked comp.packed) == m.align) with
+      | some f => f
+      | none => (cands.find? places).getD base
+    attrs := attrs.push
+      { packed := chosen.packed,
+        aligned := if chosen.alignGiven && (chosen.explicitAlign > 1 || m.bitField.isSome)
+          then some chosen.explicitAlign else none }
+    specs := specs.push chosen
+    if !comp.isUnion then pos := actual + chosen.bits
+  let al := Layout.compositeAlign { isUnion := comp.isUnion, packed := comp.packed, fields := specs.toList }
+  return (attrs, if al < comp.align then comp.align else 1)
+
+def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
+  let (attrs, ca) := inferAlignments c comp
+  -- The alignment of a typedef-aligned composite goes on the typedef.
+  let ca := if typedefAligned comp then 1 else ca
+  let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else [])
+  (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
+
+/-- The lines of the body of a composite: `{`, members, `}`. -/
+partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String := Id.run do
+  let comp := c.p.composites[id]!
+  let (_, aligns) := compAttrs c comp
+  let ind2 := ind ++ "  "
+  let mut out : Array String := #["{"]
+  for h : i in [0:comp.members.size] do
+    let m := comp.members[i]
+    let al := attrList (aligns[i]?.getD {}).list
+    match m.bitField, m.name with
+    | some bf, n =>
+      out := out.push (ind2 ++ tyDecl c m.type (n.getD "") ++ s!" : {bf.width}" ++ al ++ ";")
+    | none, some n => out := out.push (ind2 ++ extFor c m.type.ty ++ tyDecl c m.type n ++ al ++ ";")
+    | none, none =>
+      match m.type.ty with
+      | .composite sub =>
+        let sc := c.p.composites[sub]!
+        let (attrs, _) := compAttrs c sc
+        let qs := " ".intercalate (qualWords m.type.quals)
+        let ext := if sc.members.isEmpty then "__extension__ " else ""
+        let head := ext ++ (if qs.isEmpty then "" else qs ++ " ") ++ compKeyword c sub ++ " " ++ attrs
+        let body := compBody c sub ind2
+        out := out.push (ind2 ++ head ++ body[0]!) ++ (body.extract 1 body.size).pop
+        out := out.push (body.back! ++ al ++ ";")
+      | _ => out := out.push (ind2 ++ tyDecl c m.type "" ++ al ++ ";")
+  return out.push (ind ++ "}")
+
+/-- The `offsetof` paths and offsets of the ordinary members, through
+anonymous members. -/
+partial def ordinaryMembers (c : Ctx) (id : CompositeId) (base : Nat) : Array (String × Nat) := Id.run do
+  let comp := c.p.composites[id]!
+  let mut out := #[]
+  for m in comp.members do
+    match m.bitField, m.name with
+    | some _, _ => pure ()
+    | none, some n => out := out.push (n, base + m.offset)
+    | none, none =>
+      if let .composite sub := m.type.ty then out := out ++ ordinaryMembers c sub (base + m.offset)
+  return out
+
+/-- The typedef-aligned composites a type names (through pointers, arrays
+and function types), whose typedefs must be declared before it. -/
+partial def typedefRefs (c : Ctx) (t : QualType) : Array CompositeId :=
+  match t.ty with
+  | .pointer q | .array q _ => typedefRefs c q
+  | .function (.mk r ps _ _) => ps.foldl (fun a q => a ++ typedefRefs c q) (typedefRefs c r)
+  | .composite d =>
+    if (c.p.composites[d]?.map typedefAligned).getD false then #[d] else #[]
+  | _ => #[]
+
+/-- The composites a composite contains by value, and the typedef-aligned
+ones it names. -/
+partial def byValueDeps (c : Ctx) (id : CompositeId) : Array CompositeId := Id.run do
+  let comp := c.p.composites[id]!
+  let mut out := #[]
+  for m in comp.members do
+    out := out ++ typedefRefs c m.type
+    let rec strip (t : CType) : CType := match t with
+      | .array e _ => strip e.ty
+      | t => t
+    if let .composite d := strip m.type.ty then
+      if c.n.inlineComp[d]! then out := out ++ byValueDeps c d
+      else out := out.push d
+  return out
+
+partial def compositeDefs (c : Ctx) : Array String := Id.run do
+  let n := c.p.composites.size
+  let mut done : Array Bool := Array.replicate n false
+  let mut order : Array CompositeId := #[]
+  for root in [1:n] do
+    if c.n.inlineComp[root]! || done[root]! then continue
+    -- Iterative depth-first search, post-order.
+    let mut stack : Array (CompositeId × Bool) := #[(root, false)]
+    while 0 < stack.size do
+      let (x, expanded) := stack.back!
+      stack := stack.pop
+      if done[x]! then continue
+      if expanded then
+        done := done.set! x true
+        order := order.push x
+      else
+        stack := stack.push (x, true)
+        for d in (byValueDeps c x).reverse do
+          if d != 0 && !done[d]! then stack := stack.push (d, false)
+  let mut out := #[]
+  for id in order do
+    let comp := c.p.composites[id]!
+    if !comp.complete then continue
+    let (attrs, _) := compAttrs c comp
+    let kw := compKeyword c id
+    let tag := c.n.compTag[id]!
+    let body := compBody c id ""
+    -- An empty member list is a GNU extension.
+    let ext := if comp.members.isEmpty then "__extension__ " else ""
+    let td := (c.n.compTypedef[id]?).getD ""
+    if td.isEmpty then
+      out := out.push (ext ++ kw ++ " " ++ attrs ++ tag ++ " " ++ body[0]!) ++ (body.extract 1 body.size).pop
+      out := out.push "};"
+    else
+      out := out.push (ext ++ "typedef " ++ kw ++ " " ++ attrs ++ body[0]!) ++ (body.extract 1 body.size).pop
+      out := out.push s!"} {td} __attribute__((aligned({comp.align})));"
+    let ty := if td.isEmpty then kw ++ " " ++ tag else td
+    out := out.push s!"_Static_assert(sizeof({ty}) == {comp.size}, \"size of {ty}\");"
+    out := out.push s!"_Static_assert(_Alignof({ty}) == {comp.align}, \"alignment of {ty}\");"
+    for (path, off) in ordinaryMembers c id 0 do
+      out := out.push s!"_Static_assert(__builtin_offsetof({ty}, {path}) == {off}, \"offset of {ty}.{path}\");"
+  return out
+
+def enumDefs (c : Ctx) : Array String := Id.run do
+  let mut out := #[]
+  for h : i in [0:c.p.enums.size] do
+    let e := c.p.enums[i]
+    let tag := c.n.enumTag[i]!
+    let fixed := if e.fixedUnderlying then " : " ++ intKindName e.compatible else ""
+    if !e.complete || e.enumerators.isEmpty then
+      out := out.push s!"enum {tag}{fixed};"
+      continue
+    let names := c.n.enumerators[i]!
+    let items := (List.range e.enumerators.size).map fun j =>
+      let (_, v) := e.enumerators[j]!
+      let k := if e.constantsHaveEnumType then e.compatible else .int
+      s!"{names[j]!} = {(intLit c.t k v).1}"
+    -- A packed enum (GNU) has a compatible type narrower than `int`.
+    let packed := !e.fixedUnderlying && (c.t.intLayout e.compatible).size < (c.t.intLayout .int).size
+    let pk := if packed then "__attribute__((packed)) " else ""
+    out := out.push s!"enum {pk}{tag}{fixed} \{ {", ".intercalate items} };"
+    let size := (c.t.intLayout e.compatible).size
+    let sg := if c.t.isSigned e.compatible then 1 else 0
+    out := out.push s!"_Static_assert(sizeof(enum {tag}) == {size}, \"size of enum {tag}\");"
+    out := out.push s!"_Static_assert((((enum {tag})(-1)) < 0) == {sg}, \"signedness of enum {tag}\");"
+  return out
+
+/-! ## Names -/
+
+def computeNames (p : Program) : Names := Id.run do
+  let mut file : Std.HashSet String := {}
+  for g in p.globals do
+    if g.linkage != .none then file := file.insert g.name
+  for f in p.functions do file := file.insert f.name
+  -- The symbols (`__asm__` labels) too: a generated object named like one
+  -- would define the symbol twice.
+  for g in p.globals do
+    if g.linkage != .none then file := file.insert g.symbol
+  for f in p.functions do file := file.insert f.symbol
+  let mut all := file
+  for f in p.functions do
+    if let some b := f.body then
+      for q in b.params do all := all.insert q.var.name
+      for v in b.locals do all := all.insert v.name
+  let vaTag := pick [all] "__lcf_va_tag"
+  file := file.insert vaTag
+  all := all.insert vaTag
+  -- A reference by symbol prints the name of the first declaration with
+  -- that symbol (two names with one `__asm__` label denote one object).
+  let mut sym : Std.HashMap String String := {}
+  for g in p.globals do
+    if g.linkage != .none && !sym.contains g.symbol then sym := sym.insert g.symbol g.name
+  for f in p.functions do
+    if !sym.contains f.symbol then sym := sym.insert f.symbol f.name
+  for s in p.strings do
+    let n := pick [all] (mangle s.symbol)
+    all := all.insert n; file := file.insert n
+    sym := sym.insert s.symbol n
+  for g in p.globals do
+    if g.linkage == .none then
+      -- A lifted object is named after its source name (`x.3` is `x`, or
+      -- `x_1`, ... when taken), without numeric suffixes, so that printing
+      -- the elaboration of the output again gives the same names.
+      let base := match g.symbol.splitOn "." with
+        | b :: _ :: _ => if b.isEmpty then mangle g.symbol else b
+        | _ => mangle g.symbol
+      let n := pick [all] (stripNumSuffixes (mangle base))
+      all := all.insert n; file := file.insert n
+      sym := sym.insert g.symbol n
+  let mut enumerators : Array (Array String) := #[]
+  for e in p.enums do
+    let mut ns := #[]
+    for (n, _) in e.enumerators do
+      let m := if !file.contains n then n else pick [all] n
+      file := file.insert m; all := all.insert m
+      ns := ns.push m
+    enumerators := enumerators.push ns
+  -- Tags: the first composite or enum with a tag keeps it.
+  let mut inlineComp := Array.replicate p.composites.size false
+  for comp in p.composites do
+    for m in comp.members do
+      if m.name.isNone && m.bitField.isNone then
+        if let .composite d := m.type.ty then
+          if (p.composites[d]?.bind (·.tag)).isNone then inlineComp := inlineComp.set! d true
+  let mut origTags : Std.HashSet String := {}
+  for comp in p.composites do
+    if let some t := comp.tag then origTags := origTags.insert t
+  for e in p.enums do
+    if let some t := e.tag then origTags := origTags.insert t
+  let mut assigned : Std.HashSet String := {}
+  let mut compTag : Array String := #[]
+  for h : i in [0:p.composites.size] do
+    let comp := p.composites[i]
+    if i == 0 || inlineComp[i]! then compTag := compTag.push ""; continue
+    let t := match comp.tag with
+      | some t => if assigned.contains t then pick [origTags, assigned] t else t
+      | none => pick [origTags, assigned] "__lcf_anon"
+    assigned := assigned.insert t
+    compTag := compTag.push t
+  let mut enumTag : Array String := #[]
+  for e in p.enums do
+    let t := match e.tag with
+      | some t => if assigned.contains t then pick [origTags, assigned] t else t
+      | none => pick [origTags, assigned] "__lcf_anon"
+    assigned := assigned.insert t
+    enumTag := enumTag.push t
+  -- The typedefs of typedef-aligned composites are ordinary identifiers.
+  let mut compTypedef : Array String := #[]
+  for comp in p.composites do
+    if typedefAligned comp then
+      let t := pick [all] "__lcf_aligned"
+      all := all.insert t; file := file.insert t
+      compTypedef := compTypedef.push t
+    else compTypedef := compTypedef.push ""
+  -- Locals: a local keeps its name unless it is not an identifier or a
+  -- file-scope name would be hidden by it.
+  let mut fnLocals : Array (Std.HashMap String String) := #[]
+  for f in p.functions do
+    let mut m : Std.HashMap String String := {}
+    if let some b := f.body then
+      let mut orig : Std.HashSet String := {}
+      for q in b.params do orig := orig.insert q.var.name
+      for v in b.locals do orig := orig.insert v.name
+      let mut taken : Std.HashSet String := {}
+      let vars := b.params.map (·.var) ++ b.locals
+      for v in vars do
+        let n := if isIdent v.name && !file.contains v.name then v.name
+          else pick [file, orig, taken] (mangle v.name)
+        taken := taken.insert n
+        m := m.insert v.name n
+      if b.knr then
+        for q in b.params do
+          if !q.incoming.same q.var.type then
+            let n := pick [file, orig, taken] (mangle q.var.name ++ "_in")
+            taken := taken.insert n
+            m := m.insert s!"{q.var.name}#in" n
+      for n in taken do all := all.insert n
+    fnLocals := fnLocals.push m
+  return { compTag, compTypedef, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag, used := all }
+
+/-! ## The program -/
+
+mutual
+/-- The string literals referenced with a `const` element type (`__func__`). -/
+partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
+  match e.node with
+  | .stringLit s =>
+    match e.ty.ty with
+    | .array el _ => if el.quals.const then acc.insert s else acc
+    | _ => acc
+  | .var _ | .intConst _ | .floatConst _ => acc
+  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => constStringsE acc x
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+    constStringsE (constStringsE acc a) b
+  | .cond x a b => constStringsE (constStringsE (constStringsE acc x) a) b
+  | .call f args _ => args.foldl constStringsE (constStringsE acc f)
+  | .builtin _ args => args.foldl constStringsE acc
+  | .compoundLit _ steps => steps.foldl constStringsI acc
+  | .stmtExpr _ body v =>
+    let acc := body.foldl constStringsS acc
+    match v with
+    | some v => constStringsE acc v
+    | none => acc
+
+partial def constStringsI (acc : Std.HashSet String) : InitStep → Std.HashSet String
+  | .store _ v => constStringsE acc v
+  | _ => acc
+
+partial def constStringsS (acc : Std.HashSet String) : Stmt → Std.HashSet String
+  | .expr e => constStringsE acc e
+  | .init _ steps => steps.foldl constStringsI acc
+  | .block _ body => body.foldl constStringsS acc
+  | .ite c t e => constStringsS (constStringsS (constStringsE acc c) t) e
+  | .while c b | .doWhile b c => constStringsS (constStringsE acc c) b
+  | .for c st b =>
+    let acc := match c with
+      | some c => constStringsE acc c
+      | none => acc
+    let acc := match st with
+      | some c => constStringsE acc c
+      | none => acc
+    constStringsS acc b
+  | .switch e b => constStringsS (constStringsE acc e) b
+  | .case _ _ s | .default s | .label _ s => constStringsS acc s
+  | .ret (some e) => constStringsE acc e
+  | _ => acc
+
+partial def constStringsSI (acc : Std.HashSet String) : StaticInit → Std.HashSet String
+  | .scalar e => constStringsE acc e
+  | .array es | .struct es => es.foldl constStringsSI acc
+  | .union _ v => constStringsSI acc v
+  | _ => acc
+end
+
+/-- The string literals as objects: their element type, `const` when some
+reference to them is (as for `__func__`). -/
+def stringGlobals (c : Ctx) (moved : Std.HashSet String) : Array GlobalVar :=
+  -- The strings referred to other than as literals: from bodies other than
+  -- inline definitions, from the initialisers of objects at file scope, and
+  -- those C has no literal for.
+  let strs (acc : Std.HashSet String) (e : Expr) := foldE (fun acc e => match e.node with
+      | .stringLit s => acc.insert s
+      | _ => acc) (fun acc _ => acc) acc e
+  let rec siStrs (acc : Std.HashSet String) : StaticInit → Std.HashSet String
+    | .scalar e => strs acc e
+    | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => siStrs a x) acc
+    | .union _ v => siStrs acc v
+    | _ => acc
+  let needed := c.p.functions.foldl (fun acc f => match f.body with
+      | some b => if f.definition == .inlineOnly then acc
+        else foldS (fun acc e => strs acc e) (fun acc _ => acc) acc b.body
+      | none => acc) ({} : Std.HashSet String)
+  let needed := c.p.globals.foldl (fun acc g => match g.init with
+      | some gi => if moved.contains g.symbol then acc else siStrs acc gi.typed
+      | none => acc) needed
+  let needed := c.p.strings.foldl (fun acc s =>
+    if (stringLiteral c.t c.dialect s).isNone then acc.insert s.symbol else acc) needed
+  let consts := c.p.functions.foldl (fun acc f => match f.body with
+      | some b => constStringsS acc b.body
+      | none => acc) ({} : Std.HashSet String)
+  let consts := c.p.globals.foldl (fun acc g => match g.init with
+      | some gi => constStringsSI acc gi.typed
+      | none => acc) consts
+  (c.p.strings.filter (needed.contains ·.symbol)).map fun s =>
+    let isConst := consts.contains s.symbol
+    let elem : QualType := .mk (.int s.elem) { const := isConst } none
+    let ty : QualType := .ofType (.array elem (.fixed s.units.size))
+    let n := c.n.sym.getD s.symbol (mangle s.symbol)
+    { name := n, symbol := n, type := ty, linkage := .internal, status := .definition,
+      threadLocal := false, align := naturalAlign c ty.ty,
+      init := some { typed := .string s.units, flat := #[] }, loc := default }
+
+/-- Print an elaborated program as C (see the module documentation and
+`docs/AST.md`). -/
+def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
+  let names := computeNames p
+  let opts : Options := { target := t, dialect := d }
+  let st : Elab.State :=
+    { target := t, dialect := d, opts := opts, composites := p.composites, enums := p.enums }
+  let ctx : Ctx := { t := t, dialect := d, p := p, st := st, n := names }
+  let run {α} (x : M α) (s : EState) : α × EState := (x.run ctx).run s
+  let s0 : EState := { used := names.used }
+  -- Function definitions first, since they create objects.
+  let (defs, s1) := run (do
+      let mut out : Array String := #[]
+      for h : i in [0:p.functions.size] do
+        let f := p.functions[i]
+        if let some b := f.body then
+          out := out.push ""
+          out := out ++ (← functionDef i f b)
+      return out) s0
+  let zeros : Array GlobalVar := match s1.zeroName with
+    | some z =>
+      let zt : QualType := .ofType (.array (.ofType (.int .uchar)) (.fixed s1.zeroSize))
+      let g : GlobalVar :=
+        { name := z, symbol := z, type := zt, linkage := .internal, status := .tentative, threadLocal := false, align := 1, loc := default }
+      #[g]
+    | none => #[]
+  let objects := stringGlobals ctx s1.moved ++ zeros ++ s1.extras ++ p.globals.filter (!s1.moved.contains ·.symbol)
+  let symExtra := (zeros ++ s1.extras).foldl (fun m g => m.insert g.symbol g.name) names.sym
+  let ctx := { ctx with n := { names with sym := symExtra } }
+  let ((fdecls, gfwd, gdefs), _) := (do
+      let fdecls ← p.functions.mapM functionDeclLine
+      let mut fwd := #[]
+      let mut dfs := #[]
+      for g in objects do
+        let (a, b) ← globalLines g
+        fwd := fwd.push a
+        if let some b := b then dfs := dfs.push b
+      return (fdecls, fwd, dfs) : M _).run ctx |>.run s1
+  let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name} */"]
+  out := out.push s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
+  out := out ++ enumDefs ctx
+  for h : i in [1:p.composites.size] do
+    if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
+      out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
+  out := out ++ compositeDefs ctx
+  out := out ++ fdecls ++ gfwd ++ gdefs ++ defs
+  let body := "\n".intercalate (out.toList.drop 1)
+  let pre := outputPrelude body
+  return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"
+
+end CFrontend.Emit

@@ -3,7 +3,10 @@
 """Performance and scaling tests (PLAN.md, Testing 11).
 
 For each input shape, generate inputs of doubling size, run
-`lean-cfront --time-phases` on each (best of several runs) and check:
+`lean-cfront --time-phases` on each (best of several runs) and check the
+following. Each input is run twice: with the default `--emit=summary`,
+measuring every phase, and with `--emit=json`, measuring the `serialise`
+phase only (the JSON encoder), as the shape `NAME [json]`.
 
   * scaling: doubling the input multiplies no phase's time by more than
     2.5, at each doubling whose two times are long enough to measure (a
@@ -154,6 +157,19 @@ def gen_shared_types(n):
     return "\n".join(out) + "\n"
 
 
+def gen_typedef_chain(n):
+    """log2(n) typedefs, each naming a pointer to a function from the one
+    before to the one before (so the last is exponentially larger as a tree
+    than in memory), and n objects of the last: the JSON encoder interns
+    each type in time proportional to its size in memory."""
+    d = max(1, int(math.log2(n)))
+    out = ["typedef int T0;"]
+    for i in range(1, d + 1):
+        out.append(f"typedef T{i - 1} (*T{i})(T{i - 1});")
+    out += [f"T{d} g{k};" for k in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def gen_const_chain(n):
     """A chain of n unions, each containing the one before by value, with
     a const member at the leaf and an object of the outermost: the
@@ -207,6 +223,15 @@ def gen_macro_argument(n):
     out = ["#define ID(x) x", "#define A ;", "void f(void) { ID(" + " A" * n + ") }"]
     return "\n".join(out) + "\n"
 
+def gen_flat_struct(n):
+    """A structure of n members (ordinary and bit-fields), printed with
+    --emit=c: the layout attributes and the static assertions."""
+    members = " ".join(f"int m{i};" if i % 3 else f"unsigned b{i} : 3;" for i in range(n))
+    return f"struct big {{ {members} }};\nstruct big g;\n"
+
+
+# Shapes measured with an option other than the default emit, by name.
+EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"]}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -225,7 +250,13 @@ SHAPES = [
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
     ("macro-chain", gen_macro_chain, [48000, 96000, 192000, 384000]),
     ("macro-argument", gen_macro_argument, [25000, 50000, 100000, 200000]),
+    ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),
+    ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
+    ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
 ]
+# Shapes measured with --emit=json only. typedef-chain: the checker's
+# time on it is a known milestone-4 follow-up (quadratic, STATUS.md).
+JSON_ONLY = {"typedef-chain"}
 
 
 def parse_phases(stderr, expected):
@@ -267,14 +298,14 @@ def calibrate(exe, runs=RUNS):
     return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs, expected=["calibrate"])["calibrate"]
 
 
-def measure_largest(exe, path, runs=RUNS):
+def measure_largest(exe, path, runs=RUNS, extra=()):
     """The phase times of `path` and the calibration time, measured
     alternately so that a change in the machine's load affects both."""
     best, cal = {}, None
     for _ in range(runs):
         c = calibrate(exe, runs=1)
         cal = c if cal is None else min(cal, c)
-        for k, v in run_best([exe, "--time-phases", "-o", os.devnull, path], runs=1).items():
+        for k, v in run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1).items():
             best[k] = min(v, best.get(k, v))
     return best, cal
 
@@ -282,22 +313,35 @@ def measure_largest(exe, path, runs=RUNS):
 def measure(exe, tmp, only=None):
     """Return {shape: [(size, {phase: ms})]} and {shape: calibration ms}.
     The largest size of each shape is measured alternately with the
-    calibration workload (see `measure_largest`)."""
+    calibration workload (see `measure_largest`). Each shape is measured
+    twice: as NAME with the output EMIT gives it (the default otherwise),
+    and as NAME [json] with --emit=json, keeping phase serialise (the JSON
+    encoder) only; the shapes of EMIT have no [json] variant, and those of
+    JSON_ONLY have only that one. `only`
+    restricts the measurement to the shapes it names."""
     results, cals = {}, {}
     for name, gen, sizes in SHAPES:
-        if only is not None and name not in only:
-            continue
-        rows = []
-        for i, n in enumerate(sizes):
-            path = os.path.join(tmp, f"{name}-{n}.c")
-            with open(path, "w") as f:
+        json_name = name + " [json]"
+        for n in sizes:
+            with open(os.path.join(tmp, f"{name}-{n}.c"), "w") as f:
                 f.write(gen(n))
-            if i + 1 < len(sizes):
-                rows.append((n, run_best([exe, "--time-phases", "-o", os.devnull, path])))
-            else:
-                phases, cals[name] = measure_largest(exe, path)
-                rows.append((n, phases))
-        results[name] = rows
+        for shape, extra in ((name, EMIT.get(name, [])), (json_name, ["--emit=json"])):
+            is_json = shape == json_name
+            if (is_json and name in EMIT) or (not is_json and name in JSON_ONLY):
+                continue
+            if only is not None and shape not in only:
+                continue
+            rows = []
+            for i, n in enumerate(sizes):
+                path = os.path.join(tmp, f"{name}-{n}.c")
+                if i + 1 < len(sizes):
+                    ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])
+                else:
+                    ps, cals[shape] = measure_largest(exe, path, extra=extra)
+                if is_json:
+                    ps = {"serialise": ps["serialise"]}
+                rows.append((n, ps))
+            results[shape] = rows
     return results, cals
 
 

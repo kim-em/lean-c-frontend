@@ -32,6 +32,9 @@ lean-cfront -E file.c                    # preprocess only
 lean-cfront -                            # read the translation unit from stdin
 lean-cfront --print-cpp-command file.c   # the exact preprocessor command
 lean-cfront --print-cpp-env              # the probed host environment
+lean-cfront --run file.c                 # run it in the interpreter (docs/INTERP.md)
+lean-cfront --emit=json -o f.json file.c # the elaborated AST as JSON
+lean-cfront --decode-json f.json         # read it back and check its round trip
 ```
 
 Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
@@ -40,8 +43,13 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
 Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax
-tree, the layout tables and the static data, for the cross-checks), and
+tree, the layout tables and the static data, for the cross-checks),
+`--emit=decls` (the declarations, tables and static data, normalised for
+the `--emit=c` round trip), and
 `--time-phases`, which reports the time of each phase on standard error.
+`--run` (with `--fuel N`, `--seed N`, `--max-runs N` and `--max-depth N`)
+runs the program in the interpreter and prints the set of permitted
+observations; its exit status is described in `docs/INTERP.md`.
 
 ## Testing
 
@@ -79,7 +87,10 @@ prints its measurements on a `measured:` line).
 
 - `docs/PREPROCESSING.md`: the built-in and the external preprocessor, the
   external command line and the predefined macros.
-- `docs/INTERFACE.md`: the contract with the compiler core.
+- `docs/AST.md`: the elaborated AST and its JSON encoding, with the JSON
+  Schema `docs/ast.schema.json`.
+- `docs/INTERFACE.md`: the contract with the compiler core, and the JSON
+  form of diagnostics (`docs/diagnostics.schema.json`).
 
 ## Licence
 

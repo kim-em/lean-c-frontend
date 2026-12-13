@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Determinism (PLAN.md, Testing 12): elaborating the same input twice gives
-# byte-identical output, for every emit that has a stable format. The
+# byte-identical output, for every emit that has a stable format (summary,
+# layout, data and json). The
 # frontend elaborates sequentially; once function bodies are elaborated in
 # parallel (Testing 11), the two runs use different parallelism settings.
 set -uo pipefail
@@ -9,7 +10,7 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 fail=0; n=0
-emits="summary layout data"
+emits="summary layout data json"
 # Every file in the corpus elaborates, so both runs must succeed; the
 # summary always has a first line naming the file, so it is never empty.
 for f in "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/staticdata/*.c "$ROOT"/tests/layout/*.c \

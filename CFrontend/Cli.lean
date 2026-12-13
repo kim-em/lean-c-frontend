@@ -5,8 +5,12 @@ Released under the Apache License 2.0, see the file LICENSE.
 import CFrontend.Frontend
 import CFrontend.Elab.Dump
 import CFrontend.Check.Checker
+import CFrontend.Emit.C
+import CFrontend.Ast.Json
+import CFrontend.Emit.Normal
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
+import CFrontend.Interp.ConstFold
 
 /-!
 # Command-line interface
@@ -25,11 +29,21 @@ inductive Emit where
   | parse
   /-- Check the parser-level round trip (a test aid). -/
   | parseRoundTrip
+  /-- Check that decoding the JSON encoding gives back the program (a test
+  aid). -/
+  | jsonRoundTrip
   /-- The composite and enum tables, for the layout cross-checks. -/
   | layout
   /-- The static data of every defined object, for the static-data
   cross-check. -/
   | data
+  /-- Run the program in the interpreter (`docs/INTERP.md`). -/
+  | run
+  /-- The constant-folding property test on the program (a test aid). -/
+  | constfoldCheck
+  /-- The declarations, tables and static data, normalised for comparing a
+  program with the elaboration of its `--emit=c` output (a test aid). -/
+  | decls
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -43,6 +57,8 @@ inductive Action where
   | preprocess
   | printCppCommand
   | printCppEnv
+  /-- Read an encoded program (`--decode-json`). -/
+  | decodeJson
   | help
   | version
   deriving DecidableEq, Repr, Inhabited
@@ -59,6 +75,8 @@ structure Config where
   /-- Run the calibration workload of this size (a test aid). -/
   calibrate : Option Nat := none
   files : Array String := #[]
+  /-- Interpreter options (`--run`). -/
+  interp : Interp.Config := {}
 
 instance : Inhabited Config := ⟨{}⟩
 
@@ -77,6 +95,9 @@ options:
   --max-preprocessed-size=BYTES
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
+  --emit=json-roundtrip   check that the JSON encoding decodes to the same program
+  --decode-json           read FILE as an encoded program (--emit=json output),
+                          check its round trip and write it (summary or json)
   --emit=parse            the syntax tree, printed as C (debugging aid)
   --emit=parse-roundtrip  check the parser-level round trip (testing aid)
                           The parse emits check syntax only: rules applied
@@ -84,7 +105,16 @@ options:
                           inline asm statements, are not checked.
   --emit=layout           the composite and enum tables (for cross-checks)
   --emit=data             the static data of every defined object (for cross-checks)
+  --emit=decls            the declarations, tables and static data, normalised
+                          for the --emit=c round trip (testing aid)
   --time-phases           report the time of each phase on standard error
+  --run, --emit=run       run the program in the interpreter and print the
+                          set of permitted observations (docs/INTERP.md)
+  --fuel N                interpreter step budget per run (default 20000000)
+  --seed N                one run, with unspecified orders chosen from seed N
+                          (default: explore every order, up to --max-runs)
+  --max-runs N            exploration bound (default 64)
+  --max-depth N           deepest call nesting (default 100000)
   -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -142,12 +172,27 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       | none => .error s!"invalid size '{value "--max-preprocessed-size="}'"
     else if a.startsWith "--cc=" then parseArgs rest (withOpts fun o => { o with hostCC := value "--cc=" })
     else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
+    else if a == "--emit=json-roundtrip" then parseArgs rest { cfg with emit := .jsonRoundTrip }
+    else if a == "--decode-json" then parseArgs rest { cfg with action := .decodeJson }
     else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
     else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
     else if a == "--emit=parse" then parseArgs rest { cfg with emit := .parse }
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
     else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
     else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
+    else if a == "--emit=run" || a == "--run" then parseArgs rest { cfg with emit := .run }
+    else if a == "--emit=constfold-check" then parseArgs rest { cfg with emit := .constfoldCheck }
+    else if a == "--fuel" || a == "--seed" || a == "--max-runs" || a == "--max-depth" then
+      needArg fun v => match v.toNat? with
+        | none => .error s!"option '{a}' needs a number"
+        | some n =>
+          let i := cfg.interp
+          .ok { cfg with interp :=
+            if a == "--fuel" then { i with fuel := n }
+            else if a == "--seed" then { i with seed := some n }
+            else if a == "--max-runs" then { i with maxRuns := n }
+            else { i with maxDepth := n } }
+    else if a == "--emit=decls" then parseArgs rest { cfg with emit := .decls }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -180,37 +225,7 @@ def printDiagnostics (cfg : Config) (ds : Array Diagnostic) : IO Unit := do
   for d in shownDiagnostics cfg.opts.noWarnings ds do
     match cfg.diagFormat with
     | .text => stderr.putStrLn d.render
-    | .json =>
-      -- The versioned JSON diagnostic format is defined in milestone 7; until
-      -- then this is a minimal, stable subset of it.
-      let esc (s : String) : String := Id.run do
-        let mut o := ""
-        for c in s.toList do
-          o := o ++ match c with
-            | '"' => "\\\""
-            | '\\' => "\\\\"
-            | '\n' => "\\n"
-            | '\t' => "\\t"
-            | c =>
-              if c.toNat < 0x20 then
-                let h := String.ofList (Nat.toDigits 16 c.toNat)
-                "\\u" ++ "".pushn '0' (4 - h.length) ++ h
-              else c.toString
-        return o
-      -- The start, and the end of the range (its last character) when it is
-      -- not the start.
-      let loc (r? : Option SrcRange) : String := match r? with
-        | some r =>
-          let stop := if r.stop == r.start then "" else
-            s!",\"end\":\{\"file\":\"{esc r.stop.file}\",\"line\":{r.stop.line},\"col\":{r.stop.col}}"
-          s!",\"file\":\"{esc r.start.file}\",\"line\":{r.start.line},\"col\":{r.start.col}{stop}"
-        | none => ""
-      -- The notes, among them the macro-expansion chain of the built-in
-      -- preprocessor ("in expansion of macro 'M'").
-      let notes := if d.notes.isEmpty then "" else
-        ",\"notes\":[" ++ ",".intercalate (d.notes.map fun n =>
-          s!"\{\"message\":\"{esc n.message}\"{loc n.range}}") ++ "]"
-      stderr.putStrLn s!"\{\"id\":\"{esc d.id}\",\"severity\":\"{d.severity}\",\"message\":\"{esc d.message}\"{loc d.range}{notes}}"
+    | .json => stderr.putStrLn d.toJson.render
 
 /-- Write the output: to the `-o` file, or to standard output without `-o`
 and with `-o -` (as GCC does). -/
@@ -252,6 +267,59 @@ def calibration (n : Nat) : Nat := Id.run do
   a := a.qsort (· < ·)
   return sum + a[0]!
 
+/-- The summary of a decoded program: `Elab.summary`, with a first line
+that names the encoded file. -/
+def decodedSummary (opts : Options) (file : String) (p : Ast.Program) : String :=
+  let s := Elab.summary opts file 0 p
+  let rest := match s.splitOn "\n" with
+    | _ :: ls => "\n".intercalate ls
+    | [] => ""
+  s!"decoded program {file}: JSON round trip ok\n" ++ rest
+
+/-- `--decode-json FILE`: decode an encoded program, check its round trip
+and write it (its summary, or with `--emit=json` its encoding). -/
+def decodeJsonMain (cfg : Config) : IO UInt32 := do
+  let err (id msg : String) : IO UInt32 := do
+    printDiagnostics cfg #[Diagnostic.error id msg]; return 1
+  let #[file] := cfg.files | err "cli.usage" "expected exactly one input file"
+  unless cfg.emit == .summary || cfg.emit == .json do
+    return ← err "cli.usage" "--decode-json writes --emit=summary or --emit=json only"
+  -- `-` is standard input, as for C input.
+  let readAll : IO ByteArray := do
+    if file != "-" then return ← IO.FS.readBinFile file
+    let stdin ← IO.getStdin
+    let mut acc := ByteArray.empty
+    repeat
+      let chunk ← stdin.read 65536
+      if chunk.isEmpty then break
+      acc := acc ++ chunk
+    return acc
+  let bytes ← try readAll catch e => return ← err "json.read" s!"{file}: {e}"
+  let p ← match Ast.JsonCodec.decodeBytes bytes with
+    | .ok p => pure p
+    | .error e => return ← err e.id s!"{file}: {e}"
+  let some target := Target.byName? p.target
+    | err "json.target" s!"{file}: unknown target '{p.target}'"
+  -- The checker runs on every decoded program (PLAN.md, Outputs), unless
+  -- `--no-check` is given. A decoded program need not come from this
+  -- frontend, so a failure is reported as an ill-typed input.
+  if !cfg.noCheck then
+    if let .error e := Check.checkWellTyped target p then
+      printDiagnostics cfg #[Diagnostic.error "json.check"
+        s!"{file}: the decoded program is not well typed ({e.msg})" (e.loc.map fun l => ⟨l, l⟩)]
+      return 1
+  let text ← match Ast.JsonCodec.roundTrip p with
+    | .ok t => pure t
+    | .error e => return ← err "internal.json-roundtrip" s!"{file}: {e}"
+  let opts := { cfg.opts with target }
+  match cfg.emit with
+  | .json => writeOutput cfg text
+  | _ =>
+    let canonical := if bytes == text.toUTF8 then ""
+      else "note: the input is not in the canonical form (--emit=json writes that)\n"
+    writeOutput cfg (decodedSummary opts file p ++ canonical)
+  return 0
+
 /-- Whether the `-o` file `output` is the input file `input`, which GCC
 refuses to overwrite: the same file after resolving symbolic links, or a
 hard link to it. Lean's file metadata have no inode number, so a hard link
@@ -287,6 +355,13 @@ def main (args : List String) : IO UInt32 := do
   match cfg.action with
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
+  | .decodeJson =>
+    -- As for C input, the output may not overwrite the input.
+    if let (#[file], some out) := (cfg.files, cfg.output) then
+      if ← sameFile file out then
+        stderr.putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+        return 1
+    return ← decodeJsonMain cfg
   | _ => pure ()
   -- Probe failures are diagnostics like any other, in the selected format.
   let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
@@ -341,7 +416,8 @@ def main (args : List String) : IO UInt32 := do
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
-  let (p, ds) ← timedPure cfg "elaborate" fun _ => Elab.elaborate cfg.opts sys tu
+  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
+  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ => Elab.elaborateFull elabOpts sys tu
   let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
@@ -361,6 +437,19 @@ def main (args : List String) : IO UInt32 := do
         Elab.summary cfg.opts (displayName file) tu.decls.size p
     | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
     | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
+    | .json =>
+      match ← timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeChecked p with
+      | .ok text => pure (some text)
+      | .error e =>
+        printDiagnostics cfg #[Diagnostic.error "unsupported.json-depth" s!"{displayName file}: {e}"]
+        return 1
+    | .jsonRoundTrip =>
+      match Ast.JsonCodec.roundTrip p with
+      | .ok text => pure (some s!"json round trip ok: {text.utf8ByteSize} bytes\n")
+      | .error e =>
+        printDiagnostics cfg #[Diagnostic.error "internal.json-roundtrip" e]
+        return 1
+    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls p
     | _ => pure none
   if let some out := out? then
     writeOutput cfg out
@@ -372,21 +461,32 @@ def main (args : List String) : IO UInt32 := do
         s!"{p.functions.size} functions")
     return 0
   match cfg.emit with
-  | .json =>
-    if !empty then
-      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
-        "--emit=json is implemented in milestone 7; use --emit=summary"]
-      return 1
-    -- The encoding of an empty program; the general encoding arrives with
-    -- the AST (milestone 7).
-    writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
-    return 0
+  | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
+  | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
+  | .run =>
+    let r := Interp.run p cfg.opts.target cfg.interp
+    match cfg.output with
+    | some f => if f != "-" then IO.FS.writeBinFile f r.render else
+      let out ← IO.getStdout
+      out.write r.render
+      out.flush
+    | none =>
+      let out ← IO.getStdout
+      out.write r.render
+      out.flush
+    return r.exitCode
+  | .constfoldCheck =>
+    let r := Interp.checkConstFold cfg.opts p folds
+    for m in r.mismatches do
+      (← IO.getStderr).putStrLn s!"constfold mismatch: {m}"
+    writeOutput cfg (s!"constfold: {r.checked} checked, {r.mismatches.size} mismatches\n" ++
+      s!"constfold: {r.sites} of them where the elaborator folds a constant expression, {r.skipped} such expressions skipped (they name automatic constexpr objects)\n")
+    return if r.mismatches.isEmpty then 0 else 1
   | _ =>
-    if !empty then
-      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
-        "--emit=c is implemented in milestone 5; use --emit=summary"]
-      return 1
-    writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    let out ← timedPure cfg "serialise" fun _ =>
+      if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+      else Emit.emitC cfg.opts.target cfg.opts.dialect p
+    writeOutput cfg out
     return 0
 
 end CFrontend.Cli

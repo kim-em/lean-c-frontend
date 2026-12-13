@@ -1,0 +1,15 @@
+/* A left-associated chain of 600 operands, which the frontend accepts and
+   --emit=c prints without a parenthesis per operator (which would nest
+   beyond the parser's limit), and long chains of other operators. */
+#include <stdio.h>
+int main(void) {
+  int x = 1;
+  int s = x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4 + x + 6 + x + 1 + x + 3 + x + 5 + x + 0 + x + 2 + x + 4;
+  long p = 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2 * 1 * 1 * 2L;
+  int a[8] = {0};
+  int *q = a + 1 + 2 + 3 - 1;
+  int c = x < 2 == 1 != 0;
+  int l = x && x && x || 0 || x;
+  printf("%d %ld %d %d %d %d\n", s, p, (int)(q - a), c, l, (x, x + 1, x + 2));
+  return 0;
+}

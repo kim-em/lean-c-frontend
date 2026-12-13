@@ -4,8 +4,9 @@ This document describes the elaborated AST that `lean-cfront` produces, for
 backend authors. It grows with each milestone. The Lean definitions are in
 `CFrontend/Ast/`. This version covers types, the composite and enum
 tables, declarations (milestone 3), expressions and their sequencing
-(milestone 4), and statements, function bodies and initialisers
-(milestone 5). The JSON encoding is added in milestone 7.
+(milestone 4), statements, function bodies and initialisers (milestone 5),
+the `--emit=c` output, and the JSON encoding (milestone 7, *JSON encoding*
+below).
 
 ## Programs
 
@@ -174,6 +175,14 @@ The member offset of a bit-field is the offset of the byte that holds its
 first bit. Members of anonymous structures and unions are reached through
 the anonymous member (whose name is none); the elaborator resolves such
 accesses to a chain of member accesses.
+
+A bit-field read promotes (C11 6.3.1.1p2) by its width, as in GCC and for
+every declared type: to `int` when `int` represents every value of the
+field, to `unsigned int` for an unsigned field as wide as `int`. A field
+wider than `int` keeps its declared type. (GCC computes with such a field
+in a type of exactly its width, so `s.f + 1` on an `unsigned long f : 40`
+holding `2^40 - 1` is 0 in GCC; the elaborator computes in `unsigned
+long`. This difference is not yet resolved.)
 
 ### Layout rules
 
@@ -695,3 +704,554 @@ scoped enumerator NAME
   `offsetof` designator.
 - For a bit-field, `bit` is the position of its first bit from the start of
   the object, counting bit `k` as bit `k mod 8` of byte `k / 8`.
+
+## `--emit=c`
+
+`--emit=c` prints the elaborated program as C, for GCC with `-std=gnu17`
+(`-std=gnu2x` for C23 input). It is a debugging and differential-testing
+aid (`tests/emitc/run.sh`), printed by `CFrontend.Emit.emitC`. The
+output depends only on the program, so it is deterministic.
+
+### Layout of the output
+
+1. A comment naming the target and dialect, and
+   `typedef __typeof__(((__builtin_va_list *)0)[0][0]) __lcf_va_tag;`, the
+   name under which composite 0 (the structure behind `__builtin_va_list`)
+   is printed.
+2. The enums, each with `_Static_assert`s on its size and signedness.
+3. A forward declaration of every structure and union, then their
+   definitions, each followed by `_Static_assert`s on `sizeof`, `_Alignof`
+   and the `__builtin_offsetof` of every ordinary member (members of
+   anonymous members included). Bit-field positions cannot be asserted
+   this way; the layout cross-check (`tests/layout`) covers them.
+   Definitions come in dependency order (a composite after those it
+   contains by value).
+4. A declaration of every function.
+5. A forward declaration of every object, then the definitions. The
+   objects are, in this order: the string literals, the generated objects
+   (below), and the globals of the program.
+6. The function definitions.
+
+Typedefs are expanded: every type is printed from its structure. The
+typedef name a type was written with is not used.
+
+### Names
+
+- The identifiers of strict C that the GNU dialects make keywords (`asm`,
+  `typeof`) or predefined macros (`linux`, `unix`) are made ordinary
+  identifiers again at the start of the output, for those it uses: `#undef
+  linux`, and `#define asm __lcf_kw_asm`. A declaration named like such a
+  keyword gets an `__asm__` label, which keeps its symbol.
+- Globals and functions keep their C names. An `__asm__` label is printed
+  as `__asm__("symbol")` on each declaration. A control character in a
+  label or attribute string is a three-digit octal escape.
+- Generated names contain a `.`, which no C identifier contains: string
+  literals `.str.N`, lifted block-scope statics `x.N`, compound literals
+  `__clit.N`, and locals renamed to resolve shadowing, `x.N`. They are
+  mangled: every character that cannot appear in an identifier becomes
+  `_`, and a leading `.` gives `__` (`.str.4` is `__str_4`, `x.3` is
+  `x_3`). If the result is already the name or symbol of something in the output,
+  `_1`, `_2`, ... is appended, so the mangling never collides. Names are
+  allocated in a fixed order (strings, lifted objects, enumerators, then
+  each function's locals), which makes the result deterministic.
+- A local that has the same name as a file-scope name of the output is
+  renamed in the same way, because block-scope objects are declared at the
+  start of their block (below), where they would hide the file-scope name
+  for the part of the block before the original declaration.
+- An enumerator whose name another file-scope name (or another
+  enumerator) already has is renamed. Enumeration constants are always
+  printed as their values, so the names are only for readability.
+- Tags: the first composite or enum with a given tag keeps it; later ones
+  (block-scope tags that shadow) and untagged ones get `__lcf_anon` with a
+  suffix. Composites that are the type of an anonymous member are printed
+  inline, without a tag.
+
+### Types and layout
+
+A composite is printed with all its members in order: bit-fields with
+their widths, unnamed bit-fields, anonymous members inline, flexible array
+members as `T m[]`. `packed` is printed as `__attribute__((packed))`. The
+member attributes, which the table does not record, are reconstructed: each
+member gets the first of no attribute, `packed`, and either of them with
+`aligned(1)`, `aligned(2)`, ... for which the layout algorithm
+(`Layout.placeField`) places it where the table says (its start bit, for a
+bit-field) with the alignment the table gives it (`Member.align`).
+`aligned(1)` is printed only on a bit-field, where it means a byte
+boundary; zero-width bit-fields are included. When the members' alignments
+give a smaller alignment than the table's, the composite gets
+`__attribute__((aligned(N)))`. The static assertions check the sizes,
+alignments and offsets; the bit positions are checked by running the
+layout cross-check on the output (`tests/emitc/run.sh`).
+
+An untagged structure or union whose size is not a multiple of its
+alignment got the alignment from an `aligned` typedef (GCC aligns such a
+typedef without rounding its size up). It is printed as that typedef,
+`typedef struct { ... } __lcf_aligned __attribute__((aligned(N)));`
+(`__lcf_aligned`, `__lcf_aligned_1`, ... are ordinary identifiers), and
+named by it everywhere; composites that name it come after it.
+
+An object or local whose alignment is larger than its type's gets
+`__attribute__((aligned(N)))`.
+
+### Expressions
+
+- Every conversion node is a cast to the node's type, except lvalue
+  conversion and array and function decay, which C cannot spell and which
+  happen implicitly; `toVoid` is `(void)`.
+- Every operator is parenthesised: `(a + b)`, `(*p)`, `(s.m)`, `(f(x))`,
+  except that the left operand of a binary operator of the same
+  precedence (C's binary operators associate to the left) is not: `(a + b +
+  c)`, so that a long chain does not nest beyond the parser's limit.
+  The outermost parentheses of an expression statement, a condition or a
+  `return` value are omitted. A member of an anonymous member is accessed
+  directly by its name.
+- Operators are printed in their C form; the operands are already of the
+  types the AST's typed forms say, so C applies no further conversion.
+  `ptrAdd` is `p + i` (or `p - i`) on the pointer's own type, `ptrDiff`
+  is `p - q`, compound assignments, `++` and `--` keep their C form.
+- Integer constants carry the suffix of their type (`5U`, `5L`, `5UL`,
+  `5LL`, `5ULL`). A 128-bit constant outside the range of `long long`,
+  which C has no literal for, is a cast of `unsigned long long` halves,
+  `((__int128)((((unsigned __int128)1ULL) << 64) | 0ULL))`; a constant of a type narrower than `int`, or of an enum
+  type, is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
+  negation (`(-5)`), the most negative one `((-2147483647) - 1)`.
+- Floating constants are exact hexadecimal constants (`0x1.8p+1`,
+  `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
+- String literals are the arrays that hold them: `static char __str_N[n] =
+  "...";` (the element type of the literal, `const` if the AST refers to
+  it as `const`, as for `__func__`). Every non-printable character, `"`,
+  `\` and `?` is an octal escape.
+- Builtins are printed back as `__builtin_*` calls; `__builtin_va_start`
+  gets the function's last named parameter as its second argument, or `0`
+  when it has none (C23 `f(...)`, as in `<stdarg.h>`). Each operand is
+  printed once.
+  `__builtin_va_arg(ap, T)` and the `va_*` builtins get the `va_list`
+  pointer of the AST on x86-64 (where `va_list` is an array, a pointer to
+  its structure is what an array operand decays to), and `*ap` on targets
+  whose `va_list` is not an array.
+- A GNU statement expression is `({ ...; value; })`, and
+  `__extension__ ({ ... })` outside the GNU dialects (which also covers the
+  case ranges inside it). Likewise a local or member of a type that needs
+  it (an array of zero elements, or of structures with a flexible array
+  member) is declared after `__extension__`. One without a value
+  ends with an empty statement `;`, so that its type stays `void` whatever
+  its last printed statement is.
+- A block-scope compound literal is the local object it names, declared at
+  the start of its block: `(*(step, ..., &__clit_N))` performs its
+  initialisation steps and designates the object.
+
+### Statements and automatic initialisers
+
+- The automatic objects of a block are declared, without initialisers, at
+  the start of the block that bounds their lifetime (`Stmt.block`'s
+  `locals`); a statement expression declares its own at its start. This
+  gives the same lifetimes: an object's lifetime is its whole block (C11
+  6.2.4p6).
+- An initialisation (`Stmt.init`) is printed as its steps, in order, at
+  the point of the declaration:
+  - `store`: an assignment to the subobject, `(*(x.a + 1)) = v`. A `const`
+    subobject is written through a pointer to its type without `const`,
+    `(*((int *)(&x))) = v` (for a bit-field, through a pointer to the
+    containing object);
+  - `zero` of a scalar or bit-field: an assignment of a zero of its type;
+    `zero` of an aggregate: `__builtin_memcpy` from `__lcf_zeros`, a
+    zero-initialised `unsigned char` array as long as the largest such
+    subobject;
+  - `string`: `__builtin_memcpy` of the whole array from a generated
+    `static` array `__lcf_init` holding the code units followed by zeros.
+- An object with a `const` subobject (a `const` object, or one with a
+  `const` member or element at any depth) cannot be assigned to, so it is
+  not declared at the start of its block. It is declared at its
+  initialisation, with an initialiser that performs the steps: `T x = v;`
+  for a single store of the whole object, otherwise a braced list of
+  designated elements (`{ .a = v, [2] = w }`, a character array from a
+  string as for static data). A `zero` step is left implicit (C11
+  6.7.9p21) unless an earlier element overlaps it. A compound literal of
+  such a type is printed as a compound literal, `((const T){ ... })`. In a
+  dialect without empty initialiser braces (C11 and C17 without GNU
+  extensions), an all-zero aggregate is `{0}` rather than `{}`, here and in
+  static data.
+- Every sub-statement of `if`, `while`, `do`, `for` and `switch` is printed
+  as a block. `case` values are printed in the promoted type of the
+  controlling expression; ranges as `case lo ... hi:`.
+- The `return 0` the elaborator adds at the end of `main` is not printed
+  (the next elaboration adds it again).
+
+### Declarations
+
+- Linkage: an external object is declared `extern T x;` and defined `T x
+  = init;` (or `T x;` when tentative); an internal one, or a lifted object
+  of no linkage, is `static`. A declaration (`extern` without a definition)
+  is only declared.
+- The attributes `section`, `weak`, `visibility`, `used`, `aligned` and
+  `tls_model` are printed on every declaration, `alias` on the defining
+  one; `noreturn`, `noinline` and `always_inline` on functions.
+- Static data is printed from the typed initialiser (`StaticInit`):
+  designators for every member (`.m = v`, members of anonymous members
+  directly) and element (`[i] = v`), so union members and pointers keep
+  their C form. Zero members and elements are omitted, except the member a
+  union initialiser selects; a zero aggregate is `{}`. A character array from a string is a string literal (without its
+  trailing zeros); a wide one is a braced list of its nonzero code units.
+- An inline definition with external linkage (`inlineOnly`) may not refer
+  to identifiers with internal linkage (C11 6.7.4p3), so in its body string
+  literals are printed as literals (`"hi"`, `L"\x78"`), and the lifted
+  block-scope statics it uses and the sources of its automatic initialisers
+  are `static const` objects declared at the start of its body. String
+  objects only such bodies use are not printed. Lifted objects are named
+  after their source name (`x.3` is `x`, or `x_1`, ... when taken).
+- Inline functions (C11 6.7.4p7): the declaration printed first has
+  `inline` exactly when the function has an inline definition only
+  (`inlineOnly`). So for an `external` definition there is a file-scope
+  declaration without `inline`, which makes the definition external, and
+  for `inlineOnly` every declaration is `inline` without `extern`, which
+  makes it an inline definition, in C99 inline semantics, which GCC uses
+  in `gnu17` and `gnu2x`. `gnu_inline` is never printed: its effect is
+  already in `definition`. Internal definitions are `static`.
+- K&R definitions are printed as prototyped definitions whose parameters
+  have the incoming (promoted) types. A parameter whose declared type
+  differs gets a fresh name (`x_in`), and the declared parameter becomes a
+  local declared and initialised at entry by an explicit conversion,
+  `float x = ((float)x_in);` (an initialiser, since `x` may be `const`).
+  The declaration printed first uses the same prototype. So calls to the
+  function after the output's declaration are checked against the
+  prototype: a call with the wrong number of arguments (undefined
+  behaviour, C11 6.5.2.2p6) is rejected by GCC rather than compiled.
+
+### Idempotence (PLAN.md, Testing 6)
+
+Elaborating the output gives back the program, modulo this
+normalisation:
+
+- source locations; fresh and mangled names; the order of the tables
+  (composites defined inline get their entries later);
+- string literals become internal-linkage globals `__str_N`, lifted block
+  statics and file-scope compound literals become internal-linkage
+  globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
+- block-scope compound literals become locals initialised by comma
+  expressions; automatic initialisations become assignments (and
+  `__builtin_memcpy` calls), and declarations move to the start of their
+  block;
+- the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
+  `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
+  constants of types narrower than `int`, negative constants and floating
+  infinities become casts, negations and divisions;
+- sub-statements become blocks; a statement expression without a value
+  gets a final null statement;
+- initialisers lose their zero members, and a character array initialised
+  from a wide string a braced list;
+- K&R definitions and unprototyped declarations of functions defined with
+  `()` become prototyped; calls to them gain the argument conversions of
+  the prototype;
+- the static assertions are checked and leave nothing in the AST.
+
+The printer has no special mode for the round trip. `tests/emitc/run.sh`
+compares the program with the elaboration of its output with
+`--emit=decls` (`CFrontend.Emit.Normal`, which does not use the printer):
+every object and function with its linkage, definition, type, alignment
+and attributes, the composite and enum tables, and the flattened static
+data, under the normalisation above (objects and functions by name, with
+generated names mangled; composites and enums numbered in the order the
+listing reaches them, without tags or enumerator names; string literals and
+the generated objects not listed, an address of a string literal printed
+as its contents; a function with a body listed with the prototype of its
+body; tentative definitions as definitions, no linkage as internal).
+Function bodies are compared by running the programs; a normalised
+comparison of the bodies is a follow-up (`STATUS.md`). The script also
+runs the layout and static data cross-checks on the program and on the
+output, and checks that printing reaches a fixed point: `--emit=c` of the
+second output is identical to it (most programs are already a fixed point
+after one iteration).
+
+## JSON encoding
+
+`lean-cfront --emit=json` writes the elaborated `Program` as one JSON
+document (RFC 8259), so that a backend can be written in any language. The
+encoder and decoder are `CFrontend.Ast.JsonCodec.encodeString` and
+`decodeString` (`Ast/Json.lean`). Decoding the encoding gives back exactly
+the same program, which the test suite checks on every program it
+elaborates (`--emit=json-roundtrip`). The JSON
+Schema `docs/ast.schema.json` (draft 2020-12) describes the same encoding,
+and `tests/json/run.sh` validates the encoder's output against it.
+`lean-cfront --decode-json FILE` reads an encoding back, checks its round
+trip, and writes its summary (or, with `--emit=json`, its encoding again).
+
+### Versioning
+
+The document is an object whose first members are
+
+```json
+{"format":"cfrontend/ast","version":1, ...}
+```
+
+This document describes version 1. The version changes whenever the
+encoding changes in a way an existing decoder could misread: a new
+constructor, field or kind, a renamed one, or a change of meaning. Changes
+are announced in `STATUS.md` (*Notes for consumers*) before they land.
+`decode` checks `format` and `version` before anything else, and refuses any
+other format (`json.format`) or version (`json.version`, "unsupported
+format version N; this decoder reads version 1 only"). A consumer in another
+language should do the same.
+
+### General rules
+
+- **Output.** Compact (no whitespace between tokens), UTF-8, with a single
+  final newline. The output is deterministic: the same program always gives
+  the same bytes. Object members appear in the order this section gives,
+  which is the order of the fields in the Lean definitions.
+- **Structures** (`Composite`, `GlobalVar`, ...) are objects whose keys are
+  the Lean field names, every field always present.
+- **Inductive types whose constructors all lack arguments** (`IntKind`,
+  `ConvKind`, `Linkage`, ...) are strings: the constructor name, exactly as
+  in Lean (so `Visibility.protectedVis` is `"protectedVis"`).
+- **Other inductive types** are objects whose first member is `"kind"`, the
+  constructor name, followed by the constructor's arguments under their
+  Lean names. A constructor without arguments is then an object with only
+  `kind` (for example `{"kind":"break"}`).
+- `Option` is the value, or `null`. `Bool` is `true` or `false`. `String` is
+  a JSON string; `Array` and `List` are arrays.
+- **Integers** (`Nat` and `Int` fields: sizes, offsets, values, widths,
+  indices, lines) are JSON numbers when their magnitude is at most
+  2^53 - 1 = 9007199254740991, and decimal strings otherwise (for example
+  `"18446744073709551615"`, `"-9223372036854775808"`). Every number written
+  is therefore exactly representable as an IEEE 754 double, so a consumer
+  that reads numbers as doubles (JavaScript, many JSON libraries) still
+  reads every value exactly, and a decimal string is never a small value.
+  The decoder accepts either form for any value, as long as it is an
+  integer; a string must be canonical (`-?(0|[1-9][0-9]*)`, at most 1000
+  digits, no `-0`).
+- **Floating-point bit patterns** (`floatConst`, `float32`, `float64`) are
+  strings: `0x` and lowercase hexadecimal digits, zero-padded to 8 digits
+  for binary32 and 16 for binary64 (the width of a `floatConst` follows the
+  node's type: 8 for `float`, 16 otherwise). For example `1.5f` is
+  `"0x3fc00000"` and `-2.25` is `"0xc002000000000000"`. The pattern is
+  exact: NaN payloads and the sign of zero are kept.
+- **Types are interned.** Every `QualType` that occurs in the program is
+  listed once in the top-level `types` table, and every type is written as
+  its index in the table (a *type reference*, a JSON number). An entry
+  refers only to entries before it, so the table can be read in one pass.
+  Equal types (equal including the typedef name they were written with)
+  share one entry.
+- **Source files are interned** in the top-level `files` table, and a
+  `SrcPos` is written as the array `[file, line, col, offset]`, where
+  `file` is an index into `files`. As in `SrcPos`, lines and columns are
+  1-based, column 0 means unknown, and `offset` is the token's byte offset
+  in the lexed text (0 for a position that is not a token's).
+- The tables `types` and `files` list entries in order of first use: the
+  encoder writes the document in order, and adds a type (or file) to its
+  table when it first writes a reference to it, after the type's own
+  component types. So the first references to the types appear in the
+  document (after the tables) in increasing order of index, apart from
+  component types, which come just before the types that contain them.
+
+### The program
+
+| key | value |
+|---|---|
+| `format` | `"cfrontend/ast"` |
+| `version` | `1` |
+| `target` | the target's name, `"x86_64-linux"` |
+| `files` | array of file names |
+| `types` | array of type entries (below) |
+| `composites` | array of `Composite` |
+| `enums` | array of `EnumInfo` |
+| `globals` | array of `GlobalVar` |
+| `functions` | array of `FunctionDecl` |
+| `strings` | array of `StringData` |
+| `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
+
+### Types
+
+A type entry is a `QualType`: the members of its `CType` (a `kind` and that
+constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
+"restrict":B}`, then `written`, the typedef name or `null`.
+
+| `kind` | other members of the `CType` |
+|---|---|
+| `void` | |
+| `int` | `k`: integer kind |
+| `enum` | `id`: index into `enums` |
+| `float` | `k`: `"float"`, `"double"` or `"longDouble"` |
+| `pointer` | `pointee`: type reference |
+| `array` | `elem`: type reference; `len`: `{"kind":"fixed","n":N}` or `{"kind":"incomplete"}` |
+| `function` | `f`: a function type |
+| `composite` | `id`: index into `composites` |
+| `nullptr` | |
+
+For example `const char *` is two entries:
+
+```json
+{"kind":"int","k":"char","quals":{"const":true,"volatile":false,"restrict":false},"written":null}
+{"kind":"pointer","pointee":0,"quals":{"const":false,"volatile":false,"restrict":false},"written":null}
+```
+
+An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
+`"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"llong"`,
+`"ullong"`, `"int128"` and `"uint128"`.
+
+A function type (`FunType`) is not interned on its own: it is the object
+`{"ret":T,"params":[T...],"variadic":B,"prototyped":B}` with type
+references, both inside a `function` type entry and where it appears
+elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
+
+### The tables
+
+- `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
+  `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
+  `inFunction`.
+- `Member`: `name` (string or null), `type` (type reference), `offset`,
+  `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
+  "signed"}`), `align`.
+- `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
+  `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
+  `complete`, `fileScope`, `inFunction`.
+
+### Expressions
+
+An `Expr` is a single object: the node's constructor as `kind`, then the
+expression's `type` (type reference), `cat` (`"lvalue"` or `"rvalue"`) and
+`loc` (position), then the node's fields. The node fields are named as in
+Lean, except that a field named `kind` in Lean is written `convKind`,
+`arithKind` or `cmpKind`, so as not to collide with the constructor's
+`kind`. `E` is an expression, `T` a type reference, `N` and `I` integers.
+
+| `kind` | members after `type`, `cat`, `loc` |
+|---|---|
+| `var` | `v`: `{"kind":"local","name":S}` or `{"kind":"global","symbol":S}` |
+| `intConst` | `value`: I |
+| `floatConst` | `bits`: bit pattern |
+| `stringLit` | `symbol`: S |
+| `conv` | `convKind`: conversion kind; `e`: E |
+| `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
+| `logNot` | `e` |
+| `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs` |
+| `cmp` | `op`: comparison operator; `cmpKind`; `lhs`; `rhs` |
+| `ptrAdd` | `ptr`; `idx`; `elemSize`: N; `subtract`: B |
+| `ptrDiff` | `lhs`; `rhs`; `elemSize` |
+| `logAnd`, `logOr`, `comma`, `assign` | `lhs`; `rhs` |
+| `cond` | `c`; `t`; `e` |
+| `deref`, `addrOf` | `e` |
+| `member`, `bitField` | `e`; `composite`: N; `index`: N |
+| `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
+| `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
+| `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
+| `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
+| `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
+| `builtin` | `b`: builtin; `args`: [E...] |
+| `vaArg` | `ap`: E |
+| `compoundLit` | `name`: S; `init`: [initialisation step...] |
+| `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
+
+- Conversion kinds: `"intPromotion"`, `"usualArith"`, `"lvalue"`,
+  `"arrayDecay"`, `"functionDecay"`, `"toBool"`, `"nullToPointer"`,
+  `"pointerToInt"`, `"intToPointer"`, `"pointerToPointer"`,
+  `"defaultArgPromotion"`, `"assign"`, `"cast"`, `"toVoid"`.
+- Arithmetic operators: `"add"`, `"sub"`, `"mul"`, `"div"`, `"rem"`,
+  `"shl"`, `"shr"`, `"bitAnd"`, `"bitXor"`, `"bitOr"`. Comparison
+  operators: `"lt"`, `"gt"`, `"le"`, `"ge"`, `"eq"`, `"ne"`.
+- `arithKind`: `{"kind":"signed","width":N}`, `{"kind":"unsigned",
+  "width":N}`, `{"kind":"float"}` or `{"kind":"double"}`. `cmpKind`: the
+  same, or `{"kind":"pointer"}`.
+- Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
+  `trap`, `fabs`, `sqrt` and `memcpy`; `{"kind":K,"width":N}` for `bswap`,
+  `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
+  `"add"`, `"sub"`, `"mul"`.
+
+For example, the lvalue conversion of a local `x` of type `int` (type
+reference 3, file 0, line 4, column 10, byte offset 57 in the lexed text):
+
+```json
+{"kind":"conv","type":3,"cat":"rvalue","loc":[0,4,10,57],"convKind":"lvalue",
+ "e":{"kind":"var","type":3,"cat":"lvalue","loc":[0,4,10,57],"v":{"kind":"local","name":"x"}}}
+```
+
+(shown on two lines here; the encoder writes no whitespace).
+
+### Initialisation steps and statements
+
+A subobject step is `{"kind":"member","composite":N,"index":N}` or
+`{"kind":"element","index":N}`; a path is an array of steps.
+
+| `InitStep` `kind` | members |
+|---|---|
+| `store` | `path`; `value`: E |
+| `zero` | `path` |
+| `string` | `path`; `units`: [N...]; `count`: N |
+
+| `Stmt` `kind` | members |
+|---|---|
+| `expr` | `e`: E |
+| `init` | `name`: S; `steps`: [initialisation step...] |
+| `block` | `locals`: [S...]; `body`: [statement...] |
+| `ite` | `c`: E; `t`, `e`: statements |
+| `while` | `c`; `body` |
+| `doWhile` | `body`; `c` |
+| `for` | `cond`: E or null; `step`: E or null; `body` |
+| `switch` | `e`; `body` |
+| `case` | `lo`: I; `hi`: I; `s`: statement |
+| `default` | `s` |
+| `label` | `name`; `s` |
+| `goto` | `name` |
+| `break`, `continue`, `null` | |
+| `ret` | `e`: E or null |
+
+### Objects, functions and strings
+
+- `GlobalVar`: `name`, `symbol`, `type` (T), `linkage` (`"external"`,
+  `"internal"` or `"none"`), `status` (`"definition"`, `"declaration"` or
+  `"tentative"`), `threadLocal`, `tlsModel` (null, `"globalDynamic"`,
+  `"localDynamic"`, `"initialExec"` or `"localExec"`), `align`, `attrs`,
+  `init` (null or a `GlobalInit`), `readOnly`, `loc`.
+- `SymbolAttrs` (`attrs`): `sectionName`, `aliasOf` (strings or null),
+  `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
+  `"internalVis"`), `used`.
+- `GlobalInit`: `typed` (a static initialiser) and `flat` (array of data
+  items).
+- Static initialisers (`StaticInit`): `{"kind":"scalar","e":E}`,
+  `{"kind":"array","elems":[...]}`, `{"kind":"string","units":[N...]}`,
+  `{"kind":"struct","members":[...]}`, `{"kind":"union","index":N,
+  "init":...}` and `{"kind":"zero"}`.
+- Data items (`DataItem`): `{"kind":"zeros","n":N}`, `{"kind":"int",
+  "width":N,"value":N}`, `{"kind":"float32","bits":"0x........"}`,
+  `{"kind":"float64","bits":"0x................"}` and `{"kind":"addr",
+  "symbol":S,"offset":I}`.
+- `FunctionDecl`: `name`, `symbol`, `type` (a function type, not a
+  reference), `linkage`, `definition` (`"none"`, `"external"`,
+  `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,
+  `noinline`, `attrs`, `align` (null or N), `body` (null or a
+  `FunctionBody`), `loc`.
+- `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
+  (array of L), `knr`, `body` (a statement). A local variable `L`
+  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`.
+- `StringData`: `symbol`, `elem` (integer kind), `units` (array of N).
+
+`StorageDuration` is not part of a `Program` and has no encoding.
+
+### Decoding
+
+The decoder (`decode`, and `--decode-json`) is strict: every object must
+have exactly the members listed here, every `kind` and enumeration string
+must be known, and every index (type references, file indices, and the
+composite and enum indices of type entries, used or not) must be in
+range; a type entry may refer only to earlier entries. An error names the
+place in the document, for example `AST JSON decode error at
+$.functions[3].body.body.body[2].e.lhs: unknown expression kind "x"`. The
+diagnostic identifiers are `json.read` (the file cannot be read),
+`json.parse` (not JSON), `json.format`, `json.version` and `json.decode`.
+
+The JSON parser (`CFrontend/Util/Json.lean`) is RFC 8259, with an
+explicit stack instead of recursion, so no input can exhaust the native
+stack. It refuses nesting deeper than 10,000 arrays and objects, and
+numbers with more than 1000 digits, with an error that gives the line and
+column. The encoding of any program the elaborator accepts is far within
+both limits: the parser's nesting bound (1024 levels) gives at most about
+2,100 levels of JSON, and types, however deep, are flat in the `types`
+table. A program built otherwise (through the library) may nest more
+deeply; `--emit=json` and `JsonCodec.encodeChecked` refuse to encode one
+whose document would nest more than 10,000 levels (`unsupported.json-depth`)
+rather than write a document the decoder cannot read, and
+`decode (encode p) = p` holds for every program within the bound.
+
+`--decode-json` runs `Check.checkWellTyped` on every decoded program, for
+the target the file names, unless `--no-check` is given (PLAN.md,
+Outputs). A program that decodes but is not well typed is refused with
+the diagnostic `json.check`, and nothing is written.

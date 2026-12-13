@@ -2,8 +2,7 @@
 # Smoke test of the random program generators: one Csmith and one YARPGen
 # (C mode) program at fixed seeds are generated, compiled and run with GCC,
 # and preprocessed with the frontend's external preprocessor command.
-# The differential tests on generated programs arrive with the interpreter
-# (milestone 6).
+# The differential tests on generated programs are tests/generators/interp.sh.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"

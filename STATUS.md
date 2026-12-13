@@ -43,8 +43,26 @@
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. Still to come for milestones 4 and 5:
-  `--emit=c`; cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
+  cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
+  every output unless `--no-check`. `--emit=c` (milestone 5) and its round
+  trip (`tests/emitc/run.sh`): the corpus runs identically after the round
+  trip, the output elaborates again to the same declarations, tables and
+  static data (`--emit=decls`), the layout (with bit probes) and static
+  data cross-checks pass on the corpus and on the output, separately
+  emitted translation units link (`tests/emitc/multi`), and printing
+  reaches a fixed point. Still to come for milestone 5: see the follow-ups
+  below. Float literals are converted exactly with rationals until
   `lean-x86-float`'s conversion is available.
+- `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
+  milestone 6), with UB detection, the exploration of unspecified orders,
+  a libc model and the constant-folding property test
+  (`--emit=constfold-check`); documented in `docs/INTERP.md`. The proof
+  that merging zero runs preserves the bytes and size of a flattened
+  initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
+  hand-written programs (`tests/interp`, with the `--emit=c` round trip)
+  and on Csmith and YARPGen programs (`tests/generators/interp.sh`). Floating
+  point uses a temporary stand-in (`CFrontend/Float/Arith.lean`) until
+  `lean-x86-float` provides its C view.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 - Milestone 12 (in part): the second target, `--target=aarch64-linux`
@@ -58,6 +76,17 @@
   preprocessor (the default for both targets) takes the cross compiler's
   search list and agrees with it. Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
   Testing 13), once `--emit=c` is available.
+- `lean-cfront --emit=json FILE`: the elaborated AST as versioned JSON
+  (`"format":"cfrontend/ast","version":1`, milestone 7), with interned
+  types and a files table; documented in `docs/AST.md` with the schema
+  `docs/ast.schema.json`. `--decode-json FILE` (or `-` for standard input)
+  reads it back with a strict decoder, checks the round trip and runs the
+  checker. The Lean API is `CFrontend.Ast.JsonCodec` (`encodeChecked`,
+  `decode`). A program nested deeper than the decoder's limit (10000) is
+  refused when encoding (`unsupported.json-depth`).
+- `lean-cfront --diagnostics=json`: diagnostics as JSON lines
+  (`"format":"cfrontend/diagnostic","version":1`), documented in
+  `docs/INTERFACE.md` with the schema `docs/diagnostics.schema.json`.
 
 - Milestone 11: the built-in preprocessor (`--cpp=internal`, now the
   default; `--cpp=external` runs the host's `cc -E` as before). Translation
@@ -142,7 +171,7 @@
   of a definition compatible (not identical) with the prototype's.
 - The scaling tests' baselines for the newer shapes (case ranges,
   member-by-member initialisers, jumps, shared composite types, arithmetic
-  chains, const chains, and the preprocessing phase and shapes above) are estimates from a development host, scaled to
+  chains, const chains, typedef chains, and the preprocessing phase and shapes above) are estimates from a development host, scaled to
   the CI runner by the ratio of the stored baselines to that host's
   measurements; CI's measurements should replace them
   (`tests/perf/scaling.py --update`). A measurable phase without a
@@ -156,11 +185,29 @@
   (`ptrVal`, `scalarWrites`, `typedWrites`, `InitAgrees`) or a parallel
   checker evaluator with an equivalence proof; deferred as a redesign.
   Such chains do not occur in the real-code corpus.
+- The checker's time is quadratic on a long chain of typedefs that each
+  refer to the last (the `typedef-chain` scaling shape), so that shape
+  measures JSON serialisation only. This is a milestone-4 follow-up.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,
-  so arithmetic on it wraps at that width. This is a follow-up for
-  milestone 4, where expressions are evaluated.
+  so arithmetic on it wraps at that width (`s.f + 1` on a 40-bit field
+  holding 2^40 - 1 is 0 in GCC, 2^40 here, and so in the `--emit=c`
+  output). Matching GCC needs an arithmetic form of N-bit width in the AST
+  (`ArithKind` and the conversions to and from it), the elaborator, the
+  checker and its proof, and `--emit=c` (which C cannot spell directly);
+  deferred as a design change. The corpus avoids the operation
+  (`tests/emitc/progs/bitfield_values.c`).
+- Follow-ups from the review of `--emit=c` (milestone 5):
+  - the hand-written differential corpus has 67 runnable programs, 3
+    multi-file programs and the elaborator's valid fixtures; PLAN.md asks
+    for at least 300 runnable programs (Testing 2), still to be written;
+  - the round trip compares function bodies by running the programs, not
+    as ASTs: `--emit=decls` covers declarations, tables and static data,
+    and a normalised comparison of bodies (locals, initialisation steps
+    and casts under the normalisation of `docs/AST.md`) is still to come;
+  - the cross-translation-unit tests do not yet cover thread-local
+    objects (milestone 9).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
@@ -183,6 +230,34 @@
 - `SrcPos` has a fourth field, `offset` (the token's offset in the lexed
   text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
   `⟨file, line, col, 0⟩`.
+- Outstanding for milestone 6 (the interpreter):
+  - The constant-folding theorem (PLAN.md, *Proofs*) is not proved; it is
+    checked as a property (`--emit=constfold-check`, at the elaborator's
+    folding sites and on every integer subexpression of every function
+    body, run on the whole corpus). What remains: `Elab.evalIntConst` and
+    the interpreter's `evalRV` are `partial` (evalRV is mutually recursive
+    with statements and calls, and evalIntConst evaluates named constants'
+    initialisers, which are not subterms), so nothing can be proved about
+    them. The proof needs total versions of both (structural or
+    well-founded recursion, with the interpreter's fuel made a decreasing
+    argument), a lemma that the expressions evalIntConst accepts read no
+    memory except named constants, and one lemma per operator relating
+    `normArith`/`wrapTo`/`bitwise`/`foldIntArith` to the interpreter's
+    checked arithmetic and conversions. `docs/INTERP.md` (*The
+    constant-folding property*) states the plan. This is the outstanding
+    item for this milestone.
+  - The hand-written differential corpus has 121 defined programs
+    (`tests/interp/progs` and `tests/emitc/progs`), not the 300 PLAN.md
+    asks for. Each existing program exercises several features; growing the
+    corpus to 300 is ongoing work that does not block the interpreter, and
+    every UB kind and unsupported outcome has its own must-fail test.
+  - A call's arguments, and other operands that are not value combinators,
+    are evaluated without interleaving calls of sibling operands between
+    their evaluations (`docs/INTERP.md`, *Unspecified orders*).
+  - Csmith programs often compare pointers to differently qualified types,
+    which the elaborator rejects (`conv.incompatible-pointer`; GCC warns);
+    the nightly range of `tests/generators/interp.sh` skips them, and its CI
+    seeds are ones that elaborate.
 - Open follow-ups from the second milestone-3 review:
   - `aligned` on a typedef or at a pointer declarator (including C23
     `int * [[gnu::aligned(16)]] p`) is still rejected with
