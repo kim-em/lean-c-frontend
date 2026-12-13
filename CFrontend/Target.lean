@@ -222,11 +222,12 @@ def sameFacts (a b : Target) : Bool :=
   match a, b with
   | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, charSigned, sizeT, ptrdiffT,
       intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
-      uintN, intFastN, uintFastN, vaList, lockFreeSizes, biggestAlignment, byteOrder, archMacros,
+      uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, biggestAlignment, byteOrder, archMacros,
       gnuOnlyMacros⟩,
     ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', charSigned', sizeT',
       ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
-      sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', lockFreeSizes',
+      sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
+      lockFreeSizes',
       biggestAlignment', byteOrder', archMacros', gnuOnlyMacros'⟩ =>
     let widths := [8, 16, 32, 64]
     name == name' && arch == arch' &&
@@ -238,7 +239,8 @@ def sameFacts (a b : Target) : Bool :=
       char32T == char32T' && sigAtomicT == sigAtomicT' &&
       widths.all (fun n => intN n == intN' n && uintN n == uintN' n &&
         intFastN n == intFastN' n && uintFastN n == uintFastN' n) &&
-      vaList == vaList' && lockFreeSizes == lockFreeSizes' &&
+      vaList == vaList' && compositeLayout == compositeLayout' && enumRule == enumRule' &&
+      lockFreeSizes == lockFreeSizes' &&
       biggestAlignment == biggestAlignment' && byteOrder == byteOrder' &&
       archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros'
 
