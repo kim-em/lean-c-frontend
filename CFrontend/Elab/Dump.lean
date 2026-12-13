@@ -193,7 +193,7 @@ partial def memberPaths (st : State) (p : Program) (id : CompositeId) (prefix_ :
   return out
 
 /-- The untagged composites that a file-scope typedef or object reaches
-through pointers and arrays, each with a GNU C type that denotes it
+through pointers, arrays and atomic types, each with a GNU C type that denotes it
 (`__typeof__(...)`, without spaces). -/
 partial def untaggedRoots (p : Program) : Array (CompositeId × String) := Id.run do
   let mut out : Array (CompositeId × String) := #[]
@@ -207,6 +207,9 @@ partial def untaggedRoots (p : Program) : Array (CompositeId × String) := Id.ru
       match t.ty with
       | .pointer q => t := q; e := s!"(*{e})"
       | .array q _ => t := q; e := s!"({e})[0]"
+      -- An atomic structure (`atomic_flag`): the comma below gives the
+      -- non-atomic version, of the same layout.
+      | .atomic b _ _ => t := .ofType b
       | .composite id =>
         let c := p.composites[id]!
         if c.tag.isNone && c.complete && !seen.contains id then

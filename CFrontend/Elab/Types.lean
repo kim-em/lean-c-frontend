@@ -685,27 +685,9 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
                       complete := true, hasFlexibleArray := flexible, packed := ai.packed }
     noteFlexContaining id
+    noteAtomicContaining id
     return .composite id
 
-/-- Whether an object of this type has an atomic part. Each composite is
-visited once, so the work is linear in the type's description even when
-composites are shared (as `anyQualPart`). -/
-partial def containsAtomic (s : State) (t : CType) : Bool :=
-  (go t |>.run {}).1
-where
-  go (t : CType) : StateM (Std.HashSet Nat) Bool := do
-    match t with
-    | .atomic .. => return true
-    | .array e _ => go e.ty
-    | .composite c =>
-      -- A composite seen before had no atomic part (or the search would
-      -- have stopped).
-      if (← get).contains c then return false
-      modify (·.insert c)
-      match s.composites[c]? with
-      | some comp => comp.members.anyM fun m => go m.type.ty
-      | none => return false
-    | _ => return false
 
 /-- Elaborate a member list: each member's name, type, whether it is a
 bit-field and its signedness, with its layout description. -/

@@ -236,6 +236,9 @@ structure State where
   completion of a forward declaration. -/
   definingComposites : Std.HashSet CompositeId := {}
   definingEnums : Std.HashSet EnumId := {}
+  /-- The composites with an atomic part (`containsAtomic`), recorded when
+  each is completed (`noteAtomicContaining`). -/
+  atomicContaining : Std.HashSet CompositeId := {}
   /-- The completed structures with a flexible array member, and the
   completed unions that contain one (through unions), computed once when
   each is completed (`containsFlexibleArray`). -/
@@ -531,6 +534,24 @@ def noteFlexContaining (id : CompositeId) : ElabM Unit := do
     for m in c.members do
       if ← containsFlexibleArray m.type.ty then yes := true; break
   if yes then modify fun s => { s with flexContaining := s.flexContaining.insert id }
+
+/-- Whether an object of this type has an atomic part. Each composite's
+answer is recorded once, when it is completed (`noteAtomicContaining`), so
+this takes time linear in the type's own description, whatever its
+composites share. -/
+partial def containsAtomic (s : State) : CType → Bool
+  | .atomic .. => true
+  | .array e _ => containsAtomic s e.ty
+  | .composite c => s.atomicContaining.contains c
+  | _ => false
+
+/-- Record whether a composite just completed has an atomic part: a member
+has one (whose composites are complete, so already recorded). -/
+def noteAtomicContaining (id : CompositeId) : ElabM Unit := do
+  let c ← getComposite id
+  let s ← get
+  if c.members.any fun m => containsAtomic s m.type.ty then
+    modify fun s => { s with atomicContaining := s.atomicContaining.insert id }
 
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind
