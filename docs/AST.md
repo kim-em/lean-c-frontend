@@ -699,7 +699,10 @@ An object or local whose alignment is larger than its type's gets
 - Every conversion node is a cast to the node's type, except lvalue
   conversion and array and function decay, which C cannot spell and which
   happen implicitly; `toVoid` is `(void)`.
-- Every operator is parenthesised: `(a + b)`, `(*p)`, `(s.m)`, `(f(x))`.
+- Every operator is parenthesised: `(a + b)`, `(*p)`, `(s.m)`, `(f(x))`,
+  except that the left operand of a binary operator of the same
+  precedence (C's binary operators associate to the left) is not: `(a + b +
+  c)`, so that a long chain does not nest beyond the parser's limit.
   The outermost parentheses of an expression statement, a condition or a
   `return` value are omitted. A member of an anonymous member is accessed
   directly by its name.

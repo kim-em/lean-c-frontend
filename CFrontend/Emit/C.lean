@@ -604,7 +604,31 @@ def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
   let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
   tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
 
+/-- The precedence class of a binary operator node (left-associative in C):
+a left operand of the same class needs no parentheses, so that a long
+chain such as `a + b + c` is printed flat rather than nested. -/
+def binClass : ExprNode → Option Nat
+  | .arith op _ _ _ => some (match op with
+    | .mul | .div | .rem => 1 | .add | .sub => 2 | .shl | .shr => 3
+    | .bitAnd => 6 | .bitXor => 7 | .bitOr => 8)
+  | .ptrAdd .. | .ptrDiff .. => some 2
+  | .cmp op _ _ _ => some (match op with
+    | .eq | .ne => 5
+    | _ => 4)
+  | .logAnd .. => some 9
+  | .logOr .. => some 10
+  | .comma .. => some 11
+  | _ => none
+
 mutual
+
+/-- The left operand of the binary operator node `parent`, without its
+parentheses when it is an operator of the same class. -/
+partial def peLeft (parent : ExprNode) (a : Expr) : M String := do
+  let (s, w) ← pe a
+  if w && (binClass a.node).isSome && binClass a.node == binClass parent then
+    return String.ofList ((s.toList.drop 1).dropLast)
+  return s
 
 partial def pe (e : Expr) : M (String × Bool) := do
   let c ← read
@@ -624,14 +648,14 @@ partial def pe (e : Expr) : M (String × Bool) := do
     | _ => wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
   | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
   | .logNot x => wrap ("!" ++ (← pe x).1)
-  | .arith op _ a b => wrap ((← pe a).1 ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
-  | .cmp op _ a b => wrap ((← pe a).1 ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
-  | .ptrAdd p i _ sub => wrap ((← pe p).1 ++ (if sub then " - " else " + ") ++ (← pe i).1)
-  | .ptrDiff a b _ => wrap ((← pe a).1 ++ " - " ++ (← pe b).1)
-  | .logAnd a b => wrap ((← pe a).1 ++ " && " ++ (← pe b).1)
-  | .logOr a b => wrap ((← pe a).1 ++ " || " ++ (← pe b).1)
+  | .arith op _ a b => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
+  | .cmp op _ a b => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
+  | .ptrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
+  | .ptrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
+  | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
+  | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b => wrap ((← pe x).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
-  | .comma a b => wrap ((← pe a).1 ++ ", " ++ (← pe b).1)
+  | .comma a b => wrap ((← peLeft e.node a) ++ ", " ++ (← pe b).1)
   | .deref x => wrap ("*" ++ (← pe x).1)
   | .addrOf x => wrap ("&" ++ (← pe x).1)
   | .member x cid i | .bitField x cid i =>
