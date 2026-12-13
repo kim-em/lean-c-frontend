@@ -74,6 +74,12 @@ inductive ArithKind where
   | unsigned (width : Nat)
   | float
   | double
+  /-- Complex arithmetic on `float _Complex` values (C11 6.3.1.8, Annex G as
+  GCC applies it); an operand may also be of the corresponding real type,
+  `float`, and takes part as a real value (see `docs/AST.md`). -/
+  | complexFloat
+  /-- Complex arithmetic on `double _Complex` values. -/
+  | complexDouble
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- How a comparison compares. -/
@@ -82,6 +88,10 @@ inductive CmpKind where
   | unsigned (width : Nat)
   | float
   | double
+  /-- Equality of `float _Complex` values: both parts equal. -/
+  | complexFloat
+  /-- Equality of `double _Complex` values. -/
+  | complexDouble
   | pointer
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
@@ -168,6 +178,10 @@ inductive Builtin where
   non-enum integer type. The infinitely precise result is wrapped into
   `*res`; the value (of type `_Bool`) says whether it did not fit. -/
   | overflow (op : OverflowOp)
+  /-- `__builtin_complex(re, im)` (GCC manual, *Other Builtins*): two
+  rvalues of one real floating type `R` (`float` or `double`); the value,
+  of type `R _Complex`, has them as its real and imaginary parts. -/
+  | complex
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- A memory order (C11 7.17.3), as the `<stdatomic.h>` generic functions
@@ -243,6 +257,11 @@ inductive ExprNode where
   | intConst (value : Int)
   /-- A floating constant: the bit pattern of the node's floating type. -/
   | floatConst (bits : Nat)
+  /-- A complex constant of the node's complex type (`float _Complex` or
+  `double _Complex`): the bit patterns of its real and imaginary parts, in
+  the corresponding real type's format. GNU imaginary constants (`2.0i`)
+  and folded constant expressions give them. -/
+  | complexConst (re im : Nat)
   /-- A string literal: the anonymous read-only array object `symbol`. -/
   | stringLit (symbol : String)
   | conv (kind : ConvKind) (e : Expr)
@@ -273,6 +292,12 @@ inductive ExprNode where
   of the composite. Reading it (lvalue conversion) is a bit-field read;
   assigning to it is a bit-field write. -/
   | bitField (e : Expr) (composite : CompositeId) (index : Nat)
+  /-- GNU `__real__ e` (`imag = false`) or `__imag__ e` (`imag = true`) of
+  an operand of complex, non-atomic type: the real or imaginary part, of the
+  corresponding real type with the operand's qualifiers. An lvalue (the
+  part's object: the real part at offset 0, the imaginary part after it,
+  C11 6.2.5p13) when the operand is an lvalue, else an rvalue. -/
+  | complexPart (imag : Bool) (e : Expr)
   /-- Simple assignment; the right operand is already converted to the
   unqualified type of the left. The value is the stored value. -/
   | assign (lhs rhs : Expr)

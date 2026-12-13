@@ -279,6 +279,7 @@ partial def cType : CType → EncM Unit
   | .int k => do kindObj "int"; key "k"; wEnum k
   | .enum id => do kindObj "enum"; key "id"; wNat id
   | .float k => do kindObj "float"; key "k"; wEnum k
+  | .complex k => do kindObj "complex"; key "k"; wEnum k
   | .pointer q => do kindObj "pointer"; key "pointee"; typeRef q
   | .array q len => do
     kindObj "array"; key "elem"; typeRef q; key "len"
@@ -304,12 +305,16 @@ def wArithKind : ArithKind → EncM Unit
   | .unsigned w => wWidthKind "unsigned" w
   | .float => kindOnly "float"
   | .double => kindOnly "double"
+  | .complexFloat => kindOnly "complexFloat"
+  | .complexDouble => kindOnly "complexDouble"
 
 def wCmpKind : CmpKind → EncM Unit
   | .signed w => wWidthKind "signed" w
   | .unsigned w => wWidthKind "unsigned" w
   | .float => kindOnly "float"
   | .double => kindOnly "double"
+  | .complexFloat => kindOnly "complexFloat"
+  | .complexDouble => kindOnly "complexDouble"
   | .pointer => kindOnly "pointer"
 
 def wVarRef : VarRef → EncM Unit
@@ -336,6 +341,7 @@ def wBuiltin : Builtin → EncM Unit
   | .sqrt => kindOnly "sqrt"
   | .memcpy => kindOnly "memcpy"
   | .overflow op => do kindObj "overflow"; key "op"; wEnum op; close
+  | .complex => kindOnly "complex"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
   | .arith op k ct tc fc => do
@@ -352,12 +358,13 @@ def wStrs (ss : Array String) : EncM Unit := wArr ss wStr
 /-- The number of hexadecimal digits of a floating constant of type `q`. -/
 def floatDigits (q : QualType) : Nat :=
   match q.ty with
-  | .float .float => 8
+  | .float .float | .complex .float => 8
   | _ => 16
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
   | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .conv .. => "conv" | .unary .. => "unary"
   | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
   | .ptrDiff .. => "ptrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
@@ -387,6 +394,8 @@ partial def wNode (n : ExprNode) (ty : QualType) : EncM Unit := do
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
   | .floatConst b => do key "bits"; wHex (floatDigits ty) b
+  | .complexConst re im => do key "re"; wHex (floatDigits ty) re; key "im"; wHex (floatDigits ty) im
+  | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
   | .conv k x => do key "convKind"; wEnum k; e "e" x
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
@@ -744,6 +753,7 @@ def decTypeEntry (j : Json) : DecM QualType := do
     | "int" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .int (← fld fs "k" (decEnum "integer kind")))
     | "enum" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .enum (← fld fs "id" decNat))
     | "float" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .float (← fld fs "k" (decEnum "floating kind")))
+    | "complex" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .complex (← fld fs "k" (decEnum "floating kind")))
     | "pointer" => do let fs ← fields j "a type" (ks #["pointee"]); pure (fs, .pointer (← fld fs "pointee" decTypeRef))
     | "array" => do
       let fs ← fields j "a type" (ks #["elem", "len"])
@@ -765,7 +775,8 @@ def decWidthKind (j : Json) (what : String) (allowPointer : Bool) :
   match ← kindOf j what with
   | "signed" => let fs ← fields j what #["kind", "width"]; return .inl (true, ← fld fs "width" decNat)
   | "unsigned" => let fs ← fields j what #["kind", "width"]; return .inl (false, ← fld fs "width" decNat)
-  | k@"float" | k@"double" => let _ ← fields j what #["kind"]; return .inr k
+  | k@"float" | k@"double" | k@"complexFloat" | k@"complexDouble" =>
+    let _ ← fields j what #["kind"]; return .inr k
   | "pointer" =>
     if allowPointer then let _ ← fields j what #["kind"]; return .inr "pointer"
     else within ".kind" (fail s!"unknown {what} \"pointer\"")
@@ -776,6 +787,8 @@ def decArithKind (j : Json) : DecM ArithKind := do
   | .inl (true, w) => return .signed w
   | .inl (false, w) => return .unsigned w
   | .inr "float" => return .float
+  | .inr "complexFloat" => return .complexFloat
+  | .inr "complexDouble" => return .complexDouble
   | .inr _ => return .double
 
 def decCmpKind (j : Json) : DecM CmpKind := do
@@ -784,6 +797,8 @@ def decCmpKind (j : Json) : DecM CmpKind := do
   | .inl (false, w) => return .unsigned w
   | .inr "float" => return .float
   | .inr "double" => return .double
+  | .inr "complexFloat" => return .complexFloat
+  | .inr "complexDouble" => return .complexDouble
   | .inr _ => return .pointer
 
 def decVarRef (j : Json) : DecM VarRef := do
@@ -818,6 +833,7 @@ def decBuiltin (j : Json) : DecM Builtin := do
   | "fabs" => plain .fabs
   | "sqrt" => plain .sqrt
   | "memcpy" => plain .memcpy
+  | "complex" => plain .complex
   | "overflow" =>
     let fs ← fields j "a builtin" #["kind", "op"]; return .overflow (← fld fs "op" (decEnum "overflow operation"))
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
@@ -847,6 +863,8 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
     | "floatConst" => fields j "an expression" (ks #["bits"])
+    | "complexConst" => fields j "an expression" (ks #["re", "im"])
+    | "complexPart" => fields j "an expression" (ks #["imag", "e"])
     | "stringLit" => fields j "an expression" (ks #["symbol"])
     | "conv" => fields j "an expression" (ks #["convKind", "e"])
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
@@ -894,6 +912,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode :
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
   | "floatConst" => return .floatConst (← fld fs "bits" decHex)
+  | "complexConst" => return .complexConst (← fld fs "re" decHex) (← fld fs "im" decHex)
+  | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
   | "conv" => return .conv (← conv "convKind") (← e "e")
   | "unary" =>

@@ -97,6 +97,9 @@ partial def ty (q : QualType) (extra : Quals := {}) : N String := do
   | .float .float => return qualStr qs ++ "float"
   | .float .double => return qualStr qs ++ "double"
   | .float .longDouble => return qualStr qs ++ "long double"
+  | .complex .float => return qualStr qs ++ "float _Complex"
+  | .complex .double => return qualStr qs ++ "double _Complex"
+  | .complex .longDouble => return qualStr qs ++ "long double _Complex"
   | .composite id => return qualStr qs ++ (← compRef id)
   | .nullptr => return qualStr qs ++ "nullptr_t"
   | .atomic b _ _ => return qualStr qs ++ "_Atomic(" ++ (← ty (.ofType b)) ++ ")"

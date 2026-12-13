@@ -266,6 +266,7 @@ partial def sizeOf : CType → Nat
   | .int k => (t.intLayout k).size
   | .enum id => (t.intLayout ((p.enums[id]?.map (·.compatible)).getD .uint)).size
   | .float k => (t.floatLayout k).size
+  | .complex k => (t.complexLayout k).size
   | .pointer _ | .nullptr => t.pointer.size
   | .array e (.fixed n) => n * sizeOf e.ty
   | .array _ .incomplete => 0
@@ -278,6 +279,7 @@ partial def alignOf : CType → Nat
   | .int k => (t.intLayout k).align
   | .enum id => (t.intLayout ((p.enums[id]?.map (·.compatible)).getD .uint)).align
   | .float k => (t.floatLayout k).align
+  | .complex k => (t.complexLayout k).align
   | .pointer _ | .nullptr => t.pointer.align
   | .array e _ => alignOf e.ty
   | .function _ => 1
@@ -293,6 +295,8 @@ partial def typeKey (p : Program) : CType → String
   | .int k => IntKind.macroSpelling k
   | .enum id => IntKind.macroSpelling ((p.enums[id]?.map (·.compatible)).getD .uint)
   | .float k => match k with | .float => "float" | .double => "double" | _ => "long double"
+  | .complex k => match k with
+    | .float => "float _Complex" | .double => "double _Complex" | _ => "long double _Complex"
   | .pointer q => s!"{typeKey p q.ty} *"
   | .array e _ => s!"{typeKey p e.ty} []"
   | .function _ => "function"

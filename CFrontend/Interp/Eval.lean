@@ -98,9 +98,10 @@ partial def mayCall (pure : Std.HashSet String) (e : Expr) : Bool :=
       | none => true) || args.any (mayCall pure)
   | .stmtExpr .. => true
   | .builtin b args => b == .memcpy || args.any (mayCall pure)
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => mayCall pure x
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
+    mayCall pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => mayCall pure a || mayCall pure b
@@ -128,7 +129,7 @@ partial def localAddr (pure : Std.HashSet String) (e : Expr) : Bool :=
 partial def localPath (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .var (.local _) | .compoundLit .. => true
-  | .member x _ _ | .bitField x _ _ => localPath pure x
+  | .member x _ _ | .bitField x _ _ | .complexPart _ x => localPath pure x
   | .deref p => localAddr pure p
   | _ => false
 
@@ -137,7 +138,7 @@ objects and calls only functions in `pure`. -/
 partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .var (.global _) => (e.ty.ty matches .function _)
-  | .var (.local _) | .intConst _ | .floatConst _ | .stringLit _ => true
+  | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => true
   | .deref p => localAddr pure p
   | .call fn args _ =>
     (match directCallee? fn with
@@ -145,11 +146,11 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
       | none => false) && args.all (exprPure pure)
   | .builtin b args =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt => true
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
   | .conv _ x | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprPure pure x
+  | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => exprPure pure a && exprPure pure b
@@ -201,9 +202,10 @@ mutual
 partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprsOfExpr x acc
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
+    exprsOfExpr x acc
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
   | .ptrCompoundAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
@@ -248,7 +250,7 @@ not a path), if it is an automatic object. -/
 partial def localBase? (e : Expr) : Option String :=
   match e.node with
   | .var (.local n) | .compoundLit n _ => some n
-  | .member x _ _ | .bitField x _ _ => localBase? x
+  | .member x _ _ | .bitField x _ _ | .complexPart _ x => localBase? x
   | _ => none
 
 /-- The automatic objects of a function whose address is taken (by `&` or
@@ -271,7 +273,7 @@ in an evaluation order does not matter. -/
 partial def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   let tr := trivialExpr private_
   match e.node with
-  | .intConst _ | .floatConst _ | .stringLit _ | .var _ => true
+  | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .var _ => true
   | .conv .lvalue x =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
@@ -282,7 +284,7 @@ partial def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   | .conv k x => (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
       k == .intPromotion || k == .cast || k == .usualArith || k == .assign ||
       k == .defaultArgPromotion || k == .pointerToPointer) && tr x
-  | .addrOf x | .member x _ _ | .bitField x _ _ | .deref x => tr x
+  | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x => tr x
   | .ptrAdd a b _ _ => tr a && tr b
   | _ => false
 
@@ -307,11 +309,11 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
       | none => true) || args.any (hasEffect ro)
   | .builtin b args =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt => false
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
       | _ => true) || args.any (hasEffect ro)
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ => hasEffect ro x
+  | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
   | .cond c a b => hasEffect ro c || hasEffect ro a || hasEffect ro b
@@ -353,11 +355,11 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
       | none => false) && args.all ex
   | .builtin b args =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt => true
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all ex
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => true
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => true
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ => ex x
+  | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
   | .cond c a b => ex c && ex a && ex b
@@ -631,6 +633,8 @@ def opName : ArithOp → String
 /-- Integer and floating arithmetic in the tagged kind. -/
 def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value := do
   match kind with
+  | .complexFloat | .complexDouble =>
+    unsupported "complex" loc "complex arithmetic is not yet interpreted"
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
     let x ← asFloat a loc
@@ -699,6 +703,8 @@ def cmpResult (op : CmpOp) (o : Ordering) : Bool :=
 
 def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool := do
   match kind with
+  | .complexFloat | .complexDouble =>
+    unsupported "complex" loc "complex comparison is not yet interpreted"
   | .signed _ | .unsigned _ =>
     let x ← forceInt a none loc
     let y ← forceInt b none loc
@@ -1043,6 +1049,8 @@ partial def evalRV (e : Expr) : M Value := do
   match e.node with
   | .intConst v => if e.ty.ty == .nullptr then return .ptr .null else return .int v
   | .floatConst b => return .float b
+  | .complexConst .. | .complexPart .. =>
+    unsupported "complex" loc "complex arithmetic is not yet interpreted"
   | .var _ | .stringLit _ | .deref _ | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv e
   | .conv k x =>
@@ -1262,6 +1270,7 @@ partial def builtin (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value :
   let (vs, _, _) ← evalOperands loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
+  | .complex => unsupported "complex" loc "__builtin_complex is not yet interpreted"
   | .vaStart =>
     let ap ← asPtr vs[0]! loc
     let s ← get

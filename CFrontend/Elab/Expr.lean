@@ -271,6 +271,8 @@ def cmpKindOf : ArithKind → CmpKind
   | .unsigned w => .unsigned w
   | .float => .float
   | .double => .double
+  | .complexFloat => .complexFloat
+  | .complexDouble => .complexDouble
 
 /-- The type a bit-field promotes to (C11 6.3.1.1p2): `int` when `int`
 can represent every value of the field, as restricted by its width, and

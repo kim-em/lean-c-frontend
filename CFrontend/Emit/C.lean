@@ -534,9 +534,9 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     r (r acc a) b
@@ -760,6 +760,13 @@ partial def pe (e : Expr) : M (String × Bool) := do
     match e.ty.ty with
     | .float fk => return floatStr fk b
     | _ => return (toString b, false)
+  -- `__builtin_complex` keeps the parts exactly, signed zeros, infinities
+  -- and NaNs included, which `re + im * 1.0i` would not.
+  | .complexConst re im =>
+    match e.ty.ty with
+    | .complex fk => return (s!"__builtin_complex({(floatStr fk re).1}, {(floatStr fk im).1})", false)
+    | _ => return (s!"{re}, {im}", true)
+  | .complexPart im x => wrap ((if im then "__imag__ " else "__real__ ") ++ (← pe x).1)
   | .conv k x =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay => pe x
@@ -988,6 +995,7 @@ partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
   | .popcount w => call ("__builtin_popcount" ++ sfx w) as
   | .fabs => call "__builtin_fabs" as
   | .sqrt => call "__builtin_sqrt" as
+  | .complex => call "__builtin_complex" as
   | .memcpy => call "__builtin_memcpy" as
   | .overflow .add => call "__builtin_add_overflow" as
   | .overflow .sub => call "__builtin_sub_overflow" as
@@ -1702,9 +1710,10 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     match e.ty.ty with
     | .array el _ => if el.quals.const then acc.insert s else acc
     | _ => acc
-  | .var _ | .intConst _ | .floatConst _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. => acc
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => constStringsE acc x
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
+    constStringsE acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     constStringsE (constStringsE acc a) b

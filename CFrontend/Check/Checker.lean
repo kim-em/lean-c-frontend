@@ -113,7 +113,8 @@ theorem eqEraseC_iff : (a b : CType) → (eqEraseC a b = true ↔ a.erase = b.er
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseF_iff f]
   | .atomic x s a, b => by
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseC_iff x, and_assoc]
-  | .void, b | .int _, b | .enum _, b | .float _, b | .composite _, b | .nullptr, b => by
+  | .void, b | .int _, b | .enum _, b | .float _, b | .complex _, b | .composite _, b
+  | .nullptr, b => by
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS]
 theorem eqEraseQ_iff : (a b : QualType) → (eqEraseQ a b = true ↔ a.erase = b.erase)
   | .mk t q w, .mk t' q' w' => by simp [eqEraseQ, QualType.erase, eqEraseC_iff t t']
@@ -143,7 +144,7 @@ below answer the same questions without the `Option`. -/
 /-- `isCompleteObj` without building the size. -/
 def isCompleteObjC (t : Target) (p : Program) : CType → Bool
   | .void | .function _ => false
-  | .int _ | .float _ | .pointer _ | .nullptr => true
+  | .int _ | .float _ | .complex _ | .pointer _ | .nullptr => true
   | .enum id =>
     match p.enums[id]? with
     | some e => e.complete
@@ -168,7 +169,7 @@ theorem isCompleteObj_eq_C (t : Target) (p : Program) :
   | .composite id => by
     simp only [isCompleteObj, sizeOfTy, isCompleteObjC]
     cases p.composites[id]? <;> simp; split <;> simp_all
-  | .void | .function _ | .int _ | .float _ | .pointer _ | .nullptr => by
+  | .void | .function _ | .int _ | .float _ | .complex _ | .pointer _ | .nullptr => by
     simp [isCompleteObj, sizeOfTy, isCompleteObjC]
   | .atomic .. => by simp [isCompleteObj, isCompleteObjC]
 
@@ -782,6 +783,8 @@ def checkExpr (C : Ctx) : Expr → Check
   | .mk (.floatConst bits) T cat loc => do
     common C T cat loc
     req (decide (FloatConstOK bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
+  | .mk (.complexConst ..) _ _ loc | .mk (.complexPart ..) _ _ loc =>
+    failAt loc (C.fnMsg "complex expressions are not yet checked")
   | .mk (.stringLit s) T cat loc => do
     common C T cat loc
     match C.syms[s]? with

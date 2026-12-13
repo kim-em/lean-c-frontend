@@ -69,6 +69,7 @@ def CType.beqS : CType → CType → Bool
   | .int a, .int b => decide (a = b)
   | .enum a, .enum b => decide (a = b)
   | .float a, .float b => decide (a = b)
+  | .complex a, .complex b => decide (a = b)
   | .pointer a, .pointer b => QualType.beqS a b
   | .array a n, .array b m => QualType.beqS a b && decide (n = m)
   | .function f, .function g => FunType.beqS f g
@@ -93,6 +94,7 @@ theorem CType.beqS_iff : (a b : CType) → (CType.beqS a b = true ↔ a = b)
   | .int x, b => by cases b <;> simp [CType.beqS]
   | .enum x, b => by cases b <;> simp [CType.beqS]
   | .float x, b => by cases b <;> simp [CType.beqS]
+  | .complex x, b => by cases b <;> simp [CType.beqS]
   | .pointer x, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
   | .array x n, b => by cases b <;> simp [CType.beqS, QualType.beqS_iff x]
   | .function f, b => by cases b <;> simp [CType.beqS, FunType.beqS_iff f]
@@ -240,6 +242,7 @@ def alignOfTy : CType → Option Nat
     | some e => if e.complete then some (t.intLayout e.compatible).align else none
     | none => none
   | .float k => some (t.floatLayout k).align
+  | .complex k => some (t.complexLayout k).align
   | .pointer _ | .nullptr => some t.pointer.align
   | .array (.mk e _ _) (.fixed _) => alignOfTy e
   | .array _ .incomplete => none
@@ -269,6 +272,7 @@ def sizeOfTy : CType → Option Nat
     | some e => if e.complete then some (t.intLayout e.compatible).size else none
     | none => none
   | .float k => some (t.floatLayout k).size
+  | .complex k => some (t.complexLayout k).size
   | .pointer _ | .nullptr => some t.pointer.size
   | .array (.mk e _ _) (.fixed n) => (sizeOfTy e).map (n * ·)
   | .array _ .incomplete => none
@@ -521,9 +525,9 @@ whole expression, whatever the scope. -/
 def bindersE (acc : List String × List String) : Expr → List String × List String
   | .mk n _ _ _ => bindersN acc n
 def bindersN (acc : List String × List String) : ExprNode → List String × List String
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
   | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
-  | .bitField e _ _ | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     bindersE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
@@ -1056,6 +1060,8 @@ def cmpKindOf : ArithKind → CmpKind
   | .unsigned w => .unsigned w
   | .float => .float
   | .double => .double
+  | .complexFloat => .complexFloat
+  | .complexDouble => .complexDouble
 
 /-- Relational and equality operators (6.5.8, 6.5.9): both operands are
 rvalues of the same type; either a promoted arithmetic type whose arithmetic

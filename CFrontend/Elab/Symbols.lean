@@ -50,7 +50,7 @@ partial def expr (f : Renaming) : Expr → Expr
 partial def node (f : Renaming) : ExprNode → ExprNode
   | .var (.global s) => .var (.global (f.sym s))
   | .stringLit s => .stringLit (f.sym s)
-  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) => n
+  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..) => n
   | .conv k e => .conv k (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)
@@ -66,6 +66,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .addrOf e => .addrOf (expr f e)
   | .member e c i => .member (expr f e) c i
   | .bitField e c i => .bitField (expr f e) c i
+  | .complexPart im e => .complexPart im (expr f e)
   | .assign a b => .assign (expr f a) (expr f b)
   | .compoundAssign op k a b ct ck bk => .compoundAssign op k (expr f a) (expr f b) ct ck bk
   | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (expr f a) (expr f i) sz sub

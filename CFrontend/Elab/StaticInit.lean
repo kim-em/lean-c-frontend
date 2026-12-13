@@ -66,9 +66,9 @@ assignment, increment, call, volatile access or statement expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x => hasSideEffects x
+  | .bitField x _ _ | .complexPart _ x | .vaArg x => hasSideEffects x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
   | .cond c a b => hasSideEffects c || hasSideEffects a || hasSideEffects b

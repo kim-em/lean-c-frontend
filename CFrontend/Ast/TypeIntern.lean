@@ -35,6 +35,7 @@ def shallowC (f : QualType → QualType → Bool) : CType → CType → Bool
   | .int a, .int b => decide (a = b)
   | .enum a, .enum b => decide (a = b)
   | .float a, .float b => decide (a = b)
+  | .complex a, .complex b => decide (a = b)
   | .pointer a, .pointer b => f a b
   | .array a n, .array b m => f a b && decide (n = m)
   | .function (.mk r ps v p), .function (.mk r' ps' v' p') =>
@@ -65,6 +66,7 @@ def eqC : CType → CType → Bool
   | .int a, .int b => decide (a = b)
   | .enum a, .enum b => decide (a = b)
   | .float a, .float b => decide (a = b)
+  | .complex a, .complex b => decide (a = b)
   | .pointer a, .pointer b => eqQ a b
   | .array a n, .array b m => eqQ a b && decide (n = m)
   | .function f, .function g => eqF f g
@@ -92,6 +94,7 @@ theorem eqC_refl : ∀ t : CType, eqC t t = true
   | .int _ => by simp [eqC]
   | .enum _ => by simp [eqC]
   | .float _ => by simp [eqC]
+  | .complex _ => by simp [eqC]
   | .pointer a => by simp [eqC, eqQ_refl a]
   | .array a _ => by simp [eqC, eqQ_refl a]
   | .function f => by simp [eqC, eqF_refl f]
@@ -149,6 +152,7 @@ def hashQ : Nat → QualType → UInt64
       | .int k => mixHash 13 (hash k)
       | .enum i => mixHash 17 (hash i)
       | .float k => mixHash 19 (hash k)
+      | .complex k => mixHash 47 (hash k)
       | .pointer a => mixHash 23 (hashQ d a)
       | .array a n => mixHash 29 (mixHash (hashQ d a) (hash n))
       | .function (.mk r ps v p) =>
