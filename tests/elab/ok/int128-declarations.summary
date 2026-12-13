@@ -1,0 +1,6 @@
+composite #1 struct regs: size 80, align 16
+  fpsr: unsigned int at byte 0
+  vregs: u128 [4] at byte 16
+object big: i128, external linkage, declaration, align 16
+object pbig: i128 *, external linkage, definition, align 8
+  data: addr big+0

@@ -1,0 +1,16 @@
+composite #1 struct A: size 4, align 4
+  a: int at byte 0
+composite #2 struct B: size 4, align 4
+  b: int at byte 0
+object oa: int, external linkage, declaration, align 4
+object pb: int *, external linkage, definition, align 8
+  data: addr oa+0
+function f: int (), external linkage, no definition
+function h: int (void), external linkage, external definition
+function f2: int (), external linkage, no definition, symbol h2
+function g2: int (int), external linkage, no definition, symbol f2
+function k: int (void), external linkage, external definition
+function gb: int (struct B *), external linkage, external definition
+function u: int (struct A *), external linkage, external definition
+function wf: int (int), external linkage, no definition
+function w: long (void), external linkage, external definition

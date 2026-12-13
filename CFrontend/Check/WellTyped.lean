@@ -156,6 +156,18 @@ def toUnsignedKind : IntKind → IntKind
   | .llong => .ullong
   | k => k
 
+/-- The element kinds of an array that a string literal initialises
+(6.7.9p14–15): a character type, or (either signedness of) `wchar_t`,
+`char16_t` or `char32_t`. -/
+def isStringElemKind (t : Target) (k : IntKind) : Bool :=
+  k == .char || k == .schar || k == .uchar ||
+  [t.wcharT, t.char16T, t.char32T].any fun w => toUnsignedKind w == toUnsignedKind k
+
+/-- Code units that a string initialises elements of kind `k` with: each
+fits the element's width. -/
+def unitsFit (t : Target) (k : IntKind) (units : Array Nat) : Bool :=
+  units.all (· < 2 ^ t.intWidth k)
+
 /-- The common type of two promoted integer types, C11 6.3.1.8p1, the
 integer part, rule by rule. -/
 def commonInt (t : Target) (a b : IntKind) : IntKind :=
@@ -309,6 +321,13 @@ def ptrElemSize : CType → Option Nat
     | ty => sizeOfTy t p ty
   | _ => none
 
+/-- A member that designates an object: not a zero-width bit-field, which
+only affects the layout (6.7.2.1p12). -/
+def _root_.CFrontend.Ast.Member.designates (m : Member) : Bool :=
+  match m.bitField with
+  | some bf => decide (bf.width > 0)
+  | none => true
+
 /-- The member `i` of composite `c`, with its composite. -/
 def memberOf (c : CompositeId) (i : Nat) : Option (Composite × Member) :=
   match p.composites[c]? with
@@ -449,6 +468,55 @@ end
 def labelsOf (sc : List String) (ss : List Stmt) : List (String × List String) :=
   labelsList sc [] ss
 
+mutual
+/-- The binders of an expression, onto `acc`: the locals of its blocks and
+statement expressions (first component) and its labels (second), across the
+whole expression, whatever the scope. -/
+def bindersE (acc : List String × List String) : Expr → List String × List String
+  | .mk n _ _ _ => bindersN acc n
+def bindersN (acc : List String × List String) : ExprNode → List String × List String
+  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .bitField e _ _ | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e => bindersE acc e
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+    bindersE (bindersE acc a) b
+  | .cond a b c => bindersE (bindersE (bindersE acc a) b) c
+  | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
+  | .builtin _ ⟨args⟩ => bindersEs acc args
+  | .compoundLit _ ⟨steps⟩ => bindersIs acc steps
+  | .stmtExpr ls ⟨body⟩ v => bindersO (bindersSs (ls.toList ++ acc.1, acc.2) body) v
+def bindersO (acc : List String × List String) : Option Expr → List String × List String
+  | none => acc
+  | some e => bindersE acc e
+def bindersEs (acc : List String × List String) : List Expr → List String × List String
+  | [] => acc
+  | e :: es => bindersEs (bindersE acc e) es
+def bindersIs (acc : List String × List String) : List InitStep → List String × List String
+  | [] => acc
+  | .store _ v :: ss => bindersIs (bindersE acc v) ss
+  | _ :: ss => bindersIs acc ss
+def bindersS (acc : List String × List String) : Stmt → List String × List String
+  | .expr e => bindersE acc e
+  | .init _ ⟨steps⟩ => bindersIs acc steps
+  | .block ls ⟨body⟩ => bindersSs (ls.toList ++ acc.1, acc.2) body
+  | .ite c a b => bindersS (bindersS (bindersE acc c) a) b
+  | .while c s | .switch c s => bindersS (bindersE acc c) s
+  | .doWhile s c => bindersE (bindersS acc s) c
+  | .for c st s => bindersS (bindersO (bindersO acc c) st) s
+  | .case _ _ s | .default s => bindersS acc s
+  | .label n s => bindersS (acc.1, n :: acc.2) s
+  | .ret e => bindersO acc e
+  | .goto _ | .break | .continue | .null => acc
+def bindersSs (acc : List String × List String) : List Stmt → List String × List String
+  | [] => acc
+  | s :: ss => bindersSs (bindersS acc s) ss
+end
+
+/-- The locals bound by the blocks and statement expressions of a function
+body, and its labels, wherever they are. -/
+def bodyBinders (body : Stmt) : List String × List String := bindersS ([], []) body
+
 /-- A `case` range or `default` label. -/
 inductive CaseLabel where
   | range (lo hi : Int)
@@ -587,22 +655,97 @@ def evalCmp (op : CmpOp) (a b : Int) : Bool :=
   | .lt => decide (a < b) | .gt => decide (a > b) | .le => decide (a ≤ b)
   | .ge => decide (a ≥ b) | .eq => decide (a = b) | .ne => decide (a ≠ b)
 
+/-- The exponent and fraction widths of the binary32 (`float`) and binary64
+(`double`) formats. -/
+def floatFields : FloatKind → Option (Nat × Nat)
+  | .float => some (8, 23)
+  | .double => some (11, 52)
+  | .longDouble => none
+
+/-- The value of a finite `float` or `double` bit pattern truncated toward
+zero (IEEE 754: sign, biased exponent, fraction; subnormals when the
+exponent field is 0); `none` for infinities and NaNs. -/
+def floatTrunc (fk : FloatKind) (bits : Nat) : Option Int :=
+  match floatFields fk with
+  | some (eb, fb) =>
+    let frac := bits % 2 ^ fb
+    let ex := (bits / 2 ^ fb) % 2 ^ eb
+    let neg := (bits / 2 ^ (fb + eb)) % 2 = 1
+    if ex = 2 ^ eb - 1 then none
+    else
+      let m := if ex = 0 then frac else frac + 2 ^ fb
+      -- The value is `m * 2 ^ e`.
+      let e : Int := (max ex 1 : Nat) - ((2 ^ (eb - 1) - 1 : Nat) : Int) - (fb : Int)
+      let mag : Nat := if e ≥ 0 then m * 2 ^ e.toNat else m / 2 ^ (-e).toNat
+      some (if neg then -(mag : Int) else mag)
+  | none => none
+
+/-- A `float` or `double` bit pattern converted to an integer kind: to
+`_Bool`, 0 for a zero and 1 otherwise (6.3.1.2); otherwise the value
+truncated toward zero, which must be representable (6.3.1.4p1; `none`
+where the conversion is undefined). -/
+def floatToInt (fk : FloatKind) (k : IntKind) (bits : Nat) : Option Int :=
+  match floatFields fk with
+  | some (eb, fb) =>
+    if k = .bool then some (if bits % 2 ^ (eb + fb) = 0 then 0 else 1)
+    else
+      match floatTrunc fk bits with
+      | some v => if Representable t k v then some v else none
+      | none => none
+  | none => none
+
 variable (p : Program)
+
+/-- The conversion kinds an integer constant expression may contain. -/
+def iceConvKind (k : ConvKind) : Bool :=
+  k = .intPromotion || k = .usualArith || k = .assign || k = .cast || k = .toBool ||
+    k = .defaultArgPromotion
+
+/-- The form of an integer constant expression (6.6p6), whatever its
+operands' values: the nodes `iceVal` evaluates, and nothing else. An operand
+that is not evaluated must have this form too (6.6p3 lets it divide by zero,
+not read an object). -/
+def iceForm : Expr → Bool
+  | .mk (.intConst _) T _ _ => isIntegerTy p T.ty
+  | .mk (.conv k x) T _ _ =>
+    iceConvKind k && isIntegerTy p T.ty &&
+      match x with
+      | .mk (.floatConst _) X _ _ =>
+        (k = .cast || k = .toBool) && (X.ty = .float .float || X.ty = .float .double)
+      | _ => isIntegerTy p x.ty.ty && iceForm x
+  | .mk (.unary _ _ x) _ _ _ | .mk (.logNot x) _ _ _ => iceForm x
+  | .mk (.arith _ _ a b) _ _ _ | .mk (.logAnd a b) _ _ _ | .mk (.logOr a b) _ _ _ =>
+    iceForm a && iceForm b
+  | .mk (.cmp _ k a b) _ _ _ =>
+    (match k with | .signed _ | .unsigned _ => true | _ => false) && iceForm a && iceForm b
+  | .mk (.cond c a b) _ _ _ => iceForm c && iceForm a && iceForm b
+  | _ => false
 
 /-- The value of an integer constant expression (6.6p6): integer constants
 (the elaborator has already folded `sizeof`, `_Alignof`, enumeration and
-character constants into them), conversions between integer types, and the
-integer operators. `none` for anything else, or where evaluation is
-undefined. Operands that are not evaluated (`&&`, `||`, `?:`) are not
-examined. -/
+character constants into them), conversions between integer types, a
+floating constant as the immediate operand of a cast to an integer type,
+and the integer operators. `none` for anything else, or where evaluation is
+undefined. Operands that are not evaluated (`&&`, `||`, `?:`) must have the
+form of one (`iceForm`), but are not evaluated. -/
 def iceVal : Expr → Option Int
   | .mk (.intConst v) T _ _ => if isIntegerTy p T.ty then some v else none
   | .mk (.conv k x) T _ _ =>
     if k = .intPromotion ∨ k = .usualArith ∨ k = .assign ∨ k = .cast ∨ k = .toBool ∨
         k = .defaultArgPromotion then
-      match intKindOf p T.ty, iceVal x with
-      | some kt, some v => if isIntegerTy p x.ty.ty then some (convertInt t kt v) else none
-      | _, _ => none
+      match intKindOf p T.ty with
+      | some kt =>
+        match x with
+        | .mk (.floatConst b) X _ _ =>
+          -- (A cast to `_Bool` is a `toBool` node.)
+          match k, X.ty with
+          | .cast, .float fk | .toBool, .float fk => floatToInt t fk kt b
+          | _, _ => none
+        | _ =>
+          match iceVal x with
+          | some v => if isIntegerTy p x.ty.ty then some (convertInt t kt v) else none
+          | none => none
+      | none => none
     else none
   | .mk (.unary op k x) _ _ _ => (iceVal x).bind (evalUnary k op)
   | .mk (.arith op k a b) _ _ _ =>
@@ -617,18 +760,18 @@ def iceVal : Expr → Option Int
   | .mk (.logNot x) _ _ _ => (iceVal x).map fun v => if v = 0 then 1 else 0
   | .mk (.logAnd a b) _ _ _ =>
     match iceVal a with
-    | some 0 => some 0
+    | some 0 => if iceForm p b then some 0 else none
     | some _ => (iceVal b).map fun v => if v = 0 then 0 else 1
     | none => none
   | .mk (.logOr a b) _ _ _ =>
     match iceVal a with
     | some 0 => (iceVal b).map fun v => if v = 0 then 0 else 1
-    | some _ => some 1
+    | some _ => if iceForm p b then some 1 else none
     | none => none
   | .mk (.cond c a b) _ _ _ =>
     match iceVal c with
-    | some 0 => iceVal b
-    | some _ => iceVal a
+    | some 0 => if iceForm p a then iceVal b else none
+    | some _ => if iceForm p b then iceVal a else none
     | none => none
   | _ => none
 
@@ -714,13 +857,20 @@ def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
   | _ => False
 
 /-- The width and signedness of the bit-field an rvalue reads, when it is the
-lvalue conversion of a bit-field member. -/
+lvalue conversion of a bit-field member, or a bit-field member of an rvalue
+(`f().x`). -/
 def bitFieldRead? (x : Expr) : Option BitFieldLayout :=
   match x.node with
   | .conv .lvalue (.mk (.bitField _ c i) _ _ _) =>
     match memberOf Γ.prog c i with
     | some (_, m) => m.bitField
     | none => none
+  | .bitField _ c i =>
+    if x.cat = .rvalue then
+      match memberOf Γ.prog c i with
+      | some (_, m) => m.bitField
+      | none => none
+    else none
   | _ => none
 
 /-- The bit-field a bit-field lvalue designates. -/
@@ -743,6 +893,29 @@ def bitFieldPromotion? (bf : BitFieldLayout) : Option IntKind :=
   else if bf.width = w then some .uint
   else none
 
+/-- An rvalue the integer promotions leave unchanged, as an operand that
+they apply to must be (6.3.1.1p2): not a bit-field read whose promotion by
+width (`bitFieldPromotion?`) is another type. -/
+def NoPendingPromotion (x : Expr) : Prop :=
+  match bitFieldRead? Γ x with
+  | some bf =>
+    match bitFieldPromotion? Γ bf with
+    | some k => x.ty.ty = .int k
+    | none => True
+  | none => True
+
+instance : Decidable (NoPendingPromotion Γ x) := by
+  unfold NoPendingPromotion; repeat' (first | infer_instance | split)
+
+/-- The type part of the integer promotion of an rvalue (6.3.1.1p2): for a
+bit-field read with a promotion by width, that one (as GCC applies it to
+bit-fields of every integer type: `bitFieldPromotion?`); otherwise the
+promotion of its type. -/
+def IntPromotionOK (x : Expr) (T : CType) : Prop :=
+  match (bitFieldRead? Γ x).bind (bitFieldPromotion? Γ) with
+  | some k => T = .int k
+  | none => ConvPairOK Γ .intPromotion x.ty.ty T
+
 /-- A conversion node `conv k x : T`, by kind (the source type is `x`'s, the
 target type `T`, which is unqualified):
 * `lvalue` (6.3.2.1p2): `x` is an lvalue of a complete non-array object type
@@ -751,16 +924,15 @@ target type `T`, which is unqualified):
   element type;
 * `functionDecay` (6.3.2.1p4): `x` is a function designator, `T` is pointer
   to its function type;
-* `intPromotion` (6.3.1.1p2): see `ConvPairOK`; or, for a bit-field read,
-  the bit-field's promotion by width (`bitFieldPromotion?`);
+* `intPromotion` (6.3.1.1p2): `IntPromotionOK` (for a bit-field read with
+  a promotion by width, exactly that one);
 * `usualArith`, `assign`, `cast`, `toBool`: see `ConvPairOK`;
 * `nullToPointer` (6.3.2.3p3): `x` is a null pointer constant and `T` a
   pointer type or `nullptr_t`;
 * `pointerToInt` (6.3.2.3p6), `intToPointer` (6.3.2.3p5),
   `pointerToPointer` (6.3.2.3p1, p2, p7): between the named type classes;
 * `defaultArgPromotion` (6.5.2.2p6): `float` to `double`, or an integer
-  type to its integer promotion (for a bit-field read, either as for
-  `intPromotion`);
+  type to its integer promotion, as for `intPromotion`;
 * `toVoid` (6.3.2.2): to `void`.
 Every kind but the first three takes an rvalue. -/
 def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
@@ -778,12 +950,7 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
     match x.ty.ty with
     | .function f => T.ty.erase = (CType.pointer (.mk (.function f) {} none)).erase
     | _ => False
-  | .intPromotion =>
-    x.cat = .rvalue ∧
-    (ConvPairOK Γ .intPromotion x.ty.ty T.ty ∨
-      match bitFieldRead? Γ x with
-      | some bf => (bitFieldPromotion? Γ bf).map CType.int = some T.ty
-      | none => False)
+  | .intPromotion => x.cat = .rvalue ∧ IntPromotionOK Γ x T.ty
   | .usualArith | .assign | .cast | .toBool => x.cat = .rvalue ∧ ConvPairOK Γ k x.ty.ty T.ty
   | .nullToPointer =>
     isNullPtrConst Γ.target Γ.prog x ∧ (isPointerTy T.ty ∨ T.ty = .nullptr)
@@ -792,18 +959,14 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   | .pointerToPointer => x.cat = .rvalue ∧ isPointerTy x.ty.ty ∧ isPointerTy T.ty
   | .defaultArgPromotion =>
     x.cat = .rvalue ∧
-    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨
-      ConvPairOK Γ .intPromotion x.ty.ty T.ty ∨
-      match bitFieldRead? Γ x with
-      | some bf => (bitFieldPromotion? Γ bf).map CType.int = some T.ty
-      | none => False)
+    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨ IntPromotionOK Γ x T.ty)
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
 
 /-- Unary `-` and `~` (6.5.3.3): on a promoted arithmetic rvalue (an integer
 one for `~`), giving an unqualified rvalue of the same type, computed in that
 type's arithmetic. -/
 def UnaryOK (op : UnaryArith) (k : ArithKind) (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ x.cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = x.ty.ty.erase ∧
+  cat = .rvalue ∧ x.cat = .rvalue ∧ NoPendingPromotion Γ x ∧ T.quals = {} ∧ T.ty.erase = x.ty.ty.erase ∧
     isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
     (op = .bitNot → isIntegerTy Γ.prog T.ty)
 
@@ -827,7 +990,7 @@ For all but the shifts both operands have type `T` (after the usual
 arithmetic conversions, 6.3.1.8); for shifts the left operand has type `T`
 and the right one its own promoted integer type (6.5.7p3). -/
 def ArithOK (op : ArithOp) (k : ArithKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
+  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧
     isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
     l.ty.ty.erase = T.ty.erase ∧
     (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty
@@ -848,12 +1011,13 @@ def cmpKindOf : ArithKind → CmpKind
 rvalues of the same type; either a promoted arithmetic type whose arithmetic
 the tag names (after the usual arithmetic conversions), or, with tag
 `pointer`, a pointer type (not to a function, for the relational operators,
-6.5.8p2). The result is an `int` rvalue. -/
+6.5.8p2), or for `==` and `!=` C23 `nullptr_t` (6.5.9p2). The result is an
+`int` rvalue. -/
 def CmpOK (op : CmpOp) (k : CmpKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int .int ∧
-    l.ty.ty.erase = r.ty.ty.erase ∧
+    NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧ l.ty.ty.erase = r.ty.ty.erase ∧
     (if k = .pointer then
-      isPointerTy l.ty.ty ∧
+      (isPointerTy l.ty.ty ∨ l.ty.ty = .nullptr) ∧
         (op.isRelational → match l.ty.ty with
           | .pointer q => isFunctionTy q.ty = false
           | _ => False)
@@ -864,15 +1028,17 @@ def CmpOK (op : CmpOp) (k : CmpKind) (l r : Expr) (T : QualType) (cat : ValueCat
 promoted integer rvalue; the result has the pointer's (unqualified) type and
 the element size is the pointee's size. -/
 def PtrAddOK (ptr idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ ptr.cat = .rvalue ∧ idx.cat = .rvalue ∧ T.quals = {} ∧
+  cat = .rvalue ∧ ptr.cat = .rvalue ∧ idx.cat = .rvalue ∧ NoPendingPromotion Γ idx ∧ T.quals = {} ∧
     T.ty.erase = ptr.ty.ty.erase ∧ isIntegerTy Γ.prog idx.ty.ty ∧
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog ptr.ty.ty = some sz
 
 /-- Pointer minus pointer (6.5.6p3, p9): rvalues pointing to compatible types
-(qualifiers aside) of nonzero size `sz`; the result has type `ptrdiff_t`. -/
+(qualifiers aside), both complete, of nonzero size `sz`; the result has type
+`ptrdiff_t`. -/
 def PtrDiffOK (l r : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int Γ.target.ptrdiffT ∧
-    ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧ sz > 0 ∧
+    ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
+    ptrElemSize Γ.target Γ.prog r.ty.ty = some sz ∧ sz > 0 ∧
     PointeesCompatible Γ.target Γ.prog l.ty.ty r.ty.ty
 
 /-- `&&` and `||` (6.5.13, 6.5.14): scalar rvalues, an `int` result. -/
@@ -915,12 +1081,13 @@ def AddrOfOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 structure or union type the node names, which is complete; the member index
 is in range; the member is a bit-field exactly when the node is a
 `bitField` node (`bit`); the result has the member's type qualified with
-`x`'s qualifiers, and `x`'s value category. -/
+`x`'s qualifiers, and `x`'s value category. A zero-width bit-field is no
+member to access (`Member.designates`). -/
 def MemberOK (bit : Bool) (x : Expr) (c : CompositeId) (i : Nat) (T : QualType) (cat : ValueCat) :
     Prop :=
   cat = x.cat ∧ x.ty.ty = .composite c ∧
   match memberOf Γ.prog c i with
-  | some (C, m) => C.complete = true ∧ m.bitField.isSome = bit ∧
+  | some (C, m) => C.complete = true ∧ m.bitField.isSome = bit ∧ m.designates = true ∧
       T.erase = (qualifyT m.type x.ty.quals).erase
   | none => False
 
@@ -943,18 +1110,28 @@ is not the lvalue's own: for a bit-field, its promotion by width
 def bitFieldOperandTy? (l : Expr) : Option CType :=
   ((bitFieldOf? Γ l).bind (bitFieldPromotion? Γ)).map CType.int
 
+/-- The type the value of an integer lvalue has after the integer
+promotions (6.3.1.1p2): its promotion by width for a bit-field that has one
+(`bitFieldOperandTy?`), otherwise its type's promotion. -/
+def promotedLvalueTy? (l : Expr) : Option CType :=
+  match bitFieldOperandTy? Γ l with
+  | some bt => some bt
+  | none => (intKindOf Γ.prog l.ty.ty).map fun k => .int (promoteKind Γ.target k)
+
 /-- Compound assignment on arithmetic operands (6.5.16.2): the left operand's
 value is converted to the computation type `ct` with `toC`, combined with the
 right operand in `ct`'s arithmetic (the right operand has type `ct`, or its
 own promoted type for shifts), and converted back with `fromC`. For a
 bit-field, `toC` may instead be a conversion from its promoted type
-(`bitFieldOperandTy?`), the type its value takes part with. -/
+(`bitFieldOperandTy?`), the type its value takes part with. A shift is
+computed in the promoted type of the left operand (6.5.7p3). -/
 def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (toC fromC : ConvKind) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isArithTy Γ.prog l.ty.ty ∧ r.cat = .rvalue ∧
     isArithTy Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
     arithKindOf Γ.target Γ.prog ct.ty = some k ∧
-    (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty
+    (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty ∧
+       NoPendingPromotion Γ r ∧ promotedLvalueTy? Γ l = some ct.ty
      else r.ty.ty.erase = ct.ty.erase) ∧
     (op.needsInteger → isIntegerTy Γ.prog l.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty) ∧
     (ConvPairOK Γ toC l.ty.ty ct.ty ∨
@@ -990,23 +1167,26 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
 complete non-array object type, and is the (unqualified) result type; every
-argument is an rvalue; for a prototyped callee, there are as many arguments
+argument is an rvalue of a complete non-array object type (6.5.2.2p4: it
+passes a value, so not `void`); for a prototyped callee, there are as many arguments
 as parameters (at least as many when variadic) and each corresponding
 argument has the parameter's type (6.5.2.2p2, p7); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
-promotions leave unchanged (6.5.2.2p6, p7). -/
+promotions leave unchanged, and is not a bit-field read they would change
+(6.5.2.2p6, p7). -/
 def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ fn.cat = .rvalue ∧
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
     (ft.ret.ty = .void ∨ (isCompleteObj Γ.target Γ.prog ft.ret.ty ∧ isArrayTy ft.ret.ty = false)) ∧
     T.quals = {} ∧ T.ty.erase = ft.ret.ty.erase ∧
-    (∀ a ∈ args.toList, a.cat = .rvalue) ∧
+    (∀ a ∈ args.toList, a.cat = .rvalue ∧ isCompleteObj Γ.target Γ.prog a.ty.ty ∧
+      isArrayTy a.ty.ty = false) ∧
     (ft.prototyped →
       args.size = ft.params.length ∨ (ft.variadic ∧ args.size > ft.params.length)) ∧
     (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),
       ap.1.ty.ty.erase = ap.2.ty.erase) ∧
     (∀ a ∈ args.toList.drop (if ft.prototyped then ft.params.length else 0),
-      isDefaultPromoted Γ.target Γ.prog a.ty.ty)
+      isDefaultPromoted Γ.target Γ.prog a.ty.ty ∧ NoPendingPromotion Γ a)
 
 /-- An rvalue of type pointer to the `va_list` structure, entry 0 of the
 composite table (docs/AST.md): the decayed `__builtin_va_list`, or a
@@ -1085,7 +1265,7 @@ def LabelsFreshOK (locals : Array String) (body : Array Stmt) : Prop :=
 
 /-- The type of the subobject at the end of a path (6.7.9p17–20): array
 elements by index, below a fixed length; members of complete structures and
-unions by index. -/
+unions by index, other than zero-width bit-fields. -/
 def pathType (p : Program) : CType → List SubobjectStep → Option CType
   | ty, [] => some ty
   | ty, .element i :: rest =>
@@ -1097,7 +1277,7 @@ def pathType (p : Program) : CType → List SubobjectStep → Option CType
     | .composite c' =>
       if c' = c then
         match memberOf p c i with
-        | some (C, m) => if C.complete then pathType p m.type.ty rest else none
+        | some (C, m) => if C.complete && m.designates then pathType p m.type.ty rest else none
         | none => none
       else none
     | _ => none
@@ -1112,11 +1292,16 @@ def StoreOK (O : CType) (path : Array SubobjectStep) (v : Expr) : Prop :=
   | none => False
 
 /-- `string path units count` (6.7.9p14): the path resolves to an array of
-fixed length `n` of an integer (character) type, and `count` is at most `n`
-and at most the number of code units. -/
+fixed length `n` of a string element kind (`isStringElemKind`), whose width
+every code unit fits, and `count` is at most `n` and at most the number of
+code units. -/
 def StringStepOK (O : CType) (path : Array SubobjectStep) (units : Array Nat) (count : Nat) : Prop :=
   match pathType Γ.prog O path.toList with
-  | some (.array e (.fixed n)) => isIntegerTy Γ.prog e.ty ∧ count ≤ n ∧ count ≤ units.size
+  | some (.array e (.fixed n)) =>
+    match intKindOf Γ.prog e.ty with
+    | some k => isStringElemKind Γ.target k = true ∧ unitsFit Γ.target k units = true ∧
+        count ≤ n ∧ count ≤ units.size
+    | none => False
   | _ => False
 
 /-- The condition of `if`, `while`, `do`, `for` (6.8.4.1p1, 6.8.5p2): a
@@ -1404,6 +1589,18 @@ def namedInit : Expr → Option StaticInit
     | _ => none
   | _ => none
 
+/-- Whether an arithmetic constant expression (6.6p8) is nonzero, for the
+condition of a conditional in a pointer constant: an integer constant
+expression (`iceVal`), or a floating constant (nonzero unless it is a zero
+of either sign), possibly negated. -/
+def arithTruth : Expr → Option Bool
+  | .mk (.floatConst b) C _ _ =>
+    match C.ty with
+    | .float fk => (floatFields fk).map fun (eb, fb) => b % 2 ^ (eb + fb) ≠ 0
+    | _ => none
+  | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _ => arithTruth x
+  | c => (iceVal t p c).map (· ≠ 0)
+
 /-- The bound on the steps of `lvalAddr` and `ptrVal`: an expression whose
 value takes more steps is not accepted. -/
 def addrFuel : Nat := 2 ^ 20
@@ -1428,15 +1625,20 @@ def lvalAddr : Nat → Expr → Option (String × Int)
 decayed array or function, a pointer conversion, a null pointer constant
 converted to a pointer, an integer constant expression (`iceVal`)
 converted to a pointer, a named constant (`namedInit`), the selected arm of
-a conditional whose condition is constant, or such a pointer plus or minus
-an integer constant expression scaled by the element size. -/
+a conditional whose condition is constant (a pointer constant, or an
+arithmetic constant, `arithTruth`), or such a pointer plus or minus
+an integer constant expression scaled by the element size. An integer
+value is a pointer's bits: converting an integer to a pointer, or moving an
+integer-valued pointer, keeps the value modulo 2^(pointer width)
+(6.3.2.3p5, as GCC converts), so a value that is zero there is null. -/
 def ptrVal : Nat → Expr → Option PtrVal
   | 0, _ => none
   | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
   | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr n x).map fun (s, o) => .addr s o
   | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal n x
   | _ + 1, .mk (.conv .nullToPointer x) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
-  | _ + 1, .mk (.conv .intToPointer x) _ _ _ => (iceVal t p x).map .int
+  | _ + 1, .mk (.conv .intToPointer x) _ _ _ =>
+    (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
   | n + 1, .mk (.conv .lvalue x) _ _ _ =>
     match namedInit p x with
     | some (.scalar v) => ptrVal n v
@@ -1446,7 +1648,7 @@ def ptrVal : Nat → Expr → Option PtrVal
     let nz : Option Bool :=
       if (match c.ty.ty with | .pointer _ | .nullptr => true | _ => false) then
         (ptrVal n c).map fun | .int v => v ≠ 0 | .addr .. => true
-      else (iceVal t p c).map (· ≠ 0)
+      else arithTruth t p c
     match nz with
     | some true => ptrVal n a
     | some false => ptrVal n b
@@ -1454,7 +1656,8 @@ def ptrVal : Nat → Expr → Option PtrVal
   | n + 1, .mk (.ptrAdd q k sz sub) _ _ _ =>
     match ptrVal n q, iceVal t p k with
     | some (.addr s o), some k => some (.addr s (if sub then o - k * sz else o + k * sz))
-    | some (.int v), some k => some (.int (if sub then v - k * sz else v + k * sz))
+    | some (.int v), some k =>
+      some (.int (toBits (8 * t.pointer.size) (if sub then v - k * sz else v + k * sz)))
     | _, _ => none
   | _ + 1, .mk (.intConst v) T _ _ => if T.ty = .nullptr then some (.int v) else none
   | _ + 1, _ => none
@@ -1463,7 +1666,8 @@ end
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`
 constants; pointer constants (`ptrVal`): an integer value as its bytes (a
-null pointer as zero bytes), an address as a relocation (8 bytes); and, in
+null pointer as zero bytes), an address as a relocation (8 bytes); for
+`nullptr_t`, a pointer constant whose value is 0 (C23 6.3.2.4); and, in
 an integer object of pointer size, a pointer constant converted to an
 integer. `e` must have type `T`. -/
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
@@ -1484,8 +1688,8 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | _ => none
   | .pointer _ => ptr e
   | .nullptr =>
-    match e.node with
-    | .intConst 0 | .conv .nullToPointer _ => some []
+    match ptrVal t p addrFuel e with
+    | some (.int 0) => some []
     | _ => none
   | ty =>
     match intKindOf p ty, e.node with
@@ -1519,7 +1723,8 @@ mutual
 the type (an array initialiser has one entry per element of a fixed-length
 array; a structure initialiser one per member of a complete structure; a
 union initialiser names a member of a complete union; a string initialises
-an array of a character type with at most as many units as elements). -/
+an array of a string element kind with at most as many units as elements,
+each fitting the element). -/
 def typedWrites : CType → Nat → StaticInit → Option (List Write)
   | _, _, .zero => some []
   | T, pos, .scalar e => scalarWrites t p T pos e
@@ -1527,7 +1732,10 @@ def typedWrites : CType → Nat → StaticInit → Option (List Write)
     match T with
     | .array el (.fixed n) =>
       match intKindOf p el.ty with
-      | some k => if units.size ≤ n then some (unitsAt (t.intLayout k).size pos [] units.toList) else none
+      | some k =>
+        if isStringElemKind t k && unitsFit t k units && units.size ≤ n then
+          some (unitsAt (t.intLayout k).size pos [] units.toList)
+        else none
       | none => none
     | _ => none
   | T, pos, .array ⟨elems⟩ =>
@@ -1653,6 +1861,21 @@ def MemberWF (t : Target) (p : Program) (C : Composite) (m : Member) : Prop :=
 instance : Decidable (MemberWF t p C m) := by
   unfold MemberWF; split <;> (try split) <;> (try split) <;> infer_instance
 
+/-- The composite a member of type `ty` contains by value: a composite
+type, or an array (of arrays) of one. -/
+def valueComposite? : CType → Option CompositeId
+  | .composite d => some d
+  | .array (.mk e _ _) _ => valueComposite? e
+  | _ => none
+
+/-- The composites contain one another by value acyclically (6.7.2.1p3: a
+member has a complete type, so no composite contains itself, directly or
+through arrays and other composites; it may through pointers): a rank on
+composite indices that every by-value member composite is below. -/
+def CompositesAcyclic (p : Program) : Prop :=
+  ∃ rank : Nat → Nat, ∀ c C, p.composites[c]? = some C → ∀ m ∈ C.members.toList,
+    ∀ d, valueComposite? m.type.ty = some d → rank d < rank c
+
 /-- An entry of the composite table: its member types resolve, and when
 complete every member agrees with it. -/
 def CompositeWF (t : Target) (p : Program) (C : Composite) : Prop :=
@@ -1687,13 +1910,16 @@ def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBo
     ret := f.type.ret, variadic := f.type.variadic, labels := labelsOf sc [b.body] }
 
 /-- The parameters of a definition agree with its type (6.9.1): for a
-prototyped type, one per parameter type, each passed with that type; the
+prototyped type, one per parameter type, each of a type compatible with it
+(6.7.6.3p15: the definition's parameter types and the composite
+prototype's need not be identical, as with an enumerated type and its
+compatible integer type); the
 incoming type of a K&R parameter is the default promotion of its declared
 type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). -/
 def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop :=
   (f.type.prototyped = true →
     b.params.size = f.type.params.length ∧
-    ∀ pq ∈ b.params.toList.zip f.type.params, pq.1.incoming.ty.erase = pq.2.ty.erase) ∧
+    ∀ pq ∈ b.params.toList.zip f.type.params, Compatible t p pq.1.incoming.ty pq.2.ty) ∧
   ∀ pa ∈ b.params.toList,
     tyOK p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
@@ -1705,14 +1931,19 @@ def isBlockStmt : Stmt → Bool
 
 /-- A function body: unique names for its automatic objects (PLAN.md,
 *Names*), each of a complete object type (6.7p7, 6.9.1p7); parameters that
-agree with the type; label names unique in the function (6.8.1p3); and a
-well-typed body, which is a block. -/
+agree with the type; label names unique in the function (6.8.1p3), and
+each local bound by one block or statement expression; and a well-typed
+body, which is a block. -/
 structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop where
   namesUnique : ((Env.ofFunction t p f b).vars.map (·.name)).Nodup
   varTypes : ∀ v ∈ (Env.ofFunction t p f b).vars,
     tyOK p v.type.ty = true ∧ isCompleteObj t p v.type.ty = true
   params : ParamsOK t p f b
   labelsUnique : ((Env.ofFunction t p f b).labels.map Prod.fst).Nodup
+  /-- Each local is bound by one block or statement expression of the body,
+  and each label defined once, across sibling scopes and statement
+  expressions too (PLAN.md, *Names*; 6.8.1p3). -/
+  bindersUnique : (bodyBinders b.body).1.Nodup ∧ (bodyBinders b.body).2.Nodup
   isBlock : isBlockStmt b.body = true
   body : StmtWT (Env.ofFunction t p f b) b.body
 
@@ -1735,9 +1966,13 @@ structure WellTyped (t : Target) (p : Program) : Prop where
   /-- Symbols are unique, so `VarRef.global` resolves to one entity. -/
   symbolsUnique : (allSymbols p).Nodup
   composites : ∀ C ∈ p.composites.toList, CompositeWF t p C
+  acyclic : CompositesAcyclic p
   enums : ∀ e ∈ p.enums.toList, EnumWF t e
   strings : ∀ s ∈ p.strings.toList, StringWF t s
   globals : ∀ g ∈ p.globals.toList, GlobalWT t p g
   functions : ∀ f ∈ p.functions.toList, FunctionWT t p f
+  /-- The types of the file-scope typedef names (which tools, and the layout
+  output, name types by) refer to existing composites and enums. -/
+  typedefs : ∀ td ∈ p.typedefs.toList, tyOK p td.2.ty = true
 
 end CFrontend.Check

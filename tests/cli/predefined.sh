@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Cross-check the predefined macros against the host GCC.
 #
+# CFRONTEND_TARGET selects the target (--target=, default x86_64-linux), and CC the
+# compiler for it: for example
+#   CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/cli/predefined.sh
+#
 # Every macro this frontend predefines that the host compiler also defines
 # (matched by identifier) must have the same definition, except for the
 # deliberate differences listed below. A function-like macro must have the
@@ -15,6 +19,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 CC="${CC:-cc}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 : > "$WORK/empty.c"
@@ -48,11 +53,13 @@ __LDBL_IS_IEC_60559__ "
 
 # Macros that must be present in the frontend's output in every dialect:
 # key target and feature macros, and (by dialect) the macros that the
-# standard headers need, from tests/headers/required-macros.txt, a list
+# standard headers need, from tests/headers/required-macros.txt (for
+# x86-64; required-macros.TARGET.txt for another target), a list
 # derived from the headers alone (scripts/required-macros.sh), not from the
 # frontend's own list.
 REQUIRED_LIST="$ROOT/tests/headers/required-macros.txt"
-REQUIRED="__x86_64__ __linux__ __LP64__ __CHAR_BIT__ __SIZEOF_INT__ __SIZEOF_LONG__ \
+[ "$TARGET" = x86_64-linux ] || REQUIRED_LIST="$ROOT/tests/headers/required-macros.$TARGET.txt"
+REQUIRED="__${TARGET%%-*}__ __linux__ __LP64__ __CHAR_BIT__ __SIZEOF_INT__ __SIZEOF_LONG__ \
 __SIZEOF_POINTER__ __INT_MAX__ __LONG_MAX__ __SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__ \
 __STDC_NO_COMPLEX__ __STDC_NO_VLA__ __STDC_NO_ATOMICS__ __STDC_NO_THREADS__ __STDC_VERSION__ \
 __GNUC__ __ORDER_LITTLE_ENDIAN__ __BYTE_ORDER__ __FLT_MANT_DIG__ __DBL_MANT_DIG__ __STDC__ \
@@ -120,7 +127,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   case $std in
     *23) "$CC" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
   esac
-  if ! cmd=$("$BIN" -std=$std --cc="$CC" --print-cpp-command "$WORK/empty.c") || [ -z "$cmd" ]; then
+  if ! cmd=$("$BIN" -std=$std --target="$TARGET" --cc="$CC" --print-cpp-command "$WORK/empty.c") || [ -z "$cmd" ]; then
     echo "FAIL [$std] the frontend printed no preprocessor command"; fail=1; continue
   fi
   # The host's warning about the redefined __STDC_VERSION__ (C23 on older
@@ -175,7 +182,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     fi
   fi
   omitted=$(cut -f1 "$WORK/host.tsv" | sort > "$WORK/h"; cut -f1 "$WORK/ours.tsv" | sort > "$WORK/o"; comm -23 "$WORK/h" "$WORK/o" | wc -l)
-  [ $stdfail = 0 ] && echo "ok [$std] $(wc -l < "$WORK/ours.tsv") macros checked; $omitted host macros deliberately not defined"
+  [ $stdfail = 0 ] && echo "ok [$TARGET $std] $(wc -l < "$WORK/ours.tsv") macros checked; $omitted host macros deliberately not defined"
 done
 if [ $selfchecked = 0 ]; then
   echo "FAIL: the mutation self-check did not run (no __UINTMAX_C(c) on both sides)"; fail=1

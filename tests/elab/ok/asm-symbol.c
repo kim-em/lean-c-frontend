@@ -1,10 +1,12 @@
 /* Declarations that share a symbol through assembler labels (GNU): a
-   label naming an earlier entity's symbol declares that entity again, in
-   either order; a label on a later declaration renames an earlier one; a
-   function whose type is incompatible with the entity it names (glibc's
-   stat and stat64 with _FILE_OFFSET_BITS=64) designates the entity's code
-   through its own type. References made before a redeclaration completes
-   a type keep the type visible where they occur (C11 6.2.7p4). */
+   declaration of another name whose label is an earlier entity's symbol, in
+   either order, or a label on a later declaration that renames an earlier
+   one, makes the names share the symbol, each with its own type (as in
+   GCC); the program has one entity for the symbol. A name whose type is
+   incompatible with that entity's (glibc's stat and stat64 with
+   _FILE_OFFSET_BITS=64) designates its code through its own type.
+   References made before a redeclaration completes a type keep the type
+   visible where they occur (C11 6.2.7p4). */
 typedef void (*handler)(int);
 extern handler sysv_signal_(int, handler);
 extern handler signal_(int, handler) __asm__("sysv_signal_");

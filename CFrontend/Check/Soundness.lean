@@ -180,15 +180,6 @@ theorem not_constWithin {p : Program} {T : Array Bool} (hT : ConstStable p T) {q
     (h : constTyB T q = false) : ¬ ConstWithin p q := fun hc => by
   rw [constTyB_of hT hc] at h; simp at h
 
-theorem constFix_fixed {p : Program} :
-    ∀ {k : Nat} {T T' : Array Bool}, constFix p k T = some T' → constStep p T' = T'
-  | 0, _, _, h => by simp [constFix] at h
-  | k + 1, T, T', h => by
-    simp only [constFix] at h
-    split at h
-    next he => cases h; exact beq_iff_eq.1 he
-    next => exact constFix_fixed h
-
 theorem stable_of_fixed {p : Program} {T : Array Bool} (h : constStep p T = T) :
     ConstStable p T := by
   intro c C hC hany
@@ -199,9 +190,9 @@ theorem stable_of_fixed {p : Program} {T : Array Bool} (h : constStep p T = T) :
 
 theorem constTable_stable (p : Program) : ConstStable p (constTable p) := by
   simp only [constTable]
-  cases hf : constFix p (p.composites.size + 1) (Array.replicate p.composites.size false) with
-  | some T => exact stable_of_fixed (constFix_fixed hf)
-  | none =>
+  split
+  next he => exact stable_of_fixed (beq_iff_eq.1 he)
+  next =>
     intro c C hC _
     have hc : c < p.composites.size := by
       rcases Nat.lt_or_ge c p.composites.size with h | h
@@ -362,6 +353,16 @@ theorem ptrPairCompat_sound (t : Target) (p : Program) (x y : CType)
   cases x <;> cases y <;> simp [ptrPairCompat] at h
   exact compatB_sound _ _ _ _ h
 
+theorem paramsOKB_sound (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody)
+    (h : paramsOKB t p f b = true) : ParamsOK t p f b := by
+  simp only [paramsOKB, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq,
+    beq_iff_eq, List.all_eq_true] at h
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨fun hp => ?_, h2⟩
+  rcases h1 with h1 | ⟨hs, ha⟩
+  · simp [h1] at hp
+  · exact ⟨hs, fun pq hm => compatB_sound _ _ _ _ (ha pq hm)⟩
+
 /-! ## Expressions and statements -/
 
 mutual
@@ -424,8 +425,8 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     exact .ptrAdd h.1 h.2.1 (checkExpr_sound C hC ptr h.2.2.1) (checkExpr_sound C hC idx h.2.2.2)
   | C, hC, .mk (.ptrDiff l r sz) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨hc, ⟨⟨h1, h2, h3, h4, h5, h6⟩, hm⟩, hl, hr⟩ := h
-    exact .ptrDiff hc ⟨h1, h2, h3, h4, h5, h6, ptrPairCompat_sound _ _ _ _ hm⟩
+    obtain ⟨hc, ⟨⟨h1, h2, h3, h4, h5, h5', h6⟩, hm⟩, hl, hr⟩ := h
+    exact .ptrDiff hc ⟨h1, h2, h3, h4, h5, h5', h6, ptrPairCompat_sound _ _ _ _ hm⟩
       (checkExpr_sound C hC l hl) (checkExpr_sound C hC r hr)
   | C, hC, .mk (.logAnd l r) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
@@ -1250,7 +1251,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     · exact h2
   · rw [hb] at h3
     simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true, Bool.and_eq_true] at h3
-    obtain ⟨hn, hv, hp, hbl, h3⟩ := h3
+    obtain ⟨hn, hv, hp, hbl, hb1, hb2, h3⟩ := h3
     split at h3
     next sc ls hsc hls =>
       obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
@@ -1263,7 +1264,11 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             labels := ls, fnName := f.name } :=
         ⟨hC.syms, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
           fun x => by simpa using hls' x, hln, hC.consts⟩
-      exact ⟨hn', hv, hp, hln, hbl, checkStmt_sound _ hV _ _ h3⟩
+      obtain ⟨_, hb1'⟩ := Option.isSome_iff_exists.1 hb1
+      obtain ⟨_, hb2'⟩ := Option.isSome_iff_exists.1 hb2
+      exact ⟨hn', hv, paramsOKB_sound _ _ _ _ hp, hln,
+        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl,
+        checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3
 
@@ -1308,12 +1313,26 @@ theorem stringWFB_sound {t : Target} {s : StringData} (h : stringWFB t s = true)
   have := Array.all_eq_true_iff_forall_mem.1 h u (by simpa using hm)
   simpa using this
 
+theorem acyclicB_sound {p : Program} {rank : Nat → Nat} (h : acyclicB p rank = true) :
+    CompositesAcyclic p := by
+  refine ⟨rank, fun c C hC m hm d hd => ?_⟩
+  have hc : c < p.composites.size := by
+    rcases Nat.lt_or_ge c p.composites.size with h | h
+    · exact h
+    · simp [Array.getElem?_eq_none h] at hC
+  have := List.all_eq_true.1 h c (List.mem_range.2 hc)
+  rw [hC] at this
+  have := List.all_eq_true.1 this m hm
+  rw [hd] at this
+  simpa using this
+
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, he, hstr, hg, hf⟩ := h
+  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, htd⟩ := h
   have hV := global_valid t p
-  refine ⟨ht, ?_, fun C hm => ?_, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_⟩
+  refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
+    fun td hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
   · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
@@ -1321,5 +1340,6 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
   · exact stringWFB_sound (by simpa using forAllA_mem hstr s hm)
   · exact checkGlobal_sound hV rfl g (forAllA_mem hg g hm)
   · exact checkFunction_sound hV f (forAllA_mem hf f hm)
+  · simpa using forAllA_mem htd td hm
 
 end CFrontend.Check

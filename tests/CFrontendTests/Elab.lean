@@ -75,6 +75,28 @@ def wrapping : List TestCase :=
    checkEq "common long uint" (commonIntKind t .long .uint) .long,
    checkEq "common llong ulong" (commonIntKind t .llong .ulong) .ullong]
 
+/-! ## `__int128` on AArch64 -/
+
+/-- Elaborate `src` (already preprocessed) for target `tg`: the static data
+of each defined object, by name. -/
+def dataOf (src : String) (n : String) (tg : Target := t) : Option (Array Ast.DataItem) :=
+  let opts : Options := { target := tg }
+  let (tu, _) := Syntax.parseText opts.dialect "unit.c" src
+  let (p, _) := elaborate opts {} tu
+  (p.globals.toList.filterMap fun g => g.init.map fun i => (g.name, i.flat)).lookup n
+
+/-- `__int128` is the same type on AArch64 as on x86-64 (the AAPCS64 gives
+it 16 bytes, aligned to 16), with the same little-endian static data. -/
+def int128Aarch64 : List TestCase :=
+  let a := Target.aarch64_linux
+  [checkEq "uint128 layout on aarch64" (a.intLayout .uint128) ⟨16, 16⟩,
+   checkEq "int128 width on aarch64" (a.intWidth .int128) 128,
+   checkEq "uint128 data on aarch64"
+     (dataOf "unsigned __int128 x = ((unsigned __int128)3 << 64) | 2;" "x" a)
+     (some #[.int 8 2, .int 8 3]),
+   checkEq "int128 data on aarch64" (dataOf "__int128 x = -2;" "x" a)
+     (some #[.int 8 (2 ^ 64 - 2), .int 8 (2 ^ 64 - 1)])]
+
 /-- The scoped binding table: shadowing, removal on scope exit, and
 binding at file scope underneath block-scope bindings. -/
 def scopedMaps : List TestCase :=
@@ -116,6 +138,13 @@ def objectSymbols (d : Dialect) (text : String) : List (String × String × Opti
   let (tu, _) := parseText d "t.c" text
   let (p, _) := elaborate { dialect := d } {} tu
   p.globals.toList.map fun g => (g.name, g.symbol, g.attrs.sectionName)
+
+/-- The symbol and whether it is weak, of each function `text` declares,
+in `d`. -/
+def functionSymbols (d : Dialect) (text : String) : List (String × String × Bool) :=
+  let (tu, _) := parseText d "t.c" text
+  let (p, _) := elaborate { dialect := d } {} tu
+  p.functions.toList.map fun f => (f.name, f.symbol, f.attrs.weak)
 
 /-- C23 `nullptr` comparisons, as GCC 14 types them (the elaborator tests
 check against the host GCC, which may predate `nullptr`). -/
@@ -187,6 +216,9 @@ def review2 : List TestCase :=
      ["decl.asm-label-conflict", "decl.asm-label-conflict"],
    checkEq "the first assembler name is kept"
      (objectSymbols gnu17 "int y asm(\"y\"); extern int y asm(\"z\");") [("y", "y", none)],
+   checkEq "a weak declaration of another name and type with the symbol makes it weak"
+     (functionSymbols gnu17 "extern int f(int); extern long g(long) __asm__(\"f\") __attribute__((weak)); long h(void) { return g(1); }")
+     [("f", "f", true), ("h", "h", false)],
    checkEq "a label after a declaration without one is no conflict"
      (warningIds gnu17 "extern int y; extern int y asm(\"z\");") [],
    checkEq "typeof_unqual of an array of const removes the element qualifiers"
@@ -215,7 +247,7 @@ def sameCases : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
-   ("nullptr comparisons", nullptrs), ("__int128", int128),
+   ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
    ("scoped bindings", scopedMaps)]
 

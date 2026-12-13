@@ -10,11 +10,16 @@ with GCC and compare, per symbol:
   - its defined bits: every bit outside a relocation, unless the frontend
     marks it unspecified (a `defined` mask);
   - its relocations: their kind and width (an 8-byte absolute pointer is
-    R_X86_64_64), and the target normalised to (object, offset), or to the
+    R_X86_64_64, or R_AARCH64_ABS64 on AArch64), and the target normalised to (object, offset), or to the
     string literal's contents and offset in it for anonymous strings.
 
 Whole sections are never compared. Usage:
   crosscheck.py LEAN_CFRONT STD FILE...
+
+GCC (default gcc), READELF and OBJCOPY select the tools. For a target other
+than x86-64 Linux, CFRONTEND_TARGET names it (lean-cfront --target) and GCC is a
+compiler for it (also lean-cfront's --cc), with its READELF and OBJCOPY.
+Nothing is run, so no emulator is needed.
 
 With CFRONTEND_CORPUS set (for programs not written for this check, such
 as the --emit=c round-trip corpus, which checks the objects below on its
@@ -39,6 +44,9 @@ import sys
 import tempfile
 
 GCC = os.environ.get("GCC", "gcc")
+READELF = os.environ.get("READELF", "readelf")
+OBJCOPY = os.environ.get("OBJCOPY", "objcopy")
+TARGET = os.environ.get("CFRONTEND_TARGET")
 
 
 def gccstd(std):
@@ -50,7 +58,8 @@ def run(cmd, **kw):
 
 
 def frontend_data(binary, std, path):
-    r = run([binary, f"-std={std}", "--emit=data", path])
+    topts = [f"--target={TARGET}", f"--cc={GCC}"] if TARGET else []
+    r = run([binary] + topts + [f"-std={std}", "--emit=data", path])
     if r.returncode != 0 or r.stderr.strip():
         raise RuntimeError("lean-cfront failed:\n" + r.stderr)
     objects, strings = {}, {}
@@ -102,17 +111,19 @@ def frontend_data(binary, std, path):
 
 # The relocations an initialiser may need, with the width of the field
 # each one writes. The frontend's `addr` items are 8-byte absolute
-# addresses (x86-64).
+# addresses (R_X86_64_64 on x86-64, R_AARCH64_ABS64 on AArch64).
 RELOC_WIDTH = {"R_X86_64_64": 8, "R_X86_64_32": 4, "R_X86_64_32S": 4,
-               "R_X86_64_PC64": 8, "R_X86_64_PC32": 4, "R_X86_64_16": 2, "R_X86_64_8": 1}
-ADDR_RELOC = "R_X86_64_64"
+               "R_X86_64_PC64": 8, "R_X86_64_PC32": 4, "R_X86_64_16": 2, "R_X86_64_8": 1,
+               "R_AARCH64_ABS64": 8, "R_AARCH64_ABS32": 4, "R_AARCH64_ABS16": 2,
+               "R_AARCH64_PREL64": 8, "R_AARCH64_PREL32": 4, "R_AARCH64_PREL16": 2}
+ADDR_RELOC = "R_AARCH64_ABS64" if TARGET == "aarch64-linux" else "R_X86_64_64"
 
 
 def elf(path):
     """Sections, symbols and relocations of an object file. `sections` maps
     index to name; `secinfo` maps name to its type, flags and `sh_info`."""
     sections, secinfo = {}, {}
-    for line in run(["readelf", "-SW", path]).stdout.splitlines():
+    for line in run([READELF, "-SW", path]).stdout.splitlines():
         # [Nr] Name Type Address Off Size ES Flg Lk Inf Al (Flg may be empty)
         m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+"
                      r"\s+[0-9a-f]+\s+([A-Za-z]*)\s+\d+\s+(\d+)\s+\d+\s*$", line)
@@ -124,7 +135,7 @@ def elf(path):
             secinfo[name] = {"type": m.group(3), "flags": m.group(4),
                              "info": int(m.group(5))}
     symbols = []
-    for line in run(["readelf", "-sW", path]).stdout.splitlines():
+    for line in run([READELF, "-sW", path]).stdout.splitlines():
         w = line.split()
         if len(w) >= 7 and w[0].endswith(":") and w[0][:-1].isdigit():
             name = w[7] if len(w) >= 8 else ""
@@ -134,7 +145,7 @@ def elf(path):
                             "section": sections.get(int(ndx)) if ndx.isdigit() else None})
     relocs = {}
     cur = None
-    for line in run(["readelf", "-rW", path]).stdout.splitlines():
+    for line in run([READELF, "-rW", path]).stdout.splitlines():
         m = re.match(r"Relocation section '(\S+)'", line)
         if m:
             # The section a relocation section applies to is its sh_info.
@@ -162,7 +173,7 @@ def section_bytes(path, name, cache, secinfo):
     if name not in cache:
         with tempfile.NamedTemporaryFile(delete=False) as f:
             out = f.name
-        r = run(["objcopy", "-O", "binary", f"--only-section={name}", path, out])
+        r = run([OBJCOPY, "-O", "binary", f"--only-section={name}", path, out])
         with open(out, "rb") as f:
             cache[name] = f.read() if r.returncode == 0 else b""
         os.unlink(out)
