@@ -390,7 +390,37 @@ def phases : List TestCase := [
 
 /-! ## Source file inclusion -/
 
+/-- The search directories named as GCC names them (`gccDirName`): in an
+absolute system directory, `.`, empty components and `d/..` for a
+directory `d` that is not a symbolic link are dropped (a cross compiler's
+search list has `.../15/../../../../aarch64-linux-gnu/include`), and the
+headers found get those names. -/
+def searchDirNames : TestCase := { name := "search directories named as GCC names them", run := do
+  IO.FS.withTempDir fun dir => do
+    let d := dir.toString
+    IO.FS.createDirAll (dir / "a" / "b")
+    IO.FS.createDirAll (dir / "x")
+    IO.FS.createDirAll (dir / "real" / "q")
+    IO.FS.createDirAll (dir / "real" / "x")
+    IO.FS.writeFile (dir / "x" / "h.h") "in_x\n"
+    IO.FS.writeFile (dir / "real" / "x" / "h.h") "in_real_x\n"
+    let ln ← IO.Process.output { cmd := "ln", args := #["-s", "real/q", "l"], cwd := dir }
+    if ln.exitCode != 0 then return some "cannot make a symbolic link"
+    let cases : List (SearchDir × String) := [
+      ({ path := s!"{d}/a/b/../../x", sys := true }, s!"{d}/x"),
+      ({ path := s!"{d}/./x//", sys := true }, s!"{d}/x"),
+      ({ path := s!"{d}/l/../x", sys := true }, s!"{d}/l/../x"),
+      ({ path := s!"{d}/a/b/../../x/", sys := false }, s!"{d}/a/b/../../x"),
+      ({ path := "a/b/../../x", sys := true }, "a/b/../../x")]
+    for (sd, want) in cases do
+      let got ← gccDirName sd
+      if got != want then return some s!"{sd.path}: {got}, expected {want}"
+    let dirs ← dedupeSearchList #[] #[{ path := s!"{d}/a/b/../../x", sys := true }]
+    if dirs.map (·.path) != #[s!"{d}/x"] then return some s!"search list {repr dirs}"
+    return none }
+
 def inclusion : List TestCase := [
+  searchDirNames,
   pp "quoted and angled" "#include \"q.h\"\n#include <s.h>" "q s"
     { files := [("q.h", "q\n"), ("inc/s.h", "s\n")], dirs := [("inc", false)] },
   pp "a quoted include from the includer's directory" "#include \"sub/a.h\""

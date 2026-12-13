@@ -104,10 +104,39 @@ def searchListOfArgs (args : Array String) : Array SearchDir × Array SearchDir 
     else i := i + 1
   return (user, sys)
 
+/-- The name GCC gives a search directory, which is the start of the
+presumed file names of the headers found in it (established with GCC as a
+black box): trailing slashes are dropped; in an absolute system directory
+(`-isystem`), so are empty and `.` components, and `d/..` where `d` is a
+directory and not a symbolic link (so that the name still denotes the same
+directory). Other directories are named as written. -/
+def gccDirName (d : SearchDir) : IO String := do
+  let p := trimSlashes d.path
+  if !(d.sys && p.startsWith "/") then return p
+  let mut out : Array String := #[]
+  for c in p.splitOn "/" do
+    if c == "" || c == "." then continue
+    if c == ".." && out.size > 0 && out.back! != ".." then
+      let prefixPath := "/" ++ "/".intercalate out.toList
+      let plain ← try
+          let m ← System.FilePath.symlinkMetadata prefixPath
+          pure (m.type == .dir)
+        catch _ => pure false
+      if plain then
+        out := out.pop
+        continue
+    out := out.push c
+  return "/" ++ "/".intercalate out.toList
+where
+  trimSlashes (p : String) : String :=
+    let q := String.ofList (p.toList.reverse.dropWhile (· == '/')).reverse
+    if q.isEmpty && !p.isEmpty then "/" else q
+
 /-- Apply GCC's rules to the search list (GCC manual, *Directory Options*):
 directories that do not exist are dropped, a directory is searched once
 (at its first position), and a directory that is also a system directory is
-a system directory. Identity is the canonical path. -/
+a system directory. Identity is the canonical path. Directories are named
+as GCC names them (`gccDirName`). -/
 def dedupeSearchList (user sys : Array SearchDir) : IO (Array SearchDir) := do
   let canon (d : SearchDir) : IO (Option String) := do
     try
@@ -116,6 +145,8 @@ def dedupeSearchList (user sys : Array SearchDir) : IO (Array SearchDir) := do
     catch _ => return none
   let mut sysKeys : HashSet String := {}
   let mut sysOut : Array SearchDir := #[]
+  let user ← user.mapM fun d => return { d with path := ← gccDirName d }
+  let sys ← sys.mapM fun d => return { d with path := ← gccDirName d }
   for d in sys do
     if let some k ← canon d then
       if !sysKeys.contains k then

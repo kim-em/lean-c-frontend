@@ -30,6 +30,9 @@
 #     columns of the preprocessed text with --cpp=external);
 #  6. the header tests (tests/headers/*.sh: macro values, <tgmath.h>, the
 #     frontend's own headers and the rest) with each preprocessor.
+#
+# CFRONTEND_TARGET and CC select another target and its compiler (as for
+# tests/headers/limits.sh); tests/aarch64/run.sh runs this for aarch64-linux.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -42,6 +45,16 @@ fail=0
 for exe in "$BIN" "$AGREE"; do
   [ -x "$exe" ] || { echo "FAIL: $exe is not an executable (run lake build)"; exit 1; }
 done
+# Another target than x86-64 Linux: CFRONTEND_TARGET names it and CC is a
+# compiler for it (tests/aarch64/run.sh); every run gets --target and --cc.
+if [ -n "${CFRONTEND_TARGET:-}" ]; then
+  for exe in BIN AGREE; do
+    printf '#!/bin/sh\nexec "%s" --target=%s --cc=%s "$@"\n' "${!exe}" "$CFRONTEND_TARGET" \
+      "${CC:-cc}" > "$WORK/$exe"
+    chmod +x "$WORK/$exe"; printf -v "$exe" '%s' "$WORK/$exe"
+  done
+  echo "target $CFRONTEND_TARGET, compiler ${CC:-cc}"
+fi
 
 stdof() {
   local s

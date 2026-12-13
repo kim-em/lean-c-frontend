@@ -12,6 +12,8 @@
 #     (tests/headers/limits.sh);
 #   - the layout and enum cross-checks (tests/layout/run.sh);
 #   - the static data cross-check (tests/staticdata/run.sh);
+#   - the agreement of the built-in preprocessor with the external one
+#     (tests/cpp/agree.sh): corpus, headers, real code and header tests;
 #   - a cross compiler configured for -fshort-enums is rejected.
 #
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
@@ -70,6 +72,7 @@ short_enums() {
   else echo "FAIL -fshort-enums compiler accepted (exit $code): $out" | head -3; return 1; fi
 }
 run "short enums rejected" short_enums
+run "preprocessor agreement" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/cpp/agree.sh"
 if [ ${#failed[@]} -ne 0 ]; then
   echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
 fi
