@@ -42,7 +42,11 @@ The theorems, by PLAN.md property:
   `layout_union_start`.
 * **Zero-width bit-fields start the next unit:** `layout_zeroWidth_aligned`,
   `layout_zeroWidth_unit_aligned`, `layout_zeroWidth_next_unit`,
-  `layout_after_zeroWidth`, `alignContribution_zeroWidth`.
+  `layout_zeroWidth_next_unit_plain`, `layout_after_zeroWidth`; what they
+  contribute to the alignment, per target ABI: `alignContribution_zeroWidth` (System V: nothing),
+  `alignContribution_zeroWidth_aapcs64` and
+  `layout_align_ge_zeroWidth_aapcs64` (AAPCS64: the larger of their
+  declared type's alignment and their explicit alignment, packed or not).
 * **The storage unit recorded for a bit-field** (which a volatile access
   reads and writes), for the units `bitFieldUnits` computes from the
   placements, which are the ones the elaborator records: it contains the
@@ -60,8 +64,14 @@ The theorems, by PLAN.md property:
   `layout_align_achieved`, and per kind of member
   `layout_align_ge_attr`, `layout_align_ge_ordinary`,
   `layout_align_ge_packed`, `layout_align_ge_bitField`,
-  `layout_align_ge_bitField_packed`, `alignContribution_unnamed`.
+  `layout_align_ge_bitField_packed`; unnamed bit-fields, per target ABI:
+  `alignContribution_unnamed` (System V: nothing),
+  `alignContribution_bitField_aapcs64` and `layout_align_ge_unnamed_aapcs64`
+  (AAPCS64: like a named one).
 * **Every member lies within the size:** `layout_within_size`.
+
+Every theorem holds for both target ABIs (`c.abi` is arbitrary) unless its
+statement names one.
 -/
 
 namespace CFrontend.Layout
@@ -376,7 +386,8 @@ theorem layout_zeroWidth_unit_aligned (c : CompositeSpec) :
 /-- PLAN.md, *zero-width bit-fields start the next unit as the target's
 rules say*: a zero-width bit-field moves the position from the end of the
 previous member to the next boundary of the larger of its declared type's
-alignment and its explicit alignment. -/
+alignment and its explicit alignment (both targets place zero-width
+bit-fields alike). -/
 theorem layout_zeroWidth_next_unit (c : CompositeSpec) (hu : c.isUnion = false) :
     ∀ (i : Nat) (h : i + 1 < (layout c).placements.length),
       (layout c).placements[i + 1].spec.bitWidth = some 0 →
@@ -390,6 +401,22 @@ theorem layout_zeroWidth_next_unit (c : CompositeSpec) (hu : c.isUnion = false) 
   rw [hb]
   rfl
 
+/-- Without explicit alignment, the zero-width bit-field goes exactly to
+the next boundary of its declared type's alignment. -/
+theorem layout_zeroWidth_next_unit_plain (c : CompositeSpec) (hu : c.isUnion = false) :
+    ∀ (i : Nat) (h : i + 1 < (layout c).placements.length),
+      (layout c).placements[i + 1].spec.bitWidth = some 0 →
+      (layout c).placements[i + 1].spec.explicitAlign ≤ 1 →
+      0 < (layout c).placements[i + 1].spec.natAlign →
+      (layout c).placements[i + 1].start =
+        roundUp (layout c).placements[i].stop (8 * (layout c).placements[i + 1].spec.natAlign) := by
+  intro i h hb he ha
+  rw [layout_zeroWidth_next_unit c hu i h hb]
+  have h1 : (layout c).placements[i + 1].spec.zeroWidthAlign =
+      (layout c).placements[i + 1].spec.natAlign := by
+    unfold FieldSpec.zeroWidthAlign; omega
+  rw [h1]
+
 /-- PLAN.md, *zero-width bit-fields start the next unit*: every member after
 a zero-width bit-field starts at or after the unit boundary it moved to. -/
 theorem layout_after_zeroWidth (c : CompositeSpec) (hu : c.isUnion = false) :
@@ -401,18 +428,51 @@ theorem layout_after_zeroWidth (c : CompositeSpec) (hu : c.isUnion = false) :
   simp only [Placement.stop, FieldSpec.bits, hb] at this
   omega
 
-/-- A zero-width bit-field contributes nothing to the composite's
-alignment. -/
+/-- System V: a zero-width bit-field contributes nothing to the
+composite's alignment. -/
 theorem alignContribution_zeroWidth (packed : Bool) (f : FieldSpec) (hb : f.bitWidth = some 0) :
-    f.alignContribution packed = 1 := by
+    f.alignContribution .sysv packed = 1 := by
   simp [FieldSpec.alignContribution, hb]
 
-/-- An unnamed bit-field contributes nothing to the composite's
+/-- System V: an unnamed bit-field contributes nothing to the composite's
 alignment. -/
 theorem alignContribution_unnamed (packed : Bool) (f : FieldSpec) (w : Nat)
     (hb : f.bitWidth = some w) (hn : f.named = false) :
-    f.alignContribution packed = 1 := by
+    f.alignContribution .sysv packed = 1 := by
   simp [FieldSpec.alignContribution, hb, hn]
+
+/-- AAPCS64: a zero-width bit-field contributes its declared type's
+alignment and its explicit alignment, packed or not. -/
+theorem alignContribution_zeroWidth_aapcs64 (packed : Bool) (f : FieldSpec)
+    (hb : f.bitWidth = some 0) :
+    f.alignContribution .aapcs64 packed = max f.natAlign f.explicitAlign := by
+  simp [FieldSpec.alignContribution, FieldSpec.zeroWidthAlign, hb]
+
+/-- AAPCS64: a bit-field of nonzero width, named or not, contributes like
+an ordinary member. -/
+theorem alignContribution_bitField_aapcs64 (packed : Bool) (f : FieldSpec) (w : Nat)
+    (hb : f.bitWidth = some w) (hw : w ≠ 0) :
+    f.alignContribution .aapcs64 packed = f.effAlign (f.isPacked packed) := by
+  simp [FieldSpec.alignContribution, hb, hw]
+
+/-- AAPCS64, PLAN.md *the alignment is the maximum of the member
+alignments*: a zero-width bit-field's declared type and explicit alignment
+bound the composite's alignment from below, packed or not. -/
+theorem layout_align_ge_zeroWidth_aapcs64 (c : CompositeSpec) (ha : c.abi = .aapcs64) :
+    ∀ f ∈ c.fields, f.bitWidth = some 0 → max f.natAlign f.explicitAlign ≤ (layout c).align := by
+  intro f hf hb
+  have := align_ge_member c f hf
+  rwa [ha, alignContribution_zeroWidth_aapcs64 _ f hb] at this
+
+/-- AAPCS64: an unnamed bit-field of nonzero width bounds the composite's
+alignment from below like a named one: by its type's and explicit
+alignment, or in a packed composite by its explicit alignment. -/
+theorem layout_align_ge_unnamed_aapcs64 (c : CompositeSpec) (ha : c.abi = .aapcs64) :
+    ∀ f ∈ c.fields, ∀ w, f.bitWidth = some w → w ≠ 0 →
+      f.effAlign (f.isPacked c.packed) ≤ (layout c).align := by
+  intro f hf w hb hw
+  have := align_ge_member c f hf
+  rwa [ha, alignContribution_bitField_aapcs64 _ f w hb hw] at this
 
 /-! ## Flexible array members -/
 
@@ -520,14 +580,14 @@ theorem layout_size_mod_align (c : CompositeSpec) (h : 0 < c.alignAttr) :
 aligned attribute*: the alignment is at most `a` exactly when the attribute
 and every member's contribution are. -/
 theorem layout_align_le_iff (c : CompositeSpec) (a : Nat) :
-    (layout c).align ≤ a ↔ c.alignAttr ≤ a ∧ ∀ f ∈ c.fields, f.alignContribution c.packed ≤ a :=
+    (layout c).align ≤ a ↔ c.alignAttr ≤ a ∧ ∀ f ∈ c.fields, f.alignContribution c.abi c.packed ≤ a :=
   foldl_max_le_iff _ _ _ _
 
 /-- PLAN.md, *the alignment is the maximum*: it is attained, by the
 attribute or by a member's contribution. -/
 theorem layout_align_achieved (c : CompositeSpec) :
     (layout c).align = c.alignAttr ∨
-      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.packed :=
+      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.abi c.packed :=
   align_achieved c
 
 /-- PLAN.md, *the alignment includes any aligned attribute*. -/
@@ -560,8 +620,8 @@ theorem layout_align_ge_bitField (c : CompositeSpec) (hp : c.packed = false) :
       max f.natAlign f.explicitAlign ≤ (layout c).align := by
   intro f hf w hb hw hn hfp
   have := align_ge_member c f hf
-  simpa [FieldSpec.alignContribution, FieldSpec.effAlign, FieldSpec.isPacked, hb, hp, hn, hw,
-    hfp] using this
+  cases h : c.abi <;> simpa [FieldSpec.alignContribution, FieldSpec.effAlign, FieldSpec.isPacked,
+    hb, hp, hn, hw, hfp, h] using this
 
 /-- PLAN.md, *the alignment is the maximum … (or the packed value)*, for
 named packed bit-fields of nonzero width: only their explicit alignment
@@ -571,7 +631,8 @@ theorem layout_align_ge_bitField_packed (c : CompositeSpec) :
       f.isPacked c.packed = true → f.explicitAlign ≤ (layout c).align := by
   intro f hf w hb hw hn hp
   have := align_ge_member c f hf
-  simpa [FieldSpec.alignContribution, FieldSpec.effAlign, hb, hp, hn, hw] using this
+  cases h : c.abi <;> simpa [FieldSpec.alignContribution, FieldSpec.effAlign, hb, hp, hn, hw, h]
+    using this
 
 /-! ## Members lie within the size -/
 
@@ -588,16 +649,16 @@ theorem unitStart_mod8 (start n : Nat) : (start / (8 * n) * (8 * n)) % 8 = 0 := 
   exact Nat.mul_mod_left _ _
 
 /-- The storage unit contains the field's bits. -/
-theorem bitFieldUnit_contains (size lo hi : Nat) (f : FieldSpec) (start : Nat) :
-    8 * (bitFieldUnit size lo hi f start).1 ≤ start ∧
-      start + f.bits ≤ 8 * ((bitFieldUnit size lo hi f start).1 +
-        (bitFieldUnit size lo hi f start).2) := by
+theorem bitFieldUnit_contains (align size lo hi : Nat) (f : FieldSpec) (start : Nat) :
+    8 * (bitFieldUnit align size lo hi f start).1 ≤ start ∧
+      start + f.bits ≤ 8 * ((bitFieldUnit align size lo hi f start).1 +
+        (bitFieldUnit align size lo hi f start).2) := by
   unfold bitFieldUnit
   dsimp only
   split
   · rename_i h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨_, hfit⟩, _⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨⟨_, hfit⟩, _⟩, _⟩, _⟩, _⟩ := h
     have h8 := unitStart_mod8 start f.natAlign
     have hle : naturalUnitStart f start ≤ start := Nat.div_mul_le_self _ _
     unfold naturalUnitStart at hfit hle ⊢
@@ -608,31 +669,49 @@ theorem bitFieldUnit_contains (size lo hi : Nat) (f : FieldSpec) (start : Nat) :
     omega
 
 /-- The storage unit lies within the composite, for a field within it. -/
-theorem bitFieldUnit_within (size lo hi : Nat) (f : FieldSpec) (start : Nat)
+theorem bitFieldUnit_within (align size lo hi : Nat) (f : FieldSpec) (start : Nat)
     (h : start + f.bits ≤ 8 * size) :
-    (bitFieldUnit size lo hi f start).1 + (bitFieldUnit size lo hi f start).2 ≤ size := by
+    (bitFieldUnit align size lo hi f start).1 + (bitFieldUnit align size lo hi f start).2 ≤ size := by
   unfold bitFieldUnit
   dsimp only
   split
   · rename_i h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    exact h.1.1.2
+    exact h.1.1.1.2
   · unfold byteCover bytesOfBits
     dsimp only
     omega
 
 /-- The storage unit is either the naturally aligned unit, which lies within
 the free bytes `[lo, hi)`, or the bytes that cover the field. -/
-theorem bitFieldUnit_cases (size lo hi : Nat) (f : FieldSpec) (start : Nat) :
-    (lo ≤ (bitFieldUnit size lo hi f start).1 ∧
-      (bitFieldUnit size lo hi f start).1 + (bitFieldUnit size lo hi f start).2 ≤ hi) ∨
-    bitFieldUnit size lo hi f start = byteCover start f.bits := by
+theorem bitFieldUnit_cases (align size lo hi : Nat) (f : FieldSpec) (start : Nat) :
+    (lo ≤ (bitFieldUnit align size lo hi f start).1 ∧
+      (bitFieldUnit align size lo hi f start).1 + (bitFieldUnit align size lo hi f start).2 ≤ hi) ∨
+    bitFieldUnit align size lo hi f start = byteCover start f.bits := by
   unfold bitFieldUnit
   dsimp only
   split
   · rename_i h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    exact .inl ⟨h.1.2, h.2⟩
+    exact .inl ⟨h.1.1.2, h.1.2⟩
+  · exact .inr rfl
+
+/-- The storage unit is either the naturally aligned unit, at an offset
+that is a multiple of the declared type's alignment, which is at most the
+composite's (so the unit is aligned in every object of the composite), or
+the bytes that cover the field. -/
+theorem bitFieldUnit_aligned (align size lo hi : Nat) (f : FieldSpec) (start : Nat) :
+    (f.natAlign ≤ align ∧ (bitFieldUnit align size lo hi f start).1 % f.natAlign = 0) ∨
+    bitFieldUnit align size lo hi f start = byteCover start f.bits := by
+  unfold bitFieldUnit
+  dsimp only
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    refine .inl ⟨h.2, ?_⟩
+    unfold naturalUnitStart
+    rw [Nat.mul_comm 8 f.natAlign, ← Nat.mul_assoc, Nat.mul_div_cancel _ (by decide)]
+    exact Nat.mul_mod_left _ _
   · exact .inr rfl
 
 theorem runLows_length (size : Nat) :
@@ -892,32 +971,32 @@ end separation
 
 /-- The storage units of a structure's members, as `bitFieldUnits` computes
 them, one per member. -/
-theorem bitFieldUnits_getElem (size : Nat) (pls : List Placement) (i : Nat)
-    (h : i < (bitFieldUnits false size pls).length) :
+theorem bitFieldUnits_getElem (align size : Nat) (pls : List Placement) (i : Nat)
+    (h : i < (bitFieldUnits false align size pls).length) :
     ∃ (h1 : i < pls.length) (h2 : i < (runLows size 0 0 pls).length)
       (h3 : i < (runHighs size pls).1.length),
-      (bitFieldUnits false size pls)[i] =
-        bitFieldUnit size (runLows size 0 0 pls)[i] (runHighs size pls).1[i] pls[i].spec pls[i].start := by
-  have hl : (bitFieldUnits false size pls).length = pls.length := by
+      (bitFieldUnits false align size pls)[i] =
+        bitFieldUnit align size (runLows size 0 0 pls)[i] (runHighs size pls).1[i] pls[i].spec pls[i].start := by
+  have hl : (bitFieldUnits false align size pls).length = pls.length := by
     simp [bitFieldUnits, runLows_length, runHighs_length]
   have h1 : i < pls.length := hl ▸ h
   refine ⟨h1, by rw [runLows_length]; exact h1, by rw [runHighs_length]; exact h1, ?_⟩
   simp [bitFieldUnits]
 
-theorem bitFieldUnits_getElem_any (isUnion : Bool) (size : Nat) (pls : List Placement) (i : Nat)
-    (h : i < (bitFieldUnits isUnion size pls).length) :
-    ∃ lo hi, (bitFieldUnits isUnion size pls)[i] =
-      bitFieldUnit size lo hi (pls[i]'(by
+theorem bitFieldUnits_getElem_any (isUnion : Bool) (align size : Nat) (pls : List Placement) (i : Nat)
+    (h : i < (bitFieldUnits isUnion align size pls).length) :
+    ∃ lo hi, (bitFieldUnits isUnion align size pls)[i] =
+      bitFieldUnit align size lo hi (pls[i]'(by
         unfold bitFieldUnits at h; split at h <;> simpa [runLows_length, runHighs_length] using h)).spec
         (pls[i]'(by
         unfold bitFieldUnits at h; split at h <;> simpa [runLows_length, runHighs_length] using h)).start := by
   cases isUnion
-  · obtain ⟨_, _, _, he⟩ := bitFieldUnits_getElem size pls i h
+  · obtain ⟨_, _, _, he⟩ := bitFieldUnits_getElem align size pls i h
     exact ⟨_, _, he⟩
   · exact ⟨0, size, by simp [bitFieldUnits]⟩
 
-theorem bitFieldUnits_length (isUnion : Bool) (size : Nat) (pls : List Placement) :
-    (bitFieldUnits isUnion size pls).length = pls.length := by
+theorem bitFieldUnits_length (isUnion : Bool) (align size : Nat) (pls : List Placement) :
+    (bitFieldUnits isUnion align size pls).length = pls.length := by
   unfold bitFieldUnits
   split <;> simp [runLows_length, runHighs_length]
 
@@ -926,24 +1005,24 @@ for a bit-field*: for every member `i` of every composite, the unit that
 `bitFieldUnits` computes (the one the elaborator records) contains the
 member's bits and lies within the composite. -/
 theorem layout_bitFieldUnit_contains (c : CompositeSpec) :
-    ∀ (i : Nat) (h : i < (bitFieldUnits c.isUnion (layout c).size (layout c).placements).length),
-      8 * (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1 ≤
+    ∀ (i : Nat) (h : i < (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements).length),
+      8 * (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements)[i].1 ≤
           ((layout c).placements[i]'(by rwa [bitFieldUnits_length] at h)).start ∧
         ((layout c).placements[i]'(by rwa [bitFieldUnits_length] at h)).stop ≤
-          8 * ((bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1 +
-            (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].2) ∧
-        (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1 +
-            (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].2 ≤
+          8 * ((bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements)[i].1 +
+            (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements)[i].2) ∧
+        (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements)[i].1 +
+            (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements)[i].2 ≤
           (layout c).size := by
   intro i h
   have hi : i < (layout c).placements.length := by rwa [bitFieldUnits_length] at h
   have hw := layout_within_size c _ (List.getElem_mem hi)
-  have key := bitFieldUnits_getElem_any c.isUnion (layout c).size (layout c).placements i h
+  have key := bitFieldUnits_getElem_any c.isUnion (layout c).align (layout c).size (layout c).placements i h
   obtain ⟨lo, hi', he⟩ := key
   rw [he]
-  have hc := bitFieldUnit_contains (layout c).size lo hi' (layout c).placements[i].spec
+  have hc := bitFieldUnit_contains (layout c).align (layout c).size lo hi' (layout c).placements[i].spec
     (layout c).placements[i].start
-  refine ⟨hc.1, hc.2, bitFieldUnit_within _ _ _ _ _ hw⟩
+  refine ⟨hc.1, hc.2, bitFieldUnit_within _ _ _ _ _ _ hw⟩
 
 /-- PLAN.md (*Proofs: Layout*) and docs/AST.md, *a volatile access to a
 bit-field touches no other member*: in a structure, the storage unit that
@@ -956,27 +1035,27 @@ them, `j` included, is not in a run. The one hypothesis is that explicit
 alignments are positive (they default to 1). -/
 theorem layout_bitFieldUnit_disjoint (c : CompositeSpec) (hu : c.isUnion = false)
     (ha : ∀ f ∈ c.fields, 0 < f.explicitAlign) :
-    ∀ (i j : Nat) (h : i < (bitFieldUnits c.isUnion (layout c).size (layout c).placements).length)
+    ∀ (i j : Nat) (h : i < (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements).length)
       (hj : j < (layout c).placements.length) (r : Nat × Nat),
       (layout c).placements[j].location (layout c).size (j + 1 == (layout c).placements.length) =
         some r →
       (∃ k, ((j ≤ k ∧ k < i) ∨ (i < k ∧ k ≤ j)) ∧
         ∃ hk : k < (layout c).placements.length, (layout c).placements[k].inRun = false) →
-      bytesDisjoint (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1
-        (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].2 r.1 r.2 = true := by
+      bytesDisjoint (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements)[i].1
+        (bitFieldUnits c.isUnion (layout c).align (layout c).size (layout c).placements)[i].2 r.1 r.2 = true := by
   intro i j h hj r hloc hsep
   have hpw : (layout c).placements.Pairwise (fun a b => a.stop ≤ b.start) := by
     rw [layout_struct_placements c hu]; exact struct_disjoint _ _
   have hal := layout_nonRun_byte c ha
-  have h' : i < (bitFieldUnits false (layout c).size (layout c).placements).length := by
+  have h' : i < (bitFieldUnits false (layout c).align (layout c).size (layout c).placements).length := by
     simpa [hu] using h
-  obtain ⟨hi, h2, h3, he⟩ := bitFieldUnits_getElem (layout c).size (layout c).placements i h'
+  obtain ⟨hi, h2, h3, he⟩ := bitFieldUnits_getElem (layout c).align (layout c).size (layout c).placements i h'
   simp only [hu]
   rw [he]
   obtain ⟨k, hk, hkl, hkr⟩ := hsep
   unfold bytesDisjoint
   simp only [Bool.or_eq_true, decide_eq_true_eq]
-  rcases bitFieldUnit_cases (layout c).size (runLows (layout c).size 0 0 (layout c).placements)[i]
+  rcases bitFieldUnit_cases (layout c).align (layout c).size (runLows (layout c).size 0 0 (layout c).placements)[i]
       (runHighs (layout c).size (layout c).placements).1[i] (layout c).placements[i].spec
       (layout c).placements[i].start with ⟨hlo, hhi⟩ | hcov
   · rcases hk with ⟨hjk, hki⟩ | ⟨hik, hkj⟩

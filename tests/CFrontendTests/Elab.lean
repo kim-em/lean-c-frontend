@@ -75,6 +75,28 @@ def wrapping : List TestCase :=
    checkEq "common long uint" (commonIntKind t .long .uint) .long,
    checkEq "common llong ulong" (commonIntKind t .llong .ulong) .ullong]
 
+/-! ## `__int128` on AArch64 -/
+
+/-- Elaborate `src` (already preprocessed) for target `tg`: the static data
+of each defined object, by name. -/
+def dataOf (src : String) (n : String) (tg : Target := t) : Option (Array Ast.DataItem) :=
+  let opts : Options := { target := tg }
+  let (tu, _) := Syntax.parseText opts.dialect "unit.c" src
+  let (p, _) := elaborate opts {} tu
+  (p.globals.toList.filterMap fun g => g.init.map fun i => (g.name, i.flat)).lookup n
+
+/-- `__int128` is the same type on AArch64 as on x86-64 (the AAPCS64 gives
+it 16 bytes, aligned to 16), with the same little-endian static data. -/
+def int128Aarch64 : List TestCase :=
+  let a := Target.aarch64_linux
+  [checkEq "uint128 layout on aarch64" (a.intLayout .uint128) ⟨16, 16⟩,
+   checkEq "int128 width on aarch64" (a.intWidth .int128) 128,
+   checkEq "uint128 data on aarch64"
+     (dataOf "unsigned __int128 x = ((unsigned __int128)3 << 64) | 2;" "x" a)
+     (some #[.int 8 2, .int 8 3]),
+   checkEq "int128 data on aarch64" (dataOf "__int128 x = -2;" "x" a)
+     (some #[.int 8 (2 ^ 64 - 2), .int 8 (2 ^ 64 - 1)])]
+
 /-- The scoped binding table: shadowing, removal on scope exit, and
 binding at file scope underneath block-scope bindings. -/
 def scopedMaps : List TestCase :=
@@ -225,7 +247,7 @@ def sameCases : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
-   ("nullptr comparisons", nullptrs), ("__int128", int128),
+   ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
    ("scoped bindings", scopedMaps)]
 

@@ -176,7 +176,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     let b ← elabRValue b
     return mkE (.comma a b) b.ty .rvalue l.pos
   | .vaArg l ap tn =>
-    let ap ← vaListPtr ap
+    let ap ← vaListPtr ap false
     let t ← elabTypeName (hooks ()) tn
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
@@ -570,24 +570,40 @@ partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : 
 
 -- Builtins
 
-/-- A `va_list` operand: a pointer to the `va_list` structure (the decayed
-`__builtin_va_list` array, or a parameter of the adjusted type). -/
-partial def vaListPtr (ap : Syntax.Expr) : ElabM AExpr := do
-  let v ← elabRValue ap
-  let st ← get
-  let vaBase := match st.vaList.ty with
-    | .array e _ => e.ty
-    | t => t
-  let ok := match v.ty.ty with
-    | .pointer p => p.ty.same vaBase
-    | t => t.same vaBase
-  if !ok then fail v.loc "expr.va-list" "argument is not a va_list"
-  match v.ty.ty with
-  | .pointer _ => return v
-  | _ =>
-    -- A non-array `va_list` (AArch64): take its address.
+/-- A `va_list` operand: a pointer to the `va_list` structure. The source
+operand must have the target's `va_list` type, and is elaborated once.
+
+- x86-64, where `va_list` is an array: the operand decays (a parameter has
+  the adjusted pointer type), so it must be a pointer to the structure.
+- AArch64, where `va_list` is a structure: the operand is the structure,
+  not a pointer to it (`va_arg(*p, int)` for `va_list *p`, as GCC
+  requires), and the operand node is its address (`addrOf`). An rvalue
+  (`va_copy(d, get())`) is first stored in a fresh automatic object, a
+  `compoundLit`, whose address is taken; `modifies` operands (`va_start`,
+  `va_end` and the destination of `va_copy`) must be lvalues, as in GCC. -/
+partial def vaListPtr (ap : Syntax.Expr) (modifies : Bool) : ElabM AExpr := do
+  let notVaList (loc : SrcPos) : ElabM AExpr := fail loc "expr.va-list" "argument is not a va_list"
+  match (← get).vaList.ty with
+  | .array e _ =>
+    let v ← elabRValue ap
+    match v.ty.ty with
+    | .pointer p => if p.ty.same e.ty then return v else notVaList v.loc
+    | _ => notVaList v.loc
+  | vaTy =>
     let raw ← elabRaw ap
-    return mkE (.addrOf raw) (.ofType (.pointer raw.ty)) .rvalue raw.loc
+    if !raw.ty.ty.same vaTy then return ← notVaList raw.loc
+    let ptrTo (x : AExpr) := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc
+    if raw.cat == .lvalue then return ptrTo raw
+    if modifies then
+      fail raw.loc "expr.va-list-rvalue" "this va_list operand must be an lvalue, not a value"
+    if (← getFn).isNone then
+      fail raw.loc "unsupported.va-list-rvalue" "a va_list value outside a function is not supported"
+    let name ← freshName "__va_list"
+    let ty := raw.ty.unqual
+    let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
+    modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+    addLocal { name, type := ty, align, loc := raw.loc }
+    return ptrTo (mkE (.compoundLit name #[.store #[] raw]) ty .lvalue raw.loc)
 
 /-- The builtins of PLAN.md, *Accepted language*, other than those with
 their own syntax. Returns `none` for a name that is not a builtin. -/
@@ -609,7 +625,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     nargs 2
     let some c ← getFn | fail pos "expr.va-start" "va_start used outside a function"
     if !c.variadic then fail pos "expr.va-start" "va_start used in a function with fixed arguments"
-    let ap ← vaListPtr args[0]!
+    let ap ← vaListPtr args[0]! true
     -- C23's `va_start` ignores any argument after the first (glibc passes
     -- 0); before C23 it names the last parameter.
     if !(← isC23) then
@@ -618,9 +634,9 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
       | _, _ => warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
     return some (mk .vaStart #[ap] voidT)
-  | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]!] voidT)
+  | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]! true] voidT)
   | "__builtin_va_copy" =>
-    nargs 2; return some (mk .vaCopy #[← vaListPtr args[0]!, ← vaListPtr args[1]!] voidT)
+    nargs 2; return some (mk .vaCopy #[← vaListPtr args[0]! true, ← vaListPtr args[1]! false] voidT)
   | "__builtin_huge_val" | "__builtin_inf" | "__builtin_huge_valf" | "__builtin_inff" =>
     -- glibc's `HUGE_VAL`, `HUGE_VALF` and `INFINITY`: constants.
     nargs 0
@@ -766,7 +782,10 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
   let some ek := intKindOf? (← get) elem.ty | return none
   let (units, sk) ← stringUnits l.pos lit
   let isChar (k : IntKind) := k == .char || k == .schar || k == .uchar
-  let ok := if isChar sk then isChar ek else ek.toUnsigned == sk.toUnsigned
+  -- A wide literal needs an element type compatible with its own
+  -- (`wchar_t`, `char16_t` or `char32_t`), not merely of the same size:
+  -- `int` for `L""` on x86-64 but `unsigned int` on AArch64 (C11 6.7.9p15).
+  let ok := if isChar sk then isChar ek else ek == sk
   if !ok then
     fail l.pos "init.string-type" "array of inappropriate type initialized from string constant"
   if let .fixed n := len then

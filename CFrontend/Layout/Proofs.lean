@@ -392,14 +392,14 @@ theorem align_ge_attr (c : CompositeSpec) : c.alignAttr ≤ (layout c).align :=
   foldl_max_ge_init _ _ _
 
 theorem align_ge_member (c : CompositeSpec) :
-    ∀ f ∈ c.fields, f.alignContribution c.packed ≤ (layout c).align :=
+    ∀ f ∈ c.fields, f.alignContribution c.abi c.packed ≤ (layout c).align :=
   fun f hf => foldl_max_ge_mem _ _ _ f hf
 
 /-- The alignment is the attribute's alignment or one member's
 contribution: it is exactly their maximum. -/
 theorem align_achieved (c : CompositeSpec) :
     (layout c).align = c.alignAttr ∨
-      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.packed :=
+      ∃ f ∈ c.fields, (layout c).align = f.alignContribution c.abi c.packed :=
   foldl_max_achieved _ _ _
 
 theorem align_pos (c : CompositeSpec) (h : 0 < c.alignAttr) : 0 < (layout c).align :=
