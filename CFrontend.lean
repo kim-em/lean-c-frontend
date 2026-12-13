@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import CFrontend.Version
 import CFrontend.Dialect
 import CFrontend.Target
+import CFrontend.Asm
 import CFrontend.Diagnostic
 import CFrontend.Options
 import CFrontend.Preprocess.Predefined

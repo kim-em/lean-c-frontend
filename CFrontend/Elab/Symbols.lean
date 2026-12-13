@@ -106,6 +106,7 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | .vlaBound b e => .vlaBound b (expr f e)
   | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
   | .vlaExit ns j => .vlaExit ns (stmt f j)
+  | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s
 end
 

@@ -108,10 +108,12 @@ standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
 other unmodelled conversions), `vla-large` (a variable length array object
 larger than 2^28 bytes, the interpreter's limit), `nan-payload` (the representation of a NaN
 is inspected: see *Floating point*), `stmt-expr-jump` (`return`, `break`,
-`continue` or `goto` out of a statement expression), `main-signature`,
-`no-main`, and `internal` (an interpreter error; please report it).
-Constructs the elaborator rejects (`long double` values, atomics, threads,
-`asm`) never reach the interpreter.
+`continue` or `goto` out of a statement expression), `asm` (an `asm`
+statement is executed: the interpreter cannot run assembly; one that is
+never reached does not matter; and a program with file-scope `asm`, which
+may define symbols or run code before `main`, is not run at all), `main-signature`, `no-main`, and
+`internal` (an interpreter error; please report it). Constructs the
+elaborator rejects (`long double` values, `asm goto`) never reach the interpreter.
 
 ## Memory model
 

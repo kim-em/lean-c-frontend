@@ -147,6 +147,16 @@ instance : JsonEnum MemOrder where
     | .relaxed => "relaxed" | .consume => "consume" | .acquire => "acquire"
     | .release => "release" | .acqRel => "acqRel" | .seqCst => "seqCst"
 
+instance : JsonEnum AsmReg where
+  all := AsmReg.all
+  name
+    | .r => "r" | .q => "q" | .a => "a" | .b => "b" | .c => "c" | .d => "d"
+    | .S => "S" | .D => "D" | .x => "x"
+
+instance : JsonEnum AsmOutputMode where
+  all := [.write, .readWrite]
+  name | .write => "write" | .readWrite => "readWrite"
+
 /-! ## Encoding
 
 The encoder writes the text directly (building no `Json` value), into the
@@ -351,6 +361,25 @@ def wRMWOp : AtomicRMWOp → EncM Unit
 def wUnits (us : Array Nat) : EncM Unit := wArr us wNat
 def wStrs (ss : Array String) : EncM Unit := wArr ss wStr
 
+def wAsmPlace : AsmPlace → EncM Unit
+  | .reg cls => do kindObj "reg"; key "cls"; wEnum cls; close
+  | .mem => kindOnly "mem"
+  | .imm => kindOnly "imm"
+  | .immNum => kindOnly "immNum"
+  | .matching n => do kindObj "matching"; key "n"; wNat n; close
+
+def wAsmConstraint (c : AsmConstraint) : EncM Unit := do
+  openObj "places"; wArr c.places.toArray wAsmPlace; key "earlyClobber"; wBool c.earlyClobber; close
+
+def wAsmInfo (a : AsmInfo) : EncM Unit := do
+  openObj "template"; wStr a.template; key "basic"; wBool a.basic; key "volatile"; wBool a.volatile
+  key "outputs"; wArr a.outputs fun o => do
+    openObj "name"; wStrOpt o.name; key "mode"; wEnum o.mode; key "constraint"; wAsmConstraint o.constraint
+    close
+  key "inputs"; wArr a.inputs fun i => do
+    openObj "name"; wStrOpt i.name; key "constraint"; wAsmConstraint i.constraint; close
+  key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc; close
+
 /-- The number of hexadecimal digits of a floating constant of type `q`. -/
 def floatDigits (q : QualType) : Nat :=
   match q.ty with
@@ -456,6 +485,9 @@ partial def wStmt : Stmt → EncM Unit
   | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
   | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
   | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
+  | .asm a outs ins => do
+    kindObj "asm"; key "info"; wAsmInfo a; key "outputs"; wArr outs wExpr; key "inputs"; wArr ins wExpr
+    close
 end
 
 def wBitField (b : BitFieldLayout) : EncM Unit := do
@@ -538,6 +570,10 @@ def encodeString (p : Program) : String :=
     key "functions"; wArr p.functions wFunction
     key "strings"; wArr p.strings wStringData
     key "typedefs"; wArr p.typedefs fun (n, t) => do openObj "name"; wStr n; key "type"; typeRef t; close
+    -- Optional, omitted when empty (a program without file-scope asm is
+    -- encoded as before the member was added).
+    if !p.fileAsms.isEmpty then
+      key "fileAsms"; wArr p.fileAsms fun a => do openObj "template"; wStr a.template; key "loc"; wPos a.loc; close
     close
   let ((), st) := body.run {}
   let head := Json.renderString
@@ -699,6 +735,26 @@ def fields (j : Json) (what : String) (keys : Array String) : DecM (Array (Strin
     unless keys.contains k do fail s!"{what}: unexpected member {Json.render (.str k)}"
   fail s!"{what}: duplicate member"
 
+/-- The members of an object: all of `keys`, and any of `optional` (in any
+order, each at most once). -/
+def fieldsOpt (j : Json) (what : String) (keys optional : Array String) :
+    DecM (Array (String × Json)) := do
+  let .obj fs := j | fail s!"expected {what} (an object), found {describe j}"
+  for k in keys do
+    unless fs.any (·.1 == k) do fail s!"{what}: missing member \"{k}\""
+  for h : i in [0:fs.size] do
+    let k := fs[i].1
+    unless keys.contains k || optional.contains k do fail s!"{what}: unexpected member {Json.render (.str k)}"
+    if (fs.extract 0 i).any (·.1 == k) then fail s!"{what}: duplicate member"
+  return fs
+
+/-- Decode member `k` of `fs` with `f`, or `d` when it is absent. -/
+@[inline] def fldD (fs : Array (String × Json)) (k : String) (d : α) (f : Json → DecM α) : DecM α :=
+  within s!".{k}" do
+    match fs.find? (·.1 == k) with
+    | some (_, v) => f v
+    | none => pure d
+
 /-- Decode member `k` of `fs` with `f`. -/
 @[inline] def fld (fs : Array (String × Json)) (k : String) (f : Json → DecM α) : DecM α :=
   within s!".{k}" do
@@ -851,6 +907,39 @@ def decRMWOp (j : Json) : DecM AtomicRMWOp := do
     let fs ← fields j what #["kind", "elemSize", "subtract"]
     return .ptrAdd (← fld fs "elemSize" decNat) (← fld fs "subtract" decBool)
   | k => within ".kind" (fail s!"unknown atomic read-modify-write operation \"{k}\"")
+
+def decAsmPlace (j : Json) : DecM AsmPlace := do
+  let w := "an asm constraint place"
+  match ← kindOf j w with
+  | "reg" => let fs ← fields j w #["kind", "cls"]; return .reg (← fld fs "cls" (decEnum "a register class"))
+  | "mem" => let _ ← fields j w #["kind"]; return .mem
+  | "imm" => let _ ← fields j w #["kind"]; return .imm
+  | "immNum" => let _ ← fields j w #["kind"]; return .immNum
+  | "matching" => let fs ← fields j w #["kind", "n"]; return .matching (← fld fs "n" decNat)
+  | k => within ".kind" (fail s!"unknown asm constraint place kind \"{k}\"")
+
+def decAsmConstraint (j : Json) : DecM AsmConstraint := do
+  let fs ← fields j "an asm constraint" #["places", "earlyClobber"]
+  return { places := (← fld fs "places" (decArrayOf decAsmPlace)).toList,
+           earlyClobber := ← fld fs "earlyClobber" decBool }
+
+def decAsmInfo (j : Json) : DecM AsmInfo := do
+  let fs ← fields j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
+  let out (j : Json) : DecM AsmOutput := do
+    let fs ← fields j "an asm output" #["name", "mode", "constraint"]
+    return { name := ← fld fs "name" (decOpt decStr), mode := ← fld fs "mode" (decEnum "an asm output mode"),
+             constraint := ← fld fs "constraint" decAsmConstraint }
+  let inp (j : Json) : DecM AsmInput := do
+    let fs ← fields j "an asm input" #["name", "constraint"]
+    return { name := ← fld fs "name" (decOpt decStr), constraint := ← fld fs "constraint" decAsmConstraint }
+  return { template := ← fld fs "template" decStr, basic := ← fld fs "basic" decBool,
+           volatile := ← fld fs "volatile" decBool, outputs := ← fld fs "outputs" (decArrayOf out),
+           inputs := ← fld fs "inputs" (decArrayOf inp), clobbers := ← fld fs "clobbers" (decArrayOf decStr),
+           loc := ← fld fs "loc" decPos }
+
+def decFileAsm (j : Json) : DecM FileAsm := do
+  let fs ← fields j "a file-scope asm" #["template", "loc"]
+  return { template := ← fld fs "template" decStr, loc := ← fld fs "loc" decPos }
 
 mutual
 partial def decExpr (j : Json) : DecM Expr := do
@@ -1038,6 +1127,10 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "names", "jump"]
     return .vlaExit (← fld fs "names" (decArrayOf decStr)) (← s fs "jump")
   | "vmDecl" => let fs ← fields j w #["kind", "name"]; return .vmDecl (← fld fs "name" decStr)
+  | "asm" =>
+    let fs ← fields j w #["kind", "info", "outputs", "inputs"]
+    return .asm (← fld fs "info" decAsmInfo) (← fld fs "outputs" (decArrayOf decExpr))
+      (← fld fs "inputs" (decArrayOf decExpr))
   | k => within ".kind" (fail s!"unknown statement kind \"{k}\"")
 end
 
@@ -1184,8 +1277,8 @@ def decode (j : Json) : Except DecError Program := do
                       msg := "the format version must be an integer" }
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
-    let fs ← fields j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"]
+    let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
+      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms"]
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr
@@ -1212,7 +1305,8 @@ def decode (j : Json) : Except DecError Program := do
                globals := ← fld fs "globals" (decArrayOf decGlobal),
                functions := ← fld fs "functions" (decArrayOf decFunction),
                strings := ← fld fs "strings" (decArrayOf decStringData),
-               typedefs := ← fld fs "typedefs" (decArrayOf decTypedef) }
+               typedefs := ← fld fs "typedefs" (decArrayOf decTypedef),
+               fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm) }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -1233,7 +1327,8 @@ def firstDifference (p q : Program) : Option String :=
   if p.target != q.target then some "target"
   else arr "composites" p.composites q.composites <|> arr "enums" p.enums q.enums <|>
     arr "globals" p.globals q.globals <|> arr "functions" p.functions q.functions <|>
-    arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs
+    arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs <|>
+    arr "fileAsms" p.fileAsms q.fileAsms
 
 /-- Encode `p`, decode the text, and check that the result is `p`. Returns
 the text. -/

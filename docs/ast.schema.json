@@ -74,6 +74,26 @@
         ],
         "additionalProperties": false
       }
+    },
+    "fileAsms": {
+      "description": "The file-scope asm statements, in source order; optional, absent when there are none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "template": {
+            "type": "string"
+          },
+          "loc": {
+            "$ref": "#/$defs/pos"
+          }
+        },
+        "required": [
+          "template",
+          "loc"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
@@ -3026,6 +3046,36 @@
             "jump"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "asm"
+            },
+            "info": {
+              "$ref": "#/$defs/asmInfo"
+            },
+            "outputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "info",
+            "outputs",
+            "inputs"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -3642,6 +3692,192 @@
           "additionalProperties": false
         }
       ]
+    },
+    "asmReg": {
+      "description": "AsmReg: a register class letter of a constraint.",
+      "enum": [
+        "r",
+        "q",
+        "a",
+        "b",
+        "c",
+        "d",
+        "S",
+        "D",
+        "x"
+      ]
+    },
+    "asmPlace": {
+      "description": "AsmPlace: a place an asm constraint allows.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "reg"
+            },
+            "cls": {
+              "$ref": "#/$defs/asmReg"
+            }
+          },
+          "required": [
+            "kind",
+            "cls"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "mem"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "imm"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "immNum"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "matching"
+            },
+            "n": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "n"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "asmConstraint": {
+      "description": "AsmConstraint.",
+      "type": "object",
+      "properties": {
+        "places": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/asmPlace"
+          }
+        },
+        "earlyClobber": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "places",
+        "earlyClobber"
+      ],
+      "additionalProperties": false
+    },
+    "asmInfo": {
+      "description": "AsmInfo: an asm statement apart from its operand expressions.",
+      "type": "object",
+      "properties": {
+        "template": {
+          "type": "string"
+        },
+        "basic": {
+          "type": "boolean"
+        },
+        "volatile": {
+          "type": "boolean"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/optString"
+              },
+              "mode": {
+                "enum": [
+                  "write",
+                  "readWrite"
+                ]
+              },
+              "constraint": {
+                "$ref": "#/$defs/asmConstraint"
+              }
+            },
+            "required": [
+              "name",
+              "mode",
+              "constraint"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/optString"
+              },
+              "constraint": {
+                "$ref": "#/$defs/asmConstraint"
+              }
+            },
+            "required": [
+              "name",
+              "constraint"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "clobbers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "loc": {
+          "$ref": "#/$defs/pos"
+        }
+      },
+      "required": [
+        "template",
+        "basic",
+        "volatile",
+        "outputs",
+        "inputs",
+        "clobbers",
+        "loc"
+      ],
+      "additionalProperties": false
     }
   }
 }

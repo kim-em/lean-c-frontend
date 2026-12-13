@@ -190,6 +190,13 @@ structure StringData where
   units : Array Nat
   deriving Repr, Inhabited, BEq
 
+/-- A file-scope basic `asm` (GNU extension): assembler text emitted at
+file scope, passed through as written. -/
+structure FileAsm where
+  template : String
+  loc : SrcPos
+  deriving Repr, Inhabited, BEq
+
 /-- An elaborated translation unit. -/
 structure Program where
   /-- The `Target` the program was elaborated for, by name. -/
@@ -203,6 +210,10 @@ structure Program where
   backend needs none of them (types are expanded); they let tools name the
   types, untagged ones included. -/
   typedefs : Array (String × QualType) := #[]
+  /-- The file-scope `asm` statements, in source order (which is their order
+  in the output; their position relative to functions and objects is not
+  fixed). -/
+  fileAsms : Array FileAsm := #[]
   deriving Repr, Inhabited, BEq
 
 end CFrontend.Ast

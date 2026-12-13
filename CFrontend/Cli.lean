@@ -102,7 +102,7 @@ options:
   --emit=parse-roundtrip  check the parser-level round trip (testing aid)
                           The parse emits check syntax only: rules applied
                           during elaboration, such as the rejection of
-                          inline asm statements, are not checked.
+                          asm goto, are not checked.
   --emit=layout           the composite and enum tables (for cross-checks)
   --emit=data             the static data of every defined object (for cross-checks)
   --emit=decls            the declarations, tables and static data, normalised

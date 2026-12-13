@@ -228,6 +228,77 @@ inductive AtomicRMWOp where
   | ptrAdd (elemSize : Nat) (subtract : Bool)
   deriving Repr, BEq
 
+/-- An output operand of an `asm` statement, apart from its lvalue: its
+name (for `%[name]` in the template), how it is accessed, and its
+constraint. -/
+structure AsmOutput where
+  name : Option String := none
+  mode : AsmOutputMode
+  constraint : AsmConstraint
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- An input operand of an `asm` statement, apart from its expression. -/
+structure AsmInput where
+  name : Option String := none
+  constraint : AsmConstraint
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- An `asm` statement, apart from its operand expressions
+(`Stmt.asm`). -/
+structure AsmInfo where
+  /-- The template, as the assembler text with GCC's operand references
+  (`%0`, `%[name]`, with modifiers) in an extended `asm`; a basic `asm`'s
+  template is passed through as written, `%` included. -/
+  template : String
+  /-- A basic `asm` (no operands, written without a colon). -/
+  basic : Bool := false
+  /-- Whether the statement is volatile: written `volatile`, or implicitly
+  so as a basic `asm` or an `asm` without outputs (GCC manual, *Volatile*).
+  A volatile `asm` is neither deleted nor moved across other volatile
+  operations; a non-volatile one may be deleted when its outputs are
+  unused. -/
+  volatile : Bool
+  outputs : Array AsmOutput := #[]
+  inputs : Array AsmInput := #[]
+  /-- The clobbers, as written but without a leading `%`: `memory`, `cc` and
+  register names of the target. -/
+  clobbers : Array String := #[]
+  /-- The position of the `asm` keyword. -/
+  loc : SrcPos := default
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+namespace AsmInfo
+/-- The operand names, outputs then inputs. -/
+def operandNames (a : AsmInfo) : List String :=
+  a.outputs.toList.filterMap (·.name) ++ a.inputs.toList.filterMap (·.name)
+
+/-- The operands counted towards GCC's limit of 30: a read-write output
+counts twice (GCC manual, *Extended Asm*). -/
+def weight (a : AsmInfo) : Nat :=
+  (a.outputs.toList.map fun o => if o.mode = .readWrite then 2 else 1).sum + a.inputs.size
+
+/-- The number of read-write (`+`) outputs: each has an implicit input,
+numbered after the explicit operands (GCC manual, *Extended Asm*). -/
+def readWriteCount (a : AsmInfo) : Nat :=
+  (a.outputs.toList.filter (·.mode == .readWrite)).length
+
+/-- An operand reference of the template names an operand: operands are
+numbered outputs first, then inputs, then the implicit inputs of read-write
+outputs. A `punct` or `bad` entry is not a reference this accepts. -/
+def refOK (a : AsmInfo) : AsmRef → Bool
+  | .num n => decide (n < a.outputs.size + a.inputs.size + a.readWriteCount)
+  | .name s => a.operandNames.contains s
+  | .punct _ | .bad _ => false
+
+/-- The constraints of the operands, outputs then inputs. -/
+def constraints (a : AsmInfo) : List AsmConstraint :=
+  a.outputs.toList.map (·.constraint) ++ a.inputs.toList.map (·.constraint)
+
+/-- The output operands the matching constraints of the inputs name. -/
+def matchedOutputs (a : AsmInfo) : List Nat :=
+  a.inputs.toList.filterMap (·.constraint.matching?)
+end AsmInfo
+
 mutual
 
 inductive Expr where
@@ -419,6 +490,12 @@ inductive Stmt where
   begins here, for the jump rules (6.8.6.1p1). It does nothing when
   executed. -/
   | vmDecl (name : String)
+  /-- An `asm` statement (GNU extension). `outputs[i]` is the lvalue of
+  output operand `info.outputs[i]`, and `inputs[i]` the expression of input
+  operand `info.inputs[i]`: an lvalue for a memory-only constraint (the
+  object itself is the operand), otherwise an rvalue. Operands are numbered
+  outputs first, then inputs. -/
+  | asm (info : AsmInfo) (outputs inputs : Array Expr)
   deriving Repr, BEq
 
 end

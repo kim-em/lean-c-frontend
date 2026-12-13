@@ -109,6 +109,40 @@
   round trip, the JSON encoding (version 1, extended) and `--emit=summary`
   (variably modified parameters and VLAs per function).
   `__STDC_NO_VLA__` is no longer defined.
+- Milestone 13 (apart from the differential tests through the core): GNU
+  `asm` statements. Basic and extended `asm` and file-scope `asm`
+  (`Program.fileAsms`) become `Stmt.asm` nodes, with outputs (`=`/`+`,
+  early clobber), inputs, named operands, clobbers and the `volatile`
+  flag, and constraints parsed into a structured form (`CFrontend/Asm.lean`:
+  register classes `r q a b c d S D x`, `m`, `i`, `n`, matching `0`–`9`,
+  `&`) and checked per target (`Target.asm`: x86-64 has all the classes,
+  AArch64 `r` and `x`; the clobber names of each). Constraints outside the
+  subset, `asm goto` and the other restrictions are diagnosed
+  (`docs/AST.md`, *Inline assembly*). `WellTyped` (`AsmOK`), the checker
+  and its soundness proof cover them; the interpreter reports
+  `unsupported asm` when it executes one; `--emit=c`, `--emit=summary` and
+  JSON print them. Tests: `tests/elab` (ok and fail fixtures),
+  `tests/emitc/progs/asm_x86.c` (the full `--emit=c` round trip),
+  `tests/asm/run.sh` (programs that execute their asm, original against
+  round trip, for x86-64 on the host and for AArch64 under qemu from
+  `tests/aarch64/run.sh`, and target-specific diagnostics), and
+  `tests/CFrontendTests/Asm.lean`.
+  Not supported, with explicit diagnostics: symbolic immediates
+  (`"i"(&g)`, `"i"("str")`, which GCC accepts on x86-64:
+  `unsupported.asm-immediate`; they need an address-constant operand form
+  in the AST and `AsmOK`), an output allowing a register and memory whose
+  type does not fit a register (`"=rm"` of a structure:
+  `unsupported.asm-operand`), an immediate among an output's places
+  (`"=ri"`: `unsupported.asm-constraint`), clobbers that take every
+  register of an operand allowing other places too (`unsupported.asm-clobber-conflict`),
+  `%` and punctuation in a template (`unsupported.asm-template`), template
+  bytes that are not UTF-8 (`unsupported.asm-string`), `asm goto`, and
+  `asm` labels on block-scope register variables. `--emit=c` keeps
+  file-scope `asm` in order with the function definitions, but not with
+  object definitions: one that relies on running in the section of the
+  object defined before it is not reproduced (`docs/AST.md`). A `register` object as a
+  memory operand is rejected by the elaborator only (the AST does not
+  record `register`).
 
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
@@ -125,6 +159,13 @@
   milestone 1), needed for the milestone-2 integration gate (request:
   kim-em/lean-verified-c-compiler#4). Milestone 2 is otherwise done; it is
   listed as complete once the gate passes.
+- `kim-em/lean-verified-c-compiler`: inline assembly in the core (its
+  milestone 9 slice: operand allocation, template substitution with GCC's
+  operand modifiers, clobbers, file-scope `asm`), needed for milestone 13's
+  differential tests through the core (PLAN.md, Milestones 13). The
+  frontend side is done; what remains is to run `tests/emitc/progs/asm_x86.c`
+  and `tests/asm/x86_64-linux/*.c` through the core and compare with GCC.
+  (request: kim-em/lean-verified-c-compiler#23).
 
 ## Notes for consumers
 
@@ -159,6 +200,20 @@
   incoming one, must be an incomplete array type, which C allows only
   outermost); `va_arg` of a VLA type itself; atomic arithmetic on a pointer
   to a VLA (`unsupported.vla-pointer-update`).
+- Milestone 13 (inline assembly): a new statement `Stmt.asm info outputs
+  inputs` (`AsmInfo`, `AsmOutput`, `AsmInput`, and `AsmConstraint`,
+  `AsmPlace`, `AsmReg` and `AsmOutputMode` in `CFrontend/Asm.lean`), a new
+  program field `fileAsms`, and a new `Target` field `asm` (`AsmTarget`:
+  register classes with their registers, and clobber names). The JSON
+  encoding gains a statement kind `asm` and an optional top-level member
+  `fileAsms` (absent means none; it is omitted when empty, so a program
+  without file-scope `asm` is encoded as before, and a document without it
+  decodes); it stays at version 1. With file-scope `asm`, `--emit=c`
+  prints the function definitions in definition order with the `asm`
+  among them (by `loc.offset`). `--emit=summary` lists each function's
+  `asm` statements and the file-scope `asm` text. `--emit=c` prints the
+  `va_list` structure typedef for AArch64 too (`typedef __builtin_va_list
+  __lcf_va_tag;`), which the AArch64 asm round trip needs.
 
 - Milestone 9 (threads and atomics): a new type
   constructor `CType.atomic base size align` (the `_Atomic` qualifier is not

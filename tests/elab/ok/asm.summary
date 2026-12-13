@@ -1,0 +1,20 @@
+composite #1 struct S: size 24, align 8
+  a: int : 5 at byte 0 (unit 0+4, bit 0)
+  b: int at byte 4
+  c: long [2] at byte 8
+enum #0 <anonymous>: compatible type unsigned int
+  K = 4
+object renamed: int, external linkage, declaration, align 4, symbol lcf_renamed_object
+function answer: int (void), external linkage, no definition, symbol lcf_answer
+function f: int (int, const long *, struct S *), external linkage, external definition
+  asm ""; outputs =r; inputs r; clobbers none
+  asm volatile ""; outputs =r; inputs 0 i n; clobbers memory cc
+  asm ""; outputs [out]=&r; inputs [in]rm m m; clobbers none
+  asm ""; outputs +m =r; inputs none; clobbers none
+  asm volatile "# %% %= %[in]"; outputs none; inputs [in]r; clobbers none
+  asm basic volatile ""
+  asm ""; outputs =r; inputs none; clobbers none
+  asm ""; outputs =a =d; inputs c S D; clobbers rbx r12 xmm1 st flags
+  asm ""; outputs +x; inputs q; clobbers rax
+file-scope asm ".pushsection .note.lcf, \"a\"\n\t.long 0\n\t.popsection"
+file-scope asm ""

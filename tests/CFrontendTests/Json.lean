@@ -253,7 +253,21 @@ def ast : List TestCase :=
    checkEq "parse errors have the id json.parse"
      ((JsonCodec.decodeString "{").toOption.isNone, match JsonCodec.decodeString "{" with
        | .error e => e.id | .ok _ => "") (true, "json.parse"),
-   check "the round-trip check passes" (JsonCodec.roundTrip p).toOption.isSome]
+   check "the round-trip check passes" (JsonCodec.roundTrip p).toOption.isSome,
+   check "fileAsms is omitted when empty" ((text.splitOn "\"fileAsms\"").length == 1),
+   check "a document without fileAsms decodes (to none)"
+     (match enc with
+      | .obj fs => (JsonCodec.decode (.obj (fs.filter (·.1 != "fileAsms")))).toOption == some p
+      | _ => false),
+   check "file-scope asm is encoded and round-trips"
+     (let q := elabC "__asm__(\"nop\"); int x;"
+      q.fileAsms.size == 1 && ((JsonCodec.encodeString q).splitOn "\"fileAsms\"").length == 2 &&
+        encodeDecode q == some q),
+   errorIs "a duplicate member" (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
+     "json.decode" "duplicate member",
+   errorIs "a duplicate optional member"
+     (match enc with | .obj fs => .obj ((fs.push ("fileAsms", .arr #[])).push ("fileAsms", .arr #[])) | j => j)
+     "json.decode" "duplicate member"]
 
 /-! ## Diagnostics -/
 

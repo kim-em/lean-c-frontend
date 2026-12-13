@@ -202,6 +202,7 @@ partial def stmtPure (pure : Std.HashSet String) (st : Stmt) : Bool :=
   | .switch e b => exprPure pure e && stmtPure pure b
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtPure pure s
   | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprPure pure e
+  | .asm .. => false
   | _ => true
 end
 
@@ -267,6 +268,7 @@ partial def exprsOfStmt (s : Stmt) (acc : Array Expr) : Array Expr :=
   | .switch e b => exprsOfStmt b (exprsOfExpr e acc)
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => exprsOfStmt s acc
   | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprsOfExpr e acc
+  | .asm _ outs ins => ins.foldl (fun acc e => exprsOfExpr e acc) (outs.foldl (fun acc e => exprsOfExpr e acc) acc)
   | _ => acc
 end
 
@@ -365,6 +367,7 @@ partial def stmtReadOnly (pure ro : Std.HashSet String) (st : Stmt) : Bool :=
   | .switch e b => ex e && stmtReadOnly pure ro b
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtReadOnly pure ro s
   | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => ex e
+  | .asm .. => false
   | _ => true
 
 partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
@@ -1764,6 +1767,8 @@ partial def exec (st : Stmt) : M Flow := do
     let f ← exec j
     freeVLAs names
     return f
+  | .asm a _ _ =>
+    unsupported "asm" a.loc "an asm statement (the interpreter cannot execute assembly)"
 
 /-- End the lifetimes of variable length arrays (C11 6.2.4p7). -/
 partial def freeVLAs (names : Array String) : M Unit := do

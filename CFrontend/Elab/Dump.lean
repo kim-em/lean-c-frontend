@@ -63,8 +63,22 @@ def atomicOpName : ExprNode → Option String
   | .atomicSignalFence o => some s!"signal-fence {o.name}"
   | _ => none
 
+/-- A short description of an `asm` statement, for the summary; it starts
+with `asm`, which no atomic operation's name does. -/
+def asmSummary (a : AsmInfo) : String :=
+  let nm (n : Option String) := match n with | some n => s!"[{n}]" | none => ""
+  let outs := a.outputs.toList.map fun o => nm o.name ++ o.constraint.renderOutput o.mode
+  let ins := a.inputs.toList.map fun i => nm i.name ++ i.constraint.renderInput
+  let lst (xs : List String) := if xs.isEmpty then "none" else " ".intercalate xs
+  "asm" ++ (if a.basic then " basic" else "") ++ (if a.volatile then " volatile" else "") ++
+    s!" {String.quote a.template}" ++
+    (if a.basic then "" else
+      s!"; outputs {lst outs}; inputs {lst ins}; clobbers {lst a.clobbers.toList}")
+
 mutual
-/-- The atomic operations of an expression, in evaluation-tree order. -/
+/-- The atomic operations of an expression, in evaluation-tree order, and
+the `asm` statements of the statement expressions in it
+(`asmSummary`). -/
 partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   let acc := match atomicOpName e.node with
     | some n => acc.push n
@@ -108,6 +122,7 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | .ret (some e) => exprAtomics acc e
   | .vlaBound _ e | .vlaAlloc _ e _ => exprAtomics acc e
   | .vlaExit _ j => stmtAtomics acc j
+  | .asm a outs ins => ins.foldl exprAtomics (outs.foldl exprAtomics (acc.push (asmSummary a)))
   | _ => acc
 end
 
@@ -157,7 +172,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
       (match f.align with | some a => s!", align {a}" | none => "") ++ "\n"
     if let some b := f.body then
-      let ops := stmtAtomics #[] b.body
+      let all := stmtAtomics #[] b.body
+      let ops := all.filter (!·.startsWith "asm")
       if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
       let vmps := b.params.filter (·.var.type.ty.isVM)
       if !vmps.isEmpty then
@@ -167,6 +183,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       if !vlas.isEmpty then
         out := out ++ "  variable length arrays: " ++
           ", ".intercalate (vlas.toList.map fun v => s!"{v.name}: {ty v.type}") ++ "\n"
+      for a in all.filter (·.startsWith "asm") do out := out ++ "  " ++ a ++ "\n"
+  for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
   return out
 
 /-- A member path of a composite, for `offsetof`. -/

@@ -226,6 +226,8 @@ structure State where
   globals : Array GlobalVar := #[]
   functions : Array FunctionDecl := #[]
   strings : Array StringData := #[]
+  /-- The file-scope `asm` statements, in order. -/
+  fileAsms : Array Ast.FileAsm := #[]
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
