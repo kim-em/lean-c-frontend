@@ -1,0 +1,10 @@
+composite #1 struct linux: size 12, align 4
+  asm: int at byte 0
+  typeof: int at byte 4
+  unix: int at byte 8
+object asm: int, external linkage, definition, align 4
+  data: int4 1
+object typeof: int, internal linkage, definition, align 4
+  data: int4 2
+function linux: int (int), external linkage, external definition
+function unix: int (void), external linkage, external definition

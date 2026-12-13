@@ -20,6 +20,22 @@ GCC (default gcc), READELF and OBJCOPY select the tools. For a target other
 than x86-64 Linux, CFRONTEND_TARGET names it (lean-cfront --target) and GCC is a
 compiler for it (also lean-cfront's --cc), with its READELF and OBJCOPY.
 Nothing is run, so no emulator is needed.
+
+With CFRONTEND_CORPUS set (for programs not written for this check, such
+as the --emit=c round-trip corpus, which checks the objects below on its
+--emit=c output instead), three kinds of object are not compared:
+block-scope statics (`x.N`) that GCC does not define uniquely by `x` (it
+numbers them differently, and does not emit those of an inline definition
+it does not emit); the `x.N` objects GCC creates
+by itself (the read-only copies it initialises automatic aggregates from);
+and aliases (a symbol GCC defines at the address of another of the
+frontend's objects, or an unused static alias, which GCC does not emit:
+an object without data that GCC does not define), which have no storage
+of their own.
+
+An address is accepted when it is GCC's in absolute terms (the same
+section and offset), so that one past the end of an object (`m + 3`) may
+be GCC's address of the object that follows it.
 """
 import os
 import re
@@ -112,9 +128,12 @@ def elf(path):
         m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+"
                      r"\s+[0-9a-f]+\s+([A-Za-z]*)\s+\d+\s+(\d+)\s+\d+\s*$", line)
         if m:
-            sections[int(m.group(1))] = m.group(2)
-            secinfo[m.group(2)] = {"type": m.group(3), "flags": m.group(4),
-                                   "info": int(m.group(5))}
+            # readelf prints a control character in a name as ^X (^? for
+            # DEL); objcopy needs the name itself.
+            name = re.sub(r"\^([@-_?])", lambda c: chr(ord(c.group(1)) ^ 0x40), m.group(2))
+            sections[int(m.group(1))] = name
+            secinfo[name] = {"type": m.group(3), "flags": m.group(4),
+                             "info": int(m.group(5))}
     symbols = []
     for line in run([READELF, "-sW", path]).stdout.splitlines():
         w = line.split()
@@ -186,6 +205,13 @@ def check_file(binary, std, path):
             c = by_name.get(base_name(ours), [])
             return c[0] if len(c) == 1 else None
 
+        def gcc_absolute(r):
+            """(section, offset) of a GCC relocation target."""
+            named = [s for s in symbols if s["name"] == r["sym"] and s["section"]]
+            if named:
+                return (named[0]["section"], named[0]["value"] + r["addend"])
+            return (r["sym"], r["addend"])
+
         def normalise_gcc_target(r):
             """(kind, x, offset) for a GCC relocation target."""
             sym = r["sym"]
@@ -207,8 +233,19 @@ def check_file(binary, std, path):
             # An anonymous string literal: the section and the address in it.
             return ("section", sec, addr)
 
+        corpus = bool(os.environ.get("CFRONTEND_CORPUS"))
         for name, o in objects.items():
             g = gcc_symbol(name)
+            if corpus and g is None and "." in name:
+                continue
+            if corpus and g is None and o["kind"] == "zero" and not o["items"] \
+                    and not by_name.get(base_name(name)):
+                continue
+            if corpus and g is not None and o["kind"] != "undefined" and any(
+                    s is not g and s["section"] == g["section"] and s["value"] == g["value"]
+                    and base_name(s["name"]) in {base_name(n) for n in objects}
+                    for s in defined):
+                continue
             if o["kind"] == "undefined":
                 if g is not None and g["section"]:
                     errors.append(f"{name}: declared only, but GCC defines it")
@@ -313,7 +350,9 @@ def check_file(binary, std, path):
                         errors.append(f"{name}+{off}: address {oo} bytes into string {lit!r}, "
                                       f"GCC {kind} {x}+{goff}"
                                       + ("" if got is None else f" ({got!r} from {oo} bytes before)"))
-                elif (kind, x, goff) != ("sym", base_name(sym), oo):
+                elif (kind, x, goff) != ("sym", base_name(sym), oo) and not (
+                        gcc_symbol(sym) is not None and
+                        (gcc_symbol(sym)["section"], gcc_symbol(sym)["value"] + oo) == gcc_absolute(grel[off])):
                     errors.append(f"{name}+{off}: address {sym}+{oo}, GCC {x}+{goff}")
             for i in range(o["size"]):
                 if i in relocated:
@@ -329,7 +368,8 @@ def check_file(binary, std, path):
         for s in defined:
             if s["type"] in ("OBJECT", "TLS") and base_name(s["name"]) not in ours_names \
                     and not s["name"].startswith("$") \
-                    and not s["name"].startswith("__func__") and not s["name"].startswith("__PRETTY"):
+                    and not s["name"].startswith("__func__") and not s["name"].startswith("__PRETTY") \
+                    and not (corpus and "." in s["name"]):
                 errors.append(f"GCC defines {s['name']}, the frontend does not")
     return errors
 

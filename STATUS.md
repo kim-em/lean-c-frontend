@@ -39,8 +39,14 @@
   (`tests/realcode`). The `WellTyped` judgement
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
-  every output unless `--no-check`. Still to come for milestones 4 and 5:
-  `--emit=c`; cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
+  every output unless `--no-check`. `--emit=c` (milestone 5) and its round
+  trip (`tests/emitc/run.sh`): the corpus runs identically after the round
+  trip, the output elaborates again to the same declarations, tables and
+  static data (`--emit=decls`), the layout (with bit probes) and static
+  data cross-checks pass on the corpus and on the output, separately
+  emitted translation units link (`tests/emitc/multi`), and printing
+  reaches a fixed point. Still to come for milestone 5: see the follow-ups
+  below. Float literals are converted exactly with rationals until
   `lean-x86-float`'s conversion is available.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
@@ -165,8 +171,23 @@
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,
-  so arithmetic on it wraps at that width. This is a follow-up for
-  milestone 4, where expressions are evaluated.
+  so arithmetic on it wraps at that width (`s.f + 1` on a 40-bit field
+  holding 2^40 - 1 is 0 in GCC, 2^40 here, and so in the `--emit=c`
+  output). Matching GCC needs an arithmetic form of N-bit width in the AST
+  (`ArithKind` and the conversions to and from it), the elaborator, the
+  checker and its proof, and `--emit=c` (which C cannot spell directly);
+  deferred as a design change. The corpus avoids the operation
+  (`tests/emitc/progs/bitfield_values.c`).
+- Follow-ups from the review of `--emit=c` (milestone 5):
+  - the hand-written differential corpus has 67 runnable programs, 3
+    multi-file programs and the elaborator's valid fixtures; PLAN.md asks
+    for at least 300 runnable programs (Testing 2), still to be written;
+  - the round trip compares function bodies by running the programs, not
+    as ASTs: `--emit=decls` covers declarations, tables and static data,
+    and a normalised comparison of bodies (locals, initialisation steps
+    and casts under the normalisation of `docs/AST.md`) is still to come;
+  - the cross-translation-unit tests do not yet cover thread-local
+    objects (milestone 9).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
