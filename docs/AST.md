@@ -2,7 +2,7 @@
 
 This document describes the elaborated AST that `lean-cfront` produces, for
 backend authors. It grows with each milestone. The Lean definitions are in
-`LeanCFrontend/Ast/`. This version covers types, the composite and enum
+`CFrontend/Ast/`. This version covers types, the composite and enum
 tables, declarations (milestone 3), expressions and their sequencing
 (milestone 4), and statements, function bodies and initialisers
 (milestone 5). The JSON encoding is added in milestone 7.
@@ -117,11 +117,11 @@ accesses to a chain of member accesses.
 ### Layout rules
 
 The backend takes every layout from the table and never recomputes one.
-The table is produced by `LeanCFrontend.Layout.layout`, which implements the
+The table is produced by `CFrontend.Layout.layout`, which implements the
 System V AMD64 ABI §3.1.2 rules as GCC applies them (the target's
 `compositeLayout` rule, `sysv`). The properties PLAN.md lists are proved in
-`LeanCFrontend/Layout/Proofs.lean` and restated in
-`LeanCFrontend/Layout/Theorems.lean`.
+`CFrontend/Layout/Proofs.lean` and restated in
+`CFrontend/Layout/Theorems.lean`.
 
 A member is packed when the structure is, or when it has
 `__attribute__((packed))` itself.

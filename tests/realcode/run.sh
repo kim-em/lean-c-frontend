@@ -7,7 +7,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
-CACHE="${LCF_REALCODE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lean-c-frontend/realcode}"
+CACHE="${CFRONTEND_REALCODE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cfrontend/realcode}"
 mkdir -p "$CACHE"
 fail=0
 

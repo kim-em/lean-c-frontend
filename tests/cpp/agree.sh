@@ -4,7 +4,7 @@
 # Testing 8). For each translation unit both preprocessors run with the same
 # options and their outputs are lexed by the frontend's lexer; the tokens,
 # with their presumed file and line and their system-header flag, must be
-# the same (tests/LeanCFrontendTests/CppAgree.lean). Where both fail, their
+# the same (tests/CFrontendTests/CppAgree.lean). Where both fail, their
 # errors must be at the same places. The `__has_*` queries are answered by
 # the host compiler for both, so that the external answers are compared.
 #
@@ -29,7 +29,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 AGREE="${CPP_AGREE:-$ROOT/.lake/build/bin/cpp-agree}"
-CACHE="${LCF_REALCODE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lean-c-frontend/realcode}"
+CACHE="${CFRONTEND_REALCODE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cfrontend/realcode}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 fail=0

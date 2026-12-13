@@ -1,0 +1,208 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Ast.Expr
+
+/-!
+# Programs of the elaborated AST
+-/
+
+namespace CFrontend.Ast
+
+/-- Final linkage (C11 6.2.2). -/
+inductive Linkage where
+  | external
+  | internal
+  | none
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+inductive StorageDuration where
+  | static
+  | thread
+  | automatic
+  /-- Allocated storage; also the storage class of compound literals'
+  objects is recorded as automatic or static, never this. -/
+  | allocated
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Whether a translation unit defines an object. -/
+inductive DefStatus where
+  /-- A definition with an initialiser. -/
+  | definition
+  /-- A declaration only (`extern` without an initialiser). -/
+  | declaration
+  /-- One or more tentative definitions and no definition (C11 6.9.2p2):
+  a definition with a zero initialiser. -/
+  | tentative
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- What a translation unit provides for a function (C11 6.7.4). -/
+inductive FunctionDef where
+  /-- No definition in this translation unit. -/
+  | none
+  /-- An external definition. -/
+  | external
+  /-- An inline definition only: no symbol is emitted; calls may use it or
+  an external definition from another translation unit (6.7.4p7). -/
+  | inlineOnly
+  /-- A definition with internal linkage. -/
+  | internal
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+inductive Visibility where
+  | default | hidden | protectedVis | internalVis
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+inductive TlsModel where
+  | globalDynamic | localDynamic | initialExec | localExec
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Symbol attributes, from `__attribute__`. -/
+structure SymbolAttrs where
+  sectionName : Option String := none
+  aliasOf : Option String := none
+  weak : Bool := false
+  visibility : Option Visibility := none
+  used : Bool := false
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- A typed, designator-free initialiser of an object with static or thread
+storage duration. It follows the object's type. -/
+inductive StaticInit where
+  /-- A scalar: an arithmetic constant expression, or an address constant
+  (`&x`, `&a[3]`, `&s.f`, a function designator, a string literal, plus
+  or minus an integer constant), converted to the object's type. -/
+  | scalar (e : Expr)
+  /-- An array: one initialiser per element, every element present. -/
+  | array (elems : Array StaticInit)
+  /-- A character array initialised from a string literal: its code units,
+  the remaining elements being zero (C11 6.7.9p14). -/
+  | string (units : Array Nat)
+  /-- A structure: one initialiser per member of the composite, in member
+  order; unnamed bit-fields get `zero`. -/
+  | struct (members : Array StaticInit)
+  /-- A union: the member initialised, by index, and its initialiser. -/
+  | union (index : Nat) (init : StaticInit)
+  /-- Zero initialisation of the whole subobject (C11 6.7.9p10). -/
+  | zero
+  deriving Repr, Inhabited, BEq
+
+/-- One item of a flattened static initialiser. Items are laid out
+consecutively from offset 0, and together cover the object exactly,
+padding included. -/
+inductive DataItem where
+  /-- A run of zero bytes. Consecutive runs are always merged. -/
+  | zeros (n : Nat)
+  /-- An integer of `width` bytes (1, 2, 4 or 8), little-endian; `value` is
+  below `2 ^ (8 * width)`. -/
+  | int (width : Nat) (value : Nat)
+  /-- A binary32 bit pattern. -/
+  | float32 (bits : Nat)
+  /-- A binary64 bit pattern. -/
+  | float64 (bits : Nat)
+  /-- The address of `symbol` plus `offset` bytes, as an 8-byte pointer. -/
+  | addr (symbol : String) (offset : Int)
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- The initialiser of a defined object, in both forms; the checker
+verifies that they agree. -/
+structure GlobalInit where
+  typed : StaticInit
+  flat : Array DataItem
+  deriving Repr, Inhabited, BEq
+
+/-- An object with static or thread storage duration. -/
+structure GlobalVar where
+  /-- The C identifier, or a fresh name for lifted objects. -/
+  name : String
+  /-- The symbol name: `name`, or the `__asm__` label. -/
+  symbol : String
+  type : QualType
+  linkage : Linkage
+  status : DefStatus
+  threadLocal : Bool
+  tlsModel : Option TlsModel := none
+  /-- Alignment in bytes. -/
+  align : Nat
+  attrs : SymbolAttrs := {}
+  /-- The initialiser, for a definition (`status = .definition`); a
+  tentative definition is zero-initialised and has none. -/
+  init : Option GlobalInit := none
+  /-- Whether the object is read-only, so it can be placed in a read-only
+  section: its type (or, for an array, its element type) is
+  `const`-qualified and no part of it is `volatile`. -/
+  readOnly : Bool := false
+  loc : SrcPos
+  deriving Repr, Inhabited, BEq
+
+/-- A parameter of a function definition. -/
+structure Param where
+  /-- The parameter as an object of the body, with its declared type. -/
+  var : LocalVar
+  /-- The type the caller passes. It is the declared type, except for a
+  K&R definition, where it is the promoted type (C11 6.5.2.2p6); the value
+  is converted, as if by assignment, to the declared type at entry. -/
+  incoming : QualType
+  deriving Repr, Inhabited, BEq
+
+/-- The body of a function definition. -/
+structure FunctionBody where
+  params : Array Param
+  /-- Every other automatic object of the function, with a unique name:
+  block-scope objects and block-scope compound literals. -/
+  locals : Array LocalVar
+  /-- Whether the definition is K&R style (an identifier list). -/
+  knr : Bool := false
+  /-- The body, a `block` statement. -/
+  body : Stmt
+  deriving Repr, Inhabited, BEq
+
+/-- A function declared or defined in the translation unit. -/
+structure FunctionDecl where
+  name : String
+  symbol : String
+  type : FunType
+  linkage : Linkage
+  definition : FunctionDef
+  isInline : Bool
+  noreturn : Bool
+  /-- `always_inline` and `noinline`, passed through as hints. -/
+  alwaysInline : Bool := false
+  noinline : Bool := false
+  attrs : SymbolAttrs := {}
+  /-- The body, when this translation unit defines the function. -/
+  body : Option FunctionBody := none
+  /-- The alignment of the function's code requested with
+  `__attribute__((aligned(N)))`, in bytes (the largest, over its
+  declarations), if any. -/
+  align : Option Nat := none
+  loc : SrcPos
+  deriving Repr, Inhabited, BEq
+
+/-- An anonymous read-only array object holding a string literal. -/
+structure StringData where
+  symbol : String
+  /-- The element type: `char`, `unsigned char` (C23 `u8`), or the types of
+  `char16_t`, `char32_t` and `wchar_t`. -/
+  elem : IntKind
+  /-- The code units, including the terminating null. -/
+  units : Array Nat
+  deriving Repr, Inhabited, BEq
+
+/-- An elaborated translation unit. -/
+structure Program where
+  /-- The `Target` the program was elaborated for, by name. -/
+  target : String
+  composites : Array Composite
+  enums : Array EnumInfo
+  globals : Array GlobalVar
+  functions : Array FunctionDecl
+  strings : Array StringData
+  /-- The file-scope typedef names and the types they denote, by name. A
+  backend needs none of them (types are expanded); they let tools name the
+  types, untagged ones included. -/
+  typedefs : Array (String × QualType) := #[]
+  deriving Repr, Inhabited, BEq
+
+end CFrontend.Ast
