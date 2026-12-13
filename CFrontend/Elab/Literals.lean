@@ -84,6 +84,14 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
   let c23 ← isC23
   let units := encodeElems lit.pfx lit.elems
   let ek := elemKind t c23 lit.pfx
+  -- C11 6.4.4.4p9: an escape's value must be representable in the unsigned
+  -- type corresponding to the constant's code unit (`unsigned char` for
+  -- plain and UTF-8 constants); the bits are then read in the unit's type.
+  let unitKind := match lit.pfx with
+    | .none | .utf8 => IntKind.char
+    | _ => ek
+  if units.any (· ≥ 2 ^ t.intWidth unitKind) then
+    fail pos "const.escape-out-of-range" "escape sequence out of range for the character constant's type"
   match lit.pfx with
   | .none =>
     if units.size == 1 then
@@ -99,10 +107,7 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
   | _ =>
     if units.size != 1 then
       fail pos "const.char-too-long" "character constant too long for its type"
-    let v := units[0]!
-    if v > t.intMax ek then
-      fail pos "const.char-out-of-range" "character constant out of range for its type"
-    return (wrapTo t ek v, ek)
+    return (wrapTo t ek units[0]!, ek)
 
 /-- The code units of a string literal including the terminating null, and
 its element kind. Each unit must fit its element type. -/

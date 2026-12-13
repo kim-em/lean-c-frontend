@@ -121,8 +121,31 @@ def int128 : List TestCase :=
    checkEq "__SIZEOF_INT128__ is 16"
      (errorIds gnu17 "_Static_assert(sizeof(__int128) == 16 && _Alignof(unsigned __int128) == 16, \"\");") []]
 
+def c17 : Dialect := { std := .c17, gnu := false }
+
+/-- Fixes from the second review of milestone 3, each checked against GCC as
+a black box. -/
+def review2 : List TestCase :=
+  [checkEq "L'\\xffffffff' is -1"
+     (errorIds c17 "_Static_assert(L'\\xffffffff' == -1 && u'\\xffff' == 0xffff && '\\xff' == -1, \"\");") [],
+   checkEq "'\\x100' is out of range"
+     (errorIds gnu17 "_Static_assert('\\x100', \"\");") ["const.escape-out-of-range"],
+   checkEq "'a\\x100' is out of range"
+     (errorIds gnu17 "_Static_assert('a\\x100', \"\");") ["const.escape-out-of-range"],
+   checkEq "__builtin_constant_p of a string literal is 1"
+     (errorIds gnu17 "int a[__builtin_constant_p(\"str\") ? 3 : 2]; _Static_assert(sizeof a == 12, \"\");") [],
+   checkEq "void * against a function pointer in ISO C"
+     (errorIds c17 "int (*f)(void); void *p; _Static_assert(sizeof(f == p), \"\");") ["conv.incompatible-pointer"],
+   checkEq "void * against a function pointer in GNU C"
+     (errorIds gnu17 "int (*f)(void); void *p; _Static_assert(sizeof(f == p) + sizeof(1 ? f : p), \"\");") [],
+   checkEq "a null pointer constant against a function pointer"
+     (errorIds c17 "int (*f)(void); _Static_assert(sizeof(f == (void *)0) + sizeof(1 ? f : (void *)0), \"\");") [],
+   checkEq "void * against an object pointer"
+     (errorIds c17 "int *q; void *p; _Static_assert(sizeof(q == p) + sizeof(1 ? q : p), \"\");") []]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
-   ("nullptr comparisons", nullptrs), ("__int128", int128)]
+   ("nullptr comparisons", nullptrs), ("__int128", int128),
+   ("second review of milestone 3", review2)]
 
 end CFrontendTests.ElabTests

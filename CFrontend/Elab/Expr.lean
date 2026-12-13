@@ -170,6 +170,14 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   | .conv .nullToPointer x, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
+/-- Pointees of which one is `void` and the other an object type. -/
+def voidAndObject (p q : QualType) : Bool :=
+  (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
+
+/-- Pointees of which one is `void` and the other a function type. -/
+def voidAndFunction (p q : QualType) : Bool :=
+  (p.ty.isVoid && q.ty.isFunction) || (q.ty.isVoid && p.ty.isFunction)
+
 def isVoidPointer (t : CType) : Bool :=
   match t with
   | .pointer p => p.ty.isVoid
@@ -414,8 +422,12 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
   match at_, bt with
   | .pointer p, .pointer q =>
     let s ← get
+    -- C11 6.5.9p2: `void *` against a pointer to an object, or a null
+    -- pointer constant against any pointer. `void *` against a function
+    -- pointer is a GNU extension.
     let ok := compatibleType s p.ty q.ty ||
-      (eq && (p.ty.isVoid || q.ty.isVoid))
+      (eq && (voidAndObject p q || (← isNullPointerConstant a) || (← isNullPointerConstant b) ||
+        (voidAndFunction p q && (← gnuOk pos))))
     -- `-fpermissive` downgrades incompatible pointer *assignment* only.
     if !ok then
       error pos "conv.incompatible-pointer" "comparison of distinct pointer types"
@@ -634,12 +646,14 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     | "__builtin_constant_p" =>
       if h : args.size = 1 then
         -- The argument is not evaluated, but it must be a valid
-        -- expression; a valid one that is not constant folds to 0.
+        -- expression; a valid one that is not constant folds to 0. GCC
+        -- also counts a string literal (whose decayed address is constant).
         let a ← elabRValue args[0]
         let r := match (evalIntConst (← get) a).run false with
           | .ok _ => true
           | .error _ => match a.node with
             | .floatConst _ => true
+            | .conv .arrayDecay (.mk (.stringLit _) _ _ _) => true
             | _ => false
         return intConstE (if r then 1 else 0) .int pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
@@ -807,7 +821,9 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
     if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
     if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
-    if p.ty.isVoid || q.ty.isVoid then
+    -- C11 6.5.15p3, 6: `void *` and a pointer to an object; `void *` and a
+    -- function pointer is a GNU extension.
+    if voidAndObject p q || (voidAndFunction p q && (← gnuOk pos)) then
       let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
     error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
