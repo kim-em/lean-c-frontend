@@ -789,13 +789,20 @@ def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
   | _ => False
 
 /-- The width and signedness of the bit-field an rvalue reads, when it is the
-lvalue conversion of a bit-field member. -/
+lvalue conversion of a bit-field member, or a bit-field member of an rvalue
+(`f().x`). -/
 def bitFieldRead? (x : Expr) : Option BitFieldLayout :=
   match x.node with
   | .conv .lvalue (.mk (.bitField _ c i) _ _ _) =>
     match memberOf Γ.prog c i with
     | some (_, m) => m.bitField
     | none => none
+  | .bitField _ c i =>
+    if x.cat = .rvalue then
+      match memberOf Γ.prog c i with
+      | some (_, m) => m.bitField
+      | none => none
+    else none
   | _ => none
 
 /-- The bit-field a bit-field lvalue designates. -/
@@ -818,6 +825,29 @@ def bitFieldPromotion? (bf : BitFieldLayout) : Option IntKind :=
   else if bf.width = w then some .uint
   else none
 
+/-- An rvalue the integer promotions leave unchanged, as an operand that
+they apply to must be (6.3.1.1p2): not a bit-field read whose promotion by
+width (`bitFieldPromotion?`) is another type. -/
+def NoPendingPromotion (x : Expr) : Prop :=
+  match bitFieldRead? Γ x with
+  | some bf =>
+    match bitFieldPromotion? Γ bf with
+    | some k => x.ty.ty = .int k
+    | none => True
+  | none => True
+
+instance : Decidable (NoPendingPromotion Γ x) := by
+  unfold NoPendingPromotion; repeat' (first | infer_instance | split)
+
+/-- The type part of the integer promotion of an rvalue (6.3.1.1p2): for a
+bit-field read with a promotion by width, that one (as GCC applies it to
+bit-fields of every integer type: `bitFieldPromotion?`); otherwise the
+promotion of its type. -/
+def IntPromotionOK (x : Expr) (T : CType) : Prop :=
+  match (bitFieldRead? Γ x).bind (bitFieldPromotion? Γ) with
+  | some k => T = .int k
+  | none => ConvPairOK Γ .intPromotion x.ty.ty T
+
 /-- A conversion node `conv k x : T`, by kind (the source type is `x`'s, the
 target type `T`, which is unqualified):
 * `lvalue` (6.3.2.1p2): `x` is an lvalue of a complete non-array object type
@@ -826,16 +856,15 @@ target type `T`, which is unqualified):
   element type;
 * `functionDecay` (6.3.2.1p4): `x` is a function designator, `T` is pointer
   to its function type;
-* `intPromotion` (6.3.1.1p2): see `ConvPairOK`; or, for a bit-field read,
-  the bit-field's promotion by width (`bitFieldPromotion?`);
+* `intPromotion` (6.3.1.1p2): `IntPromotionOK` (for a bit-field read with
+  a promotion by width, exactly that one);
 * `usualArith`, `assign`, `cast`, `toBool`: see `ConvPairOK`;
 * `nullToPointer` (6.3.2.3p3): `x` is a null pointer constant and `T` a
   pointer type or `nullptr_t`;
 * `pointerToInt` (6.3.2.3p6), `intToPointer` (6.3.2.3p5),
   `pointerToPointer` (6.3.2.3p1, p2, p7): between the named type classes;
 * `defaultArgPromotion` (6.5.2.2p6): `float` to `double`, or an integer
-  type to its integer promotion (for a bit-field read, either as for
-  `intPromotion`);
+  type to its integer promotion, as for `intPromotion`;
 * `toVoid` (6.3.2.2): to `void`.
 Every kind but the first three takes an rvalue. -/
 def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
@@ -853,12 +882,7 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
     match x.ty.ty with
     | .function f => T.ty.erase = (CType.pointer (.mk (.function f) {} none)).erase
     | _ => False
-  | .intPromotion =>
-    x.cat = .rvalue ∧
-    (ConvPairOK Γ .intPromotion x.ty.ty T.ty ∨
-      match bitFieldRead? Γ x with
-      | some bf => (bitFieldPromotion? Γ bf).map CType.int = some T.ty
-      | none => False)
+  | .intPromotion => x.cat = .rvalue ∧ IntPromotionOK Γ x T.ty
   | .usualArith | .assign | .cast | .toBool => x.cat = .rvalue ∧ ConvPairOK Γ k x.ty.ty T.ty
   | .nullToPointer =>
     isNullPtrConst Γ.target Γ.prog x ∧ (isPointerTy T.ty ∨ T.ty = .nullptr)
@@ -867,18 +891,14 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   | .pointerToPointer => x.cat = .rvalue ∧ isPointerTy x.ty.ty ∧ isPointerTy T.ty
   | .defaultArgPromotion =>
     x.cat = .rvalue ∧
-    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨
-      ConvPairOK Γ .intPromotion x.ty.ty T.ty ∨
-      match bitFieldRead? Γ x with
-      | some bf => (bitFieldPromotion? Γ bf).map CType.int = some T.ty
-      | none => False)
+    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨ IntPromotionOK Γ x T.ty)
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
 
 /-- Unary `-` and `~` (6.5.3.3): on a promoted arithmetic rvalue (an integer
 one for `~`), giving an unqualified rvalue of the same type, computed in that
 type's arithmetic. -/
 def UnaryOK (op : UnaryArith) (k : ArithKind) (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ x.cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = x.ty.ty.erase ∧
+  cat = .rvalue ∧ x.cat = .rvalue ∧ NoPendingPromotion Γ x ∧ T.quals = {} ∧ T.ty.erase = x.ty.ty.erase ∧
     isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
     (op = .bitNot → isIntegerTy Γ.prog T.ty)
 
@@ -902,7 +922,7 @@ For all but the shifts both operands have type `T` (after the usual
 arithmetic conversions, 6.3.1.8); for shifts the left operand has type `T`
 and the right one its own promoted integer type (6.5.7p3). -/
 def ArithOK (op : ArithOp) (k : ArithKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
+  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧
     isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
     l.ty.ty.erase = T.ty.erase ∧
     (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty
@@ -927,7 +947,7 @@ the tag names (after the usual arithmetic conversions), or, with tag
 `int` rvalue. -/
 def CmpOK (op : CmpOp) (k : CmpKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int .int ∧
-    l.ty.ty.erase = r.ty.ty.erase ∧
+    NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧ l.ty.ty.erase = r.ty.ty.erase ∧
     (if k = .pointer then
       (isPointerTy l.ty.ty ∨ l.ty.ty = .nullptr) ∧
         (op.isRelational → match l.ty.ty with
@@ -940,7 +960,7 @@ def CmpOK (op : CmpOp) (k : CmpKind) (l r : Expr) (T : QualType) (cat : ValueCat
 promoted integer rvalue; the result has the pointer's (unqualified) type and
 the element size is the pointee's size. -/
 def PtrAddOK (ptr idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ ptr.cat = .rvalue ∧ idx.cat = .rvalue ∧ T.quals = {} ∧
+  cat = .rvalue ∧ ptr.cat = .rvalue ∧ idx.cat = .rvalue ∧ NoPendingPromotion Γ idx ∧ T.quals = {} ∧
     T.ty.erase = ptr.ty.ty.erase ∧ isIntegerTy Γ.prog idx.ty.ty ∧
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog ptr.ty.ty = some sz
 
@@ -1070,7 +1090,8 @@ argument is an rvalue; for a prototyped callee, there are as many arguments
 as parameters (at least as many when variadic) and each corresponding
 argument has the parameter's type (6.5.2.2p2, p7); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
-promotions leave unchanged (6.5.2.2p6, p7). -/
+promotions leave unchanged, and is not a bit-field read they would change
+(6.5.2.2p6, p7). -/
 def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ fn.cat = .rvalue ∧
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
@@ -1082,7 +1103,7 @@ def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : 
     (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),
       ap.1.ty.ty.erase = ap.2.ty.erase) ∧
     (∀ a ∈ args.toList.drop (if ft.prototyped then ft.params.length else 0),
-      isDefaultPromoted Γ.target Γ.prog a.ty.ty)
+      isDefaultPromoted Γ.target Γ.prog a.ty.ty ∧ NoPendingPromotion Γ a)
 
 /-- An rvalue of type pointer to the `va_list` structure, entry 0 of the
 composite table (docs/AST.md): the decayed `__builtin_va_list`, or a

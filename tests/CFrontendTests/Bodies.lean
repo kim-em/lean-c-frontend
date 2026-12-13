@@ -210,6 +210,16 @@ def checked (name src : String) (std : String := "gnu17") : TestCase :=
         | .error e => some s!"the checker rejects it: {e}"
       | es => some s!"elaboration errors {es}" }
 
+/-- Bit-fields promote by width (6.3.1.1p2, as GCC). -/
+def bitFieldTests : List TestCase :=
+  [checked "a bit-field of an rvalue structure in arithmetic"
+     "struct B { unsigned x : 3; }; struct B make(void); int f(void) { return make().x + 1; }",
+   checked "a bit-field of an rvalue structure as a variadic argument"
+     "struct B { unsigned x : 3; }; struct B make(void); void v(int, ...); void f(void) { v(1, make().x); }",
+   checked "a bit-field as a variadic argument and in comparisons"
+     "struct B { unsigned x : 3; unsigned long w : 32; } b; void v(int, ...);
+      int f(void) { v(1, b.x, b.w); return (b.x < -1) + (b.w < 1u) + (1 << b.x) + -b.x + b.x * 2u; }"]
+
 /-- C23 named constants (`constexpr`) in integer constant expressions. -/
 def constexprTests : List TestCase :=
   [checked "a local constexpr int as a null pointer constant"
@@ -236,6 +246,6 @@ def suites : List (String × List TestCase) :=
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
-   ("named constants", constexprTests)]
+   ("named constants", constexprTests), ("bit-field promotion", bitFieldTests)]
 
 end CFrontendTests.BodyTests

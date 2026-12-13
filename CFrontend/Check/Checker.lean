@@ -243,6 +243,8 @@ instance : Decidable (FloatConstOK bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvPairOK Γ k s d) := by
   unfold ConvPairOK; repeat' (first | infer_instance | split)
+instance : Decidable (IntPromotionOK Γ x T) := by
+  unfold IntPromotionOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvOK Γ k x T) := by
   unfold ConvOK; repeat' (first | infer_instance | split)
 instance : Decidable (UnaryOK Γ op k x T cat) := by unfold UnaryOK; infer_instance

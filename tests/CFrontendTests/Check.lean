@@ -322,12 +322,36 @@ def printArg (arg : Expr) : Stmt := .expr (e (.call printfFn #[fmtArg, arg] prin
 def promoteArg (x : Expr) (q : QualType) : Stmt := printArg (e (.conv .defaultArgPromotion (rd x)) q)
 def exprS (n : ExprNode) (q : QualType) : Stmt := .expr (e n q)
 
+/-- `int h(void) { return make().a + 1; }` for `struct B make(void);`, with
+the read of the bit-field of the rvalue promoted to `q`. -/
+def rvalueBitField (q : QualType) (k : ArithKind) : Program :=
+  let mk : FunType := .mk bT [] false true
+  let call := e (.call (e (.conv .functionDecay (lv (.var (.global "make")) (ty (.function mk))))
+    (ptr (ty (.function mk)))) #[] mk) bT
+  let rd := e (.bitField call 0 0) uintT
+  prog #[fn "make" mk,
+         fn "h" (.mk q [] false true) #[] #[]
+           (some (.block #[] #[.ret (some (e (.arith .add k (e (.conv .intPromotion rd) q) (ic 1 q)) q))]))]
+    #[] #[bitB]
+
 def bitPromotionTests : List TestCase :=
   [pass "printf(\"%d\", p->a): unsigned : 3 promotes to int" (onB #[promoteArg bA intT]),
-   pass "printf(\"%u\", p->a) without a conversion" (onB #[printArg (rd bA)]),
+   reject "printf(\"%u\", p->a) without the promotion to int" (onB #[printArg (rd bA)]),
+   reject "unsigned : 3 promoted as its declared type"
+     (onB #[exprS (.conv .intPromotion (rd bA)) uintT]),
+   reject "unsigned : 3 promoted to unsigned int as a variadic argument"
+     (onB #[promoteArg bA uintT]),
+   reject "p->a + 1u without the promotion to int"
+     (onB #[exprS (.arith .add (.unsigned 32) (rd bA) (ic 1 uintT)) uintT]),
+   reject "p->a < 1u without the promotion to int"
+     (onB #[exprS (.cmp .lt (.unsigned 32) (rd bA) (ic 1 uintT)) intT]),
+   pass "printf(\"%u\", p->w): unsigned long : 32 promoted to unsigned int as a variadic argument"
+     (onB #[promoteArg bW uintT]),
    pass "printf(\"%u\", p->w): unsigned long : 32 promotes to unsigned int" (onB #[promoteArg bW uintT]),
    reject "unsigned long : 32 promoted to int" (onB #[promoteArg bW intT]),
    reject "unsigned long long : 40 promoted to int" (onB #[promoteArg bX intT]),
+   pass "make().a + 1: a bit-field of an rvalue promotes to int" (rvalueBitField intT (.signed 32)),
+   reject "make().a + 1 computed in unsigned int" (rvalueBitField uintT (.unsigned 32)),
    pass "p->a + 1 in int"
      (onB #[exprS (.arith .add (.signed 32) (e (.conv .intPromotion (rd bA)) intT) (ic 1)) intT]),
    pass "p->w promotes to unsigned int" (onB #[exprS (.conv .intPromotion (rd bW)) uintT]),
