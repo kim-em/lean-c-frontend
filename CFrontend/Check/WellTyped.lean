@@ -428,12 +428,24 @@ inductive ConstWithin (p : Program) : QualType → Prop
   | atomic : q.ty = .atomic b sz al → ConstWithin p (.mk b {} none) → ConstWithin p q
 
 /-- Variably modified types (6.7.6p3): a variable length array type, or
-derived from one through arrays, pointers and function return types. -/
+derived from one through arrays, pointers, function return types and
+atomic types. -/
 def isVMTy : CType → Bool
   | .array (.mk e _ _) n => n.nonConst || isVMTy e
   | .pointer (.mk e _ _) => isVMTy e
   | .function (.mk (.mk r _ _) _ _ _) => isVMTy r
+  | .atomic b _ _ => isVMTy b
   | _ => false
+
+/-- The hidden bounds a type reads: those of its variable length arrays,
+through arrays, pointers, function return types and atomic types. -/
+def typeBounds : CType → List String
+  | .array (.mk e _ _) (.variable b) => b :: typeBounds e
+  | .array (.mk e _ _) _ => typeBounds e
+  | .pointer (.mk e _ _) => typeBounds e
+  | .function (.mk (.mk r _ _) _ _ _) => typeBounds r
+  | .atomic b _ _ => typeBounds b
+  | _ => []
 
 /-- A parameter type that is compatible with its default argument promotion
 (6.7.6.3p15): not `float`, and an integer or enumerated type only if the
@@ -510,6 +522,7 @@ abbrev Live := List (String × Bool)
 def Live.after (live : Live) : Stmt → Live
   | .vlaBound b _ => (b, false) :: live
   | .vlaAlloc x _ _ => (x, true) :: live
+  | .vmDecl x => (x, false) :: live
   | _ => live
 
 /-- The variable length array objects among declarations. -/
@@ -620,7 +633,7 @@ def bindersS (acc : List String × List String) : Stmt → List String × List S
   | .case _ _ s | .default s => bindersS acc s
   | .label n s => bindersS (acc.1, n :: acc.2) s
   | .ret e => bindersO acc e
-  | .goto _ | .break | .continue | .null | .vlaFree _ => acc
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ => acc
   | .vlaBound _ e => bindersE acc e
   | .vlaAlloc n e _ => bindersE (n :: acc.1, acc.2) e
   | .vlaExit _ j => bindersS acc j
@@ -917,10 +930,12 @@ section
 variable (Γ : Env)
 
 /-- Every node: its type refers only to existing composites and enums; no
-value has type `long double`; and no value has an atomic type (the value of
-an atomic object has the non-atomic type, 6.3.2.1p2). -/
+value has type `long double`; no value has an atomic type (the value of
+an atomic object has the non-atomic type, 6.3.2.1p2); and the hidden bounds
+its type reads are objects in scope. -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
-  tyOK Γ.target Γ.prog T.ty = true ∧ (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty.isAtomic = false)
+  tyOK Γ.target Γ.prog T.ty = true ∧ (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty.isAtomic = false) ∧
+    ∀ b ∈ typeBounds T.ty, b ∈ Γ.scope
 
 /-- An integer constant (6.4.4.1, 6.4.4.3, 6.4.4.4): an rvalue whose value is
 representable in its integer type; or C23 `nullptr` (the constant 0 of type
@@ -1738,26 +1753,37 @@ inductive StmtWT : Env → Stmt → Prop
   | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.nonAtomic.erase → LeavesOK Γ [] Γ.frees →
       ExprWT Γ e → StmtWT Γ (.ret (some e))
   | null : StmtWT Γ .null
-  /-- Setting a hidden bound (6.7.6.2p5): a `size_t` automatic object in
-  scope, from a promoted integer size. -/
-  | vlaBound : b ∈ Γ.scope → v ∈ Γ.vars → v.name = b → v.type.ty = .int Γ.target.sizeT →
-      v.type.quals = {} → BoundSizeOK Γ e → ExprWT Γ e → StmtWT Γ (.vlaBound b e)
-  /-- Allocating a variable length array object `x` (6.2.4p7), not bound by
-  a block, of the size its type gives and its alignment. -/
-  | vlaAlloc : v ∈ Γ.vars → v.name = x → x ∉ Γ.scope → isVLATy v.type.ty = true →
-      vlaSizeB Γ.target Γ.prog v.type.ty size = true → v.align = align → ExprWT Γ size →
-      StmtWT Γ (.vlaAlloc x size align)
   /-- A jump that leaves variable length arrays `fs`, which it frees. -/
   | vlaExit : fs.toList ≠ [] → Γ.frees = [] → j.isJump = true → StmtWT { Γ with frees := fs.toList } j →
       StmtWT Γ (.vlaExit fs j)
 
 /-- The statements of a block or statement expression body, each in the
-scope the ones before it leave (`Env.after`). At its end the body frees the
-variable length arrays it allocated, with a last `vlaFree` (6.2.4p7). -/
+scope the ones before it leave (`Env.after`). The statements that begin
+the scope of a variably modified declaration are statements of a body
+only (not under a label or inside another statement), so that the scope
+is the rest of the body. At its end the body frees the variable length
+arrays it allocated, with a last `vlaFree` (6.2.4p7). -/
 inductive StmtsWT : Env → List Stmt → Prop
   | nil : LeavesOK Γ Γ.blockLive [] → StmtsWT Γ []
   | free : fs.toList ≠ [] → LeavesOK Γ Γ.blockLive fs.toList → StmtsWT Γ [.vlaFree fs]
   | cons : StmtWT Γ s → StmtsWT (Γ.after s) ss → StmtsWT Γ (s :: ss)
+  /-- Setting a hidden bound (6.7.6.2p5): a `size_t` automatic object in
+  scope, from a promoted integer size. -/
+  | bound : b ∈ Γ.scope → v ∈ Γ.vars → v.name = b → v.type.ty = .int Γ.target.sizeT →
+      v.type.quals = {} → BoundSizeOK Γ e → ExprWT Γ e →
+      StmtsWT (Γ.after (.vlaBound b e)) ss → StmtsWT Γ (.vlaBound b e :: ss)
+  /-- Allocating a variable length array object `x` (6.2.4p7), not bound by
+  a block, of the size its type gives, whose bounds are set in scope, and of
+  an alignment that its type's divides. -/
+  | alloc : v ∈ Γ.vars → v.name = x → x ∉ Γ.scope → isVLATy v.type.ty = true →
+      vlaSizeB Γ.target Γ.prog v.type.ty size = true → v.align = align →
+      (∀ b ∈ typeBounds v.type.ty, (b, false) ∈ Γ.vmLive) →
+      (∃ a, alignOfTy Γ.target Γ.prog v.type.ty = some a ∧ align % a = 0) → ExprWT Γ size →
+      StmtsWT (Γ.after (.vlaAlloc x size align)) ss → StmtsWT Γ (.vlaAlloc x size align :: ss)
+  /-- The declaration of an automatic object `x` in scope of a variably
+  modified type other than a variable length array (6.7.6p3). -/
+  | vmDecl : x ∈ Γ.scope → v ∈ Γ.vars → v.name = x → isVMTy v.type.ty = true →
+      isVLATy v.type.ty = false → StmtsWT (Γ.after (.vmDecl x)) ss → StmtsWT Γ (.vmDecl x :: ss)
 
 end
 

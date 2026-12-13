@@ -1155,22 +1155,8 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
     checkExpr C e
   | .null => .ok ()
-  | .vlaBound b e =>
-    match C.vars[b]? with
-    | some v => do
-      req (C.scope.contains b && decide (v.name = b ∧ v.type.ty = .int C.env.target.sizeT ∧
-          v.type.quals = {} ∧ BoundSizeOK C.env e)) loc
-        (C.fnMsg s!"bound '{b}': not a size_t object in scope, or the size is not a promoted integer (6.7.6.2)")
-      checkExpr C e
-    | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
-  | .vlaAlloc x size align =>
-    match C.vars[x]? with
-    | some v => do
-      req (!C.scope.contains x && isVLATy v.type.ty &&
-          vlaSizeB C.env.target C.env.prog v.type.ty size && decide (v.name = x ∧ v.align = align)) loc
-        (C.fnMsg s!"variable length array '{x}': bound by a block, not of a variable length array type, or the wrong size or alignment (6.7.6.2)")
-      checkExpr C size
-    | none => failAt loc (C.fnMsg s!"allocation of an unknown object '{x}'")
+  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ =>
+    failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body")
   | .vlaFree _ => failAt loc (C.fnMsg "vlaFree that does not end a block")
   | .vlaExit fs j => do
     req (!fs.toList.isEmpty && C.env.frees.isEmpty && j.isJump) loc
@@ -1185,7 +1171,36 @@ def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
     match lastFree? s ss with
     | some fs => req (!fs.toList.isEmpty && leavesB C.env.vmLive C.env.blockLive fs.toList) loc
         (C.fnMsg vlaEndMsg)
-    | none => do checkStmt C loc s; checkStmts { C with env := C.env.after s } loc ss
+    | none =>
+      bind (match s with
+      | .vlaBound b e =>
+        match C.vars[b]? with
+        | some v => do
+          req (C.scope.contains b && decide (v.name = b ∧ v.type.ty = .int C.env.target.sizeT ∧
+              v.type.quals = {} ∧ BoundSizeOK C.env e)) loc
+            (C.fnMsg s!"bound '{b}': not a size_t object in scope, or the size is not a promoted integer (6.7.6.2)")
+          checkExpr C e
+        | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
+      | .vlaAlloc x size align =>
+        match C.vars[x]? with
+        | some v => do
+          req (!C.scope.contains x && isVLATy v.type.ty &&
+              vlaSizeB C.env.target C.env.prog v.type.ty size && decide (v.name = x ∧ v.align = align) &&
+              decide (∀ b ∈ typeBounds v.type.ty, (b, false) ∈ C.env.vmLive) &&
+              (match alignOfTy C.env.target C.env.prog v.type.ty with
+               | some a => align % a == 0
+               | none => false)) loc
+            (C.fnMsg s!"variable length array '{x}': bound by a block, not of a variable length array type, with bounds not set, or the wrong size or alignment (6.7.6.2)")
+          checkExpr C size
+        | none => failAt loc (C.fnMsg s!"allocation of an unknown object '{x}'")
+      | .vmDecl x =>
+        match C.vars[x]? with
+        | some v =>
+          req (C.scope.contains x && isVMTy v.type.ty && !isVLATy v.type.ty && decide (v.name = x)) loc
+            (C.fnMsg s!"variably modified declaration of '{x}': not an object in scope of such a type (6.7.6)")
+        | none => failAt loc (C.fnMsg s!"declaration of an unknown object '{x}'")
+      | s => checkStmt C loc s) fun _ =>
+      checkStmts { C with env := C.env.after s } loc ss
 
 end
 

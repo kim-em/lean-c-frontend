@@ -455,6 +455,7 @@ partial def wStmt : Stmt → EncM Unit
     kindObj "vlaAlloc"; key "name"; wStr n; key "size"; wExpr e; key "align"; wNat al; close
   | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
   | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
+  | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
 end
 
 def wBitField (b : BitFieldLayout) : EncM Unit := do
@@ -1036,6 +1037,7 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "vlaExit" =>
     let fs ← fields j w #["kind", "names", "jump"]
     return .vlaExit (← fld fs "names" (decArrayOf decStr)) (← s fs "jump")
+  | "vmDecl" => let fs ← fields j w #["kind", "name"]; return .vmDecl (← fld fs "name" decStr)
   | k => within ".kind" (fail s!"unknown statement kind \"{k}\"")
 end
 

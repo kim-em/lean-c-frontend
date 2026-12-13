@@ -1899,6 +1899,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   bindOrdinary name (.local un t)
+  -- The scope of a variably modified object begins here, for the jump
+  -- rules (6.8.6.1p1), whether or not its declarator set bounds.
+  let bstmts ← if t.ty.isVM then do pushLive un false; pure (bstmts.push (.vmDecl un))
+    else pure bstmts
   match init with
   | none => return bstmts
   | some i =>

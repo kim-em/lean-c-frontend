@@ -33,6 +33,7 @@ abbrev Live := List (String × Bool)
 def after (live : Live) : Stmt → Live
   | .vlaBound b _ => (b, false) :: live
   | .vlaAlloc x _ _ => (x, true) :: live
+  | .vmDecl x => (x, false) :: live
   | _ => live
 
 /-- Apply `g` to the body of every statement expression in an expression

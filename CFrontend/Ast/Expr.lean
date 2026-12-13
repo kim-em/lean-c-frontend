@@ -413,6 +413,12 @@ inductive Stmt where
   the variable length arrays `names` (innermost first), which it frees after
   evaluating a returned value and before transferring control. -/
   | vlaExit (names : Array String) (jump : Stmt)
+  /-- The declaration of the automatic object `name` (a local of an
+  enclosing block) of a variably modified type that is not a variable
+  length array, such as a pointer to one: the scope of the declaration
+  begins here, for the jump rules (6.8.6.1p1). It does nothing when
+  executed. -/
+  | vmDecl (name : String)
   deriving Repr, BEq
 
 end

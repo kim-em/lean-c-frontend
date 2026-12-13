@@ -111,6 +111,10 @@ structure Ctx where
   /-- Per bound: the text its `vlaBound` statement sets it to, instead of
   its expression. -/
   boundText : Std.HashMap String String := {}
+  /-- In a parameter declarator: per bound of an earlier parameter, the
+  dimension of it whose length it is (`(*p)`), whose size is printed as
+  `sizeof`. -/
+  sizeOfBound : Std.HashMap String String := {}
   lastParam : String := ""
   switchKind : IntKind := .int
   /-- The automatic objects (and compound literals) of the function that
@@ -665,6 +669,12 @@ def initPlan (c : Ctx) (t : QualType) (steps : Array InitStep) (braced : Bool) :
       prev := prev.push path
   return some items
 
+/-- The object a `vmDecl` statement declares, through labels. -/
+def vmDeclOf : Stmt → Option String
+  | .vmDecl n => some n
+  | .label _ s | .case _ _ s | .default s => vmDeclOf s
+  | _ => none
+
 /-- The hidden bound a statement sets, through labels. -/
 def setsBound : Stmt → Option String
   | .vlaBound b _ => some b
@@ -797,7 +807,14 @@ partial def pe (e : Expr) : M (String × Bool) := do
       else wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
   | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
   | .logNot x => wrap ("!" ++ (← pe x).1)
-  | .arith op _ a b => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
+  | .arith op _ a b =>
+    -- The size of an earlier parameter's dimension, in a declarator.
+    match op, a.node with
+    | .mul, .conv .lvalue (.mk (.var (.local pb)) _ _ _) =>
+      match c.sizeOfBound[pb]? with
+      | some d => wrap ("sizeof " ++ d)
+      | none => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
+    | _, _ => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
   | .cmp op _ a b => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
   | .ptrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
   | .ptrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
@@ -1078,8 +1095,11 @@ partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt
   for h : i in [0:body.size] do
     if let some b := setsBound body[i] then boundAt := boundAt.insert b i
   let mut later : Array (Nat × String) := after
+  let declared := body.foldl (fun acc s => match vmDeclOf s with
+    | some n => acc.insert n
+    | none => acc) ({} : Std.HashSet String)
   for n in locals do
-    if c.declAtInit.contains n then continue
+    if c.declAtInit.contains n || declared.contains n then continue
     if let some v := c.localVars[n]? then
       let pos := (Elab.vmBounds v.type.ty).foldl (fun m b =>
         match boundAt[b]? with
@@ -1161,7 +1181,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .vlaBound b e =>
     let rhs ← match c.boundText[b]? with
       | some x => pure x
-      | none => top e
+      | none => pure (← pe e).1
     return #[(c.locals.getD b (mangle b)) ++ " = " ++ rhs ++ ";"]
   | .vlaAlloc n _ _ =>
     let some v := c.localVars[n]? | return #[";"]
@@ -1169,6 +1189,12 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   -- C frees variable length arrays when their scope is left.
   | .vlaFree _ => return #[]
   | .vlaExit _ j => stmtLines ind j
+  -- A variably modified object is declared where its scope begins: C
+  -- fixes its type there.
+  | .vmDecl n =>
+    let some v := c.localVars[n]? | return #[]
+    if c.declAtInit.contains n then return #[]
+    return #[localDecl c v]
 
 /-- An initialiser from `initPlan`. -/
 partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := do
@@ -1365,16 +1391,29 @@ def functionDeclLine (f : FunctionDecl) : M String := do
   return storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
+/-- The parameter bound whose dimension a bound's expression computes, as
+`sizeof (*p) / sizeof (*p)[0]` elaborates (`dimOf`): the division of a size
+that reads the bound. -/
+def dimQuotient (e : Expr) : Option String :=
+  match e.node with
+  | .arith .div _ (.mk (.arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _)) _ _ _) _) _ _ _) _ =>
+    some pb
+  | _ => none
+
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
 it from `x`'s type: `sizeof (D) / sizeof ((D)[0])` for the dimension `D`
 (`*x`, `(*x)[0]`, ...) it bounds. -/
 partial def dimOf (t : CType) (b : String) (x : String) : Option String :=
-  match t with
-  | .pointer q => dimOf q.ty b ("(*" ++ x ++ ")")
-  | .array e n =>
-    if n == .variable b then some s!"sizeof {x} / sizeof {x}[0]"
-    else dimOf e.ty b (x ++ "[0]")
-  | _ => none
+  (dimDesignator t b x).map fun d => s!"sizeof {d} / sizeof {d}[0]"
+where
+  /-- The dimension (`*x`, `(*x)[0]`, ...) bound `b` is the length of. -/
+  dimDesignator (t : CType) (b : String) (x : String) : Option String :=
+    match t with
+    | .pointer q => dimDesignator q.ty b ("(*" ++ x ++ ")")
+    | .array e n =>
+      if n == .variable b then some x
+      else dimDesignator e.ty b (x ++ "[0]")
+    | _ => none
 
 def isMainReturn (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
@@ -1394,27 +1433,54 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- Variably modified parameters: their bounds are set by the leading
   -- `vlaBound` statements of the body, from expressions printed in the
   -- declarators. A parameter whose bounds the body refers to is declared
-  -- in the body, after them, from an incoming parameter.
-  let paramBounds : Std.HashSet String :=
-    b.params.foldl (fun acc q => (Elab.vmBounds q.var.type.ty).foldl (·.insert ·) acc) {}
+  -- in the body, after them, from an incoming parameter, and the body sets
+  -- its bounds from the incoming parameter's type (as C saved them).
+  let vmParam (p : Param) : Bool := p.var.type.ty.isVM && (!b.knr || p.incoming.same p.var.type)
+  let mut owner : Std.HashMap String Nat := {}
+  for h : k in [0:b.params.size] do
+    if vmParam b.params[k] then
+      for bn in Elab.vmBounds b.params[k].var.type.ty do owner := owner.insert bn k
   let topBody := match b.body with
     | .block _ ss => ss
     | s => #[s]
   let mut entry : Std.HashMap String (Nat × Expr) := {}
+  -- Bounds set from a parameter's dimension (`sizeof (*p) / sizeof
+  -- (*p)[0]`, as printed below), by their parameter bound.
+  let mut quotient : Std.HashMap String String := {}
+  let mut skip : Std.HashSet Nat := {}
   for h : i in [0:topBody.size] do
     match topBody[i] with
-    | .vlaBound bn e => if paramBounds.contains bn then entry := entry.insert bn (i, e)
+    | .vlaBound bn e =>
+      if owner.contains bn then
+        entry := entry.insert bn (i, e); skip := skip.insert i
+      else if let some pb := dimQuotient e then
+        if owner.contains pb then
+          quotient := quotient.insert bn pb; skip := skip.insert i
     | _ => pure ()
   let referenced : Std.HashSet String :=
-    if paramBounds.isEmpty then {} else
+    if owner.isEmpty then {} else
     let viaType (acc : Std.HashSet String) (t : CType) :=
       (Elab.vmBounds t).foldl (·.insert ·) acc
     let acc := b.locals.foldl (fun acc v => viaType acc v.type.ty) {}
-    foldS (fun acc e => match e.node with
-        | .var (.local n) => acc.insert n
-        | .conv .lvalue _ | .conv .arrayDecay _ | .conv .functionDecay _ | .conv .toVoid _ => acc
-        | .conv _ _ | .compoundLit _ _ | .vaArg _ => viaType acc e.ty.ty
-        | _ => acc) (fun acc _ => acc) acc b.body
+    let fe (acc : Std.HashSet String) (e : Expr) := match e.node with
+      | .var (.local n) => acc.insert n
+      | .conv .lvalue _ | .conv .arrayDecay _ | .conv .functionDecay _ | .conv .toVoid _ => acc
+      | .conv _ _ | .compoundLit _ _ | .vaArg _ => viaType acc e.ty.ty
+      | _ => acc
+    let rec go (acc : Std.HashSet String) (i : Nat) (fuel : Nat) : Std.HashSet String :=
+      match fuel with
+      | 0 => acc
+      | fuel + 1 =>
+        if h : i < topBody.size then
+          go (if skip.contains i then acc else foldS fe (fun acc _ => acc) acc topBody[i]) (i + 1) fuel
+        else acc
+    go acc 0 topBody.size
+  let split (k : Nat) : Bool := match b.params[k]? with
+    | some p => vmParam p && (Elab.vmBounds p.var.type.ty).any referenced.contains
+    | none => false
+  let printedName (k : Nat) : String := match b.params[k]? with
+    | some p => if split k then cn s!"{p.var.name}#in" else cn p.var.name
+    | none => ""
   let mut ps : Array String := #[]
   -- A K&R parameter whose type changes: the declared parameter is a local
   -- initialised (not assigned, since it may be `const`) from the incoming one.
@@ -1426,16 +1492,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       conv := conv.push (p.var,
         mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) p.incoming .lvalue)) p.incoming.unqual))
           p.var.type.unqual)
-    else if !b.knr && p.var.type.ty.isVM then
+    else if vmParam p then
       ps := ps.push ""
     else
       ps := ps.push (tyDecl c (if b.knr then p.incoming else p.var.type) (cn p.var.name))
   let storage := if f.linkage == .internal then "static " else ""
   let inl := if f.isInline then "inline " else ""
   let cname := f.name
-  let lastParam := match b.params.back? with
-    | some p => cn p.var.name
-    | none => ""
+  let lastParam := if b.params.isEmpty then "" else printedName (b.params.size - 1)
   let declAtInit := declaredAtInit c vars b.body
   let inlineOnly := f.definition == .inlineOnly
   -- The lifted block-scope statics an inline definition refers to.
@@ -1449,39 +1513,41 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let (locals, body) := match b.body with
       | .block ls ss => (ls, ss)
       | s => (#[], #[s])
-    -- The declarators of variably modified parameters, with their bounds'
-    -- expressions; the parameters declared in the body.
+    -- The declarators of variably modified parameters: their own bounds
+    -- are their expressions, those of earlier parameters their dimensions.
     let mut subst := c.locals
-    for (bn, (_, e)) in entry.toList do
-      subst := subst.insert bn ("(" ++ (← top e) ++ ")")
-    let cs := { c with locals := subst }
+    let mut sizes : Std.HashMap String String := {}
     let mut ps := ps
     let mut inBody : Array String := #[]
     let mut lastEntry := 0
-    for (_, (i, _)) in entry.toList do lastEntry := max lastEntry (i + 1)
     let mut dropped : Std.HashSet Nat := {}
     let mut droppedBounds : Std.HashSet String := {}
     let mut replace : Std.HashMap String String := {}
     for h : k in [0:b.params.size] do
       let p := b.params[k]
-      if b.knr || !p.var.type.ty.isVM then continue
+      if !vmParam p then continue
       let bs := Elab.vmBounds p.var.type.ty
-      if bs.any referenced.contains then
-        let inName := cn s!"{p.var.name}#in"
-        ps := ps.set! k (tyDecl cs p.var.type inName)
-        inBody := inBody.push (localDeclWith c p.var inName)
-        for bn in bs do
-          if let some (_, e) := entry[bn]? then
-            if Elab.hasSideEffects e then
-              if let some x := dimOf p.var.type.ty bn inName then
-                replace := replace.insert bn x
-      else
-        ps := ps.set! k (tyDecl cs p.var.type (cn p.var.name))
-        -- Bounds nothing refers to are not printed.
-        for bn in bs do
-          if let some (i, _) := entry[bn]? then
+      let mut own := subst
+      for bn in bs do
+        if let some (_, e) := entry[bn]? then
+          own := own.insert bn ("(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes }) (top e)) ++ ")")
+      ps := ps.set! k (tyDecl { c with locals := own } p.var.type (printedName k))
+      for bn in bs do
+        if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
+          sizes := sizes.insert bn d
+        if let some x := dimOf p.var.type.ty bn (printedName k) then
+          subst := subst.insert bn ("(" ++ x ++ ")")
+          if split k then replace := replace.insert bn x
+        if let some (i, _) := entry[bn]? then
+          if split k then lastEntry := max lastEntry (i + 1)
+          else
             dropped := dropped.insert i
             droppedBounds := droppedBounds.insert bn
+      if split k then inBody := inBody.push (localDeclWith c p.var (printedName k))
+    for (bn, pb) in quotient.toList do
+      if let some k := owner[pb]? then
+        if let some p := b.params[k]? then
+          if let some x := dimOf p.var.type.ty pb (printedName k) then replace := replace.insert bn x
     let plist := if ps.isEmpty && !f.type.variadic then "void"
       else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
     let head := storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " "

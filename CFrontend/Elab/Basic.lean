@@ -561,6 +561,7 @@ partial def _root_.CFrontend.Ast.CType.isVM : CType → Bool
   | .array e n => n.isVariable || e.ty.isVM
   | .pointer q => q.ty.isVM
   | .function f => f.ret.ty.isVM
+  | .atomic b _ _ => b.isVM
   | _ => false
 
 mutual
@@ -590,6 +591,7 @@ partial def vmBounds : CType → List String
   | .array e _ => vmBounds e.ty
   | .pointer q => vmBounds q.ty
   | .function f => vmBounds f.ret.ty
+  | .atomic b _ _ => vmBounds b
   | _ => []
 
 /-- The alignment of a complete object type, a variable length array

@@ -753,24 +753,9 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
     simp only [checkStmt, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .retSome h.1.1 h.1.2 (leavesB_sound h.2.1) (checkExpr_sound C hC e h.2.2)
   | C, hC, loc, .null, _ => .null
-  | C, hC, loc, .vlaBound b e, h => by
-    simp only [checkStmt] at h
-    split at h
-    next v hv =>
-      simp only [bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨hs, hn, hty, hq, hok⟩, he⟩ := h
-      exact .vlaBound ((hC.scope b).1 hs) (hC.vars b v hv).1 hn hty hq hok (checkExpr_sound C hC e he)
-    · simp at h
-  | C, hC, loc, .vlaAlloc x size align, h => by
-    simp only [checkStmt] at h
-    split at h
-    next v hv =>
-      simp only [bind_ok, req_ok, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
-      obtain ⟨⟨⟨⟨hs, hvla⟩, hsz⟩, hn, hal⟩, he⟩ := h
-      refine .vlaAlloc (hC.vars x v hv).1 hn (fun hx => ?_) hvla hsz hal (checkExpr_sound C hC size he)
-      rw [← hC.scope x] at hx
-      simp [hs] at hx
-    · simp at h
+  | C, hC, loc, .vlaBound .., h => by simp [checkStmt] at h
+  | C, hC, loc, .vlaAlloc .., h => by simp [checkStmt] at h
+  | C, hC, loc, .vmDecl _, h => by simp [checkStmt] at h
   | C, hC, loc, .vlaFree _, h => by simp [checkStmt] at h
   | C, hC, loc, .vlaExit fs j, h => by
     simp only [checkStmt, bind_ok, req_ok, Bool.and_eq_true, Bool.not_eq_true',
@@ -784,7 +769,7 @@ theorem checkStmts_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (ss : L
     simp only [checkStmts, req_ok] at h
     exact .nil (leavesB_sound h)
   | C, hC, loc, s :: ss, h => by
-    simp only [checkStmts] at h
+    unfold checkStmts at h
     split at h
     next fs hfs =>
       obtain ⟨rfl, rfl⟩ := lastFree?_eq hfs
@@ -792,7 +777,41 @@ theorem checkStmts_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (ss : L
       exact .free (by simpa using h.1) (leavesB_sound h.2)
     next =>
       simp only [bind_ok] at h
-      exact .cons (checkStmt_sound C hC loc s h.1) (checkStmts_sound _ (hC.after s) loc ss h.2)
+      obtain ⟨h1, h2⟩ := h
+      have ih := checkStmts_sound _ (hC.after s) loc ss h2
+      cases s with
+      | vlaBound b e =>
+        dsimp only at h1
+        split at h1
+        next v hv =>
+          simp only [bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq] at h1
+          obtain ⟨⟨hs, hn, hty, hq, hok⟩, he⟩ := h1
+          exact .bound ((hC.scope b).1 hs) (hC.vars b v hv).1 hn hty hq hok (checkExpr_sound C hC e he) ih
+        · simp at h1
+      | vlaAlloc x size align =>
+        dsimp only at h1
+        split at h1
+        next v hv =>
+          simp only [bind_ok, req_ok, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h1
+          obtain ⟨⟨⟨⟨⟨⟨hs, hvla⟩, hsz⟩, hn, hal⟩, hbs⟩, hali⟩, he⟩ := h1
+          have ha : ∃ a, alignOfTy C.env.target C.env.prog v.type.ty = some a ∧ align % a = 0 := by
+            split at hali
+            next a ha => exact ⟨a, ha, by simpa using hali⟩
+            · simp at hali
+          refine .alloc (hC.vars x v hv).1 hn (fun hx => ?_) hvla hsz hal hbs ha
+            (checkExpr_sound C hC size he) ih
+          rw [← hC.scope x] at hx
+          simp [hs] at hx
+        · simp at h1
+      | vmDecl x =>
+        dsimp only at h1
+        split at h1
+        next v hv =>
+          simp only [req_ok, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h1
+          obtain ⟨⟨⟨hs, hvm⟩, hnv⟩, hn⟩ := h1
+          exact .vmDecl ((hC.scope x).1 hs) (hC.vars x v hv).1 hn hvm hnv ih
+        · simp at h1
+      | _ => exact .cons (checkStmt_sound C hC loc _ h1) ih
 
 end
 
