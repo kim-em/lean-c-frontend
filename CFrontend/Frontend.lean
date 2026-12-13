@@ -122,17 +122,20 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
   let isOut (t : Syntax.Token) : Bool := match t.kind with
     | .pragma _ | .eof => false
     | _ => true
-  if (toks.filter isOut).size != prov.cols.size then return (toks, lexDiags, none)
-  let mut out := Array.mkEmpty toks.size
+  if toks.foldl (fun n t => if isOut t then n + 1 else n) 0 != prov.cols.size then
+    return (toks, lexDiags, none)
+  let mut out := toks
   let mut byOffset : Std.HashMap Nat Nat := {}
   let mut k := 0
-  for t in toks do
-    if !isOut t then
-      out := out.push t
-      continue
+  for i in [0:toks.size] do
+    let t := toks[i]!
+    if !isOut t then continue
     let col := prov.cols[k]!
     if prov.exps[k]! != 0 then byOffset := byOffset.insert t.pos.offset k
-    out := out.push (if col == 0 then t else { t with pos := { t.pos with col } })
+    -- Most tokens are already at their column; the others are updated in
+    -- place.
+    if col != 0 && col != t.pos.col then
+      out := out.modify i fun t => { t with pos := { t.pos with col } }
     k := k + 1
   return (out, lexDiags, some { prov, byOffset })
 
