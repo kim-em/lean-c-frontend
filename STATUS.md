@@ -37,7 +37,7 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 
 Not yet complete, and what remains for each:
 
-- 4 (expressions): float literal conversion through `lean-x86-float`
+- 4 (expressions): float literal conversion through `lean-hardware-float`
   (now `kim-em/lean-hardware-float`, whose literal conversion and C view
   are available), replacing the stand-in `CFrontend/Float/Literal.lean`,
   and the float literal theorem reusing its rounding theorems (PLAN.md,
@@ -57,7 +57,7 @@ Not yet complete, and what remains for each:
   must-fail test (Testing 2): about 100 of the diagnostic identifiers in
   `CFrontend/` are named by no test.
 - 6 (semantics): the constant-folding theorem (PLAN.md, *Proofs*; see
-  *Notes for consumers*), and floating point through `lean-x86-float`'s C
+  *Notes for consumers*), and floating point through `lean-hardware-float`'s C
   view instead of the stand-in `CFrontend/Float/Arith.lean` (*Semantics*:
   floating point).
 - 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
@@ -126,7 +126,7 @@ Not yet complete, and what remains for each:
   emitted translation units link (`tests/emitc/multi`), and printing
   reaches a fixed point. Still to come for milestone 5: see the follow-ups
   below. Float literals are converted exactly with rationals until
-  `lean-x86-float`'s conversion is available.
+  `lean-hardware-float`'s conversion is available.
 - `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model and the constant-folding property test
@@ -136,7 +136,7 @@ Not yet complete, and what remains for each:
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
   and on Csmith and YARPGen programs (`tests/generators/interp.sh`). Floating
   point uses a temporary stand-in (`CFrontend/Float/Arith.lean`) until
-  `lean-x86-float` provides its C view.
+  `lean-hardware-float` provides its C view.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 - Milestone 12 (in part): the second target, `--target=aarch64-linux`
@@ -274,9 +274,8 @@ here:
   `threads_pthread.c`, once its TLS and atomic code paths exist (its
   milestone 9).
 
-`lean-x86-float`'s literal conversion and C view, requested in
-kim-em/lean-x86-float#3, are available (the issue is closed; the
-repository is now `kim-em/lean-hardware-float`, #29): adopting them is
+`lean-hardware-float`'s literal conversion and C view, requested in
+kim-em/lean-hardware-float#3, are available (the issue is closed): adopting them is
 milestones 4 and 6 above.
 
 ## Notes for consumers
