@@ -397,9 +397,6 @@
   deferred as a design change. The corpus avoids the operation
   (`tests/emitc/progs/bitfield_values.c`).
 - Follow-ups from the review of `--emit=c` (milestone 5):
-  - the hand-written differential corpus has 67 runnable programs, 3
-    multi-file programs and the elaborator's valid fixtures; PLAN.md asks
-    for at least 300 runnable programs (Testing 2), still to be written;
   - the round trip compares function bodies by running the programs, not
     as ASTs: `--emit=decls` covers declarations, tables and static data,
     and a normalised comparison of bodies (locals, initialisation steps
@@ -444,11 +441,6 @@
     checked arithmetic and conversions. `docs/INTERP.md` (*The
     constant-folding property*) states the plan. This is the outstanding
     item for this milestone.
-  - The hand-written differential corpus has 121 defined programs
-    (`tests/interp/progs` and `tests/emitc/progs`), not the 300 PLAN.md
-    asks for. Each existing program exercises several features; growing the
-    corpus to 300 is ongoing work that does not block the interpreter, and
-    every UB kind and unsupported outcome has its own must-fail test.
   - A call's arguments, and other operands that are not value combinators,
     are evaluated without interleaving calls of sibling operands between
     their evaluations (`docs/INTERP.md`, *Unspecified orders*).
