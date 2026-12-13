@@ -801,6 +801,24 @@ def argCompat (p : Program) (t : Target) (arg param : QualType) (v : Value) : Bo
       t.intMin a ≤ x && x ≤ t.intMax a && t.intMin b ≤ x && x ≤ t.intMax b
   | _, _, _ => false
 
+/-- The type `want` of a `va_arg` agrees with the type `arg` of the
+argument (C11 7.16.1.1p2): compatible; or one is a signed integer type and
+the other the corresponding unsigned type, with a value representable in
+both; or one is a pointer to `void` and the other a pointer to a character
+type. -/
+def vaArgCompat (p : Program) (t : Target) (arg want : QualType) (v : Value) : Bool :=
+  let isVoid : QualType → Bool := fun q => q.ty matches .void
+  let isChar : QualType → Bool := fun q => (intKindOf? p q.ty).any isCharKind
+  compatQ p arg.unqual want.unqual ||
+  match arg.ty, want.ty with
+  | .pointer a, .pointer b => (isVoid a && isChar b) || (isChar a && isVoid b)
+  | _, _ =>
+  match intKindOf? p arg.ty, intKindOf? p want.ty, v with
+  | some a, some b, .int x =>
+    a.rank == b.rank && t.isSigned a != t.isSigned b &&
+      t.intMin a ≤ x && x ≤ t.intMax a && t.intMin b ≤ x && x ≤ t.intMax b
+  | _, _, _ => false
+
 /-- Allocate a block's objects. -/
 def enterLocals (names : Array String) (loc : SrcPos) : M (Array AllocId) := do
   let s ← get
@@ -1064,9 +1082,7 @@ partial def evalRV (e : Expr) : M Value := do
     let some (aty, v) := st.args[st.pos]?
       | ub "va-arg" loc "va_arg with no more variadic arguments"
     let t := (← get).ctx.target
-    let ok := argCompat p t aty e.ty v ||
-      (aty.ty matches .pointer _) && (e.ty.ty matches .pointer _)
-    if !ok then ub "va-arg" loc "va_arg with a type incompatible with the argument's"
+    if !vaArgCompat p t aty e.ty v then ub "va-arg" loc "va_arg with a type incompatible with the argument's"
     modify fun s => { s with vaLists := s.vaLists.modify h fun st => { st with pos := st.pos + 1 } }
     convert aty.ty e.ty.ty v loc
   | .stmtExpr locals body value =>
