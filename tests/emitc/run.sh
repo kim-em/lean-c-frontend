@@ -100,14 +100,16 @@ check() {  # check <file> <program|object>
     if ! "$GCC" -O0 -std="$ostd" -w "$f" -o "$w/orig" 2> "$w/err"; then
       report "$name" "GCC rejects the original" "$w/err"; return
     fi
-    "$w/orig" > "$w/out.orig"; local code_orig=$?
+    # A deadline, killing what does not stop (a thread program that loses an
+    # atomic update waits forever).
+    timeout -k 10 120 "$w/orig" > "$w/out.orig"; local code_orig=$?
     if ! "$GCC" -O0 -std="$gstd" -Werror=implicit-function-declaration "$w/e1.c" -o "$w/emitted" 2> "$w/err"; then
       report "$name" "GCC rejects the --emit=c output" "$w/err"; return
     fi
     if grep -q 'in inline function .* which is not static' "$w/err"; then
       report "$name" "the --emit=c output refers to internal linkage from an inline definition" "$w/err"; return
     fi
-    "$w/emitted" > "$w/out.emit"; local code_emit=$?
+    timeout -k 10 120 "$w/emitted" > "$w/out.emit"; local code_emit=$?
     if [ $code_orig -ne $code_emit ]; then
       report "$name" "exit code $code_emit, expected $code_orig"; return
     fi

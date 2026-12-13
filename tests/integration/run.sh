@@ -10,7 +10,8 @@
 #
 # CFRONTEND_TARGET selects the target (default x86_64-linux), GCC a compiler
 # for it, and CFRONTEND_RUN the command that runs its programs (for
-# AArch64, qemu-aarch64 -L ...; empty for the host).
+# AArch64, qemu-aarch64 -L ...; empty for the host). A fixture with a
+# `targets` file runs only for the targets it lists.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -32,7 +33,13 @@ EOF
 }
 for d in "$ROOT"/tests/integration/*/; do
   [ -f "$d/expected" ] || continue
-  name=$(basename "$d"); w="$W/$name"; mkdir -p "$w"; n=$((n+1))
+  name=$(basename "$d"); w="$W/$name"; mkdir -p "$w"
+  # A `targets` file lists the targets a fixture is for (assembly is one
+  # target's).
+  if [ -f "$d/targets" ] && ! grep -qx "$TARGET" "$d/targets"; then
+    echo "skip $name: for $(tr '\n' ' ' < "$d/targets")only"; continue
+  fi
+  n=$((n+1))
   if ! "$GCC" -O0 -std=gnu17 -w "$d/a.c" "$d/b.c" -o "$w/orig" 2> "$w/err"; then
     echo "FAIL $name: GCC rejects the fixture"; head -5 "$w/err"; fail=1; continue
   fi

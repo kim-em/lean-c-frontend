@@ -14,26 +14,17 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   test, `docs/INTERFACE.md`)
 - 2 (the lexer and parser for the accepted C17 grammar and GNU extensions,
   with positions and the parser round trip; the robustness fuzzing harness;
-  the two-translation-unit integration fixture with its hand-built ASTs,
+  the two-translation-unit integration fixtures with their hand-built ASTs,
   `CFrontend.Integration.Fixture`, and expected observations,
-  `tests/integration`)
+  `tests/integration`: stages for milestones 2, 9, 10 and 13)
 - 3 (target, types, declarations, linkage, inline semantics and layout;
   the layout proofs; the layout and enum cross-checks)
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
-- 10 (variably modified types: VLAs, pointers to them, VLA typedefs and
-  parameters, runtime `sizeof`, freeing on every exit, through the AST,
-  checker, interpreter, `--emit=c` and JSON; `__STDC_NO_VLA__` dropped;
-  the forms still rejected are listed under *Notes for consumers*)
 - 11 (the built-in preprocessor, including `#embed`; it agrees with the
   external one on the whole corpus, the headers and the real code, and is
   the default)
-- 13 (inline assembly: `Asm` nodes, constraint parsing for the documented
-  subset, the `--emit=c` round trip of `asm` statements on both targets,
-  and the test programs `tests/emitc/progs/asm_x86.c` and
-  `tests/asm/x86_64-linux/*.c` for the core's inline-asm slice; the forms
-  still rejected are listed under *Available*)
 
 Not yet complete, and what remains for each:
 
@@ -47,7 +38,9 @@ Not yet complete, and what remains for each:
   (*Notes for consumers*; PLAN.md, *Accepted language*: bit-fields of
   every integer type).
 - 5 (statements, functions and initialisers): the cross-translation-unit
-  tests (PLAN.md, Testing 5: thread-local objects in particular); the
+  tests of PLAN.md, Testing 5 (`tests/emitc/multi` has inline
+  definitions, objects, and weak symbols and aliases; thread-local objects
+  are covered by the integration fixture `fixture-m9`); the
   normalised AST comparison of function bodies in the idempotence test
   (Testing 6), which compares declarations, tables and data only; the
   `--emit=c` output must re-parse without diagnostics (Testing 6), which
@@ -71,17 +64,49 @@ Not yet complete, and what remains for each:
   c-testsuite exclusions 00162 and 00207 (variable length arrays, now
   supported) are stale; and the performance targets fail in CI
   (Testing 11).
-- 9 (threads and atomics): the cross-translation-unit tests of
-  thread-local objects defined in one file and used in another (PLAN.md,
-  Testing 5). The two-thread test programs are
-  `tests/emitc/progs/threads_tls.c` and `threads_pthread.c`. The forms
-  still rejected are listed under *Notes for consumers* (read-modify-write
-  of objects that are not lock-free, side-effecting run-time orders,
-  `_Atomic` of an incomplete type).
+- 9 (threads and atomics): the forms still rejected (*Notes for
+  consumers*): `x++` and `x op= v` on an atomic object that is not
+  lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
+  *Expressions*: plain operations on `_Atomic` objects) and the fetch
+  builtins on such objects (`unsupported.atomic-object`); side-effecting
+  run-time memory orders of the read-modify-write, flag and fence
+  operations (`unsupported.atomic-order`); and `_Atomic` of a type that is
+  still incomplete (`unsupported.atomic-incomplete`). The two-thread test
+  programs, with their expected observations, are
+  `tests/emitc/progs/threads_tls.c` and `threads_pthread.c`; thread-local
+  objects across translation units are in `tests/integration/fixture-m9`.
+- 10 (variably modified types; PLAN.md, *Accepted language*: every
+  variably modified type): the forms still rejected (`docs/AST.md`,
+  *Variably modified types*): a block-scope `static` pointer to a VLA
+  whose declaration sets no bounds of its own, such as `typedef int
+  Row[n]; static Row *p;`, or whose type is not a pointer to a
+  one-dimensional VLA (`unsupported.vla-static`, which GCC accepts);
+  old-style (K&R) definitions with variably modified parameters
+  (`unsupported.vla-knr`); a VLA type in a size expression of a parameter's
+  declarator, `int (*a)[sizeof (int[n])]` (`unsupported.vla`); `va_arg` of
+  a variably modified type; and `++`, `--`, `+=` and `-=` on a variably
+  modified pointer that is not a named object, and atomic arithmetic on a
+  pointer to a VLA (`unsupported.vla-pointer-update`).
 - 12 (second target): the AArch64 `--emit=c` round trip of the whole
   runnable corpus under `qemu-aarch64` (`tests/aarch64/roundtrip.sh`,
-  Testing 13) passes except for `knr_exceptions.c`, whose output does not
-  re-elaborate (as for milestone 5).
+  Testing 13), with the layout and static data cross-checks against the
+  cross compiler on every single-file program and on its output, passes
+  except for `knr_exceptions.c`, whose output does not re-elaborate (as
+  for milestone 5).
+- 13 (inline assembly; PLAN.md, *Statements: Inline assembly*, the
+  documented subset): symbolic immediates, `"i"(&g)` and `"i"("str")`,
+  which GCC accepts on x86-64 (`unsupported.asm-immediate`); `%` followed
+  by punctuation in a template (`%=` and the target's punctuation
+  operands, `unsupported.asm-template`); and the other forms within the
+  subset still rejected (*Available*, milestone 13): an output allowing a
+  register and memory of a type that does not fit a register (`"=rm"` of a
+  structure, `unsupported.asm-operand`), an immediate among an output's
+  places (`"=ri"`, `unsupported.asm-constraint`), clobbers that take every
+  register an operand allows when it allows other places too
+  (`unsupported.asm-clobber-conflict`), and template bytes that are not
+  UTF-8 (`unsupported.asm-string`). The test programs for the core's
+  inline-asm slice are `tests/emitc/progs/asm_x86.c`,
+  `tests/asm/x86_64-linux/*.c` and `tests/integration/fixture-m13`.
 - 14 (complex arithmetic): atomic complex objects, a complex compound
   assignment to an atomic real object, and static products and quotients
   whose parts add infinities of opposite signs, all rejected for now

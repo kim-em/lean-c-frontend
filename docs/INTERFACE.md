@@ -83,7 +83,7 @@ repository supplies:
 
 - the sources, `tests/integration/<fixture>/a.c` and `b.c`;
 - the hand-built elaborated AST of each unit, for `x86_64-linux`, as Lean
-  values in `CFrontend.Integration.Fixture` (`stage1`, `stage2`: arrays of
+  values in `CFrontend.Integration.Fixture` (`stage1` to `stage4`: arrays of
   file name and `CFrontend.Ast.Program`). The module imports only the AST
   types, so a core can consume the fixture without calling the elaborator.
   Source positions are positions in the files (line and column from 1, and
@@ -101,8 +101,8 @@ without preprocessing, the files having no directives) and, through the
 whole pipeline, the same declarations, tables and static data under the
 normalisation of `--emit=decls`; that the linked units give the expected
 observations in the interpreter, with GCC, and through the `--emit=c` round
-trip (on x86-64, and on AArch64 under `qemu-aarch64` from
-`tests/aarch64/run.sh`).
+trip (on x86-64, and, for the fixtures without a `targets` file that
+excludes it, on AArch64 under `qemu-aarch64` from `tests/aarch64/run.sh`).
 
 The first fixture, `tests/integration/fixture` (`stage1`), is for the
 core's skeleton: an external call and initialised data.
@@ -129,10 +129,16 @@ linkage, `double` arithmetic, constants and conversions, a thread-local
 object defined in one unit and used in the other (no TLS model requested,
 so the core chooses it), and an atomic object, a merged tentative
 definition, updated by an atomic read-modify-write and an atomic load in
-the other unit. The features that do not cross a unit boundary (variable
-length arrays, inline assembly) are covered by the corpus programs the
-core runs; complex arguments and return values join the fixture once the
-core's complex slice exists.
+the other unit. The third, `tests/integration/fixture-m10` (`stage3`), has
+a variable length array, its bound, allocation and frees, and a runtime
+`sizeof` (milestone 10), in a function called from the other unit. The
+fourth, `tests/integration/fixture-m13` (`stage4`), has an extended `asm`
+statement with a register output and input (milestone 13); its template is
+x86-64 assembly, so its `targets` file lists `x86_64-linux` only, and the
+interpreter, which does not execute assembly, reports it as `unsupported
+asm` (its expected observations are those of a correct build). Complex
+arguments and return values join the fixture once the core's complex slice
+exists.
 
 ## Diagnostics
 

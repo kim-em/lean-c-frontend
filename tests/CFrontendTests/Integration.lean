@@ -20,7 +20,9 @@ the hand-built AST of `CFrontend.Integration.Fixture`:
   (the default preprocessor, the built-in one).
 
 The units, linked (`linkUnits`), pass the checker, and the interpreter's
-observations are exactly those of the fixture's `expected` file.
+observations are exactly those of the fixture's `expected` file (or, for a
+fixture with assembly, which the interpreter does not run, all
+`unsupported asm`).
 `tests/integration/run.sh` checks the same file against GCC and the
 `--emit=c` round trip. The tests run from the repository root.
 -/
@@ -30,7 +32,13 @@ namespace CFrontendTests.IntegrationTests
 open CFrontend CFrontend.Ast
 
 def fixtures : List (String × Array (String × Program)) :=
-  [("fixture", Integration.Fixture.stage1), ("fixture-m9", Integration.Fixture.stage2)]
+  [("fixture", Integration.Fixture.stage1), ("fixture-m9", Integration.Fixture.stage2),
+   ("fixture-m10", Integration.Fixture.stage3), ("fixture-m13", Integration.Fixture.stage4)]
+
+/-- The fixtures the interpreter cannot run, with what it reports instead
+of the expected observations: it does not execute assembly (PLAN.md,
+*Statements: Inline assembly*). -/
+def interpUnsupported : List (String × String) := [("fixture-m13", "unsupported asm")]
 
 def dir (fx : String) : System.FilePath := "tests" / "integration" / fx
 
@@ -181,6 +189,9 @@ def runTest (fx : String) (units : Array (String × Program)) : TestCase :=
       let r := Interp.run p Target.x86_64_linux {}
       if !r.complete then return some "the exploration is not complete"
       let got := r.observations.map fun o => (o.outcome.render, o.stdout)
+      if let some what := interpUnsupported.lookup fx then
+        if got.all (·.1.startsWith (what ++ " ")) && !got.isEmpty then return none
+        return some s!"observations {got.map (·.1)}, expected only {what}"
       let missing := expected.filter fun e => !got.any (sameObs e)
       let extra := got.filter fun g => !expected.any (sameObs g)
       if missing.isEmpty && extra.isEmpty then return none
@@ -194,7 +205,8 @@ def linkerTests : List TestCase :=
         match linkUnits units with
         | .ok _ => some "accepted"
         | .error _ => none }
-  [refuses "two definitions" (s1.push s1[1]!),
+  [refuses "two definitions of an object" (s1.push { s1[1]! with functions := #[] }),
+   refuses "two definitions of a function" (s1.push { s1[1]! with globals := #[] }),
    refuses "a declaration of another type"
      (s1.modify 0 fun p => { p with globals := p.globals.map fun g => { g with type := Integration.Fixture.longT } }),
    { name := "an unlinked unit does not run", run := pure <|

@@ -11,7 +11,7 @@
 #include <stdio.h>
 
 __thread int id = -1;
-static atomic_int arrived;
+static atomic_int arrived, compared;
 static int *volatile where[2];
 
 static int *counter(void) {
@@ -19,16 +19,23 @@ static int *counter(void) {
   return &n;
 }
 
+/* Wait until `*flag` reaches 2: both threads have got there. */
+static void meet(atomic_int *flag) {
+  atomic_fetch_add_explicit(flag, 1, memory_order_acq_rel);
+  while (atomic_load_explicit(flag, memory_order_acquire) < 2)
+    ;
+}
+
 static void *worker(void *arg) {
   id = (int)(long)arg;
   *counter() += id;
   where[id - 1] = &id;
-  atomic_fetch_add_explicit(&arrived, 1, memory_order_acq_rel);
-  while (atomic_load_explicit(&arrived, memory_order_acquire) < 2)
-    ;
-  /* Both threads are running: each still sees its own values, at its own
-     address. */
-  return (void *)(long)(id * 1000 + *counter() + (where[0] != where[1]) * 10000);
+  meet(&arrived);
+  /* Both threads are running, and neither exits before both have compared
+     the addresses: each sees its own values, at its own address. */
+  int distinct = where[0] != where[1] && where[id - 1] == &id;
+  meet(&compared);
+  return (void *)(long)(id * 1000 + *counter() + distinct * 10000);
 }
 
 int main(void) {

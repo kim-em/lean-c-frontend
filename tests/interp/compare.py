@@ -16,6 +16,9 @@ usage:
       PASS iff every observation is `ub REASON`.
   compare.py unsupported RUN_OUTPUT WHAT
       PASS iff every observation is `unsupported WHAT`.
+  compare.py expect EXPECT STDOUT STATUS
+      PASS iff the result of a compiled program (STATUS as runprog.py
+      prints it, with STDOUT) is one that the expect file EXPECT lists.
 Failures print one line of detail and exit 1.
 """
 import ast
@@ -97,6 +100,16 @@ def summary(obs):
 
 def main():
     mode = sys.argv[1]
+    if mode == "expect":
+        allowed = parse_expect(sys.argv[2])
+        with open(sys.argv[3], "rb") as f:
+            out = f.read()
+        g = gcc_outcome(sys.argv[4])
+        if (g, out) not in allowed:
+            print("the program gave %s with stdout %r, which %s does not allow"
+                  % (sys.argv[4], out[:120], sys.argv[2]))
+            return 1
+        return 0
     with open(sys.argv[2], "rb") as f:
         data = f.read()
     try:

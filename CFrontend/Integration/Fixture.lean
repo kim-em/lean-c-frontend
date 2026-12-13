@@ -36,6 +36,11 @@ from 1, and `offset` the byte offset in the file.
   arithmetic, constants and conversions, a thread-local object defined in
   one unit and used in the other, and an atomic object (a merged tentative
   definition, read-modify-written and loaded in the other unit).
+- `stage3`: a variable length array in a function called from the other
+  unit: its hidden bound, its allocation and frees, subscripts and a
+  runtime `sizeof`.
+- `stage4`: an extended `asm` statement (x86-64 only), with a register
+  output and input.
 -/
 
 namespace CFrontend.Integration.Fixture
@@ -315,5 +320,154 @@ end Stage2
 
 /-- The second fixture: `tests/integration/fixture-m9/a.c` and `b.c`. -/
 def stage2 : Array (String × Program) := #[("a.c", Stage2.unitA), ("b.c", Stage2.unitB)]
+
+/-! ## Stage 3
+
+```c
+/* a.c */
+int total(int n);
+int main(void) { return total(4) == 26 ? 0 : 1; }
+
+/* b.c */
+int total(int n) {
+  int v[n];
+  v[0] = n;
+  v[n - 1] = 6;
+  return v[0] + v[n - 1] + (int)sizeof v;
+}
+```
+-/
+
+namespace Stage3
+
+def a := pos "a.c"
+def b := pos "b.c"
+
+/-- `int (int)` -/
+def totalType : FunType := .mk intT [intT] false true
+def sizeT : QualType := q (.int .ulong)
+/-- The hidden `size_t` object holding `v`'s length (`docs/AST.md`,
+*Variably modified types*). -/
+def bound : String := "__vla_bound.0"
+def vlaT : QualType := q (.array intT (.variable bound))
+
+def unitA : Program :=
+  program #[]
+    #[externFn "total" totalType (a 1 5 4),
+      defFn "main" mainType #[]
+        #[.ret (some (rv (.cond
+            (rv (.cmp .eq (.signed 32) (call "total" totalType #[int 4 (a 2 31 48)] (a 2 25 42) (a 2 30 47))
+              (int 26 (a 2 37 54))) intT (a 2 34 51))
+            (int 0 (a 2 42 59)) (int 1 (a 2 46 63))) intT (a 2 40 57))),
+          .ret (some (int 0 (a 2 1 18)))]
+        (a 2 5 22)]
+
+/-- The canonical size of `v`: its length times the element size, in
+`size_t`. -/
+def vSize (l : SrcPos) : Expr :=
+  rv (.arith .mul (.unsigned 64) (load (loc bound sizeT l)) (rv (.intConst 4) sizeT l)) sizeT l
+
+/-- `v[i]`, the subscript at `at_`. -/
+def elem (i : Expr) (vAt at_ : SrcPos) : Expr :=
+  lv (.deref (rv (.ptrAdd (conv .arrayDecay (ptrT intT) (loc "v" vlaT vAt)) i 4 false) (ptrT intT) at_))
+    intT at_
+
+def nAt (l : SrcPos) : Expr := load (loc "n" intT l)
+
+def unitB : Program :=
+  let total := defFn "total" totalType #[param "n" intT 4 (b 1 15 14)]
+    #[.vlaBound bound (nAt (b 2 9 27)),
+      .vlaAlloc "v" (vSize (b 2 7 25)) 4,
+      .expr (rv (.assign (elem (int 0 (b 3 5 35)) (b 3 3 33) (b 3 4 34)) (nAt (b 3 10 40))) intT (b 3 8 38)),
+      .expr (rv (.assign (elem (rv (.arith .sub (.signed 32) (nAt (b 4 5 47)) (int 1 (b 4 9 51))) intT (b 4 7 49))
+          (b 4 3 45) (b 4 4 46)) (int 6 (b 4 14 56))) intT (b 4 12 54)),
+      .vlaExit #["v"] (.ret (some (rv (.arith .add (.signed 32)
+        (rv (.arith .add (.signed 32) (load (elem (int 0 (b 5 12 70)) (b 5 10 68) (b 5 11 69)))
+          (load (elem (rv (.arith .sub (.signed 32) (nAt (b 5 19 77)) (int 1 (b 5 23 81))) intT (b 5 21 79))
+            (b 5 17 75) (b 5 18 76)))) intT (b 5 15 73))
+        (conv .cast intT (vSize (b 5 33 91)))) intT (b 5 26 84)))),
+      .vlaFree #["v"]]
+    (b 1 5 4)
+  -- The bound is a local of the body's block; the array is a local that
+  -- no block lists (its lifetime runs from `vlaAlloc` to its free).
+  let body := total.body.get!
+  program #[]
+    #[{ total with body := some { body with
+        -- The bound is at the array declarator's `[`.
+        locals := #[{ name := bound, type := sizeT, align := 8, loc := b 2 8 26 },
+                    { name := "v", source := "v", type := vlaT, align := 4, loc := b 2 7 25 }],
+        body := match body.body with
+          | .block _ ss => .block #[bound] ss
+          | s => s } }]
+
+end Stage3
+
+/-- The third fixture: `tests/integration/fixture-m10/a.c` and `b.c`. -/
+def stage3 : Array (String × Program) := #[("a.c", Stage3.unitA), ("b.c", Stage3.unitB)]
+
+/-! ## Stage 4
+
+For x86-64 only (the template is x86-64 assembly).
+
+```c
+/* a.c */
+int twice(int);
+int main(void) { return twice(21) == 42 ? 0 : 1; }
+
+/* b.c */
+int twice(int x) {
+  int r;
+  __asm__("leal (%1,%1), %0" : "=r"(r) : "r"(x));
+  return r;
+}
+```
+-/
+
+namespace Stage4
+
+def a := pos "a.c"
+def b := pos "b.c"
+
+/-- `int (int)` -/
+def twiceType : FunType := .mk intT [intT] false true
+
+def unitA : Program :=
+  program #[]
+    #[externFn "twice" twiceType (a 1 5 4),
+      defFn "main" mainType #[]
+        #[.ret (some (rv (.cond
+            (rv (.cmp .eq (.signed 32) (call "twice" twiceType #[int 21 (a 2 31 46)] (a 2 25 40) (a 2 30 45))
+              (int 42 (a 2 38 53))) intT (a 2 35 50))
+            (int 0 (a 2 43 58)) (int 1 (a 2 47 62))) intT (a 2 41 56))),
+          .ret (some (int 0 (a 2 1 16)))]
+        (a 2 5 20)]
+
+/-- The `asm` statement: one output in a general register, written, and
+one input in a general register; not volatile (it has an output and is
+not written `volatile`). -/
+def asmInfo : AsmInfo :=
+  { template := "leal (%1,%1), %0", volatile := false,
+    outputs := #[{ mode := .write, constraint := { places := [.reg .r] } }],
+    inputs := #[{ constraint := { places := [.reg .r] } }],
+    loc := b 3 3 30 }
+
+def unitB : Program :=
+  let twice := defFn "twice" twiceType #[param "x" intT 4 (b 1 15 14)]
+    #[.asm asmInfo #[loc "r" intT (b 3 37 64)] #[load (loc "x" intT (b 3 46 73))],
+      .ret (some (load (loc "r" intT (b 4 10 87))))]
+    (b 1 5 4)
+  let body := twice.body.get!
+  program #[]
+    #[{ twice with body := some { body with
+        locals := #[{ name := "r", source := "r", type := intT, align := 4, loc := b 2 7 25 }],
+        body := match body.body with
+          | .block _ ss => .block #["r"] ss
+          | s => s } }]
+
+end Stage4
+
+/-- The fourth fixture, for x86-64: `tests/integration/fixture-m13/a.c` and
+`b.c`. -/
+def stage4 : Array (String × Program) := #[("a.c", Stage4.unitA), ("b.c", Stage4.unitB)]
 
 end CFrontend.Integration.Fixture
