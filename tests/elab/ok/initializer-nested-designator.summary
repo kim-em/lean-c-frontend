@@ -1,5 +1,5 @@
 composite #1 struct P: size 8, align 4
   x: int at byte 0
   y: int at byte 4
-object a: struct P [2], external linkage, definition, align 4
+object a: struct P [2], external linkage, definition, align 16
   data: zeros 8 int4 1 int4 2

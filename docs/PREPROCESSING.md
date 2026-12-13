@@ -367,8 +367,10 @@ it is taken from the host compiler. Groups:
   also `__GCC_ATOMIC_*_LOCK_FREE` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`
   for the target's lock-free sizes.
 
-Deliberately *not* defined: `__SIZEOF_INT128__` (no `__int128`), the
-`_FloatN` macros (`__FLT32_*__`, `__FLT64X_*__`, `__FLT128_*__` and so on),
+`__SIZEOF_INT128__` (16) is defined, as `__int128` is a type here, and is
+one of the ABI macros the host compiler must agree on.
+
+Deliberately *not* defined: the `_FloatN` macros (`__FLT32_*__`, `__FLT64X_*__`, `__FLT128_*__` and so on),
 decimal floating point (`__DEC*`), `__SIZEOF_FLOAT80__`,
 `__SIZEOF_FLOAT128__`, CPU features beyond the x86-64 baseline,
 `__OPTIMIZE__`, `__PIC__`/`__PIE__`, `__SEG_FS`/`__SEG_GS`,
@@ -395,8 +397,7 @@ that dialect (the whole list, C23 additions included, is tried in every
 dialect) followed by an expansion of every macro they define, and lists
 each reserved name that the host compiler predefines whose removal (or, if
 the frontend does not define it, addition) changes the text, except for
-deliberate omissions it lists with their reasons (`__SIZEOF_INT128__`, the
-`_FloatN` macros, the decimal floating-point macros `__DEC32_*`,
+deliberate omissions it lists with their reasons (the `_FloatN` macros, the decimal floating-point macros `__DEC32_*`,
 `__DEC64_*`, `__DEC128_*`, `__DEC64X_*`, `__DEC_EVAL_METHOD__` and
 `__DECIMAL_BID_FORMAT__`, the code generation macros and so on). The
 omissions name the decimal floating-point macros exactly, so that

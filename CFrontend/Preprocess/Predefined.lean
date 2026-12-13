@@ -163,6 +163,7 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   let sz (k : IntKind) := toString (t.intLayout k).size
   ms := ms ++ #[obj "__SIZEOF_SHORT__" (sz .short), obj "__SIZEOF_INT__" (sz .int),
     obj "__SIZEOF_LONG__" (sz .long), obj "__SIZEOF_LONG_LONG__" (sz .llong),
+    obj "__SIZEOF_INT128__" (sz .int128),
     obj "__SIZEOF_POINTER__" (toString t.pointer.size),
     obj "__SIZEOF_FLOAT__" (toString (t.floatLayout .float).size),
     obj "__SIZEOF_DOUBLE__" (toString (t.floatLayout .double).size),

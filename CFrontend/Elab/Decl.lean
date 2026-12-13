@@ -32,12 +32,30 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
   | .pragma l text => pragma l text
   | .empty _ => pure ()
 
-/-- Whether a translation unit defines the symbol `sym` (for an alias's
-target): an object definition or tentative definition, or a function with
-a definition that emits a symbol. -/
+/-- Whether a translation unit gives the symbol `sym` storage or code (for
+an alias's target): an object definition or tentative definition, or a
+function with a definition that emits a symbol, other than an alias. -/
 def definesSymbol (globals : Array GlobalVar) (functions : Array FunctionDecl) (sym : String) : Bool :=
-  globals.any (fun g => g.symbol == sym && g.status != .declaration) ||
-    functions.any (fun f => f.symbol == sym && (f.definition == .external || f.definition == .internal))
+  globals.any (fun g => g.symbol == sym && g.status != .declaration && g.attrs.aliasOf.isNone) ||
+    functions.any (fun f => f.symbol == sym && f.attrs.aliasOf.isNone &&
+      (f.definition == .external || f.definition == .internal))
+
+/-- Where the alias chain from `sym` (an alias of `target`) ends: `.ok t`
+for the first symbol `t` that is not an alias, or `.error ()` when the
+chain returns to a symbol it has visited (a cycle). `aliases` maps each
+alias symbol to its target. -/
+def aliasChainEnd (aliases : Std.HashMap String String) (sym target : String) :
+    Except Unit String := Id.run do
+  let mut seen : Std.HashSet String := ({} : Std.HashSet String).insert sym
+  let mut cur := target
+  for _ in [0:aliases.size + 1] do
+    if seen.contains cur then return .error ()
+    match aliases[cur]? with
+    | some next =>
+      seen := seen.insert cur
+      cur := next
+    | none => return .ok cur
+  return .error ()
 
 /-- Final steps at the end of a translation unit: tentative definitions
 (6.9.2p2), the final alignment of each object, the kind of definition each
@@ -64,7 +82,11 @@ def finish : ElabM Unit := do
     -- struct S { double d; };`): the alignment is that of the final type.
     let g := globals[i]!
     if let some l := typeLayout st g.type.ty then
-      if l.align > g.align then globals := globals.set! i { g with align := l.align }
+      -- An array object of at least the target's size is aligned to at
+      -- least its minimum (System V AMD64 ABI §3.1.2), for the final type.
+      let (minSize, arrAlign) := st.target.arrayObjectAlign
+      let al := if g.type.ty.isArray && l.size ≥ minSize then max l.align arrAlign else l.align
+      if al > g.align then globals := globals.set! i { g with align := al }
   let mut functions := st.functions
   for i in [0:functions.size] do
     let f := functions[i]!
@@ -80,18 +102,27 @@ def finish : ElabM Unit := do
     functions := functions.set! i { f with definition := d }
     if f.isInline && f.linkage == .external && !aux.defined && !st.systemFiles.contains f.loc.file then
       error f.loc "decl.inline-undefined" s!"inline function '{f.name}' declared but never defined"
+  -- Every alias chain must end at a symbol this translation unit defines
+  -- other than as an alias; a chain that returns to itself is a cycle,
+  -- which gives no symbol storage (GCC rejects both).
+  let aliases : Std.HashMap String String :=
+    (functions.filterMap (fun f => f.attrs.aliasOf.map (f.symbol, ·)) ++
+      globals.filterMap (fun g => g.attrs.aliasOf.map (g.symbol, ·))).foldl
+      (fun m (k, v) => m.insert k v) {}
+  let checkAlias (name sym : String) (loc : SrcPos) (t : String) : ElabM Unit := do
+    match aliasChainEnd aliases sym t with
+    | .error () => error loc "decl.alias-cycle" s!"'{name}' is part of an alias cycle"
+    | .ok e =>
+      if !definesSymbol globals functions e then
+        error loc "decl.alias-undefined" s!"'{name}' is an alias of '{t}', which is not defined here"
   for f in functions do
     if f.attrs.weak && f.linkage == .internal then
       error f.loc "decl.weak-internal" s!"weak declaration of '{f.name}' must be public"
-    if let some t := f.attrs.aliasOf then
-      if !definesSymbol globals (functions.filter (·.symbol != f.symbol)) t then
-        error f.loc "decl.alias-undefined" s!"'{f.name}' is an alias of '{t}', which is not defined here"
+    if let some t := f.attrs.aliasOf then checkAlias f.name f.symbol f.loc t
   for g in globals do
     if g.attrs.weak && g.linkage == .internal then
       error g.loc "decl.weak-internal" s!"weak declaration of '{g.name}' must be public"
-    if let some t := g.attrs.aliasOf then
-      if !definesSymbol (globals.filter (·.symbol != g.symbol)) functions t then
-        error g.loc "decl.alias-undefined" s!"'{g.name}' is an alias of '{t}', which is not defined here"
+    if let some t := g.attrs.aliasOf then checkAlias g.name g.symbol g.loc t
   set { (← get) with globals, functions }
   resolveSymbols
 

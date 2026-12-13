@@ -198,33 +198,38 @@ partial def evalIntConst (s : State) (e : Expr) : CEval Int := do
 /-- The operand rules of integer constant expressions (C11 6.6p6), which
 hold for every operand, evaluated or not: each operand has integer type and
 is an integer or enumeration constant (`sizeof`, `_Alignof` and `offsetof`
-have become constants already), or a floating constant that is the
-immediate operand of a cast. Assignment, increment, decrement, call and
+have become constants already), a named constant (C23 6.6p7), or a
+floating constant that is the immediate operand of a cast. Assignment, increment, decrement, call and
 comma operators may appear in operands that are not evaluated (6.6p3),
 but the operands of all but the comma are objects or functions, which no
 integer constant expression has; `evalIntConst` rejects an evaluated
 comma. -/
-partial def checkIntConstForm (e : Expr) : Except ConstError Unit := do
+partial def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   let notC {α} (why : String) : Except ConstError α := throw (.notConstant e.loc why)
   let integer (x : Expr) : Except ConstError Unit :=
     if x.ty.ty.isInteger then pure () else throw (.notConstant x.loc "an operand of non-integer type")
   integer e
   match e.node with
   | .intConst _ => pure ()
+  -- A named constant (C23 6.6p7): the value of a `constexpr` object, or
+  -- of a member of one, is an operand like an integer constant.
+  | .conv .lvalue x =>
+    if (namedConstant s x).isSome then pure ()
+    else notC "an object's value"
   | .conv kind x =>
     match kind, x.node, x.ty.ty with
     | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ => pure ()
     | .intPromotion, _, _ | .usualArith, _, _ | .cast, _, _ | .assign, _, _
-    | .defaultArgPromotion, _, _ | .toBool, _, _ => checkIntConstForm x
+    | .defaultArgPromotion, _, _ | .toBool, _, _ => checkIntConstForm s x
     | _, _, _ => notC "a conversion that is not allowed in an integer constant expression"
-  | .unary _ _ x | .logNot x => checkIntConstForm x
+  | .unary _ _ x | .logNot x => checkIntConstForm s x
   | .arith _ _ l r | .cmp _ _ l r | .logAnd l r | .logOr l r | .comma l r =>
-    checkIntConstForm l
-    checkIntConstForm r
+    checkIntConstForm s l
+    checkIntConstForm s r
   | .cond c a b =>
-    checkIntConstForm c
-    checkIntConstForm a
-    checkIntConstForm b
+    checkIntConstForm s c
+    checkIntConstForm s a
+    checkIntConstForm s b
   | .call .. => notC "a function call"
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. => notC "an assignment"
   | .incDec .. | .ptrIncDec .. => notC "an increment or decrement"
@@ -236,7 +241,7 @@ partial def checkIntConstForm (e : Expr) : Except ConstError Unit := do
 (`checkIntConstForm`), then it is evaluated, skipping the operands of `&&`,
 `||` and `?:` that are not evaluated. -/
 def evalIntConstExpr (s : State) (e : Expr) : CEval Int := do
-  match checkIntConstForm e with
+  match checkIntConstForm s e with
   | .ok () => evalIntConst s e
   | .error err => throw err
 

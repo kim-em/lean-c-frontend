@@ -43,7 +43,7 @@ printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 expect help 0 "" "usage: lean-cfront" -- --help
 expect version 0 "" "lean-cfront 0." -- --version
 expect empty 0 "" "0 external declarations" -- empty.c
-expect empty-json 0 "" '"items":[]' -- --emit=json empty.c
+expect empty-json 0 "" '{"format":"cfrontend/ast","version":0,"items":[]}' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
@@ -392,17 +392,18 @@ expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- manyfiles.c
 # A long line costs memory in proportion to its length: the frontend's own
 # peak resident size (VmHWM, sampled while it runs) for a 16 MiB string
 # literal, with a warning so that the diagnostics are located, stays below
-# 200 MB with -E, and below 300 MB without, where the literal is also
-# lexed and parsed (one shared element per source byte; about 130 MB) before
-# the translation unit is checked for being empty. Decoding every line as a
+# 200 MB with -E, and below 400 MB without, where the literal is also
+# lexed, parsed (one shared element per source byte; about 130 MB) and its
+# declaration elaborated, which turns the literal into its code units (one
+# array element per unit, about 130 MB more; the array is allocated once,
+# not grown, which had cost about 250 MB more). Decoding every line as a
 # list of characters took over 400 MB, and allocating an element for each
 # byte of the literal over 800 MB.
 { printf '#warning big\nconst char *s = "'; head -c 16777216 /dev/zero | tr '\0' a; printf '";\n'; } > big.c
 for mode in -E run; do
   args=(big.c); want=0
   [ $mode = -E ] && args=(-E big.c)
-  [ $mode = run ] && want=1
-  limit=200000; [ $mode = run ] && limit=300000
+  limit=200000; [ $mode = run ] && limit=400000
   "$BIN" "${args[@]}" > /dev/null 2> big-err.txt & pid=$!
   hwm=0
   while kill -0 $pid 2> /dev/null; do

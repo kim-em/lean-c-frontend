@@ -60,7 +60,7 @@ def keywordTable (d : Dialect) : HashMap String Keyword := Id.run do
     ("__builtin_offsetof", .builtinOffsetof), ("__builtin_va_list", .builtinVaList),
     ("__builtin_types_compatible_p", .builtinTypesCompatibleP),
     ("__real__", .real), ("__real", .real), ("__imag__", .imag), ("__imag", .imag),
-    ("__int128", .int128), ("__int128_t", .int128), ("__uint128_t", .int128),
+    ("__int128", .int128), ("__int128_t", .int128T), ("__uint128_t", .uint128T),
     ("__auto_type", .autoType), ("__label__", .label),
     ("_BitInt", .bitInt), ("_Decimal32", .decimalFloat), ("_Decimal64", .decimalFloat),
     ("_Decimal128", .decimalFloat)]
@@ -349,7 +349,8 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
   for _ in [0:n+1] do
     if i ≥ n then break
     let b := get i
-    let pos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1 }
+    let pos : SrcPos :=
+      { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
     let push (st : LexState) (k : TokKind) : LexState :=
       { st with tokens := st.tokens.push { kind := k, pos, sysHeader := st.sysHeader } }
     let err (st : LexState) (id msg : String) : LexState :=

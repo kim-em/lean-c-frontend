@@ -1,0 +1,1 @@
+function f: int (void), external linkage, external definition, inline
