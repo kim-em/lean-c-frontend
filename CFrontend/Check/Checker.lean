@@ -299,7 +299,6 @@ instance : Decidable (CondExprOK Γ c) := by unfold CondExprOK; infer_instance
 instance : Decidable (CompositeWF t p C) := by unfold CompositeWF; infer_instance
 instance : Decidable (EnumWF t e) := by unfold EnumWF; infer_instance
 instance : Decidable (StringWF t s) := by unfold StringWF; infer_instance
-instance : Decidable (ParamsOK t p f b) := by unfold ParamsOK; infer_instance
 
 end
 
@@ -416,6 +415,15 @@ def compatParamsB (t : Target) (p : Program) : List QualType → List QualType �
   | .mk a _ _ :: as, .mk b _ _ :: bs => compatB t p a b && compatParamsB t p as bs
   | _, _ => false
 end
+
+/-- Decide `ParamsOK` (sound: `paramsOKB_sound`). -/
+def paramsOKB (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Bool :=
+  (!f.type.prototyped || (b.params.size == f.type.params.length &&
+    (b.params.toList.zip f.type.params).all fun pq => compatB t p pq.1.incoming.ty pq.2.ty)) &&
+  decide (∀ pa ∈ b.params.toList,
+    tyOK t p pa.incoming.ty = true ∧
+    pa.incoming.ty.erase =
+      (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase)
 
 /-- Decide `PointeesCompatible`. -/
 def ptrPairCompat (t : Target) (p : Program) : CType → CType → Bool
@@ -772,7 +780,7 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     req (decide (cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
         T.ty = .int C.env.target.ptrdiffT ∧ ptrElemSize C.env.target C.env.prog l.ty.ty = some sz ∧
-        sz > 0) &&
+        ptrElemSize C.env.target C.env.prog r.ty.ty = some sz ∧ sz > 0) &&
       ptrPairCompat C.env.target C.env.prog l.ty.ty r.ty.ty) loc
       (C.fnMsg "pointer subtraction: incompatible pointers or wrong element size (6.5.6)")
     checkExpr C l
@@ -1085,7 +1093,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
       s!"function '{f.name}': two automatic objects with the same name"
     req (Γ.vars.all fun v => tyOK t p v.type.ty && isCompleteObj t p v.type.ty) f.loc
       s!"function '{f.name}': an automatic object of incomplete type or with a dangling type reference"
-    req (decide (ParamsOK t p f b)) f.loc
+    req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
     match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
@@ -1129,5 +1137,7 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   let tls := threadLocalSymbols p
   forAllA (checkGlobal C0 tls) p.globals 0
   forAllA (checkFunction C0) p.functions 0
+  forAllA (fun td => req (tyOK t p td.2.ty) none
+    s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
 
 end CFrontend.Check

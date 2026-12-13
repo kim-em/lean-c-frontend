@@ -372,6 +372,16 @@ theorem ptrPairCompat_sound (t : Target) (p : Program) (x y : CType)
   cases x <;> cases y <;> simp [ptrPairCompat] at h
   exact compatB_sound _ _ _ _ h
 
+theorem paramsOKB_sound (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody)
+    (h : paramsOKB t p f b = true) : ParamsOK t p f b := by
+  simp only [paramsOKB, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq,
+    beq_iff_eq, List.all_eq_true] at h
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨fun hp => ?_, h2⟩
+  rcases h1 with h1 | ⟨hs, ha⟩
+  · simp [h1] at hp
+  · exact ⟨hs, fun pq hm => compatB_sound _ _ _ _ (ha pq hm)⟩
+
 /-! ## Expressions and statements -/
 
 mutual
@@ -434,8 +444,8 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     exact .ptrAdd h.1 h.2.1 (checkExpr_sound C hC ptr h.2.2.1) (checkExpr_sound C hC idx h.2.2.2)
   | C, hC, .mk (.ptrDiff l r sz) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨hc, ⟨⟨h1, h2, h3, h4, h5, h6⟩, hm⟩, hl, hr⟩ := h
-    exact .ptrDiff hc ⟨h1, h2, h3, h4, h5, h6, ptrPairCompat_sound _ _ _ _ hm⟩
+    obtain ⟨hc, ⟨⟨h1, h2, h3, h4, h5, h5', h6⟩, hm⟩, hl, hr⟩ := h
+    exact .ptrDiff hc ⟨h1, h2, h3, h4, h5, h5', h6, ptrPairCompat_sound _ _ _ _ hm⟩
       (checkExpr_sound C hC l hl) (checkExpr_sound C hC r hr)
   | C, hC, .mk (.logAnd l r) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
@@ -1303,7 +1313,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             labels := ls, fnName := f.name } :=
         ⟨hC.syms, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
           fun x => by simpa using hls' x, hln, hC.consts⟩
-      exact ⟨hn', hv, hp, hln, hbl, checkStmt_sound _ hV _ _ h3⟩
+      exact ⟨hn', hv, paramsOKB_sound _ _ _ _ hp, hln, hbl, checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3
 
@@ -1351,9 +1361,10 @@ theorem stringWFB_sound {t : Target} {s : StringData} (h : stringWFB t s = true)
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, he, hstr, hg, hf⟩ := h
+  obtain ⟨ht, hs, hc, he, hstr, hg, hf, htd⟩ := h
   have hV := global_valid t p
-  refine ⟨ht, ?_, fun C hm => ?_, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_⟩
+  refine ⟨ht, ?_, fun C hm => ?_, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
+    fun td hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
   · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
@@ -1361,5 +1372,6 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
   · exact stringWFB_sound (by simpa using forAllA_mem hstr s hm)
   · exact checkGlobal_sound hV rfl g (forAllA_mem hg g hm)
   · exact checkFunction_sound hV f (forAllA_mem hf f hm)
+  · simpa using forAllA_mem htd td hm
 
 end CFrontend.Check

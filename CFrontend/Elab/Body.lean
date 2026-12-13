@@ -320,6 +320,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     if ft.prototyped && i < params.size then
       out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
     else
+      -- A variadic or unprototyped argument passes a value (6.5.2.2p4).
+      if a.ty.ty.isVoid then
+        fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
   if ret.ty.isLongDouble then
     fail pos "unsupported.long-double" "long double values are not supported"
@@ -1992,10 +1995,12 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       let ty := adjustParam ty {}
-      let incoming : QualType := match ty.ty with
-        | .float .float => .ofType (.float .double)
-        | .int k => intType (promoteKind t k)
-        | _ => ty.unqual
+      -- The default argument promotions; an enumerated type promotes as
+      -- its compatible integer type.
+      let incoming : QualType := match ty.ty, intKindOf? (← get) ty.ty with
+        | .float .float, _ => .ofType (.float .double)
+        | _, some k => intType (promoteKind t k)
+        | _, none => ty.unqual
       let un ← uniqueLocal n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)

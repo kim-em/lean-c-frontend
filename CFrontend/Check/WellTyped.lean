@@ -351,6 +351,13 @@ def ptrElemSize : CType → Option Nat
     | ty => sizeOfTy t p ty
   | _ => none
 
+/-- A member that designates an object: not a zero-width bit-field, which
+only affects the layout (6.7.2.1p12). -/
+def _root_.CFrontend.Ast.Member.designates (m : Member) : Bool :=
+  match m.bitField with
+  | some bf => decide (bf.width > 0)
+  | none => true
+
 /-- The member `i` of composite `c`, with its composite. -/
 def memberOf (c : CompositeId) (i : Nat) : Option (Composite × Member) :=
   match p.composites[c]? with
@@ -1012,10 +1019,12 @@ def PtrAddOK (ptr idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop 
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog ptr.ty.ty = some sz
 
 /-- Pointer minus pointer (6.5.6p3, p9): rvalues pointing to compatible types
-(qualifiers aside) of nonzero size `sz`; the result has type `ptrdiff_t`. -/
+(qualifiers aside), both complete, of nonzero size `sz`; the result has type
+`ptrdiff_t`. -/
 def PtrDiffOK (l r : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int Γ.target.ptrdiffT ∧
-    ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧ sz > 0 ∧
+    ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
+    ptrElemSize Γ.target Γ.prog r.ty.ty = some sz ∧ sz > 0 ∧
     PointeesCompatible Γ.target Γ.prog l.ty.ty r.ty.ty
 
 /-- `&&` and `||` (6.5.13, 6.5.14): scalar rvalues, an `int` result. -/
@@ -1058,12 +1067,13 @@ def AddrOfOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 structure or union type the node names, which is complete; the member index
 is in range; the member is a bit-field exactly when the node is a
 `bitField` node (`bit`); the result has the member's type qualified with
-`x`'s qualifiers, and `x`'s value category. -/
+`x`'s qualifiers, and `x`'s value category. A zero-width bit-field is no
+member to access (`Member.designates`). -/
 def MemberOK (bit : Bool) (x : Expr) (c : CompositeId) (i : Nat) (T : QualType) (cat : ValueCat) :
     Prop :=
   cat = x.cat ∧ x.ty.ty = .composite c ∧
   match memberOf Γ.prog c i with
-  | some (C, m) => C.complete = true ∧ m.bitField.isSome = bit ∧
+  | some (C, m) => C.complete = true ∧ m.bitField.isSome = bit ∧ m.designates = true ∧
       T.erase = (qualifyT m.type x.ty.quals).erase
   | none => False
 
@@ -1143,10 +1153,11 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
 complete non-array object type, and its non-atomic version is the
-(unqualified) result type; every argument is an rvalue; for a prototyped
-callee, there are as many arguments as parameters (at least as many when
-variadic) and each corresponding argument has the parameter's (non-atomic)
-type (6.5.2.2p2, p7); every other argument
+(unqualified) result type; every argument is an rvalue of a complete
+non-array object type (6.5.2.2p4: it passes a value, so not `void`); for a
+prototyped callee, there are as many arguments as parameters (at least as
+many when variadic) and each corresponding argument has the parameter's
+(non-atomic) type (6.5.2.2p2, p7); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
 promotions leave unchanged, and is not a bit-field read they would change
 (6.5.2.2p6, p7). -/
@@ -1155,7 +1166,8 @@ def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : 
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
     (ft.ret.ty = .void ∨ (isCompleteObj Γ.target Γ.prog ft.ret.ty ∧ isArrayTy ft.ret.ty = false)) ∧
     T.quals = {} ∧ T.ty.erase = ft.ret.ty.nonAtomic.erase ∧
-    (∀ a ∈ args.toList, a.cat = .rvalue) ∧
+    (∀ a ∈ args.toList, a.cat = .rvalue ∧ isCompleteObj Γ.target Γ.prog a.ty.ty ∧
+      isArrayTy a.ty.ty = false) ∧
     (ft.prototyped →
       args.size = ft.params.length ∨ (ft.variadic ∧ args.size > ft.params.length)) ∧
     (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),
@@ -1344,7 +1356,7 @@ def LabelsFreshOK (locals : Array String) (body : Array Stmt) : Prop :=
 /-- The type of the subobject at the end of a path (6.7.9p17–20): array
 elements by index, below a fixed length; members of complete structures and
 unions by index, also of atomic ones (their initialisation is not an atomic
-operation, 7.17.2.1p2). -/
+operation, 7.17.2.1p2), other than zero-width bit-fields. -/
 def pathType (p : Program) : CType → List SubobjectStep → Option CType
   | ty, [] => some ty
   | ty, .element i :: rest =>
@@ -1356,7 +1368,7 @@ def pathType (p : Program) : CType → List SubobjectStep → Option CType
     | .composite c' =>
       if c' = c then
         match memberOf p c i with
-        | some (C, m) => if C.complete then pathType p m.type.ty rest else none
+        | some (C, m) => if C.complete && m.designates then pathType p m.type.ty rest else none
         | none => none
       else none
     | _ => none
@@ -2006,13 +2018,16 @@ def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBo
     ret := f.type.ret, variadic := f.type.variadic, labels := labelsOf sc [b.body] }
 
 /-- The parameters of a definition agree with its type (6.9.1): for a
-prototyped type, one per parameter type, each passed with that type; the
+prototyped type, one per parameter type, each of a type compatible with it
+(6.7.6.3p15: the definition's parameter types and the composite
+prototype's need not be identical, as with an enumerated type and its
+compatible integer type); the
 incoming type of a K&R parameter is the default promotion of its declared
 type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). -/
 def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop :=
   (f.type.prototyped = true →
     b.params.size = f.type.params.length ∧
-    ∀ pq ∈ b.params.toList.zip f.type.params, pq.1.incoming.ty.erase = pq.2.ty.erase) ∧
+    ∀ pq ∈ b.params.toList.zip f.type.params, Compatible t p pq.1.incoming.ty pq.2.ty) ∧
   ∀ pa ∈ b.params.toList,
     tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
@@ -2058,5 +2073,8 @@ structure WellTyped (t : Target) (p : Program) : Prop where
   strings : ∀ s ∈ p.strings.toList, StringWF t s
   globals : ∀ g ∈ p.globals.toList, GlobalWT t p g
   functions : ∀ f ∈ p.functions.toList, FunctionWT t p f
+  /-- The types of the file-scope typedef names (which tools, and the layout
+  output, name types by) refer to existing composites and enums. -/
+  typedefs : ∀ td ∈ p.typedefs.toList, tyOK t p td.2.ty = true
 
 end CFrontend.Check

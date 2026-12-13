@@ -593,6 +593,9 @@ def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       if !compatibleType (← get) p.ty q.ty then
         fail pos "expr.pointer-diff" "subtraction of pointers to incompatible types"
       let sz ← pointeeSize at_ pos
+      -- Both pointees are complete (6.5.6p3): `int (*)[1]` and `int (*)[]`
+      -- are compatible, but the second cannot be subtracted.
+      let _ ← pointeeSize bt pos
       if sz == 0 then fail pos "expr.pointer-diff" "subtraction of pointers to a zero-size type"
       return mkE (.ptrDiff a b sz) (intType (← target).ptrdiffT) .rvalue pos
   if op == .shl || op == .shr then

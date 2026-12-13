@@ -229,6 +229,13 @@ def bitS : Composite :=
 
 def withMember (i : Nat) (m : Member) : Composite := { bitS with members := bitS.members.set! i m }
 
+/-- `bitS` with an unnamed zero-width bit-field `int : 0` as member 3. -/
+def bitZ : Composite :=
+  let z : Member :=
+    { name := none, type := uintT, offset := 4,
+      bitField := some { unitOffset := 4, unitSize := 0, bitPos := 0, width := 0, signed := false } }
+  { bitS with members := bitS.members.push z }
+
 def sT := ty (.composite 0)
 def gS (flat : Array DataItem) (cs : Array Composite := #[bitS]) : Program :=
   withGlobals #[gvar "s" sT (some (gi (.struct #[.scalar (ic 1 uintT), .scalar (ic 5 uintT),
@@ -255,6 +262,13 @@ def bitTests : List TestCase :=
    reject "ordinary member read through a bit-field node"
      (getB (fun s => lv (.bitField s 0 2) intT) (retT := intT)),
    reject "member index out of range" (getB fun s => lv (.bitField s 0 5) uintT),
+   pass "p->b with a zero-width bit-field in the composite"
+     (getB (fun s => lv (.bitField s 0 1) uintT) #[bitZ]),
+   reject "a read of a zero-width bit-field" (getB (fun s => lv (.bitField s 0 3) uintT) #[bitZ]),
+   reject "a store to a zero-width bit-field"
+     (prog #[fn "f" fType #[param "x" intT] #[var "s" sT]
+       (some (.block #["s"] #[.init "s" #[.store #[.member 0 3] (ic 0 uintT)], .ret (some (ic 0))]))]
+       #[] #[bitZ]),
    reject "composite reference out of range" (getB fun s => lv (.bitField s 3 1) uintT),
    reject "address of a bit-field"
      (let p := rd (local_ "p" (ptr sT))
@@ -284,6 +298,7 @@ def promotedC : Expr := e (.conv .defaultArgPromotion (rd (local_ "c" charT))) i
 def callTests : List TestCase :=
   [pass "printf(\"%d\", c)" (callP #[fmtArg, promotedC]),
    reject "variadic argument not promoted" (callP #[fmtArg, rd (local_ "c" charT)]),
+   reject "a void variadic argument" (callP #[fmtArg, e (.conv .toVoid (ic 0)) voidT]),
    reject "too few arguments" (callP #[]),
    reject "argument of the wrong type" (callP #[promotedC, promotedC]),
    reject "recorded function type differs from the callee's"
@@ -565,14 +580,33 @@ def cmpNull (op : CmpOp) : Program :=
   prog #[fn "f" (.mk intT [] false true) #[] #[]
     (some (.block #[] #[.ret (some (e (.cmp op .pointer n n) intT))]))]
 
+/-- `int f(int (*p)[1], q) { return p - q; }` for `q` of type `qT`. -/
+def ptrDiffArr (qT : QualType) : Program :=
+  let pT := ptr (ty (.array intT (.fixed 1)))
+  prog #[fn "f" (.mk intT [pT, qT] false true) #[param "p" pT, param "q" qT] #[]
+    (some (.block #[] #[.ret (some (e (.conv .assign
+      (e (.ptrDiff (rd (local_ "p" pT)) (rd (local_ "q" qT)) 4) longT)) intT))]))]
+
+def ptrDiffTests : List TestCase :=
+  [pass "int (*p)[1] - int (*q)[1]" (ptrDiffArr (ptr (ty (.array intT (.fixed 1))))),
+   reject "int (*p)[1] - int (*q)[]: the right pointee is incomplete"
+     (ptrDiffArr (ptr (ty (.array intT .incomplete))))]
+
 def nullptrCmpTests : List TestCase :=
   [pass "nullptr == nullptr" (cmpNull .eq), pass "nullptr != nullptr" (cmpNull .ne),
    reject "nullptr < nullptr" (cmpNull .lt)]
 
+def typedefTests : List TestCase :=
+  [pass "typedef struct P T;" { withGlobals #[] #[pairS] with typedefs := #[("T", ty (.composite 0))] },
+   reject "a typedef of a missing composite"
+     { withGlobals #[] with typedefs := #[("T", ty (.composite 999))] }]
+
 def realCodeTests : List TestCase :=
   [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
+   pass "int (*fp)(int) = (void *)1;, converted as a pointer"
+     (gFp (e (.conv .pointerToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.int 1 1, .zeros 7]),
    reject "(void *)1 is not a null pointer constant"
-     (gFp (e (.conv .nullToPointer (voidNull 1)) fpT) #[.zeros 8]),
+     (gFp (e (.conv .nullToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.zeros 8]),
    reject "(int *)0 is not a null pointer constant"
      (gFp (e (.conv .nullToPointer (e (.conv .nullToPointer (ic 0)) (ptr intT))) fpT) #[.zeros 8]),
    pass "int *p = &a[1 + 1];" (gPtr (addrAIdx onePlusOne) #[.addr "a" 8]),
@@ -606,7 +640,8 @@ def suites : List (String × List TestCase) :=
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
    ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests),
-   ("checker: nullptr comparisons", nullptrCmpTests),
+   ("checker: nullptr comparisons", nullptrCmpTests), ("checker: pointer subtraction", ptrDiffTests),
+   ("checker: typedefs", typedefTests),
    ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]
 
