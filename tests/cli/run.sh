@@ -124,6 +124,11 @@ expect cpp-internal-define 0 "" - -- --cpp=internal -DFOO needfoo.c
 printf '#define L (1+2+3+4+5+6+7+8+9+10)\n#define U undeclared_x\nint f(void) { return L + y; }\nint g(void) { return U; }\n' > prov.c
 expect cpp-internal-exact-column 1 "prov.c:3:26: error: " - -- --cpp=internal prov.c
 grep -q "^prov.c:4:22: note: in expansion of macro 'U'" err.txt || { fail=1; echo "FAIL cpp-internal-expansion-note"; cat err.txt; }
+# JSON diagnostics carry the notes (the expansion chain) and the end of the range.
+printf '#define cat(a, b) a ## b\n#define outer cat(+=, -)\nouter\n' > paste.c
+expect cpp-internal-json-notes 1 '"notes":[{"message":"in an argument of macro '"'"'cat'"'"'"' - -- --cpp=internal --diagnostics=json paste.c
+grep -q '"end":{"file":"paste.c","line":' err.txt || { fail=1; echo "FAIL cpp-internal-json-end"; cat err.txt; }
+grep -q "in expansion of macro 'outer'\",\"file\":\"paste.c\",\"line\":3,\"col\":1" err.txt || { fail=1; echo "FAIL cpp-internal-json-chain"; cat err.txt; }
 expect cpp-internal-undef 0 "" - -- --cpp=internal -U__GNUC__ nognuc.c
 expect cpp-internal-pre-include 0 "" - -- --cpp=internal -include pre.h pre.c
 expect cpp-internal-include-dir 0 "" - -- --cpp=internal -Iinc useinc.c

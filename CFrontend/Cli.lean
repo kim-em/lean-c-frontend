@@ -195,10 +195,20 @@ def printDiagnostics (cfg : Config) (ds : Array Diagnostic) : IO Unit := do
                 "\\u" ++ "".pushn '0' (4 - h.length) ++ h
               else c.toString
         return o
-      let loc := match d.range with
-        | some r => s!",\"file\":\"{esc r.start.file}\",\"line\":{r.start.line},\"col\":{r.start.col}"
+      -- The start, and the end of the range (its last character) when it is
+      -- not the start.
+      let loc (r? : Option SrcRange) : String := match r? with
+        | some r =>
+          let stop := if r.stop == r.start then "" else
+            s!",\"end\":\{\"file\":\"{esc r.stop.file}\",\"line\":{r.stop.line},\"col\":{r.stop.col}}"
+          s!",\"file\":\"{esc r.start.file}\",\"line\":{r.start.line},\"col\":{r.start.col}{stop}"
         | none => ""
-      stderr.putStrLn s!"\{\"id\":\"{esc d.id}\",\"severity\":\"{d.severity}\",\"message\":\"{esc d.message}\"{loc}}"
+      -- The notes, among them the macro-expansion chain of the built-in
+      -- preprocessor ("in expansion of macro 'M'").
+      let notes := if d.notes.isEmpty then "" else
+        ",\"notes\":[" ++ ",".intercalate (d.notes.map fun n =>
+          s!"\{\"message\":\"{esc n.message}\"{loc n.range}}") ++ "]"
+      stderr.putStrLn s!"\{\"id\":\"{esc d.id}\",\"severity\":\"{d.severity}\",\"message\":\"{esc d.message}\"{loc d.range}{notes}}"
 
 /-- Write the output: to the `-o` file, or to standard output without `-o`
 and with `-o -` (as GCC does). -/
