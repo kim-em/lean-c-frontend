@@ -6,13 +6,87 @@
 
 ## Milestones complete
 
+A milestone here is complete when its frontend-side tests pass: GCC, the
+interpreter and the `--emit=c` round trip (PLAN.md, *Integration with the
+compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
+
 - 1 (skeleton, CI, CLI stub, pinned external preprocessor, header smoke
   test, `docs/INTERFACE.md`)
+- 2 (the lexer and parser for the accepted C17 grammar and GNU extensions,
+  with positions and the parser round trip; the robustness fuzzing harness;
+  the two-translation-unit integration fixture with its hand-built ASTs,
+  `CFrontend.Integration.Fixture`, and expected observations,
+  `tests/integration`)
 - 3 (target, types, declarations, linkage, inline semantics and layout;
   the layout proofs; the layout and enum cross-checks)
+- 8 (the C17 defect resolutions documented and tested, and the C23 subset
+  apart from `#embed`, each feature tested in its dialect and rejected in
+  earlier ones, `docs/DIALECTS.md`)
+- 10 (variably modified types: VLAs, pointers to them, VLA typedefs and
+  parameters, runtime `sizeof`, freeing on every exit, through the AST,
+  checker, interpreter, `--emit=c` and JSON; `__STDC_NO_VLA__` dropped;
+  the forms still rejected are listed under *Notes for consumers*)
 - 11 (the built-in preprocessor, including `#embed`; it agrees with the
   external one on the whole corpus, the headers and the real code, and is
   the default)
+- 13 (inline assembly: `Asm` nodes, constraint parsing for the documented
+  subset, the `--emit=c` round trip of `asm` statements on both targets,
+  and the test programs `tests/emitc/progs/asm_x86.c` and
+  `tests/asm/x86_64-linux/*.c` for the core's inline-asm slice; the forms
+  still rejected are listed under *Available*)
+
+Not yet complete, and what remains for each:
+
+- 4 (expressions): float literal conversion through `lean-x86-float`
+  (now `kim-em/lean-hardware-float`, whose literal conversion and C view
+  are available), replacing the stand-in `CFrontend/Float/Literal.lean`,
+  and the float literal theorem reusing its rounding theorems (PLAN.md,
+  Ground rules and *Proofs: Float literals*). Bit-fields of type `long`
+  wider than 32 bits promote to their declared type, where GCC computes at
+  the field's width, so such arithmetic gives other results than GCC's
+  (*Notes for consumers*; PLAN.md, *Accepted language*: bit-fields of
+  every integer type).
+- 5 (statements, functions and initialisers): the cross-translation-unit
+  tests (PLAN.md, Testing 5: thread-local objects in particular); the
+  normalised AST comparison of function bodies in the idempotence test
+  (Testing 6), which compares declarations, tables and data only; the
+  `--emit=c` output must re-parse without diagnostics (Testing 6), which
+  `tests/interp/progs/knr_exceptions.c`'s does not (a call without a
+  prototype prints its arguments unconverted for the prototype the output
+  declares); and the hand-written corpus must have every diagnostic as a
+  must-fail test (Testing 2): about 100 of the diagnostic identifiers in
+  `CFrontend/` are named by no test.
+- 6 (semantics): the constant-folding theorem (PLAN.md, *Proofs*; see
+  *Notes for consumers*), and floating point through `lean-x86-float`'s C
+  view instead of the stand-in `CFrontend/Float/Arith.lean` (*Semantics*:
+  floating point).
+- 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
+  zlib and c-testsuite elaborate, pass the checker and the JSON round trip,
+  but their own tests do not yet run through the `--emit=c` round trip (the
+  SQLite smoke query, Lua's suite in the basic mode, zlib's example and
+  minigzip, the c-testsuite programs' expected output); musl (every file of
+  `src/` with its own headers, exclusions listed, the `--emit=c` output
+  built into a static library with GCC and run against `libc-test`) and
+  Valkey (or Redis 7.2.x, or curl) are not in `tests/realcode`; the
+  c-testsuite exclusions 00162 and 00207 (variable length arrays, now
+  supported) are stale; and the performance targets fail in CI
+  (Testing 11).
+- 9 (threads and atomics): the cross-translation-unit tests of
+  thread-local objects defined in one file and used in another (PLAN.md,
+  Testing 5). The two-thread test programs are
+  `tests/emitc/progs/threads_tls.c` and `threads_pthread.c`. The forms
+  still rejected are listed under *Notes for consumers* (read-modify-write
+  of objects that are not lock-free, side-effecting run-time orders,
+  `_Atomic` of an incomplete type).
+- 12 (second target): the AArch64 `--emit=c` round trip of the whole
+  runnable corpus under `qemu-aarch64` (`tests/aarch64/roundtrip.sh`,
+  Testing 13) passes except for `knr_exceptions.c`, whose output does not
+  re-elaborate (as for milestone 5).
+- 14 (complex arithmetic): atomic complex objects, a complex compound
+  assignment to an atomic real object, and static products and quotients
+  whose parts add infinities of opposite signs, all rejected for now
+  (PLAN.md, *Accepted language* and milestone 14: static initialisers;
+  see *Available*).
 
 ## Available
 
@@ -179,29 +253,31 @@
 
 ## Waiting on
 
-- `kim-em/lean-x86-float`: literal conversion with its correctness
-  theorems, and the C view (its milestones 6 and 7), needed by milestone 4
-  (request: kim-em/lean-x86-float#3). A temporary stand-in module is
-  allowed until it is ready.
-- `kim-em/lean-verified-c-compiler`: the compiler core's skeleton (its
-  milestone 1), needed for the milestone-2 integration gate (request:
-  kim-em/lean-verified-c-compiler#4). Milestone 2 is otherwise done; it is
-  listed as complete once the gate passes.
-- `kim-em/lean-verified-c-compiler`: inline assembly in the core (its
-  milestone 9 slice: operand allocation, template substitution with GCC's
-  operand modifiers, clobbers, file-scope `asm`), needed for milestone 13's
-  differential tests through the core (PLAN.md, Milestones 13). The
-  frontend side is done; what remains is to run `tests/emitc/progs/asm_x86.c`
-  and `tests/asm/x86_64-linux/*.c` through the core and compare with GCC.
-  (request: kim-em/lean-verified-c-compiler#23).
+Nothing: no milestone of this repository waits for another repository
+(PLAN.md, *Integration with the compiler core*).
 
-- `kim-em/lean-verified-c-compiler`: its complex slice (the SysV and
-  AAPCS64 conventions for complex arguments and return values), needed to
-  test milestone 14's calls and returns through the core. The frontend's
-  side (AST, layout, interpreter) is on `main` first, as issue #11 agreed.
-  The profile entry for complex `*` and `/` (issue #11) is written in
-  `docs/INTERP.md`, *Complex multiplication and division*; it still has to
-  be added to that repository's `docs/PROFILE.md`.
+For information, what `lean-verified-c-compiler` will run under its own
+milestones, from the test programs and expected observations supplied
+here:
+
+- the integration fixtures (`tests/integration`, `docs/INTERFACE.md`,
+  *Integration fixture*), through the core's skeleton (its milestone 1;
+  kim-em/lean-verified-c-compiler#4);
+- the inline-assembly programs `tests/emitc/progs/asm_x86.c` and
+  `tests/asm/x86_64-linux/*.c`, through its inline-asm slice
+  (kim-em/lean-verified-c-compiler#23);
+- the calls and returns of complex values (`tests/interp/progs/complex_*.c`),
+  through its complex slice, with the profile entry for complex `*` and `/`
+  (`docs/INTERP.md`, *Complex multiplication and division*) to be added to
+  its `docs/PROFILE.md` (issue #11);
+- the two-thread programs `tests/emitc/progs/threads_tls.c` and
+  `threads_pthread.c`, once its TLS and atomic code paths exist (its
+  milestone 9).
+
+`lean-x86-float`'s literal conversion and C view, requested in
+kim-em/lean-x86-float#3, are available (the issue is closed; the
+repository is now `kim-em/lean-hardware-float`, #29): adopting them is
+milestones 4 and 6 above.
 
 ## Notes for consumers
 
