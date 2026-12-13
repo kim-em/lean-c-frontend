@@ -691,6 +691,13 @@ give a smaller alignment than the table's, the composite gets
 alignments and offsets; the bit positions are checked by running the
 layout cross-check on the output (`tests/emitc/run.sh`).
 
+An untagged structure or union whose size is not a multiple of its
+alignment got the alignment from an `aligned` typedef (GCC aligns such a
+typedef without rounding its size up). It is printed as that typedef,
+`typedef struct { ... } __lcf_aligned __attribute__((aligned(N)));`
+(`__lcf_aligned`, `__lcf_aligned_1`, ... are ordinary identifiers), and
+named by it everywhere; composites that name it come after it.
+
 An object or local whose alignment is larger than its type's gets
 `__attribute__((aligned(N)))`.
 

@@ -71,6 +71,9 @@ structure Names where
   /-- Per composite: its tag in the output (empty for composite 0 and for
   anonymous members, which are printed inline). -/
   compTag : Array String
+  /-- Per composite: the typedef it is printed as, when its alignment comes
+  from an `aligned` typedef (`typedefAligned`); empty otherwise. -/
+  compTypedef : Array String := #[]
   /-- Per composite: whether it is the type of an anonymous member. -/
   inlineComp : Array Bool
   enumTag : Array String
@@ -135,6 +138,13 @@ def intSuffix : IntKind → String
 def compKeyword (c : Ctx) (id : CompositeId) : String :=
   if (c.p.composites[id]?.map (·.isUnion)).getD false then "union" else "struct"
 
+/-- Whether a composite's alignment comes from an `aligned` attribute on a
+typedef of it (GCC gives the typedef the alignment without rounding the
+size up, which only an untagged structure can get here): its size is not a
+multiple of its alignment. It is printed as a typedef. -/
+def typedefAligned (comp : Composite) : Bool :=
+  comp.complete && comp.tag.isNone && comp.align > 0 && comp.size % comp.align != 0
+
 def baseName (c : Ctx) : CType → String
   | .void => "void"
   | .int k => intKindName k
@@ -142,7 +152,11 @@ def baseName (c : Ctx) : CType → String
   | .float .float => "float"
   | .float .double => "double"
   | .float .longDouble => "long double"
-  | .composite id => if id == 0 then c.n.vaTag else compKeyword c id ++ " " ++ c.n.compTag[id]!
+  | .composite id =>
+    if id == 0 then c.n.vaTag
+    else match c.n.compTypedef[id]? with
+      | some t => if t.isEmpty then compKeyword c id ++ " " ++ c.n.compTag[id]! else t
+      | none => compKeyword c id ++ " " ++ c.n.compTag[id]!
   | .nullptr => "__typeof__(nullptr)"
   | _ => "void"
 
@@ -1154,6 +1168,8 @@ def inferAlignments (c : Ctx) (comp : Composite) : Array MemberAttrs × Nat := I
 
 def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
   let (attrs, ca) := inferAlignments c comp
+  -- The alignment of a typedef-aligned composite goes on the typedef.
+  let ca := if typedefAligned comp then 1 else ca
   let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else [])
   (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
 
@@ -1197,11 +1213,23 @@ partial def ordinaryMembers (c : Ctx) (id : CompositeId) (base : Nat) : Array (S
       if let .composite sub := m.type.ty then out := out ++ ordinaryMembers c sub (base + m.offset)
   return out
 
-/-- The composites a composite contains by value. -/
+/-- The typedef-aligned composites a type names (through pointers, arrays
+and function types), whose typedefs must be declared before it. -/
+partial def typedefRefs (c : Ctx) (t : QualType) : Array CompositeId :=
+  match t.ty with
+  | .pointer q | .array q _ => typedefRefs c q
+  | .function (.mk r ps _ _) => ps.foldl (fun a q => a ++ typedefRefs c q) (typedefRefs c r)
+  | .composite d =>
+    if (c.p.composites[d]?.map typedefAligned).getD false then #[d] else #[]
+  | _ => #[]
+
+/-- The composites a composite contains by value, and the typedef-aligned
+ones it names. -/
 partial def byValueDeps (c : Ctx) (id : CompositeId) : Array CompositeId := Id.run do
   let comp := c.p.composites[id]!
   let mut out := #[]
   for m in comp.members do
+    out := out ++ typedefRefs c m.type
     let rec strip (t : CType) : CType := match t with
       | .array e _ => strip e.ty
       | t => t
@@ -1239,9 +1267,14 @@ partial def compositeDefs (c : Ctx) : Array String := Id.run do
     let body := compBody c id ""
     -- An empty member list is a GNU extension.
     let ext := if comp.members.isEmpty then "__extension__ " else ""
-    out := out.push (ext ++ kw ++ " " ++ attrs ++ tag ++ " " ++ body[0]!) ++ (body.extract 1 body.size).pop
-    out := out.push "};"
-    let ty := kw ++ " " ++ tag
+    let td := (c.n.compTypedef[id]?).getD ""
+    if td.isEmpty then
+      out := out.push (ext ++ kw ++ " " ++ attrs ++ tag ++ " " ++ body[0]!) ++ (body.extract 1 body.size).pop
+      out := out.push "};"
+    else
+      out := out.push (ext ++ "typedef " ++ kw ++ " " ++ attrs ++ body[0]!) ++ (body.extract 1 body.size).pop
+      out := out.push s!"} {td} __attribute__((aligned({comp.align})));"
+    let ty := if td.isEmpty then kw ++ " " ++ tag else td
     out := out.push s!"_Static_assert(sizeof({ty}) == {comp.size}, \"size of {ty}\");"
     out := out.push s!"_Static_assert(_Alignof({ty}) == {comp.align}, \"alignment of {ty}\");"
     for (path, off) in ordinaryMembers c id 0 do
@@ -1345,6 +1378,14 @@ def computeNames (p : Program) : Names := Id.run do
       | none => pick [origTags, assigned] "__lcf_anon"
     assigned := assigned.insert t
     enumTag := enumTag.push t
+  -- The typedefs of typedef-aligned composites are ordinary identifiers.
+  let mut compTypedef : Array String := #[]
+  for comp in p.composites do
+    if typedefAligned comp then
+      let t := pick [all] "__lcf_aligned"
+      all := all.insert t; file := file.insert t
+      compTypedef := compTypedef.push t
+    else compTypedef := compTypedef.push ""
   -- Locals: a local keeps its name unless it is not an identifier or a
   -- file-scope name would be hidden by it.
   let mut fnLocals : Array (Std.HashMap String String) := #[]
@@ -1369,7 +1410,7 @@ def computeNames (p : Program) : Names := Id.run do
             m := m.insert s!"{q.var.name}#in" n
       for n in taken do all := all.insert n
     fnLocals := fnLocals.push m
-  return { compTag, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag, used := all }
+  return { compTag, compTypedef, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag, used := all }
 
 /-! ## The program -/
 
@@ -1487,7 +1528,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   out := out.push s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
   out := out ++ enumDefs ctx
   for h : i in [1:p.composites.size] do
-    if !names.inlineComp[i]! then
+    if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
   out := out ++ compositeDefs ctx
   out := out ++ fdecls ++ gfwd ++ gdefs ++ defs
