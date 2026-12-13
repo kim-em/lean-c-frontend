@@ -1048,8 +1048,20 @@ def decode (j : Json) : Except DecError Program := do
       let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files }
       types := types.push q
     withReader (fun _ => { types, files }) do
-      return { target, composites := ← fld fs "composites" (decArrayOf decComposite),
-               enums := ← fld fs "enums" (decArrayOf decEnumInfo),
+      let composites ← fld fs "composites" (decArrayOf decComposite)
+      let enums ← fld fs "enums" (decArrayOf decEnumInfo)
+      -- Every composite and enum a type entry names exists, whether or
+      -- not the rest of the program uses the type (a typedef's may not).
+      for h : i in [0:types.size] do
+        match types[i].ty with
+        | .composite id =>
+          if id ≥ composites.size then
+            within s!".types[{i}].id" (fail s!"composite index {id} is out of range")
+        | .enum id =>
+          if id ≥ enums.size then
+            within s!".types[{i}].id" (fail s!"enum index {id} is out of range")
+        | _ => pure ()
+      return { target, composites, enums,
                globals := ← fld fs "globals" (decArrayOf decGlobal),
                functions := ← fld fs "functions" (decArrayOf decFunction),
                strings := ← fld fs "strings" (decArrayOf decStringData),

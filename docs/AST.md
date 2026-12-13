@@ -1085,7 +1085,8 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 
 The decoder (`decode`, and `--decode-json`) is strict: every object must
 have exactly the members listed here, every `kind` and enumeration string
-must be known, and every index (type references, file indices) must be in
+must be known, and every index (type references, file indices, and the
+composite and enum indices of type entries, used or not) must be in
 range; a type entry may refer only to earlier entries. An error names the
 place in the document, for example `AST JSON decode error at
 $.functions[3].body.body.body[2].e.lhs: unknown expression kind "x"`. The

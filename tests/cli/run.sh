@@ -64,6 +64,11 @@ expect decode-json-same-output-hardlink 1 "is the same as output file" - -- --de
 cmp -s decl.json self.json && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-same-output: the input was overwritten"; }
 "$BIN" --decode-json --emit=json -o decl3.json - < decl.json && cmp -s decl.json decl3.json \
   && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-stdin: - does not read standard input"; }
+# A composite named only by a typedef's type must exist too.
+printf 'typedef struct S { int a; } T;\n' > tdonly.c
+"$BIN" --emit=json -o tdonly.json tdonly.c
+sed 's/"kind":"composite","id":1,/"kind":"composite","id":99,/' tdonly.json > tdbad.json
+expect decode-json-typedef-dangling 1 "composite index 99 is out of range [json.decode]" - -- --decode-json tdbad.json
 expect decode-json-c 1 "[cli.usage]" - -- --decode-json --emit=c decl.json
 expect decode-json-none 1 "[cli.usage]" - -- --decode-json
 expect decode-json-missing 1 "[json.read]" - -- --decode-json nonexistent.json
