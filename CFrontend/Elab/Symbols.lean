@@ -187,6 +187,19 @@ def resolveSymbols : ElabM Unit := do
     let some grp := groups[sym]? | continue
     if grp.members.size < 2 then continue
     let isF := grp.isFunction
+    -- The objects of one symbol are one object, which has one storage
+    -- duration (6.2.4p4): when a thread-local and a static object share
+    -- the symbol, references through one of them would access the other's
+    -- storage. GCC accepts the declarations and leaves the conflict to the
+    -- assembler and linker; the frontend does not support them.
+    if !isF then
+      let tl := (globals[grp.members[0]!]?.map (·.threadLocal)).getD false
+      for i in grp.members do
+        if let some g := globals[i]? then
+          if g.threadLocal != tl then
+            error g.loc "unsupported.thread-local-symbol"
+              s!"'{g.name}' and another declaration share the symbol '{sym}' (assembler names make them one symbol), but only one of them is thread-local"
+            break
     let defs := grp.members.filter (defines isF)
     -- An inline definition emits no symbol: one that does is preferred.
     let emitting := if isF then defs.filter fun i => (functions[i]?.map emits).getD false else defs
