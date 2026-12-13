@@ -17,7 +17,8 @@ The normalisation:
 
 - objects and functions are listed in the order of their names: the symbol
   of an external one, and otherwise its symbol mangled as `--emit=c`
-  mangles generated names (`x.3` is `x_3`). An object of no linkage (a
+  mangles generated names (`x.3` is `x_3`), for an object without numeric
+  suffixes and numbered among those with the same name (`listedNames`). An object of no linkage (a
   lifted block-scope static, a file-scope compound literal) is listed as
   internal; a tentative definition as a definition;
 - the string literals, and the objects `--emit=c` generates for them and
@@ -152,20 +153,42 @@ def strings (p : Program) : Strings := Id.run do
           m := m.insert g.symbol (k, (us.extract 0 n) ++ Array.replicate (n - min n us.size) 0)
   return { map := m }
 
-/-- The external symbols of a program. -/
-def externals (p : Program) : Std.HashSet String :=
-  let s := p.globals.foldl (fun s g => if g.linkage == .external then s.insert g.symbol else s) {}
-  p.functions.foldl (fun s f => if f.linkage == .external then s.insert f.symbol else s) s
+/-- `s` without trailing `_N` suffixes. -/
+def stripSuffixes (s : String) : String := Id.run do
+  let mut parts := s.splitOn "_"
+  while parts.length > 1 && (parts.getLast?.map fun t => !t.isEmpty && t.all Char.isDigit).getD false do
+    parts := parts.dropLast
+  return "_".intercalate parts
 
-def symName (ext : Std.HashSet String) (sym : String) : String :=
-  if ext.contains sym then sym else mangle sym
+/-- The names objects and functions are listed by: an external one's
+symbol; an internal function's symbol, mangled; and for an object of
+internal or no linkage, its symbol mangled without numeric suffixes (`x.3`,
+`x_3` and the `x_3_1` that elaborating the output's `x_3` again in a block
+gives are all `x`), numbered among the objects with that name in the order
+of the program (`x#0`, `x#1`). -/
+def listedNames (p : Program) : Std.HashMap String String := Id.run do
+  let mut m : Std.HashMap String String := {}
+  for f in p.functions do
+    m := m.insert f.symbol (if f.linkage == .external then f.symbol else mangle f.symbol)
+  let mut count : Std.HashMap String Nat := {}
+  for g in p.globals do
+    if g.linkage == .external then m := m.insert g.symbol g.symbol
+    else if !m.contains g.symbol then
+      let b := stripSuffixes (mangle g.symbol)
+      let k := count.getD b 0
+      count := count.insert b (k + 1)
+      m := m.insert g.symbol s!"{b}#{k}"
+  return m
 
-def target (ext : Std.HashSet String) (strs : Strings) (sym : String) : String :=
+def symName (ext : Std.HashMap String String) (sym : String) : String :=
+  ext.getD sym (mangle sym)
+
+def target (ext : Std.HashMap String String) (strs : Strings) (sym : String) : String :=
   match strs.map[sym]? with
   | some (k, us) => s!"string {Elab.intKindSpelling k} {us.toList}"
   | none => symName ext sym
 
-def dataItem (ext : Std.HashSet String) (strs : Strings) : DataItem → String
+def dataItem (ext : Std.HashMap String String) (strs : Strings) : DataItem → String
   | .zeros n => s!"zeros {n}"
   | .int w v => s!"int {w} {v}"
   | .float32 b => s!"float32 {b}"
@@ -192,7 +215,7 @@ partial def unionSels (path : String) : StaticInit → List String
     (List.range ms.size).flatMap fun j => unionSels s!"{path}.{j}" ms[j]!
   | _ => []
 
-def objectLines (ext : Std.HashSet String) (strs : Strings) (g : GlobalVar) : N (Array String) := do
+def objectLines (ext : Std.HashMap String String) (strs : Strings) (g : GlobalVar) : N (Array String) := do
   let link := if g.linkage == .external then "external" else "internal"
   let status := match g.status with
     | .declaration => "declaration"
@@ -209,7 +232,7 @@ def objectLines (ext : Std.HashSet String) (strs : Strings) (g : GlobalVar) : N 
     if !us.isEmpty then out := out.push s!"  unions {us}"
   return out
 
-def functionLine (ext : Std.HashSet String) (f : FunctionDecl) : N String := do
+def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String := do
   let link := match f.linkage with
     | .external => "external"
     | _ => "internal"
@@ -246,7 +269,7 @@ def shallowKey (c : Composite) : String :=
 /-- The normalised listing. -/
 def decls (p : Program) : String := Id.run do
   let strs := strings p
-  let ext := externals p
+  let ext := listedNames (p.globals.filter (!isGenerated ·) |> fun gs => { p with globals := gs })
   let objs := (p.globals.filter (!isGenerated ·)).qsort (fun a b => symName ext a.symbol < symName ext b.symbol)
   let fns := p.functions.qsort (fun a b => symName ext a.symbol < symName ext b.symbol)
   let run : N (Array String) := do

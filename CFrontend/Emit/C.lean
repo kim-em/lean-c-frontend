@@ -54,6 +54,14 @@ def mangle (s : String) : String :=
   | c :: _ => if c.isDigit then "_" ++ r else r
   | [] => "_"
 
+/-- `s` without trailing `_N` suffixes (`x_3_1` is `x`). -/
+def stripNumSuffixes (s : String) : String := Id.run do
+  let mut parts := s.splitOn "_"
+  while parts.length > 1 && (parts.getLast?.map fun t => !t.isEmpty && t.all Char.isDigit).getD false do
+    parts := parts.dropLast
+  let r := "_".intercalate parts
+  return if r.isEmpty then s else r
+
 /-- `base`, or the first of `base_1`, `base_2`, ... that is in none of the
 sets `used`. Of the `n + 1` candidates up to `base_n`, where `n` is the
 total size of the sets, one is free, so the search always succeeds (the
@@ -105,6 +113,11 @@ structure Ctx where
   have a `const` subobject: declared with an initialiser at the point of
   their initialisation, since assigning to them is invalid. -/
   declAtInit : Std.HashSet String := {}
+  /-- Printing an inline definition with external linkage (`inlineOnly`),
+  which must not refer to identifiers with internal linkage (C11 6.7.4p3):
+  string literals are printed as literals, and the objects it needs (lifted
+  statics, initialiser sources) are `static const` objects of its body. -/
+  inlineOnly : Bool := false
 
 structure EState where
   used : Std.HashSet String
@@ -114,6 +127,12 @@ structure EState where
   /-- The all-zero object that zero-initialising steps copy from. -/
   zeroName : Option String := none
   zeroSize : Nat := 1
+  /-- The definitions of block-scope statics for the body of the inline
+  definition being printed (`Ctx.inlineOnly`). -/
+  localStatics : Array String := #[]
+  /-- The lifted statics printed inside an inline definition, by symbol,
+  which are not printed at file scope. -/
+  moved : Std.HashSet String := {}
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -296,6 +315,19 @@ def narrowLit (units : Array Nat) : String :=
   "\"" ++ String.join (units.toList.map fun u =>
     if 0x20 ≤ u && u < 0x7f && u != 34 && u != 92 && u != 63 then (Char.ofNat u).toString
     else octal3 u) ++ "\""
+
+/-- A string literal of the program as a literal (without its terminating
+null, which the literal adds), when C has one for its element type. -/
+def stringLiteral (t : Target) (d : Dialect) (sd : StringData) : Option String :=
+  let us := if sd.units.back? == some 0 then sd.units.pop else sd.units
+  let wide (pre : String) : String :=
+    pre ++ "\"" ++ String.join (us.toList.map fun u => "\\x" ++ String.ofList (Nat.toDigits 16 u)) ++ "\""
+  if sd.elem == .char then some (narrowLit us)
+  else if sd.elem == .uchar && d.std == .c23 then some ("u8" ++ narrowLit us)
+  else if sd.elem == t.wcharT then some (wide "L")
+  else if sd.elem == t.char16T then some (wide "u")
+  else if sd.elem == t.char32T then some (wide "U")
+  else none
 
 /-- The code units a character array of length `n` is initialised with,
 without the trailing zeros (which the literal or the zero fill supply). -/
@@ -666,7 +698,11 @@ partial def pe (e : Expr) : M (String × Bool) := do
   match e.node with
   | .var (.local n) => return (c.locals.getD n (mangle n), false)
   | .var (.global s) => return (c.n.sym.getD s (mangle s), false)
-  | .stringLit s => return (c.n.sym.getD s (mangle s), false)
+  | .stringLit s =>
+    if c.inlineOnly then
+      if let some sd := c.p.strings.find? (·.symbol == s) then
+        if let some lit := stringLiteral c.t c.dialect sd then return (lit, false)
+    return (c.n.sym.getD s (mangle s), false)
   | .intConst v => return intConstStr c e.ty.ty v
   | .floatConst b =>
     match e.ty.ty with
@@ -796,7 +832,11 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let tgt := pathExpr c root path
     if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf tgt.ty)]
     let size := ((layoutOf c tgt.ty.ty).map (·.size)).getD 0
-    let z ← zeroObject size
+    let z ← if c.inlineOnly then do
+        let z ← freshGlobal "__lcf_zeros"
+        modify fun s => { s with localStatics := s.localStatics.push s!"static const unsigned char {z}[{max size 1}];" }
+        pure z
+      else zeroObject size
     return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global z)) (.ofType .void) .lvalue))
       (ptrTo (.ofType (.int .uchar)))) size]
   | .string path units count =>
@@ -806,6 +846,12 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let arrTy : QualType := .ofType (.array el.unqual (.fixed n))
     let name ← freshGlobal "__lcf_init"
     let us := units.extract 0 count
+    if c.inlineOnly then
+      let cty : QualType := .ofType (.array (el.unqual.withQuals { const := true }) (.fixed n))
+      let line := "static " ++ tyDecl c cty name ++ " = " ++ (← initStr cty (.string us)) ++ ";"
+      modify fun s => { s with localStatics := s.localStatics.push line }
+      return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) cty .lvalue))
+        (ptrTo (el.unqual.withQuals { const := true }))) (n * es)]
     let g : GlobalVar :=
       { name, symbol := name, type := arrTy, linkage := .internal, status := .definition,
         threadLocal := false, align := naturalAlign c arrTy.ty,
@@ -1134,7 +1180,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     | some p => cn p.var.name
     | none => ""
   let declAtInit := declaredAtInit c vars b.body
-  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit }) do
+  let inlineOnly := f.definition == .inlineOnly
+  -- The lifted block-scope statics an inline definition refers to.
+  let refs := foldS (fun acc e => match e.node with
+      | .var (.global s) => acc.insert s
+      | _ => acc) (fun acc _ => acc) ({} : Std.HashSet String) b.body
+  let lifted := if inlineOnly then c.p.globals.filter fun g => g.linkage == .none && refs.contains g.symbol
+    else #[]
+  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly }) do
     let c ← read
     let (locals, body) := match b.body with
       | .block ls ss => (ls, ss)
@@ -1144,7 +1197,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       | none => body
     let mut knrDecls := #[]
     for (v, e) in conv do knrDecls := knrDecls.push (localDeclWith c v (← top e))
+    modify fun s => { s with localStatics := #[] }
+    let mut statics := #[]
+    for g in lifted do
+      if let (_, some d) ← globalLines g then statics := statics.push d
+      modify fun s => { s with moved := s.moved.insert g.symbol }
     let ls ← blockLines "" locals body knrDecls
+    let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
+    let ls := if inlineOnly && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
     return attach head ls
 
 /-! ## Composites and enums -/
@@ -1378,7 +1438,13 @@ def computeNames (p : Program) : Names := Id.run do
     sym := sym.insert s.symbol n
   for g in p.globals do
     if g.linkage == .none then
-      let n := pick [all] (mangle g.symbol)
+      -- A lifted object is named after its source name (`x.3` is `x`, or
+      -- `x_1`, ... when taken), without numeric suffixes, so that printing
+      -- the elaboration of the output again gives the same names.
+      let base := match g.symbol.splitOn "." with
+        | b :: _ :: _ => if b.isEmpty then mangle g.symbol else b
+        | _ => mangle g.symbol
+      let n := pick [all] (stripNumSuffixes (mangle base))
       all := all.insert n; file := file.insert n
       sym := sym.insert g.symbol n
   let mut enumerators : Array (Array String) := #[]
@@ -1510,14 +1576,34 @@ end
 
 /-- The string literals as objects: their element type, `const` when some
 reference to them is (as for `__func__`). -/
-def stringGlobals (c : Ctx) : Array GlobalVar :=
+def stringGlobals (c : Ctx) (moved : Std.HashSet String) : Array GlobalVar :=
+  -- The strings referred to other than as literals: from bodies other than
+  -- inline definitions, from the initialisers of objects at file scope, and
+  -- those C has no literal for.
+  let strs (acc : Std.HashSet String) (e : Expr) := foldE (fun acc e => match e.node with
+      | .stringLit s => acc.insert s
+      | _ => acc) (fun acc _ => acc) acc e
+  let rec siStrs (acc : Std.HashSet String) : StaticInit → Std.HashSet String
+    | .scalar e => strs acc e
+    | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => siStrs a x) acc
+    | .union _ v => siStrs acc v
+    | _ => acc
+  let needed := c.p.functions.foldl (fun acc f => match f.body with
+      | some b => if f.definition == .inlineOnly then acc
+        else foldS (fun acc e => strs acc e) (fun acc _ => acc) acc b.body
+      | none => acc) ({} : Std.HashSet String)
+  let needed := c.p.globals.foldl (fun acc g => match g.init with
+      | some gi => if moved.contains g.symbol then acc else siStrs acc gi.typed
+      | none => acc) needed
+  let needed := c.p.strings.foldl (fun acc s =>
+    if (stringLiteral c.t c.dialect s).isNone then acc.insert s.symbol else acc) needed
   let consts := c.p.functions.foldl (fun acc f => match f.body with
       | some b => constStringsS acc b.body
       | none => acc) ({} : Std.HashSet String)
   let consts := c.p.globals.foldl (fun acc g => match g.init with
       | some gi => constStringsSI acc gi.typed
       | none => acc) consts
-  c.p.strings.map fun s =>
+  (c.p.strings.filter (needed.contains ·.symbol)).map fun s =>
     let isConst := consts.contains s.symbol
     let elem : QualType := .mk (.int s.elem) { const := isConst } none
     let ty : QualType := .ofType (.array elem (.fixed s.units.size))
@@ -1552,7 +1638,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         { name := z, symbol := z, type := zt, linkage := .internal, status := .tentative, threadLocal := false, align := 1, loc := default }
       #[g]
     | none => #[]
-  let objects := stringGlobals ctx ++ zeros ++ s1.extras ++ p.globals
+  let objects := stringGlobals ctx s1.moved ++ zeros ++ s1.extras ++ p.globals.filter (!s1.moved.contains ·.symbol)
   let symExtra := (zeros ++ s1.extras).foldl (fun m g => m.insert g.symbol g.name) names.sym
   let ctx := { ctx with n := { names with sym := symExtra } }
   let ((fdecls, gfwd, gdefs), _) := (do

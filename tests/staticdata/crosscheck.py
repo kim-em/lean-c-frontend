@@ -19,8 +19,9 @@ Whole sections are never compared. Usage:
 With CFRONTEND_CORPUS set (for programs not written for this check, such
 as the --emit=c round-trip corpus, which checks the objects below on its
 --emit=c output instead), three kinds of object are not compared:
-block-scope statics whose name `x.N` GCC and the frontend number
-differently and that are not unique by `x`; the `x.N` objects GCC creates
+block-scope statics (`x.N`) that GCC does not define uniquely by `x` (it
+numbers them differently, and does not emit those of an inline definition
+it does not emit); the `x.N` objects GCC creates
 by itself (the read-only copies it initialises automatic aggregates from);
 and aliases (a symbol GCC defines at the address of another of the
 frontend's objects, or an unused static alias, which GCC does not emit:
@@ -224,7 +225,7 @@ def check_file(binary, std, path):
         corpus = bool(os.environ.get("CFRONTEND_CORPUS"))
         for name, o in objects.items():
             g = gcc_symbol(name)
-            if corpus and g is None and "." in name and len(by_name.get(base_name(name), [])) > 1:
+            if corpus and g is None and "." in name:
                 continue
             if corpus and g is None and o["kind"] == "zero" and not o["items"] \
                     and not by_name.get(base_name(name)):

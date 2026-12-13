@@ -5,7 +5,9 @@
 # and return an exit code):
 #  (a) the original, compiled with gcc -O0, is run: stdout and exit code;
 #  (b) `lean-cfront --emit=c` of it must compile with gcc (no errors, and
-#      -Werror=implicit-function-declaration), and the result must print
+#      -Werror=implicit-function-declaration, and without GCC's warning that
+#      an inline definition refers to internal linkage, C11 6.7.4p3), and
+#      the result must print
 #      the same and exit with the same code; the external symbols the
 #      original and the output define (nm -g) must agree;
 #  (c) the --emit=c output must elaborate again without any diagnostic;
@@ -87,10 +89,11 @@ check() {  # check <file> <program|object>
     mv "$w/err.f" "$w/err"
   done
   if [ -s "$w/err" ]; then report "$name" "--emit=c of the original printed diagnostics" "$w/err"; return; fi
-  # Every object generated for an initialiser is used: declared, defined
-  # and referenced.
+  # Every object generated for an initialiser is used: each name declared
+  # (`__lcf_init_N[`) also appears otherwise.
   local unused
-  unused=$(grep -o '\b__lcf_init[_0-9]*\b' "$w/e1.c" | sort | uniq -c | awk '$1 < 3 { print $2 }')
+  unused=$(comm -23 <(grep -o '\b__lcf_init[_0-9]*\[' "$w/e1.c" | tr -d '[' | sort -u) \
+                    <(grep -o '\b__lcf_init[_0-9]*[^_0-9[]' "$w/e1.c" | sed 's/.$//' | sort -u))
   if [ -n "$unused" ]; then report "$name" "generated objects are not used: $unused"; return; fi
   if [ "$kind" = program ]; then
     # (a) the original
@@ -100,6 +103,9 @@ check() {  # check <file> <program|object>
     "$w/orig" > "$w/out.orig"; local code_orig=$?
     if ! "$GCC" -O0 -std="$gstd" -Werror=implicit-function-declaration "$w/e1.c" -o "$w/emitted" 2> "$w/err"; then
       report "$name" "GCC rejects the --emit=c output" "$w/err"; return
+    fi
+    if grep -q 'in inline function .* which is not static' "$w/err"; then
+      report "$name" "the --emit=c output refers to internal linkage from an inline definition" "$w/err"; return
     fi
     "$w/emitted" > "$w/out.emit"; local code_emit=$?
     if [ $code_orig -ne $code_emit ]; then
@@ -111,6 +117,9 @@ check() {  # check <file> <program|object>
   else
     if ! "$GCC" -std="$gstd" -Werror=implicit-function-declaration -c "$w/e1.c" -o "$w/e1.o" 2> "$w/err"; then
       report "$name" "GCC rejects the --emit=c output" "$w/err"; return
+    fi
+    if grep -q 'in inline function .* which is not static' "$w/err"; then
+      report "$name" "the --emit=c output refers to internal linkage from an inline definition" "$w/err"; return
     fi
   fi
   # The external symbols defined, and their kinds, must agree.

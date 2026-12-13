@@ -805,6 +805,13 @@ An object or local whose alignment is larger than its type's gets
   their C form. Zero members and elements are omitted, except the member a
   union initialiser selects; a zero aggregate is `{}`. A character array from a string is a string literal (without its
   trailing zeros); a wide one is a braced list of its nonzero code units.
+- An inline definition with external linkage (`inlineOnly`) may not refer
+  to identifiers with internal linkage (C11 6.7.4p3), so in its body string
+  literals are printed as literals (`"hi"`, `L"\x78"`), and the lifted
+  block-scope statics it uses and the sources of its automatic initialisers
+  are `static const` objects declared at the start of its body. String
+  objects only such bodies use are not printed. Lifted objects are named
+  after their source name (`x.3` is `x`, or `x_1`, ... when taken).
 - Inline functions (C11 6.7.4p7): the declaration printed first has
   `inline` exactly when the function has an inline definition only
   (`inlineOnly`). So for an `external` definition there is a file-scope
