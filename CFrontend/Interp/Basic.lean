@@ -34,8 +34,11 @@ abbrev AllocId := Nat
 inductive Ptr where
   | null
   /-- An address inside (or one past the end of) allocation `alloc`, with
-  that allocation as its provenance. -/
-  | addr (alloc : AllocId) (off : Int)
+  that allocation as its provenance. A pointer derived from an array that
+  is a subobject (a row of a multidimensional array, or an array member
+  that is not a structure's last) has that array's byte range `[lo, hi)` as
+  its `bounds`: arithmetic and accesses must stay within it (C11 6.5.6p8). -/
+  | addr (alloc : AllocId) (off : Int) (bounds : Option (Int × Int) := none)
   /-- An integer address without provenance. -/
   | int (address : Nat)
   deriving BEq, Repr, Inhabited
@@ -396,7 +399,7 @@ def ptrAddress (p : Ptr) : M Nat := do
   match p with
   | .null => return 0
   | .int n => return n
-  | .addr a o =>
+  | .addr a o .. =>
     let al ← getAlloc a
     return ((al.base : Int) + o).toNat % 2 ^ 64
 
@@ -509,7 +512,7 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (
   match p with
   | .null => ub "null-dereference" loc "access through a null pointer"
   | .int n => ub "invalid-pointer" loc s!"access through the address 0x{String.ofList (Nat.toDigits 16 n)}, which has no provenance"
-  | .addr id o =>
+  | .addr id o bounds =>
     let a ← getAlloc id
     match a.kind with
     | .function _ => ub "invalid-pointer" loc "access to a function as an object"
@@ -520,6 +523,9 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (
       else ub "dead-object" loc s!"access to '{a.name}' after the end of its lifetime"
     if o < 0 || o + size > a.size then
       ub "out-of-bounds" loc s!"access of {size} bytes at offset {o} of '{a.name}' ({a.size} bytes)"
+    if let some (lo, hi) := bounds then
+      if o < lo || o + size > hi then
+        ub "out-of-bounds" loc s!"access of {size} bytes at offset {o} of '{a.name}', outside its subarray at offsets {lo} to {hi}"
     if ((a.base : Int) + o) % (align : Int) != 0 then
       ub "misaligned-access" loc s!"access requiring alignment {align} at offset {o} of '{a.name}'"
     logAccess { alloc := id, lo := 8 * o, hi := 8 * (o + size), write }

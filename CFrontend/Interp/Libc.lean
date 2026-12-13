@@ -82,7 +82,7 @@ def copyBytes (dst src : Ptr) (n : Nat) (loc : SrcPos) : M Unit := do
 
 def overlap (a b : Ptr) (n : Nat) : Bool :=
   match a, b with
-  | .addr x o, .addr y p => x == y && o < p + n && p < o + n
+  | .addr x o .., .addr y p .. => x == y && o < p + n && p < o + n
   | _, _ => false
 
 /-- The value of the variadic-argument handle stored in a `va_list` object. -/
@@ -521,7 +521,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   | "free" =>
     match ← argPtr 0 with
     | .null => return .void
-    | .addr id 0 =>
+    | .addr id 0 .. =>
       let a ← getAlloc id
       if a.kind != .heap then ub "invalid-free" loc s!"free of '{a.name}', which was not allocated by malloc"
       if !a.live then ub "double-free" loc "free of memory that was already freed"

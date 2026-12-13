@@ -154,7 +154,7 @@ def setup : M Unit := do
   -- Initialisers.
   for g in p.globals do
     if let some gi := g.init then
-      let some (.addr id _) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
+      let some (.addr id ..) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
       let bs ← flatBytes gi.flat g.loc
       writeBytes id 0 (bs.extract 0 (sizeOf p t g.type.ty))
 

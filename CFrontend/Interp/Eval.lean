@@ -25,6 +25,10 @@ structure LVal where
   ty : QualType
   align : Nat
   bf : Option BitFieldLayout := none
+  /-- For an array that is a subobject whose bounds are enforced (see
+  `Ptr.addr`), its byte range in its allocation: pointers from its decay
+  carry it. -/
+  ext : Option (Int × Int) := none
   deriving Inhabited
 
 /-- The result of one operand evaluation. -/
@@ -50,7 +54,7 @@ inductive Seek where
 
 def ptrOffset (p : Ptr) (d : Int) : Ptr :=
   match p with
-  | .addr a o => .addr a (o + d)
+  | .addr a o b => .addr a (o + d) b
   | .int n => .int (((n : Int) + d).toNat)
   | .null => if d == 0 then .null else .int d.toNat
 
@@ -564,9 +568,16 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   match dst with
   | .void => return .void
   | .nullptr => return .ptr .null
-  | .pointer _ =>
+  | .pointer pt =>
     match v with
-    | .ptr q => return .ptr q
+    | .ptr q =>
+      -- A pointer to a character type or `void` may reach every byte of
+      -- the object (C11 6.3.2.3p7): it is not limited to a subarray.
+      match q with
+      | .addr a o (some _) =>
+        if pt.ty == .void || (intKindOf? p pt.ty).any isCharKind then return .ptr (.addr a o none)
+        else return .ptr q
+      | _ => return .ptr q
     | _ => return .ptr (← intToPtr (toBits 64 (← forceInt v (intKindOf? p src) loc)))
   | .float k =>
     let fmt := floatFmt k
@@ -689,7 +700,7 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
       let y ← ptrAddress q
       return (x == y) == (op == .eq)
     match p, q with
-    | .addr i o, .addr j o' =>
+    | .addr i o .., .addr j o' .. =>
       if i != j then ub "pointer-compare" loc "relational comparison of pointers to different objects"
       return cmpResult op (Ord.compare o o')
     | .addr .., _ | _, .addr .. =>
@@ -703,7 +714,7 @@ def ptrAddBytes (p : Ptr) (d : Int) (loc : SrcPos) : M Ptr := do
     if d == 0 then return .null
     ub "pointer-arithmetic" loc "arithmetic on a null pointer"
   | .int n => return .int (toBits 64 ((n : Int) + d))
-  | .addr id o =>
+  | .addr id o bounds =>
     let a ← getAlloc id
     if !a.live then
       if a.kind == .heap then ub "use-after-free" loc "arithmetic on a pointer to freed memory"
@@ -711,11 +722,14 @@ def ptrAddBytes (p : Ptr) (d : Int) (loc : SrcPos) : M Ptr := do
     let o' := o + d
     if o' < 0 || o' > a.size then
       ub "pointer-arithmetic" loc s!"pointer arithmetic to offset {o'} of '{a.name}' ({a.size} bytes)"
-    return .addr id o'
+    if let some (lo, hi) := bounds then
+      if o' < lo || o' > hi then
+        ub "pointer-arithmetic" loc s!"pointer arithmetic to offset {o'} of '{a.name}', outside its subarray at offsets {lo} to {hi}"
+    return .addr id o' bounds
 
 def ptrDiff (p q : Ptr) (elemSize : Nat) (loc : SrcPos) : M Int := do
   let d ← match p, q with
-    | .addr i o, .addr j o' =>
+    | .addr i o .., .addr j o' .. =>
       if i != j then ub "pointer-subtract" loc "subtraction of pointers to different objects"
       let a ← getAlloc i
       if !a.live then
@@ -903,7 +917,7 @@ partial def isConstType : CType → Quals → Bool
   | _, q => q.const
 
 def markReadOnly (p : Ptr) : M Unit := do
-  if let .addr id _ := p then
+  if let .addr id .. := p then
     modify fun s => { s with mem := s.mem.modify id fun a => { a with readOnly := true } }
 
 mutual
@@ -922,14 +936,28 @@ partial def evalLV (e : Expr) : M LVal := do
     return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
   | .deref x =>
     let p ← asPtr (← evalRV x) loc
-    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty }
+    -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
+    -- subarray.
+    let ext ← match p, e.ty.ty with
+      | .addr _ o .., .array _ (.fixed _) => pure (some (o, o + (← typeSize e.ty.ty)))
+      | _, _ => pure none
+    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext }
   | .member x c i =>
     let base ← objectOf x
-    let (_, m) ← getMember c i loc
+    let (comp, m) ← getMember c i loc
     let ma ← typeAlign m.type.ty
+    let ptr := ptrOffset base.ptr m.offset
+    -- An array member of a structure, other than its last (which code may
+    -- use as a flexible array), is a subarray.
+    let ext ← match ptr, m.type.ty with
+      | .addr _ o .., .array _ (.fixed _) =>
+        if !comp.isUnion && i + 1 < comp.members.size then
+          pure (some (o, o + (← typeSize m.type.ty)))
+        else pure none
+      | _, _ => pure none
     -- A member is as aligned as its placement (`Member.align`, reduced for
     -- a packed member) within its containing object.
-    return { ptr := ptrOffset base.ptr m.offset, ty := e.ty, align := min (min base.align m.align) ma }
+    return { ptr, ty := e.ty, align := min (min base.align m.align) ma, ext }
   | .bitField x c i =>
     let base ← objectOf x
     let (_, m) ← getMember c i loc
@@ -1002,7 +1030,11 @@ partial def evalRV (e : Expr) : M Value := do
   | .conv k x =>
     match k with
     | .lvalue => lvalueConv x
-    | .arrayDecay | .functionDecay => return .ptr (← objectOf x).ptr
+    | .arrayDecay | .functionDecay =>
+      let lv ← objectOf x
+      match lv.ptr, lv.ext with
+      | .addr a o _, some b => return .ptr (.addr a o (some b))
+      | p, _ => return .ptr p
     | .toVoid => let _ ← evalRV x; return .void
     | .nullToPointer => let _ ← evalRV x; return .ptr .null
     | _ => convert x.ty.ty e.ty.ty (← evalRV x) loc
@@ -1141,7 +1173,7 @@ partial def lvalueConv (x : Expr) : M Value := do
       if let some n := localBase? x then
         let s ← get
         if ((s.ctx.privateLocals[s.frame.fn]?).map (·.contains n)).getD false then
-          if let .addr id _ := lv.ptr then
+          if let .addr id .. := lv.ptr then
             if !(← getAlloc id).written then
               ub "indeterminate-read" x.loc
                 s!"read of the uninitialised automatic object '{(← getAlloc id).name}', whose address is never taken (C11 6.3.2.1p2)"
@@ -1220,7 +1252,7 @@ partial def callPtr (fp : Ptr) (fnType : FunType) (args : Array (QualType × Val
     M Value := do
   match fp with
   | .null => ub "null-dereference" loc "call through a null function pointer"
-  | .addr id 0 =>
+  | .addr id 0 .. =>
     let a ← getAlloc id
     match a.kind with
     | .function idx => callFunction idx fnType args loc
