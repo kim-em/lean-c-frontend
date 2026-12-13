@@ -14,8 +14,8 @@ static const float _Complex fc = (2.0f + 3.0f * I) * (1.0f - 1.0f * I);
 
 static void show(const char *s, double _Complex z) {
   double re = creal(z), im = cimag(z);
-  printf("%s %s%a %s%a\n", s, isnan(re) ? "nan" : signbit(re) ? "-" : "+", isnan(re) ? 0.0 : fabs(re),
-         isnan(im) ? "nan" : signbit(im) ? "-" : "+", isnan(im) ? 0.0 : fabs(im));
+  printf("%s %s%a %s%a\n", s, isnan(re) ? "nan" : signbit(re) ? "-" : "+", isnan(re) ? 0.0 : __builtin_fabs(re),
+         isnan(im) ? "nan" : signbit(im) ? "-" : "+", isnan(im) ? 0.0 : __builtin_fabs(im));
 }
 
 int main(void) {

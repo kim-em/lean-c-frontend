@@ -1343,7 +1343,8 @@ language should do the same.
 - **Floating-point bit patterns** (`floatConst`, `float32`, `float64`) are
   strings: `0x` and lowercase hexadecimal digits, zero-padded to 8 digits
   for binary32 and 16 for binary64 (the width of a `floatConst` follows the
-  node's type: 8 for `float`, 16 otherwise). For example `1.5f` is
+  node's type: 8 for `float`, 16 otherwise, and that of a `complexConst`'s
+  parts: 8 for `float _Complex`, 16 otherwise). For example `1.5f` is
   `"0x3fc00000"` and `-2.25` is `"0xc002000000000000"`. The pattern is
   exact: NaN payloads and the sign of zero are kept.
 - **Types are interned.** Every `QualType` that occurs in the program is
@@ -1392,6 +1393,7 @@ constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
 | `int` | `k`: integer kind |
 | `enum` | `id`: index into `enums` |
 | `float` | `k`: `"float"`, `"double"` or `"longDouble"` |
+| `complex` | `k`: `"float"`, `"double"` or `"longDouble"` (the corresponding real type) |
 | `pointer` | `pointee`: type reference |
 | `array` | `elem`: type reference; `len`: `{"kind":"fixed","n":N}` or `{"kind":"incomplete"}` |
 | `function` | `f`: a function type |
@@ -1441,6 +1443,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `var` | `v`: `{"kind":"local","name":S}` or `{"kind":"global","symbol":S}` |
 | `intConst` | `value`: I |
 | `floatConst` | `bits`: bit pattern |
+| `complexConst` | `re`, `im`: bit patterns of the parts |
 | `stringLit` | `symbol`: S |
 | `conv` | `convKind`: conversion kind; `e`: E |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
@@ -1453,6 +1456,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `cond` | `c`; `t`; `e` |
 | `deref`, `addrOf` | `e` |
 | `member`, `bitField` | `e`; `composite`: N; `index`: N |
+| `complexPart` | `imag`: B; `e` |
 | `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
 | `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
@@ -1476,7 +1480,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   `"shl"`, `"shr"`, `"bitAnd"`, `"bitXor"`, `"bitOr"`. Comparison
   operators: `"lt"`, `"gt"`, `"le"`, `"ge"`, `"eq"`, `"ne"`.
 - `arithKind`: `{"kind":"signed","width":N}`, `{"kind":"unsigned",
-  "width":N}`, `{"kind":"float"}` or `{"kind":"double"}`. `cmpKind`: the
+  "width":N}`, `{"kind":"float"}`, `{"kind":"double"}`,
+  `{"kind":"complexFloat"}` or `{"kind":"complexDouble"}`. `cmpKind`: the
   same, or `{"kind":"pointer"}`.
 - Memory orders: `"relaxed"`, `"consume"`, `"acquire"`, `"release"`,
   `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
@@ -1485,7 +1490,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "toCompute":C,"fromCompute":C}` or `{"kind":"ptrAdd","elemSize":N,
   "subtract":B}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
-  `trap`, `fabs`, `sqrt` and `memcpy`; `{"kind":K,"width":N}` for `bswap`,
+  `trap`, `fabs`, `sqrt`, `memcpy` and `complex`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`.
 

@@ -23,11 +23,12 @@ static unsigned long long rng = 88172645463325252ull;
 static unsigned long long next(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
 static double pick(void) {
   /* A ratio of small integers, sometimes scaled far up or down. */
-  double v = ((double)(long long)(next() % 2000001) - 1000000) / (double)(next() % 1000 + 1);
+  double n = (double)(long long)(next() % 2000001) - 1000000;
+  double v = n / (double)(next() % 1000 + 1);
   switch (next() % 8) {
-    case 0: return ldexp(v, 1000);
-    case 1: return ldexp(v, -1040);
-    case 2: return ldexp(v, -500);
+    case 0: return v * 0x1p1000;
+    case 1: return v * 0x1p-1040;
+    case 2: return v * 0x1p-500;
     default: return v;
   }
 }
@@ -65,10 +66,13 @@ int main(void) {
     }
   /* Pseudo-random operands. */
   for (int i = 0; i < 300; i++) {
-    volatile double _Complex z = CMPLX(pick(), pick());
-    volatile double _Complex w = CMPLX(pick(), pick());
-    volatile float _Complex zf = CMPLXF((float)pick(), (float)pick());
-    volatile float _Complex wf = CMPLXF((float)pick(), (float)pick());
+    /* One call per statement: the order of the picks is fixed. */
+    double v[8];
+    for (int k = 0; k < 8; k++) v[k] = pick();
+    volatile double _Complex z = CMPLX(v[0], v[1]);
+    volatile double _Complex w = CMPLX(v[2], v[3]);
+    volatile float _Complex zf = CMPLXF((float)v[4], (float)v[5]);
+    volatile float _Complex wf = CMPLXF((float)v[6], (float)v[7]);
     printf("rand %d *", i); pd(z * w);
     printf("rand %d /", i); pd(z / w);
     printf("rand %d f*", i); pd(zf * wf);

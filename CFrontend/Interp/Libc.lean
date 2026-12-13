@@ -608,6 +608,15 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     let p ← argPtr 1
     let addr ← ptrAddress p
     return .int (if (← tgt).isLockFree n && (n == 0 || addr % n == 0) then 1 else 0)
+  -- `<complex.h>`'s exact functions (C11 7.3.9): parts and conjugate.
+  | "creal" | "crealf" | "cimag" | "cimagf" | "conj" | "conjf" =>
+    match ← arg 0 with
+    | .complex re im =>
+      if name.startsWith "creal" then return .float re
+      if name.startsWith "cimag" then return .float im
+      let fmt := if name == "conjf" then CFrontend.Float.binary32 else CFrontend.Float.binary64
+      return .complex re (CFrontend.Float.negate fmt im)
+    | _ => internal loc s!"{name} of a value that is not complex"
   | "abort" => throw (.abort "abort() called")
   | "exit" => throw (.exit (toBits 8 (← argInt 0)))
   | _ => unsupported "external-call" loc s!"call to '{name}', which is neither defined in this translation unit nor modelled"

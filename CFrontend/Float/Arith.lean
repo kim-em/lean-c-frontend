@@ -18,8 +18,9 @@ Values are IEEE 754 binary32 or binary64 bit patterns, as `Nat`s below
 `2 ^ f.width`. Every operation rounds to nearest, ties to even, computing
 the exact result on rationals and rounding once.
 
-**NaN payloads are unspecified.** Every operation that produces a NaN
-returns `defaultNaN`, the x86 SSE default NaN (sign set, quiet bit set,
+**NaN payloads are unspecified.** Every operation that produces a NaN,
+apart from a conversion between the formats (which keeps the sign and
+payload of a NaN operand, quietened), returns `defaultNaN`, the x86 SSE default NaN (sign set, quiet bit set,
 zero payload). Any other NaN, of either sign, is a permitted observation.
 -/
 
@@ -160,9 +161,15 @@ def compare? (f : Format) (x y : Nat) : Option Ordering :=
       some (if a.lt b then .lt else if b.lt a then .gt else .eq)
 
 /-- Convert between formats: exact when widening, rounded to nearest (ties
-to even) when narrowing. -/
+to even) when narrowing. A NaN keeps its sign and the leading bits of its
+payload, quietened, as the hardware does on both targets (the sign is observable:
+complex division reads it with `copysign`). -/
 def convert (src dst : Format) (x : Nat) : Nat :=
-  if isNaN src x then defaultNaN dst
+  if isNaN src x then
+    let payload := x % 2 ^ fracBits src
+    let p := if dst.precision ≥ src.precision then payload * 2 ^ (dst.precision - src.precision)
+      else payload / 2 ^ (src.precision - dst.precision)
+    (if isNegative src x then 2 ^ (dst.width - 1) else 0) + dst.infBits + (p ||| 2 ^ (fracBits dst - 1))
   else if isInf src x then inf dst (isNegative src x)
   else roundExact dst (exactOf src x) (isNegative src x)
 

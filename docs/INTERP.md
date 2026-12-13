@@ -486,7 +486,8 @@ conversions between the formats and to and from integers, all correctly
 rounded to nearest, ties to even, with signed zeros, infinities and
 subnormals, computed exactly on rationals. Every operation that produces
 a NaN produces the default quiet NaN of x86 SSE (sign set, quiet bit set,
-zero payload). NaN payloads are unspecified, so any payload is a
+zero payload), except a conversion between `float` and `double`, which
+keeps a NaN operand's sign and payload (quietened), as the hardware does. NaN payloads are unspecified, so any payload is a
 permitted observation; the interpreter explores this where the payload is
 printed: `printf` of a NaN is a choice between `nan` and `-nan`. The bytes
 of a NaN stored in memory are marked as such: they can be copied, and read
