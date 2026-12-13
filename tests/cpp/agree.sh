@@ -5,8 +5,10 @@
 # options and their outputs are lexed by the frontend's lexer; the tokens,
 # with their presumed file and line and their system-header flag, must be
 # the same (tests/CFrontendTests/CppAgree.lean). Where both fail, their
-# errors must be at the same places. The `__has_*` queries are answered by
-# the host compiler for both, so that the external answers are compared.
+# errors must be at the same places. The `__has_attribute` and
+# `__has_c_attribute` queries are answered by the host compiler for both, so
+# that the external answers are compared (`__has_builtin`, `__has_feature`
+# and `__has_extension` describe the frontend with both preprocessors).
 #
 #  1. every .c file under tests/, in its dialect (`-std=` on its first line,
 #     gnu17 otherwise);
@@ -21,10 +23,10 @@
 #     (`cpp-agree --elaborate`). For the corpus, `lean-cfront --cpp=internal`
 #     must also give the same output, exit status and non-preprocessor
 #     diagnostics as `lean-cfront --cpp=external`. (The real code is not
-#     compared that way: with --cpp=internal the `__has_*` queries describe
-#     this frontend, with --cpp=external the host compiler, and real code
-#     takes other paths on hosts whose answers differ, for example SQLite
-#     uses `__atomic_load_n` when GCC 15 answers `__has_extension(c_atomic)`.)
+#     compared that way: with --cpp=internal `__has_attribute` and
+#     `__has_c_attribute` describe this frontend, with --cpp=external the
+#     host compiler, and real code takes other paths where the answers
+#     differ.)
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"

@@ -14,11 +14,12 @@ value, its presumed file and line, and its system-header flag. White space
 is not compared. The lexer's diagnostics (identifier, file and line) are
 compared too.
 
-For the comparison, the built-in preprocessor answers the `__has_attribute`,
-`__has_c_attribute`, `__has_builtin`, `__has_feature` and `__has_extension`
-queries as the host compiler does (asking it), since the external
-preprocessor's answers describe the host compiler; with `--frontend-queries`
-it answers them from this frontend, as in normal use.
+For the comparison, the built-in preprocessor answers the `__has_attribute`
+and `__has_c_attribute` queries as the host compiler does (asking it),
+since the external preprocessor's answers describe the host compiler; with
+`--frontend-queries` it answers them from this frontend, as in normal use.
+(`__has_builtin`, `__has_feature` and `__has_extension` describe this
+frontend with both preprocessors, so they are never asked of the host.)
 
 It also checks the token-level interface: the tokens of
 `InternalCpp.preprocessTokens` must be the lexed tokens of the text, at the
@@ -208,12 +209,9 @@ def main (args : List String) : IO UInt32 := do
   let cfg ← match Cli.parseArgs rest with
     | .ok c => pure c
     | .error e => IO.eprintln e; return 2
-  let env ← match ← ExternalCpp.probe cfg.opts with
-    | .ok e =>
-      match ExternalCpp.checkTarget e cfg.opts.target with
-      | .ok c => pure c
-      | .error e => IO.eprintln e; return 2
-    | .error e => IO.eprintln e; return 2
+  let env ← match ← ExternalCpp.probeChecked cfg.opts with
+    | .ok c => pure c
+    | .error d => IO.eprintln d.message; return 2
   let answers ← IO.mkRef ({} : Std.HashMap String (Option Int))
   let mut files := 0
   let mut toks := 0

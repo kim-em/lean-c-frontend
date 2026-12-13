@@ -799,7 +799,8 @@ partial def definedForIf (n : String) : PPM Bool := do
   let st ← get
   match st.macros.get? n with
   | some m =>
-    if m.builtin != .none then
+    if m.builtin != .none && m.builtin != .hasBuiltin && m.builtin != .hasFeature &&
+        m.builtin != .hasExtension then
       if let .custom _ := st.cfg.queries then
         return ((← query s!"defined({n})").getD 1) != 0
     return true
@@ -914,7 +915,13 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
   | .hasAttribute | .hasCAttribute | .hasCppAttribute | .hasBuiltin | .hasFeature
   | .hasExtension =>
     let some ops ← operand t | return some (mkTok .number "0" t)
-    let a ← attrOperand ops t
+    -- `__has_builtin`, `__has_feature` and `__has_extension` are those of
+    -- the frontend's features header for both preprocessors, whose
+    -- operand is pasted, not macro-replaced (`Features.lean`).
+    let frontendOnly := m.builtin == .hasBuiltin || m.builtin == .hasFeature ||
+      m.builtin == .hasExtension
+    let a ← if frontendOnly then pure (String.join (ops.toList.map (·.text)))
+      else attrOperand ops t
     let local_ : Nat := match m.builtin with
       | .hasAttribute => hasAttribute a
       | .hasCAttribute => hasCAttribute a
@@ -922,8 +929,10 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
       | .hasFeature | .hasExtension => hasFeature a
       | _ => 0
     let v ← match st.cfg.queries with
+      | .custom _ =>
+        if frontendOnly then pure (Int.ofNat local_)
+        else pure ((← query s!"{t.text}({a})").getD (Int.ofNat local_))
       | .frontend => pure (Int.ofNat local_)
-      | .custom _ => pure ((← query s!"{t.text}({a})").getD (Int.ofNat local_))
     return some (mkTok .number (toString v) t)
   | .none => return some t
 

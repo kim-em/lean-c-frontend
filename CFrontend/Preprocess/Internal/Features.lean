@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Dialect
+import CFrontend.Preprocess.Headers
 
 /-!
 # Feature queries
@@ -20,10 +21,13 @@ preprocessor's answers describe the host; see `docs/PREPROCESSING.md`).
   attribute) for the standard attributes, which the elaborator accepts
   without a warning; for `gnu::a` (or `__gnu__::a`), the answer of
   `__has_attribute(a)`.
-* `__has_builtin(b)`: 1 for the builtins that the parser or the elaborator
-  implements.
-* `__has_feature(f)` and `__has_extension(f)`: 1 for the C11 language
-  features that are implemented.
+* `__has_builtin(b)`, `__has_feature(f)` and `__has_extension(f)`: the
+  answers that the external preprocessor gives too, from the frontend's
+  `__lean_cfront_features.h` (`Headers.features`; docs/PREPROCESSING.md,
+  *Feature queries*): `__has_builtin` is 1 exactly for
+  `Headers.acceptedBuiltins`, and the other two are 0, as the frontend
+  claims no extension or feature through them. As there, the operand is
+  not macro-replaced.
 -/
 
 namespace CFrontend.InternalCpp
@@ -38,23 +42,9 @@ def standardAttributes : List String :=
   ["deprecated", "fallthrough", "maybe_unused", "nodiscard", "noreturn", "_Noreturn",
    "unsequenced", "reproducible"]
 
-/-- The builtins that the parser (as keywords) or the elaborator
-(`CFrontend/Elab/Body.lean`) implements. -/
-def supportedBuiltins : List String :=
-  ["__builtin_va_arg", "__builtin_offsetof", "__builtin_va_list", "__builtin_types_compatible_p",
-   "__builtin_va_start", "__builtin_va_end", "__builtin_va_copy", "__builtin_expect",
-   "__builtin_constant_p", "__builtin_huge_val", "__builtin_huge_valf", "__builtin_inf",
-   "__builtin_inff", "__builtin_nan", "__builtin_nanf", "__builtin_unreachable",
-   "__builtin_trap", "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64",
-   "__builtin_clz", "__builtin_clzl", "__builtin_clzll", "__builtin_ctz", "__builtin_ctzl",
-   "__builtin_ctzll", "__builtin_popcount", "__builtin_popcountl", "__builtin_popcountll",
-   "__builtin_fabs", "__builtin_sqrt", "__builtin_memcpy", "__builtin_add_overflow",
-   "__builtin_sub_overflow", "__builtin_mul_overflow"]
-
-/-- The language features reported by `__has_feature` and
-`__has_extension`. -/
-def supportedFeatures : List String :=
-  ["c_alignas", "c_alignof", "c_generic_selections", "c_static_assert"]
+/-- The builtins for which `__has_builtin` is 1: those of the external
+preprocessor's features header. -/
+def supportedBuiltins : List String := Headers.acceptedBuiltins
 
 /-- `__a__` is the same attribute as `a`. -/
 def normaliseAttribute (n : String) : String :=
@@ -76,7 +66,8 @@ def hasCAttribute (name : String) : Nat :=
 def hasBuiltin (name : String) : Nat :=
   if supportedBuiltins.contains name then 1 else 0
 
-def hasFeature (name : String) : Nat :=
-  if supportedFeatures.contains (normaliseAttribute name) then 1 else 0
+/-- `__has_feature` and `__has_extension`: 0, as with the external
+preprocessor (the frontend claims no extension or feature through them). -/
+def hasFeature (_name : String) : Nat := 0
 
 end CFrontend.InternalCpp

@@ -696,7 +696,7 @@ search list (as a compiler's builtin headers are), and is shown as
 | `Token.lean` | preprocessing tokens, with their spelling location, their presumed (output) location and their macro-expansion record |
 | `Lex.lean` | phases 1 to 3 |
 | `Expr.lean` | `#if` expressions |
-| `Features.lean` | the answers to `__has_attribute`, `__has_c_attribute`, `__has_builtin` and `__has_feature` |
+| `Features.lean` | the answers to `__has_attribute`, `__has_c_attribute`, `__has_builtin`, `__has_feature` and `__has_extension` |
 | `State.lean` | macros, files, conditionals, limits and the rest of the state |
 | `Engine.lean` | directives, macro replacement, built-in macros, `#include`, `#embed`, `_Pragma` |
 | `Output.lean` | the preprocessed text |
@@ -853,14 +853,13 @@ The answers describe this frontend, not the host compiler:
 - `__has_attribute`: the GNU attributes the elaborator accepts
   (`Features.supportedGnuAttributes`), with or without the `__X__`
   spelling, and the standard ones;
-- `__has_builtin`: the builtins of `Features.supportedBuiltins`, which the
-  elaborator implements;
-- `__has_feature` and `__has_extension`: `c_alignas`, `c_alignof`,
-  `c_static_assert`, `c_generic_selections` and the like
-  (`Features.supportedFeatures`).
+- `__has_builtin`, `__has_feature` and `__has_extension`: the same answers
+  as the external preprocessor's (*Feature queries*): `__has_builtin` is 1
+  exactly for `Headers.acceptedBuiltins`, the other two are 0, and their
+  operand is not macro-replaced (the features header pastes it).
 
-As GCC does, the operand of `__has_attribute`, `__has_c_attribute` and
-`__has_builtin` is macro-replaced first (Clang does not).
+As GCC does, the operand of `__has_attribute` and `__has_c_attribute` is
+macro-replaced first (Clang does not).
 
 ### Pragmas
 
@@ -1001,8 +1000,11 @@ each with the same presumed file and line and the same system-header flag,
 and the same lexer diagnostics; if both fail, their errors must be at the
 same places. The token-level interface must also match the text. So that
 the external preprocessor's `__has_*` answers are compared rather than
-this frontend's, `cpp-agree` answers every query by asking the host
-compiler (`--frontend-queries` turns that off). It covers:
+this frontend's, `cpp-agree` answers `__has_attribute` and
+`__has_c_attribute` by asking the host compiler (`--frontend-queries`
+turns that off); `__has_builtin`, `__has_feature` and `__has_extension`
+describe the frontend with both preprocessors, so they are answered from
+this frontend. It covers:
 
 1. every `.c` file under `tests/`, in its dialect (`-std=` on its first
    line, `gnu17` otherwise), also elaborating both texts (`--elaborate`):
@@ -1016,7 +1018,7 @@ compiler (`--frontend-queries` turns that off). It covers:
 5. `lean-cfront --cpp=internal` against `lean-cfront --cpp=external` on the
    corpus: the same `--emit=summary` output, exit status and
    non-preprocessor diagnostics. (Real code is compared with the host's
-   `__has_*` answers in 3 instead, since with `--cpp=internal` the answers
+   `__has_attribute` answers in 3 instead, since with `--cpp=internal` those
    describe this frontend.)
 
 Results, with GCC 11.5 on the development host and GCC 15.2 in the CI

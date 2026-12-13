@@ -437,9 +437,11 @@ def differences : List TestCase := [
     { t with name := "stringify warns about a final backslash", run := do
         let r ← run "#define s(x) #x\ns(\\)"
         return if ids r == ["cpp.invalid-stringify"] then none else some s!"{ids r}" },
-  -- The operand of `__has_builtin` is macro-replaced, as GCC does (Clang
-  -- does not).
-  pp "__has_builtin operand is replaced" "#define B __builtin_expect\n#if __has_builtin(B)\nyes\n#endif" "yes",
+  -- The operand of `__has_builtin` is not macro-replaced, as with the
+  -- external preprocessor's features header (which pastes it); nor are
+  -- `__has_feature` and `__has_extension`, which are 0.
+  pp "__has_builtin operand is not replaced" "#define B __builtin_expect\n#if !__has_builtin(B) && __has_builtin(__builtin_expect)\nyes\n#endif" "yes",
+  pp "__has_feature and __has_extension are 0" "#if defined(__has_feature) && defined(__has_extension) && !__has_feature(c_alignas) && !__has_extension(c_atomic)\nyes\n#endif" "yes",
   custom "__TIMESTAMP__" "__TIMESTAMP__" fun r =>
     match texts r with
     | [t] => if t.length == 26 && !(t.startsWith "\"???") then none else some t
