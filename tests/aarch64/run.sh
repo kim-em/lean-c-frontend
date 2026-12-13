@@ -75,23 +75,46 @@ run "short enums rejected" short_enums
 run "preprocessor agreement" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/cpp/agree.sh"
 # Complex arithmetic, whose double division GCC computes with fused
 # multiply-adds on AArch64 (docs/INTERP.md): the interpreter's observations
-# for the target include the cross-compiled program's, run under qemu.
+# for the target include the cross-compiled program's, run under qemu (an
+# interpreter run out of fuel is skipped, as in tests/interp/run.sh), and the
+# program's --emit=c output for the target, cross-compiled, behaves as the
+# original.
 complex_interp() {
-  local w f n ok=0 bad=0 st; w="$(mktemp -d)"
+  local w f n ok=0 bad=0 skip=0 eok=0 st est r d needs major
+  w="$(mktemp -d)"
+  major=$("$CROSS" -dumpversion | cut -d. -f1)
   for f in "$ROOT"/tests/interp/progs/complex_*.c; do
     n=$(basename "$f")
+    needs=$(head -2 "$f" | sed -n 's|.*needs-gcc: \([0-9]*\).*|\1|p')
+    if [ -n "$needs" ] && [ "$major" -lt "$needs" ]; then skip=$((skip+1)); continue; fi
     if ! "$CROSS" -O0 -w -o "$w/p" "$f" -lm 2> "$w/err"; then
       echo "FAIL $n: the cross compiler rejects it"; head -3 "$w/err"; bad=$((bad+1)); continue
     fi
     $RUN "$w/p" > "$w/gcc.out"; st="exit $?"
     timeout 300 "$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$CROSS" -w --run "$f" \
       > "$w/run.out" 2> "$w/run.err"
-    if d=$(python3 -I "$ROOT/tests/interp/compare.py" prog "$w/run.out" "$w/gcc.out" "$st"); then
-      ok=$((ok+1))
-    else echo "FAIL $n: $d" | head -3; bad=$((bad+1)); fi
+    d=$(python3 -I "$ROOT/tests/interp/compare.py" prog "$w/run.out" "$w/gcc.out" "$st"); r=$?
+    case $r in
+      0) ok=$((ok+1)) ;;
+      2) skip=$((skip+1)); echo "SKIP $n: $d" ;;
+      *) echo "FAIL $n: $d" | head -3; bad=$((bad+1)) ;;
+    esac
+    # The round trip through --emit=c for the target.
+    if ! "$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$CROSS" -w --emit=c "$f" \
+        > "$w/e.c" 2> "$w/e.err"; then
+      echo "FAIL $n: --emit=c failed"; head -3 "$w/e.err"; bad=$((bad+1)); continue
+    fi
+    if ! "$CROSS" -O0 -w -o "$w/e" "$w/e.c" -lm 2> "$w/err"; then
+      echo "FAIL $n: the cross compiler rejects the --emit=c output"; head -3 "$w/err"; bad=$((bad+1)); continue
+    fi
+    $RUN "$w/e" > "$w/e.out"; est="exit $?"
+    if [ "$est" != "$st" ] || ! cmp -s "$w/gcc.out" "$w/e.out"; then
+      echo "FAIL $n: the --emit=c round trip gives $est, the original $st (or stdout differs)"
+      bad=$((bad+1))
+    else eok=$((eok+1)); fi
   done
   rm -rf "$w"
-  echo "complex programs on aarch64-linux: $ok agree with the cross compiler, $bad fail"
+  echo "complex programs on aarch64-linux: $ok agree with the cross compiler ($eok round trips), $skip skipped, $bad fail"
   [ $bad = 0 ]
 }
 run "complex arithmetic through the interpreter" complex_interp
