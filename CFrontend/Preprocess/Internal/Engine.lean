@@ -125,6 +125,15 @@ def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
 def addWork (n : Nat) (at_ : Tok) : PPM Unit := do
   let st ← get
   let w := st.work + n
+  -- Replacement is done in memory before its tokens are written, so the
+  -- output limit also bounds it: more than 8 tokens of replacement work per
+  -- byte of allowed output stops with `cpp.output-limit` (with the default
+  -- limits the expansion limit is the lower one).
+  let outCap := 8 * st.cfg.limits.maxOutputBytes
+  if w > outCap && outCap < st.cfg.limits.maxExpansionTokens then
+    fatal "cpp.output-limit"
+      s!"macro expansion would exceed the limit of {st.cfg.limits.maxOutputBytes} bytes of \
+        preprocessed text (more than {outCap} tokens of replacement)" (some at_)
   if w > st.cfg.limits.maxExpansionTokens then
     fatal "cpp.expansion-limit"
       s!"macro expansion produced more than {st.cfg.limits.maxExpansionTokens} tokens" (some at_)
@@ -729,7 +738,7 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
     { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, exp := rec_,
              painted := t.painted }
   -- Argument records, one per expansion record of the argument's tokens.
-  let mut argRecs : Array (Nat × Nat) := #[]
+  let mut argRecs : HashMap Nat Nat := {}
   let mut out : Array Tok := #[]
   let mut pend := false
   let mut pasteOp : Option Tok := none
@@ -833,21 +842,21 @@ where
     | some a => if a.isEmpty then return #[] else return (← expandArgOnce cache args vaIdx name).1
     | none => return #[]
   adjustArgs (seq : Array Tok) : PPM (Array Tok) := do
-    return (← adjustArgsWith seq #[]).1
+    return (← adjustArgsWith seq {}).1
   /-- Tokens of an argument: at the invocation's position, with an argument
   record. -/
-  adjustArgsWith (seq : Array Tok) (recs : Array (Nat × Nat)) : PPM (Array Tok × Array (Nat × Nat)) := do
+  adjustArgsWith (seq : Array Tok) (recs : HashMap Nat Nat) : PPM (Array Tok × HashMap Nat Nat) := do
     let mut recs := recs
     let mut out := Array.mkEmpty seq.size
     for t in seq do
       if t.kind == .placemarker then
         out := out.push t
         continue
-      let r ← match recs.find? (·.1 == t.exp) with
-        | some (_, r) => pure r
+      let r ← match recs.get? t.exp with
+        | some r => pure r
         | none =>
           let r ← newExp m.name name (arg := true) (inner := t.exp)
-          recs := recs.push (t.exp, r)
+          recs := recs.insert t.exp r
           pure r
       out := out.push { t with pfile := name.pfile, pline := name.pline, pcol := name.pcol, exp := r }
     return (out, recs)

@@ -191,6 +191,13 @@ def gen_macro_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_macro_argument(n):
+    """One macro invocation whose argument holds n macro invocations, each
+    giving a token (an empty statement) with its own expansion record."""
+    out = ["#define ID(x) x", "#define A ;", "void f(void) { ID(" + " A" * n + ") }"]
+    return "\n".join(out) + "\n"
+
+
 SHAPES = [
     # name, generator, sizes (doubling)
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
@@ -206,6 +213,7 @@ SHAPES = [
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
     ("macro-chain", gen_macro_chain, [48000, 96000, 192000, 384000]),
+    ("macro-argument", gen_macro_argument, [25000, 50000, 100000, 200000]),
 ]
 
 

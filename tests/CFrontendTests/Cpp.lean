@@ -359,7 +359,15 @@ def phases : List TestCase := [
   pp "carriage-return line endings" "#define A 1\rint x = A;\r#define B \\\r2\rB" "int x = 1; 2",
   pp "comments" "a/**/b // c\nd /* multi\nline */ e" "a b d e",
   pp "a line comment continued by a splice" "a // c \\\nd\ne" "a e",
-  pp "pp-numbers" "1.2e+3 0x1p-2 1..2 .5x 1_a" "1.2e+3 0x1p-2 1..2 .5x 1_a",
+  -- C11 6.4.8, with the expected tokens written out (not lexed by the same
+  -- lexer): a sign belongs to a pp-number only after e, E, p or P.
+  custom "pp-numbers" "1.2e+3 0x1p-2 1..2 .5x 1_a 0x1e+2 1+2 .e 1.e-x" fun r =>
+    let got := r.tokens.toList.map fun t => (t.text, t.kind)
+    let want : List (String × TK) :=
+      [("1.2e+3", .number), ("0x1p-2", .number), ("1..2", .number), (".5x", .number),
+       ("1_a", .number), ("0x1e+2", .number), ("1", .number), ("+", .punct), ("2", .number),
+       (".", .punct), ("e", .ident), ("1.e-x", .number)]
+    if got == want then none else some s!"{repr got}",
   -- C11 6.4.3: `\u00E9`, `\U000000E9` and `é` are the same identifier; the
   -- spelling is kept for `#` and the output, as GCC does.
   pp "universal character names in macro names"
@@ -443,6 +451,10 @@ def limits : List TestCase := [
   diags "output limit" (String.join (List.replicate 1000 "abcdef\n")) ["cpp.output-limit"]
     { limits := { maxOutputBytes := 100 } },
   -- The limit applies to every write: the last token, and pragma lines.
+  -- Replacement work beyond 8 tokens per byte of the output limit stops
+  -- with the output limit's diagnostic before anything is written.
+  diags "output limit on replacement work" "#define A0 0+0\n#define A1 A0+A0\n#define A2 A1+A1\n#define A3 A2+A2\n#define A4 A3+A3\n#define A5 A4+A4\n#define A6 A5+A5\n#if A6\n#endif\n"
+    ["cpp.output-limit"] { limits := { maxOutputBytes := 20 } },
   diags "output limit on the last token" (String.mk (List.replicate 300 'a')) ["cpp.output-limit"]
     { limits := { maxOutputBytes := 100 } },
   diags "output limit on pragma lines" (String.join (List.replicate 50 "#pragma foo\n"))

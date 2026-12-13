@@ -58,7 +58,7 @@ structure OutToken where
 
 /-- What the frontend needs to know about the output tokens to give
 exact columns and expansion notes after the text is lexed again
-(`Frontend.preprocessLex`): for the `k`-th token of the text (pragma lines
+(`Frontend.lexPreprocessed`): for the `k`-th token of the text (pragma lines
 apart), its column and its expansion record. -/
 structure Provenance where
   /-- The exact column: that of the token's spelling for a token from the
