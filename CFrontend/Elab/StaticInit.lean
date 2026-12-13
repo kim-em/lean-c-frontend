@@ -329,15 +329,19 @@ partial def ptrConst (s : State) (e : AExpr) : Option PtrConst :=
         | .ok (v, _) => some !v.isZero
         | .error _ => none
     cv.bind fun nz => ptrConst s (if nz then a else b)
+  -- An integer-valued pointer is its bits: the value modulo 2^(pointer
+  -- width), as GCC converts (so `(void *)((unsigned __int128)1 << 64)` is
+  -- null).
   | .conv .intToPointer x =>
     match (evalIntConst s x).run false with
-    | .ok (v, _) => some (.int v)
+    | .ok (v, _) => some (.int (v % (2 ^ (8 * s.target.pointer.size) : Nat)))
     | .error _ => none
   | .ptrAdd p i sz sub =>
     match ptrConst s p, (evalIntConst s i).run false with
     | some (.addr sym o), .ok (k, _) =>
       some (.addr sym (if sub then o - k * sz else o + k * sz))
-    | some (.int v), .ok (k, _) => some (.int (if sub then v - k * sz else v + k * sz))
+    | some (.int v), .ok (k, _) =>
+      some (.int ((if sub then v - k * sz else v + k * sz) % (2 ^ (8 * s.target.pointer.size) : Nat)))
     | _, _ => none
   | .intConst v => if e.ty.ty matches .nullptr then some (.int v) else none
   | _ => none
@@ -392,7 +396,11 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
     match t.ty with
     | .composite _ | .array .. => throw (e.loc, "initializer element is not constant")
     | _ => return .scalar (← staticScalar s t e)
-  | .string units => return .string units
+  | .string units =>
+    -- The terminating null is stored only if there is room (6.7.9p14).
+    match arrayElem t with
+    | some (_, n) => return .string (units.extract 0 n)
+    | none => return .string units
   | .arr entries =>
     match arrayElem t with
     | some (et, n) => do

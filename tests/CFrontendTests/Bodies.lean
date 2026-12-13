@@ -14,8 +14,9 @@ namespace CFrontendTests.BodyTests
 open CFrontend CFrontend.Ast
 
 /-- Parse and elaborate `src` in dialect `std` (gnu17 by default). -/
-def elabC (src : String) (std : String := "gnu17") : Program × Array Diagnostic :=
-  let opts : Options := { dialect := (Dialect.parse? std).getD Dialect.default }
+def elabC (src : String) (std : String := "gnu17") (tg : Target := Target.x86_64_linux) :
+    Program × Array Diagnostic :=
+  let opts : Options := { dialect := (Dialect.parse? std).getD Dialect.default, target := tg }
   let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
   let (p, ds2) := Elab.elaborate opts sys tu
   (p, ds ++ ds2)
@@ -176,6 +177,44 @@ def miscTests : List TestCase :=
    checkEq "va_start before C23 names the last parameter" (warningIds d17) ["expr.va-start-last"],
    checkEq "GNU conditional with a pointer and a void operand" (errorIds dc) []]
 
+/-- `va_list` operands, on each target: the source operand has the
+target's `va_list` type and is elaborated once; on AArch64, where it is a
+structure, each operand node is the address of an lvalue, an rvalue being
+held in a fresh automatic object. -/
+def vaListTests : List TestCase :=
+  let a64 := Target.aarch64_linux
+  -- A function cannot return the x86-64 `va_list`, an array.
+  let pre (tg : Target) := "typedef __builtin_va_list va_list; " ++
+    if tg.name == "aarch64-linux" then "va_list get(void); " else ""
+  let ok (tg : Target) (src : String) := errorIds (elabC (pre tg ++ src) "gnu17" tg).2
+  let ptrArg := "int f(va_list *p) { return __builtin_va_arg(p, int); }"
+  let derefArg := "int f(va_list *p) { return __builtin_va_arg(*p, int); }"
+  let (pc, dc) := elabC (pre a64 ++ "void f(va_list ap) { __builtin_va_copy(ap, get()); }") "gnu17" a64
+  -- Every va_list operand (of va_copy here) is the address of an lvalue.
+  let operands := (nodesOf pc "f").filterMap fun e => match e.node with
+    | .builtin .vaCopy args => some args
+    | _ => none
+  let addrOfLvalue (x : Expr) := match x.node with
+    | .addrOf y => y.cat == .lvalue
+    | _ => false
+  let once := "int f(va_list ap) { return __builtin_va_arg(({ static int s; ap; }), int); }"
+  let statics (tg : Target) := ((elabC (pre tg ++ once) "gnu17" tg).1.globals.filter
+    fun g => g.name.startsWith "s").size
+  [checkEq "aarch64: va_arg of a va_list * is rejected" (ok a64 ptrArg) ["expr.va-list"],
+   checkEq "aarch64: va_arg of *p" (ok a64 derefArg) [],
+   checkEq "x86-64: va_arg of a va_list * is rejected" (ok .x86_64_linux ptrArg) ["expr.va-list"],
+   checkEq "x86-64: va_arg of *p" (ok .x86_64_linux derefArg) [],
+   checkEq "aarch64: va_copy from a call: no errors" (errorIds dc) [],
+   checkEq "aarch64: va_copy operands are addresses of lvalues"
+     (operands.map (·.all addrOfLvalue)) #[true],
+   checkEq "aarch64: va_arg of a call" (ok a64 "int f(void) { return __builtin_va_arg(get(), int); }") [],
+   checkEq "aarch64: va_end of a call is rejected"
+     (ok a64 "void f(void) { __builtin_va_end(get()); }") ["expr.va-list-rvalue"],
+   checkEq "aarch64: va_copy to a call is rejected"
+     (ok a64 "void f(va_list ap) { __builtin_va_copy(get(), ap); }") ["expr.va-list-rvalue"],
+   checkEq "aarch64: a va_list operand is elaborated once" (statics a64) 1,
+   checkEq "x86-64: a va_list operand is elaborated once" (statics .x86_64_linux) 1]
+
 /-- Sparse array initialisers: the resolved tree and the steps follow the
 supplied elements, and the typed form has a resource limit. -/
 def sparseTests : List TestCase :=
@@ -199,10 +238,69 @@ def sparseTests : List TestCase :=
    checkEq "sparse automatic: one step per element" steps.size 8,
    checkEq "sparse automatic: the values in order" values #[2, 3, 1]]
 
+/-- `src` elaborates in `std` without errors, and the checker accepts the
+program. -/
+def checked (name src : String) (std : String := "gnu17") : TestCase :=
+  { name, run := pure <|
+      let (p, ds) := elabC src std
+      match errorIds ds with
+      | [] => match Check.checkWellTyped Target.x86_64_linux p with
+        | .ok () => none
+        | .error e => some s!"the checker rejects it: {e}"
+      | es => some s!"elaboration errors {es}" }
+
+/-- Bit-fields promote by width (6.3.1.1p2, as GCC). -/
+def bitFieldTests : List TestCase :=
+  [checked "a bit-field of an rvalue structure in arithmetic"
+     "struct B { unsigned x : 3; }; struct B make(void); int f(void) { return make().x + 1; }",
+   checked "a bit-field of an rvalue structure as a variadic argument"
+     "struct B { unsigned x : 3; }; struct B make(void); void v(int, ...); void f(void) { v(1, make().x); }",
+   checked "a bit-field as a variadic argument and in comparisons"
+     "struct B { unsigned x : 3; unsigned long w : 32; } b; void v(int, ...);
+      int f(void) { v(1, b.x, b.w); return (b.x < -1) + (b.w < 1u) + (1 << b.x) + -b.x + b.x * 2u; }",
+   checked "compound shifts compute in the promoted left operand's type"
+     "struct B { unsigned a : 3; } b; char c; unsigned short s; long l; int x;
+      void f(void) { c <<= 1; s >>= 2L; b.a <<= 1u; l >>= 1; x >>= 1u; x <<= b.a; }"]
+
+/-- C23 named constants (`constexpr`) in integer constant expressions. -/
+def constexprTests : List TestCase :=
+  [checked "a local constexpr int as a null pointer constant"
+     "int *f(void) { constexpr int z = 0; return z; }" "c23",
+   checked "a file-scope constexpr int as an array index in an address constant"
+     "int a[4]; constexpr int one = 1; int *p = &a[one];" "c23",
+   checked "a constexpr structure member as an array index in an address constant"
+     "int a[4]; struct S { int k; }; constexpr struct S cs = { 2 }; int *p = &a[cs.k];" "c23",
+   checked "a constexpr int in a static local's address constant"
+     "int a[4]; int g(void) { constexpr int w = 3; static int *q = &a[w]; return *q; }" "c23",
+   checked "a file-scope constexpr int 0 as a null pointer constant"
+     "constexpr int zero = 0; int *n = zero;" "c23",
+   checked "a nullptr_t object initialised by a conditional"
+     "typeof(nullptr) y = 1 ? nullptr : nullptr;" "c23",
+   checked "a nullptr_t object initialised from a constexpr one"
+     "constexpr typeof(nullptr) cn = nullptr; typeof(nullptr) y = cn;" "c23",
+   checked "nullptr == nullptr and nullptr != nullptr"
+     "int f(void) { return (nullptr == nullptr) + (nullptr != nullptr); }" "c23",
+   checked "a nullptr_t object initialised by a cast of 0"
+     "typeof(nullptr) y = (typeof(nullptr))0;" "c23"]
+
+/-- Parameter types of definitions: compatible with the prototype, and
+promoted as their compatible integer type for K&R enumerations. -/
+def paramTests : List TestCase :=
+  [checked "a definition with a parameter compatible with the prototype's enumerated type"
+     "enum E { A }; int f(enum E); int f(unsigned int x) { return x; }",
+   checked "a definition with an enumerated parameter after an integer prototype"
+     "enum E { A }; int f(unsigned int); int f(enum E x) { return x; }",
+   checked "a K&R definition with an enumerated parameter"
+     "enum E { A }; int f(x) enum E x; { return x; }",
+   checked "a K&R definition with an enumerated parameter after a prototype"
+     "enum E { A }; int f(unsigned int); int f(x) enum E x; { return x; }"]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
-   ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests)]
+   ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
+   ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
+   ("parameter types", paramTests), ("va_list operands", vaListTests)]
 
 end CFrontendTests.BodyTests

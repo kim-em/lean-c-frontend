@@ -26,6 +26,12 @@
 # self-check makes sure that a wrong value and a missing macro are reported.
 # The feature queries (__has_builtin, __has_extension, __has_feature) are
 # checked too (below).
+#
+# CFRONTEND_TARGET selects another target than x86-64 Linux, with CC a compiler
+# for it (Clang is then not tried) and CFRONTEND_RUN the command that runs its
+# programs, for example
+#   CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc \
+#     CFRONTEND_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/headers/limits.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -33,9 +39,13 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 CCS="${CC:-cc}"
-for c in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 clang-15 clang-14; do
-  if command -v "$c" > /dev/null 2>&1; then CCS="$CCS $c"; break; fi
-done
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
+read -r -a RUN <<< "${CFRONTEND_RUN:-}"
+if [ "$TARGET" = x86_64-linux ]; then
+  for c in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 clang-15 clang-14; do
+    if command -v "$c" > /dev/null 2>&1; then CCS="$CCS $c"; break; fi
+  done
+fi
 
 # The macros, as expressions. Function-like ones are applied to 1.
 MACROS="CHAR_BIT SCHAR_MIN SCHAR_MAX UCHAR_MAX CHAR_MIN CHAR_MAX MB_LEN_MAX SHRT_MIN SHRT_MAX
@@ -173,7 +183,7 @@ for cc in $CCS; do
   family=gcc
   "$cc" -dM -E -x c /dev/null | grep -q '^#define __clang__ ' && family=clang
   for std in c11 gnu23; do
-    if ! "$BIN" --cc="$cc" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \
+    if ! "$BIN" --target="$TARGET" --cc="$cc" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \
         || [ -s "$WORK/err.txt" ]; then
       echo "FAIL [$cc $std] feature queries:"; head -5 "$WORK/err.txt"; fail=1
     elif ! diff <(grep '^lcf_' "$WORK/has.i") "$WORK/has.want" > "$WORK/diff.txt"; then
@@ -189,14 +199,14 @@ for cc in $CCS; do
       *23) "$cc" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
     esac
     for bfp in 0 1; do
-      tag="$cc $std"; [ $bfp = 1 ] && tag="$tag BFP"
+      tag="$cc $TARGET $std"; [ $bfp = 1 ] && tag="$tag BFP"
       probe $bfp > "$WORK/p.c"
       if ! env -u CPATH -u C_INCLUDE_PATH "$cc" -std=$hoststd -w -include "$WORK/prelude.h" \
           "$WORK/p.c" -o "$WORK/native" 2> "$WORK/err.txt"; then
         echo "FAIL [$tag] the native probe does not compile:"; head -5 "$WORK/err.txt"; fail=1; continue
       fi
-      "$WORK/native" > "$WORK/native.txt"
-      if ! "$BIN" --cc="$cc" -std=$std -E "$WORK/p.c" > "$WORK/p.i" 2> "$WORK/err.txt" \
+      ${RUN[@]+"${RUN[@]}"} "$WORK/native" > "$WORK/native.txt"
+      if ! "$BIN" --target="$TARGET" --cc="$cc" -std=$std -E "$WORK/p.c" > "$WORK/p.i" 2> "$WORK/err.txt" \
           || [ -s "$WORK/err.txt" ]; then
         echo "FAIL [$tag] preprocessing the probe:"; head -5 "$WORK/err.txt"; fail=1; continue
       fi
@@ -213,7 +223,7 @@ for cc in $CCS; do
         echo "FAIL [$tag] the frontend's expansions do not compile:"
         grep -E 'error' "$WORK/err.txt" | head -10; fail=1; continue
       fi
-      "$WORK/front" > "$WORK/front.txt"
+      ${RUN[@]+"${RUN[@]}"} "$WORK/front" > "$WORK/front.txt"
       if ! compare $family "$WORK/native.txt" "$WORK/front.txt" > "$WORK/diff.txt"; then
         echo "FAIL [$tag] values differ:"; cat "$WORK/diff.txt"; fail=1; continue
       fi

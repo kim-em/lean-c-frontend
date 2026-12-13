@@ -37,7 +37,10 @@ def vaListComposite (t : Target) : Composite × Bool :=
   let specs := fields.map fun (_, q) =>
     let l := lay q
     ({ size := l.size, natAlign := l.align } : Layout.FieldSpec)
-  let res := Layout.layout { isUnion := false, packed := false, fields := specs }
+  let abi : Layout.LayoutAbi := match t.compositeLayout with
+    | .sysv => .sysv
+    | .aapcs64 => .aapcs64
+  let res := Layout.layout { isUnion := false, packed := false, fields := specs, abi }
   let members := (fields.zip res.placements).toArray.map fun ((n, q), p) =>
     ({ name := some n, type := q, offset := p.start / 8 } : Member)
   ({ tag := some tag, isUnion := false, members, size := res.size, align := res.align,
@@ -89,6 +92,21 @@ def priorLinked (name : String) : ElabM (Option OrdBinding) := do
   | some b@(.function _) => return some b
   | some _ => return none
   | none => return (← get).linked[name]?
+
+/-- Record `o` as the entity of symbol `new` (formerly `old`), for a later
+declaration whose assembler label renames an earlier unlabelled one. Other
+entities may share the symbol: each C name is its own entity, and
+`resolveSymbols` makes the entities of a symbol one at the end. -/
+def renameSymbol (o : SymOwner) (old new : String) : ElabM Unit := do
+  if old == new then return
+  modify fun st =>
+    let symbols := if st.symbols[old]? == some o then st.symbols.erase old else st.symbols
+    { st with symbols := if symbols.contains new then symbols else symbols.insert new o }
+
+/-- Record `name` as having linkage to `b`, for a declaration found
+through its symbol. -/
+def linkName (name : String) (b : OrdBinding) : ElabM Unit :=
+  modify fun st => if st.linked.contains name then st else { st with linked := st.linked.insert name b }
 
 /-- The number of elements an initialiser gives an array of unknown size. -/
 partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
@@ -154,6 +172,12 @@ def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM
       error pos "decl.alignas-too-small" "_Alignas cannot reduce the alignment of an object"
   return max natural (max (s.alignas.getD 1) (a.aligned.getD 1))
 
+/-- Whether an object's declaration specifies its alignment, which then
+replaces the ABI's minimum for array objects (`Decl.finish`). `_Alignas(0)`
+has no effect (C11 6.7.5p6), so it does not count. -/
+def explicitAlign (s : Specs) (a : AttrInfo) : Bool :=
+  s.alignas.any (· != 0) || a.aligned.isSome
+
 /-- Declare or redeclare a function. Returns its index. -/
 def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
     (asmLabel : Option String) (isDefinition : Bool) : ElabM Nat := do
@@ -172,6 +196,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   if isAlias && isDefinition then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
+  -- The prior declaration is found by name only: a declaration of another
+  -- name with the same assembler name declares an entity of its own
+  -- (`resolveSymbols`).
   let prior ← priorLinked name
   let st ← get
   let noreturn := s.noreturn || a.noreturn
@@ -214,6 +241,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
           pure f.symbol
         else pure l
       | none => pure f.symbol
+    renameSymbol (.function idx) f.symbol symbol
+    linkName name (.function idx)
+    let st ← get
     -- With `gnu_inline`, an `extern inline` body is only for inlining, so a
     -- later definition that emits the symbol may follow it (GCC manual,
     -- "Common Function Attributes"); it then decides the definition kind.
@@ -262,6 +292,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       { st with
         functions := st.functions.push f,
         linked := st.linked.insert name (.function idx),
+        symbols := if st.symbols.contains f.symbol then st.symbols else st.symbols.insert f.symbol (.function idx),
         funAux := st.funAux.insert idx aux }
     bindOrdinary name (.function idx)
     return idx
@@ -340,8 +371,13 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
           pure g.symbol
         else pure l
       | none => pure g.symbol
+    renameSymbol (.global idx) g.symbol symbol
+    linkName name (.global idx)
+    let st ← get
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
+    if explicitAlign s a then
+      modify fun st => { st with alignedGlobals := st.alignedGlobals.insert idx }
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
@@ -370,8 +406,11 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       { st with
         globals := st.globals.push g,
         linked := st.linked.insert name (.global idx),
+        symbols := if st.symbols.contains g.symbol then st.symbols else st.symbols.insert g.symbol (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
-          else st.asmLabeledGlobals }
+          else st.asmLabeledGlobals,
+        alignedGlobals := if explicitAlign s a then st.alignedGlobals.insert idx
+          else st.alignedGlobals }
     bindOrdinary name (.global idx)
     return idx
 

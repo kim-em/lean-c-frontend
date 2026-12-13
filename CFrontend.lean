@@ -24,3 +24,6 @@ import CFrontend.Layout.Proofs
 import CFrontend.Layout.Theorems
 import CFrontend.Ast.Expr
 import CFrontend.Elab.LiteralProofs
+import CFrontend.Check.WellTyped
+import CFrontend.Check.Checker
+import CFrontend.Check.Soundness

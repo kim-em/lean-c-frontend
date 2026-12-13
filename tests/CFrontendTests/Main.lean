@@ -8,8 +8,9 @@ import CFrontendTests.Syntax
 import CFrontendTests.Elab
 import CFrontendTests.Bodies
 import CFrontendTests.Cpp
+import CFrontendTests.Check
 
 def main : IO UInt32 :=
   CFrontendTests.runAll (CFrontendTests.Skeleton.suites ++ CFrontendTests.SyntaxTests.suites ++
     CFrontendTests.ElabTests.suites ++ CFrontendTests.BodyTests.suites ++
-    CFrontendTests.CppTests.suites)
+    CFrontendTests.CppTests.suites ++ CFrontendTests.CheckTests.suites)

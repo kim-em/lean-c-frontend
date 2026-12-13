@@ -25,6 +25,7 @@ run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
 run "layout cross-checks" tests/layout/run.sh
 run "static data cross-checks" tests/staticdata/run.sh
+run "second target (aarch64-linux)" tests/aarch64/run.sh
 run "real code" tests/realcode/run.sh
 run "preprocessor agreement" tests/cpp/agree.sh
 run "performance" tests/perf/run.sh

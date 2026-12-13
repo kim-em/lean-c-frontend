@@ -54,6 +54,18 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
         fail e.loc "unsupported.long-double" "long double values are not supported"
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
+      -- The value of a named constant of integer or `nullptr_t` type (a
+      -- C23 `constexpr` object, or a member of one, not a bit-field) is its
+      -- initialiser's: the read is that constant, so that the AST shows
+      -- the integer constant expression it is part of (C23 6.6p6, p8).
+      if ty.isInteger || ty matches .nullptr then
+        if !(e.node matches .bitField ..) then
+          let v? : Option Int := match namedConstant (← get) e with
+            | some (.scalar (.mk (.intConst v) _ _ _)) => some v
+            | some .zero => some 0
+            | _ => none
+          if let some v := v? then
+            return mkE (.intConst v) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
       return mkE (.conv .lvalue e) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
     else return e
 
@@ -309,6 +321,7 @@ def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit
   let sym ← freshName ".str"
   modify fun s => { s with strings := s.strings.push { symbol := sym, elem := ek, units } }
+  addSymbol sym .string
   let elemTy := intType ek
   return mkE (.stringLit sym) (.ofType (.array elemTy (.fixed units.size))) .lvalue pos
 
@@ -346,6 +359,13 @@ def globalRef (idx : Nat) : ElabM (VarRef × QualType) := do
 def functionRef (idx : Nat) : ElabM (VarRef × QualType) := do
   let f := (← get).functions[idx]!
   return (.global (linkKey true idx), .ofType (.function f.type))
+
+/-- The function designator for function `idx`, of its type. (A function
+whose assembler name makes it share its symbol with another entity is
+designated through that one's code by `resolveSymbols`.) -/
+def functionDesignator (idx : Nat) (pos : SrcPos) : ElabM AExpr := do
+  let f := (← get).functions[idx]!
+  return mkE (.var (.global (linkKey true idx))) (.ofType (.function f.type)) .lvalue pos
 
 def arithBinop : BinaryOp → Option ArithOp
   | .mul => some .mul | .div => some .div | .mod => some .rem | .add => some .add
@@ -389,6 +409,9 @@ def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       if !compatibleType (← get) p.ty q.ty then
         fail pos "expr.pointer-diff" "subtraction of pointers to incompatible types"
       let sz ← pointeeSize at_ pos
+      -- Both pointees are complete (6.5.6p3): `int (*)[1]` and `int (*)[]`
+      -- are compatible, but the second cannot be subtracted.
+      let _ ← pointeeSize bt pos
       if sz == 0 then fail pos "expr.pointer-diff" "subtraction of pointers to a zero-size type"
       return mkE (.ptrDiff a b sz) (intType (← target).ptrdiffT) .rvalue pos
   if op == .shl || op == .shr then
