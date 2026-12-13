@@ -64,8 +64,9 @@ static int statics(int n, int first) {
   return (int)(sizeof *p + sizeof *q[1]) * 100 + (int)(p - (int (*)[n])g);
 }
 
+/* (The bound is evaluated on entry, 6.9.1p10; GCC 15 reads n again at the
+   sizeof, so n is not assigned here.) */
 int kr(n, p, m) int n; int (*p)[n + 1]; int m; {
-  n = 7;
   return (int)sizeof *p * 10 + (*p)[m];
 }
 int kr2(p, n) int n; int (*p)[n]; { return (int)sizeof *p; }
