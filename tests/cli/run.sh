@@ -156,14 +156,20 @@ expect std-c23 0 "" - -- -std=c23 c23.c
 expect std-gnu23 0 "" - -- -std=gnu23 c23.c
 expect std-c2x 0 "" - -- -std=c2x c23.c
 
-# #embed belongs to the built-in preprocessor (PLAN.md): the host's
-# __STDC_EMBED_* macros (GCC 15 keeps them under -undef) are undefined, with
-# no warning, in every dialect.
+# #embed belongs to the built-in preprocessor (PLAN.md): with
+# --cpp=external, the host's __STDC_EMBED_* macros (GCC 15 keeps them under
+# -undef) are undefined, with no warning, in every dialect. The built-in
+# preprocessor defines them where it has #embed (C23 and the GNU dialects).
 printf '#if defined __STDC_EMBED_FOUND__ || defined __STDC_EMBED_NOT_FOUND__ || defined __STDC_EMBED_EMPTY__\n#error host-only embed macro\n#endif\n' > embed.c
 for s in c11 gnu17 c23 gnu23; do
-  expect "no-host-embed-$s" 0 "" - -- -std=$s embed.c
+  expect "no-host-embed-$s" 0 "" - -- --cpp=external -std=$s embed.c
 done
-expect user-embed-define 1 "[cpp.error]" - -- -D__STDC_EMBED_FOUND__=1 embed.c
+expect user-embed-define 1 "[cpp.error]" - -- --cpp=external -D__STDC_EMBED_FOUND__=1 embed.c
+printf '#if __STDC_EMBED_NOT_FOUND__ != 0 || __STDC_EMBED_FOUND__ != 1 || __STDC_EMBED_EMPTY__ != 2\n#error\n#endif\n' > embed-int.c
+for s in gnu17 c23 gnu23; do
+  expect "internal-embed-$s" 0 "" - -- --cpp=internal -std=$s embed-int.c
+done
+expect internal-no-embed-c11 0 "" - -- --cpp=internal -std=c11 embed.c
 
 # -E writes the preprocessed text.
 printf '#define V 42\nint v = V;\n' > pp.c
@@ -267,7 +273,7 @@ printf '#define FROM_CIP 1\n' > cip/stddef.h
 printf '#define IN_CWD 1\n' > cwd.h
 mk() { printf '#include <w.h>\n#if WHERE != %s\n#error wrong w.h\n#endif\n' "$1" > "w$1.c"; }
 mk 1; mk 2; mk 3
-expect cpath-none 1 "[cpp.error]" - -- w1.c
+expect cpath-none 1 "[cpp.include-not-found]" - -- w1.c
 CPATH=$WORK/cp expect cpath-used 0 "" - -- w1.c
 CPATH=$WORK/cp expect cpath-after-I 0 "" - -- -I ii w2.c
 CPATH=$WORK/cp C_INCLUDE_PATH=$WORK/cip expect cpath-before-cip 0 "" - -- w1.c
@@ -276,7 +282,7 @@ printf '#include <stddef.h>\n#ifndef FROM_CIP\n#error not from C_INCLUDE_PATH\n#
 C_INCLUDE_PATH=$WORK/cip expect cip-before-system 0 "" - -- cipsys.c
 printf '#include <cwd.h>\n#ifndef IN_CWD\n#error\n#endif\n' > cwd.c
 CPATH=":/nonexistent" expect cpath-empty-element 0 "" - -- cwd.c
-expect cpath-unset 1 "[cpp.error]" - -- cwd.c
+expect cpath-unset 1 "[cpp.include-not-found]" - -- cwd.c
 CPATH=$WORK/cp expect cpath-printed 0 "" "-I ii -I $WORK/cp" -- --print-cpp-command -I ii w1.c
 C_INCLUDE_PATH=$WORK/cip expect cip-printed 0 "" "-isystem $WORK/cip -isystem" -- --print-cpp-command w1.c
 

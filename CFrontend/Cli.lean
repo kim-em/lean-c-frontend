@@ -70,8 +70,9 @@ options:
   -E                      preprocess only: write the preprocessed text
   -std=STD                c11, c17, c23, gnu11, gnu17 (default) or gnu23
   --target=TARGET         x86_64-linux (default)
-  --cpp=external|internal choose the preprocessor (default external)
-  --cc=CC                 the host compiler for --cpp=external (default cc)
+  --cpp=internal|external choose the preprocessor (default internal)
+  --cc=CC                 the host compiler, probed for the search list and
+                          run by --cpp=external (default cc)
   --max-preprocessed-size=BYTES
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)

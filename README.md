@@ -14,8 +14,10 @@ after preprocessing; the parser arrives in milestone 2.
 ## Building
 
 Requires [elan](https://github.com/leanprover/elan) (the toolchain is pinned
-in `lean-toolchain`) and a host C compiler (`cc`, GCC or Clang) for the
-external preprocessor. The tests also use Clang when it is installed.
+in `lean-toolchain`) and a host C compiler (`cc`, GCC or Clang), which is
+probed for its headers and runs the external preprocessor
+(`--cpp=external`; the built-in one is the default). The tests also use
+Clang when it is installed.
 
 ```bash
 lake build                 # library and the lean-cfront executable
@@ -33,7 +35,7 @@ lean-cfront --print-cpp-env              # the probed host environment
 ```
 
 Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
-`--target=x86_64-linux`, `--cpp=external|internal`, `--cc=CC`,
+`--target=x86_64-linux`, `--cpp=internal|external` (default internal), `--cc=CC`,
 `--max-preprocessed-size=BYTES`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
@@ -62,8 +64,8 @@ prints its measurements on a `measured:` line).
 
 ## Documentation
 
-- `docs/PREPROCESSING.md`: the external preprocessor command line and the
-  predefined macros.
+- `docs/PREPROCESSING.md`: the built-in and the external preprocessor, the
+  external command line and the predefined macros.
 - `docs/INTERFACE.md`: the contract with the compiler core.
 
 ## Licence

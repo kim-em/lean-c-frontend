@@ -10,6 +10,9 @@
   test, `docs/INTERFACE.md`)
 - 3 (target, types, declarations, linkage, inline semantics and layout;
   the layout proofs; the layout and enum cross-checks)
+- 11 (the built-in preprocessor, including `#embed`; it agrees with the
+  external one on the whole corpus, the headers and the real code, and is
+  the default)
 
 ## Available
 
@@ -43,6 +46,15 @@
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 
+- Milestone 11: the built-in preprocessor (`--cpp=internal`, now the
+  default; `--cpp=external` runs the host's `cc -E` as before). Translation
+  phases 1 to 4 in Lean (`CFrontend/Preprocess/Internal*`), with exact
+  columns and macro-expansion chains carried through parsing and
+  elaboration into diagnostics (as notes, also in `--diagnostics=json`),
+  and the token-level interface `InternalCpp.preprocessTokens`.
+  `tests/cpp/agree.sh` compares the two preprocessors
+  (`docs/PREPROCESSING.md`, *The agreement test*).
+
 ## Waiting on
 
 - `kim-em/lean-x86-float`: literal conversion with its correctness
@@ -55,6 +67,18 @@
   listed as complete once the gate passes.
 
 ## Notes for consumers
+
+- The built-in preprocessor is the default (milestone 11). With it,
+  `__has_attribute` and `__has_c_attribute` describe this frontend, not the
+  host compiler (with `--cpp=external` they describe the host), so code
+  that tests an attribute the frontend ignores takes its portable path: of
+  the real code, only SQLite's `__has_attribute(fallthrough)` is affected,
+  and it elaborates to the same program either way. Columns in diagnostics
+  and AST locations are exact (with `--cpp=external` they are columns in the
+  preprocessed text), and diagnostics at tokens produced by macro
+  replacement have "in expansion of macro" notes.
+  `Frontend.preprocessFull` and `Frontend.lexPreprocessed` give library
+  callers the same provenance.
 
 - The elaborated AST covers types, composites, enums, globals, functions
   with their bodies, and static data (`docs/AST.md`). It is not yet
