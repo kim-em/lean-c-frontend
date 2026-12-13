@@ -26,6 +26,7 @@ run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
 run "--emit=c round trips" tests/emitc/run.sh
 run "interpreter" tests/interp/run.sh
+run "integration fixtures" tests/integration/run.sh
 run "asm statements" tests/asm/run.sh
 run "layout cross-checks" tests/layout/run.sh
 run "static data cross-checks" tests/staticdata/run.sh
