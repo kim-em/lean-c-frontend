@@ -2,9 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Frontend
-import LeanCFrontend.Syntax.RoundTrip
-import LeanCFrontend.Util.Str
+import CFrontend.Frontend
+import CFrontend.Syntax.RoundTrip
+import CFrontend.Util.Str
 
 /-!
 # Command-line interface
@@ -13,7 +13,7 @@ import LeanCFrontend.Util.Str
 errors (including usage errors).
 -/
 
-namespace LeanCFrontend.Cli
+namespace CFrontend.Cli
 
 inductive Emit where
   | json
@@ -280,4 +280,4 @@ def main (args : List String) : IO UInt32 := do
     return 0
   | _, _ => return 1
 
-end LeanCFrontend.Cli
+end CFrontend.Cli

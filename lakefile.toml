@@ -1,25 +1,25 @@
 name = "lean-c-frontend"
 version = "0.1.0"
-defaultTargets = ["LeanCFrontend", "lean-cfront"]
+defaultTargets = ["CFrontend", "lean-cfront"]
 testDriver = "tests"
 
 [[lean_lib]]
-name = "LeanCFrontend"
+name = "CFrontend"
 
 [[lean_exe]]
 name = "lean-cfront"
 root = "Main"
 
 [[lean_lib]]
-name = "LeanCFrontendTests"
+name = "CFrontendTests"
 srcDir = "tests"
 roots = []
-globs = ["LeanCFrontendTests.+"]
+globs = ["CFrontendTests.+"]
 
 [[lean_exe]]
 name = "tests"
 srcDir = "tests"
-root = "LeanCFrontendTests.Main"
+root = "CFrontendTests.Main"
 
 [[lean_exe]]
 name = "audit"
@@ -30,4 +30,4 @@ supportInterpreter = true
 [[lean_exe]]
 name = "fuzz"
 srcDir = "tests"
-root = "LeanCFrontendTests.Fuzz"
+root = "CFrontendTests.Fuzz"

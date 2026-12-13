@@ -2,9 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Syntax.Cst
-import LeanCFrontend.Syntax.Lexer
-import LeanCFrontend.Dialect
+import CFrontend.Syntax.Cst
+import CFrontend.Syntax.Lexer
+import CFrontend.Dialect
 
 /-!
 # The parser
@@ -55,7 +55,7 @@ that would share the binding table, so that its next update copies it.
 Recovery keeps a `Mark` instead.
 -/
 
-namespace LeanCFrontend.Syntax
+namespace CFrontend.Syntax
 
 open Std
 
@@ -2011,4 +2011,4 @@ def parseText (d : Dialect) (file text : String) : TranslationUnit × Array Diag
   let (tu, pds) := parse d toks
   (tu, ds ++ pds)
 
-end LeanCFrontend.Syntax
+end CFrontend.Syntax

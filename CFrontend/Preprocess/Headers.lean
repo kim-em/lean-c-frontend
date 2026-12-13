@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Version
+import CFrontend.Version
 
 /-!
 # The frontend's own headers
@@ -31,7 +31,7 @@ compiler's own search list (as a compiler's builtin headers are).
   from C11 7.25 with generic selections (C11 6.5.1.1), for real arguments.
 -/
 
-namespace LeanCFrontend.Headers
+namespace CFrontend.Headers
 
 /-- The text of `<tgmath.h>`. -/
 def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
@@ -515,4 +515,4 @@ def materialise : IO (Except String String) := do
   | .error e => return .error e
   | .ok dir => materialiseIn dir
 
-end LeanCFrontend.Headers
+end CFrontend.Headers

@@ -11,7 +11,7 @@ range and a short message. Must-fail tests assert the identifier, never the
 text.
 -/
 
-namespace LeanCFrontend
+namespace CFrontend
 
 /-- A source position. Lines and columns are 1-based; column 0 means that
 the column is unknown (a host diagnostic that gives only a line). With the
@@ -78,4 +78,4 @@ def render (d : Diagnostic) : String :=
 
 end Diagnostic
 
-end LeanCFrontend
+end CFrontend

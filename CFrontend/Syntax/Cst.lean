@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Syntax.Token
+import CFrontend.Syntax.Token
 
 /-!
 # The concrete syntax tree
@@ -18,7 +18,7 @@ trees are equal when they have the same syntax: that is what the
 parser-level round-trip tests compare.
 -/
 
-namespace LeanCFrontend.Syntax
+namespace CFrontend.Syntax
 
 /-- A source location annotation. Its `BEq` instance ignores the position:
 locations never take part in syntactic equality. -/
@@ -341,4 +341,4 @@ structure TranslationUnit where
   decls : Array ExternalDecl
   deriving BEq
 
-end LeanCFrontend.Syntax
+end CFrontend.Syntax

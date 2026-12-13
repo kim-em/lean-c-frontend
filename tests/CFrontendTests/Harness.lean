@@ -7,7 +7,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 # A minimal unit-test harness
 -/
 
-namespace LeanCFrontendTests
+namespace CFrontendTests
 
 structure TestCase where
   name : String
@@ -35,4 +35,4 @@ def runAll (suites : List (String × List TestCase)) : IO UInt32 := do
   IO.println s!"{total - failed}/{total} unit tests passed"
   return if failed == 0 then 0 else 1
 
-end LeanCFrontendTests
+end CFrontendTests

@@ -7,7 +7,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 # Version and feature set
 -/
 
-namespace LeanCFrontend
+namespace CFrontend
 
 /-- The frontend version, as `(major, minor, patch)`. -/
 def version : Nat × Nat × Nat := (0, 1, 0)
@@ -30,4 +30,4 @@ structure Features where
 /-- The features implemented so far. -/
 def Features.current : Features := { vla := false, atomics := false, threads := false }
 
-end LeanCFrontend
+end CFrontend

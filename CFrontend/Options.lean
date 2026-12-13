@@ -2,14 +2,14 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Target
-import LeanCFrontend.Dialect
+import CFrontend.Target
+import CFrontend.Dialect
 
 /-!
 # Options
 -/
 
-namespace LeanCFrontend
+namespace CFrontend
 
 /-- Which preprocessor to use. -/
 inductive CppMode where
@@ -60,4 +60,4 @@ structure Options where
 
 instance : Inhabited Options := ⟨{}⟩
 
-end LeanCFrontend
+end CFrontend

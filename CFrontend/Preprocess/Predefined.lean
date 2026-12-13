@@ -2,9 +2,9 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Target
-import LeanCFrontend.Dialect
-import LeanCFrontend.Version
+import CFrontend.Target
+import CFrontend.Dialect
+import CFrontend.Version
 
 /-!
 # Predefined macros
@@ -21,7 +21,7 @@ value differs (see `docs/PREPROCESSING.md`). `__FILE__`, `__LINE__`,
 `__DATE__` and `__TIME__` are dynamic and belong to the preprocessor.
 -/
 
-namespace LeanCFrontend
+namespace CFrontend
 
 /-- A macro definition. `params = none` for an object-like macro. -/
 structure MacroDef where
@@ -280,4 +280,4 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
       ms := ms.push (obj s!"__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{n}" "1")
   return ms.toList
 
-end LeanCFrontend
+end CFrontend

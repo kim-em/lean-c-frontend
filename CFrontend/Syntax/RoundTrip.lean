@@ -2,8 +2,8 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.Syntax.Parser
-import LeanCFrontend.Syntax.Print
+import CFrontend.Syntax.Parser
+import CFrontend.Syntax.Print
 
 /-!
 # The parser-level round trip
@@ -12,7 +12,7 @@ import LeanCFrontend.Syntax.Print
 and printing is idempotent.
 -/
 
-namespace LeanCFrontend.Syntax
+namespace CFrontend.Syntax
 
 /-- Check the round trip on a parsed tree. Returns `none` on success, or a
 description of the first difference. -/
@@ -31,4 +31,4 @@ def checkRoundTrip (d : Dialect) (tu : TranslationUnit) : Option String :=
       let text2 := Print.translationUnit tu2 (guardGnu := !d.gnu)
       if text1 != text2 then some "printing is not idempotent" else none
 
-end LeanCFrontend.Syntax
+end CFrontend.Syntax
