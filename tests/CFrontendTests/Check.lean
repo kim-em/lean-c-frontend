@@ -229,6 +229,13 @@ def bitS : Composite :=
 
 def withMember (i : Nat) (m : Member) : Composite := { bitS with members := bitS.members.set! i m }
 
+/-- `bitS` with an unnamed zero-width bit-field `int : 0` as member 3. -/
+def bitZ : Composite :=
+  let z : Member :=
+    { name := none, type := uintT, offset := 4,
+      bitField := some { unitOffset := 4, unitSize := 0, bitPos := 0, width := 0, signed := false } }
+  { bitS with members := bitS.members.push z }
+
 def sT := ty (.composite 0)
 def gS (flat : Array DataItem) (cs : Array Composite := #[bitS]) : Program :=
   withGlobals #[gvar "s" sT (some (gi (.struct #[.scalar (ic 1 uintT), .scalar (ic 5 uintT),
@@ -255,6 +262,13 @@ def bitTests : List TestCase :=
    reject "ordinary member read through a bit-field node"
      (getB (fun s => lv (.bitField s 0 2) intT) (retT := intT)),
    reject "member index out of range" (getB fun s => lv (.bitField s 0 5) uintT),
+   pass "p->b with a zero-width bit-field in the composite"
+     (getB (fun s => lv (.bitField s 0 1) uintT) #[bitZ]),
+   reject "a read of a zero-width bit-field" (getB (fun s => lv (.bitField s 0 3) uintT) #[bitZ]),
+   reject "a store to a zero-width bit-field"
+     (prog #[fn "f" fType #[param "x" intT] #[var "s" sT]
+       (some (.block #["s"] #[.init "s" #[.store #[.member 0 3] (ic 0 uintT)], .ret (some (ic 0))]))]
+       #[] #[bitZ]),
    reject "composite reference out of range" (getB fun s => lv (.bitField s 3 1) uintT),
    reject "address of a bit-field"
      (let p := rd (local_ "p" (ptr sT))

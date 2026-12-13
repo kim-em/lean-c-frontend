@@ -309,6 +309,13 @@ def ptrElemSize : CType → Option Nat
     | ty => sizeOfTy t p ty
   | _ => none
 
+/-- A member that designates an object: not a zero-width bit-field, which
+only affects the layout (6.7.2.1p12). -/
+def _root_.CFrontend.Ast.Member.designates (m : Member) : Bool :=
+  match m.bitField with
+  | some bf => decide (bf.width > 0)
+  | none => true
+
 /-- The member `i` of composite `c`, with its composite. -/
 def memberOf (c : CompositeId) (i : Nat) : Option (Composite × Member) :=
   match p.composites[c]? with
@@ -1013,12 +1020,13 @@ def AddrOfOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 structure or union type the node names, which is complete; the member index
 is in range; the member is a bit-field exactly when the node is a
 `bitField` node (`bit`); the result has the member's type qualified with
-`x`'s qualifiers, and `x`'s value category. -/
+`x`'s qualifiers, and `x`'s value category. A zero-width bit-field is no
+member to access (`Member.designates`). -/
 def MemberOK (bit : Bool) (x : Expr) (c : CompositeId) (i : Nat) (T : QualType) (cat : ValueCat) :
     Prop :=
   cat = x.cat ∧ x.ty.ty = .composite c ∧
   match memberOf Γ.prog c i with
-  | some (C, m) => C.complete = true ∧ m.bitField.isSome = bit ∧
+  | some (C, m) => C.complete = true ∧ m.bitField.isSome = bit ∧ m.designates = true ∧
       T.erase = (qualifyT m.type x.ty.quals).erase
   | none => False
 
@@ -1196,7 +1204,7 @@ def LabelsFreshOK (locals : Array String) (body : Array Stmt) : Prop :=
 
 /-- The type of the subobject at the end of a path (6.7.9p17–20): array
 elements by index, below a fixed length; members of complete structures and
-unions by index. -/
+unions by index, other than zero-width bit-fields. -/
 def pathType (p : Program) : CType → List SubobjectStep → Option CType
   | ty, [] => some ty
   | ty, .element i :: rest =>
@@ -1208,7 +1216,7 @@ def pathType (p : Program) : CType → List SubobjectStep → Option CType
     | .composite c' =>
       if c' = c then
         match memberOf p c i with
-        | some (C, m) => if C.complete then pathType p m.type.ty rest else none
+        | some (C, m) => if C.complete && m.designates then pathType p m.type.ty rest else none
         | none => none
       else none
     | _ => none
