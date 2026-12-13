@@ -587,12 +587,52 @@ def evalCmp (op : CmpOp) (a b : Int) : Bool :=
   | .lt => decide (a < b) | .gt => decide (a > b) | .le => decide (a ≤ b)
   | .ge => decide (a ≥ b) | .eq => decide (a = b) | .ne => decide (a ≠ b)
 
+/-- The exponent and fraction widths of the binary32 (`float`) and binary64
+(`double`) formats. -/
+def floatFields : FloatKind → Option (Nat × Nat)
+  | .float => some (8, 23)
+  | .double => some (11, 52)
+  | .longDouble => none
+
+/-- The value of a finite `float` or `double` bit pattern truncated toward
+zero (IEEE 754: sign, biased exponent, fraction; subnormals when the
+exponent field is 0); `none` for infinities and NaNs. -/
+def floatTrunc (fk : FloatKind) (bits : Nat) : Option Int :=
+  match floatFields fk with
+  | some (eb, fb) =>
+    let frac := bits % 2 ^ fb
+    let ex := (bits / 2 ^ fb) % 2 ^ eb
+    let neg := (bits / 2 ^ (fb + eb)) % 2 = 1
+    if ex = 2 ^ eb - 1 then none
+    else
+      let m := if ex = 0 then frac else frac + 2 ^ fb
+      -- The value is `m * 2 ^ e`.
+      let e : Int := (max ex 1 : Nat) - ((2 ^ (eb - 1) - 1 : Nat) : Int) - (fb : Int)
+      let mag : Nat := if e ≥ 0 then m * 2 ^ e.toNat else m / 2 ^ (-e).toNat
+      some (if neg then -(mag : Int) else mag)
+  | none => none
+
+/-- A `float` or `double` bit pattern converted to an integer kind: to
+`_Bool`, 0 for a zero and 1 otherwise (6.3.1.2); otherwise the value
+truncated toward zero, which must be representable (6.3.1.4p1; `none`
+where the conversion is undefined). -/
+def floatToInt (fk : FloatKind) (k : IntKind) (bits : Nat) : Option Int :=
+  match floatFields fk with
+  | some (eb, fb) =>
+    if k = .bool then some (if bits % 2 ^ (eb + fb) = 0 then 0 else 1)
+    else
+      match floatTrunc fk bits with
+      | some v => if Representable t k v then some v else none
+      | none => none
+  | none => none
+
 variable (p : Program)
 
 /-- The value of an integer constant expression (6.6p6): integer constants
 (the elaborator has already folded `sizeof`, `_Alignof`, enumeration and
-character constants into them), conversions between integer types, and the
-integer operators. `none` for anything else, or where evaluation is
+character constants into them), conversions between integer types, a
+floating constant as the immediate operand of a cast to an integer type,
+and the integer operators. `none` for anything else, or where evaluation is
 undefined. Operands that are not evaluated (`&&`, `||`, `?:`) are not
 examined. -/
 def iceVal : Expr → Option Int
@@ -600,9 +640,19 @@ def iceVal : Expr → Option Int
   | .mk (.conv k x) T _ _ =>
     if k = .intPromotion ∨ k = .usualArith ∨ k = .assign ∨ k = .cast ∨ k = .toBool ∨
         k = .defaultArgPromotion then
-      match intKindOf p T.ty, iceVal x with
-      | some kt, some v => if isIntegerTy p x.ty.ty then some (convertInt t kt v) else none
-      | _, _ => none
+      match intKindOf p T.ty with
+      | some kt =>
+        match x with
+        | .mk (.floatConst b) X _ _ =>
+          -- (A cast to `_Bool` is a `toBool` node.)
+          match k, X.ty with
+          | .cast, .float fk | .toBool, .float fk => floatToInt t fk kt b
+          | _, _ => none
+        | _ =>
+          match iceVal x with
+          | some v => if isIntegerTy p x.ty.ty then some (convertInt t kt v) else none
+          | none => none
+      | none => none
     else none
   | .mk (.unary op k x) _ _ _ => (iceVal x).bind (evalUnary k op)
   | .mk (.arith op k a b) _ _ _ =>

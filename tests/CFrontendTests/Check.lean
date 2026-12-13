@@ -484,6 +484,30 @@ def dupSymbol : TestCase :=
       | .error err => if ((toString err).splitOn "'g'").length > 1 then none
         else some s!"the message does not name the symbol: {err}" }
 
+/-- `(int)v` for a `double` constant of bits `b`. -/
+def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst b) (ty (.float .double)))) q
+/-- The bits of 0.5, 1.5 and -2.5 as `double`. -/
+def d05 : Nat := 0x3FE0000000000000
+def d15 : Nat := 0x3FF8000000000000
+def dm25 : Nat := 0xC004000000000000
+
+/-- `int *f(void) { return v; }` with `v` converted as a null pointer constant. -/
+def retNull (v : Expr) : Program :=
+  prog #[fn "f" (.mk (ptr intT) [] false true) #[] #[]
+    (some (.block #[] #[.ret (some (e (.conv .nullToPointer v) (ptr intT)))]))]
+
+def floatCastTests : List TestCase :=
+  [pass "int *f(void) { return (int)0.5; }" (retNull (castD d05)),
+   reject "(int)1.5 is not a null pointer constant" (retNull (castD d15)),
+   reject "a floating constant converted implicitly is not an integer constant expression"
+     (retNull (e (.conv .assign (e (.floatConst d05) (ty (.float .double)))) intT)),
+   pass "int *p = &a[(int)1.5];" (gPtr (addrAIdx (castD d15)) #[.addr "a" 4]),
+   reject "int *p = &a[(int)1.5]; at the rounded offset" (gPtr (addrAIdx (castD d15)) #[.addr "a" 8]),
+   pass "int *p = &a[(int)-2.5 + 3];"
+     (gPtr (addrAIdx (e (.arith .add (.signed 32) (castD dm25) (ic 3)) intT)) #[.addr "a" 4]),
+   reject "(unsigned)-2.5 is undefined"
+     (gPtr (addrAIdx (castD dm25 uintT)) #[.addr "a" 0])]
+
 def realCodeTests : List TestCase :=
   [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
    reject "(void *)1 is not a null pointer constant"
@@ -520,7 +544,7 @@ def suites : List (String × List TestCase) :=
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
-   ("checker: forms from real code", realCodeTests), ("checker: scale", scaleTests),
+   ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]
 
 end CFrontendTests.CheckTests
