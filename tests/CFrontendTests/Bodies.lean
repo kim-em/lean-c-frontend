@@ -221,7 +221,13 @@ def constexprTests : List TestCase :=
    checked "a constexpr int in a static local's address constant"
      "int a[4]; int g(void) { constexpr int w = 3; static int *q = &a[w]; return *q; }" "c23",
    checked "a file-scope constexpr int 0 as a null pointer constant"
-     "constexpr int zero = 0; int *n = zero;" "c23"]
+     "constexpr int zero = 0; int *n = zero;" "c23",
+   checked "a nullptr_t object initialised by a conditional"
+     "typeof(nullptr) y = 1 ? nullptr : nullptr;" "c23",
+   checked "a nullptr_t object initialised from a constexpr one"
+     "constexpr typeof(nullptr) cn = nullptr; typeof(nullptr) y = cn;" "c23",
+   checked "a nullptr_t object initialised by a cast of 0"
+     "typeof(nullptr) y = (typeof(nullptr))0;" "c23"]
 
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),

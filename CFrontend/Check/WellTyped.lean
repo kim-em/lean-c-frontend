@@ -1531,7 +1531,8 @@ end
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`
 constants; pointer constants (`ptrVal`): an integer value as its bytes (a
-null pointer as zero bytes), an address as a relocation (8 bytes); and, in
+null pointer as zero bytes), an address as a relocation (8 bytes); for
+`nullptr_t`, a pointer constant whose value is 0 (C23 6.3.2.4); and, in
 an integer object of pointer size, a pointer constant converted to an
 integer. `e` must have type `T`. -/
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
@@ -1552,8 +1553,8 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | _ => none
   | .pointer _ => ptr e
   | .nullptr =>
-    match e.node with
-    | .intConst 0 | .conv .nullToPointer _ => some []
+    match ptrVal t p addrFuel e with
+    | some (.int 0) => some []
     | _ => none
   | ty =>
     match intKindOf p ty, e.node with
