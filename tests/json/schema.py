@@ -205,6 +205,11 @@ MUTATIONS = [
     ("a short position", is_expr, lambda v: v["loc"].pop()),
     ("a small integer as a string", lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
      lambda v: v.__setitem__("value", str(v["value"]))),
+    ("a 16-digit integer below 2^53 as a string",
+     lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
+     lambda v: v.__setitem__("value", "1000000000000000")),
+    ("2^53 - 1 as a string", lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
+     lambda v: v.__setitem__("value", "9007199254740991")),
     ("an unsafe integer as a number", lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
      lambda v: v.__setitem__("value", 2 ** 60)),
     ("a negative size", lambda v: isinstance(v, dict) and "hasFlexibleArray" in v,
@@ -221,6 +226,16 @@ MUTATIONS = [
      lambda v: v.__setitem__("k", "int256")),
     ("a statement without its kind", lambda v: isinstance(v, dict) and v.get("kind") == "block",
      lambda v: v.pop("kind")),
+]
+
+
+ACCEPTED = [
+    ("2^53 as a string", lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
+     lambda v: v.__setitem__("value", "9007199254740992")),
+    ("-2^53 as a string", lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
+     lambda v: v.__setitem__("value", "-9007199254740992")),
+    ("a 17-digit integer as a string", lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
+     lambda v: v.__setitem__("value", "10000000000000000")),
 ]
 
 
@@ -241,6 +256,17 @@ def self_test(schema_path, file):
             fails += 1
         except Invalid:
             pass
+    # Changes the schema must accept: the smallest magnitudes written as
+    # strings.
+    for name, select, change in ACCEPTED:
+        d = mutate(doc, select, change)
+        try:
+            if d is None:
+                raise Invalid("the sample has nothing to change")
+            val.validate(d, val.root)
+        except Invalid as e:
+            print(f"FAIL self-test: the schema rejected {name}: {e}")
+            fails += 1
     # The validator itself must reject a schema it does not understand.
     try:
         Validator({"type": "object", "uniqueItems": True})
