@@ -892,7 +892,9 @@ partial def headerName (ts : Array Tok) (at_ : Tok) : PPM (Option (String × Boo
       if x.isPunct ">" then
         closed := true
         break
-      if x.ws && i > 1 then s := s.push ' '
+      -- White space is kept, also just after `<` (GCC: `< h.h>` names
+      -- ` h.h`).
+      if x.ws then s := s.push ' '
       s := s ++ x.text
       i := i + 1
     if closed then return some (s, false, es.extract (i + 1) es.size)

@@ -353,6 +353,8 @@ def inclusion : List TestCase := [
       dirs := [("one", false), ("two", false)] },
   pp "macro-expanded #include" "#define H <x.h>\n#include H" "x"
     { files := [("inc/x.h", "x\n")], dirs := [("inc", false)] },
+  pp "macro-expanded #include keeps white space after <" "#define H < x.h>\n#include H" "spaced"
+    { files := [("inc/x.h", "x\n"), ("inc/ x.h", "spaced\n")], dirs := [("inc", false)] },
   pp "#pragma once" "#include \"o.h\"\n#include \"o.h\"" "o" { files := [("o.h", "#pragma once\no\n")] },
   pp "include guards" "#include \"g.h\"\n#include \"g.h\"" "g"
     { files := [("g.h", "#ifndef G\n#define G\ng\n#endif\n")] },
