@@ -984,7 +984,10 @@ def functionDeclLine (f : FunctionDecl) : M String := do
   let storage := if f.linkage == .internal then "static " else ""
   let inl := if f.definition == .inlineOnly then "inline " else ""
   let attrs := (if f.noreturn then ["noreturn"] else []) ++ (if f.noinline then ["noinline"] else []) ++
-    (if f.alwaysInline then ["always_inline"] else []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
+    (if f.alwaysInline then ["always_inline"] else []) ++
+    (match f.align with
+     | some a => [s!"aligned({a})"]
+     | none => []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
   return storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
