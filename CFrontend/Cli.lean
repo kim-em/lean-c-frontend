@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Frontend
+import CFrontend.Elab.Dump
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
 
@@ -23,6 +24,8 @@ inductive Emit where
   | parse
   /-- Check the parser-level round trip (a test aid). -/
   | parseRoundTrip
+  /-- The composite and enum tables, for the layout cross-checks. -/
+  | layout
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -70,6 +73,7 @@ options:
                           The parse emits check syntax only: rules applied
                           during elaboration, such as the rejection of
                           inline asm statements, are not checked.
+  --emit=layout           the composite and enum tables (for cross-checks)
   -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -131,6 +135,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
     else if a == "--emit=parse" then parseArgs rest { cfg with emit := .parse }
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
+    else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -251,33 +256,47 @@ def main (args : List String) : IO UInt32 := do
       if diags.any (·.severity == .error) then return 1
       writeOutput cfg t; return 0
     | none => return 1
-  let r ← parseFile env cfg.opts file
-  printDiagnostics cfg r.diagnostics
-  let hasError := r.diagnostics.any (·.severity == .error)
-  match r.tu, hasError with
-  | some tu, false =>
+  if cfg.emit == .parse || cfg.emit == .parseRoundTrip then
+    let r ← parseFile env cfg.opts file
+    printDiagnostics cfg r.diagnostics
+    let hasError := r.diagnostics.any (·.severity == .error)
+    let some tu := r.tu | return 1
+    if hasError then return 1
     match cfg.emit with
     | .parse => writeOutput cfg (Syntax.Print.translationUnit tu (guardGnu := !cfg.opts.dialect.gnu)); return 0
-    | .parseRoundTrip =>
+    | _ =>
       match Syntax.checkRoundTrip cfg.opts.dialect tu with
       | none =>
         writeOutput cfg s!"round trip ok: {tu.decls.size} external declarations\n"; return 0
       | some msg =>
         printDiagnostics cfg #[Diagnostic.error "internal.parse-roundtrip" msg]; return 1
-    | _ =>
-    if !tu.decls.isEmpty then
-      printDiagnostics cfg #[Diagnostic.error "unsupported.elaborator"
-        s!"{displayName file}: the elaborator is not implemented yet; only empty translation units are accepted"]
+  let r ← parseFile env cfg.opts file
+  let some tu := r.tu | printDiagnostics cfg r.diagnostics; return 1
+  if r.diagnostics.any (·.severity == .error) then
+    printDiagnostics cfg r.diagnostics; return 1
+  let (p, ds) := Elab.elaborate cfg.opts r.systemFiles tu
+  let diags := r.diagnostics ++ ds
+  printDiagnostics cfg diags
+  if diags.any (·.severity == .error) then return 1
+  let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
+  match cfg.emit with
+  | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
+  | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
+  | .json =>
+    if !empty then
+      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
+        "--emit=json is implemented in milestone 7; use --emit=summary"]
       return 1
-    match cfg.emit with
-    | .summary => writeOutput cfg s!"translation unit {displayName file}: 0 external declarations\n"
-    | .json =>
-      -- The encoding of an empty program; the general encoding arrives with
-      -- the AST (milestone 7).
-      writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
-    | _ =>
-      writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    -- The encoding of an empty program; the general encoding arrives with
+    -- the AST (milestone 7).
+    writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
     return 0
-  | _, _ => return 1
+  | _ =>
+    if !empty then
+      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
+        "--emit=c is implemented in milestone 5; use --emit=summary"]
+      return 1
+    writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    return 0
 
 end CFrontend.Cli

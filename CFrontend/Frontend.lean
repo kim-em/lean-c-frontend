@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Preprocess.External
 import CFrontend.Syntax.Parser
+import CFrontend.Elab.Decl
 import CFrontend.Util.Str
 
 /-!
@@ -68,6 +69,8 @@ structure FrontendResult where
   diagnostics : Array Diagnostic
   /-- The syntax tree, when preprocessing succeeded. -/
   tu : Option Syntax.TranslationUnit
+  /-- Files flagged as system headers by the preprocessor. -/
+  systemFiles : Std.HashSet String := {}
 
 /-- How a file is named in messages: `-` is the standard input. -/
 def displayName (file : String) : String := if file == "-" then "<stdin>" else file
@@ -91,7 +94,17 @@ def parseFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO FrontendResult := do
   let (diags, text?) ← preprocessFile env opts file
   let some text := text? | return { diagnostics := diags, tu := none }
-  let (tu, ds) := Syntax.parseText opts.dialect (displayName file) text
-  return { diagnostics := diags ++ ds, tu := some tu }
+  let (tu, ds, sys) := Syntax.parseTextFull opts.dialect (displayName file) text
+  return { diagnostics := diags ++ ds, tu := some tu, systemFiles := sys }
+
+/-- Preprocess, parse and elaborate a file. Elaboration runs only when
+parsing produced no errors. -/
+def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option Ast.Program) := do
+  let r ← parseFile env opts file
+  let some tu := r.tu | return (r.diagnostics, none)
+  if r.diagnostics.any (·.severity == .error) then return (r.diagnostics, none)
+  let (p, ds) := Elab.elaborate opts r.systemFiles tu
+  return (r.diagnostics ++ ds, some p)
 
 end CFrontend

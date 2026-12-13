@@ -1,0 +1,199 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontendTests.Harness
+import CFrontend
+
+/-! Unit tests for literal typing, float rounding and constant evaluation. -/
+
+namespace CFrontendTests.ElabTests
+
+open CFrontend CFrontend.Elab CFrontend.Syntax CFrontend.Ast
+
+def t := Target.x86_64_linux
+
+def lit (v : Nat) (base : IntBase := .decimal) (u : Bool := false) (l : LongSuffix := .none) : IntLit :=
+  { value := v, base, unsigned := u, long := l }
+
+def intTyping : List TestCase :=
+  [checkEq "0 is int" (intConstType t (lit 0)) (.ok .int),
+   checkEq "INT_MAX is int" (intConstType t (lit 2147483647)) (.ok .int),
+   checkEq "2147483648 is long" (intConstType t (lit 2147483648)) (.ok .long),
+   checkEq "0x80000000 is unsigned int" (intConstType t (lit 0x80000000 .hex)) (.ok .uint),
+   checkEq "0xffffffff is unsigned int" (intConstType t (lit 0xffffffff .hex)) (.ok .uint),
+   checkEq "0x100000000 is long" (intConstType t (lit 0x100000000 .hex)) (.ok .long),
+   checkEq "0x8000000000000000 is unsigned long" (intConstType t (lit 0x8000000000000000 .hex)) (.ok .ulong),
+   checkEq "9223372036854775808 decimal" (intConstType t (lit 9223372036854775808)) .decimalUnsigned,
+   checkEq "2^64 too large" (intConstType t (lit (2 ^ 64) .hex)) .tooLarge,
+   checkEq "1u" (intConstType t (lit 1 .decimal true)) (.ok .uint),
+   checkEq "1l" (intConstType t (lit 1 .decimal false .long)) (.ok .long),
+   checkEq "1ll" (intConstType t (lit 1 .decimal false .longLong)) (.ok .llong),
+   checkEq "1ull" (intConstType t (lit 1 .decimal true .longLong)) (.ok .ullong),
+   checkEq "0x8000000000000000ll" (intConstType t (lit 0x8000000000000000 .hex false .longLong)) (.ok .ullong),
+   checkEq "4294967296u" (intConstType t (lit 4294967296 .decimal true)) (.ok .ulong),
+   checkEq "binary like hex" (intConstType t (lit 0x80000000 .binary)) (.ok .uint)]
+
+def r64 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.roundLiteral Float.binary64 hex m e).bits
+def r32 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.roundLiteral Float.binary32 hex m e).bits
+
+def floats : List TestCase :=
+  [checkEq "1.0" (r64 false 1 0) 0x3FF0000000000000,
+   checkEq "0.1" (r64 false 1 (-1)) 0x3FB999999999999A,
+   checkEq "0.1f" (r32 false 1 (-1)) 0x3DCCCCCD,
+   checkEq "1e308" (r64 false 1 308) 0x7FE1CCF385EBC8A0,
+   checkEq "DBL_MAX" (r64 false 17976931348623157 292) 0x7FEFFFFFFFFFFFFF,
+   checkEq "1e309 overflows" (r64 false 1 309) 0x7FF0000000000000,
+   checkEq "DBL_TRUE_MIN" (r64 false 49406564584124654 (-340)) 1,
+   checkEq "half DBL_TRUE_MIN rounds to even 0" (r64 true 1 (-1075)) 0,
+   checkEq "just above half DBL_TRUE_MIN" (r64 true 3 (-1076)) 1,
+   checkEq "DBL_MIN" (r64 true 1 (-1022)) 0x0010000000000000,
+   checkEq "1e-400 underflows" (r64 false 1 (-400)) 0,
+   checkEq "0x1p0f" (r32 true 1 0) 0x3F800000,
+   checkEq "FLT_MAX" (r32 true 0xFFFFFF 104) 0x7F7FFFFF,
+   checkEq "tie to even 2^53+1" (r64 false 9007199254740993 0) 0x4340000000000000,
+   checkEq "tie to even 2^53+3" (r64 false 9007199254740995 0) 0x4340000000000002,
+   checkEq "huge exponent" (r64 false 1 1000000000) 0x7FF0000000000000,
+   checkEq "tiny exponent" (r64 false 1 (-1000000000)) 0,
+   -- 1 + 2^-24 + tiny rounds up in binary32; through binary64 it would
+   -- become the tie 1 + 2^-24 and round to even, 1.0.
+   checkEq "no double rounding for f" (r32 false 10000000596046447753906251 (-25)) 0x3F800001,
+   checkEq "binary32 tie to even" (r32 false 1000000059604644775390625 (-24)) 0x3F800000,
+   checkEq "decode 2.75 truncates to 2"
+     ((Float.decode Float.binary64 0x4006000000000000).map (·.trunc)) (some 2),
+   checkEq "decode -0.5 truncates to 0"
+     ((Float.decode Float.binary64 0xBFE0000000000000).map (·.trunc)) (some 0)]
+
+def wrapping : List TestCase :=
+  [checkEq "wrap 256 to uchar" (wrapTo t .uchar 256) 0,
+   checkEq "wrap -1 to uint" (wrapTo t .uint (-1)) 4294967295,
+   checkEq "wrap 128 to schar" (wrapTo t .schar 128) (-128),
+   checkEq "wrap 2 to bool" (wrapTo t .bool 2) 1,
+   checkEq "promote char" (promoteKind t .char) .int,
+   checkEq "promote ushort" (promoteKind t .ushort) .int,
+   checkEq "common int uint" (commonIntKind t .int .uint) .uint,
+   checkEq "common long uint" (commonIntKind t .long .uint) .long,
+   checkEq "common llong ulong" (commonIntKind t .llong .ulong) .ullong]
+
+/-- The IDs of the errors from parsing and elaborating `text` in `d`. -/
+def errorIds (d : Dialect) (text : String) : List String :=
+  let (tu, pd) := parseText d "t.c" text
+  let (_, ed) := elaborate { dialect := d } {} tu
+  ((pd ++ ed).filter (·.severity == .error)).toList.map (·.id)
+
+def c23 : Dialect := { std := .c23, gnu := false }
+
+/-- The IDs of the warnings from parsing and elaborating `text` in `d`. -/
+def warningIds (d : Dialect) (text : String) : List String :=
+  let (tu, pd) := parseText d "t.c" text
+  let (_, ed) := elaborate { dialect := d } {} tu
+  ((pd ++ ed).filter (·.severity == .warning)).toList.map (·.id)
+
+/-- The symbol and section of each object `text` declares, in `d`. -/
+def objectSymbols (d : Dialect) (text : String) : List (String × String × Option String) :=
+  let (tu, _) := parseText d "t.c" text
+  let (p, _) := elaborate { dialect := d } {} tu
+  p.globals.toList.map fun g => (g.name, g.symbol, g.attrs.sectionName)
+
+/-- C23 `nullptr` comparisons, as GCC 14 types them (the elaborator tests
+check against the host GCC, which may predate `nullptr`). -/
+def nullptrs : List TestCase :=
+  [checkEq "nullptr == nullptr is int"
+     (errorIds c23 "_Static_assert(_Generic(nullptr == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "nullptr against 0"
+     (errorIds c23 "_Static_assert(_Generic(nullptr != 0, int: 1, default: 0) && _Generic(0 == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "nullptr against a null pointer"
+     (errorIds c23 "_Static_assert(_Generic((void *)0 == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "pointer against nullptr"
+     (errorIds c23 "int *p; _Static_assert(sizeof(p == nullptr) == sizeof(int), \"\");") [],
+   checkEq "nullptr ordered"
+     (errorIds c23 "_Static_assert(sizeof(nullptr < nullptr), \"\");") ["expr.type"],
+   checkEq "nullptr against 1"
+     (errorIds c23 "_Static_assert(sizeof(nullptr == 1), \"\");") ["expr.type"]]
+
+def gnu17 : Dialect := { std := .c17, gnu := true }
+
+/-- GCC's `__int128`: its rank, conversions, and the type of a decimal
+constant that fits only `unsigned long long`. -/
+def int128 : List TestCase :=
+  [checkEq "int128 rank above long long" (decide (IntKind.int128.rank > IntKind.llong.rank)) true,
+   checkEq "int128 size" (t.intLayout .int128) ⟨16, 16⟩,
+   checkEq "uint128 is unsigned" (t.isSigned .uint128) false,
+   checkEq "common int128 ullong" (commonIntKind t .int128 .ullong) .int128,
+   checkEq "common uint128 int128" (commonIntKind t .uint128 .int128) .uint128,
+   checkEq "common llong uint128" (commonIntKind t .llong .uint128) .uint128,
+   checkEq "promote int128" (promoteKind t .int128) .int128,
+   checkEq "wrap -1 to uint128" (wrapTo t .uint128 (-1)) (2 ^ 128 - 1),
+   checkEq "wrap 2^127 to int128" (wrapTo t .int128 (2 ^ 127)) (-(2 ^ 127)),
+   checkEq "int128 is in IntKind.all" (IntKind.all.contains .int128 && IntKind.all.contains .uint128) true,
+   checkEq "a decimal constant that fits only unsigned long long is __int128"
+     (errorIds gnu17 "_Static_assert(_Generic(9223372036854775808, __int128: 1, default: 0), \"\");") [],
+   checkEq "and its value is kept"
+     (errorIds gnu17 "_Static_assert(9223372036854775808 - 1 == 0x7fffffffffffffff, \"\");") [],
+   checkEq "__SIZEOF_INT128__ is 16"
+     (errorIds gnu17 "_Static_assert(sizeof(__int128) == 16 && _Alignof(unsigned __int128) == 16, \"\");") []]
+
+def c17 : Dialect := { std := .c17, gnu := false }
+
+/-- Fixes from the second review of milestone 3, each checked against GCC as
+a black box. -/
+def review2 : List TestCase :=
+  [checkEq "L'\\xffffffff' is -1"
+     (errorIds c17 "_Static_assert(L'\\xffffffff' == -1 && u'\\xffff' == 0xffff && '\\xff' == -1, \"\");") [],
+   checkEq "'\\x100' is out of range"
+     (errorIds gnu17 "_Static_assert('\\x100', \"\");") ["const.escape-out-of-range"],
+   checkEq "'a\\x100' is out of range"
+     (errorIds gnu17 "_Static_assert('a\\x100', \"\");") ["const.escape-out-of-range"],
+   checkEq "__builtin_constant_p of a string literal is 1"
+     (errorIds gnu17 "int a[__builtin_constant_p(\"str\") ? 3 : 2]; _Static_assert(sizeof a == 12, \"\");") [],
+   checkEq "void * against a function pointer in ISO C"
+     (errorIds c17 "int (*f)(void); void *p; _Static_assert(sizeof(f == p), \"\");") ["conv.incompatible-pointer"],
+   checkEq "void * against a function pointer in GNU C"
+     (errorIds gnu17 "int (*f)(void); void *p; _Static_assert(sizeof(f == p) + sizeof(1 ? f : p), \"\");") [],
+   checkEq "a null pointer constant against a function pointer"
+     (errorIds c17 "int (*f)(void); _Static_assert(sizeof(f == (void *)0) + sizeof(1 ? f : (void *)0), \"\");") [],
+   checkEq "void * against an object pointer"
+     (errorIds c17 "int *q; void *p; _Static_assert(sizeof(q == p) + sizeof(1 ? q : p), \"\");") [],
+   checkEq "a conflicting section is ignored with a warning"
+     (warningIds gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
+     ["attr.section-conflict"],
+   checkEq "the first section is kept"
+     (objectSymbols gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
+     [("x", "x", some ".a")],
+   checkEq "a conflicting assembler name is ignored with a warning, even after one equal to the C name"
+     (warningIds gnu17 "int y asm(\"y\"); extern int y asm(\"z\"); void f(void) asm(\"f\"); void f(void) asm(\"g\");")
+     ["decl.asm-label-conflict", "decl.asm-label-conflict"],
+   checkEq "the first assembler name is kept"
+     (objectSymbols gnu17 "int y asm(\"y\"); extern int y asm(\"z\");") [("y", "y", none)],
+   checkEq "a label after a declaration without one is no conflict"
+     (warningIds gnu17 "extern int y; extern int y asm(\"z\");") [],
+   checkEq "typeof_unqual of an array of const removes the element qualifiers"
+     (errorIds c23 "const int a[2]; typeof_unqual(a) b; _Static_assert(_Generic(&b, int (*)[2]: 1, default: 0), \"\");") [],
+   checkEq "typeof_unqual of an array type name"
+     (errorIds c23 "typedef const int A[2]; typeof_unqual(A) b; _Static_assert(_Generic(&b, int (*)[2]: 1, default: 0), \"\");") []]
+
+/-- Type identity is total (#9): these reduce by `decide`, which a
+`partial` definition would not. -/
+example : CType.same (.pointer (.mk (.int .int) {} (some "T"))) (.pointer (.ofType (.int .int))) = true := by decide
+example : CType.same (.pointer (.mk (.int .int) { const := true } none)) (.pointer (.ofType (.int .int))) = false := by decide
+example : CType.same (.function (.mk (.ofType .void) [.ofType (.int .int)] false true))
+    (.function (.mk (.ofType .void) [.ofType (.int .int), .ofType (.int .int)] false true)) = false := by decide
+example : CType.same (.function (.mk (.ofType .void) [.ofType (.int .long)] true true))
+    (.function (.mk (.ofType .void) [.mk (.int .long) {} (some "L")] true true)) = true := by decide
+
+def sameCases : List TestCase :=
+  let i := QualType.ofType (.int .int)
+  let f (ps : List QualType) := CType.function (.mk (.ofType .void) ps false true)
+  [checkEq "same ignores typedef names" (CType.same (.pointer (i.withWritten (some "T"))) (.pointer i)) true,
+   checkEq "same compares qualifiers" (CType.same (.pointer (i.withQuals { volatile := true })) (.pointer i)) false,
+   checkEq "same compares parameter counts" (CType.same (f [i]) (f [i, i])) false,
+   checkEq "same compares parameters" (CType.same (f [i]) (f [.ofType (.int .long)])) false,
+   checkEq "same equal parameter lists" (CType.same (f [i, i]) (f [i, i])) true,
+   checkEq "same prototyped" (CType.same (f []) (.function (.mk (.ofType .void) [] false false))) false]
+
+def suites : List (String × List TestCase) :=
+  [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
+   ("nullptr comparisons", nullptrs), ("__int128", int128),
+   ("second review of milestone 3", review2), ("type identity", sameCases)]
+
+end CFrontendTests.ElabTests

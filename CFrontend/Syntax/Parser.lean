@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import Std.Data.HashSet
 import CFrontend.Syntax.Cst
 import CFrontend.Syntax.Lexer
 import CFrontend.Dialect
@@ -132,6 +133,9 @@ structure PState where
   undo : Array (Nat × String × Option Bool) := #[]
   /-- Inside `__extension__`: GNU-only syntax is allowed. -/
   ext : Bool := false
+  /-- The source regions parsed under `__extension__`, first and last
+  token, for the elaborator's GNU checks (`TranslationUnit.extRegions`). -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
   /-- Pragmas lifted out of the token stream (see `liftPragmas`), each with
   the index of the token that followed it, in order. -/
   lifted : Array (Nat × SrcPos × String) := #[]
@@ -377,9 +381,12 @@ where
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
   let old := (← get).ext
+  let first := (← peekTok).pos
   modify fun s => { s with ext := true }
   let r ← x
-  modify fun s => { s with ext := old }
+  modify fun s =>
+    let last := (s.toks[s.pos - 1]?.map (·.pos)).getD first
+    { s with ext := old, extRegions := s.extRegions.push (first, last) }
   return r
 
 def isTypedefName (name : String) : P Bool := do
@@ -431,7 +438,8 @@ def startsDeclSpec (t : TokKind) : P Bool := do
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
     | .restrict | .atomic | .inline | .noreturn | .alignas | .attribute | .typeof
-    | .typeofUnqual | .builtinVaList | .int128 | .bitInt | .decimalFloat | .autoType => true
+    | .typeofUnqual | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat
+    | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
   | _ => return false
@@ -444,7 +452,7 @@ def startsTypeName (t : TokKind) : P Bool := do
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
     | .restrict | .atomic | .alignas | .attribute | .typeof | .typeofUnqual
-    | .builtinVaList | .int128 | .bitInt | .decimalFloat | .autoType => true
+    | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
   | _ => return false
@@ -507,8 +515,8 @@ def startsOnlyDeclaration : TokKind → Bool
     | .typedef | .extern | .static | .threadLocal | .auto | .register | .constexpr
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .inline | .noreturn
-    | .staticAssert | .extension | .builtinVaList | .int128 | .bitInt | .decimalFloat
-    | .autoType => true
+    | .staticAssert | .extension | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt
+    | .decimalFloat | .autoType => true
     | _ => false
   | .pragma _ => true
   | _ => false
@@ -1104,7 +1112,8 @@ partial def enumSpec : P EnumSpec := nest do
     else pure none
   if tag.isNone && enumerators.isNone then
     fail "parse.expected" "expected a tag or '{' after 'enum'"
-  return .mk attrs tag underlying enumerators
+  let trailing ← if enumerators.isSome then attributes else pure #[]
+  return .mk attrs tag underlying enumerators trailing
 
 partial def staticAssertBody : P (Expr × Option StrLit) := do
   advance  -- `_Static_assert`
@@ -1162,6 +1171,8 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | .imaginary => specs ← base .imaginary; sawType := true
       | .builtinVaList => specs ← base .builtinVaList; sawType := true
       | .int128 => specs ← base .int128; sawType := true
+      | .int128T => specs ← base .int128T; sawType := true
+      | .uint128T => specs ← base .uint128T; sawType := true
       | .bitInt => specs ← base .bitInt; sawType := true
       | .decimalFloat => specs ← base .decimalFloat; sawType := true
       | .autoType => specs ← base .autoType; sawType := true
@@ -2000,15 +2011,24 @@ def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnost
   let (toks, lifted) := liftPragmas toks
   let s0 : PState := { toks, dialect := d, lifted }
   match translationUnit.run s0 with
-  | .ok tu s => (tu, s.diags)
+  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag)
 
-/-- Lex and parse preprocessed text. -/
-def parseText (d : Dialect) (file text : String) : TranslationUnit × Array Diagnostic :=
+/-- Lex and parse preprocessed text. Also returns the files that line
+markers flagged as system headers. -/
+def parseTextFull (d : Dialect) (file text : String) :
+    TranslationUnit × Array Diagnostic × Std.HashSet String :=
   let (toks, lexDiags) := lex d file text
   let ds := lexDiags.map fun ld =>
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
+    if t.sysHeader then acc.insert t.pos.file else acc) {}
   let (tu, pds) := parse d toks
-  (tu, ds ++ pds)
+  (tu, ds ++ pds, sys)
+
+/-- Lex and parse preprocessed text. -/
+def parseText (d : Dialect) (file text : String) : TranslationUnit × Array Diagnostic :=
+  let (tu, ds, _) := parseTextFull d file text
+  (tu, ds)
 
 end CFrontend.Syntax

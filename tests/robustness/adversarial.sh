@@ -131,5 +131,29 @@ check "typedef-shadowing" "$WORK/typedefs.c" ok
 { printf 'void f(void) {\n'; python3 -c "
 for i in range(100000): print('int a%d; int b%d = ;' % (i, i))"; printf '}\n'; } > "$WORK/recoveries.c"
 check "recoveries-100000" "$WORK/recoveries.c" parse.expected-expression 15
+# Elaboration in time linear in the input: the same checks through the
+# elaborator (--emit=layout), with a time limit far above the linear cost
+# and far below the superlinear one.
+check_elab() {  # check_elab <name> <file> <time limit in seconds>
+  local t0=$(date +%s)
+  timeout "$3" "$BIN" --emit=layout "$2" > "$WORK/out" 2> "$WORK/err"
+  local code=$? t1=$(date +%s)
+  if [ $code -ne 0 ]; then
+    echo "FAIL $1: exit $code (an error, or a timeout after $((t1-t0))s)"; head -3 "$WORK/err"; fail=1
+  else pass=$((pass+1)); echo "ok $1 ($((t1-t0))s)"; fi
+}
+# Unions sharing their member types, 40 levels deep (each level holds two
+# members of the one below): checking whether a type contains a flexible
+# array member once per use rather than once per type is exponential.
+{ printf 'union U0 { int x; };\n'
+  for i in $(seq 1 40); do printf 'union U%d { union U%d a, b; };\n' $i $((i-1)); done
+  printf 'struct S { int n; union U40 u; struct S2 { union U40 v; int flex[]; } *p; };\n'; } > "$WORK/shared-unions.c"
+check_elab "shared-unions-40" "$WORK/shared-unions.c" 10
+# 128,000 one-bit fields in one run: computing each storage unit by
+# rescanning the members is quadratic (about a minute here).
+{ printf 'struct B {'; python3 -c "
+import sys
+sys.stdout.write(' '.join('unsigned f%d : 1;' % i for i in range(128000)))"; printf '};\n'; } > "$WORK/bitfields.c"
+check_elab "bitfields-128000" "$WORK/bitfields.c" 15
 echo "$pass adversarial inputs passed"
 exit $fail

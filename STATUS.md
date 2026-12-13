@@ -8,6 +8,8 @@
 
 - 1 (skeleton, CI, CLI stub, pinned external preprocessor, header smoke
   test, `docs/INTERFACE.md`)
+- 3 (target, types, declarations, linkage, inline semantics and layout;
+  the layout proofs; the layout and enum cross-checks)
 
 ## Available
 
@@ -20,6 +22,13 @@
   round trip (milestone 2, apart from its integration gate). These emits
   check syntax only: rules applied during elaboration, such as the
   rejection of inline `asm` statements before milestone 13, are not.
+- Milestone 3: the elaborator for types, declarations, scopes, linkage,
+  inline semantics, enums, integer constant expressions and layout.
+  `lean-cfront --emit=summary FILE` lists the declarations and
+  `--emit=layout FILE` the composite layouts and enum types. The type and
+  program AST (`CFrontend.Ast`) is documented in `docs/AST.md`; it is
+  not yet stable, and expressions and statements arrive in milestones 4
+  and 5.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 
@@ -36,8 +45,18 @@
 
 ## Notes for consumers
 
-- The elaborated AST is not yet defined. `docs/INTERFACE.md` states who
-  supplies what across the frontend/core interface.
+- The elaborated AST covers types, composites, enums, globals and function
+  declarations (`docs/AST.md`); expressions, statements and initialisers
+  are still to come. `docs/INTERFACE.md` states who supplies what across
+  the frontend/core interface.
+- Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
+  to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
+  promotes to its declared type. GCC gives it a type of exactly its width,
+  so arithmetic on it wraps at that width. This is a follow-up for
+  milestone 4, where expressions are evaluated.
+- The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
+  its oracle, for C23 enums. With an older GCC, the fixtures that need it
+  fail and the run says why.
 - `docs/INTERFACE.md` changes: a thread-local object records a TLS model
   only when the source requests one (`tls_model`); otherwise the core
   chooses the model from its code-generation options. A static-storage
@@ -51,3 +70,25 @@
   selects the CLI binary in the test scripts, keeps its name), and the JSON format tag is
   `cfrontend/ast`. The repository (`kim-em/lean-c-frontend`) and the CLI
   (`lean-cfront`) keep their names.
+- `__int128` and `unsigned __int128` (and `__int128_t`, `__uint128_t`) are
+  full integer types on both targets, as in GCC (`IntKind.int128`,
+  `.uint128`), so `__SIZEOF_INT128__` is predefined.
+- `SrcPos` has a fourth field, `offset` (the token's offset in the lexed
+  text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
+  `⟨file, line, col, 0⟩`.
+- Open follow-ups from the second milestone-3 review:
+  - `aligned` on a typedef or at a pointer declarator (including C23
+    `int * [[gnu::aligned(16)]] p`) is still rejected with
+    `unsupported.attribute`. Honouring it needs an alignment that travels
+    with `QualType` (kept through qualification and typedef names, ignored
+    by compatibility) and is used by every layout query; that is a type
+    representation change, deferred rather than made under time pressure.
+  - The layout cross-check still takes untagged composites reached only as
+    members, and untagged enums, from their containing types: they get no
+    size and alignment probes of their own. Probing them needs the dump to
+    give them a probeable type name.
+  - The bit-field storage-unit probe still trusts the dump's `inunion`
+    flag and checks units only against ordinary members, so a unit
+    expanded across a zero-width separator into another run is not caught.
+    Checking it needs union membership and neighbouring runs derived from
+    the DWARF rather than from the dump.

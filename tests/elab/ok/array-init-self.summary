@@ -1,0 +1,1 @@
+object a: int [5], external linkage, definition, align 16

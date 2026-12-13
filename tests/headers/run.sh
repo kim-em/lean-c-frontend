@@ -19,8 +19,8 @@
 #     those of NOT_ELABORATED below, each of which must still do so.
 #  6. the available headers lex and parse together without any diagnostic,
 #     and pass the parser-level round trip.
-# Step 6 becomes full elaboration once the elaborator exists, for every
-# available header except those of NOT_ELABORATED.
+#  7. the available headers, except those of NOT_ELABORATED and
+#     NOT_YET_ELABORATED, elaborate together without any diagnostic.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -46,6 +46,10 @@ threads.h time.h uchar.h wchar.h wctype.h stdbit.h stdckdint.h"
 #              <complex.h> at all), and _Complex is a permanent non-goal
 #              (PLAN.md, Non-goals), so including it cannot elaborate.
 NOT_ELABORATED="complex.h"
+# Not elaborated until a later milestone, with the reason for each:
+#   stdatomic.h  needs _Atomic (milestone 9); until then the frontend
+#                defines __STDC_NO_ATOMICS__ (C11 6.10.8.3).
+NOT_YET_ELABORATED="stdatomic.h"
 
 # CC is the reference compiler, and the frontend uses the same one (--cc),
 # so that differences between compilers are not taken for regressions.
@@ -130,9 +134,21 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     echo "FAIL [$std] parsing every available standard header:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
+  rt=$(cat "$WORK/out.txt")
+  # 7. Elaborate, without any diagnostic.
+  for h in $avail; do
+    case " $NOT_ELABORATED $NOT_YET_ELABORATED " in *" $h "*) continue ;; esac
+    printf '#include <%s>\n' "$h"
+  done > "$WORK/elab.c"
+  m=$(grep -c . "$WORK/elab.c" || true)
+  if ! "$BIN" --cc="$CC" -std=$std --emit=summary "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
+      || [ -s "$WORK/err.txt" ]; then
+    echo "FAIL [$std] elaborating the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
+    continue
+  fi
   echo "ok [$std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly," \
-    "parsed and round-tripped ($(cat "$WORK/out.txt"));" \
-    "$clean without complex types," \
-    "excluded from elaboration:${excluded:- none}"
+    "parsed and round-tripped ($rt);" \
+    "$clean without complex types; $m elaborated;" \
+    "excluded from elaboration:${excluded:- none}; not yet elaborated: $NOT_YET_ELABORATED"
 done
 exit $fail

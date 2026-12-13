@@ -1,0 +1,10 @@
+function i1: int (void), external linkage, inline definition only, inline
+function i2: int (void), external linkage, external definition, inline
+function i3: int (void), external linkage, external definition, inline
+function i4: int (void), external linkage, external definition, inline
+function i5: int (void), internal linkage, internal definition, inline
+function i6: int (void), external linkage, inline definition only, inline
+function i7: int (void), external linkage, inline definition only, inline
+function i8: int (void), external linkage, external definition, inline
+function stop: void (void), external linkage, no definition, noreturn
+function stop2: void (void), external linkage, no definition, noreturn

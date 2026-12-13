@@ -154,6 +154,15 @@ def checkInputBody (d : Dialect) (label text : String) : IO (Except String Bool)
   if ds.isEmpty then
     if let some msg := checkRoundTrip d tu then
       return .error s!"{label}: round trip failed: {msg}"
+    -- Elaborate too: no panics and valid locations. The watchdog's
+    -- deadline covers elaboration as well.
+    let (_, eds) := Elab.elaborate { dialect := d } {} tu
+    for diag in eds do
+      match diag.range with
+      | none => return .error s!"{label}: elaborator diagnostic without a location: {diag.render}"
+      | some r =>
+        if r.start.line == 0 || r.start.col == 0 || r.start.file.isEmpty then
+          return .error s!"{label}: invalid location in {diag.render}"
   return .ok ds.isEmpty
 
 /-- The case being run, for the watchdog: its label and start time (ms),

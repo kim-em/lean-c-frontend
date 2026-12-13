@@ -1,0 +1,17 @@
+composite #1 struct S: size 4, align 4
+  x: int at byte 0
+object a: int, external linkage, tentative definition, align 4
+object b: int, external linkage, definition, align 4
+object c: int, internal linkage, tentative definition, align 4
+object d: int, internal linkage, definition, align 4
+object e: int, external linkage, declaration, align 4
+object f: int, external linkage, tentative definition, align 4
+object g: int [4], external linkage, tentative definition, align 16
+object i: int [], external linkage, declaration, align 4
+object s: struct S, external linkage, tentative definition, align 4
+object j: int, external linkage, tentative definition, align 4, symbol j_symbol
+object k: int [3], external linkage, definition, align 4
+object str: char [4], external linkage, definition, align 1
+function fn: int (int), external linkage, no definition
+function sfn: int (void), internal linkage, internal definition
+function efn: int (void), external linkage, no definition

@@ -108,7 +108,8 @@ def baseSpec : BaseTypeSpec → String
   | .long => "long" | .float => "float" | .double => "double" | .signed => "signed"
   | .unsigned => "unsigned" | .bool => "_Bool" | .complex => "_Complex"
   | .imaginary => "_Imaginary" | .builtinVaList => "__builtin_va_list"
-  | .int128 => "__int128" | .bitInt => "_BitInt" | .decimalFloat => "_Decimal64"
+  | .int128 => "__int128" | .int128T => "__int128_t" | .uint128T => "__uint128_t"
+  | .bitInt => "_BitInt" | .decimalFloat => "_Decimal64"
   | .autoType => "__auto_type"
 
 def tokKind : TokKind → String
@@ -289,7 +290,7 @@ partial def structMember : StructMember → String
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
 
 partial def enumSpec : EnumSpec → String
-  | .mk as tag under es =>
+  | .mk as tag under es trailing =>
     let t := match tag with | some n => n ++ " " | none => ""
     let u := match under with | some ty => ": " ++ typeName ty ++ " " | none => ""
     let body := match es with
@@ -297,7 +298,7 @@ partial def enumSpec : EnumSpec → String
       | some es => "{ " ++ joinSep ", " (es.map fun
           | .mk _ n as v => n ++ (if as.isEmpty then "" else " " ++ attrs as) ++
               (match v with | some v => " = " ++ constExpr v | none => "")) ++ " }"
-    "enum " ++ attrs as ++ t ++ u ++ body
+    "enum " ++ attrs as ++ t ++ u ++ body ++ (if trailing.isEmpty then "" else " " ++ attrs trailing)
 
 partial def typeSpec : TypeSpec → String
   | .base _ b => baseSpec b

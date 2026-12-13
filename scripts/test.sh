@@ -22,6 +22,8 @@ run "own stdarg.h and stddef.h" tests/headers/stdarg-stddef.sh
 run "own math.h" tests/headers/math.sh
 run "header macro values" tests/headers/limits.sh
 run "parser" tests/parse/run.sh
+run "elaborator" tests/elab/run.sh
+run "layout cross-checks" tests/layout/run.sh
 run "fuzzing" tests/robustness/fuzz.sh
 run "adversarial inputs" tests/robustness/adversarial.sh
 run "generators" tests/generators/smoke.sh

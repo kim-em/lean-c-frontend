@@ -17,3 +17,9 @@ import CFrontend.Syntax.Cst
 import CFrontend.Syntax.Parser
 import CFrontend.Syntax.Print
 import CFrontend.Syntax.RoundTrip
+import CFrontend.Ast.Types
+import CFrontend.Layout
+import CFrontend.Layout.Proofs
+import CFrontend.Layout.Theorems
+import CFrontend.Ast.Expr
+import CFrontend.Elab.LiteralProofs
