@@ -32,7 +32,7 @@ int my_printf(const char *fmt, ...) {
 int main(void) {
   float f = 2.5f; char c = 3; short sh = 4;
   printf("%d\n", sum(4, 1, 2, 3, c));
-  printf("%g\n", mixed("idls", 1, f, 100L, "A"));
+  printf("%g\n", mixed("idls", 1, f, 100L, (const char *)"A"));
   my_printf("%s-%d-%g\n", "x", sh, f);
   return sum(2, 5, 6) % 100;
 }

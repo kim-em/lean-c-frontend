@@ -6,6 +6,7 @@ import CFrontend.Frontend
 import CFrontend.Elab.Dump
 import CFrontend.Check.Checker
 import CFrontend.Emit.C
+import CFrontend.Emit.Normal
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
 import CFrontend.Interp.ConstFold
@@ -36,6 +37,9 @@ inductive Emit where
   | run
   /-- The constant-folding property test on the program (a test aid). -/
   | constfoldCheck
+  /-- The declarations, tables and static data, normalised for comparing a
+  program with the elaboration of its `--emit=c` output (a test aid). -/
+  | decls
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -91,6 +95,8 @@ options:
                           inline asm statements, are not checked.
   --emit=layout           the composite and enum tables (for cross-checks)
   --emit=data             the static data of every defined object (for cross-checks)
+  --emit=decls            the declarations, tables and static data, normalised
+                          for the --emit=c round trip (testing aid)
   --time-phases           report the time of each phase on standard error
   --run, --emit=run       run the program in the interpreter and print the
                           set of permitted observations (docs/INTERP.md)
@@ -174,6 +180,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
             else if a == "--seed" then { i with seed := some n }
             else if a == "--max-runs" then { i with maxRuns := n }
             else { i with maxDepth := n } }
+    else if a == "--emit=decls" then parseArgs rest { cfg with emit := .decls }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -384,6 +391,7 @@ def main (args : List String) : IO UInt32 := do
         Elab.summary cfg.opts (displayName file) tu.decls.size p
     | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
     | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
+    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls p
     | _ => pure none
   if let some out := out? then
     writeOutput cfg out
@@ -426,10 +434,10 @@ def main (args : List String) : IO UInt32 := do
     writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
     return 0
   | _ =>
-    if empty then
-      writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
-    else
-      writeOutput cfg (Emit.emitC cfg.opts.target cfg.opts.dialect p)
+    let out ← timedPure cfg "serialise" fun _ =>
+      if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+      else Emit.emitC cfg.opts.target cfg.opts.dialect p
+    writeOutput cfg out
     return 0
 
 end CFrontend.Cli

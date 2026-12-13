@@ -153,6 +153,17 @@ def gen_shared_types(n):
     return "\n".join(out) + "\n"
 
 
+def gen_const_chain(n):
+    """A chain of n unions, each containing the one before by value, with
+    a const member at the leaf and an object of the outermost: the
+    composites with a const part are found in one pass."""
+    out = ["union u0 { const int v; float w; };"]
+    for i in range(1, n):
+        out.append(f"union u{i} {{ union u{i - 1} a; int b; }};")
+    out.append(f"union u{n - 1} g;")
+    return "\n".join(out) + "\n"
+
+
 def gen_arith_chains(n):
     """Static initialisers that are long left-associated chains of integer
     operators (the parser's nesting limit, 1024, bounds the length); one
@@ -181,6 +192,16 @@ def gen_expressions(n):
     return "\n".join(out) + "\n"
 
 
+def gen_flat_struct(n):
+    """A structure of n members (ordinary and bit-fields), printed with
+    --emit=c: the layout attributes and the static assertions."""
+    members = " ".join(f"int m{i};" if i % 3 else f"unsigned b{i} : 3;" for i in range(n))
+    return f"struct big {{ {members} }};\nstruct big g;\n"
+
+
+# Shapes measured with an option other than the default emit, by name.
+EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"]}
+
 SHAPES = [
     # name, generator, sizes (doubling)
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
@@ -194,7 +215,10 @@ SHAPES = [
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
+    ("const-chain", gen_const_chain, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
+    ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),
+    ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
 ]
 
 
@@ -237,14 +261,14 @@ def calibrate(exe, runs=RUNS):
     return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs, expected=["calibrate"])["calibrate"]
 
 
-def measure_largest(exe, path, runs=RUNS):
+def measure_largest(exe, path, runs=RUNS, extra=()):
     """The phase times of `path` and the calibration time, measured
     alternately so that a change in the machine's load affects both."""
     best, cal = {}, None
     for _ in range(runs):
         c = calibrate(exe, runs=1)
         cal = c if cal is None else min(cal, c)
-        for k, v in run_best([exe, "--time-phases", "-o", os.devnull, path], runs=1).items():
+        for k, v in run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1).items():
             best[k] = min(v, best.get(k, v))
     return best, cal
 
@@ -262,10 +286,11 @@ def measure(exe, tmp, only=None):
             path = os.path.join(tmp, f"{name}-{n}.c")
             with open(path, "w") as f:
                 f.write(gen(n))
+            extra = EMIT.get(name, [])
             if i + 1 < len(sizes):
-                rows.append((n, run_best([exe, "--time-phases", "-o", os.devnull, path])))
+                rows.append((n, run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])))
             else:
-                phases, cals[name] = measure_largest(exe, path)
+                phases, cals[name] = measure_largest(exe, path, extra=extra)
                 rows.append((n, phases))
         results[name] = rows
     return results, cals
@@ -306,11 +331,16 @@ def normalised(results, cals):
 
 
 def baseline_failures(norm, base):
+    """Every phase long enough to measure is at most BASELINE_LIMIT times its
+    baseline; one without a baseline fails too, so that it cannot slow down
+    unnoticed."""
     fails = []
     for name, phases in norm.items():
         for phase, v in phases.items():
             b = base.get(name, {}).get(phase)
-            if b is not None and v > b * BASELINE_LIMIT:
+            if b is None:
+                fails.append(f"{name}: phase {phase} has no baseline ({v:.3f} calibration units)")
+            elif v > b * BASELINE_LIMIT:
                 fails.append(f"{name}: phase {phase} is {v / b:.2f}x the baseline "
                              f"({v:.3f} vs {b:.3f} calibration units)")
     return fails
@@ -364,6 +394,9 @@ def self_test():
     assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
     assert not baseline_failures(normalised(ok, {"s": 100.0}), base), "a 10% slowdown was reported"
+    assert baseline_failures(normalised(lin, {"s": 100.0}), {}), "a phase without a baseline passed"
+    assert not baseline_failures(normalised(short, {"s": 100.0}), {}), \
+        "a phase too short to measure needed a baseline"
     print("performance self-tests passed")
 
 

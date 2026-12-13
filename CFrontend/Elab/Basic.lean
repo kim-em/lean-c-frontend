@@ -205,13 +205,10 @@ structure State where
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
-  /-- The owner of every symbol in `globals`, `functions` and `strings`:
-  each symbol names one entity of the program. -/
+  /-- The first entity of each symbol in `globals`, `functions` and
+  `strings`. Several C names may share a symbol through assembler names;
+  `resolveSymbols` makes them one entity at the end. -/
   symbols : Std.HashMap String SymOwner := {}
-  /-- Functions (by index) that share the symbol of another function (the
-value) of an incompatible type: see `declareFunction`. They are not part of
-the program. -/
-  aliases : Std.HashMap Nat Nat := {}
   diags : Array Diagnostic := #[]
   errors : Nat := 0
   /-- The type `__builtin_va_list`. -/
@@ -250,6 +247,10 @@ the program. -/
   /-- The objects (by index into `globals`) that some declaration gave an
   assembler name, even one equal to the C name. -/
   asmLabeledGlobals : Std.HashSet Nat := {}
+  /-- The objects (by index into `globals`) that some declaration gave an
+  explicit alignment (`_Alignas` or `aligned`), which replaces the ABI's
+  minimum for an array object (`Target.arrayObjectAlign`), as in GCC. -/
+  alignedGlobals : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited
@@ -427,9 +428,10 @@ def freshName (base : String) : ElabM String := do
   set { s with fresh := s.fresh + 1 }
   return s!"{base}.{s.fresh}"
 
-/-- Record the owner of a new symbol. -/
+/-- Record the owner of a new symbol, unless it has one: a generated symbol
+never hides the user entity whose assembler name it is. -/
 def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
-  modify fun s => { s with symbols := s.symbols.insert sym o }
+  modify fun s => if s.symbols.contains sym then s else { s with symbols := s.symbols.insert sym o }
 
 /-! ## Function context -/
 

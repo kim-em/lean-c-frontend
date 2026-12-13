@@ -41,6 +41,14 @@
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. Still to come for milestones 4 and 5:
   cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
+  every output unless `--no-check`. `--emit=c` (milestone 5) and its round
+  trip (`tests/emitc/run.sh`): the corpus runs identically after the round
+  trip, the output elaborates again to the same declarations, tables and
+  static data (`--emit=decls`), the layout (with bit probes) and static
+  data cross-checks pass on the corpus and on the output, separately
+  emitted translation units link (`tests/emitc/multi`), and printing
+  reaches a fixed point. Still to come for milestone 5: see the follow-ups
+  below. Float literals are converted exactly with rationals until
   `lean-x86-float`'s conversion is available.
 - `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
@@ -54,6 +62,15 @@
   `lean-x86-float` provides its C view.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
+- Milestone 12 (in part): the second target, `--target=aarch64-linux`
+  (`Target.aarch64_linux`: AAPCS64, LP64, glibc; plain `char` and
+  `wchar_t` unsigned, `long double` binary128, the 32-byte AAPCS64
+  `va_list` structure, AAPCS64 bit-field alignment rules), preprocessed
+  with a cross compiler (`--cc=aarch64-linux-gnu-gcc`). Its predefined
+  macros, headers, layouts, enums and static data are cross-checked
+  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI).
+  Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
+  Testing 13), once `--emit=c` is available.
 
 ## Waiting on
 
@@ -68,6 +85,14 @@
 
 ## Notes for consumers
 
+- The program's `target` may now be `aarch64-linux`. A core that targets
+  x86-64 only must refuse such a program (`docs/INTERFACE.md`).
+- A bit-field's storage unit (which a volatile access reads and writes)
+  is its declared type's only when the composite's alignment is at least
+  that type's; in a packed composite it is otherwise the bytes that hold
+  the field, as GCC accesses them. On AArch64 a `va_list` operand that is
+  an rvalue is the address of a fresh automatic object (a `compoundLit`)
+  holding it (`docs/AST.md`, *Builtins*).
 - The elaborated AST covers types, composites, enums, globals, functions
   with their bodies, and static data (`docs/AST.md`). It is not yet
   stable. `docs/INTERFACE.md` states who supplies what across
@@ -80,15 +105,59 @@
   defined-bit mask; a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`).
-- The scaling tests have new shapes (case ranges, member-by-member
-  initialisers, jumps past initialisations, shared composite types,
-  arithmetic chains) with no stored baseline yet; CI's measurements should
-  be recorded with `tests/perf/scaling.py --update`.
+- Since the review of the checker (PR #12): each C name with linkage is
+  its own entity, even when `__asm__` labels give two of them one symbol.
+  Entities sharing a symbol are merged at the end of the translation unit
+  into one owner (the definition, else the first declaration), whose
+  attributes are merged; references through the others name the owner,
+  through `*(T *)&x` when their types are incompatible. Two definitions of
+  one symbol are `decl.redefinition`, an object and a function sharing one
+  `decl.redeclared`. New diagnostics: `expr.void-argument` (a `void`
+  argument to a variadic or unprototyped function), and
+  `expr.pointer-arith` for subtracting pointers to an incomplete type on
+  either side. Reads of C23 named constants of integer and `nullptr_t`
+  type are `intConst` nodes. The `WellTyped` judgement now also requires:
+  typedefs that resolve, composites that do not contain themselves by
+  value, locals and labels bound once across the whole function, string
+  initialisers only for character (and `wchar_t`, `char16_t`, `char32_t`)
+  element kinds, no access to zero-width bit-fields, and parameter types
+  of a definition compatible (not identical) with the prototype's.
+- The scaling tests' baselines for the newer shapes (case ranges,
+  member-by-member initialisers, jumps, shared composite types, arithmetic
+  chains, const chains) are estimates from a development host, scaled to
+  the CI runner by the ratio of the stored baselines to that host's
+  measurements; CI's measurements should replace them
+  (`tests/perf/scaling.py --update`). A measurable phase without a
+  baseline now fails the check (in CI).
+- Open follow-up from the review of the checker: named pointer
+  initialisers (C23 `constexpr int *q2 = q1;` chains) are re-evaluated at
+  each use, and `constInit` scans the global table for each lookup, so a
+  chain of n such declarations costs about n^3 steps to check (31 s at
+  4000). Indexing the globals and memoizing verified values means
+  threading a lookup table through the specification's evaluators
+  (`ptrVal`, `scalarWrites`, `typedWrites`, `InitAgrees`) or a parallel
+  checker evaluator with an equivalence proof; deferred as a redesign.
+  Such chains do not occur in the real-code corpus.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,
-  so arithmetic on it wraps at that width. This is a follow-up for
-  milestone 4, where expressions are evaluated.
+  so arithmetic on it wraps at that width (`s.f + 1` on a 40-bit field
+  holding 2^40 - 1 is 0 in GCC, 2^40 here, and so in the `--emit=c`
+  output). Matching GCC needs an arithmetic form of N-bit width in the AST
+  (`ArithKind` and the conversions to and from it), the elaborator, the
+  checker and its proof, and `--emit=c` (which C cannot spell directly);
+  deferred as a design change. The corpus avoids the operation
+  (`tests/emitc/progs/bitfield_values.c`).
+- Follow-ups from the review of `--emit=c` (milestone 5):
+  - the hand-written differential corpus has 67 runnable programs, 3
+    multi-file programs and the elaborator's valid fixtures; PLAN.md asks
+    for at least 300 runnable programs (Testing 2), still to be written;
+  - the round trip compares function bodies by running the programs, not
+    as ASTs: `--emit=decls` covers declarations, tables and static data,
+    and a normalised comparison of bodies (locals, initialisation steps
+    and casts under the normalisation of `docs/AST.md`) is still to come;
+  - the cross-translation-unit tests do not yet cover thread-local
+    objects (milestone 9).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
