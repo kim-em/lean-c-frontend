@@ -99,6 +99,12 @@ structure State where
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
+  /-- The structures, unions and enums whose definitions are being
+  elaborated (their member or enumerator lists are open), so that a nested
+  definition of the same tag is rejected rather than taken for a
+  completion of a forward declaration. -/
+  definingComposites : Std.HashSet CompositeId := {}
+  definingEnums : Std.HashSet EnumId := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited
@@ -146,6 +152,18 @@ def checkOnly (x : ElabM α) : ElabM Unit := do
     restore (← get)
   catch e =>
     restore (← get)
+    throw e
+
+/-- Run `x` with `enter` applied to the state, and `leave` applied after it,
+whether it succeeds or fails. -/
+def whileDefining (enter leave : State → State) (x : ElabM α) : ElabM α := do
+  modify enter
+  try
+    let r ← x
+    modify leave
+    return r
+  catch e =>
+    modify leave
     throw e
 
 def target : ElabM Target := return (← get).target

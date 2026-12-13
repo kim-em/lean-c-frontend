@@ -149,7 +149,8 @@ def rejectedAttrs : List String :=
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
    "destructor", "weakref", "common", "copy", "target", "target_clones", "ext_vector_type",
-   "sseregparm", "force_align_arg_pointer", "no_caller_saved_registers", "symver",
+   "sseregparm", "force_align_arg_pointer", "no_caller_saved_registers",
+   "no_callee_saved_registers", "symver",
    "musttail", "nocf_check", "indirect_branch", "function_return", "patchable_function_entry"]
 
 /-- C23 standard attributes, which need no warning when ignored. -/
@@ -489,7 +490,12 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
   match ts with
   | .base l _ => fail l.pos "decl.invalid-type-spec" "unexpected type specifier"
   | .struct l spec => return .ofType (← structSpec H l.pos spec declOnly)
-  | .enum l spec => return .ofType (← enumSpec H l.pos spec declOnly)
+  | .enum l spec =>
+    -- `enumSpec` marks the enum it defines (`State.definingEnums`) until its
+    -- enumerator list is closed, which this restores, also on failure.
+    let saved := (← get).definingEnums
+    return .ofType (← whileDefining id (fun s => { s with definingEnums := saved })
+      (enumSpec H l.pos spec declOnly))
   | .typedefName l n =>
     match ← lookupOrdinary n with
     | some (.typedef t) => return t.withWritten (some n)
@@ -536,6 +542,8 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
         match ← lookupTagHere n with
         | some (.composite id) =>
           checkKind id
+          if (← get).definingComposites.contains id then
+            fail pos "decl.nested-redefinition" s!"nested redefinition of '{kw} {n}'"
           if (← getComposite id).complete then
             fail pos "decl.redefinition" s!"redefinition of '{kw} {n}'"
           pure id
@@ -545,7 +553,10 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
           bindTag n (.composite id)
           pure id
       | none => newIncomplete
-    let (mems, specs, flexible) ← structMembers H isUnion ms
+    let (mems, specs, flexible) ← whileDefining
+      (fun s => { s with definingComposites := s.definingComposites.insert id })
+      (fun s => { s with definingComposites := s.definingComposites.erase id })
+      (structMembers H isUnion ms)
     let ai ← processAttrs H .composite trailing ai
     if mems.isEmpty && !(← gnuOk pos) then
       error pos "decl.empty-struct" s!"{kw} has no members"
@@ -747,6 +758,8 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
         match ← lookupTagHere n with
         | some (.enum id) =>
           let e ← getEnum id
+          if (← get).definingEnums.contains id then
+            fail pos "decl.nested-redefinition" s!"nested redefinition of 'enum {n}'"
           if !e.enumerators.isEmpty || (e.complete && !e.fixedUnderlying) then
             fail pos "decl.redefinition" s!"redefinition of 'enum {n}'"
           -- C23 6.7.2.2p6: every declaration of an enum with a fixed
@@ -768,6 +781,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       | none =>
         newEnum { tag, compatible := fixed.getD .uint, fixedUnderlying := fixed.isSome,
                   enumerators := #[], complete := fixed.isSome }
+    modify fun s => { s with definingEnums := s.definingEnums.insert id }
     let enumTy : QualType := .ofType (.enum id)
     let mut values : Array (String × Int) := #[]
     -- The constants this definition bound (not those it failed to bind
