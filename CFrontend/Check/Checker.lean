@@ -1074,7 +1074,7 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     checkExpr C e
   | .null => .ok ()
   | .asm a ⟨outs⟩ ⟨ins⟩ => do
-    req (decide (AsmOK C.env a ⟨outs⟩ ⟨ins⟩) && outs.all (fun x => !constTyB C.consts x.ty)) loc
+    req (decide (AsmOK C.env a ⟨outs⟩ ⟨ins⟩) && outs.all (fun x => !constTyB C.consts x.ty)) a.loc
       (C.fnMsg "asm: an operand or clobber does not fit its constraint, or an output is not modifiable (GCC manual, Extended Asm)")
     checkExprs C outs
     checkExprs C ins
