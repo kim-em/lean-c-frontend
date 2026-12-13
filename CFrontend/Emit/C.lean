@@ -93,6 +93,10 @@ structure Ctx where
   localVars : Std.HashMap String LocalVar := {}
   lastParam : String := ""
   switchKind : IntKind := .int
+  /-- The automatic objects (and compound literals) of the function that
+  have a `const` subobject: declared with an initialiser at the point of
+  their initialisation, since assigning to them is invalid. -/
+  declAtInit : Std.HashSet String := {}
 
 structure EState where
   used : Std.HashSet String
@@ -372,6 +376,51 @@ def localDecl (c : Ctx) (v : LocalVar) : String :=
   let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
   tyDecl c v.type n ++ al ++ ";"
 
+/-! ## Static initialisers -/
+
+def _root_.CFrontend.Ast.StaticInit.isZero : StaticInit → Bool
+  | .zero => true
+  | _ => false
+
+/-- The static initialiser of a named constant (C23 6.6p7) that `x`
+designates: a const object with a static initialiser, or a member of one. -/
+partial def namedInit (p : Program) (x : Expr) : Option StaticInit :=
+  match x.node with
+  | .var (.global s) =>
+    match p.globals.find? (·.symbol == s) with
+    | some g => if g.type.quals.const then g.init.map (·.typed) else none
+    | none => none
+  | .member y _ i =>
+    match namedInit p y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i == j then some v else none
+    | some .zero => some .zero
+    | _ => none
+  | _ => none
+
+/-- A static scalar initialiser with every named constant it reads (a
+`constexpr` object, which C has no way to print as such) replaced by its
+value, so that the printed initialiser is a constant expression. `fuel`
+bounds the substitutions. -/
+partial def foldNamed (p : Program) (fuel : Nat) (e : Expr) : Expr :=
+  match fuel, e with
+  | 0, e => e
+  | n + 1, .mk node ty cat loc =>
+    match node with
+    | .conv .lvalue x =>
+      match namedInit p x with
+      | some (.scalar v) => foldNamed p n v
+      | some .zero =>
+        match ty.ty with
+        | .pointer _ =>
+          .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue loc)) ty .rvalue loc
+        | _ => .mk (.intConst 0) ty .rvalue loc
+      | _ => e
+    | .conv k x => .mk (.conv k (foldNamed p n x)) ty cat loc
+    | .cond a b d => .mk (.cond (foldNamed p n a) (foldNamed p n b) (foldNamed p n d)) ty cat loc
+    | .ptrAdd q k sz sub => .mk (.ptrAdd (foldNamed p n q) (foldNamed p n k) sz sub) ty cat loc
+    | _ => e
+
 /-! ## Expressions, statements and initialisation steps -/
 
 /-- `head` followed by the lines `ls` (whose first line is not indented). -/
@@ -385,6 +434,158 @@ def charArrayInfo (c : Ctx) (t : QualType) : Option (QualType × Nat × Nat) :=
   match t.ty with
   | .array e (.fixed n) => (layoutOf c e.ty).map fun l => (e, n, l.size)
   | _ => none
+
+/-- A label cannot label a declaration before C23: a null statement goes
+between them. -/
+def declGuard (c : Ctx) : Stmt → String
+  | .init n _ => if c.declAtInit.contains n then "; " else ""
+  | _ => ""
+
+/-! ### Traversal -/
+
+mutual
+/-- Fold `f` over every expression and `g` over every statement in `e`,
+outermost first. -/
+partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+  let acc := f acc e
+  let r := foldE f g
+  match e.node with
+  | .var _ | .intConst _ | .floatConst _ | .stringLit _ => acc
+  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+    r (r acc a) b
+  | .cond x a b => r (r (r acc x) a) b
+  | .call fn args _ => args.foldl r (r acc fn)
+  | .builtin _ args => args.foldl r acc
+  | .compoundLit _ steps => steps.foldl (foldI f g) acc
+  | .stmtExpr _ body v =>
+    let acc := body.foldl (foldS f g) acc
+    match v with
+    | some v => r acc v
+    | none => acc
+
+partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
+  | .store _ v => foldE f g acc v
+  | _ => acc
+
+partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+  let acc := g acc s
+  let e := foldE f g
+  let st := foldS f g
+  match s with
+  | .expr x => e acc x
+  | .init _ steps => steps.foldl (foldI f g) acc
+  | .block _ body => body.foldl st acc
+  | .ite c t el => st (st (e acc c) t) el
+  | .while c b | .doWhile b c => st (e acc c) b
+  | .for c step b =>
+    let acc := match c with
+      | some c => e acc c
+      | none => acc
+    let acc := match step with
+      | some x => e acc x
+      | none => acc
+    st acc b
+  | .switch x b => st (e acc x) b
+  | .case _ _ b | .default b | .label _ b => st acc b
+  | .ret (some x) => e acc x
+  | _ => acc
+end
+
+/-! ### Initialisers of objects with `const` subobjects -/
+
+/-- Whether a type is `const` or has a `const` subobject. -/
+partial def hasConst (c : Ctx) (t : QualType) : Bool :=
+  t.quals.const ||
+  match t.ty with
+  | .array e _ => hasConst c e
+  | .composite id =>
+    id != 0 && ((c.p.composites[id]?.map fun comp => comp.members.any (hasConst c ·.type)).getD false)
+  | _ => false
+
+/-- `{}`, or `{0}` in a dialect without empty initialiser braces. -/
+def emptyInit (c : Ctx) : String :=
+  if c.dialect.gnu || c.dialect.std == .c23 then "{}" else "{0}"
+
+/-- The designator of the subobject at `path`; the members of an anonymous
+member are designated directly (C11 6.7.2.1p13). -/
+def designatorOf (c : Ctx) (path : Array SubobjectStep) : String :=
+  String.join (path.toList.map fun st => match st with
+    | .member cid i => match (memberOf c cid i).bind (·.name) with
+      | some n => "." ++ n
+      | none => ""
+    | .element i => s!"[{i}]")
+
+/-- An element of an initialiser printed from initialisation steps, with
+its designator (empty for the whole object). -/
+inductive InitItem where
+  | value (desig : String) (v : Expr)
+  | zero (desig : String) (aggregate : Bool)
+  | str (desig : String) (t : QualType) (units : Array Nat)
+
+def InitItem.desig : InitItem → String
+  | .value d _ | .zero d _ | .str d _ _ => d
+
+def pathsOverlap (a b : Array SubobjectStep) : Bool :=
+  let n := min a.size b.size
+  a.extract 0 n == b.extract 0 n
+
+/-- The initialiser that performs `steps` on an object of type `t`: one
+item for the whole object, or the designated elements of a braced list
+(empty for an all-zero object). `none` when designators cannot express the
+steps. A `zero` step is left implicit unless an earlier element overlaps
+it. `braced`: the initialiser of a compound literal, which must be a braced
+list. -/
+def initPlan (c : Ctx) (t : QualType) (steps : Array InitStep) (braced : Bool) :
+    Option (Array InitItem) := Id.run do
+  let root := mkE (.var (.local "")) t .lvalue
+  match steps with
+  | #[.store #[] v] => return if braced && isAggregate t.ty then none else some #[.value "" v]
+  | #[.string #[] us n] => return some #[.str "" t (us.extract 0 n)]
+  | #[.zero #[]] => return some #[]
+  | _ => pure ()
+  let mut items : Array InitItem := #[]
+  let mut prev : Array (Array SubobjectStep) := #[]
+  for st in steps do
+    match st with
+    | .store path v =>
+      let d := designatorOf c path
+      if d.isEmpty then return none
+      items := items.push (.value d v); prev := prev.push path
+    | .zero path =>
+      if prev.any (pathsOverlap path) then
+        let d := designatorOf c path
+        if d.isEmpty then return none
+        items := items.push (.zero d (isAggregate (pathExpr c root path).ty.ty))
+        prev := prev.push path
+    | .string path us n =>
+      let d := designatorOf c path
+      if d.isEmpty then return none
+      items := items.push (.str d (pathExpr c root path).ty (us.extract 0 n))
+      prev := prev.push path
+  return some items
+
+/-- The objects of a function body that are declared with an initialiser
+(`Ctx.declAtInit`). -/
+def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) :
+    Std.HashSet String :=
+  foldS (fun acc e => match e.node with
+      | .compoundLit n steps =>
+        if hasConst c e.ty && (initPlan c e.ty steps true).isSome then acc.insert n else acc
+      | _ => acc)
+    (fun acc s => match s with
+      | .init n steps =>
+        match vars[n]? with
+        | some v => if hasConst c v.type && (initPlan c v.type steps false).isSome then acc.insert n else acc
+        | none => acc
+      | _ => acc) {} body
+
+def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
+  let n := c.locals.getD v.name (mangle v.name)
+  let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
+  tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
 
 mutual
 
@@ -436,6 +637,9 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .builtin b args => builtin b args
   | .vaArg ap => wrap ("__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
   | .compoundLit name steps =>
+    if c.declAtInit.contains name then
+      if let some items := initPlan c e.ty steps true then
+        return ("((" ++ typeName c e.ty ++ ")" ++ (← initFromPlan items true) ++ ")", true)
     -- `(*(step, ..., &name))`: the steps, then the object as an lvalue.
     let root := mkE (.var (.local name)) e.ty .lvalue
     let mut acc : Option Expr := none
@@ -452,6 +656,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .stmtExpr locals body value =>
     let mut lines : Array String := #[]
     for n in locals do
+      if c.declAtInit.contains n then continue
       if let some v := c.localVars[n]? then lines := lines.push (localDecl c v)
     for s in body do lines := lines ++ (← stmtLines "" s)
     match value with
@@ -549,6 +754,7 @@ partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt
   let mut out : Array String := #["{"]
   for l in pre do out := out.push (ind2 ++ l)
   for n in locals do
+    if c.declAtInit.contains n then continue
     if let some v := c.localVars[n]? then out := out.push (ind2 ++ localDecl c v)
   for l in preStmts do out := out.push (ind2 ++ l)
   for s in body do
@@ -570,6 +776,9 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .expr e => return #[(← top e) ++ ";"]
   | .init name steps =>
     let some v := c.localVars[name]? | return #[]
+    if c.declAtInit.contains name then
+      if let some items := initPlan c v.type steps false then
+        return #[localDeclWith c v (← initFromPlan items false)]
     let root := mkE (.var (.local name)) v.type .lvalue
     let mut out : Array String := #[]
     for st in steps do
@@ -606,9 +815,9 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .case lo hi s =>
     let k := c.switchKind
     let l := "case " ++ (intLit c.t k lo).1 ++ (if lo == hi then "" else " ... " ++ (intLit c.t k hi).1) ++ ": "
-    return attach l (← stmtLines ind s)
-  | .default s => return attach "default: " (← stmtLines ind s)
-  | .label n s => return attach (n ++ ": ") (← stmtLines ind s)
+    return attach (l ++ declGuard c s) (← stmtLines ind s)
+  | .default s => return attach ("default: " ++ declGuard c s) (← stmtLines ind s)
+  | .label n s => return attach (n ++ ": " ++ declGuard c s) (← stmtLines ind s)
   | .goto n => return #["goto " ++ n ++ ";"]
   | .break => return #["break;"]
   | .continue => return #["continue;"]
@@ -616,62 +825,29 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .ret (some e) => return #["return " ++ (← top e) ++ ";"]
   | .null => return #[";"]
 
-end
-
-/-! ## Static initialisers -/
-
-def _root_.CFrontend.Ast.StaticInit.isZero : StaticInit → Bool
-  | .zero => true
-  | _ => false
-
-/-- The static initialiser of a named constant (C23 6.6p7) that `x`
-designates: a const object with a static initialiser, or a member of one. -/
-partial def namedInit (p : Program) (x : Expr) : Option StaticInit :=
-  match x.node with
-  | .var (.global s) =>
-    match p.globals.find? (·.symbol == s) with
-    | some g => if g.type.quals.const then g.init.map (·.typed) else none
-    | none => none
-  | .member y _ i =>
-    match namedInit p y with
-    | some (.struct ms) => ms[i]?
-    | some (.union j v) => if i == j then some v else none
-    | some .zero => some .zero
-    | _ => none
-  | _ => none
-
-/-- A static scalar initialiser with every named constant it reads (a
-`constexpr` object, which C has no way to print as such) replaced by its
-value, so that the printed initialiser is a constant expression. `fuel`
-bounds the substitutions. -/
-partial def foldNamed (p : Program) (fuel : Nat) (e : Expr) : Expr :=
-  match fuel, e with
-  | 0, e => e
-  | n + 1, .mk node ty cat loc =>
-    match node with
-    | .conv .lvalue x =>
-      match namedInit p x with
-      | some (.scalar v) => foldNamed p n v
-      | some .zero =>
-        match ty.ty with
-        | .pointer _ =>
-          .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue loc)) ty .rvalue loc
-        | _ => .mk (.intConst 0) ty .rvalue loc
-      | _ => e
-    | .conv k x => .mk (.conv k (foldNamed p n x)) ty cat loc
-    | .cond a b d => .mk (.cond (foldNamed p n a) (foldNamed p n b) (foldNamed p n d)) ty cat loc
-    | .ptrAdd q k sz sub => .mk (.ptrAdd (foldNamed p n q) (foldNamed p n k) sz sub) ty cat loc
-    | _ => e
-
-mutual
+/-- An initialiser from `initPlan`. -/
+partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := do
+  let c ← read
+  let one (it : InitItem) : M String := match it with
+    | .value _ v => return (← pe v).1
+    | .zero _ agg => return if agg then emptyInit c else "0"
+    | .str _ t us => initStr t (.string us)
+  if items.isEmpty then return emptyInit c
+  if h : items.size = 1 then
+    if items[0].desig.isEmpty then
+      let s ← one items[0]
+      return if braced && !s.startsWith "{" then "{ " ++ s ++ " }" else s
+  let mut out : Array String := #[]
+  for it in items do out := out.push (it.desig ++ " = " ++ (← one it))
+  return "{ " ++ ", ".intercalate out.toList ++ " }"
 
 partial def initStr (t : QualType) (si : StaticInit) : M String := do
   let c ← read
   match si with
-  | .zero => return if isAggregate t.ty then "{}" else "0"
+  | .zero => return if isAggregate t.ty then emptyInit c else "0"
   | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
   | .string units =>
-    let some (el, n, es) := charArrayInfo c t | return "{}"
+    let some (el, n, es) := charArrayInfo c t | return emptyInit c
     let us := trimUnits units n
     if es == 1 then return narrowLit us
     let items := (List.range us.size).filterMap fun i =>
@@ -682,7 +858,7 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
           | .int k => Elab.wrapTo c.t k u
           | _ => (u : Int)
         some s!"[{i}] = {(intConstStr c el.ty v).1}"
-    return if items.isEmpty then "{}" else "{ " ++ ", ".intercalate items ++ " }"
+    return if items.isEmpty then emptyInit c else "{ " ++ ", ".intercalate items ++ " }"
   | .array elems =>
     let et := match t.ty with
       | .array e _ => e
@@ -690,11 +866,11 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
     let mut items : Array String := #[]
     for h : i in [0:elems.size] do
       if !elems[i].isZero then items := items.push s!"[{i}] = {← initStr et elems[i]}"
-    return if items.isEmpty then "{}" else "{ " ++ ", ".intercalate items.toList ++ " }"
+    return if items.isEmpty then emptyInit c else "{ " ++ ", ".intercalate items.toList ++ " }"
   | .struct _ | .union .. =>
-    let .composite cid := t.ty | return "{}"
+    let .composite cid := t.ty | return emptyInit c
     let items ← designators cid si
-    return if items.isEmpty then "{}" else "{ " ++ ", ".intercalate items.toList ++ " }"
+    return if items.isEmpty then emptyInit c else "{ " ++ ", ".intercalate items.toList ++ " }"
 
 /-- The designated initialisers of a structure or union initialiser. The
 members of an anonymous member are designated directly (C11 6.7.2.1p13). -/
@@ -782,7 +958,7 @@ def globalLines (g : GlobalVar) : M (String × Option String) := do
   | .definition =>
     let init ← match g.init with
       | some gi => initStr g.type gi.typed
-      | none => pure (if isAggregate g.type.ty then "{}" else "0")
+      | none => pure (if isAggregate g.type.ty then emptyInit c else "0")
     return (fwd, some (storage ++ core ++ alias ++ " = " ++ init ++ ";"))
   | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
   | .declaration =>
@@ -823,14 +999,16 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   for v in b.locals do vars := vars.insert v.name v
   let cn (n : String) : String := names.getD n (mangle n)
   let mut ps : Array String := #[]
-  let mut conv : Array Expr := #[]
+  -- A K&R parameter whose type changes: the declared parameter is a local
+  -- initialised (not assigned, since it may be `const`) from the incoming one.
+  let mut conv : Array (LocalVar × Expr) := #[]
   for p in b.params do
     if b.knr && !p.incoming.same p.var.type then
       let inName := s!"{p.var.name}#in"
       ps := ps.push (tyDecl c p.incoming (cn inName))
-      conv := conv.push (mkE (.assign (mkE (.var (.local p.var.name)) p.var.type .lvalue)
-        (mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) p.incoming .lvalue)) p.incoming.unqual))
-          p.var.type.unqual)) p.var.type.unqual)
+      conv := conv.push (p.var,
+        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) p.incoming .lvalue)) p.incoming.unqual))
+          p.var.type.unqual)
     else
       ps := ps.push (tyDecl c (if b.knr then p.incoming else p.var.type) (cn p.var.name))
   let plist := if ps.isEmpty && !f.type.variadic then "void"
@@ -842,7 +1020,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let lastParam := match b.params.back? with
     | some p => cn p.var.name
     | none => ""
-  withReader (fun c => { c with locals := names, localVars := vars, lastParam }) do
+  let declAtInit := declaredAtInit c vars b.body
+  withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit }) do
     let c ← read
     let (locals, body) := match b.body with
       | .block ls ss => (ls, ss)
@@ -850,11 +1029,9 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let body := match body.back? with
       | some s => if isMainReturn f s then body.pop else body
       | none => body
-    let knrDecls := (b.params.filter fun p => b.knr && !p.incoming.same p.var.type).map
-      fun p => localDecl c p.var
-    let mut convLines := #[]
-    for e in conv do convLines := convLines.push ((← top e) ++ ";")
-    let ls ← blockLines "" locals body knrDecls convLines
+    let mut knrDecls := #[]
+    for (v, e) in conv do knrDecls := knrDecls.push (localDeclWith c v (← top e))
+    let ls ← blockLines "" locals body knrDecls
     return attach head ls
 
 /-! ## Composites and enums -/

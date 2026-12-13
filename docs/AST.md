@@ -702,7 +702,9 @@ An object or local whose alignment is larger than its type's gets
   `ptrAdd` is `p + i` (or `p - i`) on the pointer's own type, `ptrDiff`
   is `p - q`, compound assignments, `++` and `--` keep their C form.
 - Integer constants carry the suffix of their type (`5U`, `5L`, `5UL`,
-  `5LL`, `5ULL`); a constant of a type narrower than `int`, or of an enum
+  `5LL`, `5ULL`). A 128-bit constant outside the range of `long long`,
+  which C has no literal for, is a cast of `unsigned long long` halves,
+  `((__int128)((((unsigned __int128)1ULL) << 64) | 0ULL))`; a constant of a type narrower than `int`, or of an enum
   type, is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
   negation (`(-5)`), the most negative one `((-2147483647) - 1)`.
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
@@ -743,9 +745,18 @@ An object or local whose alignment is larger than its type's gets
     subobject;
   - `string`: `__builtin_memcpy` of the whole array from a generated
     `static` array `__lcf_init` holding the code units followed by zeros.
-  Known limitation: a whole-object store into a structure with a `const`
-  member, and a store to a bit-field member declared `const`, are
-  rejected by GCC.
+- An object with a `const` subobject (a `const` object, or one with a
+  `const` member or element at any depth) cannot be assigned to, so it is
+  not declared at the start of its block. It is declared at its
+  initialisation, with an initialiser that performs the steps: `T x = v;`
+  for a single store of the whole object, otherwise a braced list of
+  designated elements (`{ .a = v, [2] = w }`, a character array from a
+  string as for static data). A `zero` step is left implicit (C11
+  6.7.9p21) unless an earlier element overlaps it. A compound literal of
+  such a type is printed as a compound literal, `((const T){ ... })`. In a
+  dialect without empty initialiser braces (C11 and C17 without GNU
+  extensions), an all-zero aggregate is `{0}` rather than `{}`, here and in
+  static data.
 - Every sub-statement of `if`, `while`, `do`, `for` and `switch` is printed
   as a block. `case` values are printed in the promoted type of the
   controlling expression; ranges as `case lo ... hi:`.
@@ -778,7 +789,8 @@ An object or local whose alignment is larger than its type's gets
 - K&R definitions are printed as prototyped definitions whose parameters
   have the incoming (promoted) types. A parameter whose declared type
   differs gets a fresh name (`x_in`), and the declared parameter becomes a
-  local initialised at entry by an explicit conversion, `x = ((float)x_in);`.
+  local declared and initialised at entry by an explicit conversion,
+  `float x = ((float)x_in);` (an initialiser, since `x` may be `const`).
   The declaration printed first uses the same prototype. So calls to the
   function after the output's declaration are checked against the
   prototype: a call with the wrong number of arguments (undefined
