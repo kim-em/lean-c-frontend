@@ -37,5 +37,5 @@ for r in $roots; do
     echo "audit: target root $r is not a tracked Lean module"; exit 1;;
   esac
 done
-lake build LeanCFrontend LeanCFrontendTests lean-cfront tests audit
+lake build CFrontend CFrontendTests lean-cfront tests audit
 lake exe audit "${modules[@]}"

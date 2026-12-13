@@ -2,7 +2,7 @@
 
 This document describes the elaborated AST that `lean-cfront` produces, for
 backend authors. It grows with each milestone. The Lean definitions are in
-`LeanCFrontend/Ast/`. This version covers types, the composite and enum
+`CFrontend/Ast/`. This version covers types, the composite and enum
 tables, declarations (milestone 3), expressions and their sequencing
 (milestone 4), statements, function bodies and initialisers (milestone 5),
 and the `--emit=c` output. The JSON encoding is added in milestone 7.
@@ -117,9 +117,9 @@ long`. This difference is not yet resolved.)
 ### Layout rules
 
 The backend takes every layout from the table and never recomputes one.
-The table is produced by `LeanCFrontend.Layout.layout`, which implements the
+The table is produced by `CFrontend.Layout.layout`, which implements the
 System V AMD64 ABI §3.1.2 rules as GCC applies them. The properties PLAN.md
-lists are proved in `LeanCFrontend/Layout/Proofs.lean`.
+lists are proved in `CFrontend/Layout/Proofs.lean`.
 
 - An ordinary member starts at the next multiple of its alignment. That
   alignment is the larger of its type's alignment and any explicit
@@ -498,7 +498,7 @@ enumerator NAME value N type TYPE
 
 `--emit=c` prints the elaborated program as C, for GCC with `-std=gnu17`
 (`-std=gnu2x` for C23 input). It is a debugging and differential-testing
-aid (`tests/emitc/run.sh`), printed by `LeanCFrontend.Emit.emitC`. The
+aid (`tests/emitc/run.sh`), printed by `CFrontend.Emit.emitC`. The
 output depends only on the program, so it is deterministic.
 
 ### Layout of the output

@@ -48,7 +48,7 @@ jobs:
       - name: Cache test tools
         uses: actions/cache@v4
         with:
-          path: ~/.cache/lean-c-frontend-tools
+          path: ~/.cache/cfrontend-tools
           key: tools-${{ runner.os }}-${{ hashFiles('scripts/install-tools.sh') }}
 
       - name: Build test tools
