@@ -29,4 +29,5 @@ import CFrontend.Check.Checker
 import CFrontend.Check.Soundness
 import CFrontend.Float.Arith
 import CFrontend.Interp.Run
+import CFrontend.Interp.FlatInit
 import CFrontend.Interp.ConstFold

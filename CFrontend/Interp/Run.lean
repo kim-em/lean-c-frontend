@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Interp.Eval
+import CFrontend.Interp.FlatInit
 
 /-!
 # Running a program
@@ -89,19 +90,18 @@ def mkCtx (p : Program) (t : Target) : Ctx := Id.run do
   return { prog := p, target := t, localInfo := info, funBySymbol := bySym, pureFns := pure,
            readOnlyFns := readOnlyFunctions p pure, privateLocals := priv, ptrTags, ptrTagNames }
 
-/-- The bytes a flattened static initialiser denotes. -/
+/-- The bytes a flattened static initialiser denotes (`denote`, whose
+zero-run merging is proved to preserve them in `Interp/FlatInit.lean`),
+with each address item the eight fragments of a pointer to its symbol's
+allocation. -/
 def flatBytes (items : Array DataItem) (loc : SrcPos) : M (Array MByte) := do
-  let mut out := #[]
+  let syms := (← get).symbols
   for it in items do
-    match it with
-    | .zeros n => out := out ++ Array.replicate n (.lit 0)
-    | .int w v => out := out ++ leBytes v w
-    | .float32 b => out := out ++ leBytes b 4
-    | .float64 b => out := out ++ leBytes b 8
-    | .addr sym off =>
-      let some id := (← get).symbols[sym]? | internal loc s!"unknown symbol '{sym}' in an initialiser"
-      out := out ++ (List.range 8).toArray.map (MByte.frag (.addr id off))
-  return out
+    if let .addr sym _ := it then
+      if !syms.contains sym then internal loc s!"unknown symbol '{sym}' in an initialiser"
+  let addr (sym : String) (off : Int) : List MByte :=
+    (List.range 8).map (MByte.frag (.addr (syms.getD sym 0) off))
+  return (denote addr items.toList).toArray
 
 /-- Lay out every function, string literal and object with static storage
 duration. -/

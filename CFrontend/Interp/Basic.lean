@@ -575,13 +575,12 @@ def copyTags (id : AllocId) (off : Nat) (tags : ByteArray) : M Unit :=
 
 /-! ## Scalar representations -/
 
-def leBytes (v : Nat) (n : Nat) : Array MByte := Id.run do
-  let mut out := #[]
-  let mut x := v
-  for _ in [0:n] do
-    out := out.push (.lit (UInt8.ofNat (x % 256)))
-    x := x / 256
-  return out
+/-- The `n` little-endian bytes of `v` (reduced modulo `2 ^ (8 * n)`). -/
+def leBytesL : Nat → Nat → List MByte
+  | _, 0 => []
+  | v, n + 1 => .lit (UInt8.ofNat (v % 256)) :: leBytesL (v / 256) n
+
+def leBytes (v : Nat) (n : Nat) : Array MByte := (leBytesL v n).toArray
 
 /-- Two's-complement reduction of `v` to `w` bits, as an unsigned number. -/
 def toBits (w : Nat) (v : Int) : Nat := (v % ((2 ^ w : Nat) : Int)).toNat
