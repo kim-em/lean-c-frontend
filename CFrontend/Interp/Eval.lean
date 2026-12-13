@@ -774,12 +774,27 @@ partial def compatT (p : Program) : CType → CType → Bool
   | .function f, .function g => compatFn p f g
   | a, b => a.same b
 
+/-- Function type compatibility (C11 6.7.6.3p15). When only one type has a
+prototype, it must not be variadic, and each parameter type must be
+unchanged by the default argument promotions. -/
 partial def compatFn (p : Program) (f g : FunType) : Bool :=
   compatQ p f.ret.unqual g.ret.unqual &&
   if f.prototyped && g.prototyped then
     f.params.length == g.params.length && f.variadic == g.variadic &&
       (f.params.zip g.params).all fun (a, b) => compatQ p a.unqual b.unqual
+  else if f.prototyped || g.prototyped then
+    let pr := if f.prototyped then f else g
+    !pr.variadic && pr.params.all (promotionInvariant p ·.ty)
   else true
+
+/-- Whether the default argument promotions (C11 6.5.2.2p6) leave `t`
+unchanged. -/
+partial def promotionInvariant (p : Program) (t : CType) : Bool :=
+  match t with
+  | .float .float => false
+  | _ => match intKindOf? p t with
+    | some k => !(k matches .bool | .char | .schar | .uchar | .short | .ushort)
+    | none => true
 end
 
 /-- Argument and parameter types agree for a call without a prototype
@@ -1214,25 +1229,43 @@ partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType 
   -- The function's own type must be compatible with the type it is called
   -- through (C11 6.5.2.2p9); without a prototype, the promoted arguments
   -- must match the parameters (6.5.2.2p6).
-  let defParams : List QualType := match fd.body with
-    | some b => if b.knr then b.params.toList.map (·.incoming) else fd.type.params
-    | none => fd.type.params
-  let defProto := fd.type.prototyped || (fd.body.map (·.knr)).getD false
+  -- A definition without a prototype (an identifier list, or `()`): its
+  -- parameters' promoted types.
+  let noProtoDef : Option (List QualType) := match fd.body with
+    | some b => if b.knr || !fd.type.prototyped then some (b.params.toList.map (·.incoming)) else none
+    | none => none
   let bad (why : String) : M Unit :=
     ub "incompatible-call" loc s!"call to '{fd.name}' {why}"
   if !compatQ p fnType.ret.unqual fd.type.ret.unqual then
     bad "through a function type with an incompatible return type"
-  if fnType.prototyped && defProto then
-    if fnType.params.length != defParams.length || fnType.variadic != fd.type.variadic ||
-        !(fnType.params.zip defParams).all (fun (a, b) => compatQ p a.unqual b.unqual) then
-      bad "through an incompatible function type"
-  else if defProto then
-    if fd.type.variadic then bad "without a prototype, but the function is variadic"
-    if args.size != defParams.length then
-      bad s!"with {args.size} arguments, but it has {defParams.length} parameters"
-    for ((aty, v), pty) in args.toList.zip defParams do
+  match fnType.prototyped, noProtoDef with
+  | true, some ps =>
+    -- 6.7.6.3p15: the same number of parameters, each compatible with the
+    -- definition's promoted parameter type.
+    if fnType.variadic || fnType.params.length != ps.length ||
+        !(fnType.params.zip ps).all (fun (a, b) => compatQ p a.unqual b.unqual) then
+      bad "through a function type incompatible with its definition"
+  | true, none =>
+    if !compatFn p fnType fd.type then bad "through an incompatible function type"
+  | false, some ps =>
+    -- 6.5.2.2p6, for a definition without a prototype: the number of
+    -- arguments, and the promoted types with their two exceptions.
+    if args.size != ps.length then
+      bad s!"with {args.size} arguments, but it has {ps.length} parameters"
+    for ((aty, v), pty) in args.toList.zip ps do
       if !argCompat p t aty pty v then
         bad "with an argument whose promoted type does not match its parameter"
+  | false, none =>
+    -- 6.5.2.2p6, for a function with a prototype called without one: no
+    -- ellipsis, and each promoted argument type compatible with its
+    -- parameter's, without exceptions.
+    if fd.type.prototyped then
+      if fd.type.variadic then bad "without a prototype, but the function is variadic"
+      if args.size != fd.type.params.length then
+        bad s!"with {args.size} arguments, but it has {fd.type.params.length} parameters"
+      for ((aty, _), pty) in args.toList.zip fd.type.params do
+        if !compatQ p aty.unqual pty.unqual then
+          bad "without a prototype, with an argument whose promoted type is not compatible with its parameter"
   match fd.body with
   | none => isolated (callExternal fd.symbol args loc)
   | some body =>
