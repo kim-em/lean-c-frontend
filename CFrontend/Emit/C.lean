@@ -579,6 +579,7 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .switch x b => st (e acc x) b
   | .case _ _ b | .default b | .label _ b => st acc b
   | .ret (some x) => e acc x
+  | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end
 
@@ -1120,6 +1121,19 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .ret none => return #["return;"]
   | .ret (some e) => return #["return " ++ (← top e) ++ ";"]
   | .null => return #[";"]
+  | .asm a outs ins =>
+    let tmpl := "\"" ++ strEscape a.template ++ "\""
+    if a.basic then return #["__asm__ (" ++ tmpl ++ ");"]
+    let name (n : Option String) := match n with | some n => "[" ++ n ++ "] " | none => ""
+    let mut os := #[]
+    for (o, x) in a.outputs.zip outs do
+      os := os.push (name o.name ++ "\"" ++ o.constraint.renderOutput o.mode ++ "\" (" ++ (← top x) ++ ")")
+    let mut is := #[]
+    for (i, x) in a.inputs.zip ins do
+      is := is.push (name i.name ++ "\"" ++ i.constraint.renderInput ++ "\" (" ++ (← top x) ++ ")")
+    let cl := a.clobbers.toList.map fun c => "\"" ++ strEscape c ++ "\""
+    return #["__asm__ " ++ (if a.volatile then "__volatile__ " else "") ++ "(" ++ tmpl ++ " : " ++
+      ", ".intercalate os.toList ++ " : " ++ ", ".intercalate is.toList ++ " : " ++ ", ".intercalate cl ++ ");"]
 
 /-- An initialiser from `initPlan`. -/
 partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := do
@@ -1851,6 +1865,8 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
   out := out ++ compositeDefs ctx
   out := out ++ fdecls ++ gfwd ++ gdefs ++ defs
+  if !p.fileAsms.isEmpty then out := out.push ""
+  for a in p.fileAsms do out := out.push ("__asm__ (\"" ++ strEscape a.template ++ "\");")
   let body := "\n".intercalate (out.toList.drop 1)
   let pre := outputPrelude body
   return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"

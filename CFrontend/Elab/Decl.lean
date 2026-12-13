@@ -27,8 +27,10 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
   match x with
   | .decl d => recovering (do let _ ← elabDeclaration d) (pure ())
   | .func f => recovering (elabFunctionDef f) (pure ())
-  | .asm l _ =>
-    error l.pos "unsupported.asm" "file-scope asm is not supported yet (milestone 13)"
+  | .asm l tmpl =>
+    recovering (do
+      let template ← asmText l.pos "the asm template" tmpl
+      modify fun st => { st with fileAsms := st.fileAsms.push { template, loc := l.pos } }) (pure ())
   | .pragma l text => pragma l text
   | .empty _ => pure ()
 
@@ -157,7 +159,7 @@ def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Tran
   ({ target := opts.target.name, composites := st.composites, enums := st.enums,
      globals := st.globals, strings := st.strings,
      functions := st.functions,
-     typedefs := typedefs.qsort (·.1 < ·.1) },
+     typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms },
    st.diags, { folds := st.folds, constants := st.constants })
 
 /-- Elaborate a parsed translation unit. -/

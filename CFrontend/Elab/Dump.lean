@@ -105,6 +105,7 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | .switch e b => stmtAtomics (exprAtomics acc e) b
   | .case _ _ s | .default s | .label _ s => stmtAtomics acc s
   | .ret (some e) => exprAtomics acc e
+  | .asm _ outs ins => ins.foldl exprAtomics (outs.foldl exprAtomics acc)
   | _ => acc
 end
 

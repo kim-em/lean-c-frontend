@@ -124,4 +124,20 @@ def stringUnits (pos : SrcPos) (lit : StrLit) : ElabM (Array Nat × IntKind) := 
     error pos "const.escape-out-of-range" "escape sequence out of range for the string's element type"
   return (units.map (· % limit) |>.push 0, ek)
 
+/-- The text of a string literal in an `asm` statement (template,
+constraint or clobber): an ordinary string literal, whose characters are
+the text; a byte escape above 0x7f, or a null character, is rejected. -/
+def asmText (pos : SrcPos) (what : String) (lit : StrLit) : ElabM String := do
+  if lit.pfx != .none then
+    fail pos "asm.string" s!"{what} must be an ordinary string literal, without an encoding prefix"
+  let mut cs : Array Char := #[]
+  for x in lit.elems do
+    match x with
+    | .unit u =>
+      if u == 0 || u ≥ 0x80 then
+        fail pos "asm.string" s!"{what} contains a null character or a byte escape above 0x7f"
+      cs := cs.push (Char.ofNat u)
+    | .codePoint c => cs := cs.push (Char.ofNat c)
+  return String.ofList cs.toList
+
 end CFrontend.Elab

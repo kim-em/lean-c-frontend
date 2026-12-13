@@ -557,6 +557,7 @@ def bindersS (acc : List String × List String) : Stmt → List String × List S
   | .label n s => bindersS (acc.1, n :: acc.2) s
   | .ret e => bindersO acc e
   | .goto _ | .break | .continue | .null => acc
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => bindersEs (bindersEs acc outs) ins
 def bindersSs (acc : List String × List String) : List Stmt → List String × List String
   | [] => acc
   | s :: ss => bindersSs (bindersS acc s) ss
@@ -1470,6 +1471,98 @@ def switchKindOf (t : Target) : CType → Option IntKind
   | .int k => if promoteKind t k = k then some k else none
   | _ => none
 
+/-! ### Inline assembly
+
+GNU `asm` statements (GCC manual, *Extended Asm*, *Constraints*), for the
+documented subset of constraints (`CFrontend.Asm`, PLAN.md, *Statements*). -/
+
+/-- A place the target has: a register class of the target, or memory, an
+immediate or a matching constraint. -/
+def asmPlaceOn (pl : AsmPlace) : Bool :=
+  match pl with
+  | .reg cls => Γ.target.asm.regClasses.contains cls
+  | _ => true
+
+/-- The type of an operand in a register: a scalar of at most the target's
+register size. -/
+def AsmRegTyOK (ty : CType) : Prop :=
+  isScalarTy Γ.prog ty = true ∧ (sizeOfTy Γ.target Γ.prog ty).any (· ≤ Γ.target.asm.regOperandSize) = true
+
+instance : Decidable (AsmRegTyOK Γ ty) := by unfold AsmRegTyOK; infer_instance
+
+/-- An output operand: a modifiable lvalue (the absence of `const` is a
+separate premise) that is not atomic; a constraint of registers of the
+target and memory; a register operand has a register type; a memory
+operand is not a bit-field (it has no address). -/
+def AsmOutputOK (o : AsmOutput) (x : Expr) : Prop :=
+  LvalueShapeOK Γ x ∧ x.ty.ty.isAtomic = false ∧ o.constraint.places ≠ [] ∧
+    (∀ pl ∈ o.constraint.places, asmPlaceOn Γ pl = true ∧ (pl.isReg = true ∨ pl = .mem)) ∧
+    (o.constraint.hasReg = true → AsmRegTyOK Γ x.ty.ty) ∧
+    (o.constraint.hasMem = true → x.isBitFieldB = false)
+
+instance : Decidable (AsmOutputOK Γ o x) := by unfold AsmOutputOK LvalueShapeOK; infer_instance
+
+/-- The output a matching constraint names: a write-only (`=`) output that
+may be in a register and is not early-clobbered (GCC rejects the others). -/
+def asmMatchedOK (outs : Array AsmOutput) (n : Nat) : Bool :=
+  match outs[n]? with
+  | some o => o.mode == .write && o.constraint.hasReg && !o.constraint.earlyClobber
+  | none => false
+
+def _root_.CFrontend.Ast.Expr.isIntConstB (x : Expr) : Bool :=
+  match x.node with
+  | .intConst _ => true
+  | _ => false
+
+/-- An input operand, which is never early-clobbered:
+* a matching constraint names an output as `asmMatchedOK` says, and the
+  operand is an rvalue of a register type;
+* otherwise the places are the target's, and a memory-only constraint takes
+  an lvalue (the object itself) of complete type that is neither a
+  bit-field nor atomic; any other constraint takes an rvalue of a register
+  type, and an immediate-only one an integer constant. -/
+def AsmInputOK (outs : Array AsmOutput) (i : AsmInput) (x : Expr) : Prop :=
+  i.constraint.earlyClobber = false ∧ i.constraint.places ≠ [] ∧
+  match i.constraint.matching? with
+  | some n => asmMatchedOK outs n = true ∧ x.cat = .rvalue ∧ AsmRegTyOK Γ x.ty.ty
+  | none =>
+    (∀ pl ∈ i.constraint.places, asmPlaceOn Γ pl = true ∧ pl.isMatching = false) ∧
+    if i.constraint.hasMem && !i.constraint.hasReg then
+      x.cat = .lvalue ∧ isCompleteObj Γ.target Γ.prog x.ty.ty = true ∧ x.isBitFieldB = false ∧
+        x.ty.ty.isAtomic = false
+    else
+      x.cat = .rvalue ∧ AsmRegTyOK Γ x.ty.ty ∧
+        (i.constraint.hasReg = false → isIntegerTy Γ.prog x.ty.ty = true ∧ x.isIntConstB = true)
+
+instance : Decidable (AsmInputOK Γ outs i x) := by
+  unfold AsmInputOK; split <;> infer_instance
+
+/-- A clobber: `memory`, `cc`, or a register name of the target, which is
+not a register an operand's class names. -/
+def asmClobberOK (a : AsmInfo) (c : String) : Bool :=
+  c == "memory" || c == "cc" ||
+    match Γ.target.asm.clobberRegs.lookup c with
+    | some (some cls) => !a.usesClass cls
+    | some none => true
+    | none => false
+
+/-- An `asm` statement: one expression per operand; a basic `asm` has no
+operands or clobbers; a basic `asm`, or one without outputs, is volatile;
+at most 30 operands (a read-write output counting twice), with distinct
+names; the references of an extended template name operands; the operands
+and clobbers as above. -/
+def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
+  outs.size = a.outputs.size ∧ ins.size = a.inputs.size ∧
+    (a.basic = true → a.outputs.size = 0 ∧ a.inputs.size = 0 ∧ a.clobbers.size = 0) ∧
+    ((a.basic = true ∨ a.outputs.size = 0) → a.volatile = true) ∧
+    a.weight ≤ 30 ∧ a.operandNames.Nodup ∧
+    (a.basic = false → ∀ r ∈ asmTemplateRefs a.template, a.refOK r = true) ∧
+    (∀ ox ∈ a.outputs.toList.zip outs.toList, AsmOutputOK Γ ox.1 ox.2) ∧
+    (∀ ix ∈ a.inputs.toList.zip ins.toList, AsmInputOK Γ a.outputs ix.1 ix.2) ∧
+    ∀ c ∈ a.clobbers.toList, asmClobberOK Γ a c = true
+
+instance : Decidable (AsmOK Γ a outs ins) := by unfold AsmOK; infer_instance
+
 end
 
 /-! ## The judgements -/
@@ -1621,6 +1714,11 @@ inductive StmtWT : Env → Stmt → Prop
   | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.nonAtomic.erase → ExprWT Γ e →
       StmtWT Γ (.ret (some e))
   | null : StmtWT Γ .null
+  /-- An `asm` statement (GCC manual, *Extended Asm*): `AsmOK`, and well-typed
+  operand expressions; no part of an output is `const` (6.3.2.1p1). -/
+  | asm : AsmOK Γ a outs ins → (∀ x ∈ outs.toList, ExprWT Γ x) →
+      (∀ x ∈ outs.toList, ¬ ConstWithin Γ.prog x.ty) → (∀ x ∈ ins.toList, ExprWT Γ x) →
+      StmtWT Γ (.asm a outs ins)
 
 end
 
