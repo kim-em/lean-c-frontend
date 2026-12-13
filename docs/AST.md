@@ -999,6 +999,28 @@ An object or local whose alignment is larger than its type's gets
   pointer of the AST on x86-64 (where `va_list` is an array, a pointer to
   its structure is what an array operand decays to), and `*ap` on targets
   whose `va_list` is not an array.
+- An atomic type is `_Atomic(T)`. The atomic nodes are printed as what
+  elaborates to them again: the lvalue conversion of an `_Atomic` object
+  (a sequentially consistent `atomicLoad`) is the object; assignment to
+  one (an `atomicStore` with a value) is `x = v`; an `atomicRMW` of an
+  operator (sequentially consistent, on an `_Atomic` object) is `x op= v`,
+  `x++` or `x--`. The others are the GCC builtins with the
+  `__ATOMIC_*` order macros: `__atomic_load_n`, `__atomic_store_n`,
+  `__atomic_exchange_n`, `__atomic_compare_exchange_n`,
+  `__atomic_fetch_OP` and `__atomic_OP_fetch` on integers and pointers
+  (an operand without the conversions the builtin adds), the generic
+  `__atomic_load`, `__atomic_store`, `__atomic_exchange` and
+  `__atomic_compare_exchange` through buffers on other types (the object
+  the value is read from, a compound literal, or for a result a statement
+  expression's local `__lcf_atomic_value`), `__atomic_thread_fence` and
+  `__atomic_signal_fence`. The `libatomic` functions the elaborator calls
+  are named like GCC's generic builtins, which take other arguments, so
+  they are declared as `__lcf__atomic_load` and so on, with an `__asm__`
+  label that keeps the symbol. An object of an atomic type (or with an
+  atomic subobject) is declared with its initialiser, as one with a
+  `const` subobject is; an atomic object with static storage duration is
+  initialised as an object of its non-atomic type. A thread-local object is
+  `_Thread_local`.
 - A GNU statement expression is `({ ...; value; })`, and
   `__extension__ ({ ... })` outside the GNU dialects (which also covers the
   case ranges inside it). Likewise a local or member of a type that needs
