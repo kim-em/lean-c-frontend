@@ -47,6 +47,8 @@ def finish : ElabM Unit := do
       | ty =>
         if (typeLayout st ty).isNone then
           error g.loc "decl.incomplete-object" s!"storage size of '{g.name}' isn't known"
+      -- Its zero initialiser is placed as an explicit one would be.
+      globals := globals.modify i fun g => { g with readOnly := isReadOnlyObject st g.type }
   let mut functions := st.functions
   for i in [0:functions.size] do
     let f := functions[i]!

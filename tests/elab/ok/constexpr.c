@@ -37,3 +37,23 @@ int f(int k) {
   }
   return (int)sizeof v + arr[k & 1];
 }
+/* Named null pointers, of objects and members (6.6p7). */
+constexpr int *np = 0;
+constexpr int *nq = np;
+struct PM { int *m; };
+constexpr struct PM pm = {0};
+constexpr int *nr = pm.m;
+/* An explicit cast is part of the integer constant expression; the
+   conversion of the initialisation is not. */
+constexpr int from_cast = (int)1.0;
+constexpr int from_cast_trunc = (int)1.5;
+constexpr bool bool_cast = (bool)0.0;
+static_assert(from_cast == 1 && from_cast_trunc == 1 && !bool_cast);
+/* Bit-field members: checked against their width, and named constants. */
+struct BF { unsigned b : 3; int c : 2; };
+constexpr struct BF bf = {7, -2};
+static_assert(bf.b == 7 && bf.c == -2);
+/* Infinities and NaNs convert exactly to themselves. */
+constexpr float finf = __builtin_inf();
+constexpr double dnan = (double)__builtin_nanf("");
+_Bool from_nullptr = nullptr;

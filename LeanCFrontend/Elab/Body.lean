@@ -760,12 +760,12 @@ partial def elabInitializer (t : QualType) (init : Initializer) : ElabM ITree :=
     | some _ =>
       let v ← elabRValue e
       if compatibleType (← get) v.ty.ty t.ty then
-        return .expr (← convertAssign v t.unqual "initialization")
+        return .expr (← convertAssign v t.unqual "initialization") v
       fail v.loc "init.type" s!"incompatible types when initializing type '{← showType t}' using type '{← showType v.ty}'"
     | none =>
       if !(← isComplete t.ty) then fail (exprPos e) "init.incomplete" "variable has an incomplete type"
       let v ← elabRValue e
-      return .expr (← convertAssign v t.unqual "initialization")
+      return .expr (← convertAssign v t.unqual "initialization") v
   | .list l items =>
     if items.isEmpty then
       if !(← isC23) && !(← isGnu) then
@@ -844,14 +844,15 @@ replaced by a read of a fresh temporary, recorded in the function context
 with the expression it holds (see `assignRangeTemps`). -/
 partial def shareRangeValue (v : ITree) : ElabM ITree := do
   match v with
-  | .expr e =>
+  | .expr e _ =>
     if !hasSideEffects e then return v
     let name ← freshName "__range"
     let ty := e.ty.unqual
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
     modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name e }
     addLocal { name, type := ty, align, loc := e.loc }
-    return .expr (mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc)) ty .rvalue e.loc)
+    let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc)) ty .rvalue e.loc
+    return .expr read read
   | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
   | .struct ms => return .struct (← ms.mapM shareRangeValue)
   | .uni i x => return .uni i (← shareRangeValue x)
@@ -915,7 +916,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
         let v ← match cached with
           | some v => pure v
           | none => elabRValue e
-        return ← set tree p (.expr (← convertAssign v st.unqual "initialization"))
+        return ← set tree p (.expr (← convertAssign v st.unqual "initialization") v)
       | some (.array ..) =>
         let some i := firstChild (← get) st | fail pos "init.excess" "excess elements in initializer"
         p := p ++ [(i, i)]
@@ -925,7 +926,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
           | none => elabRValue e
         cached := some v
         if compatibleType (← get) v.ty.ty st.ty then
-          return ← set tree p (.expr (← convertAssign v st.unqual "initialization"))
+          return ← set tree p (.expr (← convertAssign v st.unqual "initialization") v)
         let some i := firstChild (← get) st | fail pos "init.excess" "excess elements in initializer"
         p := p ++ [(i, i)]
     fail pos "init.too-deep" "initializer nested too deeply"
@@ -1094,10 +1095,12 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
   let si ← match (toStatic st t tree).run #[] with
     | .ok (si, overflows) =>
+      -- The value checks come first: an overflow in an integer member is an
+      -- error, not the warning of an ordinary static initialiser.
+      if let some (p, msg) := constexprProblem st t none tree then fail p "decl.constexpr-value" msg
       for p in overflows do warn p "const.overflow" "integer overflow in constant expression"
       pure si
     | .error (p, msg) => fail p "decl.constexpr-not-constant" msg
-  if let some (p, msg) := constexprProblem st t tree then fail p "decl.constexpr-value" msg
   let file ← atFileScope
   if file || s.storage == some .static then
     let sym ← if file then pure name else freshName name

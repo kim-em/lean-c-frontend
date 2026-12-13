@@ -16,3 +16,7 @@ const int csec __attribute__((section("custom"))) = 2;
 int wsec __attribute__((section("custom_rw"))) = 3;
 int zsec __attribute__((section("custom_zero")));
 const char *psec __attribute__((section("custom_ptr"))) = "named";
+/* Tentative definitions are placed like explicit zero initialisers. */
+const int tentative_c;
+const int tentative_arr[3];
+const volatile int tentative_cv;

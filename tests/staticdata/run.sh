@@ -14,5 +14,12 @@ for m in int addr size string string-addend string-end; do
     echo "FAIL mutation '$m' was not detected"; fail=1
   else echo "ok mutation '$m' detected"; fi
 done
+# Padding, unnamed bit-fields and inactive union bytes are not compared:
+# changing them must not be detected, and the fixture must have some.
+if ! LCF_MUTATE=unspecified python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/aggregates.c" > /dev/null; then
+  echo "FAIL mutation 'unspecified' (bits C leaves unspecified) was detected"; fail=1
+elif ! "$BIN" --emit=data "$DIR/aggregates.c" | grep '^  defined ' | grep -qv '^  defined \(ff\)*$'; then
+  echo "FAIL aggregates.c has no unspecified bits for the 'unspecified' mutation"; fail=1
+else echo "ok mutation 'unspecified' ignored"; fi
 [ $fail = 0 ] && echo "static data cross-checks passed"
 exit $fail

@@ -252,6 +252,10 @@ def check_file(binary, std, path):
             if len(mask) != o["size"]:
                 errors.append(f"{name}: defined mask covers {len(mask)} bytes, not {o['size']}")
                 continue
+            if os.environ.get("LCF_MUTATE") == "unspecified":
+                # Flip every bit C leaves unspecified, which the comparison
+                # must then ignore.
+                ours = bytearray(b ^ (~m & 0xff) for b, m in zip(ours, mask))
             # The bytes each GCC relocation writes; they are compared as
             # relocations, not as bytes.
             relocated = set()

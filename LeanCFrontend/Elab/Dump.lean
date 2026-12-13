@@ -130,20 +130,75 @@ def layout (opts : Options) (p : Program) : String := Id.run do
       out := out ++ s!"enumerator {n} value {v} type {ct}\n"
   return out
 
+/-- The bits of an explicitly initialised object of type `t` that C
+specifies (one mask byte per object byte): those of its named members and
+elements. Padding, unnamed bit-fields, the bits of a bit-field's storage
+unit outside the field, and the bytes of a union outside its initialised
+member are left out (C11 6.2.6.1p6–7, 6.7.9p9). -/
+partial def definedMask (s : State) (t : QualType) (si : StaticInit) : Array Nat := Id.run do
+  let size := ((typeLayout s t.ty).map (·.size)).getD 0
+  return go t 0 si (Array.replicate size 0)
+where
+  setBits (m : Array Nat) (bit width : Nat) : Array Nat := Id.run do
+    let mut m := m
+    for b in [bit:bit + width] do
+      m := m.modify (b / 8) (· ||| 2 ^ (b % 8))
+    return m
+  go (t : QualType) (off : Nat) (si : StaticInit) (m : Array Nat) : Array Nat := Id.run do
+    match t.ty with
+    | .array e (.fixed n) =>
+      let es := ((typeLayout s e.ty).map (·.size)).getD 0
+      let elems : Array StaticInit := match si with
+        | .array xs => xs
+        | _ => #[]
+      let mut m := m
+      for k in [0:n] do
+        m := go e (off + k * es) (elems[k]?.getD .zero) m
+      return m
+    | .composite c =>
+      let some comp := s.composites[c]? | return m
+      let mut m := m
+      if comp.isUnion then
+        -- The initialised member, or the first named one (6.7.9p10).
+        let (i, sub) := match si with
+          | .union i x => (i, x)
+          | _ => ((comp.members.findIdx? fun (x : Ast.Member) => x.name.isSome).getD 0, .zero)
+        if let some mem := comp.members[i]? then
+          m := member mem off sub m
+        return m
+      let subs : Array StaticInit := match si with
+        | .struct xs => xs
+        | _ => #[]
+      for h : i in [0:comp.members.size] do
+        let mem := comp.members[i]
+        if mem.name.isNone && mem.bitField.isSome then continue
+        m := member mem off (subs[i]?.getD .zero) m
+      return m
+    | _ =>
+      let size := ((typeLayout s t.ty).map (·.size)).getD 0
+      return setBits m (8 * off) (8 * size)
+  member (mem : Ast.Member) (off : Nat) (sub : StaticInit) (m : Array Nat) : Array Nat :=
+    match mem.bitField with
+    | some bf => setBits m (8 * (off + bf.unitOffset) + bf.bitPos) bf.width
+    | none => go mem.type (off + mem.offset) sub m
+
 /-- The static data of every defined object, one block per object:
 `object SYMBOL SIZE SECTION-KIND`, then one line per flattened item
-(`zeros N`, `int W V`, `f32 BITS`, `f64 BITS`, `addr SYMBOL OFFSET`); and
-each string literal as `string SYMBOL ELEMSIZE` with its code units. -/
+(`zeros N`, `int W V`, `f32 BITS`, `f64 BITS`, `addr SYMBOL OFFSET`) and,
+for an explicitly initialised object, `defined MASK` (`definedMask`, in
+hexadecimal); and each string literal as `string SYMBOL ELEMSIZE` with its
+code units. A tentative definition is zero (`zero`, with no items, when it
+is writable). -/
 def staticData (opts : Options) (p : Program) : String := Id.run do
   let s := tablesState opts p
   let mut out := ""
   for g in p.globals do
     let size := ((typeLayout s g.type.ty).map (·.size)).getD 0
     let kind := if g.status == .declaration then "undefined"
-      else if g.init.isNone then "zero" else if g.readOnly then "rodata" else "data"
+      else if g.readOnly then "rodata" else if g.init.isNone then "zero" else "data"
     -- A `const` object with a `volatile` part is kept in writable data,
     -- which GCC 15 (unlike GCC 11) does not do; the cross-check needs to know.
-    let cv := kind == "data" && isConstObject g.type && hasVolatilePart s g.type
+    let cv := (kind == "data" || kind == "zero") && isConstObject g.type && hasVolatilePart s g.type
     out := out ++ s!"object {g.symbol} {size} {kind}{if cv then " const-volatile" else ""}\n"
     if let some gi := g.init then
       for it in gi.flat do
@@ -153,6 +208,12 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
           | .float32 b => s!"  f32 {b}"
           | .float64 b => s!"  f64 {b}"
           | .addr sym o => s!"  addr {sym} {o}") ++ "\n"
+      let hex (b : Nat) : String :=
+        let d (k : Nat) := "0123456789abcdef".get ⟨k⟩
+        String.mk [d (b / 16), d (b % 16)]
+      out := out ++ "  defined " ++ String.join ((definedMask s g.type gi.typed).toList.map hex) ++ "\n"
+    else if kind == "rodata" then
+      out := out ++ s!"  zeros {size}\n"
   for st in p.strings do
     let es := (opts.target.intLayout st.elem).size
     out := out ++ s!"string {st.symbol} {es}" ++ String.join (st.units.toList.map (s!" {·}")) ++ "\n"
