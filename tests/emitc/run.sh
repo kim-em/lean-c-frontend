@@ -164,7 +164,7 @@ check() {  # check <file> <program|object>
     report "$name" "--emit=decls failed" "$w/err"; return
   fi
   if ! diff -u "$w/decls.orig" "$w/decls.emit" > "$w/diff"; then
-    report "$name" "the --emit=c output elaborates to different declarations or data" "$w/diff"; return
+    report "$name" "the --emit=c output elaborates to different declarations or data (or bodies)" "$w/diff"; return
   fi
   # (e) the layout and static data cross-checks, on the original and the output
   local g
@@ -338,6 +338,8 @@ selftest "a printer that moves a bit-field (sizes, alignments and outputs unchan
   LEAN_CFRONT="$(mutant bit 's/^\(  unsigned int b : 1\) __attribute__((aligned(1)));/\1;/')" -- "$P/unobserved.c"
 selftest "a printer that changes the bytes of static data" "the --emit=c output elaborates to different declarations or data" \
   LEAN_CFRONT="$(mutant data 's/\[2\] = 3 }/[2] = 4 }/')" -- "$P/unobserved.c"
+selftest "a printer that changes the body of a function nothing calls" "the --emit=c output elaborates to different declarations or data" \
+  LEAN_CFRONT="$(mutant body 's/^  return y - 1;/  return y - 2;/')" -- "$P/unobserved.c"
 selftest "a failing nm" "the symbol inventory failed" NM=false -- "$P/unobserved.c"
 selftest "a missing nm" "the symbol inventory failed" NM="$WORK/no-such-nm" -- "$P/unobserved.c"
 # The frontend preprocesses with $GCC: a $GCC that records its -E runs.

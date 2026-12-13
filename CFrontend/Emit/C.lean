@@ -1112,7 +1112,12 @@ partial def vaOperand (ap : Expr) : M String := do
   let c ← read
   match c.t.vaList with
   | .sysvX86_64 => return (← pe ap).1
-  | .aapcs64 => return "(*" ++ (← pe ap).1 ++ ")"
+  | .aapcs64 =>
+    -- The `va_list` structure itself: `ap` for `&ap`, which elaborating
+    -- `ap` gives back (a fixed point).
+    match ap.node with
+    | .addrOf x => return (← pe x).1
+    | _ => return "(*" ++ (← pe ap).1 ++ ")"
 
 partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
   let c ← read

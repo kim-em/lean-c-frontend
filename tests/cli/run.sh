@@ -525,6 +525,16 @@ printf '#include <stdio.h>\nint f(void) { putchar(102); return 0; }\nint g(void)
 expect run-orders 121 "" "run: 2 observations from 2 runs (complete)" -- --run order.c
 expect run-seed 0 "" "run: 1 observation from 1 run (seed 5)" -- --run --seed 5 order.c
 expect run-bad-number 1 "needs a number" - -- --run --fuel x seven.c
+# Several translation units, linked (docs/INTERP.md, *Several translation
+# units*): shared external objects and functions, each unit's own internal
+# ones, a weak definition overridden; two strong definitions are an error.
+printf 'int shared = 5;\nstatic int own = 1;\nint get_a(void) { return own; }\n__attribute__((weak)) int pick(void) { return 1; }\n' > tu_a.c
+printf 'extern int shared;\nstatic int own = 20;\nint get_a(void);\nint pick(void) { return 300; }\nint main(void) { return shared + own + get_a() + pick(); }\n' > tu_b.c
+printf 'int shared = 6;\n' > tu_dup.c
+expect run-linked 70 "" "observation 1: exit 70" -- --run tu_a.c tu_b.c
+expect run-linked-reversed 70 "" "observation 1: exit 70" -- --run tu_b.c tu_a.c
+expect run-link-duplicate 1 "[link.error]" - -- --run tu_a.c tu_b.c tu_dup.c
+expect run-link-one-file 1 "exactly one input file" - -- --emit=c tu_a.c tu_b.c
 
 echo "$pass CLI checks passed"
 exit $fail

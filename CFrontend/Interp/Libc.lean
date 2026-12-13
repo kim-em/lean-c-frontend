@@ -85,10 +85,10 @@ def overlap (a b : Ptr) (n : Nat) : Bool :=
   | .addr x o .., .addr y p .. => x == y && o < p + n && p < o + n
   | _, _ => false
 
-/-- The value of the variadic-argument handle stored in a `va_list` object. -/
-def vaHandle (ap : Ptr) (write : Bool) (loc : SrcPos) : M Nat := do
-  let (id, o) ← checkAccess ap 8 8 write loc
-  let bs ← readBytes id o 8
+/-- The handle stored in the bytes of a `va_list` object. -/
+def vaHandleOf (bs : Array MByte) (loc : SrcPos) : M Nat := do
+  let bs := bs.extract 0 8
+  if bs.size < 8 then ub "va-arg" loc "use of a va_list that was not initialised by va_start or va_copy"
   let mut v := 0
   for h : i in [0:bs.size] do
     match bs[i] with
@@ -98,6 +98,11 @@ def vaHandle (ap : Ptr) (write : Bool) (loc : SrcPos) : M Nat := do
   if v == 0 || v > st.size then ub "va-arg" loc "use of a va_list that was not initialised by va_start or va_copy"
   if !st[v - 1]!.live then ub "va-arg" loc "use of a va_list after va_end or after its function returned"
   return v - 1
+
+/-- The value of the variadic-argument handle stored in a `va_list` object. -/
+def vaHandle (ap : Ptr) (write : Bool) (loc : SrcPos) : M Nat := do
+  let (id, o) ← checkAccess ap 8 8 write loc
+  vaHandleOf (← readBytes id o 8) loc
 
 def vaSetHandle (ap : Ptr) (h : Nat) (loc : SrcPos) : M Unit := do
   let (id, o) ← checkAccess ap 8 8 true loc
@@ -456,7 +461,11 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   | "vprintf" | "vfprintf" =>
     let k := if name == "vprintf" then 0 else 1
     let fmt ← cString (← argPtr k) loc name
-    let h ← vaHandle (← argPtr (k + 1)) true loc
+    -- A `va_list` argument is a pointer to the object where `va_list` is an
+    -- array (x86-64), and the structure itself on AArch64.
+    let h ← match ← arg (k + 1) with
+      | .agg bs => vaHandleOf bs loc
+      | _ => vaHandle (← argPtr (k + 1)) true loc
     let st := (← get).vaLists[h]!
     let (bs, used) ← printfBytes fmt (st.args.extract st.pos st.args.size) loc
     -- Like glibc, the va_list has consumed the arguments (C11 7.21.6.8p2

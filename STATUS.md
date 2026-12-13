@@ -42,20 +42,29 @@
   (`tests/realcode`). The `WellTyped` judgement
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
-  every output unless `--no-check`. Still to come for milestones 4 and 5:
-  cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
   trip (`tests/emitc/run.sh`): the corpus runs identically after the round
-  trip, the output elaborates again to the same declarations, tables and
-  static data (`--emit=decls`), the layout (with bit probes) and static
-  data cross-checks pass on the corpus and on the output, separately
-  emitted translation units link (`tests/emitc/multi`), and printing
-  reaches a fixed point. Still to come for milestone 5: see the follow-ups
-  below. Float literals are converted exactly with rationals until
-  `lean-x86-float`'s conversion is available.
-- `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
+  trip; the output elaborates again to the same declarations, tables,
+  static data and function bodies, under the normalisation of
+  `docs/AST.md` (`--emit=decls`, which lists the bodies with their locals,
+  initialisation steps and casts normalised); the layout (with bit probes)
+  and static data cross-checks pass on the corpus and on the output; the
+  output is a fixed point after one iteration, and the same with either
+  preprocessor; all of it also for `aarch64-linux` under `qemu-aarch64`
+  (`tests/aarch64/run.sh`). Cross-translation-unit tests
+  (`tests/emitc/multi`, 23 multi-file programs: shared declarations,
+  tentative definitions, `extern` objects of incomplete type, C99 and GNU
+  inline semantics, static locals, enums and typedefs, function pointers,
+  thread-local objects (also in two threads), weak symbols and aliases,
+  and more): each file is checked as above, and the originals linked, the
+  outputs linked, and the interpreter on the linked units (`lean-cfront
+  --run FILES`, `docs/INTERP.md`) behave the same. Float literals are
+  converted exactly with rationals until `lean-x86-float`'s conversion is
+  available.
+- `lean-cfront --run FILE...`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
-  a libc model and the constant-folding property test
+  a libc model, the linking of several translation units
+  (`CFrontend/Link.lean`) and the constant-folding property test
   (`--emit=constfold-check`); documented in `docs/INTERP.md`. The proof
   that merging zero runs preserves the bytes and size of a flattened
   initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
@@ -74,8 +83,9 @@
   against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI),
   which also runs the preprocessor agreement test for it: the built-in
   preprocessor (the default for both targets) takes the cross compiler's
-  search list and agrees with it. Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
-  Testing 13), once `--emit=c` is available.
+  search list and agrees with it, and runs the `--emit=c` round trip of
+  the corpus and the cross-translation-unit programs under
+  `qemu-aarch64` (PLAN.md, Testing 13).
 - `lean-cfront --emit=json FILE`: the elaborated AST as versioned JSON
   (`"format":"cfrontend/ast","version":1`, milestone 7), with interned
   types and a files table; documented in `docs/AST.md` with the schema
@@ -396,13 +406,6 @@
   checker and its proof, and `--emit=c` (which C cannot spell directly);
   deferred as a design change. The corpus avoids the operation
   (`tests/emitc/progs/bitfield_values.c`).
-- Follow-ups from the review of `--emit=c` (milestone 5):
-  - the round trip compares function bodies by running the programs, not
-    as ASTs: `--emit=decls` covers declarations, tables and static data,
-    and a normalised comparison of bodies (locals, initialisation steps
-    and casts under the normalisation of `docs/AST.md`) is still to come;
-  - the cross-translation-unit tests do not yet cover thread-local
-    objects (milestone 9).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
