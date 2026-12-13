@@ -9,7 +9,7 @@ import CFrontend
 
 namespace CFrontendTests.ElabTests
 
-open CFrontend CFrontend.Elab CFrontend.Syntax
+open CFrontend CFrontend.Elab CFrontend.Syntax CFrontend.Ast
 
 def t := Target.x86_64_linux
 
@@ -172,9 +172,28 @@ def review2 : List TestCase :=
    checkEq "typeof_unqual of an array type name"
      (errorIds c23 "typedef const int A[2]; typeof_unqual(A) b; _Static_assert(_Generic(&b, int (*)[2]: 1, default: 0), \"\");") []]
 
+/-- Type identity is total (#9): these reduce by `decide`, which a
+`partial` definition would not. -/
+example : CType.same (.pointer (.mk (.int .int) {} (some "T"))) (.pointer (.ofType (.int .int))) = true := by decide
+example : CType.same (.pointer (.mk (.int .int) { const := true } none)) (.pointer (.ofType (.int .int))) = false := by decide
+example : CType.same (.function (.mk (.ofType .void) [.ofType (.int .int)] false true))
+    (.function (.mk (.ofType .void) [.ofType (.int .int), .ofType (.int .int)] false true)) = false := by decide
+example : CType.same (.function (.mk (.ofType .void) [.ofType (.int .long)] true true))
+    (.function (.mk (.ofType .void) [.mk (.int .long) {} (some "L")] true true)) = true := by decide
+
+def sameCases : List TestCase :=
+  let i := QualType.ofType (.int .int)
+  let f (ps : List QualType) := CType.function (.mk (.ofType .void) ps false true)
+  [checkEq "same ignores typedef names" (CType.same (.pointer (i.withWritten (some "T"))) (.pointer i)) true,
+   checkEq "same compares qualifiers" (CType.same (.pointer (i.withQuals { volatile := true })) (.pointer i)) false,
+   checkEq "same compares parameter counts" (CType.same (f [i]) (f [i, i])) false,
+   checkEq "same compares parameters" (CType.same (f [i]) (f [.ofType (.int .long)])) false,
+   checkEq "same equal parameter lists" (CType.same (f [i, i]) (f [i, i])) true,
+   checkEq "same prototyped" (CType.same (f []) (.function (.mk (.ofType .void) [] false false))) false]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128),
-   ("second review of milestone 3", review2)]
+   ("second review of milestone 3", review2), ("type identity", sameCases)]
 
 end CFrontendTests.ElabTests
