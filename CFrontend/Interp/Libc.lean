@@ -48,24 +48,19 @@ def readNumBytes (p : Ptr) (n : Nat) (loc : SrcPos) (what : String) : M ByteArra
   return out
 
 /-- The length of the string at `p`, checking that it is terminated inside
-its object. -/
+its object. The bytes are checked as ordinary loads are, and a byte is a
+terminator when its value is zero (a pointer fragment can be one). -/
 def strLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
-  match p with
-  | .addr id o =>
-    let a ← getAlloc id
-    if !a.live then
-      if a.kind == .heap then ub "use-after-free" loc s!"{what} reads freed memory"
-      else ub "dead-object" loc s!"{what} reads '{a.name}' after the end of its lifetime"
-    if o < 0 || o > a.size then ub "out-of-bounds" loc s!"{what} reads outside '{a.name}'"
-    let mut i := o.toNat
-    repeat
-      if i ≥ a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null character"
-      match a.bytes[i]! with
-      | .lit 0 => break
-      | .undef => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
-      | _ => i := i + 1
-    return i - o.toNat
-  | _ => let _ ← checkAccess p 1 1 false loc; return 0
+  let (id, o) ← checkAccess p 1 1 false loc
+  let a ← getAlloc id
+  let mut i := o
+  repeat
+    if i ≥ a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null character"
+    match ← byteValue a.bytes[i]! with
+    | some 0 => break
+    | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
+    | _ => i := i + 1
+  return i - o
 
 def cString (p : Ptr) (loc : SrcPos) (what : String) : M ByteArray := do
   let n ← strLen p loc what
@@ -282,16 +277,22 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       if q == .null then ub "null-dereference" loc "printf: %s given a null pointer"
       let body ← match sp.prec with
         | none => cString q loc "printf %s"
+        | some 0 => pure .empty
         | some pr =>
-          -- At most `pr` bytes; no null character is needed before them.
-          match q with
-          | .addr id o =>
-            if pr > 0 then let _ ← checkAccess q 1 1 false loc
-            let a ← getAlloc id
-            let mut k := 0
-            while k < pr && o + k < a.size && a.bytes[(o + k).toNat]! != .lit 0 do k := k + 1
-            readNumBytes q k loc "printf %s"
-          | _ => cString q loc "printf %s"
+          -- At most `pr` bytes; no null character is needed before them,
+          -- but the array must have them (C11 7.21.6.1p8).
+          let (id, o) ← checkAccess q 1 1 false loc
+          let a ← getAlloc id
+          let mut k := 0
+          repeat
+            if k ≥ pr then break
+            if o + k ≥ a.size then
+              ub "out-of-bounds" loc s!"printf %.{pr}s reads past the end of '{a.name}' without finding a null character"
+            match ← byteValue a.bytes[o + k]! with
+            | some 0 => break
+            | none => ub "indeterminate-read" loc s!"printf %s reads an indeterminate byte of '{a.name}'"
+            | _ => k := k + 1
+          readNumBytes q k loc "printf %s"
       let padding := if sp.width > body.size then "".pushn ' ' (sp.width - body.size) else ""
       out := if sp.left then out ++ body ++ padding.toUTF8 else out ++ padding.toUTF8 ++ body
     | 'p' =>
@@ -410,21 +411,20 @@ def emitTo (f : Ptr) (bs : ByteArray) (fn : String) (loc : SrcPos) : M Unit := d
 
 /-- The length of the wide string at `p` (`wchar_t` is a 4-byte `int`). -/
 def wcsLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
-  let _ ← checkAccess p 4 4 false loc
-  let .addr id o := p | return 0
+  let (id, o) ← checkAccess p 4 4 false loc
   let a ← getAlloc id
-  let mut i := o.toNat
+  let mut i := o
   repeat
     if i + 4 > a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null wide character"
     let mut zero := true
     for k in [0:4] do
-      match a.bytes[i + k]! with
-      | .lit 0 => pure ()
-      | .undef => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
+      match ← byteValue a.bytes[i + k]! with
+      | some 0 => pure ()
+      | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
       | _ => zero := false
     if zero then break
     i := i + 4
-  return (i - o.toNat) / 4
+  return (i - o) / 4
 
 /-! ## Dispatch -/
 
