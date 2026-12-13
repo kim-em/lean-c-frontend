@@ -82,6 +82,9 @@ inductive FloatKind where
   | longDouble
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- Every real floating type. -/
+def FloatKind.all : List FloatKind := [.float, .double, .longDouble]
+
 /-- Binary floating-point formats. -/
 inductive FloatFormat where
   /-- IEEE 754 binary32. -/
@@ -115,6 +118,23 @@ inductive VaListRepr where
 inductive ByteOrder where
   | little
   | big
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The rules by which structures, unions and bit-fields are laid out. -/
+inductive CompositeLayoutRule where
+  /-- System V AMD64 ABI §3.1.2, as GCC implements it, including `packed`,
+  `aligned` and `_Alignas` (`LeanCFrontend.Layout.layout`). -/
+  | sysv
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The rule for the compatible integer type of an enum without a fixed
+underlying type, and for the types of its constants. -/
+inductive EnumRule where
+  /-- GCC's rule, documented in `docs/AST.md` (*The enum table*): with no
+  negative value, the first of `unsigned int`, `unsigned long` and
+  `unsigned long long` that holds every value; otherwise the first of
+  `int`, `long` and `long long`. -/
+  | gcc
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- The target description. -/
@@ -152,6 +172,10 @@ structure Target where
   intFastN : Nat → IntKind
   uintFastN : Nat → IntKind
   vaList : VaListRepr
+  /-- The struct, union and bit-field layout rules. -/
+  compositeLayout : CompositeLayoutRule
+  /-- The rule for an enum's compatible type. -/
+  enumRule : EnumRule
   /-- The sizes, in bytes, for which atomic operations are lock-free. -/
   lockFreeSizes : List Nat
   /-- The largest alignment of any type (`__BIGGEST_ALIGNMENT__`). -/
@@ -187,6 +211,38 @@ def intMax (t : Target) (k : IntKind) : Nat :=
 /-- The smallest value of an integer kind. -/
 def intMin (t : Target) (k : IntKind) : Int :=
   if t.isSigned k then -(2 ^ (t.intWidth k - 1) : Nat) else 0
+
+/-- Whether two target records agree on every fact: every field, with the
+function-valued fields compared on their whole meaningful domains (every
+integer kind, every floating kind, and the widths 8, 16, 32 and 64 for
+`intN`, `uintN`, `intFastN` and `uintFastN`). The records are taken apart
+with anonymous constructors, so adding a field to `Target` breaks this
+definition until the field is compared here too. -/
+def sameFacts (a b : Target) : Bool :=
+  match a, b with
+  | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, charSigned, sizeT, ptrdiffT,
+      intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
+      uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, biggestAlignment, byteOrder, archMacros,
+      gnuOnlyMacros⟩,
+    ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', charSigned', sizeT',
+      ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
+      sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
+      lockFreeSizes',
+      biggestAlignment', byteOrder', archMacros', gnuOnlyMacros'⟩ =>
+    let widths := [8, 16, 32, 64]
+    name == name' && arch == arch' &&
+      IntKind.all.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
+      FloatKind.all.all (fun k => floatLayout k == floatLayout' k && floatFormat k == floatFormat' k) &&
+      charSigned == charSigned' && sizeT == sizeT' && ptrdiffT == ptrdiffT' &&
+      intptrT == intptrT' && uintptrT == uintptrT' && intmaxT == intmaxT' &&
+      uintmaxT == uintmaxT' && wcharT == wcharT' && wintT == wintT' && char16T == char16T' &&
+      char32T == char32T' && sigAtomicT == sigAtomicT' &&
+      widths.all (fun n => intN n == intN' n && uintN n == uintN' n &&
+        intFastN n == intFastN' n && uintFastN n == uintFastN' n) &&
+      vaList == vaList' && compositeLayout == compositeLayout' && enumRule == enumRule' &&
+      lockFreeSizes == lockFreeSizes' &&
+      biggestAlignment == biggestAlignment' && byteOrder == byteOrder' &&
+      archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros'
 
 /-- Whether objects of `size` bytes are lock-free. -/
 def isLockFree (t : Target) (size : Nat) : Bool := t.lockFreeSizes.contains size
@@ -242,6 +298,8 @@ def x86_64_linux : Target where
     | 8 => .uchar
     | _ => .ulong
   vaList := .sysvX86_64
+  compositeLayout := .sysv
+  enumRule := .gcc
   lockFreeSizes := [1, 2, 4, 8]
   biggestAlignment := 16
   byteOrder := .little

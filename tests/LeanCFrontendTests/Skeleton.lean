@@ -44,7 +44,12 @@ def targetTests : List TestCase :=
    check "lock-free 8" (t.isLockFree 8),
    check "not lock-free 16" (!t.isLockFree 16),
    checkEq "by name" ((Target.byName? "x86_64-linux").map (·.name)) (some "x86_64-linux"),
-   checkEq "rank long vs llong" (decide (IntKind.long.rank < IntKind.llong.rank)) true]
+   checkEq "rank long vs llong" (decide (IntKind.long.rank < IntKind.llong.rank)) true,
+   check "same facts as itself" (t.sameFacts t),
+   check "a field changed" (!t.sameFacts { t with charSigned := false }),
+   check "a function-valued field changed"
+     (!t.sameFacts { t with intN := fun n => if n == 8 then .char else t.intN n }),
+   check "a renamed copy" (!t.sameFacts { t with name := "other" })]
 
 def macroTests : List TestCase :=
   (Dialect.all.map fun d =>
@@ -93,7 +98,7 @@ def sampleSearch : String :=
     "End of search list.", ""]
 
 /-- The native macros of a host compiler for the target: ours, restricted to
-the ABI macros that `checkTarget` compares. -/
+the ABI macros that `validateTarget` compares. -/
 def nativeOk : Array (String × String) :=
   ((predefinedMacros t Dialect.default).filter fun m =>
     (ExternalCpp.abiMacroNames t).contains m.name).toArray.map fun m => (m.name, m.body)
@@ -145,20 +150,20 @@ def cppTests : List TestCase :=
      ((ExternalCpp.cppArgs { env with undefKept := #[] } {} "f.c").contains
        "-D__STDC_VERSION__=201710L"),
    check "-include after macros" ((idx "-UB").getD 1000 < (idx "-include").getD 0),
-   checkEq "target ok" (ExternalCpp.checkTarget env t |>.isOk) true,
+   checkEq "target ok" (ExternalCpp.validateTarget env t |>.isOk) true,
    checkEq "target wrong arch"
-     (ExternalCpp.checkTarget { env with triple := "aarch64-linux-gnu" } t |>.isOk) false,
+     (ExternalCpp.validateTarget { env with triple := "aarch64-linux-gnu" } t |>.isOk) false,
    checkEq "target x32 ABI rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := nativeX32 } t |>.isOk) false,
+     (ExternalCpp.validateTarget { env with nativeMacros := nativeX32 } t |>.isOk) false,
    checkEq "target unsigned char rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.push ("__CHAR_UNSIGNED__", "1") }
+     (ExternalCpp.validateTarget { env with nativeMacros := nativeOk.push ("__CHAR_UNSIGNED__", "1") }
        t |>.isOk) false,
    checkEq "target binary128 long double rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := nativeOk.map fun (n, b) =>
+     (ExternalCpp.validateTarget { env with nativeMacros := nativeOk.map fun (n, b) =>
        if n == "__LDBL_MANT_DIG__" then (n, "113") else (n, b) } t |>.isOk) false,
    check "long double format is an ABI macro" (nativeOk.contains ("__LDBL_MANT_DIG__", "64")),
    checkEq "target without native macros rejected"
-     (ExternalCpp.checkTarget { env with nativeMacros := #[] } t |>.isOk) false,
+     (ExternalCpp.validateTarget { env with nativeMacros := #[] } t |>.isOk) false,
    checkEq "search path split" (ExternalCpp.splitSearchPath "/a::/b:") #["/a", ".", "/b", "."],
    checkEq "search path empty" (ExternalCpp.splitSearchPath "") #[],
    checkEq "stringise" (ExternalCpp.stringise "long  unsigned int") "\"long unsigned int\"",
@@ -276,6 +281,35 @@ def cppTests : List TestCase :=
      (some ("cpp.error", some ⟨"warning: generated.c", 20, 2⟩, "#error x")),
    checkEq "file name starting with 'note'" (diag "note: n.c:3:1: warning: w")
      (some ("cpp.warning", some ⟨"note: n.c", 3, 1⟩, "w")),
+   checkEq "located in a known file whose name looks like a driver prefix"
+     ((ExternalCpp.parseHostDiagnostic "cc: error: generated.c:20:2: warning: #warning x [-Wcpp]"
+         "cc" #["a.c", "cc: error: generated.c"]).map
+       fun d => (d.id, d.range.map (·.start), d.message))
+     (some ("cpp.warning", some ⟨"cc: error: generated.c", 20, 2⟩, "#warning x [-Wcpp]")),
+   checkEq "driver prefix when the file is not known"
+     ((ExternalCpp.parseHostDiagnostic "cc: error: generated.c:20:2: warning: #warning x"
+         "cc" #["a.c"]).map fun d => (d.id, d.range.map (·.start)))
+     (some ("cpp.error", none)),
+   checkEq "driver warning with known files"
+     ((ExternalCpp.parseHostDiagnostic "cc1: warning: not-a-dir:3: error: huh: not a directory"
+         "cc" #["a.c", "<built-in>", "<command-line>"]).map fun d => (d.id, d.range.map (·.start)))
+     (some ("cpp.warning", none)),
+   checkEq "located in a known file whose name looks like a source excerpt"
+     ((ExternalCpp.parseHostDiagnostic "  27 | warn.c:1:2: error: #error hello" "cc"
+         #["  27 | warn.c"]).map fun d => (d.id, d.range.map (·.start), d.message))
+     (some ("cpp.error", some ⟨"  27 | warn.c", 1, 2⟩, "#error hello")),
+   checkEq "excerpt-like name when the file is not known"
+     (ExternalCpp.parseHostDiagnostic "  27 | warn.c:1:2: error: #error hello" "cc" #["a.c"]) none,
+   checkEq "line marker file" (ExternalCpp.lineMarkerFile? "# 20 \"cc: error: generated.c\"")
+     (some "cc: error: generated.c"),
+   checkEq "line marker file with flags and escapes"
+     (ExternalCpp.lineMarkerFile? "# 5 \"q\\\"x\\\\y\\tz.c\" 1 3") (some "q\"x\\y\tz.c"),
+   checkEq "line marker file with octal escapes"
+     (ExternalCpp.lineMarkerFile? "# 1 \"\\344\\270\\255.c\"") (some "中.c"),
+   checkEq "not a line marker" (ExternalCpp.lineMarkerFile? " # 1 \"a.c\"") none,
+   checkEq "line marker files"
+     (ExternalCpp.lineMarkerFiles "# 1 \"a.c\"\nint x;\n# 1 \"<built-in>\"\n# 3 \"a.c\" 2\n")
+     #["a.c", "<built-in>"],
    checkEq "redefinition pair filtered"
      (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
        ["<command-line>: warning: \"__STDC_VERSION__\" redefined",
@@ -351,30 +385,98 @@ def concurrentMaterialise : TestCase :=
       finally
         try IO.FS.removeDirAll base catch _ => pure () }
 
-/-- The library path checks the ABI: a host compiler that adds `-mx32`
-probes successfully, but `checkTarget` gives no `CheckedEnv` for it, and
-`preprocessFile` and `parseFile` take nothing else (see
-`LeanCFrontendTests.CheckedEnv`). The plain compiler is accepted. -/
+/-- The library path checks the ABI: for a host compiler that adds `-mx32`,
+`probeChecked` gives `cpp.target` and no `CheckedEnv`, and `preprocessFile`
+and `parseFile` take nothing else (see `LeanCFrontendTests.CheckedEnv`). So
+does a target record that is not a built-in one. The plain compiler is
+accepted. -/
 def libraryAbiCheck : TestCase :=
-  { name := "probe of an -mx32 wrapper is not a checked environment", run := do
+  { name := "probeChecked rejects an -mx32 wrapper", run := do
       let dir := System.FilePath.mk "/tmp" / s!"lcf-abi-test-{← Headers.uniqueSuffix}"
       try
         IO.FS.createDirAll dir
         let cc := dir / "x32cc"
         IO.FS.writeFile cc "#!/bin/sh\nexec cc -mx32 \"$@\"\n"
         IO.setAccessRights cc { user := { read := true, write := true, execution := true } }
-        let check (hostCC : String) : IO (Option Bool) := do
-          match ← ExternalCpp.probe { hostCC } with
-          | .error _ => return none
-          | .ok env => return some (ExternalCpp.checkTarget env t).isOk
-        match ← check cc.toString, ← check "cc" with
-        | some false, some true => return none
-        | x32, plain => return some s!"x32 wrapper: {x32}, cc: {plain}"
+        let check (hostCC : String) : IO (Option String) := do
+          match ← ExternalCpp.probeChecked { hostCC } with
+          | .error d => return some d.id
+          | .ok _ => return none
+        -- A modified record that the ABI macros cannot tell apart from the
+        -- built-in one: glibc's <stdint.h> still makes int_fast32_t a long.
+        let custom : Target := { t with intFastN := fun n => if n == 32 then .int else t.intFastN n }
+        let customId ← match ← ExternalCpp.probeChecked { target := custom } with
+          | .error d => pure (some d.id)
+          | .ok _ => pure none
+        match ← check cc.toString, ← check "cc", customId with
+        | some "cpp.target", none, some "cpp.target" => return none
+        | x32, plain, c => return some s!"x32 wrapper: {x32}, cc: {plain}, custom record: {c}"
       finally
         try IO.FS.removeDirAll dir catch _ => pure () }
 
+/-- `ExternalCpp.run` preprocesses only for the options that the checked
+environment was probed and checked for: an environment probed for gnu17
+does not preprocess for c11 (whose `-std=` flag and macros differ), and one
+checked for `Target.x86_64_linux` does not preprocess for a modified copy
+of it with the same name. -/
+def libraryMismatch : TestCase :=
+  { name := "run rejects options of another dialect or target record", run := do
+      let dir := System.FilePath.mk "/tmp" / s!"lcf-mismatch-test-{← Headers.uniqueSuffix}"
+      try
+        IO.FS.createDirAll dir
+        let file := (dir / "t.c").toString
+        IO.FS.writeFile file "\n"
+        let .ok checked ← ExternalCpp.probeChecked {} | return some "probeChecked failed"
+        let ids (r : ExternalCpp.Result) := (r.ok, r.diagnostics.map (·.id))
+        let same ← ExternalCpp.run checked {} file
+        let dialect ← ExternalCpp.run checked { dialect := ⟨.c11, false⟩ } file
+        let target ← ExternalCpp.run checked { target := { t with charSigned := false } } file
+        let compiler ← ExternalCpp.run checked { hostCC := "/nonexistent/cc" } file
+        if ids same != (true, #[]) then return some s!"same options: {ids same}"
+        if ids compiler != (false, #["cpp.compiler"]) then return some s!"compiler: {ids compiler}"
+        if ids dialect != (false, #["cpp.dialect"]) then return some s!"c11: {ids dialect}"
+        if ids target != (false, #["cpp.target"]) then return some s!"target: {ids target}"
+        return none
+      finally
+        try IO.FS.removeDirAll dir catch _ => pure () }
+
+/-- `ExternalCpp.runLimited` bounds the standard error as well as the
+standard output: a process that floods its standard error is stopped
+(`errExceeded`), and one within both limits is read whole. -/
+def limitedStderr : TestCase :=
+  { name := "runLimited bounds the standard error", run := do
+      let flood := "while :; do echo 'x.c:1:2: warning: w'; done >&2"
+      let .ok big ← ExternalCpp.runLimited "sh" #["-c", flood] 1000 100000
+        | return some "cannot run sh"
+      let .ok small ← ExternalCpp.runLimited "sh" #["-c", "echo out; echo err >&2"] 1000 1000
+        | return some "cannot run sh"
+      if !big.errExceeded || big.exceeded || !big.stderr.isEmpty then
+        return some s!"flood: errExceeded {big.errExceeded}, {big.stderr.length} bytes kept"
+      if small.errExceeded || small.exceeded || small.stdout != "out\n" || small.stderr != "err\n" then
+        return some s!"small: {small.stdout.quote} {small.stderr.quote}"
+      return none }
+
+/-- Host diagnostic lines with very many `: ` separators and severity words
+parse in time linear in their length (a quadratic parse took seconds for
+300 KB). -/
+def longDiagnosticLines : TestCase :=
+  { name := "long host diagnostic lines parse in linear time", run := do
+      let body := String.join (List.replicate 60000 "x:1: error: ")
+      let cases : List (String × Array String × Option (String × Option SrcPos)) :=
+        [("f.c:1:2: warning: " ++ body, #["f.c"], some ("cpp.warning", some ⟨"f.c", 1, 2⟩)),
+         ("f.c:1:2: warning: " ++ body, #[], some ("cpp.warning", some ⟨"f.c", 1, 2⟩)),
+         (" 1 | " ++ body, #["g.c"], none),
+         ("a: " ++ body, #["a: x"], some ("cpp.error", some ⟨"a: x", 1, 0⟩))]
+      let start ← IO.monoMsNow
+      for (line, known, want) in cases do
+        let got := (ExternalCpp.parseHostDiagnostic line "cc" known).map
+          fun d => (d.id, d.range.map (·.start))
+        if got != want then return some s!"{line.take 20}: got {repr got}"
+      let ms := (← IO.monoMsNow) - start
+      return if ms < 3000 then none else some s!"took {ms} ms" }
+
 def headerTests : List TestCase :=
-  [concurrentMaterialise, libraryAbiCheck,
+  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, limitedStderr, longDiagnosticLines,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix
        let b ← Headers.uniqueSuffix

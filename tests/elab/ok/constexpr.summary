@@ -5,6 +5,11 @@ composite #1 struct P: size 16, align 8
 composite #2 union U: size 4, align 4
   i: int at byte 0
   f: float at byte 0
+composite #3 struct PM: size 8, align 8
+  m: int * at byte 0
+composite #4 struct BF: size 4, align 4
+  b: unsigned int : 3 at byte 0 (unit 0+4, bit 0)
+  c: int : 2 at byte 0 (unit 0+4, bit 3)
 enum #0 E: compatible type unsigned char (fixed)
   A = 4
   B = 5
@@ -46,4 +51,26 @@ object addr: const int *, external linkage, definition, align 8
   data: addr n+0
 object slocal: const int, none linkage, definition, align 4, symbol slocal.0, read-only
   data: int4 11
+object np: int *const, internal linkage, definition, align 8, read-only
+  data: zeros 8
+object nq: int *const, internal linkage, definition, align 8, read-only
+  data: zeros 8
+object pm: const struct PM, internal linkage, definition, align 8, read-only
+  data: zeros 8
+object nr: int *const, internal linkage, definition, align 8, read-only
+  data: zeros 8
+object from_cast: const int, internal linkage, definition, align 4, read-only
+  data: int4 1
+object from_cast_trunc: const int, internal linkage, definition, align 4, read-only
+  data: int4 1
+object bool_cast: const _Bool, internal linkage, definition, align 1, read-only
+  data: zeros 1
+object bf: const struct BF, internal linkage, definition, align 4, read-only
+  data: int1 23 zeros 3
+object finf: const float, internal linkage, definition, align 4, read-only
+  data: f32 0x7f800000
+object dnan: const double, internal linkage, definition, align 8, read-only
+  data: f64 0x7ff8000000000000
+object from_nullptr: _Bool, external linkage, definition, align 1
+  data: zeros 1
 function f: int (int), external linkage, external definition
