@@ -477,7 +477,10 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
     match T with
     | .array el (.fixed n) =>
       match intKindOf p el.ty with
-      | some k => if units.size ≤ n then some (unitsAt (t.intLayout k).size pos [] units.toList) else none
+      | some k =>
+        if isStringElemKind t k && unitsFit t k units && units.size ≤ n then
+          some (unitsAt (t.intLayout k).size pos [] units.toList)
+        else none
       | none => none
     | _ => none
   | T, pos, .array elems =>

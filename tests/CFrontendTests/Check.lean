@@ -142,8 +142,13 @@ def addrA2 : Expr :=
   let dec := e (.conv .arrayDecay a) (ptr intT)
   e (.addrOf (lv (.deref (e (.ptrAdd dec (ic 2) 4 false) (ptr intT))) intT)) (ptr intT)
 
-def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) : Program :=
-  withGlobals #[gvar "s" (ty (.array charT (.fixed n))) (some (gi (.string units) flat))]
+def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) (el : QualType := charT) : Program :=
+  withGlobals #[gvar "s" (ty (.array el (.fixed n))) (some (gi (.string units) flat))]
+
+/-- `el s[n];` initialised in a function by `.string [] units count`. -/
+def strL (el : QualType) (n : Nat) (units : Array Nat) (count : Nat) : Program :=
+  prog #[fn "f" fType #[param "x" intT] #[var "s" (ty (.array el (.fixed n)))]
+    (some (.block #["s"] #[.init "s" #[.string #[] units count], .ret (some (ic 0))]))]
 
 /-- `c ? &g : &a[2]` -/
 def condAddr (c : Expr) : Expr := e (.cond c addrG addrA2) (ptr intT)
@@ -204,6 +209,14 @@ def initTests : List TestCase :=
    pass "int *p = 0;" (gPtr (e (.conv .nullToPointer (ic 0)) (ptr intT)) #[.zeros 8]),
    reject "null pointer from a nonzero constant" (gPtr (e (.conv .nullToPointer (ic 1)) (ptr intT)) #[.zeros 8]),
    pass "char s[4] = \"ab\";" (strG #[97, 98, 0] 4 #[.int 1 97, .int 1 98, .zeros 2]),
+   pass "int s[2] = L\"a\";" (strG #[97, 0] 2 #[.int 4 97, .zeros 4] intT),
+   reject "a string initialising a _Bool array" (strG #[97, 0] 2 #[.int 1 97, .zeros 1] (ty (.int .bool))),
+   reject "a code unit that does not fit the element" (strG #[300, 0] 2 #[.int 1 44, .zeros 1]),
+   pass "char s[2] = \"a\"; in a function" (strL charT 2 #[97, 0] 2),
+   pass "unsigned short s[2] = u\"a\"; in a function" (strL (ty (.int .ushort)) 2 #[97, 0] 2),
+   reject "a string initialising a _Bool array in a function" (strL (ty (.int .bool)) 2 #[97, 0] 2),
+   reject "a string initialising a long array in a function" (strL (ty (.int .long)) 2 #[97, 0] 2),
+   reject "a code unit that does not fit the element in a function" (strL charT 2 #[300, 0] 2),
    reject "string initialiser too long for the array" (strG #[97, 98, 99, 100, 0] 4 #[.int 1 97, .int 1 98, .int 1 99, .int 1 100]),
    reject "unknown symbol in an address constant"
      (withGlobals #[gvar "p" (ptr intT) (some (gi (.scalar addrG) #[.addr "g" 0]))])]

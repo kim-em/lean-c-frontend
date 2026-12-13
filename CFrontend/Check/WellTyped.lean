@@ -156,6 +156,18 @@ def toUnsignedKind : IntKind → IntKind
   | .llong => .ullong
   | k => k
 
+/-- The element kinds of an array that a string literal initialises
+(6.7.9p14–15): a character type, or (either signedness of) `wchar_t`,
+`char16_t` or `char32_t`. -/
+def isStringElemKind (t : Target) (k : IntKind) : Bool :=
+  k == .char || k == .schar || k == .uchar ||
+  [t.wcharT, t.char16T, t.char32T].any fun w => toUnsignedKind w == toUnsignedKind k
+
+/-- Code units that a string initialises elements of kind `k` with: each
+fits the element's width. -/
+def unitsFit (t : Target) (k : IntKind) (units : Array Nat) : Bool :=
+  units.all (· < 2 ^ t.intWidth k)
+
 /-- The common type of two promoted integer types, C11 6.3.1.8p1, the
 integer part, rule by rule. -/
 def commonInt (t : Target) (a b : IntKind) : IntKind :=
@@ -1231,11 +1243,16 @@ def StoreOK (O : CType) (path : Array SubobjectStep) (v : Expr) : Prop :=
   | none => False
 
 /-- `string path units count` (6.7.9p14): the path resolves to an array of
-fixed length `n` of an integer (character) type, and `count` is at most `n`
-and at most the number of code units. -/
+fixed length `n` of a string element kind (`isStringElemKind`), whose width
+every code unit fits, and `count` is at most `n` and at most the number of
+code units. -/
 def StringStepOK (O : CType) (path : Array SubobjectStep) (units : Array Nat) (count : Nat) : Prop :=
   match pathType Γ.prog O path.toList with
-  | some (.array e (.fixed n)) => isIntegerTy Γ.prog e.ty ∧ count ≤ n ∧ count ≤ units.size
+  | some (.array e (.fixed n)) =>
+    match intKindOf Γ.prog e.ty with
+    | some k => isStringElemKind Γ.target k = true ∧ unitsFit Γ.target k units = true ∧
+        count ≤ n ∧ count ≤ units.size
+    | none => False
   | _ => False
 
 /-- The condition of `if`, `while`, `do`, `for` (6.8.4.1p1, 6.8.5p2): a
@@ -1657,7 +1674,8 @@ mutual
 the type (an array initialiser has one entry per element of a fixed-length
 array; a structure initialiser one per member of a complete structure; a
 union initialiser names a member of a complete union; a string initialises
-an array of a character type with at most as many units as elements). -/
+an array of a string element kind with at most as many units as elements,
+each fitting the element). -/
 def typedWrites : CType → Nat → StaticInit → Option (List Write)
   | _, _, .zero => some []
   | T, pos, .scalar e => scalarWrites t p T pos e
@@ -1665,7 +1683,10 @@ def typedWrites : CType → Nat → StaticInit → Option (List Write)
     match T with
     | .array el (.fixed n) =>
       match intKindOf p el.ty with
-      | some k => if units.size ≤ n then some (unitsAt (t.intLayout k).size pos [] units.toList) else none
+      | some k =>
+        if isStringElemKind t k && unitsFit t k units && units.size ≤ n then
+          some (unitsAt (t.intLayout k).size pos [] units.toList)
+        else none
       | none => none
     | _ => none
   | T, pos, .array ⟨elems⟩ =>
