@@ -49,3 +49,11 @@
   declarations (`docs/AST.md`); expressions, statements and initialisers
   are still to come. `docs/INTERFACE.md` states who supplies what across
   the frontend/core interface.
+- Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
+  to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
+  promotes to its declared type. GCC gives it a type of exactly its width,
+  so arithmetic on it wraps at that width. This is a follow-up for
+  milestone 4, where expressions are evaluated.
+- The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
+  its oracle, for C23 enums. With an older GCC, the fixtures that need it
+  fail and the run says why.
