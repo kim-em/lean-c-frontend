@@ -21,6 +21,8 @@
 # KNOWN_UB below with the reason; for them every observation must be that ub.
 # Programs are linked with libatomic, for atomic objects that are not
 # lock-free.
+# A program whose first two lines say `needs-gcc: N` is skipped with GCC
+# older than N.
 # The dialect of a program is given on its first line: `lean-cfront: -std=STD`
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
@@ -33,7 +35,7 @@ CMP=(python3 -I "$DIR/compare.py")
 RUNPROG=(python3 -I "$DIR/runprog.py")
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
+fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 # None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
 declare -A KNOWN_UB=()
@@ -57,6 +59,10 @@ for f in "${progs[@]}"; do
   name=${f#"$ROOT"/tests/}
   std=$(dialect "$f"); gstd=$(gccstd "$std")
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then c23skipped=$((c23skipped+1)); continue; fi
+  # `needs-gcc: N` on the first two lines: GCC N or later computes what the
+  # interpreter models (complex division, docs/INTERP.md).
+  needs=$(head -2 "$f" | sed -n 's|.*needs-gcc: \([0-9]*\).*|\1|p')
+  if [ -n "$needs" ] && [ "$gccmajor" -lt "$needs" ]; then oldskipped=$((oldskipped+1)); continue; fi
   ptotal=$((ptotal+1))
   if ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/prog" "$f" -latomic 2> "$TMP/gccerr"; then
     echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
@@ -151,5 +157,6 @@ if [ "$folded" -eq 0 ]; then
   echo "FAIL constant folding: no integer constant expressions were checked"; fail=1
 fi
 c23note=""; [ "$c23skipped" -gt 0 ] && c23note=", $c23skipped C23 programs skipped (gcc $gccmajor < 13)"
+[ "$oldskipped" -gt 0 ] && c23note="$c23note, $oldskipped programs skipped (gcc $gccmajor too old: needs-gcc)"
 echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
 exit $fail

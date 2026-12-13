@@ -1,2 +1,2 @@
 /* expect: unsupported.complex */
-_Complex double z;
+_Atomic double _Complex z;

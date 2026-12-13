@@ -1,0 +1,156 @@
+translation unit tests/elab/ok/complex.c: 151 external declarations
+composite #1 struct s: size 32, align 8
+  c: char at byte 0
+  z: double _Complex at byte 8
+  w: float _Complex at byte 24
+object fz: float _Complex, external linkage, tentative definition, align 4
+object dz: double _Complex, external linkage, definition, align 8
+  data: f64 0x3ff0000000000000 f64 0x4000000000000000
+object dz2: double _Complex, external linkage, definition, align 8
+  data: f64 0x4008000000000000 f64 0x8000000000000000
+object fz2: float _Complex, external linkage, definition, align 4
+  data: f32 0x3fc00000 f32 0x40200000
+object ldz: long double _Complex, external linkage, tentative definition, align 16
+object arr: double _Complex [2], internal linkage, definition, align 16
+  data: f64 0x3ff0000000000000 zeros 16 f64 0x4000000000000000
+object sv: struct s, external linkage, definition, align 8
+  data: int1 1 zeros 15 f64 0x4008000000000000 f32 0x40000000 zeros 4
+object prod: double _Complex, internal linkage, definition, align 8
+  data: f64 0x4014000000000000 f64 0x4014000000000000
+object quot: double _Complex, internal linkage, definition, align 8
+  data: f64 0x3fe0000000000000 f64 0xbfe0000000000000
+object re: const double, internal linkage, definition, align 8, read-only
+  data: f64 0x4000000000000000
+function cacos: double _Complex (double _Complex), external linkage, no definition
+function __cacos: double _Complex (double _Complex), external linkage, no definition
+function casin: double _Complex (double _Complex), external linkage, no definition
+function __casin: double _Complex (double _Complex), external linkage, no definition
+function catan: double _Complex (double _Complex), external linkage, no definition
+function __catan: double _Complex (double _Complex), external linkage, no definition
+function ccos: double _Complex (double _Complex), external linkage, no definition
+function __ccos: double _Complex (double _Complex), external linkage, no definition
+function csin: double _Complex (double _Complex), external linkage, no definition
+function __csin: double _Complex (double _Complex), external linkage, no definition
+function ctan: double _Complex (double _Complex), external linkage, no definition
+function __ctan: double _Complex (double _Complex), external linkage, no definition
+function cacosh: double _Complex (double _Complex), external linkage, no definition
+function __cacosh: double _Complex (double _Complex), external linkage, no definition
+function casinh: double _Complex (double _Complex), external linkage, no definition
+function __casinh: double _Complex (double _Complex), external linkage, no definition
+function catanh: double _Complex (double _Complex), external linkage, no definition
+function __catanh: double _Complex (double _Complex), external linkage, no definition
+function ccosh: double _Complex (double _Complex), external linkage, no definition
+function __ccosh: double _Complex (double _Complex), external linkage, no definition
+function csinh: double _Complex (double _Complex), external linkage, no definition
+function __csinh: double _Complex (double _Complex), external linkage, no definition
+function ctanh: double _Complex (double _Complex), external linkage, no definition
+function __ctanh: double _Complex (double _Complex), external linkage, no definition
+function cexp: double _Complex (double _Complex), external linkage, no definition
+function __cexp: double _Complex (double _Complex), external linkage, no definition
+function clog: double _Complex (double _Complex), external linkage, no definition
+function __clog: double _Complex (double _Complex), external linkage, no definition
+function cpow: double _Complex (double _Complex, double _Complex), external linkage, no definition
+function __cpow: double _Complex (double _Complex, double _Complex), external linkage, no definition
+function csqrt: double _Complex (double _Complex), external linkage, no definition
+function __csqrt: double _Complex (double _Complex), external linkage, no definition
+function cabs: double (double _Complex), external linkage, no definition
+function __cabs: double (double _Complex), external linkage, no definition
+function carg: double (double _Complex), external linkage, no definition
+function __carg: double (double _Complex), external linkage, no definition
+function conj: double _Complex (double _Complex), external linkage, no definition
+function __conj: double _Complex (double _Complex), external linkage, no definition
+function cproj: double _Complex (double _Complex), external linkage, no definition
+function __cproj: double _Complex (double _Complex), external linkage, no definition
+function cimag: double (double _Complex), external linkage, no definition
+function __cimag: double (double _Complex), external linkage, no definition
+function creal: double (double _Complex), external linkage, no definition
+function __creal: double (double _Complex), external linkage, no definition
+function cacosf: float _Complex (float _Complex), external linkage, no definition
+function __cacosf: float _Complex (float _Complex), external linkage, no definition
+function casinf: float _Complex (float _Complex), external linkage, no definition
+function __casinf: float _Complex (float _Complex), external linkage, no definition
+function catanf: float _Complex (float _Complex), external linkage, no definition
+function __catanf: float _Complex (float _Complex), external linkage, no definition
+function ccosf: float _Complex (float _Complex), external linkage, no definition
+function __ccosf: float _Complex (float _Complex), external linkage, no definition
+function csinf: float _Complex (float _Complex), external linkage, no definition
+function __csinf: float _Complex (float _Complex), external linkage, no definition
+function ctanf: float _Complex (float _Complex), external linkage, no definition
+function __ctanf: float _Complex (float _Complex), external linkage, no definition
+function cacoshf: float _Complex (float _Complex), external linkage, no definition
+function __cacoshf: float _Complex (float _Complex), external linkage, no definition
+function casinhf: float _Complex (float _Complex), external linkage, no definition
+function __casinhf: float _Complex (float _Complex), external linkage, no definition
+function catanhf: float _Complex (float _Complex), external linkage, no definition
+function __catanhf: float _Complex (float _Complex), external linkage, no definition
+function ccoshf: float _Complex (float _Complex), external linkage, no definition
+function __ccoshf: float _Complex (float _Complex), external linkage, no definition
+function csinhf: float _Complex (float _Complex), external linkage, no definition
+function __csinhf: float _Complex (float _Complex), external linkage, no definition
+function ctanhf: float _Complex (float _Complex), external linkage, no definition
+function __ctanhf: float _Complex (float _Complex), external linkage, no definition
+function cexpf: float _Complex (float _Complex), external linkage, no definition
+function __cexpf: float _Complex (float _Complex), external linkage, no definition
+function clogf: float _Complex (float _Complex), external linkage, no definition
+function __clogf: float _Complex (float _Complex), external linkage, no definition
+function cpowf: float _Complex (float _Complex, float _Complex), external linkage, no definition
+function __cpowf: float _Complex (float _Complex, float _Complex), external linkage, no definition
+function csqrtf: float _Complex (float _Complex), external linkage, no definition
+function __csqrtf: float _Complex (float _Complex), external linkage, no definition
+function cabsf: float (float _Complex), external linkage, no definition
+function __cabsf: float (float _Complex), external linkage, no definition
+function cargf: float (float _Complex), external linkage, no definition
+function __cargf: float (float _Complex), external linkage, no definition
+function conjf: float _Complex (float _Complex), external linkage, no definition
+function __conjf: float _Complex (float _Complex), external linkage, no definition
+function cprojf: float _Complex (float _Complex), external linkage, no definition
+function __cprojf: float _Complex (float _Complex), external linkage, no definition
+function cimagf: float (float _Complex), external linkage, no definition
+function __cimagf: float (float _Complex), external linkage, no definition
+function crealf: float (float _Complex), external linkage, no definition
+function __crealf: float (float _Complex), external linkage, no definition
+function cacosl: long double _Complex (long double _Complex), external linkage, no definition
+function __cacosl: long double _Complex (long double _Complex), external linkage, no definition
+function casinl: long double _Complex (long double _Complex), external linkage, no definition
+function __casinl: long double _Complex (long double _Complex), external linkage, no definition
+function catanl: long double _Complex (long double _Complex), external linkage, no definition
+function __catanl: long double _Complex (long double _Complex), external linkage, no definition
+function ccosl: long double _Complex (long double _Complex), external linkage, no definition
+function __ccosl: long double _Complex (long double _Complex), external linkage, no definition
+function csinl: long double _Complex (long double _Complex), external linkage, no definition
+function __csinl: long double _Complex (long double _Complex), external linkage, no definition
+function ctanl: long double _Complex (long double _Complex), external linkage, no definition
+function __ctanl: long double _Complex (long double _Complex), external linkage, no definition
+function cacoshl: long double _Complex (long double _Complex), external linkage, no definition
+function __cacoshl: long double _Complex (long double _Complex), external linkage, no definition
+function casinhl: long double _Complex (long double _Complex), external linkage, no definition
+function __casinhl: long double _Complex (long double _Complex), external linkage, no definition
+function catanhl: long double _Complex (long double _Complex), external linkage, no definition
+function __catanhl: long double _Complex (long double _Complex), external linkage, no definition
+function ccoshl: long double _Complex (long double _Complex), external linkage, no definition
+function __ccoshl: long double _Complex (long double _Complex), external linkage, no definition
+function csinhl: long double _Complex (long double _Complex), external linkage, no definition
+function __csinhl: long double _Complex (long double _Complex), external linkage, no definition
+function ctanhl: long double _Complex (long double _Complex), external linkage, no definition
+function __ctanhl: long double _Complex (long double _Complex), external linkage, no definition
+function cexpl: long double _Complex (long double _Complex), external linkage, no definition
+function __cexpl: long double _Complex (long double _Complex), external linkage, no definition
+function clogl: long double _Complex (long double _Complex), external linkage, no definition
+function __clogl: long double _Complex (long double _Complex), external linkage, no definition
+function cpowl: long double _Complex (long double _Complex, long double _Complex), external linkage, no definition
+function __cpowl: long double _Complex (long double _Complex, long double _Complex), external linkage, no definition
+function csqrtl: long double _Complex (long double _Complex), external linkage, no definition
+function __csqrtl: long double _Complex (long double _Complex), external linkage, no definition
+function cabsl: long double (long double _Complex), external linkage, no definition
+function __cabsl: long double (long double _Complex), external linkage, no definition
+function cargl: long double (long double _Complex), external linkage, no definition
+function __cargl: long double (long double _Complex), external linkage, no definition
+function conjl: long double _Complex (long double _Complex), external linkage, no definition
+function __conjl: long double _Complex (long double _Complex), external linkage, no definition
+function cprojl: long double _Complex (long double _Complex), external linkage, no definition
+function __cprojl: long double _Complex (long double _Complex), external linkage, no definition
+function cimagl: long double (long double _Complex), external linkage, no definition
+function __cimagl: long double (long double _Complex), external linkage, no definition
+function creall: long double (long double _Complex), external linkage, no definition
+function __creall: long double (long double _Complex), external linkage, no definition
+function take: double _Complex (double _Complex, float _Complex, double), external linkage, external definition
