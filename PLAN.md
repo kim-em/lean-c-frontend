@@ -1,4 +1,9 @@
-# lean-c-frontend: a C frontend in Lean 4
+# CFrontend: a C frontend in Lean 4
+
+The project is CFrontend: the Lean library, namespace and Lake package are
+`CFrontend`. The repository (`kim-em/lean-c-frontend`) and the CLI
+(`lean-cfront`) keep their names; elsewhere `lean-c-frontend` names the
+repository.
 
 ## Goal
 
