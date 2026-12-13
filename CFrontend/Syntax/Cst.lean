@@ -57,9 +57,10 @@ inductive FuncSpec where
 inductive BaseTypeSpec where
   | void | char | short | int | long | float | double | signed | unsigned
   | bool | complex | imaginary | builtinVaList
-  /-- Recognised only to be rejected: `__int128`, `_BitInt`, `_DecimalN`,
-  `__auto_type`. -/
-  | int128 | bitInt | decimalFloat | autoType
+  /-- `__int128`, and GCC's type names `__int128_t` and `__uint128_t`. -/
+  | int128 | int128T | uint128T
+  /-- Recognised only to be rejected: `_BitInt`, `_DecimalN`, `__auto_type`. -/
+  | bitInt | decimalFloat | autoType
   deriving DecidableEq, Repr, Inhabited, BEq
 
 inductive AsmQual where

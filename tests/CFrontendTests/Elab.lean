@@ -99,8 +99,30 @@ def nullptrs : List TestCase :=
    checkEq "nullptr against 1"
      (errorIds c23 "_Static_assert(sizeof(nullptr == 1), \"\");") ["expr.type"]]
 
+def gnu17 : Dialect := { std := .c17, gnu := true }
+
+/-- GCC's `__int128`: its rank, conversions, and the type of a decimal
+constant that fits only `unsigned long long`. -/
+def int128 : List TestCase :=
+  [checkEq "int128 rank above long long" (decide (IntKind.int128.rank > IntKind.llong.rank)) true,
+   checkEq "int128 size" (t.intLayout .int128) ⟨16, 16⟩,
+   checkEq "uint128 is unsigned" (t.isSigned .uint128) false,
+   checkEq "common int128 ullong" (commonIntKind t .int128 .ullong) .int128,
+   checkEq "common uint128 int128" (commonIntKind t .uint128 .int128) .uint128,
+   checkEq "common llong uint128" (commonIntKind t .llong .uint128) .uint128,
+   checkEq "promote int128" (promoteKind t .int128) .int128,
+   checkEq "wrap -1 to uint128" (wrapTo t .uint128 (-1)) (2 ^ 128 - 1),
+   checkEq "wrap 2^127 to int128" (wrapTo t .int128 (2 ^ 127)) (-(2 ^ 127)),
+   checkEq "int128 is in IntKind.all" (IntKind.all.contains .int128 && IntKind.all.contains .uint128) true,
+   checkEq "a decimal constant that fits only unsigned long long is __int128"
+     (errorIds gnu17 "_Static_assert(_Generic(9223372036854775808, __int128: 1, default: 0), \"\");") [],
+   checkEq "and its value is kept"
+     (errorIds gnu17 "_Static_assert(9223372036854775808 - 1 == 0x7fffffffffffffff, \"\");") [],
+   checkEq "__SIZEOF_INT128__ is 16"
+     (errorIds gnu17 "_Static_assert(sizeof(__int128) == 16 && _Alignof(unsigned __int128) == 16, \"\");") []]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
-   ("nullptr comparisons", nullptrs)]
+   ("nullptr comparisons", nullptrs), ("__int128", int128)]
 
 end CFrontendTests.ElabTests

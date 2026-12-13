@@ -26,6 +26,7 @@ def intKindSpelling : IntKind → String
   | .short => "short" | .ushort => "unsigned short" | .int => "int" | .uint => "unsigned int"
   | .long => "long" | .ulong => "unsigned long" | .llong => "long long"
   | .ullong => "unsigned long long"
+  | .int128 => "__int128" | .uint128 => "unsigned __int128"
 
 def linkageName : Linkage → String
   | .external => "external" | .internal => "internal" | .none => "none"

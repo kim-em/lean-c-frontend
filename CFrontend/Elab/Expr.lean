@@ -474,8 +474,10 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     match intConstType (← target) lit with
     | .ok k => return intConstE lit.value k l.pos
     | .decimalUnsigned =>
+      -- GCC gives it `__int128` (C11 6.4.4.1p6: an extended integer type,
+      -- signed as every candidate is), with this warning.
       warn l.pos "const.decimal-unsigned" "integer constant is so large that it is unsigned"
-      return intConstE lit.value .ullong l.pos
+      return intConstE lit.value .int128 l.pos
     | .tooLarge => fail l.pos "const.too-large" "integer constant is too large for its type"
   | .float l lit => floatConstant l.pos lit
   | .char l lit =>

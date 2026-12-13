@@ -108,7 +108,8 @@ def baseSpec : BaseTypeSpec → String
   | .long => "long" | .float => "float" | .double => "double" | .signed => "signed"
   | .unsigned => "unsigned" | .bool => "_Bool" | .complex => "_Complex"
   | .imaginary => "_Imaginary" | .builtinVaList => "__builtin_va_list"
-  | .int128 => "__int128" | .bitInt => "_BitInt" | .decimalFloat => "_Decimal64"
+  | .int128 => "__int128" | .int128T => "__int128_t" | .uint128T => "__uint128_t"
+  | .bitInt => "_BitInt" | .decimalFloat => "_Decimal64"
   | .autoType => "__auto_type"
 
 def tokKind : TokKind → String

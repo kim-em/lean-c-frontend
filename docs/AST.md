@@ -50,7 +50,10 @@ fully expanded.
 | `nullptr` | C23 `nullptr_t` |
 
 The integer kinds are `bool`, `char`, `schar`, `uchar`, `short`, `ushort`,
-`int`, `uint`, `long`, `ulong`, `llong` and `ullong`. A kind's size,
+`int`, `uint`, `long`, `ulong`, `llong` and `ullong`, plus GCC's `int128`
+(`__int128`, `signed __int128`, `__int128_t`) and `uint128`
+(`unsigned __int128`, `__uint128_t`), whose integer conversion rank is
+above `long long`. A kind's size,
 alignment and signedness come from the target, never from the kind itself.
 Kinds with the same representation are still different types: on x86-64,
 `long` and `long long` are both 64-bit signed but distinct. `char` is
@@ -68,7 +71,8 @@ A function type (`FunType`) records:
   has no parameter list. In C23, `()` means `(void)`.
 
 Sizes and alignments (x86-64): `_Bool` and the character types are 1 byte;
-`short` is 2; `int` is 4; `long`, `long long` and pointers are 8; `float` is
+`short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
+128-bit kinds are 16, aligned to 16; `float` is
 4; `double` is 8; `long double` is 16 (x87 extended precision, aligned to
 16). Values of type `long double` are rejected, but declarations and
 `sizeof` of `long double` are accepted.
@@ -185,9 +189,9 @@ dialect.
   if its value fits `int`. Otherwise it has the type of the expression that
   gave its value, or for an implicit value (the previous one plus 1) the
   previous constant's type. If the implicit value does not fit that type,
-  it is widened to the first of `int`, `long` and `long long` (or of
-  `unsigned int`, `unsigned long` and `unsigned long long`, when that type
-  is unsigned) that holds it, keeping its signedness as GCC 13 and later
+  it is widened to the first of `int`, `long`, `long long` and `__int128`
+  (or of `unsigned int`, `unsigned long`, `unsigned long long` and
+  `unsigned __int128`, when that type is unsigned) that holds it, keeping its signedness as GCC 13 and later
   do; if none does, it is an error (`enum.overflow`).
 - In C11 and C17, a value outside `int` is a constraint violation
   (`enum.value-out-of-range`). In GNU dialects it is accepted with a
@@ -197,9 +201,11 @@ dialect.
   negative, and `int` otherwise.
 - If some value does not fit `int`, every constant has the enumerated type.
   The compatible type is then the smallest unsigned type of
-  `unsigned int`, `unsigned long` and `unsigned long long` that holds every
-  value, when no value is negative. Otherwise it is the smallest signed type
-  of `int`, `long` and `long long`. (So `enum { A = 1, B = 0x100000000 }`
+  `unsigned int`, `unsigned long`, `unsigned long long` and
+  `unsigned __int128` that holds every value, when no value is negative.
+  Otherwise it is the smallest signed type of `int`, `long`, `long long`
+  and `__int128`. (Values beyond 64 bits need GCC 13 or later as the
+  oracle; GCC 11 rejects them.) (So `enum { A = 1, B = 0x100000000 }`
   is compatible with `unsigned long`.)
 
 **C23 with a fixed underlying type** (`enum E : T`).
@@ -300,10 +306,10 @@ These attributes are honoured:
   `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
-- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `word`
-  and `pointer` select the integer type of that size with the declared
-  type's signedness: `signed char`, `short`, `int` or `long`, or their
-  unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
+- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `TI`,
+  `word` and `pointer` select the integer type of that size with the
+  declared type's signedness: `signed char`, `short`, `int`, `long` or
+  `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
   Every other mode is rejected (with `unsupported.attribute`), including
   the floating, complex and vector modes: this is the policy, and those
   modes would need types PLAN.md does not support.

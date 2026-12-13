@@ -361,6 +361,7 @@ def _root_.CFrontend.IntKind.toUnsigned : IntKind → IntKind
   | .int => .uint
   | .long => .ulong
   | .llong => .ullong
+  | .int128 => .uint128
   | k => k
 
 /-- The common integer kind of the usual arithmetic conversions, for two
@@ -483,6 +484,7 @@ where
       | .uchar => "unsigned char" | .short => "short" | .ushort => "unsigned short"
       | .int => "int" | .uint => "unsigned int" | .long => "long"
       | .ulong => "unsigned long" | .llong => "long long" | .ullong => "unsigned long long"
+      | .int128 => "__int128" | .uint128 => "unsigned __int128"
     | .enum id => match s.enums[id]? >>= (·.tag) with
       | some t => s!"enum {t}"
       | none => "enum <anonymous>"

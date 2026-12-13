@@ -240,6 +240,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | "HI" => pure 2
       | "SI" => pure 4
       | "DI" => pure 8
+      | "TI" => pure 16
       | "word" | "pointer" => pure t.pointer.size
       | _ => fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
     return { info with mode := some (bytes, pos) }
@@ -263,16 +264,16 @@ def processAttrs (H : Hooks) (site : AttrSite) (attrs : Array Syntax.Attribute)
   attrs.foldlM (processAttr H site) info
 
 /-- Apply an integer `mode` attribute: the integer type of that width with
-the same signedness, as GCC chooses it (signed char, short, int, long, and
-their unsigned versions). -/
+the same signedness, as GCC chooses it (signed char, short, int, long,
+`__int128`, and their unsigned versions). -/
 def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
   let some (bytes, pos) := a.mode | return t
   let tg ← target
   match t.ty with
   | .int k =>
     if k == .bool then fail pos "unsupported.attribute" "attribute 'mode' on _Bool is not supported"
-    let cands := if tg.isSigned k then [IntKind.schar, .short, .int, .long]
-      else [IntKind.uchar, .ushort, .uint, .ulong]
+    let cands := if tg.isSigned k then [IntKind.schar, .short, .int, .long, .int128]
+      else [IntKind.uchar, .ushort, .uint, .ulong, .uint128]
     match cands.find? (fun c => (tg.intLayout c).size == bytes) with
     | some c => return .mk (.int c) t.quals none
     | none => fail pos "unsupported.attribute" "no integer type has the size 'mode' asks for"
@@ -444,7 +445,6 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   for (b, p) in bases do
     match b with
     | .complex | .imaginary => fail p "unsupported.complex" "_Complex and _Imaginary are not supported"
-    | .int128 => fail p "unsupported.int128" "__int128 is not supported"
     | .bitInt => fail p "unsupported.bitint" "_BitInt is not supported"
     | .decimalFloat => fail p "unsupported.decimal-float" "decimal floating types are not supported"
     | .autoType => fail p "unsupported.auto-type" "__auto_type is not supported"
@@ -454,13 +454,18 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   let nLong := count .long
   let bad {α} : ElabM α := fail pos "decl.invalid-type-spec" "invalid combination of type specifiers"
   if nSigned + nUnsigned > 1 || nLong > 2 then bad
-  for b in [BaseTypeSpec.void, .char, .short, .int, .float, .double, .bool, .builtinVaList] do
+  for b in [BaseTypeSpec.void, .char, .short, .int, .float, .double, .bool, .builtinVaList,
+      .int128, .int128T, .uint128T] do
     if count b > 1 then bad
   let sign := nSigned + nUnsigned > 0
   let others := bases.filter fun (b, _) => b != .signed && b != .unsigned && b != .long && b != .int
   let hasInt := count .int == 1
   let simple (b : BaseTypeSpec) : Bool := others.size == 1 && others[0]!.1 == b
   if simple .void && !sign && nLong == 0 && !hasInt then return .ofType .void
+  if simple .int128 && nLong == 0 && !hasInt then
+    return intType (if nUnsigned == 1 then .uint128 else .int128)
+  if simple .int128T && !sign && nLong == 0 && !hasInt then return intType .int128
+  if simple .uint128T && !sign && nLong == 0 && !hasInt then return intType .uint128
   if simple .bool && !sign && nLong == 0 && !hasInt then return intType .bool
   if simple .builtinVaList && !sign && nLong == 0 && !hasInt then return (← get).vaList
   if simple .float && !sign && nLong == 0 && !hasInt then return .ofType (.float .float)
@@ -790,8 +795,8 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
             -- The previous constant's type, or if the value does not fit
             -- it, the first wider type of the same signedness that holds it
             -- (C23 6.7.2.2p11, which GCC also applies in earlier dialects).
-            let wider := if t.isSigned pk then [IntKind.int, .long, .llong]
-              else [IntKind.uint, .ulong, .ullong]
+            let wider := if t.isSigned pk then [IntKind.int, .long, .llong, .int128]
+              else [IntKind.uint, .ulong, .ullong, .uint128]
             let some k := if fitsIn t pk v then some pk else wider.find? (fitsIn t · v)
               | fail l.pos "enum.overflow" s!"overflow in enumeration value '{name}'"
             pure (v, k)
@@ -824,7 +829,8 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       | none, .gcc =>
         let lo := values.foldl (fun m (_, v) => min m v) 0
         let hi := values.foldl (fun m (_, v) => max m v) 0
-        let cands := if lo ≥ 0 then [IntKind.uint, .ulong, .ullong] else [IntKind.int, .long, .llong]
+        let cands := if lo ≥ 0 then [IntKind.uint, .ulong, .ullong, .uint128]
+          else [IntKind.int, .long, .llong, .int128]
         match cands.find? (fun k => fitsIn t k lo && fitsIn t k hi) with
         | some k => pure k
         | none => fail pos "enum.value-out-of-range" "enumeration values do not fit any integer type"
