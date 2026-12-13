@@ -5,6 +5,8 @@ Released under the Apache License 2.0, see the file LICENSE.
 import CFrontend.Frontend
 import CFrontend.Elab.Dump
 import CFrontend.Check.Checker
+import CFrontend.Emit.C
+import CFrontend.Emit.Normal
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
 
@@ -30,6 +32,9 @@ inductive Emit where
   /-- The static data of every defined object, for the static-data
   cross-check. -/
   | data
+  /-- The declarations, tables and static data, normalised for comparing a
+  program with the elaboration of its `--emit=c` output (a test aid). -/
+  | decls
   deriving DecidableEq, Repr, Inhabited
 
 inductive DiagFormat where
@@ -83,6 +88,8 @@ options:
                           inline asm statements, are not checked.
   --emit=layout           the composite and enum tables (for cross-checks)
   --emit=data             the static data of every defined object (for cross-checks)
+  --emit=decls            the declarations, tables and static data, normalised
+                          for the --emit=c round trip (testing aid)
   --time-phases           report the time of each phase on standard error
   -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
@@ -147,6 +154,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
     else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
     else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
+    else if a == "--emit=decls" then parseArgs rest { cfg with emit := .decls }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
@@ -356,6 +364,7 @@ def main (args : List String) : IO UInt32 := do
         Elab.summary cfg.opts (displayName file) tu.decls.size p
     | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
     | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
+    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls p
     | _ => pure none
   if let some out := out? then
     writeOutput cfg out
@@ -377,11 +386,10 @@ def main (args : List String) : IO UInt32 := do
     writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
     return 0
   | _ =>
-    if !empty then
-      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
-        "--emit=c is implemented in milestone 5; use --emit=summary"]
-      return 1
-    writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    let out ← timedPure cfg "serialise" fun _ =>
+      if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+      else Emit.emitC cfg.opts.target cfg.opts.dialect p
+    writeOutput cfg out
     return 0
 
 end CFrontend.Cli
