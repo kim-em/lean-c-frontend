@@ -529,8 +529,9 @@ left:
   way, or a constant. `sizeof` of such a type or object is that expression
   (6.5.3.4p2), evaluated at run time; the operand of `sizeof expr` is
   evaluated (as `(void)` in a comma before the size) unless it is a named
-  object or `*p` for a named pointer `p` (whose evaluation would only read
-  `p`: `int (*p)[n] = malloc(sizeof *p)` is the common idiom). An operand
+  object, or `*p` or `(*p)[0]` for a named pointer `p` (whose evaluation
+  would only read `p`: `int (*p)[n] = malloc(sizeof *p)` is the common
+  idiom). An operand
   of `typeof` of variably modified type is evaluated the same way, with the
   declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
   name are constant and evaluate nothing; at file scope, such a type name,

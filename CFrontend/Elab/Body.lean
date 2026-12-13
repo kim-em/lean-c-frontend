@@ -68,8 +68,8 @@ def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) 
 mutual
 /-- A `sizeof` operand of variable length array type that is not evaluated
 (`docs/AST.md`): a named object, or reached from a named pointer by `*` and
-subscripts by constants (`*p`, `(*p)[0]`), whose evaluation would only read
-the pointer. -/
+subscripts by zero (`*p`, `(*p)[0]`), whose evaluation would only read the
+pointer. -/
 partial def trivialSizeofOperand (e : AExpr) : Bool :=
   match e.node with
   | .var _ => true
@@ -79,7 +79,7 @@ partial def trivialSizeofPointer (p : AExpr) : Bool :=
   match p.node with
   | .conv .lvalue x => (x.node matches .var _)
   | .conv .arrayDecay x => trivialSizeofOperand x
-  | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst _) && trivialSizeofPointer a
+  | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && trivialSizeofPointer a
   | _ => false
 end
 
