@@ -17,7 +17,11 @@
 #   - asm statements: AArch64 programs with asm, compiled by the cross
 #     compiler, against their --emit=c round trip, under qemu-aarch64, and
 #     the AArch64 constraint and clobber diagnostics (tests/asm/run.sh);
-#   - a cross compiler configured for -fshort-enums is rejected.
+#   - a cross compiler configured for -fshort-enums is rejected;
+#   - complex arithmetic through the interpreter, against the cross compiler;
+#   - the --emit=c round trip of the whole runnable corpus, single-file and
+#     multi-file programs, under qemu-aarch64 (tests/aarch64/roundtrip.sh),
+#     and the integration fixtures (tests/integration/run.sh).
 #
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
 # readelf and objcopy are TRIPLE-readelf and TRIPLE-objcopy for the triple
@@ -122,6 +126,8 @@ complex_interp() {
   [ $bad = 0 ]
 }
 run "complex arithmetic through the interpreter" complex_interp
+run "--emit=c round trip of the corpus" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/aarch64/roundtrip.sh"
+run "integration fixtures" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/integration/run.sh"
 if [ ${#failed[@]} -ne 0 ]; then
   echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
 fi
