@@ -340,16 +340,9 @@
   defined-bit mask; a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`).
-- `tests/perf` now measures the preprocessing phase (the built-in
-  preprocessor's, which includes the host probe) and has two preprocessor
-  shapes, `macro-chain` and `macro-argument`. Their baselines, and those
-  of the phases that the development host measures and the stored
-  baselines lack (the lex phase of arithmetic chains and shared types,
-  the check phase of case ranges and member-by-member initialisers, the
-  parse phase of `macro-argument`), are estimates as below: the larger of
-  two runs on a development host, scaled by the shape's median ratio of
-  stored baselines to that host's measurements (the median over all
-  shapes, 0.59, for the two new ones).
+- `tests/perf` measures the preprocessing phase (the built-in
+  preprocessor's) and has two preprocessor shapes, `macro-chain` and
+  `macro-argument`.
 - Since the review of the checker (PR #12): each C name with linkage is
   its own entity, even when `__asm__` labels give two of them one symbol.
   Entities sharing a symbol are merged at the end of the translation unit
@@ -367,13 +360,26 @@
   initialisers only for character (and `wchar_t`, `char16_t`, `char32_t`)
   element kinds, no access to zero-width bit-fields, and parameter types
   of a definition compatible (not identical) with the prototype's.
-- The scaling tests' baselines for the newer shapes (case ranges,
-  member-by-member initialisers, jumps, shared composite types, arithmetic
-  chains, const chains, typedef chains, and the preprocessing phase and shapes above) are estimates from a development host, scaled to
-  the CI runner by the ratio of the stored baselines to that host's
-  measurements; CI's measurements should replace them
-  (`tests/perf/scaling.py --update`). A measurable phase without a
-  baseline now fails the check (in CI).
+- Performance (the CI performance group failed from milestone 12 on):
+  the baselines were estimates from a development host, and the
+  calibration workload (hashing and sorting in a small working set) varied
+  between CI runners independently of the frontend's phases, which vary
+  together. The calibration is now shaped like the frontend's work (a large
+  working set of small heap objects), and `tests/perf/baseline.json` holds
+  CI's measurements only (`scaling.py --from-logs`, the largest value of
+  each phase over several runs); it is empty until the first CI run of
+  this change is measured. Slowdowns found on the way and fixed: the
+  elaborator copied the function context's block stack at every block
+  (milestone 10; 45% of the elaboration of deeply nested blocks), and
+  rebuilt every function body when renaming symbols at the end of the
+  translation unit (milestone 4; 20% of elaboration). The checker's time
+  grew by about 20% with milestones 10 and 14 (the variably modified and
+  complex forms it decides), and the summary output's by a walk of every
+  body (atomic operations, milestone 9); these are the cost of the
+  features. The built-in preprocessor takes about twice the lexer's time,
+  which is most of the growth of the SQLite time since milestone 11.
+- A measurable phase without a baseline fails the performance check (in
+  CI).
 - Open follow-up from the review of the checker: named pointer
   initialisers (C23 `constexpr int *q2 = q1;` chains) are re-evaluated at
   each use, and `constInit` scans the global table for each lookup, so a
@@ -383,9 +389,17 @@
   (`ptrVal`, `scalarWrites`, `typedWrites`, `InitAgrees`) or a parallel
   checker evaluator with an equivalence proof; deferred as a redesign.
   Such chains do not occur in the real-code corpus.
-- The checker's time is quadratic on a long chain of typedefs that each
-  refer to the last (the `typedef-chain` scaling shape), so that shape
-  measures JSON serialisation only. This is a milestone-4 follow-up.
+- Types that share components (`typedef T0 (*T1)(T0); typedef T1
+  (*T2)(T1); ...`, exponentially larger as trees than in memory; issue
+  #19): the checker decides `tyOK` once per distinct function type
+  (`tyOKFast`, through `@[csimp]`) and once per distinct object type, so
+  objects of such types are checked in linear time (the `typedef-chain`
+  scaling shape now measures every phase). Expressions of such types are
+  still exponential, in the elaborator (type compatibility and composite
+  types) and in the checker (`eqErase`, `compatB`): `a = b` with `a` and
+  `b` of the 14th such typedef takes seconds. Both compare types
+  structurally; a pointer-equality shortcut like `TypeIntern.typeEq`'s
+  would make them linear.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,

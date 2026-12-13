@@ -21,8 +21,11 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
     over several runs (the largest value of each phase).
 
 Usage: scaling.py EXE BASELINE [--update] [--self-test]
+       scaling.py --from-logs BASELINE LOG...
   --update     write the measured values to BASELINE instead of comparing
   --self-test  check that a quadratic phase and a slowed phase are caught
+  --from-logs  write to BASELINE the largest value of each phase over the
+               `measured:` lines of the LOGs (CI logs, `gh run view --log`)
 """
 import json
 import math
@@ -449,13 +452,42 @@ def self_test():
     assert baseline_failures(normalised(lin, {"s": 100.0}), {}), "a phase without a baseline passed"
     assert not baseline_failures(normalised(short, {"s": 100.0}), {}), \
         "a phase too short to measure needed a baseline"
+    merged = merge_measured(['x measured: {"s": {"parse": 1.0, "lex": 2.0}}',
+                             'y measured: {"s": {"parse": 1.5}, "t": {}}'])
+    assert merged == {"s": {"parse": 1.5, "lex": 2.0}, "t": {}}, merged
     print("performance self-tests passed")
+
+
+def merge_measured(lines):
+    """The largest value of each phase over the `measured:` lines."""
+    base = {}
+    for line in lines:
+        _, sep, rest = line.partition("measured: ")
+        if not sep:
+            continue
+        for name, phases in json.loads(rest).items():
+            shape = base.setdefault(name, {})
+            for phase, v in phases.items():
+                shape[phase] = max(v, shape.get(phase, v))
+    return base
 
 
 def main():
     args = sys.argv[1:]
     if "--self-test" in args:
         self_test()
+        return
+    if args[:1] == ["--from-logs"]:
+        lines = []
+        for log in args[2:]:
+            with open(log, errors="replace") as f:
+                lines += [l for l in f if "measured: " in l]
+        if not lines:
+            sys.exit("no measured: line in the logs")
+        with open(args[1], "w") as f:
+            json.dump(merge_measured(lines), f, indent=2, sort_keys=True)
+            f.write("\n")
+        print(f"wrote {args[1]} from {len(lines)} runs")
         return
     exe, baseline_path = args[0], args[1]
     with tempfile.TemporaryDirectory() as tmp:
