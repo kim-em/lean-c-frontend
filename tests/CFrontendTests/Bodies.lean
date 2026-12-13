@@ -244,11 +244,24 @@ def constexprTests : List TestCase :=
    checked "a nullptr_t object initialised by a cast of 0"
      "typeof(nullptr) y = (typeof(nullptr))0;" "c23"]
 
+/-- Parameter types of definitions: compatible with the prototype, and
+promoted as their compatible integer type for K&R enumerations. -/
+def paramTests : List TestCase :=
+  [checked "a definition with a parameter compatible with the prototype's enumerated type"
+     "enum E { A }; int f(enum E); int f(unsigned int x) { return x; }",
+   checked "a definition with an enumerated parameter after an integer prototype"
+     "enum E { A }; int f(unsigned int); int f(enum E x) { return x; }",
+   checked "a K&R definition with an enumerated parameter"
+     "enum E { A }; int f(x) enum E x; { return x; }",
+   checked "a K&R definition with an enumerated parameter after a prototype"
+     "enum E { A }; int f(unsigned int); int f(x) enum E x; { return x; }"]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
-   ("named constants", constexprTests), ("bit-field promotion", bitFieldTests)]
+   ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
+   ("parameter types", paramTests)]
 
 end CFrontendTests.BodyTests

@@ -362,6 +362,16 @@ theorem ptrPairCompat_sound (t : Target) (p : Program) (x y : CType)
   cases x <;> cases y <;> simp [ptrPairCompat] at h
   exact compatB_sound _ _ _ _ h
 
+theorem paramsOKB_sound (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody)
+    (h : paramsOKB t p f b = true) : ParamsOK t p f b := by
+  simp only [paramsOKB, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq,
+    beq_iff_eq, List.all_eq_true] at h
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨fun hp => ?_, h2⟩
+  rcases h1 with h1 | ⟨hs, ha⟩
+  · simp [h1] at hp
+  · exact ⟨hs, fun pq hm => compatB_sound _ _ _ _ (ha pq hm)⟩
+
 /-! ## Expressions and statements -/
 
 mutual
@@ -1263,7 +1273,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             labels := ls, fnName := f.name } :=
         ⟨hC.syms, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
           fun x => by simpa using hls' x, hln, hC.consts⟩
-      exact ⟨hn', hv, hp, hln, hbl, checkStmt_sound _ hV _ _ h3⟩
+      exact ⟨hn', hv, paramsOKB_sound _ _ _ _ hp, hln, hbl, checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3
 

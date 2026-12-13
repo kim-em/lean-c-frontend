@@ -1825,13 +1825,16 @@ def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBo
     ret := f.type.ret, variadic := f.type.variadic, labels := labelsOf sc [b.body] }
 
 /-- The parameters of a definition agree with its type (6.9.1): for a
-prototyped type, one per parameter type, each passed with that type; the
+prototyped type, one per parameter type, each of a type compatible with it
+(6.7.6.3p15: the definition's parameter types and the composite
+prototype's need not be identical, as with an enumerated type and its
+compatible integer type); the
 incoming type of a K&R parameter is the default promotion of its declared
 type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). -/
 def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop :=
   (f.type.prototyped = true →
     b.params.size = f.type.params.length ∧
-    ∀ pq ∈ b.params.toList.zip f.type.params, pq.1.incoming.ty.erase = pq.2.ty.erase) ∧
+    ∀ pq ∈ b.params.toList.zip f.type.params, Compatible t p pq.1.incoming.ty pq.2.ty) ∧
   ∀ pa ∈ b.params.toList,
     tyOK p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
