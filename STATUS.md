@@ -92,6 +92,10 @@
   defined-bit mask; a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`).
+- `tests/perf` now measures the preprocessing phase (the built-in
+  preprocessor's, which includes the host probe) and has two preprocessor
+  shapes, `macro-chain` and `macro-argument`; none has a stored baseline
+  yet, so CI's measurements should be recorded with `--update`.
 - The scaling tests have new shapes (case ranges, member-by-member
   initialisers, jumps past initialisations, shared composite types,
   arithmetic chains) with no stored baseline yet; CI's measurements should
