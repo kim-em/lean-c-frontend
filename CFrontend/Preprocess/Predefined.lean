@@ -138,12 +138,11 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
     obj "__FINITE_MATH_ONLY__" "0"]
   if !d.gnu then ms := ms.push (obj "__STRICT_ANSI__" "1")
   -- Conditional features (C11 6.10.8.3) and library conformance.
-  ms := ms.push (obj "__STDC_NO_COMPLEX__" "1")
   if !f.vla then ms := ms.push (obj "__STDC_NO_VLA__" "1")
   if !f.atomics then ms := ms.push (obj "__STDC_NO_ATOMICS__" "1")
   if !f.threads then ms := ms.push (obj "__STDC_NO_THREADS__" "1")
   ms := ms ++ #[obj "__STDC_IEC_559__" "1", obj "__GCC_IEC_559" "2",
-    obj "__GCC_IEC_559_COMPLEX" "0", obj "__STDC_ISO_10646__" "201706L"]
+    obj "__GCC_IEC_559_COMPLEX" "2", obj "__STDC_ISO_10646__" "201706L"]
   -- Architecture and operating system.
   for (n, b) in t.archMacros do ms := ms.push (obj n b)
   if d.gnu then

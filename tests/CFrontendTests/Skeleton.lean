@@ -60,7 +60,7 @@ def macroTests : List TestCase :=
    checkEq "no __STRICT_ANSI__ in gnu17" (find Dialect.default "__STRICT_ANSI__") none,
    checkEq "linux only in GNU modes" (find ⟨.c11, false⟩ "linux") none,
    checkEq "linux in gnu11" (find ⟨.c11, true⟩ "linux") (some "1"),
-   checkEq "__STDC_NO_COMPLEX__" (find Dialect.default "__STDC_NO_COMPLEX__") (some "1"),
+   checkEq "__STDC_NO_COMPLEX__" (find Dialect.default "__STDC_NO_COMPLEX__") none,
    checkEq "__STDC_NO_VLA__" (find Dialect.default "__STDC_NO_VLA__") (some "1"),
    checkEq "__STDC_NO_ATOMICS__" (find Dialect.default "__STDC_NO_ATOMICS__") none,
    checkEq "__STDC_NO_THREADS__" (find Dialect.default "__STDC_NO_THREADS__") none,

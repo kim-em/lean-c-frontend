@@ -79,6 +79,7 @@ def constValue (e : Ast.Expr) (what : String) : ElabM Int := do
     fail p "const.not-constant" s!"{what} is not an integer constant expression: it contains {why}"
   | .error (.divByZero p) =>
     fail p "const.div-by-zero" "division by zero in a constant expression"
+  | .error (.unsupported p id msg) => fail p id msg
 
 def constInt (H : Hooks) (e : Syntax.Expr) (what : String) : ElabM Int := do
   constValue (← H.rvalue e) what
@@ -320,6 +321,7 @@ def makeAtomic (t : QualType) (pos : SrcPos) : ElabM QualType := do
   | .atomic .. => return t
   | .array .. => fail pos "decl.atomic-array" "'_Atomic' applied to an array type"
   | .function _ => fail pos "decl.atomic-function" "'_Atomic' applied to a function type"
+  | .complex _ => fail pos "unsupported.complex" "'_Atomic' complex types are not supported"
   | ty =>
     match atomicOf? (← get) ty with
     | some a => return .mk a t.quals none
@@ -531,9 +533,23 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
     permissiveError pos "decl.implicit-int" "type specifier missing (implicit int is not allowed)"
     return intType .int
   let count (b : BaseTypeSpec) := (bases.filter (·.1 == b)).size
+  -- `_Complex` (C11 6.7.2p2) with `float`, `double` or `long double`; alone,
+  -- GCC takes it as `double _Complex`.
+  if let some (_, cp) := bases.find? (·.1 == .complex) then
+    if count .complex > 1 then
+      fail cp "decl.invalid-type-spec" "duplicate '_Complex'"
+    let rest := bases.filter (·.1 != .complex)
+    if rest.isEmpty then
+      warn cp "decl.plain-complex" "ISO C does not support plain '_Complex' meaning 'double _Complex'"
+      return .ofType (.complex .double)
+    let r ← baseType rest other pos
+    match r.ty with
+    | .float k => return .ofType (.complex k)
+    | _ => fail cp "unsupported.complex" "complex integer types are not supported"
   for (b, p) in bases do
     match b with
-    | .complex | .imaginary => fail p "unsupported.complex" "_Complex and _Imaginary are not supported"
+    | .complex => pure ()
+    | .imaginary => fail p "unsupported.complex" "_Imaginary is not supported"
     | .bitInt => fail p "unsupported.bitint" "_BitInt is not supported"
     | .decimalFloat => fail p "unsupported.decimal-float" "decimal floating types are not supported"
     | .autoType => fail p "unsupported.auto-type" "__auto_type is not supported"

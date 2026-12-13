@@ -765,6 +765,9 @@ where
     | .float .float => "float"
     | .float .double => "double"
     | .float .longDouble => "long double"
+    | .complex .float => "float _Complex"
+    | .complex .double => "double _Complex"
+    | .complex .longDouble => "long double _Complex"
     | .composite id => match s.composites[id]? with
       | some c => (if c.isUnion then "union " else "struct ") ++ (c.tag.getD "<anonymous>")
       | none => "struct <unknown>"

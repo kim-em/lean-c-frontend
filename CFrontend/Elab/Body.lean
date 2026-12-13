@@ -48,6 +48,18 @@ structure Jumps where
 def designatorPos : Designator → SrcPos
   | .field l _ | .index l _ | .range l _ _ => l.pos
 
+/-- Fold a complex `*` or `/` (or `__builtin_complex`) of constants in a
+function body, as GCC does: only when its operands and result are finite
+(`docs/AST.md`, *Complex arithmetic*); anything else stays for run time. -/
+def foldComplexIn (s : State) (e : AExpr) : AExpr :=
+  match (evalArith s e).run false with
+  | .ok (.cpx f re im, _) =>
+    let builtin := e.node matches .builtin .complex _
+    if builtin || (isFiniteBits f re && isFiniteBits f im) then
+      .mk (.complexConst re im) e.ty .rvalue e.loc
+    else e
+  | _ => e
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -191,7 +203,28 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     let r := compatibleType (← get) a.ty b.ty
     return intConstE (if r then 1 else 0) .int l.pos
   | .extension _ x => elabRaw x
-  | .realImag l _ _ => fail l.pos "unsupported.complex" "__real__ and __imag__ are not supported"
+  | .realImag l imag x => complexPart l.pos imag x
+
+/-- GNU `__real__ x` and `__imag__ x` (`docs/AST.md`, *Complex
+arithmetic*). -/
+partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM AExpr := do
+  let e ← elabRaw x
+  match e.ty.ty with
+  | .complex k =>
+    if k == .longDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    return mkE (.complexPart imag e) (.mk (.float k) e.ty.quals none) e.cat pos
+  | .atomic (.complex _) .. => fail pos "unsupported.complex" "'_Atomic' complex types are not supported"
+  | t =>
+    if !t.isArithmetic then
+      fail pos "expr.type" s!"wrong type argument to {if imag then "__imag__" else "__real__"}"
+    if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    -- On a real operand, `__real__ x` is `x`, and `__imag__ x` is a zero
+    -- of its type, with `x` still evaluated.
+    if !imag then return e
+    let v ← lvalueConv e
+    let zero := mkE (if t.isInteger then .intConst 0 else .floatConst 0) v.ty.unqual .rvalue pos
+    if !hasSideEffects v then return zero
+    return mkE (.comma (conv .toVoid v (.ofType .void)) zero) v.ty.unqual .rvalue pos
 
 partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
   match ← lookupOrdinary n with
@@ -360,6 +393,8 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
     if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    if t.isComplex then
+      fail pos "unsupported.complex" "increment or decrement of a complex value is not supported"
     let t := match bitFieldPromotion (← get) lhs with
       | some k => CType.int k
       | none => t
@@ -427,6 +462,8 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
     promote e
   | .neg | .bitNot =>
     let e ← elabRValue x
+    if op == .bitNot && e.ty.ty.isComplex then
+      fail pos "unsupported.complex" "'~' on a complex value (conjugation) is not supported"
     if op == .bitNot && !e.ty.ty.isInteger then fail pos "expr.type" "wrong type argument to '~'"
     if !e.ty.ty.isArithmetic then fail pos "expr.type" "wrong type argument to unary minus"
     let e ← promote e
@@ -464,7 +501,7 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
     if tt == .int .bool then return conv .toBool e res
     fail pos "expr.cast" "nullptr_t converts only to pointer types, bool and void"
   | .pointer _, .pointer _ => return if tt.same et then e else conv .pointerToPointer e res
-  | .pointer _, .float _ | .float _, .pointer _ =>
+  | .pointer _, .float _ | .float _, .pointer _ | .pointer _, .complex _ | .complex _, .pointer _ =>
     fail pos "expr.cast" "cannot convert between pointer and floating types"
   | .pointer _, _ =>
     if ← isNullPointerConstant e then return conv .nullToPointer e res
@@ -488,7 +525,14 @@ partial def binary (pos : SrcPos) (op : BinaryOp) (a b : Syntax.Expr) : ElabM AE
     let b ← elabRValue b
     if let some c := cmpBinop op then return ← comparison c a b pos
     let some o := arithBinop op | unreachable!
-    arithmetic o a b pos
+    let e ← arithmetic o a b pos
+    match e.node with
+    | .arith op' _ x y =>
+      if e.ty.ty.isComplex && (op' == .mul || op' == .div) && y.ty.ty.isComplex &&
+          (x.ty.ty.isComplex || op' == .div) then
+        return foldComplexIn (← get) e
+      return e
+    | _ => return e
 
 partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
   let c ← elabRValue c
@@ -586,6 +630,15 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     let r ← promote rhs
     let ct ← commonType lt r.ty.ty pos
     let k ← arithKind ct pos
+    if ct.isComplex then
+      if atomic then
+        fail pos "unsupported.complex" "a complex compound assignment to an atomic object is not supported"
+      -- Each side takes part in its own domain (`docs/AST.md`, *Complex
+      -- arithmetic*); the result, complex, converts back to the left's type.
+      let lc := if lt.isComplex then ct else ct.realPart
+      let r := convTo .usualArith r (if r.ty.ty.isComplex then ct else ct.realPart)
+      let fromC : ConvKind := if lt == .int .bool then .toBool else .assign
+      return ← mkCompound o k r (.ofType lc) .usualArith fromC
     let r := convTo .usualArith r ct
     mkCompound o k r (.ofType ct) .usualArith .assign
 
@@ -717,6 +770,18 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   | "__builtin_popcount" => bitOp .popcount .uint (some (intType .int))
   | "__builtin_popcountl" => bitOp .popcount .ulong (some (intType .int))
   | "__builtin_popcountll" => bitOp .popcount .ullong (some (intType .int))
+  | "__builtin_complex" =>
+    -- `CMPLX`: two rvalues of one real floating type, not converted.
+    nargs 2
+    let a ← elabRValue args[0]!
+    let b ← elabRValue args[1]!
+    let .float k := a.ty.ty
+      | fail pos "expr.type" "__builtin_complex operand not of real binary floating-point type"
+    if !b.ty.ty.same (.float k) then
+      fail pos "expr.type" "__builtin_complex operands of different types"
+    if k == .longDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    let e := mk .complex #[a, b] (.ofType (.complex k))
+    return some (foldComplexIn (← get) e)
   | "__builtin_fabs" | "__builtin_sqrt" =>
     nargs 1
     let d : QualType := .ofType (.float .double)
@@ -1598,7 +1663,7 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
       warn p "const.overflow" "integer overflow in constant expression"
     let size := ((typeLayout s t.ty).map (·.size)).getD 0
     return { typed := si, flat := flatten s t size si }
-  | .error (p, msg) => fail p "init.not-constant" msg
+  | .error (p, id, msg) => fail p id msg
 
 -- Declarations
 
@@ -1804,7 +1869,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
       if let some (p, msg) := constexprProblem st t none tree then fail p "decl.constexpr-value" msg
       for p in overflows do warn p "const.overflow" "integer overflow in constant expression"
       pure si
-    | .error (p, msg) => fail p "decl.constexpr-not-constant" msg
+    | .error (p, id, msg) =>
+      fail p (if id == "init.not-constant" then "decl.constexpr-not-constant" else id) msg
   let file ← atFileScope
   if file || s.storage == some .static then
     let sym ← if file then pure name else freshName name

@@ -26,9 +26,12 @@ compiler's own search list (as a compiler's builtin headers are).
   functions written in C (glibc's use GCC builtins, and calls of `long
   double` functions for every argument type).
 * `<tgmath.h>`: glibc's version needs either `__builtin_tgmath` (GCC 8 and
-  later), or a GNU C version that also makes glibc declare `_Float128`, and
-  complex types, none of which this frontend accepts. This one is written
-  from C11 7.25 with generic selections (C11 6.5.1.1), for real arguments.
+  later), or a GNU C version that also makes glibc declare `_Float128`,
+  neither of which this frontend accepts. This one is written from C11 7.25
+  with generic selections (C11 6.5.1.1), for real and complex arguments.
+* `<complex.h>`: glibc's (`#include_next`), with C11's `CMPLX`, `CMPLXF`
+  and `CMPLXL` (7.3.9.3), which glibc defines only for GCC 4.7 and later
+  (the frontend presents itself as GCC 4.2.1), as `__builtin_complex`.
 -/
 
 namespace CFrontend.Headers
@@ -38,12 +41,13 @@ def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reser
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <tgmath.h> for CFrontend: the type-generic macros of C11 and C17
-   7.25, for real floating and integer arguments.
+   7.25, for real floating, complex and integer arguments.
 
-   The frontend predefines __STDC_NO_COMPLEX__, so there are no complex
-   types (C11 6.10.8.3) and <complex.h> is not included; the macros of
-   7.25p4 select among the real functions of <math.h> only, and those of
-   7.25p6 (carg, cimag, conj, cproj, creal) are not defined.
+   The macros of 7.25p4 select the complex function of <complex.h> when
+   any generic argument is complex (fabs selects cabs), and otherwise the
+   real function of <math.h>; those of 7.25p5 take real arguments only;
+   those of 7.25p6 (carg, cimag, conj, cproj, creal) always select the
+   complex function.
 
    For each generic parameter, an argument of type long double selects the
    function with suffix l; otherwise an argument of type double or of an
@@ -56,6 +60,7 @@ def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reser
 #define __LEAN_CFRONT_TGMATH_H 1
 
 #include <math.h>
+#include <complex.h>
 
 /* A constant whose type stands for the type that the argument X
    determines: int for float, long for double and the integer types, and
@@ -94,24 +99,52 @@ def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reser
 #define __lean_cfront_tg_3(F, X, Y, Z) \
   __lean_cfront_tg(F, __lean_cfront_tg_w(X) + __lean_cfront_tg_w(Y) + __lean_cfront_tg_w(Z))
 
+/* The real function F or the complex function C for one argument X: the
+f, unsuffixed or l version for float, double (or an integer type) and
+long double, and their complex types. */
+#define __lean_cfront_tgc_1(F, C, X) _Generic((X), float: F##f, long double: F##l, \
+  float _Complex: C##f, double _Complex: C, long double _Complex: C##l, default: F)
+
+/* For several arguments, an integer constant whose value stands for the
+   type that each argument determines, as bits: 1 for float, 3 for double
+   and the integer types, 7 for long double, plus 8 for a complex type.
+   The bitwise or of those of the arguments has the bits of the highest
+   precision and the complex bit if any argument is complex (7.25p3), and a
+   generic selection on a pointer to an array of that length picks the
+   function. */
+#define __lean_cfront_tgc_w(X) _Generic((X), float: 1, long double: 7, \
+  float _Complex: 9, double _Complex: 11, long double _Complex: 15, default: 3)
+#define __lean_cfront_tgc(F, C, W) _Generic((char (*)[W])0, char (*)[1]: F##f, \
+  char (*)[3]: F, char (*)[7]: F##l, char (*)[9]: C##f, char (*)[11]: C, char (*)[15]: C##l)
+#define __lean_cfront_tgc_2(F, C, X, Y) \
+  __lean_cfront_tgc(F, C, __lean_cfront_tgc_w(X) | __lean_cfront_tgc_w(Y))
+
 /* 7.25p4: the functions of <math.h> that have complex counterparts. */
-#define acos(X) __lean_cfront_tg_1(acos, (X))((X))
-#define asin(X) __lean_cfront_tg_1(asin, (X))((X))
-#define atan(X) __lean_cfront_tg_1(atan, (X))((X))
-#define acosh(X) __lean_cfront_tg_1(acosh, (X))((X))
-#define asinh(X) __lean_cfront_tg_1(asinh, (X))((X))
-#define atanh(X) __lean_cfront_tg_1(atanh, (X))((X))
-#define cos(X) __lean_cfront_tg_1(cos, (X))((X))
-#define sin(X) __lean_cfront_tg_1(sin, (X))((X))
-#define tan(X) __lean_cfront_tg_1(tan, (X))((X))
-#define cosh(X) __lean_cfront_tg_1(cosh, (X))((X))
-#define sinh(X) __lean_cfront_tg_1(sinh, (X))((X))
-#define tanh(X) __lean_cfront_tg_1(tanh, (X))((X))
-#define exp(X) __lean_cfront_tg_1(exp, (X))((X))
-#define log(X) __lean_cfront_tg_1(log, (X))((X))
-#define pow(X, Y) __lean_cfront_tg_2(pow, (X), (Y))((X), (Y))
-#define sqrt(X) __lean_cfront_tg_1(sqrt, (X))((X))
-#define fabs(X) __lean_cfront_tg_1(fabs, (X))((X))
+#define acos(X) __lean_cfront_tgc_1(acos, cacos, (X))((X))
+#define asin(X) __lean_cfront_tgc_1(asin, casin, (X))((X))
+#define atan(X) __lean_cfront_tgc_1(atan, catan, (X))((X))
+#define acosh(X) __lean_cfront_tgc_1(acosh, cacosh, (X))((X))
+#define asinh(X) __lean_cfront_tgc_1(asinh, casinh, (X))((X))
+#define atanh(X) __lean_cfront_tgc_1(atanh, catanh, (X))((X))
+#define cos(X) __lean_cfront_tgc_1(cos, ccos, (X))((X))
+#define sin(X) __lean_cfront_tgc_1(sin, csin, (X))((X))
+#define tan(X) __lean_cfront_tgc_1(tan, ctan, (X))((X))
+#define cosh(X) __lean_cfront_tgc_1(cosh, ccosh, (X))((X))
+#define sinh(X) __lean_cfront_tgc_1(sinh, csinh, (X))((X))
+#define tanh(X) __lean_cfront_tgc_1(tanh, ctanh, (X))((X))
+#define exp(X) __lean_cfront_tgc_1(exp, cexp, (X))((X))
+#define log(X) __lean_cfront_tgc_1(log, clog, (X))((X))
+#define pow(X, Y) __lean_cfront_tgc_2(pow, cpow, (X), (Y))((X), (Y))
+#define sqrt(X) __lean_cfront_tgc_1(sqrt, csqrt, (X))((X))
+#define fabs(X) __lean_cfront_tgc_1(fabs, cabs, (X))((X))
+
+/* 7.25p6: the functions of <complex.h> without real counterparts; a real
+   argument selects the function of its complex type. */
+#define carg(X) __lean_cfront_tgc_1(carg, carg, (X))((X))
+#define cimag(X) __lean_cfront_tgc_1(cimag, cimag, (X))((X))
+#define conj(X) __lean_cfront_tgc_1(conj, conj, (X))((X))
+#define cproj(X) __lean_cfront_tgc_1(cproj, cproj, (X))((X))
+#define creal(X) __lean_cfront_tgc_1(creal, creal, (X))((X))
 
 /* 7.25p5: the functions of <math.h> without complex counterparts. */
 #define atan2(X, Y) __lean_cfront_tg_2(atan2, (X), (Y))((X), (Y))
@@ -179,6 +212,31 @@ def float : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserv
 
 #undef FLT_ROUNDS
 #define FLT_ROUNDS 1
+"##
+
+/-- The text of `<complex.h>`: glibc's, with `CMPLX`. -/
+def complex : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* <complex.h> for CFrontend: the host's <complex.h>, with the macros
+   CMPLX, CMPLXF and CMPLXL of C11 7.3.9.3, which glibc defines only for
+   GCC 4.7 and later, and the frontend presents itself as GCC 4.2.1
+   (docs/PREPROCESSING.md). They are __builtin_complex, as in glibc, so
+   that CMPLX(0.0, INFINITY) is exact.
+
+   There is no include guard: the host's header has its own. */
+
+#include_next <complex.h>
+
+#ifndef CMPLX
+#define CMPLX(x, y) __builtin_complex ((double) (x), (double) (y))
+#endif
+#ifndef CMPLXF
+#define CMPLXF(x, y) __builtin_complex ((float) (x), (float) (y))
+#endif
+#ifndef CMPLXL
+#define CMPLXL(x, y) __builtin_complex ((long double) (x), (long double) (y))
+#endif
 "##
 
 /-- The text of `<limits.h>`: the host compiler's, without a dangling
@@ -423,7 +481,7 @@ def acceptedBuiltins : List String :=
    "trap", "constant_p", "bswap16", "bswap32", "bswap64", "clz", "clzl", "clzll", "ctz", "ctzl",
    "ctzll", "popcount", "popcountl", "popcountll", "fabs", "sqrt", "memcpy", "add_overflow",
    "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
-   "nanf"].map ("__builtin_" ++ ·)
+   "nanf", "complex"].map ("__builtin_" ++ ·)
 
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
@@ -462,7 +520,7 @@ def features : String :=
 
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
-  [("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
+  [("complex.h", complex), ("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
    ("stddef.h", stddef), ("tgmath.h", tgmath), (featuresName, features)]
 
 /-- The name of the cache subdirectory for this version and these headers:

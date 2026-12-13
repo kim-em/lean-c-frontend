@@ -87,6 +87,8 @@ inductive CVal where
   | int (v : Int)
   /-- A floating value: the bit pattern in the given format. -/
   | flt (fmt : Float.Format) (bits : Nat)
+  /-- A complex value: the bit patterns of its parts in the given format. -/
+  | cpx (fmt : Float.Format) (re im : Nat)
   deriving Inhabited
 
 /-- The exact value of a finite floating bit pattern. -/
@@ -180,6 +182,73 @@ def fltCompare (f : Float.Format) (a b : Nat) : Option Ordering := do
 def CVal.isZero : CVal → Bool
   | .int v => v == 0
   | .flt fmt bits => bits % 2 ^ (fmt.width - 1) == 0
+  | .cpx fmt re im => isZeroBits fmt re && isZeroBits fmt im
+
+/-- A floating value converted between formats (C11 6.3.1.5): exact or
+rounded to nearest, infinities and NaNs kept. -/
+def fltConvert (src dst : Float.Format) (bits : Nat) : Nat :=
+  if Float.isInf src bits then infOf dst (Float.isNegative src bits)
+  else if isNaN src bits then convertNaN src dst bits
+  else match exactOf src bits with
+    | some x => (Float.ofExact dst x (Float.isNegative src bits)).bits
+    | none => convertNaN src dst bits
+
+/-- Whether a floating value is finite. -/
+def isFiniteBits (f : Float.Format) (bits : Nat) : Bool := !Float.isInf f bits && !isNaN f bits
+
+/-- An exact sum `p + q` of two exact values that are the products
+`p` (sign `sp` when zero) and `q` (sign `sq`), rounded once to `f`; the
+sign of an exact zero is IEEE's for round to nearest: negative only when
+both are negative zeros. -/
+def roundSum (f : Float.Format) (p q : Float.Exact) (sp sq : Bool) : Nat :=
+  let negZero := p.isZero && q.isZero && sp && sq
+  (Float.ofExact f (p.add q) negZero).bits
+
+/-- An exact value with the sign of a zero: its own sign, or `neg` when
+zero. -/
+def signOf (x : Float.Exact) (neg : Bool) : Bool := if x.isZero then neg else x.num < 0
+
+/-- The product or quotient of two complex constants with finite parts,
+folded exactly as GCC folds them (`docs/AST.md`, *Static and thread
+storage*): each part rounded once, overflowing to an infinity, the sign of a
+zero part as IEEE arithmetic on the exact products gives it. `none` for a
+division by zero. -/
+def cpxMulDiv (f : Float.Format) (div : Bool) (a b c d : Nat) : Option (Nat × Nat) := do
+  let ea ← exactOf f a
+  let eb ← exactOf f b
+  let ec ← exactOf f c
+  let ed ← exactOf f d
+  let sa := Float.isNegative f a
+  let sb := Float.isNegative f b
+  let sc := Float.isNegative f c
+  let sd := Float.isNegative f d
+  let ac := ea.mul ec
+  let bd := eb.mul ed
+  let ad := ea.mul ed
+  let bc := eb.mul ec
+  let neg (x : Float.Exact) : Float.Exact := { x with num := -x.num }
+  if !div then
+    -- `(ac - bd) + (ad + bc)i`
+    let re := roundSum f ac (neg bd) (sa != sc) (!(sb != sd))
+    let im := roundSum f ad bc (sa != sd) (sb != sc)
+    return (re, im)
+  else
+    -- `((ac + bd) + (bc - ad)i) / (c² + d²)`
+    let den := (ec.mul ec).add (ed.mul ed)
+    if den.isZero then none
+    let nre := ac.add bd
+    let nim := bc.add (neg ad)
+    let zre := ac.isZero && bd.isZero && (sa != sc) && (sb != sd)
+    let zim := bc.isZero && ad.isZero && (sb != sc) && !(sa != sd)
+    let re := (Float.ofExact f (nre.div den) (signOf nre zre)).bits
+    let im := (Float.ofExact f (nim.div den) (signOf nim zim)).bits
+    return (re, im)
+
+/-- The complex value of a constant, real or complex, in format `f`. -/
+def CVal.toCpx (f : Float.Format) : CVal → Nat × Nat
+  | .int i => (Float.ofInt f i, 0)
+  | .flt g b => (fltConvert g f b, 0)
+  | .cpx g re im => (fltConvert g f re, fltConvert g f im)
 
 /-! ## Address constants -/
 
@@ -208,8 +277,66 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       | some f => pure (some f)
       | none => notC "a long double value"
     | _ => pure none
+  let cfmtOf (ty : CType) : CEval (Option Float.Format) :=
+    match ty with
+    | .complex fk => fmtOf (.float fk)
+    | _ => pure none
+  let unsupportedC {α} (why : String) : CEval α :=
+    throw (.unsupported e.loc "unsupported.complex-constant"
+      s!"complex constant expression not supported: {why}")
+  if let some f ← cfmtOf e.ty.ty then
+    match e.node with
+    | .complexConst re im => return .cpx f re im
+    | .builtin .complex #[x, y] =>
+      let (re, _) := (← evalArith s x).toCpx f
+      let (im, _) := (← evalArith s y).toCpx f
+      return .cpx f re im
+    | .conv .lvalue x =>
+      match namedConstant s x with
+      | some (.scalar v) => return ← evalArith s v
+      | some .zero => return .cpx f 0 0
+      | _ => notC "an object's value"
+    | .conv kind x =>
+      if !(kind matches .usualArith | .cast | .assign) then
+        notC "a conversion that is not allowed in an arithmetic constant expression"
+      if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
+      let (re, im) := (← evalArith s x).toCpx f
+      return .cpx f re im
+    | .unary .neg _ x =>
+      let (re, im) := (← evalArith s x).toCpx f
+      return .cpx f (Float.negate f re) (Float.negate f im)
+    | .arith op _ l r =>
+      let vl ← evalArith s l
+      let vr ← evalArith s r
+      let ar (x y : Nat) : CEval Nat := match fltArith f op x y with
+        | some z => pure z
+        | none => notC "an integer operator on complex values"
+      match vl, vr, op with
+      | .cpx _ a b, .cpx _ c d, .add | .cpx _ a b, .cpx _ c d, .sub =>
+        return .cpx f (← ar a c) (← ar b d)
+      | .cpx _ a b, .flt _ x, .add | .cpx _ a b, .flt _ x, .sub => return .cpx f (← ar a x) b
+      | .flt _ x, .cpx _ c d, .add => return .cpx f (← ar x c) d
+      | .flt _ x, .cpx _ c d, .sub => return .cpx f (← ar x c) (Float.negate f d)
+      | .cpx _ a b, .flt _ x, .mul | .cpx _ a b, .flt _ x, .div =>
+        return .cpx f (← ar a x) (← ar b x)
+      | .flt _ x, .cpx _ c d, .mul => return .cpx f (← ar x c) (← ar x d)
+      | _, _, .mul | _, _, .div =>
+        let (a, b) := vl.toCpx f
+        let (c, d) := vr.toCpx f
+        if ![a, b, c, d].all (isFiniteBits f) then
+          unsupportedC "a product or quotient with an infinite or NaN part"
+        match cpxMulDiv f (op == .div) a b c d with
+        | some (re, im) => return .cpx f re im
+        | none => unsupportedC "a complex division by zero"
+      | _, _, _ => notC "an operator that does not apply to complex values"
+    | .cond c a b => return ← (if (← evalArith s c).isZero then evalArith s b else evalArith s a)
+    | _ => notC "an expression that is not an arithmetic constant"
   match e.node with
   | .intConst v => return .int v
+  | .complexPart imag x =>
+    match ← evalArith s x with
+    | .cpx f re im => return .flt f (if imag then im else re)
+    | _ => notC "a part of a non-complex value"
   | .floatConst bits =>
     match ← fmtOf e.ty.ty with
     | some f => return .flt f bits
@@ -235,12 +362,16 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     if !(kind matches .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion) then
       notC "a conversion that is not allowed in an arithmetic constant expression"
     if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
-    let v ← evalArith s x
+    -- A complex value converts to a real type by its real part (6.3.1.7).
+    let v ← match ← evalArith s x with
+      | .cpx f re _ => pure (CVal.flt f re)
+      | v => pure v
     match intKindOf? s e.ty.ty, ← fmtOf e.ty.ty with
     | some k, _ =>
       if k == .bool then return .int (if v.isZero then 0 else 1)
       match v with
       | .int i => return .int (wrapTo t k i)
+      | .cpx .. => notC "a complex value"
       | .flt fmt bits =>
         match Float.decode fmt bits with
         | none => notC "an infinite or NaN value converted to an integer"
@@ -251,12 +382,8 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     | none, some f =>
       match v with
       | .int i => return .flt f (Float.ofInt f i)
-      | .flt fmt bits =>
-        if Float.isInf fmt bits then return .flt f (infOf f (Float.isNegative fmt bits))
-        if isNaN fmt bits then return .flt f (convertNaN fmt f bits)
-        match exactOf fmt bits with
-        | none => notC "a NaN value"
-        | some x => return .flt f (Float.ofExact f x (Float.isNegative fmt bits)).bits
+      | .flt fmt bits => return .flt f (fltConvert fmt f bits)
+      | .cpx .. => notC "a complex value"
     | none, none => notC "a conversion to a non-arithmetic type"
   | .unary op kind x =>
     match ← evalArith s x, op with
@@ -264,6 +391,7 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     | .int v, .bitNot => return .int (← normArith kind (-v - 1))
     | .flt f b, .neg => return .flt f (Float.negate f b)
     | .flt _ _, .bitNot => notC "~ on a floating value"
+    | .cpx .., _ => notC "a complex operand"
   | .logNot x => return .int (if (← evalArith s x).isZero then 1 else 0)
   | .arith op kind l r =>
     match ← evalArith s l, ← evalArith s r with
@@ -286,6 +414,9 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
           | some o, .lt => o == .lt | some o, .gt => o == .gt
           | some o, .le => o != .gt | some o, .ge => o != .lt
           | some o, .eq => o == .eq | some o, .ne => o != .eq)
+      | .cpx f a b, .cpx _ c d =>
+        let eq := fltCompare f a c == some .eq && fltCompare f b d == some .eq
+        pure (if op == .ne then !eq else eq)
       | _, _ => notC "mixed integer and floating operands"
     return .int (if res then 1 else 0)
   | .logAnd l r =>
@@ -369,7 +500,7 @@ def arrayElem (t : QualType) : Option (QualType × Nat) :=
 /-- Folding static initialisers: errors, and the positions of the
 constant expressions whose signed arithmetic overflowed (folded modulo
 2^width, as GCC does; the caller warns). -/
-abbrev StaticM := StateT (Array SrcPos) (Except (SrcPos × String))
+abbrev StaticM := StateT (Array SrcPos) (Except (SrcPos × String × String))
 
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object
 with static storage. -/
@@ -384,20 +515,22 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
     | .ok (.flt _ bits, ovf) =>
       if ovf then modify (·.push e.loc)
       return mk (.floatConst bits)
+    | .ok (.cpx _ re im, _) => return mk (.complexConst re im)
+    | .error (.unsupported p id msg) => throw (p, id, msg)
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of
       -- pointer width, as GCC accepts.
       if let .conv .pointerToInt a := e.node then
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
           if (ptrConst s a).isSome then return e
-      throw (p, s!"initializer element is not constant: {why}")
-    | .error (.divByZero p) => throw (p, "division by zero in a constant expression")
+      throw (p, "init.not-constant", s!"initializer element is not constant: {why}")
+    | .error (.divByZero p) => throw (p, "init.not-constant", "division by zero in a constant expression")
   else if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then
     match ptrConst s e with
     | some _ => return e
-    | none => throw (e.loc, "initializer element is not constant")
+    | none => throw (e.loc, "init.not-constant", "initializer element is not constant")
   else
-    throw (e.loc, "initializer element is not a constant")
+    throw (e.loc, "init.not-constant", "initializer element is not a constant")
 
 /-- Convert a resolved initialiser of an object of type `t` with static
 storage to the typed form, folding every scalar. -/
@@ -405,7 +538,7 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
   | .none => return .zero
   | .expr e _ =>
     match t.ty.nonAtomic with
-    | .composite _ | .array .. => throw (e.loc, "initializer element is not constant")
+    | .composite _ | .array .. => throw (e.loc, "init.not-constant", "initializer element is not constant")
     | _ => return .scalar (← staticScalar s t e)
   | .string units =>
     -- The terminating null is stored only if there is room (6.7.9p14).
@@ -475,6 +608,13 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
     | .floatConst b, .float fk =>
       match floatFormatOf s.target fk with
       | some f => if f.width == 32 then push (.f32 b) else push (.f64 b)
+      | none => st
+    | .complexConst re im, .complex fk =>
+      match floatFormatOf s.target fk with
+      | some f =>
+        let half := f.width / 8
+        let st := if f.width == 32 then push (.f32 re) else push (.f64 re)
+        { st with pieces := st.pieces.push (off + half, if f.width == 32 then .f32 im else .f64 im) }
       | none => st
     | _, _ =>
       let a := match e.node with
@@ -832,6 +972,12 @@ def hasForbiddenConstexprQual (s : State) (t : QualType) : Bool :=
 def CVal.exact? : CVal → Option Float.Exact
   | .int v => some ⟨v, 1⟩
   | .flt fmt bits => exactOf fmt bits
+  | .cpx fmt re _ => exactOf fmt re
+
+/-- The imaginary part of a value, exactly (zero for a real value). -/
+def CVal.imagExact? : CVal → Option Float.Exact
+  | .cpx fmt _ im => exactOf fmt im
+  | _ => some ⟨0, 1⟩
 
 /-- Whether `v` is representable in a bit-field of this layout. -/
 def fitsBitField (bf : Ast.BitFieldLayout) (v : Int) : Bool :=
@@ -888,12 +1034,15 @@ partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFiel
     else
       match (evalArith s src).run false, (evalArith s e).run false with
       | .ok (a, _), .ok (b, _) =>
-        match a.exact?, b.exact? with
-        | some x, some y => if x.lt y || y.lt x then notRep else none
-        -- A finite value that becomes an infinity is not kept exactly.
-        | some _, none => notRep
-        -- An infinity or NaN converts exactly only to itself.
-        | none, _ => none
+        let keeps (x? y? : Option Float.Exact) : Bool :=
+          match x?, y? with
+          | some x, some y => !(x.lt y || y.lt x)
+          -- A finite value that becomes an infinity is not kept exactly.
+          | some _, none => false
+          -- An infinity or NaN converts exactly only to itself.
+          | none, _ => true
+        -- A complex value is kept when both parts are (C23 6.7.1p5).
+        if keeps a.exact? b.exact? && keeps a.imagExact? b.imagExact? then none else notRep
       | _, _ => none
 
 end CFrontend.Elab

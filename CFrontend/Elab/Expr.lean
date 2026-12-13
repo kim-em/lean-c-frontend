@@ -261,6 +261,10 @@ def arithKind (t : CType) (pos : SrcPos) : ElabM ArithKind := do
   | .float .float => return .float
   | .float .double => return .double
   | .float .longDouble => fail pos "unsupported.long-double" "long double arithmetic is not supported"
+  | .complex .float => return .complexFloat
+  | .complex .double => return .complexDouble
+  | .complex .longDouble =>
+    fail pos "unsupported.long-double" "long double _Complex arithmetic is not supported"
   | _ =>
     match intKindOf? s t with
     | some k => return if s.target.isSigned k then .signed (s.target.intWidth k) else .unsigned (s.target.intWidth k)
@@ -315,10 +319,23 @@ def promote (e : AExpr) : ElabM AExpr := do
     return conv .intPromotion e (intType p)
   | none => return e
 
-/-- The common real type of the usual arithmetic conversions (6.3.1.8). -/
-def commonType (a b : CType) (pos : SrcPos) : ElabM CType := do
+/-- The corresponding real type of a complex type (6.2.5p11); any other
+type is its own. -/
+def _root_.CFrontend.Ast.CType.realPart : CType → CType
+  | .complex k => .float k
+  | t => t
+
+/-- The complex type of a real floating type, or the type itself. -/
+def _root_.CFrontend.Ast.CType.toComplex : CType → CType
+  | .float k => .complex k
+  | t => t
+
+/-- The common real type of the usual arithmetic conversions (6.3.1.8),
+from the operands' real types (a complex operand contributes its
+corresponding real type). -/
+def commonReal (a b : CType) (pos : SrcPos) : ElabM CType := do
   let s ← get
-  match a, b with
+  match a.realPart, b.realPart with
   | .float x, .float y =>
     if x == .longDouble || y == .longDouble then return .float .longDouble
     if x == .double || y == .double then return .float .double
@@ -331,16 +348,29 @@ def commonType (a b : CType) (pos : SrcPos) : ElabM CType := do
       return .int (commonIntKind s.target (promoteKind s.target x) (promoteKind s.target y))
     | _, _ => fail pos "expr.type" "invalid operands to a binary operator"
 
+/-- The common type of the usual arithmetic conversions: the common real
+type, complex when either operand is (6.3.1.8p1). -/
+def commonType (a b : CType) (pos : SrcPos) : ElabM CType := do
+  let r ← commonReal a b pos
+  return if a.isComplex || b.isComplex then r.toComplex else r
+
 def convTo (k : ConvKind) (e : AExpr) (t : CType) : AExpr :=
   if e.ty.ty.same t then e else conv k e (.ofType t)
 
-/-- Apply the usual arithmetic conversions to two rvalues. -/
-def usualArith (a b : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr × CType) := do
+/-- Apply the usual arithmetic conversions to two rvalues, giving the
+common type. With `split`, each operand converts to the common real type
+in its own domain (6.3.1.8p1: a real operand of a complex operation stays
+real), as for `+ - * /`; without, both convert to the common type. -/
+def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
+    ElabM (AExpr × AExpr × CType) := do
   -- Promote first, so that promotions appear as their own nodes, and so
   -- that a bit-field takes part with its promoted type.
   let a ← promote a
   let b ← promote b
   let t ← commonType a.ty.ty b.ty.ty pos
+  if split then
+    let dom (x : AExpr) : CType := if x.ty.ty.isComplex then t else t.realPart
+    return (convTo .usualArith a (dom a), convTo .usualArith b (dom b), t)
   return (convTo .usualArith a t, convTo .usualArith b t, t)
 
 /-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). -/
@@ -501,6 +531,8 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
     let r := Float.roundLiteral fmt lit.hex lit.mantissa lit.exponent
     if r.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
     else if r.underflow then warn pos "const.float-underflow" "floating constant truncated to zero"
+    if lit.imaginary then
+      return mkE (.complexConst 0 r.bits) (.ofType (.complex fk)) .rvalue pos
     return mkE (.floatConst r.bits) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
@@ -612,7 +644,7 @@ def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
     fail pos "expr.type" "operands must have integer type"
   if !at_.isArithmetic || !bt.isArithmetic then
     fail pos "expr.type" s!"invalid operands to a binary operator ('{← showType a.ty}' and '{← showType b.ty}')"
-  let (a, b, t) ← usualArith a b pos
+  let (a, b, t) ← usualArith a b pos (split := true)
   let k ← arithKind t pos
   return mkE (.arith op k a b) (.ofType t) .rvalue pos
 
@@ -621,6 +653,8 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
   let bt := b.ty.ty
   let res := intType .int
   if at_.isArithmetic && bt.isArithmetic then
+    if (at_.isComplex || bt.isComplex) && op != .eq && op != .ne then
+      fail pos "expr.type" "ordered comparison of complex values"
     let (a, b, t) ← usualArith a b pos
     let k ← arithKind t pos
     return mkE (.cmp op (cmpKindOf k) a b) res .rvalue pos

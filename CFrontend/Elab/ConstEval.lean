@@ -27,6 +27,8 @@ inductive ConstError where
   /-- The expression is not an integer constant expression. -/
   | notConstant (pos : SrcPos) (why : String)
   | divByZero (pos : SrcPos)
+  /-- A constant expression the frontend does not fold (diagnostic `id`). -/
+  | unsupported (pos : SrcPos) (id msg : String)
   deriving Repr, Inhabited
 
 /-- The evaluation monad: errors, and a flag recording overflow. -/

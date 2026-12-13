@@ -171,6 +171,9 @@ def baseName (c : Ctx) : CType → String
   | .float .float => "float"
   | .float .double => "double"
   | .float .longDouble => "long double"
+  | .complex .float => "float _Complex"
+  | .complex .double => "double _Complex"
+  | .complex .longDouble => "long double _Complex"
   | .composite id =>
     if id == 0 then c.n.vaTag
     else match c.n.compTypedef[id]? with
