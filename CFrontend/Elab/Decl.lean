@@ -130,9 +130,16 @@ def elabTranslationUnit (tu : TranslationUnit) : ElabM Unit := do
   for x in tu.decls do elabExternal x
   finish
 
+/-- What `elaborateFull` returns besides the program and diagnostics: the
+folded constant expressions (`Options.recordFolds`) and the values of the
+`constexpr` objects with static storage. -/
+structure FoldRecord where
+  folds : Array (Ast.Expr × Int)
+  constants : Std.HashMap String Ast.StaticInit
+
 /-- Elaborate a parsed translation unit. -/
-def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
-    Program × Array Diagnostic :=
+def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
+    Program × Array Diagnostic × FoldRecord :=
   let st := { initState opts systemFiles with extRegions := tu.extRegions }
   let st := match (elabTranslationUnit tu).run st with
     | .ok _ s => s
@@ -147,6 +154,12 @@ def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : Translat
      functions := if st.aliases.isEmpty then st.functions else
        (st.functions.zipIdx.filter fun (_, i) => !st.aliases.contains i).map (·.1),
      typedefs := typedefs.qsort (·.1 < ·.1) },
-   st.diags)
+   st.diags, { folds := st.folds, constants := st.constants })
+
+/-- Elaborate a parsed translation unit. -/
+def elaborate (opts : Options) (systemFiles : Std.HashSet String) (tu : TranslationUnit) :
+    Program × Array Diagnostic :=
+  let (p, ds, _) := elaborateFull opts systemFiles tu
+  (p, ds)
 
 end CFrontend.Elab

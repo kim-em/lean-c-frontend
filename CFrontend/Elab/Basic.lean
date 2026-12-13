@@ -238,6 +238,10 @@ the program. -/
   definition of the same tag is rejected rather than taken for a
   completion of a forward declaration. -/
   definingComposites : Std.HashSet CompositeId := {}
+  /-- With `Options.recordFolds`, the integer constant expressions folded
+  so far (array sizes, enumerator values, case labels, bit-field widths,
+  alignments, designators, static assertions), with their values. -/
+  folds : Array (Ast.Expr × Int) := #[]
   definingEnums : Std.HashSet EnumId := {}
   /-- The completed structures with a flexible array member, and the
   completed unions that contain one (through unions), computed once when

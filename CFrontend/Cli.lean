@@ -363,7 +363,8 @@ def main (args : List String) : IO UInt32 := do
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
-  let (p, ds) ← timedPure cfg "elaborate" fun _ => Elab.elaborate cfg.opts sys tu
+  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
+  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ => Elab.elaborateFull elabOpts sys tu
   let diags := frontDiags ++ ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
@@ -409,10 +410,11 @@ def main (args : List String) : IO UInt32 := do
       out.flush
     return r.exitCode
   | .constfoldCheck =>
-    let r := Interp.checkConstFold cfg.opts p
+    let r := Interp.checkConstFold cfg.opts p folds
     for m in r.mismatches do
       (← IO.getStderr).putStrLn s!"constfold mismatch: {m}"
-    writeOutput cfg s!"constfold: {r.checked} checked, {r.mismatches.size} mismatches\nconstfold: {r.undefined} folded expressions have undefined evaluation\n"
+    writeOutput cfg (s!"constfold: {r.checked} checked, {r.mismatches.size} mismatches\n" ++
+      s!"constfold: {r.sites} of them where the elaborator folds a constant expression, {r.skipped} such expressions skipped (they name automatic constexpr objects)\n")
     return if r.mismatches.isEmpty then 0 else 1
   | .json =>
     if !empty then

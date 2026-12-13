@@ -148,6 +148,10 @@ def resolveSymbols : ElabM Unit := do
   globals := globals.map fun g => { g with init := g.init.map fixInit }
   let functions := st.functions.map fun fd =>
     { fd with body := fd.body.map fun b => { b with body := Symbols.stmt f b.body } }
-  set { (← get) with globals, functions, strings, fresh }
+  -- What `elaborateFull` reports (`FoldRecord`) refers to the final
+  -- symbols too.
+  let folds := st.folds.map fun (e, v) => (Symbols.expr f e, v)
+  let constants := st.constants.fold (init := {}) fun m k v => m.insert (f k) (Symbols.staticInit f v)
+  set { (← get) with globals, functions, strings, fresh, folds, constants }
 
 end CFrontend.Elab
