@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Interpreter tests (PLAN.md, Semantics).
+#  progs/*.c        defined programs: GCC -O0's stdout and exit status must be
+#                   among the interpreter's permitted observations, and no
+#                   observation may be ub or unsupported. Out-of-fuel runs are
+#                   skipped, never passed or failed. Where valid C allows
+#                   several results, progs/NAME.expect lists them (see
+#                   compare.py), and a complete exploration must find exactly
+#                   those. The program's --emit=c output, compiled by GCC,
+#                   must behave as the original. Every program also passes
+#                   the constant-folding property check (--emit=constfold-check).
+#  ub/*.c           first line `/* expect-ub: REASON */`: every observation is
+#                   `ub REASON`.
+#  unsupported/*.c  first line `/* expect-unsupported: WHAT */`: every
+#                   observation is `unsupported WHAT`.
+#  constfold/*.c    --emit=constfold-check checks at least the number of
+#                   expressions its `constfold-min:` line gives, with no
+#                   mismatch.
+#  tests/emitc/progs/*.c, when that directory exists, are run like progs.
+# Programs of the emit-c corpus that have undefined behaviour are listed in
+# KNOWN_UB below with the reason; for them every observation must be that ub.
+# The dialect of a program is given on its first line: `lean-cfront: -std=STD`
+# (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
+# features they need (GCC < 13), as in tests/emitc/run.sh.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+GCC="${GCC:-gcc}"
+DIR="$ROOT/tests/interp"
+CMP=(python3 -I "$DIR/compare.py")
+RUNPROG=(python3 -I "$DIR/runprog.py")
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
+gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
+# None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
+declare -A KNOWN_UB=()
+dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
+gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
+# Why `lean-cfront --run` printed no report, from its stderr ($1): the
+# checker rejecting the elaborated program is named as such.
+noreport() {
+  if grep -q '\[internal\.check\]' "$1"; then
+    echo "the checker rejects the elaborated program (internal.check):"
+  else
+    echo "interpreter produced no report (exit $2):"
+  fi
+  head -5 "$1"
+}
+
+progs=("$DIR"/progs/*.c)
+if [ -d "$ROOT/tests/emitc/progs" ]; then progs+=("$ROOT"/tests/emitc/progs/*.c); fi
+for f in "${progs[@]}"; do
+  [ -e "$f" ] || continue
+  name=${f#"$ROOT"/tests/}
+  std=$(dialect "$f"); gstd=$(gccstd "$std")
+  if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then c23skipped=$((c23skipped+1)); continue; fi
+  ptotal=$((ptotal+1))
+  if ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/prog" "$f" 2> "$TMP/gccerr"; then
+    echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
+  fi
+  status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")
+  timeout 120 "$BIN" -std="$std" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+    # No report: an elaboration error, a checker failure, a crash or the timeout.
+    echo "FAIL $name: $(noreport "$TMP/run.err" $rc)"; fail=1; continue
+  fi
+  expect=(); [ -e "${f%.c}.expect" ] && expect=("${f%.c}.expect")
+  if [ -n "${KNOWN_UB[$name]:-}" ]; then
+    detail=$("${CMP[@]}" ub "$TMP/run.out" "${KNOWN_UB[$name]}"); r=$?
+  else
+    detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/gcc.out" "$status" "${expect[@]}"); r=$?
+  fi
+  case $r in
+    0) ppass=$((ppass+1)) ;;
+    2) skipped=$((skipped+1)); echo "SKIP $name: $detail" ;;
+    *) echo "FAIL $name: $detail"; fail=1 ;;
+  esac
+  # The round trip: --emit=c compiled by gcc must agree with the original
+  # and be permitted by the interpreter (programs of tests/emitc/progs are
+  # round-tripped by tests/emitc/run.sh).
+  if [ "${name#emitc/}" = "$name" ] && [ -z "${KNOWN_UB[$name]:-}" ]; then
+    etotal=$((etotal+1))
+    if ! "$BIN" -std="$std" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
+      echo "FAIL $name: --emit=c failed:"; head -5 "$TMP/e.err"; fail=1
+    elif ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/eprog" "$TMP/e.c" 2> "$TMP/gccerr"; then
+      echo "FAIL $name: gcc rejects the --emit=c output:"; head -5 "$TMP/gccerr"; fail=1
+    else
+      estatus=$("${RUNPROG[@]}" "$TMP/eprog" "$TMP/e.out")
+      if [ "$estatus" != "$status" ] || ! cmp -s "$TMP/gcc.out" "$TMP/e.out"; then
+        echo "FAIL $name: the --emit=c round trip gives $estatus, the original $status (or stdout differs)"; fail=1
+      elif [ $r -ne 2 ] && ! detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/e.out" "$estatus" "${expect[@]}"); then
+        echo "FAIL $name: round trip: $detail"; fail=1
+      else
+        epass=$((epass+1))
+      fi
+    fi
+  fi
+  cf=$(timeout 120 "$BIN" -std="$std" -w --emit=constfold-check "$f" 2>&1); r=$?
+  n=$(echo "$cf" | sed -n 's/^constfold: \([0-9]*\) checked, \([0-9]*\) mismatches$/\1/p' | head -1)
+  if [ $r -ne 0 ] || [ -z "$n" ]; then
+    echo "FAIL $name: constant folding check:"; echo "$cf" | head -5; fail=1
+  else
+    folded=$((folded+n))
+  fi
+done
+
+for f in "$DIR"/ub/*.c; do
+  [ -e "$f" ] || continue
+  utotal=$((utotal+1))
+  reason=$(head -1 "$f" | sed -n 's|.*expect-ub: \([a-z0-9-]*\).*|\1|p')
+  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+    echo "FAIL ub/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
+  fi
+  if detail=$("${CMP[@]}" ub "$TMP/run.out" "$reason"); then upass=$((upass+1))
+  else echo "FAIL ub/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
+done
+
+for f in "$DIR"/unsupported/*.c; do
+  [ -e "$f" ] || continue
+  ntotal=$((ntotal+1))
+  what=$(head -1 "$f" | sed -n 's|.*expect-unsupported: \([a-z0-9-]*\).*|\1|p')
+  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  if ! head -c 5 "$TMP/run.out" | grep -q '^run: '; then
+    echo "FAIL unsupported/$(basename "$f"): $(noreport "$TMP/run.err" $rc)"; fail=1; continue
+  fi
+  if detail=$("${CMP[@]}" unsupported "$TMP/run.out" "$what"); then npass=$((npass+1))
+  else echo "FAIL unsupported/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
+done
+
+# Constant-folding fixtures: first or second line `constfold-min: N S`, at
+# least N expressions checked of which S are folding sites, no mismatch.
+for f in "$DIR"/constfold/*.c; do
+  [ -e "$f" ] || continue
+  ctotal=$((ctotal+1))
+  read -r want wsites < <(head -2 "$f" | sed -n 's|.*constfold-min: \([0-9]*\) \([0-9]*\).*|\1 \2|p')
+  cf=$(timeout 120 "$BIN" -std="$(dialect "$f")" -w --emit=constfold-check "$f" 2>&1); r=$?
+  n=$(echo "$cf" | sed -n 's/^constfold: \([0-9]*\) checked, 0 mismatches$/\1/p')
+  ns=$(echo "$cf" | sed -n 's/^constfold: \([0-9]*\) of them where.*/\1/p')
+  if [ $r -eq 0 ] && [ -n "$n" ] && [ -n "$ns" ] && [ "$n" -ge "$want" ] && [ "$ns" -ge "$wsites" ]; then
+    cpass=$((cpass+1)); folded=$((folded+n))
+  else
+    echo "FAIL constfold/$(basename "$f"): expected at least $want checked ($wsites at folding sites) and no mismatch:"; echo "$cf" | head -5; fail=1
+  fi
+done
+
+if [ "$folded" -eq 0 ]; then
+  echo "FAIL constant folding: no integer constant expressions were checked"; fail=1
+fi
+c23note=""; [ "$c23skipped" -gt 0 ] && c23note=", $c23skipped C23 programs skipped (gcc $gccmajor < 13)"
+echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
+exit $fail

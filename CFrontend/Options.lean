@@ -57,6 +57,9 @@ structure Options where
   /-- The most diagnostic text (standard error) accepted from the external
   preprocessor (diagnostic `cpp.diagnostic-limit` beyond it). -/
   maxDiagnosticBytes : Nat := defaultMaxDiagnosticBytes
+  /-- Record every integer constant expression the elaborator folds, with
+  its value (`--emit=constfold-check`). -/
+  recordFolds : Bool := false
 
 instance : Inhabited Options := ⟨{}⟩
 

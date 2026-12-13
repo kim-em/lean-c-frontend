@@ -166,6 +166,8 @@ cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-run: the source 
 printf 'precious\n' > ./-
 expect output-stdout 0 "" "int v = 42;" -- -E -o - pp.c
 expect output-stdout-run 0 "" "0 external declarations" -- -o - empty.c
+printf 'int main(void) { return 0; }\n' > main0.c
+expect output-stdout-interp 0 "" "observation 1: exit 0" -- --run -o - main0.c
 [ "$(cat ./-)" = precious ] || { fail=1; echo "FAIL output-stdout: wrote the file named -"; }
 rm ./-
 expect output-other 0 "" - -- -E -o pp.i pp.c
@@ -417,6 +419,25 @@ done
 cmd=$("$BIN" --print-cpp-command needfoo.c)
 if eval "$cmd" > /dev/null 2> direct.txt; then fail=1; echo "FAIL printed command succeeded"; fi
 grep -q "FOO is not defined" direct.txt || { fail=1; echo "FAIL printed command output"; }
+
+# The interpreter (docs/INTERP.md): outcomes and exit statuses.
+printf 'int main(void) { return 7; }\n' > seven.c
+expect run-exit 7 "" "observation 1: exit 7" -- --run seven.c
+expect run-emit-run 7 "" "run: 1 observation from 1 run (complete)" -- --emit=run seven.c
+printf 'int main(void) { int x = 2147483647; return x + 1; }\n' > ovf.c
+expect run-ub 122 "" "observation 1: ub signed-overflow ovf.c:1:47" -- --run ovf.c
+printf 'int f(int n) { return f(n + 1) + 1; }\nint main(void) { return f(0); }\n' > inf.c
+expect run-depth 124 "" "out-of-fuel -- call depth limit of 50 reached" -- --run --max-depth 50 inf.c
+printf 'int main(void) { for (;;) ; }\n' > spin.c
+expect run-fuel 124 "" "out-of-fuel -- step budget of 1000 exhausted" -- --run --fuel 1000 spin.c
+printf 'int getchar(void);\nint main(void) { return getchar(); }\n' > getc.c
+expect run-unsupported 123 "" "unsupported external-call getc.c:2:32" -- --run getc.c
+printf '#include <stdlib.h>\nint main(void) { abort(); }\n' > abrt.c
+expect run-abort 125 "" "observation 1: abort" -- --run abrt.c
+printf '#include <stdio.h>\nint f(void) { putchar(102); return 0; }\nint g(void) { putchar(103); return 0; }\nint main(void) { return f() + g(); }\n' > order.c
+expect run-orders 121 "" "run: 2 observations from 2 runs (complete)" -- --run order.c
+expect run-seed 0 "" "run: 1 observation from 1 run (seed 5)" -- --run --seed 5 order.c
+expect run-bad-number 1 "needs a number" - -- --run --fuel x seven.c
 
 echo "$pass CLI checks passed"
 exit $fail
