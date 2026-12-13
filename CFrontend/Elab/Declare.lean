@@ -157,6 +157,12 @@ def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM
       error pos "decl.alignas-too-small" "_Alignas cannot reduce the alignment of an object"
   return max natural (max (s.alignas.getD 1) (a.aligned.getD 1))
 
+/-- Whether an object's declaration specifies its alignment, which then
+replaces the ABI's minimum for array objects (`Decl.finish`). `_Alignas(0)`
+has no effect (C11 6.7.5p6), so it does not count. -/
+def explicitAlign (s : Specs) (a : AttrInfo) : Bool :=
+  s.alignas.any (· != 0) || a.aligned.isSome
+
 /-- Declare or redeclare a function. Returns its index. -/
 def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
     (asmLabel : Option String) (isDefinition : Bool) : ElabM Nat := do
@@ -345,7 +351,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       | none => pure g.symbol
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
-    if s.alignas.isSome || a.aligned.isSome then
+    if explicitAlign s a then
       modify fun st => { st with alignedGlobals := st.alignedGlobals.insert idx }
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
@@ -377,7 +383,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         linked := st.linked.insert name (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
           else st.asmLabeledGlobals,
-        alignedGlobals := if s.alignas.isSome || a.aligned.isSome then st.alignedGlobals.insert idx
+        alignedGlobals := if explicitAlign s a then st.alignedGlobals.insert idx
           else st.alignedGlobals }
     bindOrdinary name (.global idx)
     return idx
