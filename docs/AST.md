@@ -327,9 +327,11 @@ Each `GlobalVar` records:
 - its alignment in bytes: the largest of the type's alignment (of the
   final type, so a tentative definition of a structure completed later has
   that structure's alignment), any `_Alignas` and any `aligned` attribute,
-  and, on x86-64, for an object of array type of at least 16 bytes, 16
-  (System V AMD64 ABI §3.1.2, `Target.arrayObjectAlign`; AAPCS64 has no
-  such minimum; the array type's own alignment, which `_Alignof` gives and
+  and, on x86-64, for an object of array type of at least 16 bytes that
+  no declaration gives an explicit alignment, 16 (System V AMD64 ABI
+  §3.1.2, `Target.arrayObjectAlign`; with `_Alignas` or `aligned`, GCC uses
+  that alignment instead, so `_Alignas(4) char a[16]` is aligned to 4;
+  AAPCS64 has no such minimum; the array type's own alignment, which `_Alignof` gives and
   array members use, is unchanged);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
   `section` or assembler name that conflicts with one an earlier

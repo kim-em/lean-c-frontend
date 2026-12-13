@@ -345,6 +345,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       | none => pure g.symbol
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
+    if s.alignas.isSome || a.aligned.isSome then
+      modify fun st => { st with alignedGlobals := st.alignedGlobals.insert idx }
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
@@ -374,7 +376,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         globals := st.globals.push g,
         linked := st.linked.insert name (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
-          else st.asmLabeledGlobals }
+          else st.asmLabeledGlobals,
+        alignedGlobals := if s.alignas.isSome || a.aligned.isSome then st.alignedGlobals.insert idx
+          else st.alignedGlobals }
     bindOrdinary name (.global idx)
     return idx
 

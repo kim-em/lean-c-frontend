@@ -2,13 +2,15 @@
 # The ABI's minimum alignment of objects with static storage
 # (`Target.arrayObjectAlign`), against GCC as a black box: for each object
 # of a generated translation unit, the alignment that `--emit=summary`
-# records must be that of the object's own section when GCC compiles the
-# unit with -Os -fdata-sections (at -Os GCC aligns objects as the ABI
-# requires and no further; at other levels it may over-align them for
-# speed, as aarch64-linux-gnu-gcc does at -O0 and -O2).
+# records must be at most that of the object's own section when GCC
+# compiles the unit with -Os -fdata-sections (GCC never aligns an object
+# below the ABI's minimum, but it may align it further for speed).
 #
 # x86-64 (System V AMD64 ABI §3.1.2): an array of 16 bytes or more is
-# aligned to at least 16. AArch64 (AAPCS64): no such minimum.
+# aligned to at least 16 (GCC also gives char arrays 8 or 32 there, at
+# -Os too). AArch64 (AAPCS64): no such minimum; at -Os GCC aligns every
+# object by its type alone (at -O0 and -O2 it over-aligns them), so there
+# the alignments must be equal, which shows that the minimum is none.
 #
 # CFRONTEND_TARGET and GCC select the target and its compiler, READELF its
 # readelf, as for tests/staticdata/run.sh.
@@ -54,8 +56,14 @@ if [ "$n" -lt 50 ] || [ "$(wc -l < "$WORK/gcc.txt")" != "$n" ]; then
   echo "FAIL object alignment ($TARGET): $n objects from the frontend, $(wc -l < "$WORK/gcc.txt") from $GCC"
   exit 1
 fi
-if ! diff "$WORK/gcc.txt" "$WORK/frontend.txt" > "$WORK/diff.txt"; then
-  echo "FAIL object alignment ($TARGET) differs from $GCC -Os (< GCC, > frontend):"
-  head -20 "$WORK/diff.txt"; exit 1
+exact=0; [ "$TARGET" = aarch64-linux ] && exact=1
+bad=$(join "$WORK/gcc.txt" "$WORK/frontend.txt" |
+  awk -v exact=$exact '$3 > $2 || (exact && $3 != $2) { print "  " $1 ": GCC " $2 ", frontend " $3 }')
+if [ -n "$bad" ]; then
+  echo "FAIL object alignment ($TARGET) against $GCC -Os:"; echo "$bad" | head -20; exit 1
 fi
-echo "ok object alignment ($TARGET): $n objects as $GCC -Os aligns them"
+if [ $exact = 1 ]; then
+  echo "ok object alignment ($TARGET): $n objects aligned as $GCC -Os aligns them"
+else
+  echo "ok object alignment ($TARGET): $n objects aligned at most as $GCC -Os aligns them"
+fi

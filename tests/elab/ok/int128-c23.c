@@ -1,5 +1,6 @@
 /* lean-cfront: -std=c23. __int128 as the underlying type of an enumeration,
    and in typeof. */
+/* needs: gcc13 */
 __extension__ typedef __int128 i128;
 __extension__ typedef unsigned __int128 u128;
 #define TY(x) _Generic((x), long: 3, unsigned long: 4, i128: 7, u128: 8, default: 0)

@@ -83,9 +83,12 @@ def finish : ElabM Unit := do
     let g := globals[i]!
     if let some l := typeLayout st g.type.ty then
       -- An array object of at least the target's size is aligned to at
-      -- least its minimum (System V AMD64 ABI §3.1.2), for the final type.
+      -- least its minimum (System V AMD64 ABI §3.1.2), for the final type,
+      -- unless a declaration gives it an explicit alignment, which GCC
+      -- uses instead (`_Alignas(4) char a[16]` is aligned to 4).
       let (minSize, arrAlign) := st.target.arrayObjectAlign
-      let al := if g.type.ty.isArray && l.size ≥ minSize then max l.align arrAlign else l.align
+      let al := if g.type.ty.isArray && l.size ≥ minSize && !st.alignedGlobals.contains i then
+        max l.align arrAlign else l.align
       if al > g.align then globals := globals.set! i { g with align := al }
   let mut functions := st.functions
   for i in [0:functions.size] do
