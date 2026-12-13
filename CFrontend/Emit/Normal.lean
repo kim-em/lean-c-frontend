@@ -1,0 +1,272 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Elab.Dump
+
+/-!
+# `--emit=decls`: the program's declarations, normalised
+
+A testing aid for the `--emit=c` round trip (PLAN.md, Testing 6): the
+objects, functions, composite and enum tables and static data of a program,
+printed under the normalisation of `docs/AST.md` (*Idempotence*), so that
+the output for a program and for the elaboration of its `--emit=c` output
+can be compared line by line. It does not use the `--emit=c` printer.
+
+The normalisation:
+
+- objects and functions are listed in the order of their names: the symbol
+  of an external one, and otherwise its symbol mangled as `--emit=c`
+  mangles generated names (`x.3` is `x_3`). An object of no linkage (a
+  lifted block-scope static, a file-scope compound literal) is listed as
+  internal; a tentative definition as a definition;
+- the string literals, and the objects `--emit=c` generates for them and
+  for automatic initialisers (`__str_*`, `__lcf_init*`, `__lcf_zeros*`),
+  are not listed. An address of a string literal in static data is printed
+  as the literal's element type and code units;
+- types are printed structurally, without typedef names, with qualifiers
+  of an array on its elements. Composites and enums are numbered in the
+  order the listing first reaches them (`C1`, `E1`); the others follow,
+  sorted by their contents. Tags and enumerator names are not printed;
+- a function with a body has the prototype its body gives (for a K&R or
+  `()` definition, of the incoming parameter types);
+- static data is the flattened initialiser (`GlobalInit.flat`).
+-/
+
+namespace CFrontend.Emit.Normal
+
+open CFrontend.Ast
+
+/-- The mangling of generated names (`docs/AST.md`, *Names*). -/
+def mangle (s : String) : String :=
+  let r := String.ofList (s.toList.map fun c => if c.isAlphanum || c == '_' then c else '_')
+  let r := if s.startsWith "." then "_" ++ r else r
+  match r.toList with
+  | c :: _ => if c.isDigit then "_" ++ r else r
+  | [] => "_"
+
+structure St where
+  comps : Std.HashMap Nat Nat := {}
+  compOrder : Array Nat := #[]
+  enums : Std.HashMap Nat Nat := {}
+  enumOrder : Array Nat := #[]
+
+abbrev N := StateM St
+
+def compRef (id : Nat) : N String := do
+  if id == 0 then return "va_list"
+  let s ← get
+  match s.comps[id]? with
+  | some k => return s!"C{k}"
+  | none =>
+    let k := s.compOrder.size + 1
+    set { s with comps := s.comps.insert id k, compOrder := s.compOrder.push id }
+    return s!"C{k}"
+
+def enumRef (id : Nat) : N String := do
+  let s ← get
+  match s.enums[id]? with
+  | some k => return s!"E{k}"
+  | none =>
+    let k := s.enumOrder.size + 1
+    set { s with enums := s.enums.insert id k, enumOrder := s.enumOrder.push id }
+    return s!"E{k}"
+
+def qualStr (q : Quals) : String :=
+  (if q.const then "const " else "") ++ (if q.volatile then "volatile " else "") ++
+    (if q.restrict then "restrict " else "")
+
+mutual
+partial def ty (q : QualType) (extra : Quals := {}) : N String := do
+  let qs := q.quals.union extra
+  match q.ty with
+  | .array e n =>
+    let len := match n with
+      | .fixed k => toString k
+      | .incomplete => ""
+    return s!"[{len}]" ++ (← ty e qs)
+  | .pointer p => return qualStr qs ++ "*" ++ (← ty p)
+  | .function f => return qualStr qs ++ (← funTy f)
+  | .void => return qualStr qs ++ "void"
+  | .int k => return qualStr qs ++ Elab.intKindSpelling k
+  | .enum id => return qualStr qs ++ (← enumRef id)
+  | .float .float => return qualStr qs ++ "float"
+  | .float .double => return qualStr qs ++ "double"
+  | .float .longDouble => return qualStr qs ++ "long double"
+  | .composite id => return qualStr qs ++ (← compRef id)
+  | .nullptr => return qualStr qs ++ "nullptr_t"
+
+partial def funTy (f : FunType) : N String := do
+  let ps ← f.params.mapM (ty ·)
+  let ps := ps ++ (if f.variadic then ["..."] else [])
+  let proto := if f.prototyped then "" else "unprototyped "
+  return s!"{proto}fn({", ".intercalate ps}) -> {← ty f.ret}"
+end
+
+def symAttrs (a : SymbolAttrs) : String :=
+  (match a.sectionName with
+   | some s => s!" section={s.quote}"
+   | none => "") ++
+  (match a.aliasOf with
+   | some s => s!" alias={s.quote}"
+   | none => "") ++
+  (if a.weak then " weak" else "") ++
+  (match a.visibility with
+   | some v => s!" visibility={reprStr v}"
+   | none => "") ++
+  (if a.used then " used" else "")
+
+/-- What a program is normalised with: the names of its string literals
+(the program's own, or the `__str_*` objects of an `--emit=c` output), with
+their element types and code units. -/
+structure Strings where
+  map : Std.HashMap String (IntKind × Array Nat) := {}
+
+def isGenerated (g : GlobalVar) : Bool :=
+  g.linkage != .external &&
+  (g.name.startsWith "__str_" || g.name.startsWith "__lcf_init" || g.name.startsWith "__lcf_zeros")
+
+def strings (p : Program) : Strings := Id.run do
+  let mut m : Std.HashMap String (IntKind × Array Nat) := {}
+  for s in p.strings do m := m.insert s.symbol (s.elem, s.units)
+  for g in p.globals do
+    if g.linkage != .external && g.name.startsWith "__str_" then
+      if let .array e (.fixed n) := g.type.ty then
+        if let .int k := e.ty then
+          -- The code units, from the flattened initialiser.
+          let items := (g.init.map (·.flat)).getD #[]
+          let bytes := items.foldl (fun a it => a + match it with
+            | .zeros z => z
+            | .int w _ => w
+            | _ => 0) 0
+          let es := max 1 (bytes / max n 1)
+          let mut us : Array Nat := #[]
+          for it in items do
+            match it with
+            | .zeros z => us := us ++ Array.replicate (z / es) 0
+            | .int _ v => us := us.push v
+            | _ => pure ()
+          m := m.insert g.symbol (k, (us.extract 0 n) ++ Array.replicate (n - min n us.size) 0)
+  return { map := m }
+
+/-- The external symbols of a program. -/
+def externals (p : Program) : Std.HashSet String :=
+  let s := p.globals.foldl (fun s g => if g.linkage == .external then s.insert g.symbol else s) {}
+  p.functions.foldl (fun s f => if f.linkage == .external then s.insert f.symbol else s) s
+
+def symName (ext : Std.HashSet String) (sym : String) : String :=
+  if ext.contains sym then sym else mangle sym
+
+def target (ext : Std.HashSet String) (strs : Strings) (sym : String) : String :=
+  match strs.map[sym]? with
+  | some (k, us) => s!"string {Elab.intKindSpelling k} {us.toList}"
+  | none => symName ext sym
+
+def dataItem (ext : Std.HashSet String) (strs : Strings) : DataItem → String
+  | .zeros n => s!"zeros {n}"
+  | .int w v => s!"int {w} {v}"
+  | .float32 b => s!"float32 {b}"
+  | .float64 b => s!"float64 {b}"
+  | .addr s o => s!"addr {target ext strs s} {o}"
+
+def tlsName : TlsModel → String
+  | .globalDynamic => "global-dynamic" | .localDynamic => "local-dynamic"
+  | .initialExec => "initial-exec" | .localExec => "local-exec"
+
+/-- The prototype a function is listed with. -/
+def listedType (f : FunctionDecl) : FunType :=
+  match f.body with
+  | some b =>
+    if f.type.prototyped && !b.knr then f.type
+    else .mk f.type.ret (b.params.toList.map (·.incoming.withQuals {})) f.type.variadic true
+  | none => f.type
+
+def objectLines (ext : Std.HashSet String) (strs : Strings) (g : GlobalVar) : N (Array String) := do
+  let link := if g.linkage == .external then "external" else "internal"
+  let status := match g.status with
+    | .declaration => "declaration"
+    | _ => "definition"
+  let tls := if g.threadLocal then " thread-local" else ""
+  let model := match g.tlsModel with
+    | some m => s!" tls-model={tlsName m}"
+    | none => ""
+  let ro := if g.readOnly then " read-only" else ""
+  let mut out := #[s!"object {symName ext g.symbol} {link} {status} align {g.align}{tls}{model}{ro}{symAttrs g.attrs} : {← ty g.type}"]
+  if let some gi := g.init then
+    for it in gi.flat do out := out.push ("  " ++ dataItem ext strs it)
+  return out
+
+def functionLine (ext : Std.HashSet String) (f : FunctionDecl) : N String := do
+  let link := match f.linkage with
+    | .external => "external"
+    | _ => "internal"
+  let defn := Elab.funDefName f.definition
+  let flags := (if f.noreturn then " noreturn" else "") ++ (if f.alwaysInline then " always_inline" else "") ++
+    (if f.noinline then " noinline" else "") ++
+    (match f.align with
+     | some a => s!" align {a}"
+     | none => "")
+  return s!"function {symName ext f.symbol} {link} {defn}{flags}{symAttrs f.attrs} : {← funTy (listedType f)}"
+
+def compLines (c : Composite) : N (Array String) := do
+  let kw := if c.isUnion then "union" else "struct"
+  let mut out := #[s!"{kw} size {c.size} align {c.align}{if c.packed then " packed" else ""}{if c.complete then "" else " incomplete"}"]
+  for m in c.members do
+    let bf := match m.bitField with
+      | some b => s!" bit-field unit {b.unitOffset} {b.unitSize} bit {b.bitPos} width {b.width} signed {b.signed}"
+      | none => ""
+    out := out.push s!"  member {m.name.getD "-"} offset {m.offset} align {m.align}{bf} : {← ty m.type}"
+  return out
+
+def enumLines (e : EnumInfo) : Array String :=
+  #[s!"enum {Elab.intKindSpelling e.compatible}{if e.fixedUnderlying then " fixed" else ""}{if e.constantsHaveEnumType then " typed-constants" else ""}{if e.complete then "" else " incomplete"} values {(e.enumerators.map (·.2)).toList}"]
+
+/-- A key for sorting the composites the listing does not reach: their
+contents, with the composites they refer to left unnamed. -/
+def shallowKey (c : Composite) : String :=
+  let shallow (q : QualType) : String := (((ty q).run {}).1)
+  s!"{c.isUnion} {c.size} {c.align} {c.packed} " ++
+    " ".intercalate (c.members.toList.map fun m => s!"{m.name} {m.offset} {m.bitField.map (·.bitPos)} {shallow m.type}")
+
+/-- The normalised listing. -/
+def decls (p : Program) : String := Id.run do
+  let strs := strings p
+  let ext := externals p
+  let objs := (p.globals.filter (!isGenerated ·)).qsort (fun a b => symName ext a.symbol < symName ext b.symbol)
+  let fns := p.functions.qsort (fun a b => symName ext a.symbol < symName ext b.symbol)
+  let run : N (Array String) := do
+    let mut out := #[]
+    for g in objs do out := out ++ (← objectLines ext strs g)
+    for f in fns do out := out.push (← functionLine ext f)
+    -- The composites and enums reached, then the others.
+    let rest := (List.range p.composites.size).filter fun i =>
+      i != 0 && (p.composites[i]?.map (·.complete)).getD false
+    -- Largest first, so that a composite reached only from another one is
+    -- numbered from it, not by its own contents.
+    let keys := p.composites.map shallowKey
+    let rest := (rest.toArray.qsort fun a b => keys[a]! > keys[b]!)
+    let erest := ((List.range p.enums.size).toArray.qsort fun a b =>
+      toString (p.enums[a]!.enumerators.map (·.2)).toList < toString (p.enums[b]!.enumerators.map (·.2)).toList)
+    -- The queue grows while it is printed; when it runs out, the next
+    -- composite not reached joins it.
+    let mut k := 0
+    let mut r := 0
+    while true do
+      if k < (← get).compOrder.size then
+        let id := (← get).compOrder[k]!
+        let ls ← compLines p.composites[id]!
+        out := out.push s!"composite C{k + 1} {ls[0]!}" ++ ls.extract 1 ls.size
+        k := k + 1
+      else if h : r < rest.size then
+        let _ ← compRef rest[r]
+        r := r + 1
+      else break
+    for i in erest do let _ ← enumRef i
+    let order := (← get).enumOrder
+    for h : j in [0:order.size] do
+      out := out ++ (enumLines p.enums[order[j]]!).map (s!"E{j + 1} " ++ ·)
+    return out
+  let (out, _) := run.run {}
+  return "\n".intercalate out.toList ++ "\n"
+
+end CFrontend.Emit.Normal

@@ -38,7 +38,9 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
 Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax
-tree, the layout tables and the static data, for the cross-checks), and
+tree, the layout tables and the static data, for the cross-checks),
+`--emit=decls` (the declarations, tables and static data, normalised for
+the `--emit=c` round trip), and
 `--time-phases`, which reports the time of each phase on standard error.
 
 ## Testing

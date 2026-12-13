@@ -829,6 +829,19 @@ normalisation:
 - the static assertions are checked and leave nothing in the AST.
 
 The printer has no special mode for the round trip. `tests/emitc/run.sh`
-checks that printing reaches a fixed point: `--emit=c` of the second
-output is identical to it (most programs are already a fixed point after
-one iteration).
+compares the program with the elaboration of its output with
+`--emit=decls` (`CFrontend.Emit.Normal`, which does not use the printer):
+every object and function with its linkage, definition, type, alignment
+and attributes, the composite and enum tables, and the flattened static
+data, under the normalisation above (objects and functions by name, with
+generated names mangled; composites and enums numbered in the order the
+listing reaches them, without tags or enumerator names; string literals and
+the generated objects not listed, an address of a string literal printed
+as its contents; a function with a body listed with the prototype of its
+body; tentative definitions as definitions, no linkage as internal).
+Function bodies are compared by running the programs; a normalised
+comparison of the bodies is a follow-up (`STATUS.md`). The script also
+runs the layout and static data cross-checks on the program and on the
+output, and checks that printing reaches a fixed point: `--emit=c` of the
+second output is identical to it (most programs are already a fixed point
+after one iteration).
