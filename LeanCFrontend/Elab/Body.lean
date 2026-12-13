@@ -49,7 +49,28 @@ def designatorPos : Designator → SrcPos
 
 mutual
 
-partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue }
+partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
+
+/-- The length a braced initialiser gives an array of unknown size whose
+elements are aggregates (C11 6.7.9p22): the initialiser is resolved, with
+its effects discarded, against an array of unbounded length, so that brace
+elision and nested designators move the subobject cursor as they do in the
+real elaboration. Counting the list elements is exact for scalar elements,
+and for aggregate ones when every element is braced. -/
+partial def initArrayLength (elem : QualType) (init : Initializer) : ElabM (Option Nat) := do
+  let .list _ items := init | return none
+  let s0 ← get
+  let simple := (aggKind s0 elem).isNone ||
+    items.all fun | .mk ds (.list ..) => ds.size ≤ 1 | _ => false
+  if simple then return none
+  let unbounded : QualType := .ofType (.array elem (.fixed (2 ^ 62)))
+  let r ← tryCatch (some <$> elabInitializer unbounded init) fun _ => pure none
+  let ok := (← get).errors == s0.errors
+  set s0
+  match r with
+  | some (.arr es) => return if ok then some ((es.back?.map (·.2.1 + 1)).getD 0) else none
+  | some .none => return if ok then some 0 else none
+  | _ => return none
 
 partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
   lvalueConv (← elabRaw e)
@@ -166,9 +187,15 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
     -- `__func__` (C11 6.4.2.2), and GCC's older spellings.
     if let some c ← getFn then
       if n == "__func__" || n == "__FUNCTION__" || n == "__PRETTY_FUNCTION__" then
+        -- One object per function, however often it is named.
         let units := (c.name.toUTF8.toList.map (·.toNat)).toArray.push 0
-        let sym ← freshName ".str"
-        modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units } }
+        let sym ← match c.funcName with
+          | some sym => pure sym
+          | none =>
+            let sym ← freshName ".str"
+            modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units } }
+            modifyFn fun c => { c with funcName := some sym }
+            pure sym
         let t : QualType := .ofType (.array (.mk (.int .char) { const := true } none) (.fixed units.size))
         return mkE (.stringLit sym) t .lvalue pos
     if ["true", "false", "nullptr"].contains n && !(← isC23) then
@@ -304,7 +331,13 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
     let e ← elabRaw x
     if isBitField e then fail pos "expr.addr-bitfield" "cannot take the address of a bit-field"
     if e.cat != .lvalue then fail pos "expr.not-lvalue" "lvalue required as unary '&' operand"
-    if let .var (.local n) := e.node then
+    -- An lvalue statement expression designates its final expression.
+    let mut d := e
+    for _ in [0:4096] do
+      match d.node with
+      | .stmtExpr _ _ (some v) => if d.cat == .lvalue then d := v else break
+      | _ => break
+    if let .var (.local n) := d.node then
       if let some c ← getFn then
         if c.registers.contains n then
           fail pos "expr.register-address" "address of register variable requested"
@@ -393,6 +426,15 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
   match at_, bt with
   | .void, .void => return mk a b (.ofType .void)
   | .nullptr, .nullptr => return mk a b (.ofType .nullptr)
+  | .void, _ | _, .void =>
+    -- GCC accepts one `void` operand, as a GNU extension; the result is
+    -- `void` (ISO C11 6.5.15p3 requires both),
+    -- whatever the type of the other operand.
+    if !(← isGnu) then
+      fail pos "expr.cond" "only one operand of the conditional expression has type void"
+    let v : QualType := .ofType .void
+    let toV (e : AExpr) : AExpr := if e.ty.ty.isVoid then e else conv .toVoid e v
+    return mk (toV a) (toV b) v
   | .composite x, .composite y =>
     if x == y then return mk a b a.ty.unqual
     fail pos "expr.cond" "type mismatch in conditional expression"
@@ -417,14 +459,6 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
     if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
     permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk (conv .intToPointer a b.ty.unqual) b b.ty.unqual
-  | .void, _ | _, .void =>
-    -- GCC accepts one `void` operand, as a GNU extension; the result is
-    -- `void` (ISO C11 6.5.15p3 requires both).
-    if !(← isGnu) then
-      fail pos "expr.cond" "only one operand of the conditional expression has type void"
-    let v : QualType := .ofType .void
-    let toV (e : AExpr) : AExpr := if e.ty.ty.isVoid then e else conv .toVoid e v
-    return mk (toV a) (toV b) v
   | _, _ => fail pos "expr.cond" "type mismatch in conditional expression"
 
 partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : ElabM AExpr := do
@@ -458,9 +492,11 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
       let k ← arithKind ct pos
       return mkE (.compoundAssign o k lhs (← promote rhs) (.ofType ct) .intPromotion .assign)
         lhs.ty.unqual .rvalue pos
-    let ct ← commonType lt rhs.ty.ty pos
-    let k ← arithKind ct pos
+    -- The computation type comes from both promoted operands: a bit-field
+    -- on the right takes part with its promoted type too.
     let r ← promote rhs
+    let ct ← commonType lt r.ty.ty pos
+    let k ← arithKind ct pos
     let r := convTo .usualArith r ct
     return mkE (.compoundAssign o k lhs r (.ofType ct) .usualArith .assign) lhs.ty.unqual .rvalue pos
 
@@ -623,7 +659,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
     addLocal { name, type := t, align := lay.align, loc := pos }
     let tree ← elabInitializer t init
-    return mkE (.compoundLit name (toSteps (← get) t #[] tree)) t .lvalue pos
+    return mkE (.compoundLit name (← autoSteps pos t tree)) t .lvalue pos
   | none =>
     let gi ← elabStaticInit t init
     let sym ← freshName "__compound_literal"
@@ -640,18 +676,40 @@ partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExp
   if (← getFn).isNone then
     fail pos "expr.stmt-expr-scope" "statement expressions are allowed only inside functions"
   let .compound _ items := body | fail pos "expr.stmt-expr" "malformed statement expression"
+  let saved := (← getFn).map (·.stmtExprs) |>.getD []
+  modifyFn fun c => { c with stmtExprs := c.nextStmtExpr :: c.stmtExprs, nextStmtExpr := c.nextStmtExpr + 1 }
+  let r ← tryCatch (stmtExprBody pos items) fun e => do
+    modifyFn fun c => { c with stmtExprs := saved }
+    throw e
+  modifyFn fun c => { c with stmtExprs := saved }
+  return r
+
+partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr := do
   withScope .block do
     pushBlock
     let (init, last) := if items.isEmpty then (items, none) else (items.pop, items.back?)
     let mut stmts ← blockItems init
     let mut value : Option AExpr := none
+    -- As in GCC, a statement expression that is only its final expression
+    -- (null statements aside) keeps that expression's value category: an
+    -- lvalue not of array or function type stays an lvalue.
+    let alone := init.all fun | .stmt (.expr _ _ none) => true | _ => false
+    let mut cat : ValueCat := .rvalue
     match last with
-    | some (.stmt (.expr _ _ (some e))) => value := some (← elabRValue e)
+    | some (.stmt (.expr _ _ (some e))) =>
+      let raw ← elabRaw e
+      -- (A bit-field is left as an rvalue, so that every bit-field lvalue
+      -- is a `bitField` node.)
+      if alone && raw.cat == .lvalue && !raw.ty.ty.isArray && !raw.ty.ty.isFunction &&
+          !isBitField raw then
+        value := some raw
+        cat := .lvalue
+      else value := some (← lvalueConv raw)
     | some it => stmts := stmts ++ (← blockItems #[it])
     | none => pure ()
     let locals ← popBlock
-    let ty := (value.map (·.ty.unqual)).getD (.ofType .void)
-    return mkE (.stmtExpr locals stmts value) ty .rvalue pos
+    let ty := (value.map fun v => if cat == .lvalue then v.ty else v.ty.unqual).getD (.ofType .void)
+    return mkE (.stmtExpr locals stmts value) ty cat pos
 
 -- Initialisers
 
@@ -730,74 +788,116 @@ partial def elabInitializer (t : QualType) (init : Initializer) : ElabM ITree :=
 designators (6.7.9p17–19) and brace elision (6.7.9p20). -/
 partial def initList (t : QualType) (items : Array InitItem) : ElabM ITree := do
   let mut tree := emptyTree (← get) t
-  let mut cursor : Option (List Nat) := (firstChild (← get) t).map ([·])
+  let mut cursor : Option (List (Nat × Nat)) := (firstChild (← get) t).map fun i => [(i, i)]
   for it in items do
     let .mk ds init := it
     let pos := initPos init
-    let mut targets : Array (List Nat) := #[]
-    if ds.isEmpty then
-      match cursor with
-      | some p => targets := #[p]
-      | none => fail pos "init.excess" "excess elements in initializer"
-    else
-      targets ← resolveDesignators t ds
-    let mut last : List Nat := []
-    for p in targets do
-      let (tree', p') ← placeItem t tree p init
-      tree := tree'
-      last := p'
-    cursor := advance (← get) t last
+    let target ← if ds.isEmpty then
+        match cursor with
+        | some p => pure p
+        | none => fail pos "init.excess" "excess elements in initializer"
+      else resolveDesignators t ds
+    let (tree', placed, v) ← placeItem t tree target init
+    tree := tree'
+    -- A GNU range evaluates its initialiser once, the result going to
+    -- every element (GCC manual, "Designated Inits"): its expressions with
+    -- side effects are evaluated into temporaries, which the elements read.
+    if placed.any (fun (lo, hi) => lo < hi) && v.anySideEffects && (← getFn).isSome then
+      let shared ← shareRangeValue v
+      match tree.setAt (← get) t placed shared with
+      | .ok (tree', _) => tree := tree'
+      | .error msg => fail pos "unsupported.init-override" msg
+    cursor := advance (← get) t placed
   return tree
 
-/-- The subobject paths a designator list names; a GNU range names several. -/
-partial def resolveDesignators (t : QualType) (ds : Array Designator) : ElabM (Array (List Nat)) := do
-  let mut paths : Array (List Nat) := #[[]]
+/-- The subobject path a designator list names; a GNU range is one step
+naming several elements. -/
+partial def resolveDesignators (t : QualType) (ds : Array Designator) : ElabM (List (Nat × Nat)) := do
+  let mut path : Array (Nat × Nat) := #[]
   for d in ds do
-    let mut next := #[]
-    for p in paths do
-      let some ct := typeAt (← get) t p | fail (designatorPos d) "init.designator" "invalid designator"
-      match d with
-      | .field l name =>
-        let .composite id := ct.ty
-          | fail l.pos "init.designator" s!"field name '{name}' not in a structure or union initializer"
-        let some steps ← findMember id name
-          | fail l.pos "init.designator" s!"unknown field '{name}' specified in initializer"
-        next := next.push (p ++ steps.map (·.2))
-      | .index l e =>
-        let some (_, n) := arrayElem ct
-          | fail l.pos "init.designator" "array index in a non-array initializer"
-        let k ← constInt (hooks ()) e "array index in initializer"
-        if k < 0 || k ≥ n then fail l.pos "init.designator" "array index in initializer exceeds array bounds"
-        next := next.push (p ++ [k.toNat])
-      | .range l lo hi =>
-        let some (_, n) := arrayElem ct
-          | fail l.pos "init.designator" "array index range in a non-array initializer"
-        let a ← constInt (hooks ()) lo "array index in initializer"
-        let b ← constInt (hooks ()) hi "array index in initializer"
-        if a < 0 || b ≥ n then fail l.pos "init.designator" "array index range in initializer exceeds array bounds"
-        if a > b then fail l.pos "init.designator" "empty index range in initializer"
-        for k in [a.toNat:b.toNat + 1] do next := next.push (p ++ [k])
-    paths := next
-  return paths
+    let some ct := typeAt (← get) t path.toList | fail (designatorPos d) "init.designator" "invalid designator"
+    match d with
+    | .field l name =>
+      let .composite id := ct.ty
+        | fail l.pos "init.designator" s!"field name '{name}' not in a structure or union initializer"
+      let some steps ← findMember id name
+        | fail l.pos "init.designator" s!"unknown field '{name}' specified in initializer"
+      for (_, i) in steps do path := path.push (i, i)
+    | .index l e =>
+      let some (_, n) := arrayElem ct
+        | fail l.pos "init.designator" "array index in a non-array initializer"
+      let k ← constInt (hooks ()) e "array index in initializer"
+      if k < 0 || k ≥ n then fail l.pos "init.designator" "array index in initializer exceeds array bounds"
+      path := path.push (k.toNat, k.toNat)
+    | .range l lo hi =>
+      let some (_, n) := arrayElem ct
+        | fail l.pos "init.designator" "array index range in a non-array initializer"
+      let a ← constInt (hooks ()) lo "array index in initializer"
+      let b ← constInt (hooks ()) hi "array index in initializer"
+      if a < 0 || b ≥ n then fail l.pos "init.designator" "array index range in initializer exceeds array bounds"
+      if a > b then fail l.pos "init.designator" "empty index range in initializer"
+      path := path.push (a.toNat, b.toNat)
+  return path.toList
+
+/-- The initialiser `v` with each expression that has side effects
+replaced by a read of a fresh temporary, recorded in the function context
+with the expression it holds (see `assignRangeTemps`). -/
+partial def shareRangeValue (v : ITree) : ElabM ITree := do
+  match v with
+  | .expr e =>
+    if !hasSideEffects e then return v
+    let name ← freshName "__range"
+    let ty := e.ty.unqual
+    let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
+    modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name e }
+    addLocal { name, type := ty, align, loc := e.loc }
+    return .expr (mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc)) ty .rvalue e.loc)
+  | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
+  | .struct ms => return .struct (← ms.mapM shareRangeValue)
+  | .uni i x => return .uni i (← shareRangeValue x)
+  | .none | .string _ => return v
+
+/-- The steps of an automatic initialiser. The first store (in layout
+order) that reads a range temporary assigns it instead: the shared
+expression is evaluated once, before the elements that use it, and not at
+all when every element it initialised was overridden (6.7.9p19). -/
+partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Array Ast.InitStep) := do
+  let s ← get
+  if denseTooLarge s t tree then
+    fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
+  let steps := toSteps s t #[] tree
+  let some c := s.fn | return steps
+  if c.rangeTemps.isEmpty then return steps
+  let mut temps := c.rangeTemps
+  let mut out := steps
+  for h : i in [0:steps.size] do
+    if let .store p v := steps[i] then
+      if let .conv .lvalue x := v.node then
+        if let .var (.local n) := x.node then
+          if let some e := temps[n]? then
+            temps := temps.erase n
+            out := out.set! i (.store p (mkE (.assign x e) v.ty .rvalue v.loc))
+  return out
 
 /-- Initialise the subobject at `p` from one list element; an expression
 for an aggregate subobject descends into its first subobject (brace
-elision). Returns the tree and the path actually initialised. -/
-partial def placeItem (t : QualType) (tree : ITree) (p : List Nat) (init : Initializer) :
-    ElabM (ITree × List Nat) := do
+elision). Returns the tree, the path actually initialised and the
+initialiser placed there. -/
+partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (init : Initializer) :
+    ElabM (ITree × List (Nat × Nat) × ITree) := do
   let pos := initPos init
-  let set (tree : ITree) (p : List Nat) (v : ITree) : ElabM ITree := do
+  let set (tree : ITree) (p : List (Nat × Nat)) (v : ITree) : ElabM (ITree × List (Nat × Nat) × ITree) := do
     match tree.setAt (← get) t p v with
-    | .ok (tree', old) =>
-      if old.anySideEffects then
+    | .ok (tree', lost) =>
+      if lost then
         warn pos "init.override" "initialized field with side effects overwritten"
-      return tree'
+      return (tree', p, v)
     | .error msg => fail pos "unsupported.init-override" msg
   match init with
   | .list .. =>
     let some st := typeAt (← get) t p | fail pos "init.designator" "invalid initializer position"
     let v ← elabInitializer st init
-    return (← set tree p v, p)
+    set tree p v
   | .expr e =>
     let mut p := p
     let mut cached : Option AExpr := none
@@ -807,33 +907,35 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List Nat) (init : Initi
       if let .array _ .incomplete := st.ty then
         fail pos "unsupported.flexible-init" "initialization of a flexible array member is not supported"
       if let some units ← stringInitFor? st e then
-        return (← set tree p (.string units), p)
+        return ← set tree p (.string units)
       if let some i ← compoundAsList? st e then
-        return (← set tree p (← elabInitializer st i), p)
+        return ← set tree p (← elabInitializer st i)
       match aggKind (← get) st with
       | none =>
         let v ← match cached with
           | some v => pure v
           | none => elabRValue e
-        return (← set tree p (.expr (← convertAssign v st.unqual "initialization")), p)
+        return ← set tree p (.expr (← convertAssign v st.unqual "initialization"))
       | some (.array ..) =>
         let some i := firstChild (← get) st | fail pos "init.excess" "excess elements in initializer"
-        p := p ++ [i]
+        p := p ++ [(i, i)]
       | some _ =>
         let v ← match cached with
           | some v => pure v
           | none => elabRValue e
         cached := some v
         if compatibleType (← get) v.ty.ty st.ty then
-          return (← set tree p (.expr (← convertAssign v st.unqual "initialization")), p)
+          return ← set tree p (.expr (← convertAssign v st.unqual "initialization"))
         let some i := firstChild (← get) st | fail pos "init.excess" "excess elements in initializer"
-        p := p ++ [i]
+        p := p ++ [(i, i)]
     fail pos "init.too-deep" "initializer nested too deeply"
 
 /-- The initialiser of an object with static or thread storage: both forms. -/
 partial def elabStaticInit (t : QualType) (init : Initializer) : ElabM Ast.GlobalInit := do
   let tree ← elabInitializer t init
   let s ← get
+  if denseTooLarge s t tree then
+    fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
   match (toStatic s t tree).run #[] with
   | .ok (si, overflows) =>
     for p in overflows do
@@ -961,7 +1063,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) : ElabM (Array Ast.Stmt
   | none => return #[]
   | some i =>
     let tree ← elabInitializer t i
-    return #[.init un (toSteps (← get) t #[] tree)]
+    return #[.init un (← autoSteps pos t tree)]
 
 /-- An object declared `constexpr` (C23 6.7.1): `const`, initialised by
 constant expressions that its member types represent exactly, and usable as
@@ -988,6 +1090,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   let align ← objectAlign t s a pos
   let tree ← elabInitializer t i
   let st ← get
+  if denseTooLarge st t tree then
+    fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
   let si ← match (toStatic st t tree).run #[] with
     | .ok (si, overflows) =>
       for p in overflows do warn p "const.overflow" "integer overflow in constant expression"
@@ -1003,7 +1107,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
         attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true }
-    modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert sym si }
+    modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }
     bindOrdinary name (.global idx)
@@ -1014,7 +1118,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
   bindOrdinary name (.local un t)
-  return #[.init un (toSteps (← get) t #[] tree)]
+  return #[.init un (← autoSteps pos t tree)]
 
 -- Statements
 
@@ -1067,21 +1171,25 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .labeled l name _ s =>
     if c.labels.contains name then
       error l.pos "stmt.duplicate-label" s!"duplicate label '{name}'"
-    modifyFn fun c => { c with labels := c.labels.insert name l.pos }
+    modifyFn fun c => { c with labels := c.labels.insert name l.pos, labelStmtExprs := c.labelStmtExprs.insert name c.stmtExprs }
     return .label name (← elabStmt s)
   | .case l e s =>
     let v ← constInt (hooks ()) e "case label"
     let v ← addCase l.pos v v
-    modifyFn fun c => { c with caseLabels := c.caseLabels.push l.pos }
+    caseLabelAt l.pos
     return .case v v (← elabStmt s)
   | .caseRange l lo hi s =>
     let a ← constInt (hooks ()) lo "case label"
     let b ← constInt (hooks ()) hi "case label"
     if a > b then
+      -- The label is no switch target, but its statement can still be
+      -- reached by falling through or through another label.
+      if c.switches.isEmpty then
+        error l.pos "stmt.case-outside" "case label not within a switch statement"
       warn l.pos "stmt.empty-range" "empty range specified"
-      return .null
+      return ← elabStmt s
     let a' ← addCase l.pos a b
-    modifyFn fun c => { c with caseLabels := c.caseLabels.push l.pos }
+    caseLabelAt l.pos
     return .case a' (← wrapCase b) (← elabStmt s)
   | .default l s =>
     match c.switches.back? with
@@ -1091,7 +1199,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
         error l.pos "stmt.duplicate-default" "multiple default labels in one switch"
       let upd (sw : SwitchCtx) : SwitchCtx := { sw with hasDefault := true }
       modifyFn fun c => { c with switches := c.switches.modify (c.switches.size - 1) upd }
-    modifyFn fun c => { c with caseLabels := c.caseLabels.push l.pos }
+    caseLabelAt l.pos
     return .default (← elabStmt s)
   | .compound _ items =>
     withScope .block do
@@ -1115,7 +1223,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       if !v.ty.ty.isInteger then fail l.pos "stmt.switch-type" "switch quantity not an integer"
       let v ← promote v
       let some k := intKindOf? (← get) v.ty.ty | fail l.pos "stmt.switch-type" "switch quantity not an integer"
-      modifyFn fun c => { c with switches := c.switches.push { kind := k }, breakDepth := c.breakDepth + 1 }
+      modifyFn fun c => { c with switches := c.switches.push { kind := k, stmtExprs := c.stmtExprs }, breakDepth := c.breakDepth + 1 }
       let restore := modifyFn fun c => { c with switches := c.switches.pop, breakDepth := c.breakDepth - 1 }
       let b ← tryCatch (asBlock (elabStmt body)) fun ex => do restore; throw ex
       restore
@@ -1150,7 +1258,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       if initStmts.isEmpty && locals.isEmpty then return loop
       return .block locals (initStmts.push loop)
   | .goto l name =>
-    modifyFn fun c => { c with gotos := c.gotos.push (name, l.pos) }
+    modifyFn fun c => { c with gotos := c.gotos.push (name, l.pos), gotoStmtExprs := c.gotoStmtExprs.push c.stmtExprs }
     return .goto name
   | .continue l =>
     if c.loopDepth == 0 then fail l.pos "stmt.continue-outside" "continue statement not within a loop"
@@ -1203,6 +1311,16 @@ partial def addCase (pos : SrcPos) (lo hi : Int) : ElabM Int := do
   modifyFn fun c => { c with switches := c.switches.modify (c.switches.size - 1) upd }
   return lo
 
+/-- Record a `case` or `default` label. A label inside a statement
+expression that the `switch` is outside is not a valid jump target (GCC
+manual, "Statement Exprs"). -/
+partial def caseLabelAt (pos : SrcPos) : ElabM Unit := do
+  let some c ← getFn | return
+  if let some sw := c.switches.back? then
+    if sw.stmtExprs != c.stmtExprs then
+      error pos "stmt.jump-into-stmt-expr" "switch jumps into a statement expression"
+  modifyFn fun c => { c with caseLabels := c.caseLabels.push pos }
+
 partial def wrapCase (v : Int) : ElabM Int := do
   let some c ← getFn | return v
   match c.switches.back? with
@@ -1213,9 +1331,9 @@ partial def wrapCase (v : Int) : ElabM Int := do
 
 /-- The declared types of K&R parameters (C11 6.9.1p6). -/
 partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos)) :
-    ElabM (Std.HashMap String QualType) := do
+    ElabM (Std.HashMap String (QualType × Bool)) := do
   let H := hooks ()
-  let mut out : Std.HashMap String QualType := {}
+  let mut out : Std.HashMap String (QualType × Bool) := {}
   for d in decls do
     match d with
     | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
@@ -1223,6 +1341,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
       let s ← elabSpecs H specs l.pos inits.isEmpty .decl
       if s.storage.isSome && s.storage != some .register then
         error l.pos "decl.kr-storage" "storage class specified for parameter"
+      if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
       for idecl in inits do
         let .mk il _ decl _ _ init := idecl
         if init.isSome then error il.pos "decl.kr-init" "parameter is initialized"
@@ -1231,7 +1350,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
         if !names.any (·.1 == n) then
           error p "decl.kr-no-param" s!"declaration for parameter '{n}' but no such parameter"
         if out.contains n then error p "decl.kr-duplicate" s!"redefinition of parameter '{n}'"
-        out := out.insert n dd.type
+        out := out.insert n (dd.type, s.storage == some .register)
   return out
 
 /-- A function definition (C11 6.9.1). -/
@@ -1246,6 +1365,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     fail pos "decl.function-typedef" "function definition declared through a typedef"
   if s.storage == some .typedef then
     fail pos "decl.typedef-definition" "function definition declared 'typedef'"
+  if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
   if !ft.ret.ty.isVoid && !(← isComplete ft.ret.ty) then
     error pos "decl.incomplete-return" "return type is an incomplete type"
   if ft.ret.ty.isLongDouble then
@@ -1265,14 +1385,14 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
     for (n, b) in ords do bindOrdinary n b
     for (n, b) in tags do bindTag n b
     modify fun st => { st with fn := some { name, ret := ft.ret, variadic := ft.variadic, blocks := #[#[]] } }
-    let r ← tryCatch (functionBody name ft d f) fun e => do
+    let r ← tryCatch (functionBody idx name ft d f) fun e => do
       modify fun st => { st with fn := none }
       throw e
     modify fun st => { st with fn := none }
     pure r
   modify fun st => { st with functions := st.functions.modify idx ({ · with body := some body }) }
 
-partial def functionBody (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :
+partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :
     ElabM Ast.FunctionBody := do
   let t ← target
   let mut ps : Array Ast.Param := #[]
@@ -1284,11 +1404,11 @@ partial def functionBody (name : String) (ft : FunType) (d : Declared) (f : Synt
     knr := true
     let declared ← krParamTypes f.krDecls names
     for (n, p) in names do
-      let ty ← match declared[n]? with
-        | some ty => pure ty
+      let (ty, reg) ← match declared[n]? with
+        | some d => pure d
         | none =>
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
-          pure (intType .int)
+          pure (intType .int, false)
       let ty := adjustParam ty {}
       let incoming : QualType := match ty.ty with
         | .float .float => .ofType (.float .double)
@@ -1297,13 +1417,24 @@ partial def functionBody (name : String) (ft : FunType) (d : Declared) (f : Synt
       let un ← uniqueLocal n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
+      if reg then modifyFn fun c => { c with registers := c.registers.insert un }
       ps := ps.push { var := { name := un, source := n, type := ty, align := ← layoutAlign ty, loc := p }, incoming }
+    -- The definition must agree with a prototype seen earlier; one seen
+    -- later is checked against the recorded promoted types (C11
+    -- 6.7.6.3p15).
+    let promoted := ps.map (·.incoming)
+    let st ← get
+    if let some fd := st.functions[idx]? then
+      if fd.type.prototyped && !protoMatchesKr st fd.type promoted then
+        error f.loc.pos "decl.conflicting-types" s!"old-style definition of '{name}' does not match its prototype"
+    modify fun st => { st with krDefs := st.krDefs.insert idx promoted }
   | none =>
     for p in d.params.getD #[] do
       let un ← uniqueLocal (p.name.getD "__param")
       if let some n := p.name then
         if (← lookupOrdinaryHere n).isSome then error p.pos "decl.param-duplicate" s!"redefinition of parameter '{n}'"
         bindOrdinary n (.local un p.adjusted)
+      if p.register then modifyFn fun c => { c with registers := c.registers.insert un }
       ps := ps.push { var := { name := un, source := p.name.getD "", type := p.adjusted,
                                align := ← layoutAlign p.adjusted, loc := p.pos },
                       incoming := p.adjusted }
@@ -1311,8 +1442,14 @@ partial def functionBody (name : String) (ft : FunType) (d : Declared) (f : Synt
   let .compound _ items := f.body | fail f.loc.pos "internal.body" "function body is not a compound statement"
   let mut stmts ← blockItems items
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
-  for (n, p) in c.gotos do
+  for h : k in [0:c.gotos.size] do
+    let (n, p) := c.gotos[k]
     if !c.labels.contains n then error p "stmt.undefined-label" s!"label '{n}' used but not defined"
+    else
+      let l := c.labelStmtExprs.getD n []
+      let g := c.gotoStmtExprs[k]?.getD []
+      if !(l.length ≤ g.length && g.drop (g.length - l.length) == l) then
+        error p "stmt.jump-into-stmt-expr" s!"jump into a statement expression (to label '{n}')"
   -- Reaching the end of `main` returns 0 (C11 5.1.2.2.3).
   if name == "main" && ft.ret.ty == .int .int then
     stmts := stmts.push (.ret (some (intConstE 0 .int f.loc.pos)))

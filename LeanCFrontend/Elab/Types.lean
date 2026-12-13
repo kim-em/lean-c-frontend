@@ -33,6 +33,10 @@ structure Hooks where
   /-- An expression as an rvalue, with lvalue conversion, decay and
   integer promotion applied (for constant expressions). -/
   rvalue : Syntax.Expr → ElabM Ast.Expr
+  /-- The number of elements a braced initialiser gives an array of unknown
+  size with the given element type, found by following the initialiser's
+  subobject cursor; `none` to count its top-level elements instead. -/
+  arrayLength : Ast.QualType → Syntax.Initializer → ElabM (Option Nat) := fun _ _ => pure none
 
 instance : Inhabited Hooks := ⟨{ raw := fun _ => throw (), rvalue := fun _ => throw () }⟩
 
@@ -331,6 +335,8 @@ structure ParamInfo where
   /-- The adjusted type, as it appears in the function type. -/
   adjusted : QualType
   pos : SrcPos
+  /-- Declared `register`, so its address may not be taken. -/
+  register : Bool := false
   deriving Inhabited
 
 /-- The result of applying a declarator to a type. -/
@@ -915,6 +921,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         let s ← elabSpecs H specs l.pos false .param
         if s.storage.isSome && s.storage != some .register then
           error l.pos "decl.param-storage" "invalid storage class for a parameter"
+        if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
         if s.isInline || s.noreturn || s.alignas.isSome then
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
         let d ← declarator H s.type decl .param
@@ -930,7 +937,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"
           bindOrdinary nm (.local nm d.type)
-        infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos }
+        infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos, register := s.storage == some .register }
       let ft : FunType := .mk ret (infos.toList.map fun i => i.adjusted.unqual.withWritten i.adjusted.written) variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true

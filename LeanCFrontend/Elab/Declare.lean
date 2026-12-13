@@ -94,6 +94,7 @@ partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer)
         if elem.ty.isInteger then
           let (units, _) ← stringUnits default lit
           return some units.size
+    if let some n ← H.arrayLength elem init then return some n
     let mut next : Nat := 0
     let mut len : Nat := 0
     for it in items do
@@ -159,6 +160,10 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       error pos "decl.linkage-conflict" s!"static declaration of '{name}' follows non-static declaration"
     if !compatibleFun st f.type ft then
       fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
+    -- A prototype after a K&R definition must agree with its parameters.
+    if let some promoted := st.krDefs[idx]? then
+      if ft.prototyped && !protoMatchesKr st ft promoted then
+        fail pos "decl.conflicting-types" s!"prototype for '{name}' does not match its old-style definition"
     -- A label on a later declaration renames an earlier unlabelled one, as
     -- in GCC (glibc relies on this).
     let symbol ← match asmLabel with

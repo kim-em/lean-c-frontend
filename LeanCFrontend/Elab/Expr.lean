@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.Types
+import LeanCFrontend.Elab.Symbols
 
 /-!
 # Elaboration of expressions
@@ -329,11 +330,12 @@ def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
 /-- The symbol of a global, as used in `VarRef.global`. -/
 def globalRef (idx : Nat) : ElabM (VarRef × QualType) := do
   let g := (← get).globals[idx]!
-  return (.global g.symbol, g.type)
+  -- By key: a later declaration can still rename it (`Elab/Symbols.lean`).
+  return (.global (linkKey false idx), g.type)
 
 def functionRef (idx : Nat) : ElabM (VarRef × QualType) := do
   let f := (← get).functions[idx]!
-  return (.global f.symbol, .ofType (.function f.type))
+  return (.global (linkKey true idx), .ofType (.function f.type))
 
 def arithBinop : BinaryOp → Option ArithOp
   | .mul => some .mul | .div => some .div | .mod => some .rem | .add => some .add

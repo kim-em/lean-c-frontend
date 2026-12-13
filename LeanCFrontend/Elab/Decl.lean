@@ -60,6 +60,7 @@ def finish : ElabM Unit := do
         | none => if externOrNonInline then .external else .inlineOnly
     functions := functions.set! i { f with definition := d }
   set { (← get) with globals, functions }
+  resolveSymbols
 
 def elabTranslationUnit (tu : TranslationUnit) : ElabM Unit := do
   for x in tu.decls do elabExternal x

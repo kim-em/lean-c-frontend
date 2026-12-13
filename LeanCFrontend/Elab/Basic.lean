@@ -110,6 +110,8 @@ structure SwitchCtx where
   /-- The GNU case ranges seen so far, inclusive. -/
   ranges : Array (Int × Int) := #[]
   hasDefault : Bool := false
+  /-- The statement expressions enclosing the `switch`, innermost first. -/
+  stmtExprs : List Nat := []
   deriving Inhabited
 
 /-- The function definition whose body is being elaborated. -/
@@ -129,6 +131,15 @@ structure FnCtx where
   labels : Std.HashMap String SrcPos := {}
   /-- `goto` targets, checked at the end of the body. -/
   gotos : Array (String × SrcPos) := #[]
+  /-- The statement expressions open at this point, innermost first, and
+  the number opened so far: a jump may leave a statement expression but
+  not enter one (GCC manual, "Statement Exprs"). -/
+  stmtExprs : List Nat := []
+  nextStmtExpr : Nat := 0
+  /-- The statement expressions enclosing each label and each `goto` (in
+  the order of `gotos`). -/
+  labelStmtExprs : Std.HashMap String (List Nat) := {}
+  gotoStmtExprs : Array (List Nat) := #[]
   /-- The positions of the `case` and `default` labels, in order. -/
   caseLabels : Array SrcPos := #[]
   /-- For each enclosing block, innermost last, the objects whose lifetime
@@ -140,6 +151,11 @@ structure FnCtx where
   /-- The values of this function's automatic `constexpr` objects, by
   unique name (C23 6.7.1). -/
   constants : Std.HashMap String StaticInit := {}
+  /-- The temporaries holding the shared value of a GNU range initialiser,
+  with the expression each holds (`Elab/Body.lean`, `shareRangeValue`). -/
+  rangeTemps : Std.HashMap String Ast.Expr := {}
+  /-- The symbol of the function's `__func__` array, once referred to. -/
+  funcName : Option String := none
   deriving Inhabited
 
 structure State where
@@ -173,9 +189,13 @@ structure State where
   systemFiles : Std.HashSet String := {}
   /-- The function definition being elaborated, if any. -/
   fn : Option FnCtx := none
-  /-- The values of the `constexpr` objects with static storage, by symbol
-  (C23 6.7.1); they are named constants in constant expressions (6.6). -/
+  /-- The values of the `constexpr` objects with static storage, by
+  reference key (`linkKey`) (C23 6.7.1); they are named constants in
+  constant expressions (6.6). -/
   constants : Std.HashMap String StaticInit := {}
+  /-- For each function defined K&R style (by index), the promoted types of
+  its parameters, against which a prototype is checked (C11 6.7.6.3p15). -/
+  krDefs : Std.HashMap Nat (Array QualType) := {}
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -533,6 +553,14 @@ partial def compositeFun (s : State) (f g : FunType) : FunType :=
   | false, true => .mk ret g.params g.variadic true
   | false, false => .mk ret [] false false
 end
+
+/-- Whether a prototype agrees with a K&R definition whose parameters have
+the promoted types `promoted` (C11 6.7.6.3p15): the same number of
+parameters, no ellipsis, and each prototype parameter compatible with the
+promoted type. -/
+def protoMatchesKr (s : State) (proto : FunType) (promoted : Array QualType) : Bool :=
+  !proto.variadic && proto.params.length == promoted.size &&
+    (proto.params.zip promoted.toList).all fun (p, q) => compatibleQual s p.unqual q.unqual
 
 /-! ## Printing types, for diagnostics -/
 

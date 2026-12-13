@@ -331,7 +331,9 @@ to constants) and the left of compound assignment.
   compound literal: the automatic object `name` of the enclosing block,
   initialised each time the literal is evaluated; an lvalue),
   `stmtExpr locals body value` (GNU; the value of the last expression
-  statement, or `void`).
+  statement, or `void`; as in GCC, an lvalue when the body is only that
+  expression, which is an lvalue not of array, function or bit-field
+  type).
 
 `sizeof`, `_Alignof`, `offsetof`, enumeration constants,
 `__builtin_types_compatible_p`, `__builtin_constant_p` and `_Generic` are

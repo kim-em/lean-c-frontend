@@ -37,8 +37,12 @@ inductive ITree where
   /-- A character array initialised from a string literal's code units
   (including the terminating null, which may not fit). -/
   | string (units : Array Nat)
-  /-- An array, one entry per element. -/
-  | arr (elems : Array ITree)
+  /-- An array: the initialised elements, as disjoint inclusive ranges
+  `(lo, hi, init)` in increasing order. Every element of a range has the
+  same initialiser (a GNU range designator gives one); elements outside
+  the ranges are not explicitly initialised. The tree is thus proportional
+  to the initialiser, not to the array. -/
+  | arr (entries : Array (Nat × Nat × ITree))
   /-- A structure, one entry per member. -/
   | struct (members : Array ITree)
   /-- A union with member `idx` initialised. -/
@@ -287,9 +291,16 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
     | .composite _ | .array .. => throw (e.loc, "initializer element is not constant")
     | _ => return .scalar (← staticScalar s t e)
   | .string units => return .string units
-  | .arr elems =>
+  | .arr entries =>
     match arrayElem t with
-    | some (et, _) => return .array (← elems.mapM (toStatic s et))
+    | some (et, n) => do
+      if entries.isEmpty then return .zero
+      -- The typed form lists every element (`denseTooLarge` bounds `n`).
+      let mut out := Array.replicate n StaticInit.zero
+      for (lo, hi, sub) in entries do
+        let si ← toStatic s et sub
+        for k in [lo:hi + 1] do out := out.set! k si
+      return .array out
     | none => return .zero
   | .struct members =>
     match t.ty with
@@ -480,65 +491,149 @@ union has only one. -/
 def nextChild (s : State) (t : QualType) (i : Nat) : Option Nat :=
   match aggKind s t with
   | some (.array _ n) => if i + 1 < n then some (i + 1) else none
-  | some (.struct _ ms) =>
-    (List.range (ms.size - (i + 1))).map (· + i + 1) |>.find? fun j => ms[j]!.initialisable
+  | some (.struct _ ms) => Id.run do
+    -- Scan from the next member, stopping at the first that takes part.
+    for j in [i + 1:ms.size] do
+      if ms[j]!.initialisable then return some j
+    return none
   | _ => none
 
-/-- The type of the subobject at `path`. -/
-def typeAt (s : State) (t : QualType) : List Nat → Option QualType
+/-- The type of the subobject at `path` (a range step by its first
+element). -/
+def typeAt (s : State) (t : QualType) : List (Nat × Nat) → Option QualType
   | [] => some t
-  | i :: rest => (childType s t i).bind fun c => typeAt s c rest
+  | (i, _) :: rest => (childType s t i).bind fun c => typeAt s c rest
 
 /-- An uninitialised tree of the shape of `t`. -/
 def emptyTree (s : State) (t : QualType) : ITree :=
   match aggKind s t with
-  | some (.array _ n) => .arr (Array.replicate n .none)
+  | some (.array ..) => .arr #[]
   | some (.struct _ ms) => .struct (Array.replicate ms.size .none)
   | _ => .none
 
 /-- Whether any expression in a tree may have side effects. -/
 partial def ITree.anySideEffects : ITree → Bool
   | .expr e => hasSideEffects e
-  | .arr es | .struct es => es.any (·.anySideEffects)
+  | .arr es => es.any (·.2.2.anySideEffects)
+  | .struct es => es.any (·.anySideEffects)
   | .uni _ t => t.anySideEffects
   | _ => false
 
-/-- Set the subobject at `path` to `v`. Returns the new tree and the
-initialiser it overrode, if any. -/
-partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List Nat) (v : ITree) :
-    Except String (ITree × ITree) :=
+/-- The most elements an initialised array may have: the typed form of a
+static initialiser and the steps of an automatic one list every element,
+so a larger array gets a resource-limit diagnostic instead. -/
+def maxInitElements : Nat := 2 ^ 24
+
+/-- Whether a tree initialises an array of more than `maxInitElements`
+elements. -/
+partial def denseTooLarge (s : State) (t : QualType) : ITree → Bool
+  | .arr es =>
+    match arrayElem t with
+    | some (et, n) => (n > maxInitElements && !es.isEmpty) || es.any fun (_, _, x) => denseTooLarge s et x
+    | none => false
+  | .struct ms =>
+    match t.ty with
+    | .composite c =>
+      let mems := (s.composites[c]?.map (·.members)).getD #[]
+      (ms.zip mems).any fun (x, m) => denseTooLarge s m.type x
+    | _ => false
+  | .uni i x =>
+    match t.ty with
+    | .composite c =>
+      match s.composites[c]?.bind (·.members[i]?) with
+      | some m => denseTooLarge s m.type x
+      | none => false
+    | _ => false
+  | _ => false
+
+/-- The index of the first entry whose range ends at or after `lo`. -/
+def firstEntryFrom (es : Array (Nat × Nat × ITree)) (lo : Nat) : Nat := Id.run do
+  let mut a := 0
+  let mut b := es.size
+  while a < b do
+    let m := (a + b) / 2
+    if es[m]!.2.1 < lo then a := m + 1 else b := m
+  return a
+
+/-- Apply `f` to the elements `lo..hi` of a sparse array: to the parts of
+existing ranges that overlap, split at the boundaries, and to `none` for
+the gaps. Returns the new entries and whether `f` reported overriding an
+initialiser with side effects. -/
+def updateRange (es : Array (Nat × Nat × ITree)) (lo hi : Nat)
+    (f : ITree → Except String (ITree × Bool)) : Except String (Array (Nat × Nat × ITree) × Bool) := do
+  let i := firstEntryFrom es lo
+  if i == es.size then
+    -- Past every range: the common case of initialisers in order.
+    let (x, _) ← f .none
+    return (es.push (lo, hi, x), false)
+  let mut out := es.extract 0 i
+  let mut lost := false
+  let mut cur := lo
+  let mut j := i
+  while j < es.size && es[j]!.1 ≤ hi do
+    let (a, b, x) := es[j]!
+    let a' := max a lo
+    if cur < a' then
+      let (y, _) ← f .none
+      out := out.push (cur, a' - 1, y)
+    if a < lo then out := out.push (a, lo - 1, x)
+    let b' := min b hi
+    let (y, l) ← f x
+    lost := lost || l
+    out := out.push (a', b', y)
+    if b > hi then out := out.push (hi + 1, b, x)
+    cur := b' + 1
+    j := j + 1
+  if cur ≤ hi then
+    let (y, _) ← f .none
+    out := out.push (cur, hi, y)
+  return (out ++ es.extract j es.size, lost)
+
+/-- Set the subobject at `path` to `v`; a step `(lo, hi)` names elements
+`lo..hi` of an array (or member `lo` when `lo = hi`). Returns the new tree
+and whether the initialiser it overrode had side effects. -/
+partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (Nat × Nat)) (v : ITree) :
+    Except String (ITree × Bool) :=
   match path with
-  | [] => return (v, tree)
-  | i :: rest => do
+  | [] => return (v, tree.anySideEffects)
+  | (i, hi) :: rest => do
     let some ct := childType s t i | throw "designator outside the object"
     let tree := if tree.isNone then emptyTree s t else tree
+    -- A later designator into an array initialised from a string literal
+    -- keeps the literal's other code units (C11 6.7.9p19).
+    let tree := match tree, arrayElem t with
+      | .string units, some (et, n) =>
+        ITree.arr ((List.range (min n units.size)).toArray.map fun k =>
+          (k, k, ITree.expr (.mk (.intConst units[k]!) et.unqual .rvalue default)))
+      | x, _ => x
     match tree, aggKind s t with
-    | .arr es, _ | .struct es, _ =>
-      let (c, old) ← es[i]!.setAt s ct rest v
-      let tree' := match tree with
-        | .arr _ => ITree.arr (es.set! i c)
-        | _ => .struct (es.set! i c)
-      return (tree', old)
+    | .arr es, _ =>
+      let (es', lost) ← updateRange es i hi fun x => x.setAt s ct rest v
+      return (.arr es', lost)
+    | .struct es, _ =>
+      let (c, lost) ← es[i]!.setAt s ct rest v
+      return (.struct (es.set! i c), lost)
     | .uni j cur, _ =>
       if j == i then
-        let (c, old) ← cur.setAt s ct rest v
-        return (.uni i c, old)
+        let (c, lost) ← cur.setAt s ct rest v
+        return (.uni i c, lost)
       let (c, _) ← ITree.none.setAt s ct rest v
-      return (.uni i c, cur)
+      return (.uni i c, cur.anySideEffects)
     | .none, some (.union ..) =>
-      let (c, old) ← ITree.none.setAt s ct rest v
-      return (.uni i c, old)
+      let (c, lost) ← ITree.none.setAt s ct rest v
+      return (.uni i c, lost)
     | _, _ =>
       throw "a designator into a subobject that was initialised as a whole is not supported"
 
 /-- The path of the subobject an initialiser list initialises after the
 one at `p` (C11 6.7.9p17): the next member or element of the innermost
-aggregate that has one, a union being done after one member. -/
-partial def advance (s : State) (t : QualType) (p : List Nat) : Option (List Nat) :=
+aggregate that has one, a union being done after one member. After a GNU
+range, the list continues from its last element, as in GCC. -/
+partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option (List (Nat × Nat)) :=
   if p.isEmpty then none
   else
-    let parent := p.dropLast
-    let i := p.getLast!
+    let parent := p.dropLast.map fun (_, hi) => (hi, hi)
+    let i := p.getLast!.2
     match typeAt s t parent with
     | none => none
     | some pt =>
@@ -546,7 +641,7 @@ partial def advance (s : State) (t : QualType) (p : List Nat) : Option (List Nat
       | some (.union ..) => advance s t parent
       | _ =>
         match nextChild s pt i with
-        | some j => some (parent ++ [j])
+        | some j => some (parent ++ [(j, j)])
         | none => advance s t parent
 
 /-! ## Automatic initialisers -/
@@ -562,13 +657,17 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
   | .string units =>
     let n := (arrayElem t).map (·.2) |>.getD units.size
     #[.string path units (min n units.size)]
-  | .arr elems =>
-    if elems.all (·.isNone) then #[.zero path]
+  | .arr entries =>
+    if entries.all (·.2.2.isNone) then #[.zero path]
     else match arrayElem t with
-      | some (et, _) => Id.run do
+      | some (et, n) => Id.run do
         let mut out := #[]
-        for h : i in [0:elems.size] do
-          out := out ++ toSteps s et (path.push (.element i)) elems[i]
+        let mut next := 0
+        for (lo, hi, x) in entries do
+          for i in [next:lo] do out := out.push (.zero (path.push (.element i)))
+          for i in [lo:hi + 1] do out := out ++ toSteps s et (path.push (.element i)) x
+          next := hi + 1
+        for i in [next:n] do out := out.push (.zero (path.push (.element i)))
         return out
       | none => #[]
   | .struct members =>
@@ -617,9 +716,9 @@ the member's type keeps exactly, an integer member needs an integer
 constant expression, and a pointer member must be null. -/
 partial def constexprProblem (s : State) (t : QualType) : ITree → Option (SrcPos × String)
   | .none | .string _ => none
-  | .arr elems =>
+  | .arr entries =>
     match arrayElem t with
-    | some (et, _) => elems.findSome? (constexprProblem s et)
+    | some (et, _) => entries.findSome? fun (_, _, x) => constexprProblem s et x
     | none => none
   | .struct members =>
     match t.ty with
