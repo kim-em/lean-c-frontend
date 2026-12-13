@@ -1398,7 +1398,8 @@ An object or local whose alignment is larger than its type's gets
   `__builtin_va_arg(ap, T)` and the `va_*` builtins get the `va_list`
   pointer of the AST on x86-64 (where `va_list` is an array, a pointer to
   its structure is what an array operand decays to), and `*ap` on targets
-  whose `va_list` is not an array.
+  whose `va_list` is not an array (`x` when the pointer is `&x`, which is
+  what elaborating `x` gives).
 - An atomic type is `_Atomic(T)`. The atomic nodes are printed as what
   elaborates to them again: the lvalue conversion of an `_Atomic` object
   (a sequentially consistent `atomicLoad`) is the object; assignment to
