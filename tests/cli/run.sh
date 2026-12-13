@@ -43,13 +43,47 @@ printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 expect help 0 "" "usage: lean-cfront" -- --help
 expect version 0 "" "lean-cfront 0." -- --version
 expect empty 0 "" "0 external declarations" -- empty.c
-expect empty-json 0 "" '{"format":"cfrontend/ast","version":0,"items":[]}' -- --emit=json empty.c
+expect empty-json 0 "" '{"format":"cfrontend/ast","version":1,"target":"x86_64-linux",' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
 expect decl-summary 0 "" "object x: int, external linkage, tentative definition" -- decl.c
-expect decl-json-unsupported 1 "[unsupported.emit]" - -- --emit=json decl.c
 expect decl-c 0 "" "extern int x;" -- --emit=c decl.c
+# The JSON encoding (PLAN.md, Outputs), and reading it back.
+expect decl-json 0 "" '"globals":[{"name":"x","symbol":"x","type":3,"linkage":"external","status":"tentative"' -- --emit=json decl.c
+expect decl-json-file 0 "" - -- --emit=json -o decl.json decl.c
+expect decl-json-roundtrip 0 "" "json round trip ok: " -- --emit=json-roundtrip decl.c
+expect decode-json 0 "" "decoded program decl.json: JSON round trip ok" -- --decode-json decl.json
+expect decode-json-summary 0 "" "object x: int, external linkage, tentative definition" -- --decode-json decl.json
+expect decode-json-emit 0 "" - -- --decode-json --emit=json -o decl2.json decl.json
+cmp -s decl.json decl2.json && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-emit: not byte-identical"; }
+cp decl.json self.json; ln -s self.json self-link.json; ln self.json self-hard.json
+expect decode-json-same-output 1 "is the same as output file" - -- --decode-json -o self.json self.json
+expect decode-json-same-output-symlink 1 "is the same as output file" - -- --decode-json -o self-link.json self.json
+expect decode-json-same-output-hardlink 1 "is the same as output file" - -- --decode-json --emit=json -o self-hard.json self.json
+cmp -s decl.json self.json && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-same-output: the input was overwritten"; }
+"$BIN" --decode-json --emit=json -o decl3.json - < decl.json && cmp -s decl.json decl3.json \
+  && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-stdin: - does not read standard input"; }
+# A composite named only by a typedef's type must exist too.
+printf 'typedef struct S { int a; } T;\n' > tdonly.c
+"$BIN" --emit=json -o tdonly.json tdonly.c
+sed 's/"kind":"composite","id":1,/"kind":"composite","id":99,/' tdonly.json > tdbad.json
+expect decode-json-typedef-dangling 1 "composite index 99 is out of range [json.decode]" - -- --decode-json tdbad.json
+expect decode-json-c 1 "[cli.usage]" - -- --decode-json --emit=c decl.json
+expect decode-json-none 1 "[cli.usage]" - -- --decode-json
+expect decode-json-missing 1 "[json.read]" - -- --decode-json nonexistent.json
+expect decode-json-not-json 1 "[json.parse]" - -- --decode-json decl.c
+sed 's/"version":1/"version":7/' decl.json > v7.json
+expect decode-json-version 1 "unsupported format version 7; this decoder reads version 1 only [json.version]" - -- --decode-json v7.json
+expect decode-json-version-json 1 '"id":"json.version"' - -- --diagnostics=json --decode-json v7.json
+# A decoded program is checked (Check.checkWellTyped) unless --no-check.
+printf 'int f(int a) { return a; }\n' > ret.c
+"$BIN" --emit=json -o ret.json ret.c
+sed 's/"kind":"conv","type":3/"kind":"conv","type":0/' ret.json > illtyped.json
+expect decode-json-check 1 "[json.check]" - -- --decode-json illtyped.json
+expect decode-json-check-json 1 '"id":"json.check"' - -- --diagnostics=json --decode-json illtyped.json
+expect decode-json-no-check 0 "" "decoded program illtyped.json: JSON round trip ok" -- --no-check --decode-json illtyped.json
+expect time-serialise-json 0 "phase serialise " - -- --time-phases --emit=json -o decl.json decl.c
 printf 'struct S { char c; int i; };\n' > layout.c
 expect layout-c 0 "" "_Static_assert(__builtin_offsetof(struct S, i) == 4" -- --emit=c layout.c
 expect layout 0 "" "member struct S i offset 4" -- --emit=layout layout.c
@@ -117,6 +151,9 @@ expect max-size 1 "[cpp.output-limit]" - -- --max-preprocessed-size=10 empty.c
 expect max-size-ok 0 "" - -- --max-preprocessed-size=100000 empty.c
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
+expect diag-json-format 1 '{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c
+expect diag-json-range 1 '"range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}}' - -- --diagnostics=json needfoo.c
+expect diag-json-chain 1 '"notes":[],"expansion":[]}' - -- --diagnostics=json needfoo.c
 expect std-c11 0 "" - -- -std=c11 c11.c
 expect target-macros 0 "" - -- target.c
 expect strict-macros 0 "" - -- -std=c17 strict.c

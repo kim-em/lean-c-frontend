@@ -3,16 +3,21 @@
     "elaborate": 0.45100292008671317,
     "parse": 0.29559509649064925
   },
+  "arith-chains [json]": {},
   "case-ranges": {
     "elaborate": 1.3175782836561667,
     "lex": 1.0585108326817994,
     "parse": 0.8951279767521144
+  },
+  "case-ranges [json]": {
+    "serialise": 1.5403326757967242
   },
   "const-chain": {
     "elaborate": 0.3780200588976907,
     "lex": 0.23382870670988753,
     "parse": 0.28007289282739606
   },
+  "const-chain [json]": {},
   "declarations": {
     "check": 0.5964420871411324,
     "elaborate": 2.459666951006935,
@@ -20,9 +25,28 @@
     "parse": 1.4174424210955754,
     "serialise": 0.4585821310685013
   },
+  "declarations [json]": {
+    "serialise": 3.891257214081468
+  },
+  "emit-c-functions": {
+    "check": 0.8258384318431211,
+    "elaborate": 2.392712065113562,
+    "lex": 1.149828769015797,
+    "parse": 1.836638141326744,
+    "serialise": 2.957698447158387
+  },
+  "emit-c-members": {
+    "elaborate": 0.7421199234741923,
+    "lex": 0.42164153804978144,
+    "parse": 0.48799664951774874,
+    "serialise": 2.6884944637741497
+  },
   "expressions": {
     "lex": 0.2443170802063679,
     "parse": 0.7078693129424449
+  },
+  "expressions [json]": {
+    "serialise": 0.5094058789238742
   },
   "functions": {
     "check": 0.9586457983922316,
@@ -30,20 +54,32 @@
     "lex": 1.3561128385381462,
     "parse": 1.5630345635618044
   },
+  "functions [json]": {
+    "serialise": 4.464613457221903
+  },
   "jumps": {
     "check": 0.22701991987400233,
     "elaborate": 0.47471114896588973,
     "lex": 0.2649401988170931,
     "parse": 0.3541624354664898
   },
+  "jumps [json]": {
+    "serialise": 1.8578875130289767
+  },
   "member-init": {
     "elaborate": 0.6376591921504839,
     "lex": 0.2696497952368863,
     "parse": 0.3828523093971487
   },
+  "member-init [json]": {
+    "serialise": 1.6104409621631113
+  },
   "shared-types": {
     "elaborate": 0.5212038568263518,
     "parse": 0.27416225413966266
+  },
+  "shared-types [json]": {
+    "serialise": 0.7381166424654863
   },
   "sparse-init": {
     "check": 0.4940321816445793,
@@ -51,11 +87,17 @@
     "lex": 0.83598918280877,
     "parse": 0.7111774706447151
   },
+  "sparse-init [json]": {
+    "serialise": 1.952851490481221
+  },
   "strings": {
     "check": 3.2776753912406673,
     "elaborate": 1.7152220932686222,
     "lex": 0.6597866990222973,
     "serialise": 0.5530658718435676
+  },
+  "strings [json]": {
+    "serialise": 3.3630219472187037
   },
   "switch": {
     "check": 0.2596505402779348,
@@ -63,10 +105,19 @@
     "lex": 0.934127174841121,
     "parse": 0.591418740317707
   },
+  "switch [json]": {
+    "serialise": 0.6194701591229044
+  },
+  "typedef-chain [json]": {
+    "serialise": 0.3504717443147944
+  },
   "typedef-shadowing": {
     "check": 0.4264165548002932,
     "elaborate": 0.9561103368734681,
     "lex": 0.645874381277332,
     "parse": 1.1641981834783026
+  },
+  "typedef-shadowing [json]": {
+    "serialise": 1.6293563595058353
   }
 }
