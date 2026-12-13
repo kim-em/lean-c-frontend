@@ -56,6 +56,27 @@ structure OutToken where
   chain : Array (String × SrcPos × Bool)
   deriving Inhabited, Repr
 
+/-- What the frontend needs to know about the output tokens to give
+exact columns and expansion notes after the text is lexed again
+(`Frontend.preprocessLex`): for the `k`-th token of the text (pragma lines
+apart), its column and its expansion record. -/
+structure Provenance where
+  /-- The exact column: that of the token's spelling for a token from the
+  source, that of the outermost macro name for a token produced by macro
+  replacement. -/
+  cols : Array Nat
+  /-- The expansion record (0: none). -/
+  exps : Array Nat
+  records : Array ExpRec
+  names : Array String
+  deriving Inhabited
+
+/-- The notes "in expansion of macro M" for the `k`-th output token. -/
+def Provenance.notes (p : Provenance) (k : Nat) : List DiagNote :=
+  match p.exps[k]? with
+  | some e => if e == 0 then [] else notesOf p.records p.names e
+  | none => []
+
 structure Result where
   /-- The preprocessed text (empty when preprocessing failed). -/
   text : String
@@ -63,6 +84,8 @@ structure Result where
   ok : Bool
   /-- The output tokens, when requested. -/
   tokens : Array OutToken := #[]
+  /-- The provenance of the output tokens, when requested. -/
+  provenance : Option Provenance := none
 
 /-- The `#include` search list from the external command line: its `-I`
 directories, then its `-isystem` directories. -/
@@ -236,7 +259,10 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
     else st
   let ok := st.errors == 0 && !st.stopped
   let tokens := if cfg.collect then st.outToks.map (outToken st) else #[]
-  return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens }, st)
+  let provenance := if cfg.track && ok then
+      some { cols := st.trackCols, exps := st.trackExps, records := st.exps, names := st.names }
+    else none
+  return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)
 where
   outToken (st : St) (t : Tok) : OutToken := Id.run do
     let name (i : Nat) := st.names[i]?.getD ""
@@ -262,11 +288,12 @@ def configFor (env : ExternalCpp.CppEnv) (opts : Options) (file : String)
 def predefinedFor (opts : Options) : List MacroDef :=
   standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect
 
-/-- Preprocess `file` with the built-in preprocessor. -/
-def run (env : ExternalCpp.CppEnv) (opts : Options) (file : String) (limits : Limits := {}) :
-    IO Result := do
+/-- Preprocess `file` with the built-in preprocessor. With `track`, the
+result has the provenance of the output tokens. -/
+def run (env : ExternalCpp.CppEnv) (opts : Options) (file : String) (limits : Limits := {})
+    (track := false) : IO Result := do
   let cfg ← configFor env opts file (limits := limits)
-  return (← runWith cfg (predefinedFor opts) opts.macros opts.preIncludes file).1
+  return (← runWith { cfg with track } (predefinedFor opts) opts.macros opts.preIncludes file).1
 
 /-- Preprocess `file` and also return the output tokens, with their exact
 locations and expansion chains. -/

@@ -81,12 +81,15 @@ def chainFrom (exps : Array ExpRec) : Nat → Nat → Nat → Array ExpRec → A
 /-- The expansion records of a token, innermost first. -/
 def expansionChain (exps : Array ExpRec) (e : Nat) : Array ExpRec := chainFrom exps 1024 e 0 #[]
 
-/-- The notes "in expansion of macro M" for a token's expansion records. -/
-def expansionNotes (st : St) (exp : Nat) : List DiagNote :=
-  (expansionChain st.exps exp).toList.take 64 |>.map fun r =>
-    let p : SrcPos := { file := st.names[r.file]?.getD "", line := r.line, col := r.col }
+/-- The notes "in expansion of macro M" for the expansion record `exp`. -/
+def notesOf (exps : Array ExpRec) (names : Array String) (exp : Nat) : List DiagNote :=
+  (expansionChain exps exp).toList.take 64 |>.map fun r =>
+    let p : SrcPos := { file := names[r.file]?.getD "", line := r.line, col := r.col }
     let what := if r.arg then "in an argument of macro" else "in expansion of macro"
     { range := some ⟨p, p⟩, message := s!"{what} '{r.name}'" }
+
+/-- The notes "in expansion of macro M" for a token's expansion records. -/
+def expansionNotes (st : St) (exp : Nat) : List DiagNote := notesOf st.exps st.names exp
 
 /-- The location of a token, as a source range covering its spelling. -/
 def tokRange (st : St) (t : Tok) : SrcRange :=
@@ -151,7 +154,9 @@ def checkOutput (at_ : Option Tok) : PPM Unit := do
 /-- Write a token to the output. -/
 def emit (t : Tok) : PPM Unit := do
   modify fun st => { st with w := st.w.token st.names t,
-                             outToks := if st.cfg.collect then st.outToks.push t else st.outToks }
+                             outToks := if st.cfg.collect then st.outToks.push t else st.outToks,
+                             trackCols := if st.cfg.track then st.trackCols.push t.pcol else st.trackCols,
+                             trackExps := if st.cfg.track then st.trackExps.push t.exp else st.trackExps }
   checkOutput (some t)
 
 def emitLine (text : String) (at_ : Tok) : PPM Unit := do

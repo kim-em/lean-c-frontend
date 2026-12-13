@@ -120,6 +120,8 @@ structure Config where
   time : String := "\"00:00:00\""
   /-- Also return the output tokens. -/
   collect : Bool := false
+  /-- Also return the provenance of the output tokens (`Provenance`). -/
+  track : Bool := false
   deriving Inhabited
 
 namespace Config
@@ -209,6 +211,10 @@ structure St where
   work : Nat := 0
   w : Writer := {}
   outToks : Array Tok := #[]
+  /-- With `Config.track`: for each output token, its column and its
+  expansion record. -/
+  trackCols : Array Nat := #[]
+  trackExps : Array Nat := #[]
   once : HashSet String := {}
   guards : HashMap String String := {}
   contents : HashMap String (Option ByteArray) := {}

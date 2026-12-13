@@ -118,6 +118,12 @@ expect strict-macros 0 "" - -- -std=c17 strict.c
 expect cpp-internal 0 "" - -- --cpp=internal empty.c
 expect cpp-internal-error 1 "needfoo.c:2:2: error: #error FOO is not defined [cpp.error]" - -- --cpp=internal needfoo.c
 expect cpp-internal-define 0 "" - -- --cpp=internal -DFOO needfoo.c
+# With the built-in preprocessor, diagnostics after parsing and elaboration
+# have exact columns (y is in column 26 of the source, not of the expanded
+# text) and the expansion chain of a token produced by a macro as notes.
+printf '#define L (1+2+3+4+5+6+7+8+9+10)\n#define U undeclared_x\nint f(void) { return L + y; }\nint g(void) { return U; }\n' > prov.c
+expect cpp-internal-exact-column 1 "prov.c:3:26: error: " - -- --cpp=internal prov.c
+grep -q "^prov.c:4:22: note: in expansion of macro 'U'" err.txt || { fail=1; echo "FAIL cpp-internal-expansion-note"; cat err.txt; }
 expect cpp-internal-undef 0 "" - -- --cpp=internal -U__GNUC__ nognuc.c
 expect cpp-internal-pre-include 0 "" - -- --cpp=internal -include pre.h pre.c
 expect cpp-internal-include-dir 0 "" - -- --cpp=internal -Iinc useinc.c

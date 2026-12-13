@@ -76,11 +76,12 @@ structure FrontendResult where
 /-- How a file is named in messages: `-` is the standard input. -/
 def displayName (file : String) : String := if file == "-" then "<stdin>" else file
 
-/-- Preprocess a file only. The text is present when preprocessing
-succeeded. The environment comes from `ExternalCpp.probeChecked`, for the
-target of `opts`. -/
-def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
-    IO (Array Diagnostic × Option String) := do
+/-- Preprocess a file. The text is present when preprocessing succeeded;
+with the built-in preprocessor it comes with the provenance of its tokens
+(their exact columns and expansion chains). The environment comes from
+`ExternalCpp.probeChecked`, for the target of `opts`. -/
+def preprocessFull (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option (String × Option InternalCpp.Provenance)) := do
   if opts.cpp == .internal then
     -- The same guard as `ExternalCpp.run`: the search list was probed and
     -- checked for the target of the options.
@@ -88,29 +89,96 @@ def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : Strin
       return (#[Diagnostic.error "cpp.target"
         s!"the preprocessing environment was checked for {env.target.name}, not for \
           {opts.target.name}"], none)
-    let r ← InternalCpp.run env.env opts file
-    return (r.diagnostics, if r.ok then some r.text else none)
+    let r ← InternalCpp.run env.env opts file (track := true)
+    return (r.diagnostics, if r.ok then some (r.text, r.provenance) else none)
   let r ← ExternalCpp.run env opts file
-  return (r.diagnostics, if r.ok then some r.text else none)
+  return (r.diagnostics, if r.ok then some (r.text, none) else none)
+
+/-- Preprocess a file only. The text is present when preprocessing
+succeeded. The environment comes from `ExternalCpp.probeChecked`, for the
+target of `opts`. -/
+def preprocessFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+    IO (Array Diagnostic × Option String) := do
+  let (ds, r) ← preprocessFull env opts file
+  return (ds, r.map (·.1))
+
+/-- Where the tokens of the lexed text came from: for each token produced
+by macro replacement, by its offset in the text, its index among the
+built-in preprocessor's output tokens. -/
+structure TokenOrigins where
+  prov : InternalCpp.Provenance
+  byOffset : Std.HashMap Nat Nat := {}
+
+/-- Lex preprocessed text. With the built-in preprocessor's provenance,
+every token gets its exact column (`InternalCpp.Provenance.cols`: the
+column of its spelling, or of the outermost macro name for a token produced
+by macro replacement) instead of its column in the text, and the origins
+of the tokens are returned so that diagnostics can be given expansion notes
+(`TokenOrigins.annotate`). The lexed tokens other than pragmas correspond
+one to one to the preprocessor's output tokens (`tests/cpp/agree.sh` checks
+this); if their numbers differ the text's columns are kept. -/
+def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalCpp.Provenance) :
+    Array Syntax.Token × Array Syntax.LexDiag × Option TokenOrigins := Id.run do
+  let (toks, lexDiags) := Syntax.lex d name text
+  let some prov := prov? | return (toks, lexDiags, none)
+  let isOut (t : Syntax.Token) : Bool := match t.kind with
+    | .pragma _ | .eof => false
+    | _ => true
+  if (toks.filter isOut).size != prov.cols.size then return (toks, lexDiags, none)
+  let mut out := Array.mkEmpty toks.size
+  let mut byOffset : Std.HashMap Nat Nat := {}
+  let mut k := 0
+  for t in toks do
+    if !isOut t then
+      out := out.push t
+      continue
+    let col := prov.cols[k]!
+    if prov.exps[k]! != 0 then byOffset := byOffset.insert t.pos.offset k
+    out := out.push (if col == 0 then t else { t with pos := { t.pos with col } })
+    k := k + 1
+  return (out, lexDiags, some { prov, byOffset })
+
+/-- Give each diagnostic located at a token produced by macro replacement
+the notes "in expansion of macro M" of that token's expansion chain. -/
+def TokenOrigins.annotate (o? : Option TokenOrigins) (ds : Array Diagnostic) : Array Diagnostic :=
+  match o? with
+  | none => ds
+  | some o => ds.map fun d =>
+    match d.range with
+    | some r =>
+      match o.byOffset.get? r.start.offset with
+      | some k => if r.start.offset == 0 then d else { d with notes := d.notes ++ o.prov.notes k }
+      | none => d
+    | none => d
 
 /-- Run the preprocessor, lexer and parser on a file, with the external
 preprocessor environment already probed and checked
 (`ExternalCpp.probeChecked`). `-` is the standard input. -/
 def parseFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO FrontendResult := do
-  let (diags, text?) ← preprocessFile env opts file
-  let some text := text? | return { diagnostics := diags, tu := none }
-  let (tu, ds, sys) := Syntax.parseTextFull opts.dialect (displayName file) text
-  return { diagnostics := diags ++ ds, tu := some tu, systemFiles := sys }
+  let r ← parseFileWithOrigins env opts file
+  return r.1
+where
+  parseFileWithOrigins (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
+      IO (FrontendResult × Option TokenOrigins) := do
+    let (diags, r?) ← preprocessFull env opts file
+    let some (text, prov?) := r? | return ({ diagnostics := diags, tu := none }, none)
+    let (toks, lexDiags, origins) := lexPreprocessed opts.dialect (displayName file) text prov?
+    let ds := lexDiags.map fun ld => Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+    let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
+      if t.sysHeader then acc.insert t.pos.file else acc) {}
+    let (tu, pds) := Syntax.parse opts.dialect toks
+    return ({ diagnostics := diags ++ TokenOrigins.annotate origins (ds ++ pds), tu := some tu,
+              systemFiles := sys }, origins)
 
 /-- Preprocess, parse and elaborate a file. Elaboration runs only when
 parsing produced no errors. -/
 def elaborateFile (env : ExternalCpp.CheckedEnv) (opts : Options) (file : String) :
     IO (Array Diagnostic × Option Ast.Program) := do
-  let r ← parseFile env opts file
+  let (r, origins) ← parseFile.parseFileWithOrigins env opts file
   let some tu := r.tu | return (r.diagnostics, none)
   if r.diagnostics.any (·.severity == .error) then return (r.diagnostics, none)
   let (p, ds) := Elab.elaborate opts r.systemFiles tu
-  return (r.diagnostics ++ ds, some p)
+  return (r.diagnostics ++ TokenOrigins.annotate origins ds, some p)
 
 end CFrontend

@@ -923,6 +923,17 @@ location of the macro name and whether the token came through an
 argument). Diagnostics have the same chain as notes (`in expansion of
 macro 'M'`).
 
+The frontend keeps this provenance through parsing and elaboration
+(`Frontend.preprocessFull` and `Frontend.lexPreprocessed`): the
+preprocessor also returns, for each output token, its exact column and its
+expansion record (`InternalCpp.Provenance`), and after the text is lexed
+again each token takes that column (the column of its spelling for a token
+from the source, of the outermost macro name for a token produced by
+macro replacement) instead of its column in the text. Every lexer, parser
+and elaborator diagnostic located at a token produced by macro replacement
+gets that token's expansion chain as notes. The file and line are the
+presumed ones, as with the external preprocessor.
+
 ### Limits
 
 All limits give a diagnostic and stop cleanly; nothing recurses on the

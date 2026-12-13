@@ -318,19 +318,19 @@ def main (args : List String) : IO UInt32 := do
         printDiagnostics cfg #[Diagnostic.error "internal.parse-roundtrip" msg]; return 1
   -- The phases are run one at a time here (rather than through
   -- `elaborateFile`) so that `--time-phases` can measure each of them.
-  let (cppDiags, text?) ← timed cfg "preprocess" (preprocessFile env cfg.opts file)
-  let some text := text? | printDiagnostics cfg cppDiags; return 1
-  let (toks, lexDiags) ← timedPure cfg "lex" fun _ =>
-    Syntax.lex cfg.opts.dialect (displayName file) text
+  let (cppDiags, pre?) ← timed cfg "preprocess" (preprocessFull env cfg.opts file)
+  let some (text, prov?) := pre? | printDiagnostics cfg cppDiags; return 1
+  let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
+    lexPreprocessed cfg.opts.dialect (displayName file) text prov?
   let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
     if t.sysHeader then acc.insert t.pos.file else acc) {}
   let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
-  let frontDiags := cppDiags ++ lexDiags.map (fun ld =>
-    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags
+  let frontDiags := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (fun ld =>
+    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
   let (p, ds) ← timedPure cfg "elaborate" fun _ => Elab.elaborate cfg.opts sys tu
-  let diags := frontDiags ++ ds
+  let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
   let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
