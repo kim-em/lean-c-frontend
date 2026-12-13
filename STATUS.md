@@ -57,3 +57,7 @@
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
+- `docs/INTERFACE.md` changes: a thread-local object records a TLS model
+  only when the source requests one (`tls_model`); otherwise the core
+  chooses the model from its code-generation options. A static-storage
+  object of `const volatile` type is not marked read-only.

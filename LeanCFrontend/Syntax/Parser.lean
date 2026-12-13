@@ -490,8 +490,11 @@ def assignOp : TokKind → Option AssignOp
 /-- Concatenate adjacent string literals (translation phase 6, C11
 6.4.5p5). Mixing two different non-empty prefixes is rejected. -/
 def concatStrings (parts : Array (Loc × StrLit)) : P StrLit := do
+  -- A single literal is returned as it is, without copying its elements.
+  if h : parts.size = 1 then return parts[0].2
   let mut pfx := EncPrefix.none
-  let mut elems : Array StrElem := #[]
+  let mut elems : Array StrElem :=
+    Array.mkEmpty (parts.foldl (fun n p => n + p.2.elems.size) 0)
   for (l, s) in parts do
     if s.pfx != .none then
       if pfx != .none && pfx != s.pfx then

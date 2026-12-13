@@ -14,9 +14,35 @@ permissions:
 jobs:
   nightly:
     runs-on: ubuntu-latest
+    # The preprocessing environment is pinned: the job runs in the Ubuntu
+    # 26.04 image pinned by digest, and scripts/ci-toolchain.sh installs
+    # GCC 15.2 and the glibc and kernel headers at the exact versions of
+    # tests/ci/cpp-env.expected from the Ubuntu snapshot archive. A rerun
+    # of an unchanged commit therefore gets the same compiler and headers,
+    # whatever ubuntu-latest and the Ubuntu archive have become; and
+    # tests/cli/ci-env.sh still checks the environment against that file.
+    # (Keep the digest equal in ci.yml and nightly.yml; ci-env.sh checks.)
+    container:
+      image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    env:
+      CI: "true"
     timeout-minutes: 360
     steps:
+      # The image has no git yet: this checkout downloads the sources
+      # without history, for the toolchain script, and the second one, once
+      # git is installed, makes the repository that the audit reads.
       - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: bash scripts/ci-toolchain.sh
+
+      - uses: actions/checkout@v4
+
+      # The checkout belongs to the runner's user, not the container's, and
+      # git refuses to read a repository owned by another user (the audit
+      # reads `git ls-files`).
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Cache elan toolchain
         uses: actions/cache@v4
@@ -36,20 +62,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .lake
-          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          key: lake-${{ runner.os }}-pinned-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.sha }}
           restore-keys: |
-            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
-
-      - name: Install host packages
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q gcc g++ cmake m4
+            lake-${{ runner.os }}-pinned-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-
 
       - name: Cache test tools
         uses: actions/cache@v4
         with:
           path: ~/.cache/lean-c-frontend-tools
-          key: tools-${{ runner.os }}-${{ hashFiles('scripts/install-tools.sh') }}
+          key: tools-${{ runner.os }}-pinned-${{ hashFiles('scripts/install-tools.sh', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}
 
       - name: Build test tools
         run: scripts/install-tools.sh
