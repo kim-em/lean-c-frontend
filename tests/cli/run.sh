@@ -149,7 +149,8 @@ expect max-size-internal-ok 0 "" - -- --cpp=internal --max-preprocessed-size=100
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
 expect diag-json-format 1 '{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c
-expect diag-json-range 1 '"range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}}' - -- --diagnostics=json needfoo.c
+expect diag-json-range 1 '"range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}}' - -- --cpp=external --diagnostics=json needfoo.c
+expect diag-json-range-internal 1 '"range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":6}}' - -- --cpp=internal --diagnostics=json needfoo.c
 expect diag-json-chain 1 '"notes":[],"expansion":[]}' - -- --diagnostics=json needfoo.c
 expect std-c11 0 "" - -- -std=c11 c11.c
 expect target-macros 0 "" - -- target.c
@@ -168,7 +169,8 @@ grep -q "^prov.c:4:22: note: in expansion of macro 'U'" err.txt || { fail=1; ech
 printf '#define cat(a, b) a ## b\n#define outer cat(+=, -)\nouter\n' > paste.c
 expect cpp-internal-json-notes 1 '"notes":[{"message":"in an argument of macro '"'"'cat'"'"'"' - -- --cpp=internal --diagnostics=json paste.c
 grep -q '"end":{"file":"paste.c","line":' err.txt || { fail=1; echo "FAIL cpp-internal-json-end"; cat err.txt; }
-grep -q "in expansion of macro 'outer'\",\"file\":\"paste.c\",\"line\":3,\"col\":1" err.txt || { fail=1; echo "FAIL cpp-internal-json-chain"; cat err.txt; }
+grep -q "in expansion of macro 'outer'\",\"range\":{\"start\":{\"file\":\"paste.c\",\"line\":3,\"col\":1}" err.txt || { fail=1; echo "FAIL cpp-internal-json-chain"; cat err.txt; }
+grep -q '"expansion":\[{"macro":"cat","range":{"start":{"file":"paste.c","line":2,"col":15},[^]]*},{"macro":"outer","range":{"start":{"file":"paste.c","line":3,"col":1}' err.txt || { fail=1; echo "FAIL cpp-internal-json-expansion"; cat err.txt; }
 expect cpp-internal-undef 0 "" - -- --cpp=internal -U__GNUC__ nognuc.c
 expect cpp-internal-pre-include 0 "" - -- --cpp=internal -include pre.h pre.c
 expect cpp-internal-include-dir 0 "" - -- --cpp=internal -Iinc useinc.c

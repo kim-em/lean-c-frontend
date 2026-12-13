@@ -140,7 +140,8 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
   return (out, lexDiags, some { prov, byOffset })
 
 /-- Give each diagnostic located at a token produced by macro replacement
-the notes "in expansion of macro M" of that token's expansion chain. -/
+the notes "in expansion of macro M" of that token's expansion chain, and
+that chain as its `expansion`. -/
 def TokenOrigins.annotate (o? : Option TokenOrigins) (ds : Array Diagnostic) : Array Diagnostic :=
   match o? with
   | none => ds
@@ -148,7 +149,7 @@ def TokenOrigins.annotate (o? : Option TokenOrigins) (ds : Array Diagnostic) : A
     match d.range with
     | some r =>
       match o.byOffset.get? r.start.offset with
-      | some k => if r.start.offset == 0 then d else { d with notes := d.notes ++ o.prov.notes k }
+      | some k => if r.start.offset == 0 then d else { d with notes := d.notes ++ o.prov.notes k, expansion := d.expansion ++ o.prov.expansions k }
       | none => d
     | none => d
 

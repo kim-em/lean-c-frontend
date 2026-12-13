@@ -120,8 +120,10 @@ one line holding one JSON object (JSON Lines), described by the JSON Schema
 Lines and columns are 1-based. A column of 0 means the column is unknown
 (a host-compiler diagnostic that gives only a line). With the external
 preprocessor, columns are columns in the preprocessed text, and
-`expansion` is always empty: only the built-in preprocessor (milestone 11)
-records expansions. Warnings are omitted under `-w`, as in the text form.
+`expansion` is always empty: only the built-in preprocessor (milestone 11,
+the default) records expansions. With it, the chain is also given as notes
+("in expansion of macro 'M'", or "in an argument of macro 'M'" for a token
+from a macro argument), the form the text output shows. Warnings are omitted under `-w`, as in the text form.
 The exit status does not depend on the format.
 
 For example:

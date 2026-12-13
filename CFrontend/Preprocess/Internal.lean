@@ -77,6 +77,12 @@ def Provenance.notes (p : Provenance) (k : Nat) : List DiagNote :=
   | some e => if e == 0 then [] else notesOf p.records p.names e
   | none => []
 
+/-- The macro expansions (`Diagnostic.expansion`) of the `k`-th output token. -/
+def Provenance.expansions (p : Provenance) (k : Nat) : List MacroExpansion :=
+  match p.exps[k]? with
+  | some e => if e == 0 then [] else expansionsOf p.records p.names e
+  | none => []
+
 structure Result where
   /-- The preprocessed text (empty when preprocessing failed). -/
   text : String

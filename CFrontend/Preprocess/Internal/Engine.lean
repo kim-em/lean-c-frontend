@@ -88,6 +88,13 @@ def notesOf (exps : Array ExpRec) (names : Array String) (exp : Nat) : List Diag
     let what := if r.arg then "in an argument of macro" else "in expansion of macro"
     { range := some ⟨p, p⟩, message := s!"{what} '{r.name}'" }
 
+/-- The macro expansions of the expansion record `exp`, innermost first
+(`Diagnostic.expansion`): the same chain as `notesOf`. -/
+def expansionsOf (exps : Array ExpRec) (names : Array String) (exp : Nat) : List MacroExpansion :=
+  (expansionChain exps exp).toList.take 64 |>.map fun r =>
+    let p : SrcPos := { file := names[r.file]?.getD "", line := r.line, col := r.col }
+    { «macro» := r.name, range := some ⟨p, p⟩ }
+
 /-- The notes "in expansion of macro M" for a token's expansion records. -/
 def expansionNotes (st : St) (exp : Nat) : List DiagNote := notesOf st.exps st.names exp
 
@@ -106,7 +113,10 @@ def report (sev : Severity) (id msg : String) (t? : Option Tok) (force := false)
     let notes := match t? with
       | some t => expansionNotes st t.exp
       | none => []
-    { st with diags := st.diags.push { id, severity := sev, range, message := msg, notes },
+    let expansion := match t? with
+      | some t => expansionsOf st.exps st.names t.exp
+      | none => []
+    { st with diags := st.diags.push { id, severity := sev, range, message := msg, notes, expansion },
               errors := st.errors + (if sev == .error then 1 else 0) }
 
 def err (id msg : String) (t? : Option Tok) : PPM Unit := report .error id msg t?
