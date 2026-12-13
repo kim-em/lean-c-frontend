@@ -595,7 +595,7 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
 
 ## Semantics
 
-Write `LeanCFrontend.Interp`, an executable interpreter for the elaborated
+Write `CFrontend.Interp`, an executable interpreter for the elaborated
 AST. It defines what each node means, and it is a test oracle.
 
 - **Memory model.** Memory is a set of allocations, each a sequence of
@@ -742,7 +742,7 @@ bug.
     main correctness oracle.
 - `--emit=summary`: a short, human-readable dump for debugging.
 - `--print-cpp-command`: the exact external preprocessor command.
-- As a library: `LeanCFrontend.elaborate : Options → String → Except
+- As a library: `CFrontend.elaborate : Options → String → Except
   (Array Diagnostic) Program`, plus a file/IO wrapper. `Options` carries
   the `Target`, the dialect and the preprocessor choice.
 
