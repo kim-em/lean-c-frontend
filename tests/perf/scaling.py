@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 # Released under the Apache License 2.0, see the file LICENSE.
 """Performance and scaling tests (PLAN.md, Testing 11).
 
