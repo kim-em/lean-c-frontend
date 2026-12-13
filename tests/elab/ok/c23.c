@@ -1,4 +1,5 @@
 /* lean-cfront: -std=c23 */
+/* needs: gcc13 */
 /* The C23 subset (PLAN.md, Dialects); constexpr is in constexpr.c, and
    thread_local and #embed come with milestones 9 and 11. */
 bool b = true;

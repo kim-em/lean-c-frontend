@@ -203,6 +203,12 @@ structure Target where
   syncCasSizes : List Nat
   /-- The largest alignment of any type (`__BIGGEST_ALIGNMENT__`). -/
   biggestAlignment : Nat
+  /-- The ABI's minimum alignment for an object of array type, as
+  `(size, align)`: an array object of at least `size` bytes with static
+  storage is aligned to at least `align` (System V AMD64 ABI §3.1.2:
+  16 and 16; AAPCS64 has none, `(0, 1)`). It changes neither the array
+  type's alignment (`_Alignof`) nor that of array members. -/
+  arrayObjectAlign : Nat × Nat
   byteOrder : ByteOrder
   /-- Target-specific predefined macros (architecture and operating
   system), as `(name, body)` pairs, defined in every dialect. -/
@@ -245,13 +251,13 @@ def sameFacts (a b : Target) : Bool :=
   match a, b with
   | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, charSigned, sizeT, ptrdiffT,
       intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
-      uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, syncCasSizes, biggestAlignment, byteOrder, archMacros,
-      gnuOnlyMacros⟩,
+      uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, syncCasSizes,
+      biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros⟩,
     ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', charSigned', sizeT',
       ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
       sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
-      lockFreeSizes', syncCasSizes',
-      biggestAlignment', byteOrder', archMacros', gnuOnlyMacros'⟩ =>
+      lockFreeSizes', syncCasSizes', biggestAlignment', arrayObjectAlign', byteOrder', archMacros',
+      gnuOnlyMacros'⟩ =>
     let widths := [8, 16, 32, 64]
     name == name' && arch == arch' &&
       IntKind.all.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
@@ -264,7 +270,8 @@ def sameFacts (a b : Target) : Bool :=
         intFastN n == intFastN' n && uintFastN n == uintFastN' n) &&
       vaList == vaList' && compositeLayout == compositeLayout' && enumRule == enumRule' &&
       lockFreeSizes == lockFreeSizes' && syncCasSizes == syncCasSizes' &&
-      biggestAlignment == biggestAlignment' && byteOrder == byteOrder' &&
+      biggestAlignment == biggestAlignment' && arrayObjectAlign == arrayObjectAlign' &&
+      byteOrder == byteOrder' &&
       archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros'
 
 /-- Whether objects of `size` bytes are lock-free. -/
@@ -327,6 +334,7 @@ def x86_64_linux : Target where
   lockFreeSizes := [1, 2, 4, 8]
   syncCasSizes := [1, 2, 4, 8]
   biggestAlignment := 16
+  arrayObjectAlign := (16, 16)
   byteOrder := .little
   archMacros := [
     ("__x86_64", "1"), ("__x86_64__", "1"), ("__amd64", "1"), ("__amd64__", "1"),
@@ -396,6 +404,10 @@ def aarch64_linux : Target where
   lockFreeSizes := [1, 2, 4, 8]
   syncCasSizes := [1, 2, 4, 8, 16]
   biggestAlignment := 16
+  -- AAPCS64 has no minimum alignment for array objects: GCC aligns them by
+  -- their type at -Os (it over-aligns them for speed at -O0 and -O2, which
+  -- the ABI does not require; tests/staticdata/align.sh).
+  arrayObjectAlign := (0, 1)
   byteOrder := .little
   -- The Armv8-A baseline (ACLE feature macros), as aarch64-linux-gnu-gcc
   -- defines them by default. Left out: the macros for features this

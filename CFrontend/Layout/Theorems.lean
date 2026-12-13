@@ -48,11 +48,16 @@ The theorems, by PLAN.md property:
   `layout_align_ge_zeroWidth_aapcs64` (AAPCS64: the larger of their
   declared type's alignment and their explicit alignment, packed or not).
 * **The storage unit recorded for a bit-field** (which a volatile access
-  reads and writes) contains the field, lies within the composite, and
-  does not touch the bytes of any other memory location:
-  `bitFieldUnit_contains`, `bitFieldUnit_within`, `bitFieldUnit_disjoint`.
+  reads and writes), for the units `bitFieldUnits` computes from the
+  placements, which are the ones the elaborator records: it contains the
+  field and lies within the composite (`layout_bitFieldUnit_contains`), and
+  in a structure it shares no byte with any other memory location, that
+  is with any ordinary member or bit-field outside the field's run
+  (`layout_bitFieldUnit_disjoint`).
 * **A flexible array member is at the end, with the size rounded as the ABI
-  requires:** `layout_flexible`.
+  requires:** `layout_flexible_member`, for every member marked as one in a
+  composite that passes the elaborator's check `CompositeSpec.flexibleOk`
+  (from `layout_flexible`, for a size-0 ordinary member that is last).
 * **The size is a multiple of the alignment** (`layout_size_mod_align`),
   **and the alignment is the maximum of the member alignments and any
   aligned attribute (or the packed value)**: `layout_align_le_iff`,
@@ -509,6 +514,60 @@ theorem layout_flexible (c : CompositeSpec) (pre : List FieldSpec) (fam : FieldS
     have : bytesOfBits s = s / 8 := by unfold bytesOfBits; omega
     rw [this]
 
+/-- PLAN.md, *a flexible array member is at the end, with the size rounded
+as the ABI requires*, for the members the elaborator marks as flexible
+array members (`FieldSpec.flexible`), in every composite it lays out (it
+checks `CompositeSpec.flexibleOk` first): such a member is the last
+placement of a structure; it starts on a byte boundary at or after the end
+of every member, and the structure's size is its offset rounded up to the
+structure's alignment. -/
+theorem layout_flexible_member (c : CompositeSpec) (hok : c.flexibleOk = true) :
+    ∀ pl ∈ (layout c).placements, pl.spec.flexible = true →
+      c.isUnion = false ∧ (layout c).placements.getLast? = some pl ∧
+      (∀ pl' ∈ (layout c).placements, pl'.stop ≤ pl.start) ∧ pl.start % 8 = 0 ∧
+      (layout c).size = roundUp (pl.start / 8) (layout c).align := by
+  intro pl hpl hflex
+  have hmem : pl.spec ∈ c.fields := by
+    rw [← layout_specs c]; exact List.mem_map_of_mem hpl
+  unfold CompositeSpec.flexibleOk at hok
+  simp only [Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hok
+  obtain ⟨hpre, hlast⟩ := hok
+  rcases List.eq_nil_or_concat c.fields with hnil | ⟨pre, fam, hf⟩
+  · rw [hnil] at hmem; cases hmem
+  rw [List.concat_eq_append] at hf
+  rw [hf, List.dropLast_concat] at hpre
+  rw [hf, List.getLast?_concat] at hlast
+  simp only [Option.all_some, Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true,
+    beq_iff_eq, decide_eq_true_eq] at hlast
+  -- The flexible member is `fam`: no member of `pre` is flexible.
+  have hspec : pl.spec = fam := by
+    rw [hf] at hmem
+    rcases List.mem_append.mp hmem with h | h
+    · have := hpre _ h; rw [hflex] at this; cases this
+    · simpa using h
+  have hfam : fam.flexible = true := hspec ▸ hflex
+  rcases hlast with h | ⟨⟨⟨hu, hb⟩, hs⟩, he⟩
+  · rw [hfam] at h; cases h
+  have hu' : c.isUnion = false := by simpa using hu
+  obtain ⟨s, hl, hall, h8, hsize⟩ := layout_flexible c pre fam hu' hf hb hs he
+  -- `pl` is the last placement: the others have the specs of `pre`.
+  have hpl' : pl = ⟨fam, s⟩ := by
+    have hpls : (layout c).placements = structPlacements c.packed 0 pre ++
+        [⟨fam, placeField (fam.isPacked c.packed) (structEnd c.packed 0 pre) fam⟩] := by
+      rw [layout_struct_placements c hu', hf, structPlacements_append]; rfl
+    have hs' : s = placeField (fam.isPacked c.packed) (structEnd c.packed 0 pre) fam := by
+      rw [hpls, List.getLast?_concat] at hl
+      simp only [Option.some.injEq, Placement.mk.injEq] at hl
+      exact hl.2.symm
+    rw [hpls] at hpl
+    rcases List.mem_append.mp hpl with h | h
+    · have : pl.spec ∈ pre := by
+        rw [← structPlacements_specs c.packed pre 0]; exact List.mem_map_of_mem h
+      have := hpre _ this; rw [hflex] at this; cases this
+    · rw [hs']; simpa using h
+  subst hpl'
+  exact ⟨hu', hl, hall, h8, hsize⟩
+
 /-! ## Size and alignment -/
 
 /-- PLAN.md, *the size is a multiple of the alignment* (of a structure or
@@ -589,18 +648,17 @@ theorem unitStart_mod8 (start n : Nat) : (start / (8 * n) * (8 * n)) % 8 = 0 := 
   rw [Nat.mul_comm 8 n, ← Nat.mul_assoc]
   exact Nat.mul_mod_left _ _
 
-/-- The storage unit recorded for a bit-field contains the field's bits. -/
-theorem bitFieldUnit_contains (size : Nat) (others : List (Nat × Nat)) (f : FieldSpec)
-    (start : Nat) :
-    8 * (bitFieldUnit size others f start).1 ≤ start ∧
-      start + f.bits ≤ 8 * ((bitFieldUnit size others f start).1 +
-        (bitFieldUnit size others f start).2) := by
+/-- The storage unit contains the field's bits. -/
+theorem bitFieldUnit_contains (size lo hi : Nat) (f : FieldSpec) (start : Nat) :
+    8 * (bitFieldUnit size lo hi f start).1 ≤ start ∧
+      start + f.bits ≤ 8 * ((bitFieldUnit size lo hi f start).1 +
+        (bitFieldUnit size lo hi f start).2) := by
   unfold bitFieldUnit
+  dsimp only
   split
   · rename_i h
-    unfold naturalUnitOk at h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨_, hfit⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨_, hfit⟩, _⟩, _⟩, _⟩ := h
     have h8 := unitStart_mod8 start f.natAlign
     have hle : naturalUnitStart f start ≤ start := Nat.div_mul_le_self _ _
     unfold naturalUnitStart at hfit hle ⊢
@@ -611,38 +669,394 @@ theorem bitFieldUnit_contains (size : Nat) (others : List (Nat × Nat)) (f : Fie
     omega
 
 /-- The storage unit lies within the composite, for a field within it. -/
-theorem bitFieldUnit_within (size : Nat) (others : List (Nat × Nat)) (f : FieldSpec)
-    (start : Nat) (h : start + f.bits ≤ 8 * size) :
-    (bitFieldUnit size others f start).1 + (bitFieldUnit size others f start).2 ≤ size := by
+theorem bitFieldUnit_within (size lo hi : Nat) (f : FieldSpec) (start : Nat)
+    (h : start + f.bits ≤ 8 * size) :
+    (bitFieldUnit size lo hi f start).1 + (bitFieldUnit size lo hi f start).2 ≤ size := by
   unfold bitFieldUnit
+  dsimp only
   split
   · rename_i h
-    unfold naturalUnitOk at h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    exact h.1.2
+    exact h.1.1.2
   · unfold byteCover bytesOfBits
     dsimp only
     omega
 
-/-- The storage unit does not touch a byte range of `others` whose bits are
-disjoint from the field's: in particular, given the ranges of the other
-memory locations (`otherLocations`), whose bits are disjoint from the
-field's (`layout_struct_disjoint`), a volatile access to the unit touches
-no other member. -/
-theorem bitFieldUnit_disjoint (size : Nat) (others : List (Nat × Nat)) (f : FieldSpec)
-    (start : Nat) :
-    ∀ r ∈ others, (8 * r.2 ≤ start ∨ start + f.bits ≤ 8 * r.1) →
-      bytesDisjoint (bitFieldUnit size others f start).1
-        (bitFieldUnit size others f start).2 r.1 r.2 = true := by
-  intro r hr hd
+/-- The storage unit is either the naturally aligned unit, which lies within
+the free bytes `[lo, hi)`, or the bytes that cover the field. -/
+theorem bitFieldUnit_cases (size lo hi : Nat) (f : FieldSpec) (start : Nat) :
+    (lo ≤ (bitFieldUnit size lo hi f start).1 ∧
+      (bitFieldUnit size lo hi f start).1 + (bitFieldUnit size lo hi f start).2 ≤ hi) ∨
+    bitFieldUnit size lo hi f start = byteCover start f.bits := by
   unfold bitFieldUnit
+  dsimp only
   split
   · rename_i h
-    unfold naturalUnitOk at h
-    simp only [Bool.and_eq_true] at h
-    exact List.all_eq_true.mp h.2 r hr
-  · unfold byteCover bytesDisjoint bytesOfBits
-    simp only [Bool.or_eq_true, decide_eq_true_eq]
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact .inl ⟨h.1.2, h.2⟩
+  · exact .inr rfl
+
+theorem runLows_length (size : Nat) :
+    ∀ (l : List Placement) (cur base : Nat), (runLows size cur base l).length = l.length
+  | [], _, _ => rfl
+  | _ :: rest, _, _ => by simp [runLows, runLows_length size rest]
+
+theorem runHighs_length (size : Nat) :
+    ∀ (l : List Placement), (runHighs size l).1.length = l.length
+  | [] => rfl
+  | _ :: rest => by simp [runHighs, runHighs_length size rest]
+
+/-- What `runLows` computes: the value for member `i` is at least the end of
+every memory location `j < i` separated from `i` by a member that is not in
+a run (`k` with `j ≤ k < i`). -/
+theorem runLows_spec (size : Nat) :
+    ∀ (l : List Placement) (cur base : Nat), base ≤ cur →
+      ∀ (i : Nat) (hi : i < (runLows size cur base l).length),
+        base ≤ (runLows size cur base l)[i] ∧
+        ((∃ k, k < i ∧ ∃ hk : k < l.length, l[k].inRun = false) →
+          cur ≤ (runLows size cur base l)[i]) ∧
+        (∀ j (r : Nat × Nat) (hjl : j < l.length),
+          l[j].location size (j + 1 == l.length) = some r →
+          (∃ k, j ≤ k ∧ k < i ∧ ∃ hk : k < l.length, l[k].inRun = false) →
+          r.2 ≤ (runLows size cur base l)[i]) := by
+  intro l
+  induction l with
+  | nil => intro _ _ _ i hi; simp [runLows] at hi
+  | cons p rest ih =>
+    intro cur base hbc i hi
+    -- The accumulators after `p`.
+    have hcur : cur ≤ max cur (locEnd (p.location size rest.isEmpty)) := Nat.le_max_left _ _
+    have hbase' : (if p.inRun then base else max cur (locEnd (p.location size rest.isEmpty))) ≤
+        max cur (locEnd (p.location size rest.isEmpty)) := by
+      split <;> omega
+    have hbb' : base ≤ (if p.inRun then base else max cur (locEnd (p.location size rest.isEmpty))) := by
+      split <;> omega
+    cases i with
+    | zero =>
+      refine ⟨by simp [runLows], ?_, ?_⟩
+      · intro ⟨k, hk, _⟩; omega
+      · intro j r hjl hloc ⟨k, _, hk, _⟩; omega
+    | succ i =>
+      have hi' : i < (runLows size (max cur (locEnd (p.location size rest.isEmpty)))
+          (if p.inRun then base else max cur (locEnd (p.location size rest.isEmpty))) rest).length := by
+        simp [runLows] at hi; simpa [runLows_length] using hi
+      obtain ⟨ha, hb, hc⟩ := ih _ _ hbase' i hi'
+      have he : (runLows size cur base (p :: rest))[i + 1] =
+          (runLows size (max cur (locEnd (p.location size rest.isEmpty)))
+            (if p.inRun then base else max cur (locEnd (p.location size rest.isEmpty))) rest)[i] := by
+        simp [runLows]
+      rw [he]
+      -- A member not in a run at index 0 (`p`) raises the base to `cur'`.
+      have hk0 : p.inRun = false → max cur (locEnd (p.location size rest.isEmpty)) ≤
+          (runLows size (max cur (locEnd (p.location size rest.isEmpty)))
+            (if p.inRun then base else max cur (locEnd (p.location size rest.isEmpty))) rest)[i] := by
+        intro hp
+        simpa [hp] using ha
+      refine ⟨Nat.le_trans hbb' ha, ?_, ?_⟩
+      · intro ⟨k, hk, hkl, hkr⟩
+        cases k with
+        | zero => exact Nat.le_trans hcur (hk0 (by simpa using hkr))
+        | succ k =>
+          exact Nat.le_trans hcur (hb ⟨k, by omega, by simpa using hkl, by simpa using hkr⟩)
+      · intro j r hjl hloc ⟨k, hjk, hki, hkl, hkr⟩
+        cases j with
+        | zero =>
+          have hr : r.2 ≤ max cur (locEnd (p.location size rest.isEmpty)) := by
+            have : p.location size rest.isEmpty = some r := by
+              cases rest <;> simpa using hloc
+            rw [this]; exact Nat.le_max_right _ _
+          cases k with
+          | zero => exact Nat.le_trans hr (hk0 (by simpa using hkr))
+          | succ k =>
+            exact Nat.le_trans hr (hb ⟨k, by omega, by simpa using hkl, by simpa using hkr⟩)
+        | succ j =>
+          cases k with
+          | zero => omega
+          | succ k =>
+            exact hc j r (by simpa using hjl) (by simpa using hloc)
+              ⟨k, by omega, by omega, by simpa using hkl, by simpa using hkr⟩
+
+/-- What `runHighs` computes: the value for member `i` is at most the start
+of every memory location `j > i` separated from `i` by a member that is not
+in a run (`k` with `i < k ≤ j`). -/
+theorem runHighs_spec (size : Nat) :
+    ∀ (l : List Placement),
+      (∀ j (r : Nat × Nat) (hjl : j < l.length),
+        l[j].location size (j + 1 == l.length) = some r → (runHighs size l).2.1 ≤ r.1) ∧
+      (∀ j (r : Nat × Nat) (hjl : j < l.length),
+        l[j].location size (j + 1 == l.length) = some r →
+        (∃ k, k ≤ j ∧ ∃ hk : k < l.length, l[k].inRun = false) → (runHighs size l).2.2 ≤ r.1) ∧
+      (∀ (i : Nat) (hi : i < (runHighs size l).1.length) j (r : Nat × Nat) (hjl : j < l.length),
+        l[j].location size (j + 1 == l.length) = some r →
+        (∃ k, i < k ∧ k ≤ j ∧ ∃ hk : k < l.length, l[k].inRun = false) →
+        (runHighs size l).1[i] ≤ r.1) := by
+  intro l
+  induction l with
+  | nil => exact ⟨fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ h => by simp [runHighs] at h⟩
+  | cons p rest ih =>
+    obtain ⟨h1, h3, h2⟩ := ih
+    have hloc0 : ∀ r, (p :: rest)[0].location size (0 + 1 == (p :: rest).length) = some r →
+        p.location size rest.isEmpty = some r := by
+      intro r h; cases rest <;> simpa using h
+    have hcur : ∀ r, p.location size rest.isEmpty = some r →
+        min (runHighs size rest).2.1 (locStart size (p.location size rest.isEmpty)) ≤ r.1 := by
+      intro r h; rw [h]; exact Nat.min_le_right _ _
+    have hcur1 : ∀ j r (hjl : j < rest.length), rest[j].location size (j + 1 == rest.length) = some r →
+        min (runHighs size rest).2.1 (locStart size (p.location size rest.isEmpty)) ≤ r.1 :=
+      fun j r hjl h => Nat.le_trans (Nat.min_le_left _ _) (h1 j r hjl h)
+    simp only [runHighs]
+    refine ⟨?_, ?_, ?_⟩
+    · intro j r hjl hloc
+      cases j with
+      | zero => exact hcur r (hloc0 r hloc)
+      | succ j => exact hcur1 j r (by simpa using hjl) (by simpa using hloc)
+    · intro j r hjl hloc ⟨k, hkj, hkl, hkr⟩
+      split
+      · rename_i hp
+        cases k with
+        | zero => simp [hp] at hkr
+        | succ k =>
+          cases j with
+          | zero => omega
+          | succ j =>
+            exact h3 j r (by simpa using hjl) (by simpa using hloc)
+              ⟨k, by omega, by simpa using hkl, by simpa using hkr⟩
+      · cases j with
+        | zero => exact hcur r (hloc0 r hloc)
+        | succ j => exact hcur1 j r (by simpa using hjl) (by simpa using hloc)
+    · intro i hi j r hjl hloc ⟨k, hik, hkj, hkl, hkr⟩
+      cases i with
+      | zero =>
+        cases j with
+        | zero => omega
+        | succ j =>
+          cases k with
+          | zero => omega
+          | succ k =>
+            simpa using h3 j r (by simpa using hjl) (by simpa using hloc)
+              ⟨k, by omega, by simpa using hkl, by simpa using hkr⟩
+      | succ i =>
+        cases j with
+        | zero => omega
+        | succ j =>
+          cases k with
+          | zero => omega
+          | succ k =>
+            simpa using h2 i (by simpa using hi) j r (by simpa using hjl) (by simpa using hloc)
+              ⟨k, by omega, by omega, by simpa using hkl, by simpa using hkr⟩
+
+theorem location_fst (size : Nat) (last : Bool) (p : Placement) (r : Nat × Nat)
+    (h : p.location size last = some r) : r.1 = p.start / 8 := by
+  unfold Placement.location at h
+  split at h
+  · simp only [Option.some.injEq] at h; rw [← h]
+  · simp at h
+  · simp only [Option.some.injEq] at h; rw [← h]
+
+/-- The members of a structure that are not in a run (ordinary members and
+zero-width bit-fields) start on a byte boundary, given that every explicit
+alignment is positive (it defaults to 1). -/
+theorem layout_nonRun_byte (c : CompositeSpec) (ha : ∀ f ∈ c.fields, 0 < f.explicitAlign) :
+    ∀ pl ∈ (layout c).placements, pl.inRun = false → pl.start % 8 = 0 := by
+  intro pl hpl hr
+  have hf : pl.spec ∈ c.fields := by
+    rw [← layout_specs c]; exact List.mem_map_of_mem hpl
+  have he := ha _ hf
+  revert hr he
+  refine forall_mem_layout c
+    (fun f s => (match f.bitWidth with | some w => w != 0 | none => false) = false →
+      0 < f.explicitAlign → s % 8 = 0) ?_ (fun _ _ _ _ => Nat.zero_mod _) pl hpl
+  intro _ pos f hr he
+  unfold placeField
+  split
+  · apply mod_of_mul_mod (a := f.effAlign (f.isPacked c.packed))
+    apply roundUp_mod_pos
+    have : 0 < f.effAlign (f.isPacked c.packed) := by
+      unfold FieldSpec.effAlign; split
+      · exact he
+      · have := Nat.le_max_right f.natAlign f.explicitAlign; omega
     omega
+  · apply mod_of_mul_mod (a := f.zeroWidthAlign)
+    apply roundUp_mod_pos
+    have := Nat.le_max_right f.natAlign f.explicitAlign
+    unfold FieldSpec.zeroWidthAlign; omega
+  · simp_all
+
+section separation
+variable (size : Nat) (pls : List Placement)
+  (hpw : pls.Pairwise (fun a b => a.stop ≤ b.start))
+  (hal : ∀ p ∈ pls, p.inRun = false → p.start % 8 = 0)
+include hpw hal
+
+/-- A memory location before member `i`, separated from it by a member not
+in a run, ends at or before the byte that holds `i`'s first bit. -/
+theorem location_end_before (i j k : Nat) (hi : i < pls.length) (hj : j < pls.length)
+    (hk : k < pls.length) (hjk : j ≤ k) (hki : k < i) (hkr : pls[k].inRun = false)
+    (r : Nat × Nat) (hloc : pls[j].location size (j + 1 == pls.length) = some r) :
+    r.2 ≤ pls[i].start / 8 := by
+  have hord := fun a b (ha : a < pls.length) (hb : b < pls.length) (hab : a < b) =>
+    List.pairwise_iff_getElem.mp hpw a b ha hb hab
+  have hlast : (j + 1 == pls.length) = false := by simp; omega
+  rw [hlast] at hloc
+  have hji := hord j i hj hi (by omega)
+  have hki' := hord k i hk hi hki
+  have hk8 := hal _ (List.getElem_mem hk) hkr
+  unfold Placement.stop FieldSpec.bits at hji hki'
+  unfold Placement.location at hloc
+  revert hji hloc
+  cases hb : pls[j].spec.bitWidth with
+  | none =>
+    intro hloc hji
+    have hj8 : pls[j].start % 8 = 0 := hal _ (List.getElem_mem hj) (by simp [Placement.inRun, hb])
+    simp only [Option.some.injEq] at hloc
+    rw [← hloc]
+    dsimp only at hji ⊢
+    split <;> (try simp only [Bool.false_eq_true, ↓reduceIte]) <;> omega
+  | some w =>
+    intro hloc hji
+    cases w with
+    | zero => simp at hloc
+    | succ w =>
+      simp only [Option.some.injEq] at hloc
+      rw [← hloc]
+      have hjk' : j < k := by
+        rcases Nat.lt_or_eq_of_le hjk with h | h
+        · exact h
+        · subst h; simp [Placement.inRun, hb] at hkr
+      have := hord j k hj hk hjk'
+      unfold Placement.stop FieldSpec.bits at this
+      rw [hb] at this
+      dsimp only at this ⊢
+      revert hki'
+      split <;> (intro hki'; unfold bytesOfBits; omega)
+
+/-- A memory location after member `i`, separated from it by a member not
+in a run, starts at or after the byte after `i`'s last bit. -/
+theorem location_start_after (i j k : Nat) (hi : i < pls.length) (hj : j < pls.length)
+    (hk : k < pls.length) (hik : i < k) (hkj : k ≤ j) (hkr : pls[k].inRun = false)
+    (r : Nat × Nat) (hloc : pls[j].location size (j + 1 == pls.length) = some r) :
+    bytesOfBits pls[i].stop ≤ r.1 := by
+  have hord := fun a b (ha : a < pls.length) (hb : b < pls.length) (hab : a < b) =>
+    List.pairwise_iff_getElem.mp hpw a b ha hb hab
+  rw [location_fst _ _ _ _ hloc]
+  have hik' := hord i k hi hk hik
+  have hk8 := hal _ (List.getElem_mem hk) hkr
+  unfold bytesOfBits
+  rcases Nat.lt_or_eq_of_le hkj with h | h
+  · have hkj' := hord k j hk hj h
+    unfold Placement.stop at hkj'
+    omega
+  · subst h
+    omega
+
+end separation
+
+/-- The storage units of a structure's members, as `bitFieldUnits` computes
+them, one per member. -/
+theorem bitFieldUnits_getElem (size : Nat) (pls : List Placement) (i : Nat)
+    (h : i < (bitFieldUnits false size pls).length) :
+    ∃ (h1 : i < pls.length) (h2 : i < (runLows size 0 0 pls).length)
+      (h3 : i < (runHighs size pls).1.length),
+      (bitFieldUnits false size pls)[i] =
+        bitFieldUnit size (runLows size 0 0 pls)[i] (runHighs size pls).1[i] pls[i].spec pls[i].start := by
+  have hl : (bitFieldUnits false size pls).length = pls.length := by
+    simp [bitFieldUnits, runLows_length, runHighs_length]
+  have h1 : i < pls.length := hl ▸ h
+  refine ⟨h1, by rw [runLows_length]; exact h1, by rw [runHighs_length]; exact h1, ?_⟩
+  simp [bitFieldUnits]
+
+theorem bitFieldUnits_getElem_any (isUnion : Bool) (size : Nat) (pls : List Placement) (i : Nat)
+    (h : i < (bitFieldUnits isUnion size pls).length) :
+    ∃ lo hi, (bitFieldUnits isUnion size pls)[i] =
+      bitFieldUnit size lo hi (pls[i]'(by
+        unfold bitFieldUnits at h; split at h <;> simpa [runLows_length, runHighs_length] using h)).spec
+        (pls[i]'(by
+        unfold bitFieldUnits at h; split at h <;> simpa [runLows_length, runHighs_length] using h)).start := by
+  cases isUnion
+  · obtain ⟨_, _, _, he⟩ := bitFieldUnits_getElem size pls i h
+    exact ⟨_, _, he⟩
+  · exact ⟨0, size, by simp [bitFieldUnits]⟩
+
+theorem bitFieldUnits_length (isUnion : Bool) (size : Nat) (pls : List Placement) :
+    (bitFieldUnits isUnion size pls).length = pls.length := by
+  unfold bitFieldUnits
+  split <;> simp [runLows_length, runHighs_length]
+
+/-- PLAN.md (*Proofs: Layout*) and docs/AST.md, *the storage unit recorded
+for a bit-field*: for every member `i` of every composite, the unit that
+`bitFieldUnits` computes (the one the elaborator records) contains the
+member's bits and lies within the composite. -/
+theorem layout_bitFieldUnit_contains (c : CompositeSpec) :
+    ∀ (i : Nat) (h : i < (bitFieldUnits c.isUnion (layout c).size (layout c).placements).length),
+      8 * (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1 ≤
+          ((layout c).placements[i]'(by rwa [bitFieldUnits_length] at h)).start ∧
+        ((layout c).placements[i]'(by rwa [bitFieldUnits_length] at h)).stop ≤
+          8 * ((bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1 +
+            (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].2) ∧
+        (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1 +
+            (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].2 ≤
+          (layout c).size := by
+  intro i h
+  have hi : i < (layout c).placements.length := by rwa [bitFieldUnits_length] at h
+  have hw := layout_within_size c _ (List.getElem_mem hi)
+  have key := bitFieldUnits_getElem_any c.isUnion (layout c).size (layout c).placements i h
+  obtain ⟨lo, hi', he⟩ := key
+  rw [he]
+  have hc := bitFieldUnit_contains (layout c).size lo hi' (layout c).placements[i].spec
+    (layout c).placements[i].start
+  refine ⟨hc.1, hc.2, bitFieldUnit_within _ _ _ _ _ hw⟩
+
+/-- PLAN.md (*Proofs: Layout*) and docs/AST.md, *a volatile access to a
+bit-field touches no other member*: in a structure, the storage unit that
+`bitFieldUnits` computes for member `i` (the one the elaborator records)
+shares no byte with any other memory location (C11 3.14): with the bytes of
+every member `j` that is a memory location (`Placement.location`: an
+ordinary member, or a bit-field of nonzero width) and is not in `i`'s run
+of adjacent nonzero-width bit-fields, that is, some member `k` between
+them, `j` included, is not in a run. The one hypothesis is that explicit
+alignments are positive (they default to 1). -/
+theorem layout_bitFieldUnit_disjoint (c : CompositeSpec) (hu : c.isUnion = false)
+    (ha : ∀ f ∈ c.fields, 0 < f.explicitAlign) :
+    ∀ (i j : Nat) (h : i < (bitFieldUnits c.isUnion (layout c).size (layout c).placements).length)
+      (hj : j < (layout c).placements.length) (r : Nat × Nat),
+      (layout c).placements[j].location (layout c).size (j + 1 == (layout c).placements.length) =
+        some r →
+      (∃ k, ((j ≤ k ∧ k < i) ∨ (i < k ∧ k ≤ j)) ∧
+        ∃ hk : k < (layout c).placements.length, (layout c).placements[k].inRun = false) →
+      bytesDisjoint (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].1
+        (bitFieldUnits c.isUnion (layout c).size (layout c).placements)[i].2 r.1 r.2 = true := by
+  intro i j h hj r hloc hsep
+  have hpw : (layout c).placements.Pairwise (fun a b => a.stop ≤ b.start) := by
+    rw [layout_struct_placements c hu]; exact struct_disjoint _ _
+  have hal := layout_nonRun_byte c ha
+  have h' : i < (bitFieldUnits false (layout c).size (layout c).placements).length := by
+    simpa [hu] using h
+  obtain ⟨hi, h2, h3, he⟩ := bitFieldUnits_getElem (layout c).size (layout c).placements i h'
+  simp only [hu]
+  rw [he]
+  obtain ⟨k, hk, hkl, hkr⟩ := hsep
+  unfold bytesDisjoint
+  simp only [Bool.or_eq_true, decide_eq_true_eq]
+  rcases bitFieldUnit_cases (layout c).size (runLows (layout c).size 0 0 (layout c).placements)[i]
+      (runHighs (layout c).size (layout c).placements).1[i] (layout c).placements[i].spec
+      (layout c).placements[i].start with ⟨hlo, hhi⟩ | hcov
+  · rcases hk with ⟨hjk, hki⟩ | ⟨hik, hkj⟩
+    · have := ((runLows_spec (layout c).size (layout c).placements 0 0 (Nat.le_refl 0) i h2).2.2
+        j r hj hloc ⟨k, hjk, hki, hkl, hkr⟩)
+      left; omega
+    · have := (runHighs_spec (layout c).size (layout c).placements).2.2 i h3 j r hj hloc
+        ⟨k, hik, hkj, hkl, hkr⟩
+      right; omega
+  · rw [hcov]
+    unfold byteCover
+    rcases hk with ⟨hjk, hki⟩ | ⟨hik, hkj⟩
+    · have := location_end_before (layout c).size _ hpw hal i j k hi hj hkl hjk hki hkr r hloc
+      left; exact this
+    · have := location_start_after (layout c).size _ hpw hal i j k hi hj hkl hik hkj hkr r hloc
+      right
+      unfold Placement.stop at this
+      unfold bytesOfBits at this ⊢
+      dsimp only
+      omega
 
 end CFrontend.Layout

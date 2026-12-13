@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Static data cross-check against GCC (PLAN.md, Testing 4), plus mutation
-# self-tests showing that the comparison rejects wrong data.
+# self-tests showing that the comparison rejects wrong data, and the
+# alignment of objects with static storage (align.sh).
 #
 # For the second target (PLAN.md, Testing 13): CFRONTEND_TARGET names it, and GCC,
 # READELF and OBJCOPY are its tools (see crosscheck.py):
@@ -14,6 +15,7 @@ fail=0
 for std in gnu17 gnu23; do
   python3 "$DIR/crosscheck.py" "$BIN" "$std" "$DIR"/*.c || fail=1
 done
+"$DIR/align.sh" || fail=1
 for m in int addr size string string-addend string-end; do
   if CFRONTEND_MUTATE=$m python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/addresses.c" "$DIR/aggregates.c" > /dev/null; then
     echo "FAIL mutation '$m' was not detected"; fail=1

@@ -180,7 +180,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     let t ← elabTypeName (hooks ()) tn
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
-    rejectDeclOnlyValue l.pos t.ty
+    if t.ty.isLongDouble then fail l.pos "unsupported.long-double" "long double values are not supported"
     return mkE (.vaArg ap) t.unqual .rvalue l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -277,7 +277,8 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     | "__builtin_constant_p" =>
       if h : args.size = 1 then
         -- The argument is not evaluated, but it must be a valid
-        -- expression; a valid one that is not constant folds to 0. What
+        -- expression; a valid one that is not constant folds to 0. GCC
+        -- also counts a string literal (whose decayed address is constant). What
         -- elaborating it adds to the state, apart from diagnostics, is
         -- discarded.
         let s0 ← get
@@ -287,6 +288,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
           | .ok _ => true
           | .error _ => match a.node with
             | .floatConst _ => true
+            | .conv .arrayDecay (.mk (.stringLit _) _ _ _) => true
             | _ => false
         set { s0 with diags := s1.diags, errors := s1.errors }
         return intConstE (if r then 1 else 0) .int pos
@@ -318,7 +320,8 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
     else
       out := out.push (← defaultArgPromote a)
-  rejectDeclOnlyValue pos ret.ty
+  if ret.ty.isLongDouble then
+    fail pos "unsupported.long-double" "long double values are not supported"
   return mkE (.call f out ft) ret.unqual .rvalue pos
 
 /-- An implicit function declaration (C89): an error, or with
@@ -477,7 +480,9 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
     if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
     if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
-    if p.ty.isVoid || q.ty.isVoid then
+    -- C11 6.5.15p3, 6: `void *` and a pointer to an object; `void *` and a
+    -- function pointer is a GNU extension.
+    if voidAndObject p q || (voidAndFunction p q && (← gnuOk pos)) then
       let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
     error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
@@ -683,7 +688,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
   let pos := l.pos
   let t0 ← elabTypeName (hooks ()) tn
   let init : Initializer := .list l items
-  let t ← completeFromInit (hooks ()) t0 (some init)
+  let t ← completeFromInit (hooks ()) t0 (some init) pos
   if t.ty.isFunction || t.ty.isVoid then
     fail pos "expr.compound-literal-type" "compound literal of function or void type"
   let some lay ← layoutOf? t.ty
@@ -1045,22 +1050,21 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       -- The AST has no alignment for a typedef apart from its type's, so
       -- another declarator sharing the composite (which keeps its natural
       -- alignment in GCC) cannot be represented.
-      if shared then
+      -- The type's own alignment changes nothing (Linux's `__s128`,
+      -- `aligned(16)` on `__int128`), whatever the type.
+      let natural := (← layoutOf? d.type.ty).map (·.align)
+      if shared && natural != some al then
         fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is not supported in a declaration with other declarators"
-      let ok ← match d.type.ty with
+      let ok ← if natural == some al then pure true else match d.type.ty with
         | .composite id =>
           let c ← getComposite id
           if c.tag.isNone && c.complete then
             if al > c.align then setComposite id { c with align := al }
             pure true
-          else pure (c.complete && al == c.align)
-        | t =>
-          -- An alignment equal to the type's own changes nothing (the
-          -- kernel's `typedef __int128 __s128 __attribute__((aligned(16)))`
-          -- in `<linux/types.h>`).
-          pure (((← layoutOf? t).map (·.align)) == some al)
+          else pure false
+        | _ => pure false
       if !ok then
-        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is supported only for an anonymous structure or union, or with the type's own alignment"
+        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is supported only for an anonymous structure or union"
     if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
@@ -1094,7 +1098,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     fail pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}'"
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.redeclared" s!"redefinition of '{name}'"
-  let t ← completeFromInit H d.type init
+  let t ← completeFromInit H d.type init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   let some lay ← layoutOf? t.ty
     | fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
@@ -1143,7 +1147,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   -- An underspecified declaration may not redeclare (C23 6.7.1p12).
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.constexpr-redeclared" s!"constexpr object '{name}' is already declared in this scope"
-  let t ← completeFromInit H t0 init
+  let t ← completeFromInit H t0 init pos
   if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
   if hasForbiddenConstexprQual (← get) t then
     fail pos "decl.constexpr-qualifier" s!"invalid qualifiers for constexpr object '{name}'"
@@ -1391,29 +1395,39 @@ partial def wrapCase (v : Int) : ElabM Int := do
 
 -- Function definitions
 
-/-- The declared types of K&R parameters (C11 6.9.1p6). -/
+/-- The declared types of K&R parameters (C11 6.9.1p6). Each declaration
+is in the scope of the parameters declared before it, so a later one sees
+an earlier one (`int b[sizeof a]`); they bind nothing outside. A parameter
+declared twice, with a storage class other than `register`, or with an
+initialiser is an error. -/
 partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos)) :
     ElabM (Std.HashMap String (QualType × Bool)) := do
   let H := hooks ()
-  let mut out : Std.HashMap String (QualType × Bool) := {}
-  for d in decls do
-    match d with
-    | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
-    | .mk l specs inits =>
-      let s ← elabSpecs H specs l.pos inits.isEmpty .decl
-      if s.storage.isSome && s.storage != some .register then
-        error l.pos "decl.kr-storage" "storage class specified for parameter"
-      if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
-      for idecl in inits do
-        let .mk il _ decl _ _ init := idecl
-        if init.isSome then error il.pos "decl.kr-init" "parameter is initialized"
-        let dd ← declarator H s.type decl .decl
-        let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
-        if !names.any (·.1 == n) then
-          error p "decl.kr-no-param" s!"declaration for parameter '{n}' but no such parameter"
-        if out.contains n then error p "decl.kr-duplicate" s!"redefinition of parameter '{n}'"
-        out := out.insert n (dd.type, s.storage == some .register)
-  return out
+  withScope .block do
+    let mut out : Std.HashMap String (QualType × Bool) := {}
+    for d in decls do
+      match d with
+      | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
+      | .mk l specs inits =>
+        let s ← elabSpecs H specs l.pos inits.isEmpty .decl
+        if s.storage.isSome && s.storage != some .register then
+          error l.pos "decl.param-storage" "storage class specified for a parameter"
+        if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
+        if s.isInline || s.noreturn || s.alignas.isSome then
+          error l.pos "decl.param-specifier" "invalid specifier for a parameter"
+        for idecl in inits do
+          let .mk il _ decl _ _ init := idecl
+          let dd ← declarator H s.type decl .decl
+          let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
+          if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
+          if !names.any (·.1 == n) then
+            error p "decl.kr-declarations" s!"declaration for parameter '{n}' but no such parameter"
+          if out.contains n then
+            error p "decl.redeclared" s!"redefinition of parameter '{n}'"
+          else
+            bindOrdinary n (.local n (adjustParam dd.type {}))
+            out := out.insert n (dd.type, s.storage == some .register)
+    return out
 
 /-- A function definition (C11 6.9.1). -/
 partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do

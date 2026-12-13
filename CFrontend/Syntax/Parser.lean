@@ -1112,7 +1112,8 @@ partial def enumSpec : P EnumSpec := nest do
     else pure none
   if tag.isNone && enumerators.isNone then
     fail "parse.expected" "expected a tag or '{' after 'enum'"
-  return .mk attrs tag underlying enumerators
+  let trailing ← if enumerators.isSome then attributes else pure #[]
+  return .mk attrs tag underlying enumerators trailing
 
 partial def staticAssertBody : P (Expr × Option StrLit) := do
   advance  -- `_Static_assert`

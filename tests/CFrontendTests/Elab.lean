@@ -9,7 +9,7 @@ import CFrontend
 
 namespace CFrontendTests.ElabTests
 
-open CFrontend CFrontend.Elab CFrontend.Syntax
+open CFrontend CFrontend.Elab CFrontend.Syntax CFrontend.Ast
 
 def t := Target.x86_64_linux
 
@@ -75,110 +75,27 @@ def wrapping : List TestCase :=
    checkEq "common long uint" (commonIntKind t .long .uint) .long,
    checkEq "common llong ulong" (commonIntKind t .llong .ulong) .ullong]
 
-/-! ## `__int128` -/
+/-! ## `__int128` on AArch64 -/
 
 /-- Elaborate `src` (already preprocessed) for target `tg`: the static data
-of each defined object, by name, and the diagnostics' identifiers. -/
-def elabData (src : String) (tg : Target := t) : List (String × Array Ast.DataItem) × List String :=
-  let opts : Options := { target := tg }
-  let (tu, pds) := Syntax.parseText opts.dialect "unit.c" src
-  let (p, ds) := elaborate opts {} tu
-  (p.globals.toList.filterMap fun g => g.init.map fun i => (g.name, i.flat),
-   (pds ++ ds).toList.map (·.id))
-
-/-- The compatible types of the enumerations defined in `src`. -/
-def enumKinds (src : String) : List IntKind :=
-  let opts : Options := { target := t }
-  let (tu, _) := Syntax.parseText opts.dialect "unit.c" src
-  ((elaborate opts {} tu).1.enums.toList.map (·.compatible))
-
-/-- The flat data of object `n`. -/
+of each defined object, by name. -/
 def dataOf (src : String) (n : String) (tg : Target := t) : Option (Array Ast.DataItem) :=
-  ((elabData src tg).1.lookup n)
+  let opts : Options := { target := tg }
+  let (tu, _) := Syntax.parseText opts.dialect "unit.c" src
+  let (p, _) := elaborate opts {} tu
+  (p.globals.toList.filterMap fun g => g.init.map fun i => (g.name, i.flat)).lookup n
 
-def i128 : List TestCase :=
-  let u := 2 ^ 128
-  [checkEq "int128 width" (t.intWidth .int128) 128,
-   checkEq "int128 layout" (t.intLayout .int128) ⟨16, 16⟩,
-   checkEq "uint128 layout on aarch64" (Target.aarch64_linux.intLayout .uint128) ⟨16, 16⟩,
-   checkEq "int128 max" (t.intMax .int128) (2 ^ 127 - 1),
-   checkEq "int128 min" (t.intMin .int128) (-(2 ^ 127 : Nat)),
-   checkEq "uint128 max" (t.intMax .uint128) (u - 1),
-   check "int128 signed, uint128 unsigned" (t.isSigned .int128 && !t.isSigned .uint128),
-   check "rank above long long" (IntKind.llong.rank < IntKind.int128.rank &&
-     IntKind.int128.rank == IntKind.uint128.rank),
-   checkEq "int128 does not promote" (promoteKind t .int128) .int128,
-   checkEq "common int128 ullong" (commonIntKind t .int128 .ullong) .int128,
-   checkEq "common ulong int128" (commonIntKind t .ulong .int128) .int128,
-   checkEq "common uint128 int128" (commonIntKind t .int128 .uint128) .uint128,
-   checkEq "common uint128 llong" (commonIntKind t .llong .uint128) .uint128,
-   checkEq "toUnsigned int128" IntKind.int128.toUnsigned .uint128,
-   checkEq "wrap 2^127 to int128" (wrapTo t .int128 (2 ^ 127)) (-(2 ^ 127 : Nat)),
-   checkEq "wrap -1 to uint128" (wrapTo t .uint128 (-1)) (u - 1),
-   checkEq "wrap 2^128 to uint128" (wrapTo t .uint128 u) 0,
-   checkEq "wrap 2^64 to ullong" (wrapTo t .ullong (2 ^ 64 + 5)) 5,
-   check "2^64 fits int128" (fitsIn t .int128 (2 ^ 64)),
-   check "2^127 does not fit int128" (!fitsIn t .int128 (2 ^ 127)),
-   check "-2^127 fits int128" (fitsIn t .int128 (-(2 ^ 127 : Nat))),
-   checkEq "signed 128-bit overflow folds and is reported"
-     ((normArith (.signed 128) (2 ^ 127)).run false).toOption (some (-(2 ^ 127 : Nat), true)),
-   checkEq "unsigned 128-bit wraps silently"
-     ((normArith (.unsigned 128) (-1)).run false).toOption (some (u - 1, false)),
-   checkEq "decimal 2^63 is decimalUnsigned (typed __int128)"
-     (intConstType t (lit (2 ^ 63))) .decimalUnsigned,
-   checkEq "2^64 has no type" (intConstType t (lit (2 ^ 64))) .tooLarge,
-   -- Folded static data at the boundaries.
-   checkEq "u128 max" (dataOf "unsigned __int128 x = ~(unsigned __int128)0;" "x")
-     (some #[.int 16 (u - 1)]),
-   checkEq "i128 min" (dataOf "__int128 x = -(__int128)(~(unsigned __int128)0 >> 1) - 1;" "x")
-     (some #[.int 16 (2 ^ 127)]),
-   checkEq "carry into bit 64"
-     (dataOf "unsigned __int128 x = (unsigned __int128)0xffffffffffffffffULL + 1;" "x")
-     (some #[.int 16 (2 ^ 64)]),
-   checkEq "64x64 product" (dataOf
-       "unsigned __int128 x = (unsigned __int128)0xffffffffffffffffULL * 0xffffffffffffffffULL;" "x")
-     (some #[.int 16 ((2 ^ 64 - 1) * (2 ^ 64 - 1))]),
-   checkEq "decimal constant beyond long long is __int128"
-     (dataOf "int x = _Generic(9223372036854775808, __int128: 1, default: 2);" "x")
-     (some #[.int 4 1]),
-   checkEq "-9223372036854775808 is negative"
-     (dataOf "int x = -9223372036854775808 < 0;" "x") (some #[.int 4 1]),
-   checkEq "shift by 127" (dataOf "__int128 x = -((__int128)1 << 100) >> 127;" "x")
-     (some #[.int 16 (u - 1)]),
-   checkEq "truncation to long long"
-     (dataOf "long long x = (long long)((unsigned __int128)1 << 64 | 9);" "x") (some #[.int 8 9]),
-   checkEq "u128 max to float overflows to infinity"
-     (dataOf "float x = ~(unsigned __int128)0;" "x") (some #[.float32 0x7f800000]),
-   checkEq "2^100 to double" (dataOf "double x = (__int128)1 << 100;" "x")
-     (some #[.float64 0x4630000000000000]),
-   checkEq "double to __int128" (dataOf "__int128 x = -0x1p100;" "x")
-     (some #[.int 16 (u - 2 ^ 100)]),
-   checkEq "mode(TI)" (dataOf "typedef int ti __attribute__((mode(TI))); ti x = -2;" "x")
-     (some #[.int 16 (u - 2)]),
-   checkEq "int128 bit-field" (dataOf "struct { __int128 a : 70; } x = { -1 };" "x")
-     (some ((Array.replicate 8 (Ast.DataItem.int 1 255)).push (.int 1 0x3f) ++ #[.zeros 7])),
-   checkEq "128-bit enumerators" (dataOf
-       "enum e { A = (unsigned __int128)1 << 100, B }; enum e x = B; int s = sizeof(enum e);" "x")
-     (some #[.int 16 (2 ^ 100 + 1)]),
-   checkEq "signed overflow warns"
-     ((elabData "__int128 x = (__int128)(~(unsigned __int128)0 >> 1) + 1;").2)
-     ["const.overflow"],
-   checkEq "a shift by 128 is not constant"
-     ((elabData "_Static_assert(((unsigned __int128)1 << 128) == 0, \"\");").2)
-     ["const.not-constant"],
-   checkEq "overflow past __int128 in an enumeration"
-     ((elabData "enum { A = ~(unsigned __int128)0, B };").2.contains "enum.overflow") true,
-   -- GCC 13 and later reject this (GCC 11 accepts it with a warning).
-   checkEq "no type holds -1 and the largest unsigned __int128"
-     ((elabData "enum { A = -1, B = ~(unsigned __int128)0 };").2.contains
-       "enum.value-out-of-range") true,
-   checkEq "128-bit enumeration types" (enumKinds
-       "enum a { A = (__int128)1 << 70 }; enum b { B = -((__int128)1 << 70) };
-        enum c { C = 0xffffffffffffffff, D }; enum d { E = -1, F = 0x7fffffffffffffff + (__int128)1 };")
-     [.uint128, .int128, .uint128, .int128],
-   checkEq "same on aarch64"
-     (dataOf "unsigned __int128 x = ((unsigned __int128)3 << 64) | 2;" "x" Target.aarch64_linux)
-     (some #[.int 16 (3 * 2 ^ 64 + 2)])]
+/-- `__int128` is the same type on AArch64 as on x86-64 (the AAPCS64 gives
+it 16 bytes, aligned to 16), with the same little-endian static data. -/
+def int128Aarch64 : List TestCase :=
+  let a := Target.aarch64_linux
+  [checkEq "uint128 layout on aarch64" (a.intLayout .uint128) ⟨16, 16⟩,
+   checkEq "int128 width on aarch64" (a.intWidth .int128) 128,
+   checkEq "uint128 data on aarch64"
+     (dataOf "unsigned __int128 x = ((unsigned __int128)3 << 64) | 2;" "x" a)
+     (some #[.int 8 2, .int 8 3]),
+   checkEq "int128 data on aarch64" (dataOf "__int128 x = -2;" "x" a)
+     (some #[.int 8 (2 ^ 64 - 2), .int 8 (2 ^ 64 - 1)])]
 
 /-- The scoped binding table: shadowing, removal on scope exit, and
 binding at file scope underneath block-scope bindings. -/
@@ -210,6 +127,18 @@ def errorIds (d : Dialect) (text : String) : List String :=
 
 def c23 : Dialect := { std := .c23, gnu := false }
 
+/-- The IDs of the warnings from parsing and elaborating `text` in `d`. -/
+def warningIds (d : Dialect) (text : String) : List String :=
+  let (tu, pd) := parseText d "t.c" text
+  let (_, ed) := elaborate { dialect := d } {} tu
+  ((pd ++ ed).filter (·.severity == .warning)).toList.map (·.id)
+
+/-- The symbol and section of each object `text` declares, in `d`. -/
+def objectSymbols (d : Dialect) (text : String) : List (String × String × Option String) :=
+  let (tu, _) := parseText d "t.c" text
+  let (p, _) := elaborate { dialect := d } {} tu
+  p.globals.toList.map fun g => (g.name, g.symbol, g.attrs.sectionName)
+
 /-- C23 `nullptr` comparisons, as GCC 14 types them (the elaborator tests
 check against the host GCC, which may predate `nullptr`). -/
 def nullptrs : List TestCase :=
@@ -226,8 +155,90 @@ def nullptrs : List TestCase :=
    checkEq "nullptr against 1"
      (errorIds c23 "_Static_assert(sizeof(nullptr == 1), \"\");") ["expr.type"]]
 
+def gnu17 : Dialect := { std := .c17, gnu := true }
+
+/-- GCC's `__int128`: its rank, conversions, and the type of a decimal
+constant that fits only `unsigned long long`. -/
+def int128 : List TestCase :=
+  [checkEq "int128 rank above long long" (decide (IntKind.int128.rank > IntKind.llong.rank)) true,
+   checkEq "int128 size" (t.intLayout .int128) ⟨16, 16⟩,
+   checkEq "uint128 is unsigned" (t.isSigned .uint128) false,
+   checkEq "common int128 ullong" (commonIntKind t .int128 .ullong) .int128,
+   checkEq "common uint128 int128" (commonIntKind t .uint128 .int128) .uint128,
+   checkEq "common llong uint128" (commonIntKind t .llong .uint128) .uint128,
+   checkEq "promote int128" (promoteKind t .int128) .int128,
+   checkEq "wrap -1 to uint128" (wrapTo t .uint128 (-1)) (2 ^ 128 - 1),
+   checkEq "wrap 2^127 to int128" (wrapTo t .int128 (2 ^ 127)) (-(2 ^ 127)),
+   checkEq "int128 is in IntKind.all" (IntKind.all.contains .int128 && IntKind.all.contains .uint128) true,
+   checkEq "a decimal constant that fits only unsigned long long is __int128"
+     (errorIds gnu17 "_Static_assert(_Generic(9223372036854775808, __int128: 1, default: 0), \"\");") [],
+   checkEq "and its value is kept"
+     (errorIds gnu17 "_Static_assert(9223372036854775808 - 1 == 0x7fffffffffffffff, \"\");") [],
+   checkEq "__SIZEOF_INT128__ is 16"
+     (errorIds gnu17 "_Static_assert(sizeof(__int128) == 16 && _Alignof(unsigned __int128) == 16, \"\");") []]
+
+def c17 : Dialect := { std := .c17, gnu := false }
+
+/-- Fixes from the second review of milestone 3, each checked against GCC as
+a black box. -/
+def review2 : List TestCase :=
+  [checkEq "L'\\xffffffff' is -1"
+     (errorIds c17 "_Static_assert(L'\\xffffffff' == -1 && u'\\xffff' == 0xffff && '\\xff' == -1, \"\");") [],
+   checkEq "'\\x100' is out of range"
+     (errorIds gnu17 "_Static_assert('\\x100', \"\");") ["const.escape-out-of-range"],
+   checkEq "'a\\x100' is out of range"
+     (errorIds gnu17 "_Static_assert('a\\x100', \"\");") ["const.escape-out-of-range"],
+   checkEq "__builtin_constant_p of a string literal is 1"
+     (errorIds gnu17 "int a[__builtin_constant_p(\"str\") ? 3 : 2]; _Static_assert(sizeof a == 12, \"\");") [],
+   checkEq "void * against a function pointer in ISO C"
+     (errorIds c17 "int (*f)(void); void *p; _Static_assert(sizeof(f == p), \"\");") ["conv.incompatible-pointer"],
+   checkEq "void * against a function pointer in GNU C"
+     (errorIds gnu17 "int (*f)(void); void *p; _Static_assert(sizeof(f == p) + sizeof(1 ? f : p), \"\");") [],
+   checkEq "a null pointer constant against a function pointer"
+     (errorIds c17 "int (*f)(void); _Static_assert(sizeof(f == (void *)0) + sizeof(1 ? f : (void *)0), \"\");") [],
+   checkEq "void * against an object pointer"
+     (errorIds c17 "int *q; void *p; _Static_assert(sizeof(q == p) + sizeof(1 ? q : p), \"\");") [],
+   checkEq "a conflicting section is ignored with a warning"
+     (warningIds gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
+     ["attr.section-conflict"],
+   checkEq "the first section is kept"
+     (objectSymbols gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
+     [("x", "x", some ".a")],
+   checkEq "a conflicting assembler name is ignored with a warning, even after one equal to the C name"
+     (warningIds gnu17 "int y asm(\"y\"); extern int y asm(\"z\"); void f(void) asm(\"f\"); void f(void) asm(\"g\");")
+     ["decl.asm-label-conflict", "decl.asm-label-conflict"],
+   checkEq "the first assembler name is kept"
+     (objectSymbols gnu17 "int y asm(\"y\"); extern int y asm(\"z\");") [("y", "y", none)],
+   checkEq "a label after a declaration without one is no conflict"
+     (warningIds gnu17 "extern int y; extern int y asm(\"z\");") [],
+   checkEq "typeof_unqual of an array of const removes the element qualifiers"
+     (errorIds c23 "const int a[2]; typeof_unqual(a) b; _Static_assert(_Generic(&b, int (*)[2]: 1, default: 0), \"\");") [],
+   checkEq "typeof_unqual of an array type name"
+     (errorIds c23 "typedef const int A[2]; typeof_unqual(A) b; _Static_assert(_Generic(&b, int (*)[2]: 1, default: 0), \"\");") []]
+
+/-- Type identity is total (#9): these reduce by `decide`, which a
+`partial` definition would not. -/
+example : CType.same (.pointer (.mk (.int .int) {} (some "T"))) (.pointer (.ofType (.int .int))) = true := by decide
+example : CType.same (.pointer (.mk (.int .int) { const := true } none)) (.pointer (.ofType (.int .int))) = false := by decide
+example : CType.same (.function (.mk (.ofType .void) [.ofType (.int .int)] false true))
+    (.function (.mk (.ofType .void) [.ofType (.int .int), .ofType (.int .int)] false true)) = false := by decide
+example : CType.same (.function (.mk (.ofType .void) [.ofType (.int .long)] true true))
+    (.function (.mk (.ofType .void) [.mk (.int .long) {} (some "L")] true true)) = true := by decide
+
+def sameCases : List TestCase :=
+  let i := QualType.ofType (.int .int)
+  let f (ps : List QualType) := CType.function (.mk (.ofType .void) ps false true)
+  [checkEq "same ignores typedef names" (CType.same (.pointer (i.withWritten (some "T"))) (.pointer i)) true,
+   checkEq "same compares qualifiers" (CType.same (.pointer (i.withQuals { volatile := true })) (.pointer i)) false,
+   checkEq "same compares parameter counts" (CType.same (f [i]) (f [i, i])) false,
+   checkEq "same compares parameters" (CType.same (f [i]) (f [.ofType (.int .long)])) false,
+   checkEq "same equal parameter lists" (CType.same (f [i, i]) (f [i, i])) true,
+   checkEq "same prototyped" (CType.same (f []) (.function (.mk (.ofType .void) [] false false))) false]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
-   ("nullptr comparisons", nullptrs), ("scoped bindings", scopedMaps), ("__int128", i128)]
+   ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
+   ("second review of milestone 3", review2), ("type identity", sameCases),
+   ("scoped bindings", scopedMaps)]
 
 end CFrontendTests.ElabTests

@@ -392,8 +392,10 @@ it is taken from the host compiler. Groups:
   sizes (`Target.syncCasSizes`: on AArch64 also 16, which is not
   lock-free).
 
-Deliberately *not* defined: the
-`_FloatN` macros (`__FLT32_*__`, `__FLT64X_*__`, `__FLT128_*__` and so on),
+`__SIZEOF_INT128__` (16) is defined, as `__int128` is a type here, and is
+one of the ABI macros the host compiler must agree on.
+
+Deliberately *not* defined: the `_FloatN` macros (`__FLT32_*__`, `__FLT64X_*__`, `__FLT128_*__` and so on),
 decimal floating point (`__DEC*`), `__SIZEOF_FLOAT80__`,
 `__SIZEOF_FLOAT128__`, CPU features beyond the x86-64 or Armv8-A baseline
 (on AArch64 also `__ARM_FP16_FORMAT_IEEE` and `__ARM_FP16_ARGS`, as

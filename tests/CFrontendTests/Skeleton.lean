@@ -49,7 +49,8 @@ def targetTests : List TestCase :=
    check "a field changed" (!t.sameFacts { t with charSigned := false }),
    check "a function-valued field changed"
      (!t.sameFacts { t with intN := fun n => if n == 8 then .char else t.intN n }),
-   check "a renamed copy" (!t.sameFacts { t with name := "other" })]
+   check "a renamed copy" (!t.sameFacts { t with name := "other" }),
+   check "another array object alignment" (!t.sameFacts { t with arrayObjectAlign := (32, 32) })]
 
 def macroTests : List TestCase :=
   (Dialect.all.map fun d =>
@@ -310,7 +311,7 @@ def cppTests : List TestCase :=
    checkEq "host diagnostic"
      ((ExternalCpp.parseHostDiagnostic "a.c:3:9: error: #error boom").map
        fun d => (d.id, d.severity, d.range.map (·.start), d.message))
-     (some ("cpp.error", .error, some ⟨"a.c", 3, 9⟩, "#error boom")),
+     (some ("cpp.error", .error, some ⟨"a.c", 3, 9, 0⟩, "#error boom")),
    checkEq "host diagnostic, context line" (ExternalCpp.parseHostDiagnostic "   62 | # error") none,
    checkEq "excerpt with severity words" (diag "    2 | #warning Note: error: example") none,
    checkEq "excerpt with a location" (diag "    1 | #error a.c:1:2: error: b") none,
@@ -319,13 +320,13 @@ def cppTests : List TestCase :=
    checkEq "count line" (diag "1 warning generated.") none,
    checkEq "severity words in message"
      (diag "w.c:1:2: warning: #warning Note: error: example")
-     (some ("cpp.warning", some ⟨"w.c", 1, 2⟩, "#warning Note: error: example")),
+     (some ("cpp.warning", some ⟨"w.c", 1, 2, 0⟩, "#warning Note: error: example")),
    checkEq "file name containing ': '" (diag "a: error: b.c:2:3: error: #error x")
-     (some ("cpp.error", some ⟨"a: error: b.c", 2, 3⟩, "#error x")),
+     (some ("cpp.error", some ⟨"a: error: b.c", 2, 3, 0⟩, "#error x")),
    checkEq "line without column" (diag "f.c:7: warning: w")
-     (some ("cpp.warning", some ⟨"f.c", 7, 0⟩, "w")),
+     (some ("cpp.warning", some ⟨"f.c", 7, 0, 0⟩, "w")),
    checkEq "fatal error" (diag "f.c:1:10: fatal error: x.h: No such file or directory")
-     (some ("cpp.error", some ⟨"f.c", 1, 10⟩, "x.h: No such file or directory")),
+     (some ("cpp.error", some ⟨"f.c", 1, 10, 0⟩, "x.h: No such file or directory")),
    checkEq "driver warning naming a location"
      (diag "cc1: warning: not-a-dir:3: error: huh: not a directory")
      (some ("cpp.warning", none, "cc1: not-a-dir:3: error: huh: not a directory")),
@@ -334,11 +335,11 @@ def cppTests : List TestCase :=
        fun d => (d.id, d.range.map (·.start), d.message))
      (some ("cpp.warning", none, "x32cc: a.c:1:2: error: b")),
    checkEq "empty message" (diag "f.c:1:2: error:")
-     (some ("cpp.error", some ⟨"f.c", 1, 2⟩, "")),
+     (some ("cpp.error", some ⟨"f.c", 1, 2, 0⟩, "")),
    checkEq "empty message with trailing space" (diag "f.c:1:2: error: ")
-     (some ("cpp.error", some ⟨"f.c", 1, 2⟩, "")),
+     (some ("cpp.error", some ⟨"f.c", 1, 2, 0⟩, "")),
    checkEq "file name starting with a space" (diag " leading.c:2:2: error: #error x")
-     (some ("cpp.error", some ⟨" leading.c", 2, 2⟩, "#error x")),
+     (some ("cpp.error", some ⟨" leading.c", 2, 2, 0⟩, "#error x")),
    checkEq "context line ending in a colon" (diag "In file included from a.c:1:") none,
    checkEq "driver line" (diag "cc1: error: bad option")
      (some ("cpp.error", none, "cc1: bad option")),
@@ -348,14 +349,14 @@ def cppTests : List TestCase :=
      (some ("cpp.error", none, "invalid value 'c23' in '-std=c23'")),
    checkEq "file name starting with a severity word"
      (diag "warning: generated.c:20:2: error: #error x")
-     (some ("cpp.error", some ⟨"warning: generated.c", 20, 2⟩, "#error x")),
+     (some ("cpp.error", some ⟨"warning: generated.c", 20, 2, 0⟩, "#error x")),
    checkEq "file name starting with 'note'" (diag "note: n.c:3:1: warning: w")
-     (some ("cpp.warning", some ⟨"note: n.c", 3, 1⟩, "w")),
+     (some ("cpp.warning", some ⟨"note: n.c", 3, 1, 0⟩, "w")),
    checkEq "located in a known file whose name looks like a driver prefix"
      ((ExternalCpp.parseHostDiagnostic "cc: error: generated.c:20:2: warning: #warning x [-Wcpp]"
          "cc" #["a.c", "cc: error: generated.c"]).map
        fun d => (d.id, d.range.map (·.start), d.message))
-     (some ("cpp.warning", some ⟨"cc: error: generated.c", 20, 2⟩, "#warning x [-Wcpp]")),
+     (some ("cpp.warning", some ⟨"cc: error: generated.c", 20, 2, 0⟩, "#warning x [-Wcpp]")),
    checkEq "driver prefix when the file is not known"
      ((ExternalCpp.parseHostDiagnostic "cc: error: generated.c:20:2: warning: #warning x"
          "cc" #["a.c"]).map fun d => (d.id, d.range.map (·.start)))
@@ -367,7 +368,7 @@ def cppTests : List TestCase :=
    checkEq "located in a known file whose name looks like a source excerpt"
      ((ExternalCpp.parseHostDiagnostic "  27 | warn.c:1:2: error: #error hello" "cc"
          #["  27 | warn.c"]).map fun d => (d.id, d.range.map (·.start), d.message))
-     (some ("cpp.error", some ⟨"  27 | warn.c", 1, 2⟩, "#error hello")),
+     (some ("cpp.error", some ⟨"  27 | warn.c", 1, 2, 0⟩, "#error hello")),
    checkEq "excerpt-like name when the file is not known"
      (ExternalCpp.parseHostDiagnostic "  27 | warn.c:1:2: error: #error hello" "cc" #["a.c"]) none,
    checkEq "line marker file" (ExternalCpp.lineMarkerFile? "# 20 \"cc: error: generated.c\"")
@@ -533,10 +534,10 @@ def longDiagnosticLines : TestCase :=
   { name := "long host diagnostic lines parse in linear time", run := do
       let body := String.join (List.replicate 60000 "x:1: error: ")
       let cases : List (String × Array String × Option (String × Option SrcPos)) :=
-        [("f.c:1:2: warning: " ++ body, #["f.c"], some ("cpp.warning", some ⟨"f.c", 1, 2⟩)),
-         ("f.c:1:2: warning: " ++ body, #[], some ("cpp.warning", some ⟨"f.c", 1, 2⟩)),
+        [("f.c:1:2: warning: " ++ body, #["f.c"], some ("cpp.warning", some ⟨"f.c", 1, 2, 0⟩)),
+         ("f.c:1:2: warning: " ++ body, #[], some ("cpp.warning", some ⟨"f.c", 1, 2, 0⟩)),
          (" 1 | " ++ body, #["g.c"], none),
-         ("a: " ++ body, #["a: x"], some ("cpp.error", some ⟨"a: x", 1, 0⟩))]
+         ("a: " ++ body, #["a: x"], some ("cpp.error", some ⟨"a: x", 1, 0, 0⟩))]
       let start ← IO.monoMsNow
       for (line, known, want) in cases do
         let got := (ExternalCpp.parseHostDiagnostic line "cc" known).map

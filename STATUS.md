@@ -67,17 +67,6 @@
 
 - The program's `target` may now be `aarch64-linux`. A core that targets
   x86-64 only must refuse such a program (`docs/INTERFACE.md`).
-- `IntKind` has two new kinds, `int128` and `uint128`: GCC's `__int128`
-  and `unsigned __int128` (`__int128_t`, `__uint128_t`), full integer types
-  of rank above `long long` (16 bytes, aligned to 16 on both targets;
-  `docs/AST.md`, *`__int128`*). Every integer node may now be at width 128
-  (`ArithKind.signed 128`, `unsigned 128`, conversions to and from 128-bit
-  kinds, bit-fields of up to 128 bits in 16-byte storage units), and a
-  static data item may be `int 16 value`. A decimal constant beyond `long
-  long` (such as `9223372036854775808`) now has type `__int128`, as in GCC
-  (it was `unsigned long long`). `__SIZEOF_INT128__` is predefined.
-- The layout of a zero-width bit-field with an explicit alignment changed
-  (it now moves the next member to that alignment, as GCC does).
 - The elaborated AST covers types, composites, enums, globals, functions
   with their bodies, and static data (`docs/AST.md`). It is not yet
   stable. `docs/INTERFACE.md` states who supplies what across
@@ -106,3 +95,34 @@
   only when the source requests one (`tls_model`); otherwise the core
   chooses the model from its code-generation options. A static-storage
   object of `const volatile` type is not marked read-only.
+- Breaking rename: the project is now CFrontend. The Lean library, its
+  modules and its namespace are `CFrontend` (formerly `LeanCFrontend`):
+  write `import CFrontend` and `CFrontend.Options`, `CFrontend.elaborate`
+  and so on. The Lake package is `CFrontend`, the cache directories are
+  `~/.cache/cfrontend` and `~/.cache/cfrontend-tools`, environment
+  variables that started `LCF_` start `CFRONTEND_` (`LEAN_CFRONT`, which
+  selects the CLI binary in the test scripts, keeps its name), and the JSON format tag is
+  `cfrontend/ast`. The repository (`kim-em/lean-c-frontend`) and the CLI
+  (`lean-cfront`) keep their names.
+- `__int128` and `unsigned __int128` (and `__int128_t`, `__uint128_t`) are
+  full integer types on both targets, as in GCC (`IntKind.int128`,
+  `.uint128`), so `__SIZEOF_INT128__` is predefined.
+- `SrcPos` has a fourth field, `offset` (the token's offset in the lexed
+  text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
+  `⟨file, line, col, 0⟩`.
+- Open follow-ups from the second milestone-3 review:
+  - `aligned` on a typedef or at a pointer declarator (including C23
+    `int * [[gnu::aligned(16)]] p`) is still rejected with
+    `unsupported.attribute`. Honouring it needs an alignment that travels
+    with `QualType` (kept through qualification and typedef names, ignored
+    by compatibility) and is used by every layout query; that is a type
+    representation change, deferred rather than made under time pressure.
+  - The layout cross-check still takes untagged composites reached only as
+    members, and untagged enums, from their containing types: they get no
+    size and alignment probes of their own. Probing them needs the dump to
+    give them a probeable type name.
+  - The bit-field storage-unit probe still trusts the dump's `inunion`
+    flag and checks units only against ordinary members, so a unit
+    expanded across a zero-width separator into another run is not caught.
+    Checking it needs union membership and neighbouring runs derived from
+    the DWARF rather than from the dump.

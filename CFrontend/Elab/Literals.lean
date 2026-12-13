@@ -64,7 +64,9 @@ def elemKind (t : Target) (c23 : Bool) : EncPrefix → IntKind
 
 /-- The code units of a literal's elements, in its encoding. -/
 def encodeElems (pfx : EncPrefix) (elems : Array StrElem) : Array Nat := Id.run do
-  let mut out := #[]
+  -- Room for one unit per element and a terminating null, so that a long
+  -- literal is not copied as the array grows.
+  let mut out := Array.mkEmpty (elems.size + 1)
   for e in elems do
     match e with
     | .unit v => out := out.push v
@@ -84,6 +86,14 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
   let c23 ← isC23
   let units := encodeElems lit.pfx lit.elems
   let ek := elemKind t c23 lit.pfx
+  -- C11 6.4.4.4p9: an escape's value must be representable in the unsigned
+  -- type corresponding to the constant's code unit (`unsigned char` for
+  -- plain and UTF-8 constants); the bits are then read in the unit's type.
+  let unitKind := match lit.pfx with
+    | .none | .utf8 => IntKind.char
+    | _ => ek
+  if units.any (· ≥ 2 ^ t.intWidth unitKind) then
+    fail pos "const.escape-out-of-range" "escape sequence out of range for the character constant's type"
   match lit.pfx with
   | .none =>
     if units.size == 1 then
@@ -101,13 +111,7 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
     -- like GCC, the value is that of the last one.
     if units.size != 1 then
       warn pos "const.char-too-long" "character constant too long for its type"
-    let v := units.back?.getD 0
-    -- C11 6.4.4.4p9: the value must be representable in the unsigned type
-    -- corresponding to the element type (so `L'\xffffffff'` is valid, and
-    -- -1, where `wchar_t` is `int`).
-    if v ≥ 2 ^ t.intWidth ek then
-      fail pos "const.char-out-of-range" "character constant out of range for its type"
-    return (wrapTo t ek v, ek)
+    return (wrapTo t ek (units.back?.getD 0), ek)
 
 /-- The code units of a string literal including the terminating null, and
 its element kind. Each unit must fit its element type. -/

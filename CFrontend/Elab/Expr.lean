@@ -50,7 +50,8 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
   | ty =>
     if e.cat == .lvalue then
-      rejectDeclOnlyValue e.loc ty
+      if ty.isLongDouble then
+        fail e.loc "unsupported.long-double" "long double values are not supported"
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
       return mkE (.conv .lvalue e) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
@@ -159,6 +160,14 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   | .conv .nullToPointer x, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
+/-- Pointees of which one is `void` and the other an object type. -/
+def voidAndObject (p q : QualType) : Bool :=
+  (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
+
+/-- Pointees of which one is `void` and the other a function type. -/
+def voidAndFunction (p q : QualType) : Bool :=
+  (p.ty.isVoid && q.ty.isFunction) || (q.ty.isVoid && p.ty.isFunction)
+
 def isVoidPointer (t : CType) : Bool :=
   match t with
   | .pointer p => p.ty.isVoid
@@ -172,7 +181,6 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   let et := e.ty.ty
   let pos := e.loc
   let t := target.unqual.withWritten target.written
-  rejectDeclOnlyValue pos tt
   if tt.isArithmetic && et.isArithmetic then
     if tt.isLongDouble || et.isLongDouble then
       fail pos "unsupported.long-double" "long double values are not supported"
@@ -411,8 +419,12 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
   match at_, bt with
   | .pointer p, .pointer q =>
     let s ← get
+    -- C11 6.5.9p2: `void *` against a pointer to an object, or a null
+    -- pointer constant against any pointer. `void *` against a function
+    -- pointer is a GNU extension.
     let ok := compatibleType s p.ty q.ty ||
-      (eq && (p.ty.isVoid || q.ty.isVoid))
+      (eq && (voidAndObject p q || (← isNullPointerConstant a) || (← isNullPointerConstant b) ||
+        (voidAndFunction p q && (← gnuOk pos))))
     -- `-fpermissive` downgrades incompatible pointer *assignment* only.
     if !ok then
       error pos "conv.incompatible-pointer" "comparison of distinct pointer types"

@@ -1,24 +1,9 @@
-composite #1 struct bits: size 48, align 16
-  a: i128 : 100 at byte 0 (unit 0+16, bit 0)
-  b: u128 : 28 at byte 12 (unit 0+16, bit 100)
-  c: i128 : 128 at byte 16 (unit 16+16, bit 0)
-  d: u128 : 1 at byte 32 (unit 32+16, bit 0)
-object arr: char [16], external linkage, tentative definition, align 1
-object bf: struct bits, external linkage, definition, align 16
-  data: int1 255 int1 255 int1 255 int1 255 int1 255 int1 255 int1 255 int1 255 int1 255 int1 255 int1 255 int1 255 int1 95 zeros 3 int1 3 zeros 15 int1 1 zeros 15
-object t1: __int128, external linkage, tentative definition, align 16
-object g1: i128, external linkage, definition, align 16
-  data: int16 340282366920938463463374607431768211451
-object g2: u128, external linkage, definition, align 16
-  data: int16 18364758544493064720
-object gd: double, external linkage, definition, align 8
-  data: f64 0x4630000000000000
-object gf: float, external linkage, definition, align 4
-  data: f32 0x7f800000
-object gb: _Bool, external linkage, definition, align 1
-  data: int1 1
-function bitfield_types: int (void), external linkage, external definition
-function twice: u128 (u128), internal linkage, internal definition
-function sum: i128 (int, ...), external linkage, external definition
-function classify: int (i128), external linkage, external definition
-function ops: u128 (u128, i128, long *, char *), external linkage, external definition
+composite #1 struct s: size 64, align 16
+  c: char at byte 0
+  n: u128 at byte 16
+  b: i128 : 100 at byte 32 (unit 32+16, bit 0)
+  d: u128 : 128 at byte 48 (unit 48+16, bit 0)
+object big: i128, external linkage, declaration, align 16
+object pbig: i128 *, external linkage, definition, align 8
+  data: addr big+0
+object arr: u128 [3], external linkage, tentative definition, align 16
