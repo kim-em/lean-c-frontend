@@ -15,6 +15,8 @@ permissive than ISO C, that is said here.
 | `Interp/Run.lean` | program set-up, `main`, the exploration of orders, the report |
 | `Interp/FlatInit.lean` | the bytes a flattened static initialiser denotes, and the proof that merging zero runs preserves them and the size |
 | `Interp/ConstFold.lean` | the constant-folding property test |
+| `Interp/ConstFoldOps.lean` | one lemma per operator of integer constant expressions, relating the specification (`Check.iceVal`) to the interpreter's checked operations and to the elaborator's folding |
+| `Interp/ConstFoldProof.lean` | the proof that the interpreter evaluates every well-typed integer constant expression to the value the specification gives (`evalRV_iceVal`) |
 | `Float/Arith.lean` | binary32/binary64 arithmetic (temporary stand-in, see *Floating point*) |
 
 ## Running it
@@ -599,14 +601,22 @@ differential tests that depend on the difference require GCC 12 or later.
   the run with `out-of-fuel`, never a crash. Expression and statement
   nesting is bounded by the source, which the elaborator has already
   traversed recursively.
+- **Totality.** The evaluators are total functions: the mutually recursive
+  `Fuel.evalRV`, `Fuel.exec`, `Fuel.callFunction` and the rest recurse
+  structurally on a recursion budget, which `evalRV` and `callFunction`
+  set to 8 times the remaining steps (plus 8). Every step is a tick, and
+  at most 5 nested calls of these functions happen between two ticks (the
+  comparator calls of `qsort`), so the budget outlasts the steps: running
+  out of it would also end the run with `out-of-fuel`, and never happens
+  before the steps run out.
 
 ## The constant-folding property
 
 PLAN.md, *Proofs*, asks for: for a well-typed integer constant expression
 whose evaluation is defined, `constEval e = some v` implies that the
 interpreter evaluates `e` to `v` in any environment and memory state.
-Until the proof exists, `lean-cfront --emit=constfold-check FILE` checks it
-as a property on the program, for
+Besides the proof (*What is proved* below), `lean-cfront
+--emit=constfold-check FILE` checks it as a property on the program, for
 
 - every integer constant expression the elaborator folds where the
   language requires one (array sizes, enumerator values, case labels,
@@ -633,15 +643,62 @@ and exits with status 1 if M > 0. `tests/interp/run.sh` runs the check on
 every corpus program, and on the fixtures of `tests/interp/constfold`,
 which give the least number of expressions to check.
 
-A proof would need, first, total versions of `Elab.evalIntConst` and of
-the interpreter's expression evaluation. Both are `partial` today, so
-nothing can be proved about them: `evalRV` is one of the mutually
-recursive interpreter functions (with statements and calls), and
-`evalIntConst` evaluates the initialisers of named constants, which are not
-subterms. Then: a lemma that an expression `evalIntConst` accepts contains
-no node that reads or writes memory other than named constants, so its
-evaluation is independent of the state except through them; and one lemma
-per operator relating the elaborator's `normArith`/`wrapTo`/`bitwise` to
-the interpreter's checked arithmetic and conversions, with "no overflow
-flag and no division by zero" matching the absence of `signed-overflow`,
-`shift-*` and `division-by-zero`.
+### What is proved
+
+The evaluators are total (*Resource limits*), and
+`Interp/ConstFoldProof.lean` proves the interpreter's half of the theorem:
+
+```lean
+theorem evalRV_iceVal (Γ : Check.Env) (ht : WidthsOK Γ.target) (e : Expr) (v : Int)
+    (hwt : Check.ExprWT Γ e) (hv : Check.iceVal Γ.target Γ.prog e = some v)
+    (s : IState) (hp : s.ctx.prog = Γ.prog) (htg : s.ctx.target = Γ.target)
+    (hf : SizeOf.sizeOf e ≤ s.fuel) :
+    ∃ c ≤ SizeOf.sizeOf e, evalRV e s = .ok (.int v) { s with fuel := s.fuel - c }
+```
+
+A well-typed integer constant expression whose evaluation the
+specification (`Check.iceVal`) defines evaluates to that value in any state
+of its program and target, whatever the memory, the objects, the frame and
+the access log, with enough steps, changing nothing but the step count.
+`WidthsOK` says that every integer type of the target has at least one byte.
+`Check.iceVal` covers integer constants, the conversions between integer
+types, floating constants cast to integer types, and the integer
+operators; an operand that is not evaluated (`&&`, `||`, `?:`) only needs
+the form of one (`Check.iceForm`).
+
+`Interp/ConstFoldOps.lean` has one lemma per operator: the interpreter's
+`arith`, `unaryOp`, `compare`, `truthOf` and `convert` compute the
+specified value (`arith_signed`, `convert_float`, ...), and so do the
+elaborator's `normArith`, `foldIntArith`, `bitwise`, `wrapTo` (it is
+`Check.convertInt`, `wrapTo_eq`), `fitsIn` (it is `Check.Representable`,
+`fitsIn_iff`) and the casts of floating constants, wherever they report no
+overflow.
+
+### What is not proved
+
+The elaborator's half, that `evalIntConst` folding `e` to `v` without
+overflow implies `Check.iceVal` gives `v`, is false, so the theorem as
+PLAN.md states it is false too:
+
+- **`INT_MIN % -1`.** `foldIntArith` folds `(-2147483647 - 1) % -1` to 0
+  without setting the overflow flag, but C11 6.5.5p6 makes its behaviour
+  undefined (the quotient is not representable), `Check.evalArith` gives
+  `none`, and the interpreter reports `ub signed-overflow`. GCC warns
+  (`integer overflow in expression of type 'int' results in '0'`) and does
+  not treat it as an integer constant expression (`int a[INT_MIN % -1 +
+  1];` at file scope is variably modified). `foldIntArith_rem_min_neg_one`
+  records the disagreement, and `--emit=constfold-check` reports it as a
+  mismatch. The fix is to set the overflow flag for a signed `%` whose
+  operands are the minimum and -1, as for `/`.
+- **Named constants.** C23 `constexpr` objects are named constants, which
+  `evalIntConst` folds from their initialisers, but the interpreter reads
+  them from memory, so "in any memory state" fails for a state in which the
+  object holds another value (or is not allocated). `Check.iceVal` has no
+  named constants; a corrected statement would quantify over the states
+  in which every named constant holds its initialiser's value.
+
+Once the first is fixed, what remains is the proof that `evalIntConst`
+agrees with `Check.iceVal` (by induction on the expression, from the lemmas
+of `ConstFoldOps.lean`; the casts of floating constants need the target's
+`float` and `double` to be binary32 and binary64, `StdFloat`), with named
+constants either added to `Check.iceVal` or excluded.
