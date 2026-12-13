@@ -9,6 +9,7 @@ import CFrontend.Emit.C
 import CFrontend.Emit.Normal
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
+import CFrontend.Interp.ConstFold
 
 /-!
 # Command-line interface
@@ -32,6 +33,10 @@ inductive Emit where
   /-- The static data of every defined object, for the static-data
   cross-check. -/
   | data
+  /-- Run the program in the interpreter (`docs/INTERP.md`). -/
+  | run
+  /-- The constant-folding property test on the program (a test aid). -/
+  | constfoldCheck
   /-- The declarations, tables and static data, normalised for comparing a
   program with the elaboration of its `--emit=c` output (a test aid). -/
   | decls
@@ -64,6 +69,8 @@ structure Config where
   /-- Run the calibration workload of this size (a test aid). -/
   calibrate : Option Nat := none
   files : Array String := #[]
+  /-- Interpreter options (`--run`). -/
+  interp : Interp.Config := {}
 
 instance : Inhabited Config := ⟨{}⟩
 
@@ -91,6 +98,13 @@ options:
   --emit=decls            the declarations, tables and static data, normalised
                           for the --emit=c round trip (testing aid)
   --time-phases           report the time of each phase on standard error
+  --run, --emit=run       run the program in the interpreter and print the
+                          set of permitted observations (docs/INTERP.md)
+  --fuel N                interpreter step budget per run (default 20000000)
+  --seed N                one run, with unspecified orders chosen from seed N
+                          (default: explore every order, up to --max-runs)
+  --max-runs N            exploration bound (default 64)
+  --max-depth N           deepest call nesting (default 100000)
   -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade four common errors to warnings
@@ -154,6 +168,18 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
     else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
     else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
+    else if a == "--emit=run" || a == "--run" then parseArgs rest { cfg with emit := .run }
+    else if a == "--emit=constfold-check" then parseArgs rest { cfg with emit := .constfoldCheck }
+    else if a == "--fuel" || a == "--seed" || a == "--max-runs" || a == "--max-depth" then
+      needArg fun v => match v.toNat? with
+        | none => .error s!"option '{a}' needs a number"
+        | some n =>
+          let i := cfg.interp
+          .ok { cfg with interp :=
+            if a == "--fuel" then { i with fuel := n }
+            else if a == "--seed" then { i with seed := some n }
+            else if a == "--max-runs" then { i with maxRuns := n }
+            else { i with maxDepth := n } }
     else if a == "--emit=decls" then parseArgs rest { cfg with emit := .decls }
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
@@ -344,7 +370,8 @@ def main (args : List String) : IO UInt32 := do
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
-  let (p, ds) ← timedPure cfg "elaborate" fun _ => Elab.elaborate cfg.opts sys tu
+  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
+  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ => Elab.elaborateFull elabOpts sys tu
   let diags := frontDiags ++ ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
@@ -376,6 +403,27 @@ def main (args : List String) : IO UInt32 := do
         s!"{p.functions.size} functions")
     return 0
   match cfg.emit with
+  | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
+  | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
+  | .run =>
+    let r := Interp.run p cfg.opts.target cfg.interp
+    match cfg.output with
+    | some f => if f != "-" then IO.FS.writeBinFile f r.render else
+      let out ← IO.getStdout
+      out.write r.render
+      out.flush
+    | none =>
+      let out ← IO.getStdout
+      out.write r.render
+      out.flush
+    return r.exitCode
+  | .constfoldCheck =>
+    let r := Interp.checkConstFold cfg.opts p folds
+    for m in r.mismatches do
+      (← IO.getStderr).putStrLn s!"constfold mismatch: {m}"
+    writeOutput cfg (s!"constfold: {r.checked} checked, {r.mismatches.size} mismatches\n" ++
+      s!"constfold: {r.sites} of them where the elaborator folds a constant expression, {r.skipped} such expressions skipped (they name automatic constexpr objects)\n")
+    return if r.mismatches.isEmpty then 0 else 1
   | .json =>
     if !empty then
       printDiagnostics cfg #[Diagnostic.error "unsupported.emit"

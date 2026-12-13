@@ -30,6 +30,7 @@ lean-cfront -E file.c                    # preprocess only
 lean-cfront -                            # read the translation unit from stdin
 lean-cfront --print-cpp-command file.c   # the exact preprocessor command
 lean-cfront --print-cpp-env              # the probed host environment
+lean-cfront --run file.c                 # run it in the interpreter (docs/INTERP.md)
 ```
 
 Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
@@ -42,6 +43,9 @@ tree, the layout tables and the static data, for the cross-checks),
 `--emit=decls` (the declarations, tables and static data, normalised for
 the `--emit=c` round trip), and
 `--time-phases`, which reports the time of each phase on standard error.
+`--run` (with `--fuel N`, `--seed N`, `--max-runs N` and `--max-depth N`)
+runs the program in the interpreter and prints the set of permitted
+observations; its exit status is described in `docs/INTERP.md`.
 
 ## Testing
 

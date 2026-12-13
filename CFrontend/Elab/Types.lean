@@ -61,6 +61,10 @@ def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
 
 /-! ## Constant expressions -/
 
+/-- Record a folded integer constant expression (`State.folds`). -/
+def recordFold (e : Ast.Expr) (v : Int) : ElabM Unit := do
+  if (← get).opts.recordFolds then modify fun s => { s with folds := s.folds.push (e, v) }
+
 /-- The value of an elaborated integer constant expression. -/
 def constValue (e : Ast.Expr) (what : String) : ElabM Int := do
   let s ← get
@@ -69,6 +73,7 @@ def constValue (e : Ast.Expr) (what : String) : ElabM Int := do
   match (evalIntConstExpr s e).run false with
   | .ok (v, ovf) =>
     if ovf then warn e.loc "const.overflow" "integer overflow in constant expression"
+    else recordFold e v
     return v
   | .error (.notConstant p why) =>
     fail p "const.not-constant" s!"{what} is not an integer constant expression: it contains {why}"
@@ -1044,6 +1049,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           fail pos "decl.array-size-overflow"
             "integer overflow in the array size, so it is not an integer constant expression"
         | .ok (v, false) =>
+          recordFold x v
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← gnuOk pos) then
             error pos "decl.array-size-zero" "zero-size array"

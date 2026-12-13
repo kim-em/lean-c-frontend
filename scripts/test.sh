@@ -25,6 +25,7 @@ run "<stdatomic.h> operations" tests/headers/stdatomic.sh
 run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
 run "--emit=c round trips" tests/emitc/run.sh
+run "interpreter" tests/interp/run.sh
 run "layout cross-checks" tests/layout/run.sh
 run "static data cross-checks" tests/staticdata/run.sh
 run "second target (aarch64-linux)" tests/aarch64/run.sh
@@ -34,6 +35,7 @@ run "determinism" tests/determinism/run.sh
 run "fuzzing" tests/robustness/fuzz.sh
 run "adversarial inputs" tests/robustness/adversarial.sh
 run "generators" tests/generators/smoke.sh
+run "generated programs through the interpreter" tests/generators/interp.sh
 if [ ${#failed[@]} -ne 0 ]; then
   echo "== FAILED: ${failed[*]}"; exit 1
 fi

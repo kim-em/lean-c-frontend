@@ -9,8 +9,11 @@ import CFrontendTests.Elab
 import CFrontendTests.Bodies
 import CFrontendTests.Check
 import CFrontendTests.Atomics
+import CFrontendTests.Float
+import CFrontendTests.Interp
 
 def main : IO UInt32 :=
   CFrontendTests.runAll (CFrontendTests.Skeleton.suites ++ CFrontendTests.SyntaxTests.suites ++
     CFrontendTests.ElabTests.suites ++ CFrontendTests.BodyTests.suites ++
-    CFrontendTests.CheckTests.suites ++ CFrontendTests.AtomicTests.suites)
+    CFrontendTests.CheckTests.suites ++ CFrontendTests.AtomicTests.suites ++
+    CFrontendTests.FloatTests.suites ++ CFrontendTests.InterpTests.suites)
