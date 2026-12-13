@@ -524,7 +524,11 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
         let s ← get
         let tag := scalarTag s.ctx.prog ty
         setTags id o n (if tag == Tag.char then Tag.none else tag)
-    else if !a.declared then setTags id o n Tag.none
+    else if !a.declared then
+      -- An aggregate store into allocated storage gives its bytes the
+      -- effective types of the aggregate's members (C11 6.5p6).
+      let s ← get
+      copyTags id o (declTags s.ctx.prog s.ctx.target ty 0 (ByteArray.mk (Array.replicate n Tag.none)))
     writeBytes id o (bs.extract 0 n)
     return v
 
