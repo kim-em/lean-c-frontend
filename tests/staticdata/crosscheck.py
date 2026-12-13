@@ -50,7 +50,7 @@ def frontend_data(binary, std, path):
             cur["items"].append(w)
     # Mutation self-tests (run.sh): perturb the frontend's data, which the
     # comparison must then reject.
-    mutate = os.environ.get("LCF_MUTATE")
+    mutate = os.environ.get("CFRONTEND_MUTATE")
     items = [it for o in objects.values() for it in o["items"]]
     if mutate == "int":
         it = next(it for it in items if it[0] == "int")

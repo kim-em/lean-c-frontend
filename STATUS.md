@@ -1,4 +1,4 @@
-# Status of lean-c-frontend
+# Status of CFrontend
 
 ## Toolchain
 
@@ -26,7 +26,7 @@
   inline semantics, enums, integer constant expressions and layout.
   `lean-cfront --emit=summary FILE` lists the declarations and
   `--emit=layout FILE` the composite layouts and enum types. The type and
-  program AST (`LeanCFrontend.Ast`) is documented in `docs/AST.md`; it is
+  program AST (`CFrontend.Ast`) is documented in `docs/AST.md`; it is
   not yet stable, and expressions and statements arrive in milestones 4
   and 5.
 - Milestones 4 and 5 (in part) and 8: function bodies. Expressions with
@@ -39,11 +39,11 @@
   (`tests/realcode`). Still to come for milestones 4 and 5:
   cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
   `lean-x86-float`'s conversion is available.
-- `lean-cfront --run FILE`: the interpreter (`LeanCFrontend.Interp`,
+- `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model and the constant-folding property test
   (`--emit=constfold-check`); documented in `docs/INTERP.md`. Floating
-  point uses a temporary stand-in (`LeanCFrontend/Float/Arith.lean`) until
+  point uses a temporary stand-in (`CFrontend/Float/Arith.lean`) until
   `lean-x86-float` provides its C view.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
