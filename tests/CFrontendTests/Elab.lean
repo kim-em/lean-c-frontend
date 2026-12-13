@@ -83,6 +83,18 @@ def errorIds (d : Dialect) (text : String) : List String :=
 
 def c23 : Dialect := { std := .c23, gnu := false }
 
+/-- The IDs of the warnings from parsing and elaborating `text` in `d`. -/
+def warningIds (d : Dialect) (text : String) : List String :=
+  let (tu, pd) := parseText d "t.c" text
+  let (_, ed) := elaborate { dialect := d } {} tu
+  ((pd ++ ed).filter (·.severity == .warning)).toList.map (·.id)
+
+/-- The symbol and section of each object `text` declares, in `d`. -/
+def objectSymbols (d : Dialect) (text : String) : List (String × String × Option String) :=
+  let (tu, _) := parseText d "t.c" text
+  let (p, _) := elaborate { dialect := d } {} tu
+  p.globals.toList.map fun g => (g.name, g.symbol, g.attrs.sectionName)
+
 /-- C23 `nullptr` comparisons, as GCC 14 types them (the elaborator tests
 check against the host GCC, which may predate `nullptr`). -/
 def nullptrs : List TestCase :=
@@ -141,7 +153,24 @@ def review2 : List TestCase :=
    checkEq "a null pointer constant against a function pointer"
      (errorIds c17 "int (*f)(void); _Static_assert(sizeof(f == (void *)0) + sizeof(1 ? f : (void *)0), \"\");") [],
    checkEq "void * against an object pointer"
-     (errorIds c17 "int *q; void *p; _Static_assert(sizeof(q == p) + sizeof(1 ? q : p), \"\");") []]
+     (errorIds c17 "int *q; void *p; _Static_assert(sizeof(q == p) + sizeof(1 ? q : p), \"\");") [],
+   checkEq "a conflicting section is ignored with a warning"
+     (warningIds gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
+     ["attr.section-conflict"],
+   checkEq "the first section is kept"
+     (objectSymbols gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
+     [("x", "x", some ".a")],
+   checkEq "a conflicting assembler name is ignored with a warning, even after one equal to the C name"
+     (warningIds gnu17 "int y asm(\"y\"); extern int y asm(\"z\"); void f(void) asm(\"f\"); void f(void) asm(\"g\");")
+     ["decl.asm-label-conflict", "decl.asm-label-conflict"],
+   checkEq "the first assembler name is kept"
+     (objectSymbols gnu17 "int y asm(\"y\"); extern int y asm(\"z\");") [("y", "y", none)],
+   checkEq "a label after a declaration without one is no conflict"
+     (warningIds gnu17 "extern int y; extern int y asm(\"z\");") [],
+   checkEq "typeof_unqual of an array of const removes the element qualifiers"
+     (errorIds c23 "const int a[2]; typeof_unqual(a) b; _Static_assert(_Generic(&b, int (*)[2]: 1, default: 0), \"\");") [],
+   checkEq "typeof_unqual of an array type name"
+     (errorIds c23 "typedef const int A[2]; typeof_unqual(A) b; _Static_assert(_Generic(&b, int (*)[2]: 1, default: 0), \"\");") []]
 
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),

@@ -1,0 +1,4 @@
+object t: int, external linkage, definition, align 4
+object a: int, internal linkage, definition, align 4
+object b: int, external linkage, definition, align 4
+object c: int, external linkage, definition, align 4

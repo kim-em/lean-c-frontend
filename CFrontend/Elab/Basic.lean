@@ -72,6 +72,9 @@ structure FunAux where
   its parameter types after the default argument promotions, for the
   checks of C11 6.7.6.3p15 against prototypes. -/
   krParams : Option (List QualType) := none
+  /-- Whether some declaration gave it an assembler name, even one equal to
+  its C name. -/
+  asmLabeled : Bool := false
   deriving Inhabited
 
 structure State where
@@ -109,6 +112,9 @@ structure State where
   completed unions that contain one (through unions), computed once when
   each is completed (`containsFlexibleArray`). -/
   flexContaining : Std.HashSet CompositeId := {}
+  /-- The objects (by index into `globals`) that some declaration gave an
+  assembler name, even one equal to the C name. -/
+  asmLabeledGlobals : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   deriving Inhabited
