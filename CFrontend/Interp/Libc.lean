@@ -578,6 +578,36 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     if overlap d s n then ub "memcpy-overlap" loc "strcpy between overlapping objects"
     copyBytes d s n loc
     return .ptr d
+  -- The generic `libatomic` functions, which the elaborator calls for an
+  -- object that is not lock-free: one thread runs, so each is an
+  -- indivisible copy of bytes.
+  | "__atomic_load" | "__atomic_store" =>
+    let n ← argSize 0
+    let (d, s) := if name == "__atomic_load" then (2, 1) else (1, 2)
+    copyBytes (← argPtr d) (← argPtr s) n loc
+    return .void
+  | "__atomic_exchange" =>
+    let n ← argSize 0
+    let (oid, oo) ← checkAccess (← argPtr 1) n 1 false loc
+    let old ← readBytes oid oo n
+    copyBytes (← argPtr 1) (← argPtr 2) n loc
+    let (rid, ro) ← checkAccess (← argPtr 3) n 1 true loc
+    writeBytes rid ro old
+    return .void
+  | "__atomic_compare_exchange" =>
+    let n ← argSize 0
+    let cur ← readNumBytes (← argPtr 1) n loc name
+    let expected ← readNumBytes (← argPtr 2) n loc name
+    if cur == expected then
+      copyBytes (← argPtr 1) (← argPtr 3) n loc
+      return .int 1
+    copyBytes (← argPtr 2) (← argPtr 1) n loc
+    return .int 0
+  | "__atomic_is_lock_free" =>
+    let n ← argSize 0
+    let p ← argPtr 1
+    let addr ← ptrAddress p
+    return .int (if (← tgt).isLockFree n && (n == 0 || addr % n == 0) then 1 else 0)
   | "abort" => throw (.abort "abort() called")
   | "exit" => throw (.exit (toBits 8 (← argInt 0)))
   | _ => unsupported "external-call" loc s!"call to '{name}', which is neither defined in this translation unit nor modelled"

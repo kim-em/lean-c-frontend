@@ -1,0 +1,331 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontendTests.Harness
+import CFrontendTests.Check
+import CFrontend
+
+/-!
+Unit tests for atomics and thread-local objects (milestone 9): the nodes
+that the elaborator produces for atomic operations, the diagnostics, and
+checker cases that must pass or fail.
+-/
+
+namespace CFrontendTests.AtomicTests
+
+open CFrontend CFrontend.Ast CFrontend.Check
+open CFrontendTests.CheckTests (e lv local_ ic intT uintT longT voidT ptr ty pos var param fn prog
+  gvar gi withGlobals pass reject)
+
+/-- Elaborate preprocessed source in the default dialect. -/
+def elabSrc (src : String) : Program × Array Diagnostic :=
+  let (tu, ds, sys) := Syntax.parseTextFull Dialect.default "t.c" src
+  let (p, eds) := Elab.elaborate {} sys tu
+  (p, ds ++ eds)
+
+mutual
+/-- Every expression in an expression, in pre-order. -/
+partial def exprs (x : Expr) : List Expr :=
+  let kids : List Expr := match x.node with
+    | .conv _ a | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
+    | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ => [a]
+    | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+    | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
+    | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => [a, b]
+    | .cond a b c | .atomicCompareExchange a b c .. => [a, b, c]
+    | .call f args _ => f :: args.toList
+    | .builtin _ args => args.toList
+    | .stmtExpr _ body v => body.toList.flatMap stmtExprs ++ v.toList
+    | _ => []
+  x :: kids.flatMap exprs
+
+partial def stmtExprs : Stmt → List Expr
+  | .expr x | .ret (some x) => exprs x
+  | .init _ steps => steps.toList.flatMap fun | .store _ v => exprs v | _ => []
+  | .block _ b => b.toList.flatMap stmtExprs
+  | .ite c a b => exprs c ++ stmtExprs a ++ stmtExprs b
+  | .while c b | .switch c b => exprs c ++ stmtExprs b
+  | .doWhile b c => stmtExprs b ++ exprs c
+  | .for c s b => c.toList.flatMap exprs ++ s.toList.flatMap exprs ++ stmtExprs b
+  | .case _ _ s | .default s | .label _ s => stmtExprs s
+  | _ => []
+end
+
+/-- The expressions of function `f`'s body. -/
+def bodyExprs (p : Program) (f : String) : List Expr :=
+  match p.functions.find? (·.name == f) with
+  | some fd => match fd.body with
+    | some b => stmtExprs b.body
+    | none => []
+  | none => []
+
+/-- Elaborate `src`, which must give no diagnostic and pass the checker, and
+test the first node of function `f` that `sel` picks. -/
+def shape (name src f : String) (sel : ExprNode → Bool) (test : Expr → Bool) : TestCase :=
+  { name, run := pure <|
+      let (p, ds) := elabSrc src
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else match checkWellTyped Target.x86_64_linux p with
+        | .error err => some s!"checker: {err}"
+        | .ok () =>
+          match (bodyExprs p f).find? (sel ·.node) with
+          | some x => if test x then none else some s!"unexpected node {repr x.node}"
+          | none => some "no such node" }
+
+/-- Elaborate `src`; it must report the diagnostic `id`. -/
+def diag (name src id : String) : TestCase :=
+  { name, run := pure <|
+      let (_, ds) := elabSrc src
+      if ds.any (·.id == id) then none else s!"expected [{id}], got {ds.toList.map (·.id)}" }
+
+def isLoad : ExprNode → Bool | .atomicLoad .. => true | _ => false
+def isStore : ExprNode → Bool | .atomicStore .. => true | _ => false
+def isRMW : ExprNode → Bool | .atomicRMW .. => true | _ => false
+def isXchg : ExprNode → Bool | .atomicExchange .. => true | _ => false
+def isCas : ExprNode → Bool | .atomicCompareExchange .. => true | _ => false
+def isCall : ExprNode → Bool | .call .. => true | _ => false
+
+/-- 30 nested `__auto_type` declarations in statement expressions: each
+initialiser is elaborated once, not once per level of inference. -/
+def nestedAutoType : String :=
+  "int f(void) { __auto_type r = ({ __auto_type v29 = ({ __auto_type v28 = ({ __auto_type v27 = ({ __auto_type v26 = ({ __auto_type v25 = ({ __auto_type v24 = ({ __auto_type v23 = ({ __auto_type v22 = ({ __auto_type v21 = ({ __auto_type v20 = ({ __auto_type v19 = ({ __auto_type v18 = ({ __auto_type v17 = ({ __auto_type v16 = ({ __auto_type v15 = ({ __auto_type v14 = ({ __auto_type v13 = ({ __auto_type v12 = ({ __auto_type v11 = ({ __auto_type v10 = ({ __auto_type v9 = ({ __auto_type v8 = ({ __auto_type v7 = ({ __auto_type v6 = ({ __auto_type v5 = ({ __auto_type v4 = ({ __auto_type v3 = ({ __auto_type v2 = ({ __auto_type v1 = ({ __auto_type v0 = 1; v0; }); v1; }); v2; }); v3; }); v4; }); v5; }); v6; }); v7; }); v8; }); v9; }); v10; }); v11; }); v12; }); v13; }); v14; }); v15; }); v16; }); v17; }); v18; }); v19; }); v20; }); v21; }); v22; }); v23; }); v24; }); v25; }); v26; }); v27; }); v28; }); v29; }); return r; }"
+
+/-- 30 structures, each with two members of the one before: the atomic
+member check visits each composite once. -/
+def sharedComposites : String :=
+  "struct S0 { int a; };\n" ++
+  String.join ((List.range 30).map fun i => s!"struct S{i + 1} \{ struct S{i} a, b; };\n") ++
+  "struct S30 s;\n"
+
+/-- A call of the function `f`. -/
+def calls (f : String) (x : Expr) : Bool :=
+  match x.node with
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _)) _ _ _) _ _ => g == f
+  | _ => false
+
+/-- A comma expression whose left operand is a call. -/
+def callFirst (x : Expr) : Bool :=
+  match x.node with
+  | .comma a _ => (a.node matches .call ..)
+  | _ => false
+
+def elabTests : List TestCase :=
+  [shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
+     "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
+     isRMW (·.node matches .atomicRMW (.ptrAdd 4 false) _ _ true .seqCst),
+   shape "__c11_atomic_init is a relaxed store"
+     "_Atomic int x; void f(void) { __c11_atomic_init(&x, 1); }" "f" isStore
+     (·.node matches .atomicStore _ _ .relaxed),
+   shape "__c11_atomic_compare_exchange_weak is a weak compare-exchange"
+     "_Atomic int x; _Bool f(int *e) { return __c11_atomic_compare_exchange_weak(&x, e, 2, 4, 2); }" "f" isCas
+     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire),
+   diag "__c11_atomic_load needs a pointer to an _Atomic type"
+     "int x; int f(void) { return __c11_atomic_load(&x, 5); }" "atomic.operand-type",
+   shape "a memory order evaluated at run time is passed to libatomic"
+     "int o(void); int x; int f(void) { return __atomic_load_n(&x, o()); }" "f" isCall
+     (calls "__atomic_load"),
+   shape "a generic load into a buffer of another type copies its bytes"
+     "int value; unsigned char buf[sizeof(int)]; void f(void) { __atomic_load(&value, &buf, 0); }" "f"
+     isCall (calls "__atomic_load"),
+   shape "a generic store from a volatile buffer copies its bytes"
+     "int value; volatile int vb; void f(void) { __atomic_store(&value, &vb, 0); }" "f"
+     isCall (calls "__atomic_store"),
+   shape "__atomic_load_n on a packed member calls libatomic"
+     "struct __attribute__((packed)) P { char c; int i; } s; int f(void) { return __atomic_load_n(&s.i, 5); }"
+     "f" isCall (calls "__atomic_load"),
+   shape "__atomic_load_n on an object that is not lock-free calls libatomic"
+     "unsigned __int128 big; unsigned __int128 f(void) { return __atomic_load_n(&big, 0); }" "f"
+     isCall (calls "__atomic_load"),
+   shape "__atomic_compare_exchange_n on an object that is not lock-free calls libatomic"
+     "unsigned __int128 big; _Bool f(unsigned __int128 *e) { return __atomic_compare_exchange_n(&big, e, 1, 0, 5, 5); }"
+     "f" isCall (calls "__atomic_compare_exchange"),
+   shape "__atomic_is_lock_free with a size known at run time calls libatomic"
+     "_Bool f(unsigned long n, void *p) { return __atomic_is_lock_free(n, p); }" "f"
+     isCall (calls "__atomic_is_lock_free"),
+   shape "a store to an object that is not lock-free evaluates its operands unsequenced"
+     "_Atomic unsigned __int128 *dp(void); unsigned __int128 v(void); unsigned __int128 f(void) { return *dp() = v(); }"
+     "f" (· matches .comma ..)
+     callFirst,
+   { name := "the atomic member check is linear in shared composites", run := pure <|
+       let (_, ds) := elabSrc sharedComposites
+       if ds.isEmpty then none else some s!"diagnostics: {ds.toList.map (·.message)}" },
+   shape "an __auto_type initialiser sees the outer declaration of its name"
+     "int x = 5; int f(void) { __auto_type x = x; return x; }" "f"
+     (· matches .var (.global _)) (fun _ => true),
+   { name := "nested __auto_type initialisers are elaborated once each", run := pure <|
+       let (p, ds) := elabSrc nestedAutoType
+       if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+       else match checkWellTyped Target.x86_64_linux p with
+         | .error err => some s!"checker: {err}"
+         | .ok () => none },
+   shape "reading an _Atomic int is a seq_cst load of int"
+     "_Atomic int x; int f(void) { return x; }" "f" isLoad fun x =>
+       x.node matches .atomicLoad _ .seqCst && x.ty.ty == .int .int && x.cat == .rvalue,
+   shape "assignment to an _Atomic int is a seq_cst store whose value is the int"
+     "_Atomic int x; int f(void) { return x = 1; }" "f" isStore fun x =>
+       x.node matches .atomicStore _ _ .seqCst && x.ty.ty == .int .int,
+   shape "x += 2 is a read-modify-write giving the new value"
+     "_Atomic long x; long f(void) { return x += 2; }" "f" isRMW fun x =>
+       match x.node with
+       | .atomicRMW (.arith .add (.signed 64) _ .usualArith .assign) _ _ false .seqCst => true
+       | _ => false,
+   shape "x++ gives the old value"
+     "_Atomic int x; int f(void) { return x++; }" "f" isRMW fun x =>
+       x.node matches .atomicRMW (.arith .add ..) _ _ true .seqCst,
+   shape "--p on an atomic pointer subtracts the element size"
+     "int *_Atomic p; int *f(void) { return --p; }" "f" isRMW fun x =>
+       x.node matches .atomicRMW (.ptrAdd 4 true) _ _ false .seqCst,
+   shape "a 3-byte atomic structure is read through __atomic_load"
+     "struct S { char c[3]; }; _Atomic struct S s; struct S f(void) { return s; }" "f" isCall fun x =>
+       match x.node with
+       | .call fe args _ => (match fe.node with
+           | .conv .functionDecay v => v.node == .var (.global "__atomic_load")
+           | _ => false) && args.size == 4 && args[0]!.node == .intConst 3 && args[3]!.node == .intConst 5
+       | _ => false,
+   shape "__atomic_fetch_add on int computes in unsigned int"
+     "int i; int f(void) { return __atomic_fetch_add(&i, 1, 0); }" "f" isRMW fun x =>
+       match x.node with
+       | .atomicRMW (.arith .add (.unsigned 32) ct .assign .assign) _ v true .relaxed =>
+         ct.ty == .int .uint && v.ty.ty == .int .uint
+       | _ => false,
+   shape "__atomic_add_fetch on a pointer adds bytes"
+     "int *p; int *f(void) { return __atomic_add_fetch(&p, 4, 5); }" "f" isRMW fun x =>
+       x.node matches .atomicRMW (.ptrAdd 1 false) _ _ false .seqCst,
+   shape "__sync_lock_test_and_set is an acquire exchange"
+     "int i; int f(void) { return __sync_lock_test_and_set(&i, 1); }" "f" isXchg fun x =>
+       x.node matches .atomicExchange _ _ .acquire,
+   shape "__atomic_compare_exchange_n keeps both orders"
+     "int i, e; int f(void) { return __atomic_compare_exchange_n(&i, &e, 1, 1, 4, 2); }" "f" isCas fun x =>
+       x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire && x.ty.ty == .int .bool,
+   shape "__sync_val_compare_and_swap goes through a temporary"
+     "long l; long f(void) { return __sync_val_compare_and_swap(&l, 1, 2); }" "f" isCas fun x =>
+       match x.node with
+       | .atomicCompareExchange _ ex _ false .seqCst .seqCst => (ex.node matches .var (.local _))
+       | _ => false,
+   check "_Atomic struct of 8 chars has alignment 8" (
+     let (p, ds) := elabSrc "struct S { char c[8]; }; _Atomic struct S s;"
+     ds.isEmpty && (p.globals[0]?.map (fun g => g.type.ty == .atomic (.composite 1) 8 8 && g.align == 8)).getD false),
+   check "_Thread_local and tls_model are recorded" (
+     let (p, ds) := elabSrc "__thread int t __attribute__((tls_model(\"initial-exec\")));"
+     ds.isEmpty && (p.globals[0]?.map (fun g => g.threadLocal && g.tlsModel == some .initialExec)).getD false),
+   check "tls_model on an object that is not thread-local is ignored, with a warning" (
+     let (p, ds) := elabSrc "int t __attribute__((tls_model(\"initial-exec\")));"
+     ds.any (·.id == "attr.ignored") && (p.globals[0]?.map (·.tlsModel.isNone)).getD false),
+   diag "a load with a release order" "int i; int f(void) { return __atomic_load_n(&i, 3); }"
+     "atomic.invalid-order",
+   diag "a store with a consume order" "int i; void f(void) { __atomic_store_n(&i, 1, 1); }"
+     "atomic.invalid-order",
+   diag "the address of a thread-local object is not constant"
+     "_Thread_local int t; int *p = &t;" "init.not-constant",
+   diag "a block-scope _Thread_local object without static or extern"
+     "void f(void) { _Thread_local int t; }" "decl.thread-local-block",
+   diag "_Atomic applied to an array type" "typedef int A[2]; _Atomic A a;" "decl.atomic-array"]
+
+/-! ## Checker cases -/
+
+def aInt : QualType := ty (.atomic (.int .int) 4 4)
+def caInt : QualType := .mk (.atomic (.int .int) 4 4) { const := true } none
+/-- `struct S3 { char c[3]; }` -/
+def s3 : Composite :=
+  { tag := some "S3", isUnion := false, size := 3, align := 1, complete := true,
+    hasFlexibleArray := false, packed := false,
+    members := #[{ name := some "c", type := ty (.array (ty (.int .char)) (.fixed 3)), offset := 0 }] }
+
+/-- `struct __attribute__((packed)) P { char c; int i; }` -/
+def packedP : Composite :=
+  { tag := some "P", isUnion := false, size := 5, align := 1, complete := true,
+    hasFlexibleArray := false, packed := true,
+    members := #[{ name := some "c", type := ty (.int .char), offset := 0, align := 1 },
+                 { name := some "i", type := intT, offset := 1, align := 1 }] }
+
+/-- `struct P { char c; int i; }` -/
+def alignedP : Composite :=
+  { tag := some "P", isUnion := false, size := 8, align := 4, complete := true,
+    hasFlexibleArray := false, packed := false,
+    members := #[{ name := some "c", type := ty (.int .char), offset := 0, align := 1 },
+                 { name := some "i", type := intT, offset := 4, align := 4 }] }
+
+/-- `int f(void) { return BODY; }` with the global `a` of type `at`. -/
+def withA (at_ : QualType) (body : Expr) (retT : QualType := intT) (cs : Array Composite := #[]) : Program :=
+  prog #[fn "f" (.mk retT [] false true) #[] #[] (some (.block #[] #[.ret (some body)]))]
+    #[gvar "a" at_ none] cs
+
+def ga (q : QualType := aInt) : Expr := lv (.var (.global "a")) q
+
+def checkTests : List TestCase :=
+  [reject "atomic load of a packed member"
+     (withA (ty (.composite 0))
+       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst) intT) intT #[packedP]),
+   pass "atomic load of an aligned member"
+     (withA (ty (.composite 0))
+       (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst) intT) intT
+       #[alignedP]),
+   pass "atomic load" (withA aInt (e (.atomicLoad (ga) .seqCst) intT)),
+   reject "plain read of an atomic object" (withA aInt (e (.conv .lvalue (ga)) intT)),
+   reject "plain read of an atomic object, typed atomic" (withA aInt (e (.conv .lvalue (ga)) aInt)),
+   reject "atomic load with a release order" (withA aInt (e (.atomicLoad (ga) .release) intT)),
+   reject "atomic load of the wrong type" (withA aInt (e (.atomicLoad (ga) .seqCst) longT) longT),
+   reject "atomic type with the wrong alignment"
+     (withA (ty (.atomic (.int .int) 4 2)) (e (.atomicLoad (ga (ty (.atomic (.int .int) 4 2))) .seqCst) intT)),
+   reject "atomic type of an atomic type"
+     (let q := ty (.atomic (.atomic (.int .int) 4 4) 4 4)
+      withA q (e (.atomicLoad (ga q) .seqCst) intT)),
+   pass "atomic load of a plain int" (withA intT (e (.atomicLoad (ga intT) .acquire) intT)),
+   reject "atomic load of a 3-byte structure, which is not lock-free"
+     (let q := ty (.atomic (.composite 0) 3 1)
+      withA q (e (.atomicLoad (ga q) .seqCst) (ty (.composite 0))) (ty (.composite 0)) #[s3]),
+   pass "atomic store, valued" (withA aInt (e (.atomicStore (ga) (ic 1) .release) intT)),
+   reject "atomic store with an acquire order" (withA aInt (e (.atomicStore (ga) (ic 1) .acquire) intT)),
+   reject "atomic store to a const object" (withA caInt (e (.atomicStore (ga caInt) (ic 1) .seqCst) intT)),
+   reject "atomic store of a value of another type"
+     (withA aInt (e (.atomicStore (ga) (ic 1 longT) .seqCst) intT)),
+   pass "atomic exchange" (withA aInt (e (.atomicExchange (ga) (ic 1) .acqRel) intT)),
+   pass "atomic add in unsigned int"
+     (withA aInt (e (.atomicRMW (.arith .add (.unsigned 32) uintT .assign .assign) (ga) (ic 1 uintT) true .seqCst) intT)),
+   reject "atomic add tagged at the wrong kind"
+     (withA aInt (e (.atomicRMW (.arith .add (.signed 64) uintT .assign .assign) (ga) (ic 1 uintT) true .seqCst) intT)),
+   reject "atomic pointer addition on an int"
+     (withA aInt (e (.atomicRMW (.ptrAdd 1 false) (ga) (ic 1 longT) true .seqCst) intT)),
+   pass "compare-exchange"
+     (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
+       (some (.block #["x"] #[.ret (some (e (.conv .assign
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire) (ty (.int .bool))))
+         intT))]))] #[gvar "a" aInt none]),
+   reject "compare-exchange with a failure order stronger than the success order"
+     (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
+       (some (.block #["x"] #[.ret (some (e (.conv .assign
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst) (ty (.int .bool))))
+         intT))]))] #[gvar "a" aInt none]),
+   reject "compare-exchange with an acquire failure order after a consume success order"
+     (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
+       (some (.block #["x"] #[.ret (some (e (.conv .assign
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire) (ty (.int .bool))))
+         intT))]))] #[gvar "a" aInt none]),
+   reject "a pointer to an atomic void"
+     (withGlobals #[gvar "p" (ptr (ty (.atomic .void 4 4))) none]),
+   reject "a pointer to an atomic int with the wrong alignment"
+     (withGlobals #[gvar "p" (ptr (ty (.atomic (.int .int) 4 1))) none]),
+   pass "an atomic right shift in the promoted type of the object"
+     (withA aInt (e (.atomicRMW (.arith .shr (.signed 32) intT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
+   reject "an atomic right shift in another type than the promoted object's"
+     (withA aInt (e (.atomicRMW (.arith .shr (.unsigned 32) uintT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
+   reject "compare-exchange with an rvalue expected value"
+     (withA aInt (e (.conv .assign
+       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst) (ty (.int .bool)))) intT)),
+   pass "fence" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
+     (some (.block #[] #[.expr (e (.atomicFence .seqCst) voidT), .ret none]))]),
+   reject "fence of a non-void type" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
+     (some (.block #[] #[.expr (e (.atomicFence .seqCst) intT), .ret none]))]),
+   reject "address of a thread-local object in a static initialiser"
+     (withGlobals #[{ gvar "t" intT none with threadLocal := true },
+       gvar "p" (ptr intT) (some (gi (.scalar (e (.addrOf (lv (.var (.global "t")) intT)) (ptr intT))) #[.addr "t" 0]))]),
+   pass "thread-local object with a TLS model"
+     (withGlobals #[{ gvar "t" intT none with threadLocal := true, tlsModel := some .localExec }]),
+   reject "TLS model on an object that is not thread-local"
+     (withGlobals #[{ gvar "t" intT none with tlsModel := some .localExec }])]
+
+def suites : List (String × List TestCase) :=
+  [("atomic elaboration", elabTests), ("atomic checker", checkTests)]
+
+end CFrontendTests.AtomicTests

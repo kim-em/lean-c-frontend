@@ -110,6 +110,46 @@
 
 ## Notes for consumers
 
+- Milestone 9 (threads and atomics): a new type
+  constructor `CType.atomic base size align` (the `_Atomic` qualifier is not
+  in `Quals`), new expression nodes `atomicLoad`, `atomicStore`,
+  `atomicExchange`, `atomicRMW`, `atomicCompareExchange`, `atomicFence` and
+  `atomicSignalFence` with `MemOrder`s, and `GlobalVar.threadLocal` now set
+  (with `tlsModel` only on thread-local objects). Every read or write of an
+  atomic object is one of these nodes, never a `conv lvalue` or `assign`;
+  objects that are not lock-free are accessed through calls of the generic
+  `libatomic` functions, which appear in `functions`. `__STDC_NO_ATOMICS__`
+  and `__STDC_NO_THREADS__` are no longer defined, and
+  `__has_extension(c_atomic)` is 1. `--emit=summary` lists
+  each function's atomic operations and marks thread-local objects;
+  `--emit=data` gives thread-local objects the kinds `tls-data` and
+  `tls-zero`. See `docs/AST.md` (*Atomic types*, *Atomic operations*).
+  The JSON encoding, the interpreter and `--emit=c` cover them too.
+- Open milestone-9 follow-ups from the Codex review of PR #17. Each is
+  rejected with an `unsupported.*` diagnostic, never miscompiled:
+  - Read-modify-write operations on objects that are not lock-free:
+    `x++` and `x op= v` on an `_Atomic unsigned __int128`
+    (`unsupported.atomic-rmw`), and the `__atomic_fetch_OP`,
+    `__atomic_OP_fetch`, `__sync_*` and `__c11_atomic_fetch_OP` builtins
+    on such objects (`unsupported.atomic-object`). GCC calls the sized
+    `libatomic` entry points (`__atomic_fetch_add_16`) here. The frontend
+    declares only the generic functions, and lowering these operations
+    needs either those sized functions (one per operation and size, and
+    their ABI) or a compare-exchange loop in a statement expression. Both
+    are larger additions than the review fixes. The load, store, exchange
+    and compare-exchange forms already go through the generic functions.
+  - Run-time memory orders and side-effecting order operands of the
+    read-modify-write, flag and fence operations. A side-effect-free
+    run-time order is taken as `seq_cst`, which refines every order (as
+    GCC does). A side-effecting one is `unsupported.atomic-order`. These
+    operations have no generic `libatomic` form that takes the order. The
+    loads, stores, exchanges and compare-exchanges keep the order and pass
+    it to `libatomic`.
+  - `_Atomic` of a type that is still incomplete, as in `struct S;
+    _Atomic struct S *p;` (`unsupported.atomic-incomplete`). `CType.atomic`
+    records the atomic type's size and alignment when it is formed.
+    Deferring them needs atomic types without a recorded layout, or
+    rewriting every such type once the base is completed.
 - The built-in preprocessor is the default (milestone 11). With it,
   `__has_attribute` and `__has_c_attribute` describe this frontend, not the
   host compiler (with `--cpp=external` they describe the host), so code

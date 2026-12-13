@@ -104,6 +104,15 @@ printf '\xff\xfe' > "$WORK/binary.json"; refuse "binary" json.parse "$WORK/binar
 python3 -c "import sys; sys.stdout.write('[' * 1000000)" > "$WORK/deep.json"; refuse "a million brackets" json.parse "$WORK/deep.json"
 grep -qF "too deeply nested" "$WORK/err" || bad "a million brackets: unclear message"
 refuse "a missing file" json.read "$WORK/missing.json"
+# The base of an atomic type is unqualified.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+t = next(t for t in d["types"] if t["kind"] == "atomic")
+d["types"][t["base"]]["quals"]["const"] = True
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-atomics-gnu17.json" "$WORK/atomicq.json" &&
+  refuse "a qualified atomic base" json.decode "$WORK/atomicq.json"
+grep -qF "the base of an atomic type must be an unqualified type" "$WORK/err" || bad "qualified atomic base: unclear message"
 # A file that is not in the canonical form still decodes, with a note.
 python3 -I -c "import json,sys; json.dump(json.load(open(sys.argv[1])), open(sys.argv[2],'w'), indent=1)" \
   "$WORK/sample.json" "$WORK/pretty.json"

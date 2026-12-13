@@ -99,6 +99,7 @@ partial def ty (q : QualType) (extra : Quals := {}) : N String := do
   | .float .longDouble => return qualStr qs ++ "long double"
   | .composite id => return qualStr qs ++ (← compRef id)
   | .nullptr => return qualStr qs ++ "nullptr_t"
+  | .atomic b _ _ => return qualStr qs ++ "_Atomic(" ++ (← ty (.ofType b)) ++ ")"
 
 partial def funTy (f : FunType) : N String := do
   let ps ← f.params.mapM (ty ·)

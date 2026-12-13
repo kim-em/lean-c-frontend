@@ -240,6 +240,9 @@ structure State where
   alignments, designators, static assertions), with their values. -/
   folds : Array (Ast.Expr × Int) := #[]
   definingEnums : Std.HashSet EnumId := {}
+  /-- The composites with an atomic part (`containsAtomic`), recorded when
+  each is completed (`noteAtomicContaining`). -/
+  atomicContaining : Std.HashSet CompositeId := {}
   /-- The completed structures with a flexible array member, and the
   completed unions that contain one (through unions), computed once when
   each is completed (`containsFlexibleArray`). -/
@@ -505,6 +508,12 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
     match s.composites[id]? with
     | some c => if c.complete then some ⟨c.size, c.align⟩ else none
     | none => none
+  | .atomic _ size align => some ⟨size, align⟩
+
+/-- The atomic version of a type (C11 6.2.5p27): its size, and the
+alignment the target gives it. `none` for an incomplete base. -/
+def atomicOf? (s : State) (base : CType) : Option CType :=
+  (typeLayout s base).map fun l => .atomic base l.size (s.target.atomicAlign l.size l.align)
 
 def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
 
@@ -529,6 +538,24 @@ def noteFlexContaining (id : CompositeId) : ElabM Unit := do
     for m in c.members do
       if ← containsFlexibleArray m.type.ty then yes := true; break
   if yes then modify fun s => { s with flexContaining := s.flexContaining.insert id }
+
+/-- Whether an object of this type has an atomic part. Each composite's
+answer is recorded once, when it is completed (`noteAtomicContaining`), so
+this takes time linear in the type's own description, whatever its
+composites share. -/
+partial def containsAtomic (s : State) : CType → Bool
+  | .atomic .. => true
+  | .array e _ => containsAtomic s e.ty
+  | .composite c => s.atomicContaining.contains c
+  | _ => false
+
+/-- Record whether a composite just completed has an atomic part: a member
+has one (whose composites are complete, so already recorded). -/
+def noteAtomicContaining (id : CompositeId) : ElabM Unit := do
+  let c ← getComposite id
+  let s ← get
+  if c.members.any fun m => containsAtomic s m.type.ty then
+    modify fun s => { s with atomicContaining := s.atomicContaining.insert id }
 
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind
@@ -636,6 +663,7 @@ partial def compatibleType (s : State) (a b : CType) : Bool :=
   | .function f, .function g => compatibleFun s f g
   | .composite x, .composite y => x == y
   | .nullptr, .nullptr => true
+  | .atomic x xs xa, .atomic y ys ya => xs == ys && xa == ya && compatibleType s x y
   | _, _ => false
 
 partial def compatibleQual (s : State) (a b : QualType) : Bool :=
@@ -668,6 +696,7 @@ partial def compositeType (s : State) (a b : CType) : CType :=
   | .array e n, .array f m =>
     .array (compositeQual s e f) (match n with | .incomplete => m | _ => n)
   | .function f, .function g => .function (compositeFun s f g)
+  | .atomic x sz al, .atomic y _ _ => .atomic (compositeType s x y) sz al
   | _, _ => a
 
 partial def compositeQual (s : State) (a b : QualType) : QualType :=
@@ -747,6 +776,9 @@ where
           if f.params.isEmpty && !f.variadic then "void" else
           ", ".intercalate (f.params.map (go · "" false) ++ (if f.variadic then ["..."] else []))
         go f.ret (i ++ "(" ++ ps ++ ")") false
+      | .atomic b _ _ =>
+        let base := "_Atomic(" ++ go (.ofType b) "" false ++ ")"
+        withInner (if qs.isEmpty then base else qs ++ " " ++ base) inner
       | t => withInner (if qs.isEmpty then baseName t else qs ++ " " ++ baseName t) inner
 
 def showType (q : QualType) : ElabM String := return showQualType (← get) q

@@ -90,6 +90,7 @@ def eqEraseC : CType → CType → Bool
   | .pointer a, .pointer b => eqEraseQ a b
   | .array a n, .array b m => eqEraseQ a b && decide (n = m)
   | .function f, .function g => eqEraseF f g
+  | .atomic a s x, .atomic b s' y => eqEraseC a b && decide (s = s') && decide (x = y)
   | a, b => CType.beqS a b
 def eqEraseQ : QualType → QualType → Bool
   | .mk t q _, .mk t' q' _ => eqEraseC t t' && decide (q = q')
@@ -110,6 +111,8 @@ theorem eqEraseC_iff : (a b : CType) → (eqEraseC a b = true ↔ a.erase = b.er
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseQ_iff x]
   | .function f, b => by
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseF_iff f]
+  | .atomic x s a, b => by
+    cases b <;> simp [eqEraseC, CType.erase, CType.beqS, eqEraseC_iff x, and_assoc]
   | .void, b | .int _, b | .enum _, b | .float _, b | .composite _, b | .nullptr, b => by
     cases b <;> simp [eqEraseC, CType.erase, CType.beqS]
 theorem eqEraseQ_iff : (a b : QualType) → (eqEraseQ a b = true ↔ a.erase = b.erase)
@@ -151,6 +154,7 @@ def isCompleteObjC (t : Target) (p : Program) : CType → Bool
     match p.composites[id]? with
     | some c => c.complete
     | none => false
+  | ty@(.atomic ..) => (sizeOfTy t p ty).isSome
 
 theorem isCompleteObj_eq_C (t : Target) (p : Program) :
     ∀ ty, isCompleteObj t p ty = isCompleteObjC t p ty
@@ -166,6 +170,7 @@ theorem isCompleteObj_eq_C (t : Target) (p : Program) :
     cases p.composites[id]? <;> simp; split <;> simp_all
   | .void | .function _ | .int _ | .float _ | .pointer _ | .nullptr => by
     simp [isCompleteObj, sizeOfTy, isCompleteObjC]
+  | .atomic .. => by simp [isCompleteObj, isCompleteObjC]
 
 @[csimp] theorem isCompleteObj_eq_isCompleteObjC : @isCompleteObj = @isCompleteObjC := by
   funext t p ty; exact isCompleteObj_eq_C t p ty
@@ -197,7 +202,7 @@ def bitFieldWFB (t : Target) (C : Composite) (m : Member) (bf : BitFieldLayout)
 
 /-- Decide `MemberWF` without allocating for the common member types. -/
 def memberWFB (t : Target) (p : Program) (C : Composite) (m : Member) : Bool :=
-  tyOK p m.type.ty && (!C.isUnion || m.offset == 0) &&
+  tyOK t p m.type.ty && (!C.isUnion || m.offset == 0) &&
   match m.bitField with
   | none =>
     match m.type.ty with
@@ -274,6 +279,16 @@ instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_ins
 instance : Decidable (BuiltinOK Γ b args T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
 instance : Decidable (VaArgOK Γ ap T cat) := by unfold VaArgOK; infer_instance
+instance : Decidable (AtomicObjOK Γ x) := by
+  unfold AtomicObjOK; repeat' (first | infer_instance | split)
+instance : Decidable (AtomicLoadOK Γ x o T cat) := by unfold AtomicLoadOK; infer_instance
+instance : Decidable (AtomicStoreOK Γ x v o T cat) := by unfold AtomicStoreOK; infer_instance
+instance : Decidable (AtomicExchangeOK Γ x v T cat) := by unfold AtomicExchangeOK; infer_instance
+instance : Decidable (RMWOpOK Γ op A v) := by
+  unfold RMWOpOK; repeat' (first | infer_instance | split)
+instance : Decidable (AtomicRMWOK Γ op x v T cat) := by unfold AtomicRMWOK; infer_instance
+instance : Decidable (AtomicCmpxchgOK Γ x e d s f T cat) := by unfold AtomicCmpxchgOK; infer_instance
+instance : Decidable (FenceOK T cat) := by unfold FenceOK; infer_instance
 instance : Decidable (StmtExprValueOK v T cat) := by
   unfold StmtExprValueOK; repeat' (first | infer_instance | split)
 instance : Decidable (StoreOK Γ O path v) := by
@@ -337,16 +352,19 @@ def forAllL (f : α → Check) : List α → Check
   | [] => .ok ()
   | x :: xs => do f x; forAllL f xs
 
+mutual
 /-- Whether some part of a type is `const` (`ConstWithin`), given for each
 composite whether some part of one of its members is (`T`; `true` for a
 composite out of its range). -/
 def constTyB (T : Array Bool) : QualType → Bool
-  | .mk ty q _ =>
-    q.const ||
-    match ty with
-    | .array e _ => constTyB T e
-    | .composite c => T[c]?.getD true
-    | _ => false
+  | .mk ty q _ => q.const || constCTyB T ty
+/-- `constTyB` of an unqualified type. -/
+def constCTyB (T : Array Bool) : CType → Bool
+  | .array e _ => constTyB T e
+  | .composite c => T[c]?.getD true
+  | .atomic b _ _ => constCTyB T b
+  | _ => false
+end
 
 /-- The state of the depth-first walk of the composites by by-value
 containment (`rankVisit`): for each composite, 0 if unvisited, 1 while on
@@ -423,6 +441,7 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
     | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq = yq) && compatB t p x y
     | .array (.mk x xq _) n, .array (.mk y yq _) m =>
       decide (xq = yq) && compatB t p x y && decide (n = m ∨ n = .incomplete ∨ m = .incomplete)
+    | .atomic x xs xa, .atomic y ys ya => decide (xs = ys ∧ xa = ya) && compatB t p x y
     | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
       decide (rq = rq') && compatB t p r r' &&
       match pr, pr' with
@@ -444,7 +463,7 @@ def paramsOKB (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) :
   (!f.type.prototyped || (b.params.size == f.type.params.length &&
     (b.params.toList.zip f.type.params).all fun pq => compatB t p pq.1.incoming.ty pq.2.ty)) &&
   decide (∀ pa ∈ b.params.toList,
-    tyOK p pa.incoming.ty = true ∧
+    tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
       (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase)
 
@@ -516,7 +535,7 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
   | _, _, .zero => some []
   | T, pos, .scalar e => scalarWrites t p T pos e
   | T, pos, .string units =>
-    match T with
+    match T.nonAtomic with
     | .array el (.fixed n) =>
       match intKindOf p el.ty with
       | some k =>
@@ -526,7 +545,7 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
       | none => none
     | _ => none
   | T, pos, .array elems =>
-    match T with
+    match T.nonAtomic with
     | .array el (.fixed n) =>
       if elems.size = n then
         match sizeOfTy t p el.ty with
@@ -535,7 +554,7 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
       else none
     | _ => none
   | T, pos, .struct inits =>
-    match T with
+    match T.nonAtomic with
     | .composite c =>
       match p.composites[c]? with
       | some C =>
@@ -545,7 +564,7 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
       | none => none
     | _ => none
   | T, pos, .union i init =>
-    match T with
+    match T.nonAtomic with
     | .composite c =>
       match p.composites[c]? with
       | some C =>
@@ -907,6 +926,43 @@ def checkExpr (C : Ctx) : Expr → Check
         (C.fnMsg s!"compound literal '{n}': not in scope or wrong type (6.5.2.5)")
       checkSteps C v.type.ty loc init
     | none => failAt loc (C.fnMsg s!"compound literal '{n}' is not an object of the function")
+  | .mk (.atomicLoad x o) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicLoadOK C.env x o T cat)) loc
+      (C.fnMsg s!"atomic load ({o.name}): not a lock-free object, a load order, or its value type (7.17.7.2)")
+    checkExpr C x
+  | .mk (.atomicStore x v o) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicStoreOK C.env x v o T cat) && !constTyB C.consts x.ty) loc
+      (C.fnMsg s!"atomic store ({o.name}): not a modifiable lock-free object, a store order, or the value type (7.17.7.1)")
+    checkExpr C x
+    checkExpr C v
+  | .mk (.atomicExchange x v _) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicExchangeOK C.env x v T cat) && !constTyB C.consts x.ty) loc
+      (C.fnMsg "atomic exchange: not a modifiable lock-free object, or the value type (7.17.7.3)")
+    checkExpr C x
+    checkExpr C v
+  | .mk (.atomicRMW op x v _ _) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicRMWOK C.env op x v T cat) && !constTyB C.consts x.ty) loc
+      (C.fnMsg "atomic read-modify-write: not a modifiable lock-free object, or the operation, operand or computation type is wrong (7.17.7.5)")
+    checkExpr C x
+    checkExpr C v
+  | .mk (.atomicCompareExchange x e d _ s f) T cat loc => do
+    common C T cat loc
+    req (decide (AtomicCmpxchgOK C.env x e d s f T cat) && !constTyB C.consts x.ty &&
+        !constTyB C.consts e.ty) loc
+      (C.fnMsg s!"atomic compare-exchange ({s.name}, {f.name}): the objects, value types or orders are wrong (7.17.7.4)")
+    checkExpr C x
+    checkExpr C e
+    checkExpr C d
+  | .mk (.atomicFence _) T cat loc => do
+    common C T cat loc
+    req (decide (FenceOK T cat)) loc (C.fnMsg "atomic_thread_fence is a void rvalue (7.17.4)")
+  | .mk (.atomicSignalFence _) T cat loc => do
+    common C T cat loc
+    req (decide (FenceOK T cat)) loc (C.fnMsg "atomic_signal_fence is a void rvalue (7.17.4)")
   | .mk (.stmtExpr locals ⟨body⟩ value) T cat loc => do
     common C T cat loc
     req (decide (StmtExprValueOK value T cat)) loc
@@ -1013,7 +1069,7 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
   | .ret none => req (decide (C.env.ret.ty = .void)) loc
       (C.fnMsg "return without a value in a function not returning void (6.8.6.4)")
   | .ret (some e) => do
-    req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.erase)) e.loc
+    req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.nonAtomic.erase)) e.loc
       (C.fnMsg "return: the value does not have the return type (6.8.6.4)")
     checkExpr C e
   | .null => .ok ()
@@ -1042,26 +1098,36 @@ termination_by (sizeOf xs, xs.size - i)
 end
 
 
-def checkGlobal (C : Ctx) (g : GlobalVar) : Check := do
+/-- `addrNotThreadLocal`, given the thread-local symbols (computed once per
+program). -/
+def addrOK (tls : List String) : DataItem → Bool
+  | .addr s _ => !(tls.contains s)
+  | _ => true
+
+def checkGlobal (C : Ctx) (tls : List String) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
-  req (tyOK p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum"
+  req (tyOK t p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!g.init.isSome || decide (g.status = .definition)) g.loc
     s!"object '{g.name}': an initialiser on a non-definition"
   req (decide (g.status = .declaration) || isCompleteObj t p g.type.ty) g.loc
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
+  req (!g.tlsModel.isSome || g.threadLocal) g.loc
+    s!"object '{g.name}': a TLS model on an object that is not thread-local"
   match g.init with
   | some gi => do
     req (initAgreesB t p g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
     checkInit C gi.typed
+    req (gi.flat.toList.all (addrOK tls)) g.loc
+      s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"
   | none => .ok ()
 
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
   let t := C0.env.target
   let p := C0.env.prog
-  req (tyOK p (.function f.type)) f.loc
-    s!"function '{f.name}': its type refers to a missing composite or enum"
+  req (tyOK t p (.function f.type)) f.loc
+    s!"function '{f.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!f.body.isSome || decide (f.definition ≠ .none)) f.loc
     s!"function '{f.name}': a body without a definition"
   match f.body with
@@ -1070,7 +1136,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     let Γ := Env.ofFunction t p f b
     req ((insertFresh {} (Γ.vars.map (·.name))).isSome) f.loc
       s!"function '{f.name}': two automatic objects with the same name"
-    req (Γ.vars.all fun v => tyOK p v.type.ty && isCompleteObj t p v.type.ty) f.loc
+    req (Γ.vars.all fun v => tyOK t p v.type.ty && isCompleteObj t p v.type.ty) f.loc
       s!"function '{f.name}': an automatic object of incomplete type or with a dangling type reference"
     req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
@@ -1093,7 +1159,7 @@ termination_by xs.size - i
 
 /-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
 def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
-  C.members.all fun m => decide (tyOK p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
+  C.members.all fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
 
 /-- Decide `EnumWF` over the enumerators in place. -/
 def enumWFB (t : Target) (e : EnumInfo) : Bool :=
@@ -1119,9 +1185,10 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   forAllA (fun s => req (stringWFB t s) none
     s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
   let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
-  forAllA (checkGlobal C0) p.globals 0
+  let tls := threadLocalSymbols p
+  forAllA (checkGlobal C0 tls) p.globals 0
   forAllA (checkFunction C0) p.functions 0
-  forAllA (fun td => req (tyOK p td.2.ty) none
+  forAllA (fun td => req (tyOK t p td.2.ty) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
 
 end CFrontend.Check

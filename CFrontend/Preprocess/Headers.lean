@@ -443,8 +443,9 @@ def features : String :=
 
    - __has_builtin(B) is 1 exactly for the builtins that the frontend
      accepts (Builtins in header macros), and 0 for any other name;
-   - __has_extension(X) and __has_feature(X) are 0: the frontend claims no
-     extension or feature through them.
+   - __has_extension(X) is 1 for c_atomic (_Atomic and the __c11_atomic
+     builtins, milestone 9) and 0 for any other name;
+   - __has_feature(X) is 0: the frontend claims no feature through it.
 
    It is a system header, so that the host does not warn about the
    redefinitions. */
@@ -453,7 +454,8 @@ def features : String :=
 #undef __has_builtin
 #define __has_builtin(B) __lean_cfront_has_builtin_##B
 #undef __has_extension
-#define __has_extension(X) 0
+#define __has_extension(X) __lean_cfront_has_extension_##X
+#define __lean_cfront_has_extension_c_atomic 1
 #undef __has_feature
 #define __has_feature(X) 0
 " ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n")

@@ -19,6 +19,8 @@
 #  tests/emitc/progs/*.c, when that directory exists, are run like progs.
 # Programs of the emit-c corpus that have undefined behaviour are listed in
 # KNOWN_UB below with the reason; for them every observation must be that ub.
+# Programs are linked with libatomic, for atomic objects that are not
+# lock-free.
 # The dialect of a program is given on its first line: `lean-cfront: -std=STD`
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
@@ -56,7 +58,7 @@ for f in "${progs[@]}"; do
   std=$(dialect "$f"); gstd=$(gccstd "$std")
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then c23skipped=$((c23skipped+1)); continue; fi
   ptotal=$((ptotal+1))
-  if ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/prog" "$f" 2> "$TMP/gccerr"; then
+  if ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/prog" "$f" -latomic 2> "$TMP/gccerr"; then
     echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
   fi
   status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")
@@ -83,7 +85,7 @@ for f in "${progs[@]}"; do
     etotal=$((etotal+1))
     if ! "$BIN" -std="$std" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
       echo "FAIL $name: --emit=c failed:"; head -5 "$TMP/e.err"; fail=1
-    elif ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/eprog" "$TMP/e.c" 2> "$TMP/gccerr"; then
+    elif ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/eprog" "$TMP/e.c" -latomic 2> "$TMP/gccerr"; then
       echo "FAIL $name: gcc rejects the --emit=c output:"; head -5 "$TMP/gccerr"; fail=1
     else
       estatus=$("${RUNPROG[@]}" "$TMP/eprog" "$TMP/e.out")

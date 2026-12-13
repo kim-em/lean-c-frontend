@@ -204,6 +204,10 @@ where
         else if f.params.isEmpty && !f.variadic then "void"
         else ", ".intercalate (f.params.map (go · "" false) ++ (if f.variadic then ["..."] else []))
       go f.ret (i ++ "(" ++ ps ++ ")") false
+    -- `_Atomic(T)`: the specifier form, which also covers atomic pointers.
+    | .atomic b _ _ =>
+      let b := (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ go (.ofType b) "" false ++ ")"
+      if inner.isEmpty then b else b ++ " " ++ inner
     | t =>
       let b := (if qs.isEmpty then "" else qs ++ " ") ++ baseName c t
       if inner.isEmpty then b else b ++ " " ++ inner
@@ -545,6 +549,10 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
     match v with
     | some v => r acc v
     | none => acc
+  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .atomicLoad x _ => r acc x
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => r (r acc a) b
+  | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
 
 partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
   | .store _ v => foldE f g acc v
@@ -576,9 +584,13 @@ end
 
 /-! ### Initialisers of objects with `const` subobjects -/
 
-/-- Whether a type is `const` or has a `const` subobject. -/
+/-- Whether a type is `const` or has a `const` subobject, or is atomic or
+has an atomic subobject: an object of such a type is declared with its
+initialiser, because assigning its subobjects would not initialise them
+(an atomic structure's members cannot be accessed, and assigning an atomic
+object is an atomic store). -/
 partial def hasConst (c : Ctx) (t : QualType) : Bool :=
-  t.quals.const ||
+  t.quals.const || t.ty.isAtomic ||
   match t.ty with
   | .array e _ => hasConst c e
   | .composite id =>
@@ -667,6 +679,46 @@ def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
   let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
   extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
 
+/-! ### Atomic operations -/
+
+/-- The predefined macro of a memory order. -/
+def orderMacro : MemOrder → String
+  | .relaxed => "__ATOMIC_RELAXED" | .consume => "__ATOMIC_CONSUME" | .acquire => "__ATOMIC_ACQUIRE"
+  | .release => "__ATOMIC_RELEASE" | .acqRel => "__ATOMIC_ACQ_REL" | .seqCst => "__ATOMIC_SEQ_CST"
+
+/-- Whether the `_n` builtins take an object of this (non-atomic) type: an
+integer or a pointer. The others are printed with the generic builtins,
+through buffers. -/
+def nForm (t : CType) : Bool := t.isInteger || t.isPointer
+
+/-- The value operand of a `_n` builtin as written: without the
+conversion to the object's type `t` that the elaborator adds (as by a
+cast), which elaborating the printed builtin adds again. -/
+def valOperand (v : Expr) (t : CType) : Expr :=
+  match v.node with
+  | .conv _ x => if v.ty.ty.same t then x else v
+  | _ => v
+
+/-- The operand of a read-modify-write builtin on an object of type `t` as
+written: without the conversion to the compute type (the unsigned type of
+the promoted type, or `ptrdiff_t` for a pointer) and the one to `t`, which
+elaborating the printed builtin adds again. -/
+def rmwOperand (v : Expr) (t : CType) : Expr :=
+  let v := match v.node with
+    | .conv _ x => if x.ty.ty.same t && !v.ty.ty.same t then x else v
+    | _ => v
+  valOperand v t
+
+/-- The suffix of the fetch builtin of a read-modify-write, if it has one. -/
+def rmwBuiltinOp : AtomicRMWOp → Option String
+  | .arith .add .. | .ptrAdd 1 false => some "add"
+  | .arith .sub .. | .ptrAdd 1 true => some "sub"
+  | .arith .bitAnd .. => some "and"
+  | .arith .bitOr .. => some "or"
+  | .arith .bitXor .. => some "xor"
+  | .nand .. => some "nand"
+  | _ => none
+
 /-- The precedence class of a binary operator node (left-associative in C):
 a left operand of the same class needs no parentheses, so that a long
 chain such as `a + b + c` is printed flat rather than nested. -/
@@ -711,7 +763,19 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .conv k x =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay => pe x
-    | .toVoid => wrap ("(void)" ++ (← pe x).1)
+    | .toVoid =>
+      -- The generic `__atomic_load` and `__atomic_exchange` into a buffer
+      -- (of a type the `_n` forms do not take).
+      match x.node with
+      | .assign rd (.mk (.atomicLoad obj o) vt _ _) =>
+        if !nForm vt.ty && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
+          return ← atomicCall "__atomic_load" [← addrE obj, ← addrE rd, orderMacro o]
+        wrap ("(void)" ++ (← pe x).1)
+      | .assign rd (.mk (.atomicExchange obj (.mk (.conv .lvalue l) _ _ _) o) vt _ _) =>
+        if !nForm vt.ty && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
+          return ← atomicCall "__atomic_exchange" [← addrE obj, ← addrE l, ← addrE rd, orderMacro o]
+        wrap ("(void)" ++ (← pe x).1)
+      | _ => wrap ("(void)" ++ (← pe x).1)
     | _ => wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
   | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
   | .logNot x => wrap ("!" ++ (← pe x).1)
@@ -761,6 +825,33 @@ partial def pe (e : Expr) : M (String × Bool) := do
       | some a => mkE (.comma a addr) addr.ty
       | none => addr
     pe (mkE (.deref whole) e.ty .lvalue)
+  | .atomicLoad obj o =>
+    -- The lvalue conversion of an `_Atomic` object is a sequentially
+    -- consistent load (C11 6.3.2.1p2).
+    if obj.ty.ty.isAtomic && o == .seqCst then return ← pe obj
+    if nForm e.ty.ty then return ← atomicCall "__atomic_load_n" [← addrE obj, orderMacro o]
+    viaBuffer e.ty fun r => return ["__atomic_load", ← addrE obj, r, orderMacro o]
+  | .atomicStore obj v o =>
+    -- Assignment to an `_Atomic` object (6.5.16.1), whose value is the
+    -- stored value.
+    if !e.ty.ty.isVoid then return ← wrap ((← pe obj).1 ++ " = " ++ (← pe v).1)
+    if nForm v.ty.ty then
+      return ← atomicCall "__atomic_store_n" [← addrE obj, ← top (valOperand v v.ty.ty), orderMacro o]
+    atomicCall "__atomic_store" [← addrE obj, ← bufferOf v, orderMacro o]
+  | .atomicExchange obj v o =>
+    if nForm e.ty.ty then
+      return ← atomicCall "__atomic_exchange_n" [← addrE obj, ← top (valOperand v e.ty.ty), orderMacro o]
+    viaBuffer e.ty fun r => return ["__atomic_exchange", ← addrE obj, ← bufferOf v, r, orderMacro o]
+  | .atomicCompareExchange obj ex d w sOrd fOrd =>
+    let w := if w then "1" else "0"
+    if nForm d.ty.ty then
+      return ← atomicCall "__atomic_compare_exchange_n"
+        [← addrE obj, ← addrE ex, ← top (valOperand d d.ty.ty), w, orderMacro sOrd, orderMacro fOrd]
+    atomicCall "__atomic_compare_exchange"
+      [← addrE obj, ← addrE ex, ← bufferOf d, w, orderMacro sOrd, orderMacro fOrd]
+  | .atomicFence o => atomicCall "__atomic_thread_fence" [orderMacro o]
+  | .atomicSignalFence o => atomicCall "__atomic_signal_fence" [orderMacro o]
+  | .atomicRMW op obj v fetchOld o => atomicRMW e op obj v fetchOld o
   | .stmtExpr locals body value =>
     let mut lines : Array String := #[]
     for n in locals do
@@ -776,6 +867,85 @@ partial def pe (e : Expr) : M (String × Bool) := do
     -- Outside the GNU dialects, a statement expression (and the GNU
     -- extensions inside it, such as case ranges) needs `__extension__`.
     if c.dialect.gnu then return (se, false) else wrap ("__extension__ " ++ se)
+
+/-- `name(args)`. -/
+partial def atomicCall (name : String) (args : List String) : M (String × Bool) :=
+  wrap (name ++ "(" ++ ", ".intercalate args ++ ")")
+
+/-- The address of an object: `p` for `*p`, else `&x`. -/
+partial def addrE (x : Expr) : M String := do
+  match x.node with
+  | .deref p => top p
+  | _ => return "&" ++ (← pe x).1
+
+/-- A buffer holding the value `v` for a generic builtin: the address of
+the object it reads, or of a compound literal holding it. -/
+partial def bufferOf (v : Expr) : M String := do
+  match v.node with
+  | .conv .lvalue l => if !l.ty.quals.volatile then addrE l else literal
+  | _ => literal
+where
+  literal : M String := do
+    let c ← read
+    return "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← top v) ++ "}"
+
+/-- A generic builtin whose result is written to a buffer, as a statement
+expression yielding the buffer's value: `call` gives the builtin's name and
+arguments for the buffer's address. -/
+partial def viaBuffer (t : QualType) (call : String → M (List String)) : M (String × Bool) := do
+  let c ← read
+  let r := "__lcf_atomic_value"
+  let args ← call ("&" ++ r)
+  match args with
+  | n :: as =>
+    let se := "({ " ++ tyDecl c (.ofType t.ty) r ++ "; " ++ n ++ "(" ++ ", ".intercalate as ++ "); " ++ r ++ "; })"
+    if c.dialect.gnu then return (se, false) else wrap ("__extension__ " ++ se)
+  | [] => return ("", false)
+
+/-- An atomic read-modify-write: the operator on an `_Atomic` object
+(compound assignment, `++` and `--`), which is sequentially consistent, or
+the fetch builtin. -/
+partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : Bool) (o : MemOrder) :
+    M (String × Bool) := do
+  let c ← read
+  let vt := e.ty.ty
+  let isOne := match v.node with
+    | .intConst 1 => true
+    | .conv _ (.mk (.intConst 1) ..) => true
+    | _ => false
+  let elemSize : Option Nat := match vt with
+    | .pointer q => (layoutOf c q.ty).map (·.size)
+    | _ => none
+  let opForm := obj.ty.ty.isAtomic && o == .seqCst &&
+    match op with
+    | .arith _ _ _ .usualArith _ => !fetchOld || isOne
+    | .ptrAdd sz _ => elemSize == some sz && (!fetchOld || isOne)
+    | _ => false
+  let inc := match op with
+    | .arith .add .. | .ptrAdd _ false => true
+    | _ => false
+  if opForm then
+    let l := (← pe obj).1
+    if fetchOld then return ← wrap (l ++ (if inc then "++" else "--"))
+    let (opStr, ct) := match op with
+      | .arith a _ ct _ _ => (arithOpStr a, ct.ty)
+      | .ptrAdd _ sub => (if sub then "-" else "+", v.ty.ty)
+      | _ => ("+", v.ty.ty)
+    let r := match v.node with
+      | .conv _ x => if v.ty.ty.same ct then x else v
+      | _ => v
+    return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
+  let name (n : String) := if fetchOld then s!"__atomic_fetch_{n}" else s!"__atomic_{n}_fetch"
+  match op, rmwBuiltinOp op with
+  | .ptrAdd sz sub, _ =>
+    -- The builtins add bytes; a scaled operand (Clang's `__c11_atomic`
+    -- forms) is multiplied out.
+    let n := if sub then "sub" else "add"
+    if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
+    atomicCall (name n) [← addrE obj, (← pe v).1 ++ s!" * {sz}", orderMacro o]
+  | _, some n => atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
+  | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
+  | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)
 
 /-- An expression with its outermost parentheses removed. -/
 partial def top (e : Expr) : M String := do
@@ -969,6 +1139,10 @@ partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := 
 
 partial def initStr (t : QualType) (si : StaticInit) : M String := do
   let c ← read
+  -- An atomic object is initialised as an object of its non-atomic type.
+  let t := match t.ty with
+    | .atomic b _ _ => QualType.mk b t.quals none
+    | _ => t
   match si with
   | .zero => return if isAggregate t.ty then emptyInit c else "0"
   | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
@@ -1543,6 +1717,11 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     match v with
     | some v => constStringsE acc v
     | none => acc
+  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .atomicLoad x _ => constStringsE acc x
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+    constStringsE (constStringsE acc a) b
+  | .atomicCompareExchange a b d .. => constStringsE (constStringsE (constStringsE acc a) b) d
 
 partial def constStringsI (acc : Std.HashSet String) : InitStep → Std.HashSet String
   | .store _ v => constStringsE acc v
@@ -1612,9 +1791,23 @@ def stringGlobals (c : Ctx) (moved : Std.HashSet String) : Array GlobalVar :=
       threadLocal := false, align := naturalAlign c ty.ty,
       init := some { typed := .string s.units, flat := #[] }, loc := default }
 
+/-- The generic `libatomic` functions are named like GCC's generic
+builtins, which take other arguments: a declaration of one is printed
+under another name, with an `__asm__` label that keeps its symbol. -/
+def libatomicNames : List String :=
+  ["__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange",
+   "__atomic_is_lock_free"]
+
+def renameLibatomic (p : Program) : Program :=
+  { p with functions := p.functions.map fun f =>
+      if f.name == f.symbol && libatomicNames.contains f.name && f.definition matches .none then
+        { f with name := "__lcf" ++ f.name }
+      else f }
+
 /-- Print an elaborated program as C (see the module documentation and
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
+  let p := renameLibatomic p
   let names := computeNames p
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=

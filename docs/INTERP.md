@@ -434,9 +434,35 @@ documented (or observable) choices where C leaves one:
   same), but the number and order of the calls of the comparison function
   differ from glibc's.
 - `wcslen` (`wchar_t` is a 4-byte `int`).
+- The generic `libatomic` functions the elaborator calls for an atomic
+  object that is not lock-free: `__atomic_load`, `__atomic_store`,
+  `__atomic_exchange`, `__atomic_compare_exchange` (indivisible byte
+  copies; the comparison is of the bytes, as by `memcmp`) and
+  `__atomic_is_lock_free` (true when the target's lock-free sizes include
+  the size and the address is a multiple of it; libatomic may also answer
+  true for an object that fits in an aligned lock-free word).
 - `abort` (outcome `abort`), `exit` (outcome `exit N`).
 - `main` is called with no arguments, or with `argc = 1` and
   `argv = { "a.out", NULL }`.
+
+## Atomics and threads
+
+One thread runs, so an atomic operation (C11 7.17, and the GCC `__atomic`
+and `__sync` builtins the elaborator turns into atomic nodes) is an
+indivisible access of the object, and the memory orders and fences have
+no observable effect. A load reads the object, a store writes it, an
+exchange or read-modify-write reads and then writes it as one access (as
+a compound assignment does, so an unsequenced conflicting access is
+reported), and a compare-exchange compares the representations of the
+object and the expected value. A weak compare-exchange never fails
+spuriously, which is one of the behaviours it allows; the observations
+that a spurious failure would add are not explored. An atomic object
+holds a value of its non-atomic type, with that type's effective-type
+tags; any padding after it (the size of `_Atomic(T)` may exceed `T`'s) is
+untagged. Signed overflow in a compound assignment to an atomic object is
+`ub signed-overflow`, as for a non-atomic one; the fetch builtins compute
+in the unsigned type and wrap. A thread-local object (`_Thread_local`,
+`__thread`) is the one thread's object, with static storage duration.
 
 ## Floating point
 

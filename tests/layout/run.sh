@@ -34,12 +34,10 @@ dialects_of() {
 }
 
 # Excluded, with the reason for each:
-#   tests/parse/ok/gnu.c: uses _Thread_local (elaborated from milestone 9) and
-#     file-scope asm (milestone 13).
-#   tests/parse/ok/declarators.c: uses a variable length array (milestone 10),
-#     _Thread_local and _Atomic (milestone 9).
-#   tests/parse/ok/c23.c: uses thread_local (milestone 9) and constexpr
-#     (milestone 8).
+#   tests/parse/ok/gnu.c: uses file-scope asm (milestone 13).
+#   tests/parse/ok/declarators.c: uses a variable length array (milestone 10).
+#   tests/parse/ok/c23.c: a parser fixture that is not a valid translation
+#     unit (fnd is declared int(void) and defined int(int); GCC rejects it too).
 EXCLUDE="tests/parse/ok/gnu.c tests/parse/ok/declarators.c tests/parse/ok/c23.c"
 
 # Whether the oracle has the C23 enum features: a fixed underlying type, and

@@ -168,13 +168,20 @@ theorem constTyB_of {p : Program} {T : Array Bool} (hT : ConstStable p T) :
   | .mk ty qs w, .elem hty h' => by
     simp only [QualType.ty] at hty
     subst hty
-    unfold constTyB; simp [constTyB_of hT h']
+    unfold constTyB constCTyB; simp [constTyB_of hT h']
   | .mk ty qs w, .member (c := c) (m := m) hty hC hm h' => by
     simp only [QualType.ty] at hty
     subst hty
     have h1 := constTyB_of hT h'
     have h2 := hT c _ hC (List.any_eq_true.2 ⟨m, hm, h1⟩)
-    unfold constTyB; simp [h2]
+    unfold constTyB constCTyB; simp [h2]
+  | .mk ty qs w, .atomic (b := b) hty h' => by
+    simp only [QualType.ty] at hty
+    subst hty
+    have h1 := constTyB_of hT h'
+    unfold constTyB at h1
+    simp only [Bool.false_or] at h1
+    unfold constTyB constCTyB; simp [h1]
 
 theorem not_constWithin {p : Program} {T : Array Bool} (hT : ConstStable p T) {q : QualType}
     (h : constTyB T q = false) : ¬ ConstWithin p q := fun hc => by
@@ -279,6 +286,9 @@ theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
             exact .funProtoOld hq hr h
           · obtain ⟨rfl, h⟩ := h
             exact .funProto hq hr (ih.2 ps qs (by simp at hn; omega) h)
+        · rename_i x xs xa y ys ya
+          obtain ⟨⟨rfl, rfl⟩, h⟩ := h
+          exact .atomic (ih.1 x y (by simp at hn; omega) h)
     · match ps, qs, h with
       | [], [], _ => exact .nil
       | .mk a aq aw :: as, .mk b bq bw :: bs, h =>
@@ -499,6 +509,40 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       exact .compoundLit hc hcat ((hC.scope n).1 hs) (hC.vars n v hv).1 hn hT
         (checkSteps_sound C hC v.type.ty loc init hsteps)
     · simp at h
+  | C, hC, .mk (.atomicLoad x o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .atomicLoad h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
+  | C, hC, .mk (.atomicStore x v o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
+    exact .atomicStore hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
+      (checkExpr_sound C hC v hv)
+  | C, hC, .mk (.atomicExchange x v o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
+    exact .atomicExchange hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
+      (checkExpr_sound C hC v hv)
+  | C, hC, .mk (.atomicRMW op x v old o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨hok, hcw⟩, hx, hv⟩ := h
+    exact .atomicRMW hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC x hx)
+      (checkExpr_sound C hC v hv)
+  | C, hC, .mk (.atomicCompareExchange x e d weak s f) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨⟨hok, hcx⟩, hce⟩, hx, he, hd⟩ := h
+    exact .atomicCompareExchange hc hok (not_constWithin hC.consts hcx)
+      (not_constWithin hC.consts hce) (checkExpr_sound C hC x hx) (checkExpr_sound C hC e he)
+      (checkExpr_sound C hC d hd)
+  | C, hC, .mk (.atomicFence o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .atomicFence h.1 h.2
+  | C, hC, .mk (.atomicSignalFence o) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .atomicSignalFence h.1 h.2
   | C, hC, .mk (.stmtExpr locals ⟨body⟩ value) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     obtain ⟨hc, hv, h⟩ := h
@@ -813,7 +857,7 @@ theorem dite_neg' {α} {c : Prop} [Decidable c] (h : ¬c) {a : c → α} {b : ¬
 
 theorem typedWrites_array (t : Target) (p : Program) (T : CType) (pos : Nat) (xs : Array StaticInit) :
     typedWrites t p T pos (.array xs) =
-      match T with
+      match T.nonAtomic with
       | .array el (.fixed n) =>
         if xs.size = n then
           match sizeOfTy t p el.ty with
@@ -821,11 +865,11 @@ theorem typedWrites_array (t : Target) (p : Program) (T : CType) (pos : Nat) (xs
           | none => none
         else none
       | _ => none := by
-  cases xs; cases T <;> simp only [typedWrites] <;> (repeat' split) <;> simp_all
+  cases xs; simp only [typedWrites] <;> (repeat' split) <;> simp_all
 
 theorem typedWrites_struct (t : Target) (p : Program) (T : CType) (pos : Nat) (xs : Array StaticInit) :
     typedWrites t p T pos (.struct xs) =
-      match T with
+      match T.nonAtomic with
       | .composite c =>
         match p.composites[c]? with
         | some C =>
@@ -834,7 +878,7 @@ theorem typedWrites_struct (t : Target) (p : Program) (T : CType) (pos : Nat) (x
           else none
         | none => none
       | _ => none := by
-  cases xs; cases T <;> simp only [typedWrites] <;> (repeat' split) <;> simp_all
+  cases xs; simp only [typedWrites] <;> (repeat' split) <;> simp_all
 
 theorem drop_toList_lt {α} (xs : Array α) {i : Nat} (h : i < xs.size) :
     xs.toList.drop i = xs[i] :: xs.toList.drop (i + 1) := by
@@ -864,24 +908,10 @@ theorem typedWritesA_eq (t : Target) (p : Program) :
     | (rename_i T _ _ hT; rw [typedWritesA]; cases T <;>
         (try rename_i q l; try cases l) <;> simp_all [typedWrites_array, typedWrites_struct, typedWrites]; done)
     | skip
-  case case12 hC h =>
-    rw [typedWritesA, typedWrites_struct]; simp only [hC]; rw [ite_neg' h, ite_neg' h]
-  case case18 hC h =>
-    rw [typedWritesA, typedWrites]; simp only [hC]; rw [ite_neg' h, ite_neg' h]
-  case case6 T _ _ hT =>
-    rw [typedWritesA, typedWrites] <;> first | rfl | exact hT
-  case case10 T _ xs hT =>
-    rw [typedWritesA, typedWrites_array] <;> first | rfl | exact hT | skip
-    cases T <;> try rfl
-    rename_i q l; cases l
-    · exact absurd rfl (hT _ _)
-    · rfl
-  case case14 T _ _ hT =>
-    rw [typedWritesA, typedWrites_struct] <;> first | rfl | exact hT | skip
-    cases T <;> try rfl
-    exact absurd rfl (hT _)
-  case case20 T _ _ _ hT =>
-    rw [typedWritesA, typedWrites] <;> first | rfl | exact hT
+  case case12 hT _ hC h =>
+    rw [typedWritesA, typedWrites_struct]; simp only [hT, hC]; rw [ite_neg' h, ite_neg' h]
+  case case18 hT _ hC h =>
+    rw [typedWritesA, typedWrites]; simp only [hT, hC]; rw [ite_neg' h, ite_neg' h]
   case case21 base ms xs i acc h m hm w ws hw ih2 ih1 =>
     obtain ⟨hi, hm'⟩ := Array.getElem?_eq_some_iff.1 hm
     rw [structWritesA, dite_pos' h, drop_toList_lt xs h, drop_toList_lt ms hi, hm']
@@ -1156,7 +1186,7 @@ theorem chunkedOK_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalIn
       have hT' : typedContents t p T.ty gi.typed = contents Wr := by
         unfold typedContents
         rw [hs, hT, hx, typedWrites_array]
-        simp only [hn, ↓reduceIte, hsz, hW0]
+        simp only [CType.nonAtomic, hn, ↓reduceIte, hsz, hW0]
         exact ite_pos' hall
       rw [hT', flatContents, hH0, contents_of_perm_sorted G Wr hG hGs,
         contents_of_perm_sorted H Hr hH' hHs, hnz]
@@ -1220,13 +1250,17 @@ theorem checkInit_sound (C : Ctx) :
   · intro xs i hi _ acc e he
     rw [drop_toList_ge xs hi, scalarExprsList] at he
     exact .inl he
+theorem addrOK_sound {p : Program} {it : DataItem} (h : addrOK (threadLocalSymbols p) it = true) :
+    addrNotThreadLocal p it := by
+  cases it <;> simp_all [addrOK, addrNotThreadLocal]
 
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
-    (g : GlobalVar) (h : checkGlobal C g = .ok ()) : GlobalWT C.env.target C.env.prog g := by
+    (g : GlobalVar) (h : checkGlobal C (threadLocalSymbols C.env.prog) g = .ok ()) :
+    GlobalWT C.env.target C.env.prog g := by
   simp only [checkGlobal, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_⟩
+  obtain ⟨h1, h2, h3, h5, h4⟩ := h
+  refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_⟩
   · rcases h2 with h2 | h2
     · simp [h2] at hs
     · exact h2
@@ -1236,9 +1270,15 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
   · rw [hgi] at h4
     simp only [bind_ok, req_ok] at h4
     refine ⟨initAgreesB_sound h4.1, fun e he => hE ▸ ?_⟩
-    rcases (checkInit_sound C).1 _ h4.2 [] e he with he | he
+    rcases (checkInit_sound C).1 _ h4.2.1 [] e he with he | he
     · simp at he
     · exact checkExpr_sound C hC e he
+  · rw [hgi] at h4
+    simp only [bind_ok, req_ok, List.all_eq_true] at h4
+    exact fun it hit => addrOK_sound (h4.2.2 it hit)
+  · rcases h5 with h5 | h5
+    · simp [h5] at hs
+    · exact h5
 
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by

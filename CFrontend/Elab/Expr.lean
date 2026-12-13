@@ -41,13 +41,180 @@ def isBitField (e : AExpr) : Bool :=
   | .bitField .. => true
   | _ => false
 
-/-- Lvalue conversion and decay (C11 6.3.2.1). -/
+def conv (k : ConvKind) (e : AExpr) (t : QualType) : AExpr :=
+  mkE (.conv k e) t .rvalue e.loc
+
+/-! ## Atomic objects -/
+
+/-- Whether an object of type `t` is accessed atomically by instructions
+(`Target.isLockFreeObj`): its size is a lock-free size and the type is
+aligned to it. Other objects go through the generic `libatomic`
+functions. -/
+def lockFreeType (s : State) (t : CType) : Bool :=
+  match typeLayout s t with
+  | some l => s.target.isLockFreeObj l.size l.align
+  | none => false
+
+mutual
+/-- Whether the lvalue `x` may be less aligned than its type, as
+`Check.underAligned` decides it: reached through a member less aligned in
+its composite than its type (a packed member). -/
+partial def underAligned (s : State) : Nat → AExpr → Bool
+  | 0, _ => true
+  | n + 1, .mk (.member x c i) _ _ _ =>
+    (match s.composites[c]?.bind (·.members[i]?) with
+     | some m =>
+       match typeLayout s m.type.ty with
+       | some l => decide (m.align < l.align)
+       | none => true
+     | none => true) || underAligned s n x
+  | n + 1, .mk (.deref q) _ _ _ => ptrUnderAligned s n q
+  | _ + 1, _ => false
+partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
+  | 0, _ => true
+  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x) _ _ _ => underAligned s n x
+  | n + 1, .mk (.conv .pointerToPointer q) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
+    ptrUnderAligned s n q
+  | _ + 1, _ => false
+end
+
+/-- The fuel of `underAligned`, as the checker's. -/
+def underAlignedFuel : Nat := 64
+
+/-- Whether the object `x` designates is accessed atomically by
+instructions: its type is lock-free (`lockFreeType`) and it is not reached
+through an under-aligned member (`underAligned`). -/
+def lockFreeObj (s : State) (x : AExpr) : Bool :=
+  lockFreeType s x.ty.ty && !underAligned s underAlignedFuel x
+
+
+/-- The generic `libatomic` functions (GCC manual, *__atomic Builtins*, and
+the libatomic ABI): every argument after the size is a pointer, the orders
+are `int`s.
+* `void __atomic_load (size_t, void *obj, void *ret, int order)`
+* `void __atomic_store (size_t, void *obj, void *val, int order)`
+* `void __atomic_exchange (size_t, void *obj, void *val, void *ret, int order)`
+* `_Bool __atomic_compare_exchange (size_t, void *obj, void *expected, void *desired, int success, int failure)`
+* `_Bool __atomic_is_lock_free (size_t, void *obj)` -/
+def libatomicType (s : State) (name : String) : Option FunType :=
+  let sz := intType s.target.sizeT
+  let vp : QualType := .ofType (.pointer (.ofType .void))
+  let i := intType .int
+  let v : QualType := .ofType .void
+  let b := intType .bool
+  match name with
+  | "__atomic_load" | "__atomic_store" => some (.mk v [sz, vp, vp, i] false true)
+  | "__atomic_exchange" => some (.mk v [sz, vp, vp, vp, i] false true)
+  | "__atomic_compare_exchange" => some (.mk b [sz, vp, vp, vp, i, i] false true)
+  | "__atomic_is_lock_free" => some (.mk b [sz, vp] false true)
+  | _ => none
+
+/-- A call of a generic `libatomic` function, declared as an external
+function on first use (it is not visible as a name to the program). The
+arguments are already of the parameter types. -/
+def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let st ← get
+  let some ft := libatomicType st name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
+  let idx ← match st.symbols[name]? with
+    | some (.function idx) =>
+      if !compatibleFun st st.functions[idx]!.type ft then
+        fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than libatomic's"
+      pure idx
+    | some _ => fail pos "decl.asm-label" s!"the libatomic name '{name}' is already in use"
+    | none =>
+      let idx := st.functions.size
+      let fd : Ast.FunctionDecl :=
+        { name, symbol := name, type := ft, linkage := .external, definition := .none,
+          isInline := false, noreturn := false, loc := pos }
+      modify fun s => { s with functions := s.functions.push fd }
+      addSymbol name (.function idx)
+      pure idx
+  let f := (← get).functions[idx]!
+  let fty : QualType := .ofType (.function f.type)
+  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos))
+    (.ofType (.pointer fty)) .rvalue pos
+  return mkE (.call fe args f.type) f.type.ret .rvalue pos
+
+/-- A fresh automatic object of type `t`, uninitialised, for the value a
+generic `libatomic` function reads or writes; the current function must
+exist. An lvalue. -/
+def atomicTemp (t : QualType) (pos : SrcPos) : ElabM AExpr := do
+  let some lay ← layoutOf? t.ty | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
+  let name ← freshName "__atomic_tmp"
+  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  addLocal { name, type := t, align := lay.align, loc := pos }
+  return mkE (.var (.local name)) t .lvalue pos
+
+/-- A fresh automatic object initialised with the rvalue `v`, for a value a
+generic `libatomic` function reads: a compound literal, so that `v` is
+evaluated as part of the call argument `&literal`, unsequenced with the
+other arguments, as the operands of the operation are (C11 6.5.2.2p10,
+6.5.16p3). Returns the literal and a later reference to its object. -/
+def valueTemp (v : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr) := do
+  let t := v.ty
+  let some lay ← layoutOf? t.ty | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
+  let name ← freshName "__atomic_val"
+  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  addLocal { name, type := t, align := lay.align, loc := pos }
+  return (mkE (.compoundLit name #[.store #[] v]) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
+
+/-- `(void *)&x`, for an lvalue `x`. -/
+def voidAddr (x : AExpr) : AExpr :=
+  let a := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc
+  conv .pointerToPointer a (.ofType (.pointer (.ofType .void)))
+
+/-- `(void *)p`, for a pointer `p`. -/
+def voidPtr (p : AExpr) : AExpr :=
+  if p.ty.ty.same (.pointer (.ofType .void)) then p
+  else conv .pointerToPointer p (.ofType (.pointer (.ofType .void)))
+
+def sizeArg (n : Nat) (pos : SrcPos) : ElabM AExpr := return intConstE n (← target).sizeT pos
+
+/-- The memory order argument of an atomic operation: a constant, or an
+`int` expression evaluated at run time (which only the generic `libatomic`
+functions take). -/
+inductive OrderArg where
+  | const (o : Ast.MemOrder)
+  | runtime (e : AExpr)
+
+def orderArg (o : Ast.MemOrder) (pos : SrcPos) : AExpr :=
+  intConstE (match o with
+    | .relaxed => 0 | .consume => 1 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5) .int pos
+
+/-- An order argument as a `libatomic` call argument. -/
+def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
+  match o with
+  | .const o => orderArg o pos
+  | .runtime e => e
+
+/-- The plain rvalue read of an lvalue of non-atomic type. -/
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+
+/-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
+an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
+7.17.7.2); of a lock-free one, an `atomicLoad` node, and otherwise a call
+of `__atomic_load` into a temporary, `(__atomic_load (n, &x, &tmp, 5), tmp)`.
+Outside a function (where the value is never evaluated, or the expression
+is not constant) there is no temporary, and the read stays a `conv .lvalue`
+of the value type. -/
 def lvalueConv (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .array elem _ =>
     return mkE (.conv .arrayDecay e) (.ofType (.pointer elem)) .rvalue e.loc
   | .function _ =>
     return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
+  | .atomic base size _ =>
+    if e.cat != .lvalue then return e
+    if base.isLongDouble then
+      fail e.loc "unsupported.long-double" "long double values are not supported"
+    let vt := e.ty.valueType
+    if lockFreeObj (← get) e then
+      return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
+    if (← getFn).isNone then return mkE (.conv .lvalue e) vt .rvalue e.loc
+    let tmp ← atomicTemp vt e.loc
+    let c ← libatomicCall "__atomic_load"
+      #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
+    return mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc
   | ty =>
     if e.cat == .lvalue then
       if ty.isLongDouble then
@@ -69,8 +236,23 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       return mkE (.conv .lvalue e) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
     else return e
 
-def conv (k : ConvKind) (e : AExpr) (t : QualType) : AExpr :=
-  mkE (.conv k e) t .rvalue e.loc
+/-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
+sequentially consistent, as assignment does (6.5.16.1p2): an `atomicStore`
+node whose value is the stored value, or for an object that is not
+lock-free `(__atomic_store (n, &x, &(T){v}, 5), that literal's value)`, in
+which `x` and `v` are evaluated unsequenced, as call arguments
+(`valueTemp`). -/
+def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let vt := x.ty.valueType
+  if lockFreeObj (← get) x then
+    return mkE (.atomicStore x v .seqCst) vt .rvalue pos
+  let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
+  if (← getFn).isNone then fail pos "expr.not-constant" "assignment outside a function"
+  let (lit, tmp) ← valueTemp v pos
+  let c ← libatomicCall "__atomic_store"
+    #[← sizeArg lay.size pos, voidAddr x, voidAddr lit, orderArg .seqCst pos] pos
+  return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
+
 
 /-- The arithmetic of an arithmetic type (after promotion). -/
 def arithKind (t : CType) (pos : SrcPos) : ElabM ArithKind := do
@@ -189,6 +371,8 @@ def isVoidPointer (t : CType) : Bool :=
 reporting constraint violations. `what` names the context. -/
 def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr := do
   let s ← get
+  -- The value stored in an atomic object has its non-atomic type.
+  let target := if target.ty.isAtomic then target.valueType else target
   let tt := target.ty
   let et := e.ty.ty
   let pos := e.loc
@@ -261,7 +445,7 @@ partial def hasConstMember (id : CompositeId) : ElabM Bool := do
   let c ← getComposite id
   for m in c.members do
     if m.type.quals.const then return true
-    if let .composite cid := m.type.ty then
+    if let .composite cid := m.type.ty.nonAtomic then
       if ← hasConstMember cid then return true
     if let .array e _ := m.type.ty then
       if e.quals.const then return true
@@ -274,7 +458,7 @@ def checkModifiable (e : AExpr) (what : String) : ElabM Unit := do
   if e.ty.ty.isArray then fail e.loc "expr.not-modifiable" s!"{what} of an array"
   if e.ty.quals.const then fail e.loc "expr.read-only" s!"{what} of a read-only object"
   if !(← isComplete e.ty.ty) then fail e.loc "expr.incomplete" s!"{what} of an incomplete type"
-  if let .composite id := e.ty.ty then
+  if let .composite id := e.ty.ty.nonAtomic then
     if ← hasConstMember id then fail e.loc "expr.read-only" s!"{what} of an object with a const member"
 
 /-! ## Members -/

@@ -62,8 +62,8 @@ def macroTests : List TestCase :=
    checkEq "linux in gnu11" (find ⟨.c11, true⟩ "linux") (some "1"),
    checkEq "__STDC_NO_COMPLEX__" (find Dialect.default "__STDC_NO_COMPLEX__") (some "1"),
    checkEq "__STDC_NO_VLA__" (find Dialect.default "__STDC_NO_VLA__") (some "1"),
-   checkEq "__STDC_NO_ATOMICS__" (find Dialect.default "__STDC_NO_ATOMICS__") (some "1"),
-   checkEq "__STDC_NO_THREADS__" (find Dialect.default "__STDC_NO_THREADS__") (some "1"),
+   checkEq "__STDC_NO_ATOMICS__" (find Dialect.default "__STDC_NO_ATOMICS__") none,
+   checkEq "__STDC_NO_THREADS__" (find Dialect.default "__STDC_NO_THREADS__") none,
    checkEq "no __STDC_NO_VLA__ with VLAs"
      ((predefinedMacros t Dialect.default { Features.current with vla := true }).find?
        (·.name == "__STDC_NO_VLA__") |>.isSome) false,

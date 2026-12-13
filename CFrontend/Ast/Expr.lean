@@ -170,6 +170,64 @@ inductive Builtin where
   | overflow (op : OverflowOp)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- A memory order (C11 7.17.3), as the `<stdatomic.h>` generic functions
+and the GCC `__atomic_*` builtins name it (`__ATOMIC_RELAXED` = 0 …
+`__ATOMIC_SEQ_CST` = 5). -/
+inductive MemOrder where
+  | relaxed | consume | acquire | release | acqRel | seqCst
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+namespace MemOrder
+/-- The order with GCC's numbering, `__ATOMIC_RELAXED` = 0 to
+`__ATOMIC_SEQ_CST` = 5. -/
+def ofNat? : Nat → Option MemOrder
+  | 0 => some .relaxed | 1 => some .consume | 2 => some .acquire | 3 => some .release
+  | 4 => some .acqRel | 5 => some .seqCst | _ => none
+def name : MemOrder → String
+  | .relaxed => "relaxed" | .consume => "consume" | .acquire => "acquire"
+  | .release => "release" | .acqRel => "acq_rel" | .seqCst => "seq_cst"
+end MemOrder
+
+/-- The orders a load may have (7.17.7.2p2: not `release` or `acq_rel`). -/
+def MemOrder.isLoadOrder : MemOrder → Bool
+  | .release | .acqRel => false
+  | _ => true
+
+/-- The orders a store may have (7.17.7.1p2: not `consume`, `acquire` or
+`acq_rel`). -/
+def MemOrder.isStoreOrder : MemOrder → Bool
+  | .consume | .acquire | .acqRel => false
+  | _ => true
+
+/-- The strength of an order, for "the failure argument shall be no
+stronger than the success argument" (7.17.7.4p2): `consume` is weaker than
+`acquire` (7.17.3p1), so a `consume` success order does not allow an
+`acquire` failure order (GCC also rejects it, with
+`-Werror=invalid-memory-model`). -/
+def MemOrder.rank : MemOrder → Nat
+  | .relaxed => 0 | .consume => 1 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5
+
+/-- The operation of an atomic read-modify-write (`ExprNode.atomicRMW`). The
+old value of the object (of its non-atomic type `A`) is combined with the
+operand into the new value. -/
+inductive AtomicRMWOp where
+  /-- As compound assignment computes (C11 6.5.16.2p3): the old value is
+  converted to `computeType` with `toCompute`, combined with the operand
+  (of `computeType`, or of its own promoted type for shifts) by `op` in
+  `kind`, and the result converted back to `A` with `fromCompute`. The GCC
+  fetch builtins on signed types, which wrap (GCC manual, *__atomic
+  Builtins*), compute in the corresponding unsigned type. -/
+  | arith (op : ArithOp) (kind : ArithKind) (computeType : QualType) (toCompute fromCompute : ConvKind)
+  /-- GCC's nand, `~(old & operand)`: computed as `arith .bitAnd`, then `~`
+  in `kind`, then converted back. -/
+  | nand (kind : ArithKind) (computeType : QualType) (toCompute fromCompute : ConvKind)
+  /-- Pointer arithmetic on a pointer object, `old ± operand * elemSize`.
+  `elemSize` is the pointee's size for `p += n` and `p++` on an atomic
+  pointer (C11 6.5.16.2p3), and 1 for the GCC fetch builtins, which do not
+  scale (GCC manual, *__atomic Builtins*). -/
+  | ptrAdd (elemSize : Nat) (subtract : Bool)
+  deriving Repr, BEq
+
 mutual
 
 inductive Expr where
@@ -249,6 +307,36 @@ inductive ExprNode where
   when the result has type `void`). `locals` are the objects whose
   lifetime the block bounds. -/
   | stmtExpr (locals : Array String) (body : Array Stmt) (value : Option Expr)
+  /-- An atomic load (C11 7.17.7.2) with `order`, of the object `obj`
+  designates: an lvalue of an atomic or non-atomic complete object type that
+  is lock-free on the target. An rvalue of the object's non-atomic,
+  unqualified type. The lvalue conversion of an `_Atomic` object is this node
+  with `seqCst` (6.3.2.1p2). -/
+  | atomicLoad (obj : Expr) (order : MemOrder)
+  /-- An atomic store (7.17.7.1) of `val`, an rvalue of the object's
+  non-atomic type. Of type `void` (`atomic_store`, `__atomic_store_n`), or,
+  for assignment to an `_Atomic` object (`seqCst`, 6.5.16.1), of the
+  object's non-atomic type, with the stored value as its value. -/
+  | atomicStore (obj val : Expr) (order : MemOrder)
+  /-- An atomic exchange (7.17.7.3): stores `val` and yields the old value. -/
+  | atomicExchange (obj val : Expr) (order : MemOrder)
+  /-- An atomic read-modify-write (7.17.7.5, 6.5.16.2p3, 6.5.2.4p2): the
+  new value is `op` applied to the old value and `val`; the result is the
+  old value when `fetchOld` (`atomic_fetch_add`, postfix `++`), else the new
+  value (compound assignment, prefix `++`, `__atomic_add_fetch`). -/
+  | atomicRMW (op : AtomicRMWOp) (obj val : Expr) (fetchOld : Bool) (order : MemOrder)
+  /-- An atomic compare-exchange (7.17.7.4): compares the object with the
+  value of `expected`, an lvalue of the object's non-atomic type; if equal,
+  stores `desired` (an rvalue of that type) with order `success`; if not,
+  the observed value is written back to `expected`, and the object is
+  accessed with order `failure`. `weak` may fail spuriously. The result
+  (`_Bool`) says whether the exchange happened. -/
+  | atomicCompareExchange (obj expected desired : Expr) (weak : Bool) (success failure : MemOrder)
+  /-- `atomic_thread_fence` (7.17.4.1); of type `void`. -/
+  | atomicFence (order : MemOrder)
+  /-- `atomic_signal_fence` (7.17.4.2): a fence between a thread and a
+  signal handler in it; of type `void`. -/
+  | atomicSignalFence (order : MemOrder)
   deriving Repr, BEq
 
 /-- One initialisation of an automatic object, in layout order. -/

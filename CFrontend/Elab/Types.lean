@@ -291,15 +291,17 @@ def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
 
 /-! ## Qualifiers -/
 
-def quals (qs : Array TypeQual) (pos : SrcPos) : ElabM Quals := do
+/-- Qualifiers, and whether `_Atomic` is among them. -/
+def quals (qs : Array TypeQual) : Quals × Bool := Id.run do
   let mut q : Quals := {}
+  let mut atomic := false
   for x in qs do
     match x with
     | .const => q := { q with const := true }
     | .volatile => q := { q with volatile := true }
     | .restrict => q := { q with restrict := true }
-    | .atomic => fail pos "unsupported.atomic" "_Atomic is not supported yet (milestone 9)"
-  return q
+    | .atomic => atomic := true
+  return (q, atomic)
 
 /-- Qualify a type. Qualifiers on an array type apply to its elements
 (C11 6.7.3p9); the typedef name the array type was written with is kept. -/
@@ -309,23 +311,38 @@ partial def qualify (t : QualType) (q : Quals) : QualType :=
     | .array e n => .mk (.array (qualify e q) n) {} t.written
     | _ => t.addQuals q
 
+/-- The atomic version of a type (C11 6.7.2.4, 6.7.3p3): not of an array or
+function type, and, on this target, only of a complete type, whose size
+and alignment the atomic type records. The qualifiers of `t` stay outside.
+An atomic type stays as it is (the `_Atomic` qualifier may be repeated). -/
+def makeAtomic (t : QualType) (pos : SrcPos) : ElabM QualType := do
+  match t.ty with
+  | .atomic .. => return t
+  | .array .. => fail pos "decl.atomic-array" "'_Atomic' applied to an array type"
+  | .function _ => fail pos "decl.atomic-function" "'_Atomic' applied to a function type"
+  | ty =>
+    match atomicOf? (← get) ty with
+    | some a => return .mk a t.quals none
+    | none => fail pos "unsupported.atomic-incomplete" "'_Atomic' of an incomplete type is not supported"
+
 /-- `restrict` only on pointers to object types (C11 6.7.3p2), checked where
 the qualifier ends up: on the elements of an array type (`restrict A`, with
 `A` a typedef of an array, qualifies the elements, C11 6.7.3p9). -/
 partial def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
   if t.quals.restrict then
-    match t.ty with
+    match t.ty.nonAtomic with
     | .pointer p => if p.ty.isFunction then
         error pos "decl.restrict" "restrict requires a pointer to an object type"
     | _ => error pos "decl.restrict" "restrict requires a pointer type"
   else if let .array e _ := t.ty then checkRestrict e pos
 
 /-- A type without its qualifiers, also those of array elements, which are
-the array type's own (C11 6.7.3p9): what C23 `typeof_unqual` gives. -/
+the array type's own (C11 6.7.3p9), and `_Atomic`: what C23 `typeof_unqual`
+gives. -/
 partial def unqualDeep (t : QualType) : QualType :=
   match t.ty with
   | .array e n => .ofType (.array (unqualDeep e) n)
-  | _ => t.unqual
+  | _ => t.unqualNonAtomic
 
 /-! ## Declaration specifiers -/
 
@@ -338,6 +355,12 @@ structure Specs where
   isInline : Bool := false
   noreturn : Bool := false
   type : QualType
+  /-- GCC's `__auto_type`: `type` is a placeholder (an unqualified `int`);
+  the declarator's initialiser gives the type, to which `autoQuals` and
+  (if `autoAtomic` gives its position) `_Atomic` are applied. -/
+  autoType : Bool := false
+  autoQuals : Quals := {}
+  autoAtomic : Option SrcPos := none
   /-- The largest `_Alignas` alignment, if any (0 means none was given). -/
   alignas : Option Nat := none
   attrs : AttrInfo := {}
@@ -368,6 +391,9 @@ structure Declared where
   /-- Qualifiers inside the brackets of an outermost array derivation,
   which apply to the pointer a parameter is adjusted to. -/
   arrayQuals : Quals := {}
+  /-- Whether `_Atomic` is among those qualifiers (the adjusted pointer is
+  then atomic, C11 6.7.6.3p7), at this position. -/
+  arrayAtomic : Option SrcPos := none
   attrs : AttrInfo := {}
   /-- For the same case, the enumeration constants and tags declared in the
   parameter list, which a function definition's body also sees (C11
@@ -412,6 +438,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut isInline := false
   let mut noreturn := false
   let mut q : Quals := {}
+  let mut atomicQual : Option SrcPos := none
   let mut bases : Array (BaseTypeSpec × SrcPos) := #[]
   -- Type specifiers other than the keywords, elaborated in source order, so
   -- that a later specifier (`_Alignas(struct S)`) sees the tags and
@@ -437,7 +464,10 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       match ts with
       | .base l b => bases := bases.push (b, l.pos)
       | _ => other := other.push (← typeSpec H ts declOnly)
-    | .qual l tq => q := q.union (← quals #[tq] l.pos)
+    | .qual l tq =>
+      let (q', a) := quals #[tq]
+      q := q.union q'
+      if a then atomicQual := some l.pos
     | .func _ .inline => isInline := true
     | .func _ .noreturn => noreturn := true
     | .alignasType l tn =>
@@ -470,14 +500,25 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       | _ => pure ()
   if threadLocal then
     match storage with
-    | none | some .static | some .extern =>
-      fail pos "unsupported.thread-local" "_Thread_local is not supported yet (milestone 9)"
+    | none | some .static | some .extern => pure ()
     | _ => error pos "decl.thread-local-storage" "_Thread_local can only be combined with static or extern"
+  let autoType := bases.any (·.1 == .autoType)
+  if autoType && (bases.size != 1 || !other.isEmpty) then
+    fail pos "decl.invalid-type-spec" "'__auto_type' with another type specifier"
+  if autoType && !(site matches .decl) then
+    fail pos "decl.auto-type" "'__auto_type' outside a data declaration"
+  let attrs ← processAttrs H site attrList
+  if autoType then
+    -- The qualifiers apply to the inferred type (`autoTypeOf`).
+    return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
+             autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
   let base ← baseType bases other pos
+  let base ← match atomicQual with
+    | some p => makeAtomic base p
+    | none => pure base
   let ty := qualify base q
   checkRestrict ty pos
-  let attrs ← processAttrs H site attrList
-  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, alignas, attrs, pos }
+  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
 partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array QualType)
@@ -553,7 +594,11 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
   | .typeofType _ unqual tn =>
     let t ← elabTypeName H tn
     return if unqual then unqualDeep t else t
-  | .atomic l _ => fail l.pos "unsupported.atomic" "_Atomic is not supported yet (milestone 9)"
+  | .atomic l tn =>
+    let t ← elabTypeName H tn
+    if !t.quals.isNone || t.ty.isAtomic then
+      fail l.pos "decl.atomic-qualified" "'_Atomic(T)' applied to a qualified type"
+    makeAtomic t.unqual l.pos
 
 -- ### Structures and unions
 
@@ -627,6 +672,12 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     for h : i in [0:mems.size] do
       let (name, ty, isBit, signed) := mems[i]
       let p := placements[i]!
+      -- An atomic object must be aligned as its type (packing could place
+      -- it otherwise, and GCC then accesses it non-atomically or not at all).
+      if !isBit && containsAtomic (← get) ty.ty then
+        let al := ((← layoutOf? ty.ty).map (·.align)).getD 1
+        if (p.start / 8) % al != 0 || res.align < al then
+          fail pos "unsupported.atomic-packed" s!"an atomic member less aligned than its type is not supported"
       let align := p.spec.effAlign (p.spec.isPacked ai.packed)
       if isBit then
         let (uo, us) := units[i]!
@@ -639,7 +690,9 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
                       complete := true, hasFlexibleArray := flexible, packed := ai.packed }
     noteFlexContaining id
+    noteAtomicContaining id
     return .composite id
+
 
 /-- Elaborate a member list: each member's name, type, whether it is a
 bit-field and its signedness, with its layout description. -/
@@ -660,7 +713,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
     | .field l sp decls =>
       if let some p := flexPos then flexNotLast p
       let s ← elabSpecs H sp l.pos decls.isEmpty .member
-      if s.storage.isSome || s.isInline || s.noreturn then
+      if s.storage.isSome || s.threadLocal || s.isInline || s.noreturn then
         error l.pos "decl.member-storage" "storage class or function specifier on a member"
       if decls.isEmpty then
         if hasAnonymousComposite sp then
@@ -936,7 +989,10 @@ partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrS
   for p in ptrs do
     let .mk l qs pattrs := p
     let _ ← processAttrs H .pointer pattrs
-    t := .mk (.pointer t) (← quals qs l.pos) none
+    let (q, a) := quals qs
+    t := .mk (.pointer t) {} none
+    if a then t ← makeAtomic t l.pos
+    t := t.addQuals q
     checkRestrict t l.pos
   directDecl H t dd site
 
@@ -956,6 +1012,14 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let pos := l.pos
     match t.ty with
     | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
+    | .atomic base _ al =>
+      -- GCC lays out an array of an atomic structure or union whose atomic
+      -- type is more aligned than the non-atomic one with the non-atomic
+      -- alignment (its elements are then not aligned as their type), and
+      -- differently by version for a typedef'd element type.
+      if ((← layoutOf? base).map (·.align)).getD al < al then
+        fail pos "unsupported.atomic-array-alignment"
+          "an array of an atomic type more aligned than its non-atomic type is not supported"
     | _ => pure ()
     match ← layoutOf? t.ty with
     | none => fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
@@ -998,12 +1062,12 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       let tg ← target
       if n * el.size > tg.intMax tg.ptrdiffT then
         fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
-    let aq ← quals qs pos
+    let (aq, aa) := quals qs
     let outer := isDirectName inner
-    if (!aq.isNone || isStatic) && !(outer && site == .param) then
+    if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
       error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
     let r ← directDecl H (.ofType (.array t len)) inner site
-    return if outer then { r with arrayQuals := aq } else r
+    return if outer then { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none } else r
   | .func l inner ps attrs =>
     let pos := l.pos
     let ai ← processAttrs H .decl attrs
@@ -1043,7 +1107,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       for h : i in [0:n] do
         let .mk l specs decl := params[i]
         let s ← elabSpecs H specs l.pos false .param
-        if s.storage.isSome && s.storage != some .register then
+        if (s.storage.isSome && s.storage != some .register) || s.threadLocal then
           error l.pos "decl.param-storage" "invalid storage class for a parameter"
         if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
         if s.isInline || s.noreturn || s.alignas.isSome then
@@ -1060,6 +1124,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           if !ns.isEmpty then
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
         let adj := adjustParam d.type d.arrayQuals
+        -- `_Atomic` in the brackets makes the adjusted pointer atomic.
+        let adj ← match d.arrayAtomic with
+          | some p => makeAtomic adj p
+          | none => pure adj
         if let some (nm, p) := d.name then
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"
@@ -1075,7 +1143,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
 partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   let .mk l specs decl := tn
   let s ← elabSpecs H specs l.pos false .decl
-  if s.storage.isSome then error l.pos "decl.typename-storage" "storage class in a type name"
+  if s.autoType then fail l.pos "decl.auto-type" "'__auto_type' in a type name"
+  if s.storage.isSome || s.threadLocal || s.constexpr then
+    error l.pos "decl.typename-storage" "storage class in a type name"
   let d ← declarator H s.type decl .decl
   if let some ns := d.krNames then
     if !ns.isEmpty then

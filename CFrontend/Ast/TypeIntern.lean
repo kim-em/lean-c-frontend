@@ -41,6 +41,7 @@ def shallowC (f : QualType → QualType → Bool) : CType → CType → Bool
     f r r' && listEq f ps ps' && decide (v = v') && decide (p = p')
   | .composite a, .composite b => decide (a = b)
   | .nullptr, .nullptr => true
+  | .atomic a s x, .atomic b s' y => f (.ofType a) (.ofType b) && decide (s = s') && decide (x = y)
   | _, _ => false
 
 /-- Equality of two types, with `f` deciding the component types. -/
@@ -69,6 +70,7 @@ def eqC : CType → CType → Bool
   | .function f, .function g => eqF f g
   | .composite a, .composite b => decide (a = b)
   | .nullptr, .nullptr => true
+  | .atomic a s x, .atomic b s' y => eqC a b && decide (s = s') && decide (x = y)
   | _, _ => false
 termination_by structural t => t
 def eqQ : QualType → QualType → Bool
@@ -95,6 +97,7 @@ theorem eqC_refl : ∀ t : CType, eqC t t = true
   | .function f => by simp [eqC, eqF_refl f]
   | .composite _ => by simp [eqC]
   | .nullptr => by simp [eqC]
+  | .atomic a _ _ => by simp [eqC, eqC_refl a]
 theorem eqQ_refl : ∀ a : QualType, eqQ a a = true
   | .mk t _ _ => by simp [eqQ, eqC_refl t]
 theorem eqF_refl : ∀ f : FunType, eqF f f = true
@@ -154,6 +157,7 @@ def hashQ : Nat → QualType → UInt64
         mixHash 31 (mixHash (hashQ d r) (mixHash hp (mixHash (hash v) (hash p))))
       | .composite i => mixHash 37 (hash i)
       | .nullptr => 41
+      | .atomic b s a => mixHash 43 (mixHash (hashQ d (.ofType b)) (mixHash (hash s) (hash a)))
     mixHash ht (mixHash (hash q) (hash w))
 
 /-- A type as a hash map key: `typeEq` and `hashQ 3`. -/

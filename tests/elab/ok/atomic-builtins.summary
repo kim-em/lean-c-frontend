@@ -1,0 +1,37 @@
+composite #1 struct S3: size 3, align 1
+  c: char [3] at byte 0
+composite #2 struct P: size 8, align 4
+  a: int at byte 0
+  b: int at byte 4
+object i: int, external linkage, tentative definition, align 4
+object u: unsigned int, external linkage, tentative definition, align 4
+object l: long, external linkage, tentative definition, align 8
+object sc: signed char, external linkage, tentative definition, align 1
+object b: _Bool, external linkage, tentative definition, align 1
+object flag: char, external linkage, tentative definition, align 1
+object ip: int *, external linkage, tentative definition, align 8
+object ai: _Atomic(int), external linkage, tentative definition, align 4
+object s3a: struct S3, external linkage, tentative definition, align 1
+object s3b: struct S3, external linkage, tentative definition, align 1
+object s3c: struct S3, external linkage, tentative definition, align 1
+object pa: struct P, external linkage, tentative definition, align 4
+object pb: struct P, external linkage, tentative definition, align 4
+object pc: struct P, external linkage, tentative definition, align 4
+function loads: int (void), external linkage, external definition
+  atomic operations: load acquire, load relaxed, load consume, load seq_cst
+function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
+function stores: void (void), external linkage, external definition
+  atomic operations: store release, store relaxed, store seq_cst, store seq_cst, store release
+function __atomic_store: void (unsigned long, void *, void *, int), external linkage, no definition
+function exchanges: int (void), external linkage, external definition
+  atomic operations: exchange acq_rel, compare-exchange seq_cst acquire, compare-exchange-weak release relaxed, exchange acquire
+function __atomic_exchange: void (unsigned long, void *, void *, void *, int), external linkage, no definition
+function __atomic_compare_exchange: _Bool (unsigned long, void *, void *, void *, int, int), external linkage, no definition
+function rmw: long (void), external linkage, external definition
+  atomic operations: fetch-add seq_cst, fetch-sub relaxed, fetch-and acquire, fetch-or release, fetch-xor acq_rel, fetch-nand seq_cst, add seq_cst, sub seq_cst, and seq_cst, or seq_cst, xor seq_cst, nand seq_cst, fetch-ptr-add 1 seq_cst, ptr-sub 1 seq_cst
+function fences: int (int), external linkage, external definition
+  atomic operations: fence seq_cst, signal-fence acquire, fence seq_cst
+function lockfree: int (void), external linkage, external definition
+function __atomic_is_lock_free: _Bool (unsigned long, void *), external linkage, no definition
+function sync: int (void), external linkage, external definition
+  atomic operations: fetch-add seq_cst, fetch-sub seq_cst, fetch-or seq_cst, fetch-and seq_cst, fetch-xor seq_cst, fetch-nand seq_cst, add seq_cst, sub seq_cst, or seq_cst, and seq_cst, xor seq_cst, nand seq_cst, compare-exchange seq_cst seq_cst, compare-exchange seq_cst seq_cst, exchange acquire, store release, fence seq_cst

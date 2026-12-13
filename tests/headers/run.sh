@@ -50,10 +50,9 @@ threads.h time.h uchar.h wchar.h wctype.h stdbit.h stdckdint.h"
 #              <complex.h> at all), and _Complex is a permanent non-goal
 #              (PLAN.md, Non-goals), so including it cannot elaborate.
 NOT_ELABORATED="complex.h"
-# Not elaborated until a later milestone, with the reason for each:
-#   stdatomic.h  needs _Atomic (milestone 9); until then the frontend
-#                defines __STDC_NO_ATOMICS__ (C11 6.10.8.3).
-NOT_YET_ELABORATED="stdatomic.h"
+# Not elaborated until a later milestone, with the reason for each (none:
+# <stdatomic.h> elaborates since milestone 9).
+NOT_YET_ELABORATED=""
 
 # CC is the reference compiler, and the frontend uses the same one (--cc),
 # so that differences between compilers are not taken for regressions.

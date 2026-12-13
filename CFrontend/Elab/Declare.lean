@@ -172,6 +172,13 @@ def objectAlign (t : QualType) (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM
       error pos "decl.alignas-too-small" "_Alignas cannot reduce the alignment of an object"
   return max natural (max (s.alignas.getD 1) (a.aligned.getD 1))
 
+/-- A `tls_model` attribute applies only to a thread-local object; GCC
+ignores it, with a warning, on any other. -/
+def tlsModelCheck (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM AttrInfo := do
+  if a.tlsModel.isSome && !s.threadLocal then
+    warn pos "attr.ignored" "attribute 'tls_model' ignored: the object is not thread-local"
+    return { a with tlsModel := none }
+  return a
 /-- Whether an object's declaration specifies its alignment, which then
 replaces the ABI's minimum for array objects (`Decl.finish`). `_Alignas(0)`
 has no effect (C11 6.7.5p6), so it does not count. -/
@@ -184,7 +191,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   let file ← atFileScope
   if !file && s.storage == some .static then
     error pos "decl.block-static-function" s!"invalid storage class for function '{name}'"
-  if s.storage == some .register || s.storage == some .auto then
+  if s.storage == some .register || s.storage == some .auto || s.threadLocal then
     error pos "decl.function-storage" s!"invalid storage class for function '{name}'"
   -- C11 6.7.5p2: no alignment specifier on a function. GNU `aligned` is
   -- recorded (`FunctionDecl.align`).
@@ -346,6 +353,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     error pos "decl.tentative-incomplete"
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
+  let a ← tlsModelCheck s a pos
   let prior ← priorLinked name
   let st ← get
   match prior with
@@ -361,6 +369,10 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
          else s!"non-static declaration of '{name}' follows static declaration")
     if !compatibleQual st g.type t then
       fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
+    if g.threadLocal != s.threadLocal then
+      fail pos "decl.thread-local-mismatch"
+        (if s.threadLocal then s!"thread-local declaration of '{name}' follows non-thread-local declaration"
+         else s!"non-thread-local declaration of '{name}' follows thread-local declaration")
     if g.status == .definition && status == .definition then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
     let symbol ← match asmLabel with
@@ -386,6 +398,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
      { g with
       symbol,
       type := compositeQual st g.type t, status := status', align := max g.align align,
+      tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
       loc := if status == .definition then pos else g.loc }
     modify fun st => { st with globals := st.globals.set! idx g' }
@@ -399,7 +412,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     let linkage : Linkage := if s.storage == some .static then .internal else .external
     let g : GlobalVar :=
-      { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := false,
+      { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
         tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
     let idx := st.globals.size
     modify fun st =>

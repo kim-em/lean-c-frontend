@@ -270,6 +270,12 @@ def check_file(binary, std, path):
                 pass
             elif (o["kind"] == "rodata") != ro:
                 errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
+            # Thread-local by the ELF metadata (a TLS symbol, in a section
+            # with the TLS flag), not the section's name: a `section`
+            # attribute can name it anything.
+            tls = g["type"] == "TLS" or "T" in info["flags"]
+            if o["kind"].startswith("tls-") != tls:
+                errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
             if info["type"] == "NOBITS":
                 gbytes = bytes(g["size"])
             else:
@@ -291,7 +297,7 @@ def check_file(binary, std, path):
                 elif it[0] == "addr":
                     orel[len(ours)] = (it[1], int(it[2]))
                     ours += bytes(8)
-            if o["kind"] == "zero" and not o["items"]:
+            if o["kind"] in ("zero", "tls-zero") and not o["items"]:
                 ours = bytearray(o["size"])
             if len(ours) != o["size"]:
                 errors.append(f"{name}: flattened data covers {len(ours)} bytes, not {o['size']}")
@@ -355,10 +361,13 @@ def check_file(binary, std, path):
                     errors.append(f"{name}: byte {i} is {ours[i]:#04x}, GCC {gbytes[i]:#04x}"
                                   + ("" if mask[i] == 0xff else f" (defined bits {mask[i]:#04x})"))
                     break
-        # Every object GCC defines must be one of ours.
+        # Every object GCC defines must be one of ours. ELF mapping symbols
+        # ($d, $x) are not objects, although on AArch64 the assembler types
+        # those in TLS sections as TLS.
         ours_names = {base_name(n) for n in objects}
         for s in defined:
             if s["type"] in ("OBJECT", "TLS") and base_name(s["name"]) not in ours_names \
+                    and not s["name"].startswith("$") \
                     and not s["name"].startswith("__func__") and not s["name"].startswith("__PRETTY") \
                     and not (corpus and "." in s["name"]):
                 errors.append(f"GCC defines {s['name']}, the frontend does not")

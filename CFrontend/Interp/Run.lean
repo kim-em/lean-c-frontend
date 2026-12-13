@@ -29,6 +29,7 @@ partial def ptrTypesIn (p : Program) (ty : CType) (seen : Std.HashSet Nat) (acc 
     let acc := if acc.any (·.1 == k) then acc else acc.push (k, ty)
     if acc.size > 512 then (seen, acc) else ptrTypesIn p q.ty seen acc
   | .array e _ => ptrTypesIn p e.ty seen acc
+  | .atomic b _ _ => ptrTypesIn p b seen acc
   | .composite id =>
     if seen.contains id then (seen, acc)
     else

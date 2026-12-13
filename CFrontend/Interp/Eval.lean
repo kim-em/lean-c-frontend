@@ -106,6 +106,10 @@ partial def mayCall (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .ptrCompoundAssign a b _ _ => mayCall pure a || mayCall pure b
   | .cond c a b => mayCall pure c || mayCall pure a || mayCall pure b
   | .compoundLit _ steps => steps.any (stepMayCall pure)
+  | .atomicLoad x _ => mayCall pure x
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => mayCall pure a || mayCall pure b
+  | .atomicCompareExchange a b c .. => mayCall pure a || mayCall pure b || mayCall pure c
+  | .atomicFence _ | .atomicSignalFence _ => false
 
 partial def stepMayCall (pure : Std.HashSet String) : InitStep → Bool
   | .store _ e => mayCall pure e
@@ -152,6 +156,9 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .cond c a b => exprPure pure c && exprPure pure a && exprPure pure b
   | .compoundLit _ steps => steps.all (stepPure pure)
   | .stmtExpr _ body v => body.all (stmtPure pure) && (v.map (exprPure pure)).getD true
+  -- Atomic operations are treated as observable accesses.
+  | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
+  | .atomicFence _ | .atomicSignalFence _ => false
 
 partial def stepPure (pure : Std.HashSet String) : InitStep → Bool
   | .store _ e => exprPure pure e
@@ -209,6 +216,10 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
     match v with
     | some x => exprsOfExpr x acc
     | none => acc
+  | .atomicLoad x _ => exprsOfExpr x acc
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
+  | .atomicCompareExchange a b c .. => exprsOfExpr c (exprsOfExpr b (exprsOfExpr a acc))
+  | .atomicFence _ | .atomicSignalFence _ => acc
 
 partial def exprsOfStep (s : InitStep) (acc : Array Expr) : Array Expr :=
   match s with
@@ -307,6 +318,9 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   | .compoundLit _ steps => steps.any fun
     | .store _ v => hasEffect ro v
     | _ => false
+  | .atomicLoad x _ => hasEffect ro x
+  | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
+  | .atomicFence _ | .atomicSignalFence _ => true
 
 /-- Whether a function body writes only the function's own automatic
 objects, produces no output and calls only functions in `ro`. -/
@@ -351,6 +365,9 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
     | .store _ v => ex v
     | _ => true
   | .stmtExpr _ body v => body.all (stmtReadOnly pure ro) && (v.map ex).getD true
+  | .atomicLoad x _ => ex x
+  | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
+  | .atomicFence _ | .atomicSignalFence _ => false
 end
 
 /-- The functions whose calls write no memory that outlives them, produce
@@ -502,7 +519,8 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
   match lv.bf with
   | some bf => readBitField lv bf loc
   | none =>
-    let ty := lv.ty.ty
+    -- An atomic object holds a value of its non-atomic type.
+    let ty := lv.ty.ty.nonAtomic
     let n ← typeSize ty
     match ty with
     | .function _ | .void => internal loc "reading an object of function or void type"
@@ -517,7 +535,7 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
   match lv.bf with
   | some bf => writeBitField lv bf v init loc
   | none =>
-    let ty := lv.ty.ty
+    let ty := lv.ty.ty.nonAtomic
     let n ← typeSize ty
     let bs ← encode ty v loc
     let (id, o) ← checkAccess lv.ptr n lv.align true loc
@@ -1160,6 +1178,57 @@ partial def evalRV (e : Expr) : M Value := do
       return v
     modify fun s => { s with temps := savedTemps ++ s.temps }
     return v
+  -- Atomic operations: one thread runs, so each is an indivisible access
+  -- and the memory orders do not matter (see `docs/INTERP.md`).
+  | .atomicLoad obj _ => readLV (← evalLV obj) loc
+  | .atomicStore obj v _ =>
+    let (rs, a, b) ← unseq loc #[obj, v] #[do return { lv := ← evalLV obj }, do return { v := ← evalRV v }]
+    let some lv := rs[0]!.lv | internal loc "atomic store"
+    let r ← store lv rs[1]!.v (a, b) loc
+    return if e.ty.ty == .void then .void else r
+  | .atomicExchange obj v _ =>
+    let (rs, a, b) ← unseq loc #[obj, v] #[do
+        let lv ← evalLV obj
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV v }] (readsFirst := true)
+    let some lv := rs[0]!.lv | internal loc "atomic exchange"
+    let _ ← store lv rs[1]!.v (a, b) loc
+    return rs[0]!.v
+  | .atomicRMW op obj v fetchOld _ =>
+    let (rs, a, b) ← unseq loc #[obj, v] #[do
+        let lv ← evalLV obj
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV v }] (readsFirst := true)
+    let some lv := rs[0]!.lv | internal loc "atomic read-modify-write"
+    let vt := e.ty.ty
+    let old := rs[0]!.v
+    let new ← match op with
+      | .arith aop kind cty _ _ =>
+        let r ← arith aop kind (← convert vt cty.ty old loc) rs[1]!.v loc
+        convert cty.ty vt r loc
+      | .nand kind cty _ _ =>
+        let r ← arith .bitAnd kind (← convert vt cty.ty old loc) rs[1]!.v loc
+        convert cty.ty vt (← unaryOp .bitNot kind r loc) loc
+      | .ptrAdd sz sub =>
+        let q ← asPtr old loc
+        let i ← forceInt rs[1]!.v none loc
+        pure (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc))
+    let stored ← store lv new (a, b) loc
+    return if fetchOld then old else stored
+  | .atomicCompareExchange obj ex d _ _ _ =>
+    -- A weak compare-exchange is run as a strong one: it never fails
+    -- spuriously (one of the behaviours it allows).
+    let (rs, a, b) ← unseq loc #[obj, ex, d] #[do return { lv := ← evalLV obj },
+        do return { lv := ← evalLV ex }, do return { v := ← evalRV d }]
+    let (some lv, some elv) := (rs[0]!.lv, rs[1]!.lv) | internal loc "atomic compare-exchange"
+    let cur ← readLV lv loc
+    let expected ← readLV elv loc
+    let vt := lv.ty.ty.nonAtomic
+    -- The comparison is of the representations, as by `memcmp`.
+    if (← encode vt cur loc) == (← encode vt expected loc) then
+      let _ ← store lv rs[2]!.v (a, b) loc
+      return .int 1
+    let _ ← writeLV elv cur loc
+    return .int 0
+  | .atomicFence _ | .atomicSignalFence _ => return .void
 
 /-- Lvalue conversion (C11 6.3.2.1p2). Reading an indeterminate character
 is allowed (it copies the byte), except from an automatic object that could

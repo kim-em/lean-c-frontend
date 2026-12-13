@@ -487,6 +487,38 @@
             "written"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomic"
+            },
+            "base": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "size": {
+              "$ref": "#/$defs/nat"
+            },
+            "align": {
+              "$ref": "#/$defs/nat"
+            },
+            "quals": {
+              "$ref": "#/$defs/quals"
+            },
+            "written": {
+              "$ref": "#/$defs/optString"
+            }
+          },
+          "required": [
+            "kind",
+            "base",
+            "size",
+            "align",
+            "quals",
+            "written"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -2132,6 +2164,258 @@
             "value"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicLoad"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "order": {
+              "$ref": "#/$defs/memOrder"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "obj",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicStore"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "order": {
+              "$ref": "#/$defs/memOrder"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "obj",
+            "val",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicExchange"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "order": {
+              "$ref": "#/$defs/memOrder"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "obj",
+            "val",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicRMW"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "op": {
+              "$ref": "#/$defs/rmwOp"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "val": {
+              "$ref": "#/$defs/expr"
+            },
+            "fetchOld": {
+              "type": "boolean"
+            },
+            "order": {
+              "$ref": "#/$defs/memOrder"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "op",
+            "obj",
+            "val",
+            "fetchOld",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicCompareExchange"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "obj": {
+              "$ref": "#/$defs/expr"
+            },
+            "expected": {
+              "$ref": "#/$defs/expr"
+            },
+            "desired": {
+              "$ref": "#/$defs/expr"
+            },
+            "weak": {
+              "type": "boolean"
+            },
+            "success": {
+              "$ref": "#/$defs/memOrder"
+            },
+            "failure": {
+              "$ref": "#/$defs/memOrder"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "obj",
+            "expected",
+            "desired",
+            "weak",
+            "success",
+            "failure"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicFence"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "order": {
+              "$ref": "#/$defs/memOrder"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "order"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicSignalFence"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "order": {
+              "$ref": "#/$defs/memOrder"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "order"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -3056,6 +3340,102 @@
         "units"
       ],
       "additionalProperties": false
+    },
+    "memOrder": {
+      "description": "MemOrder.",
+      "enum": [
+        "relaxed",
+        "consume",
+        "acquire",
+        "release",
+        "acqRel",
+        "seqCst"
+      ]
+    },
+    "rmwOp": {
+      "description": "AtomicRMWOp.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "arith"
+            },
+            "op": {
+              "$ref": "#/$defs/arithOp"
+            },
+            "arithKind": {
+              "$ref": "#/$defs/arithKind"
+            },
+            "computeType": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "toCompute": {
+              "$ref": "#/$defs/convKind"
+            },
+            "fromCompute": {
+              "$ref": "#/$defs/convKind"
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "arithKind",
+            "computeType",
+            "toCompute",
+            "fromCompute"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "nand"
+            },
+            "arithKind": {
+              "$ref": "#/$defs/arithKind"
+            },
+            "computeType": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "toCompute": {
+              "$ref": "#/$defs/convKind"
+            },
+            "fromCompute": {
+              "$ref": "#/$defs/convKind"
+            }
+          },
+          "required": [
+            "kind",
+            "arithKind",
+            "computeType",
+            "toCompute",
+            "fromCompute"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "ptrAdd"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/nat"
+            },
+            "subtract": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "elemSize",
+            "subtract"
+          ],
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }

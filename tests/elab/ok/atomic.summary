@@ -1,0 +1,45 @@
+composite #1 struct S3: size 3, align 1
+  c: char [3] at byte 0
+composite #2 struct P: size 8, align 4
+  a: int at byte 0
+  b: int at byte 4
+composite #3 struct Big: size 24, align 8
+  a: long at byte 0
+  b: long at byte 8
+  c: long at byte 16
+composite #4 struct M: size 5, align 1
+  c: char at byte 0
+  s: _Atomic(struct S3) at byte 1
+  d: _Atomic(char) at byte 4
+object ai: _Atomic(int), external linkage, definition, align 4
+  data: int4 3
+object cai: const _Atomic(int), external linkage, definition, align 4, read-only
+  data: int4 4
+object al: _Atomic(long), external linkage, tentative definition, align 8
+object pai: _Atomic(int) *, external linkage, definition, align 8
+  data: addr ai+0
+object api: _Atomic(int *), external linkage, tentative definition, align 8
+object aptr: _Atomic(int *), external linkage, tentative definition, align 8
+object auc: volatile _Atomic(unsigned char), external linkage, tentative definition, align 1
+object ab: _Atomic(_Bool), external linkage, tentative definition, align 1
+object ad: _Atomic(double), external linkage, tentative definition, align 8
+object at: atomic_int_t [4], external linkage, tentative definition, align 16
+object s3: _Atomic(struct S3), external linkage, tentative definition, align 1
+object ap: _Atomic(struct P), external linkage, definition, align 8
+  data: int4 1 int4 2
+object big: _Atomic(struct Big), external linkage, tentative definition, align 8
+object m: struct M, external linkage, definition, align 1
+  data: int1 1 int1 2 int1 3 int1 4 int1 5
+object sz: unsigned long, external linkage, definition, align 8
+  data: int8 12
+object another: _Atomic(int), external linkage, tentative definition, align 4
+object g: int, external linkage, definition, align 4
+  data: int4 1
+function f: _Atomic(int) (_Atomic(int)), external linkage, external definition
+  atomic operations: load seq_cst
+function ops: int (void), external linkage, external definition
+  atomic operations: load seq_cst, store seq_cst, add seq_cst, sub seq_cst, mul seq_cst, div seq_cst, rem seq_cst, and seq_cst, or seq_cst, xor seq_cst, shl seq_cst, shr seq_cst, fetch-add seq_cst, fetch-sub seq_cst, add seq_cst, sub seq_cst, store seq_cst, ptr-add 4 seq_cst, ptr-sub 4 seq_cst, fetch-ptr-add 4 seq_cst, store seq_cst, fetch-add seq_cst, store seq_cst, mul seq_cst, fetch-add seq_cst, store seq_cst, add seq_cst, load seq_cst, store seq_cst, add seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst, load seq_cst
+function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
+function __atomic_store: void (unsigned long, void *, void *, int), external linkage, no definition
+function array_param: int (_Atomic(int *)), external linkage, external definition
+  atomic operations: load seq_cst

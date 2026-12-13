@@ -1044,7 +1044,8 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
       | .hasAttribute => hasAttribute a
       | .hasCAttribute => hasCAttribute a
       | .hasBuiltin => hasBuiltin a
-      | .hasFeature | .hasExtension => hasFeature a
+      | .hasFeature => hasFeature a
+      | .hasExtension => hasExtension a
       | _ => 0
     let v ← match st.cfg.queries with
       | .custom _ =>

@@ -195,8 +195,13 @@ structure Target where
   compositeLayout : CompositeLayoutRule
   /-- The rule for an enum's compatible type. -/
   enumRule : EnumRule
-  /-- The sizes, in bytes, for which atomic operations are lock-free. -/
+  /-- The sizes, in bytes, for which atomic operations are lock-free (on an
+  object aligned to its size). -/
   lockFreeSizes : List Nat
+  /-- The sizes, in bytes, for which the atomic version of a type is aligned
+  to its size (`atomicAlign`); for other sizes it keeps the type's
+  alignment. -/
+  atomicAlignSizes : List Nat
   /-- The sizes, in bytes, for which the `__sync_*` builtins have a
   compare-and-swap (`__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`). This can include
   sizes that are not lock-free in the `__atomic_always_lock_free` sense. -/
@@ -251,12 +256,13 @@ def sameFacts (a b : Target) : Bool :=
   match a, b with
   | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, charSigned, sizeT, ptrdiffT,
       intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
-      uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, syncCasSizes,
-      biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros⟩,
+      uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, atomicAlignSizes,
+      syncCasSizes, biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros⟩,
     ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', charSigned', sizeT',
       ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
       sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
-      lockFreeSizes', syncCasSizes', biggestAlignment', arrayObjectAlign', byteOrder', archMacros',
+      lockFreeSizes', atomicAlignSizes', syncCasSizes', biggestAlignment', arrayObjectAlign',
+      byteOrder', archMacros',
       gnuOnlyMacros'⟩ =>
     let widths := [8, 16, 32, 64]
     name == name' && arch == arch' &&
@@ -269,13 +275,25 @@ def sameFacts (a b : Target) : Bool :=
       widths.all (fun n => intN n == intN' n && uintN n == uintN' n &&
         intFastN n == intFastN' n && uintFastN n == uintFastN' n) &&
       vaList == vaList' && compositeLayout == compositeLayout' && enumRule == enumRule' &&
-      lockFreeSizes == lockFreeSizes' && syncCasSizes == syncCasSizes' &&
+      lockFreeSizes == lockFreeSizes' && atomicAlignSizes == atomicAlignSizes' &&
+      syncCasSizes == syncCasSizes' &&
       biggestAlignment == biggestAlignment' && arrayObjectAlign == arrayObjectAlign' &&
       byteOrder == byteOrder' &&
       archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros'
 
 /-- Whether objects of `size` bytes are lock-free. -/
 def isLockFree (t : Target) (size : Nat) : Bool := t.lockFreeSizes.contains size
+
+/-- Whether an object of a type with this size and alignment is accessed
+with lock-free atomic instructions: its size is lock-free and it is aligned
+to its size. Other objects go through the generic `libatomic` entry points. -/
+def isLockFreeObj (t : Target) (size align : Nat) : Bool := t.isLockFree size && decide (size ≤ align)
+
+/-- The alignment of the atomic version of a type of the given size and
+alignment (its size is the type's): the size, for the sizes in
+`atomicAlignSizes`, otherwise the type's own alignment. -/
+def atomicAlign (t : Target) (size align : Nat) : Nat :=
+  if t.atomicAlignSizes.contains size then max size align else align
 
 /-- LP64: `long` and pointers are 64 bits, `int` is 32. -/
 def isLP64 (t : Target) : Bool :=
@@ -332,6 +350,7 @@ def x86_64_linux : Target where
   compositeLayout := .sysv
   enumRule := .gcc
   lockFreeSizes := [1, 2, 4, 8]
+  atomicAlignSizes := [1, 2, 4, 8, 16]
   syncCasSizes := [1, 2, 4, 8]
   biggestAlignment := 16
   arrayObjectAlign := (16, 16)
@@ -402,6 +421,9 @@ def aarch64_linux : Target where
   compositeLayout := .aapcs64
   enumRule := .gcc
   lockFreeSizes := [1, 2, 4, 8]
+  -- As x86-64: aarch64-linux-gnu-gcc aligns `_Atomic` of a 1-, 2-, 4-, 8-
+  -- or 16-byte type to its size, and keeps the alignment of other sizes.
+  atomicAlignSizes := [1, 2, 4, 8, 16]
   syncCasSizes := [1, 2, 4, 8, 16]
   biggestAlignment := 16
   -- AAPCS64 has no minimum alignment for array objects: GCC aligns them by

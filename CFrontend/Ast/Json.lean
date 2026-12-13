@@ -141,6 +141,12 @@ instance : JsonEnum TlsModel where
     | .globalDynamic => "globalDynamic" | .localDynamic => "localDynamic"
     | .initialExec => "initialExec" | .localExec => "localExec"
 
+instance : JsonEnum MemOrder where
+  all := [.relaxed, .consume, .acquire, .release, .acqRel, .seqCst]
+  name
+    | .relaxed => "relaxed" | .consume => "consume" | .acquire => "acquire"
+    | .release => "release" | .acqRel => "acqRel" | .seqCst => "seqCst"
+
 /-! ## Encoding
 
 The encoder writes the text directly (building no `Json` value), into the
@@ -282,6 +288,9 @@ partial def cType : CType → EncM Unit
   | .function f => do kindObj "function"; key "f"; funType f
   | .composite id => do kindObj "composite"; key "id"; wNat id
   | .nullptr => kindObj "nullptr"
+  -- The base type is unqualified: its entry is that of `QualType.ofType`.
+  | .atomic b sz al => do
+    kindObj "atomic"; key "base"; typeRef (.ofType b); key "size"; wNat sz; key "align"; wNat al
 
 partial def funType (f : FunType) : EncM Unit := do
   openObj "ret"; typeRef f.ret; key "params"; wArr f.params.toArray typeRef
@@ -328,6 +337,15 @@ def wBuiltin : Builtin → EncM Unit
   | .memcpy => kindOnly "memcpy"
   | .overflow op => do kindObj "overflow"; key "op"; wEnum op; close
 
+def wRMWOp : AtomicRMWOp → EncM Unit
+  | .arith op k ct tc fc => do
+    kindObj "arith"; key "op"; wEnum op; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
+    key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
+  | .nand k ct tc fc => do
+    kindObj "nand"; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
+    key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
+  | .ptrAdd sz sub => do kindObj "ptrAdd"; key "elemSize"; wNat sz; key "subtract"; wBool sub; close
+
 def wUnits (us : Array Nat) : EncM Unit := wArr us wNat
 def wStrs (ss : Array String) : EncM Unit := wArr ss wStr
 
@@ -348,6 +366,10 @@ def nodeKind : ExprNode → String
   | .ptrCompoundAssign .. => "ptrCompoundAssign" | .incDec .. => "incDec"
   | .ptrIncDec .. => "ptrIncDec" | .call .. => "call" | .builtin .. => "builtin"
   | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
+  | .atomicLoad .. => "atomicLoad" | .atomicStore .. => "atomicStore"
+  | .atomicExchange .. => "atomicExchange" | .atomicRMW .. => "atomicRMW"
+  | .atomicCompareExchange .. => "atomicCompareExchange" | .atomicFence .. => "atomicFence"
+  | .atomicSignalFence .. => "atomicSignalFence"
 
 mutual
 partial def wExpr : Expr → EncM Unit
@@ -391,6 +413,14 @@ partial def wNode (n : ExprNode) (ty : QualType) : EncM Unit := do
   | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
   | .stmtExpr locals body v => do
     key "locals"; wStrs locals; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
+  | .atomicLoad x o => do e "obj" x; key "order"; wEnum o
+  | .atomicStore x v o | .atomicExchange x v o => do e "obj" x; e "val" v; key "order"; wEnum o
+  | .atomicRMW op x v old o => do
+    key "op"; wRMWOp op; e "obj" x; e "val" v; bool "fetchOld" old; key "order"; wEnum o
+  | .atomicCompareExchange x ex d w so fo => do
+    e "obj" x; e "expected" ex; e "desired" d; bool "weak" w
+    key "success"; wEnum so; key "failure"; wEnum fo
+  | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
 
 partial def wInitStep : InitStep → EncM Unit
   | .store p v => do kindObj "store"; key "path"; wPath p; key "value"; wExpr v; close
@@ -721,6 +751,12 @@ def decTypeEntry (j : Json) : DecM QualType := do
     | "function" => do let fs ← fields j "a type" (ks #["f"]); pure (fs, .function (← fld fs "f" decFunType))
     | "composite" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .composite (← fld fs "id" decNat))
     | "nullptr" => do let fs ← fields j "a type" (ks #[]); pure (fs, .nullptr)
+    | "atomic" => do
+      let fs ← fields j "a type" (ks #["base", "size", "align"])
+      let b ← fld fs "base" decTypeRef
+      unless b.quals == {} && b.written.isNone do
+        within ".base" (fail "the base of an atomic type must be an unqualified type without a typedef name")
+      pure (fs, .atomic b.ty (← fld fs "size" decNat) (← fld fs "align" decNat))
     | k => within ".kind" (fail s!"unknown type kind \"{k}\"")
   return .mk ty (← fld fs "quals" decQuals) (← fld fs "written" (decOpt decStr))
 
@@ -786,6 +822,23 @@ def decBuiltin (j : Json) : DecM Builtin := do
     let fs ← fields j "a builtin" #["kind", "op"]; return .overflow (← fld fs "op" (decEnum "overflow operation"))
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
 
+def decRMWOp (j : Json) : DecM AtomicRMWOp := do
+  let what := "an atomic read-modify-write operation"
+  let conv (fs : Array (String × Json)) (key : String) : DecM ConvKind := fld fs key (decEnum "conversion kind")
+  match ← kindOf j what with
+  | "arith" =>
+    let fs ← fields j what #["kind", "op", "arithKind", "computeType", "toCompute", "fromCompute"]
+    return .arith (← fld fs "op" (decEnum "arithmetic operator")) (← fld fs "arithKind" decArithKind)
+      (← fld fs "computeType" decTypeRef) (← conv fs "toCompute") (← conv fs "fromCompute")
+  | "nand" =>
+    let fs ← fields j what #["kind", "arithKind", "computeType", "toCompute", "fromCompute"]
+    return .nand (← fld fs "arithKind" decArithKind) (← fld fs "computeType" decTypeRef)
+      (← conv fs "toCompute") (← conv fs "fromCompute")
+  | "ptrAdd" =>
+    let fs ← fields j what #["kind", "elemSize", "subtract"]
+    return .ptrAdd (← fld fs "elemSize" decNat) (← fld fs "subtract" decBool)
+  | k => within ".kind" (fail s!"unknown atomic read-modify-write operation \"{k}\"")
+
 mutual
 partial def decExpr (j : Json) : DecM Expr := do
   let k ← kindOf j "an expression"
@@ -815,6 +868,12 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
     | "stmtExpr" => fields j "an expression" (ks #["locals", "body", "value"])
+    | "atomicLoad" => fields j "an expression" (ks #["obj", "order"])
+    | "atomicStore" | "atomicExchange" => fields j "an expression" (ks #["obj", "val", "order"])
+    | "atomicRMW" => fields j "an expression" (ks #["op", "obj", "val", "fetchOld", "order"])
+    | "atomicCompareExchange" =>
+      fields j "an expression" (ks #["obj", "expected", "desired", "weak", "success", "failure"])
+    | "atomicFence" | "atomicSignalFence" => fields j "an expression" (ks #["order"])
     | k => within ".kind" (fail s!"unknown expression kind \"{k}\"")
   let ty ← fld fs "type" decTypeRef
   let cat ← fld fs "cat" (decEnum "value category")
@@ -830,6 +889,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode :
   let ak : DecM ArithKind := fld fs "arithKind" decArithKind
   let aop : DecM ArithOp := fld fs "op" (decEnum "arithmetic operator")
   let conv (key : String) : DecM ConvKind := fld fs key (decEnum "conversion kind")
+  let ord (key : String) : DecM MemOrder := fld fs key (decEnum "memory order")
   match k with
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
@@ -879,6 +939,22 @@ partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode :
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
     return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
+  | "atomicLoad" => return .atomicLoad (← e "obj") (← ord "order")
+  | "atomicStore" => return .atomicStore (← e "obj") (← e "val") (← ord "order")
+  | "atomicExchange" => return .atomicExchange (← e "obj") (← e "val") (← ord "order")
+  | "atomicRMW" =>
+    let op ← fld fs "op" decRMWOp
+    let x ← e "obj"
+    let v ← e "val"
+    return .atomicRMW op x v (← bool "fetchOld") (← ord "order")
+  | "atomicCompareExchange" =>
+    let x ← e "obj"
+    let ex ← e "expected"
+    let d ← e "desired"
+    let w ← bool "weak"
+    return .atomicCompareExchange x ex d w (← ord "success") (← ord "failure")
+  | "atomicFence" => return .atomicFence (← ord "order")
+  | "atomicSignalFence" => return .atomicSignalFence (← ord "order")
   | _ =>
     let locals ← fld fs "locals" (decArrayOf decStr)
     let body ← fld fs "body" (decArrayOf decStmt)

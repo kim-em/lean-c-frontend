@@ -63,26 +63,26 @@ if fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
   elab "$d" gnu17 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -DLUA_USE_JUMPTABLE=0 -- $(cd "$d" 2>/dev/null && ls *.c)
 else fail=1; fi
 
-# SQLite 3.47.2 amalgamation and shell (public domain).
-# Until milestone 9 (atomics): SQLITE_THREADSAFE=0, as the mutex code uses
-# __sync_synchronize; and `__has_extension` answers 0, as GCC 14 and later
-# answer it for themselves (docs/PREPROCESSING.md) and `c_atomic` would
-# select the __atomic builtins.
+# SQLite 3.47.2 amalgamation and shell (public domain), in the default
+# thread-safe configuration (pthread mutexes, __sync_synchronize), with its
+# atomic intrinsics (__atomic_load_n and __atomic_store_n, which it uses
+# because __has_extension(c_atomic) is 1; docs/PREPROCESSING.md, Feature
+# queries).
 if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip \
     aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40; then
   python3 -I -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" \
     "$CACHE/sqlite-amalgamation-3470200.zip" "$work" || { echo "FAIL extracting SQLite"; fail=1; }
   d="$work/sqlite-amalgamation-3470200"
-  elab "$d" gnu17 -DSQLITE_THREADSAFE=0 "-D__has_extension(x)=0" -- sqlite3.c shell.c
+  elab "$d" gnu17 -- sqlite3.c shell.c
   # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including the
   # external preprocessor).
   echo -n "sqlite3.c budget: "
   python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
-    "$BIN" -std=gnu17 -DSQLITE_THREADSAFE=0 "-D__has_extension(x)=0" -w "$d/sqlite3.c" || fail=1
+    "$BIN" -std=gnu17 -w "$d/sqlite3.c" || fail=1
   # The same, writing the JSON encoding.
   echo -n "sqlite3.c budget with --emit=json: "
   python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
-    "$BIN" -std=gnu17 -DSQLITE_THREADSAFE=0 "-D__has_extension(x)=0" -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
+    "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
 else fail=1; fi
 
 # c-testsuite single-exec tests (MIT; some cases are LGPL, from TinyCC:

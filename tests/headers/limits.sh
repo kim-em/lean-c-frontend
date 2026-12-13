@@ -153,8 +153,8 @@ done > "$WORK/builtins.txt"
 
 # Feature queries describe the frontend, not the host compiler: through the
 # frontend, __has_builtin is 1 for every builtin of builtins.txt and 0 for
-# builtins that only host compilers have, and __has_extension and
-# __has_feature are 0; all three are defined. (The probe file has one line
+# builtins that only host compilers have, __has_extension is 1 for c_atomic
+# only, and __has_feature is 0; all three are defined. (The probe file has one line
 # per query, `NAME VALUE`.)
 {
   printf '#if defined __has_builtin && defined __has_extension && defined __has_feature\nlcf_defined 1\n#endif\n'
@@ -171,8 +171,11 @@ done > "$WORK/builtins.txt"
   sed 's/$/ 1/; s/^/lcf_has /' "$WORK/builtins.txt"
   for q in __builtin_assume __builtin_c23_va_start __builtin_isgreater __builtin_isnan \
       __builtin_signbit __builtin_flt_rounds __builtin_bit_cast __builtin_infl __builtin_tgmath \
-      __builtin_classify_type 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' \
-      'extension(c_generic_selections)'; do
+      __builtin_classify_type; do
+    echo "lcf_has $q 0"
+  done
+  echo "lcf_has extension(c_atomic) 1"
+  for q in 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
     echo "lcf_has $q 0"
   done
 } > "$WORK/has.want"

@@ -347,9 +347,10 @@ it is taken from the host compiler. Groups:
 - **Dialect.** `__STRICT_ANSI__` in `c11`, `c17` and `c23`. The
   non-reserved `linux` and `unix` only in GNU dialects.
 - **Conditional features.** `__STDC_NO_COMPLEX__` always.
-  `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` and `__STDC_NO_THREADS__` until
-  the milestones that implement the features (`Features.current` in
-  `CFrontend/Version.lean`).
+  `__STDC_NO_VLA__` until the milestone that implements variable length
+  arrays (`Features.current` in `CFrontend/Version.lean`). Atomics and
+  threads are supported (milestone 9), so `__STDC_NO_ATOMICS__` and
+  `__STDC_NO_THREADS__` are not defined.
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 0 and `__STDC_ISO_10646__` 201706L. These are
   what glibc's `stdc-predef.h` gives every program that the host compiler
@@ -387,11 +388,11 @@ it is taken from the host compiler. Groups:
   `__DECIMAL_DIG__`. Each constant carries its own type's suffix; in
   particular the `__DBL_*` constants are plain `double` constants, where
   GCC writes `((double)VALUEL)`.
-- **Atomics.** `__ATOMIC_RELAXED` … `__ATOMIC_SEQ_CST`. From milestone 9,
-  also `__GCC_ATOMIC_*_LOCK_FREE` for the target's lock-free sizes and
-  `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` for its `__sync` compare-and-swap
-  sizes (`Target.syncCasSizes`: on AArch64 also 16, which is not
-  lock-free).
+- **Atomics.** `__ATOMIC_RELAXED` … `__ATOMIC_SEQ_CST`,
+  `__GCC_ATOMIC_*_LOCK_FREE` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` for the
+  target's lock-free sizes, and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` for its
+  `__sync` compare-and-swap sizes (`Target.syncCasSizes`: on AArch64 also
+  16, which is not lock-free).
 
 `__SIZEOF_INT128__` (16) is defined, as `__int128` is a type here, and is
 one of the ABI macros the host compiler must agree on.
@@ -526,15 +527,18 @@ redefines them, as a system header so that the host does not warn:
   macros*; `Headers.acceptedBuiltins` in
   `CFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
   any other name;
-- `__has_extension(X)` and `__has_feature(X)` are 0: the frontend claims no
-  extension or feature through them (code that tests them takes its
-  portable path).
+- `__has_extension(X)` is `__lean_cfront_has_extension_##X`, defined as 1
+  only for `c_atomic` (milestone 9: `_Atomic` and the `__c11_atomic`
+  builtins), so it is 0 for any other name;
+- `__has_feature(X)` is 0: the frontend claims no feature through it (code
+  that tests it takes its portable path).
 
 All three stay defined (`#ifdef __has_builtin` holds), as on GCC 14 and
 later and Clang. `tests/headers/limits.sh` checks, with GCC and Clang, that
 `__has_builtin` is 1 for every accepted builtin and 0 for builtins only the
 hosts have (`__builtin_assume`, `__builtin_c23_va_start`,
-`__builtin_isgreater` and others), and that the other two are 0.
+`__builtin_isgreater` and others), that `__has_extension` is 1 for
+`c_atomic` only, and that `__has_feature` is 0.
 
 ## Header coverage
 
