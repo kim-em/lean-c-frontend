@@ -938,9 +938,15 @@ rounded twice, as GCC does; overflowing to an infinity), with
 the sign of a zero part as the formula `(ac - bd) + (ad + bc)i` or
 `((ac + bd) + (bc - ad)i) / (c² + d²)` gives it in IEEE arithmetic on the
 exact products. A complex `*` or `/` with an infinite or NaN operand part,
-or a division by zero, is not folded (GCC's folding then differs from its
-run-time results) and is rejected in a static initialiser
-(`unsupported.complex-constant`).
+or a division by zero, folds as GCC folds it (black-box tests, GCC 11, 13
+and 15 agreeing), which differs from its run-time results: the same formula
+on extended reals, exactly (`0 × ∞` and `∞ - ∞` are NaNs, a finite part
+rounded as above), and then, when both parts are NaNs, C11 G.5.1's
+recovery of infinities (Examples 1 and 2, as at run time, but exactly). A
+NaN part is the positive quiet NaN with an empty payload. When a part adds
+infinities of opposite signs and the other part is not a NaN, GCC's result
+is not established (it is sometimes the first infinity), and the
+initialiser is rejected (`unsupported.complex-constant`).
 
 ## Attributes
 

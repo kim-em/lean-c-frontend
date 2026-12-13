@@ -1,0 +1,12 @@
+object a: int, external linkage, definition, align 4
+  data: int4 8
+object b: int, external linkage, definition, align 4
+  data: int4 4
+object c: int, external linkage, definition, align 4
+  data: int4 8
+object d: int, external linkage, definition, align 4
+  data: int4 4
+object z: double _Complex, external linkage, definition, align 8
+  data: f64 0x7ff0000000000000 f64 0x3ff0000000000000
+object w: float _Complex, external linkage, definition, align 4
+  data: f32 0xff800000 f32 0x3f800000

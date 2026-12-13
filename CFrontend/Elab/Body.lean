@@ -782,7 +782,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   | "__builtin_huge_val" | "__builtin_inf" | "__builtin_huge_valf" | "__builtin_inff" =>
     -- glibc's `HUGE_VAL`, `HUGE_VALF` and `INFINITY`: constants.
     nargs 0
-    let fk : FloatKind := if n.endsWith "f" then .float else .double
+    let fk : FloatKind := if n == "__builtin_huge_valf" || n == "__builtin_inff" then .float else .double
     let some fmt := floatFormatOf t fk | fail pos "unsupported.float-format" "unsupported floating format"
     return some (mkE (.floatConst fmt.infBits) (.ofType (.float fk)) .rvalue pos)
   | "__builtin_nan" | "__builtin_nanf" =>

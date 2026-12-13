@@ -289,6 +289,135 @@ def cpxMulDivExact (f : Float.Format) (div : Bool) (a b c d : Nat) : Bool := Id.
       | some y => y.num * r.den == r.num * y.den
       | none => false
 
+/-- An extended real: a NaN, a signed infinity, or an exact finite value with
+the sign of a zero. -/
+inductive XReal where
+  | nan
+  | inf (neg : Bool)
+  | fin (x : Float.Exact) (neg : Bool)
+
+namespace XReal
+
+def ofBits (f : Float.Format) (b : Nat) : XReal :=
+  if isNaN f b then .nan
+  else if Float.isInf f b then .inf (Float.isNegative f b)
+  else match exactOf f b with
+    | some x => .fin x (Float.isNegative f b)
+    | none => .nan
+
+def isNaN : XReal → Bool | .nan => true | _ => false
+def isInf : XReal → Bool | .inf _ => true | _ => false
+def isFin : XReal → Bool | .fin .. => true | _ => false
+def isZero : XReal → Bool | .fin x _ => x.isZero | _ => false
+
+/-- The sign: of a nonzero value its own, of a zero or an infinity the
+recorded one (`false` for a NaN). -/
+def neg : XReal → Bool
+  | .fin x n => if x.isZero then n else x.num < 0
+  | .inf n => n
+  | .nan => false
+
+def negate : XReal → XReal
+  | .fin x n => .fin { x with num := -x.num } (!n)
+  | .inf n => .inf (!n)
+  | .nan => .nan
+
+def mul : XReal → XReal → XReal
+  | .nan, _ | _, .nan => .nan
+  | .fin x m, .fin y n => .fin (x.mul y) ((XReal.fin x m).neg != (XReal.fin y n).neg)
+  | a, b => if a.isZero || b.isZero then .nan else .inf (a.neg != b.neg)
+
+def add : XReal → XReal → XReal
+  | .nan, _ | _, .nan => .nan
+  | .inf m, .inf n => if m == n then .inf m else .nan
+  | .inf m, _ | _, .inf m => .inf m
+  | .fin x m, .fin y n =>
+    let z := x.add y
+    -- An exact zero sum is `-0` only when both are `-0` (rounding to nearest).
+    .fin z (if x.isZero && y.isZero then m && n else z.num < 0)
+
+def div : XReal → XReal → XReal
+  | .nan, _ | _, .nan | .inf _, .inf _ => .nan
+  | a@(.inf _), b => .inf (a.neg != b.neg)
+  | a, b@(.inf _) => .fin ⟨0, 1⟩ (a.neg != b.neg)
+  | a@(.fin x _), b@(.fin y _) =>
+    if y.isZero then (if x.isZero then .nan else .inf (a.neg != b.neg))
+    else .fin (x.div y) (a.neg != b.neg)
+
+/-- Whether `a + b` adds infinities of opposite signs. -/
+def opposedInf (a b : XReal) : Bool :=
+  match a, b with
+  | .inf m, .inf n => m != n
+  | _, _ => false
+
+/-- C11 G.5.1's "box": `copysign(isinf(v) ? 1 : 0, v)` (a NaN is positive). -/
+def box (v : XReal) : XReal :=
+  let one : Int := if v.isInf then 1 else 0
+  .fin ⟨if v.neg then -one else one, 1⟩ v.neg
+
+/-- A NaN replaced by a zero (of its sign: positive). -/
+def zeroNaN (v : XReal) : XReal := if v.isNaN then .fin ⟨0, 1⟩ false else v
+
+/-- Rounded to `f` as a folded complex part (`roundPart`); a NaN is GCC's
+positive quiet NaN. -/
+def round (f : Float.Format) : XReal → Nat
+  | .nan => f.infBits + quietBit f
+  | .inf n => infOf f n
+  | .fin x n => roundPart f x n
+
+end XReal
+
+/-- The product or quotient of two complex constants of which a part is
+infinite or a NaN, or a quotient by zero, folded as GCC folds it in static
+initialisers (black-box tests on 1500 random operations, GCC 13 and 15
+agreeing; `docs/AST.md`): the textbook formula (`(ac - bd) + (ad + bc)i`,
+`((ac + bd) + (bc - ad)i)/(c² + d²)`) on extended reals, exactly (`∞ - ∞`
+and `0 × ∞` are NaNs), then, when both parts are NaNs, C11 G.5.1's
+recovery of infinities in exact arithmetic. `none` when a part adds
+infinities of opposite signs and the other part is not a NaN: GCC's folding
+of those is not established. -/
+def cpxMulDivSpecial (f : Float.Format) (div : Bool) (a0 b0 c0 d0 : Nat) : Option (Nat × Nat) := do
+  let (a, b, c, d) := (XReal.ofBits f a0, XReal.ofBits f b0, XReal.ofBits f c0, XReal.ofBits f d0)
+  let pInf := XReal.inf false
+  let fin (v : XReal) := v.isFin
+  if !div then
+    let (p, q) := (a.mul c, (b.mul d).negate)
+    let (r, t) := (a.mul d, b.mul c)
+    let x := p.add q
+    let y := r.add t
+    if !(x.isNaN && y.isNaN) then
+      if XReal.opposedInf p q || XReal.opposedInf r t then failure
+      return (x.round f, y.round f)
+    let r1 := a.isInf || b.isInf
+    let r2 := c.isInf || d.isInf
+    if !r1 && !r2 then return (x.round f, y.round f)
+    let (a, b, c, d) := if r1 then (a.box, b.box, c.zeroNaN, d.zeroNaN) else (a, b, c, d)
+    let (a, b, c, d) := if r2 then (a.zeroNaN, b.zeroNaN, c.box, d.box) else (a, b, c, d)
+    return ((pInf.mul ((a.mul c).add (b.mul d).negate)).round f,
+      (pInf.mul ((a.mul d).add (b.mul c))).round f)
+  else
+    let den := (c.mul c).add (d.mul d)
+    let (p, q) := (a.mul c, b.mul d)
+    let (r, t) := (b.mul c, (a.mul d).negate)
+    let x := (p.add q).div den
+    let y := (r.add t).div den
+    if !(x.isNaN && y.isNaN) then
+      if XReal.opposedInf p q || XReal.opposedInf r t then failure
+      return (x.round f, y.round f)
+    if c.isZero && d.isZero && (!a.isNaN || !b.isNaN) then
+      let i := XReal.inf c.neg
+      return ((i.mul a).round f, (i.mul b).round f)
+    if (a.isInf || b.isInf) && fin c && fin d then
+      let (a, b) := (a.box, b.box)
+      return ((pInf.mul ((a.mul c).add (b.mul d))).round f,
+        (pInf.mul ((b.mul c).add (a.mul d).negate)).round f)
+    if (c.isInf || d.isInf) && fin a && fin b then
+      let (c, d) := (c.box, d.box)
+      let z := XReal.fin ⟨0, 1⟩ false
+      return ((z.mul ((a.mul c).add (b.mul d))).round f,
+        (z.mul ((b.mul c).add (a.mul d).negate)).round f)
+    return (x.round f, y.round f)
+
 /-- The complex value of a constant, real or complex, in format `f`. -/
 def CVal.toCpx (f : Float.Format) : CVal → Nat × Nat
   | .int i => (Float.ofInt f i, 0)
@@ -368,11 +497,12 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       | _, _, .mul | _, _, .div =>
         let (a, b) := vl.toCpx f
         let (c, d) := vr.toCpx f
-        if ![a, b, c, d].all (isFiniteBits f) then
-          unsupportedC "a product or quotient with an infinite or NaN part"
-        match cpxMulDiv f (op == .div) a b c d with
+        let special := ![a, b, c, d].all (isFiniteBits f) ||
+          (op == .div && isZeroBits f c && isZeroBits f d)
+        match (if special then cpxMulDivSpecial f (op == .div) a b c d
+          else cpxMulDiv f (op == .div) a b c d) with
         | some (re, im) => return .cpx f re im
-        | none => unsupportedC "a complex division by zero"
+        | none => unsupportedC "infinities of opposite signs added in a product or quotient"
       | _, _, _ => notC "an operator that does not apply to complex values"
     | .cond c a b => return ← (if (← evalArith s c).isZero then evalArith s b else evalArith s a)
     | _ => notC "an expression that is not an arithmetic constant"
