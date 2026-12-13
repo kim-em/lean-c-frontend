@@ -1861,6 +1861,21 @@ def MemberWF (t : Target) (p : Program) (C : Composite) (m : Member) : Prop :=
 instance : Decidable (MemberWF t p C m) := by
   unfold MemberWF; split <;> (try split) <;> (try split) <;> infer_instance
 
+/-- The composite a member of type `ty` contains by value: a composite
+type, or an array (of arrays) of one. -/
+def valueComposite? : CType → Option CompositeId
+  | .composite d => some d
+  | .array (.mk e _ _) _ => valueComposite? e
+  | _ => none
+
+/-- The composites contain one another by value acyclically (6.7.2.1p3: a
+member has a complete type, so no composite contains itself, directly or
+through arrays and other composites; it may through pointers): a rank on
+composite indices that every by-value member composite is below. -/
+def CompositesAcyclic (p : Program) : Prop :=
+  ∃ rank : Nat → Nat, ∀ c C, p.composites[c]? = some C → ∀ m ∈ C.members.toList,
+    ∀ d, valueComposite? m.type.ty = some d → rank d < rank c
+
 /-- An entry of the composite table: its member types resolve, and when
 complete every member agrees with it. -/
 def CompositeWF (t : Target) (p : Program) (C : Composite) : Prop :=
@@ -1951,6 +1966,7 @@ structure WellTyped (t : Target) (p : Program) : Prop where
   /-- Symbols are unique, so `VarRef.global` resolves to one entity. -/
   symbolsUnique : (allSymbols p).Nodup
   composites : ∀ C ∈ p.composites.toList, CompositeWF t p C
+  acyclic : CompositesAcyclic p
   enums : ∀ e ∈ p.enums.toList, EnumWF t e
   strings : ∀ s ∈ p.strings.toList, StringWF t s
   globals : ∀ g ∈ p.globals.toList, GlobalWT t p g

@@ -153,6 +153,17 @@ def gen_shared_types(n):
     return "\n".join(out) + "\n"
 
 
+def gen_const_chain(n):
+    """A chain of n unions, each containing the one before by value, with
+    a const member at the leaf and an object of the outermost: the
+    composites with a const part are found in one pass."""
+    out = ["union u0 { const int v; float w; };"]
+    for i in range(1, n):
+        out.append(f"union u{i} {{ union u{i - 1} a; int b; }};")
+    out.append(f"union u{n - 1} g;")
+    return "\n".join(out) + "\n"
+
+
 def gen_arith_chains(n):
     """Static initialisers that are long left-associated chains of integer
     operators (the parser's nesting limit, 1024, bounds the length); one
@@ -194,6 +205,7 @@ SHAPES = [
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
     ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
+    ("const-chain", gen_const_chain, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
 ]
 

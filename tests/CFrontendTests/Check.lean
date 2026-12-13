@@ -491,9 +491,32 @@ def assignDoubling (n : Nat) (aT : QualType := intT) : Program :=
 
 def constDeep : Program := assignDoubling 61 (.mk (.int .int) { const := true } none)
 
+/-- `union U0 { aT a; }` and `union Uk { union Uk-1 x; }` for `k < n`. -/
+def unionChain (n : Nat) (aT : QualType) : Array Composite :=
+  (List.range (n - 1)).foldl (fun cs i =>
+      cs.push { mkStruct s!"U{i + 1}" 4 #[mem "x" (ty (.composite i)) 0] with isUnion := true })
+    #[{ mkStruct "U0" 4 #[mem "a" aT 0] with isUnion := true }]
+
+/-- `s = s` for a local `s` of the outermost of the composites `cs`. -/
+def assignOuter (cs : Array Composite) : Program :=
+  let T := ty (.composite (cs.size - 1))
+  prog #[fn "f" fType #[param "x" intT] #[var "s" T]
+    (some (.block #["s"] #[.expr (e (.assign (local_ "s" T) (rd (local_ "s" T))) T),
+      .ret (some (ic 0))]))] #[] cs
+
 def compositeScaleTests : List TestCase :=
   [pass "struct assignment through 2^60 member paths" (assignDoubling 61),
-   reject "struct assignment with a const member 60 levels down" constDeep]
+   reject "struct assignment with a const member 60 levels down" constDeep,
+   pass "union assignment through a chain of 20000 unions" (assignOuter (unionChain 20000 intT)),
+   reject "union assignment with a const member 20000 unions down"
+     (assignOuter (unionChain 20000 (.mk (.int .int) { const := true } none))),
+   pass "struct S { struct S *p; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "p" (ptr (ty (.composite 0))) 0]]),
+   reject "struct S { struct S s; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "s" (ty (.composite 0)) 0]]),
+   reject "struct S { struct T t[1]; } and struct T { struct S s; }"
+     (prog #[] #[] #[mkStruct "S" 8 #[mem "t" (ty (.array (ty (.composite 1)) (.fixed 1))) 0],
+       mkStruct "T" 8 #[mem "s" (ty (.composite 0)) 0]])]
 
 def scaleTests : List TestCase :=
   let nested (n : Nat) : Program :=

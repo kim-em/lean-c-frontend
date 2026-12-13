@@ -180,15 +180,6 @@ theorem not_constWithin {p : Program} {T : Array Bool} (hT : ConstStable p T) {q
     (h : constTyB T q = false) : ¬ ConstWithin p q := fun hc => by
   rw [constTyB_of hT hc] at h; simp at h
 
-theorem constFix_fixed {p : Program} :
-    ∀ {k : Nat} {T T' : Array Bool}, constFix p k T = some T' → constStep p T' = T'
-  | 0, _, _, h => by simp [constFix] at h
-  | k + 1, T, T', h => by
-    simp only [constFix] at h
-    split at h
-    next he => cases h; exact beq_iff_eq.1 he
-    next => exact constFix_fixed h
-
 theorem stable_of_fixed {p : Program} {T : Array Bool} (h : constStep p T = T) :
     ConstStable p T := by
   intro c C hC hany
@@ -199,9 +190,9 @@ theorem stable_of_fixed {p : Program} {T : Array Bool} (h : constStep p T = T) :
 
 theorem constTable_stable (p : Program) : ConstStable p (constTable p) := by
   simp only [constTable]
-  cases hf : constFix p (p.composites.size + 1) (Array.replicate p.composites.size false) with
-  | some T => exact stable_of_fixed (constFix_fixed hf)
-  | none =>
+  split
+  next he => exact stable_of_fixed (beq_iff_eq.1 he)
+  next =>
     intro c C hC _
     have hc : c < p.composites.size := by
       rcases Nat.lt_or_ge c p.composites.size with h | h
@@ -1322,12 +1313,25 @@ theorem stringWFB_sound {t : Target} {s : StringData} (h : stringWFB t s = true)
   have := Array.all_eq_true_iff_forall_mem.1 h u (by simpa using hm)
   simpa using this
 
+theorem acyclicB_sound {p : Program} {rank : Nat → Nat} (h : acyclicB p rank = true) :
+    CompositesAcyclic p := by
+  refine ⟨rank, fun c C hC m hm d hd => ?_⟩
+  have hc : c < p.composites.size := by
+    rcases Nat.lt_or_ge c p.composites.size with h | h
+    · exact h
+    · simp [Array.getElem?_eq_none h] at hC
+  have := List.all_eq_true.1 h c (List.mem_range.2 hc)
+  rw [hC] at this
+  have := List.all_eq_true.1 this m hm
+  rw [hd] at this
+  simpa using this
+
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, he, hstr, hg, hf, htd⟩ := h
+  obtain ⟨ht, hs, hc, hac, he, hstr, hg, hf, htd⟩ := h
   have hV := global_valid t p
-  refine ⟨ht, ?_, fun C hm => ?_, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
+  refine ⟨ht, ?_, fun C hm => ?_, acyclicB_sound hac, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
     fun td hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
