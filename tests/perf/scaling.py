@@ -142,14 +142,14 @@ def gen_jumps(n):
 
 
 def gen_shared_types(n):
-    """A chain of n structures, each with two members of the one before, and
-    const objects of the last: qualifier queries visit each structure once."""
-    # No part is volatile, so a query must visit every structure.
-    out = ["struct s0 { int v; int w; };"]
+    """A chain of n unions, each with two members of the one before (so each
+    is reached along 2^i paths, at a constant size), and const objects of
+    them: qualifier queries visit each union once."""
+    # No part is volatile, so a query must visit every union.
+    out = ["union s0 { int v; float w; };"]
     for i in range(1, n):
-        out.append(f"struct s{i} {{ struct s{i - 1} a, b; }};")
-    out.append(f"const struct s{n - 1} *p;")
-    out += [f"static const struct s{min(n - 1, 40)} c{k} = {{0}};" for k in range(16)]
+        out.append(f"union s{i} {{ union s{i - 1} a, b; }};")
+    out += [f"static const union s{n - 1 - k} c{k} = {{}};" for k in range(16)]
     return "\n".join(out) + "\n"
 
 

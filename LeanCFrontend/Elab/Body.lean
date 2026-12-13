@@ -904,35 +904,44 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
     let v ← elabInitializer st init
     set tree p v
   | .expr e =>
-    let mut p := p
+    -- The path and the type at its end are extended step by step, so that
+    -- a deep descent takes time linear in its depth.
+    let some st0 := typeAt (← get) t p | fail pos "init.designator" "invalid initializer position"
+    let mut path := p.toArray
+    let mut st := st0
     let mut cached : Option AExpr := none
     -- The descent is bounded by the depth of the type.
     for _ in [0:4096] do
-      let some st := typeAt (← get) t p | fail pos "init.designator" "invalid initializer position"
       if let .array _ .incomplete := st.ty then
         fail pos "unsupported.flexible-init" "initialization of a flexible array member is not supported"
       if let some units ← stringInitFor? st e then
-        return ← set tree p (.string units)
+        return ← set tree path.toList (.string units)
       if let some i ← compoundAsList? st e then
-        return ← set tree p (← elabInitializer st i)
-      match aggKind (← get) st with
+        return ← set tree path.toList (← elabInitializer st i)
+      let s ← get
+      match aggKind s st with
       | none =>
         let v ← match cached with
           | some v => pure v
           | none => elabRValue e
-        return ← set tree p (.expr (← convertAssign v st.unqual "initialization") v)
+        return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v)
       | some (.array ..) =>
-        let some i := firstChild (← get) st | fail pos "init.excess" "excess elements in initializer"
-        p := p ++ [(i, i)]
+        let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
+        let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
+        path := path.push (i, i)
+        st := ct
       | some _ =>
         let v ← match cached with
           | some v => pure v
           | none => elabRValue e
         cached := some v
         if compatibleType (← get) v.ty.ty st.ty then
-          return ← set tree p (.expr (← convertAssign v st.unqual "initialization") v)
-        let some i := firstChild (← get) st | fail pos "init.excess" "excess elements in initializer"
-        p := p ++ [(i, i)]
+          return ← set tree path.toList (.expr (← convertAssign v st.unqual "initialization") v)
+        let s ← get
+        let some i := firstChild s st | fail pos "init.excess" "excess elements in initializer"
+        let some ct := childType s st i | fail pos "init.designator" "invalid initializer position"
+        path := path.push (i, i)
+        st := ct
     fail pos "init.too-deep" "initializer nested too deeply"
 
 /-- The initialiser of an object with static or thread storage: both forms. -/
