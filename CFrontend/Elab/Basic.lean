@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import Std.Data.HashMap
 import Std.Data.HashSet
+import Std.Data.TreeMap
 import CFrontend.Ast.Program
 import CFrontend.Options
 import CFrontend.Syntax.Cst
@@ -48,10 +49,114 @@ inductive ScopeKind where
   | prototype
   deriving Repr, Inhabited, BEq
 
+/-- An open scope. The bindings themselves live in `State.ordinary` and
+`State.tags`; the scope records which names it binds, so that closing it
+can remove them. -/
 structure Scope where
   kind : ScopeKind
-  ordinary : Std.HashMap String OrdBinding := {}
-  tags : Std.HashMap String TagBinding := {}
+  ordinaryNames : Array String := #[]
+  tagNames : Array String := #[]
+  deriving Inhabited
+
+/-- For each name, its bindings from the innermost scope outwards, each with
+the depth (an index into `State.scopes`) of the scope that made it. A lookup
+takes constant time however deeply scopes nest. -/
+abbrev ScopedMap (β : Type) := Std.HashMap String (List (Nat × β))
+
+namespace ScopedMap
+
+def find? (m : ScopedMap β) (name : String) : Option β :=
+  match m[name]? with
+  | some ((_, b) :: _) => some b
+  | _ => none
+
+/-- The binding made by the scope at `depth`, if any. Only the bindings of
+deeper scopes are passed over, so this takes constant time for the innermost
+scope. -/
+def findAt? (m : ScopedMap β) (depth : Nat) (name : String) : Option β :=
+  match (m[name]?.getD []).dropWhile (·.1 > depth) with
+  | (d, b) :: _ => if d == depth then some b else none
+  | [] => none
+
+/-- Bind `name` in the scope at `depth`, replacing that scope's binding if
+it has one. Returns whether it had none. Takes constant time when `depth` is
+at least as deep as every binding of `name`. -/
+def bind (m : ScopedMap β) (depth : Nat) (name : String) (b : β) : ScopedMap β × Bool :=
+  let l := m[name]?.getD []
+  let (inner, outer) := l.span (·.1 > depth)
+  match outer with
+  | (d, _) :: rest =>
+    if d == depth then (m.insert name (inner ++ (depth, b) :: rest), false)
+    else (m.insert name (inner ++ (depth, b) :: outer), true)
+  | [] => (m.insert name (inner ++ [(depth, b)]), true)
+
+/-- Remove the binding of `name` made by the scope at `depth`. -/
+def unbind (m : ScopedMap β) (depth : Nat) (name : String) : ScopedMap β :=
+  let (inner, outer) := (m[name]?.getD []).span (·.1 > depth)
+  let outer := match outer with
+    | (d, _) :: rest => if d == depth then rest else outer
+    | [] => []
+  match inner ++ outer with
+  | [] => m.erase name
+  | l => m.insert name l
+
+end ScopedMap
+
+/-- The `switch` statement being elaborated. -/
+structure SwitchCtx where
+  /-- The promoted type of the controlling expression. -/
+  kind : IntKind
+  /-- The case values seen so far, as inclusive ranges `lo ↦ hi` (a single
+  value is `v ↦ v`), ordered so that a new label is checked in logarithmic
+  time. -/
+  cases : Std.TreeMap Int Int := {}
+  hasDefault : Bool := false
+  /-- The statement expressions enclosing the `switch`, innermost first. -/
+  stmtExprs : List Nat := []
+  deriving Inhabited
+
+/-- The function definition whose body is being elaborated. -/
+structure FnCtx where
+  name : String
+  ret : QualType
+  variadic : Bool
+  /-- The unique name of the last named parameter, for `va_start`. -/
+  lastParam : Option String := none
+  /-- Every automatic object of the function other than its parameters. -/
+  locals : Array LocalVar := #[]
+  /-- Unique names already given to the function's objects. -/
+  usedNames : Std.HashSet String := {}
+  /-- Objects declared `register`, whose address may not be taken. -/
+  registers : Std.HashSet String := {}
+  /-- Labels defined so far. -/
+  labels : Std.HashMap String SrcPos := {}
+  /-- `goto` targets, checked at the end of the body. -/
+  gotos : Array (String × SrcPos) := #[]
+  /-- The statement expressions open at this point, innermost first, and
+  the number opened so far: a jump may leave a statement expression but
+  not enter one (GCC manual, "Statement Exprs"). -/
+  stmtExprs : List Nat := []
+  nextStmtExpr : Nat := 0
+  /-- The statement expressions enclosing each label and each `goto` (in
+  the order of `gotos`). -/
+  labelStmtExprs : Std.HashMap String (List Nat) := {}
+  gotoStmtExprs : Array (List Nat) := #[]
+  /-- The positions of the `case` and `default` labels, in order. -/
+  caseLabels : Array SrcPos := #[]
+  /-- For each enclosing block, innermost last, the objects whose lifetime
+  it bounds. -/
+  blocks : Array (Array String) := #[]
+  loopDepth : Nat := 0
+  breakDepth : Nat := 0
+  switches : Array SwitchCtx := #[]
+  /-- The values of this function's automatic `constexpr` objects, by
+  unique name (C23 6.7.1). -/
+  constants : Std.HashMap String StaticInit := {}
+  /-- The temporaries holding the shared value of a GNU range initialiser,
+  with the expression each holds (`Elab/Body.lean`, `shareRangeValue`). -/
+  rangeTemps : Std.HashMap String Ast.Expr := {}
+  /-- The symbol of the function's `__func__` array, once referred to. -/
+  funcName : Option String := none
   deriving Inhabited
 
 /-- What the declarations of a function seen so far say, beyond its
@@ -68,10 +173,6 @@ structure FunAux where
   /-- Whether the `inline` declarations have `gnu_inline`, from the first
   one; GCC requires them to agree. -/
   gnuInline : Option Bool := none
-  /-- For an old-style definition (an identifier list, or `()` before C23),
-  its parameter types after the default argument promotions, for the
-  checks of C11 6.7.6.3p15 against prototypes. -/
-  krParams : Option (List QualType) := none
   /-- Whether some declaration gave it an assembler name, even one equal to
   its C name. -/
   asmLabeled : Bool := false
@@ -85,6 +186,9 @@ structure State where
   enums : Array EnumInfo := #[]
   /-- Innermost last; index 0 is file scope. -/
   scopes : Array Scope := #[{ kind := .file }]
+  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
+  ordinary : ScopedMap OrdBinding := {}
+  tags : ScopedMap TagBinding := {}
   globals : Array GlobalVar := #[]
   functions : Array FunctionDecl := #[]
   strings : Array StringData := #[]
@@ -102,6 +206,16 @@ structure State where
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
+  /-- The function definition being elaborated, if any. -/
+  fn : Option FnCtx := none
+  /-- The values of the `constexpr` objects with static storage, by
+  reference key (`linkKey`) (C23 6.7.1); they are named constants in
+  constant expressions (6.6). -/
+  constants : Std.HashMap String StaticInit := {}
+  /-- For each function defined old-style (an identifier list, or `()`
+  before C23) (by index), the promoted types of its parameters, against
+  which a prototype is checked (C11 6.7.6.3p15). -/
+  krDefs : Std.HashMap Nat (Array QualType) := {}
   /-- The structures, unions and enums whose definitions are being
   elaborated (their member or enumerator lists are open), so that a nested
   definition of the same tag is rejected rather than taken for a
@@ -201,71 +315,119 @@ def gnuOk (pos : SrcPos) : ElabM Bool := do
 def pushScope (k : ScopeKind) : ElabM Unit :=
   modify fun s => { s with scopes := s.scopes.push { kind := k } }
 
-def popScope : ElabM Unit :=
-  modify fun s => if s.scopes.size ≤ 1 then s else { s with scopes := s.scopes.pop }
+/-- Close scopes until `n` remain (at least file scope), removing their
+bindings. -/
+def popScopesTo (n : Nat) : ElabM Unit := modify fun s => Id.run do
+  let mut s := s
+  while s.scopes.size > max n 1 do
+    let d := s.scopes.size - 1
+    let sc := s.scopes.back!
+    s := { s with scopes := s.scopes.pop }
+    for name in sc.ordinaryNames do
+      s := { s with ordinary := s.ordinary.unbind d name }
+    for name in sc.tagNames do
+      s := { s with tags := s.tags.unbind d name }
+  return s
+
+def popScope : ElabM Unit := do
+  popScopesTo ((← get).scopes.size - 1)
 
 def withScope (k : ScopeKind) (x : ElabM α) : ElabM α := do
   pushScope k
   let n := (← get).scopes.size
   try
     let r ← x
-    modify fun s => { s with scopes := s.scopes.extract 0 (n - 1) }
+    popScopesTo (n - 1)
     return r
   catch e =>
-    modify fun s => { s with scopes := s.scopes.extract 0 (n - 1) }
+    popScopesTo (n - 1)
     throw e
 
 def atFileScope : ElabM Bool := return (← get).scopes.size == 1
+
+/-- Whether some open scope is a block: what is declared now is inside a
+function body. -/
+def inFunctionScope : ElabM Bool := return (← get).scopes.any (·.kind == .block)
 
 def currentScopeKind : ElabM ScopeKind := do
   let s ← get
   return (s.scopes.back?.map (·.kind)).getD .file
 
-def lookupOrdinary (name : String) : ElabM (Option OrdBinding) := do
-  let s ← get
-  let mut i := s.scopes.size
-  while i > 0 do
-    i := i - 1
-    if let some b := s.scopes[i]!.ordinary[name]? then return some b
-  return none
+def lookupOrdinary (name : String) : ElabM (Option OrdBinding) :=
+  return (← get).ordinary.find? name
 
 /-- The binding of `name` in the innermost scope only. -/
 def lookupOrdinaryHere (name : String) : ElabM (Option OrdBinding) := do
   let s ← get
-  return s.scopes.back?.bind (·.ordinary[name]?)
+  return s.ordinary.findAt? (s.scopes.size - 1) name
 
-def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := modify fun s =>
-  match s.scopes.back? with
-  | some sc => { s with scopes := s.scopes.pop.push { sc with ordinary := sc.ordinary.insert name b } }
-  | none => s
+/-- Bind `name` in the scope at `depth`. -/
+def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :=
+  modify fun s =>
+    let (m, fresh) := s.ordinary.bind depth name b
+    let s := { s with ordinary := m }
+    if fresh then { s with scopes := s.scopes.modify depth fun sc =>
+      { sc with ordinaryNames := sc.ordinaryNames.push name } }
+    else s
 
-def bindOrdinaryAtFile (name : String) (b : OrdBinding) : ElabM Unit := modify fun s =>
-  if h : 0 < s.scopes.size then
-    let sc := s.scopes[0]
-    { s with scopes := s.scopes.set 0 { sc with ordinary := sc.ordinary.insert name b } }
-  else s
+def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := do
+  bindOrdinaryIn ((← get).scopes.size - 1) name b
 
-def lookupTag (name : String) : ElabM (Option TagBinding) := do
+def bindOrdinaryAtFile (name : String) (b : OrdBinding) : ElabM Unit :=
+  bindOrdinaryIn 0 name b
+
+/-- The ordinary and tag bindings made in the innermost scope. -/
+def innermostBindings : ElabM (Array (String × OrdBinding) × Array (String × TagBinding)) := do
   let s ← get
-  let mut i := s.scopes.size
-  while i > 0 do
-    i := i - 1
-    if let some b := s.scopes[i]!.tags[name]? then return some b
-  return none
+  let d := s.scopes.size - 1
+  let some sc := s.scopes.back? | return (#[], #[])
+  let ords := sc.ordinaryNames.filterMap fun n => (s.ordinary.findAt? d n).map (n, ·)
+  let tags := sc.tagNames.filterMap fun n => (s.tags.findAt? d n).map (n, ·)
+  return (ords, tags)
+
+def lookupTag (name : String) : ElabM (Option TagBinding) :=
+  return (← get).tags.find? name
 
 def lookupTagHere (name : String) : ElabM (Option TagBinding) := do
-  return (← get).scopes.back?.bind (·.tags[name]?)
+  let s ← get
+  return s.tags.findAt? (s.scopes.size - 1) name
 
 def bindTag (name : String) (b : TagBinding) : ElabM Unit := modify fun s =>
-  match s.scopes.back? with
-  | some sc => { s with scopes := s.scopes.pop.push { sc with tags := sc.tags.insert name b } }
-  | none => s
+  let d := s.scopes.size - 1
+  let (m, fresh) := s.tags.bind d name b
+  let s := { s with tags := m }
+  if fresh then { s with scopes := s.scopes.modify d fun sc =>
+    { sc with tagNames := sc.tagNames.push name } }
+  else s
 
 /-- A fresh name containing a `.`, which no C identifier contains. -/
 def freshName (base : String) : ElabM String := do
   let s ← get
   set { s with fresh := s.fresh + 1 }
   return s!"{base}.{s.fresh}"
+
+/-! ## Function context -/
+
+def getFn : ElabM (Option FnCtx) := return (← get).fn
+
+def modifyFn (f : FnCtx → FnCtx) : ElabM Unit :=
+  modify fun s => { s with fn := s.fn.map f }
+
+/-- A unique name, within the current function, for an object declared as
+`base`: `base` itself if unused, else `base.N`. -/
+def uniqueLocal (base : String) : ElabM String := do
+  let some c ← getFn | freshName base
+  let mut n := if base.isEmpty then "__obj" else base
+  if c.usedNames.contains n then n ← freshName n
+  modifyFn fun c => { c with usedNames := c.usedNames.insert n }
+  return n
+
+/-- Record a new automatic object of the current function in the innermost
+block. -/
+def addLocal (v : LocalVar) : ElabM Unit := modifyFn fun c =>
+  { c with locals := c.locals.push v,
+           blocks := if c.blocks.isEmpty then c.blocks
+                     else c.blocks.modify (c.blocks.size - 1) (·.push v.name) }
 
 /-! ## Tables -/
 
@@ -275,28 +437,26 @@ def getComposite (id : CompositeId) : ElabM Composite := do
 /-- Replace a composite-table entry, keeping where it was declared. -/
 def setComposite (id : CompositeId) (c : Composite) : ElabM Unit :=
   modify fun s =>
-    let keep := fun (old : Composite) => { c with fileScope := old.fileScope }
+    let keep := fun (old : Composite) => { c with fileScope := old.fileScope, inFunction := old.inFunction }
     { s with composites := s.composites.modify id keep }
 
 def newComposite (c : Composite) : ElabM CompositeId := do
-  let c := { c with fileScope := ← atFileScope }
-  let s ← get
-  set { s with composites := s.composites.push c }
-  return s.composites.size
+  let c := { c with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
+  -- `modifyGet`, so that the state is not shared while the array grows.
+  modifyGet fun s => (s.composites.size, { s with composites := s.composites.push c })
 
 def getEnum (id : EnumId) : ElabM EnumInfo := return (← get).enums[id]!
 
 /-- Replace an enum-table entry, keeping where it was declared. -/
 def setEnum (id : EnumId) (e : EnumInfo) : ElabM Unit :=
   modify fun s =>
-    let keep := fun (old : EnumInfo) => { e with fileScope := old.fileScope }
+    let keep := fun (old : EnumInfo) => { e with fileScope := old.fileScope, inFunction := old.inFunction }
     { s with enums := s.enums.modify id keep }
 
 def newEnum (e : EnumInfo) : ElabM EnumId := do
-  let e := { e with fileScope := ← atFileScope }
-  let s ← get
-  set { s with enums := s.enums.push e }
-  return s.enums.size
+  let e := { e with fileScope := ← atFileScope, inFunction := ← inFunctionScope }
+  -- `modifyGet`, so that the state is not shared while the array grows.
+  modifyGet fun s => (s.enums.size, { s with enums := s.enums.push e })
 
 /-! ## Type properties -/
 
@@ -496,6 +656,14 @@ partial def compositeFun (s : State) (f g : FunType) : FunType :=
   | false, false => .mk ret [] false false
 end
 
+/-- Whether a prototype agrees with a K&R definition whose parameters have
+the promoted types `promoted` (C11 6.7.6.3p15): the same number of
+parameters, no ellipsis, and each prototype parameter compatible with the
+promoted type. -/
+def protoMatchesKr (s : State) (proto : FunType) (promoted : Array QualType) : Bool :=
+  !proto.variadic && proto.params.length == promoted.size &&
+    (proto.params.zip promoted.toList).all fun (p, q) => compatibleQual s p.unqual q.unqual
+
 /-! ## Printing types, for diagnostics -/
 
 /-- A type in C syntax, as an abstract declarator wrapped around `inner`
@@ -555,5 +723,47 @@ where
       | t => withInner (if qs.isEmpty then baseName t else qs ++ " " ++ baseName t) inner
 
 def showType (q : QualType) : ElabM String := return showQualType (← get) q
+
+/-! ## Read-only placement -/
+
+/-- Whether an object of type `t` is `const` as a whole: the type, or for
+an array its element type, is `const`-qualified. A structure whose members
+are all `const` does not count, as GCC places it in writable data. -/
+partial def isConstObject (t : QualType) : Bool :=
+  t.quals.const ||
+  match t.ty with
+  | .array e _ => isConstObject e
+  | _ => false
+
+/-- Whether some part of an object of type `t` (the type, an element or
+a member, recursively) has qualifiers satisfying `p`. Each composite is
+visited once, so the work is linear in the type's description even when
+composites are shared. -/
+partial def anyQualPart (s : State) (p : Quals → Bool) (t : QualType) : Bool :=
+  (go t |>.run {}).1
+where
+  go (t : QualType) : StateM (Std.HashSet Nat) Bool := do
+    if p t.quals then return true
+    match t.ty with
+    | .array e _ => go e
+    | .composite c =>
+      -- A composite seen before had no such part (or the search would
+      -- have stopped).
+      if (← get).contains c then return false
+      modify (·.insert c)
+      match s.composites[c]? with
+      | some comp => comp.members.anyM fun m => go m.type
+      | none => return false
+    | _ => return false
+
+/-- Whether any part of an object of type `t` is `volatile`. -/
+def hasVolatilePart (s : State) (t : QualType) : Bool := anyQualPart s (·.volatile) t
+
+/-- Whether an object with static storage of type `t` is placed in
+read-only storage: every part `const` (C11 6.7.3p4 allows the placement)
+and no part `volatile`, whose value may change outside the program (as
+GCC, which puts `const volatile` objects in writable data). -/
+def isReadOnlyObject (s : State) (t : QualType) : Bool :=
+  isConstObject t && !hasVolatilePart s t
 
 end CFrontend.Elab

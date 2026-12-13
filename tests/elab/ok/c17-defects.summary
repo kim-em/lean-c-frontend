@@ -1,0 +1,6 @@
+object ci: const int, external linkage, definition, align 4, read-only
+  data: int4 1
+object arr: char [2], external linkage, tentative definition, align 1
+function fn: int (void), external linkage, no definition
+function cf: int (void), external linkage, no definition
+function g: int (void), external linkage, external definition

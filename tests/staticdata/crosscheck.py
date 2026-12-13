@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+# Released under the Apache License 2.0, see the file LICENSE.
+"""Static data cross-check (PLAN.md, Testing 4).
+
+For every object the frontend defines in a test file, compile the original
+with GCC and compare, per symbol:
+  - the symbol's extent (size) and kind of section, read-only or writable,
+    from the ELF section's flags (SHF_WRITE), not its name;
+  - its defined bits: every bit outside a relocation, unless the frontend
+    marks it unspecified (a `defined` mask);
+  - its relocations: their kind and width (an 8-byte absolute pointer is
+    R_X86_64_64), and the target normalised to (object, offset), or to the
+    string literal's contents and offset in it for anonymous strings.
+
+Whole sections are never compared. Usage:
+  crosscheck.py LEAN_CFRONT STD FILE...
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+GCC = os.environ.get("GCC", "gcc")
+
+
+def gccstd(std):
+    return {"c23": "c2x", "gnu23": "gnu2x"}.get(std, std)
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def frontend_data(binary, std, path):
+    r = run([binary, f"-std={std}", "--emit=data", path])
+    if r.returncode != 0 or r.stderr.strip():
+        raise RuntimeError("lean-cfront failed:\n" + r.stderr)
+    objects, strings = {}, {}
+    cur = None
+    for line in r.stdout.splitlines():
+        w = line.split()
+        if line.startswith("object "):
+            cur = {"name": w[1], "size": int(w[2]), "kind": w[3],
+                   "const_volatile": w[4:] == ["const-volatile"], "items": []}
+            objects[w[1]] = cur
+        elif line.startswith("string "):
+            es = int(w[2])
+            data = b"".join(int(u).to_bytes(es, "little") for u in w[3:])
+            strings[w[1]] = data
+        elif line.startswith("  defined "):
+            # The bits C specifies, one mask byte per byte of the object,
+            # in hexadecimal; without it, every bit is compared.
+            cur["mask"] = bytes.fromhex(w[1])
+        elif line.startswith("  "):
+            cur["items"].append(w)
+    # Mutation self-tests (run.sh): perturb the frontend's data, which the
+    # comparison must then reject.
+    mutate = os.environ.get("CFRONTEND_MUTATE")
+    items = [it for o in objects.values() for it in o["items"]]
+    if mutate == "int":
+        it = next(it for it in items if it[0] == "int")
+        it[2] = str(int(it[2]) ^ 1)
+    elif mutate == "addr":
+        it = next(it for it in items if it[0] == "addr")
+        it[2] = str(int(it[2]) + 4)
+    elif mutate == "size":
+        o = next(o for o in objects.values() if o["items"])
+        o["items"].append(["zeros", "1"])
+    elif mutate == "string":
+        k = next(iter(strings))
+        strings[k] = strings[k][:-2] + b"?" + strings[k][-1:]
+    elif mutate == "string-addend":
+        # Past the end of every string literal.
+        for it in items:
+            if it[0] == "addr" and it[1] in strings:
+                it[2] = "999"
+    elif mutate == "string-end":
+        # One past the end of a string literal (a valid address) instead of
+        # its start.
+        it = next(it for it in items if it[0] == "addr" and it[1] in strings and it[2] == "0")
+        it[2] = str(len(strings[it[1]]))
+    return objects, strings
+
+
+# The relocations an initialiser may need, with the width of the field
+# each one writes. The frontend's `addr` items are 8-byte absolute
+# addresses (x86-64).
+RELOC_WIDTH = {"R_X86_64_64": 8, "R_X86_64_32": 4, "R_X86_64_32S": 4,
+               "R_X86_64_PC64": 8, "R_X86_64_PC32": 4, "R_X86_64_16": 2, "R_X86_64_8": 1}
+ADDR_RELOC = "R_X86_64_64"
+
+
+def elf(path):
+    """Sections, symbols and relocations of an object file. `sections` maps
+    index to name; `secinfo` maps name to its type, flags and `sh_info`."""
+    sections, secinfo = {}, {}
+    for line in run(["readelf", "-SW", path]).stdout.splitlines():
+        # [Nr] Name Type Address Off Size ES Flg Lk Inf Al (Flg may be empty)
+        m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+"
+                     r"\s+[0-9a-f]+\s+([A-Za-z]*)\s+\d+\s+(\d+)\s+\d+\s*$", line)
+        if m:
+            sections[int(m.group(1))] = m.group(2)
+            secinfo[m.group(2)] = {"type": m.group(3), "flags": m.group(4),
+                                   "info": int(m.group(5))}
+    symbols = []
+    for line in run(["readelf", "-sW", path]).stdout.splitlines():
+        w = line.split()
+        if len(w) >= 7 and w[0].endswith(":") and w[0][:-1].isdigit():
+            name = w[7] if len(w) >= 8 else ""
+            ndx = w[6]
+            symbols.append({"value": int(w[1], 16), "size": int(w[2]), "type": w[3],
+                            "bind": w[4], "ndx": ndx, "name": name,
+                            "section": sections.get(int(ndx)) if ndx.isdigit() else None})
+    relocs = {}
+    cur = None
+    for line in run(["readelf", "-rW", path]).stdout.splitlines():
+        m = re.match(r"Relocation section '(\S+)'", line)
+        if m:
+            # The section a relocation section applies to is its sh_info.
+            cur = sections.get(secinfo.get(m.group(1), {}).get("info"))
+            if cur is None:
+                raise RuntimeError(f"relocation section {m.group(1)}: no target section")
+            relocs[cur] = []
+            continue
+        w = line.split()
+        if cur and len(w) >= 5 and re.fullmatch(r"[0-9a-f]+", w[0]):
+            # Offset Info Type Sym.Value Sym.Name + Addend
+            rest = line.split(None, 4)[4]
+            m2 = re.match(r"(\S+)\s*([+-])\s*([0-9a-f]+)", rest)
+            if not m2:
+                raise RuntimeError(f"unparsed relocation: {line}")
+            addend = int(m2.group(3), 16) * (1 if m2.group(2) == "+" else -1)
+            relocs[cur].append({"offset": int(w[0], 16), "type": w[2],
+                                "symvalue": int(w[3], 16), "sym": m2.group(1), "addend": addend})
+    return sections, secinfo, symbols, relocs
+
+
+def section_bytes(path, name, cache, secinfo):
+    if secinfo[name]["type"] == "NOBITS":
+        return None  # all zero; the caller knows the extent
+    if name not in cache:
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            out = f.name
+        r = run(["objcopy", "-O", "binary", f"--only-section={name}", path, out])
+        with open(out, "rb") as f:
+            cache[name] = f.read() if r.returncode == 0 else b""
+        os.unlink(out)
+    return cache[name]
+
+
+def base_name(sym):
+    """GCC names a block-scope static `x.N`; so does the frontend, with a
+    different N. Compare them by `x`."""
+    return sym.split(".")[0] if "." in sym and not sym.startswith(".") else sym
+
+
+def check_file(binary, std, path):
+    errors = []
+    objects, strings = frontend_data(binary, std, path)
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = os.path.join(tmp, "t.o")
+        r = run([GCC, f"-std={gccstd(std)}", "-O0", "-fno-common", "-w", "-c", path, "-o", obj])
+        if r.returncode != 0:
+            return [f"GCC failed:\n{r.stderr}"]
+        sections, secinfo, symbols, relocs = elf(obj)
+        cache = {}
+        defined = [s for s in symbols if s["section"] and s["type"] in ("OBJECT", "FUNC", "TLS")]
+        by_name = {}
+        for s in defined:
+            by_name.setdefault(base_name(s["name"]), []).append(s)
+
+        def gcc_symbol(ours):
+            c = by_name.get(base_name(ours), [])
+            return c[0] if len(c) == 1 else None
+
+        def normalise_gcc_target(r):
+            """(kind, x, offset) for a GCC relocation target."""
+            sym = r["sym"]
+            sec = None
+            addr = r["addend"]
+            named = [s for s in symbols if s["name"] == sym and s["section"]]
+            if named and named[0]["type"] in ("OBJECT", "FUNC", "TLS"):
+                return ("sym", base_name(sym), addr)
+            if named:  # a section symbol
+                sec = named[0]["section"]
+                addr += named[0]["value"]
+            elif sym in sections.values():
+                sec = sym
+            if sec is None:
+                return ("sym", base_name(sym), addr)
+            for s in defined:
+                if s["section"] == sec and s["value"] <= addr < s["value"] + max(s["size"], 1):
+                    return ("sym", base_name(s["name"]), addr - s["value"])
+            # An anonymous string literal: the section and the address in it.
+            return ("section", sec, addr)
+
+        for name, o in objects.items():
+            g = gcc_symbol(name)
+            if o["kind"] == "undefined":
+                if g is not None and g["section"]:
+                    errors.append(f"{name}: declared only, but GCC defines it")
+                continue
+            if g is None:
+                errors.append(f"{name}: GCC has no unique definition of this object")
+                continue
+            if g["size"] != o["size"]:
+                errors.append(f"{name}: size {o['size']}, GCC {g['size']}")
+                continue
+            sec = g["section"]
+            info = secinfo[sec]
+            # Read-only: the section is not writable, or it is relro data
+            # (writable in the object file only to be relocated; the linker
+            # places .data.rel.ro* in the PT_GNU_RELRO segment, by name).
+            ro = "W" not in info["flags"] or sec == ".data.rel.ro" \
+                or sec.startswith(".data.rel.ro.")
+            if o["const_volatile"]:
+                # A const object with a volatile part stays writable; GCC 11
+                # agrees, GCC 15 puts it in .rodata. Either GCC section is
+                # accepted, but its contents are still compared.
+                pass
+            elif (o["kind"] == "rodata") != ro:
+                errors.append(f"{name}: {o['kind']}, but GCC puts it in {sec}")
+            if info["type"] == "NOBITS":
+                gbytes = bytes(g["size"])
+            else:
+                gbytes = section_bytes(obj, sec, cache, secinfo)[g["value"]:g["value"] + g["size"]]
+            grel = {r["offset"] - g["value"]: r for r in relocs.get(sec, [])
+                    if g["value"] <= r["offset"] < g["value"] + g["size"]}
+            # Our bytes and relocations.
+            ours = bytearray()
+            orel = {}
+            for it in o["items"]:
+                if it[0] == "zeros":
+                    ours += bytes(int(it[1]))
+                elif it[0] == "int":
+                    ours += int(it[2]).to_bytes(int(it[1]), "little")
+                elif it[0] == "f32":
+                    ours += int(it[1]).to_bytes(4, "little")
+                elif it[0] == "f64":
+                    ours += int(it[1]).to_bytes(8, "little")
+                elif it[0] == "addr":
+                    orel[len(ours)] = (it[1], int(it[2]))
+                    ours += bytes(8)
+            if o["kind"] == "zero" and not o["items"]:
+                ours = bytearray(o["size"])
+            if len(ours) != o["size"]:
+                errors.append(f"{name}: flattened data covers {len(ours)} bytes, not {o['size']}")
+                continue
+            mask = o.get("mask", b"\xff" * o["size"])
+            if len(mask) != o["size"]:
+                errors.append(f"{name}: defined mask covers {len(mask)} bytes, not {o['size']}")
+                continue
+            if os.environ.get("CFRONTEND_MUTATE") == "unspecified":
+                # Flip every bit C leaves unspecified, which the comparison
+                # must then ignore.
+                ours = bytearray(b ^ (~m & 0xff) for b, m in zip(ours, mask))
+            # The bytes each GCC relocation writes; they are compared as
+            # relocations, not as bytes.
+            relocated = set()
+            for off, r in grel.items():
+                w = RELOC_WIDTH.get(r["type"])
+                if w is None:
+                    errors.append(f"{name}+{off}: unexpected relocation {r['type']}")
+                    w = 8
+                relocated.update(range(off, off + w))
+            for off in sorted(set(orel) | set(grel)):
+                if off not in grel:
+                    errors.append(f"{name}+{off}: an address here, GCC has none")
+                    continue
+                if off not in orel:
+                    errors.append(f"{name}+{off}: GCC has an address here ({grel[off]['sym']}), we do not")
+                    continue
+                if grel[off]["type"] != ADDR_RELOC:
+                    errors.append(f"{name}+{off}: an 8-byte absolute address, GCC "
+                                  f"{grel[off]['type']}")
+                    continue
+                kind, x, goff = normalise_gcc_target(grel[off])
+                sym, oo = orel[off]
+                if sym in strings:
+                    lit = strings[sym]
+                    # Anywhere in the literal, or one past its end; the literal
+                    # starts `oo` bytes before GCC's target and must be there
+                    # in full.
+                    if not 0 <= oo <= len(lit):
+                        errors.append(f"{name}+{off}: address {oo} bytes into string {lit!r}, "
+                                      f"outside it")
+                        continue
+                    start = goff - oo
+                    got = None
+                    if kind == "section" and start >= 0:
+                        data = section_bytes(obj, x, cache, secinfo)
+                        got = bytes(len(lit)) if data is None else data[start:start + len(lit)]
+                    if got != lit:
+                        errors.append(f"{name}+{off}: address {oo} bytes into string {lit!r}, "
+                                      f"GCC {kind} {x}+{goff}"
+                                      + ("" if got is None else f" ({got!r} from {oo} bytes before)"))
+                elif (kind, x, goff) != ("sym", base_name(sym), oo):
+                    errors.append(f"{name}+{off}: address {sym}+{oo}, GCC {x}+{goff}")
+            for i in range(o["size"]):
+                if i in relocated:
+                    continue
+                if (gbytes[i] ^ ours[i]) & mask[i]:
+                    errors.append(f"{name}: byte {i} is {ours[i]:#04x}, GCC {gbytes[i]:#04x}"
+                                  + ("" if mask[i] == 0xff else f" (defined bits {mask[i]:#04x})"))
+                    break
+        # Every object GCC defines must be one of ours.
+        ours_names = {base_name(n) for n in objects}
+        for s in defined:
+            if s["type"] in ("OBJECT", "TLS") and base_name(s["name"]) not in ours_names \
+                    and not s["name"].startswith("__func__") and not s["name"].startswith("__PRETTY"):
+                errors.append(f"GCC defines {s['name']}, the frontend does not")
+    return errors
+
+
+def main():
+    binary, std, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+    fail = 0
+    for f in files:
+        try:
+            errs = check_file(binary, std, f)
+        except RuntimeError as e:
+            errs = [str(e)]
+        if errs:
+            fail = 1
+            print(f"FAIL {os.path.basename(f)} [{std}]:")
+            for e in errs[:20]:
+                print("  " + e)
+        else:
+            print(f"ok {os.path.basename(f)} [{std}]")
+    sys.exit(fail)
+
+
+if __name__ == "__main__":
+    main()

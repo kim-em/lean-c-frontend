@@ -5,4 +5,5 @@ composite #1 struct s: size 64, align 16
   d: u128 : 128 at byte 48 (unit 48+16, bit 0)
 object big: i128, external linkage, declaration, align 16
 object pbig: i128 *, external linkage, definition, align 8
+  data: addr big+0
 object arr: u128 [3], external linkage, tentative definition, align 16

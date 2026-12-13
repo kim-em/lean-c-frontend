@@ -177,6 +177,9 @@ structure Composite where
   packed : Bool
   /-- Whether the tag was declared at file scope (and so is visible there). -/
   fileScope : Bool := true
+  /-- Whether it was declared inside a function body (in a block, or in a
+  parameter list there), so that it is local to the function. -/
+  inFunction : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/
@@ -196,6 +199,9 @@ structure EnumInfo where
   /-- Whether the enum was declared at file scope (and so its tag and
   constants are visible there). -/
   fileScope : Bool := true
+  /-- Whether it was declared inside a function body (in a block, or in a
+  parameter list there), so that it is local to the function. -/
+  inFunction : Bool := false
   deriving Repr, Inhabited, BEq
 
 end CFrontend.Ast

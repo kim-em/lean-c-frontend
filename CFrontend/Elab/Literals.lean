@@ -64,7 +64,9 @@ def elemKind (t : Target) (c23 : Bool) : EncPrefix → IntKind
 
 /-- The code units of a literal's elements, in its encoding. -/
 def encodeElems (pfx : EncPrefix) (elems : Array StrElem) : Array Nat := Id.run do
-  let mut out := #[]
+  -- Room for one unit per element and a terminating null, so that a long
+  -- literal is not copied as the array grows.
+  let mut out := Array.mkEmpty (elems.size + 1)
   for e in elems do
     match e with
     | .unit v => out := out.push v
@@ -105,9 +107,11 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
       fail pos "const.char-too-long" "UTF-8 character constant must be a single code unit"
     return (units[0]!, ek)
   | _ =>
+    -- More than one character: implementation-defined (C11 6.4.4.4p11);
+    -- like GCC, the value is that of the last one.
     if units.size != 1 then
-      fail pos "const.char-too-long" "character constant too long for its type"
-    return (wrapTo t ek units[0]!, ek)
+      warn pos "const.char-too-long" "character constant too long for its type"
+    return (wrapTo t ek (units.back?.getD 0), ek)
 
 /-- The code units of a string literal including the terminating null, and
 its element kind. Each unit must fit its element type. -/

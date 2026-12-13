@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Types
+import CFrontend.Elab.Symbols
 
 /-!
 # Elaboration of expressions
@@ -77,46 +78,43 @@ def cmpKindOf : ArithKind → CmpKind
   | .float => .float
   | .double => .double
 
-/-- The width of the bit-field an lvalue designates, if it is one. -/
-def bitFieldLvalueWidth? (e : AExpr) : ElabM (Option Nat) := do
-  match e.node with
-  | .bitField _ cid i => return ((← getComposite cid).members[i]?.bind (·.bitField)).map (·.width)
-  | _ => return none
+/-- The type a bit-field promotes to (C11 6.3.1.1p2): `int` when `int`
+can represent every value of the field, as restricted by its width, and
+`unsigned int` for an unsigned field as wide as `int`. This applies to
+bit-fields of any declared type, as in GCC. `e` is the bit-field lvalue or
+its lvalue conversion; `none` for anything else, and for a field wider than
+`int`, which keeps its declared type. -/
+def bitFieldPromotion (s : State) (e : AExpr) : Option IntKind :=
+  let x := match e.node with
+    | .conv .lvalue x => x
+    | _ => e
+  match x.node with
+  | .bitField _ c i =>
+    match (s.composites[c]?.bind (·.members[i]?)).bind (·.bitField) with
+    | some bf =>
+      let w := s.target.intWidth .int
+      if bf.width < w || (bf.signed && bf.width == w) then some .int
+      else if bf.width == w then some .uint
+      else none
+    | none => none
+  | _ => none
 
-/-- The width of the bit-field an rvalue was read from, if it was. -/
-def bitFieldWidth? (e : AExpr) : ElabM (Option Nat) := do
-  match e.node with
-  | .conv .lvalue x => bitFieldLvalueWidth? x
-  | _ => return none
+/-- The promoted type of the value of `e` (an lvalue or rvalue of integer
+type), taking bit-fields into account. -/
+def promotedKind? (s : State) (e : AExpr) : Option IntKind :=
+  match bitFieldPromotion s e with
+  | some k => some k
+  | none => (intKindOf? s e.ty.ty).map (promoteKind s.target)
 
-/-- The integer promotion of a value of kind `k`, read from a bit-field of
-width `w` if `w` is given (C11 6.3.1.1p2): if `int` can represent every
-value of the bit-field, `int`; otherwise, if `unsigned int` can, `unsigned
-int`. A bit-field wider than `unsigned int` (of a wider declared type) is
-not promoted, as for its declared type. -/
-def promoteKindW (t : Target) (k : IntKind) (w : Option Nat) : IntKind :=
-  match w with
-  | none => promoteKind t k
-  | some w =>
-    let maxVal : Nat := if t.isSigned k then 2 ^ (w - 1) - 1 else 2 ^ w - 1
-    if maxVal ≤ t.intMax .int then .int
-    else if !t.isSigned k && maxVal ≤ t.intMax .uint then .uint
-    else promoteKind t k
-
-/-- The promoted type of an rvalue (its type if it is not an integer). -/
-def promotedType (e : AExpr) : ElabM CType := do
-  let s ← get
-  match intKindOf? s e.ty.ty with
-  | some k => return .int (promoteKindW s.target k (← bitFieldWidth? e))
-  | none => return e.ty.ty
-
-/-- Integer promotion of an rvalue (C11 6.3.1.1p2), by the width of a
-bit-field it was read from. -/
+/-- Integer promotion of an rvalue (C11 6.3.1.1p2). -/
 def promote (e : AExpr) : ElabM AExpr := do
   let s ← get
+  if let some k := bitFieldPromotion s e then
+    if e.ty.ty.same (.int k) then return e
+    return conv .intPromotion e (intType k)
   match intKindOf? s e.ty.ty with
   | some k =>
-    let p := promoteKindW s.target k (← bitFieldWidth? e)
+    let p := promoteKind s.target k
     if e.ty.ty.same (.int p) then return e
     return conv .intPromotion e (intType p)
   | none => return e
@@ -142,20 +140,12 @@ def convTo (k : ConvKind) (e : AExpr) (t : CType) : AExpr :=
 
 /-- Apply the usual arithmetic conversions to two rvalues. -/
 def usualArith (a b : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr × CType) := do
-  -- Promote first, so that promotions (by bit-field width too) appear as
-  -- their own nodes and decide the common type.
+  -- Promote first, so that promotions appear as their own nodes, and so
+  -- that a bit-field takes part with its promoted type.
   let a ← promote a
   let b ← promote b
   let t ← commonType a.ty.ty b.ty.ty pos
   return (convTo .usualArith a t, convTo .usualArith b t, t)
-
-/-- The promoted type of the value an lvalue holds, by the width of the
-bit-field it designates (for `++`, `--` and compound assignment). -/
-def lvaluePromotedType (e : AExpr) : ElabM CType := do
-  let s ← get
-  match intKindOf? s e.ty.ty with
-  | some k => return .int (promoteKindW s.target k (← bitFieldLvalueWidth? e))
-  | none => return e.ty.ty
 
 /-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). -/
 def isNullPointerConstant (e : AExpr) : ElabM Bool := do
@@ -207,7 +197,14 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     if ← isNullPointerConstant e then return conv .nullToPointer e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | .pointer p, .pointer q =>
-    let okPointee := compatibleType s p.ty q.ty ||
+    -- `(void *)0` is a null pointer constant, which converts to every
+    -- pointer type, including function pointers (6.3.2.3p3).
+    if q.ty.isVoid && !p.ty.isVoid then
+      if ← isNullPointerConstant e then return conv .nullToPointer e t
+    -- Between `void *` and a function pointer is a GNU extension (ISO C
+    -- 6.5.16.1p1 allows `void *` only with object pointers).
+    let gnuFn := s.dialect.gnu && ((p.ty.isVoid && q.ty.isFunction) || (q.ty.isVoid && p.ty.isFunction))
+    let okPointee := compatibleType s p.ty q.ty || gnuFn ||
       (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
     if !okPointee then
       permissiveError pos "conv.incompatible-pointer"
@@ -241,9 +238,8 @@ def defaultArgPromote (e : AExpr) : ElabM AExpr := do
   | .float .longDouble => fail e.loc "unsupported.long-double" "long double values are not supported"
   | _ =>
     let s ← get
-    match intKindOf? s e.ty.ty with
-    | some k =>
-      let p := promoteKindW s.target k (← bitFieldWidth? e)
+    match promotedKind? s e with
+    | some p =>
       if e.ty.ty.same (.int p) then return e
       return conv .defaultArgPromotion e (intType p)
     | none => return e
@@ -344,11 +340,12 @@ def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
 /-- The symbol of a global, as used in `VarRef.global`. -/
 def globalRef (idx : Nat) : ElabM (VarRef × QualType) := do
   let g := (← get).globals[idx]!
-  return (.global g.symbol, g.type)
+  -- By key: a later declaration can still rename it (`Elab/Symbols.lean`).
+  return (.global (linkKey false idx), g.type)
 
 def functionRef (idx : Nat) : ElabM (VarRef × QualType) := do
   let f := (← get).functions[idx]!
-  return (.global f.symbol, .ofType (.function f.type))
+  return (.global (linkKey true idx), .ofType (.function f.type))
 
 def arithBinop : BinaryOp → Option ArithOp
   | .mul => some .mul | .div => some .div | .mod => some .rem | .add => some .add
@@ -470,435 +467,5 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
 def requireScalar (e : AExpr) (what : String) : ElabM Unit := do
   if !e.ty.ty.isScalar then fail e.loc "expr.type" s!"{what} must have scalar type"
   if e.ty.ty.isLongDouble then fail e.loc "unsupported.long-double" "long double values are not supported"
-
-mutual
-
-partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue }
-
-partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
-  lvalueConv (← elabRaw e)
-
-/-- Elaborate an expression without lvalue conversion or decay. -/
-partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
-  match e with
-  | .ident l n => identifier l.pos n
-  | .int l lit =>
-    match intConstType (← target) lit with
-    | .ok k => return intConstE lit.value k l.pos
-    | .decimalUnsigned =>
-      -- GCC gives it `__int128` (C11 6.4.4.1p6: an extended integer type,
-      -- signed as every candidate is), with this warning.
-      warn l.pos "const.decimal-unsigned" "integer constant is so large that it is unsigned"
-      return intConstE lit.value .int128 l.pos
-    | .tooLarge => fail l.pos "const.too-large" "integer constant is too large for its type"
-  | .float l lit => floatConstant l.pos lit
-  | .char l lit =>
-    let (v, k) ← charConstant l.pos lit
-    return intConstE v k l.pos
-  | .string l lit => stringLiteral l.pos lit
-  | .bool l b => return intConstE (if b then 1 else 0) .bool l.pos
-  | .nullptr l =>
-    if !(← isC23) then fail l.pos "expr.nullptr" "nullptr requires C23"
-    return mkE (.intConst 0) (.ofType .nullptr) .rvalue l.pos
-  | .generic l ctrl assocs => generic l.pos ctrl assocs
-  | .stmtExpr l _ => fail l.pos "unsupported.statement-expression" "statement expressions are elaborated from milestone 5"
-  | .index l a i =>
-    let a ← elabRValue a
-    let i ← elabRValue i
-    let (p, n) := if a.ty.ty.isPointer then (a, i) else (i, a)
-    if !p.ty.ty.isPointer || !n.ty.ty.isInteger then
-      fail l.pos "expr.subscript" "subscripted value is neither array nor pointer"
-    let sz ← pointeeSize p.ty.ty l.pos
-    let .pointer pt := p.ty.ty | unreachable!
-    let sum := mkE (.ptrAdd p (← promote n) sz false) p.ty.unqual .rvalue l.pos
-    return mkE (.deref sum) pt .lvalue l.pos
-  | .call l fn args => call l.pos fn args
-  | .member l obj field =>
-    let o ← elabRaw obj
-    let .composite id := o.ty.ty
-      | fail l.pos "expr.member" s!"request for member '{field}' in something not a structure or union"
-    if !(← getComposite id).complete then
-      fail l.pos "expr.incomplete" "member access in an incomplete type"
-    let some path ← findMember id field
-      | fail l.pos "expr.member" s!"no member named '{field}'"
-    memberAccess o path l.pos
-  | .arrow l ptr field =>
-    let p ← elabRValue ptr
-    let .pointer pt := p.ty.ty
-      | fail l.pos "expr.member" s!"invalid type argument of '->'"
-    let .composite id := pt.ty
-      | fail l.pos "expr.member" s!"request for member '{field}' in something not a structure or union"
-    if !(← getComposite id).complete then
-      fail l.pos "expr.incomplete" "member access in an incomplete type"
-    let some path ← findMember id field
-      | fail l.pos "expr.member" s!"no member named '{field}'"
-    memberAccess (mkE (.deref p) pt .lvalue l.pos) path l.pos
-  | .postInc l x => incDec l.pos false true x
-  | .postDec l x => incDec l.pos false false x
-  | .compoundLit l _ _ => fail l.pos "unsupported.compound-literal" "compound literals are elaborated from milestone 5"
-  | .unary l op x => unary l.pos op x
-  | .sizeofExpr l x =>
-    let x ← elabRaw x
-    if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
-    let n ← sizeOfType x.ty l.pos "sizeof"
-    return intConstE n (← target).sizeT l.pos
-  | .sizeofType l tn =>
-    let t ← elabTypeName (hooks ()) tn
-    let n ← sizeOfType t l.pos "sizeof"
-    return intConstE n (← target).sizeT l.pos
-  | .alignofType l _ tn =>
-    let t ← elabTypeName (hooks ()) tn
-    return intConstE (← alignOfType t l.pos) (← target).sizeT l.pos
-  | .alignofExpr l x =>
-    let x ← elabRaw x
-    if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
-    -- GNU `__alignof__` of a declared object or a member is the alignment
-    -- it was declared with (`aligned`, `_Alignas`, `packed`); of any other
-    -- expression, its type's alignment.
-    let declared ← match x.node with
-      | .var (.global sym) =>
-        pure (((← get).globals.find? (·.symbol == sym)).map (·.align))
-      | .member _ cid i => pure (((← getComposite cid).members[i]?).map (·.align))
-      | _ => pure none
-    let a ← match declared with
-      | some a => pure a
-      | none => alignOfType x.ty l.pos
-    return intConstE a (← target).sizeT l.pos
-  | .cast l tn x => cast l.pos tn x
-  | .binary l op a b => binary l.pos op a b
-  | .cond l c a b => conditional l.pos c a b
-  | .assign l op a b => assignment l.pos op a b
-  | .comma l a b =>
-    let a ← elabRValue a
-    let b ← elabRValue b
-    return mkE (.comma a b) b.ty .rvalue l.pos
-  | .vaArg l _ _ => fail l.pos "unsupported.builtin" "__builtin_va_arg is elaborated from milestone 5"
-  | .offsetof l tn path => offsetof l.pos tn path
-  | .typesCompatible l a b =>
-    let a ← elabTypeName (hooks ()) a
-    let b ← elabTypeName (hooks ()) b
-    let r := compatibleType (← get) a.ty b.ty
-    return intConstE (if r then 1 else 0) .int l.pos
-  | .extension _ x => elabRaw x
-  | .realImag l _ _ => fail l.pos "unsupported.complex" "__real__ and __imag__ are not supported"
-
-partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
-  match ← lookupOrdinary n with
-  | some (.enumConst v ty) => return mkE (.intConst v) ty .rvalue pos
-  | some (.local name ty) => return mkE (.var (.local name)) ty .lvalue pos
-  | some (.global idx) =>
-    let (r, ty) ← globalRef idx
-    return mkE (.var r) ty .lvalue pos
-  | some (.function idx) =>
-    let (r, ty) ← functionRef idx
-    return mkE (.var r) ty .lvalue pos
-  | some (.typedef _) => fail pos "expr.typedef" s!"unexpected type name '{n}'"
-  | none => fail pos "expr.undeclared" s!"'{n}' undeclared"
-
-partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericAssoc) :
-    ElabM AExpr := do
-  -- The controlling expression is not evaluated; its type after lvalue
-  -- conversion selects the association (C17 6.5.1.1p2).
-  let c ← elabRValue ctrl
-  let ct := c.ty.unqual
-  let mut chosen : Option Nat := none
-  let mut dflt : Option Nat := none
-  let mut seen : Array QualType := #[]
-  for h : i in [0:assocs.size] do
-    let .mk l ty _ := assocs[i]
-    match ty with
-    | none =>
-      if dflt.isSome then error l.pos "expr.generic-default" "duplicate default association"
-      dflt := some i
-    | some tn =>
-      let t ← elabTypeName (hooks ()) tn
-      if t.ty.isFunction || (!(← isComplete t.ty)) then
-        error l.pos "expr.generic-type" "association type must be a complete object type"
-      let s ← get
-      if seen.any (fun u => compatibleQual s u t) then
-        error l.pos "expr.generic-duplicate" "two associations have compatible types"
-      seen := seen.push t
-      if compatibleQual s ct t then chosen := some i
-  let some sel := chosen <|> dflt
-    | fail pos "expr.generic-no-match" s!"no association matches the type '{← showType ct}'"
-  -- The other associations are not evaluated, but they are expressions,
-  -- so their constraints are checked (C17 6.5.1.1p3).
-  for h : i in [0:assocs.size] do
-    if i != sel then
-      let .mk _ _ x := assocs[i]
-      checkOnly (elabRaw x)
-  let some (.mk _ _ x) := assocs[sel]? | fail pos "expr.generic-no-match" "no association selected"
-  elabRaw x
-
-partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
-  -- Builtins with special typing.
-  if let .ident _ n := fn then
-    match n with
-    | "__builtin_expect" =>
-      -- `long __builtin_expect(long, long)`: the value of the first
-      -- argument, converted to `long`; the hint is dropped.
-      if h : args.size = 2 then
-        let long := intType .long
-        let a ← convertAssign (← elabRValue args[0]) long "argument 1 of '__builtin_expect'"
-        let _ ← convertAssign (← elabRValue args[1]) long "argument 2 of '__builtin_expect'"
-        return if a.ty.ty.same (.int .long) then a else conv .assign a long
-      else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
-    | "__builtin_constant_p" =>
-      if h : args.size = 1 then
-        -- The argument is not evaluated, but it must be a valid
-        -- expression; a valid one that is not constant folds to 0. GCC
-        -- also counts a string literal (whose decayed address is constant).
-        let a ← elabRValue args[0]
-        let r := match (evalIntConst (← get) a).run false with
-          | .ok _ => true
-          | .error _ => match a.node with
-            | .floatConst _ => true
-            | .conv .arrayDecay (.mk (.stringLit _) _ _ _) => true
-            | _ => false
-        return intConstE (if r then 1 else 0) .int pos
-      else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
-    | _ => pure ()
-  let f ← match fn with
-    | .ident l n =>
-      match ← lookupOrdinary n with
-      | none => implicitDeclaration l.pos n
-      | _ => elabRValue fn
-    | _ => elabRValue fn
-  let ft ← match f.ty.ty with
-    | .pointer p => match p.ty with
-      | .function ft => pure ft
-      | _ => fail pos "expr.call" "called object is not a function or function pointer"
-    | _ => fail pos "expr.call" "called object is not a function or function pointer"
-  let ret := ft.ret
-  if !ret.ty.isVoid && !(← isComplete ret.ty) then
-    fail pos "expr.incomplete" "calling a function with an incomplete return type"
-  let mut out : Array AExpr := #[]
-  let params := ft.params.toArray
-  if ft.prototyped then
-    if args.size < params.size || (args.size > params.size && !ft.variadic) then
-      fail pos "expr.call-args" s!"wrong number of arguments: expected {params.size}, got {args.size}"
-  for h : i in [0:args.size] do
-    let a ← elabRValue args[i]
-    if ft.prototyped && i < params.size then
-      out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
-    else
-      out := out.push (← defaultArgPromote a)
-  if ret.ty.isLongDouble then
-    fail pos "unsupported.long-double" "long double values are not supported"
-  return mkE (.call f out ft) ret.unqual .rvalue pos
-
-/-- An implicit function declaration (C89): an error, or with
-`-fpermissive` a warning and the declaration `extern int f();`. -/
-partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
-  if !(← get).opts.permissive then
-    fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
-  warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
-  let ft : FunType := .mk (intType .int) [] false false
-  let idx := (← get).functions.size
-  let fd : Ast.FunctionDecl :=
-    { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
-      isInline := false, noreturn := false, loc := pos }
-  modify fun s => { s with functions := s.functions.push fd }
-  bindOrdinaryAtFile n (.function idx)
-  modify fun s => { s with linked := s.linked.insert n (.function idx) }
-  let (r, ty) ← functionRef idx
-  lvalueConv (mkE (.var r) ty .lvalue pos)
-
-partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AExpr := do
-  let lhs ← elabRaw x
-  checkModifiable lhs (if inc then "increment operand" else "decrement operand")
-  match lhs.ty.ty with
-  | .pointer _ =>
-    let sz ← pointeeSize lhs.ty.ty pos
-    return mkE (.ptrIncDec pre inc lhs sz) lhs.ty.unqual .rvalue pos
-  | t =>
-    if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
-    if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
-    let ct ← commonType (← lvaluePromotedType lhs) (.int .int) pos
-    let k ← arithKind ct pos
-    return mkE (.incDec pre inc lhs k (.ofType ct)) lhs.ty.unqual .rvalue pos
-
-partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr := do
-  match op with
-  | .preInc => incDec pos true true x
-  | .preDec => incDec pos true false x
-  | .addrOf =>
-    let e ← elabRaw x
-    if isBitField e then fail pos "expr.addr-bitfield" "cannot take the address of a bit-field"
-    if e.cat != .lvalue then fail pos "expr.not-lvalue" "lvalue required as unary '&' operand"
-    return mkE (.addrOf e) (.ofType (.pointer e.ty)) .rvalue pos
-  | .deref =>
-    let e ← elabRValue x
-    let .pointer pt := e.ty.ty | fail pos "expr.deref" "invalid type argument of unary '*'"
-    return mkE (.deref e) pt .lvalue pos
-  | .plus =>
-    let e ← elabRValue x
-    if !e.ty.ty.isArithmetic then fail pos "expr.type" "wrong type argument to unary plus"
-    promote e
-  | .neg | .bitNot =>
-    let e ← elabRValue x
-    if op == .bitNot && !e.ty.ty.isInteger then fail pos "expr.type" "wrong type argument to '~'"
-    if !e.ty.ty.isArithmetic then fail pos "expr.type" "wrong type argument to unary minus"
-    let e ← promote e
-    let k ← arithKind e.ty.ty pos
-    return mkE (.unary (if op == .neg then .neg else .bitNot) k e) e.ty.unqual .rvalue pos
-  | .lognot =>
-    let e ← elabRValue x
-    requireScalar e "operand of '!'"
-    return mkE (.logNot e) (intType .int) .rvalue pos
-
-partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr := do
-  let t ← elabTypeName (hooks ()) tn
-  let e ← elabRValue x
-  let tt := t.ty
-  let et := e.ty.ty
-  let res := t.unqual.withWritten t.written
-  if tt.isVoid then return conv .toVoid e res
-  if !tt.isScalar then
-    if tt.same et then return e
-    fail pos "expr.cast" s!"conversion to non-scalar type '{← showType t}' requested"
-  if !et.isScalar then
-    fail pos "expr.cast" s!"cannot convert '{← showType e.ty}' to a scalar type"
-  if tt.isLongDouble || et.isLongDouble then
-    fail pos "unsupported.long-double" "long double values are not supported"
-  match tt, et with
-  | .nullptr, _ =>
-    if ← isNullPointerConstant e then return conv .nullToPointer e res
-    fail pos "expr.cast" "only a null pointer constant converts to nullptr_t"
-  | _, .nullptr =>
-    if tt.isPointer then return conv .nullToPointer e res
-    if tt == .int .bool then return conv .toBool e res
-    fail pos "expr.cast" "nullptr_t converts only to pointer types, bool and void"
-  | .pointer _, .pointer _ => return if tt.same et then e else conv .pointerToPointer e res
-  | .pointer _, .float _ | .float _, .pointer _ =>
-    fail pos "expr.cast" "cannot convert between pointer and floating types"
-  | .pointer _, _ =>
-    if ← isNullPointerConstant e then return conv .nullToPointer e res
-    return conv .intToPointer e res
-  | .int .bool, .pointer _ => return conv .toBool e res
-  | _, .pointer _ => return conv .pointerToInt e res
-  | .int .bool, _ => return conv .toBool e res
-  | _, _ => return conv .cast e res
-
-partial def binary (pos : SrcPos) (op : BinaryOp) (a b : Syntax.Expr) : ElabM AExpr := do
-  match op with
-  | .logAnd | .logOr =>
-    let a ← elabRValue a
-    let b ← elabRValue b
-    requireScalar a "operand of a logical operator"
-    requireScalar b "operand of a logical operator"
-    let node := if op == .logAnd then ExprNode.logAnd a b else .logOr a b
-    return mkE node (intType .int) .rvalue pos
-  | _ =>
-    let a ← elabRValue a
-    let b ← elabRValue b
-    if let some c := cmpBinop op then return ← comparison c a b pos
-    let some o := arithBinop op | unreachable!
-    arithmetic o a b pos
-
-partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
-  let c ← elabRValue c
-  requireScalar c "the condition"
-  let a ← elabRValue a
-  let b ← elabRValue b
-  let at_ := a.ty.ty
-  let bt := b.ty.ty
-  let s ← get
-  let mk (a b : AExpr) (t : QualType) : AExpr := mkE (.cond c a b) t .rvalue pos
-  if at_.isArithmetic && bt.isArithmetic then
-    let (a, b, t) ← usualArith a b pos
-    return mk a b (.ofType t)
-  match at_, bt with
-  | .void, .void => return mk a b (.ofType .void)
-  | .nullptr, .nullptr => return mk a b (.ofType .nullptr)
-  | .composite x, .composite y =>
-    if x == y then return mk a b a.ty.unqual
-    fail pos "expr.cond" "type mismatch in conditional expression"
-  | .pointer p, .pointer q =>
-    if compatibleType s p.ty q.ty then
-      let pt := qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals)
-      let t := QualType.ofType (.pointer pt)
-      return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-    if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
-    if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
-    -- C11 6.5.15p3, 6: `void *` and a pointer to an object; `void *` and a
-    -- function pointer is a GNU extension.
-    if voidAndObject p q || (voidAndFunction p q && (← gnuOk pos)) then
-      let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
-      return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-    error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
-    let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
-    return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-  | .pointer _, _ =>
-    if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
-    permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
-    return mk a (conv .intToPointer b a.ty.unqual) a.ty.unqual
-  | _, .pointer _ =>
-    if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
-    permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
-    return mk (conv .intToPointer a b.ty.unqual) b b.ty.unqual
-  | _, _ => fail pos "expr.cond" "type mismatch in conditional expression"
-
-partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : ElabM AExpr := do
-  let lhs ← elabRaw a
-  checkModifiable lhs "left operand of assignment"
-  let rhs ← elabRValue b
-  match op with
-  | none =>
-    let r ← convertAssign rhs lhs.ty "assignment"
-    return mkE (.assign lhs r) lhs.ty.unqual .rvalue pos
-  | some bop =>
-    let some o := arithBinop bop | fail pos "expr.assign" "invalid compound assignment"
-    let lt := lhs.ty.ty
-    if (o == .add || o == .sub) && lt.isPointer then
-      if !rhs.ty.ty.isInteger then fail pos "expr.type" "invalid operands to compound assignment"
-      let sz ← pointeeSize lt pos
-      return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
-    if !lt.isArithmetic || !rhs.ty.ty.isArithmetic then
-      fail pos "expr.type" "invalid operands to compound assignment"
-    let needInt := o == .rem || o == .bitAnd || o == .bitOr || o == .bitXor || o == .shl || o == .shr
-    if needInt && (!lt.isInteger || !rhs.ty.ty.isInteger) then
-      fail pos "expr.type" "operands must have integer type"
-    if lt.isLongDouble || rhs.ty.ty.isLongDouble then
-      fail pos "unsupported.long-double" "long double values are not supported"
-    let lp ← lvaluePromotedType lhs
-    if o == .shl || o == .shr then
-      let k ← arithKind lp pos
-      return mkE (.compoundAssign o k lhs (← promote rhs) (.ofType lp) .intPromotion .assign)
-        lhs.ty.unqual .rvalue pos
-    let ct ← commonType lp (← promotedType rhs) pos
-    let k ← arithKind ct pos
-    let r ← promote rhs
-    let r := convTo .usualArith r ct
-    return mkE (.compoundAssign o k lhs r (.ofType ct) .usualArith .assign) lhs.ty.unqual .rvalue pos
-
-partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : ElabM AExpr := do
-  let t ← elabTypeName (hooks ()) tn
-  let mut cur := t
-  let mut off : Nat := 0
-  for d in path do
-    match d with
-    | .field l name =>
-      let .composite id := cur.ty
-        | fail l.pos "expr.offsetof" "offsetof member designator into a non-structure type"
-      if !(← getComposite id).complete then fail l.pos "expr.incomplete" "offsetof in an incomplete type"
-      let some p ← findMember id name | fail l.pos "expr.member" s!"no member named '{name}'"
-      for (cid, i) in p do
-        let m := (← getComposite cid).members[i]!
-        if m.bitField.isSome then fail l.pos "expr.offsetof-bitfield" "offsetof of a bit-field"
-        off := off + m.offset
-        cur := m.type
-    | .index l e =>
-      let .array el _ := cur.ty | fail l.pos "expr.offsetof" "offsetof index into a non-array type"
-      let v ← constInt (hooks ()) e "the offsetof index"
-      let some lay ← layoutOf? el.ty | fail l.pos "expr.incomplete" "incomplete element type"
-      let o : Int := off + v * lay.size
-      if o < 0 then fail l.pos "expr.offsetof" "negative offset"
-      off := o.toNat
-      cur := el
-    | .range l _ _ => fail l.pos "expr.offsetof" "range designator in offsetof"
-  return intConstE off (← target).sizeT pos
-
-end
 
 end CFrontend.Elab

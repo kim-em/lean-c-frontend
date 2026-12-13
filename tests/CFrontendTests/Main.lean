@@ -6,7 +6,8 @@ import CFrontendTests.Skeleton
 import CFrontendTests.CheckedEnv
 import CFrontendTests.Syntax
 import CFrontendTests.Elab
+import CFrontendTests.Bodies
 
 def main : IO UInt32 :=
   CFrontendTests.runAll (CFrontendTests.Skeleton.suites ++ CFrontendTests.SyntaxTests.suites ++
-    CFrontendTests.ElabTests.suites)
+    CFrontendTests.ElabTests.suites ++ CFrontendTests.BodyTests.suites)

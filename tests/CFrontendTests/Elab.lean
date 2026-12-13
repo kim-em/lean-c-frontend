@@ -75,6 +75,28 @@ def wrapping : List TestCase :=
    checkEq "common long uint" (commonIntKind t .long .uint) .long,
    checkEq "common llong ulong" (commonIntKind t .llong .ulong) .ullong]
 
+/-- The scoped binding table: shadowing, removal on scope exit, and
+binding at file scope underneath block-scope bindings. -/
+def scopedMaps : List TestCase :=
+  let m : ScopedMap Nat := {}
+  let (m, f1) := m.bind 0 "x" 10
+  let (m, f2) := m.bind 2 "x" 12
+  let (m, f3) := m.bind 2 "x" 22
+  let (m1, f4) := m.bind 0 "x" 20
+  let m2 := m1.unbind 2 "x"
+  [check "first binding is fresh" f1,
+   check "a deeper binding is fresh" f2,
+   check "rebinding in the same scope is not fresh" (!f3),
+   check "rebinding at file scope is not fresh" (!f4),
+   checkEq "innermost binding wins" (m.find? "x") (some 22),
+   checkEq "binding in scope 2" (m.findAt? 2 "x") (some 22),
+   checkEq "no binding in scope 1" (m.findAt? 1 "x") none,
+   checkEq "file-scope rebinding keeps the inner one" (m1.find? "x") (some 22),
+   checkEq "file scope after rebinding" (m1.findAt? 0 "x") (some 20),
+   checkEq "closing scope 2 exposes file scope" (m2.find? "x") (some 20),
+   checkEq "closing the last scope removes the name" ((m2.unbind 0 "x").find? "x") none,
+   checkEq "an unbound name" (m.find? "y") none]
+
 /-- The IDs of the errors from parsing and elaborating `text` in `d`. -/
 def errorIds (d : Dialect) (text : String) : List String :=
   let (tu, pd) := parseText d "t.c" text
@@ -194,6 +216,7 @@ def sameCases : List TestCase :=
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128),
-   ("second review of milestone 3", review2), ("type identity", sameCases)]
+   ("second review of milestone 3", review2), ("type identity", sameCases),
+   ("scoped bindings", scopedMaps)]
 
 end CFrontendTests.ElabTests

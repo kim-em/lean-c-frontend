@@ -1,0 +1,44 @@
+composite #1 struct S: size 16, align 8
+  a: int at byte 0
+  d: double at byte 8
+enum #0 E: compatible type unsigned char (fixed)
+  A = 0
+  B = 1
+enum #1 W: compatible type unsigned long
+  BIG = 4294967296
+  SMALL = 1
+object b: _Bool, external linkage, definition, align 1
+  data: int1 1
+object f0: _Bool, external linkage, definition, align 1
+  data: zeros 1
+object x: int, external linkage, tentative definition, align 8
+object np: nullptr_t, external linkage, definition, align 8
+  data: zeros 8
+object ip: int *, external linkage, definition, align 8
+  data: zeros 8
+object mu: int, internal linkage, tentative definition, align 4
+object ga: int, external linkage, tentative definition, align 16
+object y: int, external linkage, tentative definition, align 4
+object z: int, external linkage, tentative definition, align 4
+object ci: const int, external linkage, definition, align 4, read-only
+  data: int4 3
+object w: int, external linkage, tentative definition, align 4
+object bin: int, external linkage, definition, align 4
+  data: int4 170
+object big: long, external linkage, definition, align 8
+  data: int8 1000000
+object u8c: char, external linkage, definition, align 1
+  data: int1 97
+object arr: int [3], external linkage, definition, align 4
+  data: zeros 12
+object s0: struct S, external linkage, definition, align 8
+  data: zeros 16
+object e: enum E, external linkage, definition, align 1
+  data: int1 1
+function old: int (void), external linkage, no definition
+function nd: int (void), external linkage, no definition
+function nr: void (void), external linkage, no definition, noreturn
+function us: int (int), external linkage, no definition
+function rp: int (int), external linkage, no definition
+function unnamed: int (int, int), external linkage, external definition
+function ft: void (int), external linkage, external definition

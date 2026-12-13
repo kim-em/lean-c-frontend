@@ -54,7 +54,29 @@ printf 'struct S { char c; int i; };\n' > layout.c
 expect layout 0 "" "member struct S i offset 4" -- --emit=layout layout.c
 printf 'int x[sizeof(int) == 8 ? 1 : -1];\n' > bad.c
 expect elab-error 1 "[decl.array-size-negative]" - -- bad.c
+
+# Jumps past an initialisation are warnings (PLAN.md, Diagnostics), exactly
+# for the forward jumps into the object's scope.
+cp "$ROOT/tests/cli/jumps.c" jumps.c
+cp "$ROOT/tests/cli/overflow.c" overflow.c
+# The C17 defect resolutions apply in C11 too (docs/DIALECTS.md).
+expect c17-defects-in-c11 0 "" "function g: int (void)" -- -std=c11 "$ROOT/tests/elab/ok/c17-defects.c"
+expect c23-true-note 1 "note: 'true' is a keyword in C23" - -- -std=c17 "$ROOT/tests/elab/fail/c23-true-c17.c"
+expect overflow-init 0 "overflow.c:3:20: warning: integer overflow in constant expression [const.overflow]" "int4 2147483648" -- --emit=summary overflow.c
+expect overflow-shift 0 "overflow.c:4:12: warning: integer overflow" - -- overflow.c
+expect overflow-case 0 "overflow.c:5:36: warning: integer overflow" - -- overflow.c
+expect jump-goto 0 "jumps.c:4:3: warning: jump to label 'L' skips the initialization of 'a' [stmt.jump-past-init]" - -- jumps.c
+expect jump-block 0 "jumps.c:13:3: warning: jump to label 'M' skips the initialization of 'c'" - -- jumps.c
+expect jump-switch 0 "jumps.c:9:3: warning: switch jumps into the scope of 'b'" - -- jumps.c
+[ "$(grep -c 'stmt.jump-past-init' err.txt)" = 3 ] || { fail=1; echo "FAIL jump-count: expected exactly 3 warnings"; cat err.txt; }
 expect decl-parse 0 "" "int x;" -- --emit=parse decl.c
+# Phase timing (PLAN.md, Testing 11), used by tests/perf.
+for ph in lex parse elaborate serialise; do
+  expect "time-$ph" 0 "phase $ph " "object x: int" -- --time-phases decl.c
+done
+expect time-sizes 0 "sizes: " - -- --time-phases decl.c
+expect calibrate 0 "phase calibrate " "calibration 1000: " -- --calibrate=1000
+expect calibrate-bad 1 "invalid calibration size" - -- --calibrate=x
 expect decl-roundtrip 0 "" "round trip ok: 1 external" -- --emit=parse-roundtrip decl.c
 expect no-input 1 "expected exactly one input file" - --
 expect two-inputs 1 "expected exactly one input file" - -- empty.c decl.c
@@ -365,16 +387,18 @@ expect many-files 0 "f40000.c:1:2: warning: #warning w" - -- manyfiles.c
 # A long line costs memory in proportion to its length: the frontend's own
 # peak resident size (VmHWM, sampled while it runs) for a 16 MiB string
 # literal, with a warning so that the diagnostics are located, stays below
-# 200 MB with -E, and below 300 MB without, where the literal is also
+# 200 MB with -E, and below 400 MB without, where the literal is also
 # lexed, parsed (one shared element per source byte; about 130 MB) and its
-# declaration elaborated. Decoding every line as a
+# declaration elaborated, which turns the literal into its code units (one
+# array element per unit, about 130 MB more; the array is allocated once,
+# not grown, which had cost about 250 MB more). Decoding every line as a
 # list of characters took over 400 MB, and allocating an element for each
 # byte of the literal over 800 MB.
 { printf '#warning big\nconst char *s = "'; head -c 16777216 /dev/zero | tr '\0' a; printf '";\n'; } > big.c
 for mode in -E run; do
   args=(big.c); want=0
   [ $mode = -E ] && args=(-E big.c)
-  limit=200000; [ $mode = run ] && limit=300000
+  limit=200000; [ $mode = run ] && limit=400000
   "$BIN" "${args[@]}" > /dev/null 2> big-err.txt & pid=$!
   hwm=0
   while kill -0 $pid 2> /dev/null; do

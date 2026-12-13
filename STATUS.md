@@ -29,6 +29,17 @@
   program AST (`CFrontend.Ast`) is documented in `docs/AST.md`; it is
   not yet stable, and expressions and statements arrive in milestones 4
   and 5.
+- Milestones 4 and 5 (in part) and 8: function bodies. Expressions with
+  explicit conversions and sequencing, constant evaluation, statements,
+  both initialiser forms, K&R parameters, compound literals, statement
+  expressions and builtins; static data (`--emit=data`, cross-checked
+  against GCC); the C17 defect resolutions and the C23 subset, including
+  `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
+  (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate
+  (`tests/realcode`). Still to come for milestones 4 and 5: `WellTyped`,
+  the checker and its proof; `--emit=c`; cross-translation-unit tests and
+  idempotence. Float literals are converted exactly with rationals until
+  `lean-x86-float`'s conversion is available.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 
@@ -45,10 +56,22 @@
 
 ## Notes for consumers
 
-- The elaborated AST covers types, composites, enums, globals and function
-  declarations (`docs/AST.md`); expressions, statements and initialisers
-  are still to come. `docs/INTERFACE.md` states who supplies what across
+- The elaborated AST covers types, composites, enums, globals, functions
+  with their bodies, and static data (`docs/AST.md`). It is not yet
+  stable. `docs/INTERFACE.md` states who supplies what across
   the frontend/core interface.
+- Since the milestone-4 review: references to globals and functions name
+  their final symbol, after any later `__asm__` label; a GNU range
+  initialiser is evaluated once, through a temporary (`docs/AST.md`,
+  *Initialisers*); an initialised array of more than 2^24 elements is
+  rejected (`unsupported.init-size`); `--emit=data` gives each object's
+  defined-bit mask; a statement expression that is only an lvalue is an
+  lvalue. A typedef with `aligned` that shares its anonymous structure with
+  other declarators is rejected (`unsupported.attribute`).
+- The scaling tests have new shapes (case ranges, member-by-member
+  initialisers, jumps past initialisations, shared composite types,
+  arithmetic chains) with no stored baseline yet; CI's measurements should
+  be recorded with `tests/perf/scaling.py --update`.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,

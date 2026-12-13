@@ -33,6 +33,10 @@ structure Hooks where
   /-- An expression as an rvalue, with lvalue conversion, decay and
   integer promotion applied (for constant expressions). -/
   rvalue : Syntax.Expr → ElabM Ast.Expr
+  /-- The number of elements a braced initialiser gives an array of unknown
+  size with the given element type, found by following the initialiser's
+  subobject cursor; `none` to count its top-level elements instead. -/
+  arrayLength : Ast.QualType → Syntax.Initializer → ElabM (Option Nat) := fun _ _ => pure none
 
 instance : Inhabited Hooks := ⟨{ raw := fun _ => throw (), rvalue := fun _ => throw () }⟩
 
@@ -50,7 +54,7 @@ def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
   | "GCC" :: "visibility" :: _ => error pos "unsupported.pragma" "#pragma GCC visibility is not supported"
   | "GCC" :: w :: _ =>
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
-        "pop_options"].contains w then pure ()
+        "pop_options", "optimize"].contains w then pure ()
     else warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
   | "STDC" :: _ => pure ()
   | _ => warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
@@ -324,6 +328,8 @@ partial def unqualDeep (t : QualType) : QualType :=
 structure Specs where
   storage : Option StorageClass := none
   threadLocal : Bool := false
+  /-- `constexpr` (C23 6.7.1), apart from `storage`. -/
+  constexpr : Bool := false
   isInline : Bool := false
   noreturn : Bool := false
   type : QualType
@@ -341,6 +347,8 @@ structure ParamInfo where
   /-- The adjusted type, as it appears in the function type. -/
   adjusted : QualType
   pos : SrcPos
+  /-- Declared `register`, so its address may not be taken. -/
+  register : Bool := false
   deriving Inhabited
 
 /-- The result of applying a declarator to a type. -/
@@ -356,6 +364,10 @@ structure Declared where
   which apply to the pointer a parameter is adjusted to. -/
   arrayQuals : Quals := {}
   attrs : AttrInfo := {}
+  /-- For the same case, the enumeration constants and tags declared in the
+  parameter list, which a function definition's body also sees (C11
+  6.2.1p4). -/
+  paramScope : Array (String × OrdBinding) × Array (String × TagBinding) := (#[], #[])
   deriving Inhabited
 
 /-- Whether a direct declarator is just a name (possibly parenthesised),
@@ -391,6 +403,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     (site : AttrSite) : ElabM Specs := do
   let mut storage : Option StorageClass := none
   let mut threadLocal := false
+  let mut constexpr := false
   let mut isInline := false
   let mut noreturn := false
   let mut q : Quals := {}
@@ -410,7 +423,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       else if sc == .auto && (← isC23) then
         fail l.pos "unsupported.auto-type" "C23 'auto' type inference is not supported"
       else if sc == .constexpr then
-        fail l.pos "unsupported.constexpr" "constexpr is not supported yet (milestone 8)"
+        if constexpr then error l.pos "decl.duplicate-specifier" "duplicate constexpr"
+        constexpr := true
       else if storage.isSome then
         error l.pos "decl.multiple-storage-classes" "multiple storage classes in declaration specifiers"
       else storage := some sc
@@ -432,6 +446,23 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
         error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
       else alignas := some (max v.toNat (alignas.getD 0))
     | .attr a => attrList := attrList.push a
+  if constexpr then
+    -- C23 6.7.1p2: only `auto` (not supported in C23's sense), `register`
+    -- and `static` may accompany `constexpr`.
+    match storage with
+    | some .extern => fail pos "decl.constexpr-storage" "'constexpr' used with 'extern'"
+    | some .typedef => fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
+    | _ => pure ()
+    if threadLocal then fail pos "decl.constexpr-storage" "'constexpr' used with '_Thread_local'"
+    -- An underspecified declaration defines no tag and no enumeration
+    -- constant (C23 6.7.1p12, 6.7.2.3).
+    for sp in specs do
+      match sp with
+      | .type (.struct l (.mk _ _ _ (some _) _)) =>
+        fail l.pos "decl.constexpr-tag-definition" "a structure or union defined in a constexpr declaration"
+      | .type (.enum l (.mk _ _ _ (some _) _)) =>
+        fail l.pos "decl.constexpr-tag-definition" "an enumeration defined in a constexpr declaration"
+      | _ => pure ()
   if threadLocal then
     match storage with
     | none | some .static | some .extern =>
@@ -441,7 +472,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let ty := qualify base q
   checkRestrict ty pos
   let attrs ← processAttrs H site attrList
-  return { storage, threadLocal, isInline, noreturn, type := ty, alignas, attrs, pos }
+  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, alignas, attrs, pos }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
 partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array QualType)
@@ -920,8 +951,13 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     match t.ty with
     | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
     | _ => pure ()
-    if (← layoutOf? t.ty).isNone then
-      fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
+    match ← layoutOf? t.ty with
+    | none => fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
+    | some l =>
+      -- Only an over-aligned typedef can make the size not a multiple of
+      -- the alignment; GCC rejects arrays of it.
+      if l.size % l.align != 0 then
+        fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
     -- C11 6.7.2.1p3: a structure with a flexible array member (or a union
     -- containing one) is not an array element; GNU C allows it.
     if (← containsFlexibleArray t.ty) && !(← gnuOk pos) then
@@ -937,10 +973,11 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         match (evalIntConstExpr s x).run false with
         | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
         | .ok (_, true) =>
-          -- An overflow makes the size not an integer constant expression
-          -- (C11 6.6p4), so the array would be variable length.
+          -- GCC does not treat a size whose evaluation overflows as an
+          -- integer constant expression: the array is variably modified,
+          -- an error at file scope.
           fail pos "decl.array-size-overflow"
-            "the size of the array overflows, so it is not an integer constant expression"
+            "integer overflow in the array size, so it is not an integer constant expression"
         | .ok (v, false) =>
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← gnuOk pos) then
@@ -968,7 +1005,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     | .array .. => fail pos "decl.function-returning-array" "function cannot return an array"
     | _ => pure ()
     let ret := t.unqual.withWritten t.written
-    let (ft, infos, kr) ← funParams H ret ps pos
+    let (ft, infos, kr, scope) ← funParams H ret ps pos
     -- C11 6.7.6.3p3: an identifier list only in the declarator of a
     -- function definition, so never in a nested function declarator.
     if let some ns := kr then
@@ -977,20 +1014,21 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let r ← directDecl H (.ofType (.function ft)) inner site
     let r := { r with attrs := r.attrs.merge ai }
     if isDirectName inner then
-      return { r with params := some infos, krNames := kr }
+      return { r with params := some infos, krNames := kr, paramScope := scope }
     return r
 
 /-- Elaborate a parameter list into a function type. -/
 partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) :
-    ElabM (FunType × Array ParamInfo × Option (Array (String × SrcPos))) := do
+    ElabM (FunType × Array ParamInfo × Option (Array (String × SrcPos)) ×
+      (Array (String × OrdBinding) × Array (String × TagBinding))) := do
   match ps with
   | .empty =>
     -- C23: `()` is `(void)`.
-    return (.mk ret [] false (← isC23), #[], none)
+    return (.mk ret [] false (← isC23), #[], none, (#[], #[]))
   | .identList names =>
     if (← isC23) then
       fail pos "decl.identifier-list" "identifier lists are not allowed in C23"
-    return (.mk ret [] false false, #[], some (names.map fun (l, n) => (n, l.pos)))
+    return (.mk ret [] false false, #[], some (names.map fun (l, n) => (n, l.pos)), (#[], #[]))
   | .prototype params variadic =>
     withScope .prototype do
       let mut infos : Array ParamInfo := #[]
@@ -1000,15 +1038,16 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         let s ← elabSpecs H specs l.pos false .param
         if s.storage.isSome && s.storage != some .register then
           error l.pos "decl.param-storage" "invalid storage class for a parameter"
+        if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
         if s.isInline || s.noreturn || s.alignas.isSome then
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
         let d ← declarator H s.type decl .param
         let dpos := (d.name.map (·.2)).getD l.pos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
-            return (.mk ret [] false true, #[], none)
+            return (.mk ret [] false true, #[], none, (#[], #[]))
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone then
-            return (.mk ret [] false true, #[], none)
+            return (.mk ret [] false true, #[], none, (#[], #[]))
           fail dpos "decl.void-param" "parameter has type void"
         if let some ns := d.krNames then
           if !ns.isEmpty then
@@ -1020,9 +1059,11 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           -- Later parameters see the adjusted type (C11 6.7.6.3p7): in
           -- `int a[], int b[sizeof a]`, `sizeof a` is the size of a pointer.
           bindOrdinary nm (.local nm adj)
-        infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos }
+        infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos, register := s.storage == some .register }
       let ft : FunType := .mk ret (infos.toList.map fun i => i.adjusted.unqual.withWritten i.adjusted.written) variadic true
-      return (ft, infos, none)
+      let (ords, tags) ← innermostBindings
+      let ords := ords.filter fun | (_, .local ..) => false | _ => true
+      return (ft, infos, none, (ords, tags))
 
 partial def elabTypeName (H : Hooks) (tn : TypeName) : ElabM QualType := do
   let .mk l specs decl := tn

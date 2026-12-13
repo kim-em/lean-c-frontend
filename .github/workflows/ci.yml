@@ -67,6 +67,12 @@ jobs:
           path: ~/.cache/cfrontend-tools
           key: tools-${{ runner.os }}-pinned-${{ hashFiles('scripts/install-tools.sh', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}
 
+      - name: Cache real-code sources
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cfrontend/realcode
+          key: realcode-${{ hashFiles('tests/realcode/run.sh') }}
+
       - name: Build test tools (Csmith, YARPGen)
         run: scripts/install-tools.sh
 

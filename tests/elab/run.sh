@@ -19,9 +19,36 @@ GCC="${GCC:-gcc}"
 DIR="$ROOT/tests/elab"
 fail=0; pass=0
 gccstd() { case $1 in c23) echo c2x ;; gnu23) echo gnu2x ;; *) echo "$1" ;; esac; }
+# GCC before 13 lacks much of C23 (constexpr, nullptr, fixed enum types), so
+# with it the GCC side of the C23 tests is skipped. CI runs GCC 15.
+gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
+skipped=0
+oldc23() { case $1 in c23|gnu23) [ "$gccmajor" -lt 13 ] ;; *) false ;; esac; }
+# The standard attributes (`[[name]]`, `[[prefix::name]]`) that FILE uses
+# but GCC, in dialect STD, does not support (`__has_c_attribute` is 0): GCC
+# ignores those with a warning, which -pedantic-errors makes an error (GCC 13
+# and 14 ignore [[unsequenced]] and [[reproducible]]). For such a file only
+# the comparison with GCC is skipped; the frontend's results are still
+# checked.
+gccsk=0
+missing_attrs() {
+  local a missing=""
+  # In the preprocessed text, so not in comments; arguments are dropped.
+  for a in $("$GCC" -std="$(gccstd "$2")" -E -P "$1" 2>/dev/null | grep -o '\[\[[^]]*\]\]' \
+             | sed 's/^\[\[//; s/\]\]$//; s/([^)]*)//g' | tr ',' '\n' | tr -d ' ' \
+             | grep -E '^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)?$' | sort -u); do
+    if ! printf '#if !__has_c_attribute(%s)\n#error\n#endif\n' "$a" \
+         | "$GCC" -std="$(gccstd "$2")" -fsyntax-only -x c - 2>/dev/null; then
+      missing="$missing $a"
+    fi
+  done
+  echo "$missing"
+}
 for f in "$DIR"/ok/*.c; do
   [ -e "$f" ] || continue
   std=$(head -1 "$f" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
+  # The frontend preprocesses with GCC too, so an old GCC skips the test.
+  if oldc23 "$std"; then skipped=$((skipped+1)); continue; fi
   if ! out=$("$BIN" -std="$std" --emit=summary "$f" 2>&1 >/dev/null) || [ -n "$out" ]; then
     echo "FAIL $(basename "$f") [-std=$std]:"; echo "$out" | head -10; fail=1; continue
   fi
@@ -30,7 +57,11 @@ for f in "$DIR"/ok/*.c; do
   if ! diff -u "${f%.c}.summary" <("$BIN" -std="$std" --emit=summary "$f" | tail -n +2) > "$DIR/.diff"; then
     echo "FAIL $(basename "$f"): summary differs from $(basename "${f%.c}").summary:"; head -30 "$DIR/.diff"; fail=1; continue
   fi
-  if ! "$GCC" -std="$(gccstd "$std")" -pedantic-errors -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
+  lacks=$(missing_attrs "$f" "$std")
+  if [ -n "$lacks" ]; then
+    echo "note $(basename "$f"): GCC $gccmajor lacks the attributes$lacks; not compared with GCC"
+    gccsk=$((gccsk+1))
+  elif ! "$GCC" -std="$(gccstd "$std")" -pedantic-errors -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
     echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue
   fi
   pass=$((pass+1))
@@ -52,15 +83,19 @@ for f in "$DIR"/fail/*.c; do
   if [ -n "$count" ] && [ "$(echo "$out" | grep -c ': error: ')" != "$count" ]; then
     echo "FAIL $(basename "$f"): expected $count errors:"; echo "$out" | head -5; fail=1; continue
   fi
-  gccmode=(-fsyntax-only); case $first in *gcc-c*) gccmode=(-c -o /dev/null) ;; esac
   case $id in
     unsupported.*) ;;
-    *) if "$GCC" -std="$(gccstd "$std")" -pedantic-errors "${gccmode[@]}" "$f" 2>/dev/null; then
+    # GCC would reject the program for an attribute it lacks, not the
+    # constraint violation.
+    *) if lacks=$(missing_attrs "$f" "$std"); [ -n "$lacks" ]; then
+         echo "note $(basename "$f"): GCC $gccmajor lacks the attributes$lacks; not compared with GCC"
+         gccsk=$((gccsk+1))
+       elif "$GCC" -std="$(gccstd "$std")" -pedantic-errors -c -o /dev/null "$f" 2>/dev/null; then
          echo "FAIL $(basename "$f"): GCC accepts it, so [$id] is not a constraint violation"; fail=1; continue
        fi ;;
   esac
   pass=$((pass+1))
 done
 rm -f "$DIR/.gccerr" "$DIR/.diff"
-echo "$pass elaborator tests passed"
+echo "$pass elaborator tests passed$( [ $skipped -gt 0 ] && echo " (GCC $gccmajor: $skipped C23 ok tests skipped)")$( [ $gccsk -gt 0 ] && echo " ($gccsk not compared with GCC $gccmajor)")"
 exit $fail

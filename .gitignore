@@ -1,3 +1,4 @@
 /.lake
 /build.log
 /_test_out
+__pycache__/

@@ -3,9 +3,9 @@
 This document describes the elaborated AST that `lean-cfront` produces, for
 backend authors. It grows with each milestone. The Lean definitions are in
 `CFrontend/Ast/`. This version covers types, the composite and enum
-tables, and declarations (milestone 3). Expressions, statements,
-initialisers, sequencing and the JSON encoding are added in milestones 4, 5
-and 7.
+tables, declarations (milestone 3), expressions and their sequencing
+(milestone 4), and statements, function bodies and initialisers
+(milestone 5). The JSON encoding is added in milestone 7.
 
 ## Programs
 
@@ -15,7 +15,11 @@ A `Program` (`Ast/Program.lean`) has:
   `x86_64-linux`;
 - `composites`: the composite table (structures and unions);
 - `enums`: the enum table;
-- `globals`: every object with static storage duration and linkage;
+- `globals`: every object with static storage duration: those with
+  linkage, block-scope `static` objects (lifted, with a fresh symbol
+  `name.N`, and linkage `none`), and file-scope compound literals (symbol
+  `__clit.N`, linkage `none`). Fresh symbols contain a `.`, so they never
+  collide with a C identifier;
 - `functions`: every function declared or defined;
 - `strings`: the anonymous read-only arrays that hold string literals;
 - `typedefs`: the file-scope typedef names with their types, sorted by
@@ -314,6 +318,221 @@ of the old-style one (C11 6.7.6.3p15). A definition with empty
 parentheses has no parameters. An identifier list in a declaration that is
 not a definition is an error (`decl.identifier-list`).
 
+## Function bodies
+
+A defined function's `FunctionBody` has:
+
+- `params`: each parameter as an object of the body (`var`, with a unique
+  name and its declared type after adjustment, C11 6.7.6.3p7–8) and the
+  type the caller passes (`incoming`). They differ only for a K&R
+  definition (`knr`), where `incoming` is the promoted type
+  (6.5.2.2p6: `float` becomes `double`, small integers `int`); on entry the
+  incoming value is converted to the declared type as if by assignment;
+- `locals`: every other automatic object of the function, each with a name
+  unique within the function (shadowing is resolved: a second `x` is
+  `x.N`), its type and alignment;
+- `body`: a `block` statement. Reaching the closing brace of `main`
+  returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.
+
+### Statements
+
+`Stmt` keeps every C statement form:
+
+- `expr e`, `null`;
+- `block locals body`: `locals` are the automatic objects whose lifetime
+  the block bounds (6.2.4p6). They begin on entry to the block and end on
+  every exit: falling off its end, `break`, `continue`, `return` and
+  `goto` out of it. Selection and iteration statements and their bodies
+  are blocks too (6.8.4p3, 6.8.5p5); they appear as `block` nodes only
+  when they bound some object, such as a compound literal or a `for`
+  declaration;
+- `init name steps`: the initialisation of the automatic object `name`, at
+  the point of its declaration (6.8p3). A declaration with an initialiser
+  becomes the object in its block's `locals` plus this statement. A `goto`
+  or `switch` that jumps past it into the object's scope skips it, and the
+  object's value is then indeterminate; the frontend warns
+  (`stmt.jump-past-init`);
+- `ite c t e` (a missing `else` is `null`), `while c body`,
+  `doWhile body c`, `for cond step body` (a `for` with an initialisation
+  clause is a `block` holding the initialisation and then the loop);
+- `switch e body`, where `e` is the promoted controlling expression, with
+  `case lo hi s` (`lo = hi` except for GNU ranges; the values are
+  converted to the promoted type) and `default s` anywhere inside `body`
+  outside nested `switch`es;
+- `label name s`, `goto name`, `break`, `continue`, `ret e`, with `e`
+  converted to the return type.
+
+Conditions are scalar rvalues, compared with 0.
+
+## Expressions
+
+Every `Expr` carries its node, its type (`QualType`), its value category
+(`lvalue` or `rvalue`) and its source position. Function designators are
+`lvalue`s of function type.
+
+### Conversions
+
+Every implicit conversion is a `conv kind e` node whose type is the target
+type. The kinds are `intPromotion`, `usualArith`, `lvalue` (lvalue
+conversion: the value of the object, of the unqualified type), `arrayDecay`,
+`functionDecay`, `toBool`, `nullToPointer` (a null pointer constant,
+including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
+`defaultArgPromotion`, `assign` (as if by assignment: initialisation,
+argument passing, `return`), `cast` (an explicit arithmetic cast) and
+`toVoid`. Operands of operators are rvalues; the only lvalue operands are
+those of `&`, `.`, assignment, `++`/`--`, `sizeof`/`_Alignof` (resolved
+to constants) and the left of compound assignment.
+
+### Operators
+
+- `arith op kind a b`: `kind` is `signed w` (overflow undefined),
+  `unsigned w` (modulo 2^w), `float` or `double`; both operands already
+  have the common type. For shifts, the left operand has its promoted type
+  and the right operand its own.
+- `unary neg|bitNot kind e`, `logNot e` (type `int`).
+- `cmp op kind a b`, with `kind` `signed w`, `unsigned w`, `float`,
+  `double` or `pointer`; type `int`.
+- `ptrAdd p i elemSize subtract` (pointer plus or minus an integer,
+  scaled), `ptrDiff a b elemSize` (type `ptrdiff_t`).
+- `logAnd`, `logOr`, `cond`, `comma` keep their structure.
+- `deref`, `addrOf`, `member e composite index` (not a bit-field),
+  `bitField e composite index` (reads and writes go through the composite
+  table's `BitFieldLayout`; a volatile access reads and writes exactly
+  `unitSize` bytes at `unitOffset`).
+- `assign lhs rhs` (`rhs` converted to the unqualified type of `lhs`; the
+  value is the stored value), `compoundAssign op kind lhs rhs computeType
+  toCompute fromCompute`, `ptrCompoundAssign`, `incDec pre inc lhs kind
+  computeType`, `ptrIncDec`.
+- `call fn args fnType`: arguments are converted to the parameter types;
+  arguments from position `params.length` on are variadic and already
+  default-promoted.
+- `builtin b args`, `vaArg ap`, `compoundLit name init` (a block-scope
+  compound literal: the automatic object `name` of the enclosing block,
+  initialised each time the literal is evaluated; an lvalue),
+  `stmtExpr locals body value` (GNU; the value of the last expression
+  statement, or `void`; as in GCC, an lvalue when the body is only that
+  expression, which is an lvalue not of array, function or bit-field
+  type).
+
+`sizeof`, `_Alignof`, `offsetof`, enumeration constants,
+`__builtin_types_compatible_p`, `__builtin_constant_p` and `_Generic` are
+resolved to constants or to the selected expression. String literals are
+`stringLit symbol`, lvalues of array type referring to an entry of
+`strings`, except where they initialise a character array.
+`__func__` is a string literal holding the function's name.
+
+### Builtins
+
+| `Builtin` | C | operands | type |
+|---|---|---|---|
+| `vaStart` | `__builtin_va_start(ap, last)` | `ap` | `void` |
+| `vaEnd` | `__builtin_va_end(ap)` | `ap` | `void` |
+| `vaCopy` | `__builtin_va_copy(d, s)` | `d`, `s` | `void` |
+| `unreachable` | `__builtin_unreachable()` | | `void` |
+| `trap` | `__builtin_trap()` | | `void` |
+| `bswap w` | `__builtin_bswap16/32/64` | unsigned of width `w` | the same |
+| `clz w`, `ctz w`, `popcount w` | `__builtin_clz` etc., with `l`/`ll` | unsigned of width `w` | `int` |
+| `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
+| `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
+| `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers, pointer to integer | `_Bool` |
+
+A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
+pointer to the `va_list` structure: the decayed `__builtin_va_list` array,
+or a parameter of the adjusted pointer type. `__builtin_expect(e, c)` is
+`e` converted to `long`. `__builtin_huge_val`, `__builtin_inf` (and their
+`f` variants) are the constant positive infinity, and `__builtin_nan("")`
+and `__builtin_nanf("")` the default quiet NaN, as glibc's `<math.h>` uses
+them for `HUGE_VAL`, `INFINITY` and `NAN`. Any other `__builtin_` name is rejected
+(`unsupported.builtin`).
+
+### Sequencing
+
+The sequencing of operand evaluations is fixed per node kind:
+
+- **Sequenced**: the left operand of `logAnd`, `logOr`, `cond` and `comma`
+  before the rest (and only one of the second and third operands of `cond`
+  is evaluated); the function designator and all arguments of a `call`
+  before the call itself; the statements of a `stmtExpr` in order, then
+  its value.
+- **Unsequenced**: the two operands of `arith`, `cmp`, `ptrAdd`, `ptrDiff`,
+  `assign`, `compoundAssign` and `ptrCompoundAssign`, and the arguments of
+  a `call` with respect to each other and to the function designator.
+- **Indeterminately sequenced**: a function call with respect to every
+  evaluation in the calling expression that is not otherwise sequenced
+  with it (C11 6.5.2.2p10); the value expressions of an initialiser list
+  (6.7.9p23), that is the `store` values of one `init` statement or
+  `compoundLit`.
+- The store of `assign`, `compoundAssign`, `ptrCompoundAssign`, `incDec`
+  and `ptrIncDec` is sequenced after the value computations of both
+  operands (6.5.16p3); for postfix `++`/`--` the value is that before the
+  store (6.5.2.4p2).
+
+A backend may choose any order these rules permit.
+
+## Initialisers
+
+### Automatic objects
+
+An `init` statement (and a `compoundLit`) holds designator-free
+`InitStep`s in layout order:
+
+- `store path value`: `value`, converted to the subobject's unqualified
+  type, is stored into the subobject at `path` (a list of `member
+  composite index` and `element index` steps from the object); a path
+  ending in a bit-field member is a bit-field write;
+- `zero path`: the subobject at `path` is zero-initialised (6.7.9p10). Every
+  member not explicitly initialised gets one (6.7.9p21); a wholly
+  uninitialised aggregate gets a single step for the whole of it;
+- `string path units count`: a character array initialised from a string
+  literal: the first `count` code units, then zeros to the array's length.
+
+Unnamed bit-fields and padding are not initialised (6.7.9p9). When a
+designator overrides an earlier initialiser for the same subobject, the
+overridden expression is not evaluated (6.7.9p19 allows this), with a
+warning if it had side effects (`init.override`).
+
+The steps are performed in order. A GNU range designator (`[lo ... hi] =
+x`) evaluates `x` once, as in GCC: an expression in it with side effects is
+held in a temporary, an automatic object `__range.N` of the enclosing
+block. The first store (in layout order) that uses the value assigns the
+temporary (`assign`, whose value is the one stored); the later stores read
+it. If every element of the range is overridden, the expression is not
+evaluated.
+
+An initialised array has at most 2^24 elements (`unsupported.init-size`
+beyond), since both forms list every element.
+
+### Static and thread storage
+
+A defined object's `GlobalInit` has two forms, which the checker verifies
+agree:
+
+- `typed`, a `StaticInit` following the object's type: `scalar e`, `array
+  elems` (every element), `string units`, `struct members` (every member;
+  unnamed bit-fields `zero`), `union index init` and `zero`. A scalar is a
+  folded constant (`intConst` or `floatConst` of the object's type), a
+  null pointer, an integer-valued pointer, or an address constant built
+  from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
+  `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`. An
+  integer object as wide as a pointer may hold `pointerToInt` of an
+  address constant, as GCC allows;
+- `flat`, a list of `DataItem`s laid out consecutively from offset 0,
+  covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
+  bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol
+  offset` (pointer-sized). Padding is zero, zero values are zero runs,
+  adjacent zero runs are merged, and bit-field storage is given byte by
+  byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
+  significant first.
+
+A tentative definition has no initialiser; it is zero-initialised. A
+block-scope `static` object without an initialiser gets an explicit zero
+one.
+
+Arithmetic constant expressions in static initialisers are folded exactly:
+integers with the target's wrap-around, floating values on rationals and
+rounded once to nearest (ties to even), which is the correctly rounded IEEE
+result for finite operands.
+
 ## Attributes
 
 These attributes are honoured:
@@ -334,7 +553,17 @@ Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
 `transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
-list). So is `aligned` on a typedef (see STATUS.md). Any other
+list). So is `aligned` on a typedef of anything but an anonymous
+structure or union (see STATUS.md), unless it requests the type's own
+alignment, which changes nothing. On such a typedef (glibc's
+`__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
+without changing its size, as in GCC; an array of it is then an error if
+the size is not a multiple of the alignment. (This is the one composite
+whose size need not be a multiple of its alignment.) A declaration that
+declares anything else with the same structure, such as
+`typedef struct { ... } A __attribute__((aligned(16))), B;`, is rejected:
+GCC gives `B` the natural alignment, and the AST has no place for an
+alignment that belongs to a typedef rather than to its type. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.
@@ -363,8 +592,10 @@ scoped enumerator NAME
 - Only complete enums declared at file scope get `enum` and `enumerator`
   lines.
 - The `scoped` lines list the complete composites, enums and enumerators
-  declared outside file scope (in a parameter list), which a file-scope
-  program cannot name; the inventory check uses them.
+  declared outside file scope in a parameter list, which a file-scope
+  program cannot name; the inventory check uses them. Types declared inside
+  a function body (`Composite.inFunction`, `EnumInfo.inFunction`) are local
+  to it and not listed.
 - `size` is the size of the member's type, or `flexible` for a flexible
   array member.
 - `unit` is the storage unit of a bit-field, in bytes from the start of the
