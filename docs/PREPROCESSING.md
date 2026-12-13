@@ -1045,7 +1045,17 @@ as in normal use: the built-in one answers `__has_attribute` and
 `__has_c_attribute` for this frontend, the external one for the host
 compiler. `cpp-agree --host-queries` makes the built-in preprocessor ask
 the host instead, which compares the two preprocessors' handling of the
-same answers. The test covers:
+same answers. A translation unit may differ in normal use only through
+those answers: it must then agree with `--host-queries`, its elaborated
+program must be the same (5 below), and the test lists it. With GCC 13
+and 15, glibc's `<assert.h>`, `<stdio.h>` and `<stdlib.h>` test
+`__has_attribute` for attributes that GCC has and the frontend ignores
+(`__alloc_align__`, `__alloc_size__` and the like, which `<sys/cdefs.h>`
+uses only where `__GNUC__`, which this frontend gives as 4, is too old),
+so every translation unit that includes them differs; SQLite tests
+`__has_attribute(fallthrough)`, so GCC's text has
+`__attribute__((fallthrough));` where the built-in preprocessor's has an
+empty statement. The test covers:
 
 1. every `.c` file under `tests/`, in its dialect (`-std=` on its first
    line, `gnu17` otherwise), also elaborating both texts (`--elaborate`):
@@ -1053,18 +1063,12 @@ same answers. The test covers:
 2. every standard header, one translation unit each, in every dialect;
 3. the real code that `tests/realcode/run.sh` fetches (zlib, Lua, SQLite
    and c-testsuite), from its cache, with the same options as there, also
-   elaborating both texts. One translation unit takes another path in
-   normal use, and is listed with its reason (`QUERY_DIFFERENCES`): SQLite
-   tests `__has_attribute(fallthrough)`, which GCC has and the frontend
-   ignores (on declarations, with a warning), so GCC's text has
-   `__attribute__((fallthrough));` where the built-in preprocessor's has an
-   empty statement. The test requires that it still differs (so the
-   exception cannot outlive its reason), and all of the real code is also
-   compared with `--host-queries`, where it must agree;
+   elaborating both texts, as in normal use and with `--host-queries`;
 4. a mutation self-test: on a fixture that agrees, deleting a token, moving
    one to another line or file, swapping two, changing one, and changing
    the spelling or system-header flag of a token of the token-level
-   interface must each be reported as a mismatch;
+   interface must each be reported as a mismatch, and the fallback to
+   `--host-queries` must not accept a mismatch;
 5. `lean-cfront --cpp=internal` against `lean-cfront --cpp=external` on the
    corpus, the header translation units and the real code (SQLite
    included): the same `--emit=summary` output, exit status and

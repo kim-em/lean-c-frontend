@@ -8,17 +8,19 @@
 # errors must be at the same places. Unless said otherwise, both run as in
 # normal use: the built-in preprocessor answers `__has_attribute` and
 # `__has_c_attribute` for this frontend, the external one for the host.
+# A translation unit may differ in normal use only through those answers:
+# it must then agree with the host's answers for both (`--host-queries`),
+# and its elaborated program must be the same (5). Such translation units
+# are listed (for example glibc 2.34 and later test `__has_attribute` for
+# `__alloc_align__` and `__alloc_size__`, which GCC has and the frontend
+# ignores, and SQLite tests `__has_attribute(fallthrough)`).
 #
 #  1. every .c file under tests/, in its dialect (`-std=` on its first line,
 #     gnu17 otherwise), also elaborating both texts;
 #  2. every standard header in every dialect;
 #  3. the real code in the cache of tests/realcode/run.sh, if it has been
-#     fetched (this script never fetches): as in normal use, except for the
-#     translation units in QUERY_DIFFERENCES, which test an attribute that
-#     the host has and this frontend does not honour; those must differ in
-#     normal use (so the exception cannot outlive its reason) and agree
-#     with the host's answers for both (`cpp-agree --host-queries`), as must
-#     every other real-code translation unit;
+#     fetched (this script never fetches), as in normal use and with the
+#     host's answers for both (`cpp-agree --host-queries`);
 #  4. a mutation self-test: each kind of change to the internal output must
 #     be reported as a mismatch, on a fixture that agrees unmutated;
 #  5. `lean-cfront --cpp=internal` against `lean-cfront --cpp=external` on the
@@ -41,43 +43,31 @@ for exe in "$BIN" "$AGREE"; do
   [ -x "$exe" ] || { echo "FAIL: $exe is not an executable (run lake build)"; exit 1; }
 done
 
-# Translation units that test `__has_attribute` for an attribute the host has
-# and the frontend ignores, so that the two preprocessors take different
-# paths in normal use (their elaborated programs must still agree, 5):
-#   sqlite3.c: `__has_attribute(fallthrough)` selects
-#   `__attribute__((fallthrough));` with GCC and an empty statement here.
-QUERY_DIFFERENCES="sqlite3.c"
-
 stdof() {
   local s
   s=$(head -1 "$1" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p')
   echo "${s:-gnu17}"
 }
 
-# agree DIR FLAGS... -- FILES...
+# agree DIR FLAGS... -- FILES...: every file agrees. Without --host-queries,
+# a file that disagrees passes if it agrees with --host-queries (it differs
+# only through the answers to the attribute queries); it is listed.
 agree() {
   local dir=$1; shift
   local flags=()
   while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
   if [ $# = 0 ]; then echo "FAIL: no translation units"; fail=1; return; fi
-  if ! (cd "$dir" && "$AGREE" "${flags[@]}" "$@") > "$WORK/agree.txt" 2>&1; then
-    grep -v '^ok ' "$WORK/agree.txt" | cut -c1-600 | head -20; fail=1
-  else
-    tail -1 "$WORK/agree.txt"
-  fi
-}
-
-# differ DIR FLAGS... -- FILE: the file must disagree (and nothing else go wrong).
-differ() {
-  local dir=$1; shift
-  local flags=()
-  while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
   (cd "$dir" && "$AGREE" "${flags[@]}" "$@") > "$WORK/agree.txt" 2>&1; local c=$?
-  if [ $c = 1 ] && grep -q '^MISMATCH ' "$WORK/agree.txt"; then
-    echo "differs as expected: $*"
+  if [ $c = 0 ]; then tail -1 "$WORK/agree.txt"; return; fi
+  local diff=()
+  mapfile -t diff < <(sed -n 's/^MISMATCH \([^ ]*\): .*/\1/p' "$WORK/agree.txt")
+  case " ${flags[*]} " in *" --host-queries "*) diff=();; esac
+  if [ $c = 1 ] && [ ${#diff[@]} -gt 0 ] && (cd "$dir" && "$AGREE" --host-queries "${flags[@]}" \
+      "${diff[@]}") > "$WORK/agree2.txt" 2>&1; then
+    echo "$(tail -1 "$WORK/agree.txt"); the ${#diff[@]} that disagree agree with" \
+      "the host's answers to the attribute queries: ${diff[*]}"
   else
-    echo "FAIL: $* was expected to differ in normal use (exit $c); remove it from QUERY_DIFFERENCES"
-    tail -3 "$WORK/agree.txt"; fail=1
+    grep -v '^ok ' "$WORK/agree.txt" | cut -c1-600 | head -20; fail=1
   fi
 }
 
@@ -165,10 +155,10 @@ unpack() {  # unpack NAME COMMAND...: a failure to unpack a cached archive fails
 # an empty list would pass).
 cfiles() { (cd "$1" 2>/dev/null && ls -- *.c 2>/dev/null) || true; }
 # rcrun FUNCTION [FLAGS...]: FUNCTION DIR FLAGS... PROJECT-FLAGS... -- FILES... for
-# each project (without the files of QUERY_DIFFERENCES when NORMAL=1).
+# each project.
 rcrun() {
   local fn=$1; shift
-  local d files f keep
+  local d files
   for p in "${realcode[@]}"; do
     case $p in
       zlib) d="$rc/zlib-1.3.1"; files=$(cfiles "$d"); files="$files test/example.c test/minigzip.c"
@@ -181,21 +171,13 @@ rcrun() {
         pflags=(-std=gnu17);;
     esac
     if [ -z "$(cfiles "$d")" ]; then echo "FAIL: no C files in $d"; fail=1; continue; fi
-    if [ "${NORMAL:-0}" = 1 ]; then
-      keep=""
-      for f in $files; do
-        case " $QUERY_DIFFERENCES " in *" $f "*) differ "$d" "${pflags[@]}" -- "$f";;
-          *) keep="$keep $f";; esac
-      done
-      files=$keep
-    fi
     echo -n "$p: "
     # shellcheck disable=SC2086
     $fn "$d" "$@" "${pflags[@]}" -- $files
   done
 }
 echo "real code, as in normal use:"
-NORMAL=1 rcrun agree --elaborate
+rcrun agree --elaborate
 echo "real code, with the host's answers to __has_attribute for both:"
 rcrun agree --elaborate --host-queries
 
@@ -212,6 +194,10 @@ else
     else echo "FAIL mutation self-test: mutation $m of $probe was not reported (exit $c)"; fail=1; fi
   done
   echo "mutation self-test: $caught of 7 mutations reported"
+  # agree's fallback to the host's answers does not accept a real mismatch.
+  if (fail=0; agree "$ROOT" --mutate=1 -- "$probe" > /dev/null; exit $fail); then
+    echo "FAIL mutation self-test: agree accepts mutation 1 of $probe"; fail=1
+  fi
 fi
 
 # 5. Elaboration with either preprocessor, from the command line.
