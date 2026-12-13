@@ -179,9 +179,9 @@
 
 ## Waiting on
 
-- `kim-em/lean-x86-float`: literal conversion with its correctness
+- `kim-em/lean-hardware-float`: literal conversion with its correctness
   theorems, and the C view (its milestones 6 and 7), needed by milestone 4
-  (request: kim-em/lean-x86-float#3). A temporary stand-in module is
+  (request: kim-em/lean-hardware-float#3). A temporary stand-in module is
   allowed until it is ready.
 - `kim-em/lean-verified-c-compiler`: the compiler core's skeleton (its
   milestone 1), needed for the milestone-2 integration gate (request:
