@@ -50,6 +50,17 @@
   `lean-x86-float` provides its C view.
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
+- `lean-cfront --emit=json FILE`: the elaborated AST as versioned JSON
+  (`"format":"cfrontend/ast","version":1`, milestone 7), with interned
+  types and a files table; documented in `docs/AST.md` with the schema
+  `docs/ast.schema.json`. `--decode-json FILE` (or `-` for standard input)
+  reads it back with a strict decoder, checks the round trip and runs the
+  checker. The Lean API is `CFrontend.Ast.JsonCodec` (`encodeChecked`,
+  `decode`). A program nested deeper than the decoder's limit (10000) is
+  refused when encoding (`unsupported.json-depth`).
+- `lean-cfront --diagnostics=json`: diagnostics as JSON lines
+  (`"format":"cfrontend/diagnostic","version":1`), documented in
+  `docs/INTERFACE.md` with the schema `docs/diagnostics.schema.json`.
 
 ## Waiting on
 
@@ -78,8 +89,13 @@
   other declarators is rejected (`unsupported.attribute`).
 - The scaling tests have new shapes (case ranges, member-by-member
   initialisers, jumps past initialisations, shared composite types,
-  arithmetic chains) with no stored baseline yet; CI's measurements should
-  be recorded with `tests/perf/scaling.py --update`.
+  arithmetic chains, typedef chains). Their stored baselines were measured
+  on a development host, not a CI runner, and should be re-recorded from
+  CI with `tests/perf/scaling.py --update`; a measured shape with no stored
+  baseline now fails the test.
+- The checker's time is quadratic on a long chain of typedefs that each
+  refer to the last (the `typedef-chain` scaling shape), so that shape
+  measures JSON serialisation only. This is a milestone-4 follow-up.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,
