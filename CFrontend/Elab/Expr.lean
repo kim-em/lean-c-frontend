@@ -145,6 +145,19 @@ def atomicTemp (t : QualType) (pos : SrcPos) : ElabM AExpr := do
   addLocal { name, type := t, align := lay.align, loc := pos }
   return mkE (.var (.local name)) t .lvalue pos
 
+/-- A fresh automatic object initialised with the rvalue `v`, for a value a
+generic `libatomic` function reads: a compound literal, so that `v` is
+evaluated as part of the call argument `&literal`, unsequenced with the
+other arguments, as the operands of the operation are (C11 6.5.2.2p10,
+6.5.16p3). Returns the literal and a later reference to its object. -/
+def valueTemp (v : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr) := do
+  let t := v.ty
+  let some lay ← layoutOf? t.ty | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
+  let name ← freshName "__atomic_val"
+  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  addLocal { name, type := t, align := lay.align, loc := pos }
+  return (mkE (.compoundLit name #[.store #[] v]) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
+
 /-- `(void *)&x`, for an lvalue `x`. -/
 def voidAddr (x : AExpr) : AExpr :=
   let a := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc
@@ -213,18 +226,19 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
 sequentially consistent, as assignment does (6.5.16.1p2): an `atomicStore`
 node whose value is the stored value, or for an object that is not
-lock-free `(tmp = v, __atomic_store (n, &x, &tmp, 5), tmp)`. -/
+lock-free `(__atomic_store (n, &x, &(T){v}, 5), that literal's value)`, in
+which `x` and `v` are evaluated unsequenced, as call arguments
+(`valueTemp`). -/
 def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
   let vt := x.ty.valueType
   if lockFreeObj (← get) x then
     return mkE (.atomicStore x v .seqCst) vt .rvalue pos
   let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
   if (← getFn).isNone then fail pos "expr.not-constant" "assignment outside a function"
-  let tmp ← atomicTemp vt pos
-  let set := mkE (.assign tmp v) vt .rvalue pos
+  let (lit, tmp) ← valueTemp v pos
   let c ← libatomicCall "__atomic_store"
-    #[← sizeArg lay.size pos, voidAddr x, voidAddr tmp, orderArg .seqCst pos] pos
-  return mkE (.comma set (mkE (.comma c (readLvalue tmp)) vt .rvalue pos)) vt .rvalue pos
+    #[← sizeArg lay.size pos, voidAddr x, voidAddr lit, orderArg .seqCst pos] pos
+  return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
 
 
 /-- The arithmetic of an arithmetic type (after promotion). -/

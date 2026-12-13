@@ -98,8 +98,18 @@ def sharedComposites : String :=
   String.join ((List.range 30).map fun i => s!"struct S{i + 1} \{ struct S{i} a, b; };\n") ++
   "struct S30 s;\n"
 
+/-- A comma expression whose left operand is a call. -/
+def callFirst (x : Expr) : Bool :=
+  match x.node with
+  | .comma a _ => (a.node matches .call ..)
+  | _ => false
+
 def elabTests : List TestCase :=
-  [{ name := "the atomic member check is linear in shared composites", run := pure <|
+  [shape "a store to an object that is not lock-free evaluates its operands unsequenced"
+     "_Atomic unsigned __int128 *dp(void); unsigned __int128 v(void); unsigned __int128 f(void) { return *dp() = v(); }"
+     "f" (· matches .comma ..)
+     callFirst,
+   { name := "the atomic member check is linear in shared composites", run := pure <|
        let (_, ds) := elabSrc sharedComposites
        if ds.isEmpty then none else some s!"diagnostics: {ds.toList.map (·.message)}" },
    shape "an __auto_type initialiser sees the outer declaration of its name"
