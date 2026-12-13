@@ -40,7 +40,10 @@ DIR="$ROOT/tests/emitc"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 fail=0; pass=0; same=0; skipped=0
+# The dialect GCC compiles the output in (PLAN.md: gnu17, or gnu2x for C23
+# input), and the one it compiles the original in (its own).
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
+origstd() { case $1 in c23) echo c2x ;; gnu23) echo gnu2x ;; *) echo "$1" ;; esac; }
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 report() { echo "FAIL $1: $2"; [ -n "${3:-}" ] && head -20 "$3" | sed 's/^/  /'; fail=1; }
 # The frontend, preprocessing with $GCC (also for the cross-checks), with
@@ -61,10 +64,10 @@ symbols() {  # symbols <object> <out>
 }
 
 check() {  # check <file> <program|object>
-  local f=$1 kind=$2 name std gstd
+  local f=$1 kind=$2 name std gstd ostd
   name=$(basename "$f" .c)
   std=$(head -1 "$f" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
-  gstd=$(gccstd "$std")
+  gstd=$(gccstd "$std"); ostd=$(origstd "$std")
   # `--no-check` on the first line: the frontend runs without the checker.
   local xfe="$WORK/fe"; fx=()
   if head -1 "$f" | grep -q -- '--no-check'; then fx=(--no-check); xfe="$WORK/fe-nc"; fi
@@ -91,7 +94,7 @@ check() {  # check <file> <program|object>
   if [ -n "$unused" ]; then report "$name" "generated objects are not used: $unused"; return; fi
   if [ "$kind" = program ]; then
     # (a) the original
-    if ! "$GCC" -O0 -std="$gstd" -w "$f" -o "$w/orig" 2> "$w/err"; then
+    if ! "$GCC" -O0 -std="$ostd" -w "$f" -o "$w/orig" 2> "$w/err"; then
       report "$name" "GCC rejects the original" "$w/err"; return
     fi
     "$w/orig" > "$w/out.orig"; local code_orig=$?
@@ -111,7 +114,7 @@ check() {  # check <file> <program|object>
     fi
   fi
   # The external symbols defined, and their kinds, must agree.
-  if ! "$GCC" -O0 -std="$gstd" -w -c "$f" -o "$w/orig.o" 2> "$w/err"; then
+  if ! "$GCC" -O0 -std="$ostd" -w -c "$f" -o "$w/orig.o" 2> "$w/err"; then
     report "$name" "GCC cannot compile the original to an object" "$w/err"; return
   fi
   if ! "$GCC" -O0 -std="$gstd" -w -c "$w/e1.c" -o "$w/e1.o" 2> "$w/err"; then

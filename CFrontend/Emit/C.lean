@@ -990,8 +990,40 @@ def aliasAttr (a : SymbolAttrs) : List String :=
   | some s => [s!"alias(\"{strEscape s}\")"]
   | none => []
 
+/-- Identifiers of strict C that are keywords of the GNU dialects the
+output is for. The output defines each one it uses as a macro for
+`__lcf_kw_<name>` (`outputPrelude`), so a declaration with such a name gets
+an `__asm__` label that keeps its symbol. -/
+def outputKeywords : List String := ["asm", "typeof"]
+
+/-- Identifiers of strict C that are macros (`1`) in the GNU dialects. -/
+def outputMacros : List String := ["linux", "unix"]
+
 def asmLabel (name symbol : String) : String :=
-  if name == symbol then "" else s!" __asm__(\"{strEscape symbol}\")"
+  if name == symbol && !outputKeywords.contains name then "" else s!" __asm__(\"{strEscape symbol}\")"
+
+/-- The lines that make the identifiers of `outputKeywords` and
+`outputMacros` that `text` uses ordinary identifiers again: `#undef` for a
+macro, a macro renaming a keyword. Uses in string literals are counted too,
+which is harmless. -/
+def outputPrelude (text : String) : Array String := Id.run do
+  let words := outputKeywords ++ outputMacros
+  -- The identifier being read (reversed, at most 8 characters, which the
+  -- words are shorter than), whether it is longer, and the words found.
+  let step (st : List Char × Bool × Std.HashSet String) (ch : Char) :=
+    let (cur, long, found) := st
+    if ch.isAlphanum || ch == '_' then
+      if long || cur.length ≥ 8 then ([], true, found) else (ch :: cur, false, found)
+    else
+      let w := String.ofList cur.reverse
+      ([], false, if !long && words.contains w then found.insert w else found)
+  let (_, _, found) := step ((text.foldl step ([], false, {}))) ' '
+  let mut out := #[]
+  for w in outputMacros do
+    if found.contains w then out := out.push s!"#undef {w}"
+  for w in outputKeywords do
+    if found.contains w then out := out.push s!"#define {w} __lcf_kw_{w}"
+  return out
 
 /-- Whether an object type uses a GNU extension that a strict dialect
 accepts only after `__extension__`: an array of zero elements, or an array
@@ -1532,6 +1564,8 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
   out := out ++ compositeDefs ctx
   out := out ++ fdecls ++ gfwd ++ gdefs ++ defs
-  return "\n".intercalate out.toList ++ "\n"
+  let body := "\n".intercalate (out.toList.drop 1)
+  let pre := outputPrelude body
+  return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"
 
 end CFrontend.Emit

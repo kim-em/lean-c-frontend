@@ -30,6 +30,8 @@ The normalisation:
   sorted by their contents. Tags and enumerator names are not printed;
 - a function with a body has the prototype its body gives (for a K&R or
   `()` definition, of the incoming parameter types);
+- a member name `__lcf_kw_x` is `x` (`--emit=c` renames the strict-C
+  identifiers that are GNU keywords with macros);
 - static data is the flattened initialiser (`GlobalInit.flat`), with the
   union members the typed initialiser selects.
 -/
@@ -226,7 +228,9 @@ def compLines (c : Composite) : N (Array String) := do
     let bf := match m.bitField with
       | some b => s!" bit-field unit {b.unitOffset} {b.unitSize} bit {b.bitPos} width {b.width} signed {b.signed}"
       | none => ""
-    out := out.push s!"  member {m.name.getD "-"} offset {m.offset} align {m.align}{bf} : {← ty m.type}"
+    -- `--emit=c` renames a member named like a GNU keyword by a macro.
+    let n := (m.name.getD "-").replace "__lcf_kw_" ""
+    out := out.push s!"  member {n} offset {m.offset} align {m.align}{bf} : {← ty m.type}"
   return out
 
 def enumLines (e : EnumInfo) : Array String :=

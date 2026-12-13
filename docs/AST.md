@@ -650,6 +650,11 @@ typedef name a type was written with is not used.
 
 ### Names
 
+- The identifiers of strict C that the GNU dialects make keywords (`asm`,
+  `typeof`) or predefined macros (`linux`, `unix`) are made ordinary
+  identifiers again at the start of the output, for those it uses: `#undef
+  linux`, and `#define asm __lcf_kw_asm`. A declaration named like such a
+  keyword gets an `__asm__` label, which keeps its symbol.
 - Globals and functions keep their C names. An `__asm__` label is printed
   as `__asm__("symbol")` on each declaration. A control character in a
   label or attribute string is a three-digit octal escape.
