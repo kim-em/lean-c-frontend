@@ -119,6 +119,10 @@ values, atomics, threads, `asm`) never reach the interpreter.
   (increasing, aligned to at least 16, with a gap of at least 16 bytes
   between allocations, so one-past-the-end of one is never the start of
   another).
+- **Values.** A complex value is the bit patterns of its two parts, and is
+  stored as them, real part first, each in its real type's format (a NaN
+  part's bytes marked as for a floating NaN). `__real__` and `__imag__` of
+  a complex lvalue designate the part objects at offset 0 and `sizeof (R)`.
 - **Bytes.** Each byte of an allocation is indeterminate, a literal value,
   byte *i* of the representation of a pointer (a *pointer fragment*,
   which keeps the pointer's provenance), a byte of which only some bits are
@@ -249,6 +253,14 @@ pointer types, the rest share a tag that agrees with every pointer tag.
   Any other scalar access (read, or store into a declared object) is
   `ub effective-type` unless every byte's tag is none, any, or that of the
   lvalue's type.
+
+A complex object is an array of two elements of its corresponding real
+type (6.2.5p13), and its bytes carry that type's tag (`float` or
+`double`): a part may be accessed through its real type (`__real__`,
+`__imag__`, or a `double *` into a `double _Complex`), and a complex
+lvalue may access an object of the real type, as GCC's aliasing rules
+allow. A complex store into an allocated object tags its bytes as the real
+type.
 
 Accesses through structure or union lvalues are not checked, and `long`
 and `long long` are distinct (as ISO C says).
@@ -512,13 +524,17 @@ overflowed to an infinity, every NaN among `a`, `b`, `c`, `d` becomes
 
 **`float _Complex` division**, both targets: `a`, `b`, `c`, `d` convert
 to binary64; `x = (ac + bd)/(c² + d²)`, `y = (bc - ad)/(c² + d²)` in
-binary64, then the recovery below (in binary64), and each part rounds to
-binary32.
+binary64, and each part rounds to binary32; then the recovery below, in
+binary32 on the original parts (so `(FLT_MAX + FLT_MAX i)/(∞ + ∞i)` has
+the real part `0·(FLT_MAX + FLT_MAX)`, a NaN, where binary64 would give
+`0`).
 
 **`double _Complex` division** (binary64): with `BIG = DBL_MAX/2`, `S =
 2^52`, `T = 2^-52`, `AB = max(|a|, |b|)`, `CD = max(|c|, |d|)`: if `CD ≥
 BIG`, all four are halved; else if `CD < T`, or `AB < BIG/S` and `CD <
-BIG/S`, all four are multiplied by `S`. Then, if `|c| < |d|`: `r = c/d`,
+BIG/S`, all four are multiplied by `S`. (A NaN among them keeps its sign
+through the scaling, as the hardware passes a NaN operand through, rather
+than becoming the default NaN: the recovery reads it with `copysign`.) Then, if `|c| < |d|`: `r = c/d`,
 `den = c·r + d`, and if `|r| ≥ DBL_MIN`, `x = (a·r + b)/den`, `y = (b·r -
 a)/den`, else `x = (c·(a/d) + b)/den`, `y = (c·(b/d) - a)/den`.
 Otherwise: `r = d/c`, `den = d·r + c`, and if `|r| ≥ DBL_MIN`, `x = (b·r
