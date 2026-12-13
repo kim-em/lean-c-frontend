@@ -306,7 +306,13 @@ def floatStr (fk : FloatKind) (bits : Nat) : String × Bool :=
   let frac := if frac.isEmpty then "" else "." ++ frac
   let (body, wrapped) :=
     if e == 2 ^ eb - 1 then
-      (if m == 0 then s!"(0x1p+0{sfx} / 0x0p+0{sfx})" else s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
+      -- A quiet NaN with an empty payload is `__builtin_nan("")`, whose
+      -- sign is kept (`0.0 / 0.0` computed at run time would be the
+      -- target's default NaN, negative on x86-64).
+      (if m == 0 then s!"(0x1p+0{sfx} / 0x0p+0{sfx})"
+       else if m == 2 ^ (mb - 1) then
+         (if fk == .float then "__builtin_nanf(\"\")" else "__builtin_nan(\"\")")
+       else s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
     else if e == 0 then
       (if m == 0 then s!"0x0p+0{sfx}" else s!"0x0{frac}p-{bias - 1}{sfx}", false)
     else
