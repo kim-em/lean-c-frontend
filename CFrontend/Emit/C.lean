@@ -190,11 +190,28 @@ def attrList (as : List String) : String :=
 
 /-! ## Constants -/
 
+/-- A nonnegative constant `a < 2^128` of a 128-bit kind `ty`, which C has
+no literal for: a cast of an `unsigned long long` constant, or of the high
+half shifted left by 64 and combined with the low half. -/
+def lit128 (ty : String) (a : Nat) : String :=
+  let hi := a / 2 ^ 64
+  let lo := a % 2 ^ 64
+  if hi == 0 then s!"(({ty}){lo}ULL)"
+  else s!"(({ty})((((unsigned __int128){hi}ULL) << 64) | {lo}ULL))"
+
 /-- An integer constant of a kind of rank at least that of `int`. A negative
-value is a negation, and the most negative value `(-M) - 1`. -/
+value is a negation, and the most negative value `(-M) - 1`. A 128-bit
+constant outside the range of `long long` is built by `lit128`. -/
 def intLit (t : Target) (k : IntKind) (v : Int) : String × Bool :=
   let sfx := intSuffix k
-  if v ≥ 0 then (s!"{v}{sfx}", false)
+  if (k == .int128 || k == .uint128) && (v ≥ 2 ^ 63 || v ≤ -(2 ^ 63)) then
+    let ty := Elab.intKindSpelling k
+    if v ≥ 0 then (lit128 ty v.toNat, true)
+    else
+      let a := (-v).toNat
+      if a ≤ t.intMax k then (s!"(-{lit128 ty a})", true)
+      else (s!"((-{lit128 ty (a - 1)}) - 1)", true)
+  else if v ≥ 0 then (s!"{v}{sfx}", false)
   else
     let a := (-v).toNat
     if a ≤ t.intMax k then (s!"(-{a}{sfx})", true)

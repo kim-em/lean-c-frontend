@@ -95,6 +95,15 @@ check() {  # check <file> <program|object>
   pass=$((pass+1))
 }
 
+# With arguments, only the given files (programs under progs/, objects
+# otherwise).
+if [ $# -gt 0 ]; then
+  for f in "$@"; do
+    case "$f" in */progs/*) check "$f" program ;; *) check "$f" object ;; esac
+  done
+  echo "$pass --emit=c round trips passed ($same already a fixed point after one iteration, $skipped skipped)"
+  exit $fail
+fi
 for f in "$DIR"/progs/*.c; do check "$f" program; done
 for f in "$ROOT"/tests/elab/ok/*.c; do check "$f" object; done
 # Every standard header that elaborates (see tests/headers/run.sh), as one
