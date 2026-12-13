@@ -271,6 +271,7 @@ partial def sizeOf : CType → Nat
   | .array _ .incomplete => 0
   | .function _ => 1
   | .composite id => (p.composites[id]?.map (·.size)).getD 0
+  | .atomic _ size _ => size
 
 partial def alignOf : CType → Nat
   | .void => 1
@@ -281,6 +282,7 @@ partial def alignOf : CType → Nat
   | .array e _ => alignOf e.ty
   | .function _ => 1
   | .composite id => (p.composites[id]?.map (·.align)).getD 1
+  | .atomic _ _ align => align
 
 end Types
 
@@ -298,6 +300,7 @@ partial def typeKey (p : Program) : CType → String
     | some c => s!"{if c.isUnion then "union" else "struct"} {c.tag.getD "<anonymous>"} #{id}"
     | none => s!"composite #{id}"
   | .nullptr => "nullptr_t"
+  | .atomic b _ _ => s!"_Atomic({typeKey p b})"
 
 /-- The pointer types of a program, each with its own effective-type tag
 (from `Tag.firstPtr`; `Tag.ptr` is shared by the rest). -/
@@ -368,6 +371,9 @@ partial def declTags (p : Program) (t : Target) (pt : PtrTags) (ty : CType) (off
           | none => tags := declTags p t pt m.type.ty (off + m.offset) tags
         return tags
   | .void | .function _ => tags
+  -- An atomic object holds a value of its non-atomic type (any padding
+  -- bytes after it are untagged).
+  | .atomic b _ _ => declTags p t pt b off tags
   | ty => fill (scalarTag p pt ty) (sizeOf p t ty) tags
 
 /-! ## Allocations -/
