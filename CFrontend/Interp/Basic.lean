@@ -54,6 +54,11 @@ inductive MByte where
   values of `v`): a write to a bit-field leaves the other bits of its bytes
   as they were. Never `mask = 0` or `mask = 255`. -/
   | bits (v mask : UInt8)
+  /-- A byte of a floating NaN stored in memory, `b` being the byte of the
+  default NaN's representation. NaN payloads are unspecified (PLAN.md,
+  *Semantics*), and the interpreter does not enumerate them: reading the
+  byte other than as part of a floating value is `unsupported nan-payload`. -/
+  | nan (b : UInt8)
   deriving BEq, Repr, Inhabited
 
 /-- A value. Scalars are decoded; aggregates are their bytes. -/
@@ -419,18 +424,21 @@ def intToPtr (n : Nat) : M Ptr := do
   | none => return .int n
 
 /-- The numeric value of an abstract byte that is not indeterminate. -/
-def byteValue (b : MByte) : M (Option Nat) := do
+def byteValue (b : MByte) (loc : SrcPos := default) : M (Option Nat) := do
   match b with
   | .undef => return none
   | .lit v => return some v.toNat
   | .frag p i => return some ((← ptrAddress p) / 2 ^ (8 * i) % 256)
   | .bits .. => return none
+  | .nan _ =>
+    throw (.unsupported "nan-payload" loc
+      "the representation of a NaN is inspected, but NaN payloads are unspecified and not enumerated")
 
 /-- The value of an abstract byte and the mask of its determinate bits. -/
-def byteBits (b : MByte) : M (Nat × Nat) := do
+def byteBits (b : MByte) (loc : SrcPos := default) : M (Nat × Nat) := do
   match b with
   | .bits v m => return (v.toNat, m.toNat)
-  | _ => match ← byteValue b with
+  | _ => match ← byteValue b loc with
     | some v => return (v, 255)
     | none => return (0, 0)
 
@@ -605,7 +613,12 @@ def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
   | .agg bs => return bs
   | .raw b => return #[b]
   | .int x => return leBytes (toBits (8 * n) x) n
-  | .float bits => return leBytes bits n
+  | .float bits =>
+    let nan := match ty with
+      | .float k => CFrontend.Float.isNaN (floatFmt k) bits
+      | _ => false
+    let bs := leBytes bits n
+    return if nan then bs.map fun | .lit b => .nan b | b => b else bs
   | .ptr .null => return leBytes 0 n
   | .ptr (.int a) => return leBytes a n
   | .ptr q@(.addr ..) => return (List.range n).toArray.map (MByte.frag q)
@@ -619,7 +632,7 @@ def decodePtr (bs : Array MByte) (loc : SrcPos) : M Ptr := do
     if bs.size == 8 && (List.range 8).all (fun i => bs[i]! == .frag q i) then return q
   let mut v := 0
   for h : i in [0:bs.size] do
-    match ← byteValue bs[i] with
+    match ← byteValue bs[i] loc with
     | some b => v := v + b * 2 ^ (8 * i)
     | none => ub "indeterminate-read" loc "read of a pointer object whose value is indeterminate"
   intToPtr v
@@ -633,12 +646,19 @@ def decode (ty : CType) (bs : Array MByte) (loc : SrcPos) : M Value := do
   | .pointer _ => return .ptr (← decodePtr bs loc)
   | .nullptr => return .ptr .null
   | .composite _ | .array .. => return .agg bs
-  | .float _ =>
+  | .float k =>
     let mut v := 0
+    let mut nan := 0
     for h : i in [0:bs.size] do
-      match ← byteValue bs[i] with
-      | some b => v := v + b * 2 ^ (8 * i)
-      | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
+      if let .nan b := bs[i] then
+        v := v + b.toNat * 2 ^ (8 * i); nan := nan + 1
+      else
+        match ← byteValue bs[i] loc with
+        | some b => v := v + b * 2 ^ (8 * i)
+        | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
+    -- Bytes of a NaN combined with others could spell a value of their own.
+    if nan > 0 && (nan < bs.size || !CFrontend.Float.isNaN (floatFmt k) v) then
+      unsupported "nan-payload" loc "a floating object holds part of the representation of a NaN"
     return .float v
   | _ =>
     match intKindOf? p ty with
@@ -651,7 +671,7 @@ def decode (ty : CType) (bs : Array MByte) (loc : SrcPos) : M Value := do
         | none => internal loc "decoding an empty character"
       let mut v := 0
       for h : i in [0:bs.size] do
-        match ← byteValue bs[i] with
+        match ← byteValue bs[i] loc with
         | some b => v := v + b * 2 ^ (8 * i)
         | none => ub "indeterminate-read" loc "read of an object whose value is indeterminate"
       if k == .bool && v > 1 then
@@ -664,7 +684,7 @@ def forceInt (v : Value) (k : Option IntKind) (loc : SrcPos) : M Int := do
   match v with
   | .int x => return x
   | .raw b =>
-    match ← byteValue b with
+    match ← byteValue b loc with
     | some x =>
       let t ← tgt
       let signed := match k with

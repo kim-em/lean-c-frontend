@@ -42,7 +42,7 @@ def readNumBytes (p : Ptr) (n : Nat) (loc : SrcPos) (what : String) : M ByteArra
   let bs ← readBytes id o n
   let mut out := ByteArray.emptyWithCapacity n
   for b in bs do
-    match ← byteValue b with
+    match ← byteValue b loc with
     | some v => out := out.push (UInt8.ofNat v)
     | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte"
   return out
@@ -56,7 +56,7 @@ def strLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
   let mut i := o
   repeat
     if i ≥ a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null character"
-    match ← byteValue a.bytes[i]! with
+    match ← byteValue a.bytes[i]! loc with
     | some 0 => break
     | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
     | _ => i := i + 1
@@ -292,7 +292,7 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
             if k ≥ pr then break
             if o + k ≥ a.size then
               ub "out-of-bounds" loc s!"printf %.{pr}s reads past the end of '{a.name}' without finding a null character"
-            match ← byteValue a.bytes[o + k]! with
+            match ← byteValue a.bytes[o + k]! loc with
             | some 0 => break
             | none => ub "indeterminate-read" loc s!"printf %s reads an indeterminate byte of '{a.name}'"
             | _ => k := k + 1
@@ -422,7 +422,7 @@ def wcsLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
     if i + 4 > a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null wide character"
     let mut zero := true
     for k in [0:4] do
-      match ← byteValue a.bytes[i + k]! with
+      match ← byteValue a.bytes[i + k]! loc with
       | some 0 => pure ()
       | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
       | _ => zero := false

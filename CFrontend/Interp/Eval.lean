@@ -464,7 +464,7 @@ def readBitField (lv : LVal) (bf : BitFieldLayout) (loc : SrcPos) : M Value := d
   let mut v := 0
   let mut defined := 0
   for h : i in [0:bs.size] do
-    let (b, m) ← byteBits bs[i]
+    let (b, m) ← byteBits bs[i] loc
     v := v + b * 2 ^ (8 * i)
     defined := defined + m * 2 ^ (8 * i)
   if defined &&& mask != mask then
@@ -490,7 +490,7 @@ def writeBitField (lv : LVal) (bf : BitFieldLayout) (v : Value) (init : Bool) (l
   let nv := bits * 2 ^ sh
   let mut out : Array MByte := #[]
   for h : i in [0:bs.size] do
-    let (b, m) ← byteBits bs[i]
+    let (b, m) ← byteBits bs[i] loc
     let fm := mask / 2 ^ (8 * i) % 256
     let b' := b - (b &&& fm) + (nv / 2 ^ (8 * i) % 256)
     let m' := m ||| fm
@@ -1169,7 +1169,7 @@ partial def lvalueConv (x : Expr) : M Value := do
   let lv ← evalLV x
   let v ← readLV lv x.loc
   if let .raw b := v then
-    if (← byteValue b).isNone then
+    if (← byteValue b x.loc).isNone then
       if let some n := localBase? x then
         let s ← get
         if ((s.ctx.privateLocals[s.frame.fn]?).map (·.contains n)).getD false then
