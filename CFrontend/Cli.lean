@@ -337,7 +337,13 @@ def main (args : List String) : IO UInt32 := do
   match cfg.action with
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
-  | .decodeJson => return ← decodeJsonMain cfg
+  | .decodeJson =>
+    -- As for C input, the output may not overwrite the input.
+    if let (#[file], some out) := (cfg.files, cfg.output) then
+      if ← sameFile file out then
+        stderr.putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+        return 1
+    return ← decodeJsonMain cfg
   | _ => pure ()
   -- The built-in preprocessor does not exist yet; say so before probing a
   -- host compiler that was not selected.

@@ -57,6 +57,11 @@ expect decode-json 0 "" "decoded program decl.json: JSON round trip ok" -- --dec
 expect decode-json-summary 0 "" "object x: int, external linkage, tentative definition" -- --decode-json decl.json
 expect decode-json-emit 0 "" - -- --decode-json --emit=json -o decl2.json decl.json
 cmp -s decl.json decl2.json && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-emit: not byte-identical"; }
+cp decl.json self.json; ln -s self.json self-link.json; ln self.json self-hard.json
+expect decode-json-same-output 1 "is the same as output file" - -- --decode-json -o self.json self.json
+expect decode-json-same-output-symlink 1 "is the same as output file" - -- --decode-json -o self-link.json self.json
+expect decode-json-same-output-hardlink 1 "is the same as output file" - -- --decode-json --emit=json -o self-hard.json self.json
+cmp -s decl.json self.json && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-same-output: the input was overwritten"; }
 expect decode-json-c 1 "[cli.usage]" - -- --decode-json --emit=c decl.json
 expect decode-json-none 1 "[cli.usage]" - -- --decode-json
 expect decode-json-missing 1 "[json.read]" - -- --decode-json nonexistent.json
