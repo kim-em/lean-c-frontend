@@ -67,6 +67,12 @@
 
 - The program's `target` may now be `aarch64-linux`. A core that targets
   x86-64 only must refuse such a program (`docs/INTERFACE.md`).
+- A bit-field's storage unit (which a volatile access reads and writes)
+  is its declared type's only when the composite's alignment is at least
+  that type's; in a packed composite it is otherwise the bytes that hold
+  the field, as GCC accesses them. On AArch64 a `va_list` operand that is
+  an rvalue is the address of a fresh automatic object (a `compoundLit`)
+  holding it (`docs/AST.md`, *Builtins*).
 - The elaborated AST covers types, composites, enums, globals, functions
   with their bodies, and static data (`docs/AST.md`). It is not yet
   stable. `docs/INTERFACE.md` states who supplies what across
