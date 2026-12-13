@@ -434,7 +434,12 @@ def main (args : List String) : IO UInt32 := do
         Elab.summary cfg.opts (displayName file) tu.decls.size p
     | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
     | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
-    | .json => some <$> timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeString p
+    | .json =>
+      match ← timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeChecked p with
+      | .ok text => pure (some text)
+      | .error e =>
+        printDiagnostics cfg #[Diagnostic.error "unsupported.json-depth" s!"{displayName file}: {e}"]
+        return 1
     | .jsonRoundTrip =>
       match Ast.JsonCodec.roundTrip p with
       | .ok text => pure (some s!"json round trip ok: {text.utf8ByteSize} bytes\n")

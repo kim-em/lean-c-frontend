@@ -12,8 +12,11 @@ import Std.Data.HashMap
 
 `encodeString` writes a `Program` as a JSON document (directly, without
 building a `Json` value) and `decode` turns one back:
-`decodeString (encodeString p) = p` for every program (the test suite checks
-this, with `roundTrip`, on every program it elaborates). The encoding is documented in `docs/AST.md`
+`decodeString (encodeString p) = p` for every program whose document nests
+arrays and objects at most `Json.Limits.maxDepth` deep, the bound of the
+decoder (the test suite checks this, with `roundTrip`, on every program it
+elaborates). `encodeChecked`, which `--emit=json` uses, refuses a deeper
+program instead of writing a document that cannot be read back. The encoding is documented in `docs/AST.md`
 (section *JSON encoding*) and described by the JSON Schema
 `docs/ast.schema.json`.
 
@@ -503,11 +506,41 @@ def encodeString (p : Program) : String :=
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
   head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n"
 
-/-- The encoding of a program as a JSON value. -/
-def encode (p : Program) : Json :=
-  match Json.parse (encodeString p) with
-  | .ok j => j
-  | .error _ => .null
+/-- The deepest nesting of arrays and objects in a JSON text (brackets in
+strings do not count). -/
+def textDepth (s : String) : Nat := Id.run do
+  let mut depth := 0
+  let mut deepest := 0
+  let mut inStr := false
+  let mut esc := false
+  for b in s.toUTF8 do
+    if inStr then
+      if esc then esc := false
+      else if b == 92 then esc := true     -- `\`
+      else if b == 34 then inStr := false  -- `"`
+    else if b == 34 then inStr := true
+    else if b == 91 || b == 123 then       -- `[`, `{`
+      depth := depth + 1
+      deepest := max deepest depth
+    else if b == 93 || b == 125 then depth := depth - 1
+  return deepest
+
+/-- The encoding of a program as text, refused when it nests arrays and
+objects more deeply than the decoder accepts (`Json.Limits.maxDepth`):
+then the document could not be read back. Within that bound,
+`decodeString` inverts it. -/
+def encodeChecked (p : Program) : Except String String :=
+  let s := encodeString p
+  let d := textDepth s
+  let lim : Json.Limits := {}
+  if d > lim.maxDepth then
+    .error s!"the JSON encoding nests {d} levels of arrays and objects, more than the {lim.maxDepth} the decoder accepts"
+  else .ok s
+
+/-- The encoding of a program as a JSON value; an error as for
+`encodeChecked`. -/
+def encode (p : Program) : Except String Json := do
+  Json.parse (← encodeChecked p)
 
 /-! ## Decoding -/
 

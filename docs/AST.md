@@ -1100,7 +1100,11 @@ numbers with more than 1000 digits, with an error that gives the line and
 column. The encoding of any program the elaborator accepts is far within
 both limits: the parser's nesting bound (1024 levels) gives at most about
 2,100 levels of JSON, and types, however deep, are flat in the `types`
-table.
+table. A program built otherwise (through the library) may nest more
+deeply; `--emit=json` and `JsonCodec.encodeChecked` refuse to encode one
+whose document would nest more than 10,000 levels (`unsupported.json-depth`)
+rather than write a document the decoder cannot read, and
+`decode (encode p) = p` holds for every program within the bound.
 
 `--decode-json` runs `Check.checkWellTyped` on every decoded program, for
 the target the file names, unless `--no-check` is given (PLAN.md,

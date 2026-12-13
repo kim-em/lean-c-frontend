@@ -158,7 +158,7 @@ def encodeDecode (p : Program) : Option Program :=
 /-- The encoding of `p` with member `k` of the top-level object replaced
 by `v`. -/
 def withTop (p : Program) (k : String) (v : Json) : Json :=
-  match JsonCodec.encode p with
+  match (JsonCodec.encode p).toOption.getD .null with
   | .obj fs => .obj (fs.map fun (k', v') => if k' == k then (k', v) else (k', v'))
   | j => j
 
@@ -192,7 +192,7 @@ def deepProgram (n : Nat) : Program := Id.run do
 
 def ast : List TestCase :=
   let p := sampleProgram
-  let enc := JsonCodec.encode p
+  let enc := (JsonCodec.encode p).toOption.getD .null
   let text := JsonCodec.encodeString p
   [checkEq "the sample elaborates without errors" (errorsOf sample) [],
    check "the sample has objects and functions" (p.functions.size ≥ 1 && p.globals.size ≥ 10),
@@ -216,7 +216,12 @@ def ast : List TestCase :=
    check "float bits are 8 hex digits" ((text.splitOn "\"bits\":\"0x3fc00000\"").length > 1),
    check "an expression nested to the parser's depth limit round-trips"
      (encodeDecode (deepProgram 9990) == some (deepProgram 9990)),
-   check "a deeper one is refused" (encodeDecode (deepProgram 9996)).isNone,
+   check "a deeper one is refused by the decoder" (encodeDecode (deepProgram 9996)).isNone,
+   check "and by the checked encoder" (match JsonCodec.encodeChecked (deepProgram 9996) with
+     | .error e => (e.splitOn "more than the 10000").length > 1 | .ok _ => false),
+   check "the checked encoder accepts the depth limit"
+     ((JsonCodec.encodeChecked (deepProgram 9990)).toOption.isSome),
+   check "brackets in strings do not count" (JsonCodec.textDepth "[\"[[{\\\"\",{}]" == 2),
    check "a different program is not equal" (encodeDecode p != some (elabC "int x;")),
    errorIs "unknown version refused" (withTop p "version" (.num 2)) "json.version"
      "unsupported format version 2; this decoder reads version 1",
