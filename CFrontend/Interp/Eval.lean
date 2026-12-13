@@ -807,6 +807,7 @@ memory itself. -/
 def combinerKids? (e : Expr) : Option (Array Expr) :=
   match e.node with
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
+  | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
   | .conv k x =>
     match k with
@@ -1069,6 +1070,14 @@ partial def combine (e : Expr) (vs : Array Value) : M Value := do
     let i ← forceInt vs[1]! none loc
     return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
   | .ptrDiff _ _ sz => return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz loc)
+  | .vmPtrAdd _ _ _ sub =>
+    let q ← asPtr vs[0]! loc
+    let i ← forceInt vs[1]! none loc
+    let sz ← forceInt vs[2]! none loc
+    return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
+  | .vmPtrDiff .. =>
+    let sz ← forceInt vs[2]! none loc
+    return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .unary op kind _ => unaryOp op kind vs[0]! loc
   | .logNot x => return .int (if (← truthOf x.ty.ty vs[0]! loc) then 0 else 1)
   | .conv _ x => convert x.ty.ty e.ty.ty vs[0]! loc

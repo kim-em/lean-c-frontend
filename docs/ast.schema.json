@@ -2973,6 +2973,22 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "vmDecl"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "vlaFree"
             },
             "names": {

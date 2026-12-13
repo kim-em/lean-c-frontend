@@ -1,11 +1,12 @@
 /* expect-ub: dead-object */
-#include <stdio.h>
+/* The array of the previous iteration is dead before the next one is
+   allocated. */
 int main(void) {
   int *p = 0;
   for (int k = 1; k < 3; k++) {
+    if (p) return *p;
     int a[k];
     a[0] = k;
-    if (p) printf("%d\n", *p);
     p = a;
   }
   return 0;

@@ -23,9 +23,13 @@ int main(void) {
   Row r;
   Row *pr = &r;
   printf("%zu %zu %zu\n", sizeof r, sizeof *pr, sizeof(Row[n]));
-  int (*q)[n] = (int (*)[n])a;
+  int sq[n][n];
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++) sq[i][j] = i * n + j;
+  void *vs = sq;
+  int (*q)[n] = (int (*)[n])vs;
   q++;
-  printf("%td %d\n", q - (int (*)[n])a, (*q)[0]);
+  printf("%td %d\n", q - (int (*)[n])vs, (*q)[0]);
   int b[2][n][n + 1];
   printf("%zu\n", inner(n, b));
   int v = ({ int t[n]; t[0] = 5; t[0] + (int)sizeof t; });

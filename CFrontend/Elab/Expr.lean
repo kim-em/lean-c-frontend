@@ -631,6 +631,9 @@ def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       if p.ty.isVLA || q.ty.isVLA then
         -- The sizes agree when the program is defined (6.5.6p9, 6.7.6.2p6).
         let some sz ← vmSizeOf? (if p.ty.isVLA then p else q) pos | unreachable!
+        -- The other pointee is complete too (6.5.6p3).
+        if !p.ty.isVLA then let _ ← pointeeSize at_ pos
+        if !q.ty.isVLA then let _ ← pointeeSize bt pos
         return mkE (.vmPtrDiff a b sz) (intType (← target).ptrdiffT) .rvalue pos
       let sz ← pointeeSize at_ pos
       -- Both pointees are complete (6.5.6p3): `int (*)[1]` and `int (*)[]`

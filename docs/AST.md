@@ -508,7 +508,12 @@ left:
 - `vlaAlloc x size align`: allocates the variable length array object `x`
   (a `locals` entry not bound by any block) of `size` bytes and alignment
   `align`, where its declaration is reached (6.2.4p7). `size` is the
-  canonical size expression of `x`'s type (below).
+  canonical size expression of `x`'s type (below); `align` is a multiple
+  of the element type's alignment.
+- `vmDecl x`: the declaration of the automatic object `x` of variably
+  modified type other than a variable length array (a pointer to one, say)
+  is reached. It does nothing at run time; its scope begins here, after
+  the bounds it sets, if any: `typedef int A[n]; A *p;` sets none.
 - `vlaFree names`: the last statement of a block or statement expression
   body that allocated variable length arrays: their lifetimes end, the
   innermost first. A statement expression whose value is computed in that
@@ -523,17 +528,37 @@ left:
   length array) and `elemSize` is the element's size computed the same
   way, or a constant. `sizeof` of such a type or object is that expression
   (6.5.3.4p2), evaluated at run time; the operand of `sizeof expr` is
-  evaluated (as `(void)` in a comma before the size) when it has side
-  effects. `_Alignof` is constant.
+  evaluated (as `(void)` in a comma before the size) unless it is a named
+  object or `*p` for a named pointer `p` (whose evaluation would only read
+  `p`: `int (*p)[n] = malloc(sizeof *p)` is the common idiom). An operand
+  of `typeof` of variably modified type is evaluated the same way, with the
+  declaration's bounds (C23 6.7.2.5p2). `_Alignof` and `_Alignas` of a type
+  name are constant and evaluate nothing; at file scope, such a type name,
+  or one in a `sizeof` of a type of constant size (`sizeof (int (*)[n])`),
+  may be variably modified (6.7.6.2p2 constrains identifiers only).
 - `vmPtrAdd ptr idx elemSize subtract` and `vmPtrDiff lhs rhs elemSize`
   are pointer arithmetic on pointers to a variable length array, scaled by
   the canonical size expression of the pointee (6.5.6p8, p9). `p++`,
-  `p--`, `p += n` and `p -= n` on such a pointer `p` (a named,
-  non-volatile object) are assignments of `vmPtrAdd`s.
+  `p--`, `p += n` and `p -= n` on such a pointer `p` are assignments of
+  `vmPtrAdd`s; for an lvalue other than a named object, through a
+  pointer to it evaluated once into a compound literal,
+  `((void)(T **){&lv}, *t = *t + n)`. (Atomic ones are not supported.)
+- A block-scope `static` pointer to a variable length array is a global
+  whose type has the variable length array incomplete (`int (*)[]`,
+  compatible with it); in the function, the name refers to it as
+  declared, `*(int (**)[n])&g`. Its bounds are set when the declaration
+  is reached, by the declaration's own `vlaBound`s (one without bounds of
+  its own is not supported). A `va_arg` or compound literal of a pointer
+  to a variable length array sets its bounds as a cast does.
+- A statement expression whose result's type has bounds set inside it
+  (`({ int n = 2; (int (*)[n])a; })`) keeps those bounds in the
+  enclosing block, where the result is used.
 
-The scope of a variably modified declaration begins at its `vlaBound` or
-`vlaAlloc` statement, a direct statement of a block's or statement
-expression's body, and ends at the end of that body. `WellTyped` follows
+The scope of a variably modified declaration begins at its `vlaBound`,
+`vlaAlloc` or `vmDecl` statement, a direct statement of a block's or
+statement expression's body (never under a label or nested in another
+statement), and ends at the end of that body. A type's bounds are in
+scope wherever it is used, and those of an allocated array set. `WellTyped` follows
 the declarations in scope at each point, innermost first (`Env.vmLive`):
 no `goto` or `switch` label jumps into the scope of one (6.8.6.1p1,
 6.8.4.2p2), each jump out of the scope of variable length arrays is
@@ -1151,8 +1176,8 @@ An object or local whose alignment is larger than its type's gets
   bound is a `size_t` local `__vla_bound_N`, declared at the start of its
   block, and `vlaBound b e` is the assignment `__vla_bound_N = e;`. A
   variable length array is declared at its `vlaAlloc`, `T a[__vla_bound_N]`,
-  and a variably modified object of its block after the last of the
-  bounds it refers to (C fixes the type when the declaration is reached).
+  and another variably modified object at its `vmDecl` (C fixes the type
+  when the declaration is reached).
   `vlaFree` prints nothing and `vlaExit` its jump: C frees the arrays
   itself. `vmPtrAdd` and `vmPtrDiff` are `p + i` and `p - q` (C scales
   them). A cast to a parameter type with `[*]` (an argument conversion) is
@@ -1162,14 +1187,18 @@ An object or local whose alignment is larger than its type's gets
   local of that name) is a `vlaBound`, and an array size that reads such a
   local is `variable` of it, so the output elaborates to the same AST.
 - A definition's variably modified parameter is printed with its bounds'
-  expressions in the declarator, `int (*a)[(n)]`. When the body refers to
+  expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
+  earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
+  (*p)[0]` (or `sizeof *p` for an element size). When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
-  body sets the bounds and declares `T a = a_in;` after them; a bound
-  whose expression has side effects is then set from the type, `sizeof
-  (*a_in) / sizeof (*a_in)[0]`, so that it is evaluated once. Such an
-  output is not a fixed point of the round trip (each elaboration adds a
-  bound read through the incoming type): parameter bounds with side
-  effects are the one variably modified form that is not idempotent.
+  body sets each bound from the incoming type, `__vla_bound_N = sizeof
+  (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
+  entry), then declares `T a = a_in;`. Printing that output again
+  recognises such bounds and prints them the same way, so the output is a
+  fixed point. `va_start` names the incoming parameter. A K&R parameter of
+  variably modified type is printed as an incoming pointer to an
+  incomplete array (`int (*p_in)[]`), declared in the body after its
+  bounds are set: `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`.
 
 ### Declarations
 
@@ -1503,6 +1532,7 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 | `ret` | `e`: E or null |
 | `vlaBound` | `bound`: S; `size`: E |
 | `vlaAlloc` | `name`: S; `size`: E; `align`: N |
+| `vmDecl` | `name`: S |
 | `vlaFree` | `names`: [S...] |
 | `vlaExit` | `names`: [S...]; `jump`: statement |
 

@@ -138,13 +138,27 @@
   at `vlaAlloc` and needs a dynamic stack area for that (`docs/INTERFACE.md`,
   *Variable length arrays*). Identifiers beginning with `__vla_bound` are
   reserved: the elaborator reads them back as bounds (`docs/AST.md`,
-  `--emit=c`). Not supported, each with an `unsupported.*` diagnostic:
-  block-scope `static` pointers to VLAs (GCC accepts them), old-style
-  definitions with variably modified parameters, `va_arg` of a variably
-  modified type, `++`/`--`/`+=`/`-=` on a variably modified pointer that is
-  not a named object. The
-  `--emit=c` round trip of a parameter bound with side effects is correct
-  but not a fixed point (`docs/AST.md`).
+  `--emit=c`). A statement `vmDecl name` begins the scope of an automatic
+  object of variably modified type that is not a VLA (a pointer to one);
+  it does nothing at run time. Declaration statements (`vlaBound`,
+  `vlaAlloc`, `vmDecl`) are direct statements of a body, never under a
+  label. A block-scope `static` pointer to a VLA is a global whose type
+  has the VLA incomplete (`int (*)[]`), referred to in the function as
+  `*(int (**)[n])&g`; an old-style parameter of variably modified type has
+  an incoming type with its bounds, and `--emit=c` prints it as a pointer
+  to an incomplete array. Not supported, each with an `unsupported.*`
+  diagnostic: a VLA type in a size expression of a parameter's declarator
+  (`int (*a)[sizeof (int[n])]`, `unsupported.vla`: the parameter's bounds
+  are elaborated before the function's body exists, where the inner bound
+  has no object to live in, and substituting its expression would lose the
+  check of its value); a block-scope `static` pointer to a VLA whose
+  declaration sets no bounds of its own (`typedef int A[n]; static A *p;`)
+  or whose type is not a pointer to a one-dimensional VLA, and old-style
+  parameters of such types (`unsupported.vla-static`,
+  `unsupported.vla-knr`: the lifted global's type, and the printed
+  incoming one, must be an incomplete array type, which C allows only
+  outermost); `va_arg` of a VLA type itself; atomic arithmetic on a pointer
+  to a VLA (`unsupported.vla-pointer-update`).
 
 - Milestone 9 (threads and atomics): a new type
   constructor `CType.atomic base size align` (the `_Atomic` qualifier is not

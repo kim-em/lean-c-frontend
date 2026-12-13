@@ -892,8 +892,12 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .atomicRMW op obj v fetchOld o => atomicRMW e op obj v fetchOld o
   | .stmtExpr locals body value =>
     let mut lines : Array String := #[]
+    -- Those of variably modified type are declared by their `vmDecl`.
+    let declared := body.foldl (fun acc s => match vmDeclOf s with
+      | some n => acc.insert n
+      | none => acc) ({} : Std.HashSet String)
     for n in locals do
-      if c.declAtInit.contains n then continue
+      if c.declAtInit.contains n || declared.contains n then continue
       if let some v := c.localVars[n]? then lines := lines.push (localDecl c v)
     for s in body do lines := lines ++ (← stmtLines "" s)
     match value with
@@ -1370,12 +1374,16 @@ def globalLines (g : GlobalVar) : M (String × Option String) := do
     if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))
     return (fwd, none)
 
+/-- Whether a K&R parameter is declared in the body, from an incoming one. -/
+def knrConverted (p : Param) : Bool :=
+  !p.incoming.same p.var.type || p.var.type.ty.isVM
+
 /-- The function type a declaration is printed with: for a K&R
 definition, the prototype of its incoming parameter types. -/
 def printedFunType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
-    if b.knr then .mk f.type.ret (b.params.toList.map (·.incoming)) false true else f.type
+    if b.knr then .mk f.type.ret (b.params.toList.map Elab.knrIncoming) false true else f.type
   | none => f.type
 
 def functionDeclLine (f : FunctionDecl) : M String := do
@@ -1435,7 +1443,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- declarators. A parameter whose bounds the body refers to is declared
   -- in the body, after them, from an incoming parameter, and the body sets
   -- its bounds from the incoming parameter's type (as C saved them).
-  let vmParam (p : Param) : Bool := p.var.type.ty.isVM && (!b.knr || p.incoming.same p.var.type)
+  let vmParam (p : Param) : Bool := p.var.type.ty.isVM && !b.knr
   let mut owner : Std.HashMap String Nat := {}
   for h : k in [0:b.params.size] do
     if vmParam b.params[k] then
@@ -1485,13 +1493,17 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- A K&R parameter whose type changes: the declared parameter is a local
   -- initialised (not assigned, since it may be `const`) from the incoming one.
   let mut conv : Array (LocalVar × Expr) := #[]
+  -- Those of variably modified type, declared after the bounds are set.
+  let mut vmConv : Array (LocalVar × Expr) := #[]
   for p in b.params do
-    if b.knr && !p.incoming.same p.var.type then
+    if b.knr && knrConverted p then
       let inName := s!"{p.var.name}#in"
-      ps := ps.push (tyDecl c p.incoming (cn inName))
-      conv := conv.push (p.var,
-        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) p.incoming .lvalue)) p.incoming.unqual))
+      let inc := Elab.knrIncoming p
+      ps := ps.push (tyDecl c inc (cn inName))
+      let x := (p.var,
+        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue)) inc.unqual))
           p.var.type.unqual)
+      if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
     else if vmParam p then
       ps := ps.push ""
     else
@@ -1544,6 +1556,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
             dropped := dropped.insert i
             droppedBounds := droppedBounds.insert bn
       if split k then inBody := inBody.push (localDeclWith c p.var (printedName k))
+    -- K&R parameters of variably modified type: after the statements
+    -- setting their bounds.
+    for (v, e) in vmConv do
+      let bs := Elab.vmBounds v.type.ty
+      for h : i in [0:topBody.size] do
+        if let .vlaBound bn _ := topBody[i] then
+          if bs.contains bn then lastEntry := max lastEntry (i + 1)
+      inBody := inBody.push (localDeclWith c v (← top e))
     for (bn, pb) in quotient.toList do
       if let some k := owner[pb]? then
         if let some p := b.params[k]? then
@@ -1889,7 +1909,7 @@ def computeNames (p : Program) : Names := Id.run do
           m := m.insert s!"{q.var.name}#in" n
       if b.knr then
         for q in b.params do
-          if !q.incoming.same q.var.type then
+          if knrConverted q then
             let n := pick [file, orig, taken] (mangle q.var.name ++ "_in")
             taken := taken.insert n
             m := m.insert s!"{q.var.name}#in" n

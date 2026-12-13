@@ -113,6 +113,29 @@ d["types"][t["base"]]["quals"]["const"] = True
 json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-atomics-gnu17.json" "$WORK/atomicq.json" &&
   refuse "a qualified atomic base" json.decode "$WORK/atomicq.json"
 grep -qF "the base of an atomic type must be an unqualified type" "$WORK/err" || bad "qualified atomic base: unclear message"
+# Variably modified declarations (tests/json/vla.c): the checker refuses a
+# removed bound, an allocation under a label, an allocation aligned below its
+# element type, and a type bound by a name that is not in scope.
+vlamut() {  # vlamut NAME PYTHON
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+f = next(f for f in d["functions"] if f.get("body"))
+b = f["body"]["body"]["body"]
+'"$2"'
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-vla-gnu17.json" "$WORK/vla-$1.json" &&
+    refuse "vla: $1" json.check "$WORK/vla-$1.json"
+}
+vlamut nobound 'b.pop(0)'
+vlamut label 'b[1] = {"kind": "label", "name": "L", "s": b[1]}'
+grep -qF "not a statement of a body" "$WORK/err" || bad "vla label: unclear message"
+vlamut align '
+b[1]["align"] = 1
+for v in f["body"]["locals"]:
+    if v["name"] == "a": v["align"] = 1'
+vlamut scope '
+for t in d["types"]:
+    if t["kind"] == "array" and t["len"]["kind"] == "variable": t["len"]["bound"] = "__nope"'
 # A file that is not in the canonical form still decodes, with a note.
 python3 -I -c "import json,sys; json.dump(json.load(open(sys.argv[1])), open(sys.argv[2],'w'), indent=1)" \
   "$WORK/sample.json" "$WORK/pretty.json"

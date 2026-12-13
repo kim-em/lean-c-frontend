@@ -206,7 +206,7 @@ def listedType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
     if f.type.prototyped && !b.knr then f.type
-    else .mk f.type.ret (b.params.toList.map (·.incoming.withQuals {})) f.type.variadic true
+    else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrIncoming p).withQuals {}) f.type.variadic true
   | none => f.type
 
 /-- The union members a static initialiser selects, by path (member and

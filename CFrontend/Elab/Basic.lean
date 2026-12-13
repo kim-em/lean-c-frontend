@@ -175,6 +175,11 @@ structure FnCtx where
   array objects (`true`), as `docs/AST.md` (*Variably modified types*)
   defines the scope of each. -/
   vmLive : List (String × Bool) := []
+  /-- The block-scope static objects of variably modified type, by global
+  index: their declared types. The global's own type has the variable
+  length arrays incomplete (`staticVMType?`); a reference to the object is
+  to its declared type, `*(T *)&g`. -/
+  staticViews : Std.HashMap Nat QualType := {}
   /-- `vmLive` at each enclosing loop and `switch`, innermost first: where
   `break` (and, for loops, `continue`) jumps to. -/
   breakLives : List (List (String × Bool)) := []
@@ -281,6 +286,10 @@ structure State where
   declaration, type name or parameter list that contains the declarators
   takes them (`Elab/Body.lean`, `takeBounds`). -/
   pendingBounds : Array (String × Ast.Expr × SrcPos) := #[]
+  /-- In the type name of a `sizeof` or `_Alignof` at file scope, whose
+  variably modified types are allowed when their bounds are not evaluated:
+  `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
+  vmTypeName : Bool := false
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -563,6 +572,29 @@ partial def _root_.CFrontend.Ast.CType.isVM : CType → Bool
   | .function f => f.ret.ty.isVM
   | .atomic b _ _ => b.isVM
   | _ => false
+
+/-- The type of the global object lifted from a block-scope static object
+of variably modified type `t`: the variable length array pointees made
+incomplete arrays, compatible with them (C11 6.7.6.2p6). `none` when an
+array of unknown size could not take the place of one (`int (*)[n][m]`). -/
+partial def staticVMType? : CType → Option CType
+  | .pointer q =>
+    match q.ty with
+    | .array e (.variable _) => if e.ty.isVM then none else some (.pointer (.mk (.array e .incomplete) q.quals none))
+    | t => if !t.isVM then some (.pointer q) else (staticVMType? t).map fun t' => .pointer (.mk t' q.quals none)
+  | .array e n =>
+    if n.isVariable then none else (staticVMType? e.ty).map fun t' => .array (.mk t' e.quals none) n
+  | t => if t.isVM then none else some t
+
+/-- The printed incoming type of a K&R parameter (`--emit=c`, and the
+prototype `--emit=decls` lists): for a variably modified one, its variable
+length arrays incomplete (`staticVMType?`), as the body sets the bounds. -/
+def knrIncoming (p : Param) : QualType :=
+  if p.incoming.ty.isVM then
+    match staticVMType? p.incoming.ty with
+    | some t => .mk t p.incoming.quals none
+    | none => p.incoming
+  else p.incoming
 
 mutual
 /-- The type with every variable bound replaced by `[*]`: the type of a

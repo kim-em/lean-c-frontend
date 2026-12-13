@@ -475,7 +475,11 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | .func _ .inline => isInline := true
     | .func _ .noreturn => noreturn := true
     | .alignasType l tn =>
+      -- Only the alignment is used: the bounds of a variable length array
+      -- type name here are not evaluated.
+      let pending0 := (← get).pendingBounds
       let t ← elabTypeName H tn
+      modify fun s => { s with pendingBounds := pending0 }
       match typeAlign? (← get) t.ty with
       | some al => alignas := some (max al (alignas.getD 0))
       | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
@@ -592,8 +596,13 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     match ← lookupOrdinary n with
     | some (.typedef t) => return t.withWritten (some n)
     | _ => fail l.pos "decl.unknown-type" s!"unknown type name '{n}'"
-  | .typeofExpr _ unqual e =>
+  | .typeofExpr l unqual e =>
     let x ← H.raw e
+    -- An operand of variably modified type is evaluated (C23 6.7.2.5p2),
+    -- with the bounds of the declaration: a pending bound without a name
+    -- (`boundStmts`).
+    if x.ty.ty.isVM && !(x.node matches .var _) then
+      modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     return if unqual then unqualDeep x.ty else x.ty.withWritten none
   | .typeofType _ unqual tn =>
     let t ← elabTypeName H tn
@@ -1105,7 +1114,7 @@ expression `x`: a fresh hidden bound, whose size expression is pending
 until the enclosing declaration takes it. Only inside a function or in a
 function prototype (C11 6.7.6.2p2). -/
 partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
-  if (← getFn).isNone && (← currentScopeKind) != .prototype then
+  if (← getFn).isNone && (← currentScopeKind) != .prototype && !(← get).vmTypeName then
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved
   -- name space, of the --emit=c output) is that bound.
@@ -1134,14 +1143,18 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       let n := params.size
       for h : i in [0:n] do
         let .mk l specs decl := params[i]
-        let s ← elabSpecs H specs l.pos false .param
+        -- The bounds of the whole parameter declaration: its specifiers
+        -- (`typeof`) and its declarator.
+        let pending0 := (← get).pendingBounds
+        modify fun s => { s with pendingBounds := #[] }
+        let s ← tryCatch (elabSpecs H specs l.pos false .param) fun e => do
+          modify fun s => { s with pendingBounds := pending0 }
+          throw e
         if (s.storage.isSome && s.storage != some .register) || s.threadLocal then
           error l.pos "decl.param-storage" "invalid storage class for a parameter"
         if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
         if s.isInline || s.noreturn || s.alignas.isSome then
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
-        let pending0 := (← get).pendingBounds
-        modify fun s => { s with pendingBounds := #[] }
         let d ← tryCatch (declarator H s.type decl .param) fun e => do
           modify fun s => { s with pendingBounds := pending0 }
           throw e
