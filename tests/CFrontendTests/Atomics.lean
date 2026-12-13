@@ -111,7 +111,18 @@ def callFirst (x : Expr) : Bool :=
   | _ => false
 
 def elabTests : List TestCase :=
-  [shape "a memory order evaluated at run time is passed to libatomic"
+  [shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
+     "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
+     isRMW (·.node matches .atomicRMW (.ptrAdd 4 false) _ _ true .seqCst),
+   shape "__c11_atomic_init is a relaxed store"
+     "_Atomic int x; void f(void) { __c11_atomic_init(&x, 1); }" "f" isStore
+     (·.node matches .atomicStore _ _ .relaxed),
+   shape "__c11_atomic_compare_exchange_weak is a weak compare-exchange"
+     "_Atomic int x; _Bool f(int *e) { return __c11_atomic_compare_exchange_weak(&x, e, 2, 4, 2); }" "f" isCas
+     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire),
+   diag "__c11_atomic_load needs a pointer to an _Atomic type"
+     "int x; int f(void) { return __c11_atomic_load(&x, 5); }" "atomic.operand-type",
+   shape "a memory order evaluated at run time is passed to libatomic"
      "int o(void); int x; int f(void) { return __atomic_load_n(&x, o()); }" "f" isCall
      (calls "__atomic_load"),
    shape "a generic load into a buffer of another type copies its bytes"

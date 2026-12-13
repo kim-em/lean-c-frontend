@@ -745,6 +745,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   | _ =>
     if n.startsWith "__atomic_" || n.startsWith "__sync_" then
       if let some r ← atomicBuiltin pos n args then return some r
+    if n.startsWith "__c11_atomic_" then return some (← c11Builtin pos n args)
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
       fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
     return none
@@ -930,13 +931,20 @@ the promoted type, so that it wraps, and converted back. On a pointer, `+`
 and `-` add bytes, not elements, as GCC does; other operations on pointers
 are not supported. -/
 partial def atomicFetchOp (pos : SrcPos) (n op : String) (obj : AExpr) (vt : QualType) (x : Syntax.Expr)
-    (fetchOld : Bool) (o : Ast.MemOrder) : ElabM AExpr := do
+    (fetchOld : Bool) (o : Ast.MemOrder) (scaled : Bool := false) : ElabM AExpr := do
   let v ← elabRValue x
   let mk (rop : Ast.AtomicRMWOp) (v : AExpr) : AExpr := mkE (.atomicRMW rop obj v fetchOld o) vt .rvalue pos
   match vt.ty with
   | .pointer _ =>
     if op != "add" && op != "sub" then
       fail pos "unsupported.atomic-pointer-op" s!"'{n}' on a pointer is not supported"
+    -- Clang's `__c11_atomic_fetch_add` on a pointer scales the integer
+    -- operand by the pointee's size, as `+=` does (`scaled`).
+    if scaled then
+      if !v.ty.ty.isInteger then
+        fail v.loc "atomic.operand-type" s!"the operand of '{n}' on a pointer must be an integer"
+      let v ← castTo v.loc (intType (← target).ptrdiffT) v
+      return mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub")) v
     let v ← castTo v.loc vt v
     let v ← castTo v.loc (intType (← target).ptrdiffT) v
     return mk (.ptrAdd 1 (op == "sub")) v
@@ -1160,6 +1168,110 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
   | "__sync_synchronize" =>
     nargs 0
     return some (mk (.atomicFence .seqCst) voidT)
+  | _ => fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
+
+/-- Clang's `__c11_atomic_*` builtins, which Clang's `<stdatomic.h>` expands
+to (Clang manual, *Language Extensions*, `__c11_atomic` builtins): the
+first argument points to an `_Atomic` object, values are converted to its
+non-atomic type as by assignment, and the orders are as for the `__atomic`
+builtins. `__c11_atomic_init` is a relaxed store. -/
+partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : ElabM AExpr := do
+  let nargs (k : Nat) : ElabM Unit := do
+    if args.size != k then fail pos "expr.builtin-args" s!"{n} takes {k} argument{if k == 1 then "" else "s"}"
+  let voidT : QualType := .ofType .void
+  let boolT := intType .bool
+  let mk (node : ExprNode) (ty : QualType) : AExpr := mkE node ty .rvalue pos
+  -- The `_Atomic` object.
+  let object (write : Bool) : ElabM (AExpr × AExpr × QualType × Nat × Bool) := do
+    let p ← elabRValue args[0]!
+    let .pointer pt := p.ty.ty
+      | fail p.loc "atomic.operand-type" s!"argument 1 of '{n}' must be a pointer to an _Atomic type"
+    let .atomic _ size _ := pt.ty
+      | fail p.loc "atomic.operand-type" s!"argument 1 of '{n}' must be a pointer to an _Atomic type"
+    if write && pt.quals.const then
+      fail p.loc "atomic.const-object" s!"argument 1 of '{n}' discards the 'const' qualifier"
+    let obj := mkE (.deref p) pt .lvalue p.loc
+    return (p, obj, pt.valueType, size, lockFreeObj (← get) obj)
+  let value (i : Nat) (vt : QualType) : ElabM AExpr := do
+    convertAssign (← elabRValue args[i]!) vt s!"argument {i + 1} of '{n}'"
+  let fetchOps := ["add", "sub", "and", "or", "xor"]
+  if let some op := fetchOps.find? (n == "__c11_atomic_fetch_" ++ ·) then
+    nargs 3
+    let (p, obj, vt, _, lf) ← object true
+    if !(vt.ty.isInteger || vt.ty.isPointer) then
+      fail p.loc "atomic.operand-type" s!"argument 1 of '{n}' must point to an atomic integer or pointer"
+    if vt.ty == .int .bool then
+      fail p.loc "atomic.operand-type" s!"argument 1 of '{n}' must not point to an atomic _Bool"
+    if !lf then
+      fail p.loc "unsupported.atomic-object" s!"'{n}' on an object that is not lock-free is not supported"
+    let o ← memOrderOf args[2]! false
+    return ← atomicFetchOp pos n op obj vt args[1]! true o (scaled := true)
+  match n with
+  | "__c11_atomic_init" =>
+    nargs 2
+    let (p, obj, vt, size, lf) ← object true
+    let v ← value 1 vt
+    if lf then return mk (.atomicStore obj v .relaxed) voidT
+    genStore p v size (.const .relaxed) pos
+  | "__c11_atomic_load" =>
+    nargs 2
+    let (p, obj, vt, size, lf) ← object false
+    let o ← memOrderArg args[1]! false
+    checkLoadOrder o n pos
+    if let (true, .const o) := (lf, o) then return mk (.atomicLoad obj o) vt
+    genLoad p vt size o pos
+  | "__c11_atomic_store" =>
+    nargs 3
+    let (p, obj, vt, size, lf) ← object true
+    let v ← value 1 vt
+    let o ← memOrderArg args[2]! false
+    checkStoreOrder o n pos
+    if let (true, .const o) := (lf, o) then return mk (.atomicStore obj v o) voidT
+    genStore p v size o pos
+  | "__c11_atomic_exchange" =>
+    nargs 3
+    let (p, obj, vt, size, lf) ← object true
+    let v ← value 1 vt
+    let o ← memOrderArg args[2]! false
+    if let (true, .const o) := (lf, o) then return mk (.atomicExchange obj v o) vt
+    genExchange p v vt size o pos
+  | "__c11_atomic_compare_exchange_strong" | "__c11_atomic_compare_exchange_weak" =>
+    nargs 5
+    let (p, obj, vt, size, lf) ← object true
+    let e ← elabRValue args[1]!
+    let ok := match e.ty.ty with
+      | .pointer q => q.ty.same vt.ty
+      | _ => false
+    if !ok then
+      fail e.loc "atomic.operand-type" s!"argument 2 of '{n}' must point to the object's non-atomic type"
+    if let .pointer q := e.ty.ty then
+      if q.quals.const then fail e.loc "atomic.const-object" s!"argument 2 of '{n}' discards the 'const' qualifier"
+    let d ← value 2 vt
+    let s ← memOrderArg args[3]! false
+    let f ← memOrderArg args[4]! false
+    checkCasOrders s f n pos
+    let weak := n == "__c11_atomic_compare_exchange_weak"
+    if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
+      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f) boolT
+    genCas p e d size s f pos
+  | "__c11_atomic_thread_fence" | "__c11_atomic_signal_fence" =>
+    nargs 1
+    let o ← memOrderOf args[0]! true
+    return mk (if n == "__c11_atomic_thread_fence" then .atomicFence o else .atomicSignalFence o) voidT
+  | "__c11_atomic_is_lock_free" =>
+    nargs 1
+    let t ← target
+    let e ← elabRValue args[0]!
+    if !e.ty.ty.isInteger then fail e.loc "atomic.operand-type" s!"argument 1 of '{n}' must be an integer"
+    let e ← castTo e.loc (intType t.sizeT) e
+    let null := mkE (.conv .nullToPointer (intConstE 0 .int pos)) (.ofType (.pointer (.ofType .void))) .rvalue pos
+    match (evalIntConst (← get) e).run false with
+    | .ok (sz, _) =>
+      -- An object of a lock-free size is lock-free when aligned as its
+      -- `_Atomic` type is, to its size.
+      if 0 ≤ sz && t.isLockFree sz.toNat then return intConstE 1 .bool pos
+      libatomicCall "__atomic_is_lock_free" #[e, null] pos
+    | .error _ => libatomicCall "__atomic_is_lock_free" #[e, null] pos
   | _ => fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
 
 -- Compound literals and statement expressions

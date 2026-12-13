@@ -584,16 +584,20 @@ _Bool __atomic_is_lock_free(size_t size, void *obj);
 ```
 
 The orders are the `__ATOMIC_*` values 0 to 5. Reading such an object `x`
-is `(__atomic_load(n, &x, &tmp, 5), tmp)` and `x = v` is
-`(tmp = v, __atomic_store(n, &x, &tmp, 5), tmp)`, where `tmp` is a fresh
-automatic object of the non-atomic type (named `__atomic_tmp.N`, in the
-enclosing block's `locals`, with no `init`). Compound assignment and
-`++`/`--` on such objects are not supported (`unsupported.atomic-rmw`);
-every arithmetic and pointer type is lock-free on x86-64 except
-`long double`, whose values are not supported anyway.
+is `(__atomic_load(n, &x, &tmp, 5), tmp)`, where `tmp` is a fresh automatic
+object of the non-atomic type (named `__atomic_tmp.N`, a local of the
+function, with no `init`), and `x = v` is
+`(__atomic_store(n, &x, &lit, 5), lit)`, where `lit` is a compound literal
+(`__atomic_val.N`) initialised with `v`, so that `&x` and `v` are evaluated
+unsequenced, as call arguments. Compound assignment and `++`/`--` on such
+objects are not supported (`unsupported.atomic-rmw`). On both targets the
+lock-free sizes are 1, 2, 4 and 8, so `__int128` and structures of other
+sizes are not lock-free; neither is an object reached through a member of
+a packed structure, which may be less aligned than its type.
 
-**Builtins.** GCC's `__atomic_*` and `__sync_*` builtins and the
-`<stdatomic.h>` generic functions (which GCC's header defines with them)
+**Builtins.** GCC's `__atomic_*` and `__sync_*` builtins, Clang's
+`__c11_atomic_*` builtins, and so the `<stdatomic.h>` generic functions
+(which GCC's header defines with the first and Clang's with the second)
 become these nodes:
 
 | builtin | node |
@@ -618,6 +622,9 @@ become these nodes:
 | `__sync_lock_test_and_set(p, v)` | `atomicExchange (*p) v acquire` |
 | `__sync_lock_release(p)` | `atomicStore (*p) 0 release` |
 | `__sync_synchronize()` | `atomicFence seqCst` |
+| `__c11_atomic_load(p, mo)`, `_store`, `_exchange`, `_compare_exchange_strong`, `_compare_exchange_weak`, `_fetch_OP`, `_thread_fence`, `_signal_fence` | as the `__atomic` forms, on a pointer to an `_Atomic` object, with values converted as by assignment; `fetch_add` and `fetch_sub` on a pointer scale by the pointee's size (`ptrAdd size`) |
+| `__c11_atomic_init(p, v)` | `atomicStore (*p) v relaxed` |
+| `__c11_atomic_is_lock_free(n)` | 1 for a lock-free size, else a call of `__atomic_is_lock_free(n, 0)` |
 
 `OP` is `add`, `sub`, `and`, `or`, `xor` or `nand`. The `_n` and `__sync`
 builtins take objects of integer or pointer type (not `_Bool` for the
@@ -627,16 +634,23 @@ of the object's promoted type (`fetch_add` on `int` uses `unsigned int`,
 converting back by `assign`), so it wraps as GCC's does; on a pointer,
 `add` and `sub` add *bytes* (`ptrAdd 1`), as in GCC, and the other
 operations are not supported. The generic builtins (without `_n`) take any
-complete object type and pointers to buffers of the same size; where a
-buffer has another type, it is accessed through a pointer converted to the
-object's non-atomic type, and for an object that is not lock-free they are
-calls of the `libatomic` function of the same name. A memory order must be
-a constant from 0 to 5; one that is invalid for the operation is an error
-(`atomic.invalid-order`; GCC warns with `-Winvalid-memory-model`), the x86
-HLE bits are not supported, and a non-constant order is taken as `seqCst`
-(as GCC does at run time) when it has no side effects, and otherwise not
-supported. A non-constant `weak` argument without side effects is taken
-as strong.
+complete object type and pointers to buffers of the same size. They are
+the nodes above when the object is lock-free, the orders are constants and
+every buffer points to the object's non-atomic type itself (not
+`volatile`); otherwise they are calls of the `libatomic` function of the
+same name, which copies the buffers' bytes. A constant memory order must
+be from 0 to 5; one that is invalid for the operation is an error
+(`atomic.invalid-order`; GCC warns with `-Winvalid-memory-model`), and the
+x86 HLE bits are not supported. A load, store, exchange or compare-exchange
+(of any form) whose order is known only at run time, or whose object is
+not lock-free, is a call of the generic `libatomic` function, with the
+order as its argument and values passed in temporaries as above (a weak
+compare-exchange is done as a strong one). For the read-modify-write,
+flag and fence operations, which have no generic `libatomic` form, a
+non-constant order is taken as `seqCst` (as GCC does at run time) when it
+has no side effects, and otherwise not supported; and an object that is
+not lock-free is not supported (`unsupported.atomic-object`). A
+non-constant `weak` argument without side effects is taken as strong.
 
 `sizeof`, `_Alignof`, `offsetof`, enumeration constants,
 `__builtin_types_compatible_p`, `__builtin_constant_p` and `_Generic` are
