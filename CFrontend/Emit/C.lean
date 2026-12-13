@@ -1859,7 +1859,11 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         if let some b := b then dfs := dfs.push b
       return (fdecls, fwd, dfs) : M _).run ctx |>.run s1
   let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name} */"]
-  out := out.push s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
+  -- The `va_list` structure: the element of the array on x86-64, the
+  -- type itself on AArch64.
+  out := out.push (match t.vaList with
+    | .sysvX86_64 => s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
+    | .aapcs64 => s!"typedef __builtin_va_list {names.vaTag};")
   out := out ++ enumDefs ctx
   for h : i in [1:p.composites.size] do
     if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
