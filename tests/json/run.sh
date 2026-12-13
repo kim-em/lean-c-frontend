@@ -72,6 +72,12 @@ if $SCHEMA "$ROOT/docs/ast.schema.json" "${jsons[@]}"; then
   echo "ok ${#jsons[@]} encodings validate against the schema"; ok
 else fail=1; fi
 
+# The positions in the examples of docs/AST.md have the four elements the
+# schema requires.
+if grep -o '"loc":\[[0-9,]*\]' "$ROOT/docs/AST.md" | grep -qvE '^"loc":\[[0-9]+,[0-9]+,[0-9]+,[0-9]+\]$'; then
+  bad "docs/AST.md: a position in an example is not [file, line, col, offset]"
+else ok; fi
+
 # 3. Refusals, each with its identifier (and never a crash).
 refuse() {  # refuse NAME ID FILE
   "$BIN" --decode-json "$3" > /dev/null 2> "$WORK/err"; local code=$?

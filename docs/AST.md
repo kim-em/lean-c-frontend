@@ -1012,11 +1012,11 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   `"add"`, `"sub"`, `"mul"`.
 
 For example, the lvalue conversion of a local `x` of type `int` (type
-reference 3, file 0):
+reference 3, file 0, line 4, column 10, byte offset 57 in the lexed text):
 
 ```json
-{"kind":"conv","type":3,"cat":"rvalue","loc":[0,4,10],"convKind":"lvalue",
- "e":{"kind":"var","type":3,"cat":"lvalue","loc":[0,4,10],"v":{"kind":"local","name":"x"}}}
+{"kind":"conv","type":3,"cat":"rvalue","loc":[0,4,10,57],"convKind":"lvalue",
+ "e":{"kind":"var","type":3,"cat":"lvalue","loc":[0,4,10,57],"v":{"kind":"local","name":"x"}}}
 ```
 
 (shown on two lines here; the encoder writes no whitespace).
