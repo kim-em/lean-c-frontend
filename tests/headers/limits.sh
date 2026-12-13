@@ -16,12 +16,16 @@
 #  - through the frontend: `lean-cfront -E` preprocesses the probe, and the
 #    host compiler compiles the expansions alone (no headers), which must
 #    not contain any reserved identifier (a macro the frontend left
-#    undefined, which the host compiler would expand itself).
+#    undefined, which the host compiler would expand itself), except
+#    _Generic, _Bool and the builtins that the frontend accepts (below; the
+#    host compiler would accept any of its own builtins).
 # The two outputs must be equal, except for the deliberate differences
 # below. A macro that the frontend leaves expanding to an undefined name
 # (as Clang's <limits.h> did with __LLONG_WIDTH__) is reported; one that it
 # leaves undefined is missing from the output. A mutation
 # self-check makes sure that a wrong value and a missing macro are reported.
+# The feature queries (__has_builtin, __has_extension, __has_feature) are
+# checked too (below).
 #
 # LCF_TARGET selects another target than x86-64 Linux, with CC a compiler
 # for it (Clang is then not tried) and LCF_RUN the command that runs its
@@ -71,9 +75,11 @@ done
 # the outputs (FRONTEND `-` for a macro the frontend does not define):
 #  - BITINT_MAXWIDTH: _BitInt is not in the frontend's C23 subset
 #    (PLAN.md, Accepted language), so it does not define
-#    __BITINT_MAXWIDTH__. GCC's <limits.h> then does not define
-#    BITINT_MAXWIDTH; Clang's defines it as __BITINT_MAXWIDTH__, and that
-#    expansion is dropped from the frontend's side;
+#    __BITINT_MAXWIDTH__, and BITINT_MAXWIDTH must be absent through the
+#    frontend (FRONTEND `-`). GCC's <limits.h> then does not define it;
+#    Clang's defines it as __BITINT_MAXWIDTH__ in C23 regardless, and the
+#    frontend's own <limits.h> removes that dangling definition (a
+#    definition left behind fails the undefined-name check below);
 #  - BOOL_WIDTH with Clang 15: its __BOOL_WIDTH__ is 8, but the width of
 #    bool is 1 (C23 5.2.5.3.2: BOOL_WIDTH is 1), which is the frontend's;
 #  - FLT_IS_IEC_60559, DBL_IS_IEC_60559 and LDBL_IS_IEC_60559 with GCC 11
@@ -114,8 +120,7 @@ probe() {
 frontend_program() {
   cat "$WORK/prelude.h"
   grep -v '^# [0-9]' "$1" | tr '\n' ' ' |
-    sed -e 's/.*lcf_begin//' -e 's/lcf_end.*//' -e 's/;/;\n/g' |
-    grep -vE '"BITINT_MAXWIDTH", *\( *__BITINT_MAXWIDTH__ *\)'
+    sed -e 's/.*lcf_begin//' -e 's/lcf_end.*//' -e 's/;/;\n/g'
   echo
 }
 
@@ -131,11 +136,63 @@ compare() {
   done | { if read -r l; then echo "$l"; cat; exit 1; fi; }
 }
 
+# The builtins that the frontend accepts, which the expansions may use: those
+# of PLAN.md (Accepted language), and the float and double constants that
+# the standard headers' macros expand to (docs/PREPROCESSING.md, Builtins
+# in header macros: GCC's <float.h> defines INFINITY in C23 as
+# (__builtin_inff ())). Any other builtin, like any other reserved name, is
+# reported: the host compiler would accept it, but the frontend would not
+# (Clang's <float.h> defines FLT_ROUNDS as (__builtin_flt_rounds()), which
+# the frontend's own <float.h> replaces).
+for b in va_list va_start va_arg va_end va_copy offsetof expect unreachable trap constant_p \
+    bswap16 bswap32 bswap64 clz clzl clzll ctz ctzl ctzll popcount popcountl popcountll \
+    fabs sqrt memcpy add_overflow sub_overflow mul_overflow \
+    inf inff huge_val huge_valf nan nanf; do
+  echo "__builtin_$b"
+done > "$WORK/builtins.txt"
+
+# Feature queries describe the frontend, not the host compiler: through the
+# frontend, __has_builtin is 1 for every builtin of builtins.txt and 0 for
+# builtins that only host compilers have, and __has_extension and
+# __has_feature are 0; all three are defined. (The probe file has one line
+# per query, `NAME VALUE`.)
+{
+  printf '#if defined __has_builtin && defined __has_extension && defined __has_feature\nlcf_defined 1\n#endif\n'
+  for q in $(cat "$WORK/builtins.txt") __builtin_assume __builtin_c23_va_start __builtin_isgreater \
+      __builtin_isnan __builtin_signbit __builtin_flt_rounds __builtin_bit_cast __builtin_infl \
+      __builtin_tgmath __builtin_classify_type; do
+    printf '#if __has_builtin(%s)\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
+  done
+  for q in 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
+    printf '#if __has_%s\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
+  done
+} > "$WORK/has.c"
+{ echo "lcf_defined 1"
+  sed 's/$/ 1/; s/^/lcf_has /' "$WORK/builtins.txt"
+  for q in __builtin_assume __builtin_c23_va_start __builtin_isgreater __builtin_isnan \
+      __builtin_signbit __builtin_flt_rounds __builtin_bit_cast __builtin_infl __builtin_tgmath \
+      __builtin_classify_type 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' \
+      'extension(c_generic_selections)'; do
+    echo "lcf_has $q 0"
+  done
+} > "$WORK/has.want"
+
 fail=0
 selfchecked=0
 for cc in $CCS; do
   family=gcc
   "$cc" -dM -E -x c /dev/null | grep -q '^#define __clang__ ' && family=clang
+  for std in c11 gnu23; do
+    if ! "$BIN" --target="$TARGET" --cc="$cc" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \
+        || [ -s "$WORK/err.txt" ]; then
+      echo "FAIL [$cc $std] feature queries:"; head -5 "$WORK/err.txt"; fail=1
+    elif ! diff <(grep '^lcf_' "$WORK/has.i") "$WORK/has.want" > "$WORK/diff.txt"; then
+      echo "FAIL [$cc $std] feature queries describe the host, not the frontend:"
+      head -10 "$WORK/diff.txt"; fail=1
+    else
+      echo "ok [$cc $std] $(grep -c '^lcf_has' "$WORK/has.want") feature queries describe the frontend"
+    fi
+  done
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     hoststd=$std
     case $std in
@@ -157,7 +214,8 @@ for cc in $CCS; do
       # No reserved identifier may remain in the expansions: the host
       # compiler would expand its own macro of that name.
       left=$(grep -v '^#' "$WORK/f.c" | sed 's/"[^"]*"//g' | grep -oE '\b_[A-Z_][A-Za-z0-9_]*' |
-        grep -vxE '_Generic|_Bool|__builtin_[a-z_]+' | sort -u | tr '\n' ' ' || true)
+        grep -vxE '_Generic|_Bool' | grep -vxF -f "$WORK/builtins.txt" | sort -u | tr '\n' ' ' ||
+        true)
       if [ -n "$left" ]; then
         echo "FAIL [$tag] the frontend's expansions leave undefined names: $left"; fail=1; continue
       fi

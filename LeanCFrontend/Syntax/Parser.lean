@@ -133,6 +133,9 @@ structure PState where
   undo : Array (Nat × String × Option Bool) := #[]
   /-- Inside `__extension__`: GNU-only syntax is allowed. -/
   ext : Bool := false
+  /-- The source regions parsed under `__extension__`, first and last
+  token, for the elaborator's GNU checks (`TranslationUnit.extRegions`). -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
   /-- Pragmas lifted out of the token stream (see `liftPragmas`), each with
   the index of the token that followed it, in order. -/
   lifted : Array (Nat × SrcPos × String) := #[]
@@ -378,9 +381,12 @@ where
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
   let old := (← get).ext
+  let first := (← peekTok).pos
   modify fun s => { s with ext := true }
   let r ← x
-  modify fun s => { s with ext := old }
+  modify fun s =>
+    let last := (s.toks[s.pos - 1]?.map (·.pos)).getD first
+    { s with ext := old, extRegions := s.extRegions.push (first, last) }
   return r
 
 def isTypedefName (name : String) : P Bool := do
@@ -485,8 +491,11 @@ def assignOp : TokKind → Option AssignOp
 /-- Concatenate adjacent string literals (translation phase 6, C11
 6.4.5p5). Mixing two different non-empty prefixes is rejected. -/
 def concatStrings (parts : Array (Loc × StrLit)) : P StrLit := do
+  -- A single literal is returned as it is, without copying its elements.
+  if h : parts.size = 1 then return parts[0].2
   let mut pfx := EncPrefix.none
-  let mut elems : Array StrElem := #[]
+  let mut elems : Array StrElem :=
+    Array.mkEmpty (parts.foldl (fun n p => n + p.2.elems.size) 0)
   for (l, s) in parts do
     if s.pfx != .none then
       if pfx != .none && pfx != s.pfx then
@@ -2001,7 +2010,7 @@ def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnost
   let (toks, lifted) := liftPragmas toks
   let s0 : PState := { toks, dialect := d, lifted }
   match translationUnit.run s0 with
-  | .ok tu s => (tu, s.diags)
+  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags)
   | .error e s => ({ decls := #[] }, s.diags.push e.diag)
 
 /-- Lex and parse preprocessed text. Also returns the files that line

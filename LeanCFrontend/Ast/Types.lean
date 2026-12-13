@@ -147,6 +147,12 @@ structure Member where
   its first bit. -/
   offset : Nat
   bitField : Option BitFieldLayout := none
+  /-- The alignment the member is placed at, in bytes: its type's
+  alignment, raised by `aligned` or `_Alignas`; for a packed member (of a
+  packed composite, or with its own `packed` attribute), the explicit
+  alignment alone (1 when there is none). This is what GNU `__alignof__`
+  gives for the member. -/
+  align : Nat := 1
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the composite table. -/

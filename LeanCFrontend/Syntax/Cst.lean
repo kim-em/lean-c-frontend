@@ -340,6 +340,9 @@ inductive ExternalDecl where
 
 structure TranslationUnit where
   decls : Array ExternalDecl
+  /-- The source regions written under `__extension__` (first and last
+  token), where GNU extensions are accepted in every dialect. -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
   deriving BEq
 
 end LeanCFrontend.Syntax

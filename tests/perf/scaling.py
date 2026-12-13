@@ -6,7 +6,9 @@ For each input shape, generate inputs of doubling size, run
 `lean-cfront --time-phases` on each (best of several runs) and check:
 
   * scaling: doubling the input multiplies no phase's time by more than
-    2.5 (fitted over the sizes whose time is long enough to measure);
+    2.5, at each doubling whose two times are long enough to measure (a
+    failing doubling is measured again, keeping the faster time at each
+    size);
   * baseline: at the largest size, no phase is more than 25% slower than the
     stored baseline (enforced in CI, where the baseline is measured). Times are divided by the time of a fixed calibration
     workload (`lean-cfront --calibrate=N`) measured in the same run, so the
@@ -32,6 +34,12 @@ MIN_MS = 40.0
 DOUBLING_LIMIT = 2.5
 BASELINE_LIMIT = 1.25
 CALIBRATION_N = 300000
+# The phases `--time-phases` reports, in order: every successful run must
+# report each of them exactly once, and no other. The external
+# preprocessor's time is reported but not ours to measure, so it is not
+# compared. (When the checker reports its own phase, add "check" here.)
+PHASES = ["preprocess", "lex", "parse", "elaborate", "serialise"]
+UNMEASURED = {"preprocess"}
 
 
 def gen_functions(n):
@@ -104,6 +112,58 @@ def gen_switch(n):
     return "\n".join(out) + "\n"
 
 
+def gen_case_ranges(n):
+    """One switch with n disjoint GNU case ranges, between single cases."""
+    out = ["int f(int x) {", "  switch (x) {"]
+    for i in range(n):
+        out.append(f"  case {10 * i} ... {10 * i + 5}: return {i % 7};")
+        out.append(f"  case {10 * i + 7}: return {i % 5};")
+    out += ["  default: return -1;", "  }", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_member_init(n):
+    """A structure of n members, initialised with one value per member,
+    statically and automatically."""
+    members = " ".join(f"int m{i};" for i in range(n))
+    values = ", ".join(str(i % 100) for i in range(n))
+    return (f"struct big {{ {members} }};\nstruct big g = {{ {values} }};\n"
+            f"int f(void) {{ struct big l = {{ {values} }}; return l.m0; }}\n")
+
+
+def gen_jumps(n):
+    """A function of n initialised objects, each followed by a forward goto
+    to the next statement."""
+    out = ["int f(void) {", "  int s = 0;"]
+    for i in range(n):
+        out.append(f"  int v{i} = {i}; goto L{i}; L{i}: s += v{i};")
+    out += ["  return s;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_shared_types(n):
+    """A chain of n unions, each with two members of the one before (so each
+    is reached along 2^i paths, at a constant size), and const objects of
+    them: qualifier queries visit each union once."""
+    # No part is volatile, so a query must visit every union.
+    out = ["union s0 { int v; float w; };"]
+    for i in range(1, n):
+        out.append(f"union s{i} {{ union s{i - 1} a, b; }};")
+    out += [f"static const union s{n - 1 - k} c{k} = {{}};" for k in range(16)]
+    return "\n".join(out) + "\n"
+
+
+def gen_arith_chains(n):
+    """Static initialisers that are long left-associated chains of integer
+    operators (the parser's nesting limit, 1024, bounds the length); one
+    chain has floating comparisons as operands."""
+    out = []
+    for k in range(128):
+        terms = " + ".join("(1.5 < 2.0)" if k == 0 and i % 3 == 0 else str(i % 9) for i in range(n))
+        out.append(f"int chain{k} = {terms};")
+    return "\n".join(out) + "\n"
+
+
 def gen_strings(n):
     """Long string literals: a pointer to one and an array initialised by
     one, each 8n bytes."""
@@ -130,34 +190,51 @@ SHAPES = [
     ("switch", gen_switch, [10000, 20000, 40000, 80000]),
     ("strings", gen_strings, [32768, 65536, 131072, 262144]),
     ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
+    ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
+    ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
+    ("jumps", gen_jumps, [2000, 4000, 8000, 16000]),
+    ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
+    ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
 ]
 
 
-def parse_phases(stderr):
+def parse_phases(stderr, expected):
+    """The phase times on standard error, which must be exactly the phases
+    `expected`, each once; those in UNMEASURED are dropped. Raises
+    ValueError otherwise."""
     phases = {}
     for line in stderr.splitlines():
         parts = line.split()
-        # The external preprocessor (the host's cc) is not ours to measure.
-        if len(parts) == 4 and parts[0] == "phase" and parts[3] == "ms" \
-                and parts[1] != "preprocess":
-            phases[parts[1]] = float(parts[2])
-    return phases
+        if parts[:1] != ["phase"]:
+            continue
+        if len(parts) != 4 or parts[3] != "ms":
+            raise ValueError(f"malformed timing line: {line!r}")
+        if parts[1] in phases:
+            raise ValueError(f"phase {parts[1]} reported twice")
+        phases[parts[1]] = float(parts[2])
+    if set(phases) != set(expected):
+        raise ValueError(f"phases reported: {sorted(phases)}; expected: {sorted(expected)}")
+    return {k: v for k, v in phases.items() if k not in UNMEASURED}
 
 
-def run_best(cmd, runs=RUNS):
+def run_best(cmd, runs=RUNS, expected=PHASES):
     """Run `cmd` `runs` times; return the minimum time of each phase."""
     best = {}
     for _ in range(runs):
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit(f"command failed ({r.returncode}): {' '.join(cmd)}\n{r.stderr[:2000]}")
-        for k, v in parse_phases(r.stderr).items():
+        try:
+            phases = parse_phases(r.stderr, expected)
+        except ValueError as e:
+            sys.exit(f"bad timing output from {' '.join(cmd)}: {e}\n{r.stderr[:2000]}")
+        for k, v in phases.items():
             best[k] = min(v, best.get(k, v))
     return best
 
 
 def calibrate(exe, runs=RUNS):
-    return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs)["calibrate"]
+    return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs, expected=["calibrate"])["calibrate"]
 
 
 def measure_largest(exe, path, runs=RUNS):
@@ -194,33 +271,30 @@ def measure(exe, tmp, only=None):
     return results, cals
 
 
-def growth(points):
-    """The factor by which doubling the size multiplies the time: 2 to the
-    slope of the least-squares line through (log size, log time). Fitting
-    every size, rather than comparing neighbours, keeps one noisy
-    measurement from deciding the result."""
-    xs = [math.log2(n) for n, _ in points]
-    ys = [math.log2(t) for _, t in points]
-    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-    slope = (sum((x - mx) * (y - my) for x, y in zip(xs, ys))
-             / sum((x - mx) ** 2 for x in xs))
-    return 2 ** slope
-
-
 def scaling_failures(results):
+    """Every doubling of the size (adjacent sizes) whose two times are long
+    enough to measure multiplies the time by at most DOUBLING_LIMIT. Each
+    doubling is checked, so that a fit over all sizes cannot hide a jump
+    between two of them; a noisy measurement is dealt with by measuring
+    again (`main`)."""
     fails = []
     for name, rows in results.items():
         for phase in rows[-1][1]:
-            # Sizes whose time is too short to measure are left out.
-            points = [(n, ps[phase]) for n, ps in rows if ps.get(phase, 0) >= MIN_MS]
-            if len(points) < 2:
-                continue
-            g = growth(points)
-            if g > DOUBLING_LIMIT:
-                shown = ", ".join(f"{t:.1f} ms at {n}" for n, t in points)
-                fails.append(f"{name}: doubling the input multiplies phase {phase}'s "
-                             f"time by {g:.2f} ({shown})")
+            for (n1, p1), (n2, p2) in zip(rows, rows[1:]):
+                t1, t2 = p1[phase], p2[phase]
+                if t1 < MIN_MS or t2 < MIN_MS:
+                    continue
+                g = (t2 / t1) ** (1 / math.log2(n2 / n1))
+                if g > DOUBLING_LIMIT:
+                    fails.append(f"{name}: doubling the input from {n1} to {n2} multiplies "
+                                 f"phase {phase}'s time by {g:.2f} ({t1:.1f} ms to {t2:.1f} ms)")
     return fails
+
+
+def keep_faster(rows, rows2):
+    """At each size, the faster of two measurements of each phase."""
+    again = dict(rows2)
+    return [(n, {ph: min(t, again[n][ph]) for ph, t in ps.items()}) for n, ps in rows]
 
 
 def normalised(results, cals):
@@ -244,9 +318,7 @@ def baseline_failures(norm, base):
 
 def report(results, cals):
     for name, rows in results.items():
-        phases = sorted({p for _, ps in rows for p in ps},
-                        key=["lex", "parse", "elaborate", "check",
-                             "serialise"].index)
+        phases = sorted({p for _, ps in rows for p in ps}, key=PHASES.index)
         print(f"{name} (calibration {cals[name]:.1f} ms):")
         print("  " + "size".rjust(8) + "".join(p.rjust(12) for p in phases))
         for n, ps in rows:
@@ -261,11 +333,32 @@ def self_test():
     assert not scaling_failures(lin), "a linear phase was reported"
     n15 = {"s": [(n, {"parse": 30.0 * (n / 100) ** 1.5}) for n in (100, 200, 400, 800)]}
     assert scaling_failures(n15), "an n^1.5 phase was not caught"
-    noisy = {"s": [(100, {"parse": 30.0}), (200, {"parse": 80.0}), (400, {"parse": 120.0}),
-                   (800, {"parse": 240.0})]}
-    assert not scaling_failures(noisy), "one noisy measurement failed a linear phase"
+    # A jump between two sizes, which a fit over all of them would hide.
+    jump = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 100.0), (400, 310.0),
+                                                 (800, 500.0))]}
+    assert scaling_failures(jump), "a jump at one doubling was not caught"
+    # One noisy measurement: caught, and cleared by a second measurement
+    # (the faster time at each size is kept).
+    noisy = [(100, {"parse": 40.0}), (200, {"parse": 110.0}), (400, {"parse": 160.0}),
+             (800, {"parse": 320.0})]
+    again = [(100, {"parse": 45.0}), (200, {"parse": 80.0}), (400, {"parse": 170.0}),
+             (800, {"parse": 330.0})]
+    assert scaling_failures({"s": noisy}), "a noisy doubling was not reported"
+    assert not scaling_failures({"s": keep_faster(noisy, again)}), \
+        "a noisy measurement, measured again, failed a linear phase"
     short = {"s": [(100, {"parse": 1.0}), (200, {"parse": 20.0})]}
     assert not scaling_failures(short), "a phase too short to measure was compared"
+    full = "".join(f"phase {p} 1.000 ms\n" for p in PHASES)
+    assert set(parse_phases(full, PHASES)) == set(PHASES) - UNMEASURED
+    for bad in (full.replace("phase elaborate 1.000 ms\n", ""),
+                full + "phase lex 1.000 ms\n",
+                full + "phase extra 1.000 ms\n",
+                full.replace("phase parse 1.000 ms", "phase parse ms")):
+        try:
+            parse_phases(bad, PHASES)
+            raise AssertionError(f"bad timing output accepted: {bad!r}")
+        except ValueError:
+            pass
     base = normalised(lin, {"s": 100.0})
     slow = {"s": [(n, {"parse": 1.3 * t}) for n, ps in lin["s"] for t in ps.values()]}
     assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
@@ -316,7 +409,18 @@ def main():
         for msg in fails:
             print("note (not enforced outside CI): " + msg)
         fails = []
-    fails = scaling_failures(results) + fails
+    sfails = scaling_failures(results)
+    if sfails:
+        # Superlinear growth must persist too: measure the shapes concerned
+        # again and keep, at each size, the faster of the two times.
+        again = sorted({msg.split(":")[0] for msg in sfails})
+        print("re-measuring for scaling " + ", ".join(again))
+        with tempfile.TemporaryDirectory() as tmp2:
+            r2, _ = measure(exe, tmp2, only=again)
+        for name in again:
+            results[name] = keep_faster(results[name], r2[name])
+        sfails = scaling_failures(results)
+    fails = sfails + fails
     for msg in fails:
         print("FAIL " + msg)
     if fails:

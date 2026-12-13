@@ -173,6 +173,10 @@ structure FunctionDecl where
   attrs : SymbolAttrs := {}
   /-- The body, when this translation unit defines the function. -/
   body : Option FunctionBody := none
+  /-- The alignment of the function's code requested with
+  `__attribute__((aligned(N)))`, in bytes (the largest, over its
+  declarations), if any. -/
+  align : Option Nat := none
   loc : SrcPos
   deriving Repr, Inhabited, BEq
 
@@ -195,6 +199,10 @@ structure Program where
   globals : Array GlobalVar
   functions : Array FunctionDecl
   strings : Array StringData
+  /-- The file-scope typedef names and the types they denote, by name. A
+  backend needs none of them (types are expanded); they let tools name the
+  types, untagged ones included. -/
+  typedefs : Array (String × QualType) := #[]
   deriving Repr, Inhabited, BEq
 
 end LeanCFrontend.Ast

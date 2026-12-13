@@ -202,8 +202,32 @@ def scopedMaps : List TestCase :=
    checkEq "closing the last scope removes the name" ((m2.unbind 0 "x").find? "x") none,
    checkEq "an unbound name" (m.find? "y") none]
 
+/-- The IDs of the errors from parsing and elaborating `text` in `d`. -/
+def errorIds (d : Dialect) (text : String) : List String :=
+  let (tu, pd) := parseText d "t.c" text
+  let (_, ed) := elaborate { dialect := d } {} tu
+  ((pd ++ ed).filter (·.severity == .error)).toList.map (·.id)
+
+def c23 : Dialect := { std := .c23, gnu := false }
+
+/-- C23 `nullptr` comparisons, as GCC 14 types them (the elaborator tests
+check against the host GCC, which may predate `nullptr`). -/
+def nullptrs : List TestCase :=
+  [checkEq "nullptr == nullptr is int"
+     (errorIds c23 "_Static_assert(_Generic(nullptr == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "nullptr against 0"
+     (errorIds c23 "_Static_assert(_Generic(nullptr != 0, int: 1, default: 0) && _Generic(0 == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "nullptr against a null pointer"
+     (errorIds c23 "_Static_assert(_Generic((void *)0 == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "pointer against nullptr"
+     (errorIds c23 "int *p; _Static_assert(sizeof(p == nullptr) == sizeof(int), \"\");") [],
+   checkEq "nullptr ordered"
+     (errorIds c23 "_Static_assert(sizeof(nullptr < nullptr), \"\");") ["expr.type"],
+   checkEq "nullptr against 1"
+     (errorIds c23 "_Static_assert(sizeof(nullptr == 1), \"\");") ["expr.type"]]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
-   ("scoped bindings", scopedMaps), ("__int128", i128)]
+   ("nullptr comparisons", nullptrs), ("scoped bindings", scopedMaps), ("__int128", i128)]
 
 end LeanCFrontendTests.ElabTests

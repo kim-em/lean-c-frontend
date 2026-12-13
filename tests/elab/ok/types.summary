@@ -8,7 +8,7 @@ object p: char *const restrict, external linkage, definition, align 8, read-only
   data: zeros 8
 object fparr: int (*[3])(int, ...), external linkage, tentative definition, align 8
 object fpp: int (*(*)(void))[2], external linkage, tentative definition, align 8
-object ca: const int [3], external linkage, definition, align 4, read-only
+object ca: const A3, external linkage, definition, align 4, read-only
   data: int4 1 int4 2 int4 3
 object cb: const int [3], external linkage, definition, align 4, read-only
   data: int4 4 int4 5 int4 6

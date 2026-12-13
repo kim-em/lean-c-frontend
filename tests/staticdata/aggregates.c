@@ -25,3 +25,9 @@ unsigned char ustr[] = "\xff\x80";
 __WCHAR_TYPE__ wide[] = L"wide";
 const char *const strs[] = { "one", "two", "" };
 struct S { int len; char name[6]; } sarr[] = { { 1, "a" }, { 2, "bb" } };
+/* A later designator into an array initialised from a string literal keeps
+   the literal's other code units. */
+struct SA { char a[4]; int n; } sa = { .a = "123", .a[1] = 'A', .n = 5 };
+/* GNU ranges, overridden in part. */
+int rng10[10] = { [0 ... 9] = 7, [3] = 1, [5 ... 6] = 2, [9] = 3 };
+struct { int x, y; } rngs[4] = { [0 ... 3].x = 1, 5, [1].y = 6 };

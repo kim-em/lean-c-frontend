@@ -1,3 +1,4 @@
+/* needs: gcc13 */
 /* dialects: c23 gnu23 */
 /* C23 enumerations with a fixed underlying type. */
 enum f1 : unsigned char { F1A = 1, F1B = sizeof(F1A), F1C = 255 };

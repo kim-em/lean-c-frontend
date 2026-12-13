@@ -82,3 +82,27 @@
   with their bodies, and static data (`docs/AST.md`). It is not yet
   stable. `docs/INTERFACE.md` states who supplies what across
   the frontend/core interface.
+- Since the milestone-4 review: references to globals and functions name
+  their final symbol, after any later `__asm__` label; a GNU range
+  initialiser is evaluated once, through a temporary (`docs/AST.md`,
+  *Initialisers*); an initialised array of more than 2^24 elements is
+  rejected (`unsupported.init-size`); `--emit=data` gives each object's
+  defined-bit mask; a statement expression that is only an lvalue is an
+  lvalue. A typedef with `aligned` that shares its anonymous structure with
+  other declarators is rejected (`unsupported.attribute`).
+- The scaling tests have new shapes (case ranges, member-by-member
+  initialisers, jumps past initialisations, shared composite types,
+  arithmetic chains) with no stored baseline yet; CI's measurements should
+  be recorded with `tests/perf/scaling.py --update`.
+- Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
+  to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
+  promotes to its declared type. GCC gives it a type of exactly its width,
+  so arithmetic on it wraps at that width. This is a follow-up for
+  milestone 4, where expressions are evaluated.
+- The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
+  its oracle, for C23 enums. With an older GCC, the fixtures that need it
+  fail and the run says why.
+- `docs/INTERFACE.md` changes: a thread-local object records a TLS model
+  only when the source requests one (`tls_model`); otherwise the core
+  chooses the model from its code-generation options. A static-storage
+  object of `const volatile` type is not marked read-only.
