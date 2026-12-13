@@ -75,7 +75,32 @@ def wrapping : List TestCase :=
    checkEq "common long uint" (commonIntKind t .long .uint) .long,
    checkEq "common llong ulong" (commonIntKind t .llong .ulong) .ullong]
 
+/-- The IDs of the errors from parsing and elaborating `text` in `d`. -/
+def errorIds (d : Dialect) (text : String) : List String :=
+  let (tu, pd) := parseText d "t.c" text
+  let (_, ed) := elaborate { dialect := d } {} tu
+  ((pd ++ ed).filter (·.severity == .error)).toList.map (·.id)
+
+def c23 : Dialect := { std := .c23, gnu := false }
+
+/-- C23 `nullptr` comparisons, as GCC 14 types them (the elaborator tests
+check against the host GCC, which may predate `nullptr`). -/
+def nullptrs : List TestCase :=
+  [checkEq "nullptr == nullptr is int"
+     (errorIds c23 "_Static_assert(_Generic(nullptr == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "nullptr against 0"
+     (errorIds c23 "_Static_assert(_Generic(nullptr != 0, int: 1, default: 0) && _Generic(0 == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "nullptr against a null pointer"
+     (errorIds c23 "_Static_assert(_Generic((void *)0 == nullptr, int: 1, default: 0), \"\");") [],
+   checkEq "pointer against nullptr"
+     (errorIds c23 "int *p; _Static_assert(sizeof(p == nullptr) == sizeof(int), \"\");") [],
+   checkEq "nullptr ordered"
+     (errorIds c23 "_Static_assert(sizeof(nullptr < nullptr), \"\");") ["expr.type"],
+   checkEq "nullptr against 1"
+     (errorIds c23 "_Static_assert(sizeof(nullptr == 1), \"\");") ["expr.type"]]
+
 def suites : List (String × List TestCase) :=
-  [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping)]
+  [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
+   ("nullptr comparisons", nullptrs)]
 
 end LeanCFrontendTests.ElabTests

@@ -20,3 +20,21 @@ typedef int m8 __attribute__((mode(QI)));
 typedef unsigned m16 __attribute__((__mode__(__HI__)));
 typedef int mword __attribute__((mode(word)));
 struct mm { m8 a; m16 b; mword c; int d __attribute__((mode(DI))); char e; unsigned f : 3 __attribute__((mode(QI))); };
+/* packed on single members, ordinary and bit-field, in structures and unions. */
+struct pm1 { char c; int x __attribute__((packed)); };
+struct pm2 { char c; int x : 4 __attribute__((packed)); int y : 30 __attribute__((packed)); };
+struct pm3 { double d; };
+struct pm4 { char c; struct pm3 t __attribute__((packed)); };
+struct pm5 { char c; int x __attribute__((packed, aligned(2))); };
+struct pm6 { char c; unsigned b : 7; unsigned d : 30 __attribute__((packed)); };
+union pm7 { char c; int x __attribute__((packed)); };
+/* aligned(1) on a bit-field starts it on a byte boundary, packed or not. */
+struct ab1 { unsigned a : 1; unsigned b : 1 __attribute__((aligned(1))); };
+struct ab2 { unsigned a : 1; unsigned b : 1 __attribute__((aligned(1))); } __attribute__((packed));
+struct ab3 { char x; unsigned b : 12 __attribute__((aligned(1))); } __attribute__((packed));
+/* Explicit alignment on a zero-width bit-field moves the next member, but
+   adds nothing to the structure's alignment. */
+struct zw1 { unsigned a : 1; unsigned : 0 __attribute__((aligned(16))); char b; };
+struct zw2 { unsigned a : 1; unsigned : 0 __attribute__((aligned(16))); char b; } __attribute__((packed));
+struct zw3 { char a : 1; int : 0 __attribute__((aligned(2))); char b; };
+struct zw4 { char c; unsigned : 0 __attribute__((aligned(1))); char d; };

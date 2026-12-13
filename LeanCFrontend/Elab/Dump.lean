@@ -68,7 +68,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
   for f in p.functions do
     out := out ++ s!"function {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
-      (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++ "\n"
+      (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
+      (match f.align with | some a => s!", align {a}" | none => "") ++ "\n"
   return out
 
 /-- Member paths of a composite for `offsetof`: named members, and the

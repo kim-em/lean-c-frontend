@@ -142,7 +142,7 @@ theorem placeField_ge (packed : Bool) (pos : Nat) (f : FieldSpec) :
 /-- A property of every placement follows from the same property of
 `placeField`. -/
 theorem forall_mem_structPlacements (packed : Bool) (Q : FieldSpec → Nat → Prop)
-    (hQ : ∀ pos f, Q f (placeField packed pos f)) :
+    (hQ : ∀ pos f, Q f (placeField (f.isPacked packed) pos f)) :
     ∀ (fs : List FieldSpec) (pos : Nat), ∀ pl ∈ structPlacements packed pos fs, Q pl.spec pl.start := by
   intro fs
   induction fs with
@@ -170,7 +170,7 @@ theorem structPlacements_start_ge (packed : Bool) (fs : List FieldSpec) (pos : N
     rcases List.mem_cons.mp h with h | h
     · subst h; exact placeField_ge _ _ _
     · have := ih _ pl h
-      have := placeField_ge packed pos f
+      have := placeField_ge (f.isPacked packed) pos f
       omega
 
 theorem structEnd_ge (packed : Bool) (fs : List FieldSpec) (pos : Nat) :
@@ -178,8 +178,8 @@ theorem structEnd_ge (packed : Bool) (fs : List FieldSpec) (pos : Nat) :
   induction fs generalizing pos with
   | nil => exact Nat.le_refl _
   | cons f fs ih =>
-    have := ih (placeField packed pos f + f.bits)
-    have := placeField_ge packed pos f
+    have := ih (placeField (f.isPacked packed) pos f + f.bits)
+    have := placeField_ge (f.isPacked packed) pos f
     simp only [structEnd]
     omega
 
@@ -249,7 +249,7 @@ unless the bit-field is moved further to the next unit of its type, which
 is then also a multiple of the explicit alignment when the explicit
 alignment divides the type's. -/
 theorem placeField_bitField_packed (pos : Nat) (f : FieldSpec) (w : Nat) (hb : f.bitWidth = some w)
-    (hw : 0 < w) (ha : 1 < f.explicitAlign) :
+    (hw : 0 < w) (hg : f.alignGiven = true) (ha : 0 < f.explicitAlign) :
     placeField true pos f % (8 * f.explicitAlign) = 0 := by
   unfold placeField
   rw [hb]
@@ -257,14 +257,14 @@ theorem placeField_bitField_packed (pos : Nat) (f : FieldSpec) (w : Nat) (hb : f
   | w' + 1, _ =>
     simp only [ite_true]
     have : f.bitStartAlign = 8 * f.explicitAlign := by
-      unfold FieldSpec.bitStartAlign; split <;> omega
+      simp [FieldSpec.bitStartAlign, hg]
     rw [this]
     exact roundUp_mod_pos _ _ (by omega)
 
 /-- Without explicit alignment, a bit-field in a packed structure starts
 exactly where the previous member ended. -/
 theorem placeField_bitField_packed_next (pos : Nat) (f : FieldSpec) (w : Nat)
-    (hb : f.bitWidth = some w) (hw : 0 < w) (ha : f.explicitAlign ≤ 1) :
+    (hb : f.bitWidth = some w) (hw : 0 < w) (hg : f.alignGiven = false) :
     placeField true pos f = pos := by
   unfold placeField
   rw [hb]
@@ -272,78 +272,100 @@ theorem placeField_bitField_packed_next (pos : Nat) (f : FieldSpec) (w : Nat)
   | w' + 1, _ =>
     simp only [ite_true]
     have : f.bitStartAlign = 1 := by
-      unfold FieldSpec.bitStartAlign; split <;> omega
+      simp [FieldSpec.bitStartAlign, hg]
     rw [this]
     unfold roundUp; simp
 
-/-- A zero-width bit-field moves to the next boundary of its type's
-alignment. -/
+/-- A zero-width bit-field moves to the next boundary of the larger of its
+type's alignment and its explicit alignment. -/
 theorem placeField_zeroWidth (packed : Bool) (pos : Nat) (f : FieldSpec)
     (hb : f.bitWidth = some 0) (ha : 0 < f.natAlign) :
-    placeField packed pos f % (8 * f.natAlign) = 0 ∧ pos ≤ placeField packed pos f ∧
-      placeField packed pos f < pos + 8 * f.natAlign := by
+    placeField packed pos f % (8 * f.zeroWidthAlign) = 0 ∧ pos ≤ placeField packed pos f ∧
+      placeField packed pos f < pos + 8 * f.zeroWidthAlign := by
   have hp := placeField_ge packed pos f
+  have hz : 0 < f.zeroWidthAlign := by
+    have := Nat.le_max_left f.natAlign f.explicitAlign
+    unfold FieldSpec.zeroWidthAlign; omega
   unfold placeField at *
   rw [hb] at *
   exact ⟨roundUp_mod_pos _ _ (by omega), hp, roundUp_lt _ _ (by omega)⟩
 
+/-- When the explicit alignment and the type's alignment divide one another
+(both are powers of two), a zero-width bit-field's boundary is also a
+boundary of its type's alignment. -/
+theorem zeroWidthAlign_dvd (f : FieldSpec) (ha : 0 < f.natAlign)
+    (hd : f.explicitAlign ∣ f.natAlign ∨ f.natAlign ∣ f.explicitAlign) :
+    f.natAlign ∣ f.zeroWidthAlign := by
+  unfold FieldSpec.zeroWidthAlign
+  by_cases hle : f.explicitAlign ≤ f.natAlign
+  · rw [Nat.max_eq_left hle]; exact Nat.dvd_refl _
+  · rw [Nat.max_eq_right (by omega)]
+    rcases hd with hd | hd
+    · exact absurd (Nat.le_of_dvd ha hd) hle
+    · exact hd
+
+/-- A member that is not packed in a structure that is not packed is placed
+by the non-packed rules. -/
+theorem isPacked_false (f : FieldSpec) (h : f.packed = false) : f.isPacked false = false := by
+  simp [FieldSpec.isPacked, h]
+
+/-- A member of a packed structure is packed. -/
+theorem isPacked_true (f : FieldSpec) : f.isPacked true = true := by
+  simp [FieldSpec.isPacked]
+
 /-! ## Properties of `layout` -/
 
 theorem ordinary_aligned (fs : List FieldSpec) (pos : Nat) :
-    ∀ pl ∈ structPlacements false pos fs, pl.spec.bitWidth = none → 0 < pl.spec.natAlign →
-      pl.start % (8 * max pl.spec.natAlign pl.spec.explicitAlign) = 0 :=
+    ∀ pl ∈ structPlacements false pos fs, pl.spec.bitWidth = none → pl.spec.packed = false →
+      0 < pl.spec.natAlign → pl.start % (8 * max pl.spec.natAlign pl.spec.explicitAlign) = 0 :=
   forall_mem_structPlacements false
-    (fun f s => f.bitWidth = none → 0 < f.natAlign → s % (8 * max f.natAlign f.explicitAlign) = 0)
-    (fun pos f hb ha => placeField_ordinary pos f hb ha) fs pos
+    (fun f s => f.bitWidth = none → f.packed = false → 0 < f.natAlign →
+      s % (8 * max f.natAlign f.explicitAlign) = 0)
+    (fun pos f hb hp ha => by rw [isPacked_false f hp]; exact placeField_ordinary pos f hb ha) fs pos
 
-theorem packed_aligned (fs : List FieldSpec) (pos : Nat) :
-    ∀ pl ∈ structPlacements true pos fs, pl.spec.bitWidth = none → 0 < pl.spec.explicitAlign →
-      pl.start % (8 * pl.spec.explicitAlign) = 0 :=
-  forall_mem_structPlacements true
-    (fun f s => f.bitWidth = none → 0 < f.explicitAlign → s % (8 * f.explicitAlign) = 0)
-    (fun pos f hb ha => placeField_packed pos f hb ha) fs pos
-
-/-- Ordinary members start on a byte boundary, so their byte offset is
-`start / 8` exactly. -/
-theorem ordinary_byte_aligned (packed : Bool) (fs : List FieldSpec) (pos : Nat) :
+theorem packed_aligned (packed : Bool) (fs : List FieldSpec) (pos : Nat) :
     ∀ pl ∈ structPlacements packed pos fs, pl.spec.bitWidth = none →
-      0 < pl.spec.natAlign → 0 < pl.spec.explicitAlign → pl.start % 8 = 0 := by
-  intro pl h hb ha he
-  cases packed
-  · exact mod_of_mul_mod (ordinary_aligned fs pos pl h hb ha)
-  · exact mod_of_mul_mod (packed_aligned fs pos pl h hb he)
+      pl.spec.isPacked packed = true → 0 < pl.spec.explicitAlign →
+      pl.start % (8 * pl.spec.explicitAlign) = 0 :=
+  forall_mem_structPlacements packed
+    (fun f s => f.bitWidth = none → f.isPacked packed = true → 0 < f.explicitAlign →
+      s % (8 * f.explicitAlign) = 0)
+    (fun pos f hb hp ha => by rw [hp]; exact placeField_packed pos f hb ha) fs pos
 
 theorem bitField_in_unit (fs : List FieldSpec) (pos : Nat) :
     ∀ pl ∈ structPlacements false pos fs, ∀ w, pl.spec.bitWidth = some w → 0 < w →
-      w ≤ 8 * pl.spec.size → 0 < pl.spec.natAlign →
+      pl.spec.packed = false → w ≤ 8 * pl.spec.size → 0 < pl.spec.natAlign →
       pl.start % (8 * pl.spec.natAlign) + w ≤ 8 * pl.spec.size :=
   forall_mem_structPlacements false
-    (fun f s => ∀ w, f.bitWidth = some w → 0 < w → w ≤ 8 * f.size → 0 < f.natAlign →
-      s % (8 * f.natAlign) + w ≤ 8 * f.size)
-    (fun pos f w hb hw hws ha => placeField_bitField pos f w hb hw hws ha) fs pos
+    (fun f s => ∀ w, f.bitWidth = some w → 0 < w → f.packed = false → w ≤ 8 * f.size →
+      0 < f.natAlign → s % (8 * f.natAlign) + w ≤ 8 * f.size)
+    (fun pos f w hb hw hp hws ha => by
+      rw [isPacked_false f hp]; exact placeField_bitField pos f w hb hw hws ha) fs pos
 
-theorem bitField_explicit_aligned (fs : List FieldSpec) (pos : Nat) :
-    ∀ pl ∈ structPlacements true pos fs, ∀ w, pl.spec.bitWidth = some w → 0 < w →
-      1 < pl.spec.explicitAlign → pl.start % (8 * pl.spec.explicitAlign) = 0 :=
-  forall_mem_structPlacements true
-    (fun f s => ∀ w, f.bitWidth = some w → 0 < w → 1 < f.explicitAlign →
-      s % (8 * f.explicitAlign) = 0)
-    (fun pos f w hb hw ha => placeField_bitField_packed pos f w hb hw ha) fs pos
+theorem bitField_explicit_aligned (packed : Bool) (fs : List FieldSpec) (pos : Nat) :
+    ∀ pl ∈ structPlacements packed pos fs, ∀ w, pl.spec.bitWidth = some w → 0 < w →
+      pl.spec.isPacked packed = true → pl.spec.alignGiven = true → 0 < pl.spec.explicitAlign →
+      pl.start % (8 * pl.spec.explicitAlign) = 0 :=
+  forall_mem_structPlacements packed
+    (fun f s => ∀ w, f.bitWidth = some w → 0 < w → f.isPacked packed = true →
+      f.alignGiven = true → 0 < f.explicitAlign → s % (8 * f.explicitAlign) = 0)
+    (fun pos f w hb hw hp hg ha => by
+      rw [hp]; exact placeField_bitField_packed pos f w hb hw hg ha) fs pos
 
 theorem zeroWidth_aligned (packed : Bool) (fs : List FieldSpec) (pos : Nat) :
     ∀ pl ∈ structPlacements packed pos fs, pl.spec.bitWidth = some 0 → 0 < pl.spec.natAlign →
-      pl.start % (8 * pl.spec.natAlign) = 0 :=
+      pl.start % (8 * pl.spec.zeroWidthAlign) = 0 :=
   forall_mem_structPlacements packed
-    (fun f s => f.bitWidth = some 0 → 0 < f.natAlign → s % (8 * f.natAlign) = 0)
-    (fun pos f hb ha => (placeField_zeroWidth packed pos f hb ha).1) fs pos
+    (fun f s => f.bitWidth = some 0 → 0 < f.natAlign → s % (8 * f.zeroWidthAlign) = 0)
+    (fun pos f hb ha => (placeField_zeroWidth _ pos f hb ha).1) fs pos
 
-/-- The member after a zero-width bit-field starts no earlier than the next
-unit boundary of the bit-field's type. -/
+/-- The member after a zero-width bit-field starts no earlier than the
+boundary the bit-field moved to. -/
 theorem zeroWidth_next_unit (packed : Bool) (pre post : List FieldSpec) (z : FieldSpec)
     (pos : Nat) (hz : z.bitWidth = some 0) :
     ∀ pl ∈ structPlacements packed
-        (placeField packed (structEnd packed pos pre) z + z.bits) post,
-      placeField packed (structEnd packed pos pre) z ≤ pl.start := by
+        (placeField (z.isPacked packed) (structEnd packed pos pre) z + z.bits) post,
+      placeField (z.isPacked packed) (structEnd packed pos pre) z ≤ pl.start := by
   intro pl h
   have := structPlacements_start_ge packed post _ pl h
   simp only [FieldSpec.bits, hz] at this
@@ -441,10 +463,10 @@ theorem structPlacements_append (packed : Bool) (pre post : List FieldSpec) (pos
 starts after every other member. -/
 theorem flexible_at_end (packed : Bool) (pre : List FieldSpec) (fam : FieldSpec) :
     ∀ pl ∈ structPlacements packed 0 pre,
-      pl.stop ≤ placeField packed (structEnd packed 0 pre) fam := by
+      pl.stop ≤ placeField (fam.isPacked packed) (structEnd packed 0 pre) fam := by
   intro pl h
   have := stop_le_structEnd packed pre 0 pl h
-  have := placeField_ge packed (structEnd packed 0 pre) fam
+  have := placeField_ge (fam.isPacked packed) (structEnd packed 0 pre) fam
   omega
 
 /-- With a flexible array member last, the size of a structure is the
@@ -453,7 +475,8 @@ theorem flexible_size (c : CompositeSpec) (pre : List FieldSpec) (fam : FieldSpe
     (hu : c.isUnion = false) (hf : c.fields = pre ++ [fam]) (hb : fam.bitWidth = none)
     (hs : fam.size = 0) :
     (layout c).size =
-      roundUp (bytesOfBits (placeField c.packed (structEnd c.packed 0 pre) fam)) (layout c).align := by
+      roundUp (bytesOfBits (placeField (fam.isPacked c.packed) (structEnd c.packed 0 pre) fam))
+        (layout c).align := by
   simp only [layout, coveredBits, hu, Bool.false_eq_true, ite_false, hf, structEnd_append]
   simp [structEnd, FieldSpec.bits, hb, hs]
 

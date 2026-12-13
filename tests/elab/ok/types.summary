@@ -7,7 +7,7 @@ object ld: long double, external linkage, tentative definition, align 16
 object p: char *const restrict, external linkage, definition, align 8
 object fparr: int (*[3])(int, ...), external linkage, tentative definition, align 8
 object fpp: int (*(*)(void))[2], external linkage, tentative definition, align 8
-object ca: const int [3], external linkage, definition, align 4
+object ca: const A3, external linkage, definition, align 4
 object cb: const int [3], external linkage, definition, align 4
 object ap: __builtin_va_list, external linkage, tentative definition, align 8
 object buf: char [3], external linkage, tentative definition, align 16

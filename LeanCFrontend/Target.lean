@@ -117,6 +117,23 @@ inductive ByteOrder where
   | big
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- The rules by which structures, unions and bit-fields are laid out. -/
+inductive CompositeLayoutRule where
+  /-- System V AMD64 ABI §3.1.2, as GCC implements it, including `packed`,
+  `aligned` and `_Alignas` (`LeanCFrontend.Layout.layout`). -/
+  | sysv
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The rule for the compatible integer type of an enum without a fixed
+underlying type, and for the types of its constants. -/
+inductive EnumRule where
+  /-- GCC's rule, documented in `docs/AST.md` (*The enum table*): with no
+  negative value, the first of `unsigned int`, `unsigned long` and
+  `unsigned long long` that holds every value; otherwise the first of
+  `int`, `long` and `long long`. -/
+  | gcc
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
 /-- The target description. -/
 structure Target where
   /-- The name used with `--target`. -/
@@ -152,6 +169,10 @@ structure Target where
   intFastN : Nat → IntKind
   uintFastN : Nat → IntKind
   vaList : VaListRepr
+  /-- The struct, union and bit-field layout rules. -/
+  compositeLayout : CompositeLayoutRule
+  /-- The rule for an enum's compatible type. -/
+  enumRule : EnumRule
   /-- The sizes, in bytes, for which atomic operations are lock-free. -/
   lockFreeSizes : List Nat
   /-- The largest alignment of any type (`__BIGGEST_ALIGNMENT__`). -/
@@ -242,6 +263,8 @@ def x86_64_linux : Target where
     | 8 => .uchar
     | _ => .ulong
   vaList := .sysvX86_64
+  compositeLayout := .sysv
+  enumRule := .gcc
   lockFreeSizes := [1, 2, 4, 8]
   biggestAlignment := 16
   byteOrder := .little
