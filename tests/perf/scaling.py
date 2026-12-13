@@ -318,11 +318,16 @@ def normalised(results, cals):
 
 
 def baseline_failures(norm, base):
+    """Every phase long enough to measure is at most BASELINE_LIMIT times its
+    baseline; one without a baseline fails too, so that it cannot slow down
+    unnoticed."""
     fails = []
     for name, phases in norm.items():
         for phase, v in phases.items():
             b = base.get(name, {}).get(phase)
-            if b is not None and v > b * BASELINE_LIMIT:
+            if b is None:
+                fails.append(f"{name}: phase {phase} has no baseline ({v:.3f} calibration units)")
+            elif v > b * BASELINE_LIMIT:
                 fails.append(f"{name}: phase {phase} is {v / b:.2f}x the baseline "
                              f"({v:.3f} vs {b:.3f} calibration units)")
     return fails
@@ -376,6 +381,9 @@ def self_test():
     assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
     assert not baseline_failures(normalised(ok, {"s": 100.0}), base), "a 10% slowdown was reported"
+    assert baseline_failures(normalised(lin, {"s": 100.0}), {}), "a phase without a baseline passed"
+    assert not baseline_failures(normalised(short, {"s": 100.0}), {}), \
+        "a phase too short to measure needed a baseline"
     print("performance self-tests passed")
 
 
