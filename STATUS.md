@@ -115,12 +115,14 @@
   other declarators is rejected (`unsupported.attribute`).
 - `tests/perf` now measures the preprocessing phase (the built-in
   preprocessor's, which includes the host probe) and has two preprocessor
-  shapes, `macro-chain` and `macro-argument`; none has a stored baseline
-  yet, so CI's measurements should be recorded with `--update`.
-- The scaling tests have new shapes (case ranges, member-by-member
-  initialisers, jumps past initialisations, shared composite types,
-  arithmetic chains) with no stored baseline yet; CI's measurements should
-  be recorded with `tests/perf/scaling.py --update`.
+  shapes, `macro-chain` and `macro-argument`. Their baselines, and those
+  of the phases that the development host measures and the stored
+  baselines lack (the lex phase of arithmetic chains and shared types,
+  the check phase of case ranges and member-by-member initialisers, the
+  parse phase of `macro-argument`), are estimates as below: the larger of
+  two runs on a development host, scaled by the shape's median ratio of
+  stored baselines to that host's measurements (the median over all
+  shapes, 0.59, for the two new ones).
 - Since the review of the checker (PR #12): each C name with linkage is
   its own entity, even when `__asm__` labels give two of them one symbol.
   Entities sharing a symbol are merged at the end of the translation unit
@@ -140,7 +142,7 @@
   of a definition compatible (not identical) with the prototype's.
 - The scaling tests' baselines for the newer shapes (case ranges,
   member-by-member initialisers, jumps, shared composite types, arithmetic
-  chains, const chains) are estimates from a development host, scaled to
+  chains, const chains, and the preprocessing phase and shapes above) are estimates from a development host, scaled to
   the CI runner by the ratio of the stored baselines to that host's
   measurements; CI's measurements should replace them
   (`tests/perf/scaling.py --update`). A measurable phase without a
