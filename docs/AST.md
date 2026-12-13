@@ -1269,6 +1269,7 @@ constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
 | `function` | `f`: a function type |
 | `composite` | `id`: index into `composites` |
 | `nullptr` | |
+| `atomic` | `base`: type reference to the unqualified base type (no qualifiers, no typedef name); `size`: N; `align`: N |
 
 For example `const char *` is two entries:
 
@@ -1333,6 +1334,11 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
 | `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
+| `atomicLoad` | `obj`: E; `order`: memory order |
+| `atomicStore`, `atomicExchange` | `obj`; `val`; `order` |
+| `atomicRMW` | `op`: read-modify-write operation; `obj`; `val`; `fetchOld`: B; `order` |
+| `atomicCompareExchange` | `obj`; `expected`; `desired`; `weak`: B; `success`, `failure`: memory orders |
+| `atomicFence`, `atomicSignalFence` | `order` |
 
 - Conversion kinds: `"intPromotion"`, `"usualArith"`, `"lvalue"`,
   `"arrayDecay"`, `"functionDecay"`, `"toBool"`, `"nullToPointer"`,
@@ -1344,6 +1350,12 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 - `arithKind`: `{"kind":"signed","width":N}`, `{"kind":"unsigned",
   "width":N}`, `{"kind":"float"}` or `{"kind":"double"}`. `cmpKind`: the
   same, or `{"kind":"pointer"}`.
+- Memory orders: `"relaxed"`, `"consume"`, `"acquire"`, `"release"`,
+  `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
+  `{"kind":"arith","op":O,"arithKind":A,"computeType":T,"toCompute":C,
+  "fromCompute":C}`, `{"kind":"nand","arithKind":A,"computeType":T,
+  "toCompute":C,"fromCompute":C}` or `{"kind":"ptrAdd","elemSize":N,
+  "subtract":B}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
   `trap`, `fabs`, `sqrt` and `memcpy`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
