@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build the host test tools at pinned commits into $TOOLS_DIR (default
-# ~/.cache/lean-c-frontend-tools). See tests/THIRD_PARTY.md for the pins
+# ~/.cache/cfrontend-tools). See tests/THIRD_PARTY.md for the pins
 # and licences. Re-running is cheap when the tools are already built.
 set -euo pipefail
-TOOLS_DIR="${TOOLS_DIR:-$HOME/.cache/lean-c-frontend-tools}"
+TOOLS_DIR="${TOOLS_DIR:-$HOME/.cache/cfrontend-tools}"
 CSMITH_COMMIT=0cdc710315cfee9035e22ef4363ca479270d1934
 YARPGEN_COMMIT=95bbeab657f1dbcbc37d3b55c6f06455aed02b54
 JOBS="${JOBS:-$(nproc)}"

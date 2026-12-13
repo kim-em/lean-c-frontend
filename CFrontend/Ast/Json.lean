@@ -1,0 +1,1072 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Ast.Program
+import CFrontend.Util.Json
+import Std.Data.HashMap
+
+/-!
+# The JSON encoding of the elaborated AST
+
+`encodeString` writes a `Program` as a JSON document (directly, without
+building a `Json` value) and `decode` turns one back:
+`decodeString (encodeString p) = p` for every program (the test suite checks
+this, with `roundTrip`, on every program it elaborates). The encoding is documented in `docs/AST.md`
+(section *JSON encoding*) and described by the JSON Schema
+`docs/ast.schema.json`.
+
+The main points:
+
+* The document is an object whose first two members are `"format":
+  "cfrontend/ast"` and `"version": 1`. The decoder refuses any other
+  format or version.
+* Every structure is an object whose keys are its Lean field names, in
+  declaration order. A value of an inductive type whose constructors all
+  lack arguments is a string, the constructor name; a value of any other
+  inductive type is an object whose first member `"kind"` is the
+  constructor name, followed by the constructor's arguments. `Option` is the value
+  or `null`.
+* An `Expr` is one object: its node's `kind`, then `type`, `cat` and `loc`,
+  then the node's fields. A node field named `kind` in Lean is written
+  `convKind`, `arithKind` or `cmpKind`.
+* Types are interned: the document's `types` table lists every `QualType`
+  once, and every type is written as its index in the table. An entry
+  refers only to earlier entries. Source files are interned the same way in
+  `files`, and a position is `[file, line, col]`.
+* Integers are JSON numbers when their magnitude is at most `2^53 - 1`
+  (exactly representable as an IEEE double, so every JSON consumer reads
+  them exactly), and decimal strings otherwise. Floating-point bit patterns
+  are hexadecimal strings, `0x` and 8 digits (binary32) or 16 (binary64).
+
+The encoding is total and deterministic: object keys are in a fixed order,
+and the tables are in order of first use in a fixed traversal. The encoder
+is linear in the size of the program (plus a hash lookup per type
+occurrence).
+-/
+
+namespace CFrontend.Ast.JsonCodec
+
+open Std
+
+/-- The `format` member of an encoded program. -/
+def formatName : String := "cfrontend/ast"
+/-- The version of the encoding this module writes and reads. -/
+def formatVersion : Nat := 1
+
+/-- The largest magnitude written as a JSON number. -/
+def maxSafe : Nat := 2 ^ 53 - 1
+
+/-! ## Names of the enumerations -/
+
+/-- An enumeration written as a string: every value, and its name. -/
+class JsonEnum (α : Type) where
+  all : List α
+  name : α → String
+
+instance : JsonEnum IntKind where
+  all := IntKind.all
+  name
+    | .bool => "bool" | .char => "char" | .schar => "schar" | .uchar => "uchar"
+    | .short => "short" | .ushort => "ushort" | .int => "int" | .uint => "uint"
+    | .long => "long" | .ulong => "ulong" | .llong => "llong" | .ullong => "ullong"
+
+instance : JsonEnum FloatKind where
+  all := [.float, .double, .longDouble]
+  name | .float => "float" | .double => "double" | .longDouble => "longDouble"
+
+instance : JsonEnum ValueCat where
+  all := [.lvalue, .rvalue]
+  name | .lvalue => "lvalue" | .rvalue => "rvalue"
+
+instance : JsonEnum ConvKind where
+  all := [.intPromotion, .usualArith, .lvalue, .arrayDecay, .functionDecay, .toBool,
+    .nullToPointer, .pointerToInt, .intToPointer, .pointerToPointer, .defaultArgPromotion,
+    .assign, .cast, .toVoid]
+  name
+    | .intPromotion => "intPromotion" | .usualArith => "usualArith" | .lvalue => "lvalue"
+    | .arrayDecay => "arrayDecay" | .functionDecay => "functionDecay" | .toBool => "toBool"
+    | .nullToPointer => "nullToPointer" | .pointerToInt => "pointerToInt"
+    | .intToPointer => "intToPointer" | .pointerToPointer => "pointerToPointer"
+    | .defaultArgPromotion => "defaultArgPromotion" | .assign => "assign"
+    | .cast => "cast" | .toVoid => "toVoid"
+
+instance : JsonEnum ArithOp where
+  all := [.add, .sub, .mul, .div, .rem, .shl, .shr, .bitAnd, .bitXor, .bitOr]
+  name
+    | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .rem => "rem"
+    | .shl => "shl" | .shr => "shr" | .bitAnd => "bitAnd" | .bitXor => "bitXor"
+    | .bitOr => "bitOr"
+
+instance : JsonEnum CmpOp where
+  all := [.lt, .gt, .le, .ge, .eq, .ne]
+  name | .lt => "lt" | .gt => "gt" | .le => "le" | .ge => "ge" | .eq => "eq" | .ne => "ne"
+
+instance : JsonEnum UnaryArith where
+  all := [.neg, .bitNot]
+  name | .neg => "neg" | .bitNot => "bitNot"
+
+instance : JsonEnum OverflowOp where
+  all := [.add, .sub, .mul]
+  name | .add => "add" | .sub => "sub" | .mul => "mul"
+
+instance : JsonEnum Linkage where
+  all := [.external, .internal, .none]
+  name | .external => "external" | .internal => "internal" | .none => "none"
+
+instance : JsonEnum DefStatus where
+  all := [.definition, .declaration, .tentative]
+  name | .definition => "definition" | .declaration => "declaration" | .tentative => "tentative"
+
+instance : JsonEnum FunctionDef where
+  all := [.none, .external, .inlineOnly, .internal]
+  name
+    | .none => "none" | .external => "external" | .inlineOnly => "inlineOnly"
+    | .internal => "internal"
+
+instance : JsonEnum Visibility where
+  all := [.default, .hidden, .protectedVis, .internalVis]
+  name
+    | .default => "default" | .hidden => "hidden" | .protectedVis => "protectedVis"
+    | .internalVis => "internalVis"
+
+instance : JsonEnum TlsModel where
+  all := [.globalDynamic, .localDynamic, .initialExec, .localExec]
+  name
+    | .globalDynamic => "globalDynamic" | .localDynamic => "localDynamic"
+    | .initialExec => "initialExec" | .localExec => "localExec"
+
+/-! ## Encoding
+
+The encoder writes the text directly (building no `Json` value), into the
+`out` buffer of its state. Type table entries are written into their own
+buffer, `types`, as they are interned; the document is assembled at the
+end. -/
+
+/-- An integer: a number when its magnitude is at most `maxSafe`, otherwise
+a decimal string. -/
+def encInt (v : Int) : Json := if v.natAbs ≤ maxSafe then .num v else .str (toString v)
+
+/-- The qualifiers of a type. -/
+def encQuals (q : Quals) : Json :=
+  .obj #[("const", .bool q.const), ("volatile", .bool q.volatile), ("restrict", .bool q.restrict)]
+
+structure EncState where
+  /-- The text written so far. -/
+  out : String := ""
+  /-- The type table entries written so far, separated by commas. -/
+  types : String := ""
+  ntypes : Nat := 0
+  typeIds : HashMap QualType Nat := {}
+  files : Array String := #[]
+  fileIds : HashMap String Nat := {}
+  /-- The file of the last position written, and its index. -/
+  lastFile : Option (String × Nat) := none
+
+abbrev EncM := StateM EncState
+
+/-- Apply `f` to the output buffer. The buffer is first taken out of the
+state, so that `f` holds the only reference to it and appends in place.
+(Computing `f st.out` inside one `modify` can copy the whole buffer: the
+compiler may evaluate it while the old state still refers to it.) -/
+@[inline] def emit (f : String → String) : EncM Unit := do
+  let out ← modifyGet fun st => (st.out, { st with out := "" })
+  modify fun st => { st with out := f out }
+
+/-- Append text. Every key and constructor name the encoder writes is a
+plain identifier, so it is written as it is. -/
+@[inline] def raw (s : String) : EncM Unit := emit (· ++ s)
+
+/-- Start an object with the member `kind`. -/
+@[inline] def kindObj (k : String) : EncM Unit := do raw "{\"kind\":\""; raw k; raw "\""
+/-- Start an object with the key `k`. -/
+@[inline] def openObj (k : String) : EncM Unit := do raw "{\""; raw k; raw "\":"
+/-- A key after the first. -/
+@[inline] def key (k : String) : EncM Unit := do raw ",\""; raw k; raw "\":"
+@[inline] def close : EncM Unit := raw "}"
+/-- An object with only the member `kind`. -/
+@[inline] def kindOnly (k : String) : EncM Unit := do kindObj k; close
+
+def wStr (s : String) : EncM Unit := emit (Json.renderString · s)
+def wBool (b : Bool) : EncM Unit := raw (if b then "true" else "false")
+def wNull : EncM Unit := raw "null"
+/-- An integer, as `encInt`. -/
+def wInt (v : Int) : EncM Unit := emit fun out =>
+  if v.natAbs ≤ maxSafe then Json.pushInt out v else (Json.pushInt (out.push '"') v).push '"' 
+def wNat (n : Nat) : EncM Unit := wInt n
+/-- A bit pattern: `0x` and at least `digits` lowercase hexadecimal
+digits. -/
+def wHex (digits : Nat) (n : Nat) : EncM Unit :=
+  let h := Nat.toDigits 16 n
+  raw ("\"0x" ++ String.ofList (List.replicate (digits - h.length) '0' ++ h) ++ "\"")
+def wEnum [JsonEnum α] (a : α) : EncM Unit := do raw "\""; raw (JsonEnum.name a); raw "\""
+def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none => wNull
+def wStrOpt : Option String → EncM Unit := wOpt wStr
+
+@[specialize] def wArr (xs : Array α) (f : α → EncM Unit) : EncM Unit := do
+  raw "["
+  for h : i in [0:xs.size] do
+    if i > 0 then raw ","
+    f xs[i]
+  raw "]"
+
+def wQuals (q : Quals) : EncM Unit := do
+  openObj "const"; wBool q.const; key "volatile"; wBool q.volatile
+  key "restrict"; wBool q.restrict; close
+
+/-- The index of file `f`, adding it when it is new. -/
+def fileId (f : String) : EncM Nat := do
+  match ← modifyGet fun st => (st.fileIds.get? f, st) with
+  | some i => modify fun st => { st with lastFile := some (f, i) }; return i
+  | none =>
+    let (files, ids) ← modifyGet fun st => ((st.files, st.fileIds), { st with files := #[], fileIds := {} })
+    let i := files.size
+    let files := files.push f
+    let ids := ids.insert f i
+    modify fun st => { st with files, fileIds := ids, lastFile := some (f, i) }
+    return i
+
+-- The state is only ever read inside `modifyGet`, never with `get`: a
+-- `get` would share it, and the next append to `out` would then copy the
+-- whole buffer. For the same reason, a growing component is taken out of
+-- the state before it is extended.
+def wPos (p : SrcPos) : EncM Unit := do
+  -- Consecutive positions are usually in the same file.
+  let last ← modifyGet fun st => (match st.lastFile with
+    | some (f, i) => if f == p.file then some i else none
+    | none => none, st)
+  let id ← match last with
+    | some i => pure i
+    | none => fileId p.file
+  raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw "]"
+
+/-- Run `m` with an empty output buffer; return what it wrote. -/
+def capture (m : EncM Unit) : EncM String := do
+  let saved ← modifyGet fun st => (st.out, { st with out := "" })
+  m
+  modifyGet fun st => (st.out, { st with out := saved })
+
+mutual
+/-- Write the index of `q` in the type table, adding it (after its
+component types) when it is new. -/
+partial def typeRef (q : QualType) : EncM Unit := do
+  if let some i ← modifyGet fun s => (s.typeIds.get? q, s) then return ← wNat i
+  let entry ← capture do
+    cType q.ty; key "quals"; wQuals q.quals; key "written"; wStrOpt q.written; close
+  let (i, types, ids) ← modifyGet fun st =>
+    ((st.ntypes, st.types, st.typeIds), { st with types := "", typeIds := {} })
+  let types := if i == 0 then types ++ entry else types.push ',' ++ entry
+  let ids := ids.insert q i
+  modify fun st => { st with types, typeIds := ids, ntypes := i + 1 }
+  wNat i
+
+/-- The `kind` and fields of a `CType`, leaving the object open. -/
+partial def cType : CType → EncM Unit
+  | .void => kindObj "void"
+  | .int k => do kindObj "int"; key "k"; wEnum k
+  | .enum id => do kindObj "enum"; key "id"; wNat id
+  | .float k => do kindObj "float"; key "k"; wEnum k
+  | .pointer q => do kindObj "pointer"; key "pointee"; typeRef q
+  | .array q len => do
+    kindObj "array"; key "elem"; typeRef q; key "len"
+    match len with
+    | .fixed n => do kindObj "fixed"; key "n"; wNat n; close
+    | .incomplete => kindOnly "incomplete"
+  | .function f => do kindObj "function"; key "f"; funType f
+  | .composite id => do kindObj "composite"; key "id"; wNat id
+  | .nullptr => kindObj "nullptr"
+
+partial def funType (f : FunType) : EncM Unit := do
+  openObj "ret"; typeRef f.ret; key "params"; wArr f.params.toArray typeRef
+  key "variadic"; wBool f.variadic; key "prototyped"; wBool f.prototyped; close
+end
+
+def wWidthKind (k : String) (w : Nat) : EncM Unit := do kindObj k; key "width"; wNat w; close
+
+def wArithKind : ArithKind → EncM Unit
+  | .signed w => wWidthKind "signed" w
+  | .unsigned w => wWidthKind "unsigned" w
+  | .float => kindOnly "float"
+  | .double => kindOnly "double"
+
+def wCmpKind : CmpKind → EncM Unit
+  | .signed w => wWidthKind "signed" w
+  | .unsigned w => wWidthKind "unsigned" w
+  | .float => kindOnly "float"
+  | .double => kindOnly "double"
+  | .pointer => kindOnly "pointer"
+
+def wVarRef : VarRef → EncM Unit
+  | .local n => do kindObj "local"; key "name"; wStr n; close
+  | .global s => do kindObj "global"; key "symbol"; wStr s; close
+
+def wStep : SubobjectStep → EncM Unit
+  | .member c i => do kindObj "member"; key "composite"; wNat c; key "index"; wNat i; close
+  | .element i => do kindObj "element"; key "index"; wNat i; close
+
+def wPath (p : Array SubobjectStep) : EncM Unit := wArr p wStep
+
+def wBuiltin : Builtin → EncM Unit
+  | .vaStart => kindOnly "vaStart"
+  | .vaEnd => kindOnly "vaEnd"
+  | .vaCopy => kindOnly "vaCopy"
+  | .unreachable => kindOnly "unreachable"
+  | .trap => kindOnly "trap"
+  | .bswap w => wWidthKind "bswap" w
+  | .clz w => wWidthKind "clz" w
+  | .ctz w => wWidthKind "ctz" w
+  | .popcount w => wWidthKind "popcount" w
+  | .fabs => kindOnly "fabs"
+  | .sqrt => kindOnly "sqrt"
+  | .memcpy => kindOnly "memcpy"
+  | .overflow op => do kindObj "overflow"; key "op"; wEnum op; close
+
+def wUnits (us : Array Nat) : EncM Unit := wArr us wNat
+def wStrs (ss : Array String) : EncM Unit := wArr ss wStr
+
+/-- The number of hexadecimal digits of a floating constant of type `q`. -/
+def floatDigits (q : QualType) : Nat :=
+  match q.ty with
+  | .float .float => 8
+  | _ => 16
+
+/-- The constructor name of a node. -/
+def nodeKind : ExprNode → String
+  | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .stringLit .. => "stringLit" | .conv .. => "conv" | .unary .. => "unary"
+  | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
+  | .ptrDiff .. => "ptrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
+  | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
+  | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
+  | .ptrCompoundAssign .. => "ptrCompoundAssign" | .incDec .. => "incDec"
+  | .ptrIncDec .. => "ptrIncDec" | .call .. => "call" | .builtin .. => "builtin"
+  | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
+
+mutual
+partial def wExpr : Expr → EncM Unit
+  | .mk node ty cat loc => do
+    kindObj (nodeKind node); key "type"; typeRef ty; key "cat"; wEnum cat; key "loc"; wPos loc
+    wNode node ty
+    close
+
+/-- The fields of a node; `ty` is the type of its expression. -/
+partial def wNode (n : ExprNode) (ty : QualType) : EncM Unit := do
+  let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x
+  let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
+  let bool (k : String) (v : Bool) : EncM Unit := do key k; wBool v
+  match n with
+  | .var v => do key "v"; wVarRef v
+  | .intConst v => do key "value"; wInt v
+  | .floatConst b => do key "bits"; wHex (floatDigits ty) b
+  | .stringLit s => do key "symbol"; wStr s
+  | .conv k x => do key "convKind"; wEnum k; e "e" x
+  | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
+  | .logNot x => e "e" x
+  | .arith op k a b => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
+  | .cmp op k a b => do key "op"; wEnum op; key "cmpKind"; wCmpKind k; e "lhs" a; e "rhs" b
+  | .ptrAdd p i sz sub => do e "ptr" p; e "idx" i; nat "elemSize" sz; bool "subtract" sub
+  | .ptrDiff a b sz => do e "lhs" a; e "rhs" b; nat "elemSize" sz
+  | .logAnd a b | .logOr a b | .comma a b | .assign a b => do e "lhs" a; e "rhs" b
+  | .cond c t f => do e "c" c; e "t" t; e "e" f
+  | .deref x | .addrOf x => e "e" x
+  | .member x c i | .bitField x c i => do e "e" x; nat "composite" c; nat "index" i
+  | .compoundAssign op k a b ct tc fc => do
+    key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
+    key "computeType"; typeRef ct; key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc
+  | .ptrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; nat "elemSize" sz; bool "subtract" sub
+  | .incDec pre inc a k ct => do
+    bool "pre" pre; bool "inc" inc; e "lhs" a; key "arithKind"; wArithKind k
+    key "computeType"; typeRef ct
+  | .ptrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; nat "elemSize" sz
+  | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+  | .builtin b args => do key "b"; wBuiltin b; key "args"; wArr args wExpr
+  | .vaArg ap => e "ap" ap
+  | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
+  | .stmtExpr locals body v => do
+    key "locals"; wStrs locals; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
+
+partial def wInitStep : InitStep → EncM Unit
+  | .store p v => do kindObj "store"; key "path"; wPath p; key "value"; wExpr v; close
+  | .zero p => do kindObj "zero"; key "path"; wPath p; close
+  | .string p us n => do
+    kindObj "string"; key "path"; wPath p; key "units"; wUnits us; key "count"; wNat n; close
+
+partial def wStmt : Stmt → EncM Unit
+  | .expr e => do kindObj "expr"; key "e"; wExpr e; close
+  | .init n steps => do kindObj "init"; key "name"; wStr n; key "steps"; wArr steps wInitStep; close
+  | .block locals body => do kindObj "block"; key "locals"; wStrs locals; key "body"; wArr body wStmt; close
+  | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
+  | .while c b => do kindObj "while"; key "c"; wExpr c; key "body"; wStmt b; close
+  | .doWhile b c => do kindObj "doWhile"; key "body"; wStmt b; key "c"; wExpr c; close
+  | .for c s b => do
+    kindObj "for"; key "cond"; wOpt wExpr c; key "step"; wOpt wExpr s; key "body"; wStmt b; close
+  | .switch e b => do kindObj "switch"; key "e"; wExpr e; key "body"; wStmt b; close
+  | .case lo hi s => do kindObj "case"; key "lo"; wInt lo; key "hi"; wInt hi; key "s"; wStmt s; close
+  | .default s => do kindObj "default"; key "s"; wStmt s; close
+  | .label n s => do kindObj "label"; key "name"; wStr n; key "s"; wStmt s; close
+  | .goto n => do kindObj "goto"; key "name"; wStr n; close
+  | .break => kindOnly "break"
+  | .continue => kindOnly "continue"
+  | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
+  | .null => kindOnly "null"
+end
+
+def wBitField (b : BitFieldLayout) : EncM Unit := do
+  openObj "unitOffset"; wNat b.unitOffset; key "unitSize"; wNat b.unitSize
+  key "bitPos"; wNat b.bitPos; key "width"; wNat b.width; key "signed"; wBool b.signed; close
+
+def wMember (m : Member) : EncM Unit := do
+  openObj "name"; wStrOpt m.name; key "type"; typeRef m.type; key "offset"; wNat m.offset
+  key "bitField"; wOpt wBitField m.bitField; close
+
+def wComposite (c : Composite) : EncM Unit := do
+  openObj "tag"; wStrOpt c.tag; key "isUnion"; wBool c.isUnion
+  key "members"; wArr c.members wMember; key "size"; wNat c.size; key "align"; wNat c.align
+  key "complete"; wBool c.complete; key "hasFlexibleArray"; wBool c.hasFlexibleArray
+  key "packed"; wBool c.packed; key "fileScope"; wBool c.fileScope; close
+
+def wEnumInfo (e : EnumInfo) : EncM Unit := do
+  openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
+  key "fixedUnderlying"; wBool e.fixedUnderlying
+  key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
+  key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
+  key "fileScope"; wBool e.fileScope; close
+
+def wAttrs (a : SymbolAttrs) : EncM Unit := do
+  openObj "sectionName"; wStrOpt a.sectionName; key "aliasOf"; wStrOpt a.aliasOf
+  key "weak"; wBool a.weak; key "visibility"; wOpt wEnum a.visibility; key "used"; wBool a.used; close
+
+partial def wStaticInit : StaticInit → EncM Unit
+  | .scalar e => do kindObj "scalar"; key "e"; wExpr e; close
+  | .array es => do kindObj "array"; key "elems"; wArr es wStaticInit; close
+  | .string us => do kindObj "string"; key "units"; wUnits us; close
+  | .struct ms => do kindObj "struct"; key "members"; wArr ms wStaticInit; close
+  | .union i init => do kindObj "union"; key "index"; wNat i; key "init"; wStaticInit init; close
+  | .zero => kindOnly "zero"
+
+def wDataItem : DataItem → EncM Unit
+  | .zeros n => do kindObj "zeros"; key "n"; wNat n; close
+  | .int w v => do kindObj "int"; key "width"; wNat w; key "value"; wNat v; close
+  | .float32 b => do kindObj "float32"; key "bits"; wHex 8 b; close
+  | .float64 b => do kindObj "float64"; key "bits"; wHex 16 b; close
+  | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
+
+def wGlobalInit (g : GlobalInit) : EncM Unit := do
+  openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem; close
+
+def wGlobal (g : GlobalVar) : EncM Unit := do
+  openObj "name"; wStr g.name; key "symbol"; wStr g.symbol; key "type"; typeRef g.type
+  key "linkage"; wEnum g.linkage; key "status"; wEnum g.status
+  key "threadLocal"; wBool g.threadLocal; key "tlsModel"; wOpt wEnum g.tlsModel
+  key "align"; wNat g.align; key "attrs"; wAttrs g.attrs; key "init"; wOpt wGlobalInit g.init
+  key "readOnly"; wBool g.readOnly; key "loc"; wPos g.loc; close
+
+def wLocal (v : LocalVar) : EncM Unit := do
+  openObj "name"; wStr v.name; key "source"; wStr v.source; key "type"; typeRef v.type
+  key "align"; wNat v.align; key "loc"; wPos v.loc; close
+
+def wBody (b : FunctionBody) : EncM Unit := do
+  openObj "params"
+  wArr b.params fun p => do openObj "var"; wLocal p.var; key "incoming"; typeRef p.incoming; close
+  key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body; close
+
+def wFunction (f : FunctionDecl) : EncM Unit := do
+  openObj "name"; wStr f.name; key "symbol"; wStr f.symbol; key "type"; funType f.type
+  key "linkage"; wEnum f.linkage; key "definition"; wEnum f.definition
+  key "isInline"; wBool f.isInline; key "noreturn"; wBool f.noreturn
+  key "alwaysInline"; wBool f.alwaysInline; key "noinline"; wBool f.noinline
+  key "attrs"; wAttrs f.attrs; key "body"; wOpt wBody f.body; key "loc"; wPos f.loc; close
+
+def wStringData (s : StringData) : EncM Unit := do
+  openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
+
+/-- The encoding of a program as text: compact, with a final newline. -/
+def encodeString (p : Program) : String :=
+  let body : EncM Unit := do
+    key "composites"; wArr p.composites wComposite
+    key "enums"; wArr p.enums wEnumInfo
+    key "globals"; wArr p.globals wGlobal
+    key "functions"; wArr p.functions wFunction
+    key "strings"; wArr p.strings wStringData
+    close
+  let ((), st) := body.run {}
+  let head := Json.renderString
+    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
+    p.target
+  let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
+  head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n"
+
+/-- The encoding of a program as a JSON value. -/
+def encode (p : Program) : Json :=
+  match Json.parse (encodeString p) with
+  | .ok j => j
+  | .error _ => .null
+
+/-! ## Decoding -/
+
+/-- A decoding error: where (a path from the document root, such as
+`.functions[3].body`) and what. -/
+structure DecError where
+  /-- The diagnostic identifier: `json.format` (not an encoded AST),
+  `json.version` (an unsupported version) or `json.decode`. -/
+  id : String := "json.decode"
+  path : List String := []
+  msg : String
+
+instance : ToString DecError where
+  toString e := s!"AST JSON decode error at ${String.join e.path}: {e.msg}"
+
+structure DecCtx where
+  types : Array QualType
+  files : Array String
+
+abbrev DecM := ReaderT DecCtx (Except DecError)
+
+def fail (msg : String) : DecM α := throw { msg }
+
+/-- Run `m`, prefixing the path of any error with `seg`. -/
+@[inline] def within (seg : String) (m : DecM α) : DecM α := fun ctx =>
+  match m ctx with
+  | .error e => .error { e with path := seg :: e.path }
+  | ok => ok
+
+def describe : Json → String
+  | .null => "null" | .bool _ => "a boolean" | .num .. => "a number" | .str _ => "a string"
+  | .arr _ => "an array" | .obj _ => "an object"
+
+def decStr : Json → DecM String
+  | .str s => pure s
+  | j => fail s!"expected a string, found {describe j}"
+
+def decBool : Json → DecM Bool
+  | .bool b => pure b
+  | j => fail s!"expected a boolean, found {describe j}"
+
+def decArr : Json → DecM (Array Json)
+  | .arr a => pure a
+  | j => fail s!"expected an array, found {describe j}"
+
+/-- The most digits accepted in an integer written as a string. -/
+def maxDigits : Nat := 1000
+
+/-- A canonical decimal integer string: an optional `-`, then `0` or
+digits without a leading zero. -/
+def parseDecimal (s : String) : Option Int :=
+  let (neg, ds) := match s.toList with
+    | '-' :: ds => (true, ds)
+    | ds => (false, ds)
+  if ds.isEmpty || ds.length > maxDigits || !ds.all Char.isDigit ||
+      (ds.head? == some '0' && ds.length > 1) || (neg && ds == ['0']) then none
+  else
+    let n : Nat := ds.foldl (fun n c => n * 10 + (c.toNat - 48)) 0
+    some (if neg then -(n : Int) else n)
+
+def decInt : Json → DecM Int
+  | j@(.num ..) => match j.int? with
+    | some v => pure v
+    | none => fail "expected an integer, found a number with a fraction"
+  | .str s => match parseDecimal s with
+    | some v => pure v
+    | none => fail s!"expected an integer, found the string {Json.render (.str s)}"
+  | j => fail s!"expected an integer, found {describe j}"
+
+def decNat (j : Json) : DecM Nat := do
+  let v ← decInt j
+  if v < 0 then fail s!"expected a non-negative integer, found {v}"
+  return v.toNat
+
+def decHex : Json → DecM Nat
+  | .str s =>
+    match s.toList with
+    | '0' :: 'x' :: ds =>
+      if ds.isEmpty || ds.length > maxDigits then fail s!"invalid bit pattern {Json.render (.str s)}"
+      else ds.foldlM (init := 0) fun n c =>
+        if c.isDigit then pure (n * 16 + (c.toNat - 48))
+        else if 'a' ≤ c && c ≤ 'f' then pure (n * 16 + (c.toNat - 87))
+        else if 'A' ≤ c && c ≤ 'F' then pure (n * 16 + (c.toNat - 55))
+        else fail s!"invalid bit pattern {Json.render (.str s)}"
+    | _ => fail s!"expected a bit pattern (0x and hexadecimal digits), found {Json.render (.str s)}"
+  | j => fail s!"expected a bit pattern (a string), found {describe j}"
+
+def decEnum [JsonEnum α] (what : String) (j : Json) : DecM α := do
+  let s ← decStr j
+  match (JsonEnum.all (α := α)).find? (JsonEnum.name · == s) with
+  | some a => pure a
+  | none => fail s!"unknown {what} {Json.render (.str s)}"
+
+def decOpt (f : Json → DecM α) : Json → DecM (Option α)
+  | .null => pure none
+  | j => some <$> f j
+
+def decArrayOf (f : Json → DecM α) (j : Json) : DecM (Array α) := do
+  let a ← decArr j
+  let mut out := Array.mkEmpty a.size
+  for h : i in [0:a.size] do
+    out := out.push (← within s!"[{i}]" (f a[i]))
+  return out
+
+/-- The members of an object, which must be exactly `keys` (in any
+order). -/
+def fields (j : Json) (what : String) (keys : Array String) : DecM (Array (String × Json)) := do
+  let .obj fs := j | fail s!"expected {what} (an object), found {describe j}"
+  if fs.size == keys.size && keys.all (fun k => fs.any (·.1 == k)) then return fs
+  for k in keys do
+    unless fs.any (·.1 == k) do fail s!"{what}: missing member \"{k}\""
+  for (k, _) in fs do
+    unless keys.contains k do fail s!"{what}: unexpected member {Json.render (.str k)}"
+  fail s!"{what}: duplicate member"
+
+/-- Decode member `k` of `fs` with `f`. -/
+@[inline] def fld (fs : Array (String × Json)) (k : String) (f : Json → DecM α) : DecM α :=
+  within s!".{k}" do
+    match fs.find? (·.1 == k) with
+    | some (_, v) => f v
+    | none => fail s!"missing member \"{k}\""
+
+/-- The `kind` of an object. -/
+def kindOf (j : Json) (what : String) : DecM String :=
+  match j with
+  | .obj fs => match fs.find? (·.1 == "kind") with
+    | some (_, .str k) => pure k
+    | some _ => within ".kind" (fail "expected a string")
+    | none => fail s!"expected {what}: missing member \"kind\""
+  | j => fail s!"expected {what} (an object), found {describe j}"
+
+def decTypeRef (j : Json) : DecM QualType := do
+  let i ← decNat j
+  match (← read).types[i]? with
+  | some q => pure q
+  | none => fail s!"type index {i} is not an earlier entry of the type table"
+
+def decPos (j : Json) : DecM SrcPos := do
+  let a ← decArr j
+  let #[f, l, c] := a | fail "expected a position [file, line, col]"
+  let fi ← within "[0]" (decNat f)
+  let some file := (← read).files[fi]? | within "[0]" (fail s!"file index {fi} is out of range")
+  return { file, line := ← within "[1]" (decNat l), col := ← within "[2]" (decNat c) }
+
+def decQuals (j : Json) : DecM Quals := do
+  let fs ← fields j "qualifiers" #["const", "volatile", "restrict"]
+  return { const := ← fld fs "const" decBool, volatile := ← fld fs "volatile" decBool,
+           restrict := ← fld fs "restrict" decBool }
+
+def decFunType (j : Json) : DecM FunType := do
+  let fs ← fields j "a function type" #["ret", "params", "variadic", "prototyped"]
+  return .mk (← fld fs "ret" decTypeRef) (← fld fs "params" (decArrayOf decTypeRef)).toList
+    (← fld fs "variadic" decBool) (← fld fs "prototyped" decBool)
+
+def decArrayLen (j : Json) : DecM ArrayLen := do
+  match ← kindOf j "an array length" with
+  | "fixed" => let fs ← fields j "an array length" #["kind", "n"]; return .fixed (← fld fs "n" decNat)
+  | "incomplete" => let _ ← fields j "an array length" #["kind"]; return .incomplete
+  | k => fail s!"unknown array length kind \"{k}\""
+
+/-- A type table entry. -/
+def decTypeEntry (j : Json) : DecM QualType := do
+  let k ← kindOf j "a type"
+  let ks (extra : Array String) := #["kind"] ++ extra ++ #["quals", "written"]
+  let (fs, ty) ← match k with
+    | "void" => do let fs ← fields j "a type" (ks #[]); pure (fs, CType.void)
+    | "int" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .int (← fld fs "k" (decEnum "integer kind")))
+    | "enum" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .enum (← fld fs "id" decNat))
+    | "float" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .float (← fld fs "k" (decEnum "floating kind")))
+    | "pointer" => do let fs ← fields j "a type" (ks #["pointee"]); pure (fs, .pointer (← fld fs "pointee" decTypeRef))
+    | "array" => do
+      let fs ← fields j "a type" (ks #["elem", "len"])
+      pure (fs, .array (← fld fs "elem" decTypeRef) (← fld fs "len" decArrayLen))
+    | "function" => do let fs ← fields j "a type" (ks #["f"]); pure (fs, .function (← fld fs "f" decFunType))
+    | "composite" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .composite (← fld fs "id" decNat))
+    | "nullptr" => do let fs ← fields j "a type" (ks #[]); pure (fs, .nullptr)
+    | k => within ".kind" (fail s!"unknown type kind \"{k}\"")
+  return .mk ty (← fld fs "quals" decQuals) (← fld fs "written" (decOpt decStr))
+
+def decWidthKind (j : Json) (what : String) (allowPointer : Bool) :
+    DecM (Sum (Bool × Nat) String) := do
+  match ← kindOf j what with
+  | "signed" => let fs ← fields j what #["kind", "width"]; return .inl (true, ← fld fs "width" decNat)
+  | "unsigned" => let fs ← fields j what #["kind", "width"]; return .inl (false, ← fld fs "width" decNat)
+  | k@"float" | k@"double" => let _ ← fields j what #["kind"]; return .inr k
+  | "pointer" =>
+    if allowPointer then let _ ← fields j what #["kind"]; return .inr "pointer"
+    else within ".kind" (fail s!"unknown {what} \"pointer\"")
+  | k => within ".kind" (fail s!"unknown {what} \"{k}\"")
+
+def decArithKind (j : Json) : DecM ArithKind := do
+  match ← decWidthKind j "arithmetic kind" false with
+  | .inl (true, w) => return .signed w
+  | .inl (false, w) => return .unsigned w
+  | .inr "float" => return .float
+  | .inr _ => return .double
+
+def decCmpKind (j : Json) : DecM CmpKind := do
+  match ← decWidthKind j "comparison kind" true with
+  | .inl (true, w) => return .signed w
+  | .inl (false, w) => return .unsigned w
+  | .inr "float" => return .float
+  | .inr "double" => return .double
+  | .inr _ => return .pointer
+
+def decVarRef (j : Json) : DecM VarRef := do
+  match ← kindOf j "a variable reference" with
+  | "local" => let fs ← fields j "a variable reference" #["kind", "name"]; return .local (← fld fs "name" decStr)
+  | "global" => let fs ← fields j "a variable reference" #["kind", "symbol"]; return .global (← fld fs "symbol" decStr)
+  | k => within ".kind" (fail s!"unknown variable reference kind \"{k}\"")
+
+def decStep (j : Json) : DecM SubobjectStep := do
+  match ← kindOf j "a subobject step" with
+  | "member" =>
+    let fs ← fields j "a subobject step" #["kind", "composite", "index"]
+    return .member (← fld fs "composite" decNat) (← fld fs "index" decNat)
+  | "element" =>
+    let fs ← fields j "a subobject step" #["kind", "index"]; return .element (← fld fs "index" decNat)
+  | k => within ".kind" (fail s!"unknown subobject step kind \"{k}\"")
+
+def decBuiltin (j : Json) : DecM Builtin := do
+  let w (mk : Nat → Builtin) : DecM Builtin := do
+    let fs ← fields j "a builtin" #["kind", "width"]; return mk (← fld fs "width" decNat)
+  let plain (b : Builtin) : DecM Builtin := do let _ ← fields j "a builtin" #["kind"]; return b
+  match ← kindOf j "a builtin" with
+  | "vaStart" => plain .vaStart
+  | "vaEnd" => plain .vaEnd
+  | "vaCopy" => plain .vaCopy
+  | "unreachable" => plain .unreachable
+  | "trap" => plain .trap
+  | "bswap" => w .bswap
+  | "clz" => w .clz
+  | "ctz" => w .ctz
+  | "popcount" => w .popcount
+  | "fabs" => plain .fabs
+  | "sqrt" => plain .sqrt
+  | "memcpy" => plain .memcpy
+  | "overflow" =>
+    let fs ← fields j "a builtin" #["kind", "op"]; return .overflow (← fld fs "op" (decEnum "overflow operation"))
+  | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
+
+mutual
+partial def decExpr (j : Json) : DecM Expr := do
+  let k ← kindOf j "an expression"
+  let ks (extra : Array String) := #["kind", "type", "cat", "loc"] ++ extra
+  let fs ← match k with
+    | "var" => fields j "an expression" (ks #["v"])
+    | "intConst" => fields j "an expression" (ks #["value"])
+    | "floatConst" => fields j "an expression" (ks #["bits"])
+    | "stringLit" => fields j "an expression" (ks #["symbol"])
+    | "conv" => fields j "an expression" (ks #["convKind", "e"])
+    | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
+    | "logNot" | "deref" | "addrOf" => fields j "an expression" (ks #["e"])
+    | "arith" => fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs"])
+    | "cmp" => fields j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"])
+    | "ptrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
+    | "ptrDiff" => fields j "an expression" (ks #["lhs", "rhs", "elemSize"])
+    | "logAnd" | "logOr" | "comma" | "assign" => fields j "an expression" (ks #["lhs", "rhs"])
+    | "cond" => fields j "an expression" (ks #["c", "t", "e"])
+    | "member" | "bitField" => fields j "an expression" (ks #["e", "composite", "index"])
+    | "compoundAssign" =>
+      fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs", "computeType", "toCompute", "fromCompute"])
+    | "ptrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
+    | "incDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"])
+    | "ptrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
+    | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
+    | "builtin" => fields j "an expression" (ks #["b", "args"])
+    | "vaArg" => fields j "an expression" (ks #["ap"])
+    | "compoundLit" => fields j "an expression" (ks #["name", "init"])
+    | "stmtExpr" => fields j "an expression" (ks #["locals", "body", "value"])
+    | k => within ".kind" (fail s!"unknown expression kind \"{k}\"")
+  let ty ← fld fs "type" decTypeRef
+  let cat ← fld fs "cat" (decEnum "value category")
+  let loc ← fld fs "loc" decPos
+  let node ← decNode k fs
+  return .mk node ty cat loc
+
+/-- The node of an expression of kind `k`, from its members `fs`. -/
+partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode := do
+  let e (key : String) : DecM Expr := fld fs key decExpr
+  let nat (key : String) : DecM Nat := fld fs key decNat
+  let bool (key : String) : DecM Bool := fld fs key decBool
+  let ak : DecM ArithKind := fld fs "arithKind" decArithKind
+  let aop : DecM ArithOp := fld fs "op" (decEnum "arithmetic operator")
+  let conv (key : String) : DecM ConvKind := fld fs key (decEnum "conversion kind")
+  match k with
+  | "var" => return .var (← fld fs "v" decVarRef)
+  | "intConst" => return .intConst (← fld fs "value" decInt)
+  | "floatConst" => return .floatConst (← fld fs "bits" decHex)
+  | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
+  | "conv" => return .conv (← conv "convKind") (← e "e")
+  | "unary" =>
+    let op ← fld fs "op" (decEnum "unary operator")
+    return .unary op (← ak) (← e "e")
+  | "logNot" => return .logNot (← e "e")
+  | "arith" => return .arith (← aop) (← ak) (← e "lhs") (← e "rhs")
+  | "cmp" =>
+    let op ← fld fs "op" (decEnum "comparison operator")
+    let ck ← fld fs "cmpKind" decCmpKind
+    return .cmp op ck (← e "lhs") (← e "rhs")
+  | "ptrAdd" => return .ptrAdd (← e "ptr") (← e "idx") (← nat "elemSize") (← bool "subtract")
+  | "ptrDiff" => return .ptrDiff (← e "lhs") (← e "rhs") (← nat "elemSize")
+  | "logAnd" => return .logAnd (← e "lhs") (← e "rhs")
+  | "logOr" => return .logOr (← e "lhs") (← e "rhs")
+  | "cond" => return .cond (← e "c") (← e "t") (← e "e")
+  | "comma" => return .comma (← e "lhs") (← e "rhs")
+  | "deref" => return .deref (← e "e")
+  | "addrOf" => return .addrOf (← e "e")
+  | "member" => return .member (← e "e") (← nat "composite") (← nat "index")
+  | "bitField" => return .bitField (← e "e") (← nat "composite") (← nat "index")
+  | "assign" => return .assign (← e "lhs") (← e "rhs")
+  | "compoundAssign" =>
+    let op ← aop
+    let k ← ak
+    let lhs ← e "lhs"
+    let rhs ← e "rhs"
+    let ct ← fld fs "computeType" decTypeRef
+    return .compoundAssign op k lhs rhs ct (← conv "toCompute") (← conv "fromCompute")
+  | "ptrCompoundAssign" =>
+    return .ptrCompoundAssign (← e "lhs") (← e "idx") (← nat "elemSize") (← bool "subtract")
+  | "incDec" =>
+    let pre ← bool "pre"
+    let inc ← bool "inc"
+    let lhs ← e "lhs"
+    return .incDec pre inc lhs (← ak) (← fld fs "computeType" decTypeRef)
+  | "ptrIncDec" => return .ptrIncDec (← bool "pre") (← bool "inc") (← e "lhs") (← nat "elemSize")
+  | "call" =>
+    let f ← e "fn"
+    let args ← fld fs "args" (decArrayOf decExpr)
+    return .call f args (← fld fs "fnType" decFunType)
+  | "builtin" => return .builtin (← fld fs "b" decBuiltin) (← fld fs "args" (decArrayOf decExpr))
+  | "vaArg" => return .vaArg (← e "ap")
+  | "compoundLit" =>
+    return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
+  | _ =>
+    let locals ← fld fs "locals" (decArrayOf decStr)
+    let body ← fld fs "body" (decArrayOf decStmt)
+    return .stmtExpr locals body (← fld fs "value" (decOpt decExpr))
+
+partial def decInitStep (j : Json) : DecM InitStep := do
+  match ← kindOf j "an initialisation step" with
+  | "store" =>
+    let fs ← fields j "an initialisation step" #["kind", "path", "value"]
+    return .store (← fld fs "path" (decArrayOf decStep)) (← fld fs "value" decExpr)
+  | "zero" =>
+    let fs ← fields j "an initialisation step" #["kind", "path"]
+    return .zero (← fld fs "path" (decArrayOf decStep))
+  | "string" =>
+    let fs ← fields j "an initialisation step" #["kind", "path", "units", "count"]
+    return .string (← fld fs "path" (decArrayOf decStep)) (← fld fs "units" (decArrayOf decNat))
+      (← fld fs "count" decNat)
+  | k => within ".kind" (fail s!"unknown initialisation step kind \"{k}\"")
+
+partial def decStmt (j : Json) : DecM Stmt := do
+  let w := "a statement"
+  let e (fs : Array (String × Json)) (k : String) := fld fs k decExpr
+  let s (fs : Array (String × Json)) (k : String) := fld fs k decStmt
+  match ← kindOf j w with
+  | "expr" => let fs ← fields j w #["kind", "e"]; return .expr (← e fs "e")
+  | "init" =>
+    let fs ← fields j w #["kind", "name", "steps"]
+    return .init (← fld fs "name" decStr) (← fld fs "steps" (decArrayOf decInitStep))
+  | "block" =>
+    let fs ← fields j w #["kind", "locals", "body"]
+    return .block (← fld fs "locals" (decArrayOf decStr)) (← fld fs "body" (decArrayOf decStmt))
+  | "ite" => let fs ← fields j w #["kind", "c", "t", "e"]; return .ite (← e fs "c") (← s fs "t") (← s fs "e")
+  | "while" => let fs ← fields j w #["kind", "c", "body"]; return .while (← e fs "c") (← s fs "body")
+  | "doWhile" => let fs ← fields j w #["kind", "body", "c"]; return .doWhile (← s fs "body") (← e fs "c")
+  | "for" =>
+    let fs ← fields j w #["kind", "cond", "step", "body"]
+    return .for (← fld fs "cond" (decOpt decExpr)) (← fld fs "step" (decOpt decExpr)) (← s fs "body")
+  | "switch" => let fs ← fields j w #["kind", "e", "body"]; return .switch (← e fs "e") (← s fs "body")
+  | "case" =>
+    let fs ← fields j w #["kind", "lo", "hi", "s"]
+    return .case (← fld fs "lo" decInt) (← fld fs "hi" decInt) (← s fs "s")
+  | "default" => let fs ← fields j w #["kind", "s"]; return .default (← s fs "s")
+  | "label" => let fs ← fields j w #["kind", "name", "s"]; return .label (← fld fs "name" decStr) (← s fs "s")
+  | "goto" => let fs ← fields j w #["kind", "name"]; return .goto (← fld fs "name" decStr)
+  | "break" => let _ ← fields j w #["kind"]; return .break
+  | "continue" => let _ ← fields j w #["kind"]; return .continue
+  | "ret" => let fs ← fields j w #["kind", "e"]; return .ret (← fld fs "e" (decOpt decExpr))
+  | "null" => let _ ← fields j w #["kind"]; return .null
+  | k => within ".kind" (fail s!"unknown statement kind \"{k}\"")
+end
+
+def decBitField (j : Json) : DecM BitFieldLayout := do
+  let fs ← fields j "a bit-field layout" #["unitOffset", "unitSize", "bitPos", "width", "signed"]
+  return { unitOffset := ← fld fs "unitOffset" decNat, unitSize := ← fld fs "unitSize" decNat,
+           bitPos := ← fld fs "bitPos" decNat, width := ← fld fs "width" decNat,
+           signed := ← fld fs "signed" decBool }
+
+def decMember (j : Json) : DecM Member := do
+  let fs ← fields j "a member" #["name", "type", "offset", "bitField"]
+  return { name := ← fld fs "name" (decOpt decStr), type := ← fld fs "type" decTypeRef,
+           offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField) }
+
+def decComposite (j : Json) : DecM Composite := do
+  let fs ← fields j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
+    "hasFlexibleArray", "packed", "fileScope"]
+  return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
+           members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
+           align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
+           hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
+           packed := ← fld fs "packed" decBool,
+           fileScope := ← fld fs "fileScope" decBool }
+
+def decEnumerator (j : Json) : DecM (String × Int) := do
+  let fs ← fields j "an enumerator" #["name", "value"]
+  return (← fld fs "name" decStr, ← fld fs "value" decInt)
+
+def decEnumInfo (j : Json) : DecM EnumInfo := do
+  let fs ← fields j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
+    "constantsHaveEnumType", "complete", "fileScope"]
+  return { tag := ← fld fs "tag" (decOpt decStr),
+           compatible := ← fld fs "compatible" (decEnum "integer kind"),
+           fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
+           enumerators := ← fld fs "enumerators" (decArrayOf decEnumerator),
+           constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
+           complete := ← fld fs "complete" decBool,
+           fileScope := ← fld fs "fileScope" decBool }
+
+def decAttrs (j : Json) : DecM SymbolAttrs := do
+  let fs ← fields j "symbol attributes" #["sectionName", "aliasOf", "weak", "visibility", "used"]
+  return { sectionName := ← fld fs "sectionName" (decOpt decStr),
+           aliasOf := ← fld fs "aliasOf" (decOpt decStr), weak := ← fld fs "weak" decBool,
+           visibility := ← fld fs "visibility" (decOpt (decEnum "visibility")),
+           used := ← fld fs "used" decBool }
+
+partial def decStaticInit (j : Json) : DecM StaticInit := do
+  let w := "a static initialiser"
+  match ← kindOf j w with
+  | "scalar" => let fs ← fields j w #["kind", "e"]; return .scalar (← fld fs "e" decExpr)
+  | "array" => let fs ← fields j w #["kind", "elems"]; return .array (← fld fs "elems" (decArrayOf decStaticInit))
+  | "string" => let fs ← fields j w #["kind", "units"]; return .string (← fld fs "units" (decArrayOf decNat))
+  | "struct" => let fs ← fields j w #["kind", "members"]; return .struct (← fld fs "members" (decArrayOf decStaticInit))
+  | "union" =>
+    let fs ← fields j w #["kind", "index", "init"]
+    return .union (← fld fs "index" decNat) (← fld fs "init" decStaticInit)
+  | "zero" => let _ ← fields j w #["kind"]; return .zero
+  | k => within ".kind" (fail s!"unknown static initialiser kind \"{k}\"")
+
+def decDataItem (j : Json) : DecM DataItem := do
+  let w := "a data item"
+  match ← kindOf j w with
+  | "zeros" => let fs ← fields j w #["kind", "n"]; return .zeros (← fld fs "n" decNat)
+  | "int" => let fs ← fields j w #["kind", "width", "value"]; return .int (← fld fs "width" decNat) (← fld fs "value" decNat)
+  | "float32" => let fs ← fields j w #["kind", "bits"]; return .float32 (← fld fs "bits" decHex)
+  | "float64" => let fs ← fields j w #["kind", "bits"]; return .float64 (← fld fs "bits" decHex)
+  | "addr" => let fs ← fields j w #["kind", "symbol", "offset"]; return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
+  | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
+
+def decGlobalInit (j : Json) : DecM GlobalInit := do
+  let fs ← fields j "an initialiser" #["typed", "flat"]
+  return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem) }
+
+def decGlobal (j : Json) : DecM GlobalVar := do
+  let fs ← fields j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"]
+  return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
+           type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
+           status := ← fld fs "status" (decEnum "definition status"),
+           threadLocal := ← fld fs "threadLocal" decBool,
+           tlsModel := ← fld fs "tlsModel" (decOpt (decEnum "TLS model")),
+           align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
+           init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
+           loc := ← fld fs "loc" decPos }
+
+def decLocal (j : Json) : DecM LocalVar := do
+  let fs ← fields j "a local variable" #["name", "source", "type", "align", "loc"]
+  return { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
+           type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
+           loc := ← fld fs "loc" decPos }
+
+def decParam (j : Json) : DecM Param := do
+  let fs ← fields j "a parameter" #["var", "incoming"]
+  return { var := ← fld fs "var" decLocal, incoming := ← fld fs "incoming" decTypeRef }
+
+def decBody (j : Json) : DecM FunctionBody := do
+  let fs ← fields j "a function body" #["params", "locals", "knr", "body"]
+  return { params := ← fld fs "params" (decArrayOf decParam),
+           locals := ← fld fs "locals" (decArrayOf decLocal), knr := ← fld fs "knr" decBool,
+           body := ← fld fs "body" decStmt }
+
+def decFunction (j : Json) : DecM FunctionDecl := do
+  let fs ← fields j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
+    "noreturn", "alwaysInline", "noinline", "attrs", "body", "loc"]
+  return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
+           type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
+           definition := ← fld fs "definition" (decEnum "function definition"),
+           isInline := ← fld fs "isInline" decBool, noreturn := ← fld fs "noreturn" decBool,
+           alwaysInline := ← fld fs "alwaysInline" decBool,
+           noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
+           body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos }
+
+def decStringData (j : Json) : DecM StringData := do
+  let fs ← fields j "a string literal object" #["symbol", "elem", "units"]
+  return { symbol := ← fld fs "symbol" decStr, elem := ← fld fs "elem" (decEnum "integer kind"),
+           units := ← fld fs "units" (decArrayOf decNat) }
+
+/-- Decode a program. The format and version are checked first, so a
+document of another version is refused with that reason. -/
+def decode (j : Json) : Except DecError Program := do
+  let .obj top := j | throw { id := "json.format", msg := s!"expected an object, found {describe j}" }
+  let get (k : String) : Option Json := (top.find? (·.1 == k)).map (·.2)
+  match get "format" with
+  | some (Json.str f) =>
+    if f != formatName then
+      throw { id := "json.format", path := [".format"], msg := s!"not an encoded AST: format {Json.render (.str f)}, expected \"{formatName}\"" }
+  | _ => throw { id := "json.format", msg := s!"not an encoded AST: no \"format\": \"{formatName}\" member" }
+  match get "version" with
+  | some v =>
+    match v.int? with
+    | some n =>
+      if n != formatVersion then
+        throw { id := "json.version", path := [".version"],
+                msg := s!"unsupported format version {n}; this decoder reads version {formatVersion} only" }
+    | none => throw { id := "json.version", path := [".version"],
+                      msg := "the format version must be an integer" }
+  | none => throw { id := "json.version", msg := "no \"version\" member" }
+  let m : DecM Program := do
+    let fs ← fields j "a program" #["format", "version", "target", "files", "types", "composites",
+      "enums", "globals", "functions", "strings"]
+    let target ← fld fs "target" decStr
+    let files ← fld fs "files" (decArrayOf decStr)
+    let entries ← fld fs "types" decArr
+    -- Each entry may refer only to the entries before it.
+    let mut types : Array QualType := Array.mkEmpty entries.size
+    for h : i in [0:entries.size] do
+      let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files }
+      types := types.push q
+    withReader (fun _ => { types, files }) do
+      return { target, composites := ← fld fs "composites" (decArrayOf decComposite),
+               enums := ← fld fs "enums" (decArrayOf decEnumInfo),
+               globals := ← fld fs "globals" (decArrayOf decGlobal),
+               functions := ← fld fs "functions" (decArrayOf decFunction),
+               strings := ← fld fs "strings" (decArrayOf decStringData) }
+  m { types := #[], files := #[] }
+
+/-- Parse and decode a document. A syntax error has the identifier
+`json.parse`. -/
+def decodeBytes (bs : ByteArray) : Except DecError Program :=
+  match Json.parseBytes bs with
+  | .error e => .error { id := "json.parse", msg := e }
+  | .ok j => decode j
+
+def decodeString (s : String) : Except DecError Program := decodeBytes s.toUTF8
+
+/-- Where two programs differ, roughly: the first table entry, object or
+function that is not equal, for messages. -/
+def firstDifference (p q : Program) : Option String :=
+  let arr {α} [BEq α] (name : String) (a b : Array α) : Option String :=
+    if a.size != b.size then some s!"{name}: {a.size} entries against {b.size}"
+    else (List.range a.size).find? (fun i => a[i]? != b[i]?) |>.map (s!"{name}[{·}]")
+  if p.target != q.target then some "target"
+  else arr "composites" p.composites q.composites <|> arr "enums" p.enums q.enums <|>
+    arr "globals" p.globals q.globals <|> arr "functions" p.functions q.functions <|>
+    arr "strings" p.strings q.strings
+
+/-- Encode `p`, decode the text, and check that the result is `p`. Returns
+the text. -/
+def roundTrip (p : Program) : Except String String := do
+  let s := encodeString p
+  match decodeString s with
+  | .error e => throw s!"the encoding does not decode: {e}"
+  | .ok q =>
+    if q == p then return s
+    throw s!"decoding the encoding gives a different program (at {(firstDifference p q).getD "?"})"
+
+end CFrontend.Ast.JsonCodec

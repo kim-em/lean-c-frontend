@@ -2,7 +2,7 @@
 
 This document describes the elaborated AST that `lean-cfront` produces, for
 backend authors. It grows with each milestone. The Lean definitions are in
-`LeanCFrontend/Ast/`. This version covers types, the composite and enum
+`CFrontend/Ast/`. This version covers types, the composite and enum
 tables, declarations (milestone 3), expressions and their sequencing
 (milestone 4), statements, function bodies and initialisers (milestone 5),
 the `--emit=c` output, and the JSON encoding (milestone 7, *JSON encoding*
@@ -118,9 +118,9 @@ long`. This difference is not yet resolved.)
 ### Layout rules
 
 The backend takes every layout from the table and never recomputes one.
-The table is produced by `LeanCFrontend.Layout.layout`, which implements the
+The table is produced by `CFrontend.Layout.layout`, which implements the
 System V AMD64 ABI §3.1.2 rules as GCC applies them. The properties PLAN.md
-lists are proved in `LeanCFrontend/Layout/Proofs.lean`.
+lists are proved in `CFrontend/Layout/Proofs.lean`.
 
 - An ordinary member starts at the next multiple of its alignment. That
   alignment is the larger of its type's alignment and any explicit
@@ -499,7 +499,7 @@ enumerator NAME value N type TYPE
 
 `--emit=c` prints the elaborated program as C, for GCC with `-std=gnu17`
 (`-std=gnu2x` for C23 input). It is a debugging and differential-testing
-aid (`tests/emitc/run.sh`), printed by `LeanCFrontend.Emit.emitC`. The
+aid (`tests/emitc/run.sh`), printed by `CFrontend.Emit.emitC`. The
 output depends only on the program, so it is deterministic.
 
 ### Layout of the output
@@ -697,7 +697,7 @@ one iteration).
 
 `lean-cfront --emit=json` writes the elaborated `Program` as one JSON
 document (RFC 8259), so that a backend can be written in any language. The
-encoder and decoder are `LeanCFrontend.Ast.JsonCodec.encodeString` and
+encoder and decoder are `CFrontend.Ast.JsonCodec.encodeString` and
 `decodeString` (`Ast/Json.lean`). Decoding the encoding gives back exactly
 the same program, which the test suite checks on every program it
 elaborates (`--emit=json-roundtrip`). The JSON
@@ -711,7 +711,7 @@ trip, and writes its summary (or, with `--emit=json`, its encoding again).
 The document is an object whose first members are
 
 ```json
-{"format":"lean-c-frontend/ast","version":1, ...}
+{"format":"cfrontend/ast","version":1, ...}
 ```
 
 This document describes version 1. The version changes whenever the
@@ -777,7 +777,7 @@ language should do the same.
 
 | key | value |
 |---|---|
-| `format` | `"lean-c-frontend/ast"` |
+| `format` | `"cfrontend/ast"` |
 | `version` | `1` |
 | `target` | the target's name, `"x86_64-linux"` |
 | `files` | array of file names |
@@ -964,7 +964,7 @@ $.functions[3].body.body.body[2].e.lhs: unknown expression kind "x"`. The
 diagnostic identifiers are `json.read` (the file cannot be read),
 `json.parse` (not JSON), `json.format`, `json.version` and `json.decode`.
 
-The JSON parser (`LeanCFrontend/Util/Json.lean`) is RFC 8259, with an
+The JSON parser (`CFrontend/Util/Json.lean`) is RFC 8259, with an
 explicit stack instead of recursion, so no input can exhaust the native
 stack. It refuses nesting deeper than 10,000 arrays and objects, and
 numbers with more than 1000 digits, with an error that gives the line and

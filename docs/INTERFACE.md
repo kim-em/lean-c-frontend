@@ -1,6 +1,6 @@
 # Interface between the frontend and the compiler core
 
-This document is `lean-c-frontend`'s side of the contract with the
+This document is `CFrontend`'s side of the contract with the
 downstream compiler core (`kim-em/lean-verified-c-compiler`). It states who
 supplies each fact that crosses the interface. The elaborated AST itself is
 documented in `docs/AST.md`, including its JSON encoding (section *JSON
@@ -10,14 +10,14 @@ encoding*).
 
 - **As a Lean library.** The core depends on this repository through Lake,
   pinned by commit in its `lake-manifest.json`, and calls
-  `LeanCFrontend.elaborate : Options → String → Except (Array Diagnostic)
+  `CFrontend.elaborate : Options → String → Except (Array Diagnostic)
   Program` (or the file/IO wrapper). The result has passed
   `checkWellTyped`.
 - **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
   documented, versioned encoding, for backends in other languages: see
   `docs/AST.md` (*JSON encoding*) and the JSON Schema
   `docs/ast.schema.json`. Decoding gives back the identical `Program`
-  (`LeanCFrontend.Ast.JsonCodec.decode`, or `lean-cfront --decode-json
+  (`CFrontend.Ast.JsonCodec.decode`, or `lean-cfront --decode-json
   FILE`). The core may use either route; they carry the same information.
   Integers beyond 2^53 - 1 in magnitude are decimal strings and floating
   bit patterns are hexadecimal strings, so a consumer whose JSON library
@@ -108,7 +108,7 @@ one line holding one JSON object (JSON Lines), described by the JSON Schema
 
 | key | value |
 |---|---|
-| `format` | `"lean-c-frontend/diagnostic"` |
+| `format` | `"cfrontend/diagnostic"` |
 | `version` | `1`; a consumer must refuse other versions |
 | `id` | the stable identifier, for example `"decl.array-size-negative"`. Identifiers never change meaning; tests assert them, never the message |
 | `severity` | `"error"`, `"warning"` or `"note"` |
@@ -127,7 +127,7 @@ The exit status does not depend on the format.
 For example:
 
 ```json
-{"format":"lean-c-frontend/diagnostic","version":1,"id":"cpp.error","severity":"error","message":"#error FOO is not defined","range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}},"notes":[],"expansion":[]}
+{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error","message":"#error FOO is not defined","range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}},"notes":[],"expansion":[]}
 ```
 
 `tests/json/run.sh` validates the JSON diagnostics of every must-fail test

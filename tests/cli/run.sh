@@ -43,7 +43,7 @@ printf '#!/bin/sh\nexec cc -mx32 "$@"\n' > x32cc; chmod +x x32cc
 expect help 0 "" "usage: lean-cfront" -- --help
 expect version 0 "" "lean-cfront 0." -- --version
 expect empty 0 "" "0 external declarations" -- empty.c
-expect empty-json 0 "" '{"format":"lean-c-frontend/ast","version":1,"target":"x86_64-linux",' -- --emit=json empty.c
+expect empty-json 0 "" '{"format":"cfrontend/ast","version":1,"target":"x86_64-linux",' -- --emit=json empty.c
 expect empty-c 0 "" "empty translation unit" -- --emit=c empty.c
 expect output-file 0 "" - -- -o result.txt empty.c
 grep -q "0 external declarations" result.txt || { fail=1; echo "FAIL output-file content"; }
@@ -133,7 +133,7 @@ expect max-size 1 "[cpp.output-limit]" - -- --max-preprocessed-size=10 empty.c
 expect max-size-ok 0 "" - -- --max-preprocessed-size=100000 empty.c
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
-expect diag-json-format 1 '{"format":"lean-c-frontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c
+expect diag-json-format 1 '{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c
 expect diag-json-range 1 '"range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}}' - -- --diagnostics=json needfoo.c
 expect diag-json-chain 1 '"notes":[],"expansion":[]}' - -- --diagnostics=json needfoo.c
 expect std-c11 0 "" - -- -std=c11 c11.c

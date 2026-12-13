@@ -1,4 +1,4 @@
-# lean-c-frontend
+# CFrontend
 
 [![CI](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml)
 

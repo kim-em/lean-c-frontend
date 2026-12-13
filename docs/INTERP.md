@@ -1,6 +1,6 @@
 # The interpreter
 
-`LeanCFrontend.Interp` (`LeanCFrontend/Interp/`) is an executable
+`CFrontend.Interp` (`CFrontend/Interp/`) is an executable
 semantics for the elaborated AST of `docs/AST.md`. It is the reference
 meaning of every node and a test oracle: a program's runs are compared with
 GCC's, and its undefined behaviour is reported. This document states the
@@ -380,7 +380,7 @@ documented (or observable) choices where C leaves one:
 ## Floating point
 
 PLAN.md requires every floating-point operation to use `lean-x86-float`'s
-C view. Until that package exists, `LeanCFrontend/Float/Arith.lean` is a
+C view. Until that package exists, `CFrontend/Float/Arith.lean` is a
 small stand-in with the same role: binary32 and binary64 addition,
 subtraction, multiplication, division and square root, comparisons, and
 conversions between the formats and to and from integers, all correctly

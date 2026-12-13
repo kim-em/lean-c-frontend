@@ -6,7 +6,7 @@
   "type": "object",
   "properties": {
     "format": {
-      "const": "lean-c-frontend/diagnostic"
+      "const": "cfrontend/diagnostic"
     },
     "version": {
       "const": 1
