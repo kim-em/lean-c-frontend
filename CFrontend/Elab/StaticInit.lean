@@ -386,6 +386,15 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     match ← fmtOf e.ty.ty with
     | some f => return .flt f bits
     | none => notC "a floating constant of non-floating type"
+  | .conv .lvalue (.mk (.complexPart imag y) _ _ _) =>
+    -- A part of a `constexpr` complex object.
+    match namedConstant s y, ← fmtOf e.ty.ty with
+    | some (.scalar v), _ =>
+      match ← evalArith s v with
+      | .cpx f re im => return .flt f (if imag then im else re)
+      | _ => notC "a part of a non-complex value"
+    | some .zero, some f => return .flt f 0
+    | _, _ => notC "an object's value"
   | .conv .lvalue x =>
     match namedConstant s x, ← fmtOf e.ty.ty with
     | some (.scalar v), _ => evalArith s v
@@ -1078,6 +1087,8 @@ partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFiel
             | none, some k => if k == .bool then v == 0 || v == 1 else fitsIn s.target k v
             | none, none => true
           if fits then none else notRep
+    else if !(t.ty.nonAtomic matches .complex _) && src.ty.ty matches .complex _ then
+      some (e.loc, "'constexpr' initializer for a real type is of complex type")
     else
       match (evalArith s src).run false, (evalArith s e).run false with
       | .ok (a, _), .ok (b, _) =>

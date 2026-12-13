@@ -243,16 +243,17 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
   let e ← elabRaw x
   match e.ty.ty with
   | .complex k =>
-    if k == .longDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    -- A `long double` part is rejected when its value is used, not here, so
+    -- that `sizeof (__real__ z)` is accepted.
     return mkE (.complexPart imag e) (.mk (.float k) e.ty.quals none) e.cat pos
   | .atomic (.complex _) .. => fail pos "unsupported.complex" "'_Atomic' complex types are not supported"
   | t =>
     if !t.isArithmetic then
       fail pos "expr.type" s!"wrong type argument to {if imag then "__imag__" else "__real__"}"
-    if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
     -- On a real operand, `__real__ x` is `x`, and `__imag__ x` is a zero
     -- of its type, with `x` still evaluated.
     if !imag then return e
+    if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
     let v ← lvalueConv e
     let zero := mkE (if t.isInteger then .intConst 0 else .floatConst 0) v.ty.unqual .rvalue pos
     if !hasSideEffects v then return zero
@@ -353,9 +354,15 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         let r := match (evalIntConst s1 a).run false with
           | .ok _ => true
           | .error _ => match a.node with
-            | .floatConst _ => true
             | .conv .arrayDecay (.mk (.stringLit _) _ _ _) => true
-            | _ => false
+            | _ =>
+              -- A floating or complex constant expression that GCC folds:
+              -- with a finite value, and no complex `*` or `/` left for
+              -- run time (black-box tests).
+              !hasRuntimeComplex a && match (evalArith s1 a).run false with
+                | .ok (.flt f b, false) => isFiniteBits f b
+                | .ok (.cpx f re im, false) => isFiniteBits f re && isFiniteBits f im
+                | _ => false
         set { s0 with diags := s1.diags, errors := s1.errors }
         return intConstE (if r then 1 else 0) .int pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
@@ -478,6 +485,8 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
     for _ in [0:4096] do
       match d.node with
       | .stmtExpr _ _ (some v) => if d.cat == .lvalue then d := v else break
+      -- A part of a complex object is part of that object.
+      | .complexPart _ v => d := v
       | _ => break
     if let .var (.local n) := d.node then
       if let some c ← getFn then

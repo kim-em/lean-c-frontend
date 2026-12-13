@@ -1,0 +1,5 @@
+object z: long double _Complex, external linkage, declaration, align 16
+object w: long double, external linkage, declaration, align 16
+object n: unsigned long, external linkage, definition, align 8
+  data: int8 48
+function f: int (void), external linkage, external definition

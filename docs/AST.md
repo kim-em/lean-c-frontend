@@ -636,13 +636,16 @@ imaginary constant (`2i`), it is rejected (`unsupported.complex`). The
 constant folding of complex operations is described under *Static and
 thread storage*; in function bodies, `*` and `/` on two complex constants
 (and a real constant divided by a complex one) fold only when the
-operands and the result are finite, as GCC does, and no part of the exact
-result is below the normal range; otherwise the operation stays for run
-time. GCC leaves a part that underflows to zero to run time too, but folds
-some subnormal parts, and not always to the correctly rounded value (the
-imaginary part of `(-2.5 + 1e-310i) * (-2.5 + 1e-310i)` comes out one unit
-in the last place from it, with GCC 13 and 15): such a program is a known
-difference between the interpreter and GCC.
+operands and the result are finite, as GCC does, and each part of the exact
+result, rounded to the format's precision with an unbounded exponent range,
+is representable in the format (so it is not rounded a second time below
+the normal range; the folded part is then the correctly rounded value).
+Otherwise the operation stays for run time, including when a part
+underflows to zero (black-box tests on 3000 random operations, GCC 13 and
+15 agreeing; GCC 11 folds differently). An enclosing constant expression
+(`__builtin_complex(__real__(z * w), 0.0)`, `(z * w) * v`) is not folded
+around an operation left for run time, nor around a signed overflow in
+its operands.
 
 **Parts.** `complexPart imag e` is GNU `__real__ e` (`imag` false) or
 `__imag__ e` (`imag` true) of an operand of complex type: the part, of the
