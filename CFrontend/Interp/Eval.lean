@@ -599,8 +599,8 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
   match kind with
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
-    let .float x := a | internal loc "floating arithmetic on a non-floating value"
-    let .float y := b | internal loc "floating arithmetic on a non-floating value"
+    let x ← asFloat a loc
+    let y ← asFloat b loc
     match op with
     | .add => return .float (CFrontend.Float.add fmt x y)
     | .sub => return .float (CFrontend.Float.sub fmt x y)
@@ -650,12 +650,8 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
 
 def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
   match kind, op with
-  | .float, .neg =>
-    let .float b := v | internal loc "negation"
-    return .float (CFrontend.Float.negate CFrontend.Float.binary32 b)
-  | .double, .neg =>
-    let .float b := v | internal loc "negation"
-    return .float (CFrontend.Float.negate CFrontend.Float.binary64 b)
+  | .float, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary32 (← asFloat v loc))
+  | .double, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary64 (← asFloat v loc))
   | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
   | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
   | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
@@ -675,8 +671,8 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
     return cmpResult op (Ord.compare x y)
   | .float | .double =>
     let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
-    let .float x := a | internal loc "floating comparison of a non-floating value"
-    let .float y := b | internal loc "floating comparison of a non-floating value"
+    let x ← asFloat a loc
+    let y ← asFloat b loc
     match CFrontend.Float.compare? fmt x y with
     | some o => return cmpResult op o
     | none => return op == .ne
@@ -716,6 +712,10 @@ def ptrDiff (p q : Ptr) (elemSize : Nat) (loc : SrcPos) : M Int := do
   let d ← match p, q with
     | .addr i o, .addr j o' =>
       if i != j then ub "pointer-subtract" loc "subtraction of pointers to different objects"
+      let a ← getAlloc i
+      if !a.live then
+        if a.kind == .heap then ub "use-after-free" loc "subtraction of pointers to freed memory"
+        else ub "dead-object" loc s!"subtraction of pointers to '{a.name}' after the end of its lifetime"
       pure (o - o')
     | .addr .., _ | _, .addr .. => ub "pointer-subtract" loc "subtraction of pointers to different objects"
     | _, _ => pure ((← ptrAddress p : Int) - (← ptrAddress q))
@@ -1161,12 +1161,8 @@ partial def builtin (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value :
     let mut n := 0
     while x > 0 do n := n + x % 2; x := x / 2
     return .int n
-  | .fabs =>
-    let .float x := vs[0]! | internal loc "fabs"
-    return .float (CFrontend.Float.fabs CFrontend.Float.binary64 x)
-  | .sqrt =>
-    let .float x := vs[0]! | internal loc "sqrt"
-    return .float (CFrontend.Float.sqrt CFrontend.Float.binary64 x)
+  | .fabs => return .float (CFrontend.Float.fabs CFrontend.Float.binary64 (← asFloat vs[0]! loc))
+  | .sqrt => return .float (CFrontend.Float.sqrt CFrontend.Float.binary64 (← asFloat vs[0]! loc))
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>

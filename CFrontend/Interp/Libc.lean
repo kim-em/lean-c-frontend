@@ -306,7 +306,7 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       if len == "L" then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
       let (v, ai') ← next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let .float bits := v | internal loc "printf: expected a double value"
+      let bits ← asFloat v loc
       let fmtD := CFrontend.Float.binary64
       let body := CFrontend.Float.formatPrintf fmtD bits conv sp.prec sp.alt
       let nan := CFrontend.Float.isNaN fmtD bits
@@ -320,7 +320,7 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       if len == "L" then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
       let (v, ai') ← next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let .float bits := v | internal loc "printf: expected a double value"
+      let bits ← asFloat v loc
       let fmtD := CFrontend.Float.binary64
       let nan := CFrontend.Float.isNaN fmtD bits
       let neg ← if nan then pure ((← choose 2) == 1)

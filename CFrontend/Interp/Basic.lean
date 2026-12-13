@@ -637,4 +637,12 @@ def forceInt (v : Value) (k : Option IntKind) (loc : SrcPos) : M Int := do
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected an integer value, got {repr v}"
 
+/-- The bits of a floating value; using a missing return value is
+undefined (C11 6.9.1p12). -/
+def asFloat (v : Value) (loc : SrcPos) : M Nat := do
+  match v with
+  | .float b => return b
+  | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
+  | _ => internal loc s!"expected a floating value, got {repr v}"
+
 end CFrontend.Interp
