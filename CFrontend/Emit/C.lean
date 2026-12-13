@@ -1467,6 +1467,40 @@ def outputPrelude (text : String) : Array String := Id.run do
     if found.contains w then out := out.push s!"#define {w} __lcf_kw_{w}"
   return out
 
+/-- `s` with the identifiers `__lcf_kw_<w>`, for `w` among
+`outputKeywords`, spelled `w`. -/
+def unKeywordName (s : String) : String :=
+  outputKeywords.foldl (fun acc w => acc.replace ("__lcf_kw_" ++ w) w) s
+
+/-- The output text with every identifier `__lcf_kw_<w>` outside string and
+character literals spelled `w`, which the prelude's macro turns back into
+`__lcf_kw_<w>`: so an identifier of the program that `--emit=c` renamed
+this way is printed as it was in the original, and the output of the
+output is the same (a fixed point). -/
+def unKeywordText (text : String) : String := Id.run do
+  if (text.splitOn "__lcf_kw_").length ≤ 1 then return text
+  let mut out : String := ""
+  let mut ident : String := ""
+  -- 0: code; 1: in a string literal; 2: in a character literal.
+  let mut mode : Nat := 0
+  let mut esc := false
+  for ch in text.toList do
+    if mode == 0 then
+      if ch.isAlphanum || ch == '_' then ident := ident.push ch; continue
+      if !ident.isEmpty then
+        out := out ++ (if outputKeywords.any (ident == "__lcf_kw_" ++ ·) then ident.drop 9 |>.toString else ident)
+        ident := ""
+      if ch == '"' then mode := 1 else if ch == '\'' then mode := 2
+      out := out.push ch
+    else
+      out := out.push ch
+      if esc then esc := false
+      else if ch == '\\' then esc := true
+      else if (mode == 1 && ch == '"') || (mode == 2 && ch == '\'') then mode := 0
+  if !ident.isEmpty then
+    out := out ++ (if outputKeywords.any (ident == "__lcf_kw_" ++ ·) then ident.drop 9 |>.toString else ident)
+  return out
+
 /-- The forward declaration and the definition (if any) of an object. -/
 def globalLines (g : GlobalVar) : M (String × Option String) := do
   let c ← read
@@ -1546,6 +1580,26 @@ def isMainReturn (f : FunctionDecl) (s : Stmt) : Bool :=
        | .intConst 0 => true
        | _ => false)
      | _ => false)
+
+/-- A local initialised on entry from an incoming parameter, as elaborating
+the output and printing it again does (so that the output is a fixed
+point): its declaration, unless it has a `const` part, and its
+initialisation, an assignment or (with a `const` part) the declaration
+with its initialiser. -/
+def entryInitParts (v : LocalVar) (e : Expr) : M (Array String × Array String) := do
+  let c ← read
+  let steps := #[InitStep.store #[] e]
+  let atInit := hasConst c v.type && (initPlan c v.type steps false).isSome
+  let d := if atInit then #[] else #[localDecl c v]
+  let ls ← withReader (fun c => { c with
+      declAtInit := if atInit then c.declAtInit.insert v.name else c.declAtInit,
+      localVars := c.localVars.insert v.name v })
+    (stmtLines "  " (.init v.name steps))
+  return (d, ls)
+
+def entryInit (v : LocalVar) (e : Expr) : M (Array String) := do
+  let (d, ls) ← entryInitParts v e
+  return d ++ ls
 
 def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array String) := do
   let c ← read
@@ -1671,7 +1725,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           else
             dropped := dropped.insert i
             droppedBounds := droppedBounds.insert bn
-      if split k then inBody := inBody.push (localDeclWith c p.var (printedName k))
+      if split k then
+        let inc := mkE (.var (.local s!"{p.var.name}#in")) p.var.type .lvalue
+        inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc) p.var.type.unqual))
+          p.var.type.unqual))
     -- K&R parameters of variably modified type: after the statements
     -- setting their bounds.
     for (v, e) in vmConv do
@@ -1679,7 +1736,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       for h : i in [0:topBody.size] do
         if let .vlaBound bn _ := topBody[i] then
           if bs.contains bn then lastEntry := max lastEntry (i + 1)
-      inBody := inBody.push (localDeclWith c v (← top e))
+      inBody := inBody ++ (← entryInit v e)
     for (bn, pb) in quotient.toList do
       if let some k := owner[pb]? then
         if let some p := b.params[k]? then
@@ -1709,11 +1766,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut knrDecls := #[]
     let mut knrInits := #[]
     for (v, e) in conv do
-      let steps := #[InitStep.store #[] e]
-      let atInit := hasConst c v.type && (initPlan c v.type steps false).isSome
-      if !atInit then knrDecls := knrDecls.push (localDecl c v)
-      let ls ← withReader (fun c => { c with declAtInit := if atInit then c.declAtInit.insert v.name else c.declAtInit })
-        (stmtLines "  " (.init v.name steps))
+      let (d, ls) ← entryInitParts v e
+      knrDecls := knrDecls ++ d
       knrInits := knrInits ++ ls
     modify fun s => { s with localStatics := #[] }
     let mut statics := #[]
@@ -1899,7 +1953,7 @@ partial def compositeDefs (c : Ctx) : Array String := Id.run do
     out := out.push s!"_Static_assert(sizeof({ty}) == {comp.size}, \"size of {ty}\");"
     out := out.push s!"_Static_assert(_Alignof({ty}) == {comp.align}, \"alignment of {ty}\");"
     for (path, off) in ordinaryMembers c id 0 do
-      out := out.push s!"_Static_assert(__builtin_offsetof({ty}, {path}) == {off}, \"offset of {ty}.{path}\");"
+      out := out.push s!"_Static_assert(__builtin_offsetof({ty}, {path}) == {off}, \"offset of {ty}.{unKeywordName path}\");"
   return out
 
 def enumDefs (c : Ctx) : Array String := Id.run do
@@ -2240,7 +2294,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
   out := out ++ compositeDefs ctx
   out := out ++ fdecls ++ leadAsms ++ gfwd ++ gdefs ++ defs
-  let body := "\n".intercalate (out.toList.drop 1)
+  let body := unKeywordText ("\n".intercalate (out.toList.drop 1))
   let pre := outputPrelude body
   return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"
 
