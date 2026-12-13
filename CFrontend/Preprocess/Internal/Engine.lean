@@ -63,18 +63,30 @@ def internName (s : String) : PPM Nat := do
 
 def nameOf (i : Nat) : PPM String := return (← get).names[i]?.getD ""
 
+/-- The records from `e` on, innermost first, up to `stop`. An argument
+record is preceded by the expansions that produced the token before it
+became the argument (`ExpRec.inner`, up to the invocation's own record), so
+that `A` is in the chain of `B` in `ID(A)` with `#define A B`. `fuel`
+bounds the walk. -/
+def chainFrom (exps : Array ExpRec) : Nat → Nat → Nat → Array ExpRec → Array ExpRec
+  | 0, _, _, acc => acc
+  | fuel + 1, e, stop, acc =>
+    if e == 0 || e == stop || acc.size ≥ 256 then acc else
+    match exps[e]? with
+    | none => acc
+    | some r =>
+      let acc := if r.arg && r.inner != 0 then chainFrom exps fuel r.inner r.parent acc else acc
+      chainFrom exps fuel r.parent stop (acc.push r)
+
+/-- The expansion records of a token, innermost first. -/
+def expansionChain (exps : Array ExpRec) (e : Nat) : Array ExpRec := chainFrom exps 1024 e 0 #[]
+
 /-- The notes "in expansion of macro M" for a token's expansion records. -/
-def expansionNotes (st : St) (exp : Nat) : List DiagNote := Id.run do
-  let mut notes : Array DiagNote := #[]
-  let mut e := exp
-  for _ in [0:64] do
-    if e == 0 then break
-    let some r := st.exps[e]? | break
+def expansionNotes (st : St) (exp : Nat) : List DiagNote :=
+  (expansionChain st.exps exp).toList.take 64 |>.map fun r =>
     let p : SrcPos := { file := st.names[r.file]?.getD "", line := r.line, col := r.col }
     let what := if r.arg then "in an argument of macro" else "in expansion of macro"
-    notes := notes.push { range := some ⟨p, p⟩, message := s!"{what} '{r.name}'" }
-    e := r.parent
-  return notes.toList
+    { range := some ⟨p, p⟩, message := s!"{what} '{r.name}'" }
 
 /-- The location of a token, as a source range covering its spelling. -/
 def tokRange (st : St) (t : Tok) : SrcRange :=

@@ -240,13 +240,8 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
 where
   outToken (st : St) (t : Tok) : OutToken := Id.run do
     let name (i : Nat) := st.names[i]?.getD ""
-    let mut chain : Array (String × SrcPos × Bool) := #[]
-    let mut e := t.exp
-    for _ in [0:256] do
-      if e == 0 then break
-      let some r := st.exps[e]? | break
-      chain := chain.push (r.name, { file := name r.file, line := r.line, col := r.col }, r.arg)
-      e := r.parent
+    let chain := (expansionChain st.exps t.exp).map fun r =>
+      (r.name, ({ file := name r.file, line := r.line, col := r.col } : SrcPos), r.arg)
     let sp : SrcPos := { file := name t.sfile, line := t.sline, col := t.col }
     return { kind := t.kind, text := t.text, spelling := sp, file := name t.pfile,
              line := t.pline, sysHeader := t.sys, chain }

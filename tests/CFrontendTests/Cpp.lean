@@ -418,6 +418,15 @@ def locations : List TestCase := [
           names == ["B", "A"] then none
       else some s!"{t.text} spelled at {t.spelling.line}:{t.spelling.col}, written at {t.line}, chain {names}"
     | ts => some s!"{ts.length} tokens",
+  -- The chain includes the expansions an argument went through before it
+  -- was substituted.
+  custom "chains through arguments" "#define A B\n#define ID(x) x\nID(A)" fun r =>
+    match r.tokens.toList with
+    | [t] =>
+      let c := t.chain.toList.map fun (n, p, a) => (n, p.line, p.col, a)
+      if t.text == "B" && c == [("A", 3, 4, false), ("ID", 3, 1, true)] then none
+      else some s!"{t.text} with chain {c}"
+    | ts => some s!"{ts.length} tokens",
   custom "argument tokens keep their spelling" "#define f(x) [x]\nf(\n  y)" fun r =>
     match r.tokens.toList.find? (·.text == "y") with
     | some t => if t.spelling.line == 3 && t.spelling.col == 3 && t.line == 2 then none
