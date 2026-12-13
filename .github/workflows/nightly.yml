@@ -1,8 +1,9 @@
 name: Nightly
 
-# Long jobs: large random test ranges, sweeps and benchmarks. Until those
-# exist (milestone 6 onwards), the nightly job runs the full suite with
-# NIGHTLY=1, which the test scripts use to widen their ranges.
+# Long jobs: large random test ranges, sweeps and benchmarks. The nightly
+# job runs the full suite with NIGHTLY=1, which the test scripts use to
+# widen their ranges (tests/generators/interp.sh runs a range of Csmith and
+# YARPGen seeds that changes every day).
 on:
   schedule:
     - cron: "17 3 * * *"

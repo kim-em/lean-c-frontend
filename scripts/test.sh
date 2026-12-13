@@ -33,6 +33,7 @@ run "determinism" tests/determinism/run.sh
 run "fuzzing" tests/robustness/fuzz.sh
 run "adversarial inputs" tests/robustness/adversarial.sh
 run "generators" tests/generators/smoke.sh
+run "generated programs through the interpreter" tests/generators/interp.sh
 if [ ${#failed[@]} -ne 0 ]; then
   echo "== FAILED: ${failed[*]}"; exit 1
 fi
