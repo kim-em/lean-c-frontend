@@ -37,8 +37,8 @@ CALIBRATION_N = 300000
 # The phases `--time-phases` reports, in order: every successful run must
 # report each of them exactly once, and no other. The external
 # preprocessor's time is reported but not ours to measure, so it is not
-# compared. (When the checker reports its own phase, add "check" here.)
-PHASES = ["preprocess", "lex", "parse", "elaborate", "serialise"]
+# compared.
+PHASES = ["preprocess", "lex", "parse", "elaborate", "check", "serialise"]
 UNMEASURED = {"preprocess"}
 
 

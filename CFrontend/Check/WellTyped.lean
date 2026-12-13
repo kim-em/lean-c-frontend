@@ -1378,43 +1378,101 @@ def zerosMerged : List DataItem → Bool
 section
 variable (t : Target) (p : Program)
 
+/-- The value of a pointer constant: an integer (a null pointer is 0), or
+a symbol's address plus an offset in bytes. -/
+inductive PtrVal where
+  | int (v : Int)
+  | addr (sym : String) (off : Int)
+  deriving DecidableEq, Repr
+
+/-- The static initialiser of the object whose symbol is `sym`, when its
+type is const-qualified (so that its value is that initialiser's). -/
+def constInit (sym : String) : Option StaticInit :=
+  match p.globals.find? (·.symbol = sym) with
+  | some g => if g.type.quals.const then g.init.map (·.typed) else none
+  | none => none
+
+/-- The initialiser of a named constant (C23 6.6p7): a const object with
+a static initialiser, or a member of one. -/
+def namedInit : Expr → Option StaticInit
+  | .mk (.var (.global s)) _ _ _ => constInit p s
+  | .mk (.member y _ i) _ _ _ =>
+    match namedInit y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i = j then some v else none
+    | some .zero => some .zero
+    | _ => none
+  | _ => none
+
+/-- The bound on the steps of `lvalAddr` and `ptrVal`: an expression whose
+value takes more steps is not accepted. -/
+def addrFuel : Nat := 2 ^ 20
+
 mutual
 /-- The address an lvalue of an address constant designates (6.6p9):
 `symbol + offset`. -/
-def lvalAddr : Expr → Option (String × Int)
-  | .mk (.var (.global s)) _ _ _ => some (s, 0)
-  | .mk (.stringLit s) _ _ _ => some (s, 0)
-  | .mk (.member x c i) _ _ _ =>
-    match lvalAddr x, memberOf p c i with
+def lvalAddr : Nat → Expr → Option (String × Int)
+  | 0, _ => none
+  | n + 1, .mk (.var (.global s)) _ _ _ => some (s, 0)
+  | n + 1, .mk (.stringLit s) _ _ _ => some (s, 0)
+  | n + 1, .mk (.member x c i) _ _ _ =>
+    match lvalAddr n x, memberOf p c i with
     | some (s, o), some (_, m) => if m.bitField.isNone then some (s, o + m.offset) else none
     | _, _ => none
-  | .mk (.deref x) _ _ _ => ptrAddr x
-  | _ => none
-/-- The value of a pointer address constant (6.6p9): `&` of an lvalue, a
-decayed array or function, a pointer conversion, or such a pointer plus or
-minus an integer constant expression (`iceVal`) scaled by the element size. -/
-def ptrAddr : Expr → Option (String × Int)
-  | .mk (.conv .arrayDecay x) _ _ _ | .mk (.conv .functionDecay x) _ _ _
-  | .mk (.addrOf x) _ _ _ => lvalAddr x
-  | .mk (.conv .pointerToPointer x) _ _ _ => ptrAddr x
-  | .mk (.ptrAdd q k sz sub) _ _ _ =>
-    match ptrAddr q, iceVal t p k with
-    | some (s, o), some k => some (s, if sub then o - k * sz else o + k * sz)
+  | n + 1, .mk (.deref x) _ _ _ =>
+    match ptrVal n x with
+    | some (.addr s o) => some (s, o)
+    | _ => none
+  | _ + 1, _ => none
+/-- The value of a pointer constant (6.6p7, p9): `&` of an lvalue, a
+decayed array or function, a pointer conversion, a null pointer constant
+converted to a pointer, an integer constant expression (`iceVal`)
+converted to a pointer, a named constant (`namedInit`), the selected arm of
+a conditional whose condition is constant, or such a pointer plus or minus
+an integer constant expression scaled by the element size. -/
+def ptrVal : Nat → Expr → Option PtrVal
+  | 0, _ => none
+  | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
+  | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr n x).map fun (s, o) => .addr s o
+  | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal n x
+  | _ + 1, .mk (.conv .nullToPointer x) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
+  | _ + 1, .mk (.conv .intToPointer x) _ _ _ => (iceVal t p x).map .int
+  | n + 1, .mk (.conv .lvalue x) _ _ _ =>
+    match namedInit p x with
+    | some (.scalar v) => ptrVal n v
+    | some .zero => some (.int 0)
+    | _ => none
+  | n + 1, .mk (.cond c a b) _ _ _ =>
+    let nz : Option Bool :=
+      if (match c.ty.ty with | .pointer _ | .nullptr => true | _ => false) then
+        (ptrVal n c).map fun | .int v => v ≠ 0 | .addr .. => true
+      else (iceVal t p c).map (· ≠ 0)
+    match nz with
+    | some true => ptrVal n a
+    | some false => ptrVal n b
+    | none => none
+  | n + 1, .mk (.ptrAdd q k sz sub) _ _ _ =>
+    match ptrVal n q, iceVal t p k with
+    | some (.addr s o), some k => some (.addr s (if sub then o - k * sz else o + k * sz))
+    | some (.int v), some k => some (.int (if sub then v - k * sz else v + k * sz))
     | _, _ => none
-  | _ => none
+  | _ + 1, .mk (.intConst v) T _ _ => if T.ty = .nullptr then some (.int v) else none
+  | _ + 1, _ => none
 end
 
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`
-constants; null pointers (a null pointer constant of 6.3.2.3p3, which may
-itself be `(void *)0`, converted to the pointer type: all zero bytes);
-integer constant expressions (`iceVal`) converted to pointers; address constants
-(as relocations, 8 bytes); and, in an integer object of pointer size, an
-address constant converted to an integer. `e` must have type `T`. -/
+constants; pointer constants (`ptrVal`): an integer value as its bytes (a
+null pointer as zero bytes), an address as a relocation (8 bytes); and, in
+an integer object of pointer size, a pointer constant converted to an
+integer. `e` must have type `T`. -/
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   if e.ty.ty.erase ≠ T.erase then none else
-  let reloc (a : Expr) : Option (List Write) :=
-    if t.pointer.size = 8 then (ptrAddr t p a).map fun (s, o) => relocAt pos s o else none
+  let ptr (a : Expr) : Option (List Write) :=
+    match ptrVal t p addrFuel a with
+    | some (.int v) => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) v)) [])
+    | some (.addr s o) => if t.pointer.size = 8 then some (relocAt pos s o) else none
+    | none => none
   match T with
   | .float .float =>
     match e.node with
@@ -1424,14 +1482,7 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     match e.node with
     | .floatConst b => some (bytesAt pos (leBytes 8 b) [])
     | _ => none
-  | .pointer _ =>
-    match e.node with
-    | .conv .nullToPointer x => if isNullPtrConst t p x then some [] else none
-    | .conv .intToPointer x =>
-      match iceVal t p x with
-      | some n => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) n)) [])
-      | none => none
-    | _ => reloc e
+  | .pointer _ => ptr e
   | .nullptr =>
     match e.node with
     | .intConst 0 | .conv .nullToPointer _ => some []
@@ -1442,7 +1493,7 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
       let n := (t.intLayout k).size
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
     | some k, .conv .pointerToInt a =>
-      if (t.intLayout k).size = 8 then reloc a else none
+      if (t.intLayout k).size = t.pointer.size then ptr a else none
     | _, _ => none
 
 /-- The writes of a bit-field member's initialiser: zero, or an integer
