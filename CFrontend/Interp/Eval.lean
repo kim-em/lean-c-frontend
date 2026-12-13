@@ -58,9 +58,34 @@ def ptrOffset (p : Ptr) (d : Int) : Ptr :=
   | .int n => .int (((n : Int) + d).toNat)
   | .null => if d == 0 then .null else .int d.toNat
 
-def typeSize (ty : CType) : M Nat := do
+/-- Whether a type has a variable length array type in it (through array
+element types only: the other derivations have constant sizes). -/
+partial def hasVariableLen : CType → Bool
+  | .array e n => n matches .variable _ || hasVariableLen e.ty
+  | _ => false
+
+/-- The element count a hidden bound of the current function holds
+(C11 6.7.6.2p5: set once, when its declaration is reached). -/
+def boundValue (b : String) (loc : SrcPos := default) : M Nat := do
   let s ← get
-  return sizeOf s.ctx.prog s.ctx.target ty
+  let some id := s.frame.locals[b]? | internal loc s!"the bound '{b}' is not live"
+  let a ← getAlloc id
+  if !a.live then internal loc s!"the bound '{b}' is not live"
+  let n := (s.ctx.target.intLayout s.ctx.target.sizeT).size
+  let bs ← readBytes id 0 n
+  match ← decode (.int s.ctx.target.sizeT) bs loc with
+  | .int v => return v.toNat
+  | _ => internal loc s!"the bound '{b}' is not set"
+
+/-- The size of a type; a variable length array's is its bounds' values
+times its element size. -/
+partial def typeSize (ty : CType) : M Nat := do
+  let s ← get
+  if !hasVariableLen ty then return sizeOf s.ctx.prog s.ctx.target ty
+  match ty with
+  | .array e (.variable b) => return (← boundValue b) * (← typeSize e.ty)
+  | .array e (.fixed n) => return n * (← typeSize e.ty)
+  | _ => return 0
 
 def typeAlign (ty : CType) : M Nat := do
   let s ← get
@@ -809,7 +834,11 @@ partial def compatQ (p : Program) (a b : QualType) : Bool :=
 partial def compatT (p : Program) : CType → CType → Bool
   | .enum e, .int k | .int k, .enum e => intKindOf? p (.enum e) == some k
   | .pointer a, .pointer b => compatQ p a b
-  | .array a n, .array b m => compatQ p a b && (n == m || n == .incomplete || m == .incomplete)
+  | .array a n, .array b m =>
+    -- 6.7.6.2p6: arrays whose sizes are not both constant are compatible
+    -- (they must have the same size when used together: not checked).
+    let notConst (l : ArrayLen) := l matches .incomplete | .variable _ | .unspecified
+    compatQ p a b && (n == m || notConst n || notConst m)
   | .function f, .function g => compatFn p f g
   | a, b => a.same b
 
@@ -874,6 +903,14 @@ def vaArgCompat (p : Program) (t : Target) (arg want : QualType) (v : Value) : B
     a.rank == b.rank && t.isSigned a != t.isSigned b &&
       t.intMin a ≤ x && x ≤ t.intMax a && t.intMin b ≤ x && x ≤ t.intMax b
   | _, _, _ => false
+
+/-- The largest variable length array the interpreter allocates. -/
+def vlaLimit : Nat := 2 ^ 28
+
+/-- The element type of a (multidimensional) array that is not an array. -/
+partial def innermostElem : CType → CType
+  | .array e _ => innermostElem e.ty
+  | t => t
 
 /-- Allocate a block's objects. -/
 def enterLocals (names : Array String) (loc : SrcPos) : M (Array AllocId) := do
@@ -959,7 +996,8 @@ partial def evalLV (e : Expr) : M LVal := do
     -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
     -- subarray.
     let ext ← match p, e.ty.ty with
-      | .addr _ o .., .array _ (.fixed _) => pure (some (o, o + (← typeSize e.ty.ty)))
+      | .addr _ o .., .array _ (.fixed _) | .addr _ o .., .array _ (.variable _) =>
+        pure (some (o, o + (← typeSize e.ty.ty)))
       | _, _ => pure none
     return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext }
   | .member x c i =>
@@ -1666,8 +1704,62 @@ partial def exec (st : Stmt) : M Flow := do
   | .ret none => return .ret .void
   | .ret (some e) => return .ret (← fullExpr e)
   | .null => return .normal
-  | .vlaBound .. | .vlaAlloc .. | .vlaFree _ | .vlaExit .. =>
-    unsupported "vla" default "variable length arrays are not interpreted yet"
+  | .vlaBound b e =>
+    -- C11 6.7.6.2p5: the size must be greater than zero.
+    let t ← tgt
+    let n ← forceInt (← fullExpr e) none e.loc
+    if n ≤ 0 then
+      ub "vla-size" e.loc s!"variable length array bound {n} is not positive"
+    if n > t.intMax t.sizeT then
+      ub "vla-size" e.loc s!"variable length array bound {n} is too large"
+    let lv ← localLV b e.loc
+    let _ ← writeLV lv (.int n) e.loc (init := true)
+    return .normal
+  | .vlaAlloc name size align =>
+    let t ← tgt
+    let sz ← forceInt (← fullExpr size) none size.loc
+    let info := (← get).ctx.localInfo[(← get).frame.fn]?.getD {}
+    let some v := info[name]? | internal size.loc s!"unknown local object '{name}'"
+    -- The size computation is in `size_t`: compare with the exact size.
+    let exact ← typeSize v.type.ty
+    if exact > t.intMax t.ptrdiffT || sz != exact then
+      ub "vla-size" size.loc s!"variable length array '{v.source}' of {exact} bytes is too large"
+    if exact > vlaLimit then
+      unsupported "vla-large" size.loc
+        s!"variable length array '{v.source}' of {exact} bytes is larger than the interpreter allows"
+    -- A previous instance (reached again without leaving its scope cannot
+    -- happen: every jump out of it frees it).
+    if let some old := (← get).frame.locals[name]? then
+      if (← getAlloc old).live then killAlloc old
+    let id ← newAlloc (if v.source.isEmpty then name else v.source) .auto exact (max align v.align)
+      (Array.replicate exact .undef) (some v.type.ty)
+    -- Effective types: those of the innermost element type, repeated.
+    let s ← get
+    let el := innermostElem v.type.ty
+    let es := sizeOf s.ctx.prog s.ctx.target el
+    if es > 0 then
+      let mut tags := ByteArray.mk (Array.replicate exact Tag.none)
+      match el with
+      | .int _ | .enum _ | .float _ | .pointer _ =>
+        let tg := scalarTag s.ctx.prog s.ctx.ptrTags el
+        tags := ByteArray.mk (Array.replicate exact tg)
+      | _ =>
+        for i in [0:exact / es] do
+          tags := declTags s.ctx.prog s.ctx.target s.ctx.ptrTags el (i * es) tags
+      modify fun s => { s with mem := s.mem.modify id fun a => { a with tags } }
+    modify fun s => { s with frame := { s.frame with locals := s.frame.locals.insert name id } }
+    return .normal
+  | .vlaFree names => freeVLAs names; return .normal
+  | .vlaExit names j =>
+    let f ← exec j
+    freeVLAs names
+    return f
+
+/-- End the lifetimes of variable length arrays (C11 6.2.4p7). -/
+partial def freeVLAs (names : Array String) : M Unit := do
+  for n in names do
+    if let some id := (← get).frame.locals[n]? then
+      if (← getAlloc id).live then killAlloc id
 
 partial def switchBody (b : Stmt) (t : Seek) : M Flow := do
   match ← seekExec b t with
