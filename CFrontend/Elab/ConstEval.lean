@@ -1,0 +1,213 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Elab.Basic
+import CFrontend.Float.Literal
+
+/-!
+# Integer constant expressions
+
+`evalIntConst` evaluates an elaborated expression as an integer constant
+expression (C11 6.6p6). `sizeof`, `_Alignof`, `offsetof` and enumeration
+constants have already been replaced by integer constants during
+elaboration, so what remains is integer constants, floating constants as
+immediate operands of casts, and the operators. Operands of `&&`, `||` and
+`?:` that are not evaluated need not be constant.
+
+Signed arithmetic that overflows is reduced modulo 2^width, as GCC does,
+and reported as an overflow so the caller can warn.
+-/
+
+namespace CFrontend.Elab
+
+open Ast
+
+inductive ConstError where
+  /-- The expression is not an integer constant expression. -/
+  | notConstant (pos : SrcPos) (why : String)
+  | divByZero (pos : SrcPos)
+  deriving Repr, Inhabited
+
+/-- The evaluation monad: errors, and a flag recording overflow. -/
+abbrev CEval := StateT Bool (Except ConstError)
+
+def floatFormatOf (t : Target) : FloatKind → Option Float.Format
+  | k => match t.floatFormat k with
+    | .binary32 => some Float.binary32
+    | .binary64 => some Float.binary64
+    | _ => none
+
+/-- Normalise `v` to the arithmetic `k`; record overflow for signed. -/
+def normArith (k : ArithKind) (v : Int) : CEval Int := do
+  match k with
+  | .signed w =>
+    let m : Int := (2 ^ w : Nat)
+    let half : Int := (2 ^ (w - 1) : Nat)
+    if v ≥ half || v < -half then
+      set true
+      let r := v % m
+      let r := if r < 0 then r + m else r
+      return if r ≥ half then r - m else r
+    else return v
+  | .unsigned w =>
+    let m : Int := (2 ^ w : Nat)
+    let r := v % m
+    return if r < 0 then r + m else r
+  | _ => throw (.notConstant default "floating arithmetic")
+
+/-- The width of an integer arithmetic kind. -/
+def _root_.CFrontend.Ast.ArithKind.width? : ArithKind → Option Nat
+  | .signed w | .unsigned w => some w
+  | _ => none
+
+/-- A bitwise operation on the two's-complement representations. -/
+def bitwise (k : ArithKind) (w : Nat) (f : Nat → Nat → Nat) (a b : Int) : Int :=
+  let m : Int := (2 ^ w : Nat)
+  let toBits (v : Int) : Nat := (if v < 0 then v + m else v).toNat
+  let r : Int := (f (toBits a) (toBits b) : Nat)
+  match k with
+  | .signed _ => if r ≥ (2 ^ (w - 1) : Nat) then r - m else r
+  | _ => r
+
+partial def evalIntConst (s : State) (e : Expr) : CEval Int := do
+  let t := s.target
+  let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
+  match e.node with
+  | .intConst v => return v
+  | .conv kind x =>
+    match intKindOf? s e.ty.ty with
+    | some k =>
+      match kind with
+      | .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion =>
+        match x.node, x.ty.ty with
+        | .floatConst bits, .float fk =>
+          if kind != .cast then notC "a floating constant that is not the operand of a cast"
+          match floatFormatOf t fk with
+          | none => notC "a long double constant"
+          | some fmt =>
+            match Float.decode fmt bits with
+            | none => notC "an infinite or NaN floating constant converted to an integer"
+            | some d =>
+              let v := d.trunc
+              if k == .bool then return (if d.m == 0 then 0 else 1)
+              if !fitsIn t k v then
+                notC "a floating constant whose value does not fit the integer type"
+              return v
+        | _, _ =>
+          if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
+          let v ← evalIntConst s x
+          return wrapTo t k v
+      | .toBool =>
+        -- `(_Bool)0.5`: a floating constant converts to 1 unless it is
+        -- zero (C11 6.3.1.2), not by truncation.
+        if let (.floatConst bits, .float fk) := (x.node, x.ty.ty) then
+          match floatFormatOf t fk with
+          | none => notC "a long double constant"
+          | some fmt =>
+            match Float.decode fmt bits with
+            | some d => return if d.m == 0 then 0 else 1
+            -- Infinities (and NaNs, which no literal gives) are nonzero.
+            | none => return 1
+        if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
+        let v ← evalIntConst s x
+        return if v == 0 then 0 else 1
+      | _ => notC "a conversion that is not allowed in an integer constant expression"
+    | none => notC "a value of non-integer type"
+  | .unary op kind x =>
+    let v ← evalIntConst s x
+    match op with
+    | .neg => normArith kind (-v)
+    | .bitNot => normArith kind (-v - 1)
+  | .logNot x =>
+    let v ← evalIntConst s x
+    return if v == 0 then 1 else 0
+  | .arith op kind l r =>
+    let a ← evalIntConst s l
+    let b ← evalIntConst s r
+    let some w := kind.width? | notC "floating arithmetic"
+    match op with
+    | .add => normArith kind (a + b)
+    | .sub => normArith kind (a - b)
+    | .mul => normArith kind (a * b)
+    | .div =>
+      if b == 0 then throw (ConstError.divByZero e.loc)
+      normArith kind (Int.tdiv a b)
+    | .rem =>
+      if b == 0 then throw (ConstError.divByZero e.loc)
+      normArith kind (Int.tmod a b)
+    | .shl | .shr =>
+      if b < 0 || b ≥ w then notC "a shift count that is negative or not less than the width"
+      if op == ArithOp.shl then normArith kind (a * 2 ^ b.toNat)
+      else return Int.fdiv a (2 ^ b.toNat : Nat)
+    | .bitAnd => return bitwise kind w (· &&& ·) a b
+    | .bitOr => return bitwise kind w (· ||| ·) a b
+    | .bitXor => return bitwise kind w (· ^^^ ·) a b
+  | .cmp op _ l r =>
+    let a ← evalIntConst s l
+    let b ← evalIntConst s r
+    let res : Bool := match op with
+      | .lt => a < b | .gt => a > b | .le => a ≤ b | .ge => a ≥ b
+      | .eq => a == b | .ne => a != b
+    return if res then 1 else 0
+  | .logAnd l r =>
+    if (← evalIntConst s l) == 0 then return 0
+    return if (← evalIntConst s r) == 0 then 0 else 1
+  | .logOr l r =>
+    if (← evalIntConst s l) != 0 then return 1
+    return if (← evalIntConst s r) == 0 then 0 else 1
+  | .cond c a b =>
+    if (← evalIntConst s c) != 0 then evalIntConst s a else evalIntConst s b
+  | .comma .. => notC "a comma operator"
+  | .call .. => notC "a function call"
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. => notC "an assignment"
+  | .incDec .. | .ptrIncDec .. => notC "an increment or decrement"
+  | .var _ => notC "a variable"
+  | _ => notC "an expression that is not an integer constant"
+
+/-- The operand rules of integer constant expressions (C11 6.6p6), which
+hold for every operand, evaluated or not: each operand has integer type and
+is an integer or enumeration constant (`sizeof`, `_Alignof` and `offsetof`
+have become constants already), or a floating constant that is the
+immediate operand of a cast. Assignment, increment, decrement, call and
+comma operators may appear in operands that are not evaluated (6.6p3),
+but the operands of all but the comma are objects or functions, which no
+integer constant expression has; `evalIntConst` rejects an evaluated
+comma. -/
+partial def checkIntConstForm (e : Expr) : Except ConstError Unit := do
+  let notC {α} (why : String) : Except ConstError α := throw (.notConstant e.loc why)
+  let integer (x : Expr) : Except ConstError Unit :=
+    if x.ty.ty.isInteger then pure () else throw (.notConstant x.loc "an operand of non-integer type")
+  integer e
+  match e.node with
+  | .intConst _ => pure ()
+  | .conv kind x =>
+    match kind, x.node, x.ty.ty with
+    | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ => pure ()
+    | .intPromotion, _, _ | .usualArith, _, _ | .cast, _, _ | .assign, _, _
+    | .defaultArgPromotion, _, _ | .toBool, _, _ => checkIntConstForm x
+    | _, _, _ => notC "a conversion that is not allowed in an integer constant expression"
+  | .unary _ _ x | .logNot x => checkIntConstForm x
+  | .arith _ _ l r | .cmp _ _ l r | .logAnd l r | .logOr l r | .comma l r =>
+    checkIntConstForm l
+    checkIntConstForm r
+  | .cond c a b =>
+    checkIntConstForm c
+    checkIntConstForm a
+    checkIntConstForm b
+  | .call .. => notC "a function call"
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. => notC "an assignment"
+  | .incDec .. | .ptrIncDec .. => notC "an increment or decrement"
+  | .var _ => notC "a variable"
+  | .floatConst _ => notC "a floating constant that is not the operand of a cast"
+  | _ => notC "an expression that is not an integer constant"
+
+/-- The value of an integer constant expression: its operands are checked
+(`checkIntConstForm`), then it is evaluated, skipping the operands of `&&`,
+`||` and `?:` that are not evaluated. -/
+def evalIntConstExpr (s : State) (e : Expr) : CEval Int := do
+  match checkIntConstForm e with
+  | .ok () => evalIntConst s e
+  | .error err => throw err
+
+end CFrontend.Elab
