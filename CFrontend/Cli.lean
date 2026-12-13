@@ -399,7 +399,10 @@ def main (args : List String) : IO UInt32 := do
   | .run =>
     let r := Interp.run p cfg.opts.target cfg.interp
     match cfg.output with
-    | some f => IO.FS.writeBinFile f r.render
+    | some f => if f != "-" then IO.FS.writeBinFile f r.render else
+      let out ← IO.getStdout
+      out.write r.render
+      out.flush
     | none =>
       let out ← IO.getStdout
       out.write r.render
