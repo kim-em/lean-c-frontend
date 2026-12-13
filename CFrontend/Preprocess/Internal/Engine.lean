@@ -970,6 +970,10 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
     let some (name, quoted, rest) ← headerName ops t |
       err "cpp.has-operator" s!"operator \"{t.text}\" requires a header name" (some t)
       return some (mkTok .number "0" t)
+    -- Only `__has_embed` takes more than the header name (its parameters).
+    if m.builtin != .hasEmbed && !rest.isEmpty then
+      err "cpp.has-operator" s!"missing ')' after \"{t.text}\" operand" (some rest[0]!)
+      return some (mkTok .number "0" t)
     let found ← findInclude name quoted (m.builtin == .hasIncludeNext)
     if m.builtin == .hasEmbed then
       let v ← match found with
@@ -1111,6 +1115,7 @@ partial def embedAvailability (path : String) (params : Array Tok) (at_ : Tok) :
 instead of an error. -/
 partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM (Option EmbedParams) := do
   let mut ps : EmbedParams := {}
+  let mut seen : Array String := #[]
   let mut i := 0
   while i < ts.size do
     let t := ts[i]!
@@ -1150,6 +1155,11 @@ partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM (Opt
         return none
       clause := some body
       j := k + 1
+    -- A standard parameter may be given once (C23 6.10.4.1p4).
+    if seen.contains name then
+      if !check then err "cpp.embed" s!"duplicate #embed parameter '{name}'" (some t)
+      return none
+    seen := seen.push name
     match name, clause with
     | "limit", some c =>
       let (es, _) ← expandList c at_

@@ -238,6 +238,11 @@ def replacement : List TestCase := [
   pp "a macro defined to its own name in an argument" "#define f(x) x\n#define a a\nf(a)" "a",
   pp "-D and -U in order" "A B C"
     "1 B 3" { userMacros := #[.define "A", .define "B=2", .undef "B", .define "C=3"] },
+  -- As with the external preprocessor's features header, __has_builtin,
+  -- __has_feature and __has_extension are defined after -D and -U.
+  pp "-U and -D do not remove the feature queries"
+    "#if defined __has_builtin && defined __has_feature && __has_builtin(__builtin_expect)\nyes\n#endif"
+    "yes" { userMacros := #[.undef "__has_builtin", .define "__has_feature=0"] },
   pp "-include" "X" "1" { files := [("pre.h", "#define X 1\n")], preIncludes := #["pre.h"] },
   diags "macro arguments" "#define f(x) x\nf(1, 2) f()" ["cpp.macro-arguments"],
   diags "unterminated arguments" "#define f(x) x\nf(1" ["cpp.unterminated-arguments"],
@@ -321,6 +326,9 @@ yes3
   pp "__has_include" "#if __has_include(\"a.h\") && !__has_include(<nonexistent-header.h>)\nyes\n#endif"
     "yes" { files := [("a.h", "")] },
   pp "__has_c_attribute and __has_builtin" "#if __has_c_attribute(nodiscard) == 202311 && __has_builtin(__builtin_expect) && !__has_builtin(__builtin_nonexistent)\nyes\n#endif" "yes" c23,
+  diags "tokens after the header name of __has_include"
+    "#if __has_include(\"a.h\" xyz)\n#endif\n#if __has_include_next(<a.h> 1)\n#endif"
+    ["cpp.has-operator", "cpp.has-operator"] { files := [("a.h", "")], dirs := [("", false)] },
   diags "division by zero" "#if 1/0\n#endif" ["cpp.if-division-by-zero"],
   diags "overflow" "#if 0x7fffffffffffffff + 1\n#endif" ["cpp.if-overflow"],
   diags "syntax" "#if 1 +\n#endif" ["cpp.if-syntax"],
@@ -352,6 +360,8 @@ def phases : List TestCase := [
     "yes yes2 \"\\u00E9\" 1 1 1 [2] \\u00E9",
   pp "digraphs" "x %: %:%: <: :> <% %>\n%:define D 1\nD" "x %: %:%: <: :> <% %> 1",
   pp "C23 digit separators in #if" "#if 1'000 == 1000\nyes\n#endif" "yes" c23,
+  diags "misplaced digit separators in #if" "#if 0x'1\n#endif\n#if 0b'1\n#endif\n#if 1'0'u\n#endif"
+    ["cpp.if-number", "cpp.if-number", "cpp.if-number"] c23,
   pp "header names only after #include" "#define x <a.h>\nx" "< a . h >",
   diags "unterminated comment" "a /* b" ["cpp.unterminated-comment"],
   diags "unterminated literal" "a 'b\n" ["cpp.unterminated-literal"]
@@ -403,6 +413,8 @@ def inclusion : List TestCase := [
         let r ← run "#embed \"e.bin\"\n" { c23 with files := [("e.bin", "AB\n")] }
         let got := texts r
         return if got == split "65,66,10" then none else some s!"got {got}" },
+  diags "repeated #embed parameters" "#embed \"e.bin\" limit(1) limit(2)\n#embed \"e.bin\" prefix(a) __prefix__(b)"
+    ["cpp.embed", "cpp.embed"] { c23 with files := [("e.bin", "AB")] },
   pp "#embed parameters" "#embed \"e.bin\" limit(1) prefix(p,) suffix(,s)
 #embed \"empty.bin\" if_empty(none) prefix(p)
 #if __has_embed(\"e.bin\") == __STDC_EMBED_FOUND__ && __has_embed(\"empty.bin\") == 2 && !__has_embed(\"nonexistent.bin\")

@@ -214,8 +214,14 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
   let go : PPM Unit := do
     let builtinFid ← internName "<built-in>"
     let cmdFid ← internName "<command-line>"
-    for (n, b) in builtinMacros cfg do
+    -- `__has_builtin`, `__has_feature` and `__has_extension` are defined
+    -- after the user's `-D` and `-U` (below), as the external preprocessor's
+    -- features header does (`Headers.features`, the first `-include`).
+    let late (b : Builtin) := b == .hasBuiltin || b == .hasFeature || b == .hasExtension
+    let install (n : String) (b : Builtin) : PPM Unit :=
       modify fun st => { st with macros := st.macros.insert n { name := n, builtin := b, file := builtinFid } }
+    for (n, b) in builtinMacros cfg do
+      if !late b then install n b
     for m in predefined do
       let head := match m.params with
         | none => m.name
@@ -231,6 +237,8 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
       | .undef n =>
         let t : Tok := { kind := .ident, text := n, sfile := cmdFid, sline := 1 }
         undefDirective #[t] { t with text := "undef" }
+    for (n, b) in builtinMacros cfg do
+      if late b then install n b
     let name := if file == "-" then "<stdin>" else file
     let some bytes ← readMain file |
       fatal "cpp.file-not-found" s!"{name}: No such file or directory" none

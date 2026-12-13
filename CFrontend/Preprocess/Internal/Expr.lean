@@ -94,6 +94,10 @@ def conv (a b : IfVal) : IfVal × IfVal × Bool :=
 
 /-- The value of an integer constant. -/
 def number (t : Tok) : IfM IfVal := do
+  -- Digit separators (C23) must be between digits, as the frontend's lexer
+  -- checks (`0x'1` is invalid).
+  if t.text.contains '\'' && !Syntax.digitSeparatorsValid t.text.toList then
+    fail s!"invalid digit separator in '{t.text}'" "cpp.if-number"
   let s := if cfg.dialect.std == .c23 then String.ofList (t.text.toList.filter (· != '\'')) else t.text
   match Syntax.parsePPNumber cfg.dialect s with
   | .error (id, msg) => fail msg id
