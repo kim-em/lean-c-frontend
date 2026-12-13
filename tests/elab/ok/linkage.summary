@@ -8,7 +8,7 @@ object d: int, internal linkage, definition, align 4
   data: int4 2
 object e: int, external linkage, declaration, align 4
 object f: int, external linkage, tentative definition, align 4
-object g: int [4], external linkage, tentative definition, align 4
+object g: int [4], external linkage, tentative definition, align 16
 object i: int [], external linkage, declaration, align 4
 object s: struct S, external linkage, tentative definition, align 4
 object j: int, external linkage, tentative definition, align 4, symbol j_symbol

@@ -447,8 +447,16 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
   | .scalar e =>
     let size := ((typeLayout s t.ty).map (·.size)).getD 0
     let push (p : Piece) := { st with pieces := st.pieces.push (off, p) }
+    -- An integer wider than 8 bytes (`__int128`) is stored as 8-byte
+    -- items, least significant first, as `DataItem.int` has at most 8.
+    let pushInt (bits : Nat) : FlatState := Id.run do
+      if size ≤ 8 then return push (.int size bits)
+      let mut st := st
+      for i in [0:(size + 7) / 8] do
+        st := { st with pieces := st.pieces.push (off + 8 * i, .int 8 (bits / 2 ^ (64 * i) % 2 ^ 64)) }
+      return st
     match e.node, t.ty with
-    | .intConst v, _ => push (.int size (toBits (8 * size) v))
+    | .intConst v, _ => pushInt (toBits (8 * size) v)
     | .floatConst b, .float fk =>
       match floatFormatOf s.target fk with
       | some f => if f.width == 32 then push (.f32 b) else push (.f64 b)
@@ -458,7 +466,7 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
         | .conv .pointerToInt a => a
         | _ => e
       match ptrConst s a with
-      | some (.int v) => push (.int size (toBits (8 * size) v))
+      | some (.int v) => pushInt (toBits (8 * size) v)
       | some (.addr sym o) => push (.addr sym o)
       | none => st
   | .string units =>

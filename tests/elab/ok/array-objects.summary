@@ -1,0 +1,11 @@
+composite #1 struct holder: size 17, align 1
+  c: char at byte 0
+  arr: char [16] at byte 1
+object data: char [16], external linkage, tentative definition, align 16
+object small: char [15], external linkage, tentative definition, align 1
+object words: short [8], external linkage, tentative definition, align 16
+object grid: char [2][8], external linkage, tentative definition, align 16
+object local: char [32], internal linkage, tentative definition, align 16
+object ext: char [16], external linkage, declaration, align 16
+object tent: char [20], external linkage, tentative definition, align 16
+object h: struct holder, external linkage, tentative definition, align 1

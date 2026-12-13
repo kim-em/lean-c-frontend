@@ -6,13 +6,13 @@ object lui: unsigned long, external linkage, tentative definition, align 8
 object ld: long double, external linkage, tentative definition, align 16
 object p: char *const restrict, external linkage, definition, align 8, read-only
   data: zeros 8
-object fparr: int (*[3])(int, ...), external linkage, tentative definition, align 8
+object fparr: int (*[3])(int, ...), external linkage, tentative definition, align 16
 object fpp: int (*(*)(void))[2], external linkage, tentative definition, align 8
 object ca: const A3, external linkage, definition, align 4, read-only
   data: int4 1 int4 2 int4 3
 object cb: const int [3], external linkage, definition, align 4, read-only
   data: int4 4 int4 5 int4 6
-object ap: __builtin_va_list, external linkage, tentative definition, align 8
+object ap: __builtin_va_list, external linkage, tentative definition, align 16
 object buf: char [3], external linkage, tentative definition, align 16
 object big: char, external linkage, tentative definition, align 32
 object flag: _Bool, external linkage, tentative definition, align 1

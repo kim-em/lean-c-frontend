@@ -29,9 +29,9 @@ composite #11 struct T2: size 4, align 4
 composite #12 struct E2: size 0, align 1
 object t1: struct T1, external linkage, tentative definition, align 8
 object a1: struct A1, external linkage, tentative definition, align 8
-object pa2: struct P [2], external linkage, definition, align 4
+object pa2: struct P [2], external linkage, definition, align 16
   data: int4 1 int4 2 int4 3 zeros 4
-object pa3: int [3][2], external linkage, definition, align 4
+object pa3: int [3][2], external linkage, definition, align 16
   data: int4 1 int4 2 int4 3 int4 4 int4 5 zeros 4
 object pa4: char [3][3], external linkage, definition, align 1
   data: int1 97 int1 98 zeros 1 int1 99 zeros 2 int1 100 zeros 2
