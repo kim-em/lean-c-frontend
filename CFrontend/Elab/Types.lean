@@ -377,6 +377,10 @@ structure ParamInfo where
   pos : SrcPos
   /-- Declared `register`, so its address may not be taken. -/
   register : Bool := false
+  /-- The hidden bounds of the variable length array declarators of the
+  parameter, with their size expressions, which a definition evaluates
+  on entry (6.9.1p10). -/
+  bounds : Array (String × Ast.Expr × SrcPos) := #[]
   deriving Inhabited
 
 /-- The result of applying a declarator to a type. -/
@@ -472,8 +476,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | .func _ .noreturn => noreturn := true
     | .alignasType l tn =>
       let t ← elabTypeName H tn
-      match ← layoutOf? t.ty with
-      | some lay => alignas := some (max lay.align (alignas.getD 0))
+      match typeAlign? (← get) t.ty with
+      | some al => alignas := some (max al (alignas.getD 0))
       | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
     | .alignasExpr l e =>
       let v ← constInt H e "the alignment"
@@ -745,6 +749,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
         let d := { d with type := ← applyMode d.type ai }
         let explicitAlign := max (s.alignas.getD 1) (ai.aligned.getD 1)
         let mpos := (d.name.map (·.2)).getD dl.pos
+        -- C11 6.7.2.1p9: a member has no variably modified type.
+        if d.type.ty.isVM then
+          fail mpos "decl.vm-member" s!"member '{(d.name.map (·.1)).getD ""}' has a variably modified type"
         if let some (n, p) := d.name then
           if names.contains n then error p "decl.duplicate-member" s!"duplicate member '{n}'"
           names := names.insert n p
@@ -1022,7 +1029,9 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           "an array of an atomic type more aligned than its non-atomic type is not supported"
     | _ => pure ()
     match ← layoutOf? t.ty with
-    | none => fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
+    | none =>
+      if !t.ty.isVLA then
+        fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
     | some l =>
       -- Only an over-aligned typedef can make the size not a multiple of
       -- the alignment; GCC rejects arrays of it.
@@ -1034,7 +1043,11 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       error pos "decl.flexible-array-element" "array of a structure with a flexible array member"
     let len ← match size with
       | .none => pure ArrayLen.incomplete
-      | .star => fail pos "unsupported.vla" "variable length arrays are not supported yet (milestone 10)"
+      | .star =>
+        -- `[*]` only in a function prototype (6.7.6.2p4).
+        if (← currentScopeKind) != .prototype then
+          fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
+        pure ArrayLen.unspecified
       | .expr e =>
         let x ← H.rvalue e
         if !x.ty.ty.isInteger then
@@ -1054,8 +1067,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           if v == 0 && !(← gnuOk pos) then
             error pos "decl.array-size-zero" "zero-size array"
           pure (ArrayLen.fixed v.toNat)
-        | .error _ =>
-          fail pos "unsupported.vla" "variable length arrays are not supported yet (milestone 10)"
+        | .error _ => variableBound x pos
     -- No object may be larger than the target's largest `ptrdiff_t` (GCC's
     -- limit), so neither may an array type.
     if let (.fixed n, some el) := (len, ← layoutOf? t.ty) then
@@ -1088,6 +1100,17 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       return { r with params := some infos, krNames := kr, paramScope := scope }
     return r
 
+/-- A variable length array declarator with the (non-constant) size
+expression `x`: a fresh hidden bound, whose size expression is pending
+until the enclosing declaration takes it. Only inside a function or in a
+function prototype (C11 6.7.6.2p2). -/
+partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
+  if (← getFn).isNone && (← currentScopeKind) != .prototype then
+    fail pos "decl.vla-file-scope" "variably modified type at file scope"
+  let b ← freshName "__vla_bound"
+  modify fun s => { s with pendingBounds := s.pendingBounds.push (b, x, pos) }
+  return .variable b
+
 /-- Elaborate a parameter list into a function type. -/
 partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) :
     ElabM (FunType × Array ParamInfo × Option (Array (String × SrcPos)) ×
@@ -1112,7 +1135,13 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         if s.constexpr then error l.pos "decl.constexpr-param" "'constexpr' on a parameter"
         if s.isInline || s.noreturn || s.alignas.isSome then
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
-        let d ← declarator H s.type decl .param
+        let pending0 := (← get).pendingBounds
+        modify fun s => { s with pendingBounds := #[] }
+        let d ← tryCatch (declarator H s.type decl .param) fun e => do
+          modify fun s => { s with pendingBounds := pending0 }
+          throw e
+        let bounds := (← get).pendingBounds
+        modify fun s => { s with pendingBounds := pending0 }
         let dpos := (d.name.map (·.2)).getD l.pos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
@@ -1134,8 +1163,12 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           -- Later parameters see the adjusted type (C11 6.7.6.3p7): in
           -- `int a[], int b[sizeof a]`, `sizeof a` is the size of a pointer.
           bindOrdinary nm (.local nm adj)
-        infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos, register := s.storage == some .register }
-      let ft : FunType := .mk ret (infos.toList.map fun i => i.adjusted.unqual.withWritten i.adjusted.written) variadic true
+        infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos,
+                              register := s.storage == some .register, bounds }
+      -- A variably modified parameter's type in the function type has
+      -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.
+      let ft : FunType := .mk ret (infos.toList.map fun i =>
+        eraseBounds (i.adjusted.unqual.withWritten i.adjusted.written)) variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true
       return (ft, infos, none, (ords, tags))

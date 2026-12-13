@@ -522,7 +522,31 @@ def sizeOfType (t : QualType) (pos : SrcPos) (what : String) : ElabM Nat := do
   | ty =>
     match ← layoutOf? ty with
     | some l => return l.size
-    | none => fail pos "expr.sizeof-incomplete" s!"{what} applied to an incomplete type '{← showType t}'"
+    | none =>
+      if ty.isVLA then
+        fail pos "expr.vla-size" s!"{what} needs a constant size, but '{← showType t}' is a variable length array type"
+      fail pos "expr.sizeof-incomplete" s!"{what} applied to an incomplete type '{← showType t}'"
+
+/-- The size of a variable length array type (C11 6.5.3.4p2), computed at
+run time from its saved bounds: `len * size(elem)` in `size_t`, where `len`
+is the value of the hidden bound (or the constant length) and `size(elem)`
+the element's size, constant or computed in the same way
+(`docs/AST.md`, *Variably modified types*). `none` for a type whose size is
+constant. -/
+partial def vmSizeOf? (t : QualType) (pos : SrcPos) : ElabM (Option AExpr) := do
+  if !t.ty.isVLA then return none
+  let .array e n := t.ty | return none
+  let tg ← target
+  let st := intType tg.sizeT
+  let len : AExpr ← match n with
+    | .variable b => pure (readLvalue (mkE (.var (.local b)) st .lvalue pos))
+    | .fixed k => pure (intConstE k tg.sizeT pos)
+    | .unspecified => fail pos "expr.vla-unspecified" "use of a variable length array of unspecified size '[*]'"
+    | .incomplete => fail pos "expr.sizeof-incomplete" s!"the size of an incomplete type '{← showType t}'"
+  let el ← match ← vmSizeOf? e pos with
+    | some x => pure x
+    | none => pure (intConstE (← sizeOfType e pos "sizeof") tg.sizeT pos)
+  return some (mkE (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el) st .rvalue pos)
 
 def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
   match t.ty with
@@ -530,8 +554,8 @@ def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
     if ← gnuOk pos then return 1
     fail pos "expr.alignof-incomplete" "_Alignof applied to an incomplete type"
   | ty =>
-    match ← layoutOf? ty with
-    | some l => return l.align
+    match typeAlign? (← get) ty with
+    | some a => return a
     | none => fail pos "expr.alignof-incomplete" s!"_Alignof applied to an incomplete type '{← showType t}'"
 
 /-- The symbol of a global, as used in `VarRef.global`. -/
@@ -573,8 +597,22 @@ def pointeeSize (t : CType) (pos : SrcPos) : ElabM Nat := do
     | ty =>
       match ← layoutOf? ty with
       | some l => return l.size
-      | none => fail pos "expr.pointer-arith" "arithmetic on a pointer to an incomplete type"
+      | none =>
+        if ty.isVLA then
+          fail pos "unsupported.vla-pointer-update" "this operation on a pointer to a variable length array is not supported"
+        fail pos "expr.pointer-arith" "arithmetic on a pointer to an incomplete type"
   | _ => fail pos "expr.type" "expected a pointer"
+
+/-- `p + n` or `p - n` for a pointer rvalue `p` and an integer rvalue `n`
+(promoted here), scaling by the pointee's size: constant, or for a
+variable length array pointee computed from its bounds (`vmPtrAdd`). -/
+def ptrAddE (p n : AExpr) (sub : Bool) (pos : SrcPos) : ElabM AExpr := do
+  let n ← promote n
+  if let .pointer q := p.ty.ty then
+    if let some sz ← vmSizeOf? q pos then
+      return mkE (.vmPtrAdd p n sz sub) p.ty.unqual .rvalue pos
+  let sz ← pointeeSize p.ty.ty pos
+  return mkE (.ptrAdd p n sz sub) p.ty.unqual .rvalue pos
 
 /-- Arithmetic and pointer arithmetic for `+` and `-`, and the other
 arithmetic operators, on rvalues. -/
@@ -583,15 +621,17 @@ def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
   let bt := b.ty.ty
   if op == .add || op == .sub then
     if at_.isPointer && bt.isInteger then
-      let sz ← pointeeSize at_ pos
-      return mkE (.ptrAdd a (← promote b) sz (op == .sub)) a.ty.unqual .rvalue pos
+      return ← ptrAddE a b (op == .sub) pos
     if op == .add && at_.isInteger && bt.isPointer then
-      let sz ← pointeeSize bt pos
-      return mkE (.ptrAdd b (← promote a) sz false) b.ty.unqual .rvalue pos
+      return ← ptrAddE b a false pos
     if op == .sub && at_.isPointer && bt.isPointer then
       let (.pointer p, .pointer q) := (at_, bt) | unreachable!
       if !compatibleType (← get) p.ty q.ty then
         fail pos "expr.pointer-diff" "subtraction of pointers to incompatible types"
+      if p.ty.isVLA || q.ty.isVLA then
+        -- The sizes agree when the program is defined (6.5.6p9, 6.7.6.2p6).
+        let some sz ← vmSizeOf? (if p.ty.isVLA then p else q) pos | unreachable!
+        return mkE (.vmPtrDiff a b sz) (intType (← target).ptrdiffT) .rvalue pos
       let sz ← pointeeSize at_ pos
       -- Both pointees are complete (6.5.6p3): `int (*)[1]` and `int (*)[]`
       -- are compatible, but the second cannot be subtracted.
