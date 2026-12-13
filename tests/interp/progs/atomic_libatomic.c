@@ -1,5 +1,5 @@
 /* Atomic objects that are not lock-free (a 3-byte and a 24-byte structure,
-   an int in a packed structure): the frontend calls the generic libatomic
+   an int and the parts of a complex member in a packed structure): the frontend calls the generic libatomic
    functions, which the interpreter models as indivisible copies. */
 #include <stdatomic.h>
 #include <stdio.h>
@@ -9,6 +9,8 @@ struct __attribute__((packed)) pk { char tag; int v; };
 static _Atomic struct s3 a3 = { { 'x', 'y', 'z' } };
 static _Atomic struct big ab = { 1, 2, 3 };
 static struct pk pk = { 'p', 10 };
+struct __attribute__((packed)) pkc { char tag; double _Complex z; };
+static struct pkc pc = { 'q', 1.5 };
 int main(void) {
   struct s3 v3 = a3;
   struct s3 w3 = { { 'a', 'b', 'c' } };
@@ -27,5 +29,10 @@ int main(void) {
   __atomic_store_n(&pk.v, old + 5, __ATOMIC_SEQ_CST);
   int prev = __atomic_exchange_n(&pk.v, 99, __ATOMIC_SEQ_CST);
   printf("%d %d %d %d\n", old, prev, pk.v, (int)atomic_is_lock_free(&ab));
+  double out, in = 4.0;
+  __imag__ pc.z = 2.5;
+  __atomic_load(&__imag__ pc.z, &out, __ATOMIC_SEQ_CST);
+  __atomic_store(&__real__ pc.z, &in, __ATOMIC_SEQ_CST);
+  printf("%g %g %g\n", out, __real__ pc.z, __imag__ pc.z);
   return (int)now.a + pk.v;
 }

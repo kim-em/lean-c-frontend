@@ -1079,6 +1079,15 @@ of the complex type or of its corresponding real type (docs/AST.md,
 def isComplexOperand (fk : FloatKind) (ty : CType) : Bool :=
   ty = .complex fk || ty = .float fk
 
+/-- Whether `x` is an implicit conversion (`usualArith`) of a real value to a
+complex type. An operand of complex arithmetic keeps its domain (Annex
+G.5.1: a real operand takes part as a real value, without a zero imaginary
+part), so this is not one; an explicit cast is. -/
+def isRealToComplexUsual (x : Expr) : Bool :=
+  match x.node with
+  | .conv .usualArith y => !isComplexTy y.ty.ty && isComplexTy x.ty.ty
+  | _ => false
+
 /-- Unary `-` and `~` (6.5.3.3): on a promoted arithmetic rvalue (an integer
 one for `~`), giving an unqualified rvalue of the same type, computed in that
 type's arithmetic. With a complex kind, only `-`, on a value of that complex
@@ -1121,13 +1130,15 @@ and the right one its own promoted integer type (6.5.7p3).
 With a complex kind (docs/AST.md, *Complex arithmetic*), the operator is
 `+`, `-`, `*` or `/`, the result type `T` is the kind's complex type, and
 each operand has type `T` or its corresponding real type `R` (which takes
-part as a real value, Annex G.5.1), at least one of them `T`. -/
+part as a real value, Annex G.5.1), at least one of them `T`, and neither
+is an implicit conversion of a real value to `T` (`isRealToComplexUsual`). -/
 def ArithOK (op : ArithOp) (k : ArithKind) (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
   match k.complexOf? with
   | some fk =>
     op.isComplexOp = true ∧ T.ty = .complex fk ∧ isComplexOperand fk l.ty.ty = true ∧
-      isComplexOperand fk r.ty.ty = true ∧ (l.ty.ty = .complex fk ∨ r.ty.ty = .complex fk)
+      isComplexOperand fk r.ty.ty = true ∧ (l.ty.ty = .complex fk ∨ r.ty.ty = .complex fk) ∧
+      isRealToComplexUsual l = false ∧ isRealToComplexUsual r = false
   | none =>
     NoPendingPromotion Γ l ∧ NoPendingPromotion Γ r ∧
       isPromotedArith Γ.target T.ty ∧ arithKindOf Γ.target Γ.prog T.ty = some k ∧
@@ -1284,8 +1295,11 @@ With a complex kind (docs/AST.md, *Complex arithmetic*), whose complex type
 is `T'` and corresponding real type `R`: the operator is `+`, `-`, `*` or
 `/`; the left operand has a (real or complex) arithmetic type, and `ct` is
 complex exactly when it is; `ct` and the right operand each have type `T'`
-or `R`, at least one of them `T'`; the operation's result has type `T'`, so
-`fromC` converts from `T'` (not from `ct`) to the left operand's type. -/
+or `R`, at least one of them `T'`, the right operand not converted
+implicitly from a real type (`isRealToComplexUsual`); `toC` is the usual
+arithmetic conversion (so the left operand is not narrowed); the
+operation's result has type `T'`, so `fromC` converts from `T'` (not from
+`ct`) to the left operand's type, as if by assignment (or to `_Bool`). -/
 def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (toC fromC : ConvKind) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ r.cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase ∧
@@ -1294,8 +1308,9 @@ def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     op.isComplexOp = true ∧ isArithTy Γ.prog l.ty.ty = true ∧
       isComplexTy ct.ty = isComplexTy l.ty.ty ∧
       isComplexOperand fk ct.ty = true ∧ isComplexOperand fk r.ty.ty = true ∧
-      (ct.ty = .complex fk ∨ r.ty.ty = .complex fk) ∧
-      ConvPairOK Γ toC l.ty.ty ct.ty ∧ ConvPairOK Γ fromC (.complex fk) l.ty.ty
+      (ct.ty = .complex fk ∨ r.ty.ty = .complex fk) ∧ isRealToComplexUsual r = false ∧
+      toC = .usualArith ∧ ConvPairOK Γ toC l.ty.ty ct.ty ∧
+      (fromC = .assign ∨ fromC = .toBool) ∧ ConvPairOK Γ fromC (.complex fk) l.ty.ty
   | none =>
     isRealTy Γ.prog l.ty.ty ∧ isRealTy Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧

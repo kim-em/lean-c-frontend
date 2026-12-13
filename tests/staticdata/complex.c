@@ -21,3 +21,9 @@ struct S { char c; double _Complex z; float _Complex w[2]; } s = { 1, 2.0, { 3.0
 double _Complex arr[3] = { 1.0, [2] = -(__extension__ 2.0i) };
 double _Complex neg = -(0.0 + 0.0 * (__extension__ 1.0i));
 double _Complex mix = 2.0 - (1.0 + 0.0 * (__extension__ 1.0i));
+/* Address constants selected by a floating or complex condition. */
+int ca, cb;
+int *pc1 = (__extension__ 1.0i + __extension__ 2.0i) ? &ca : &cb;
+int *pc2 = !(__extension__ 1.0i) ? &ca : &cb;
+int *pc3 = (1.0 + 2.0) ? &ca : &cb;
+int *pc4 = 0.0 * 2.0 ? &ca : (__builtin_complex(0.0, -0.0) ? &ca : &cb) + 1;

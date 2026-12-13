@@ -746,6 +746,25 @@ def complexTests : List TestCase :=
    reject "x *= z computed in the complex type"
      (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dzT .usualArith .assign) dT)),
    reject "z++" (cplxExpr (e (.incDec false true (local_ "z" dzT) .complexDouble dzT) dzT)),
+   reject "x * z with x converted implicitly to double _Complex"
+     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .usualArith xR) dzT) zR) dzT))]),
+   pass "(double _Complex)x * z"
+     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .cast xR) dzT) zR) dzT))]),
+   reject "z *= x with x converted implicitly to double _Complex"
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "z" dzT) (e (.conv .usualArith xR) dzT)
+       dzT .usualArith .assign) dzT)),
+   pass "x += w (w float _Complex), computed in double _Complex"
+     (cplxFn #[.expr (e (.compoundAssign .add .complexDouble (local_ "x" dT)
+       (e (.conv .usualArith (rd (local_ "w" fzT))) dzT) dT .usualArith .assign) dT), retZ]
+       #[var "w" fzT]),
+   reject "x += w computed in float _Complex, x narrowed by a cast"
+     (cplxFn #[.expr (e (.compoundAssign .add .complexFloat (local_ "x" dT) (rd (local_ "w" fzT))
+       (ty (.float .float)) .cast .assign) dT), retZ] #[var "w" fzT]),
+   reject "x += w computed in float _Complex, x narrowed by the usual conversions"
+     (cplxFn #[.expr (e (.compoundAssign .add .complexFloat (local_ "x" dT) (rd (local_ "w" fzT))
+       (ty (.float .float)) .usualArith .assign) dT), retZ] #[var "w" fzT]),
+   reject "x *= z converted back by a cast"
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dT .usualArith .cast) dT)),
    pass "__builtin_complex(x, x)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, xR]) dzT))]),
    reject "__builtin_complex(x, 1)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, ic 1]) dzT))]),
    reject "a long double _Complex value"

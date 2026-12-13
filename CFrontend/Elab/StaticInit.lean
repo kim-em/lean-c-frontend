@@ -556,6 +556,24 @@ constant expressions whose signed arithmetic overflowed (folded modulo
 2^width, as GCC does; the caller warns). -/
 abbrev StaticM := StateT (Array SrcPos) (Except (SrcPos × String × String))
 
+/-- A pointer constant with the arithmetic condition of each conditional on
+its path folded to the integer constant 1 or 0 (`ptrConst`), so that the
+condition is an integer constant expression whatever its type (`1.0i ? &a :
+&b`). -/
+partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
+  let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc
+  match e.node with
+  | .conv k x => if k matches .pointerToPointer then re (.conv k (foldPtrConds s x)) else e
+  | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p) i sz sub)
+  | .cond c a b =>
+    let c' : AExpr :=
+      if c.ty.ty.isPointer || c.ty.ty matches .nullptr || c.node matches .intConst _ then c
+      else match (evalArith s c).run false with
+        | .ok (v, _) => .mk (.intConst (if v.isZero then 0 else 1)) (.ofType (.int .int)) .rvalue c.loc
+        | .error _ => c
+    re (.cond c' (foldPtrConds s a) (foldPtrConds s b))
+  | _ => e
+
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object
 with static storage. -/
 def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
@@ -583,7 +601,7 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
     | .error (.divByZero p) => throw (p, "init.not-constant", "division by zero in a constant expression")
   else if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then
     match ptrConst s e with
-    | some _ => return e
+    | some _ => return foldPtrConds s e
     | none => throw (e.loc, "init.not-constant", "initializer element is not constant")
   else
     throw (e.loc, "init.not-constant", "initializer element is not a constant")
