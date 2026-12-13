@@ -958,10 +958,10 @@ partial def evalRV (e : Expr) : M Value := do
   | .intConst v => if e.ty.ty == .nullptr then return .ptr .null else return .int v
   | .floatConst b => return .float b
   | .var _ | .stringLit _ | .deref _ | .member .. | .bitField .. | .compoundLit .. =>
-    readLV (← evalLV e) loc
+    lvalueConv e
   | .conv k x =>
     match k with
-    | .lvalue => readLV (← evalLV x) loc
+    | .lvalue => lvalueConv x
     | .arrayDecay | .functionDecay => return .ptr (← objectOf x).ptr
     | .toVoid => let _ ← evalRV x; return .void
     | .nullToPointer => let _ ← evalRV x; return .ptr .null
@@ -1090,6 +1090,24 @@ partial def evalRV (e : Expr) : M Value := do
       return v
     modify fun s => { s with temps := savedTemps ++ s.temps }
     return v
+
+/-- Lvalue conversion (C11 6.3.2.1p2). Reading an indeterminate character
+is allowed (it copies the byte), except from an automatic object that could
+have been declared `register` (its address is never taken) and that has
+never been stored into: that is undefined. -/
+partial def lvalueConv (x : Expr) : M Value := do
+  let lv ← evalLV x
+  let v ← readLV lv x.loc
+  if let .raw b := v then
+    if (← byteValue b).isNone then
+      if let some n := localBase? x then
+        let s ← get
+        if ((s.ctx.privateLocals[s.frame.fn]?).map (·.contains n)).getD false then
+          if let .addr id _ := lv.ptr then
+            if !(← getAlloc id).written then
+              ub "indeterminate-read" x.loc
+                s!"read of the uninitialised automatic object '{(← getAlloc id).name}', whose address is never taken (C11 6.3.2.1p2)"
+  return v
 
 /-- The store of an assignment: sequenced after the value computations of
 its operands, unsequenced with their side effects (log range `r`). -/

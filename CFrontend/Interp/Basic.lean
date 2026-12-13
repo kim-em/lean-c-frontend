@@ -127,6 +127,9 @@ structure Alloc where
   /-- Declared objects keep their declared effective types; allocated
   objects take the type of the last store. -/
   declared : Bool := true
+  /-- Whether anything has been stored into it (C11 6.3.2.1p2 needs to
+  know whether an automatic object is uninitialised). -/
+  written : Bool := false
   deriving Inhabited
 
 /-- One memory access of the current full expression, for detecting
@@ -508,7 +511,7 @@ def writeBytes (id : AllocId) (off : Nat) (bs : Array MByte) : M Unit :=
     let mut bytes := a.bytes
     for h : i in [0:bs.size] do
       bytes := bytes.set! (off + i) bs[i]
-    return { a with bytes } }
+    return { a with bytes, written := true } }
 
 def setTags (id : AllocId) (off n : Nat) (tg : UInt8) : M Unit :=
   modify fun s => { s with mem := s.mem.modify id fun a => Id.run do
