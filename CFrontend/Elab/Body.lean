@@ -2078,7 +2078,18 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       modifyFn fun c => { c with vmLive := live }
       return .block locals (if vlas.isEmpty then body else body.push (.vlaFree vlas))
   | .expr _ _ none => return .null
-  | .expr _ _ (some e) => return .expr (← elabRValue e)
+  | .expr _ _ (some e) =>
+    -- Setting a `__vla_bound` object (in the reserved name space) of the
+    -- --emit=c output sets a bound.
+    if let .assign _ none (.ident _ nm) rhs := e then
+      if nm.startsWith "__vla_bound" then
+        if let some (.local u ut) ← lookupOrdinary nm then
+          if ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
+            let r ← elabRValue rhs
+            if r.ty.ty.isInteger then
+              pushLive u false
+              return .vlaBound u (← promote r)
+    return .expr (← elabRValue e)
   | .if _ cnd t e =>
     asBlock do
       let cnd ← condition cnd

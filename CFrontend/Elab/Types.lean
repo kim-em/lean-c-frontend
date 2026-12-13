@@ -1107,6 +1107,12 @@ function prototype (C11 6.7.6.2p2). -/
 partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
   if (← getFn).isNone && (← currentScopeKind) != .prototype then
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
+  -- A size that reads a bound set in the scope (a `__vla_bound` object,
+  -- in the reserved name space, of the --emit=c output) is that bound.
+  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) := x.node then
+    if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && !ut.quals.volatile then
+      if let some c ← getFn then
+        if c.vmLive.contains (u, false) then return .variable u
   let b ← freshName "__vla_bound"
   modify fun s => { s with pendingBounds := s.pendingBounds.push (b, x, pos) }
   return .variable b
