@@ -1,5 +1,5 @@
 /-
-Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Version
@@ -34,7 +34,7 @@ compiler's own search list (as a compiler's builtin headers are).
 namespace LeanCFrontend.Headers
 
 /-- The text of `<tgmath.h>`. -/
-def tgmath : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <tgmath.h> for lean-c-frontend: the type-generic macros of C11 and C17
@@ -158,7 +158,7 @@ def tgmath : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
 
 /-- The text of `<float.h>`: the host compiler's, with `FLT_ROUNDS` an
 integer constant. -/
-def float : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+def float : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <float.h> for lean-c-frontend: the host compiler's <float.h>, which
@@ -183,7 +183,7 @@ def float : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors
 
 /-- The text of `<limits.h>`: the host compiler's, without a dangling
 `BITINT_MAXWIDTH`. -/
-def limits : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+def limits : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <limits.h> for lean-c-frontend: the host compiler's <limits.h>, which
@@ -211,7 +211,7 @@ def limits : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
 
 /-- The text of `<stdarg.h>`: the host compiler's, with the C23 `va_start`
 on `__builtin_va_start`. -/
-def stdarg : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+def stdarg : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <stdarg.h> for lean-c-frontend: the host compiler's <stdarg.h>, with one
@@ -242,7 +242,7 @@ def stdarg : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributor
 
 /-- The text of `<stddef.h>`: the host compiler's, with C23's `nullptr_t`
 where the host's has none. -/
-def stddef : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+def stddef : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <stddef.h> for lean-c-frontend: the host compiler's <stddef.h>, with one
@@ -279,7 +279,7 @@ typedef typeof(nullptr) nullptr_t;
 
 /-- The text of `<math.h>`: glibc's, with the classification and comparison
 macros of C11 7.12.3 and 7.12.14 on functions written in C. -/
-def math : String := r##"/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* <math.h> for lean-c-frontend: glibc's <math.h>, with the macros of C11
@@ -432,7 +432,7 @@ def featuresName : String := "__lean_cfront_features.h"
 /-- The text of `featuresName`: `__has_builtin`, `__has_extension` and
 `__has_feature` describe this frontend, not the host compiler. -/
 def features : String :=
-  "/* Copyright (c) 2026 the lean-c-frontend contributors. All rights reserved.
+  "/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
    Released under the Apache License 2.0, see the file LICENSE. */
 
 /* Included first by every preprocessing command of lean-c-frontend
