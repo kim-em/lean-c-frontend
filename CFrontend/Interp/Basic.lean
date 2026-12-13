@@ -129,6 +129,9 @@ structure Alloc where
 unsequenced conflicts. -/
 structure Access where
   alloc : AllocId
+  /-- The bits accessed, `[lo, hi)`, counted from the start of the
+  allocation: an access to a bit-field covers only the field's bits, so
+  that two bit-fields sharing a byte are distinct objects (C11 6.5p2). -/
   lo : Int
   hi : Int
   write : Bool
@@ -471,8 +474,13 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (
       ub "out-of-bounds" loc s!"access of {size} bytes at offset {o} of '{a.name}' ({a.size} bytes)"
     if ((a.base : Int) + o) % (align : Int) != 0 then
       ub "misaligned-access" loc s!"access requiring alignment {align} at offset {o} of '{a.name}'"
-    logAccess { alloc := id, lo := o, hi := o + size, write }
+    logAccess { alloc := id, lo := 8 * o, hi := 8 * (o + size), write }
     return (id, o.toNat)
+
+/-- Narrow the last logged access to the bits `[lo, hi)` of its
+allocation (a bit-field access). -/
+def narrowLastAccess (lo hi : Nat) : M Unit := modify fun s =>
+  { s with log := s.log.modify (s.log.size - 1) fun a => { a with lo := lo, hi := hi } }
 
 def readBytes (id : AllocId) (off n : Nat) : M (Array MByte) := do
   let a ← getAlloc id

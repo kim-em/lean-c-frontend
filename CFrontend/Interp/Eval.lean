@@ -452,6 +452,7 @@ def readBitField (lv : LVal) (bf : BitFieldLayout) (loc : SrcPos) : M Value := d
   if bf.width == 0 then return .int 0
   let (lo, hi) := bitRange bf
   let (id, o) ← checkAccess (ptrOffset lv.ptr lo) (hi - lo) 1 false loc
+  narrowLastAccess (8 * o + bf.bitPos % 8) (8 * o + bf.bitPos % 8 + bf.width)
   let bs ← readBytes id o (hi - lo)
   let mut v := 0
   for h : i in [0:bs.size] do
@@ -469,6 +470,7 @@ def writeBitField (lv : LVal) (bf : BitFieldLayout) (v : Value) (init : Bool) (l
   if bf.width == 0 then return .int 0
   let (lo, hi) := bitRange bf
   let (id, o) ← checkAccess (ptrOffset lv.ptr lo) (hi - lo) 1 true loc
+  narrowLastAccess (8 * o + bf.bitPos % 8) (8 * o + bf.bitPos % 8 + bf.width)
   let a ← getAlloc id
   if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
   let bs ← readBytes id o (hi - lo)
