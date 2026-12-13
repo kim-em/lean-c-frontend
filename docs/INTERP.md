@@ -484,6 +484,66 @@ integer, a character, or a part of another floating value) is
 payloads. (Static initialisers are laid out from their constant bit
 patterns.)
 
+### Complex multiplication and division
+
+A complex value is its two parts, each a binary32 (`float _Complex`) or
+binary64 (`double _Complex`) value computed with the operations above.
+Addition, subtraction, negation and the mixed real/complex operations are
+part by part (`docs/AST.md`, *Complex arithmetic*). The product and the
+quotient of two complex values, and a real value divided by a complex one
+(as `x + 0i`), compute what GCC's generated code computes at `-O0`
+without `-ffast-math`, `-fcx-limited-range` or `-fcx-fortran-rules`
+(GCC 13 and 15 on x86-64, GCC 15 on AArch64; established by black-box
+tests over millions of random and special operands, with no difference
+apart from NaN payloads). This is the profile entry for complex `*` and
+`/` that issue #11 asks for. Below, `fl` is the part format, and every
+operation rounds in `fl` unless said otherwise; `fma(x, y, z)` is `x*y + z`
+rounded once.
+
+**Multiplication** `(a + bi)(c + di)`, both formats, both targets: `x =
+ac - bd`, `y = ad + bc` (each product rounded, no fused multiply-add). If
+`x` and `y` are both NaN, C11 G.5.1 Example 1 recovers infinities: if `a`
+or `b` is infinite, they become `copysign(isinf ? 1 : 0, ·)` and a NaN `c`
+or `d` becomes `copysign(0, ·)`; likewise with the roles swapped; if
+neither applied but one of the four products `ac`, `bd`, `ad`, `bc`
+overflowed to an infinity, every NaN among `a`, `b`, `c`, `d` becomes
+`copysign(0, ·)`; and if any of these applied, `x = ∞·(ac - bd)`, `y =
+∞·(ad + bc)` on the new values.
+
+**`float _Complex` division**, both targets: `a`, `b`, `c`, `d` convert
+to binary64; `x = (ac + bd)/(c² + d²)`, `y = (bc - ad)/(c² + d²)` in
+binary64, then the recovery below (in binary64), and each part rounds to
+binary32.
+
+**`double _Complex` division** (binary64): with `BIG = DBL_MAX/2`, `S =
+2^52`, `T = 2^-52`, `AB = max(|a|, |b|)`, `CD = max(|c|, |d|)`: if `CD ≥
+BIG`, all four are halved; else if `CD < T`, or `AB < BIG/S` and `CD <
+BIG/S`, all four are multiplied by `S`. Then, if `|c| < |d|`: `r = c/d`,
+`den = c·r + d`, and if `|r| ≥ DBL_MIN`, `x = (a·r + b)/den`, `y = (b·r -
+a)/den`, else `x = (c·(a/d) + b)/den`, `y = (c·(b/d) - a)/den`.
+Otherwise: `r = d/c`, `den = d·r + c`, and if `|r| ≥ DBL_MIN`, `x = (b·r
++ a)/den`, `y = (b - a·r)/den`, else `x = (a + d·(b/c))/den`, `y = (b -
+d·(a/c))/den`. On x86-64 each `p·q + s` is a product then a sum; on
+AArch64 GCC contracts each into a fused multiply-add: `den = fma(c, r,
+d)`, `x = fma(a, r, b)/den`, `y = fma(b, r, -a)/den`, `x = fma(c, a/d,
+b)/den`, `y = fma(c, b/d, -a)/den`, and in the other branch `den = fma(d,
+r, c)`, `x = fma(b, r, a)/den`, `y = fma(-a, r, b)/den`, `x = fma(d, b/c,
+a)/den`, `y = fma(-d, a/c, b)/den`. Then the recovery, on the scaled
+values.
+
+**Division recovery** (C11 G.5.1 Example 2), when `x` and `y` are both
+NaN: if `c = d = 0` and `a` or `b` is not NaN, `x = copysign(∞, c)·a`, `y
+= copysign(∞, c)·b`; else if `a` or `b` is infinite and `c` and `d` are
+finite, `a` and `b` become `copysign(isinf ? 1 : 0, ·)` and `x =
+∞·(ac + bd)`, `y = ∞·(bc - ad)`; else if `c` or `d` is infinite and `a`
+and `b` are finite, `c` and `d` become `copysign(isinf ? 1 : 0, ·)` and
+`x = 0·(ac + bd)`, `y = 0·(bc - ad)`.
+
+GCC 11 (and so the host compiler of some test machines) computes `double
+_Complex` division without the scaling and the `|r| < DBL_MIN`
+alternative, and `float _Complex` division in binary32 the same way; the
+differential tests that depend on the difference require GCC 12 or later.
+
 ## Resource limits
 
 - **Fuel.** Every expression node and statement executed costs one step.
