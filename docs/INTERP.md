@@ -16,7 +16,7 @@ permissive than ISO C, that is said here.
 | `Interp/FlatInit.lean` | the bytes a flattened static initialiser denotes, and the proof that merging zero runs preserves them and the size |
 | `Interp/ConstFold.lean` | the constant-folding property test |
 | `Interp/ConstFoldOps.lean` | one lemma per operator of integer constant expressions, relating the specification (`Check.iceVal`) to the interpreter's checked operations and to the elaborator's folding |
-| `Interp/ConstFoldProof.lean` | the proof that the interpreter evaluates every well-typed integer constant expression to the value the specification gives (`evalRV_iceVal`) |
+| `Interp/ConstFoldProof.lean` | the constant-folding theorem (`constFold`): the interpreter (`evalRV_iceVal`) and the elaborator (`evalIntConstN_iceVal`) give every well-typed integer constant expression the value the specification gives |
 | `Float/Arith.lean` | binary32/binary64 arithmetic (temporary stand-in, see *Floating point*) |
 
 ## Running it
@@ -646,59 +646,73 @@ which give the least number of expressions to check.
 ### What is proved
 
 The evaluators are total (*Resource limits*), and
-`Interp/ConstFoldProof.lean` proves the interpreter's half of the theorem:
+`Interp/ConstFoldProof.lean` proves the theorem:
 
 ```lean
-theorem evalRV_iceVal (Γ : Check.Env) (ht : WidthsOK Γ.target) (e : Expr) (v : Int)
-    (hwt : Check.ExprWT Γ e) (hv : Check.iceVal Γ.target Γ.prog e = some v)
-    (s : IState) (hp : s.ctx.prog = Γ.prog) (htg : s.ctx.target = Γ.target)
-    (hf : SizeOf.sizeOf e ≤ s.fuel) :
-    ∃ c ≤ SizeOf.sizeOf e, evalRV e s = .ok (.int v) { s with fuel := s.fuel - c }
+def constEval (s : Elab.State) (e : Expr) : Option Int :=
+  match (Elab.evalIntConst s e).run false with
+  | .ok (v, false) => some v
+  | _ => none
+
+theorem constFold (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
+    (hfl : StdFloat Γ.target) (e : Expr) (v : Int) (hwt : Check.ExprWT Γ e)
+    (hdef : (Check.iceVal Γ.target Γ.prog e).isSome) (hc : constEval s e = some v)
+    (st : IState) (hp : st.ctx.prog = Γ.prog) (htg : st.ctx.target = Γ.target)
+    (hf : SizeOf.sizeOf e ≤ st.fuel) :
+    ∃ c ≤ SizeOf.sizeOf e, evalRV e st = .ok (.int v) { st with fuel := st.fuel - c }
 ```
 
-A well-typed integer constant expression whose evaluation the
-specification (`Check.iceVal`) defines evaluates to that value in any state
-of its program and target, whatever the memory, the objects, the frame and
-the access log, with enough steps, changing nothing but the step count.
-`WidthsOK` says that every integer type of the target has at least one byte.
-`Check.iceVal` covers integer constants, the conversions between integer
-types, floating constants cast to integer types, and the integer
-operators; an operand that is not evaluated (`&&`, `||`, `?:`) only needs
-the form of one (`Check.iceForm`).
+The terms of the PLAN.md statement:
+
+- *Well-typed*: `Check.ExprWT` in the program and target of `Γ`.
+- *Integer constant expression whose evaluation is defined*: the
+  specification `Check.iceVal` gives `e` a value. It covers integer
+  constants, the conversions between integer types, floating constants
+  cast to integer types, and the integer operators, and gives no value
+  where the behaviour is undefined (signed overflow, including
+  `INT_MIN % -1`; division by zero; out-of-range shifts; a left shift of a
+  negative value). An operand that is not evaluated (`&&`, `||`, `?:`)
+  only needs the form of one (`Check.iceForm`).
+- *`constEval e = some v`*: `Elab.evalIntConst` folds `e` to `v` without
+  reporting overflow, as the elaborator uses it.
+- *In any environment and memory state*: any interpreter state whose
+  program and target are `Γ`'s, whatever its memory, objects, frame and
+  access log, with at least `SizeOf.sizeOf e` steps left. The evaluation
+  uses at most that many and changes nothing else.
+
+The side conditions: the elaborator's state describes the same target and
+enumerations (`Agrees`, as `--emit=constfold-check` sets it up), every
+integer type of the target has at least one byte (`WidthsOK`), and the
+target's `float` and `double` are IEEE binary32 and binary64 (`StdFloat`,
+for the casts of floating constants).
+
+It is the composition of two halves:
+
+- `evalRV_iceVal`, the interpreter's: where `Check.iceVal` gives `e` the
+  value `v`, `evalRV` evaluates `e` to `v` (by strong induction on the size
+  of `e`, through the interpreter's flattening and unsequenced evaluation of
+  operands).
+- `evalIntConstN_iceVal`, the elaborator's: where `Check.iceVal` gives `e`
+  the value `v`, `evalIntConstN` folds `e` to `v`, if it folds it at all,
+  and leaves the overflow flag as it was (`constEval_iceVal`).
 
 `Interp/ConstFoldOps.lean` has one lemma per operator: the interpreter's
 `arith`, `unaryOp`, `compare`, `truthOf` and `convert` compute the
 specified value (`arith_signed`, `convert_float`, ...), and so do the
-elaborator's `normArith`, `foldIntArith`, `bitwise`, `wrapTo` (it is
-`Check.convertInt`, `wrapTo_eq`), `fitsIn` (it is `Check.Representable`,
-`fitsIn_iff`) and the casts of floating constants, wherever they report no
-overflow.
+elaborator's `normArith`, `foldIntArith` (`foldIntArith_signed_ok`, ...),
+`bitwise`, `wrapTo` (it is `Check.convertInt`, `wrapTo_eq`), `fitsIn` (it
+is `Check.Representable`, `fitsIn_iff`) and the casts of floating
+constants, from operands in range, without reporting overflow.
 
-### What is not proved
+Two properties of the elaborator make the statement hold as written:
 
-The elaborator's half, that `evalIntConst` folding `e` to `v` without
-overflow implies `Check.iceVal` gives `v`, is false, so the theorem as
-PLAN.md states it is false too:
-
-- **`INT_MIN % -1`.** `foldIntArith` folds `(-2147483647 - 1) % -1` to 0
-  without setting the overflow flag, but C11 6.5.5p6 makes its behaviour
-  undefined (the quotient is not representable), `Check.evalArith` gives
-  `none`, and the interpreter reports `ub signed-overflow`. GCC warns
-  (`integer overflow in expression of type 'int' results in '0'`) and does
-  not treat it as an integer constant expression (`int a[INT_MIN % -1 +
-  1];` at file scope is variably modified). `foldIntArith_rem_min_neg_one`
-  records the disagreement, and `--emit=constfold-check` reports it as a
-  mismatch. The fix is to set the overflow flag for a signed `%` whose
-  operands are the minimum and -1, as for `/`.
-- **Named constants.** C23 `constexpr` objects are named constants, which
-  `evalIntConst` folds from their initialisers, but the interpreter reads
-  them from memory, so "in any memory state" fails for a state in which the
-  object holds another value (or is not allocated). `Check.iceVal` has no
-  named constants; a corrected statement would quantify over the states
-  in which every named constant holds its initialiser's value.
-
-Once the first is fixed, what remains is the proof that `evalIntConst`
-agrees with `Check.iceVal` (by induction on the expression, from the lemmas
-of `ConstFoldOps.lean`; the casts of floating constants need the target's
-`float` and `double` to be binary32 and binary64, `StdFloat`), with named
-constants either added to `Check.iceVal` or excluded.
+- **`INT_MIN % -1`** is undefined (C11 6.5.5p6: the quotient is not
+  representable). `foldIntArith` reports it as an overflow, as it does
+  `INT_MIN / -1` and as GCC does (`overflow in constant expression`), so
+  `constEval` gives no value for it (`foldIntArith_rem_min_neg_one`).
+- **Named constants** (C23 `constexpr` objects and their members) never
+  reach the evaluators as reads: the elaborator replaces every read of the
+  value of one of arithmetic or `nullptr_t` type by its value
+  (`docs/AST.md`, *Conversions*), so the expression does not depend on
+  memory. A read that is not replaced (in an AST from elsewhere) has no
+  value in `Check.iceVal`, so the theorem does not cover it.

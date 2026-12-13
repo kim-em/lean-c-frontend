@@ -30,8 +30,18 @@ values). Along the way:
   range of its arithmetic, as the per-operator lemmas of
   `ConstFoldOps.lean` need.
 
-The elaborator's side (that `Elab.evalIntConst` gives `iceVal`'s value)
-is not proved here yet.
+`evalIntConstN_iceVal`, the elaborator's side: where `iceVal` gives `e` a
+value, `Elab.evalIntConst` folds it to that value, if it folds it at all,
+without reporting overflow. `constFold` composes the two into the
+theorem PLAN.md states: for a well-typed integer constant expression whose
+evaluation is defined, `constEval e = some v` implies that the interpreter
+evaluates `e` to `v` in any environment and memory state.
+
+"Evaluation is defined" is the hypothesis that `iceVal` gives a value; it
+excludes `INT_MIN % -1`, which the elaborator reports as an overflow, as
+GCC does (`foldIntArith_rem_min_neg_one`). Reads of `constexpr` objects do
+not occur: the elaborator replaces each with the object's value (C23 6.6p7),
+and `iceVal` gives no value to an object's.
 -/
 
 namespace CFrontend.Interp.ConstFold
@@ -1237,5 +1247,329 @@ theorem evalRV_iceVal (Γ : Check.Env) (ht : WidthsOK Γ.target) (e : Expr) (v :
   obtain ⟨he, -⟩ := frag Γ ht _ e v (Nat.lt_succ_self _) hwt hv
   obtain ⟨c, hc, h⟩ := he (8 * (s.fuel + 1)) s hp htg (by simp only [sz] at hf ⊢; omega) hf
   exact ⟨c, hc, by simp only [evalRV, depthBudget, bind_apply, get_apply, pure_apply, h]⟩
+
+/-! ## The elaborator's side -/
+
+section ElabSide
+open CFrontend.Elab
+
+theorem ceval_bind_ok {α β : Type} (m : CEval α) (k : α → CEval β) (f : Bool) (r : β) (f' : Bool)
+    (h : (m >>= k).run f = .ok (r, f')) : ∃ a f1, m.run f = .ok (a, f1) ∧ (k a).run f1 = .ok (r, f') := by
+  simp only [StateT.run, bind, StateT.bind] at h
+  cases hm : m f with
+  | error e => simp [hm, Except.bind] at h
+  | ok p => exact ⟨p.1, p.2, by simp [StateT.run, hm], by simp [hm, Except.bind] at h; exact h⟩
+
+theorem ceval_pure_ok {α : Type} (a : α) (f : Bool) (r : α) (f' : Bool)
+    (h : (pure a : CEval α).run f = .ok (r, f')) : r = a ∧ f = f' := by
+  simp [StateT.run, pure, StateT.pure, Except.pure] at h; exact ⟨h.1.symm, h.2⟩
+
+theorem ceval_ok_inj {α : Type} (m : CEval α) (f : Bool) (a r : α) (f' : Bool)
+    (h1 : m.run f = .ok (a, f)) (h2 : m.run f = .ok (r, f')) : r = a ∧ f = f' := by
+  rw [h1] at h2; simp at h2; exact ⟨h2.1.symm, h2.2⟩
+
+/-- The elaborator's state describes `Γ`'s target and enumerations. -/
+structure Agrees (Γ : Check.Env) (s : Elab.State) : Prop where
+  target : s.target = Γ.target
+  enums : s.enums = Γ.prog.enums
+
+theorem intKindOf_agree (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ty : CType) :
+    Elab.intKindOf? s ty = Check.intKindOf Γ.prog ty := by
+  cases ty <;> simp [Elab.intKindOf?, Check.intKindOf, hs.enums]
+
+theorem foldIntArith_ikind_ok (t : Target) (ht : WidthsOK t) (kl : IntKind) (pos : SrcPos) (op : ArithOp)
+    (a b v : Int) (f : Bool) (ha : InRange (ikind t kl) a)
+    (hb : op.isShift = false → InRange (ikind t kl) b)
+    (h : Check.evalArith (ikind t kl) op a b = some v) :
+    (foldIntArith pos op (ikind t kl) a b).run f = .ok (v, f) := by
+  have hp := ikind_pos t ht kl
+  revert ha hb h hp
+  simp only [ikind]
+  split
+  · intro ha hb h hp; exact foldIntArith_signed_ok pos op _ a b v f (hp _ rfl) ha hb h
+  · intro ha hb h _; exact foldIntArith_unsigned_ok pos op _ a b v f ha hb h
+
+/-- The elaborator folds an integer constant expression whose evaluation is
+defined to its value, if it folds it at all, and reports no overflow (the
+flag is as it was): by strong induction on the size, as `frag`. -/
+theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
+    (hfl : StdFloat Γ.target) :
+    ∀ n (e : Expr) (v : Int), sz e < n → Check.ExprWT Γ e →
+      Check.iceVal Γ.target Γ.prog e = some v →
+      ∀ fuel f r f', (evalIntConstN fuel s e).run f = .ok (r, f') → r = v ∧ f = f'
+  | 0, _, _, h, _, _ => absurd h (Nat.not_lt_zero _)
+  | n + 1, e, v, hs', hwt, h => by
+    have ih := evalIntConstN_iceVal Γ s hs ht hfl n
+    intro fuel f res f' he
+    cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp only [sz] at hs' <;>
+      rw [evalIntConstN] at he <;> dsimp only [Expr.node, Expr.ty, Expr.loc] at he
+    case intConst T cat v' loc hc hok =>
+      split at h
+      · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
+      · simp at h
+    case conv T cat k x loc hc hcat hconv hx =>
+      have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
+      split at h
+      · rename_i hk6
+        split at h
+        · rename_i kt hkt
+          have hkt' : Elab.intKindOf? s T.ty = some kt := by rw [intKindOf_agree Γ s hs, hkt]
+          rcases x with ⟨xn, X, xc, xl⟩
+          split at h
+          · -- A floating constant, cast to an integer type or converted to `_Bool`.
+            rename_i _ bits X' c' l' hxeq
+            simp only [Expr.mk.injEq] at hxeq; obtain ⟨rfl, rfl, rfl, rfl⟩ := hxeq
+            have hfk : ∀ fk, X.ty = .float fk → Check.floatToInt Γ.target fk kt bits = some v →
+                fk ≠ .longDouble := by
+              rintro fk - h' rfl; simp [Check.floatToInt, Check.floatFields] at h'
+            split at h
+            · rename_i fk hXty
+              dsimp only at he; simp only [hkt', hXty] at he
+              rw [hs.target, floatFormatOf_eq _ hfl fk (hfk fk hXty h)] at he
+              simp only [show (ConvKind.cast != ConvKind.cast) = false from rfl, Bool.false_eq_true, ↓reduceIte] at he
+              cases hd : Float.decode (floatFmt fk) bits with
+              | none =>
+                simp only [hd] at he
+                exact absurd he (by simp [StateT.run, throw, throwThe, MonadExceptOf.throw, StateT.lift,
+                  bind, Except.bind])
+              | some d =>
+                simp only [hd] at he
+                by_cases hb : kt = .bool
+                · subst hb
+                  simp only [show (IntKind.bool == IntKind.bool) = true from rfl, ↓reduceIte] at he
+                  obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
+                  rw [floatToInt_bool _ fk (hfk fk hXty h) bits d hd] at h
+                  refine ⟨?_, rfl⟩; simpa using h
+                · simp only [kind_beq_bool, hb, decide_false, Bool.false_eq_true, ↓reduceIte] at he
+                  cases hfit : fitsIn Γ.target kt d.trunc
+                  · simp only [hfit] at he
+                    exact absurd he (by simp [StateT.run, throw, throwThe, MonadExceptOf.throw,
+                      StateT.lift, bind, StateT.bind, Except.bind])
+                  · simp only [hfit, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at he
+                    obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
+                    rw [floatToInt_of_trunc _ fk (hfk fk hXty h) kt hb bits d hd hfit] at h
+                    simp at h; exact ⟨h, rfl⟩
+            · rename_i fk hXty
+              dsimp only at he; simp only [hkt', hXty] at he
+              rw [hs.target, floatFormatOf_eq _ hfl fk (hfk fk hXty h)] at he
+              simp only [Check.ConvOK, Check.ConvPairOK] at hconv
+              obtain ⟨-, -, -, hTb⟩ := hconv
+              rw [hTb] at hkt; simp [Check.intKindOf] at hkt; subst hkt
+              cases hd : Float.decode (floatFmt fk) bits with
+              | none =>
+                simp only [hd] at he
+                obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
+                rw [floatToInt_bool_none _ fk (hfk fk hXty h) bits hd] at h
+                simp at h; exact ⟨h, rfl⟩
+              | some d =>
+                simp only [hd] at he
+                obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
+                rw [floatToInt_bool _ fk (hfk fk hXty h) bits d hd] at h
+                refine ⟨?_, rfl⟩; simpa using h
+            · simp at h
+          · rename_i hnf
+            split at h
+            · rename_i v' hxv
+              split at h
+              · rename_i hI
+                simp at h; subst h
+                have hI' : X.ty.isInteger = true := by
+                  revert hI; simp only [Expr.ty]
+                  cases X.ty <;> simp [Check.isIntegerTy, Check.intKindOf, CType.isInteger]
+                rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> dsimp only at he <;>
+                  simp only [hkt'] at he <;> split at he
+                all_goals first
+                  | exact (hnf _ _ _ _ rfl).elim
+                  | (rename_i hh; simp only [Prod.mk.injEq] at hh; obtain ⟨rfl, -⟩ := hh
+                     exact (hnf _ _ _ _ rfl).elim)
+                  | (simp only [hI', Bool.not_true, Bool.false_eq_true, ↓reduceIte] at he
+                     obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+                     obtain ⟨rfl, rfl⟩ := ih _ v' hxn hx hxv fuel f a f1 ha
+                     obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he1
+                     first
+                       | (rw [wrapTo_eq, hs.target]; exact ⟨rfl, rfl⟩)
+                       | (simp only [Check.ConvOK, Check.ConvPairOK] at hconv
+                          obtain ⟨-, -, -, hTb⟩ := hconv
+                          rw [hTb] at hkt; simp [Check.intKindOf] at hkt; subst hkt
+                          by_cases h0 : a = 0 <;> simp [Check.convertInt, h0]))
+              · simp at h
+            · simp at h
+        · simp at h
+      · simp at h
+    case unary T cat op k x loc hc hok hx =>
+      have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
+      cases hxv : Check.iceVal Γ.target Γ.prog x <;> simp [hxv] at h
+      rename_i v'
+      obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+      obtain ⟨rfl, rfl⟩ := ih x v' hxn hx hxv fuel f a f1 ha
+      obtain ⟨kx, hkx, hr⟩ := iceVal_repr Γ ht _ x a (by omega) hx hxv
+      obtain ⟨-, -, -, hok⟩ := hok
+      split at hok
+      · rename_i fk hfk
+        cases k <;> simp [ArithKind.complexOf?] at hfk <;> simp [Check.evalUnary] at h
+      · obtain ⟨-, herase, -, hak, -⟩ := hok
+        have hkT : Check.intKindOf Γ.prog T.ty = some kx := by
+          rw [intKindOf_of_erase _ _ _ herase, hkx]
+        rw [arithKindOf_int _ _ _ _ hkT] at hak
+        simp at hak; subst hak
+        cases op <;> exact ceval_ok_inj _ _ _ _ _ (unary_ok _ _ a v f ((repr_iff _ _ _).mp hr) h) he1
+    case logNot T cat x loc hc hok hx =>
+      have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
+      cases hxv : Check.iceVal Γ.target Γ.prog x <;> simp [hxv] at h
+      rename_i v'
+      subst h
+      obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+      obtain ⟨rfl, rfl⟩ := ih x v' hxn hx hxv fuel f a f1 ha
+      obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he1
+      by_cases h0 : a = 0 <;> simp [h0]
+    case arith T cat op k l r loc hc hok hl hr =>
+      have hln : sz l < n := by simp at hs'; simp only [sz]; omega
+      have hrn : sz r < n := by simp at hs'; simp only [sz]; omega
+      split at h
+      · rename_i va vb hla hrb
+        obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+        obtain ⟨rfl, rfl⟩ := ih l va hln hl hla fuel f a f1 ha
+        obtain ⟨b, f2, hb, he2⟩ := ceval_bind_ok _ _ _ _ _ he1
+        obtain ⟨rfl, rfl⟩ := ih r vb hrn hr hrb fuel f b f2 hb
+        obtain ⟨kl, hkl, hrl⟩ := iceVal_repr Γ ht _ l a (by omega) hl hla
+        obtain ⟨-, -, -, hok⟩ := hok
+        split at hok
+        · rename_i fk hfk
+          cases k <;> simp [ArithKind.complexOf?] at hfk <;> simp [Check.evalArith] at h
+        · obtain ⟨-, -, -, hak, herase, hrr, -⟩ := hok
+          have hkT : Check.intKindOf Γ.prog T.ty = some kl := by
+            rw [← intKindOf_of_erase _ _ _ herase, hkl]
+          rw [arithKindOf_int _ _ _ _ hkT] at hak
+          simp at hak; subst hak
+          refine ceval_ok_inj _ _ _ _ _
+            (foldIntArith_ikind_ok _ ht kl loc op a b v f ((repr_iff _ _ _).mp hrl) ?_ h) he2
+          intro hsh
+          simp only [hsh, Bool.false_eq_true, ↓reduceIte] at hrr
+          obtain ⟨kr, hkr, hrr'⟩ := iceVal_repr Γ ht _ r b (by omega) hr hrb
+          rw [intKindOf_of_erase _ _ _ hrr, hkT] at hkr
+          simp at hkr; subst hkr
+          exact (repr_iff _ _ _).mp hrr'
+      · simp at h
+    case cmp T cat op k l r loc hc hok hl hr =>
+      have hln : sz l < n := by simp at hs'; simp only [sz]; omega
+      have hrn : sz r < n := by simp at hs'; simp only [sz]; omega
+      have key : ∀ va vb, Check.iceVal Γ.target Γ.prog l = some va →
+          Check.iceVal Γ.target Γ.prog r = some vb → v = (if Check.evalCmp op va vb then 1 else 0) →
+          res = v ∧ f = f' := by
+        intro va vb hla hrb hv
+        subst hv
+        obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+        obtain ⟨rfl, rfl⟩ := ih l va hln hl hla fuel f a f1 ha
+        obtain ⟨b, f2, hb, he2⟩ := ceval_bind_ok _ _ _ _ _ he1
+        obtain ⟨rfl, rfl⟩ := ih r vb hrn hr hrb fuel f b f2 hb
+        obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he2
+        refine ⟨?_, rfl⟩; cases op <;> simp [Check.evalCmp]
+      split at h
+      · rename_i w va vb hla hrb; simp at h; exact key va vb hla hrb h.symm
+      · rename_i w va vb hla hrb; simp at h; exact key va vb hla hrb h.symm
+      · simp at h
+    case logAnd T cat l r loc hc hok hl hr =>
+      have hln : sz l < n := by simp at hs'; simp only [sz]; omega
+      have hrn : sz r < n := by simp at hs'; simp only [sz]; omega
+      obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+      split at h
+      · rename_i hla
+        obtain ⟨rfl, rfl⟩ := ih l 0 hln hl hla fuel f a f1 ha
+        split at h
+        · simp at h; subst h
+          simp only [show ((0 : Int) == 0) = true from rfl, ↓reduceIte] at he1
+          exact ceval_pure_ok _ _ _ _ he1
+        · simp at h
+      · rename_i va hva0 hla
+        obtain ⟨rfl, rfl⟩ := ih l va hln hl hla fuel f a f1 ha
+        cases hrb : Check.iceVal Γ.target Γ.prog r <;> simp [hrb] at h
+        rename_i vb
+        subst h
+        simp only [show (a == 0) = false by simpa using hva0, Bool.false_eq_true, ↓reduceIte] at he1
+        obtain ⟨b, f2, hb, he2⟩ := ceval_bind_ok _ _ _ _ _ he1
+        obtain ⟨rfl, rfl⟩ := ih r vb hrn hr hrb fuel f b f2 hb
+        obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he2
+        by_cases h0 : b = 0 <;> simp [h0]
+      · simp at h
+    case logOr T cat l r loc hc hok hl hr =>
+      have hln : sz l < n := by simp at hs'; simp only [sz]; omega
+      have hrn : sz r < n := by simp at hs'; simp only [sz]; omega
+      obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+      split at h
+      · rename_i hla
+        obtain ⟨rfl, rfl⟩ := ih l 0 hln hl hla fuel f a f1 ha
+        cases hrb : Check.iceVal Γ.target Γ.prog r <;> simp [hrb] at h
+        rename_i vb
+        subst h
+        simp only [show ((0 : Int) != 0) = false from rfl, Bool.false_eq_true, ↓reduceIte] at he1
+        obtain ⟨b, f2, hb, he2⟩ := ceval_bind_ok _ _ _ _ _ he1
+        obtain ⟨rfl, rfl⟩ := ih r vb hrn hr hrb fuel f b f2 hb
+        obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he2
+        by_cases h0 : b = 0 <;> simp [h0]
+      · rename_i va hva0 hla
+        obtain ⟨rfl, rfl⟩ := ih l va hln hl hla fuel f a f1 ha
+        split at h
+        · simp at h; subst h
+          simp only [show (a != 0) = true by simpa using hva0, ↓reduceIte] at he1
+          exact ceval_pure_ok _ _ _ _ he1
+        · simp at h
+      · simp at h
+    case cond T cat c a b loc hc hok hcw haw hbw =>
+      have hcn : sz c < n := by simp at hs'; simp only [sz]; omega
+      have han : sz a < n := by simp at hs'; simp only [sz]; omega
+      have hbn : sz b < n := by simp at hs'; simp only [sz]; omega
+      obtain ⟨x, f1, hx, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+      split at h
+      · rename_i hcv
+        obtain ⟨rfl, rfl⟩ := ih c 0 hcn hcw hcv fuel f x f1 hx
+        split at h
+        · simp only [show ((0 : Int) != 0) = false from rfl, Bool.false_eq_true, ↓reduceIte] at he1
+          exact ih b v hbn hbw h fuel f res f' he1
+        · simp at h
+      · rename_i vc hvc0 hcv
+        obtain ⟨rfl, rfl⟩ := ih c vc hcn hcw hcv fuel f x f1 hx
+        split at h
+        · simp only [show (x != 0) = true by simpa using hvc0, ↓reduceIte] at he1
+          exact ih a v han haw h fuel f res f' he1
+        · simp at h
+      · simp at h
+
+end ElabSide
+
+/-- The elaborator's constant folding, as the constant-folding check uses
+it: the value of `e` when `Elab.evalIntConst` folds it without overflow. -/
+def constEval (s : Elab.State) (e : Expr) : Option Int :=
+  match (Elab.evalIntConst s e).run false with
+  | .ok (v, false) => some v
+  | _ => none
+
+/-- **Constant folding, the elaborator's side.** -/
+theorem constEval_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
+    (hfl : StdFloat Γ.target) (e : Expr) (v v' : Int) (hwt : Check.ExprWT Γ e)
+    (hdef : Check.iceVal Γ.target Γ.prog e = some v') (hc : constEval s e = some v) : v = v' := by
+  simp only [constEval] at hc
+  split at hc
+  · rename_i w hw; simp at hc; subst hc
+    exact (evalIntConstN_iceVal Γ s hs ht hfl _ e v' (Nat.lt_succ_self _) hwt hdef _ false w false hw).1
+  · simp at hc
+
+/-- **Constant folding** (PLAN.md, *Proofs*). For a well-typed integer
+constant expression `e` whose evaluation is defined (the specification
+`Check.iceVal` gives it a value), `constEval s e = some v` implies that the
+interpreter evaluates `e` to `v` in any state for the same program and
+target, whatever its memory, objects, frame and access log, given
+`SizeOf.sizeOf e` steps. The elaborator's state agrees with the program
+on the target and the enumerations (`Agrees`), the target's integer types
+have at least one byte (`WidthsOK`), and its `float` and `double` are
+IEEE binary32 and binary64 (`StdFloat`). -/
+theorem constFold (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
+    (hfl : StdFloat Γ.target) (e : Expr) (v : Int) (hwt : Check.ExprWT Γ e)
+    (hdef : (Check.iceVal Γ.target Γ.prog e).isSome) (hc : constEval s e = some v)
+    (st : IState) (hp : st.ctx.prog = Γ.prog) (htg : st.ctx.target = Γ.target)
+    (hf : SizeOf.sizeOf e ≤ st.fuel) :
+    ∃ c ≤ SizeOf.sizeOf e, evalRV e st = .ok (.int v) { st with fuel := st.fuel - c } := by
+  obtain ⟨v', hv'⟩ := Option.isSome_iff_exists.mp hdef
+  obtain rfl := constEval_iceVal Γ s hs ht hfl e v v' hwt hv' hc
+  exact evalRV_iceVal Γ ht e v hwt hv' st hp htg hf
 
 end CFrontend.Interp.ConstFold

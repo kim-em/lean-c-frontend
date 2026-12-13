@@ -56,8 +56,9 @@
 - `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model, the constant-folding property test
-  (`--emit=constfold-check`) and the proof of its interpreter half
-  (`CFrontend/Interp/ConstFoldProof.lean`); documented in `docs/INTERP.md`. The proof
+  (`--emit=constfold-check`) and the constant-folding theorem
+  (`CFrontend/Interp/ConstFoldProof.lean`, `constFold`); documented in
+  `docs/INTERP.md`. The proof
   that merging zero runs preserves the bytes and size of a flattened
   initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
@@ -430,25 +431,6 @@
   text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
   `⟨file, line, col, 0⟩`.
 - Outstanding for milestone 6 (the interpreter):
-  - The constant-folding theorem (PLAN.md, *Proofs*) is false as stated,
-    and half of it is proved. The evaluators are total
-    (`Elab.evalIntConst` by recursion on a budget of named constants, the
-    interpreter's mutually recursive `Fuel.*` functions by structural
-    recursion on a recursion budget). Proved, with no `sorry`: the
-    interpreter evaluates every well-typed integer constant expression
-    whose value `Check.iceVal` defines to that value in any state of its
-    program and target (`Interp/ConstFoldProof.lean`, `evalRV_iceVal`), and
-    one lemma per operator relates the specification to the interpreter's
-    checked operations and to the elaborator's folding
-    (`Interp/ConstFoldOps.lean`). Not proved, because it is false: that
-    `evalIntConst` folding without overflow gives `Check.iceVal`'s value.
-    The elaborator folds `INT_MIN % -1` to 0 with no overflow, whose
-    behaviour is undefined (`foldIntArith_rem_min_neg_one`;
-    `--emit=constfold-check` reports the mismatch), and C23 named constants
-    are read from memory by the interpreter, so "any memory state" fails for
-    them. `docs/INTERP.md` (*The constant-folding property*) has the
-    details and what remains once the first is fixed. The property check
-    (`--emit=constfold-check`, run on the whole corpus) stays.
   - The hand-written differential corpus has 121 defined programs
     (`tests/interp/progs` and `tests/emitc/progs`), not the 300 PLAN.md
     asks for. Each existing program exercises several features; growing the
