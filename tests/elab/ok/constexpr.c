@@ -1,4 +1,5 @@
 /* lean-cfront: -std=c23 */
+/* needs: gcc13 */
 /* constexpr objects (C23 6.7.1) and named constants in constant
    expressions (6.6p7). */
 constexpr int n = 4;
