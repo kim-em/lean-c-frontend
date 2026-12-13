@@ -262,6 +262,10 @@ def builtins : List TestCase := [
   -- The line of the macro name (as GCC; the standard leaves it open).
   pp "__LINE__ in a multi-line invocation" "#define f(x) x __LINE__\nf(a\n\n)" "a 2",
   pp "#line" "#line 100 \"foo.c\"\n__LINE__ __FILE__\n__LINE__" "100 \"foo.c\" 101",
+  -- C11 6.10.4p5: the operands are macro-replaced even when the line number
+  -- is written as a number (and, as in GCC, in a line marker too).
+  pp "#line with a macro file name" "#define F \"mapped.c\"\n#define N 30\n#line 20 F\n__FILE__ __LINE__\n#line N\n__LINE__\n# 40 F\n__LINE__"
+    "\"mapped.c\" 20 30 40",
   -- Every #line gives a line marker, as with GCC, even one that names the
   -- line the text is already on: the next token starts a line of its own.
   custom "#line to the same line" "a b;\n#line 1\nc;\n#line 1\n" fun r =>

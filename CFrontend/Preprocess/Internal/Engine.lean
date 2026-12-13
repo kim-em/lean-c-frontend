@@ -1260,8 +1260,9 @@ accepts in source. -/
 partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM Unit := do
   let d := ts[1]!
   let rest := if marker then ts.extract 1 ts.size else ts.extract 2 ts.size
-  let rest ← if (rest[0]?.map (·.kind == .number)).getD false then pure rest
-    else (·.1) <$> expandList rest d
+  -- The operands are macro-replaced (C11 6.10.4p5), all of them, even when
+  -- the first is already a number; GCC does the same for line markers.
+  let rest ← (·.1) <$> expandList rest d
   let some n := rest[0]? |
     err "cpp.line" "unexpected end of #line directive" (some d); return
   if n.kind != .number || !n.text.all Char.isDigit then
