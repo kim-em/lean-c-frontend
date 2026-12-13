@@ -1869,5 +1869,8 @@ structure WellTyped (t : Target) (p : Program) : Prop where
   strings : ∀ s ∈ p.strings.toList, StringWF t s
   globals : ∀ g ∈ p.globals.toList, GlobalWT t p g
   functions : ∀ f ∈ p.functions.toList, FunctionWT t p f
+  /-- The types of the file-scope typedef names (which tools, and the layout
+  output, name types by) refer to existing composites and enums. -/
+  typedefs : ∀ td ∈ p.typedefs.toList, tyOK p td.2.ty = true
 
 end CFrontend.Check

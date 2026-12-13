@@ -1311,9 +1311,10 @@ theorem stringWFB_sound {t : Target} {s : StringData} (h : stringWFB t s = true)
 theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p = .ok ()) :
     WellTyped t p := by
   simp only [checkWellTyped, bind_ok, req_ok, reqL_ok, decide_eq_true_eq] at h
-  obtain ⟨ht, hs, hc, he, hstr, hg, hf⟩ := h
+  obtain ⟨ht, hs, hc, he, hstr, hg, hf, htd⟩ := h
   have hV := global_valid t p
-  refine ⟨ht, ?_, fun C hm => ?_, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_⟩
+  refine ⟨ht, ?_, fun C hm => ?_, fun e hm => ?_, fun s hm => ?_, fun g hm => ?_, fun f hm => ?_,
+    fun td hm => ?_⟩
   · obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hs
     exact (insertFresh_spec _ _ _ hs').1
   · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
@@ -1321,5 +1322,6 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
   · exact stringWFB_sound (by simpa using forAllA_mem hstr s hm)
   · exact checkGlobal_sound hV rfl g (forAllA_mem hg g hm)
   · exact checkFunction_sound hV f (forAllA_mem hf f hm)
+  · simpa using forAllA_mem htd td hm
 
 end CFrontend.Check

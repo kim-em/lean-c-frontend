@@ -582,6 +582,11 @@ def nullptrCmpTests : List TestCase :=
   [pass "nullptr == nullptr" (cmpNull .eq), pass "nullptr != nullptr" (cmpNull .ne),
    reject "nullptr < nullptr" (cmpNull .lt)]
 
+def typedefTests : List TestCase :=
+  [pass "typedef struct P T;" { withGlobals #[] #[pairS] with typedefs := #[("T", ty (.composite 0))] },
+   reject "a typedef of a missing composite"
+     { withGlobals #[] with typedefs := #[("T", ty (.composite 999))] }]
+
 def realCodeTests : List TestCase :=
   [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
    reject "(void *)1 is not a null pointer constant"
@@ -620,6 +625,7 @@ def suites : List (String × List TestCase) :=
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
    ("checker: forms from real code", realCodeTests), ("checker: floating casts", floatCastTests),
    ("checker: nullptr comparisons", nullptrCmpTests), ("checker: pointer subtraction", ptrDiffTests),
+   ("checker: typedefs", typedefTests),
    ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests)]
 

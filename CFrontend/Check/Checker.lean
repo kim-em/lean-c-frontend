@@ -1062,5 +1062,7 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
   forAllA (checkGlobal C0) p.globals 0
   forAllA (checkFunction C0) p.functions 0
+  forAllA (fun td => req (tyOK p td.2.ty) none
+    s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
 
 end CFrontend.Check
