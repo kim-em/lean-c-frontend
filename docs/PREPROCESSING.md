@@ -10,8 +10,8 @@
 
 ## The external command line
 
-The command is built by `LeanCFrontend.ExternalCpp.cppArgs`
-(`LeanCFrontend/Preprocess/External.lean`). `lean-cfront --print-cpp-command
+The command is built by `CFrontend.ExternalCpp.cppArgs`
+(`CFrontend/Preprocess/External.lean`). `lean-cfront --print-cpp-command
 [options] file.c` prints it, shell-quoted, exactly as it is run, including
 its environment (the `tests/cli/run.sh` test runs the printed command and
 checks that it behaves as the frontend does). `lean-cfront -E file.c` runs
@@ -29,7 +29,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-isystem DIR` … | the directories of `C_INCLUDE_PATH`, in order (see *Include-path variables*) |
 | `-isystem DIR` | the directory of the frontend's own headers (see *The frontend's headers*) |
 | `-isystem DIR` … | the host compiler's own `#include <...>` search list, in its order, as probed (below) |
-| `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`LeanCFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
+| `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`CFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
 | `-UNAME` … | the host's own macros that `-undef` keeps and that are neither standard macros nor predefined macros of this frontend: GCC 15 keeps `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` and `__STDC_EMBED_EMPTY__` in every dialect, which describe the host's `#embed`, whereas `#embed` belongs to the built-in preprocessor (PLAN.md). GCC warns `undefining "NAME"` for each; that warning is removed from its diagnostics |
 | `-U_FORTIFY_SOURCE` | no fortification wrappers, whatever a distribution's defaults are |
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
@@ -146,7 +146,7 @@ environment it has just probed (`ExternalCpp.validateTarget`), is the only
 way to obtain an `ExternalCpp.CheckedEnv` (its constructor is private, and
 no function turns a `CppEnv`, whose fields a caller can change, into one),
 and `ExternalCpp.run`, `preprocessFile` and `parseFile` take a `CheckedEnv`,
-not a bare probed `CppEnv` (`tests/LeanCFrontendTests/CheckedEnv.lean`
+not a bare probed `CppEnv` (`tests/CFrontendTests/CheckedEnv.lean`
 checks at compile time that nothing else is accepted). They also reject
 (`CheckedEnv.mismatch?`) options whose target record differs in any field
 from the one the environment was checked against, even with the same name
@@ -333,7 +333,7 @@ it is taken from the host compiler. Groups:
 - **Conditional features.** `__STDC_NO_COMPLEX__` always.
   `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` and `__STDC_NO_THREADS__` until
   the milestones that implement the features (`Features.current` in
-  `LeanCFrontend/Version.lean`).
+  `CFrontend/Version.lean`).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 0 and `__STDC_ISO_10646__` 201706L. These are
   what glibc's `stdc-predef.h` gives every program that the host compiler
@@ -482,7 +482,7 @@ redefines them, as a system header so that the host does not warn:
 - `__has_builtin(B)` is `__lean_cfront_has_builtin_##B`, which is defined
   as 1 for each builtin that the frontend accepts (*Builtins in header
   macros*; `Headers.acceptedBuiltins` in
-  `LeanCFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
+  `CFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
   any other name;
 - `__has_extension(X)` and `__has_feature(X)` are 0: the frontend claims no
   extension or feature through them (code that tests them takes its
@@ -525,9 +525,9 @@ compiler `CC` (default `cc`) on both sides: the frontend runs with
 
 The frontend supplies its own version of a header where the host's cannot be
 preprocessed for it. These headers are part of the frontend
-(`LeanCFrontend/Preprocess/Headers.lean`), written from the C standard, and
+(`CFrontend/Preprocess/Headers.lean`), written from the C standard, and
 are written at probe time into
-`$XDG_CACHE_HOME/lean-c-frontend/include-VERSION-HASH` (or
+`$XDG_CACHE_HOME/cfrontend/include-VERSION-HASH` (or
 `$HOME/.cache/...`), where `HASH` identifies their text; an existing file
 with the right text is left alone. A file is written under a temporary name
 of its own (the process identifier and 64 random bits) and then renamed, so

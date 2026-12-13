@@ -1,0 +1,387 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Frontend
+import CFrontend.Elab.Dump
+import CFrontend.Check.Checker
+import CFrontend.Syntax.RoundTrip
+import CFrontend.Util.Str
+
+/-!
+# Command-line interface
+
+`lean-cfront [options] file.c`. The exit status is 0 on success and 1 on
+errors (including usage errors).
+-/
+
+namespace CFrontend.Cli
+
+inductive Emit where
+  | json
+  | c
+  | summary
+  /-- The syntax tree printed as C (a debugging aid). -/
+  | parse
+  /-- Check the parser-level round trip (a test aid). -/
+  | parseRoundTrip
+  /-- The composite and enum tables, for the layout cross-checks. -/
+  | layout
+  /-- The static data of every defined object, for the static-data
+  cross-check. -/
+  | data
+  deriving DecidableEq, Repr, Inhabited
+
+inductive DiagFormat where
+  | text
+  | json
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What the command line asks for. -/
+inductive Action where
+  | run
+  | preprocess
+  | printCppCommand
+  | printCppEnv
+  | help
+  | version
+  deriving DecidableEq, Repr, Inhabited
+
+structure Config where
+  opts : Options := {}
+  action : Action := .run
+  emit : Emit := .summary
+  diagFormat : DiagFormat := .text
+  output : Option String := none
+  noCheck : Bool := false
+  /-- Report the time of each phase on standard error. -/
+  timePhases : Bool := false
+  /-- Run the calibration workload of this size (a test aid). -/
+  calibrate : Option Nat := none
+  files : Array String := #[]
+
+instance : Inhabited Config := ⟨{}⟩
+
+def usage : String :=
+"usage: lean-cfront [options] file.c   ('-' reads standard input)
+
+options:
+  -I DIR, -D NAME[=VALUE], -U NAME, -include FILE
+                          preprocessor options, as for cc
+  -E                      preprocess only: write the preprocessed text
+  -std=STD                c11, c17, c23, gnu11, gnu17 (default) or gnu23
+  --target=TARGET         x86_64-linux (default)
+  --cpp=external|internal choose the preprocessor (default external)
+  --cc=CC                 the host compiler for --cpp=external (default cc)
+  --max-preprocessed-size=BYTES
+                          the largest preprocessed text accepted (default 64 MiB)
+  --emit=json|c|summary   what to write (default summary)
+  --emit=parse            the syntax tree, printed as C (debugging aid)
+  --emit=parse-roundtrip  check the parser-level round trip (testing aid)
+                          The parse emits check syntax only: rules applied
+                          during elaboration, such as the rejection of
+                          inline asm statements, are not checked.
+  --emit=layout           the composite and enum tables (for cross-checks)
+  --emit=data             the static data of every defined object (for cross-checks)
+  --time-phases           report the time of each phase on standard error
+  -o FILE                 write the output to FILE (- for standard output)
+  --diagnostics=text|json diagnostic format (default text)
+  -fpermissive            downgrade four common errors to warnings
+  --no-check              do not run the checker on the output
+  -w                      suppress warnings
+  --print-cpp-command     print the external preprocessor command and exit
+  --print-cpp-env         print the probed preprocessing environment and exit
+  --version, --help
+"
+
+/-- Parse the command line. -/
+partial def parseArgs (args : List String) (cfg : Config := {}) : Except String Config :=
+  let withOpts (f : Options → Options) : Config := { cfg with opts := f cfg.opts }
+  match args with
+  | [] => .ok cfg
+  | a :: rest =>
+    let needArg (k : String → Except String Config) : Except String Config :=
+      match rest with
+      | v :: rest' => do parseArgs rest' (← k v)
+      | [] => .error s!"option '{a}' needs an argument"
+    let value (pre : String) : String := (Str.drop a pre.length)
+    if a == "--help" || a == "-h" then parseArgs rest { cfg with action := .help }
+    else if a == "--version" then parseArgs rest { cfg with action := .version }
+    else if a == "-E" then parseArgs rest { cfg with action := .preprocess }
+    else if a == "--print-cpp-command" then parseArgs rest { cfg with action := .printCppCommand }
+    else if a == "--print-cpp-env" then parseArgs rest { cfg with action := .printCppEnv }
+    else if a == "-I" then needArg fun v => .ok (withOpts fun o =>
+      { o with includeDirs := o.includeDirs.push v })
+    else if a.startsWith "-I" then parseArgs rest (withOpts fun o =>
+      { o with includeDirs := o.includeDirs.push (value "-I") })
+    else if a == "-D" then needArg fun v => .ok (withOpts fun o =>
+      { o with macros := o.macros.push (.define v) })
+    else if a.startsWith "-D" then parseArgs rest (withOpts fun o =>
+      { o with macros := o.macros.push (.define (value "-D")) })
+    else if a == "-U" then needArg fun v => .ok (withOpts fun o =>
+      { o with macros := o.macros.push (.undef v) })
+    else if a.startsWith "-U" then parseArgs rest (withOpts fun o =>
+      { o with macros := o.macros.push (.undef (value "-U")) })
+    else if a == "-include" then needArg fun v => .ok (withOpts fun o =>
+      { o with preIncludes := o.preIncludes.push v })
+    else if a == "-o" then needArg fun v => .ok { cfg with output := some v }
+    else if a.startsWith "-std=" then
+      match Dialect.parse? (value "-std=") with
+      | some d => parseArgs rest (withOpts fun o => { o with dialect := d })
+      | none => .error s!"unknown dialect '{value "-std="}'"
+    else if a.startsWith "--target=" then
+      match Target.byName? (value "--target=") with
+      | some t => parseArgs rest (withOpts fun o => { o with target := t })
+      | none => .error s!"unknown target '{value "--target="}'"
+    else if a == "--cpp=external" then parseArgs rest (withOpts fun o => { o with cpp := .external })
+    else if a == "--cpp=internal" then parseArgs rest (withOpts fun o => { o with cpp := .internal })
+    else if a.startsWith "--max-preprocessed-size=" then
+      match (value "--max-preprocessed-size=").toNat? with
+      | some n => parseArgs rest (withOpts fun o => { o with maxPreprocessedBytes := n })
+      | none => .error s!"invalid size '{value "--max-preprocessed-size="}'"
+    else if a.startsWith "--cc=" then parseArgs rest (withOpts fun o => { o with hostCC := value "--cc=" })
+    else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
+    else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
+    else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
+    else if a == "--emit=parse" then parseArgs rest { cfg with emit := .parse }
+    else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
+    else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
+    else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
+    else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
+    else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
+    else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
+    else if a == "--no-check" then parseArgs rest { cfg with noCheck := true }
+    else if a == "--time-phases" then parseArgs rest { cfg with timePhases := true }
+    else if a.startsWith "--calibrate=" then
+      match (value "--calibrate=").toNat? with
+      | some n => parseArgs rest { cfg with calibrate := some n }
+      | none => .error s!"invalid calibration size in '{a}'"
+    else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
+    else if a.startsWith "-" && a != "-" then .error s!"unknown option '{a}'"
+    else parseArgs rest { cfg with files := cfg.files.push a }
+
+/-- The diagnostics that are printed: under `-w`, no warnings, and no notes
+that follow a warning (they belong to it); notes that follow an error are
+kept. -/
+def shownDiagnostics (noWarnings : Bool) (ds : Array Diagnostic) : Array Diagnostic := Id.run do
+  if !noWarnings then return ds
+  let mut out := #[]
+  let mut inWarning := false
+  for d in ds do
+    match d.severity with
+    | .warning => inWarning := true
+    | .note => if !inWarning then out := out.push d
+    | .error => inWarning := false; out := out.push d
+  return out
+
+def printDiagnostics (cfg : Config) (ds : Array Diagnostic) : IO Unit := do
+  let stderr ← IO.getStderr
+  for d in shownDiagnostics cfg.opts.noWarnings ds do
+    match cfg.diagFormat with
+    | .text => stderr.putStrLn d.render
+    | .json =>
+      -- The versioned JSON diagnostic format is defined in milestone 7; until
+      -- then this is a minimal, stable subset of it.
+      let esc (s : String) : String := Id.run do
+        let mut o := ""
+        for c in s.toList do
+          o := o ++ match c with
+            | '"' => "\\\""
+            | '\\' => "\\\\"
+            | '\n' => "\\n"
+            | '\t' => "\\t"
+            | c =>
+              if c.toNat < 0x20 then
+                let h := String.ofList (Nat.toDigits 16 c.toNat)
+                "\\u" ++ "".pushn '0' (4 - h.length) ++ h
+              else c.toString
+        return o
+      let loc := match d.range with
+        | some r => s!",\"file\":\"{esc r.start.file}\",\"line\":{r.start.line},\"col\":{r.start.col}"
+        | none => ""
+      stderr.putStrLn s!"\{\"id\":\"{esc d.id}\",\"severity\":\"{d.severity}\",\"message\":\"{esc d.message}\"{loc}}"
+
+/-- Write the output: to the `-o` file, or to standard output without `-o`
+and with `-o -` (as GCC does). -/
+def writeOutput (cfg : Config) (s : String) : IO Unit := do
+  match cfg.output with
+  | some f => if f == "-" then (← IO.getStdout).putStr s else IO.FS.writeFile f s
+  | none => (← IO.getStdout).putStr s
+
+/-- Run `act`; with `--time-phases`, report its wall-clock time on standard
+error as `phase NAME MS`. -/
+def timed (cfg : Config) (name : String) (act : IO α) : IO α := do
+  if !cfg.timePhases then return ← act
+  let t0 ← IO.monoNanosNow
+  let r ← act
+  let t1 ← IO.monoNanosNow
+  let us := (t1 - t0) / 1000
+  let frac := toString (us % 1000)
+  (← IO.getStderr).putStrLn s!"phase {name} {us / 1000}.{"".pushn '0' (3 - frac.length)}{frac} ms"
+  return r
+
+/-- Time a pure computation. `IO.lazyPure` keeps the compiler from moving
+it outside the measured interval. -/
+def timedPure (cfg : Config) (name : String) (f : Unit → α) : IO α :=
+  timed cfg name (IO.lazyPure f)
+
+/-- A fixed workload of hashing, string building and sorting, sized by
+`n`. The performance tests divide phase times by its time, so that their
+baseline does not depend on the speed of the machine. -/
+def calibration (n : Nat) : Nat := Id.run do
+  let mut m : Std.HashMap String Nat := {}
+  for i in [0:n] do
+    m := m.insert (toString i) i
+  let mut sum := 0
+  for i in [0:n] do
+    sum := sum + m.getD (toString (i * 7 % n)) 0
+  let mut a : Array Nat := #[]
+  for i in [0:n] do
+    a := a.push (i * 7919 % 100003)
+  a := a.qsort (· < ·)
+  return sum + a[0]!
+
+/-- Whether the `-o` file `output` is the input file `input`, which GCC
+refuses to overwrite: the same file after resolving symbolic links, or a
+hard link to it. Lean's file metadata have no inode number, so a hard link
+is recognised by a link count above 1 and metadata (type, size, link count,
+access and modification times, to the nanosecond) equal to the input's; a
+distinct file with all of those equal is refused too, never overwritten.
+Standard input and output (`-`) are never the same file. -/
+def sameFile (input output : String) : IO Bool := do
+  if input == "-" || output == "-" then return false
+  try
+    let a ← IO.FS.realPath input
+    let b ← IO.FS.realPath output
+    if a == b then return true
+    let ma ← a.metadata
+    let mb ← b.metadata
+    return ma.type == .file && mb.type == .file && ma.numLinks > 1 &&
+      ma.numLinks == mb.numLinks && ma.byteSize == mb.byteSize &&
+      ma.modified == mb.modified && ma.accessed == mb.accessed
+  catch _ => return false
+
+def main (args : List String) : IO UInt32 := do
+  let stderr ← IO.getStderr
+  let cfg ← match parseArgs args with
+    | .ok c => pure c
+    | .error e =>
+      stderr.putStrLn s!"lean-cfront: error: {e}"
+      stderr.putStrLn "run 'lean-cfront --help' for usage"
+      return 1
+  if let some n := cfg.calibrate then
+    let r ← timedPure { cfg with timePhases := true } "calibrate" fun _ => calibration n
+    IO.println s!"calibration {n}: {r}"
+    return 0
+  match cfg.action with
+  | .help => IO.print usage; return 0
+  | .version => IO.println s!"lean-cfront {versionString}"; return 0
+  | _ => pure ()
+  -- The built-in preprocessor does not exist yet; say so before probing a
+  -- host compiler that was not selected.
+  if (cfg.action == .run || cfg.action == .preprocess) && cfg.opts.cpp == .internal then
+    printDiagnostics cfg #[Diagnostic.error "unsupported.cpp-internal"
+      "the built-in preprocessor (--cpp=internal) is not implemented yet"]
+    return 1
+  -- Probe failures are diagnostics like any other, in the selected format.
+  let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
+    match ← ExternalCpp.probeChecked cfg.opts with
+    | .error d => printDiagnostics cfg #[d]; return none
+    | .ok checked => return some checked
+  let some env ← probeEnv | return 1
+  match cfg.action with
+  | .printCppEnv => IO.print env.env.describe; return 0
+  | .printCppCommand =>
+    let file := cfg.files[0]?.getD "file.c"
+    IO.println (ExternalCpp.cppCommandLine env.env cfg.opts file); return 0
+  | _ => pure ()
+  let #[file] := cfg.files
+    | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1
+  if let some out := cfg.output then
+    if ← sameFile file out then
+      stderr.putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+      return 1
+  if cfg.action == .preprocess then
+    let (diags, text?) ← preprocessFile env cfg.opts file
+    printDiagnostics cfg diags
+    match text? with
+    | some t =>
+      if diags.any (·.severity == .error) then return 1
+      writeOutput cfg t; return 0
+    | none => return 1
+  if cfg.emit == .parse || cfg.emit == .parseRoundTrip then
+    let r ← parseFile env cfg.opts file
+    printDiagnostics cfg r.diagnostics
+    let hasError := r.diagnostics.any (·.severity == .error)
+    let some tu := r.tu | return 1
+    if hasError then return 1
+    match cfg.emit with
+    | .parse => writeOutput cfg (Syntax.Print.translationUnit tu (guardGnu := !cfg.opts.dialect.gnu)); return 0
+    | _ =>
+      match Syntax.checkRoundTrip cfg.opts.dialect tu with
+      | none =>
+        writeOutput cfg s!"round trip ok: {tu.decls.size} external declarations\n"; return 0
+      | some msg =>
+        printDiagnostics cfg #[Diagnostic.error "internal.parse-roundtrip" msg]; return 1
+  -- The phases are run one at a time here (rather than through
+  -- `elaborateFile`) so that `--time-phases` can measure each of them.
+  let (cppDiags, text?) ← timed cfg "preprocess" (preprocessFile env cfg.opts file)
+  let some text := text? | printDiagnostics cfg cppDiags; return 1
+  let (toks, lexDiags) ← timedPure cfg "lex" fun _ =>
+    Syntax.lex cfg.opts.dialect (displayName file) text
+  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
+    if t.sysHeader then acc.insert t.pos.file else acc) {}
+  let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
+  let frontDiags := cppDiags ++ lexDiags.map (fun ld =>
+    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags
+  if frontDiags.any (·.severity == .error) then
+    printDiagnostics cfg frontDiags; return 1
+  let (p, ds) ← timedPure cfg "elaborate" fun _ => Elab.elaborate cfg.opts sys tu
+  let diags := frontDiags ++ ds
+  printDiagnostics cfg diags
+  if diags.any (·.severity == .error) then return 1
+  -- The independent checker (PLAN.md, WellTyped); a failure is a bug in the
+  -- elaborator, not in the program.
+  if !cfg.noCheck then
+    match ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p with
+    | .ok () => pure ()
+    | .error e =>
+      printDiagnostics cfg #[Diagnostic.error "internal.check"
+        s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
+        (e.loc.map fun l => ⟨l, l⟩)]
+      return 1
+  let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
+  let out? ← match cfg.emit with
+    | .summary => some <$> timedPure cfg "serialise" fun _ =>
+        Elab.summary cfg.opts (displayName file) tu.decls.size p
+    | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
+    | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
+    | _ => pure none
+  if let some out := out? then
+    writeOutput cfg out
+    if cfg.timePhases then
+      -- This uses what every phase built, so none of it is freed inside a
+      -- measured phase (freeing a large structure takes time of its own).
+      (← IO.getStderr).putStrLn (s!"sizes: {text.utf8ByteSize} bytes, {toks.size} tokens, " ++
+        s!"{tu.decls.size} external declarations, {p.globals.size} objects, " ++
+        s!"{p.functions.size} functions")
+    return 0
+  match cfg.emit with
+  | .json =>
+    if !empty then
+      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
+        "--emit=json is implemented in milestone 7; use --emit=summary"]
+      return 1
+    -- The encoding of an empty program; the general encoding arrives with
+    -- the AST (milestone 7).
+    writeOutput cfg "{\"format\":\"cfrontend/ast\",\"version\":0,\"items\":[]}\n"
+    return 0
+  | _ =>
+    if !empty then
+      printDiagnostics cfg #[Diagnostic.error "unsupported.emit"
+        "--emit=c is implemented in milestone 5; use --emit=summary"]
+      return 1
+    writeOutput cfg s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
+    return 0
+
+end CFrontend.Cli

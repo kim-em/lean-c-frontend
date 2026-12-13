@@ -7,7 +7,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
-TOOLS_DIR="${TOOLS_DIR:-$HOME/.cache/lean-c-frontend-tools}"
+TOOLS_DIR="${TOOLS_DIR:-$HOME/.cache/cfrontend-tools}"
 CSMITH="$TOOLS_DIR/bin/csmith"
 YARPGEN="$TOOLS_DIR/bin/yarpgen"
 CSMITH_INC="$TOOLS_DIR/include"

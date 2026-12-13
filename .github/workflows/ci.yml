@@ -64,13 +64,13 @@ jobs:
       - name: Cache test tools
         uses: actions/cache@v4
         with:
-          path: ~/.cache/lean-c-frontend-tools
+          path: ~/.cache/cfrontend-tools
           key: tools-${{ runner.os }}-pinned-${{ hashFiles('scripts/install-tools.sh', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}
 
       - name: Cache real-code sources
         uses: actions/cache@v4
         with:
-          path: ~/.cache/lean-c-frontend/realcode
+          path: ~/.cache/cfrontend/realcode
           key: realcode-${{ hashFiles('tests/realcode/run.sh') }}
 
       - name: Build test tools (Csmith, YARPGen)
