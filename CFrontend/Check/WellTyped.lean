@@ -1429,14 +1429,18 @@ decayed array or function, a pointer conversion, a null pointer constant
 converted to a pointer, an integer constant expression (`iceVal`)
 converted to a pointer, a named constant (`namedInit`), the selected arm of
 a conditional whose condition is constant, or such a pointer plus or minus
-an integer constant expression scaled by the element size. -/
+an integer constant expression scaled by the element size. An integer
+value is a pointer's bits: converting an integer to a pointer, or moving an
+integer-valued pointer, keeps the value modulo 2^(pointer width)
+(6.3.2.3p5, as GCC converts), so a value that is zero there is null. -/
 def ptrVal : Nat → Expr → Option PtrVal
   | 0, _ => none
   | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
   | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr n x).map fun (s, o) => .addr s o
   | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal n x
   | _ + 1, .mk (.conv .nullToPointer x) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
-  | _ + 1, .mk (.conv .intToPointer x) _ _ _ => (iceVal t p x).map .int
+  | _ + 1, .mk (.conv .intToPointer x) _ _ _ =>
+    (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
   | n + 1, .mk (.conv .lvalue x) _ _ _ =>
     match namedInit p x with
     | some (.scalar v) => ptrVal n v
@@ -1454,7 +1458,8 @@ def ptrVal : Nat → Expr → Option PtrVal
   | n + 1, .mk (.ptrAdd q k sz sub) _ _ _ =>
     match ptrVal n q, iceVal t p k with
     | some (.addr s o), some k => some (.addr s (if sub then o - k * sz else o + k * sz))
-    | some (.int v), some k => some (.int (if sub then v - k * sz else v + k * sz))
+    | some (.int v), some k =>
+      some (.int (toBits (8 * t.pointer.size) (if sub then v - k * sz else v + k * sz)))
     | _, _ => none
   | _ + 1, .mk (.intConst v) T _ _ => if T.ty = .nullptr then some (.int v) else none
   | _ + 1, _ => none

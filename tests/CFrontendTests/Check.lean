@@ -162,6 +162,10 @@ def initTests : List TestCase :=
    pass "int *const q = 0; int *p = q;" (gNamed .zero true #[.zeros 8]),
    reject "named constant that is not const" (gNamed (.scalar addrG) false #[.addr "g" 0]),
    reject "named constant with the wrong value" (gNamed .zero true #[.addr "g" 0]),
+   pass "int *p = (void *)((unsigned __int128)1 << 64) ? &g : &a[2]; (a null condition)"
+     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128)))) (ptr voidT))) #[.addr "a" 8]),
+   reject "an integer-valued pointer tested before narrowing to pointer width"
+     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128)))) (ptr voidT))) #[.addr "g" 0]),
    pass "int *p = (int *)0 + 2;"
      (gPtr (e (.ptrAdd (e (.conv .nullToPointer (ic 0)) (ptr intT)) (ic 2) 4 false) (ptr intT)) #[.int 8 8]),
    pass "int g = 0x01020304;" (gInt #[.int 4 0x01020304]),
