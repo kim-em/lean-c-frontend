@@ -20,12 +20,39 @@ permissive than ISO C, that is said here.
 ## Running it
 
 ```
-lean-cfront --run [--fuel N] [--seed N] [--max-runs N] [--max-depth N] [options] FILE
+lean-cfront --run [--fuel N] [--seed N] [--max-runs N] [--max-depth N] [options] FILE...
 ```
 
 `--emit=run` is a synonym of `--run`. The usual preprocessing and dialect
 options apply; the program is elaborated first, and elaboration errors are
 reported as usual (exit status 1).
+
+### Several translation units
+
+With several files, each is elaborated (and checked) as its own
+translation unit, and the units are linked into one program
+(`CFrontend.Link.link`) before it is run, as a static linker would combine
+their objects:
+
+- identifiers of internal linkage (and lifted objects of no linkage) and
+  string literals of the second and later units are renamed `NAME@N`, so
+  that each unit's stay its own;
+- an external object or function is one entity: its declarations in other
+  units refer to its definition. Two definitions of one symbol are an
+  error (`link.error`, exit status 1), unless all but one are weak (the
+  weak ones are dropped). A tentative definition is an ordinary
+  definition, never a common symbol (GCC's `-fno-common`). An inline
+  definition (`inlineOnly`) is dropped when another unit has an external
+  definition, so calls use the external one (C11 6.7.4p7 allows either);
+- a structure, union or enumeration of a later unit that is compatible
+  with one of an earlier unit (C11 6.2.7p1: the same tag, or both untagged,
+  with the same members, or one of them incomplete) is the same table
+  entry, so effective types and calls through function types compare as
+  within one unit. Types that are not compatible stay distinct: an access
+  or call that relies on them is reported as undefined, as in one unit.
+
+`tests/emitc/run.sh` runs the multi-file programs of `tests/emitc/multi`
+this way, on the original files and on their `--emit=c` outputs.
 
 ### The report
 

@@ -1284,7 +1284,10 @@ output depends only on the program, so it is deterministic.
    anonymous members included). Bit-field positions cannot be asserted
    this way; the layout cross-check (`tests/layout`) covers them.
    Definitions come in dependency order (a composite after those it
-   contains by value).
+   contains by value), starting from the composites with a tag in the
+   output in the order of the table, then the typedef-aligned untagged
+   ones: elaborating the output creates the latter at their definitions,
+   after every forward declaration, so the output's own order is the same.
 4. A declaration of every function.
 5. A forward declaration of every object, then the definitions. The
    objects are, in this order: the string literals, the generated objects
@@ -1322,8 +1325,16 @@ typedef name a type was written with is not used.
   printed as their values, so the names are only for readability.
 - Tags: the first composite or enum with a given tag keeps it; later ones
   (block-scope tags that shadow) and untagged ones get `__lcf_anon` with a
-  suffix. Composites that are the type of an anonymous member are printed
+  suffix. An untagged one that a file-scope typedef names gets
+  `__lcf_anon_T` after the first such typedef `T` instead, so that the same
+  type from a header that several translation units include gets the same
+  tag in each output, and stays compatible across them (C11 6.2.7p1).
+  Composites that are the type of an anonymous member are printed
   inline, without a tag.
+- An identifier `__lcf_kw_asm` (or `__lcf_kw_typeof`) outside string and
+  character literals is printed `asm`, which the macro turns back into
+  `__lcf_kw_asm`: so elaborating the output and printing it again gives the
+  same text.
 
 ### Types and layout
 
@@ -1570,26 +1581,74 @@ normalisation:
   from a wide string a braced list;
 - K&R definitions and unprototyped declarations of functions defined with
   `()` become prototyped; calls to them gain the argument conversions of
-  the prototype;
+  the prototype, and a pointer to such a function a conversion to the
+  pointer type it had;
+- a variably modified parameter whose bounds the body uses is split into
+  an incoming parameter and a local initialised from it after its bounds
+  are recomputed from the incoming parameter's type (*Variably modified
+  types*);
 - the static assertions are checked and leave nothing in the AST.
 
 The printer has no special mode for the round trip. `tests/emitc/run.sh`
 compares the program with the elaboration of its output with
-`--emit=decls` (`CFrontend.Emit.Normal`, which does not use the printer):
-every object and function with its linkage, definition, type, alignment
-and attributes, the composite and enum tables, and the flattened static
-data, under the normalisation above (objects and functions by name, with
-generated names mangled; composites and enums numbered in the order the
-listing reaches them, without tags or enumerator names; string literals and
-the generated objects not listed, an address of a string literal printed
-as its contents; a function with a body listed with the prototype of its
-body; tentative definitions as definitions, no linkage as internal).
-Function bodies are compared by running the programs; a normalised
-comparison of the bodies is a follow-up (`STATUS.md`). The script also
-runs the layout and static data cross-checks on the program and on the
-output, and checks that printing reaches a fixed point: `--emit=c` of the
-second output is identical to it (most programs are already a fixed point
-after one iteration).
+`--emit=decls` (`CFrontend.Emit.Normal`, which does not use the printer).
+It lists every object and function with its linkage, definition, type,
+alignment and attributes, the composite and enum tables, the flattened
+static data, and every function body, under the normalisation above:
+
+- objects and functions by name, with generated names mangled; composites
+  and enums numbered in the order the listing reaches them, without tags or
+  enumerator names; string literals and the generated objects not listed,
+  an address of a string literal printed as its contents; a function with a
+  body listed with the prototype of its body; tentative definitions as
+  definitions, no linkage as internal;
+- bodies one statement per line, expressions as typed prefix terms
+  (`(+.s32 v1 2:int)`, the arithmetic kind after the operator). Locals and
+  parameters are named `v1`, `v2`, ... in the order of their first use
+  (parameters first), and a block lists its locals after its statements,
+  sorted, so the position of declarations does not matter;
+  `vmDecl` statements, which mark the start of the scope of a declaration,
+  are not listed for the same reason. Blocks without locals are spliced
+  into the enclosing sequence and null statements dropped, so a
+  sub-statement printed as a block is the statement;
+- an initialisation (`Stmt.init`, and the steps of a compound literal) is
+  listed as the assignments the output performs: a store as an assignment
+  to the subobject's lvalue (elements as `*(a + i)`), a zero step on a
+  scalar as an assignment of zero, a zero step on an aggregate as `(zero
+  lv)`, which the output's `__builtin_memcpy` from a `__lcf_zeros` object
+  also is, and a string step as `(string lv units)` without trailing zeros,
+  which the output's `__builtin_memcpy` from its `__lcf_init` object also
+  is. A compound literal is the comma expression of its steps, then the
+  address of its object, dereferenced; `*&x` is `x`;
+- conversions are listed as casts to their type, without their kind;
+  lvalue conversions and decays are not listed, and a conversion to the
+  operand's own type (ignoring qualifiers, and whether a function type has
+  a prototype) is dropped, as is one that only adds qualifiers to the
+  element type of a string literal's decayed array (`__func__` is `const`;
+  a string literal printed as a literal is not). Integer and enum
+  conversions and negations of integer constants are folded, negations of
+  floating constants are folded, and `1.0 / 0.0` is the infinity;
+- a K&R parameter whose type changes is listed as an incoming parameter of
+  the promoted type and a local initialised from it on entry, and a call
+  without a prototype to a function the output declares with one gets the
+  conversions of its arguments to the parameter types; `main`'s final
+  `return 0` is not listed (the output omits it, and elaborating the output
+  adds it back);
+- a split variably modified parameter (a local declared on entry with
+  `vmDecl` and initialised from a parameter) is the parameter, and the
+  bounds of its type, which the output recomputes on entry, are the bounds
+  of the parameter's type at the same positions;
+- an `asm` statement is listed with its structured form, operand names
+  and template references spelled `__lcf_kw_asm` being `asm`.
+
+The script also runs the layout and static data cross-checks on the
+program and on the output, and checks that the output is a fixed point:
+`--emit=c` of the output is identical to it. Both hold with either
+preprocessor: the output is the same with `--cpp=external` as with the
+built-in one. The cross-translation-unit programs (`tests/emitc/multi`)
+are checked file by file in the same way, then linked: the originals, the
+outputs, and (with the interpreter) both sets of elaborated units must
+behave the same (`docs/INTERP.md`, *Several translation units*).
 
 ## JSON encoding
 

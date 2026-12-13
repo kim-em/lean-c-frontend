@@ -110,7 +110,8 @@ options:
                           for the --emit=c round trip (testing aid)
   --time-phases           report the time of each phase on standard error
   --run, --emit=run       run the program in the interpreter and print the
-                          set of permitted observations (docs/INTERP.md)
+                          set of permitted observations (docs/INTERP.md);
+                          with several files, their translation units linked
   --fuel N                interpreter step budget per run (default 20000000)
   --seed N                one run, with unspecified orders chosen from seed N
                           (default: explore every order, up to --max-runs)

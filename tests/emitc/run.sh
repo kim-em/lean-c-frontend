@@ -28,11 +28,16 @@
 #  (g) the output is the same with the external preprocessor
 #      (--cpp=external) as with the built-in one, so (c) to (f) hold for
 #      both.
-# The elaborator's ok tests (tests/elab/ok/*.c) go through (b) (compiled
-# with -c, since they are not programs), (c), (d), (e), (f) and (g).
+# The elaborator's ok tests (tests/elab/ok/*.c) and the interpreter's
+# programs (tests/interp/progs/*.c) go through (b) (compiled with -c), (c),
+# (d), (e), (f) and (g).
 #
 # Every frontend invocation preprocesses with $GCC (--cc), the compiler the
-# programs are compiled with. The dialect of a test is given on its first
+# programs are compiled with, for the target CFRONTEND_TARGET (default
+# x86_64-linux; $GCC must be a compiler for it), and CFRONTEND_RUN is the
+# command that runs its programs (empty on the host; qemu-aarch64 for
+# aarch64-linux, tests/aarch64/run.sh). A program that only builds for one
+# target says so on its first line: `emitc-target: TARGET`. The dialect of a test is given on its first
 # line: `lean-cfront: -std=STD` (default gnu17); C23 tests are skipped when
 # $GCC lacks gnu2x features they need (GCC < 13).
 #
@@ -44,6 +49,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 GCC="${GCC:-gcc}"
 NM="${NM:-nm}"
+TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
+RUN="${CFRONTEND_RUN:-}"
 DIR="$ROOT/tests/emitc"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -57,11 +64,11 @@ report() { echo "FAIL $1: $2"; [ -n "${3:-}" ] && head -20 "$3" | sed 's/^/  /';
 # The frontend, preprocessing with $GCC (also for the cross-checks), with
 # the current test's options (`fx`).
 fx=()
-fe() { "$BIN" --cc="$GCC" "${fx[@]}" "$@"; }
+fe() { "$BIN" --target="$TARGET" --cc="$GCC" "${fx[@]}" "$@"; }
 # The cross-checks require a frontend run without diagnostics; the warnings
 # a program provokes on purpose are checked above.
-printf '#!/usr/bin/env bash\nexec "%s" --cc="%s" -w "$@"\n' "$BIN" "$GCC" > "$WORK/fe"
-printf '#!/usr/bin/env bash\nexec "%s" --cc="%s" -w --no-check "$@"\n' "$BIN" "$GCC" > "$WORK/fe-nc"
+printf '#!/usr/bin/env bash\nexec "%s" --target="%s" --cc="%s" -w "$@"\n' "$BIN" "$TARGET" "$GCC" > "$WORK/fe"
+printf '#!/usr/bin/env bash\nexec "%s" --target="%s" --cc="%s" -w --no-check "$@"\n' "$BIN" "$TARGET" "$GCC" > "$WORK/fe-nc"
 chmod +x "$WORK/fe" "$WORK/fe-nc"
 
 # The external symbols an object defines, and their kinds.
@@ -80,10 +87,16 @@ check() {  # check <file> <program|object>
   local xfe="$WORK/fe"; fx=()
   if head -1 "$f" | grep -q -- '--no-check'; then fx=(--no-check); xfe="$WORK/fe-nc"; fi
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then skipped=$((skipped+1)); return; fi
+  local only
+  only=$(head -1 "$f" | sed -n 's/.*emitc-target: *\([a-z0-9_-]*\).*/\1/p')
+  if [ -n "$only" ] && [ "$only" != "$TARGET" ]; then skipped=$((skipped+1)); return; fi
   local w="$WORK/$name"
   mkdir -p "$w"
-  # (b) emit and compile
-  if ! fe -std="$std" --emit=c "$f" > "$w/e1.c" 2> "$w/err"; then
+  # (b) emit and compile; the interpreter's programs provoke warnings on
+  # purpose (kind `interp`: an object otherwise)
+  local wflag=()
+  if [ "$kind" = interp ]; then wflag=(-w); kind=object; fi
+  if ! fe "${wflag[@]}" -std="$std" --emit=c "$f" > "$w/e1.c" 2> "$w/err"; then
     report "$name" "--emit=c failed" "$w/err"; return
   fi
   # A program may allow warnings it provokes on purpose, by id, in a
@@ -106,14 +119,14 @@ check() {  # check <file> <program|object>
     if ! "$GCC" -O0 -std="$ostd" -w "$f" -o "$w/orig" 2> "$w/err"; then
       report "$name" "GCC rejects the original" "$w/err"; return
     fi
-    "$w/orig" > "$w/out.orig"; local code_orig=$?
+    $RUN "$w/orig" > "$w/out.orig"; local code_orig=$?
     if ! "$GCC" -O0 -std="$gstd" -Werror=implicit-function-declaration "$w/e1.c" -o "$w/emitted" 2> "$w/err"; then
       report "$name" "GCC rejects the --emit=c output" "$w/err"; return
     fi
     if grep -q 'in inline function .* which is not static' "$w/err"; then
       report "$name" "the --emit=c output refers to internal linkage from an inline definition" "$w/err"; return
     fi
-    "$w/emitted" > "$w/out.emit"; local code_emit=$?
+    $RUN "$w/emitted" > "$w/out.emit"; local code_emit=$?
     if [ $code_orig -ne $code_emit ]; then
       report "$name" "exit code $code_emit, expected $code_orig"; return
     fi
@@ -188,7 +201,7 @@ only_multi=0
 if [ "${1:-}" = --multi ]; then only_multi=1; shift; fi
 if [ $# -gt 0 ]; then
   for f in "$@"; do
-    case "$f" in */progs/*) check "$f" program ;; *) check "$f" object ;; esac
+    case "$f" in "$DIR"/progs/*|tests/emitc/progs/*) check "$f" program ;; */interp/progs/*) check "$f" interp ;; *) check "$f" object ;; esac
   done
   summary; exit $fail
 fi
@@ -196,6 +209,9 @@ fi
 if [ $only_multi = 0 ]; then
 for f in "$DIR"/progs/*.c; do check "$f" program; done
 for f in "$ROOT"/tests/elab/ok/*.c; do check "$f" object; done
+# The interpreter's programs (some undefined on purpose: tests/interp/run.sh
+# runs them), as objects.
+for f in "$ROOT"/tests/interp/progs/*.c; do check "$f" interp; done
 # Every standard header that elaborates (see tests/headers/run.sh), as one
 # translation unit, in gnu17 and gnu23.
 for std in gnu17 gnu23; do
@@ -238,7 +254,7 @@ for d in "$DIR"/multi/*/; do
   if ! "$GCC" -O0 -std=gnu17 -w -pthread "$d"*.c -o "$w/orig" 2> "$w/err"; then
     report "$name" "GCC rejects the original" "$w/err"; continue
   fi
-  "$w/orig" > "$w/out.orig"; co=$?
+  $RUN "$w/orig" > "$w/out.orig"; co=$?
   ok=1; objs=()
   for f in "$d"*.c; do
     b=$(basename "$f" .c); fx=()
@@ -269,13 +285,13 @@ for d in "$DIR"/multi/*/; do
   if ! "$GCC" -O0 -std=gnu17 -pthread "${objs[@]}" -o "$w/emitted" 2> "$w/err"; then
     report "$name" "the --emit=c outputs do not compile and link" "$w/err"; continue
   fi
-  "$w/emitted" > "$w/out.emit"; ce=$?
+  $RUN "$w/emitted" > "$w/out.emit"; ce=$?
   if [ $co -ne $ce ] || ! diff -u "$w/out.orig" "$w/out.emit" > "$w/diff"; then
     report "$name" "the linked outputs behave differently (exit $ce, expected $co)" "$w/diff"; continue
   fi
   for which in originals outputs; do
     if [ $which = originals ]; then files=("$d"*.c); else files=("${objs[@]}"); fi
-    "$BIN" --cc="$GCC" -w --run "${files[@]}" > "$w/run.$which" 2> "$w/err"
+    "$BIN" --target="$TARGET" --cc="$GCC" -w --run "${files[@]}" > "$w/run.$which" 2> "$w/err"
     if [ -f "$d/interp-unsupported" ]; then
       if ! sed -n 2p "$w/run.$which" | grep -q '^observation 1: unsupported '; then
         report "$name" "the interpreter was expected to report an unsupported outcome ($(cat "$d/interp-unsupported")) on the $which" "$w/run.$which"; ok=0
