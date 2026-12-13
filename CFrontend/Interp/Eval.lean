@@ -30,6 +30,9 @@ structure LVal where
   `Ptr.addr`), its byte range in its allocation: pointers from its decay
   carry it. -/
   ext : Option (Int × Int) := none
+  /-- For a part of a complex object (`__real__`, `__imag__`): its offset in
+  that object, and the object's type. -/
+  partOf : Option (Nat × CType) := none
   deriving Inhabited
 
 /-- The result of one operand evaluation. -/
@@ -463,7 +466,7 @@ def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) : M Unit :
   let name (t : UInt8) : String := (s.ctx.ptrTagNames[t]?).getD (Tag.name t)
   for i in [off:off + n] do
     let tg := a.tags[i]!
-    if tg != Tag.none && tg != Tag.any && !Tag.agree tg tag then
+    if tg != Tag.none && tg != Tag.any && !Tag.allows tg tag then
       ub "effective-type" loc s!"access to an object of effective type {name tg} in '{a.name}' through an lvalue of {name tag}"
 
 def isScalar : CType → Bool
@@ -549,7 +552,18 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
       else
         let s ← get
         let tag := scalarTag s.ctx.prog s.ctx.ptrTags ty
-        setTags id o n (if tag == Tag.char then Tag.none else tag)
+        -- A store to a part of a complex object in allocated storage
+        -- gives the object its effective type (`__real__ *p = x`), and
+        -- one through a real lvalue keeps it.
+        let tags := (← getAlloc id).tags
+        let inPart := tag != Tag.char && (List.range n).all fun i =>
+          let tg := tags[o + i]!
+          Tag.partOf tg == tag && tg != tag
+        match lv.partOf with
+        | some (off, cty) =>
+          if o ≥ off then
+            setTags id (o - off) (← typeSize cty) (scalarTag s.ctx.prog s.ctx.ptrTags cty)
+        | none => if !inPart then setTags id o n (if tag == Tag.char then Tag.none else tag)
     else if !a.declared then
       -- An aggregate store into allocated storage gives its bytes the
       -- effective types of the aggregate's members (C11 6.5p6).
@@ -1069,7 +1083,8 @@ partial def evalLV (e : Expr) : M LVal := do
     match x.ty.ty with
     | .complex _ =>
       let off ← if imag then typeSize e.ty.ty else pure 0
-      return { ptr := ptrOffset base.ptr off, ty := e.ty, align := min base.align (← typeAlign e.ty.ty) }
+      return { ptr := ptrOffset base.ptr off, ty := e.ty, align := min base.align (← typeAlign e.ty.ty),
+               partOf := some (off, x.ty.ty) }
     | _ => internal loc "the part of an lvalue that is not complex"
   | .compoundLit n steps =>
     let lv ← localLV n loc

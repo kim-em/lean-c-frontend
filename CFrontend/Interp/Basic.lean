@@ -119,11 +119,16 @@ def float32 : UInt8 := 8
 def float64 : UInt8 := 9
 def ptr : UInt8 := 10
 def int128 : UInt8 := 11
+def complex32 : UInt8 := 12
+def complex64 : UInt8 := 13
 def name (t : UInt8) : String :=
   match t.toNat with
   | 2 => "a character type" | 3 => "_Bool" | 4 => "short" | 5 => "int" | 6 => "long"
   | 7 => "long long" | 8 => "float" | 9 => "double" | 10 => "a pointer type"
-  | 11 => "__int128" | _ => "no type"
+  | 11 => "__int128" | 12 => "float _Complex" | 13 => "double _Complex" | _ => "no type"
+/-- The real part type's tag of a complex tag. -/
+def partOf (t : UInt8) : UInt8 :=
+  if t == complex32 then float32 else if t == complex64 then float64 else t
 end Tag
 
 structure Alloc where
@@ -319,14 +324,22 @@ def firstPtr : UInt8 := 16
 def isPtr (t : UInt8) : Bool := t == ptr || t ≥ firstPtr
 /-- Two tags agree: equal, or both pointer tags with one of them generic. -/
 def agree (a b : UInt8) : Bool := a == b || (isPtr a && isPtr b && (a == ptr || b == ptr))
+/-- Whether bytes of tag `obj` may be accessed by an lvalue of tag `acc`: the
+tags agree, or the bytes are of a complex object and the lvalue of its
+corresponding real type, which reaches its parts (C11 6.2.5p13). -/
+def allows (obj acc : UInt8) : Bool := agree obj acc || partOf obj == acc && obj != acc
 end Tag
 
-/-- The effective-type tag of a scalar type. A complex object is an array
-of two elements of its corresponding real type (C11 6.2.5p13): its bytes
-carry that type's tag. -/
+/-- The effective-type tag of a scalar type. A complex object's bytes have
+the complex type's tag: an lvalue of the corresponding real type may reach
+them (its parts, `Tag.allows`), but a complex lvalue may not reach an
+array of two real elements, which only has the same representation (C11
+6.2.5p13). -/
 def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
-  | .float .float | .complex .float => Tag.float32
-  | .float _ | .complex _ => Tag.float64
+  | .float .float => Tag.float32
+  | .float _ => Tag.float64
+  | .complex .float => Tag.complex32
+  | .complex _ => Tag.complex64
   | .nullptr => Tag.ptr
   | ty@(.pointer _) => (pt[typeKey p ty]?).getD Tag.ptr
   | ty => match intKindOf? p ty with

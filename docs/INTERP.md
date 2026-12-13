@@ -254,13 +254,15 @@ pointer types, the rest share a tag that agrees with every pointer tag.
   `ub effective-type` unless every byte's tag is none, any, or that of the
   lvalue's type.
 
-A complex object is an array of two elements of its corresponding real
-type (6.2.5p13), and its bytes carry that type's tag (`float` or
-`double`): a part may be accessed through its real type (`__real__`,
-`__imag__`, or a `double *` into a `double _Complex`), and a complex
-lvalue may access an object of the real type, as GCC's aliasing rules
-allow. A complex store into an allocated object tags its bytes as the real
-type.
+A complex object has the representation of an array of two elements of
+its corresponding real type (6.2.5p13), but not its type: its bytes carry
+the complex type's tag. A part may be accessed through the real type
+(`__real__`, `__imag__`, or a `double *` into a `double _Complex`), but a
+complex lvalue may not access objects of the real type (`*(double _Complex
+*)a` for `double a[2]` is `effective-type`). In allocated storage, a
+complex store, or a store to a part through `__real__` or `__imag__`,
+tags the bytes of the complex object as complex, and a store through a
+real lvalue to a part of a complex object keeps them complex.
 
 Accesses through structure or union lvalues are not checked, and `long`
 and `long long` are distinct (as ISO C says).
