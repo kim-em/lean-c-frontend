@@ -346,6 +346,14 @@ def baseline_failures(norm, base):
     return fails
 
 
+def missing_baselines(norm, base):
+    """Every measured shape must have a baseline entry (an empty one when no
+    phase reaches MIN_MS), so that a new shape cannot go unchecked. This does
+    not depend on the machine, so it is enforced everywhere."""
+    return [f"{name}: no stored baseline (re-record with --update on the CI runner)"
+            for name in norm if name not in base]
+
+
 def report(results, cals):
     for name, rows in results.items():
         phases = sorted({p for _, ps in rows for p in ps}, key=PHASES.index)
@@ -394,6 +402,11 @@ def self_test():
     assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
     assert not baseline_failures(normalised(ok, {"s": 100.0}), base), "a 10% slowdown was reported"
+    two = {"s": lin["s"], "t": lin["s"]}
+    assert missing_baselines(normalised(two, {"s": 100.0, "t": 100.0}), base), \
+        "a shape with no baseline was not reported"
+    assert not missing_baselines(normalised(lin, {"s": 100.0}), base), \
+        "a shape with a baseline was reported missing"
     print("performance self-tests passed")
 
 
@@ -450,7 +463,7 @@ def main():
         for name in again:
             results[name] = keep_faster(results[name], r2[name])
         sfails = scaling_failures(results)
-    fails = sfails + fails
+    fails = sfails + missing_baselines(norm, base) + fails
     for msg in fails:
         print("FAIL " + msg)
     if fails:
