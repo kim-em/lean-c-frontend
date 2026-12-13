@@ -249,6 +249,19 @@ def checkTests : List TestCase :=
        (some (.block #["x"] #[.ret (some (e (.conv .assign
          (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst) (ty (.int .bool))))
          intT))]))] #[gvar "a" aInt none]),
+   reject "compare-exchange with an acquire failure order after a consume success order"
+     (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
+       (some (.block #["x"] #[.ret (some (e (.conv .assign
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire) (ty (.int .bool))))
+         intT))]))] #[gvar "a" aInt none]),
+   reject "a pointer to an atomic void"
+     (withGlobals #[gvar "p" (ptr (ty (.atomic .void 4 4))) none]),
+   reject "a pointer to an atomic int with the wrong alignment"
+     (withGlobals #[gvar "p" (ptr (ty (.atomic (.int .int) 4 1))) none]),
+   pass "an atomic right shift in the promoted type of the object"
+     (withA aInt (e (.atomicRMW (.arith .shr (.signed 32) intT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
+   reject "an atomic right shift in another type than the promoted object's"
+     (withA aInt (e (.atomicRMW (.arith .shr (.unsigned 32) uintT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
    reject "compare-exchange with an rvalue expected value"
      (withA aInt (e (.conv .assign
        (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst) (ty (.int .bool)))) intT)),

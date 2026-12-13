@@ -4,8 +4,8 @@
 #            in ok/*.summary, and GCC accepts them with -pedantic-errors in
 #            the same dialect.
 #  fail/*.c  fail (exit 1) with the diagnostic named on their first line,
-#            `/* expect: ID [-std=STD] [-fpermissive] [gcc=FLAG] [at LINE:COL]
-#            [count N] [gcc-c] */`: at LINE:COL, the diagnostic must be
+#            `/* expect: ID [-std=STD] [-fpermissive] [gcc=FLAG] [gcc13]
+#            [at LINE:COL] [count N] [gcc-c] */`: at LINE:COL, the diagnostic must be
 #            reported there; with count N, exactly N errors are reported (so
 #            recovery adds none of its own); -fpermissive is passed to
 #            lean-cfront. Unless the ID is `unsupported.*`, GCC must also
@@ -13,7 +13,8 @@
 #            warning that the frontend treats as an error, such as
 #            -Werror=invalid-memory-model), so each one is a genuine
 #            constraint violation or invalid use (with gcc-c, when compiling
-#            it, for errors GCC reports only then).
+#            it, for errors GCC reports only then; with gcc13, only GCC 13 and
+#            later reject it, so an older GCC is not compared).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -75,6 +76,7 @@ for f in "$DIR"/fail/*.c; do
   at=$(echo "$first" | sed -n 's|.* at \([0-9]*:[0-9]*\).*|\1|p')
   count=$(echo "$first" | sed -n 's|.* count \([0-9]*\).*|\1|p')
   gflag=$(echo "$first" | sed -n 's|.*gcc=\([^ ]*\).*|\1|p')
+  gcc13=no; case $first in *" gcc13"*) [ "$gccmajor" -lt 13 ] && gcc13=yes ;; esac
   extra=(); case $first in *-fpermissive*) extra=(-fpermissive) ;; esac
   out=$("$BIN" -std="$std" "${extra[@]}" --emit=summary "$f" 2>&1); code=$?
   if [ $code -ne 1 ] || ! echo "$out" | grep -qF "[$id]"; then
@@ -90,7 +92,10 @@ for f in "$DIR"/fail/*.c; do
     unsupported.*) ;;
     # GCC would reject the program for an attribute it lacks, not the
     # constraint violation.
-    *) if lacks=$(missing_attrs "$f" "$std"); [ -n "$lacks" ]; then
+    *) if [ $gcc13 = yes ]; then
+         echo "note $(basename "$f"): GCC $gccmajor does not reject it (GCC 13 and later do); not compared with GCC"
+         gccsk=$((gccsk+1))
+       elif lacks=$(missing_attrs "$f" "$std"); [ -n "$lacks" ]; then
          echo "note $(basename "$f"): GCC $gccmajor lacks the attributes$lacks; not compared with GCC"
          gccsk=$((gccsk+1))
        elif "$GCC" -std="$(gccstd "$std")" -pedantic-errors $gflag -c -o /dev/null "$f" 2>/dev/null; then

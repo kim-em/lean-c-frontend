@@ -202,7 +202,7 @@ def bitFieldWFB (t : Target) (C : Composite) (m : Member) (bf : BitFieldLayout)
 
 /-- Decide `MemberWF` without allocating for the common member types. -/
 def memberWFB (t : Target) (p : Program) (C : Composite) (m : Member) : Bool :=
-  tyOK p m.type.ty && (!C.isUnion || m.offset == 0) &&
+  tyOK t p m.type.ty && (!C.isUnion || m.offset == 0) &&
   match m.bitField with
   | none =>
     match m.type.ty with
@@ -1054,7 +1054,7 @@ def addrOK (tls : List String) : DataItem → Bool
 def checkGlobal (C : Ctx) (tls : List String) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
-  req (tyOK p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum"
+  req (tyOK t p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!g.init.isSome || decide (g.status = .definition)) g.loc
     s!"object '{g.name}': an initialiser on a non-definition"
   req (decide (g.status = .declaration) || isCompleteObj t p g.type.ty) g.loc
@@ -1073,8 +1073,8 @@ def checkGlobal (C : Ctx) (tls : List String) (g : GlobalVar) : Check := do
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
   let t := C0.env.target
   let p := C0.env.prog
-  req (tyOK p (.function f.type)) f.loc
-    s!"function '{f.name}': its type refers to a missing composite or enum"
+  req (tyOK t p (.function f.type)) f.loc
+    s!"function '{f.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!f.body.isSome || decide (f.definition ≠ .none)) f.loc
     s!"function '{f.name}': a body without a definition"
   match f.body with
@@ -1083,7 +1083,7 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     let Γ := Env.ofFunction t p f b
     req ((insertFresh {} (Γ.vars.map (·.name))).isSome) f.loc
       s!"function '{f.name}': two automatic objects with the same name"
-    req (Γ.vars.all fun v => tyOK p v.type.ty && isCompleteObj t p v.type.ty) f.loc
+    req (Γ.vars.all fun v => tyOK t p v.type.ty && isCompleteObj t p v.type.ty) f.loc
       s!"function '{f.name}': an automatic object of incomplete type or with a dangling type reference"
     req (decide (ParamsOK t p f b)) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
@@ -1102,7 +1102,7 @@ termination_by xs.size - i
 
 /-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
 def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
-  C.members.all fun m => decide (tyOK p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
+  C.members.all fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
 
 /-- Decide `EnumWF` over the enumerators in place. -/
 def enumWFB (t : Target) (e : EnumInfo) : Bool :=

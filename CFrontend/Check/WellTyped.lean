@@ -274,14 +274,17 @@ def sizeOfTy : CType → Option Nat
 def isCompleteObj (ty : CType) : Bool := (sizeOfTy t p ty).isSome
 
 mutual
-/-- Every composite and enum reference in a type is in range of its table. -/
+/-- Every composite and enum reference in a type is in range of its table,
+and every atomic type in it, also under pointers, is well formed: its base
+is a complete object type that is neither an array, a function nor atomic,
+and its recorded size and alignment are the target's (`sizeOfTy`). -/
 def tyOK : CType → Bool
   | .enum id => decide (id < p.enums.size)
   | .composite id => decide (id < p.composites.size)
   | .pointer q => qtyOK q
   | .array q _ => qtyOK q
   | .function f => funTyOK f
-  | .atomic b _ _ => tyOK b
+  | .atomic b sz al => tyOK b && (sizeOfTy t p (.atomic b sz al)).isSome
   | _ => true
 def qtyOK : QualType → Bool
   | .mk ty _ _ => tyOK ty
@@ -773,7 +776,7 @@ variable (Γ : Env)
 value has type `long double`; and no value has an atomic type (the value of
 an atomic object has the non-atomic type, 6.3.2.1p2). -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
-  tyOK Γ.prog T.ty = true ∧ (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty.isAtomic = false)
+  tyOK Γ.target Γ.prog T.ty = true ∧ (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty.isAtomic = false)
 
 /-- An integer constant (6.4.4.1, 6.4.4.3, 6.4.4.4): an rvalue whose value is
 representable in its integer type; or C23 `nullptr` (the constant 0 of type
@@ -1283,14 +1286,16 @@ def AtomicExchangeOK (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 
 /-- The operation of an atomic read-modify-write on an object of
 non-atomic type `A` with operand `v`, as compound assignment on `A`
-(6.5.16.2, see `CompoundAssignOK`), as GCC's nand on integers, or as pointer
+(6.5.16.2, see `CompoundAssignOK`; a shift is computed in the promoted
+type of `A`, 6.5.7p3), as GCC's nand on integers, or as pointer
 arithmetic on a pointer, scaled by the pointee's size or by 1. -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
   | .arith o k ct toC fromC =>
     isArithTy Γ.prog A ∧ isArithTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
-      (if o.isShift then isPromotedArith Γ.target v.ty.ty ∧ isIntegerTy Γ.prog v.ty.ty
+      (if o.isShift then isPromotedArith Γ.target v.ty.ty ∧ isIntegerTy Γ.prog v.ty.ty ∧
+         (intKindOf Γ.prog A).map (fun k => CType.int (promoteKind Γ.target k)) = some ct.ty
        else v.ty.ty.erase = ct.ty.erase) ∧
       (o.needsInteger → isIntegerTy Γ.prog A ∧ isIntegerTy Γ.prog v.ty.ty) ∧
       ConvPairOK Γ toC A ct.ty ∧ ConvPairOK Γ fromC ct.ty A
@@ -1931,7 +1936,7 @@ end
   byte holding its first bit;
 * in a union every member is at offset 0 (6.7.2.1p16). -/
 def MemberWF (t : Target) (p : Program) (C : Composite) (m : Member) : Prop :=
-  tyOK p m.type.ty = true ∧ (C.isUnion = true → m.offset = 0) ∧
+  tyOK t p m.type.ty = true ∧ (C.isUnion = true → m.offset = 0) ∧
   match m.bitField with
   | none =>
     (match sizeOfTy t p m.type.ty with
@@ -1954,7 +1959,7 @@ instance : Decidable (MemberWF t p C m) := by
 /-- An entry of the composite table: its member types resolve, and when
 complete every member agrees with it. -/
 def CompositeWF (t : Target) (p : Program) (C : Composite) : Prop :=
-  ∀ m ∈ C.members.toList, tyOK p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)
+  ∀ m ∈ C.members.toList, tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)
 
 /-- An entry of the enum table: every enumerator value is representable in
 the compatible type (6.7.2.2p2, p4). -/
@@ -1985,7 +1990,7 @@ forms agree, and its scalar expressions are well typed with no automatic
 objects in scope; no address in its initialiser is that of a thread-local
 object (6.6p9); and only a thread-local object has a TLS model. -/
 structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
-  type : tyOK p g.type.ty = true
+  type : tyOK t p g.type.ty = true
   initIsDef : g.init.isSome → g.status = .definition
   complete : g.status ≠ .declaration → isCompleteObj t p g.type.ty = true
   init : ∀ gi, g.init = some gi →
@@ -2009,7 +2014,7 @@ def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : 
     b.params.size = f.type.params.length ∧
     ∀ pq ∈ b.params.toList.zip f.type.params, pq.1.incoming.ty.erase = pq.2.ty.erase) ∧
   ∀ pa ∈ b.params.toList,
-    tyOK p pa.incoming.ty = true ∧
+    tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
       (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase
 
@@ -2024,7 +2029,7 @@ well-typed body, which is a block. -/
 structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop where
   namesUnique : ((Env.ofFunction t p f b).vars.map (·.name)).Nodup
   varTypes : ∀ v ∈ (Env.ofFunction t p f b).vars,
-    tyOK p v.type.ty = true ∧ isCompleteObj t p v.type.ty = true
+    tyOK t p v.type.ty = true ∧ isCompleteObj t p v.type.ty = true
   params : ParamsOK t p f b
   labelsUnique : ((Env.ofFunction t p f b).labels.map Prod.fst).Nodup
   isBlock : isBlockStmt b.body = true
@@ -2033,7 +2038,7 @@ structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : Func
 /-- A function: its type resolves; it has a body only if the translation
 unit defines it; the body is well typed. -/
 structure FunctionWT (t : Target) (p : Program) (f : FunctionDecl) : Prop where
-  type : tyOK p (.function f.type) = true
+  type : tyOK t p (.function f.type) = true
   bodyIsDef : f.body.isSome → f.definition ≠ .none
   body : ∀ b, f.body = some b → FunctionBodyWT t p f b
 

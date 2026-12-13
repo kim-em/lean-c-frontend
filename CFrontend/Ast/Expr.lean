@@ -200,10 +200,12 @@ def MemOrder.isStoreOrder : MemOrder → Bool
   | _ => true
 
 /-- The strength of an order, for "the failure argument shall be no
-stronger than the success argument" (7.17.7.4p2), with `consume` counted as
-`acquire`, as GCC does. -/
+stronger than the success argument" (7.17.7.4p2): `consume` is weaker than
+`acquire` (7.17.3p1), so a `consume` success order does not allow an
+`acquire` failure order (GCC also rejects it, with
+`-Werror=invalid-memory-model`). -/
 def MemOrder.rank : MemOrder → Nat
-  | .relaxed => 0 | .consume => 2 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5
+  | .relaxed => 0 | .consume => 1 | .acquire => 2 | .release => 3 | .acqRel => 4 | .seqCst => 5
 
 /-- The operation of an atomic read-modify-write (`ExprNode.atomicRMW`). The
 old value of the object (of its non-atomic type `A`) is combined with the
