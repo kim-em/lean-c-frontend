@@ -14,8 +14,11 @@ import Std.Data.HashMap
 building a `Json` value) and `decode` turns one back:
 `decodeString (encodeString p) = p` for every program whose document nests
 arrays and objects at most `Json.Limits.maxDepth` deep, the bound of the
-decoder (the test suite checks this, with `roundTrip`, on every program it
-elaborates). `encodeChecked`, which `--emit=json` uses, refuses a deeper
+decoder, and whose floating constants have the format of their types (as
+`WellTyped` requires: the wire format does not repeat it; the test suite
+checks this, with `roundTrip`, on every program it elaborates).
+`encodeChecked`, which `--emit=json` uses, refuses a program with a
+floating constant of another format, and a deeper
 program instead of writing a document that cannot be read back. The encoding is documented in `docs/AST.md`
 (section *JSON encoding*) and described by the JSON Schema
 `docs/ast.schema.json`.
@@ -185,6 +188,9 @@ structure EncState where
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
   lastFile : Option (String × Nat) := none
+  /-- The first floating constant met whose format is not its type's,
+  which the decoder would read back in the type's format. -/
+  badFloat : Option String := none
 
 abbrev EncM := StateM EncState
 
@@ -407,9 +413,27 @@ def nodeKind : ExprNode → String
   | .atomicCompareExchange .. => "atomicCompareExchange" | .atomicFence .. => "atomicFence"
   | .atomicSignalFence .. => "atomicSignalFence"
 
+/-- Whether a floating constant's bit pattern `v` has the format the
+decoder reads for type `ty` (`decFloatBits`). -/
+def floatTagOK (ty : QualType) (v : FloatBits) : Bool :=
+  match ty.ty, v with
+  | .float .float, .binary32 _ | .complex .float, .binary32 _ => true
+  | .float .double, .binary64 _ | .complex .double, .binary64 _ => true
+  | _, _ => false
+
+/-- Record a floating constant of the wrong format (`EncState.badFloat`). -/
+def noteFloat (ty : QualType) (vs : List FloatBits) (loc : SrcPos) : EncM Unit := do
+  if vs.all (floatTagOK ty) then return
+  modify fun st => if st.badFloat.isSome then st else
+    { st with badFloat := some s!"a floating constant at {loc.file}:{loc.line}:{loc.col} whose format is not that of its type" }
+
 mutual
 partial def wExpr : Expr → EncM Unit
   | .mk node ty cat loc => do
+    match node with
+    | .floatConst v => noteFloat ty [v] loc
+    | .complexConst re im => noteFloat ty [re, im] loc
+    | _ => pure ()
     kindObj (nodeKind node); key "type"; typeRef ty; key "cat"; wEnum cat; key "loc"; wPos loc
     wNode node
     close
@@ -568,8 +592,9 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
 def wStringData (s : StringData) : EncM Unit := do
   openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
 
-/-- The encoding of a program as text: compact, with a final newline. -/
-def encodeString (p : Program) : String :=
+/-- The encoding of a program as text (compact, with a final newline), and the first floating constant
+whose format is not its type's (`EncState.badFloat`). -/
+def encodeStringAux (p : Program) : String × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -587,7 +612,11 @@ def encodeString (p : Program) : String :=
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n"
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.badFloat)
+
+/-- The encoding of a program as text: compact, with a final newline
+(`encodeChecked` also refuses what the decoder cannot read back). -/
+def encodeString (p : Program) : String := (encodeStringAux p).1
 
 /-- The scan behind `textDepth`, from byte `i`: `depth` arrays and objects
 are open, `deepest` is the most so far, `inStr` and `esc` the string state. -/
@@ -611,12 +640,19 @@ termination_by b.utf8ByteSize - i
 strings do not count). -/
 def textDepth (s : String) : Nat := textDepthAux s 0 0 0 false false
 
-/-- The encoding of a program as text, refused when it nests arrays and
-objects more deeply than the decoder accepts (`Json.Limits.maxDepth`):
-then the document could not be read back. Within that bound,
-`decodeString` inverts it. -/
+/-- The start of `encodeChecked`'s error for a floating constant whose
+format is not its type's. -/
+def badFloatPrefix : String := "cannot encode a floating constant"
+
+/-- The encoding of a program as text, refused when it has a floating
+constant whose bit pattern's format is not its type's (the decoder would
+read it back in the type's format, `EncState.badFloat`), or when it nests
+arrays and objects more deeply than the decoder accepts
+(`Json.Limits.maxDepth`): then the document could not be read back.
+Otherwise `decodeString` inverts it. -/
 def encodeChecked (p : Program) : Except String String :=
-  let s := encodeString p
+  let (s, bad) := encodeStringAux p
+  if let some why := bad then .error s!"cannot encode {why}" else
   let d := textDepth s
   let lim : Json.Limits := {}
   if d > lim.maxDepth then

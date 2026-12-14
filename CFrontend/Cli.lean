@@ -493,7 +493,11 @@ def main (args : List String) : IO UInt32 := do
       match ← timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeChecked p with
       | .ok text => pure (some text)
       | .error e =>
-        printDiagnostics cfg #[Diagnostic.error "unsupported.json-depth" s!"{displayName file}: {e}"]
+        -- A floating constant whose format is not its type's comes only
+        -- from an elaborator bug (the checker rejects it).
+        let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
+          else "unsupported.json-depth"
+        printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
         return 1
     | .jsonRoundTrip =>
       match Ast.JsonCodec.roundTrip p with

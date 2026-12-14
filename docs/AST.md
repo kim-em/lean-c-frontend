@@ -1778,7 +1778,12 @@ language should do the same.
   `complexConst` from the node's type (binary32 for `float` and `float
   _Complex`, binary64 for `double` and `double _Complex`) and refuses a
   constant of another type, or a pattern that does not fit the format;
-  it accepts fewer digits than the padding.
+  it accepts fewer digits than the padding. Since the format is not
+  written, `--emit=json` and `JsonCodec.encodeChecked` refuse a program
+  (built through the library, or by an elaborator bug, since the checker
+  rejects one) with a floating constant whose pattern is not in its type's
+  format (`internal.json-float`), which would otherwise decode as another
+  program.
 - **Types are interned.** Every `QualType` that occurs in the program is
   listed once in the top-level `types` table, and every type is written as
   its index in the table (a *type reference*, a JSON number). An entry
