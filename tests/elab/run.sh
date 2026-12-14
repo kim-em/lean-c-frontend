@@ -18,8 +18,9 @@
 #  warn/*.c  elaborate (exit 0) without errors but with the warning named on
 #            their first line, `/* expect: ID [-std=STD] [-fpermissive] */`;
 #            GCC must accept the program (-pedantic -Wall -Wextra, and
-#            -fpermissive with it) and warn about it too (not compared for C23
-#            with GCC before 13).
+#            -fpermissive with it) and give the same warning, a warning that
+#            matches the extended regular expression on their second line,
+#            `/* gcc: REGEX */` (not compared for C23 with GCC before 13).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -127,8 +128,11 @@ for f in "$DIR"/warn/*.c; do
   # -fpermissive too: GCC 14 and later make some warnings errors without it.
   elif ! "$GCC" -std="$(gccstd "$std")" "${extra[@]}" -pedantic -Wall -Wextra -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
     echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue
-  elif ! grep -q 'warning:' "$DIR/.gccerr"; then
-    echo "FAIL $(basename "$f"): GCC does not warn about it"; fail=1; continue
+  elif ! gre=$(sed -n '2s|^/\* gcc: \(.*\) \*/$|\1|p' "$f") || [ -z "$gre" ]; then
+    echo "FAIL $(basename "$f"): no /* gcc: REGEX */ on its second line"; fail=1; continue
+  elif ! grep 'warning:' "$DIR/.gccerr" | grep -qE -- "$gre"; then
+    echo "FAIL $(basename "$f"): GCC does not warn about it (no warning matches '$gre'):"
+    grep 'warning:' "$DIR/.gccerr" | head -3; fail=1; continue
   fi
   pass=$((pass+1))
 done
