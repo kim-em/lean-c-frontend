@@ -31,6 +31,9 @@
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
 set -uo pipefail
+# No core files: on hosts that pipe core dumps to a handler (systemd-coredump),
+# writing the core of an aborting program can outlast the run's timeout.
+ulimit -c 0
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 GCC="${GCC:-gcc}"
