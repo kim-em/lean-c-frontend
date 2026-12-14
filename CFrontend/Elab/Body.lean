@@ -606,7 +606,8 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
   let idx := (← get).functions.size
   let fd : Ast.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
-      isInline := false, noreturn := false, loc := pos, declLocs := #[pos] }
+      isInline := false, noreturn := false, loc := pos,
+      declLocs := #[{ loc := pos, scope := .block, status := .declaration, storage := .none, implicit := true }] }
   modify fun s => { s with functions := s.functions.push fd }
   addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)
@@ -2305,7 +2306,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
-        declLocs := #[pos] }
+        declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -2347,7 +2348,7 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   let g : Ast.GlobalVar :=
     { name, symbol := sym, type := gq, linkage := .none, status := .definition,
       threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
-        declLocs := #[pos] }
+        declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -2433,7 +2434,9 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
-        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true, declLocs := #[pos] }
+        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
+        declLocs := #[{ loc := pos, scope := if file then .file else .block, status := .definition,
+                        storage := declStorage s }] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }

@@ -419,6 +419,18 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Linkage facts of declarations (#77): the entries of `declLocs` (on
+  `GlobalVar` and `FunctionDecl`) are now records, `Array DeclLoc` instead
+  of `Array SrcPos`: each has the position `loc`, the `scope` (`file` or
+  `block`), its own `status` (`definition`, `tentative` (6.9.2) or
+  `declaration`; the entity's `status` combines them) and the
+  storage-class specifier as written, `storage` (`extern`, `static` or
+  `none`), and `implicit` (JSON only when true) for an implicit function
+  declaration. In JSON each entry is
+  `{"loc":P,"scope":...,"status":...,"storage":...}` where it was `P`; a
+  consumer of the positions reads `loc`. A record rather than a parallel
+  array keeps each declaration's facts with its position, and leaves room
+  for optional members. JSON stays at version 1.
 - Cast expressions (#77): `ExprNode.conv` has a third field, `fromCast :
   Bool` (JSON `fromCast`, optional, written only when true), set on the
   one conversion node of each cast expression (C11 6.5.4) and on no other,

@@ -485,9 +485,23 @@ Each `GlobalVar` records:
   1;` outputs `t` before the `asm`, and `extern int e; asm(...); int e =
   1;` after it. A lifted block-scope static has no `outputLoc`: GCC
   outputs those at the end of the translation unit;
-- `declLocs`: the positions of all its declarations, at file and block
-  scope, definitions (tentative or not) included, in source order; none
-  for a compound literal. `loc` is among them, and so is `outputLoc`,
+- `declLocs`: all its declarations, at file and block scope, definitions
+  (tentative or not) included, in source order; none for a compound
+  literal. Each is a `DeclLoc`: the position `loc` of its identifier; its
+  `scope`, `file` or `block`; its own `status`, that of this declaration
+  alone (`definition`: with an initialiser, or an alias; `tentative`
+  (6.9.2p2): at file scope, without an initialiser, with `static` or no
+  storage-class specifier; `declaration`: otherwise, so an `extern`
+  without an initialiser, at either scope), where the object's `status`
+  combines them all; and its storage-class specifier as written,
+  `storage`: `extern`, `static` or `none` (`_Thread_local` and C23
+  `constexpr` are not storage classes here, so `constexpr int c = 1;` at
+  file scope has `none`). These are the facts that decide linkage (6.2.2)
+  and the definition (6.9.2), so a consumer need not reread the source: in
+  `extern int x; int x; int x = 3;` they are `(file, declaration, extern)`,
+  `(file, tentative, none)` and `(file, definition, none)`. A lifted
+  block-scope `static` object has the one `(block, definition, static)`.
+  The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
   scope has the enclosing function definition's position as its
@@ -513,11 +527,14 @@ function). Its position `loc` is its definition's, or else its first
 declaration's; `outputLoc`, optional, is where GCC (at `-O0`) outputs a
 defined function among the file-scope `asm` and the objects, when that
 is not `loc`: an earlier declaration with a `section` attribute; and
-`declLocs` the positions of all its declarations, the definition and an
-implicit declaration (at the call) included, in source order (none for a
-libatomic function the frontend declares itself), with `loc` and
-`outputLoc` among them and those in unselected `_Generic` associations
-counted as for objects. After linking, an
+`declLocs` all its declarations, the definition and an implicit
+declaration (at the call) included, in source order (none for a libatomic
+function the frontend declares itself), with `loc` and `outputLoc` among
+their positions and those in unselected `_Generic` associations counted as
+for objects. Each `DeclLoc` records the scope, the status (`definition`
+for the one with the body, or an alias; `declaration` for the others) and
+the storage-class specifier as for objects; an implicit declaration, which
+writes none, is `(block, declaration, none)` with `implicit` true. After linking, an
 entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
@@ -2201,9 +2218,13 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
-`"outputLoc":P` and `"declLocs":[P...]` (*Objects*, *Functions*): absent
-means none, and the encoder omits them then, so a document without them
-decodes as before.
+`"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*): absent
+means none, and the encoder omits them then. A `DeclLoc` D is
+`{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
+with `"implicit":true` after them for an implicit declaration (absent
+means false). The decoder rejects an implicit declaration that is not
+`(block, declaration, none)` and a tentative definition at block scope or
+with `extern`. (Before #77, `declLocs` was an array of positions P.)
 
 ### Expressions
 

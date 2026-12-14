@@ -320,7 +320,7 @@ def ast : List TestCase :=
       (t.splitOn "\"declLocs\"").length == 1 && (t.splitOn "\"defRange\"").length == 1),
    check "every declaration and definition has a position, which round-trips"
      (let q := elabC "extern int x;\nint x;\nstruct A { struct B { int b; } bb; };\nint x = 3;\nenum E { P };\nint f(void);\nint f(void) { extern int x; return x; }\nint f(void);"
-      let lines (ps : Array SrcPos) := ps.toList.map (·.line)
+      let lines (ps : Array DeclLoc) := ps.toList.map (·.loc.line)
       let dx := ((q.globals.find? (·.name == "x")).map (·.declLocs)).getD #[]
       let df := ((q.functions.find? (·.name == "f")).map (·.declLocs)).getD #[]
       let dr (t : String) := ((q.composites.find? (·.tag == some t)).bind (·.defRange))
@@ -331,13 +331,38 @@ def ast : List TestCase :=
         ((JsonCodec.encodeString q).splitOn "\"declLocs\"").length == 3 && encodeDecode q == some q),
    check "a redeclaration in an unselected _Generic association has a position"
      (let q := elabC "int x;\nint f(void) { return _Generic(0, long: ({ extern int x; x; }), default: 1); }\nextern int x;"
-      (((q.globals.find? (·.name == "x")).map (·.declLocs.toList.map (·.line))) == some [1, 2, 3])),
+      (((q.globals.find? (·.name == "x")).map (·.declLocs.toList.map (·.loc.line))) == some [1, 2, 3])),
    check "a block-scope thread-local's outputLoc is the function's, not a declaration"
      (let q := elabC "int f(void) { extern _Thread_local int x; return x; }\n_Thread_local int x = 1;"
       match q.globals.find? (·.name == "x"), q.functions.find? (·.name == "f") with
-      | some g, some f => g.outputLoc == some f.loc && !g.declLocs.contains f.loc &&
-          g.declLocs.toList.map (·.line) == [1, 2]
+      | some g, some f => g.outputLoc == some f.loc && !g.declLocs.any (·.loc == f.loc) &&
+          g.declLocs.toList.map (·.loc.line) == [1, 2]
       | _, _ => false),
+   check "each declaration records its scope, own status and storage-class specifier (#77)"
+     (let q := elabC "extern int x;\nint x;\nstatic int s;\nint x = 3;\nint f(void);\nstatic int g(void) { return 0; }\nint f(void) { extern int x; static int l = 1; return x + l + g(); }\nextern int f(void);\nextern int y = 1;\nstatic int s;\nextern int s;"
+      let facts (ds : Array DeclLoc) := ds.toList.map fun d => (d.loc.line, d.scope, d.status, d.storage, d.implicit)
+      let gf (n : String) := ((q.globals.find? (·.name == n)).map (facts ·.declLocs)).getD []
+      let ff (n : String) := ((q.functions.find? (·.name == n)).map (facts ·.declLocs)).getD []
+      gf "x" == [(1, .file, .declaration, .extern, false), (2, .file, .tentative, .none, false),
+                 (4, .file, .definition, .none, false), (7, .block, .declaration, .extern, false)] &&
+      gf "s" == [(3, .file, .tentative, .static, false), (10, .file, .tentative, .static, false),
+                 (11, .file, .declaration, .extern, false)] &&
+      gf "l" == [(7, .block, .definition, .static, false)] &&
+      gf "y" == [(9, .file, .definition, .extern, false)] &&
+      ff "f" == [(5, .file, .declaration, .none, false), (7, .file, .definition, .none, false),
+                 (8, .file, .declaration, .extern, false)] &&
+      ff "g" == [(6, .file, .definition, .static, false)] &&
+      encodeDecode q == some q),
+   check "an implicit declaration is recorded as one"
+     (let (tu, _) := Syntax.parseText Dialect.default "t.c" "int f(void) { return h(); }"
+      let q := (Elab.elaborate { permissive := true } {} tu).1
+      ((q.functions.find? (·.name == "h")).map (·.declLocs.toList.map fun d =>
+          (d.scope, d.status, d.storage, d.implicit))) == some [(.block, .declaration, .none, true)] &&
+        encodeDecode q == some q),
+   check "declLocs entries are written in full, implicit only when true"
+     (let t := JsonCodec.encodeString (elabC "static int v;")
+      (t.splitOn "\"scope\":\"file\",\"status\":\"tentative\",\"storage\":\"static\"}").length == 2 &&
+        (t.splitOn "\"implicit\"").length == 1),
    errorIs "a duplicate member" (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
      "json.decode" "duplicate member",
    errorIs "a duplicate optional member"

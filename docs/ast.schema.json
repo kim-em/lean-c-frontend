@@ -167,6 +167,45 @@
       "minimum": 0,
       "maximum": 9007199254740991
     },
+    "declLoc": {
+      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call.",
+      "type": "object",
+      "properties": {
+        "loc": {
+          "$ref": "#/$defs/pos"
+        },
+        "scope": {
+          "enum": [
+            "file",
+            "block"
+          ]
+        },
+        "status": {
+          "enum": [
+            "definition",
+            "tentative",
+            "declaration"
+          ]
+        },
+        "storage": {
+          "enum": [
+            "extern",
+            "static",
+            "none"
+          ]
+        },
+        "implicit": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "loc",
+        "scope",
+        "status",
+        "storage"
+      ],
+      "additionalProperties": false
+    },
     "pos": {
       "description": "A source position: [file index, line, column, byte offset of the token in the lexed text (0 for a position that is not a token's)].",
       "type": "array",
@@ -3735,10 +3774,10 @@
           "$ref": "#/$defs/pos"
         },
         "declLocs": {
-          "description": "The positions of all its declarations, the definition included, in source order; optional, absent when there are none.",
+          "description": "All its declarations, the definition included, in source order, with their positions, scopes, own definition status and storage-class specifiers (docs/AST.md, Objects and Functions); optional, absent when there are none.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/pos"
+            "$ref": "#/$defs/declLoc"
           }
         }
       },
@@ -3895,10 +3934,10 @@
           "$ref": "#/$defs/pos"
         },
         "declLocs": {
-          "description": "The positions of all its declarations, the definition included, in source order; optional, absent when there are none.",
+          "description": "All its declarations, the definition included, in source order, with their positions, scopes, own definition status and storage-class specifiers (docs/AST.md, Objects and Functions); optional, absent when there are none.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/pos"
+            "$ref": "#/$defs/declLoc"
           }
         }
       },

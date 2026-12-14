@@ -126,6 +126,14 @@ instance : JsonEnum DefStatus where
   all := [.definition, .declaration, .tentative]
   name | .definition => "definition" | .declaration => "declaration" | .tentative => "tentative"
 
+instance : JsonEnum DeclScope where
+  all := [.file, .block]
+  name | .file => "file" | .block => "block"
+
+instance : JsonEnum DeclStorage where
+  all := [.none, .extern, .static]
+  name | .none => "none" | .extern => "extern" | .static => "static"
+
 instance : JsonEnum FunctionDef where
   all := [.none, .external, .inlineOnly, .internal]
   name
@@ -668,6 +676,12 @@ def wDataItem : DataItem → EncM Unit
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
   openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem; close
 
+def wDeclLoc (d : DeclLoc) : EncM Unit := do
+  openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
+  key "storage"; wEnum d.storage
+  if d.implicit then key "implicit"; wBool true
+  close
+
 def wGlobal (g : GlobalVar) : EncM Unit := do
   openObj "name"; wStr g.name; key "symbol"; wStr g.symbol; key "type"; typeRef g.type
   key "linkage"; wEnum g.linkage; key "status"; wEnum g.status
@@ -676,7 +690,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   key "readOnly"; wBool g.readOnly; key "loc"; wPos g.loc
   -- Optional, omitted when absent.
   if let some l := g.outputLoc then key "outputLoc"; wPos l
-  if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wPos
+  if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -697,7 +711,7 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   key "loc"; wPos f.loc
   -- Optional, omitted when absent.
   if let some l := f.outputLoc then key "outputLoc"; wPos l
-  if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wPos
+  if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wDeclLoc
   close
 
 def wStringData (s : StringData) : EncM Unit := do
@@ -1441,6 +1455,19 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
   let fs ← fields j "an initialiser" #["typed", "flat"]
   return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem) }
 
+def decDeclLoc (j : Json) : DecM DeclLoc := do
+  let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"] #["implicit"]
+  let d : DeclLoc :=
+    { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
+      status := ← fld fs "status" (decEnum "definition status"),
+      storage := ← fld fs "storage" (decEnum "storage-class specifier"),
+      implicit := ← fldD fs "implicit" false decBool }
+  if d.implicit && (d.scope, d.status, d.storage) != (.block, .declaration, .none) then
+    fail "an implicit declaration is a block-scope declaration without a storage-class specifier"
+  if d.status == .tentative && (d.scope != .file || d.storage == .extern) then
+    fail "a tentative definition is at file scope, without 'extern'"
+  return d
+
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
     "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs"]
@@ -1453,7 +1480,7 @@ def decGlobal (j : Json) : DecM GlobalVar := do
            init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
            loc := ← fld fs "loc" decPos,
            outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
-           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
+           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc) }
 
 def decLocal (j : Json) : DecM LocalVar := do
   let fs ← fields j "a local variable" #["name", "source", "type", "align", "loc"]
@@ -1483,7 +1510,7 @@ def decFunction (j : Json) : DecM FunctionDecl := do
            align := ← fld fs "align" (decOpt decNat),
            body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
            outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
-           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
+           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc) }
 
 def decTypedef (j : Json) : DecM (String × QualType) := do
   let fs ← fields j "a typedef" #["name", "type"]

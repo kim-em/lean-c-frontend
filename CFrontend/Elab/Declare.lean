@@ -186,6 +186,13 @@ has no effect (C11 6.7.5p6), so it does not count. -/
 def explicitAlign (s : Specs) (a : AttrInfo) : Bool :=
   s.alignas.any (· != 0) || a.aligned.isSome
 
+/-- The storage-class specifier of a declaration, as `DeclLoc` records it. -/
+def declStorage (s : Specs) : Ast.DeclStorage :=
+  match s.storage with
+  | some .extern => .extern
+  | some .static => .static
+  | _ => .none
+
 /-- Declare or redeclare a function. Returns its index. -/
 def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
     (asmLabel : Option String) (isDefinition : Bool) : ElabM Nat := do
@@ -204,6 +211,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   if isAlias && isDefinition then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
+  let dl : Ast.DeclLoc :=
+    { loc := pos, scope := if file then .file else .block,
+      status := if isDefinition then .definition else .declaration, storage := declStorage s }
   -- The prior declaration is found by name only: a declaration of another
   -- name with the same assembler name declares an entity of its own
   -- (`resolveSymbols`).
@@ -276,7 +286,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
         let place := if aux.defined || f.attrs.sectionName.isSome then some (f.outputLoc.getD f.loc)
           else if isDefinition || (symbolAttrs a).sectionName.isSome then some pos else none
         place.filter (· != if isDefinition then pos else f.loc),
-      declLocs := f.declLocs.push pos }
+      declLocs := f.declLocs.push dl }
     let aux' : FunAux :=
       { externOrNonInline := aux.externOrNonInline || externOrNonInline,
         defined := aux.defined || isDefinition,
@@ -298,7 +308,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     let f : FunctionDecl :=
       { name, symbol := asmLabel.getD name, type := ft, linkage, definition := .none,
         isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
-        attrs := symbolAttrs a, align := a.aligned, loc := pos, declLocs := #[pos] }
+        attrs := symbolAttrs a, align := a.aligned, loc := pos, declLocs := #[dl] }
     let idx := st.functions.size
     let aux : FunAux :=
       { externOrNonInline, defined := isDefinition, gnuDef,
@@ -363,6 +373,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
+  let dl : Ast.DeclLoc :=
+    { loc := pos, scope := if file then .file else .block, status, storage := declStorage s }
   let prior ← priorLinked name
   let st ← get
   match prior with
@@ -416,7 +428,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       type := compositeQual st g.type t, status := status', align := max g.align align,
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
-      loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push pos }
+      loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl }
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
@@ -439,7 +451,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       else none
     let g : GlobalVar :=
       { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
-        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos, outputLoc, declLocs := #[pos] }
+        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos, outputLoc, declLocs := #[dl] }
     let idx := st.globals.size
     modify fun st =>
       { st with

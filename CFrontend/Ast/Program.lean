@@ -37,6 +37,41 @@ inductive DefStatus where
   | tentative
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
+/-- The scope of a declaration (C11 6.2.1p4). -/
+inductive DeclScope where
+  | file
+  | block
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The storage-class specifier of a declaration of an object or function,
+as written (C11 6.7.1): `extern`, `static` or none (`_Thread_local` and C23
+`constexpr` are not recorded here). -/
+inductive DeclStorage where
+  | none
+  | «extern»
+  | «static»
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- One declaration of an object or function (`GlobalVar.declLocs`,
+`FunctionDecl.declLocs`), with the facts that decide its linkage and
+definition status (C11 6.2.2, 6.9.2). -/
+structure DeclLoc where
+  /-- The position of the declarator's identifier. -/
+  loc : SrcPos
+  scope : DeclScope
+  /-- What this declaration alone is: a definition (with an initialiser or
+  a body, or an alias), a tentative definition (6.9.2p2: an object at file
+  scope, without an initialiser, with `static` or no storage-class
+  specifier) or a declaration only. The entity's own `status` (or
+  `definition`) combines those of all its declarations. -/
+  status : DefStatus
+  storage : DeclStorage
+  /-- An implicit declaration of a function at a call (C90 6.3.2.2, kept by
+  GCC): nothing is written, so it is a block-scope `declaration` with no
+  storage-class specifier, at the called identifier. -/
+  implicit : Bool := false
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
 /-- What a translation unit provides for a function (C11 6.7.4). -/
 inductive FunctionDef where
   /-- No definition in this translation unit. -/
@@ -141,12 +176,14 @@ structure GlobalVar where
   block scope stands for the function definition it is in (the object is
   output before that function). -/
   outputLoc : Option SrcPos := none
-  /-- The positions of all its declarations, definitions included, in
-  source order (that of `loc` among them, and that of `outputLoc` unless
-  it is a function definition's, for a declaration at block scope); none
-  for an object the program does not declare (a compound literal).
-  Redeclarations in unselected `_Generic` associations count. -/
-  declLocs : Array SrcPos := #[]
+  /-- All its declarations, definitions included, in source order, with
+  their positions (that of `loc` among them, and that of `outputLoc` unless
+  it is a function definition's, for a declaration at block scope), scopes,
+  own definition status and storage-class specifiers; none for an object
+  the program does not declare (a compound literal). Redeclarations in
+  unselected `_Generic` associations count. A block-scope `static` object
+  (no linkage) has its one declaration. -/
+  declLocs : Array DeclLoc := #[]
   deriving Repr, Inhabited, BEq
 
 /-- A parameter of a function definition. -/
@@ -195,12 +232,14 @@ structure FunctionDecl where
   `asm` statements and the objects, when that is not `loc`: at its first
   declaration that is the definition or has the `section` attribute. -/
   outputLoc : Option SrcPos := none
-  /-- The positions of all its declarations, the definition included, in
-  source order (an implicit declaration at the call; those of `loc` and
-  `outputLoc` among them); none for a function the program does not
-  declare (a libatomic function an atomic operation calls).
-  Redeclarations in unselected `_Generic` associations count. -/
-  declLocs : Array SrcPos := #[]
+  /-- All its declarations, the definition included, in source order, with
+  their positions (those of `loc` and `outputLoc` among them), scopes, own
+  definition status (`definition` for the one with the body or an alias,
+  else `declaration`) and storage-class specifiers, and an implicit
+  declaration at the call (`DeclLoc.implicit`); none for a function the
+  program does not declare (a libatomic function an atomic operation
+  calls). Redeclarations in unselected `_Generic` associations count. -/
+  declLocs : Array DeclLoc := #[]
   deriving Repr, Inhabited, BEq
 
 /-- An anonymous read-only array object holding a string literal. -/
