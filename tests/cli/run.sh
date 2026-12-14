@@ -182,6 +182,7 @@ expect cpp-internal-undef 0 "" - -- --cpp=internal -U__GNUC__ nognuc.c
 expect cpp-internal-pre-include 0 "" - -- --cpp=internal -include pre.h pre.c
 expect cpp-internal-include-dir 0 "" - -- --cpp=internal -Iinc useinc.c
 expect cpp-internal-include-missing 1 "[cpp.include-not-found]" - -- --cpp=internal missing.c
+expect cpp-internal-file-missing 1 "[cpp.file-not-found]" - -- --cpp=internal nonexistent.c
 expect cpp-internal-warning 0 "warn.c:3:4: warning:" - -- --cpp=internal warn.c
 expect cpp-internal-c11 0 "" - -- --cpp=internal -std=c11 c11.c
 expect cpp-internal-target 0 "" - -- --cpp=internal target.c
