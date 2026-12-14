@@ -15,6 +15,11 @@
 #            constraint violation or invalid use (with gcc-c, when compiling
 #            it, for errors GCC reports only then; with gcc13, only GCC 13 and
 #            later reject it, so an older GCC is not compared).
+#  warn/*.c  elaborate (exit 0) without errors but with the warning named on
+#            their first line, `/* expect: ID [-std=STD] [-fpermissive] */`;
+#            GCC must accept the program (-pedantic -Wall -Wextra, and
+#            -fpermissive with it) and warn about it too (not compared for C23
+#            with GCC before 13).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -105,6 +110,26 @@ for f in "$DIR"/fail/*.c; do
          echo "FAIL $(basename "$f"): GCC accepts it, so [$id] is not a constraint violation"; fail=1; continue
        fi ;;
   esac
+  pass=$((pass+1))
+done
+for f in "$DIR"/warn/*.c; do
+  first=$(head -1 "$f")
+  id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
+  std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
+  extra=(); case $first in *-fpermissive*) extra=(-fpermissive) ;; esac
+  out=$("$BIN" -std="$std" "${extra[@]}" --emit=summary "$f" 2>&1 >/dev/null); code=$?
+  if [ $code -ne 0 ] || ! echo "$out" | grep -F "[$id]" | grep -qF ': warning: ' \
+     || echo "$out" | grep -qF ': error: '; then
+    echo "FAIL $(basename "$f"): expected the warning [$id] (exit 0), got exit $code:"; echo "$out" | head -5; fail=1; continue
+  fi
+  if oldc23 "$std"; then
+    gccsk=$((gccsk+1))
+  # -fpermissive too: GCC 14 and later make some warnings errors without it.
+  elif ! "$GCC" -std="$(gccstd "$std")" "${extra[@]}" -pedantic -Wall -Wextra -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
+    echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue
+  elif ! grep -q 'warning:' "$DIR/.gccerr"; then
+    echo "FAIL $(basename "$f"): GCC does not warn about it"; fail=1; continue
+  fi
   pass=$((pass+1))
 done
 rm -f "$DIR/.gccerr" "$DIR/.diff"
