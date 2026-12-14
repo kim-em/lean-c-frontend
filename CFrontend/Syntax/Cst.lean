@@ -165,10 +165,11 @@ inductive DeclSpec where
 
 /-- `struct`/`union` specifier; `members = none` for a reference. `attrs`
 are the attributes after the keyword, `trailing` those after the closing
-brace (whose arguments see the enumerators declared in the members). -/
+brace (whose arguments see the enumerators declared in the members), and
+`close` the closing brace (with `members`; the keyword otherwise). -/
 inductive StructSpec where
   | mk (isUnion : Bool) (attrs : Array Attribute) (tag : Option String)
-    (members : Option (Array StructMember)) (trailing : Array Attribute)
+    (members : Option (Array StructMember)) (trailing : Array Attribute) (close : Loc)
 
 inductive StructMember where
   | field (loc : Loc) (specs : Array DeclSpec) (decls : Array StructDeclarator)
@@ -183,10 +184,11 @@ inductive StructDeclarator where
   | mk (loc : Loc) (decl : Option Declarator) (width : Option Expr) (attrs : Array Attribute)
 
 /-- An enum specifier. `attrs` are the attributes after the keyword,
-`trailing` those after the closing brace; both apply to the type. -/
+`trailing` those after the closing brace; both apply to the type. `close`
+is the closing brace (with `enumerators`; the keyword otherwise). -/
 inductive EnumSpec where
   | mk (attrs : Array Attribute) (tag : Option String) (underlying : Option TypeName)
-    (enumerators : Option (Array Enumerator)) (trailing : Array Attribute)
+    (enumerators : Option (Array Enumerator)) (trailing : Array Attribute) (close : Loc)
 
 inductive Enumerator where
   | mk (loc : Loc) (name : String) (attrs : Array Attribute) (value : Option Expr)
@@ -304,8 +306,8 @@ instance : Inhabited TypeName := ⟨.mk default #[] default⟩
 instance : Inhabited Initializer := ⟨.list default #[]⟩
 instance : Inhabited Declaration := ⟨.mk default #[] #[]⟩
 instance : Inhabited Params := ⟨.empty⟩
-instance : Inhabited StructSpec := ⟨.mk false #[] none none #[]⟩
-instance : Inhabited EnumSpec := ⟨.mk #[] none none none #[]⟩
+instance : Inhabited StructSpec := ⟨.mk false #[] none none #[] default⟩
+instance : Inhabited EnumSpec := ⟨.mk #[] none none none #[] default⟩
 instance : Inhabited AsmStmt := ⟨.mk default #[] default false #[] #[] #[] #[]⟩
 instance : Inhabited BlockItem := ⟨.stmt default⟩
 instance : Inhabited TypeSpec := ⟨.base default .int⟩

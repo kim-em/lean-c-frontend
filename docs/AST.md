@@ -243,7 +243,12 @@ Each entry (`Composite`) has:
 - `size` and `align` in bytes;
 - `complete`: false for a declared but not yet defined tag;
 - `hasFlexibleArray`;
-- `packed`: whether `__attribute__((packed))` applies to the type.
+- `packed`: whether `__attribute__((packed))` applies to the type;
+- `defRange`, optional: the definition, from the `struct` or `union`
+  keyword to the closing brace, whose position (`defRange.stop`) is where
+  the type is completed, so that a nested definition comes before the one
+  around it; none while incomplete (and for entry 0). After linking it is
+  that of the unit whose entry was kept.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
@@ -356,7 +361,10 @@ Each entry (`EnumInfo`) has:
 - whether a C23 fixed underlying type was given;
 - the enumerators with their values;
 - whether the constants have the enumerated type (`constantsHaveEnumType`);
-- `complete`.
+- `complete`;
+- `defRange`, optional: the definition, from the `enum` keyword to the
+  closing brace of the enumerator list; none without one (C23 `enum E :
+  T;` is complete but has none).
 
 The rules follow GCC, which `tests/layout/enums*.c` cross-check in every
 dialect.
@@ -476,7 +484,10 @@ Each `GlobalVar` records:
   outputs the object before that function. So `int t; asm(...); int t =
   1;` outputs `t` before the `asm`, and `extern int e; asm(...); int e =
   1;` after it. A lifted block-scope static has no `outputLoc`: GCC
-  outputs those at the end of the translation unit.
+  outputs those at the end of the translation unit;
+- `declLocs`: the positions of all its declarations, at file and block
+  scope, definitions (tentative or not) included, in source order, so
+  that `loc` and `outputLoc` are among them; none for a compound literal.
 
 GCC's `__auto_type x = e;` declares `x` with the type of `e` after lvalue
 conversion and decay (so without qualifiers or atomicity), plus the
@@ -493,7 +504,11 @@ attribute (`align`, none without one; `_Alignas` cannot apply to a
 function). Its position `loc` is its definition's, or else its first
 declaration's; `outputLoc`, optional, is where GCC (at `-O0`) outputs a
 defined function among the file-scope `asm` and the objects, when that
-is not `loc`: an earlier declaration with a `section` attribute. It also records what this translation
+is not `loc`: an earlier declaration with a `section` attribute; and
+`declLocs` the positions of all its declarations, the definition and an
+implicit declaration (at the call) included, in source order (none for a
+libatomic function the frontend declares itself). After linking, an
+entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
 - `none`: no definition;
@@ -2142,18 +2157,20 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
   `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
-  `inFunction`.
+  `inFunction`, and the optional `"defRange":[P,P]` (absent means none).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`.
 - `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
-  `complete`, `fileScope`, `inFunction`.
+  `complete`, `fileScope`, `inFunction`, and the optional
+  `"defRange":[P,P]`.
 
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
-in Lean, in order, ending with `loc`, and then the optional member
-`"outputLoc":P` (*Objects*, *Functions*): absent means none, and the
-encoder omits it then, so a document without it decodes as before.
+in Lean, in order, ending with `loc`, and then the optional members
+`"outputLoc":P` and `"declLocs":[P...]` (*Objects*, *Functions*): absent
+means none, and the encoder omits them then, so a document without them
+decodes as before.
 
 ### Expressions
 

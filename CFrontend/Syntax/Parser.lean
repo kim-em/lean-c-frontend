@@ -1017,6 +1017,7 @@ partial def initializer : P Initializer := do
 -- Declarations
 
 partial def structSpec (isUnion : Bool) : P StructSpec := nest do
+  let mut close ← loc
   let attrs ← attributes
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
@@ -1050,6 +1051,7 @@ partial def structSpec (isUnion : Bool) : P StructSpec := nest do
           ms := ms.push (← withExt structMember)
         | _ => ms := ms.push (← structMember)
       if ms.isEmpty then gnuOnly "an empty member list"
+      close ← loc
       expectPunct .rbrace
       pure (some ms)
     else pure none
@@ -1059,7 +1061,7 @@ partial def structSpec (isUnion : Bool) : P StructSpec := nest do
   -- apart from the leading ones, as their arguments may see the members'
   -- enumerators.
   let trailing ← if members.isSome then attributes else pure #[]
-  return .mk isUnion attrs tag members trailing
+  return .mk isUnion attrs tag members trailing close
 
 /-- A member declaration or a static assertion, in a member list. -/
 partial def structMember : P StructMember := do
@@ -1083,6 +1085,7 @@ partial def structMember : P StructMember := do
   return .field fl specs decls
 
 partial def enumSpec : P EnumSpec := nest do
+  let mut close ← loc
   let attrs ← attributes
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
@@ -1107,13 +1110,14 @@ partial def enumSpec : P EnumSpec := nest do
         es := es.push (.mk l n a v)
         if !(← tryPunct .comma) then break
         if (← isPunct .rbrace) then break
+      close ← loc
       expectPunct .rbrace "to close the enumerator list"
       pure (some es)
     else pure none
   if tag.isNone && enumerators.isNone then
     fail "parse.expected" "expected a tag or '{' after 'enum'"
   let trailing ← if enumerators.isSome then attributes else pure #[]
-  return .mk attrs tag underlying enumerators trailing
+  return .mk attrs tag underlying enumerators trailing close
 
 partial def staticAssertBody : P (Expr × Option StrLit) := do
   advance  -- `_Static_assert`

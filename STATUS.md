@@ -407,6 +407,18 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Declaration and definition positions (#47): `GlobalVar` and
+  `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
+  `declLocs`, optional, omitted when empty), the positions of all the
+  entity's declarations in source order, block-scope `extern`
+  declarations, tentative definitions and the definition included (so
+  `loc` and `outputLoc` are among them). `Composite` and `EnumInfo` have
+  `defRange : Option SrcRange` (JSON `defRange`, `[start, stop]`,
+  optional), the definition from its keyword to the closing brace, whose
+  `stop` is where the type is completed (a nested definition's comes
+  first). In the CST, `StructSpec.mk` and `EnumSpec.mk` have a last field
+  `close`, the closing brace's location (a `match` needs the extra
+  pattern). JSON stays at version 1.
 - Type queries and identity casts (#44): new expression kinds
   `sizeofType operand value` and `alignofType operand value` (JSON
   `sizeofType`/`alignofType` with `operand` and `value`), the constant

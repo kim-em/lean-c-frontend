@@ -141,6 +141,10 @@ structure GlobalVar where
   block scope stands for the function definition it is in (the object is
   output before that function). -/
   outputLoc : Option SrcPos := none
+  /-- The positions of all its declarations, definitions included, in
+  source order (those of `loc` and `outputLoc` among them); none for an
+  object the program does not declare (a compound literal). -/
+  declLocs : Array SrcPos := #[]
   deriving Repr, Inhabited, BEq
 
 /-- A parameter of a function definition. -/
@@ -189,6 +193,11 @@ structure FunctionDecl where
   `asm` statements and the objects, when that is not `loc`: at its first
   declaration that is the definition or has the `section` attribute. -/
   outputLoc : Option SrcPos := none
+  /-- The positions of all its declarations, the definition included, in
+  source order (an implicit declaration at the call; those of `loc` and
+  `outputLoc` among them); none for a function the program does not
+  declare (a libatomic function an atomic operation calls). -/
+  declLocs : Array SrcPos := #[]
   deriving Repr, Inhabited, BEq
 
 /-- An anonymous read-only array object holding a string literal. -/

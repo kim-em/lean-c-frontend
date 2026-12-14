@@ -87,12 +87,12 @@ def param (name : String) (t : QualType) (align : Nat) (l : SrcPos) : Param :=
 def externObj (name : String) (t : QualType) (align : Nat) (l : SrcPos)
     (threadLocal : Bool := false) : GlobalVar :=
   { name, symbol := name, type := t, linkage := .external, status := .declaration,
-    threadLocal, align, loc := l }
+    threadLocal, align, loc := l, declLocs := #[l] }
 
 /-- A declaration of a function defined elsewhere. -/
 def externFn (name : String) (ft : FunType) (l : SrcPos) : FunctionDecl :=
   { name, symbol := name, type := ft, linkage := .external, definition := .none,
-    isInline := false, noreturn := false, loc := l }
+    isInline := false, noreturn := false, loc := l, declLocs := #[l] }
 
 /-- A function definition: external, or internal for `static`. -/
 def defFn (name : String) (ft : FunType) (params : Array Param) (body : Array Stmt)
@@ -101,7 +101,8 @@ def defFn (name : String) (ft : FunType) (params : Array Param) (body : Array St
     linkage := if internal then .internal else .external,
     definition := if internal then .internal else .external,
     isInline := false, noreturn := false,
-    body := some { params, locals := #[], body := .block #[] body }, loc := l }
+    body := some { params, locals := #[], body := .block #[] body }, loc := l,
+    declLocs := #[l] }
 
 /-- The composite table's entry 0 on x86-64: the System V `va_list`
 structure, which every program carries (`docs/AST.md`, *Builtins*). -/

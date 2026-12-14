@@ -190,6 +190,20 @@
       "maxItems": 4,
       "items": false
     },
+    "range": {
+      "description": "A source range: [start, stop], two positions.",
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/pos"
+        },
+        {
+          "$ref": "#/$defs/pos"
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
     "optString": {
       "oneOf": [
         {
@@ -708,6 +722,10 @@
         },
         "inFunction": {
           "type": "boolean"
+        },
+        "defRange": {
+          "description": "The definition, from the keyword to the closing brace, where the type is completed; optional, absent when there is none.",
+          "$ref": "#/$defs/range"
         }
       },
       "required": [
@@ -766,6 +784,10 @@
         },
         "inFunction": {
           "type": "boolean"
+        },
+        "defRange": {
+          "description": "The definition, from the keyword to the closing brace, where the type is completed; optional, absent when there is none.",
+          "$ref": "#/$defs/range"
         }
       },
       "required": [
@@ -3708,6 +3730,13 @@
         "outputLoc": {
           "description": "Where GCC (at -O0) outputs the object among the file-scope asm and the function definitions, when that is not loc (docs/AST.md, Objects); optional, absent then.",
           "$ref": "#/$defs/pos"
+        },
+        "declLocs": {
+          "description": "The positions of all its declarations, the definition included, in source order; optional, absent when there are none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pos"
+          }
         }
       },
       "required": [
@@ -3861,6 +3890,13 @@
         "outputLoc": {
           "description": "Where GCC (at -O0) outputs a defined function among the file-scope asm and the objects, when that is not loc (docs/AST.md, Functions); optional, absent then.",
           "$ref": "#/$defs/pos"
+        },
+        "declLocs": {
+          "description": "The positions of all its declarations, the definition included, in source order; optional, absent when there are none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pos"
+          }
         }
       },
       "required": [

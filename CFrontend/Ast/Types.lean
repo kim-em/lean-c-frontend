@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Target
+import CFrontend.Diagnostic
 
 /-!
 # Types of the elaborated AST
@@ -309,6 +310,9 @@ structure Composite where
   /-- Whether it was declared inside a function body (in a block, or in a
   parameter list there), so that it is local to the function. -/
   inFunction : Bool := false
+  /-- Its definition, from the `struct` or `union` keyword to the closing
+  brace, where the type is completed; `none` while incomplete. -/
+  defRange : Option SrcRange := none
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/
@@ -331,6 +335,10 @@ structure EnumInfo where
   /-- Whether it was declared inside a function body (in a block, or in a
   parameter list there), so that it is local to the function. -/
   inFunction : Bool := false
+  /-- Its definition, from the `enum` keyword to the closing brace of the
+  enumerator list, where the type is completed; `none` without one (C23
+  `enum E : T;` is complete but has none). -/
+  defRange : Option SrcRange := none
   deriving Repr, Inhabited, BEq
 
 end CFrontend.Ast

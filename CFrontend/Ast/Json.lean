@@ -328,6 +328,10 @@ def wPos (p : SrcPos) : EncM Unit := do
   opened; raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw ","; wNat p.offset
   closed; raw "]"
 
+/-- A range: `[start, stop]`, two positions. -/
+def wRange (r : SrcRange) : EncM Unit := do
+  opened; raw "["; wPos r.start; raw ","; wPos r.stop; closed; raw "]"
+
 /-- Run `m` with an empty output buffer; return what it wrote, a type
 table entry (so at the depth of the `types` array). -/
 def capture (m : EncM Unit) : EncM String := do
@@ -625,14 +629,20 @@ def wComposite (c : Composite) : EncM Unit := do
   key "members"; wArr c.members wMember; key "size"; wNat c.size; key "align"; wNat c.align
   key "complete"; wBool c.complete; key "hasFlexibleArray"; wBool c.hasFlexibleArray
   key "packed"; wBool c.packed; key "fileScope"; wBool c.fileScope
-  key "inFunction"; wBool c.inFunction; close
+  key "inFunction"; wBool c.inFunction
+  -- Optional, omitted when absent.
+  if let some r := c.defRange then key "defRange"; wRange r
+  close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
   openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
   key "fixedUnderlying"; wBool e.fixedUnderlying
   key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
   key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
-  key "fileScope"; wBool e.fileScope; key "inFunction"; wBool e.inFunction; close
+  key "fileScope"; wBool e.fileScope; key "inFunction"; wBool e.inFunction
+  -- Optional, omitted when absent.
+  if let some r := e.defRange then key "defRange"; wRange r
+  close
 
 def wAttrs (a : SymbolAttrs) : EncM Unit := do
   openObj "sectionName"; wStrOpt a.sectionName; key "aliasOf"; wStrOpt a.aliasOf
@@ -664,6 +674,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   key "readOnly"; wBool g.readOnly; key "loc"; wPos g.loc
   -- Optional, omitted when absent.
   if let some l := g.outputLoc then key "outputLoc"; wPos l
+  if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wPos
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -684,6 +695,7 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   key "loc"; wPos f.loc
   -- Optional, omitted when absent.
   if let some l := f.outputLoc then key "outputLoc"; wPos l
+  if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wPos
   close
 
 def wStringData (s : StringData) : EncM Unit := do
@@ -949,6 +961,10 @@ def decPos (j : Json) : DecM SrcPos := do
   let some file := (← read).files[fi]? | within "[0]" (fail s!"file index {fi} is out of range")
   return { file, line := ← within "[1]" (decNat l), col := ← within "[2]" (decNat c),
            offset := ← within "[3]" (decNat o) }
+
+def decRange (j : Json) : DecM SrcRange := do
+  let #[a, b] ← decArr j | fail "expected a range [start, stop]"
+  return { start := ← within "[0]" (decPos a), stop := ← within "[1]" (decPos b) }
 
 def decQuals (j : Json) : DecM Quals := do
   let fs ← fieldsOpt j "qualifiers" #["const", "volatile", "restrict"] #["align"]
@@ -1361,23 +1377,24 @@ def decMember (j : Json) : DecM Member := do
            align := ← fld fs "align" decNat }
 
 def decComposite (j : Json) : DecM Composite := do
-  let fs ← fields j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"]
+  let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange"]
   return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
            hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
            packed := ← fld fs "packed" decBool,
            fileScope := ← fld fs "fileScope" decBool,
-           inFunction := ← fld fs "inFunction" decBool }
+           inFunction := ← fld fs "inFunction" decBool,
+           defRange := ← fldD fs "defRange" none (some <$> decRange ·) }
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]
   return (← fld fs "name" decStr, ← fld fs "value" decInt)
 
 def decEnumInfo (j : Json) : DecM EnumInfo := do
-  let fs ← fields j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
-    "constantsHaveEnumType", "complete", "fileScope", "inFunction"]
+  let fs ← fieldsOpt j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
+    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["defRange"]
   return { tag := ← fld fs "tag" (decOpt decStr),
            compatible := ← fld fs "compatible" (decEnum "integer kind"),
            fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
@@ -1385,7 +1402,8 @@ def decEnumInfo (j : Json) : DecM EnumInfo := do
            constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
            complete := ← fld fs "complete" decBool,
            fileScope := ← fld fs "fileScope" decBool,
-           inFunction := ← fld fs "inFunction" decBool }
+           inFunction := ← fld fs "inFunction" decBool,
+           defRange := ← fldD fs "defRange" none (some <$> decRange ·) }
 
 def decAttrs (j : Json) : DecM SymbolAttrs := do
   let fs ← fields j "symbol attributes" #["sectionName", "aliasOf", "weak", "visibility", "used"]
@@ -1423,7 +1441,7 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
 
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc"]
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs"]
   return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
            type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
            status := ← fld fs "status" (decEnum "definition status"),
@@ -1432,7 +1450,8 @@ def decGlobal (j : Json) : DecM GlobalVar := do
            align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
            init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
            loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·) }
+           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
 
 def decLocal (j : Json) : DecM LocalVar := do
   let fs ← fields j "a local variable" #["name", "source", "type", "align", "loc"]
@@ -1452,7 +1471,7 @@ def decBody (j : Json) : DecM FunctionBody := do
 
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
-    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc"]
+    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs"]
   return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
            type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
            definition := ← fld fs "definition" (decEnum "function definition"),
@@ -1461,7 +1480,8 @@ def decFunction (j : Json) : DecM FunctionDecl := do
            noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
            align := ← fld fs "align" (decOpt decNat),
            body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·) }
+           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
 
 def decTypedef (j : Json) : DecM (String × QualType) := do
   let fs ← fields j "a typedef" #["name", "type"]
