@@ -261,6 +261,87 @@ def QualType.sameList : List QualType → List QualType → Bool
 termination_by structural l => l
 end
 
+/-! ### Type identity on shared types
+
+The elaborator shares the components of types: a typedef used twice in the
+type it names is the same value twice, so a type can be exponentially
+larger as a tree than in memory (`typedef T0 (*T1)(T0); typedef T1
+(*T2)(T1); ...`, issue #19), and so can a structural comparison of two
+types. The compiled code compares types with a shortcut where the two are
+the same value in memory (`withPtrEq`), at every level: `ptrEqOr` takes the
+shortcut for any reflexive comparison `f`, and returns `f a b` together
+with the proof that it is `f a b`, so that the shortcut's own correctness
+needs only `f`'s reflexivity, not its own (`CType.sameP` below,
+`Check.eqEraseCP`). -/
+
+/-- `k ()`, or `true` without evaluating it where `a` and `b` are the same
+value in memory. `w` is `withPtrEq` (at a type without erased components,
+which the compiler checks where `w` is given, so `ptrEqOr` itself can be
+polymorphic); `f` is reflexive, so the result is `f a b` either way. -/
+@[inline] def ptrEqOr {α : Type} {f : α → α → Bool}
+    (w : (a b : α) → (k : Unit → Bool) → (a = b → k () = true) → Bool)
+    (hw : ∀ a b k h, w a b k h = k ()) (hf : ∀ a, f a a = true) (a b : α)
+    (k : Unit → { r : Bool // r = f a b }) : { r : Bool // r = f a b } :=
+  ⟨w a b (fun _ => (k ()).1) (fun h => by rw [(k ()).2, h]; exact hf b), by rw [hw]; exact (k ()).2⟩
+
+deriving instance ReflBEq for Quals, ArrayLen, IntKind, FloatKind
+
+mutual
+theorem CType.same_refl : ∀ t : CType, CType.same t t = true
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    simp [CType.same]
+  | .pointer a => by simp [CType.same, QualType.same_refl a]
+  | .array a _ => by simp [CType.same, QualType.same_refl a]
+  | .function f => by simp [CType.same, FunType.same_refl f]
+  | .atomic a _ _ => by simp [CType.same, CType.same_refl a]
+theorem QualType.same_refl : ∀ a : QualType, QualType.same a a = true
+  | .mk t _ _ => by simp [QualType.same, CType.same_refl t]
+theorem FunType.same_refl : ∀ f : FunType, FunType.same f f = true
+  | .mk r ps _ _ => by simp [FunType.same, QualType.same_refl r, QualType.sameList_refl ps]
+theorem QualType.sameList_refl : ∀ l : List QualType, QualType.sameList l l = true
+  | [] => by simp [QualType.sameList]
+  | a :: as => by simp [QualType.sameList, QualType.same_refl a, QualType.sameList_refl as]
+end
+
+mutual
+/-- `CType.same`, with the pointer-equality shortcut at every type. -/
+def CType.sameP (a b : CType) : { r : Bool // r = CType.same a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) CType.same_refl a b fun _ =>
+    match a, b with
+    | .pointer x, .pointer y => ⟨(QualType.sameP x y).1, by simp [CType.same, (QualType.sameP x y).2]⟩
+    | .array x n, .array y m =>
+      ⟨(QualType.sameP x y).1 && n == m, by simp [CType.same, (QualType.sameP x y).2]⟩
+    | .function f, .function g => ⟨(FunType.sameP f g).1, by simp [CType.same, (FunType.sameP f g).2]⟩
+    | .atomic x _ _, .atomic y _ _ => ⟨(CType.sameP x y).1, by simp [CType.same, (CType.sameP x y).2]⟩
+    | a, b => ⟨CType.same a b, rfl⟩
+termination_by structural a
+def QualType.sameP (a b : QualType) : { r : Bool // r = QualType.same a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) QualType.same_refl a b fun _ =>
+    match a, b with
+    | .mk t q _, .mk t' q' _ =>
+      ⟨(CType.sameP t t').1 && q == q', by simp [QualType.same, (CType.sameP t t').2]⟩
+termination_by structural a
+def FunType.sameP : (f g : FunType) → { r : Bool // r = FunType.same f g }
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    ⟨(QualType.sameP r r').1 && (QualType.sameListP ps ps').1 && v == v' && p == p', by
+      simp [FunType.same, (QualType.sameP r r').2, (QualType.sameListP ps ps').2]⟩
+termination_by structural f => f
+def QualType.sameListP : (l l' : List QualType) → { r : Bool // r = QualType.sameList l l' }
+  | [], [] => ⟨true, by simp [QualType.sameList]⟩
+  | a :: as, b :: bs => ⟨(QualType.sameP a b).1 && (QualType.sameListP as bs).1, by
+      simp [QualType.sameList, (QualType.sameP a b).2, (QualType.sameListP as bs).2]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [QualType.sameList]⟩
+termination_by structural l => l
+end
+
+def CType.sameFast (a b : CType) : Bool := (CType.sameP a b).1
+def QualType.sameFast (a b : QualType) : Bool := (QualType.sameP a b).1
+
+@[csimp] theorem CType.same_eq_sameFast : @CType.same = @CType.sameFast := by
+  funext a b; exact (CType.sameP a b).2.symm
+@[csimp] theorem QualType.same_eq_sameFast : @QualType.same = @QualType.sameFast := by
+  funext a b; exact (QualType.sameP a b).2.symm
+
 /-! ## The composite table -/
 
 /-- The layout of a bit-field. Bit positions count from the least

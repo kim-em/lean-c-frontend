@@ -113,8 +113,7 @@ Not yet complete, and what remains for each:
   baseline comparison now uses a baseline per runner type, but
   the doubling check fails now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, and the JSON encoder on
-  `pointer-arrays`, 2.74, each on one run), and expressions on types that
-  share components are still exponential (issue #19).
+  `pointer-arrays`, 2.74, each on one run).
 - 9 (threads and atomics): the forms still rejected (*Notes for
   consumers*): `x++` and `x op= v` on an atomic object that is not
   lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
@@ -826,21 +825,33 @@ requirement `x86float`).
   hash, so that types agreeing in their first levels cost a bounded
   number of comparisons each (the `pointer-arrays` and `callback-params`
   shapes); the types beyond the bound are walked again, in time
-  proportional to their size. Expressions of such types are
-  still exponential, in the elaborator (type compatibility and composite
-  types) and in the checker (`eqErase`, `compatB`): `a = b` with `a` and
-  `b` of the 14th such typedef takes seconds. Both compare types
-  structurally; a pointer-equality shortcut like `TypeIntern.typeEq`'s
-  would make them linear. Measured (a function with six expressions on
-  globals of the k-th typedef; elaboration and checking, ms): k = 16:
-  327 and 1081; k = 20: 2106 and 3031; k = 22: 8744 and 10199. A sampled
-  profile at k = 20: in the elaborator, `compatibleType`/`compatibleFun`
-  (from `convertAssign`), `compositeType` (the conditional operator) and
-  `CType.same`; in the checker, `eqEraseQ` (from the conditions of
-  conversions, assignments, conditionals and stores, and `compatB`), and
-  `QualType.erase` and `QualType.beqS` in `scalarWrites` (the static
-  initialiser of a pointer to such a type). Each needs a reflexivity proof
-  for the shortcut, and the elaborator's are `partial`.
+  proportional to their size. Expressions of such types take time
+  proportional to the types' size in memory too (issue #19, closed; the
+  `typedef-exprs` scaling shape). Types are compared with a
+  pointer-equality shortcut at every level (`withPtrEq`, through
+  `Ast.ptrEqOr`): `CType.same`, and in the checker `eqEraseC` and
+  `eqEraseQ`, run compiled as `CType.sameP` and `Check.eqEraseCP`
+  (`@[csimp]`), each of which returns its result with the proof that it is
+  the structural comparison's, so the shortcut needs only that comparison's
+  reflexivity, and no proof about the checker changes. The checker's
+  `scalarWrites` (a static initialiser of a pointer to such a type) and
+  `qtyOK` (the conditions of `sizeof` and `_Alignof`) run compiled as forms
+  that compare in place and use `tyOKFast` (`@[csimp]`). The elaborator's
+  compatibility and composite types first compare the two types with
+  `TypeIntern.typeEqC` (a type is compatible with itself and is its own
+  composite), and a parameter's type in a function type is no longer
+  copied along its pointers and return types unless it is variably
+  modified (a copy defeated the shortcut, and made the checker's `tyOK` on
+  the k-th such typedef take time quadratic in k, so checking the k
+  typedefs cubic). Measured (a function
+  with six expressions on globals of the k-th typedef; elaboration and
+  checking, ms): before, k = 16: 99 and 147, k = 18: 380 and 691; now,
+  k = 22: 0.4 and 1.2. The `typedef-exprs` shape at 4000 statements
+  executes 1.2 billion user-space instructions, 58 times fewer than before
+  (72.8 billion); no other shape changes by more than 0.3%. Its baseline
+  (the same for every processor model) was measured on a development host
+  (AMD EPYC 9R14), until CI's measurement replaces it (`scaling.py
+  --from-logs --shape=typedef-exprs`).
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,

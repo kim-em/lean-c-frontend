@@ -199,6 +199,27 @@ def gen_typedef_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_typedef_exprs(n):
+    """log2(n) typedefs chained as in `typedef-chain`, and n expression
+    statements on objects of the last (assignments, comparisons,
+    conditionals, calls, stores through a pointer, `sizeof`), with
+    static initialisers of pointers to it: the elaborator's compatibility
+    and composite types and the checker's type comparisons take time
+    proportional to the type's size in memory, not as a tree (issue #19)."""
+    d = max(1, int(math.log2(n)))
+    t = f"T{d}"
+    out = ["typedef int T0;"]
+    for i in range(1, d + 1):
+        out.append(f"typedef T{i - 1} (*T{i})(T{i - 1});")
+    out += [f"{t} a, b; int c;", f"{t} *gp = &a, *gq = &b;", f"{t} h({t} x, {t} *y);",
+            "void f(void) {", f"  {t} *p = &a;"]
+    stmts = ["a = b;", "c = a == b;", "a = c ? a : b;", "*p = b;", "a = h(a, p);",
+             f"c = sizeof a + _Alignof({t});"]
+    out += ["  " + stmts[i % len(stmts)] for i in range(n)]
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
 def gen_pointer_arrays(n):
     """n objects of distinct types that agree in their first levels
     (pointers to pointers to arrays of distinct lengths): the checker's
@@ -305,6 +326,7 @@ SHAPES = [
     ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),
     ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
+    ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
 ]

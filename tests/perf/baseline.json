@@ -203,6 +203,17 @@
     "typedef-chain [json]": {
       "serialise": 0.07023918859561554
     },
+    "typedef-exprs": {
+      "check": 4.277261441291416,
+      "elaborate": 0.3676815866657665,
+      "lex": 0.30544366181335375,
+      "parse": 0.4934776575076325,
+      "preprocess": 0.619281229605959,
+      "serialise": 0.020996016832819497
+    },
+    "typedef-exprs [json]": {
+      "serialise": 1.0364902317643239
+    },
     "typedef-shadowing": {
       "check": 0.8080658569719581,
       "elaborate": 1.736123144691774,
@@ -420,6 +431,17 @@
       "typedef-chain [json]": {
         "serialise": 0.06164004213589914
       },
+      "typedef-exprs": {
+        "check": 4.277261441291416,
+        "elaborate": 0.3676815866657665,
+        "lex": 0.30544366181335375,
+        "parse": 0.4934776575076325,
+        "preprocess": 0.619281229605959,
+        "serialise": 0.020996016832819497
+      },
+      "typedef-exprs [json]": {
+        "serialise": 1.0364902317643239
+      },
       "typedef-shadowing": {
         "check": 0.8080658569719581,
         "elaborate": 1.720807957775071,
@@ -636,6 +658,17 @@
       "typedef-chain [json]": {
         "serialise": 0.07023918859561554
       },
+      "typedef-exprs": {
+        "check": 4.277261441291416,
+        "elaborate": 0.3676815866657665,
+        "lex": 0.30544366181335375,
+        "parse": 0.4934776575076325,
+        "preprocess": 0.619281229605959,
+        "serialise": 0.020996016832819497
+      },
+      "typedef-exprs [json]": {
+        "serialise": 1.0364902317643239
+      },
       "typedef-shadowing": {
         "check": 0.7342246627671004,
         "elaborate": 1.736123144691774,
@@ -851,6 +884,17 @@
       },
       "typedef-chain [json]": {
         "serialise": 0.05587997134759724
+      },
+      "typedef-exprs": {
+        "check": 4.277261441291416,
+        "elaborate": 0.3676815866657665,
+        "lex": 0.30544366181335375,
+        "parse": 0.4934776575076325,
+        "preprocess": 0.619281229605959,
+        "serialise": 0.020996016832819497
+      },
+      "typedef-exprs [json]": {
+        "serialise": 1.0364902317643239
       },
       "typedef-shadowing": {
         "check": 0.6031345514076943,

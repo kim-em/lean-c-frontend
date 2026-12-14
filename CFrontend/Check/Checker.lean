@@ -129,6 +129,56 @@ theorem eqEraseL_iff : (a b : List QualType) →
     cases b <;> simp [eqEraseL, QualType.eraseList, eqEraseQ_iff x, eqEraseL_iff xs]
 end
 
+/-! The elaborator shares the components of types, so a type can be
+exponentially larger as a tree than in memory (issue #19). The compiled
+checker compares types with `eqEraseCP` and `eqEraseQP` (`@[csimp]`), which
+take a pointer-equality shortcut at every level (`Ast.ptrEqOr`): sound
+because `eqEraseC` and `eqEraseQ` are reflexive, and each returns the proof
+that it computes them. -/
+
+theorem eqEraseC_refl (a : CType) : eqEraseC a a = true := (eqEraseC_iff a a).2 rfl
+theorem eqEraseQ_refl (a : QualType) : eqEraseQ a a = true := (eqEraseQ_iff a a).2 rfl
+
+mutual
+def eqEraseCP (a b : CType) : { r : Bool // r = eqEraseC a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) eqEraseC_refl a b fun _ =>
+    match a, b with
+    | .pointer x, .pointer y => ⟨(eqEraseQP x y).1, by simp [eqEraseC, (eqEraseQP x y).2]⟩
+    | .array x n, .array y m =>
+      ⟨(eqEraseQP x y).1 && decide (n = m), by simp [eqEraseC, (eqEraseQP x y).2]⟩
+    | .function f, .function g => ⟨(eqEraseFP f g).1, by simp [eqEraseC, (eqEraseFP f g).2]⟩
+    | .atomic x s1 a1, .atomic y s2 a2 =>
+      ⟨(eqEraseCP x y).1 && decide (s1 = s2) && decide (a1 = a2), by
+        simp [eqEraseC, (eqEraseCP x y).2]⟩
+    | a, b => ⟨eqEraseC a b, rfl⟩
+termination_by structural a
+def eqEraseQP (a b : QualType) : { r : Bool // r = eqEraseQ a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) eqEraseQ_refl a b fun _ =>
+    match a, b with
+    | .mk t q _, .mk t' q' _ =>
+      ⟨(eqEraseCP t t').1 && decide (q = q'), by simp [eqEraseQ, (eqEraseCP t t').2]⟩
+termination_by structural a
+def eqEraseFP : (f g : FunType) → { r : Bool // r = eqEraseF f g }
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    ⟨(eqEraseQP r r').1 && (eqEraseLP ps ps').1 && decide (v = v') && decide (p = p'), by
+      simp [eqEraseF, (eqEraseQP r r').2, (eqEraseLP ps ps').2]⟩
+termination_by structural f => f
+def eqEraseLP : (l l' : List QualType) → { r : Bool // r = eqEraseL l l' }
+  | [], [] => ⟨true, by simp [eqEraseL]⟩
+  | a :: as, b :: bs => ⟨(eqEraseQP a b).1 && (eqEraseLP as bs).1, by
+      simp [eqEraseL, (eqEraseQP a b).2, (eqEraseLP as bs).2]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [eqEraseL]⟩
+termination_by structural l => l
+end
+
+def eqEraseCFast (a b : CType) : Bool := (eqEraseCP a b).1
+def eqEraseQFast (a b : QualType) : Bool := (eqEraseQP a b).1
+
+@[csimp] theorem eqEraseC_eq_fast : @eqEraseC = @eqEraseCFast := by
+  funext a b; exact (eqEraseCP a b).2.symm
+@[csimp] theorem eqEraseQ_eq_fast : @eqEraseQ = @eqEraseQFast := by
+  funext a b; exact (eqEraseQP a b).2.symm
+
 instance (priority := high) instDecidableEqEraseC (a b : CType) : Decidable (a.erase = b.erase) :=
   decidable_of_iff _ (eqEraseC_iff a b)
 instance (priority := high) instDecidableEqEraseQ (a b : QualType) :
@@ -387,6 +437,16 @@ theorem tyOKFast_eq (t : Target) (p : Program) : ∀ ty, tyOKFast t p ty = tyOK 
 @[csimp] theorem tyOK_eq_tyOKFast : @tyOK = @tyOKFast := by
   funext t p ty
   exact (tyOKFast_eq t p ty).symm
+
+/-- `qtyOK` through `tyOKFast`: the compiled `qtyOK` calls the `tyOK`
+compiled before the `@[csimp]` above (the conditions of `sizeof` and
+`_Alignof` ask it). -/
+def qtyOKFast (t : Target) (p : Program) (q : QualType) : Bool := tyOKFast t p q.ty
+
+@[csimp] theorem qtyOK_eq_qtyOKFast : @qtyOK = @qtyOKFast := by
+  funext t p q
+  obtain ⟨ty, _, _⟩ := q
+  simp only [qtyOK, qtyOKFast, QualType.ty, tyOKFast_eq]
 
 /-- The bit-field part of `MemberWF`, for the member's integer kind. -/
 def bitFieldWFB (t : Target) (C : Composite) (m : Member) (bf : BitFieldLayout)
@@ -732,6 +792,55 @@ def eqNZ : List Write → List Write → Bool
 
 section
 variable (t : Target) (p : Program)
+
+/-- `scalarWrites`, comparing the types in place (`eqEraseC`) rather than
+building both erased types: erasing a type that shares its components
+builds the tree, exponentially larger than the type in memory (issue
+#19). -/
+def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
+  if e.ty.ty.erase ≠ T.nonAtomic.erase then none else
+  let ptr (a : Expr) : Option (List Write) :=
+    match ptrVal t p true addrFuel a with
+    | some (.int v) => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) v)) [])
+    | some (.addr s o) => if t.pointer.size = 8 then some (relocAt pos s o) else none
+    | none => none
+  match T.nonAtomic with
+  | .float .float =>
+    match e.node with
+    | .floatConst (.binary32 b) => some (bytesAt pos (leBytes 4 b.toNat) [])
+    | _ => none
+  | .float .double =>
+    match e.node with
+    | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
+    | _ => none
+  | .complex .float =>
+    match e.node with
+    | .complexConst (.binary32 re) (.binary32 im) =>
+      some (bytesAt (pos + 4) (leBytes 4 im.toNat) (bytesAt pos (leBytes 4 re.toNat) []))
+    | _ => none
+  | .complex .double =>
+    match e.node with
+    | .complexConst (.binary64 re) (.binary64 im) =>
+      some (bytesAt (pos + 8) (leBytes 8 im.toNat) (bytesAt pos (leBytes 8 re.toNat) []))
+    | _ => none
+  | .pointer _ => ptr e
+  | .nullptr =>
+    match ptrVal t p true addrFuel e with
+    | some (.int 0) => some []
+    | _ => none
+  | ty =>
+    match intKindOf p ty, e.node with
+    | some k, .intConst v =>
+      let n := (t.intLayout k).size
+      some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
+    | some k, .conv .pointerToInt a =>
+      if (t.intLayout k).size = t.pointer.size then ptr a else none
+    | _, _ => none
+
+@[csimp] theorem scalarWrites_eq_scalarWritesC : @scalarWrites = @scalarWritesC := by
+  funext t p T pos e
+  simp only [scalarWrites, scalarWritesC]
+  congr 1
 
 mutual
 /-- `typedWrites`, iterating over the arrays of the initialiser in place

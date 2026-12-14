@@ -6,6 +6,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeMap
 import CFrontend.Ast.Program
+import CFrontend.Ast.TypeIntern
 import CFrontend.Options
 import CFrontend.Syntax.Cst
 
@@ -918,10 +919,21 @@ def wrapTo (t : Target) (k : IntKind) (v : Int) : Int :=
     let r := if r < 0 then r + m else r
     if t.isSigned k && r > (t.intMax k : Int) then r - m else r
 
-/-! ## Compatibility and composite types (C11 6.2.7) -/
+/-! ## Compatibility and composite types (C11 6.2.7)
+
+Types share their components (a typedef used twice in the type it names is
+the same value twice), so a type can be exponentially larger as a tree than
+in memory (issue #19). Both functions first ask whether the two types are
+equal, with `TypeIntern.typeEqC`, which takes a pointer-equality shortcut
+at every level: a type is compatible with itself, and is its own composite
+(the composite type of two unprototyped function types has no parameters
+and is not variadic, as every unprototyped function type the elaborator
+builds). A shared component is so recognised in constant time, and the
+composite of two equal types is the type itself, shared as it was. -/
 
 mutual
 partial def compatibleType (s : State) (a b : CType) : Bool :=
+  TypeIntern.typeEqC a b ||
   match a, b with
   | .void, .void => true
   | .int x, .int y => x == y
@@ -969,6 +981,7 @@ end
 mutual
 /-- The composite type of two compatible types (C11 6.2.7p3). -/
 partial def compositeType (s : State) (a b : CType) : CType :=
+  if TypeIntern.typeEqC a b then a else
   match a, b with
   | .pointer p, .pointer q => .pointer (compositeQual s p q)
   | .array e n, .array f m =>
