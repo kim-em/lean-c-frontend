@@ -55,7 +55,8 @@ inductive ArrayLen where
   variable bound of a parameter's type is unspecified, and in the type of a
   lifted block-scope `static` of variably modified type (`Stmt.vmStatic`)
   whose variable length arrays cannot all be made incomplete
-  (`int (*)[*][*]`), where every bound is. -/
+  (`int (*)[*][*]`), where every bound is, and in a cast in a static
+  initialiser. -/
   | unspecified
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 

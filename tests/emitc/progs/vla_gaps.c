@@ -63,6 +63,21 @@ int atomics(int n) {
     (int)(o2 - (int (*)[n])arr) + (int)((char *)qs[1] - (char *)arr) * 1000;
 }
 
+/* Casts to variably modified types in static initialisers: constant, their
+   bounds (even with side effects) not evaluated. */
+int castsrc[6] = {1, 2, 3, 4, 5, 6};
+int static_casts(int n) {
+  static int (*p)[n] = (int (*)[n])castsrc;
+  static int (*q)[n] = (int (*)[n])&castsrc[2];
+  static void *v = (void *)(int (*)[n++])(castsrc + 1);
+  static int (*z)[n] = (int (*)[n])0;
+  static long l = (long)(int (*)[n])castsrc;
+  static int (*r)[2][n] = (int (*)[2][n])castsrc;
+  static void *w = (int (*)[n][n])(castsrc + 2);
+  return p[1][0] * 1000 + q[0][1] * 100 + (int)((int *)v - castsrc) * 10 + (z == 0) +
+         (l == (long)castsrc) * 10000 + n * 100000 + r[0][1][0] * 1000000 + (w == castsrc + 2) * 100000000;
+}
+
 int main(void) {
   for (int i = 0; i < 24; i++) { arr[i] = i + 1; ((int *)a3)[i] = 100 + i; }
   int s1 = statics(3, 4);
@@ -75,5 +90,6 @@ int main(void) {
          p4(2, 5, (void *)buf));
   printf("params %d %d %d\n", p5(5, (void *)buf, (void *)buf), p6(7, 0, (void *)buf), p7(2, (void *)buf));
   printf("atomics %d\n", atomics(4));
+  printf("casts %d %d\n", static_casts(2), static_casts(3));
   return 0;
 }

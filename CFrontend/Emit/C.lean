@@ -122,6 +122,8 @@ structure Ctx where
   (`(({ b = n; }), b * 4)`, from `sizeof (int[n])`) are printed as the type
   name. -/
   inDecl : Bool := false
+  /-- Printing the initialiser of an object with static storage. -/
+  inStaticInit : Bool := false
   lastParam : String := ""
   switchKind : IntKind := .int
   /-- The automatic objects (and compound literals) of the function that
@@ -270,6 +272,11 @@ def strEscape (s : String) : String :=
       let u := ch.toNat
       "\\" ++ String.ofList ((Nat.toDigits 8 (u / 64 % 8)) ++ Nat.toDigits 8 (u / 8 % 8) ++ Nat.toDigits 8 (u % 8))
     else ch.toString)
+
+/-- Whether a type is `void *` (with any qualifiers on `void`). -/
+def isVoidPtr : CType → Bool
+  | .pointer (.mk .void _ _) => true
+  | _ => false
 
 /-- Identifiers of strict C that are keywords of the GNU dialects the
 output is for. The output defines each one it uses as a macro for
@@ -992,7 +999,15 @@ partial def pe (e : Expr) : M (String × Bool) := do
       -- conversion: the bounds of a variably modified parameter type are
       -- erased in the function type) cannot be written as a cast outside a
       -- prototype; C converts the argument implicitly.
-      if Elab.hasUnspecifiedBound e.ty.ty then pe x
+      -- In a static initialiser, such a conversion is a cast to a variably
+      -- modified type whose bounds are not evaluated: printed through
+      -- `void *`, which converts to it implicitly.
+      if Elab.hasUnspecifiedBound e.ty.ty then
+        if c.inStaticInit && x.ty.ty.isPointer && !Elab.hasUnspecifiedBound x.ty.ty && !isVoidPtr x.ty.ty then
+          return ← wrap ("(void *)" ++ (← pe x).1)
+        pe x
+      -- ... and its conversion to `void *` is that cast.
+      else if c.inStaticInit && isVoidPtr e.ty.ty && Elab.hasUnspecifiedBound x.ty.ty then pe x
       else match retypedFnPtr c x with
         | some pt =>
           if e.ty.ty.same (.pointer (.ofType (.function pt))) then
@@ -1603,7 +1618,7 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
   match g.status with
   | .definition =>
     let init ← match g.init with
-      | some gi => initStr g.type gi.typed
+      | some gi => withReader ({ · with inStaticInit := true }) (initStr g.type gi.typed)
       | none => pure (if isAggregate g.type.ty then emptyInit c else "0")
     return (fwd, some (storage ++ core ++ alias ++ " = " ++ init ++ ";"))
   | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))

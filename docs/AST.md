@@ -94,7 +94,7 @@ fully expanded.
 | `float k` | `float`, `double` or `long double` |
 | `complex k` | `float _Complex`, `double _Complex` or `long double _Complex` |
 | `pointer q` | pointer to `q` |
-| `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types and the types of lifted block-scope statics; see *Variably modified types*) |
+| `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types the types of lifted block-scope statics, and casts in their static initialisers; see *Variably modified types*) |
 | `function f` | a function type |
 | `composite id` | the structure or union at entry `id` of the composite table |
 | `nullptr` | C23 `nullptr_t` |
@@ -588,7 +588,14 @@ left:
   function, the name refers to it as declared, `*(int (**)[n])&g`. Its
   bounds are those of its declaration: set by the declaration's own
   `vlaBound`s, or by the typedef's, for `typedef int Row[n]; static Row
-  *p;`. The declaration is reached at its `vmStatic g T` statement
+  *p;`. In the initialiser of any object with static storage, which is
+  constant, a cast to a variably modified type evaluates no bounds (GCC
+  does not, even when they have side effects): it is a cast to the type
+  with its variable length arrays incomplete (`(int (*)[n])a` is
+  `(int (*)[])a`), or, when the type has no such form, to the type with
+  every bound `unspecified` (`(int (*)[2][n])a` is `(int (*)[2][*])a`).
+  `--emit=c` prints a conversion to such a `[*]` type in a static
+  initialiser as a cast to `void *`, which converts to it implicitly. The declaration is reached at its `vmStatic g T` statement
   (below); its initialiser is a constant (the object is initialised before
   the program starts, 6.2.4p3), and refers to other objects without their
   views. A `va_arg` or compound literal of a pointer to a variable length
@@ -1708,7 +1715,10 @@ static data, and every function body, under the normalisation above:
   enumerator names; string literals and the generated objects not listed,
   an address of a string literal printed as its contents; a function with a
   body listed with the prototype of its body; tentative definitions as
-  definitions, no linkage as internal;
+  definitions, no linkage as internal; objects of internal or no linkage
+  that share a name are numbered in program order (`x#0`, `x#1`), the
+  lifted block-scope statics of variably modified type separately (`x#v0`),
+  since the output declares those in their functions;
 - bodies one statement per line, expressions as typed prefix terms
   (`(+.s32 v1 2:int)`, the arithmetic kind after the operator). Locals and
   parameters are named `v1`, `v2`, ... in the order of their first use

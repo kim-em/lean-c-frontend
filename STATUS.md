@@ -26,7 +26,8 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   *Accepted language*, including block-scope `static` objects of any
   variably modified type, old-style definitions with variably modified
   parameters, type names with bounds in parameter declarators, and
-  pointer updates of every form, atomic ones included; `va_arg` of a VLA
+  pointer updates of every form, atomic ones included, and casts to
+  variably modified types in static initialisers; `va_arg` of a VLA
   type is an error, `expr.va-arg-type`, since GCC fails on it with an
   internal compiler error: `docs/AST.md`, *Variably modified types*)
 - 11 (the built-in preprocessor, including `#embed`; it agrees with the
@@ -407,7 +408,11 @@ milestones 4 and 6 above.
   the bounds). Atomic arithmetic on a pointer to a VLA is an `atomicRMW`
   with `ptrAdd 1 subtract` of a run-time byte offset. `va_arg` of a VLA
   type is now `expr.va-arg-type`, and of any other array type
-  `unsupported.va-arg-array` (it used to fail in the checker).
+  `unsupported.va-arg-array` (it used to fail in the checker). In a static
+  initialiser, a cast to a variably modified type evaluates no bounds and
+  is a cast to the type with its VLAs incomplete or its bounds `[*]`, so an
+  expression may now have a type with `[*]` there. `--emit=decls` numbers
+  same-named lifted statics of variably modified type separately (`x#v0`).
 - Release tags (README, *Releases*; #35): none yet. Tags start once
   PLAN.md's *Definition of done* is met apart from items blocked
   upstream, one per Lean stable release and release candidate. Until

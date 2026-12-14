@@ -170,7 +170,8 @@ symbol; an internal function's symbol, mangled; and for an object of
 internal or no linkage, its symbol mangled without numeric suffixes (`x.3`,
 `x_3` and the `x_3_1` that elaborating the output's `x_3` again in a block
 gives are all `x`), numbered among the objects with that name in the order
-of the program (`x#0`, `x#1`). -/
+of the program (`x#0`, `x#1`); lifted statics of variably modified type are
+numbered separately (`x#v0`). -/
 def listedNames (p : Program) : Std.HashMap String String := Id.run do
   let mut m : Std.HashMap String String := {}
   for f in p.functions do
@@ -179,10 +180,14 @@ def listedNames (p : Program) : Std.HashMap String String := Id.run do
   for g in p.globals do
     if g.linkage == .external then m := m.insert g.symbol g.symbol
     else if !m.contains g.symbol then
+      -- A lifted block-scope static of variably modified type is declared
+      -- in its function by the output (`vmStatic`), so it comes after the
+      -- others there: such objects are numbered among themselves (`x#v0`).
       let b := stripSuffixes (mangle g.symbol)
+      let b := if g.type.ty.isVM then b ++ "#v" else b
       let k := count.getD b 0
       count := count.insert b (k + 1)
-      m := m.insert g.symbol s!"{b}#{k}"
+      m := m.insert g.symbol (if g.type.ty.isVM then s!"{b}{k}" else s!"{b}#{k}")
   return m
 
 def symName (ext : Std.HashMap String String) (sym : String) : String :=

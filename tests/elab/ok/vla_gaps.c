@@ -3,7 +3,8 @@
    arrays, functions returning pointers to them) or whose declarations set
    no bounds of their own; old-style parameters of such types; variable
    length array type names in parameter declarators; and atomic pointer
-   arithmetic on pointers to variable length arrays. */
+   arithmetic on pointers to variable length arrays; casts to variably
+   modified types in static initialisers. */
 int a[2][3][4];
 
 int statics(int n, int m) {
@@ -13,6 +14,13 @@ int statics(int n, int m) {
   static int (*(*fp)(void))[n][m];
   static void *r = &q;
   return (p != 0) + (q != 0) + (fp != 0) + (r != 0);
+}
+
+int casts(int n) {
+  static int (*p)[n] = (int (*)[n])a;
+  static int (*q)[2][n] = (int (*)[2][n])a;
+  static void *l = (int (*)[n][n])a;
+  return (p != 0) + (q != 0) + (l != 0);
 }
 
 int knr(n, m, p) int n, m; int (*p)[n][m]; { return (int)sizeof *p; }

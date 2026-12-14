@@ -736,6 +736,16 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
 
 partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr := do
   let (t, bs) ← withBounds (elabTypeName (hooks ()) tn)
+  -- In the initialiser of an object with static storage, which is
+  -- constant, the bounds are not evaluated (GCC does not evaluate them,
+  -- even with side effects): the cast is to the type with its variable
+  -- length arrays incomplete, which is compatible with it (`staticVMType?`)
+  -- and has the same pointer value.
+  if t.ty.isVM && (← get).inStaticInit then
+    match staticVMType? t.ty with
+    | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x)
+    -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
+    | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x)
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if t.ty.isVM then boundStmts bs pos else pure #[]
