@@ -972,7 +972,7 @@ statements that begin a variably modified declaration's scope change it;
 for the others the context is returned as it is, rather than rebuilt. -/
 def Ctx.after (C : Ctx) (s : Stmt) : Ctx :=
   match s with
-  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ => { C with env := C.env.after s }
+  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ | .vmStatic .. => { C with env := C.env.after s }
   | _ => C
 
 theorem Ctx.after_eq (C : Ctx) (s : Stmt) : C.after s = { C with env := C.env.after s } := by
@@ -1373,7 +1373,7 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
     checkExpr C e
   | .null => .ok ()
-  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ =>
+  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ | .vmStatic .. =>
     failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body")
   | .vlaFree _ => failAt loc (C.fnMsg "vlaFree that does not end a block")
   | .vlaExit fs j => do
@@ -1422,6 +1422,14 @@ def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
           req (C.scope.contains x && isVMTy v.type.ty && !isVLATy v.type.ty && decide (v.name = x)) loc
             (C.fnMsg s!"variably modified declaration of '{x}': not an object in scope of such a type (6.7.6)")
         | none => failAt loc (C.fnMsg s!"declaration of an unknown object '{x}'")
+      | .vmStatic x T =>
+        match C.syms[x]? with
+        | some (.global g) =>
+          req (decide (g.symbol = x ∧ g.linkage = .none) && isVMTy T.ty && !isVLATy T.ty &&
+              decide (∀ b ∈ typeBounds T.ty, (b, false) ∈ C.env.vmLive) &&
+              compatB C.env.target C.env.prog T.ty g.type.ty) loc
+            (C.fnMsg s!"static variably modified declaration of '{x}': not a lifted object, not of such a type, with bounds not set, or of a type incompatible with the object's (6.7.6.2)")
+        | _ => failAt loc (C.fnMsg s!"declaration of an unknown static object '{x}'")
       | s => checkStmt C loc s) fun _ =>
       checkStmts (C.after s) loc ss
 
@@ -1490,7 +1498,8 @@ def checkGlobal (C : Ctx) (tls : List String) (tys : TyCache) (g : GlobalVar) : 
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
   req (!g.tlsModel.isSome || g.threadLocal) g.loc
     s!"object '{g.name}': a TLS model on an object that is not thread-local"
-  req (!isVMTy g.type.ty) g.loc
+  req (!isVMTy g.type.ty || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
+      (typeBounds g.type.ty).isEmpty)) g.loc
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
   | some gi => do
@@ -1551,6 +1560,13 @@ def stringWFB (t : Target) (s : StringData) : Bool :=
   let b := 2 ^ t.intWidth s.elem
   s.units.all fun u => decide (u < b)
 
+/-- Decide `WellTyped.vmStatics`, collecting the `vmStatic` statements only
+when there is an object of variably modified type. -/
+def vmStaticsOK (p : Program) : Bool :=
+  !p.globals.any (fun g => isVMTy g.type.ty) ||
+  let vs := programVMStatics p
+  p.globals.all fun g => !isVMTy g.type.ty || vs.count g.symbol == 1
+
 /-- Decide `WellTyped t p`. -/
 def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   req (decide (p.target = t.name)) none s!"the program is for target '{p.target}', not '{t.name}'"
@@ -1570,5 +1586,9 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   forAllA (checkFunction C0) p.functions 0
   forAllA (fun td => req (tyOK t p td.2.ty) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
+  req (vmStaticsOK p) none
+    "an object of variably modified type is not declared by exactly one vmStatic statement"
+  forAllA (fun a => req (asmBytesOK a.template a.bytes) a.loc
+    "file-scope asm: templateHex is UTF-8 or does not decode to the template") p.fileAsms 0
 
 end CFrontend.Check

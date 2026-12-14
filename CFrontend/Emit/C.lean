@@ -8,6 +8,7 @@ import CFrontend.Elab.StaticInit
 import CFrontend.Layout
 import CFrontend.Util.Str
 import CFrontend.Link
+import CFrontend.Elab.VLA
 
 /-!
 # `--emit=c`: the elaborated AST printed as C
@@ -116,6 +117,13 @@ structure Ctx where
   dimension of it whose length it is (`(*p)`), whose size is printed as
   `sizeof`. -/
   sizeOfBound : Std.HashMap String String := {}
+  /-- Printing a size expression in a parameter declarator, where the
+  body's locals cannot be named: the bounds that a type name in it sets
+  (`(({ b = n; }), b * 4)`, from `sizeof (int[n])`) are printed as the type
+  name. -/
+  inDecl : Bool := false
+  /-- Printing the initialiser of an object with static storage. -/
+  inStaticInit : Bool := false
   lastParam : String := ""
   switchKind : IntKind := .int
   /-- The automatic objects (and compound literals) of the function that
@@ -142,6 +150,10 @@ structure EState where
   /-- The lifted statics printed inside an inline definition, by symbol,
   which are not printed at file scope. -/
   moved : Std.HashSet String := {}
+  /-- The block-scope statics of variably modified type declared in their
+  blocks (`Stmt.vmStatic`), and the lifted objects whose initialisers
+  refer to them, printed after them: none is printed at file scope. -/
+  blockStatics : Std.HashSet String := {}
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -261,6 +273,11 @@ def strEscape (s : String) : String :=
       "\\" ++ String.ofList ((Nat.toDigits 8 (u / 64 % 8)) ++ Nat.toDigits 8 (u / 8 % 8) ++ Nat.toDigits 8 (u % 8))
     else ch.toString)
 
+/-- Whether a type is `void *` (with any qualifiers on `void`). -/
+def isVoidPtr : CType → Bool
+  | .pointer (.mk .void _ _) => true
+  | _ => false
+
 /-- Identifiers of strict C that are keywords of the GNU dialects the
 output is for. The output defines each one it uses as a macro for
 `__lcf_kw_<name>` (`outputPrelude`), so a declaration with such a name gets
@@ -272,6 +289,23 @@ the macro would rename it, in the operand list and in the template's
 references alike (the macro does not reach into the template). -/
 def asmOperandName (n : String) : String :=
   if outputKeywords.contains n then "__lcf_kw_" ++ n else n
+
+/-- Bytes in a string literal: as `strEscape`, and each byte that is not
+ASCII as an octal escape (an `asm` template that is not UTF-8). -/
+def bytesEscape (bs : Array UInt8) : String :=
+  String.join (bs.toList.map fun b =>
+    if b.toNat ≥ 0x80 then
+      let u := b.toNat
+      "\\" ++ String.ofList ((Nat.toDigits 8 (u / 64 % 8)) ++ Nat.toDigits 8 (u / 8 % 8) ++ Nat.toDigits 8 (u % 8))
+    else strEscape (Char.ofNat b.toNat).toString)
+
+/-- An `asm` template as the text of a string literal: its bytes when they
+are not UTF-8, its text otherwise; in an extended `asm`, with the operand
+names of its references as printed (`asmOperandName`). -/
+def templateEscape (template : String) (bytes : Option (Array UInt8)) (extended : Bool) : String :=
+  match bytes with
+  | some bs => bytesEscape (if extended then asmRenameRefsBytes asmOperandName bs else bs)
+  | none => strEscape (if extended then asmRenameRefs asmOperandName template else template)
 
 def attrList (as : List String) : String :=
   if as.isEmpty then "" else " __attribute__((" ++ ", ".intercalate as ++ "))"
@@ -835,6 +869,96 @@ def retypedFnPtr (c : Ctx) (x : Expr) : Option FunType :=
   | .conv .functionDecay f | .addrOf f => retypedFn c f
   | _ => none
 
+def visibilityName : Visibility → String
+  | .default => "default" | .hidden => "hidden" | .protectedVis => "protected"
+  | .internalVis => "internal"
+
+def tlsName : TlsModel → String
+  | .globalDynamic => "global-dynamic" | .localDynamic => "local-dynamic"
+  | .initialExec => "initial-exec" | .localExec => "local-exec"
+
+def symAttrs (a : SymbolAttrs) : List String :=
+  (match a.sectionName with
+   | some s => [s!"section(\"{strEscape s}\")"]
+   | none => []) ++
+  (if a.weak then ["weak"] else []) ++
+  (match a.visibility with
+   | some v => [s!"visibility(\"{visibilityName v}\")"]
+   | none => []) ++
+  (if a.used then ["used"] else [])
+
+def aliasAttr (a : SymbolAttrs) : List String :=
+  match a.aliasOf with
+  | some s => [s!"alias(\"{strEscape s}\")"]
+  | none => []
+
+def asmLabel (name symbol : String) : String :=
+  if name == symbol && !outputKeywords.contains name then "" else s!" __asm__(\"{strEscape symbol}\")"
+
+/-- The symbols a defined object's initial contents refer to. -/
+def initSymbols (g : GlobalVar) : Std.HashSet String :=
+  match g.init with
+  | none => {}
+  | some gi => gi.flat.foldl (fun acc d => match d with
+      | .addr s _ => acc.insert s
+      | _ => acc) {}
+
+/-- Whether the lifted static `g` is declared in its block, at its
+`vmStatic` statement: its type has `[*]` bounds, which only that block's
+declaration can give it (`docs/AST.md`, *`--emit=c`*). -/
+def blockStatic (g : GlobalVar) : Bool :=
+  g.linkage == .none && Elab.hasUnspecifiedBound g.type.ty
+
+/-- The dimensions of a type whose canonical size expression is `e`
+(`docs/AST.md`, *Variably modified types*): each the bound it reads or a
+constant length, outermost first, and the constant size of the innermost
+element. -/
+partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
+  match e.node with
+  | .intConst c => if c ≥ 0 then some ([], c.toNat) else none
+  | .arith .mul (.unsigned _) len el =>
+    let d : Option (Sum String Nat) := match len.node with
+      | .conv .lvalue (.mk (.var (.local b)) _ _ _) => some (.inl b)
+      | .intConst k => if k ≥ 0 then some (.inr k.toNat) else none
+      | _ => none
+    match d, sizeDims? el with
+    | some d, some (ds, c) => if ds.isEmpty && d matches .inr _ then none else some (d :: ds, c)
+    | _, _ => none
+  | _ => none
+
+/-- The dimensions `sizeDims?` gives for the canonical size expression of
+the variable length array type `t`: each bound or constant length of `t`
+and its elements while they are variable length arrays. -/
+partial def vlaDims (t : CType) : List (Sum String Nat) :=
+  match t with
+  | .array e n =>
+    if !t.isVLA then [] else
+    let d : Sum String Nat := match n with
+      | .variable b => .inl b
+      | .fixed k => .inr k
+      | _ => .inr 0
+    d :: vlaDims e.ty
+  | _ => []
+
+/-- Whether `((void) x), b` is the elaborator's `sizeof x` for an operand
+`x` of variable length array type: `x` is the decayed operand, and `b` the
+canonical size of its type, reading its bounds (which a program cannot
+name). A comma the program wrote, such as `((void) n++, 3)`, is not. -/
+def sizeofComma (x b : Expr) : Bool :=
+  match x.node with
+  | .conv .arrayDecay y =>
+    y.ty.ty.isVLA && match sizeDims? b with
+      | some (ds, _) => ds == vlaDims y.ty.ty
+      | none => false
+  | _ => false
+
+/-- The block static `x` that the reference `*(T *)&x` (as the elaborator
+refers to a block-scope static of variably modified type) designates. -/
+def staticView? (e : Expr) : Option String :=
+  match e.node with
+  | .deref (.mk (.conv .pointerToPointer (.mk (.addrOf (.mk (.var (.global x)) _ _ _)) _ _ _)) _ _ _) => some x
+  | _ => none
+
 mutual
 
 /-- The left operand of the binary operator node `parent`, without its
@@ -901,7 +1025,18 @@ partial def pe (e : Expr) : M (String × Bool) := do
       -- conversion: the bounds of a variably modified parameter type are
       -- erased in the function type) cannot be written as a cast outside a
       -- prototype; C converts the argument implicitly.
-      if Elab.hasUnspecifiedBound e.ty.ty then pe x
+      -- In a static initialiser, such a conversion is a cast to a variably
+      -- modified type whose bounds are not evaluated: printed through
+      -- `void *`, which converts to it implicitly.
+      if Elab.hasUnspecifiedBound e.ty.ty then
+        if c.inStaticInit && x.ty.ty.isPointer && !Elab.hasUnspecifiedBound x.ty.ty && !isVoidPtr x.ty.ty then
+          return ← wrap ("(void *)" ++ (← pe x).1)
+        -- (from an integer, `(void *)16`.)
+        if c.inStaticInit && k matches .intToPointer then
+          return ← wrap ("(void *)" ++ (← pe x).1)
+        pe x
+      -- ... and its conversion to `void *` is that cast.
+      else if c.inStaticInit && isVoidPtr e.ty.ty && Elab.hasUnspecifiedBound x.ty.ty then pe x
       else match retypedFnPtr c x with
         | some pt =>
           if e.ty.ty.same (.pointer (.ofType (.function pt))) then
@@ -930,8 +1065,14 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
   | .cond x a b => wrap ((← pe x).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
-  | .comma a b => wrap ((← peLeft e.node a) ++ ", " ++ (← pe b).1)
-  | .deref x => wrap ("*" ++ (← pe x).1)
+  | .comma a b =>
+    if c.inDecl then
+      if let some r ← declTypeName a b then return r
+    wrap ((← peLeft e.node a) ++ ", " ++ (← pe b).1)
+  | .deref x =>
+    if let some v := staticView? e then
+      if (← get).blockStatics.contains v then return (c.n.sym.getD v (mangle v), false)
+    wrap ("*" ++ (← pe x).1)
   | .addrOf x =>
     if (retypedFn c x).isSome then return ← wrap ("(" ++ typeName c e.ty ++ ")&" ++ (← pe x).1)
     wrap ("&" ++ (← pe x).1)
@@ -1022,12 +1163,63 @@ partial def pe (e : Expr) : M (String × Bool) := do
     -- extensions inside it, such as case ranges) needs `__extension__`.
     if c.dialect.gnu then return (se, false) else wrap ("__extension__ " ++ se)
 
+/-- In a parameter declarator (`Ctx.inDecl`), the comma `a, b` that the
+elaborator makes of a type name with variable length arrays, printed as
+that type name: `(({ b1 = e1; ... }), x)`, the statements setting the
+bounds of a cast or `sizeof` type, is `x` with the bounds printed as their
+expressions, and `sizeof (char[e1]...[c])` when `x` is the size of such a
+type; `((void) x), s`, the size `s` of the type of an evaluated operand
+`x`, is `sizeof (x)`. -/
+partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
+  let c ← read
+  let dimsText (m : Std.HashMap String String) (ds : List (Sum String Nat)) (k : Nat) : Option String :=
+    let parts := ds.map fun d => match d with
+      | .inl bn => m[bn]?
+      | .inr n => some (toString n)
+    if parts.all (·.isSome) then
+      some ("sizeof (char" ++ String.join (parts.map fun p => "[" ++ p.getD "" ++ "]") ++
+        (if k == 1 then "" else s!"[{k}]") ++ ")")
+    else none
+  match a.node with
+  -- `sizeof (__typeof__ (y))` for a `typeof` operand `y` of variably
+  -- modified type, which is evaluated (and sets the bounds its type reads).
+  | .stmtExpr #[] #[.expr (.mk (.conv .toVoid y') _ _ _)] none =>
+    let y := match y'.node with
+      | .conv .arrayDecay y | .conv .lvalue y => y
+      | _ => y'
+    match sizeDims? b with
+    | some (ds, _) =>
+      -- An array of constant lengths of that type: `__typeof__ (y)[3]`.
+      let vd := vlaDims y.ty.ty
+      let outer := ds.take (ds.length - vd.length)
+      let lens := outer.filterMap fun d => match d with | .inr k => some k | .inl _ => none
+      if ds.drop outer.length == vd && lens.length == outer.length then
+        let dims := String.join (lens.map fun k => s!"[{k}]")
+        return some ("sizeof (__typeof__ (" ++ (← top y) ++ ")" ++ dims ++ ")", false)
+      return none
+    | none => return none
+  | .stmtExpr #[] body none =>
+    let mut m := c.locals
+    for st in body do
+      match st with
+      | .vlaBound bn x => m := m.insert bn ("(" ++ (← top x) ++ ")")
+      | _ => return none
+    if let some (ds, k) := sizeDims? b then
+      if let some t := dimsText m ds k then return some (t, false)
+    return some (← withReader (fun c => { c with locals := m }) (pe b))
+  | .conv .toVoid x =>
+    if sizeofComma x b then return some ("sizeof (" ++ (← top x) ++ ")", false)
+    return none
+  | _ => return none
+
 /-- `name(args)`. -/
 partial def atomicCall (name : String) (args : List String) : M (String × Bool) :=
   wrap (name ++ "(" ++ ", ".intercalate args ++ ")")
 
 /-- The address of an object: `p` for `*p`, else `&x`. -/
 partial def addrE (x : Expr) : M String := do
+  if let some v := staticView? x then
+    if (← get).blockStatics.contains v then return "&" ++ (← pe x).1
   match x.node with
   | .deref p => top p
   | _ => return "&" ++ (← pe x).1
@@ -1317,9 +1509,41 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
     let some v := c.localVars[n]? | return #[]
     if c.declAtInit.contains n then return #[]
     return #[localDecl c v]
+  -- A block-scope static whose type only its declaration can give (one
+  -- with `[*]` bounds in the program) is declared in its block, followed by
+  -- the lifted objects whose initialisers refer to it, each once all the
+  -- block-scope objects it refers to are declared (those it refers to
+  -- first).
+  | .vmStatic x t =>
+    let some g := c.p.globals.find? (·.symbol == x) | return #[]
+    if !blockStatic g then return #[]
+    -- The objects declared in a block: the block statics and the lifted
+    -- objects whose initialisers refer to one of them.
+    let mut inBlock : Std.HashSet String :=
+      c.p.globals.foldl (fun acc d => if blockStatic d then acc.insert d.symbol else acc) {}
+    let mut grow := true
+    while grow do
+      grow := false
+      for d in c.p.globals do
+        if d.linkage == .none && !inBlock.contains d.symbol &&
+            (initSymbols d).toList.any inBlock.contains then
+          inBlock := inBlock.insert d.symbol; grow := true
+    modify fun s => { s with blockStatics := s.blockStatics.insert x }
+    let mut out := #[]
+    if let (_, some l) ← globalLines g (some t) then out := out.push l
+    for _ in [0:c.p.globals.size] do
+      let declared := (← get).blockStatics
+      let ready := c.p.globals.filter fun d =>
+        inBlock.contains d.symbol && !blockStatic d && !declared.contains d.symbol &&
+          (initSymbols d).toList.all fun s => !inBlock.contains s || declared.contains s || s == d.symbol
+      if ready.isEmpty then break
+      modify fun s => { s with blockStatics := ready.foldl (·.insert ·.symbol) s.blockStatics }
+      for d in ready do
+        if let (_, some l) ← globalLines d then out := out.push (if out.isEmpty then l else ind ++ l)
+    return out
   | .asm a outs ins =>
-    if a.basic then return #["__asm__ (\"" ++ strEscape a.template ++ "\");"]
-    let tmpl := "\"" ++ strEscape (asmRenameRefs asmOperandName a.template) ++ "\""
+    if a.basic then return #["__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"]
+    let tmpl := "\"" ++ templateEscape a.template a.bytes true ++ "\""
     let name (n : Option String) := match n with | some n => "[" ++ asmOperandName n ++ "] " | none => ""
     let mut os := #[]
     for (o, x) in a.outputs.zip outs do
@@ -1357,7 +1581,8 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
   | .zero =>
     -- A null pointer is printed as the conversion elaborating `0` gives.
     return if isAggregate t.ty then emptyInit c
-      else if t.ty matches .pointer _ then "((" ++ typeName c t.unqual ++ ")0)" else "0"
+      else if t.ty matches .pointer _ && !Elab.hasUnspecifiedBound t.ty then "((" ++ typeName c t.unqual ++ ")0)"
+      else "0"
   | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
   | .string units =>
     let some (el, n, es) := charArrayInfo c t | return emptyInit c
@@ -1416,39 +1641,46 @@ partial def designators (cid : CompositeId) (si : StaticInit) : M (Array String)
   | .union idx v => one idx v
   | _ => return #[]
 
+/-- The forward declaration and the definition (if any) of an object. -/
+partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (String × Option String) := do
+  let c ← read
+  -- A block-scope static of variably modified type is declared with its
+  -- own type (`ty?`), in its block.
+  let gty := ty?.getD g.type
+  let cname := if g.linkage == .none then c.n.sym.getD g.symbol (mangle g.symbol) else g.name
+  let label := if g.linkage == .none then "" else asmLabel g.name g.symbol
+  let attrs := symAttrs g.attrs ++
+    (if g.align != staticAlign c g.type.ty then [s!"aligned({g.align})"] else []) ++
+    (match g.tlsModel with
+     | some m => [s!"tls_model(\"{tlsName m}\")"]
+     | none => [])
+  let core := (if g.threadLocal then "_Thread_local " else "") ++ tyDecl c gty cname ++ label
+  let ext := if needsExtension c g.type.ty then "__extension__ " else ""
+  let storage := ext ++ if g.linkage == .external then "" else "static "
+  let alias := attrList (attrs ++ aliasAttr g.attrs)
+  let fwd := ext ++ (if g.linkage == .external then "extern " else "static ") ++ core ++ attrList attrs ++ ";"
+  -- An alias defines its symbol as the target's; it has no initialiser.
+  if g.attrs.aliasOf.isSome && g.status != .declaration then
+    let st := if g.linkage == .external then ext ++ "extern " else storage
+    return (fwd, some (st ++ core ++ alias ++ ";"))
+  match g.status with
+  | .definition =>
+    let init ← match g.init with
+      | some gi => withReader ({ · with inStaticInit := true }) (initStr g.type gi.typed)
+      | none => pure (if isAggregate g.type.ty then emptyInit c else "0")
+    return (fwd, some (storage ++ core ++ alias ++ " = " ++ init ++ ";"))
+  | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
+  | .declaration =>
+    if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))
+    return (fwd, none)
+
 end
 
 /-! ## Declarations -/
 
-def visibilityName : Visibility → String
-  | .default => "default" | .hidden => "hidden" | .protectedVis => "protected"
-  | .internalVis => "internal"
-
-def tlsName : TlsModel → String
-  | .globalDynamic => "global-dynamic" | .localDynamic => "local-dynamic"
-  | .initialExec => "initial-exec" | .localExec => "local-exec"
-
-def symAttrs (a : SymbolAttrs) : List String :=
-  (match a.sectionName with
-   | some s => [s!"section(\"{strEscape s}\")"]
-   | none => []) ++
-  (if a.weak then ["weak"] else []) ++
-  (match a.visibility with
-   | some v => [s!"visibility(\"{visibilityName v}\")"]
-   | none => []) ++
-  (if a.used then ["used"] else [])
-
-def aliasAttr (a : SymbolAttrs) : List String :=
-  match a.aliasOf with
-  | some s => [s!"alias(\"{strEscape s}\")"]
-  | none => []
-
 
 /-- Identifiers of strict C that are macros (`1`) in the GNU dialects. -/
 def outputMacros : List String := ["linux", "unix"]
-
-def asmLabel (name symbol : String) : String :=
-  if name == symbol && !outputKeywords.contains name then "" else s!" __asm__(\"{strEscape symbol}\")"
 
 /-- The lines that make the identifiers of `outputKeywords` and
 `outputMacros` that `text` uses ordinary identifiers again: `#undef` for a
@@ -1506,36 +1738,6 @@ def unKeywordText (text : String) : String := Id.run do
   if !ident.isEmpty then
     out := out ++ (if outputKeywords.any (ident == "__lcf_kw_" ++ ·) then ident.drop 9 |>.toString else ident)
   return out
-
-/-- The forward declaration and the definition (if any) of an object. -/
-def globalLines (g : GlobalVar) : M (String × Option String) := do
-  let c ← read
-  let cname := if g.linkage == .none then c.n.sym.getD g.symbol (mangle g.symbol) else g.name
-  let label := if g.linkage == .none then "" else asmLabel g.name g.symbol
-  let attrs := symAttrs g.attrs ++
-    (if g.align != staticAlign c g.type.ty then [s!"aligned({g.align})"] else []) ++
-    (match g.tlsModel with
-     | some m => [s!"tls_model(\"{tlsName m}\")"]
-     | none => [])
-  let core := (if g.threadLocal then "_Thread_local " else "") ++ tyDecl c g.type cname ++ label
-  let ext := if needsExtension c g.type.ty then "__extension__ " else ""
-  let storage := ext ++ if g.linkage == .external then "" else "static "
-  let alias := attrList (attrs ++ aliasAttr g.attrs)
-  let fwd := ext ++ (if g.linkage == .external then "extern " else "static ") ++ core ++ attrList attrs ++ ";"
-  -- An alias defines its symbol as the target's; it has no initialiser.
-  if g.attrs.aliasOf.isSome && g.status != .declaration then
-    let st := if g.linkage == .external then ext ++ "extern " else storage
-    return (fwd, some (st ++ core ++ alias ++ ";"))
-  match g.status with
-  | .definition =>
-    let init ← match g.init with
-      | some gi => initStr g.type gi.typed
-      | none => pure (if isAggregate g.type.ty then emptyInit c else "0")
-    return (fwd, some (storage ++ core ++ alias ++ " = " ++ init ++ ";"))
-  | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
-  | .declaration =>
-    if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))
-    return (fwd, none)
 
 /-- Whether a K&R parameter is declared in the body, from an incoming one. -/
 def knrConverted (p : Param) : Bool :=
@@ -1694,7 +1896,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let refs := foldS (fun acc e => match e.node with
       | .var (.global s) => acc.insert s
       | _ => acc) (fun acc _ => acc) ({} : Std.HashSet String) b.body
-  let lifted := if inlineOnly then c.p.globals.filter fun g => g.linkage == .none && refs.contains g.symbol
+  let lifted := if inlineOnly then c.p.globals.filter fun g => g.linkage == .none && refs.contains g.symbol && !blockStatic g
     else #[]
   withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly }) do
     let c ← read
@@ -1706,7 +1908,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut subst := c.locals
     let mut sizes : Std.HashMap String String := {}
     let mut ps := ps
-    let mut inBody : Array String := #[]
+    -- Lines declaring parameters in the body, each after the statement
+    -- (by index in `topBody`) setting the last of its bounds, or (`none`)
+    -- after all those of the split parameters.
+    let mut inBody : Array (Option Nat × String) := #[]
     let mut lastEntry := 0
     let mut dropped : Std.HashSet Nat := {}
     let mut droppedBounds : Std.HashSet String := {}
@@ -1718,7 +1923,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let mut own := subst
       for bn in bs do
         if let some (_, e) := entry[bn]? then
-          own := own.insert bn ("(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes }) (top e)) ++ ")")
+          own := own.insert bn ("(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top e)) ++ ")")
       ps := ps.set! k (tyDecl { c with locals := own } p.var.type (printedName k))
       for bn in bs do
         if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
@@ -1731,18 +1936,24 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           else
             dropped := dropped.insert i
             droppedBounds := droppedBounds.insert bn
+        -- The bounds of type names in the size expression, which the
+        -- declarator prints as those type names.
+        if let some (_, e) := entry[bn]? then
+          for nb in Elab.VLA.boundsIn #[.expr e] do droppedBounds := droppedBounds.insert nb
       if split k then
         let inc := mkE (.var (.local s!"{p.var.name}#in")) p.var.type .lvalue
         inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc) p.var.type.unqual))
-          p.var.type.unqual))
+          p.var.type.unqual)).map (none, ·)
     -- K&R parameters of variably modified type: after the statements
-    -- setting their bounds.
+    -- setting their bounds, and before those of later parameters' bounds,
+    -- which may read them.
     for (v, e) in vmConv do
       let bs := Elab.vmBounds v.type.ty
+      let mut own : Option Nat := none
       for h : i in [0:topBody.size] do
         if let .vlaBound bn _ := topBody[i] then
-          if bs.contains bn then lastEntry := max lastEntry (i + 1)
-      inBody := inBody ++ (← entryInit v e)
+          if bs.contains bn then own := some (max i (own.getD 0))
+      inBody := inBody ++ (← entryInit v e).map (own, ·)
     for (bn, pb) in quotient.toList do
       if let some k := owner[pb]? then
         if let some p := b.params[k]? then
@@ -1753,9 +1964,11 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let locals := locals.filter fun n => !droppedBounds.contains n
     let mut body' : Array Stmt := #[]
     let mut lastKept := 0
+    -- Per statement, the number of statements kept up to it.
+    let mut keptTo : Array Nat := #[]
     for h : i in [0:body.size] do
-      if dropped.contains i then continue
-      body' := body'.push body[i]
+      if !dropped.contains i then body' := body'.push body[i]
+      keptTo := keptTo.push body'.size
       if i < lastEntry then lastKept := body'.size
     lastEntry := lastKept
     let body := body'
@@ -1783,7 +1996,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     -- A bound with side effects is evaluated once, in the declarator; the
     -- body reads it from the parameter's type.
     let ls ← withReader (fun c => { c with boundText := replace }) do
-      blockLines "" locals body knrDecls knrInits (after := inBody.map (lastEntry - 1, ·))
+      blockLines "" locals body knrDecls knrInits (after := inBody.map fun (o, l) =>
+        ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l))
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
     let ls := if inlineOnly && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
     return attach head ls
@@ -2260,7 +2474,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     else idx.qsort (fun i j =>
       let (a, b) := (p.functions[i]!.loc.offset, p.functions[j]!.loc.offset)
       a < b || (a == b && i < j))
-  let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ strEscape a.template ++ "\");"
+  let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"
   -- The file-scope asm before the first function definition comes before
   -- the objects' declarations: GCC does not change section around
   -- file-scope asm, and outputs objects in the order of their first
@@ -2294,7 +2508,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
           align := staticAlign ctx zt.ty, loc := default }
       #[g]
     | none => #[]
-  let objects := stringGlobals ctx s1.moved ++ zeros ++ s1.extras ++ p.globals.filter (!s1.moved.contains ·.symbol)
+  let objects := stringGlobals ctx s1.moved ++ zeros ++ s1.extras ++ p.globals.filter (fun g => !s1.moved.contains g.symbol && !s1.blockStatics.contains g.symbol)
   let symExtra := (zeros ++ s1.extras).foldl (fun m g => m.insert g.symbol g.name) names.sym
   let ctx := { ctx with n := { names with sym := symExtra } }
   let ((fdecls, gfwd, gdefs), _) := (do

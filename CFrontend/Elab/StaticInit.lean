@@ -438,6 +438,22 @@ inductive PtrConst where
 def memberOffset (s : State) (c : Nat) (i : Nat) : Nat :=
   ((s.composites[c]?.bind (·.members[i]?)).map (·.offset)).getD 0
 
+/-- Whether the address of the entity a reference's symbol (or key,
+`linkKey`) names may be null: a weak symbol not defined (nor aliased) so
+far, as GCC assumes (`Check.weakUndefined`). -/
+def weakUndefined (s : State) (sym : String) : Bool :=
+  let gi := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
+    else match s.symbols[sym]? with
+      | some (.global idx) => some idx
+      | _ => none
+  let fi := if sym.startsWith "\x00f" then (sym.drop 2).toNat?
+    else match s.symbols[sym]? with
+      | some (.function idx) => some idx
+      | _ => none
+  ((gi.bind (s.globals[·]?)).any fun g => g.attrs.weak && g.status == .declaration && g.attrs.aliasOf.isNone) ||
+  ((fi.bind (s.functions[·]?)).any fun f => f.attrs.weak && f.attrs.aliasOf.isNone &&
+    (f.definition == .none || f.definition == .inlineOnly))
+
 mutual
 /-- Fold an arithmetic constant expression (C11 6.6p8): integer, floating
 and character constants, `sizeof` and `_Alignof` results, and casts between
@@ -537,7 +553,9 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
       match ptrConst s x with
       | some (.int v) => return .int (if v == 0 then 0 else 1)
-      | some (.addr ..) => return .int 1
+      | some (.addr sym _) =>
+        if weakUndefined s sym then notC "the address of an undefined weak symbol, which may be null"
+        return .int 1
       | none => notC "a pointer that is not an address constant"
     else
       let v ← evalArith s x
@@ -651,7 +669,9 @@ partial def ptrConst (s : State) (e : AExpr) : Option PtrConst :=
   | .cond c a b =>
     let cv : Option Bool :=
       if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
-        (ptrConst s c).map fun | .int v => v != 0 | .addr .. => true
+        (ptrConst s c).bind fun
+          | .int v => some (v != 0)
+          | .addr sym _ => if weakUndefined s sym then none else some true
       else match (evalArith s c).run false with
         | .ok (v, _) => some !v.isZero
         | .error _ => none
@@ -690,20 +710,45 @@ abbrev StaticM := StateT (Array SrcPos) (Except (SrcPos × String × String))
 /-- A pointer constant with the arithmetic condition of each conditional on
 its path folded to the integer constant 1 or 0 (`ptrConst`), so that the
 condition is an integer constant expression whatever its type (`1.0i ? &a :
-&b`). -/
+&b`), its integer operands folded to integer constants, and the named
+constants it reads (C23 `constexpr`) replaced by their values: a constant
+that reads no object (`Check.asmSymbolicImm`). -/
 partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
   let re (n : ExprNode) : AExpr := .mk n e.ty e.cat e.loc
+  let int (x : AExpr) : AExpr := match (evalIntConst s x).run false with
+    | .ok (v, _) => .mk (.intConst v) x.ty.unqual .rvalue x.loc
+    | .error _ => x
   match e.node with
+  -- Through the lvalue whose address it is (`&(c ? a : b)[1]`).
+  | .conv .arrayDecay x => re (.conv .arrayDecay (foldLvalue x))
+  | .conv .functionDecay x => re (.conv .functionDecay (foldLvalue x))
+  | .addrOf x => re (.addrOf (foldLvalue x))
+  | .conv .intToPointer x => re (.conv .intToPointer (int x))
+  | .conv .lvalue x =>
+    match namedConstant s x with
+    | some (.scalar v) => foldPtrConds s v
+    | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc))
+    | _ => e
   | .conv k x => if k matches .pointerToPointer then re (.conv k (foldPtrConds s x)) else e
-  | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p) i sz sub)
+  | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p) (int i) sz sub)
   | .cond c a b =>
     let c' : AExpr :=
-      if c.ty.ty.isPointer || c.ty.ty matches .nullptr || c.node matches .intConst _ then c
+      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then foldPtrConds s c
+      else if c.node matches .intConst _ then c
       else match (evalArith s c).run false with
         | .ok (v, _) => .mk (.intConst (if v.isZero then 0 else 1)) (.ofType (.int .int)) .rvalue c.loc
         | .error _ => c
     re (.cond c' (foldPtrConds s a) (foldPtrConds s b))
   | _ => e
+where
+  /-- The lvalue `x` (`lvalueAddr`) with the conditions of the pointer
+  constants it is reached through folded. -/
+  foldLvalue (x : AExpr) : AExpr :=
+    let re (n : ExprNode) : AExpr := .mk n x.ty x.cat x.loc
+    match x.node with
+    | .member y c i => re (.member (foldLvalue y) c i)
+    | .deref p => re (.deref (foldPtrConds s p))
+    | _ => x
 
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object
 with static storage. -/

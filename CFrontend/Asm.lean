@@ -17,11 +17,12 @@ Constraints*, *Modifiers* and *Machine Constraints*), restricted to the
 subset:
 
 * an output constraint is `=` (write-only) or `+` (read-write), then an
-  optional `&` (early clobber), then one or more places;
+  optional `&` (early clobber), then one or more places, not all
+  immediates (an immediate among them is dropped: GCC never uses it);
 * an input constraint is one or more places, or a single matching digit;
 * a place is a register class (`r`, `q`, `a`, `b`, `c`, `d`, `S`, `D`, `x`),
-  memory (`m`), an immediate integer (`i`) or an immediate integer known at
-  compile time (`n`).
+  memory (`m`), an immediate (`i`: an integer constant, or on x86-64 an
+  address constant) or an immediate integer known at compile time (`n`).
 
 Anything else (other letters, `g`, `X`, `p`, `o`, `V`, `<`, `>`, `E`, `F`,
 `s`, the modifiers `%`, `#`, `*`, `?`, `!`, several comma-separated
@@ -47,7 +48,8 @@ inductive AsmPlace where
   | reg (cls : AsmReg)
   /-- Memory (`m`): the operand is the object itself. -/
   | mem
-  /-- An immediate integer (`i`). -/
+  /-- An immediate (`i`): an integer, or where the target allows it
+  (`AsmTarget.symbolicImm`) an address constant. -/
   | imm
   /-- An immediate integer with a known value (`n`). -/
   | immNum
@@ -170,12 +172,10 @@ def parseOutput (s : String) : Except ParseError (AsmOutputMode × AsmConstraint
     throw (.invalid "a matching constraint on an output")
   let places ← parsePlaces rest
   -- An output is written, so it is never an immediate: GCC rejects an
-  -- output that can only be one, and an immediate among other places is
-  -- outside the subset.
-  if places.any AsmPlace.isImm then
-    if places.all AsmPlace.isImm then throw (.invalid "an output constraint that only allows an immediate")
-    throw (.unsupported "an immediate place in an output constraint")
-  return (mode, { places, earlyClobber := ec })
+  -- output that can only be one, and never uses an immediate among other
+  -- places (`"=ri"` is `"=r"`), so such a place is dropped.
+  if places.all AsmPlace.isImm then throw (.invalid "an output constraint that only allows an immediate")
+  return (mode, { places := places.filter (!·.isImm), earlyClobber := ec })
 
 /-- Parse an input constraint. -/
 def parseInput (s : String) : Except ParseError AsmConstraint := do
@@ -201,6 +201,19 @@ structure AsmTarget where
   unsupportedClobbers : List String := []
   /-- The largest operand, in bytes, a register holds. -/
   regOperandSize : Nat := 8
+  /-- The punctuation characters `c` for which `%c` in an extended
+  template is an operand of the target's own (GCC's *x86 Operand
+  Modifiers*: `%*`, `%+`, `%;`, `%~`, `%^`, `%!`), printed by GCC as the
+  target defines; none on AArch64, where GCC rejects them all. -/
+  punctuation : List Char := []
+  /-- Punctuation operands GCC accepts only in cases outside the subset
+  (x86-64's `%&`, the local-dynamic TLS base name, which it accepts only
+  with local-dynamic TLS references). -/
+  unsupportedPunctuation : List Char := []
+  /-- Whether an `i` operand may be a symbolic address constant (`&g`, a
+  string literal, `g + 4`): GCC accepts them on x86-64, and rejects them
+  on AArch64 ("impossible constraint"). -/
+  symbolicImm : Bool := false
   deriving Inhabited, BEq, DecidableEq
 
 namespace AsmTarget
@@ -245,6 +258,9 @@ def x86_64 : AsmTarget where
     ["rsp", "esp", "sp", "spl", "rbp", "ebp", "bp", "bpl"] ++
     ((List.range 16).map fun i => s!"xmm{i + 16}") ++ ((List.range 32).map fun i => s!"ymm{i}") ++
     ((List.range 32).map fun i => s!"zmm{i}") ++ ((List.range 8).map fun i => s!"k{i}")
+  punctuation := ['*', '+', ';', '~', '^', '!']
+  unsupportedPunctuation := ['&']
+  symbolicImm := true
 
 /-- AArch64: the classes `r` (`x0`–`x28` and `x30`, not the frame pointer
 `x29` or the stack pointer) and `x` (`v0`–`v15`), and the registers
@@ -274,7 +290,7 @@ inductive AsmRef where
   | name (s : String)
   /-- `%` and a punctuation character that is not one of `%=`, `%%`, `%{`,
   `%|` and `%}`: some targets give it a meaning (x86-64 has `%;`, `%~`,
-  ...), which is outside the subset. -/
+  ..., `AsmTarget.punctuation`); GCC rejects the others. -/
   | punct (c : Char)
   /-- A malformed reference, which GCC rejects: `%` at the end or before
   whitespace, modifier letters without an operand, an unterminated
@@ -347,5 +363,17 @@ where
     | c :: rest, .name nm, acc =>
       if c == ']' then go rest .text (']' :: ((f (String.ofList nm.reverse)).toList.reverse ++ '[' :: acc))
       else go rest (.name (c :: nm)) acc
+
+end CFrontend
+
+namespace CFrontend
+
+/-- `asmRenameRefs` on a template's bytes (`AsmInfo.bytes`), each byte read
+as the character of that code (so the bytes that are not ASCII, which are
+never part of a reference's syntax, are kept); `f` must map ASCII names
+to ASCII names. -/
+def asmRenameRefsBytes (f : String → String) (bs : Array UInt8) : Array UInt8 :=
+  ((asmRenameRefs f (String.ofList (bs.toList.map fun b => Char.ofNat b.toNat))).toList.map
+    fun c => c.toNat.toUInt8).toArray
 
 end CFrontend

@@ -1,3 +1,3 @@
 /* expect: unsupported.asm-immediate */
-int g;
-void f(void) { __asm__ volatile("# %0" : : "i"(&g)); }
+_Thread_local int tl;
+void f(void) { __asm__ volatile("# %0" : : "i"(&tl)); }

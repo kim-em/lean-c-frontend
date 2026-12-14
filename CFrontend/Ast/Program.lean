@@ -193,7 +193,10 @@ structure StringData where
 /-- A file-scope basic `asm` (GNU extension): assembler text emitted at
 file scope, passed through as written. -/
 structure FileAsm where
+  /-- As `AsmInfo.template`. -/
   template : String
+  /-- As `AsmInfo.bytes`: the bytes when they are not UTF-8. -/
+  bytes : Option (Array UInt8) := none
   loc : SrcPos
   deriving Repr, Inhabited, BEq
 
