@@ -742,6 +742,20 @@ Every `Expr` carries its node, its type (`QualType`), its value category
 (`lvalue` or `rvalue`) and its source position. Function designators are
 `lvalue`s of function type.
 
+### Floating constants
+
+`floatConst v`, of type `float` or `double`, holds the constant's IEEE 754
+bit pattern `v : FloatBits`: `binary32 b` with `b : BitVec 32` for
+`float`, and `binary64 b` with `b : BitVec 64` for `double`, on both
+targets. The constructor matches the node's type (`WellTyped` checks it),
+and the pattern is exact: NaN payloads and the sign of zero are kept. The
+parts of a `complexConst re im` are `FloatBits` in the format of the
+corresponding real type, and the static data items `float32` and `float64`
+hold a `BitVec 32` and a `BitVec 64`. Values of type `long double` are not
+supported, so `FloatBits` has no constructor for them; when they are, an
+x87 extended value (x86-64) will be a `BitVec 80`, stored in 16 bytes with
+6 bytes of padding, and a binary128 value (AArch64) a `BitVec 128`.
+
 ### Conversions
 
 Every implicit conversion is a `conv kind e` node whose type is the target
@@ -1654,13 +1668,16 @@ language should do the same.
   The decoder accepts either form for any value, as long as it is an
   integer; a string must be canonical (`-?(0|[1-9][0-9]*)`, at most 1000
   digits, no `-0`).
-- **Floating-point bit patterns** (`floatConst`, `float32`, `float64`) are
-  strings: `0x` and lowercase hexadecimal digits, zero-padded to 8 digits
-  for binary32 and 16 for binary64 (the width of a `floatConst` follows the
-  node's type: 8 for `float`, 16 otherwise, and that of a `complexConst`'s
-  parts: 8 for `float _Complex`, 16 otherwise). For example `1.5f` is
-  `"0x3fc00000"` and `-2.25` is `"0xc002000000000000"`. The pattern is
-  exact: NaN payloads and the sign of zero are kept.
+- **Floating-point bit patterns** (`floatConst`, the parts of
+  `complexConst`, `float32`, `float64`) are strings: `0x` and lowercase
+  hexadecimal digits, zero-padded to 8 digits for binary32 and 16 for
+  binary64. For example `1.5f` is `"0x3fc00000"` and `-2.25` is
+  `"0xc002000000000000"`. The pattern is exact: NaN payloads and the sign
+  of zero are kept. The decoder takes the format of a `floatConst` or
+  `complexConst` from the node's type (binary32 for `float` and `float
+  _Complex`, binary64 for `double` and `double _Complex`) and refuses a
+  constant of another type, or a pattern that does not fit the format;
+  it accepts fewer digits than the padding.
 - **Types are interned.** Every `QualType` that occurs in the program is
   listed once in the top-level `types` table, and every type is written as
   its index in the table (a *type reference*, a JSON number). An entry

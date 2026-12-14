@@ -33,8 +33,8 @@ open Elab (pushZeros)
 def itemBytes (addr : String → Int → List MByte) : DataItem → List MByte
   | .zeros n => List.replicate n (.lit 0)
   | .int w v => leBytesL v w
-  | .float32 b => leBytesL b 4
-  | .float64 b => leBytesL b 8
+  | .float32 b => leBytesL b.toNat 4
+  | .float64 b => leBytesL b.toNat 8
   | .addr sym off => addr sym off
 
 /-- The bytes a flattened initialiser denotes. -/

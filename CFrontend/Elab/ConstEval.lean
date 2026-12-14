@@ -155,7 +155,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
           match floatFormatOf t fk with
           | none => notC "a long double constant"
           | some fmt =>
-            match Float.decode fmt bits with
+            match Float.decode fmt bits.toNat with
             | none => notC "an infinite or NaN floating constant converted to an integer"
             | some d =>
               let v := d.trunc
@@ -174,7 +174,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
           match floatFormatOf t fk with
           | none => notC "a long double constant"
           | some fmt =>
-            match Float.decode fmt bits with
+            match Float.decode fmt bits.toNat with
             | some d => return if d.m == 0 then 0 else 1
             -- Infinities (and NaNs, which no literal gives) are nonzero.
             | none => return 1

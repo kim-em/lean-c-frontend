@@ -24,7 +24,7 @@ target's wrap-around, floating values on rationals and rounded once.
 namespace CFrontend.Elab
 
 open CFrontend.Ast (QualType CType Composite Member ExprNode ConvKind ArithKind ArithOp
-  VarRef InitStep SubobjectStep StaticInit DataItem)
+  VarRef InitStep SubobjectStep StaticInit DataItem FloatBits)
 
 /-- An initialiser with designators and brace elision resolved. -/
 inductive ITree where
@@ -91,6 +91,11 @@ inductive CVal where
   /-- A complex value: the bit patterns of its parts in the given format. -/
   | cpx (fmt : Float.Format) (re im : Nat)
   deriving Inhabited
+
+/-- A bit pattern of format `fmt` (binary32 or binary64) as a constant's
+value. -/
+def bitsOf (fmt : Float.Format) (n : Nat) : FloatBits :=
+  if fmt.width == 32 then FloatBits.binary32 (BitVec.ofNat 32 n) else .binary64 (BitVec.ofNat 64 n)
 
 /-- The exact value of a finite floating bit pattern. -/
 def exactOf (fmt : Float.Format) (bits : Nat) : Option Float.Exact :=
@@ -461,7 +466,7 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       s!"complex constant expression not supported: {why}")
   if let some f ← cfmtOf e.ty.ty then
     match e.node with
-    | .complexConst re im => return .cpx f re im
+    | .complexConst re im => return .cpx f re.toNat im.toNat
     | .builtin .complex #[x, y] =>
       let (re, _) := (← evalArith s x).toCpx f
       let (im, _) := (← evalArith s y).toCpx f
@@ -515,7 +520,7 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     | _ => notC "a part of a non-complex value"
   | .floatConst bits =>
     match ← fmtOf e.ty.ty with
-    | some f => return .flt f bits
+    | some f => return .flt f bits.toNat
     | none => notC "a floating constant of non-floating type"
   | .conv .lvalue (.mk (.complexPart imag y) _ _ _) =>
     -- A part of a `constexpr` complex object.
@@ -715,12 +720,12 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
     | .ok (.int v, ovf) =>
       if ovf then modify (·.push e.loc)
       return mk (.intConst v)
-    | .ok (.flt _ bits, ovf) =>
+    | .ok (.flt f bits, ovf) =>
       if ovf then modify (·.push e.loc)
-      return mk (.floatConst bits)
-    | .ok (.cpx _ re im, ovf) =>
+      return mk (.floatConst (bitsOf f bits))
+    | .ok (.cpx f re im, ovf) =>
       if ovf then modify (·.push e.loc)
-      return mk (.complexConst re im)
+      return mk (.complexConst (bitsOf f re) (bitsOf f im))
     | .error (.unsupported p id msg) => throw (p, id, msg)
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of
@@ -780,8 +785,8 @@ partial def toStatic (s : State) (t : QualType) : ITree → StaticM StaticInit
 /-- A piece of static data at a byte offset. -/
 inductive Piece where
   | int (width : Nat) (value : Nat)
-  | f32 (bits : Nat)
-  | f64 (bits : Nat)
+  | f32 (bits : BitVec 32)
+  | f64 (bits : BitVec 64)
   | addr (symbol : String) (offset : Int)
   deriving Inhabited
 
@@ -810,17 +815,14 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
       return st
     match e.node, t.ty.nonAtomic with
     | .intConst v, _ => pushInt (toBits (8 * size) v)
-    | .floatConst b, .float fk =>
-      match floatFormatOf s.target fk with
-      | some f => if f.width == 32 then push (.f32 b) else push (.f64 b)
-      | none => st
-    | .complexConst re im, .complex fk =>
-      match floatFormatOf s.target fk with
-      | some f =>
-        let half := f.width / 8
-        let st := if f.width == 32 then push (.f32 re) else push (.f64 re)
-        { st with pieces := st.pieces.push (off + half, if f.width == 32 then .f32 im else .f64 im) }
-      | none => st
+    | .floatConst (.binary32 b), .float _ => push (.f32 b)
+    | .floatConst (.binary64 b), .float _ => push (.f64 b)
+    | .complexConst (.binary32 re) (.binary32 im), .complex _ =>
+      let st := push (.f32 re)
+      { st with pieces := st.pieces.push (off + 4, .f32 im) }
+    | .complexConst (.binary64 re) (.binary64 im), .complex _ =>
+      let st := push (.f64 re)
+      { st with pieces := st.pieces.push (off + 8, .f64 im) }
     | _, _ =>
       let a := match e.node with
         | .conv .pointerToInt a => a

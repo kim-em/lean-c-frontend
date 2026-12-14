@@ -1322,8 +1322,8 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   let p := s.ctx.prog
   match e.node with
   | .intConst v => if e.ty.ty matches .nullptr then return .ptr .null else return .int v
-  | .floatConst b => return .float b
-  | .complexConst re im => return .complex re im
+  | .floatConst b => return .float b.toNat
+  | .complexConst re im => return .complex re.toNat im.toNat
   | .complexPart imag x =>
     if x.cat == .lvalue then lvalueConv dn e
     else

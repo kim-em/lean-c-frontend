@@ -906,7 +906,7 @@ def iceVal : Expr → Option Int
         | .mk (.floatConst b) X _ _ =>
           -- (A cast to `_Bool` is a `toBool` node.)
           match k, X.ty with
-          | .cast, .float fk | .toBool, .float fk => floatToInt t fk kt b
+          | .cast, .float fk | .toBool, .float fk => floatToInt t fk kt b.toNat
           | _, _ => none
         | _ =>
           match iceVal x with
@@ -982,23 +982,23 @@ def IntConstOK (v : Int) (T : QualType) (cat : ValueCat) : Prop :=
     | none => False
 
 /-- A floating constant (6.4.4.2): a `float` or `double` rvalue whose bit
-pattern fits the format. -/
-def FloatConstOK (bits : Nat) (T : QualType) (cat : ValueCat) : Prop :=
+pattern is in the type's format (binary32 or binary64). -/
+def FloatConstOK (v : FloatBits) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧
-  match T.ty with
-  | .float .float => bits < 2 ^ 32
-  | .float .double => bits < 2 ^ 64
-  | _ => False
+  match T.ty, v with
+  | .float .float, .binary32 _ => True
+  | .float .double, .binary64 _ => True
+  | _, _ => False
 
 /-- A complex constant (docs/AST.md, *Complex arithmetic*): a `float
 _Complex` or `double _Complex` rvalue whose two bit patterns, the real and
-imaginary parts, fit the format of the corresponding real type. -/
-def ComplexConstOK (re im : Nat) (T : QualType) (cat : ValueCat) : Prop :=
+imaginary parts, are in the format of the corresponding real type. -/
+def ComplexConstOK (re im : FloatBits) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧
-  match T.ty with
-  | .complex .float => re < 2 ^ 32 ∧ im < 2 ^ 32
-  | .complex .double => re < 2 ^ 64 ∧ im < 2 ^ 64
-  | _ => False
+  match T.ty, re, im with
+  | .complex .float, .binary32 _, .binary32 _ => True
+  | .complex .double, .binary64 _, .binary64 _ => True
+  | _, _, _ => False
 
 /-- The type of a string literal's array object (6.4.5p6): array of the
 element type with one element per code unit, the null included. -/
@@ -2125,17 +2125,16 @@ def itemSize : DataItem → Nat
 def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
   | .zeros _ => acc
   | .int w v => bytesAt pos (leBytes w v) acc
-  | .float32 b => bytesAt pos (leBytes 4 b) acc
-  | .float64 b => bytesAt pos (leBytes 8 b) acc
+  | .float32 b => bytesAt pos (leBytes 4 b.toNat) acc
+  | .float64 b => bytesAt pos (leBytes 8 b.toNat) acc
   | .addr s o => relocAt pos s o ++ acc
 
 /-- An item is well formed: nonempty zero runs, integers of width 1, 2, 4 or
-8 with a value below 2^(8 width), bit patterns of the format's width. -/
+8 with a value below 2^(8 width). -/
 def itemWF : DataItem → Bool
   | .zeros n => decide (n > 0)
   | .int w v => decide ((w = 1 ∨ w = 2 ∨ w = 4 ∨ w = 8) ∧ v < 2 ^ (8 * w))
-  | .float32 b => decide (b < 2 ^ 32)
-  | .float64 b => decide (b < 2 ^ 64)
+  | .float32 _ | .float64 _ => true
   | .addr _ _ => true
 
 def itemIsZeros : DataItem → Bool
@@ -2192,12 +2191,13 @@ possibly negated. -/
 def arithTruth : Expr → Option Bool
   | .mk (.floatConst b) C _ _ =>
     match C.ty with
-    | .float fk => (floatFields fk).map fun (eb, fb) => b % 2 ^ (eb + fb) ≠ 0
+    | .float fk => (floatFields fk).map fun (eb, fb) => b.toNat % 2 ^ (eb + fb) ≠ 0
     | _ => none
   | .mk (.complexConst re im) C _ _ =>
     match C.ty with
     | .complex fk =>
-      (floatFields fk).map fun (eb, fb) => decide (re % 2 ^ (eb + fb) ≠ 0 ∨ im % 2 ^ (eb + fb) ≠ 0)
+      (floatFields fk).map fun (eb, fb) =>
+        decide (re.toNat % 2 ^ (eb + fb) ≠ 0 ∨ im.toNat % 2 ^ (eb + fb) ≠ 0)
     | _ => none
   | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
   | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
@@ -2289,19 +2289,21 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   match T.nonAtomic with
   | .float .float =>
     match e.node with
-    | .floatConst b => some (bytesAt pos (leBytes 4 b) [])
+    | .floatConst (.binary32 b) => some (bytesAt pos (leBytes 4 b.toNat) [])
     | _ => none
   | .float .double =>
     match e.node with
-    | .floatConst b => some (bytesAt pos (leBytes 8 b) [])
+    | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
     | _ => none
   | .complex .float =>
     match e.node with
-    | .complexConst re im => some (bytesAt (pos + 4) (leBytes 4 im) (bytesAt pos (leBytes 4 re) []))
+    | .complexConst (.binary32 re) (.binary32 im) =>
+      some (bytesAt (pos + 4) (leBytes 4 im.toNat) (bytesAt pos (leBytes 4 re.toNat) []))
     | _ => none
   | .complex .double =>
     match e.node with
-    | .complexConst re im => some (bytesAt (pos + 8) (leBytes 8 im) (bytesAt pos (leBytes 8 re) []))
+    | .complexConst (.binary64 re) (.binary64 im) =>
+      some (bytesAt (pos + 8) (leBytes 8 im.toNat) (bytesAt pos (leBytes 8 re.toNat) []))
     | _ => none
   | .pointer _ => ptr e
   | .nullptr =>

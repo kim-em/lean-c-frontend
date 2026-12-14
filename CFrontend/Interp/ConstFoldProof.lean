@@ -98,7 +98,7 @@ theorem iceVal_form (t : Target) (p : Program) :
             all_goals first
               | simp at h
               | (rename_i fk _ _
-                 have key : ∀ fk, Check.floatToInt t fk kt b = some v → fk = .float ∨ fk = .double := by
+                 have key : ∀ fk, Check.floatToInt t fk kt b.toNat = some v → fk = .float ∨ fk = .double := by
                    intro fk; cases fk <;> simp [Check.floatToInt, Check.floatFields]
                  rcases key _ h with rfl | rfl <;> simp_all)
           all_goals
@@ -816,8 +816,8 @@ theorem planOK_node1 (Γ : Check.Env) (e x : Expr) (wx w : Value)
   exact hc _ hpr htg
 
 /-- A floating constant (the operand of a cast to an integer type). -/
-theorem evals_float (Γ : Check.Env) (b : Nat) (X : QualType) (c : ValueCat) (l : SrcPos) :
-    Evals Γ (.mk (.floatConst b) X c l) (.float b) := by
+theorem evals_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :
+    Evals Γ (.mk (.floatConst b) X c l) (.float b.toNat) := by
   intro dn s _ _ hdn hf
   have := sz_pos (.mk (.floatConst b) X c l)
   obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
@@ -825,8 +825,8 @@ theorem evals_float (Γ : Check.Env) (b : Nat) (X : QualType) (c : ValueCat) (l 
   rw [Fuel.evalRV]
   simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, pure_apply]
 
-theorem planOK_float (Γ : Check.Env) (b : Nat) (X : QualType) (c : ValueCat) (l : SrcPos) :
-    PlanOK Γ (.mk (.floatConst b) X c l) (.float b) :=
+theorem planOK_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :
+    PlanOK Γ (.mk (.floatConst b) X c l) (.float b.toNat) :=
   planOK_leaf Γ _ _ rfl (evals_float Γ b X c l) (fun P => by rw [mayCall]; rfl)
 
 /-- A sequence point after an operand that logged no access changes
@@ -965,13 +965,13 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             · rename_i b X c l
               split at h
               · rename_i fk hXty
-                refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
+                refine ⟨.float b.toNat, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
                 simp only [Expr.ty]; rw [hXty]
-                exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
+                exact convert_float fk T.ty kt b.toNat v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · rename_i fk hXty
-                refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
+                refine ⟨.float b.toNat, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
                 simp only [Expr.ty]; rw [hXty]
-                exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
+                exact convert_float fk T.ty kt b.toNat v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · simp at h
             · split at h
               · rename_i v' hv'
@@ -1319,7 +1319,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
           · -- A floating constant, cast to an integer type or converted to `_Bool`.
             rename_i _ bits X' c' l' hxeq
             simp only [Expr.mk.injEq] at hxeq; obtain ⟨rfl, rfl, rfl, rfl⟩ := hxeq
-            have hfk : ∀ fk, X.ty = .float fk → Check.floatToInt Γ.target fk kt bits = some v →
+            have hfk : ∀ fk, X.ty = .float fk → Check.floatToInt Γ.target fk kt bits.toNat = some v →
                 fk ≠ .longDouble := by
               rintro fk - h' rfl; simp [Check.floatToInt, Check.floatFields] at h'
             split at h
@@ -1327,7 +1327,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
               dsimp only at he; simp only [hkt', hXty] at he
               rw [hs.target, floatFormatOf_eq _ hfl fk (hfk fk hXty h)] at he
               simp only [show (ConvKind.cast != ConvKind.cast) = false from rfl, Bool.false_eq_true, ↓reduceIte] at he
-              cases hd : Float.decode (floatFmt fk) bits with
+              cases hd : Float.decode (floatFmt fk) bits.toNat with
               | none =>
                 simp only [hd] at he
                 exact absurd he (by simp [StateT.run, throw, throwThe, MonadExceptOf.throw, StateT.lift,
@@ -1338,7 +1338,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
                 · subst hb
                   simp only [show (IntKind.bool == IntKind.bool) = true from rfl, ↓reduceIte] at he
                   obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                  rw [floatToInt_bool _ fk (hfk fk hXty h) bits d hd] at h
+                  rw [floatToInt_bool _ fk (hfk fk hXty h) bits.toNat d hd] at h
                   refine ⟨?_, rfl⟩; simpa using h
                 · simp only [kind_beq_bool, hb, decide_false, Bool.false_eq_true, ↓reduceIte] at he
                   cases hfit : fitsIn Γ.target kt d.trunc
@@ -1347,7 +1347,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
                       StateT.lift, bind, StateT.bind, Except.bind])
                   · simp only [hfit, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at he
                     obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                    rw [floatToInt_of_trunc _ fk (hfk fk hXty h) kt hb bits d hd hfit] at h
+                    rw [floatToInt_of_trunc _ fk (hfk fk hXty h) kt hb bits.toNat d hd hfit] at h
                     simp at h; exact ⟨h, rfl⟩
             · rename_i fk hXty
               dsimp only at he; simp only [hkt', hXty] at he
@@ -1355,16 +1355,16 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
               simp only [Check.ConvOK, Check.ConvPairOK] at hconv
               obtain ⟨-, -, -, hTb⟩ := hconv
               rw [hTb] at hkt; simp [Check.intKindOf] at hkt; subst hkt
-              cases hd : Float.decode (floatFmt fk) bits with
+              cases hd : Float.decode (floatFmt fk) bits.toNat with
               | none =>
                 simp only [hd] at he
                 obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                rw [floatToInt_bool_none _ fk (hfk fk hXty h) bits hd] at h
+                rw [floatToInt_bool_none _ fk (hfk fk hXty h) bits.toNat hd] at h
                 simp at h; exact ⟨h, rfl⟩
               | some d =>
                 simp only [hd] at he
                 obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                rw [floatToInt_bool _ fk (hfk fk hXty h) bits d hd] at h
+                rw [floatToInt_bool _ fk (hfk fk hXty h) bits.toNat d hd] at h
                 refine ⟨?_, rfl⟩; simpa using h
             · simp at h
           · rename_i hnf

@@ -648,8 +648,9 @@ def fzT := ty (.complex .float)
 def intT := ty (.int .int)
 def boolT := ty (.int .bool)
 def d (x : Int) : Nat := ofInt binary64 x
-def cc (re im : Nat) : Expr := e (.complexConst re im) dzT
-def fc (x : Nat) : Expr := e (.floatConst x) dT
+def cc (re im : Nat) : Expr :=
+  e (.complexConst (.binary64 (BitVec.ofNat 64 re)) (.binary64 (BitVec.ofNat 64 im))) dzT
+def fc (x : Nat) : Expr := e (.floatConst (.binary64 (BitVec.ofNat 64 x))) dT
 def nan : Nat := defaultNaN binary64
 def negZero : Nat := 2 ^ 63
 

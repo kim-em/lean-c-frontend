@@ -16,6 +16,53 @@ table, enumerated types to the enum table.
 
 namespace CFrontend.Ast
 
+/-- The value of a real floating constant: an IEEE 754 bit pattern, tagged
+with its format. `float` values are binary32 and `double` values binary64
+on both targets. `long double` values are not supported (they are rejected
+with `unsupported.long-double`), so there is no constructor for them; when
+they are, the x87 80-bit extended format (x86-64) will be a `BitVec 80` and
+binary128 (AArch64) a `BitVec 128`. -/
+inductive FloatBits where
+  /-- A binary32 (`float`) bit pattern. -/
+  | binary32 (bits : BitVec 32)
+  /-- A binary64 (`double`) bit pattern. -/
+  | binary64 (bits : BitVec 64)
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+namespace FloatBits
+
+/-- The real floating type whose values have this format. -/
+def kind : FloatBits → FloatKind
+  | binary32 _ => .float
+  | binary64 _ => .double
+
+/-- The bit pattern as a natural number. -/
+def toNat : FloatBits → Nat
+  | binary32 b => b.toNat
+  | binary64 b => b.toNat
+
+/-- The size of the encoding in bytes. -/
+def size : FloatBits → Nat
+  | binary32 _ => 4
+  | binary64 _ => 8
+
+/-- The bit pattern `n` (reduced modulo the width) in the format of `fk`:
+binary32 for `float`, binary64 otherwise. -/
+def ofNat (fk : FloatKind) (n : Nat) : FloatBits :=
+  match fk with
+  | .float => binary32 (BitVec.ofNat 32 n)
+  | _ => binary64 (BitVec.ofNat 64 n)
+
+/-- `+0` in the format of `fk`. -/
+def zero (fk : FloatKind) : FloatBits := ofNat fk 0
+
+@[simp] theorem toNat_lt (v : FloatBits) : v.toNat < 2 ^ (8 * v.size) := by
+  cases v with
+  | binary32 b => simpa [toNat, size] using b.isLt
+  | binary64 b => simpa [toNat, size] using b.isLt
+
+end FloatBits
+
 /-- Type qualifiers. `_Atomic` is not among them: an atomic type is a type
 of its own (`CType.atomic`), because its size and alignment may differ from
 those of the non-atomic type (C11 6.2.5p27). -/

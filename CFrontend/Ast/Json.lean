@@ -386,11 +386,9 @@ def wAsmInfo (a : AsmInfo) : EncM Unit := do
     openObj "name"; wStrOpt i.name; key "constraint"; wAsmConstraint i.constraint; close
   key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc; close
 
-/-- The number of hexadecimal digits of a floating constant of type `q`. -/
-def floatDigits (q : QualType) : Nat :=
-  match q.ty with
-  | .float .float | .complex .float => 8
-  | _ => 16
+/-- A floating bit pattern: 8 hexadecimal digits for binary32, 16 for
+binary64. -/
+def wFloatBits (v : FloatBits) : EncM Unit := wHex (2 * v.size) v.toNat
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
@@ -413,19 +411,19 @@ mutual
 partial def wExpr : Expr → EncM Unit
   | .mk node ty cat loc => do
     kindObj (nodeKind node); key "type"; typeRef ty; key "cat"; wEnum cat; key "loc"; wPos loc
-    wNode node ty
+    wNode node
     close
 
-/-- The fields of a node; `ty` is the type of its expression. -/
-partial def wNode (n : ExprNode) (ty : QualType) : EncM Unit := do
+/-- The fields of a node. -/
+partial def wNode (n : ExprNode) : EncM Unit := do
   let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x
   let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
   let bool (k : String) (v : Bool) : EncM Unit := do key k; wBool v
   match n with
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
-  | .floatConst b => do key "bits"; wHex (floatDigits ty) b
-  | .complexConst re im => do key "re"; wHex (floatDigits ty) re; key "im"; wHex (floatDigits ty) im
+  | .floatConst b => do key "bits"; wFloatBits b
+  | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
   | .conv k x => do key "convKind"; wEnum k; e "e" x
@@ -536,8 +534,8 @@ partial def wStaticInit : StaticInit → EncM Unit
 def wDataItem : DataItem → EncM Unit
   | .zeros n => do kindObj "zeros"; key "n"; wNat n; close
   | .int w v => do kindObj "int"; key "width"; wNat w; key "value"; wNat v; close
-  | .float32 b => do kindObj "float32"; key "bits"; wHex 8 b; close
-  | .float64 b => do kindObj "float64"; key "bits"; wHex 16 b; close
+  | .float32 b => do kindObj "float32"; key "bits"; wHex 8 b.toNat; close
+  | .float64 b => do kindObj "float64"; key "bits"; wHex 16 b.toNat; close
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
 
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
@@ -715,6 +713,21 @@ def decHex : Json → DecM Nat
         else fail s!"invalid bit pattern {Json.render (.str s)}"
     | _ => fail s!"expected a bit pattern (0x and hexadecimal digits), found {Json.render (.str s)}"
   | j => fail s!"expected a bit pattern (a string), found {describe j}"
+
+/-- A bit pattern of `w` bits. -/
+def decBits (w : Nat) (j : Json) : DecM (BitVec w) := do
+  let n ← decHex j
+  if n < 2 ^ w then return BitVec.ofNat w n
+  fail s!"the bit pattern {Json.render j} does not fit in {w} bits"
+
+/-- The bit pattern of a floating constant, or of a part of a complex
+constant, of type `ty`: in the format of `float` (binary32) or `double`
+(binary64). -/
+def decFloatBits (ty : QualType) (j : Json) : DecM FloatBits := do
+  match ty.ty with
+  | .float .float | .complex .float => return .binary32 (← decBits 32 j)
+  | .float .double | .complex .double => return .binary64 (← decBits 64 j)
+  | _ => fail "a floating constant whose type is not float, double or their complex types"
 
 def decEnum [JsonEnum α] (what : String) (j : Json) : DecM α := do
   let s ← decStr j
@@ -1000,11 +1013,12 @@ partial def decExpr (j : Json) : DecM Expr := do
   let ty ← fld fs "type" decTypeRef
   let cat ← fld fs "cat" (decEnum "value category")
   let loc ← fld fs "loc" decPos
-  let node ← decNode k fs
+  let node ← decNode k fs ty
   return .mk node ty cat loc
 
-/-- The node of an expression of kind `k`, from its members `fs`. -/
-partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode := do
+/-- The node of an expression of kind `k` and type `ty`, from its members
+`fs`. -/
+partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) : DecM ExprNode := do
   let e (key : String) : DecM Expr := fld fs key decExpr
   let nat (key : String) : DecM Nat := fld fs key decNat
   let bool (key : String) : DecM Bool := fld fs key decBool
@@ -1015,8 +1029,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode :
   match k with
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
-  | "floatConst" => return .floatConst (← fld fs "bits" decHex)
-  | "complexConst" => return .complexConst (← fld fs "re" decHex) (← fld fs "im" decHex)
+  | "floatConst" => return .floatConst (← fld fs "bits" (decFloatBits ty))
+  | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
   | "conv" => return .conv (← conv "convKind") (← e "e")
@@ -1218,8 +1232,8 @@ def decDataItem (j : Json) : DecM DataItem := do
   match ← kindOf j w with
   | "zeros" => let fs ← fields j w #["kind", "n"]; return .zeros (← fld fs "n" decNat)
   | "int" => let fs ← fields j w #["kind", "width", "value"]; return .int (← fld fs "width" decNat) (← fld fs "value" decNat)
-  | "float32" => let fs ← fields j w #["kind", "bits"]; return .float32 (← fld fs "bits" decHex)
-  | "float64" => let fs ← fields j w #["kind", "bits"]; return .float64 (← fld fs "bits" decHex)
+  | "float32" => let fs ← fields j w #["kind", "bits"]; return .float32 (← fld fs "bits" (decBits 32))
+  | "float64" => let fs ← fields j w #["kind", "bits"]; return .float64 (← fld fs "bits" (decBits 64))
   | "addr" => let fs ← fields j w #["kind", "symbol", "offset"]; return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 

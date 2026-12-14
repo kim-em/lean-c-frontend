@@ -70,12 +70,13 @@ to the format's precision is representable (so a part is not rounded again
 below the normal range), the operands contain no complex `*` or `/` left
 for run time and no signed overflow; anything else stays for run time. -/
 def foldComplexIn (s : State) (e : AExpr) : AExpr :=
-  let ok (re im : Nat) : AExpr := .mk (.complexConst re im) e.ty .rvalue e.loc
+  let ok (f : Float.Format) (re im : Nat) : AExpr :=
+    .mk (.complexConst (bitsOf f re) (bitsOf f im)) e.ty .rvalue e.loc
   match e.node, e.ty.ty with
   | .builtin .complex args, _ =>
     if args.any hasRuntimeComplex then e else
     match (evalArith s e).run false with
-    | .ok (.cpx _ re im, false) => ok re im
+    | .ok (.cpx f re im, false) => ok f re im
     | _ => e
   | .arith op _ l r, .complex fk =>
     if hasRuntimeComplex l || hasRuntimeComplex r then e else
@@ -87,7 +88,7 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
       match cpxMulDiv f (op == .div) a b c d with
       | some (re, im) =>
         if isFiniteBits f re && isFiniteBits f im && cpxMulDivExact f (op == .div) a b c d then
-          ok re im
+          ok f re im
         else e
       | none => e
     | _, _, _ => e
@@ -378,7 +379,8 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     if !imag then return e
     if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
     let v ← lvalueConv e
-    let zero := mkE (if t.isInteger then .intConst 0 else .floatConst 0) v.ty.unqual .rvalue pos
+    let zero := mkE (match t with | .float fk => .floatConst (.zero fk) | _ => .intConst 0)
+      v.ty.unqual .rvalue pos
     if !hasSideEffects v then return zero
     return mkE (.comma (conv .toVoid v (.ofType .void)) zero) v.ty.unqual .rvalue pos
 
@@ -938,7 +940,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     nargs 0
     let fk : FloatKind := if n == "__builtin_huge_valf" || n == "__builtin_inff" then .float else .double
     let some fmt := floatFormatOf t fk | fail pos "unsupported.float-format" "unsupported floating format"
-    return some (mkE (.floatConst fmt.infBits) (.ofType (.float fk)) .rvalue pos)
+    return some (mkE (.floatConst (.ofNat fk fmt.infBits)) (.ofType (.float fk)) .rvalue pos)
   | "__builtin_nan" | "__builtin_nanf" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
@@ -949,7 +951,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
-      return some (mkE (.floatConst (fmt.infBits + 2 ^ (fmt.precision - 2))) (.ofType (.float fk)) .rvalue pos)
+      return some (mkE (.floatConst (.ofNat fk (fmt.infBits + 2 ^ (fmt.precision - 2))))
+        (.ofType (.float fk)) .rvalue pos)
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)

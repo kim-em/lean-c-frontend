@@ -238,8 +238,8 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some n
           | some .zero =>
             match ty with
-            | .float _ => some (.floatConst 0)
-            | .complex _ => some (.complexConst 0 0)
+            | .float fk => some (.floatConst (.zero fk))
+            | .complex fk => some (.complexConst (.zero fk) (.zero fk))
             | _ => some (.intConst 0)
           | _ => none
         if let some n := n? then
@@ -543,8 +543,8 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
     if r.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
     else if r.underflow then warn pos "const.float-underflow" "floating constant truncated to zero"
     if lit.imaginary then
-      return mkE (.complexConst 0 r.bits) (.ofType (.complex fk)) .rvalue pos
-    return mkE (.floatConst r.bits) (.ofType (.float fk)) .rvalue pos
+      return mkE (.complexConst (.zero fk) (.ofNat fk r.bits)) (.ofType (.complex fk)) .rvalue pos
+    return mkE (.floatConst (.ofNat fk r.bits)) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit

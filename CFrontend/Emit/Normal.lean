@@ -196,8 +196,8 @@ def target (ext : Std.HashMap String String) (strs : Strings) (sym : String) : S
 def dataItem (ext : Std.HashMap String String) (strs : Strings) : DataItem → String
   | .zeros n => s!"zeros {n}"
   | .int w v => s!"int {w} {v}"
-  | .float32 b => s!"float32 {b}"
-  | .float64 b => s!"float64 {b}"
+  | .float32 b => s!"float32 {b.toNat}"
+  | .float64 b => s!"float64 {b.toNat}"
   | .addr s o => s!"addr {target ext strs s} {o}"
 
 def tlsName : TlsModel → String
