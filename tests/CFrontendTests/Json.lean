@@ -314,6 +314,30 @@ def ast : List TestCase :=
       (ol "t").map (·.offset) == some 4 && (ol "e").isNone &&
         ((q.functions.find? (·.name == "f")).bind (·.outputLoc)).isSome &&
         ((JsonCodec.encodeString q).splitOn "\"outputLoc\"").length == 3 && encodeDecode q == some q),
+   check "declLocs and defRange are omitted when absent"
+     (let q := elabC "struct S; enum E : int;"
+      let t := JsonCodec.encodeString q
+      (t.splitOn "\"declLocs\"").length == 1 && (t.splitOn "\"defRange\"").length == 1),
+   check "every declaration and definition has a position, which round-trips"
+     (let q := elabC "extern int x;\nint x;\nstruct A { struct B { int b; } bb; };\nint x = 3;\nenum E { P };\nint f(void);\nint f(void) { extern int x; return x; }\nint f(void);"
+      let lines (ps : Array SrcPos) := ps.toList.map (·.line)
+      let dx := ((q.globals.find? (·.name == "x")).map (·.declLocs)).getD #[]
+      let df := ((q.functions.find? (·.name == "f")).map (·.declLocs)).getD #[]
+      let dr (t : String) := ((q.composites.find? (·.tag == some t)).bind (·.defRange))
+      lines dx == [1, 2, 4, 7] && lines df == [6, 7, 8] &&
+        ((dr "B").map (·.stop.offset)).any (fun b => ((dr "A").map (·.stop.offset)).any (b < ·)) &&
+        ((dr "A").map fun r => (r.start.col, r.stop.col)) == some (1, 36) &&
+        ((q.enums.find? (·.tag == some "E")).bind (·.defRange)).isSome &&
+        ((JsonCodec.encodeString q).splitOn "\"declLocs\"").length == 3 && encodeDecode q == some q),
+   check "a redeclaration in an unselected _Generic association has a position"
+     (let q := elabC "int x;\nint f(void) { return _Generic(0, long: ({ extern int x; x; }), default: 1); }\nextern int x;"
+      (((q.globals.find? (·.name == "x")).map (·.declLocs.toList.map (·.line))) == some [1, 2, 3])),
+   check "a block-scope thread-local's outputLoc is the function's, not a declaration"
+     (let q := elabC "int f(void) { extern _Thread_local int x; return x; }\n_Thread_local int x = 1;"
+      match q.globals.find? (·.name == "x"), q.functions.find? (·.name == "f") with
+      | some g, some f => g.outputLoc == some f.loc && !g.declLocs.contains f.loc &&
+          g.declLocs.toList.map (·.line) == [1, 2]
+      | _, _ => false),
    errorIs "a duplicate member" (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
      "json.decode" "duplicate member",
    errorIs "a duplicate optional member"

@@ -253,8 +253,16 @@ def parserTests : List TestCase :=
       | some (.decl (.mk _ _ #[.mk _ _ _ (some _) _ _])) => true
       | _ => false),
    check "attribute after struct body" (match parse1 "struct S { char c; } __attribute__((packed));" with
-      | some (.decl (.mk _ #[.type (.struct _ (.mk _ #[] _ _ as))] #[])) => as.size == 1
+      | some (.decl (.mk _ #[.type (.struct _ (.mk _ #[] _ _ as _))] #[])) => as.size == 1
       | _ => false),
+   check "the closing brace, or the keyword without a body"
+     (let cols (src : String) : Option (Nat × Nat) := match parse1 src with
+        | some (.decl (.mk _ #[.type (.struct k (.mk _ _ _ _ _ c))] _)) => some (k.pos.col, c.pos.col)
+        | some (.decl (.mk _ #[.type (.enum k (.mk _ _ _ _ _ c))] _)) => some (k.pos.col, c.pos.col)
+        | _ => none
+      cols "struct S { int a; };" == some (1, 19) && cols "struct S;" == some (1, 1) &&
+        cols "union U;" == some (1, 1) && cols "enum E { A };" == some (1, 12) &&
+        cols "enum E x;" == some (1, 1)),
    check "C23 attributes" (parse1 "[[nodiscard, gnu::cold]] int f(void);" ⟨.c23, false⟩).isSome,
    checkEq "C23 attributes rejected in C17" (parseErr "[[nodiscard]] int f(void);" ⟨.c17, false⟩)
      (some "parse.expected-declaration"),
@@ -335,7 +343,7 @@ def parserTests : List TestCase :=
 #pragma GCC diagnostic push
  int a;
 };" with
-      | some (.decl (.mk _ #[.type (.struct _ (.mk _ _ _ (some #[.pragma _ t, .field ..]) _))] #[])) =>
+      | some (.decl (.mk _ #[.type (.struct _ (.mk _ _ _ (some #[.pragma _ t, .field ..]) _ _))] #[])) =>
         t == "GCC diagnostic push"
       | _ => false),
    checkEq "statement expression in C17" (parseErr "int f(void) { return ({ 1; }); }" c17)
@@ -454,7 +462,7 @@ def reviewTests : List TestCase :=
      (roundTrips "void f(void) { typedef long E; { struct S { enum { E } a; } __attribute__((aligned(sizeof(E)))) x; } }"),
    check "leading and trailing struct attributes are kept apart"
      (match parse1 "struct __attribute__((packed)) S { char c; } __attribute__((aligned(4)));" with
-      | some (.decl (.mk _ #[.type (.struct _ (.mk _ #[.mk _ _ "packed" _ _] _ _ #[.mk _ _ "aligned" _ _]))] #[])) => true
+      | some (.decl (.mk _ #[.type (.struct _ (.mk _ #[.mk _ _ "packed" _ _] _ _ #[.mk _ _ "aligned" _ _] _))] #[])) => true
       | _ => false),
    check "attributes before a later declarator keep their place"
      (roundTrips "void f(void) { typedef char E; { int a, __attribute__((aligned(sizeof(enum { E })))) b[sizeof(E)]; } }"),

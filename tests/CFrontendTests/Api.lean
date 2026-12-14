@@ -174,7 +174,38 @@ def jsonCases : List TestCase :=
   let env := { env with files := env.files.insert "/sys/r.h" r }
   let v := Env.x86_64LinuxGlibc #[]
   let unreadable : Env := { v with files := v.files.insert "/sys/u.h" { readable := false } }
+  let withBuiltins : Env := { v with builtins := #[
+    { name := "__builtin_sel", params := #[.scalar, .common, .common], result := .common },
+    { name := "st", params := #[.typed (.pointer (.pointer (.int .char) { const := true }) { const := true }),
+        .typed (.float .double), .typed (.complex .float)], result := .typed .void },
+    { name := "z", params := #[], result := .typed (.int .ullong) }] }
   [ jsonRoundTrip "an environment" env,
+    jsonRoundTrip "an environment with builtins" withBuiltins,
+    { name := "the builtins read back", run := pure <|
+        match Env.parse (text withBuiltins) with
+        | .ok e => if e.builtins == withBuiltins.builtins then none else some "they differ"
+        | .error m => some m },
+    { name := "a builtin's types are C spellings", run := pure <|
+        if ((text withBuiltins).splitOn "{\"type\":\"const char * const *\"}").length == 2 then none
+        else some (text withBuiltins) },
+    { name := "a document without builtins reads", run := pure <|
+        match Env.parse ((text v).replace ",\"builtins\":[]" "") with
+        | .ok e => if e.builtins.isEmpty then none else some "builtins"
+        | .error m => some m },
+    jsonRefused "an unknown builtin type"
+      ((text withBuiltins).replace "\"double\"" "\"quad\""),
+    jsonRefused "a qualified builtin type"
+      ((text withBuiltins).replace "\"double\"" "\"const double\""),
+    jsonRefused "an unknown builtin parameter kind"
+      ((text withBuiltins).replace "\"scalar\"" "\"any\""),
+    jsonRefused "a duplicate member of a builtin"
+      ((text withBuiltins).replace "\"name\":\"z\"" "\"name\":\"z\",\"name\":\"y\""),
+    jsonRefused "an unknown member of a builtin"
+      ((text withBuiltins).replace "\"name\":\"z\"" "\"name\":\"z\",\"extra\":1"),
+    { name := "elaborating with builtins", run := pure <|
+        match elaborate withBuiltins "long f(int c, int a, long b) { return __builtin_sel(c, a, b); }" with
+        | .ok e => if e.program.builtins == withBuiltins.builtins then none else some "not recorded"
+        | .error ds => some s!"{ds.toList.map (·.render)}" },
     jsonRoundTrip "the default environment" {},
     jsonRoundTrip "an AArch64 environment" (Env.aarch64LinuxGlibc #["/usr/include"]),
     { name := "the JSON form keeps every field", run := pure <|
@@ -341,7 +372,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
       exprF a ++ exprF b
     | .cond a b c => exprF a ++ exprF b ++ exprF c
     | .call f args ft => exprF f ++ args.toList.flatMap exprF ++ funF ft
-    | .builtin _ args => args.toList.flatMap exprF
+    | .builtin _ args _ => args.toList.flatMap exprF
     | .compoundLit _ init => init.toList.flatMap initF
     | _ => []
 

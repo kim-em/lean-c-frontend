@@ -45,8 +45,9 @@ partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stm
 where
   nodeM (g : Array Stmt → m (Array Stmt)) : ExprNode → m ExprNode
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
-    | n@(.atomicFence _) | n@(.atomicSignalFence _) => pure n
+    | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
     | .conv k e => return .conv k (← exprM g e)
+    | .vlaSizeof t e => return .vlaSizeof t (← exprM g e)
     | .unary op k e => return .unary op k (← exprM g e)
     | .logNot e => return .logNot (← exprM g e)
     | .arith op k a b => return .arith op k (← exprM g a) (← exprM g b)
@@ -70,7 +71,7 @@ where
     | .incDec pre inc e k ct => return .incDec pre inc (← exprM g e) k ct
     | .ptrIncDec pre inc e sz => return .ptrIncDec pre inc (← exprM g e) sz
     | .call fn args ft => return .call (← exprM g fn) (← args.mapM (exprM g)) ft
-    | .builtin b args => return .builtin b (← args.mapM (exprM g))
+    | .builtin b args n => return .builtin b (← args.mapM (exprM g)) n
     | .vaArg e => return .vaArg (← exprM g e)
     | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g))
     | .stmtExpr ls body v =>

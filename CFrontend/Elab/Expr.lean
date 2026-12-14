@@ -390,8 +390,20 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
     return (convTo .usualArith a (dom a), convTo .usualArith b (dom b), t)
   return (convTo .usualArith a t, convTo .usualArith b t, t)
 
-/-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). -/
+/-- The operand of a pointer cast that needs no conversion (an identity
+`conv cast`, `castTo`), through any number of them. -/
+def stripPointerIdentityCasts (e : AExpr) : AExpr :=
+  match _h : e.node with
+  | .conv .cast x => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
+  | _ => e
+termination_by e
+decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
+
+/-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). A cast of
+one to `void *` that needs no conversion is one too (`(void *)NULL`), as
+in GCC. -/
 def isNullPointerConstant (e : AExpr) : ElabM Bool := do
+  let e := stripPointerIdentityCasts e
   let s ← get
   let isZero (x : AExpr) : Bool :=
     x.ty.ty.isInteger && (match (evalIntConstExpr s x).run false with
@@ -603,6 +615,15 @@ partial def vmSizeOf? (t : QualType) (pos : SrcPos) : ElabM (Option AExpr) := do
     | some x => pure x
     | none => pure (intConstE (← sizeOfType e pos "sizeof") tg.sizeT pos)
   return some (mkE (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el) st .rvalue pos)
+
+/-- A constant `sizeof` or `_Alignof` node (`ExprNode.sizeofType`,
+`alignofType`) of the operand type `t` and value `n`, of type `size_t`. The
+bounds of a variably modified operand are not evaluated, nor need they be in
+scope, so they are recorded as `[*]`. -/
+def sizeConstE (mk : QualType → Nat → ExprNode) (t : QualType) (n : Nat) (pos : SrcPos) :
+    ElabM AExpr := do
+  let t := if t.ty.isVM then eraseBounds t else t
+  return mkE (mk t n) (intType (← target).sizeT) .rvalue pos
 
 def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
   match t.ty with

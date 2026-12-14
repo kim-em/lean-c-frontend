@@ -462,7 +462,7 @@ def adjustParam (t : QualType) (arrayQuals : Quals) : QualType :=
 members and no tag, the form of an anonymous member (C11 6.7.2.1p13). -/
 def hasAnonymousComposite (specs : Array DeclSpec) : Bool :=
   specs.any fun
-    | .type (.struct _ (.mk _ _ none (some _) _)) => true
+    | .type (.struct _ (.mk _ _ none (some _) _ _)) => true
     | _ => false
 
 /-- The integer kind of an integer type. -/
@@ -547,9 +547,9 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     -- constant (C23 6.7.1p12, 6.7.2.3).
     for sp in specs do
       match sp with
-      | .type (.struct l (.mk _ _ _ (some _) _)) =>
+      | .type (.struct l (.mk _ _ _ (some _) _ _)) =>
         fail l.pos "decl.constexpr-tag-definition" "a structure or union defined in a constexpr declaration"
-      | .type (.enum l (.mk _ _ _ (some _) _)) =>
+      | .type (.enum l (.mk _ _ _ (some _) _ _)) =>
         fail l.pos "decl.constexpr-tag-definition" "an enumeration defined in a constexpr declaration"
       | _ => pure ()
   if threadLocal then
@@ -689,7 +689,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
 
 partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly : Bool) :
     ElabM CType := do
-  let .mk isUnion attrs0 tag members trailing := spec
+  let .mk isUnion attrs0 tag members trailing close := spec
   -- Attributes before the tag and after the closing brace both apply to
   -- the type (GCC manual, "Type Attributes"). Those after the brace are
   -- processed after the members, whose declarations they may see.
@@ -783,7 +783,8 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       else
         members := members.push { name, type := ty, offset := p.start / 8, align }
     setComposite id { tag, isUnion, members, size := res.size, align := res.align,
-                      complete := true, hasFlexibleArray := flexible, packed := ai.packed }
+                      complete := true, hasFlexibleArray := flexible, packed := ai.packed,
+                      defRange := some ⟨pos, close.pos⟩ }
     noteFlexContaining id
     noteAtomicContaining id
     return .composite id
@@ -936,7 +937,7 @@ partial def memberNames (t : CType) : ElabM (Array String) := do
 
 partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bool) :
     ElabM CType := do
-  let .mk attrs tag underlying enumerators trailing := spec
+  let .mk attrs tag underlying enumerators trailing close := spec
   let ai0 ← processAttrs H .enum attrs
   let t ← target
   let fixed ← match underlying with
@@ -1079,7 +1080,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
     let allInt := values.all fun (_, v) => fitsIn t .int v
     setEnum id { tag, compatible := compat, fixedUnderlying := fixed.isSome,
                  enumerators := values, complete := true,
-                 constantsHaveEnumType := fixed.isSome || !allInt }
+                 constantsHaveEnumType := fixed.isSome || !allInt, defRange := some ⟨pos, close.pos⟩ }
     if fixed.isNone && !allInt then
       for (n, v) in values do
         if bound.contains n then bindOrdinary n (.enumConst v enumTy)
@@ -1288,8 +1289,12 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
                               register := s.storage == some .register, bounds }
       -- A variably modified parameter's type in the function type has
       -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.
+      -- Any other parameter's type is kept as it is, shared with the
+      -- type it was written with (`eraseBounds` would copy it along its
+      -- pointers and return types; issue #19).
       let ft : FunType := .mk ret (infos.toList.map fun i =>
-        eraseBounds (i.adjusted.unqual.withWritten i.adjusted.written)) variadic true
+        let q := i.adjusted.unqual.withWritten i.adjusted.written
+        if q.ty.isVM then eraseBounds q else q) variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true
       return (ft, infos, none, (ords, tags))

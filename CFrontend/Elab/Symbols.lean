@@ -50,8 +50,10 @@ partial def expr (f : Renaming) : Expr → Expr
 partial def node (f : Renaming) : ExprNode → ExprNode
   | .var (.global s) => .var (.global (f.sym s))
   | .stringLit s => .stringLit (f.sym s)
-  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..) => n
+  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.sizeofType ..) | n@(.alignofType ..) => n
   | .conv k e => .conv k (expr f e)
+  | .vlaSizeof t e => .vlaSizeof t (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)
   | .arith op k a b => .arith op k (expr f a) (expr f b)
@@ -75,7 +77,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .incDec pre inc e k ct => .incDec pre inc (expr f e) k ct
   | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
   | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
-  | .builtin b args => .builtin b (args.map (expr f))
+  | .builtin b args n => .builtin b (args.map (expr f)) n
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n steps => .compoundLit n (steps.map (step f))
   | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))

@@ -60,7 +60,7 @@ partial def hasRuntimeComplex (e : AExpr) : Bool :=
   | .conv _ x | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
   | .cmp _ _ l r | .logAnd l r | .logOr l r | .comma l r => hasRuntimeComplex l || hasRuntimeComplex r
   | .cond c t f => hasRuntimeComplex c || hasRuntimeComplex t || hasRuntimeComplex f
-  | .builtin _ args => args.any hasRuntimeComplex
+  | .builtin _ args _ => args.any hasRuntimeComplex
   | _ => false
 
 /-- Fold a complex `*` or `/` (or `__builtin_complex`) of constants in a
@@ -73,7 +73,7 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
   let ok (re im : FloatBits) : AExpr :=
     .mk (.complexConst re im) e.ty .rvalue e.loc
   match e.node, e.ty.ty with
-  | .builtin .complex args, _ =>
+  | .builtin .complex args _, _ =>
     if args.any hasRuntimeComplex then e else
     -- Not when a free floating operation would be folded away: the
     -- interpreter reports it when it evaluates it.
@@ -342,23 +342,24 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     -- for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
     -- --emit=c prints, `sizeof (*p)[0]`).
     if let some sz ← vmSizeOf? x.ty l.pos then
+      let sz := mkE (.vlaSizeof x.ty sz) sz.ty .rvalue l.pos
       if trivialSizeofOperand x then return sz
       let v := mkE (.conv .toVoid (← lvalueConv x)) (.ofType .void) .rvalue l.pos
       return mkE (.comma v sz) sz.ty .rvalue l.pos
     let n ← sizeOfType x.ty l.pos "sizeof"
-    return intConstE n (← target).sizeT l.pos
+    return ← sizeConstE .sizeofType x.ty n l.pos
   | .sizeofType l tn =>
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- The size expressions of a variable length array type name are
     -- evaluated (6.5.3.4p2); of another type, whether they are is
     -- unspecified (6.7.6.2p5), and they are not.
     if let some sz ← vmSizeOf? t l.pos then
-      return afterBounds (← boundStmts bs l.pos) sz l.pos
+      return afterBounds (← boundStmts bs l.pos) (mkE (.vlaSizeof t sz) sz.ty .rvalue l.pos) l.pos
     let n ← sizeOfType t l.pos "sizeof"
-    return intConstE n (← target).sizeT l.pos
+    return ← sizeConstE .sizeofType t n l.pos
   | .alignofType l _ tn =>
     let (t, _) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
-    return intConstE (← alignOfType t l.pos) (← target).sizeT l.pos
+    return ← sizeConstE .alignofType t (← alignOfType t l.pos) l.pos
   | .alignofExpr l x =>
     let x ← elabRaw x
     if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
@@ -375,10 +376,14 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       | .var (.local n) => (st.fn.bind fun c => c.locals.find? (·.name == n)).map (·.align)
       | .member _ cid i => (st.composites[cid]?.bind (·.members[i]?)).map (·.align)
       | _ => none
-    let a ← match declared with
-      | some a => pure a
-      | none => alignOfType x.ty l.pos
-    return intConstE a (← target).sizeT l.pos
+    -- The alignment of the operand's type is an `alignofType` node; an
+    -- alignment the object or member was declared with that is not its
+    -- type's is only a constant.
+    match declared with
+    | some a =>
+      if qualAlign? st x.ty == some a then return ← sizeConstE .alignofType x.ty a l.pos
+      return intConstE a (← target).sizeT l.pos
+    | none => return ← sizeConstE .alignofType x.ty (← alignOfType x.ty l.pos) l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
   | .cond l c a b => conditional l.pos c a b
@@ -518,6 +523,8 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
   -- Builtins with special typing.
   if let .ident _ n := fn then
+    if let some d := (← get).opts.builtins.find? (·.name == n) then
+      return ← embedderCall pos d args
     match n with
     | "__builtin_expect" =>
       if h : args.size = 2 then
@@ -600,7 +607,7 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
   let idx := (← get).functions.size
   let fd : Ast.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
-      isInline := false, noreturn := false, loc := pos }
+      isInline := false, noreturn := false, loc := pos, declLocs := #[pos] }
   modify fun s => { s with functions := s.functions.push fd }
   addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)
@@ -747,23 +754,28 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   let (t, bs) ← withBounds ((if inStatic then vmTypeName else id) (elabTypeName (hooks ()) tn))
   if t.ty.isVM && inStatic then
     match staticVMType? t.ty with
-    | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x)
+    | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x) true
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
-    | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x)
+    | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if t.ty.isVM then boundStmts bs pos else pure #[]
-  return afterBounds pre (← castTo pos t (← elabRValue x)) pos
+  return afterBounds pre (← castTo pos t (← elabRValue x) true) pos
 
-/-- Convert an rvalue as a cast to `t` does (C11 6.5.4). -/
-partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
+/-- Convert an rvalue as a cast to `t` does (C11 6.5.4). With `explicit`
+(a cast expression), a cast that needs no conversion (to the operand's
+own type, as a pointer or a structure) is kept as an identity `conv cast`
+(`docs/AST.md`, *Conversions*); otherwise it is the operand itself. -/
+partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool := false) :
+    ElabM AExpr := do
   let et := e.ty.ty
   -- A cast to an atomic type gives the non-atomic value (6.5.4p5).
   let res := if t.ty.isAtomic then t.unqualNonAtomic else t.unqual.withWritten t.written
   let tt := res.ty
   if tt.isVoid then return conv .toVoid e res
+  let same : AExpr := if explicit then conv .cast e res else e
   if !tt.isScalar then
-    if tt.same et then return e
+    if tt.same et then return same
     fail pos "expr.cast" s!"conversion to non-scalar type '{← showType t}' requested"
   if !et.isScalar then
     fail pos "expr.cast" s!"cannot convert '{← showType e.ty}' to a scalar type"
@@ -777,7 +789,7 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
     if tt.isPointer then return conv .nullToPointer e res
     if tt == .int .bool then return conv .toBool e res
     fail pos "expr.cast" "nullptr_t converts only to pointer types, bool and void"
-  | .pointer _, .pointer _ => return if tt.same et then e else conv .pointerToPointer e res
+  | .pointer _, .pointer _ => return if tt.same et then same else conv .pointerToPointer e res
   | .pointer _, .float _ | .float _, .pointer _ | .pointer _, .complex _ | .complex _, .pointer _ =>
     fail pos "expr.cast" "cannot convert between pointer and floating types"
   | .pointer _, _ =>
@@ -987,6 +999,87 @@ partial def vaListPtr (ap : Syntax.Expr) (modifies : Bool) : ElabM AExpr := do
     addLocal { name, type := ty, align, loc := raw.loc }
     return ptrTo (mkE (.compoundLit name #[.store #[] raw]) ty .lvalue raw.loc)
 
+/-- A call of the embedder builtin `d` (`Env.builtins`): each argument is
+converted to its parameter's type (`typed`, as by assignment), must be a
+scalar (`scalar`), or takes part in the common type of the `common` ones.
+That is their usual arithmetic conversions when they are all arithmetic;
+otherwise they must be pointers or null pointer constants, at least one a
+pointer, whose composite type it is, as for the second and third operands
+of `?:` (6.5.15p6: compatible pointees give their composite type, `void`
+and an object type `void`; the qualifiers are those of both). -/
+partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Syntax.Expr) :
+    ElabM AExpr := do
+  let n := d.name
+  if args.size != d.params.size then
+    fail pos "expr.builtin-args" s!"{n} takes {d.params.size} argument{if d.params.size == 1 then "" else "s"}"
+  let mut xs : Array AExpr := #[]
+  for h : i in [0:args.size] do
+    let x ← elabRValue args[i]
+    match d.params[i]! with
+    | .typed t =>
+      if t matches .void then
+        fail x.loc "expr.builtin-args" s!"parameter {i + 1} of {n} has type void"
+      xs := xs.push (← convertAssign x t.toQualType s!"argument {i + 1} of {n}")
+    | .scalar => requireScalar x s!"argument {i + 1} of {n}"; xs := xs.push x
+    | .common => xs := xs.push x
+  let commonIdx := (List.range d.params.size).filter (d.params[·]! matches .common)
+  let common := commonIdx.map (xs[·]!)
+  -- The common type, and the arguments converted to it.
+  let mut cty : Option QualType := none
+  if !common.isEmpty then
+    let s ← get
+    if common.all (·.ty.ty.isArithmetic) then
+      let mut t := (← promote common.head!).ty.ty
+      for x in common.tail do t ← commonType t (← promote x).ty.ty pos
+      for i in commonIdx do xs := xs.set! i (convTo .usualArith (← promote xs[i]!) t)
+      cty := some (.ofType t)
+    else
+      -- As for `?:` (6.5.15p6): a null pointer constant takes the other
+      -- operands' type, so only the other pointers form the composite type
+      -- (all of them, when every one is a null pointer constant).
+      let mut nulls : Array Bool := #[]
+      for x in common do
+        let isNull ← isNullPointerConstant x
+        if !isNull && !x.ty.ty.isPointer then
+          fail x.loc "expr.builtin-args" s!"the arguments of {n} with the common type are neither all arithmetic nor pointers or null pointer constants"
+        nulls := nulls.push isNull
+      let ptrs := (common.zip nulls.toList).filterMap fun (x, isNull) =>
+        match x.ty.ty with
+        | .pointer q => if isNull then none else some q
+        | _ => none
+      let ptrs := if ptrs.isEmpty then common.filterMap (fun x => match x.ty.ty with
+        | .pointer q => some q
+        | _ => none) else ptrs
+      let mut pt : Option QualType := none
+      for q in ptrs do
+        pt := match pt with
+          | none => some q
+          | some p =>
+            if compatibleType s p.ty q.ty then
+              some (qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals))
+            else if voidAndObject p q then some (qualify (.ofType .void) (p.quals.union q.quals))
+            else none
+        if pt.isNone then
+          fail pos "expr.builtin-args" s!"the pointer arguments of {n} have no composite type"
+      let some p := pt | fail pos "expr.builtin-args" s!"the arguments of {n} with the common type include no pointer"
+      let t : QualType := .ofType (.pointer p)
+      for i in commonIdx do
+        let x := xs[i]!
+        let isNull ← isNullPointerConstant x
+        xs := xs.set! i (if x.ty.ty.same t.ty then x
+          else if isNull then conv .nullToPointer x t
+          else convTo .pointerToPointer x t.ty)
+      cty := some t
+  let res ← match d.result, cty with
+    | .typed t, _ => pure t.toQualType
+    | .common, some t => pure t
+    | .common, none => fail pos "expr.builtin-args" s!"{n} has a common result type but no common parameter"
+  -- As for a call: no value of these types (PLAN.md, *Accepted language*),
+  -- except `long double` on the 64-bit `long double` target.
+  requireLongDouble pos res.ty.nonAtomic
+  for x in xs do requireLongDouble pos x.ty.ty.nonAtomic
+  return mkE (.builtin .embedder xs n) res .rvalue pos
+
 /-- The builtins of PLAN.md, *Accepted language*, other than those with
 their own syntax. Returns `none` for a name that is not a builtin. -/
 partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
@@ -995,7 +1088,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   let nargs (k : Nat) : ElabM Unit := do
     if args.size != k then fail pos "expr.builtin-args" s!"{n} takes {k} argument{if k == 1 then "" else "s"}"
   let voidT : QualType := .ofType .void
-  let mk (b : Ast.Builtin) (xs : Array AExpr) (ty : QualType) : AExpr := mkE (.builtin b xs) ty .rvalue pos
+  let mk (b : Ast.Builtin) (xs : Array AExpr) (ty : QualType) : AExpr := mkE (.builtin b xs n) ty .rvalue pos
   let argAs (i : Nat) (ty : QualType) : ElabM AExpr := do
     convertAssign (← elabRValue args[i]!) ty s!"argument {i + 1} of {n}"
   let bitOp (b : Nat → Ast.Builtin) (k : IntKind) (res : Option QualType) : ElabM (Option AExpr) := do
@@ -2050,11 +2143,16 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) :=
       fail l.pos "decl.auto-type" "'__auto_type' may only be used with a single declarator"
     let mut out ← declBounds sb l.pos
     for idecl in inits do
-      out := out ++ (← recovering (declOne s idecl (inits.size > 1)) (pure #[]))
+      -- Only a declaration whose own specifiers define an anonymous
+      -- structure or union can give it an aligned typedef's alignment
+      -- (`declOne`); an earlier typedef's type is shared with what used it.
+      out := out ++ (← recovering (declOne s idecl (inits.size > 1 || !hasAnonymousComposite specs))
+        (pure #[]))
     return out
 
 /-- One declarator of a declaration; `shared` when the declaration has
-others, which share its specifiers' type. -/
+others, which share its specifiers' type, or when its specifiers do not
+define the anonymous structure or union they denote. -/
 partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array Ast.Stmt) := do
   let H := hooks ()
   let .mk l lead decl asmLabel attrs0 init := idecl
@@ -2088,8 +2186,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       -- an aligned typedef's type to the type's own). The type records it
       -- as `Quals.align` (docs/AST.md, *Aligned types*). An anonymous
       -- structure or union that only this declarator names (glibc's
-      -- `__pthread_unwind_buf_t`) gets the alignment itself instead, as
-      -- before `Quals.align`.
+      -- `__pthread_unwind_buf_t`, defined in this declaration) gets the
+      -- alignment itself instead, as before `Quals.align`.
       let some natural := (← layoutOf? d.type.ty).map (·.align)
         | fail pos "unsupported.attribute" "attribute 'aligned' on a typedef of an incomplete or variably modified type is not supported"
       if al < natural then
@@ -2204,7 +2302,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let idx := (← get).globals.size
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
-        threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
+        threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
+        declLocs := #[pos] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -2245,7 +2344,8 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   let idx := (← get).globals.size
   let g : Ast.GlobalVar :=
     { name, symbol := sym, type := gq, linkage := .none, status := .definition,
-      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
+      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
+        declLocs := #[pos] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -2332,7 +2432,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
-        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true }
+        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true, declLocs := #[pos] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }

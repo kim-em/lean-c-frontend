@@ -92,6 +92,9 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   match n with
   | .var (.global s) => .var (.global (r.sym s))
   | .stringLit s => .stringLit (r.sym s)
+  | .sizeofType t v => .sizeofType (mapQT r t) v
+  | .alignofType t v => .alignofType (mapQT r t) v
+  | .vlaSizeof t x => .vlaSizeof (mapQT r t) (e x)
   | .conv k x => .conv k (e x)
   | .unary op k x => .unary op k (e x)
   | .logNot x => .logNot (e x)
@@ -116,7 +119,7 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .incDec pre inc a k ct => .incDec pre inc (e a) k (mapQT r ct)
   | .ptrIncDec pre inc a n => .ptrIncDec pre inc (e a) n
   | .call f args ft => .call (e f) (args.map e) (mapFT r ft)
-  | .builtin b args => .builtin b (args.map e)
+  | .builtin b args n => .builtin b (args.map e) n
   | .vaArg ap => .vaArg (e ap)
   | .compoundLit n steps => .compoundLit n (steps.map (mapI r))
   | .stmtExpr ls body v => .stmtExpr ls (body.map (mapS r)) (v.map e)
@@ -431,6 +434,14 @@ def link (units : Array Program) : Except String Program := do
   let mut strings : Array StringData := #[]
   let mut typedefs : Array (String × QualType) := #[]
   let mut fileAsms : Array FileAsm := #[]
+  -- The embedder builtins of every unit, each once; a name the units
+  -- declare differently is an error.
+  let mut builtins : Array BuiltinDecl := #[]
+  for h : u in [0:units.size] do
+    for d in units[u].builtins do
+      match builtins.find? (·.name == d.name) with
+      | none => builtins := builtins.push d
+      | some d' => if d' != d then throw s!"the units declare the builtin '{d.name}' differently"
   for h : u in [0:units.size] do
     let p := units[u]
     let r := remap u
@@ -503,6 +514,6 @@ def link (units : Array Program) : Except String Program := do
     else if !fdeclared.contains f.symbol then
       fdeclared := fdeclared.insert f.symbol; fs := fs.push f
   return { target := first.target, composites := comps, enums, globals := gs, functions := fs,
-           strings, typedefs, fileAsms }
+           strings, typedefs, fileAsms, builtins }
 
 end CFrontend.Link

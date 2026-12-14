@@ -67,9 +67,10 @@ assignment, increment, call, volatile access or statement expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x => hasSideEffects x
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .vlaSizeof _ x => hasSideEffects x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
@@ -434,7 +435,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
   if let some f ← cfmtOf e.ty.ty then
     match e.node with
     | .complexConst re im => return .cpx re im
-    | .builtin .complex #[x, y] =>
+    | .builtin .complex #[x, y] _ =>
       -- The parts, of the real type: no conversion.
       let (re, _) := (← evalArith s x).toCpx f
       let (im, _) := (← evalArith s y).toCpx f
@@ -482,6 +483,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | _ => notC "an expression that is not an arithmetic constant"
   match e.node with
   | .intConst v => return .int v
+  | .sizeofType _ v | .alignofType _ v => return .int v
   | .complexPart imag x =>
     match ← evalArith s x with
     | .cpx re im => return .flt (if imag then im else re)
@@ -620,6 +622,8 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
     let (sym, o) ← lvalueAddrP s x
     return .addr sym o
   | .conv .pointerToPointer x => ptrConstP s x
+  -- A pointer cast that needs no conversion.
+  | .conv .cast x => if e.ty.ty.isPointer then ptrConstP s x else failure
   | .conv .nullToPointer _ => pure (.int 0)
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
@@ -716,7 +720,10 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
     | some (.scalar v) => foldPtrConds s v
     | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc))
     | _ => e
-  | .conv k x => if k matches .pointerToPointer then re (.conv k (foldPtrConds s x)) else e
+  | .conv k x =>
+    if k matches .pointerToPointer || (k matches .cast && e.ty.ty.isPointer) then
+      re (.conv k (foldPtrConds s x))
+    else e
   | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p) (int i) sz sub)
   | .cond c a b =>
     let c' : AExpr :=

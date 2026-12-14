@@ -126,9 +126,9 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
       | some s => !pure.contains s
       | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .stmtExpr .. => true
-  | .builtin b args => b == .memcpy || args.attach.any fun ⟨x, _⟩ => mayCall pure x
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .builtin b args _ => b == .memcpy || b == .embedder || args.attach.any fun ⟨x, _⟩ => mayCall pure x
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     mayCall pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -177,18 +177,18 @@ objects and calls only functions in `pure`. -/
 partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .var (.global _) => (e.ty.ty matches .function _)
-  | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => true
+  | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
   | .deref p => localAddr pure p
   | .call fn args _ =>
     (match directCallee? fn with
       | some s => pure.contains s
       | none => false) && args.all (exprPure pure)
-  | .builtin b args =>
+  | .builtin b args _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
-  | .conv _ x | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
@@ -243,8 +243,8 @@ mutual
 partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     exprsOfExpr x acc
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -252,7 +252,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   | .ptrCompoundAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
-  | .builtin _ args => args.foldl (fun acc x => exprsOfExpr x acc) acc
+  | .builtin _ args _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
   | .stmtExpr _ body v =>
     let acc := body.foldl (fun acc s => exprsOfStmt s acc) acc
@@ -316,7 +316,7 @@ object in `private_` (those whose address is never taken). Its position
 in an evaluation order does not matter. -/
 def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   match _h : e.node with
-  | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .var _ => true
+  | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
   | .conv .lvalue x =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
@@ -352,12 +352,12 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => !ro.contains s
       | none => true) || args.any (hasEffect ro)
-  | .builtin b args =>
+  | .builtin b args _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
       | _ => true) || args.any (hasEffect ro)
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
@@ -399,12 +399,12 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => ro.contains s
       | none => false) && args.all ex
-  | .builtin b args =>
+  | .builtin b args _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all ex
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => true
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
@@ -652,6 +652,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
       -- the object (C11 6.3.2.3p7): it is not limited to a subarray.
       match q with
       | .addr a o (some _) =>
+        -- A conversion to the pointer's own type (an identity cast, kept in
+        -- the AST) changes nothing, its subarray bound included.
+        if src.same dst then return .ptr q
         if pt.ty == .void || (intKindOf? p pt.ty).any isCharKind then return .ptr (.addr a o none)
         else return .ptr q
       | _ => return .ptr q
@@ -1337,6 +1340,8 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   let p := s.ctx.prog
   match e.node with
   | .intConst v => if e.ty.ty matches .nullptr then return .ptr .null else return .int v
+  | .sizeofType _ v | .alignofType _ v => return .int v
+  | .vlaSizeof _ x => evalRV dn x
   | .floatConst b => return .float b
   | .complexConst re im => return .complex re im
   | .complexPart imag x =>
@@ -1463,7 +1468,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let fp ← asPtr vs[0]! loc
     let argVals := (args.map (·.ty)).zip (vs.extract 1 vs.size)
     callPtr dn fp fnType argVals loc
-  | .builtin b args => builtin dn b args loc
+  | .builtin b args n => builtin dn b args n loc
   | .vaArg ap =>
     let q ← asPtr (← evalRV dn ap) loc
     let h ← vaHandle q true loc
@@ -1574,11 +1579,13 @@ def lvalueConv (dn : Nat) (x : Expr) : M Value := do
   return v
 termination_by structural dn
 
-def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value := do
+def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (loc : SrcPos) : M Value := do
   let dn + 1 := dn | outOfDepth
   let (vs, _, _) ← evalOperands dn loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
+  -- What an embedder's builtin does is the embedder's.
+  | .embedder => unsupported "embedder-builtin" loc s!"the embedder's builtin '{n}'"
   | .complex => return .complex (← asFloat vs[0]! loc) (← asFloat vs[1]! loc)
   | .vaStart =>
     let ap ← asPtr vs[0]! loc

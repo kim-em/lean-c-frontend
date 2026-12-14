@@ -92,16 +92,28 @@ Not yet complete, and what remains for each:
   expressions that read a `constexpr` bit-field member (`docs/INTERP.md`:
   `--emit=constfold-check` checks them, the proof does not).
 - 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
-  zlib and c-testsuite elaborate, pass the checker and the JSON round trip,
-  but their own tests do not yet run through the `--emit=c` round trip (the
-  SQLite smoke query, Lua's suite in the basic mode, zlib's example and
-  minigzip, the c-testsuite programs' expected output); musl (every file of
-  `src/` with its own headers, exclusions listed, the `--emit=c` output
-  built into a static library with GCC and run against `libc-test`) and
-  Valkey (or Redis 7.2.x, or curl) are not in `tests/realcode`; the
-  c-testsuite exclusions 00162 and 00207 (variable length arrays, now
-  supported) are stale; and the performance targets fail in CI
-  (Testing 11).
+  zlib and c-testsuite pass (`tests/realcode/run.sh`): every translation
+  unit elaborates, passes the checker and the JSON round trip, and its
+  `--emit=c` output elaborates again without diagnostics to the same text,
+  compiles with GCC (`-O0 -std=gnu17`) and defines the same external
+  symbols as the original; the projects' own tests then run against the
+  programs linked from the `--emit=c` output and agree with GCC's build of
+  the original: zlib's example, and minigzip in six modes (the compressed
+  bytes identical, and each build decompressing the other's); Lua's test
+  suite in the basic mode (`lua -e"_U=true" all.lua`, the suite pinned by
+  hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
+  and the 216 c-testsuite programs (00162 and 00207, the variable length
+  arrays, included again) print their `.expected` output and exit with 0.
+  What remains: musl (every file of `src/` with its own headers, exclusions
+  listed, the `--emit=c` output built into a static library with GCC and
+  run against `libc-test`) and Valkey (or Redis 7.2.x, or curl) are not in
+  `tests/realcode`; and the performance targets do not yet pass in CI
+  reliably (Testing 11; *Notes for consumers*, Performance): the
+  `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
+  baseline comparison now uses a baseline per runner type, but
+  the doubling check fails now and then on single shapes (the checker on
+  `declarations`, 2.51 per doubling, and the JSON encoder on
+  `pointer-arrays`, 2.74, each on one run).
 - 9 (threads and atomics): the forms still rejected (*Notes for
   consumers*): `x++` and `x op= v` on an atomic object that is not
   lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
@@ -143,8 +155,8 @@ Not yet complete, and what remains for each:
   expressions and builtins; static data (`--emit=data`, cross-checked
   against GCC); the C17 defect resolutions and the C23 subset, including
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
-  (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate
-  (`tests/realcode`). The `WellTyped` judgement
+  (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate, and pass
+  their own tests through the `--emit=c` round trip (`tests/realcode`). The `WellTyped` judgement
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
@@ -447,6 +459,56 @@ requirement `x86float`).
   or `floating: free FILE:LINE:COL` (`docs/INTERP.md`, *The report*):
   tools that parse the report must skip it. `Interp.Result` and
   `Observation` have a new field `freeFloat`.
+- Declaration and definition positions (#47): `GlobalVar` and
+  `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
+  `declLocs`, optional, omitted when empty), the positions of all the
+  entity's declarations in source order, block-scope `extern`
+  declarations, tentative definitions, the definition and redeclarations
+  in unselected `_Generic` associations included (so `loc` is among them,
+  and `outputLoc` too except when it is the enclosing function's position
+  for a block-scope thread-local or `section` object). `Composite` and `EnumInfo` have
+  `defRange : Option SrcRange` (JSON `defRange`, `[start, stop]`,
+  optional), the definition from its keyword to the closing brace, whose
+  `stop` is where the type is completed (a nested definition's comes
+  first). In the CST, `StructSpec.mk` and `EnumSpec.mk` have a last field
+  `close`, the closing brace's location, or the keyword's for a
+  specifier without a body (a `match` needs the extra pattern). JSON stays at version 1.
+- Type queries and identity casts (#44): new expression kinds
+  `sizeofType operand value` and `alignofType operand value` (JSON
+  `sizeofType`/`alignofType` with `operand` and `value`), the constant
+  `sizeof` and `_Alignof`, which used to be `intConst`s, and `vlaSizeof
+  operand size` (JSON `vlaSizeof` with `operand` and `size`), the
+  `sizeof` of a variable length array, wrapping the size expression that
+  used to stand alone; all `size_t` rvalues. For `sizeof expr` the operand
+  is the expression's type (the expression itself, which is not
+  evaluated, is not kept); a variably modified operand type that is not a
+  VLA has `[*]` bounds. `__alignof__` of an object declared with another
+  alignment stays an `intConst`. Both constant forms are integer constant
+  expressions wherever one is required, and static data hold their values.
+  An explicit cast that needs no conversion (to a structure, union or
+  pointer type that is the operand's, typedefs included) is now a `conv
+  cast` (it used to vanish); `(void *)(void *)0` is still a null pointer
+  constant. A consumer that matched `intConst` for `sizeof`, or the bare
+  size expression of a VLA `sizeof`, needs the new cases; one that folds
+  should take `value`, and one that evaluates `vlaSizeof` its `size`.
+  JSON stays at version 1.
+- Embedder builtins and builtin spellings (#46): `ExprNode.builtin` has a
+  third field, `name`, the callee as written (`__builtin_clzl` or
+  `__builtin_clzll`, both `clz 64` on LP64; JSON `name`, always written,
+  optional on reading); a `match` needs the extra pattern. `Env` and
+  `Options` have a new field `builtins : Array Ast.BuiltinDecl` (default
+  none): builtins the embedder declares, with `typed`, `scalar` or
+  `common` parameters and a `typed` or `common` result, the common type
+  being the usual arithmetic conversions or the composite pointer type of
+  the `common` arguments (`docs/INTERFACE.md`, *Embedder builtins*). A call
+  of one is `builtin .embedder args name` (new `Builtin.embedder`), and
+  `Program.builtins` records the declarations (JSON `builtins`, optional,
+  omitted when empty); the environment's JSON has an optional `builtins`
+  member, always written. A `BuiltinType.pointer` carries
+  `BuiltinQuals` (`const`, `volatile`, `restrict`), not `Quals`, so a
+  pointee alignment is not representable. The interpreter does not run them
+  (`embedder-builtin`); the linker merges them by name. JSON stays at
+  version 1.
 - `Quals` has a new field, `align : Nat` (default 0; #45): the alignment
   of an aligned typedef or pointer declarator (`docs/AST.md`, *Types*:
   aligned types). It takes part in `Quals` equality and `QualType.same`
@@ -741,6 +803,31 @@ requirement `x86float`).
   SQLite's time, on a development host: preprocessing 35%, lexing 16%,
   parsing 14%, elaboration 19%, checking 11%, the summary 2%, the probe
   and start-up 5%.
+- Performance, the real code (milestone 7): the CI failures of the
+  baseline comparison after #31 (`jumps`: elaboration 1.28 and checking
+  1.38 times the baseline) came from a new runner type, AMD EPYC 9V45,
+  where both phases take that much longer relative to the calibration than
+  on the Intel Xeon 6975P-C and AMD EPYC 9V74 runners the baseline was
+  taken on; the work did not change: the user-space instructions of every
+  scaling shape at its largest size are within 3% of those at #31
+  (`perf stat`). `tests/perf/baseline.json` now has one baseline per
+  processor model (the `model name` of /proc/cpuinfo), each the largest
+  value of each phase over that model's CI runs (`scaling.py --from-logs`,
+  seven runs on the three models), so the 25% guard holds per runner type;
+  a model without a baseline is compared with the largest of them
+  (`default`; `tests/perf/scaling.py` documents the format). Found on the way in `--emit=c` and fixed:
+  stripping the parentheses of the left operand of an operator chain went
+  through a list of characters, quadratic in the chain's length (64
+  chains of 1000 terms: 3.06 s to print, now 84 ms); two traversals for
+  the strings and objects a body refers to ran a whole traversal at every
+  node (quadratic in the depth of expressions); and the scan of the output
+  for the identifiers the prelude renames built a list per identifier. On
+  `sqlite3.c`, `--emit=c` executes 8.7% fewer instructions (the printer
+  34% fewer); printing is now about a sixth of the run (the JSON
+  encoder's share), checking a tenth. The `--emit=c` output of
+  `sqlite3.c` takes 25% more instructions to elaborate and check than the
+  original (16.0 against 12.8 billion), the largest difference in parsing
+  (its explicit casts and parentheses).
 - The `measured:` line, and so the baseline, records every phase, also
   those under the 40 ms floor; the floor applies to the current
   measurement only. A shape without a baseline fails the performance
@@ -778,12 +865,49 @@ requirement `x86float`).
   hash, so that types agreeing in their first levels cost a bounded
   number of comparisons each (the `pointer-arrays` and `callback-params`
   shapes); the types beyond the bound are walked again, in time
-  proportional to their size. Expressions of such types are
-  still exponential, in the elaborator (type compatibility and composite
-  types) and in the checker (`eqErase`, `compatB`): `a = b` with `a` and
-  `b` of the 14th such typedef takes seconds. Both compare types
-  structurally; a pointer-equality shortcut like `TypeIntern.typeEq`'s
-  would make them linear.
+  proportional to their size. Expressions of such types take time
+  proportional to the types' size in memory too (issue #19, closed; the
+  `typedef-exprs` and `composite-chains` scaling shapes). Types are
+  compared with a pointer-equality shortcut at every level (`withPtrEq`,
+  through `Ast.ptrEqOr`), and otherwise with one structural step, so no part
+  of a type is compared twice: `CType.same`, and in the checker `eqEraseC`
+  and `eqEraseQ`, run compiled as `CType.sameP` and `Check.eqEraseCP`
+  (`@[csimp]`), each of which returns its result with the proof that it is
+  the structural comparison's, so the shortcut needs only that comparison's
+  reflexivity, and no proof about the checker changes. The checker's
+  `scalarWrites` (static initialisers of pointers to such a type),
+  `isDefaultPromoted` (variadic and unprototyped arguments) and `qtyOK`
+  (the conditions of `sizeof` and `_Alignof`) run compiled as forms that
+  compare in place and use `tyOKFast` (`@[csimp]`). In the elaborator,
+  compatibility is now total and structural (`compatSpecC`, reflexive:
+  `compatSpecC_refl`) and walked the same way (`compatCP`), qualifiers
+  first; the composite type is computed together with whether the two
+  types are equal (`compC`, `Ast.ptrEqOrPair`), so the composite of two
+  equal types is the first, shared as it was (with an unprototyped
+  function type without parameters, as the elaborator builds every one).
+  A parameter's type in a function type is no longer copied along its
+  pointers and return types unless it is variably modified (a copy
+  defeated the shortcut, and made the checker's `tyOK` on the k-th such
+  typedef take time quadratic in k, so checking the k typedefs cubic).
+  Measured (elaboration and checking, ms): six expressions on globals of
+  the k-th typedef, before k = 16: 99 and 147, k = 18: 380 and 691; now
+  k = 22: 0.4 and 0.4. One variadic and one unprototyped call with an
+  argument of `T22`: checking 31 s on the first version of this fix, now
+  0.2. `__builtin_types_compatible_p` of a pointer to `T25` and a pointer
+  to `const T25` of an identically spelled chain declared in a block:
+  elaboration 3.2 s on the first version, now 0.4 (0.4 before).
+  `typedef-exprs` at 4000 statements executes 1.3 billion user-space
+  instructions, against 77.2 billion before; `composite-chains` (pointers
+  8000 deep to an enum and to its compatible integer type, 200
+  conditionals) takes 331 and 125 ms, against 240 and 265 before, and 4.6
+  billion instructions against 5.3 (the composite walk carries a `Thunk`
+  per level); every other shape executes the same instructions within
+  0.5% (fewer, where they differ). With `scalarWrites` compared by building the erased
+  types again, `typedef-exprs` fails the scaling check (checking 3.8 to
+  4.0 times per doubling). The two shapes' baselines (the same for every
+  processor model) were measured on a development host (AMD EPYC 9R14),
+  until CI's measurement replaces them (`scaling.py --from-logs
+  --shape=typedef-exprs --shape=composite-chains`).
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,

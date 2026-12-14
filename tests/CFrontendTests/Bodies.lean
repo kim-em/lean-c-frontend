@@ -38,7 +38,7 @@ partial def exprNodes (e : Expr) : Array Expr :=
   | .ptrCompoundAssign a b _ _ => exprNodes a ++ exprNodes b
   | .cond c a b => exprNodes c ++ exprNodes a ++ exprNodes b
   | .call f args _ => exprNodes f ++ args.flatMap exprNodes
-  | .builtin _ args => args.flatMap exprNodes
+  | .builtin _ args _ => args.flatMap exprNodes
   | .compoundLit _ steps => steps.flatMap stepNodes
   | .stmtExpr _ body v => body.flatMap stmtNodes ++ (v.map exprNodes).getD #[]
   | _ => #[]
@@ -192,7 +192,7 @@ def vaListTests : List TestCase :=
   let (pc, dc) := elabC (pre a64 ++ "void f(va_list ap) { __builtin_va_copy(ap, get()); }") "gnu17" a64
   -- Every va_list operand (of va_copy here) is the address of an lvalue.
   let operands := (nodesOf pc "f").filterMap fun e => match e.node with
-    | .builtin .vaCopy args => some args
+    | .builtin .vaCopy args _ => some args
     | _ => none
   let addrOfLvalue (x : Expr) := match x.node with
     | .addrOf y => y.cat == .lvalue
@@ -329,6 +329,201 @@ def fileAsmTests : List TestCase :=
    check "bytes that are UTF-8 (must fail)" (!ok (withBytes "# a" #[0x61])) "the checker accepts them",
    check "bytes that are not the template (must fail)" (!ok (withBytes "# a" #[0xff])) "the checker accepts them"]
 
+/-- The operand types of `sizeof` and `_Alignof`, VLA `sizeof`, and casts
+that need no conversion (#44). -/
+def typeQueryTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
+  let (p, ds) := elabC "typedef struct S { int a[3]; } S; typedef int *IP;
+    int f(int n, int *ip, S s) {
+      S t = (S)s; IP q = (IP)ip; int *r = (int *)ip;
+      int x = sizeof (int) + sizeof s + _Alignof (double) + sizeof (char[n]) + sizeof (S[2]);
+      (void)t; (void)q; (void)r;
+      return x;
+    }"
+  let ns := nodesOf p "f"
+  let sizeofs := ns.filterMap fun e => match e.node with
+    | .sizeofType t v => some (t.ty, v)
+    | _ => none
+  let aligns := ns.filterMap fun e => match e.node with
+    | .alignofType t v => some (t.ty, v)
+    | _ => none
+  let vla := ns.filter (·.node matches .vlaSizeof ..)
+  let casts := ns.filter fun e => match e.node with
+    | .conv .cast x => e.ty.ty.same x.ty.ty
+    | _ => false
+  let (z, _) := elabC "int g(int *p) { return (void *)0 == (void *)(void *)0 && p != (void *)(void *)0; }"
+  let (enumC, _) := elabC "enum E { A = sizeof (long), B = _Alignof (int) }; int a[sizeof (short)];"
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   check "the JSON round trip" (rt p),
+   checkEq "constant sizeof keeps the operand type and value"
+     (sizeofs.map (·.2)) #[4, 12, 24],
+   check "sizeof of an expression records its type" (sizeofs.any fun (t, _) => t matches .composite _),
+   checkEq "_Alignof keeps the operand type" aligns #[(.float .double, 8)],
+   checkEq "a VLA sizeof is one vlaSizeof node" vla.size 1,
+   check "its operand is the variable length array type"
+     (vla.all fun e => match e.node with
+       | .vlaSizeof t _ => (t.ty matches .array _ (.variable _))
+       | _ => false),
+   checkEq "identity casts are kept, typedef'd ones too" casts.size 3,
+   checkEq "a cast null pointer constant is still one" (errorIds (elabC "void *p = (void *)(void *)0;").2) [],
+   check "and compares" (ok z),
+   -- In C11 a function pointer compares only with a null pointer constant,
+   -- not with an object pointer such as `(void *)p`.
+   (let (fp, dfp) := elabC "int (*fp)(void); int g(void) { return fp == (void *)(void *)0 && (void *)(void *)0 != fp; }" "c11"
+    check "a function pointer compares with a cast null pointer constant in C11"
+      (errorIds dfp == [] && ok fp && !(errorIds (elabC "int (*fp)(void); void *p; int g(void) { return fp == (void *)(void *)p; }" "c11").2).isEmpty)
+      s!"{errorIds dfp}"),
+   check "a constant query reading a hidden bound is rejected"
+     (let (q, _) := elabC "unsigned long f(int n) { return sizeof (int (*)[n]); }"
+      ok q && !ok (mapRet (fun e => match e.node with
+        | .sizeofType _ v => (.mk (.sizeofType (.ofType (.pointer (.ofType (.array (.ofType (.int .int)) (.variable "missing"))))) v) e.ty e.cat e.loc)
+        | _ => e) q)),
+   check "a VLA sizeof reading a bound out of scope is rejected"
+     -- The bound under the pointer is not part of the size expression, so
+     -- only the scope premise sees it.
+     (let (q, _) := elabC "unsigned long f(int n, int m) { return sizeof (int (*[n])[m]); }"
+      let hide : QualType → QualType
+        | .mk (.array (.mk (.pointer (.mk (.array el _) q2 a2)) q1 a1) n) q0 a0 =>
+          .mk (.array (.mk (.pointer (.mk (.array el (.variable "missing")) q2 a2)) q1 a1) n) q0 a0
+        | A => A
+      ok q && !ok (mapRet (fun e => match e.node with
+        | .vlaSizeof A sz => (.mk (.vlaSizeof (hide A) sz) e.ty e.cat e.loc)
+        | _ => e) q) &&
+        -- and the change is seen
+        mapRet (fun e => match e.node with
+          | .vlaSizeof A sz => (.mk (.vlaSizeof (hide A) sz) e.ty e.cat e.loc)
+          | _ => e) q != q),
+   check "_Alignof of an array of void is rejected"
+     (let (q, _) := elabC "unsigned long f(void) { return _Alignof (char); }"
+      ok q && !ok (mapRet (fun e => match e.node with
+        | .alignofType _ v => (.mk (.alignofType (.ofType (.array (.ofType .void) (.fixed 2))) v) e.ty e.cat e.loc)
+        | _ => e) q) &&
+        ok (mapRet (fun e => match e.node with
+        | .alignofType _ v => (.mk (.alignofType (.ofType .void) v) e.ty e.cat e.loc)
+        | _ => e) q)),
+   check "integer constant expressions still fold"
+     (enumC.enums.any (·.enumerators.toList.map (·.2) == [8, 4]) && ok enumC),
+   check "a wrong sizeof value is rejected" (ok w && !ok (bump w)) "accepted"]
+where
+  w : Program := (elabC "unsigned long w(void) { return sizeof (int); }").1
+  /-- The program with its `return sizeof` values plus one. -/
+  bump (q : Program) : Program := mapRet (fun e => match e.node with
+    | .sizeofType t v => (.mk (.sizeofType t (v + 1)) e.ty e.cat e.loc)
+    | _ => e) q
+  /-- The program with `g` applied to the value of each `return` (and to
+  the operand of a conversion there, or the right operand of a comma). -/
+  mapRet (g : Expr → Expr) (q : Program) : Program :=
+    let atV (e : Expr) : Expr := match e.node with
+      | .conv k x => (.mk (.conv k (g x)) e.ty e.cat e.loc)
+      | .comma x y => (.mk (.comma x (g y)) e.ty e.cat e.loc)
+      | _ => g e
+    let rec go : Stmt → Stmt
+      | .block ls ss => .block ls (ss.map go)
+      | .vlaExit n s => .vlaExit n (go s)
+      | .ret (some e) => .ret (some (atV e))
+      | s => s
+    { q with functions := q.functions.map fun f => { f with body := f.body.map fun b => { b with body := go b.body } } }
+
+/-- Embedder builtins (`Options.builtins`) and builtin spellings (#46). -/
+def builtinTests : List TestCase :=
+  let ui : BuiltinType := .int .uint
+  let sel : BuiltinDecl := { name := "__builtin_sel", params := #[.scalar, .common, .common], result := .common }
+  let pop : BuiltinDecl := { name := "my_pop", params := #[.typed (.int .ulong)], result := .typed (.int .int) }
+  let st : BuiltinDecl := { name := "my_store", params := #[.typed (.pointer ui), .typed ui], result := .typed .void }
+  let bs := #[sel, pop, st]
+  let elabB (src : String) : Program × Array Diagnostic :=
+    let opts : Options := { builtins := bs }
+    let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+    let (p, ds2) := Elab.elaborate opts sys tu
+    (p, ds ++ ds2)
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let embedded (p : Program) (fn : String) : Array (String × CType × List CType) :=
+    (nodesOf p fn).filterMap fun e => match e.node with
+      | .builtin .embedder args n => some (n, e.ty.ty, args.toList.map (·.ty.ty))
+      | _ => none
+  let (a, da) := elabB "long f(int c, short x, long y) { return __builtin_sel(c, x, y); }
+    double g(double *p, float x) { return __builtin_sel(p, x, 1); }"
+  let (b, db) := elabB "const int *f(int c, int *x, const int *y) { return __builtin_sel(c, x, y); }
+    int *g(int c, int *x) { return __builtin_sel(c, 0, x); }
+    void *h(int c, int *x, void *y) { return __builtin_sel(c, x, y); }"
+  let (c, dc) := elabB "int f(char x) { return my_pop(x); } void g(unsigned *p) { my_store(p, 3); }"
+  let (n, dn) := elabC "int f(unsigned long x) { return __builtin_clzl(x) + __builtin_clzll(x) + __builtin_ctz(1u); }"
+  let names := (nodesOf n "f").filterMap fun e => match e.node with
+    | .builtin b _ nm => some (b, nm)
+    | _ => none
+  let cip : CType := .pointer (.mk (.int .int) { const := true } none)
+  [checkEq "arithmetic common arguments: no errors" (errorIds da) [],
+   checkEq "the usual arithmetic conversions"
+     ((embedded a "f").map (·.2.1)) #[.int .long],
+   check "the common arguments are converted"
+     ((embedded a "f").all (·.2.2 == [.int .int, .int .long, .int .long])),
+   checkEq "with a pointer as the scalar" ((embedded a "g").map (·.2.1)) #[.float .float],
+   check "the checker accepts them" (ok a),
+   check "the program records the builtins" (a.builtins == bs),
+   check "the JSON round trip" ((JsonCodec.roundTrip a).toOption.isSome),
+   checkEq "pointer common arguments: no errors" (errorIds db) [],
+   checkEq "the composite pointer type"
+     (((embedded b "f").map (·.2.1)) ++ (embedded b "g").map (·.2.1) ++ (embedded b "h").map (·.2.1))
+     #[cip, .pointer (.ofType (.int .int)), .pointer (.ofType .void)],
+   check "the checker accepts those" (ok b),
+   checkEq "typed parameters: no errors" (errorIds dc) [],
+   checkEq "typed arguments are converted" ((embedded c "f").map (·.2.2)) #[[.int .ulong]],
+   check "the checker accepts typed ones" (ok c),
+   check "a wrong result type is rejected"
+     (!ok { a with builtins := #[{ sel with result := .typed (.int .int) }] }),
+   check "an undeclared embedder builtin is rejected" (!ok { a with builtins := #[] }),
+   checkEq "too few arguments" (errorIds (elabB "int f(int c) { return __builtin_sel(c, 1); }").2)
+     ["expr.builtin-args"],
+   checkEq "no common type" (errorIds (elabB "int f(int c, int *p) { return __builtin_sel(c, p, 1.0); }").2)
+     ["expr.builtin-args"],
+   checkEq "no composite pointer type"
+     (errorIds (elabB "int f(int c, int *p, long *q) { return *__builtin_sel(c, p, q); }").2)
+     ["expr.builtin-args"],
+   checkEq "a scalar argument that is not" (errorIds (elabB "struct S { int a; } s; int f(void) { return __builtin_sel(s, 1, 2); }").2)
+     ["expr.type"],
+   checkEq "a null pointer constant (void *)0 takes the other pointer's type"
+     (let (q, ds) := elabB "int *f(int c, int *p) { return __builtin_sel(c, p, (void *)0); }
+        int (*g(int c, int (*fp)(void)))(void) { return __builtin_sel(c, (void *)0, fp); }"
+      (errorIds ds, ok q, ((embedded q "f").map (·.2.1)) ++ (embedded q "g").map (·.2.1)))
+     ([], true, #[.pointer (.ofType (.int .int)),
+       .pointer (.ofType (.function (.mk (.ofType (.int .int)) [] false true)))]),
+   checkEq "a long double result is unsupported"
+     (let ld : BuiltinDecl := { name := "ld", params := #[], result := .typed (.float .longDouble) }
+      let ldc : BuiltinDecl := { name := "ldc", params := #[], result := .typed (.complex .longDouble) }
+      let opts : Options := { builtins := #[ld, ldc] }
+      let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" "void f(void) { ld(); } void g(void) { ldc(); }"
+      errorIds (ds ++ (Elab.elaborate opts sys tu).2))
+     ["unsupported.long-double", "unsupported.long-double"],
+   checkEq "on the 64-bit long double target a long double result and argument are accepted"
+     (let ld : BuiltinDecl := { name := "ld", params := #[.typed (.float .longDouble)], result := .typed (.float .longDouble) }
+      let ldc : BuiltinDecl := { name := "ldc", params := #[], result := .typed (.complex .longDouble) }
+      let opts : Options := { builtins := #[ld, ldc], target := Target.x86_64_linux_ldbl64 }
+      let src := "long double f(double x) { return ld(x); } void g(void) { ldc(); }"
+      let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+      let (q, ds2) := Elab.elaborate opts sys tu
+      let (tu', _, sys') := Syntax.parseTextFull opts.dialect "t.c" "long double f(double x) { return ld(x); }"
+      let (q', _) := Elab.elaborate opts sys' tu'
+      (errorIds (ds ++ ds2), (Check.checkWellTyped Target.x86_64_linux_ldbl64 q').isOk,
+        (embedded q "f").map (·.2)))
+     (["unsupported.long-double"], true, #[(.float .longDouble, [.float .longDouble])]),
+   check "every builtin type's C spelling reads back as it"
+     (let bases : List BuiltinType := BuiltinType.baseNames.map (·.2)
+      let qs : List BuiltinQuals := [{}, { const := true }, { volatile := true, restrict := true },
+        { const := true, volatile := true, restrict := true }]
+      let ts := bases ++ (bases.flatMap fun b => qs.map (.pointer b ·)) ++
+        (qs.flatMap fun q => qs.map fun q' => .pointer (.pointer (.int .char) q) q')
+      ts.all fun t => BuiltinType.parse? t.spelling == some t),
+   checkEq "builtin spellings: no errors" (errorIds dn) [],
+   checkEq "the spellings are kept"
+     names #[(.clz 64, "__builtin_clzl"), (.clz 64, "__builtin_clzll"), (.ctz 32, "__builtin_ctz")],
+   check "and round-trip" ((JsonCodec.roundTrip n).toOption.isSome),
+   check "--emit=c prints the spellings and the embedder's calls"
+     (let out (q : Program) := Emit.emitC Target.x86_64_linux Dialect.default q
+      let has (q : Program) (t : String) := ((out q).splitOn t).length > 1
+      has n "__builtin_clzl(" && has n "__builtin_clzll(" && has a "__builtin_sel(" && has c "my_store(")]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -336,6 +531,7 @@ def suites : List (String × List TestCase) :=
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
    ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
-   ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests)]
+   ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
+   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests)]
 
 end CFrontendTests.BodyTests
