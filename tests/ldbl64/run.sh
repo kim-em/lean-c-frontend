@@ -12,9 +12,17 @@
 #     original, and compiled without the option must be refused (its
 #     static assertion); their JSON encoding must round trip, validate
 #     against docs/ast.schema.json and decode to the same program;
+#   - the layout and static data cross-checks (tests/layout/crosscheck.py,
+#     tests/staticdata/crosscheck.py) on progs/*.c, against
+#     gcc -mlong-double-64;
+#   - the must-fail programs fail/*.c (first line `/* expect: ID */`):
+#     long double _Complex values, however they arise, are rejected with ID;
+#   - the external preprocessor with GCC itself (no wrapper): the probes and
+#     the preprocessing command get -mlong-double-64 from the target, and the
+#     programs run the same with --cpp=external;
 #   - with GCC behind a wrapper that adds -mlong-double-64: the predefined
-#     macros (tests/cli/predefined.sh), the header macro values
-#     (tests/headers/limits.sh), the layout cross-checks
+#     macros (tests/cli/predefined.sh), the header macro values and feature
+#     queries (tests/headers/limits.sh), the layout cross-checks
 #     (tests/layout/run.sh) and the static data cross-checks
 #     (tests/staticdata/run.sh).
 # GCC names the compiler (default gcc).
@@ -43,6 +51,12 @@ elif grep -q "not supported for the target .aarch64-linux." "$WORK/err"; then ok
 if "$BIN" --cc="$GCC" "$p" > /dev/null 2> "$WORK/err"; then bad "long double values accepted without -mlong-double-64"
 elif grep -q "unsupported.long-double" "$WORK/err"; then ok; else bad "without -mlong-double-64: $(head -1 "$WORK/err")"; fi
 
+# GCC behind a wrapper that adds -mlong-double-64, and the frontend for the
+# target, for the cross-check scripts.
+printf '#!/bin/sh\nexec %s -mlong-double-64 "$@"\n' "$GCC" > "$WORK/gcc"; chmod +x "$WORK/gcc"
+printf '#!/bin/sh\nexec "%s" --target=x86_64-linux-ldbl64 --cc="%s" -w "$@"\n' "$BIN" "$GCC" > "$WORK/fe"
+chmod +x "$WORK/fe"
+
 # The programs.
 fe() { "$BIN" -mlong-double-64 --cc="$GCC" -w "$@"; }
 for p in "$ROOT"/tests/ldbl64/progs/*.c; do
@@ -51,9 +65,16 @@ for p in "$ROOT"/tests/ldbl64/progs/*.c; do
     bad "$n: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; continue
   fi
   st=$("${RUNPROG[@]}" "$WORK/p" "$WORK/gcc.out")
-  timeout 300 "$BIN" -mlong-double-64 --cc="$GCC" -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
-  if d=$("${CMP[@]}" prog "$WORK/run.out" "$WORK/gcc.out" "$st"); then ok
-  else bad "$n: interpreter: $d"; head -3 "$WORK/run.err"; fi
+  for cpp in internal external; do
+    timeout 300 "$BIN" -mlong-double-64 --cc="$GCC" --cpp=$cpp -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
+    if d=$("${CMP[@]}" prog "$WORK/run.out" "$WORK/gcc.out" "$st"); then ok
+    else bad "$n: interpreter (--cpp=$cpp): $d"; head -3 "$WORK/run.err"; fi
+  done
+  if GCC="$WORK/gcc" python3 "$ROOT/tests/layout/crosscheck.py" "$WORK/fe" "$WORK/gcc" gnu17 "$p" > "$WORK/err" 2>&1
+  then ok; else bad "$n: the layout cross-check fails:"; tail -5 "$WORK/err"; fi
+  if CFRONTEND_TARGET=x86_64-linux-ldbl64 GCC="$WORK/gcc" CFRONTEND_CORPUS=1 \
+      python3 "$ROOT/tests/staticdata/crosscheck.py" "$BIN" gnu17 "$p" > "$WORK/err" 2>&1
+  then ok; else bad "$n: the static data cross-check fails:"; tail -5 "$WORK/err"; fi
   if ! fe --emit=c -o "$WORK/e.c" "$p" 2> "$WORK/err"; then bad "$n: --emit=c: $(head -1 "$WORK/err")"; continue; fi
   if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/e" "$WORK/e.c" -lm 2> "$WORK/err"; then
     bad "$n: gcc -mlong-double-64 rejects the --emit=c output: $(head -1 "$WORK/err")"
@@ -68,7 +89,11 @@ for p in "$ROOT"/tests/ldbl64/progs/*.c; do
   else bad "$n: the --emit=c output without -mlong-double-64: $(head -1 "$WORK/err")"; fi
   if fe --emit=json-roundtrip "$p" > /dev/null 2> "$WORK/err"; then ok
   else bad "$n: --emit=json-roundtrip: $(head -1 "$WORK/err")"; fi
-  fe --emit=json -o "$WORK/p.json" "$p" 2> /dev/null
+  # Fresh files for each program, and each emit's status checked.
+  rm -f "$WORK/p.json" "$WORK/q.json"
+  if ! fe --emit=json -o "$WORK/p.json" "$p" 2> "$WORK/err"; then
+    bad "$n: --emit=json: $(head -1 "$WORK/err")"; continue
+  fi
   if python3 -I "$ROOT/tests/json/schema.py" "$ROOT/docs/ast.schema.json" "$WORK/p.json" > "$WORK/err" 2>&1; then ok
   else bad "$n: the JSON does not validate: $(head -1 "$WORK/err")"; fi
   if "$BIN" --decode-json "$WORK/p.json" --emit=json -o "$WORK/q.json" 2> "$WORK/err" \
@@ -76,8 +101,30 @@ for p in "$ROOT"/tests/ldbl64/progs/*.c; do
   else bad "$n: --decode-json does not reproduce the JSON: $(head -1 "$WORK/err")"; fi
 done
 
-# The cross-checks, with GCC behind a wrapper that adds -mlong-double-64.
-printf '#!/bin/sh\nexec %s -mlong-double-64 "$@"\n' "$GCC" > "$WORK/gcc"; chmod +x "$WORK/gcc"
+# The must-fail programs.
+for p in "$ROOT"/tests/ldbl64/fail/*.c; do
+  n=$(basename "$p")
+  id=$(head -1 "$p" | sed -n 's|^/\* expect: \([a-z0-9.-]*\) \*/$|\1|p')
+  if fe "$p" > /dev/null 2> "$WORK/err"; then bad "fail/$n: accepted"
+  elif grep -q "\[$id\]" "$WORK/err" && ! grep -q "internal" "$WORK/err"; then ok
+  else bad "fail/$n: not $id: $(head -1 "$WORK/err")"; fi
+done
+
+# The external preprocessor with GCC itself: the target's -mlong-double-64
+# reaches the probes (which would otherwise refuse GCC's __LDBL_MANT_DIG__
+# 64, cpp.target) and the preprocessing command.
+p="$ROOT/tests/ldbl64/progs/macros.c"
+if cmd=$("$BIN" -mlong-double-64 --cc="$GCC" --print-cpp-command "$p" 2> "$WORK/err") &&
+    grep -q -- " -mlong-double-64 " <<< " $cmd "; then ok
+else bad "the external preprocessing command has no -mlong-double-64: $cmd $(head -1 "$WORK/err")"; fi
+if "$BIN" -mlong-double-64 --cc="$GCC" --cpp=external -E -o "$WORK/m.i" "$p" 2> "$WORK/err" && [ -s "$WORK/m.i" ]
+then ok; else bad "--cpp=external with $GCC: $(head -1 "$WORK/err")"; fi
+if "$BIN" --cc="$WORK/gcc" --cpp=external -E "$p" > /dev/null 2> "$WORK/err"; then
+  bad "x86_64-linux accepted a compiler with -mlong-double-64"
+elif grep -q "cpp.target" "$WORK/err"; then ok
+else bad "x86_64-linux with a -mlong-double-64 compiler: $(head -1 "$WORK/err")"; fi
+
+# The cross-checks, with GCC behind the wrapper that adds -mlong-double-64.
 for check in tests/cli/predefined.sh tests/headers/limits.sh tests/layout/run.sh tests/staticdata/run.sh; do
   if CFRONTEND_TARGET=x86_64-linux-ldbl64 CC="$WORK/gcc" GCC="$WORK/gcc" "$ROOT/$check" > "$WORK/out" 2>&1; then
     ok; tail -1 "$WORK/out"
