@@ -55,8 +55,10 @@
   `lean-hardware-float`'s conversion is available.
 - `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
-  a libc model and the constant-folding property test
-  (`--emit=constfold-check`); documented in `docs/INTERP.md`. The proof
+  a libc model, the constant-folding property test
+  (`--emit=constfold-check`) and the constant-folding theorem
+  (`CFrontend/Interp/ConstFoldProof.lean`, `constFold`); documented in
+  `docs/INTERP.md`. The proof
   that merging zero runs preserves the bytes and size of a flattened
   initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
@@ -433,21 +435,6 @@
   text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
   `⟨file, line, col, 0⟩`.
 - Outstanding for milestone 6 (the interpreter):
-  - The constant-folding theorem (PLAN.md, *Proofs*) is not proved; it is
-    checked as a property (`--emit=constfold-check`, at the elaborator's
-    folding sites and on every integer subexpression of every function
-    body, run on the whole corpus). What remains: `Elab.evalIntConst` and
-    the interpreter's `evalRV` are `partial` (evalRV is mutually recursive
-    with statements and calls, and evalIntConst evaluates named constants'
-    initialisers, which are not subterms), so nothing can be proved about
-    them. The proof needs total versions of both (structural or
-    well-founded recursion, with the interpreter's fuel made a decreasing
-    argument), a lemma that the expressions evalIntConst accepts read no
-    memory except named constants, and one lemma per operator relating
-    `normArith`/`wrapTo`/`bitwise`/`foldIntArith` to the interpreter's
-    checked arithmetic and conversions. `docs/INTERP.md` (*The
-    constant-folding property*) states the plan. This is the outstanding
-    item for this milestone.
   - The hand-written differential corpus has 121 defined programs
     (`tests/interp/progs` and `tests/emitc/progs`), not the 300 PLAN.md
     asks for. Each existing program exercises several features; growing the

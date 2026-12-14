@@ -10,8 +10,9 @@ import CFrontend.Elab.Decl
 
 PLAN.md, *Proofs*: for a well-typed integer constant expression whose
 evaluation is defined, `constEval e = some v` implies that the interpreter
-evaluates `e` to `v` in any environment and memory state. Until that
-theorem is proved, this module checks it as a property on a program, for
+evaluates `e` to `v` in any environment and memory state. That theorem is
+proved (`ConstFoldProof.lean`, `constFold`); this module checks it as a
+property on a program, for
 
 - every integer constant expression the elaborator folded where the
   language requires one (array sizes, enumerator values, case labels,
@@ -23,8 +24,8 @@ theorem is proved, this module checks it as a property on a program, for
 Each is evaluated by the interpreter after the program's static objects
 are laid out, and the values must agree. The elaborator folds only
 expressions without overflow, division by zero or other undefined
-behaviour (`foldIntArith` flags a left shift of a negative value as an
-overflow), so an interpreter result of undefined behaviour is a mismatch
+behaviour (`foldIntArith` flags a left shift of a negative value, and
+`INT_MIN % -1`, as an overflow), so an interpreter result of undefined behaviour is a mismatch
 too. Expressions that name automatic `constexpr` objects need a frame and
 are skipped.
 -/
