@@ -341,6 +341,9 @@ yes3
   diags "#else after #else" "#if 1\n#else\n#else\n#endif" ["cpp.else-after-else"],
   diags "#endif without #if" "#endif" ["cpp.endif-without-if"],
   diags "#error" "#error stop here" ["cpp.error"],
+  -- GCC accepts #assert, so the agreement test (tests/cpp/agree.sh) keeps
+  -- it out of the corpus.
+  diags "#assert" "#assert machine(x86_64)\n#unassert machine" ["unsupported.cpp-assert", "unsupported.cpp-assert"],
   diags "#warning" "#warning careful" ["cpp.warning"],
   diags "deep #if nesting" ("#if " ++ String.join (List.replicate 100000 "(") ++ "1" ++
     String.join (List.replicate 100000 ")") ++ "\n#endif") ["cpp.if-depth"]
