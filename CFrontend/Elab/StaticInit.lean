@@ -692,6 +692,11 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
       if let .conv .pointerToInt a := e.node then
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
           if (ptrConst s a).isSome then return e
+        -- An integer-valued pointer constant (`(int)(void *)0`, or the
+        -- implicit conversion `-fpermissive` allows): its bits, converted
+        -- to the integer type as GCC does.
+        if let some (.int v) := ptrConst s a then
+          if let some k := intKindOf? s ty.ty then return mk (.intConst (wrapTo s.target k v))
       throw (p, "init.not-constant", s!"initializer element is not constant: {why}")
     | .error (.divByZero p) => throw (p, "init.not-constant", "division by zero in a constant expression")
   else if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then

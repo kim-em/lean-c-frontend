@@ -122,6 +122,15 @@ def charConst (t : Tok) : IfM IfVal := do
     let tg := cfg.target
     let units := Elab.encodeElems lit.pfx lit.elems
     let ek := Elab.elemKind tg (cfg.dialect.std == .c23) lit.pfx
+    -- An escape out of range for the code unit (C11 6.4.4.4p9): like GCC's
+    -- preprocessor, a warning, in every mode (so that the external
+    -- preprocessor, which reports GCC's warning, agrees); the unit keeps its
+    -- low bits, as in the elaborator with `-fpermissive`.
+    let limit := 2 ^ tg.intWidth (match lit.pfx with | .none | .utf8 => .char | _ => ek)
+    let units ← if units.any (· ≥ limit) then do
+        warn "escape sequence out of range for the character constant's type" "cpp.if-escape"
+        pure (units.map (· % limit))
+      else pure units
     match lit.pfx with
     | .none =>
       if units.size == 1 then return ⟨Elab.wrapTo tg .char units[0]!, false⟩
