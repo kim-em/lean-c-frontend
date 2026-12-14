@@ -972,12 +972,18 @@ def blockObjects (gs : Array GlobalVar) : Std.HashSet String := Id.run do
         inBlock := inBlock.insert d.symbol; grow := true
   return inBlock
 
+/-- The object, function or string literal an expression node itself (not
+its operands) refers to, by symbol: the step of `exprGlobals`, which
+`foldE` and `foldS` apply to every node. -/
+def nodeGlobals (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
+  match e.node with
+  | .var (.global s) | .stringLit s => acc.insert s
+  | _ => acc
+
 /-- The objects, functions and string literals an expression refers to,
 by symbol. -/
 def exprGlobals (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
-  foldE (fun acc e => match e.node with
-    | .var (.global s) | .stringLit s => acc.insert s
-    | _ => acc) (fun acc _ => acc) acc e
+  foldE nodeGlobals (fun acc _ => acc) acc e
 
 /-- The objects and functions an object's initialiser refers to. -/
 def initGlobals (g : GlobalVar) : Std.HashSet String :=
@@ -1048,7 +1054,9 @@ parentheses when it is an operator of the same class. -/
 partial def peLeft (parent : ExprNode) (a : Expr) : M String := do
   let (s, w) ← pe a
   if w && (binClass a.node).isSome && binClass a.node == binClass parent then
-    return String.ofList ((s.toList.drop 1).dropLast)
+    -- (The parentheses are one byte each: a copy of the bytes between, not
+    -- a list of characters, which made long chains quadratic in time.)
+    return String.Pos.Raw.extract s ⟨1⟩ ⟨s.utf8ByteSize - 1⟩
   return s
 
 partial def pe (e : Expr) : M (String × Bool) := do
@@ -1154,7 +1162,9 @@ partial def pe (e : Expr) : M (String × Bool) := do
       if (← get).blockStatics.contains v then return (c.n.sym.getD v (mangle v), false)
     wrap ("*" ++ (← pe x).1)
   | .addrOf x =>
-    if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")&" ++ (← pe x).1)
+    -- `(T)(&f)`, as the cast of `&f` the output elaborates to prints.
+    if (retypedFn c x).isSome then
+      return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← wrap ("&" ++ (← pe x).1)).1)
     wrap ("&" ++ (← pe x).1)
   | .member x cid i | .bitField x cid i =>
     match (memberOf c cid i).bind (·.name) with
@@ -1757,28 +1767,57 @@ end
 /-- Identifiers of strict C that are macros (`1`) in the GNU dialects. -/
 def outputMacros : List String := ["linux", "unix"]
 
+/-- Whether a byte can be part of an identifier (ASCII, as
+`Char.isAlphanum` and `_`). -/
+def isIdentByte (b : UInt8) : Bool :=
+  (b ≥ 48 && b ≤ 57) || (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122) || b == 95
+
+/-- `close found start stop` on each identifier `bytes[start:stop]` from
+position `i`, where the identifier being read starts at `start`. -/
+def preludeScan (bytes : ByteArray) (close : Std.HashSet String → Nat → Nat → Std.HashSet String)
+    (i start : Nat) (found : Std.HashSet String) : Std.HashSet String :=
+  if h : i < bytes.size then
+    if isIdentByte bytes[i] then preludeScan bytes close (i + 1) start found
+    else preludeScan bytes close (i + 1) (i + 1) (close found start i)
+  else close found start bytes.size
+termination_by bytes.size - i
+
 /-- The lines that make the identifiers of `outputKeywords` and
 `outputMacros` that `text` uses ordinary identifiers again: `#undef` for a
 macro, a macro renaming a keyword. Uses in string literals are counted too,
 which is harmless. -/
 def outputPrelude (text : String) : Array String := Id.run do
-  let words := outputKeywords ++ outputMacros
-  -- The identifier being read (reversed, at most 8 characters, which the
-  -- words are shorter than), whether it is longer, and the words found.
-  let step (st : List Char × Bool × Std.HashSet String) (ch : Char) :=
-    let (cur, long, found) := st
-    if ch.isAlphanum || ch == '_' then
-      if long || cur.length ≥ 8 then ([], true, found) else (ch :: cur, false, found)
-    else
-      let w := String.ofList cur.reverse
-      ([], false, if !long && words.contains w then found.insert w else found)
-  let (_, _, found) := step ((text.foldl step ([], false, {}))) ' '
+  let words : Std.HashSet String := Std.HashSet.ofList (outputKeywords ++ outputMacros)
+  let lens := (outputKeywords ++ outputMacros).map String.length
+  let bytes := text.toUTF8
+  -- Over the bytes (an identifier is ASCII: `Char.isAlphanum` is), with
+  -- the start of the identifier being read; a String is built only for an
+  -- identifier as long as one of the words.
+  let close (found : Std.HashSet String) (start stop : Nat) : Std.HashSet String :=
+    if lens.contains (stop - start) then
+      match String.fromUTF8? (bytes.extract start stop) with
+      | some w => if words.contains w then found.insert w else found
+      | none => found
+    else found
+  let found := preludeScan bytes close 0 0 {}
   let mut out := #[]
   for w in outputMacros do
     if found.contains w then out := out.push s!"#undef {w}"
   for w in outputKeywords do
     if found.contains w then out := out.push s!"#define {w} __lcf_kw_{w}"
   return out
+
+/-- Whether `needle` occurs in `hay`. -/
+def bytesContain (hay needle : ByteArray) : Bool := Id.run do
+  if needle.size == 0 then return true
+  if hay.size < needle.size then return false
+  for i in [0:hay.size - needle.size + 1] do
+    if hay.get! i == needle.get! 0 then
+      let mut ok := true
+      for j in [1:needle.size] do
+        if hay.get! (i + j) != needle.get! j then ok := false; break
+      if ok then return true
+  return false
 
 /-- `s` with the identifiers `__lcf_kw_<w>`, for `w` among
 `outputKeywords`, spelled `w`. -/
@@ -1791,7 +1830,7 @@ character literals spelled `w`, which the prelude's macro turns back into
 this way is printed as it was in the original, and the output of the
 output is the same (a fixed point). -/
 def unKeywordText (text : String) : String := Id.run do
-  if (text.splitOn "__lcf_kw_").length ≤ 1 then return text
+  if !bytesContain text.toUTF8 "__lcf_kw_".toUTF8 then return text
   let mut out : String := ""
   let mut ident : String := ""
   -- 0: code; 1: in a string literal; 2: in a character literal.
@@ -2525,9 +2564,11 @@ def stringGlobals (c : Ctx) (moved : Std.HashSet String) : Array GlobalVar :=
   -- The strings referred to other than as literals: from bodies other than
   -- inline definitions, from the initialisers of objects at file scope, and
   -- those C has no literal for.
-  let strs (acc : Std.HashSet String) (e : Expr) := foldE (fun acc e => match e.node with
+  -- (`foldE` and `foldS` apply `strNode` to every node.)
+  let strNode (acc : Std.HashSet String) (e : Expr) := match e.node with
       | .stringLit s => acc.insert s
-      | _ => acc) (fun acc _ => acc) acc e
+      | _ => acc
+  let strs (acc : Std.HashSet String) (e : Expr) := foldE strNode (fun acc _ => acc) acc e
   let rec siStrs (acc : Std.HashSet String) : StaticInit → Std.HashSet String
     | .scalar e => strs acc e
     | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => siStrs a x) acc
@@ -2535,7 +2576,7 @@ def stringGlobals (c : Ctx) (moved : Std.HashSet String) : Array GlobalVar :=
     | _ => acc
   let needed := if c.literalStrings then {} else c.p.functions.foldl (fun acc f => match f.body with
       | some b => if f.definition == .inlineOnly then acc
-        else foldS (fun acc e => strs acc e) (fun acc _ => acc) acc b.body
+        else foldS strNode (fun acc _ => acc) acc b.body
       | none => acc) ({} : Std.HashSet String)
   let needed := if c.literalStrings then needed else c.p.globals.foldl (fun acc g => match g.init with
       | some gi => if moved.contains g.symbol then acc else siStrs acc gi.typed
@@ -2676,7 +2717,7 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
     -- printed in functions.
     let refs : Std.HashSet String := match kind with
       | 3 => match (p.functions[defs[k]!.1]?).bind (·.body) with
-        | some b => foldS (fun acc e => exprGlobals acc e) (fun acc _ => acc) {} b.body
+        | some b => foldS nodeGlobals (fun acc _ => acc) {} b.body
         | none => {}
       | 1 => if placedEarly k || (tlsDef k && internal k) then {} else (objects[k]?.map initGlobals).getD {}
       | _ => {}
