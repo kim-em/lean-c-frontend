@@ -1370,8 +1370,12 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
                               register := s.storage == some .register, bounds }
       -- A variably modified parameter's type in the function type has
       -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.
+      -- Any other parameter's type is kept as it is, shared with the
+      -- type it was written with (`eraseBounds` would copy it along its
+      -- pointers and return types; issue #19).
       let ft : FunType := .mk ret (infos.toList.map fun i =>
-        eraseBounds (i.adjusted.unqual.withWritten i.adjusted.written)) variadic true
+        let q := i.adjusted.unqual.withWritten i.adjusted.written
+        if q.ty.isVM then eraseBounds q else q) variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true
       return (ft, infos, none, (ords, tags))

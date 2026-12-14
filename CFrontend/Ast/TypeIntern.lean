@@ -140,6 +140,20 @@ def typeEq (a b : QualType) : Bool := typeEqFn.1 a b
 
 theorem typeEq_refl (a : QualType) : typeEq a a = true := typeEqFn.2 a
 
+theorem shallowC_refl (f : QualType → QualType → Bool) (hf : ∀ a, f a a = true) (t : CType) :
+    shallowC f t t = true := by
+  have := shallowQ_refl f hf (.mk t {} none)
+  simp only [shallowQ, Bool.and_eq_true] at this
+  exact this.1.1
+
+/-- `typeEq` on unqualified types, with the pointer-equality shortcut at the
+type itself too. -/
+def typeEqC (a b : CType) : Bool :=
+  withPtrEq a b (fun _ => shallowC typeEq a b) (fun h => h ▸ shallowC_refl typeEq typeEq_refl a)
+
+theorem typeEqC_refl (a : CType) : typeEqC a a = true := by
+  simp only [typeEqC, withPtrEq]; exact shallowC_refl typeEq typeEq_refl a
+
 /-- How many parameters of a function type `hashQ` looks at. -/
 def hashParams : Nat := 8
 
@@ -248,6 +262,13 @@ theorem typeEq_eq {a b : QualType} (h : typeEq a b = true) : a = b :=
 
 theorem typeEq_iff {a b : QualType} : typeEq a b = true ↔ a = b :=
   ⟨typeEq_eq, fun h => h ▸ typeEq_refl a⟩
+
+theorem typeEqC_iff {a b : CType} : typeEqC a b = true ↔ a = b := by
+  refine ⟨fun h => ?_, fun h => h ▸ typeEqC_refl a⟩
+  simp only [typeEqC, withPtrEq] at h
+  have : shallowQ typeEq (.mk a {} none) (.mk b {} none) = true := by simp [shallowQ, h]
+  have := shallowQ_eq (fun _ _ => typeEq_eq) this
+  simpa using this
 
 /-- A type as a hash map key: `typeEq` and `hashQ 3`. -/
 structure TypeKey where

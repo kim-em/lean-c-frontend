@@ -131,8 +131,7 @@ Not yet complete, and what remains for each:
   baseline comparison now uses a baseline per runner type, but
   the doubling check fails now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, and the JSON encoder on
-  `pointer-arrays`, 2.74, each on one run), and expressions on types that
-  share components are still exponential (issue #19).
+  `pointer-arrays`, 2.74, each on one run).
 - 9 (threads and atomics): the forms still rejected (*Notes for
   consumers*): `x++` and `x op= v` on an atomic object that is not
   lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
@@ -867,21 +866,49 @@ requirement `x86float`).
   hash, so that types agreeing in their first levels cost a bounded
   number of comparisons each (the `pointer-arrays` and `callback-params`
   shapes); the types beyond the bound are walked again, in time
-  proportional to their size. Expressions of such types are
-  still exponential, in the elaborator (type compatibility and composite
-  types) and in the checker (`eqErase`, `compatB`): `a = b` with `a` and
-  `b` of the 14th such typedef takes seconds. Both compare types
-  structurally; a pointer-equality shortcut like `TypeIntern.typeEq`'s
-  would make them linear. Measured (a function with six expressions on
-  globals of the k-th typedef; elaboration and checking, ms): k = 16:
-  327 and 1081; k = 20: 2106 and 3031; k = 22: 8744 and 10199. A sampled
-  profile at k = 20: in the elaborator, `compatibleType`/`compatibleFun`
-  (from `convertAssign`), `compositeType` (the conditional operator) and
-  `CType.same`; in the checker, `eqEraseQ` (from the conditions of
-  conversions, assignments, conditionals and stores, and `compatB`), and
-  `QualType.erase` and `QualType.beqS` in `scalarWrites` (the static
-  initialiser of a pointer to such a type). Each needs a reflexivity proof
-  for the shortcut, and the elaborator's are `partial`.
+  proportional to their size. Expressions of such types take time
+  proportional to the types' size in memory too (issue #19, closed; the
+  `typedef-exprs` and `composite-chains` scaling shapes). Types are
+  compared with a pointer-equality shortcut at every level (`withPtrEq`,
+  through `Ast.ptrEqOr`), and otherwise with one structural step, so no part
+  of a type is compared twice: `CType.same`, and in the checker `eqEraseC`
+  and `eqEraseQ`, run compiled as `CType.sameP` and `Check.eqEraseCP`
+  (`@[csimp]`), each of which returns its result with the proof that it is
+  the structural comparison's, so the shortcut needs only that comparison's
+  reflexivity, and no proof about the checker changes. The checker's
+  `scalarWrites` (static initialisers of pointers to such a type),
+  `isDefaultPromoted` (variadic and unprototyped arguments) and `qtyOK`
+  (the conditions of `sizeof` and `_Alignof`) run compiled as forms that
+  compare in place and use `tyOKFast` (`@[csimp]`). In the elaborator,
+  compatibility is now total and structural (`compatSpecC`, reflexive:
+  `compatSpecC_refl`) and walked the same way (`compatCP`), qualifiers
+  first; the composite type is computed together with whether the two
+  types are equal (`compC`, `Ast.ptrEqOrPair`), so the composite of two
+  equal types is the first, shared as it was (with an unprototyped
+  function type without parameters, as the elaborator builds every one).
+  A parameter's type in a function type is no longer copied along its
+  pointers and return types unless it is variably modified (a copy
+  defeated the shortcut, and made the checker's `tyOK` on the k-th such
+  typedef take time quadratic in k, so checking the k typedefs cubic).
+  Measured (elaboration and checking, ms): six expressions on globals of
+  the k-th typedef, before k = 16: 99 and 147, k = 18: 380 and 691; now
+  k = 22: 0.4 and 0.4. One variadic and one unprototyped call with an
+  argument of `T22`: checking 31 s on the first version of this fix, now
+  0.2. `__builtin_types_compatible_p` of a pointer to `T25` and a pointer
+  to `const T25` of an identically spelled chain declared in a block:
+  elaboration 3.2 s on the first version, now 0.4 (0.4 before).
+  `typedef-exprs` at 4000 statements executes 1.3 billion user-space
+  instructions, against 77.2 billion before; `composite-chains` (pointers
+  8000 deep to an enum and to its compatible integer type, 200
+  conditionals) takes 331 and 125 ms, against 240 and 265 before, and 4.6
+  billion instructions against 5.3 (the composite walk carries a `Thunk`
+  per level); every other shape executes the same instructions within
+  0.5% (fewer, where they differ). With `scalarWrites` compared by building the erased
+  types again, `typedef-exprs` fails the scaling check (checking 3.8 to
+  4.0 times per doubling). The two shapes' baselines (the same for every
+  processor model) were measured on a development host (AMD EPYC 9R14),
+  until CI's measurement replaces them (`scaling.py --from-logs
+  --shape=typedef-exprs --shape=composite-chains`).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
