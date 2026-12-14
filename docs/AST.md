@@ -1331,8 +1331,10 @@ compare-exchange is done as a strong one). For the read-modify-write,
 flag and fence operations, which have no generic `libatomic` form, a
 non-constant order is taken as `seqCst`, as GCC does at run time. An
 order with side effects is still evaluated, before the operation:
-`((void)order, op)`, where `op` is the operation with `seqCst` (GCC too
-evaluates the order before the other operands). A non-constant `weak`
+`((void)order, op)`, where `op` is the operation with `seqCst`. The
+operands of a builtin are evaluated in an unspecified order, as a call's
+arguments: GCC evaluates the order first on x86-64 and last on AArch64,
+and the AST fixes it first. A non-constant `weak`
 argument is taken as strong, and evaluated in the same way when it has
 side effects. A constant order other than 0 to 5 on a fence is not
 supported (`unsupported.atomic-order`).

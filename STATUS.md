@@ -668,7 +668,9 @@ requirement `x86float`).
   - A memory order (or a compare-exchange's `weak` argument) with side
     effects, on a read-modify-write, flag or fence operation, is evaluated
     before the operation: `comma (conv toVoid order) op`, with `op`
-    sequentially consistent (strong). `unsupported.atomic-order` remains
+    sequentially consistent (strong). (The operands' order of evaluation
+    is unspecified, as for a call's arguments; GCC evaluates the order
+    first on x86-64 and last on AArch64.) `unsupported.atomic-order` remains
     only for a constant order outside 0 to 5 on a fence.
     `__atomic_always_lock_free` and a constant `__atomic_is_lock_free` no
     longer reject a pointer operand with side effects: as in GCC, it is not
