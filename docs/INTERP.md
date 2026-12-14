@@ -607,30 +607,51 @@ NaN (`FloatBits.isFree`, `CFrontend/Float/CView.lean`). The exact
 operations, whose NaN results are determined, are the sign operations
 (`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
 operations counted are those that compute floating results: `+ - * /` of
-real and complex operands (complex multiplication and division count each
-part of the operands and of the result), the conversions between the
-floating and complex types, `-x`, `sqrt`, `fabs` and the modelled library
-calls (`conj`). Comparisons are not counted (their result is determined
-also for NaNs), nor are conversions to integer types (undefined for NaNs)
-or from them (never NaNs), nor floating constants. A typed static
-initialiser that evaluates such an operation counts too
+real and complex operands, the conversions between the floating and
+complex types, `-x`, `sqrt`, `fabs` and the modelled library calls
+(`conj`). Of a complex operation only the parts it computes count: a
+complex product or quotient counts every part of its operands and result,
+but in the mixed real and complex operations (Annex G) a part copied from
+the complex operand is not an operation (in `z + 2.0` the imaginary part
+of `z` is copied; in `2.0 - z` it is negated, an exact operation).
+Comparisons are not counted (their result is determined also for NaNs),
+nor are conversions to integer types (undefined for NaNs) or from them
+(never NaNs), nor floating constants, nor `va_arg`, which fetches the
+argument unchanged (its type is compatible with the one asked for). A
+typed static initialiser that evaluates such an operation counts too
 (`static double x = 0.0/0.0;`), at program start, whether or not the
-object is read: the elaborator records the first one in the
-initialiser's `freeFloat` (`docs/AST.md`, *Objects*).
+object is read: the elaborator's folding of the initialiser
+(`Elab.evalArith`, with the address constants' conditions) records the
+first one in the initialiser's `freeFloat` (`docs/AST.md`, *Objects*),
+in the same pass that computes the value, in the same order as the
+interpreter, and only for the operands it evaluates (of `&&`, `||` and
+`?:`, the selected ones). In a function body the elaborator does not fold
+an expression (a complex constructor, product or quotient of constants)
+whose folding would evaluate an operation with a free result: it is left
+for the run, which counts it.
 
-`CFrontend/Float/Free.lean` proves what `forced` means: for `+ - * /` of
-`float` and `double`, `sqrt`, `-x`, and the conversion from `double` to
-`float`, on both targets, when `isFree` is false the result the
-interpreter computed is the only one that `lean-hardware-float`'s
-permitted-result relation of the C view allows
-(`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`, `ConvertPermitted`):
-`arith64_forced`, `arith32_forced`, `sqrt64_forced`, `neg64_forced`,
-`toFloat_forced`, from generic lemmas (`binOp_forced`, `unOp_forced`,
-`convert_forced`) that hold in every format: a permitted result that is
-not a NaN, of operands that are not signalling NaNs, is the only
-permitted result. A run reporting `forced` therefore had every result of
-these operations determined by C. The tests are in
-`tests/interp/floating` (tests/interp/run.sh).
+`CFrontend/Float/Free.lean` proves what `forced` means for the operations
+it covers: when `isFree` is false, the result the interpreter computed is
+the only one that `lean-hardware-float`'s permitted-result relation of
+the C view allows (`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`,
+`ConvertPermitted`), on both targets. It covers `+ - * /` and `sqrt` of
+`float` and `double` (`arith32_forced`, `arith64_forced`,
+`sqrt32_forced`, `sqrt64_forced`), `-x` and `fabs` of both
+(`neg32_forced`, `neg64_forced`, `fabs32_forced`, `fabs64_forced`), and the conversions
+from `float` to `double`, from `double` to `float` and to the operand's
+own format (`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`),
+from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`)
+that hold in every format: a permitted result that is not a NaN, of
+operands that are not signalling NaNs, is the only permitted result. It
+does not cover complex multiplication and division, whose parts are
+computed by several operations (`CFrontend.Float.Complex`), or `conj`. The run's report combines these per-operation tests:
+`Interp.noteFloat_ok` and `noteFloat_none` (`CFrontend/Interp/Basic.lean`)
+state that recording an operation leaves `IState.freeFloat` unset exactly
+when it was unset and the operation's `isFree` is false, so a run that
+reports `forced` had `isFree` false for every operation it recorded; that
+the interpreter records every floating operation it performs is
+established by inspection and by the tests in `tests/interp/floating`
+(tests/interp/run.sh), not proved.
 
 ### Complex multiplication and division
 

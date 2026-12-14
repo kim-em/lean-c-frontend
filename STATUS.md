@@ -392,7 +392,10 @@ Not yet complete, and what remains for each:
   counting typed static initialisers; `Interp.Result.freeFloat` holds the
   first such location. `CFrontend/Float/Free.lean` proves that a result
   not reported free is the only one the C view permits, for `+ - * /`,
-  `sqrt`, `-x` and `double` to `float` on both targets. Documented in
+  `sqrt`, `-x` and `fabs` of `float` and `double` and the conversions
+  between them (not complex `*` and `/`), on both targets, and
+  `Interp.noteFloat_ok` that recording leaves the report `forced` only
+  for such results. Documented in
   `docs/INTERP.md`, *Free floating results*; tests in
   `tests/interp/floating`.
 - `const.overflow` (a constant expression whose folding overflowed,

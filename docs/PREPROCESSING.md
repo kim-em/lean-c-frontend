@@ -505,8 +505,9 @@ are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
 and in GCC's `<float.h>` in C23 (`INFINITY` is `(__builtin_inff ())`).
 Their `long double` forms `__builtin_infl`, `__builtin_huge_vall` and
 `__builtin_nanl` are accepted only on `x86_64-linux-ldbl64`, like any
-other `long double` value; since `__has_builtin` does not depend on the
-target, it is 0 for them on every target. The elaborator implements them with constant evaluation
+other `long double` value, and `__has_builtin` is 1 for them exactly
+there, with both preprocessors (`Headers.acceptedBuiltinsFor`; the
+features header tests `__LDBL_MANT_DIG__ == 53`). The elaborator implements them with constant evaluation
 (milestone 4). Where a header macro expands to any other builtin, the
 frontend supplies its own header (as for `FLT_ROUNDS`, above, and for
 GCC 15's `__builtin_c23_va_start`, which the frontend's `<stdarg.h>`
