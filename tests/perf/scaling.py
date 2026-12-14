@@ -23,11 +23,13 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
     over several runs (the largest value of each phase).
 
 Usage: scaling.py EXE BASELINE [--update] [--self-test]
-       scaling.py --from-logs BASELINE LOG...
+       scaling.py --from-logs BASELINE [--shape=NAME]... LOG...
   --update     write the measured values to BASELINE instead of comparing
   --self-test  check that a quadratic phase and a slowed phase are caught
   --from-logs  write to BASELINE the largest value of each phase over the
-               `measured:` lines of the LOGs (CI logs, `gh run view --log`)
+               `measured:` lines of the LOGs (CI logs, `gh run view --log`);
+               with --shape=NAME, only the shapes NAME and NAME [json]
+               (repeatable), keeping BASELINE's values for the others
 """
 import json
 import math
@@ -494,7 +496,28 @@ def self_test():
     merged = merge_measured(['x measured: {"s": {"parse": 1.0, "lex": 2.0}}',
                              'y measured: {"s": {"parse": 1.5}, "t": {}}'])
     assert merged == {"s": {"parse": 1.5, "lex": 2.0}, "t": {}}, merged
+    old = {"s": {"parse": 9.0}, "s [json]": {"serialise": 9.0}, "u": {"lex": 3.0}}
+    new = update_baseline(old, {"s": {"parse": 1.0}, "s [json]": {"serialise": 2.0},
+                                "u": {"lex": 5.0}}, ["s"])
+    assert new == {"s": {"parse": 1.0}, "s [json]": {"serialise": 2.0}, "u": {"lex": 3.0}}, new
+    try:
+        update_baseline(old, {"u": {}}, ["s"])
+        raise AssertionError("a shape missing from the logs was accepted")
+    except ValueError:
+        pass
     print("performance self-tests passed")
+
+
+def update_baseline(old, merged, names):
+    """`merged` (from `merge_measured`) for the shapes `names` and their
+    [json] variants, `old` for every other shape."""
+    pick = set(names) | {n + " [json]" for n in names}
+    missing = sorted(pick - set(merged))
+    if missing:
+        raise ValueError("not in the logs: " + ", ".join(missing))
+    new = {k: v for k, v in old.items() if k not in pick}
+    new.update({k: v for k, v in merged.items() if k in pick})
+    return new
 
 
 def merge_measured(lines):
@@ -517,14 +540,24 @@ def main():
         self_test()
         return
     if args[:1] == ["--from-logs"]:
+        names = [a[len("--shape="):] for a in args[2:] if a.startswith("--shape=")]
+        logs = [a for a in args[2:] if not a.startswith("--shape=")]
         lines = []
-        for log in args[2:]:
+        for log in logs:
             with open(log, errors="replace") as f:
                 lines += [l for l in f if "measured: " in l]
         if not lines:
             sys.exit("no measured: line in the logs")
-        # Parsed before BASELINE is opened, so that a bad log leaves it be.
+        # Parsed before BASELINE is opened for writing, so that a bad log
+        # leaves it be.
         merged = merge_measured(lines)
+        if names:
+            with open(args[1]) as f:
+                old = json.load(f)
+            try:
+                merged = update_baseline(old, merged, names)
+            except ValueError as e:
+                sys.exit(str(e))
         with open(args[1], "w") as f:
             json.dump(merged, f, indent=2, sort_keys=True)
             f.write("\n")
