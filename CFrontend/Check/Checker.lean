@@ -179,6 +179,17 @@ def eqEraseQFast (a b : QualType) : Bool := (eqEraseQP a b).1
 @[csimp] theorem eqEraseQ_eq_fast : @eqEraseQ = @eqEraseQFast := by
   funext a b; exact (eqEraseQP a b).2.symm
 
+/-- `isDefaultPromoted`, comparing in place: the promoted type of a type
+the promotions leave unchanged is the type itself, so the shortcut finds
+it at once. -/
+def isDefaultPromotedC (t : Target) (p : Program) (ty : CType) : Bool :=
+  eqEraseC (defaultPromote t p ty) ty
+
+@[csimp] theorem isDefaultPromoted_eq_C : @isDefaultPromoted = @isDefaultPromotedC := by
+  funext t p ty
+  simp only [isDefaultPromoted, isDefaultPromotedC]
+  exact Bool.eq_iff_iff.2 (by simp [eqEraseC_iff])
+
 instance (priority := high) instDecidableEqEraseC (a b : CType) : Decidable (a.erase = b.erase) :=
   decidable_of_iff _ (eqEraseC_iff a b)
 instance (priority := high) instDecidableEqEraseQ (a b : QualType) :

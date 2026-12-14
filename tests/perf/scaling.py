@@ -200,22 +200,36 @@ def gen_typedef_chain(n):
 
 
 def gen_typedef_exprs(n):
-    """log2(n) typedefs chained as in `typedef-chain`, and n expression
+    """log2(n) typedefs chained as in `typedef-chain`, n expression
     statements on objects of the last (assignments, comparisons,
-    conditionals, calls, stores through a pointer, `sizeof`), with
-    static initialisers of pointers to it: the elaborator's compatibility
-    and composite types and the checker's type comparisons take time
-    proportional to the type's size in memory, not as a tree (issue #19)."""
+    conditionals, calls, variadic and unprototyped calls, stores through a
+    pointer, `sizeof`), and n/4 static initialisers of pointers to it: the
+    elaborator's compatibility and composite types and the checker's type
+    comparisons (of the default argument promotions and of static
+    initialisers too) take time proportional to the type's size in memory,
+    not as a tree (issue #19)."""
     d = max(1, int(math.log2(n)))
     t = f"T{d}"
     out = ["typedef int T0;"]
     for i in range(1, d + 1):
         out.append(f"typedef T{i - 1} (*T{i})(T{i - 1});")
-    out += [f"{t} a, b; int c;", f"{t} *gp = &a, *gq = &b;", f"{t} h({t} x, {t} *y);",
-            "void f(void) {", f"  {t} *p = &a;"]
+    out += [f"{t} a, b; int c;", f"{t} h({t} x, {t} *y);", "int vf(int, ...);", "int uf();"]
+    out += [f"{t} *gp{i} = &a;" for i in range(n // 4)]
+    out += ["void f(void) {", f"  {t} *p = &a;"]
     stmts = ["a = b;", "c = a == b;", "a = c ? a : b;", "*p = b;", "a = h(a, p);",
-             f"c = sizeof a + _Alignof({t});"]
+             f"c = sizeof a + _Alignof({t});", "vf(0, a);", "uf(a);"]
     out += ["  " + stmts[i % len(stmts)] for i in range(n)]
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def gen_composite_chains(n):
+    """Pointers n deep to an enumerated type and to its compatible integer
+    type, and conditionals between them: compatibility and the composite
+    type are one walk down the two types, not one per level."""
+    stars = "*" * n
+    out = ["enum E { X };", f"enum E {stars}p; unsigned {stars}q; int c;", "void f(void) {"]
+    out += ["  p = c ? p : q;"] * 200
     out.append("}")
     return "\n".join(out) + "\n"
 
@@ -298,7 +312,11 @@ def gen_flat_struct(n):
 
 
 # Shapes measured with an option other than the default emit, by name.
-EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"]}
+# `composite-chains` without its [json] variant: the JSON encoder takes
+# about 2 ms per level of its 8000-deep pointer types (16 s at the largest
+# size, as before #19's fix), which is not what the shape measures.
+EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
+        "composite-chains": ["--emit=summary"]}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -327,6 +345,7 @@ SHAPES = [
     ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
     ("typedef-exprs", gen_typedef_exprs, [4000, 8000, 16000, 32000]),
+    ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
 ]

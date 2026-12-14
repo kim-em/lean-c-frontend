@@ -284,6 +284,19 @@ polymorphic); `f` is reflexive, so the result is `f a b` either way. -/
     (k : Unit → { r : Bool // r = f a b }) : { r : Bool // r = f a b } :=
   ⟨w a b (fun _ => (k ()).1) (fun h => by rw [(k ()).2, h]; exact hf b), by rw [hw]; exact (k ()).2⟩
 
+/-- `ptrEqOr` for a computation that returns a value besides the comparison:
+`(same, true)` without evaluating `k` where `a` and `b` are the same value in
+memory, and `k ()` otherwise (evaluated once, through a `Thunk`). Only the
+comparison is specified; `same` is the value for equal arguments. -/
+@[inline] def ptrEqOrPair {α β : Type} {f : α → α → Bool}
+    (w : (a b : α) → (k : Unit → Bool) → (a = b → k () = true) → Bool)
+    (hw : ∀ a b k h, w a b k h = k ()) (hf : ∀ a, f a a = true) (a b : α) (same : β)
+    (k : Unit → { r : β × Bool // r.2 = f a b }) : { r : β × Bool // r.2 = f a b } :=
+  let t : Thunk { r : β × Bool // r.2 = f a b } := Thunk.mk k
+  if he : w a b (fun _ => t.get.1.2) (fun h => by rw [t.get.2, h]; exact hf b) = true then
+    ⟨(same, true), by rw [hw] at he; rw [← t.get.2]; exact he.symm⟩
+  else t.get
+
 deriving instance ReflBEq for Quals, ArrayLen, IntKind, FloatKind
 
 mutual
