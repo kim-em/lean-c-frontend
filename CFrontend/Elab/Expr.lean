@@ -381,6 +381,10 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
   let a ← promote a
   let b ← promote b
   let t ← commonType a.ty.ty b.ty.ty pos
+  -- `long double _Complex` (and, unless it is binary64, `long double`)
+  -- values are unsupported, also when only the conversions produce them
+  -- (`c ? 1.0L : 1.0i`).
+  requireLongDouble pos t
   if split then
     let dom (x : AExpr) : CType := if x.ty.ty.isComplex then t else t.realPart
     return (convTo .usualArith a (dom a), convTo .usualArith b (dom b), t)

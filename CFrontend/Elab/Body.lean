@@ -1066,6 +1066,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     if !b.ty.ty.same (.float k) then
       fail pos "expr.type" "__builtin_complex operands of different types"
     requireLongDouble pos (.float k)
+    requireLongDouble pos (.complex k)
     profileCheck pos .complex "__builtin_complex"
     let e := mk .complex #[a, b] (.ofType (.complex k))
     return some (foldComplexIn (← get) e)
