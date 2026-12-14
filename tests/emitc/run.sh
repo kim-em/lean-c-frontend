@@ -363,11 +363,11 @@ selftest "a printer that changes the bytes of static data" "the --emit=c output 
 selftest "a printer that changes the body of a function nothing calls" "the --emit=c output elaborates to different declarations or data" \
   LEAN_CFRONT="$(mutant body 's/^  return y - 1;/  return y - 2;/')" -- "$P/unobserved.c"
 selftest "a printer that shortens a string initialiser's copy" "the --emit=c output elaborates to different declarations or data" \
-  LEAN_CFRONT="$(mutant copy 's/__lcf_init), 4UL);/__lcf_init), 2UL);/')" -- "$P/unobserved.c"
+  LEAN_CFRONT="$(mutant mutant-copy 's/__lcf_init), 4UL);/__lcf_init), 2UL);/')" -- "$P/unobserved.c"
 selftest "a printer that drops a side effect of a variably modified local's bound" "the --emit=c output elaborates to different declarations or data" \
-  LEAN_CFRONT="$(mutant bound 's/^\(  __vla_bound_[0-9]*\) = ((++hits), n);/\1 = n;/')" -- "$P/unobserved.c"
+  LEAN_CFRONT="$(mutant mutant-bound 's/^\(  __vla_bound_[0-9]*\) = ((++hits), n);/\1 = n;/')" -- "$P/unobserved.c"
 selftest "a printer that adds __lcf_kw_ to an asm template's text" "the --emit=c output elaborates to different declarations or data" \
-  LEAN_CFRONT="$(mutant asm 's|/\* helper %0 \*/|/* __lcf_kw_helper %0 */|')" -- "$P/unobserved.c"
+  LEAN_CFRONT="$(mutant mutant-asm 's|/\* helper %0 \*/|/* __lcf_kw_helper %0 */|')" -- "$P/unobserved.c"
 selftest "a failing nm" "the symbol inventory failed" NM=false -- "$P/unobserved.c"
 selftest "a missing nm" "the symbol inventory failed" NM="$WORK/no-such-nm" -- "$P/unobserved.c"
 # The frontend preprocesses with $GCC: a $GCC that records its -E runs.
