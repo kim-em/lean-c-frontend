@@ -1,0 +1,507 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Ast.Program
+import Std.Data.HashMap
+import Std.Data.HashSet
+
+/-!
+# Linking translation units
+
+`link` combines the elaborated translation units of one program into one
+`Program`, as a static linker combines their objects, so that the
+interpreter can run a multi-file program (`lean-cfront --run a.c b.c`,
+`docs/INTERP.md`, *Several translation units*). It is a testing aid: the
+compiler core links objects itself.
+
+- Every identifier of internal linkage (or none: lifted block-scope statics,
+  file-scope compound literals) and every string literal of unit `N`
+  (counting from 0) is renamed to `SYMBOL@N`, so that the units' own
+  objects stay distinct; a `static` function named `main` is renamed
+  `main@N` too, so that the program starts at the external `main`.
+- External symbols are shared, objects and functions in one namespace. A
+  symbol defined in one unit (by a definition or a tentative definition,
+  which is an ordinary definition, never a common symbol) and declared in
+  others is one entity; its declarations elsewhere are dropped. Two strong
+  definitions of the same symbol (two objects, two functions or one of
+  each) are an error; otherwise the strong definition prevails, or the
+  first weak one. A GNU alias denotes the definition of its own unit: a
+  weak definition that another unit's overrides is kept, as an internal
+  `SYMBOL@N`, when an alias of its unit targets it. An inline definition
+  (`inlineOnly`) is dropped when another unit has an external definition,
+  so a call uses the external one (C11 6.7.4p7 lets a call use either).
+- The composite and enum tables are merged (`linkTables`). A complete
+  structure or union of a later unit is identified with an earlier unit's
+  entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
+  both untagged), and the same members, of the same types, at the same
+  offsets; a composite contained by value is compared with its members,
+  one reached through a pointer by its tag. Enumerations likewise, by tag,
+  type and enumerators. A forward declaration (an incomplete tagged
+  structure or union, `enum E;` or C23 `enum E : T;`) is bound to the
+  definition of its tag, when there is one; when several units define the
+  tag differently, to the one its declarations connect it to (an external
+  symbol declared in both units, whose types have the forward declaration
+  and the definition at the same position), whatever the order of the
+  units. Otherwise the forward declarations of a tag share one incomplete
+  entry. Only entries actually added get a new number; types, members and
+  initialisation paths are renumbered accordingly.
+-/
+
+namespace CFrontend.Link
+
+open Ast
+
+structure Remap where
+  comp : Array Nat
+  enum : Array Nat
+  sym : String → String
+
+mutual
+partial def mapCT (r : Remap) : CType → CType
+  | .pointer q => .pointer (mapQT r q)
+  | .array e n => .array (mapQT r e) n
+  | .function f => .function (mapFT r f)
+  | .composite id => .composite (r.comp[id]?.getD id)
+  | .enum id => .enum (r.enum[id]?.getD id)
+  | .atomic b sz al => .atomic (mapCT r b) sz al
+  | t => t
+
+partial def mapQT (r : Remap) : QualType → QualType
+  | .mk t q w => .mk (mapCT r t) q w
+
+partial def mapFT (r : Remap) : FunType → FunType
+  | .mk ret ps v p => .mk (mapQT r ret) (ps.map (mapQT r)) v p
+end
+
+def mapStep (r : Remap) : SubobjectStep → SubobjectStep
+  | .member c i => .member (r.comp[c]?.getD c) i
+  | s => s
+
+def mapRMW (r : Remap) : AtomicRMWOp → AtomicRMWOp
+  | .arith op k ct a b => .arith op k (mapQT r ct) a b
+  | .nand k ct a b => .nand k (mapQT r ct) a b
+  | op => op
+
+mutual
+partial def mapE (r : Remap) : Expr → Expr
+  | .mk n t c l => .mk (mapN r n) (mapQT r t) c l
+
+partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
+  let e := mapE r
+  match n with
+  | .var (.global s) => .var (.global (r.sym s))
+  | .stringLit s => .stringLit (r.sym s)
+  | .conv k x => .conv k (e x)
+  | .unary op k x => .unary op k (e x)
+  | .logNot x => .logNot (e x)
+  | .arith op k a b => .arith op k (e a) (e b)
+  | .cmp op k a b => .cmp op k (e a) (e b)
+  | .ptrAdd a i n s => .ptrAdd (e a) (e i) n s
+  | .ptrDiff a b n => .ptrDiff (e a) (e b) n
+  | .vmPtrAdd a i n s => .vmPtrAdd (e a) (e i) (e n) s
+  | .vmPtrDiff a b n => .vmPtrDiff (e a) (e b) (e n)
+  | .logAnd a b => .logAnd (e a) (e b)
+  | .logOr a b => .logOr (e a) (e b)
+  | .cond x a b => .cond (e x) (e a) (e b)
+  | .comma a b => .comma (e a) (e b)
+  | .deref x => .deref (e x)
+  | .addrOf x => .addrOf (e x)
+  | .member x c i => .member (e x) (r.comp[c]?.getD c) i
+  | .bitField x c i => .bitField (e x) (r.comp[c]?.getD c) i
+  | .complexPart im x => .complexPart im (e x)
+  | .assign a b => .assign (e a) (e b)
+  | .compoundAssign op k a b ct tc fc => .compoundAssign op k (e a) (e b) (mapQT r ct) tc fc
+  | .ptrCompoundAssign a i n s => .ptrCompoundAssign (e a) (e i) n s
+  | .incDec pre inc a k ct => .incDec pre inc (e a) k (mapQT r ct)
+  | .ptrIncDec pre inc a n => .ptrIncDec pre inc (e a) n
+  | .call f args ft => .call (e f) (args.map e) (mapFT r ft)
+  | .builtin b args => .builtin b (args.map e)
+  | .vaArg ap => .vaArg (e ap)
+  | .compoundLit n steps => .compoundLit n (steps.map (mapI r))
+  | .stmtExpr ls body v => .stmtExpr ls (body.map (mapS r)) (v.map e)
+  | .atomicLoad x o => .atomicLoad (e x) o
+  | .atomicStore x v o => .atomicStore (e x) (e v) o
+  | .atomicExchange x v o => .atomicExchange (e x) (e v) o
+  | .atomicRMW op x v old o => .atomicRMW (mapRMW r op) (e x) (e v) old o
+  | .atomicCompareExchange x ex d w s f => .atomicCompareExchange (e x) (e ex) (e d) w s f
+  | n => n
+
+partial def mapI (r : Remap) : InitStep → InitStep
+  | .store p v => .store (p.map (mapStep r)) (mapE r v)
+  | .zero p => .zero (p.map (mapStep r))
+  | .string p us n => .string (p.map (mapStep r)) us n
+
+partial def mapS (r : Remap) (s : Stmt) : Stmt :=
+  let e := mapE r
+  let st := mapS r
+  match s with
+  | .expr x => .expr (e x)
+  | .init n steps => .init n (steps.map (mapI r))
+  | .block ls body => .block ls (body.map st)
+  | .ite c t el => .ite (e c) (st t) (st el)
+  | .while c b => .while (e c) (st b)
+  | .doWhile b c => .doWhile (st b) (e c)
+  | .for c step b => .for (c.map e) (step.map e) (st b)
+  | .switch x b => .switch (e x) (st b)
+  | .case lo hi b => .case lo hi (st b)
+  | .default b => .default (st b)
+  | .label n b => .label n (st b)
+  | .ret x => .ret (x.map e)
+  | .vlaBound b x => .vlaBound b (e x)
+  | .vlaAlloc n x al => .vlaAlloc n (e x) al
+  | .vlaExit ns j => .vlaExit ns (st j)
+  | .asm info outs ins => .asm info (outs.map e) (ins.map e)
+  | s => s
+end
+
+partial def mapSI (r : Remap) : StaticInit → StaticInit
+  | .scalar e => .scalar (mapE r e)
+  | .array es => .array (es.map (mapSI r))
+  | .struct ms => .struct (ms.map (mapSI r))
+  | .union i v => .union i (mapSI r v)
+  | si => si
+
+def mapItem (r : Remap) : DataItem → DataItem
+  | .addr s o => .addr (r.sym s) o
+  | it => it
+
+def mapAttrs (r : Remap) (a : SymbolAttrs) : SymbolAttrs :=
+  { a with aliasOf := a.aliasOf.map r.sym }
+
+def mapLocal (r : Remap) (v : LocalVar) : LocalVar := { v with type := mapQT r v.type }
+
+def mapGlobal (r : Remap) (g : GlobalVar) : GlobalVar :=
+  { g with symbol := r.sym g.symbol, type := mapQT r g.type, attrs := mapAttrs r g.attrs,
+           init := g.init.map fun gi => { typed := mapSI r gi.typed, flat := gi.flat.map (mapItem r) } }
+
+def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
+  { f with symbol := r.sym f.symbol, type := mapFT r f.type, attrs := mapAttrs r f.attrs,
+           body := f.body.map fun b =>
+             { b with params := b.params.map fun p => { var := mapLocal r p.var, incoming := mapQT r p.incoming },
+                      locals := b.locals.map (mapLocal r), body := mapS r b.body } }
+
+def qualKey (q : QualType) : String := s!"{q.quals.const}{q.quals.volatile}{q.quals.restrict}"
+
+/-- A key for the compatibility of types across units (C11 6.2.7p1): a
+composite contained by value is compared with its members, recursively; one
+reached through a pointer by its tag (it may be incomplete in one unit), or
+by its members when it is untagged. An enum is compared by its tag (or
+values) and compatible type. -/
+partial def typeKey (p : Program) (visiting : List Nat) (byValue : Bool) : CType → String
+  | .pointer q => s!"*{qualKey q}{typeKey p visiting false q.ty}"
+  | .array e n => s!"[{reprStr n}]{qualKey e}{typeKey p visiting byValue e.ty}"
+  | .function (.mk ret ps v pr) =>
+    s!"fn({",".intercalate (ps.map fun q => typeKey p visiting false q.ty)}{if v then ",..." else ""}{if pr then "" else "?"})" ++
+      typeKey p visiting false ret.ty
+  | .composite id => match p.composites[id]? with
+    | some c =>
+      let kw := if c.isUnion then "union" else "struct"
+      match c.tag with
+      | some t =>
+        if byValue && c.complete && !visiting.contains id then s!"{kw} {t} " ++ membersKey p (id :: visiting) c
+        else s!"{kw} {t}"
+      | none => if visiting.contains id then s!"{kw} <recursive>" else s!"{kw} " ++ membersKey p (id :: visiting) c
+    | none => "?"
+  | .enum id => match p.enums[id]? with
+    | some e => s!"enum {e.tag.getD (reprStr e.enumerators)}"
+    | none => "?"
+  | .atomic b _ _ => s!"_Atomic({typeKey p visiting byValue b})"
+  | t => reprStr t
+where
+  membersKey (p : Program) (visiting : List Nat) (c : Composite) : String :=
+    s!"\{{c.size},{c.align}|" ++ ";".intercalate (c.members.toList.map fun m =>
+      s!"{m.name.getD ""}:{qualKey m.type}{typeKey p visiting true m.type.ty}:{m.offset}:{m.bitField.map (·.width)}") ++ "}"
+
+/-- The key of a complete composite: its kind, tag and members, those of
+the composites it contains by value included. -/
+def compositeKey (p : Program) (id : Nat) : String :=
+  match p.composites[id]? with
+  | some c => s!"{c.isUnion}|{c.tag.getD ""}|" ++ typeKey.membersKey p [id] c
+  | none => ""
+
+/-- The key of an enum with its enumerators. -/
+def enumKey (e : EnumInfo) : String :=
+  s!"{e.tag.getD ""}|{reprStr e.compatible}|{e.fixedUnderlying}|{reprStr e.enumerators}"
+
+/-- Whether an enum entry is only a forward declaration (`enum E;`, or C23
+`enum E : T;`), which another unit's definition completes. -/
+def enumForward (e : EnumInfo) : Bool := e.tag.isSome && (!e.complete || e.enumerators.isEmpty)
+
+/-- Whether a function provides a definition that a linker sees. -/
+def strongFunction (f : FunctionDecl) : Bool :=
+  f.definition == .external && f.linkage == .external
+
+/-- What a unit's entry of the composite (or enum) table becomes. -/
+inductive Slot where
+  /-- A new entry of the linked table, copied from this unit's entry. -/
+  | fresh (g : Nat)
+  /-- An entry of the linked table that an earlier unit's entry created. -/
+  | shared (g : Nat)
+  /-- A forward declaration, still to be resolved. -/
+  | pending
+  deriving Inhabited, BEq
+
+def Slot.id? : Slot → Option Nat
+  | .fresh g | .shared g => some g
+  | .pending => none
+
+/-- The pairs of composite and enum entries of two units' declarations of
+one entity that occupy the same positions of its type. -/
+partial def typePairs (a b : CType) (acc : Array (Bool × Nat × Nat)) : Array (Bool × Nat × Nat) :=
+  match a, b with
+  | .pointer x, .pointer y => typePairs x.ty y.ty acc
+  | .array x _, .array y _ => typePairs x.ty y.ty acc
+  | .atomic x _ _, .atomic y _ _ => typePairs x y acc
+  | .function (.mk r ps _ _), .function (.mk r' ps' _ _) =>
+    (ps.zip ps').foldl (fun acc (x, y) => typePairs x.ty y.ty acc) (typePairs r.ty r'.ty acc)
+  | .composite i, .composite j => acc.push (true, i, j)
+  | .enum i, .enum j => acc.push (false, i, j)
+  | _, _ => acc
+
+/-- The linked composite and enum tables: per unit, the linked entry of
+each of its entries, and the linked entries with the unit and entry each
+is copied from (see the module documentation). -/
+def linkTables (units : Array Program) :
+    Except String (Array (Array Nat) × Array (Array Nat) × Array (Nat × Nat) × Array (Nat × Nat)) := do
+  -- Composites. Entry 0 is the `va_list` structure of every unit.
+  let mut cslots : Array (Array Slot) := #[]
+  let mut csrc : Array (Nat × Nat) := #[(0, 0)]
+  let mut byKey : Std.HashMap String (Array Nat) := {}
+  let mut esrc : Array (Nat × Nat) := #[]
+  let mut eslots : Array (Array Slot) := #[]
+  let mut ebyKey : Std.HashMap String (Array Nat) := {}
+  for h : u in [0:units.size] do
+    let p := units[u]
+    let mut slots : Array Slot := #[.shared 0]
+    let mut claimed : Std.HashSet Nat := {}
+    let mut newKeys : Array (String × Nat) := #[]
+    for h : i in [1:p.composites.size] do
+      let c := p.composites[i]!
+      if !c.complete && c.tag.isSome && !c.inFunction then slots := slots.push .pending; continue
+      let key := compositeKey p i
+      let reuse := if c.inFunction || !c.complete then none
+        else ((byKey[key]?).getD #[]).find? (!claimed.contains ·)
+      match reuse with
+      | some g => claimed := claimed.insert g; slots := slots.push (.shared g)
+      | none =>
+        let g := csrc.size
+        csrc := csrc.push (u, i)
+        slots := slots.push (.fresh g)
+        if c.complete && !c.inFunction then newKeys := newKeys.push (key, g)
+    -- A unit's own entries become candidates for later units only.
+    for (k, g) in newKeys do byKey := byKey.insert k (((byKey[k]?).getD #[]).push g)
+    cslots := cslots.push slots
+    let mut es : Array Slot := #[]
+    let mut eclaimed : Std.HashSet Nat := {}
+    let mut enew : Array (String × Nat) := #[]
+    for h : i in [0:p.enums.size] do
+      let e := p.enums[i]
+      if enumForward e then es := es.push .pending; continue
+      let key := enumKey e
+      match ((ebyKey[key]?).getD #[]).find? (!eclaimed.contains ·) with
+      | some g => eclaimed := eclaimed.insert g; es := es.push (.shared g)
+      | none =>
+        let g := esrc.size
+        esrc := esrc.push (u, i)
+        es := es.push (.fresh g)
+        enew := enew.push (key, g)
+    for (k, g) in enew do ebyKey := ebyKey.insert k (((ebyKey[k]?).getD #[]).push g)
+    eslots := eslots.push es
+  -- Forward declarations: the definition of the same tag, when there is
+  -- only one; otherwise the one the linked declarations connect them to
+  -- (an external object or function declared in both units, whose types
+  -- have the forward declaration and a definition at the same position).
+  let tagOfC (g : Nat) : Option String := do
+    let (u, i) ← csrc[g]?
+    let c ← units[u]? >>= (·.composites[i]?)
+    let t ← c.tag
+    if c.complete && !c.inFunction then some s!"{c.isUnion} {t}" else none
+  let tagOfE (g : Nat) : Option String := do
+    let (u, i) ← esrc[g]?
+    let e ← units[u]? >>= (·.enums[i]?)
+    e.tag
+  let pendTagC (u i : Nat) : Option String := do
+    let c ← units[u]? >>= (·.composites[i]?)
+    let t ← c.tag
+    some s!"{c.isUnion} {t}"
+  let pendTagE (u i : Nat) : Option String := do
+    let e ← units[u]? >>= (·.enums[i]?)
+    e.tag
+  let mut candC : Std.HashMap String (Array Nat) := {}
+  for g in [0:csrc.size] do
+    if let some t := tagOfC g then candC := candC.insert t (((candC[t]?).getD #[]).push g)
+  let mut candE : Std.HashMap String (Array Nat) := {}
+  for g in [0:esrc.size] do
+    if let some t := tagOfE g then candE := candE.insert t (((candE[t]?).getD #[]).push g)
+  for u in [0:units.size] do
+    for i in [0:cslots[u]!.size] do
+      if cslots[u]![i]! == .pending then
+        if let some t := pendTagC u i then
+          if let some #[g] := candC[t]? then cslots := cslots.modify u (·.set! i (.shared g))
+    for i in [0:eslots[u]!.size] do
+      if eslots[u]![i]! == .pending then
+        if let some t := pendTagE u i then
+          if let some #[g] := candE[t]? then eslots := eslots.modify u (·.set! i (.shared g))
+  -- The declarations of each external symbol, by unit.
+  let mut decls : Std.HashMap String (Array (Nat × CType)) := {}
+  for h : u in [0:units.size] do
+    let p := units[u]
+    for g in p.globals do
+      if g.linkage == .external then decls := decls.insert g.symbol (((decls[g.symbol]?).getD #[]).push (u, g.type.ty))
+    for f in p.functions do
+      if f.linkage == .external then
+        decls := decls.insert f.symbol (((decls[f.symbol]?).getD #[]).push (u, .function f.type))
+  let mut changed := true
+  while changed do
+    changed := false
+    for (_, ds) in decls.toList do
+      for (u, a) in ds do
+        for (v, b) in ds do
+          if u == v then continue
+          for (isComp, i, j) in typePairs a b #[] do
+            if isComp then
+              match cslots[u]![i]?, cslots[v]![j]? with
+              | some .pending, some s =>
+                if let some g := s.id? then
+                  if tagOfC g == pendTagC u i && (tagOfC g).isSome then
+                    cslots := cslots.modify u (·.set! i (.shared g)); changed := true
+              | _, _ => pure ()
+            else
+              match eslots[u]![i]?, eslots[v]![j]? with
+              | some .pending, some s =>
+                if let some g := s.id? then
+                  if tagOfE g == pendTagE u i && (tagOfE g).isSome then
+                    eslots := eslots.modify u (·.set! i (.shared g)); changed := true
+              | _, _ => pure ()
+  -- What remains: one shared incomplete entry per tag, whatever the order.
+  let mut fwdC : Std.HashMap String Nat := {}
+  let mut fwdE : Std.HashMap String Nat := {}
+  for u in [0:units.size] do
+    for i in [0:cslots[u]!.size] do
+      if cslots[u]![i]! == .pending then
+        let t := (pendTagC u i).getD ""
+        match fwdC[t]? with
+        | some g => cslots := cslots.modify u (·.set! i (.shared g))
+        | none =>
+          let g := csrc.size
+          csrc := csrc.push (u, i); fwdC := fwdC.insert t g
+          cslots := cslots.modify u (·.set! i (.fresh g))
+    for i in [0:eslots[u]!.size] do
+      if eslots[u]![i]! == .pending then
+        let t := (pendTagE u i).getD ""
+        match fwdE[t]? with
+        | some g => eslots := eslots.modify u (·.set! i (.shared g))
+        | none =>
+          let g := esrc.size
+          esrc := esrc.push (u, i); fwdE := fwdE.insert t g
+          eslots := eslots.modify u (·.set! i (.fresh g))
+  let cmaps := cslots.map (·.map fun s => s.id?.getD 0)
+  let emaps := eslots.map (·.map fun s => s.id?.getD 0)
+  return (cmaps, emaps, csrc, esrc)
+
+/-- A definition the linker sees, of an object or a function. -/
+structure Def where
+  unit : Nat
+  weak : Bool
+
+/-- Link the elaborated units of one program (see the module documentation). -/
+def link (units : Array Program) : Except String Program := do
+  let some first := units[0]? | throw "no translation units"
+  for h : u in [0:units.size] do
+    if units[u].target != first.target then
+      throw s!"unit {u} is for target {units[u].target}, unit 0 for {first.target}"
+  let (cmaps, emaps, csrc, esrc) ← linkTables units
+  -- Each unit's own names: internal (or no) linkage, and string literals.
+  let syms : Array (String → String) := (List.range units.size).toArray.map fun u =>
+    let p := units[u]!
+    let own : Std.HashSet String :=
+      (p.globals.filter (·.linkage != .external)).foldl (fun s g => s.insert g.symbol)
+        ((p.functions.filter (·.linkage == .internal)).foldl (fun s f => s.insert f.symbol)
+          (p.strings.foldl (fun s sd => s.insert sd.symbol) {}))
+    fun s => if units.size > 1 && own.contains s then s!"{s}@{u}" else s
+  let remap (u : Nat) : Remap := { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]! }
+  let comps : Array Composite := csrc.map fun (u, i) =>
+    let c := units[u]!.composites[i]!
+    { c with members := c.members.map fun m => { m with type := mapQT (remap u) m.type } }
+  let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
+  let mut globals : Array (Nat × GlobalVar) := #[]
+  let mut functions : Array (Nat × FunctionDecl) := #[]
+  let mut strings : Array StringData := #[]
+  let mut typedefs : Array (String × QualType) := #[]
+  let mut fileAsms : Array FileAsm := #[]
+  for h : u in [0:units.size] do
+    let p := units[u]
+    let r := remap u
+    globals := globals ++ p.globals.map fun g => (u, mapGlobal r g)
+    -- A `static` function named `main` is not the program's entry point.
+    functions := functions ++ p.functions.map fun f =>
+      let f := mapFunction r f
+      (u, if f.linkage == .internal && f.name == "main" then { f with name := s!"main@{u}" } else f)
+    strings := strings ++ p.strings.map fun sd => { sd with symbol := r.sym sd.symbol }
+    typedefs := typedefs ++ p.typedefs.map fun (n, q) => (n, mapQT r q)
+    fileAsms := fileAsms ++ p.fileAsms
+  -- The definitions of each external symbol, objects and functions alike
+  -- (one namespace): one strong definition, or weak ones only.
+  let mut defs : Std.HashMap String (Array Def) := {}
+  for (u, g) in globals do
+    if g.linkage == .external && g.status != .declaration then
+      defs := defs.insert g.symbol (((defs[g.symbol]?).getD #[]).push { unit := u, weak := g.attrs.weak })
+  for (u, f) in functions do
+    if strongFunction f then
+      defs := defs.insert f.symbol (((defs[f.symbol]?).getD #[]).push { unit := u, weak := f.attrs.weak })
+  let mut winner : Std.HashMap String Nat := {}
+  for (sym, ds) in defs.toList do
+    let strong := ds.filter (!·.weak)
+    if strong.size > 1 then throw s!"multiple definition of '{sym}'"
+    match strong[0]? <|> ds[0]? with
+    | some d => winner := winner.insert sym d.unit
+    | none => pure ()
+  -- A GNU alias denotes the definition of its own unit: a weak definition
+  -- that another unit's overrides is kept, under its unit's name, for the
+  -- aliases of its unit.
+  let mut aliasTargets : Std.HashSet (Nat × String) := {}
+  for (u, g) in globals do
+    if let some t := g.attrs.aliasOf then aliasTargets := aliasTargets.insert (u, t)
+  for (u, f) in functions do
+    if let some t := f.attrs.aliasOf then aliasTargets := aliasTargets.insert (u, t)
+  let overridden (u : Nat) (sym : String) : Bool := (winner[sym]?).any (· != u)
+  let retarget (u : Nat) (a : SymbolAttrs) : SymbolAttrs :=
+    match a.aliasOf with
+    | some t => if overridden u t && (defs[t]?).any (·.any (·.unit == u)) then { a with aliasOf := some s!"{t}@{u}" } else a
+    | none => a
+  let mut gs : Array GlobalVar := #[]
+  let mut declared : Std.HashSet String := {}
+  for (u, g) in globals do
+    let g := { g with attrs := retarget u g.attrs }
+    if g.linkage != .external then gs := gs.push g; continue
+    if g.status == .declaration then
+      if !defs.contains g.symbol && !declared.contains g.symbol then
+        declared := declared.insert g.symbol; gs := gs.push g
+      continue
+    if winner[g.symbol]? == some u then gs := gs.push g
+    else if aliasTargets.contains (u, g.symbol) then
+      gs := gs.push { g with symbol := s!"{g.symbol}@{u}", linkage := .internal }
+  let mut fs : Array FunctionDecl := #[]
+  let mut fdeclared : Std.HashSet String := {}
+  for (u, f) in functions do
+    let f := { f with attrs := retarget u f.attrs }
+    if f.linkage == .internal then fs := fs.push f; continue
+    if strongFunction f then
+      if winner[f.symbol]? == some u then fs := fs.push f
+      else if aliasTargets.contains (u, f.symbol) then
+        fs := fs.push { f with symbol := s!"{f.symbol}@{u}", linkage := .internal, definition := .internal }
+      continue
+    -- Declarations and inline definitions: only when no unit defines the
+    -- symbol, one entry each, an inline definition first.
+    if defs.contains f.symbol then continue
+    if f.body.isSome then
+      if !fs.any (fun x => x.linkage == .external && x.symbol == f.symbol && x.body.isSome) then
+        fs := (fs.filter fun x => !(x.linkage == .external && x.symbol == f.symbol)).push f
+        fdeclared := fdeclared.insert f.symbol
+    else if !fdeclared.contains f.symbol then
+      fdeclared := fdeclared.insert f.symbol; fs := fs.push f
+  return { target := first.target, composites := comps, enums, globals := gs, functions := fs,
+           strings, typedefs, fileAsms }
+
+end CFrontend.Link

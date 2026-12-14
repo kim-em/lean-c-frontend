@@ -99,7 +99,7 @@ The tests here (`tests/CFrontendTests/Integration.lean` and
 checker; that the elaborator produces exactly it from the file (lexed
 without preprocessing, the files having no directives) and, through the
 whole pipeline, the same declarations, tables and static data under the
-normalisation of `--emit=decls`; that the linked units give the expected
+normalisation of `--emit=decls`; that the units, linked by `CFrontend.Link.link`, give the expected
 observations in the interpreter, with GCC, and through the `--emit=c` round
 trip (on x86-64, and, for the fixtures without a `targets` file that
 excludes it, on AArch64 under `qemu-aarch64` from `tests/aarch64/run.sh`).

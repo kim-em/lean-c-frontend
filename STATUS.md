@@ -25,6 +25,12 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 - 11 (the built-in preprocessor, including `#embed`; it agrees with the
   external one on the whole corpus, the headers and the real code, and is
   the default)
+- 12 (`Target.aarch64_linux`, with its cross-checks against
+  `aarch64-linux-gnu-gcc` under `qemu-aarch64`: predefined macros, headers,
+  layout, enums and static data, and the `--emit=c` round trip of the
+  whole runnable corpus and the multi-file programs, with the layout and
+  static data cross-checks on every program and output;
+  `tests/aarch64/run.sh`)
 
 Not yet complete, and what remains for each:
 
@@ -37,22 +43,18 @@ Not yet complete, and what remains for each:
   the field's width, so such arithmetic gives other results than GCC's
   (*Notes for consumers*; PLAN.md, *Accepted language*: bit-fields of
   every integer type).
-- 5 (statements, functions and initialisers): the cross-translation-unit
-  tests of PLAN.md, Testing 5 (`tests/emitc/multi` has inline
-  definitions, objects, and weak symbols and aliases; thread-local objects
-  are covered by the integration fixture `fixture-m9`); the
-  normalised AST comparison of function bodies in the idempotence test
-  (Testing 6), which compares declarations, tables and data only; the
-  `--emit=c` output must re-parse without diagnostics (Testing 6), which
-  `tests/interp/progs/knr_exceptions.c`'s does not (a call without a
-  prototype prints its arguments unconverted for the prototype the output
-  declares); and the hand-written corpus must have every diagnostic as a
-  must-fail test (Testing 2): about 100 of the diagnostic identifiers in
-  `CFrontend/` are named by no test.
-- 6 (semantics): the constant-folding theorem (PLAN.md, *Proofs*; see
-  *Notes for consumers*), and floating point through `lean-hardware-float`'s C
-  view instead of the stand-in `CFrontend/Float/Arith.lean` (*Semantics*:
-  floating point).
+- 5 (statements, functions and initialisers): the hand-written corpus
+  must have every diagnostic as a must-fail test (PLAN.md, Testing 2):
+  about 100 of the diagnostic identifiers in `CFrontend/` are named by no
+  test. (The cross-translation-unit tests, Testing 5, and the normalised
+  comparison of function bodies, Testing 6, are done.)
+- 6 (semantics): the constant-folding theorem (`constFold`,
+  `CFrontend/Interp/ConstFoldProof.lean`) does not cover integer constant
+  expressions that read a `constexpr` bit-field member (`docs/INTERP.md`:
+  `--emit=constfold-check` checks them, the proof does not); and floating
+  point in the interpreter must go through `lean-hardware-float`'s C view
+  instead of the stand-in `CFrontend/Float/Arith.lean` (PLAN.md,
+  *Semantics*: floating point).
 - 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
   zlib and c-testsuite elaborate, pass the checker and the JSON round trip,
   but their own tests do not yet run through the `--emit=c` round trip (the
@@ -87,12 +89,6 @@ Not yet complete, and what remains for each:
   a variably modified type; and `++`, `--`, `+=` and `-=` on a variably
   modified pointer that is not a named object, and atomic arithmetic on a
   pointer to a VLA (`unsupported.vla-pointer-update`).
-- 12 (second target): the AArch64 `--emit=c` round trip of the whole
-  runnable corpus under `qemu-aarch64` (`tests/aarch64/roundtrip.sh`,
-  Testing 13), with the layout and static data cross-checks against the
-  cross compiler on every single-file program and on its output, passes
-  except for `knr_exceptions.c`, whose output does not re-elaborate (as
-  for milestone 5).
 - 13 (inline assembly; PLAN.md, *Statements: Inline assembly*, the
   documented subset): symbolic immediates, `"i"(&g)` and `"i"("str")`,
   which GCC accepts on x86-64 (`unsupported.asm-immediate`); `%` followed
@@ -141,21 +137,32 @@ Not yet complete, and what remains for each:
   (`tests/realcode`). The `WellTyped` judgement
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
-  every output unless `--no-check`. Still to come for milestones 4 and 5:
-  cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
   trip (`tests/emitc/run.sh`): the corpus runs identically after the round
-  trip, the output elaborates again to the same declarations, tables and
-  static data (`--emit=decls`), the layout (with bit probes) and static
-  data cross-checks pass on the corpus and on the output, separately
-  emitted translation units link (`tests/emitc/multi`), and printing
-  reaches a fixed point. Still to come for milestone 5: see the follow-ups
-  below. Float literals are converted exactly with rationals until
-  `lean-hardware-float`'s conversion is available.
-- `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
+  trip; the output elaborates again to the same declarations, tables,
+  static data and function bodies, under the normalisation of
+  `docs/AST.md` (`--emit=decls`, which lists the bodies with their locals,
+  initialisation steps and casts normalised); the layout (with bit probes)
+  and static data cross-checks pass on the corpus and on the output; the
+  output is a fixed point after one iteration, and the same with either
+  preprocessor; all of it also for `aarch64-linux` under `qemu-aarch64`
+  (`tests/aarch64/run.sh`). Cross-translation-unit tests
+  (`tests/emitc/multi`, 31 multi-file programs: shared declarations,
+  tentative definitions, `extern` objects of incomplete type, C99 and GNU
+  inline semantics, static locals, enums and typedefs, function pointers,
+  thread-local objects (also in two threads), weak symbols and aliases,
+  forward-declared and untagged types, and more): each file is checked as above, and the originals linked, the
+  outputs linked, and the interpreter on the linked units (`lean-cfront
+  --run FILES`, `docs/INTERP.md`) behave the same. Float literals are
+  converted exactly with rationals until `lean-hardware-float`'s conversion is
+  available.
+- `lean-cfront --run FILE...`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
-  a libc model and the constant-folding property test
-  (`--emit=constfold-check`); documented in `docs/INTERP.md`. The proof
+  a libc model, the linking of several translation units
+  (`CFrontend/Link.lean`), the constant-folding property test
+  (`--emit=constfold-check`) and the constant-folding theorem
+  (`CFrontend/Interp/ConstFoldProof.lean`, `constFold`); documented in
+  `docs/INTERP.md`. The proof
   that merging zero runs preserves the bytes and size of a flattened
   initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
@@ -173,8 +180,9 @@ Not yet complete, and what remains for each:
   against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI),
   which also runs the preprocessor agreement test for it: the built-in
   preprocessor (the default for both targets) takes the cross compiler's
-  search list and agrees with it. Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
-  Testing 13), once `--emit=c` is available.
+  search list and agrees with it, and runs the `--emit=c` round trip of
+  the corpus and the cross-translation-unit programs under
+  `qemu-aarch64` (PLAN.md, Testing 13).
 - `lean-cfront --emit=json FILE`: the elaborated AST as versioned JSON
   (`"format":"cfrontend/ast","version":1`, milestone 7), with interned
   types and a files table; documented in `docs/AST.md` with the schema
@@ -305,6 +313,10 @@ milestones 4 and 6 above.
 
 ## Notes for consumers
 
+- Release tags (README, *Releases*; #35): none yet. Tags start once
+  PLAN.md's *Definition of done* is met apart from items blocked
+  upstream, one per Lean stable release and release candidate. Until
+  then, pin a commit of `main`.
 - Milestone 14 (complex arithmetic): a new type constructor `CType.complex
   k` (layout `Target.complexLayout`: two parts, aligned as the part), the
   arithmetic and comparison kinds `complexFloat` and `complexDouble`, the
@@ -496,16 +508,6 @@ milestones 4 and 6 above.
   checker and its proof, and `--emit=c` (which C cannot spell directly);
   deferred as a design change. The corpus avoids the operation
   (`tests/emitc/progs/bitfield_values.c`).
-- Follow-ups from the review of `--emit=c` (milestone 5):
-  - the hand-written differential corpus has 67 runnable programs, 3
-    multi-file programs and the elaborator's valid fixtures; PLAN.md asks
-    for at least 300 runnable programs (Testing 2), still to be written;
-  - the round trip compares function bodies by running the programs, not
-    as ASTs: `--emit=decls` covers declarations, tables and static data,
-    and a normalised comparison of bodies (locals, initialisation steps
-    and casts under the normalisation of `docs/AST.md`) is still to come;
-  - the cross-translation-unit tests do not yet cover thread-local
-    objects (milestone 9).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
@@ -529,26 +531,6 @@ milestones 4 and 6 above.
   text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
   `⟨file, line, col, 0⟩`.
 - Outstanding for milestone 6 (the interpreter):
-  - The constant-folding theorem (PLAN.md, *Proofs*) is not proved; it is
-    checked as a property (`--emit=constfold-check`, at the elaborator's
-    folding sites and on every integer subexpression of every function
-    body, run on the whole corpus). What remains: `Elab.evalIntConst` and
-    the interpreter's `evalRV` are `partial` (evalRV is mutually recursive
-    with statements and calls, and evalIntConst evaluates named constants'
-    initialisers, which are not subterms), so nothing can be proved about
-    them. The proof needs total versions of both (structural or
-    well-founded recursion, with the interpreter's fuel made a decreasing
-    argument), a lemma that the expressions evalIntConst accepts read no
-    memory except named constants, and one lemma per operator relating
-    `normArith`/`wrapTo`/`bitwise`/`foldIntArith` to the interpreter's
-    checked arithmetic and conversions. `docs/INTERP.md` (*The
-    constant-folding property*) states the plan. This is the outstanding
-    item for this milestone.
-  - The hand-written differential corpus has 121 defined programs
-    (`tests/interp/progs` and `tests/emitc/progs`), not the 300 PLAN.md
-    asks for. Each existing program exercises several features; growing the
-    corpus to 300 is ongoing work that does not block the interpreter, and
-    every UB kind and unsupported outcome has its own must-fail test.
   - A call's arguments, and other operands that are not value combinators,
     are evaluated without interleaving calls of sibling operands between
     their evaluations (`docs/INTERP.md`, *Unspecified orders*).

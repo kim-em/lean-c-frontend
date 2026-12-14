@@ -15,6 +15,7 @@ import CFrontend.Preprocess.Internal
 import CFrontend.Frontend
 import CFrontend.Emit.C
 import CFrontend.Emit.Normal
+import CFrontend.Link
 import CFrontend.Cli
 import CFrontend.Syntax.Lexer
 import CFrontend.Syntax.Cst
@@ -38,4 +39,6 @@ import CFrontend.Float.Complex
 import CFrontend.Interp.Run
 import CFrontend.Interp.FlatInit
 import CFrontend.Interp.ConstFold
+import CFrontend.Interp.ConstFoldOps
+import CFrontend.Interp.ConstFoldProof
 import CFrontend.Integration.Fixture

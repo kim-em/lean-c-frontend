@@ -19,7 +19,8 @@ the hand-built AST of `CFrontend.Integration.Fixture`:
   normalisation of `--emit=decls`, as the file through the whole pipeline
   (the default preprocessor, the built-in one).
 
-The units, linked (`linkUnits`), pass the checker, and the interpreter's
+The units, linked (`CFrontend.Link.link`, as `lean-cfront --run a.c b.c`
+links them), pass the checker, and the interpreter's
 observations are exactly those of the fixture's `expected` file (or, for a
 fixture with assembly, which the interpreter does not run, all
 `unsupported asm`).
@@ -48,68 +49,6 @@ def elabRaw (name src : String) : Program × Array Diagnostic :=
   let (tu, ds, sys) := Syntax.parseTextFull opts.dialect name src
   let (p, ds2) := Elab.elaborate opts sys tu
   (p, ds ++ ds2)
-
-/-! ## Linking the units, for the interpreter
-
-The interpreter runs one `Program`. These fixtures need only a small part
-of a linker, so `linkUnits` handles exactly that and refuses everything
-else: the units must have the same target and the same composite and enum
-tables (each has only the `va_list` structure), and no two may give the
-same name to objects or functions with internal or no linkage, or to
-string literals. Each symbol with external linkage keeps its one
-definition (or tentative definition), or else its first declaration, and
-every declaration must have the definition's type. -/
-
-def checkSameType (what sym : String) (ok : Bool) : Except String Unit :=
-  if ok then pure () else throw s!"{what} {sym} is declared with different types"
-
-def mergeGlobals (gs : Array GlobalVar) : Except String (Array GlobalVar) := do
-  let mut out : Array GlobalVar := #[]
-  for g in gs do
-    match out.findIdx? (·.symbol == g.symbol) with
-    | none => out := out.push g
-    | some i =>
-      let h := out[i]!
-      if g.linkage != .external || h.linkage != .external then
-        throw s!"two objects are named {g.symbol} and one has internal linkage"
-      checkSameType "object" g.symbol (g.type == h.type && g.threadLocal == h.threadLocal)
-      match h.status, g.status with
-      | .declaration, .declaration => pure ()
-      | .declaration, _ => out := out.set! i g
-      | _, .declaration => pure ()
-      | _, _ => throw s!"object {g.symbol} is defined twice"
-  return out
-
-def mergeFunctions (fs : Array FunctionDecl) : Except String (Array FunctionDecl) := do
-  let mut out : Array FunctionDecl := #[]
-  for f in fs do
-    match out.findIdx? (·.symbol == f.symbol) with
-    | none => out := out.push f
-    | some i =>
-      let h := out[i]!
-      if f.linkage != .external || h.linkage != .external then
-        throw s!"two functions are named {f.symbol} and one has internal linkage"
-      checkSameType "function" f.symbol (f.type == h.type)
-      match h.body, f.body with
-      | none, some _ => out := out.set! i f
-      | some _, some _ => throw s!"function {f.symbol} is defined twice"
-      | _, none => pure ()
-  return out
-
-def linkUnits (units : Array Program) : Except String Program := do
-  let some p0 := units[0]? | throw "no units"
-  for p in units do
-    if p.target != p0.target then throw "the units are for different targets"
-    if !(p.composites == p0.composites && p.enums == p0.enums) then
-      throw "the units' composite or enum tables differ"
-    if !p.fileAsms.isEmpty then throw "file-scope asm"
-  let strings := units.flatMap (·.strings)
-  for h : i in [0:strings.size] do
-    if strings.extract 0 i |>.any (·.symbol == strings[i].symbol) then
-      throw s!"two string literals are named {strings[i].symbol}"
-  return { p0 with globals := ← mergeGlobals (units.flatMap (·.globals)),
-                   functions := ← mergeFunctions (units.flatMap (·.functions)),
-                   strings, typedefs := #[] }
 
 /-! ## Expected observations
 
@@ -172,13 +111,13 @@ def unitTests (fx : String) (name : String) (hand : Program) : List TestCase :=
        let (ds, p?) ← elaborateFile env {} (dir fx / name).toString
        let some p := p? | return some s!"elaboration failed: {ds.map (·.message)}"
        if !ds.isEmpty then return some s!"diagnostics: {ds.map (·.message)}"
-       let (got, want) := (Emit.Normal.decls p, Emit.Normal.decls hand)
+       let (got, want) := (Emit.Normal.decls Target.x86_64_linux p, Emit.Normal.decls Target.x86_64_linux hand)
        if got == want then return none
        return some s!"--emit=decls gives\n{got}\nfor the hand-built AST\n{want}" }]
 
 def runTest (fx : String) (units : Array (String × Program)) : TestCase :=
   { name := s!"{fx}: the linked units, in the interpreter, give the expected observations", run := do
-      let p ← match linkUnits (units.map (·.2)) with
+      let p ← match Link.link (units.map (·.2)) with
         | .ok p => pure p
         | .error e => return some s!"link: {e}"
       if let .error e := Check.checkWellTyped Target.x86_64_linux p then
@@ -198,25 +137,17 @@ def runTest (fx : String) (units : Array (String × Program)) : TestCase :=
       return some s!"observations {got.map (·.1)}, expected {expected.map (·.1)} \
         (stdout {got.map (String.fromUTF8! ·.2)})" }
 
-def linkerTests : List TestCase :=
-  let s1 := Integration.Fixture.stage1.map (·.2)
-  let refuses (name : String) (units : Array Program) : TestCase :=
-    { name := s!"linkUnits refuses {name}", run := pure <|
-        match linkUnits units with
-        | .ok _ => some "accepted"
-        | .error _ => none }
-  [refuses "two definitions of an object" (s1.push { s1[1]! with functions := #[] }),
-   refuses "two definitions of a function" (s1.push { s1[1]! with globals := #[] }),
-   refuses "a declaration of another type"
-     (s1.modify 0 fun p => { p with globals := p.globals.map fun g => { g with type := Integration.Fixture.longT } }),
-   { name := "an unlinked unit does not run", run := pure <|
-       match (Interp.run Integration.Fixture.Stage1.unitA Target.x86_64_linux {}).observations[0]? with
-       | some o => if o.outcome.render.startsWith "exit" then some "it ran" else none
-       | none => some "no observation" }]
+/-- An unlinked unit does not run: what the other unit defines is missing
+(so the interpreter runs are of the linked program). -/
+def unlinkedTest : TestCase :=
+  { name := "an unlinked unit of the first fixture does not run", run := pure <|
+      match (Interp.run Integration.Fixture.Stage1.unitA Target.x86_64_linux {}).observations[0]? with
+      | some o => if o.outcome.render.startsWith "exit" then some "it ran" else none
+      | none => some "no observation" }
 
 def suites : List (String × List TestCase) :=
   [("integration fixture",
     (fixtures.flatMap fun (fx, units) =>
-      (units.toList.flatMap fun (n, p) => unitTests fx n p) ++ [runTest fx units]) ++ linkerTests)]
+      (units.toList.flatMap fun (n, p) => unitTests fx n p) ++ [runTest fx units]) ++ [unlinkedTest])]
 
 end CFrontendTests.IntegrationTests

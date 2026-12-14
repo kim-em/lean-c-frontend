@@ -867,9 +867,10 @@ def iceConvKind (k : ConvKind) : Bool :=
     k = .defaultArgPromotion
 
 /-- The form of an integer constant expression (6.6p6), whatever its
-operands' values: the nodes `iceVal` evaluates, and nothing else. An operand
-that is not evaluated must have this form too (6.6p3 lets it divide by zero,
-not read an object). -/
+operands' values: the nodes `iceVal` evaluates, and the comma operator. It
+is the form an operand that is not evaluated (of `&&`, `||` or `?:`) must
+have: 6.6p3 lets it divide by zero or contain a comma operator, not read an
+object. An evaluated comma has no value (`iceVal`). -/
 def iceForm : Expr → Bool
   | .mk (.intConst _) T _ _ => isIntegerTy p T.ty
   | .mk (.conv k x) T _ _ =>
@@ -884,6 +885,7 @@ def iceForm : Expr → Bool
   | .mk (.cmp _ k a b) _ _ _ =>
     (match k with | .signed _ | .unsigned _ => true | _ => false) && iceForm a && iceForm b
   | .mk (.cond c a b) _ _ _ => iceForm c && iceForm a && iceForm b
+  | .mk (.comma a b) T _ _ => isIntegerTy p T.ty && iceForm a && iceForm b
   | _ => false
 
 /-- The value of an integer constant expression (6.6p6): integer constants
