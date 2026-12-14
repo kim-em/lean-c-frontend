@@ -160,6 +160,13 @@ structure GlobalVar where
   tlsModel : Option TlsModel := none
   /-- Alignment in bytes. -/
   align : Nat
+  /-- The alignment its declarations give the object explicitly, with
+  `_Alignas` (C11 6.7.5; `_Alignas(0)` gives none) or GCC's `aligned`
+  attribute on the object (the largest, over all of them), even when it is
+  the alignment the object would have anyway (`_Alignas(16) char g[16];`
+  on x86-64); none without one. An aligned typedef in the type is not one
+  (`Quals.align`). -/
+  explicitAlign : Option Nat := none
   attrs : SymbolAttrs := {}
   /-- The initialiser, for a definition (`status = .definition`); a
   tentative definition is zero-initialised and has none. -/

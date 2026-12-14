@@ -467,6 +467,16 @@ Each `GlobalVar` records:
   that alignment instead, so `_Alignas(4) char a[16]` is aligned to 4;
   AAPCS64 has no such minimum; the array type's own alignment, which `_Alignof` gives and
   array members use, is unchanged);
+- `explicitAlign`, optional: the alignment its declarations give the
+  object explicitly, the largest of their `_Alignas` (other than
+  `_Alignas(0)`, which has no effect, 6.7.5p6) and `aligned` attributes on
+  the object, even when it is the alignment the object would have anyway:
+  so `_Alignas(16) char g[16];` (16 is the x86-64 minimum for that array)
+  has 16 and `char h[16];` none. An aligned typedef in the type is not one
+  (it is the type's, `Quals.align`). With one, the ABI's array minimum
+  does not apply (above); `align` is at least `explicitAlign`, and more
+  when the type needs more (`int k __attribute__((aligned(2)))` has
+  `align` 4 and `explicitAlign` 2);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
   `section` or assembler name that conflicts with one an earlier
   declaration gave is ignored with a warning (`attr.section-conflict`,
@@ -581,7 +591,9 @@ A defined function's `FunctionBody` has:
   incoming value is converted to the declared type as if by assignment;
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
-  `x.N`), its type and alignment;
+  `x.N`), its type and alignment, and `explicitAlign` (optional), the
+  alignment its declaration gives it explicitly, as for objects with
+  static storage (*Objects*); none for a parameter;
 - `body`: a `block` statement. Reaching the closing brace of `main`
   returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.
 
@@ -1709,6 +1721,12 @@ the layouts are those of the original.
   type on it or on its array elements, which the output does not spell
   (`Elab.typeQuerySpelled`), is its value. An identity `conv cast` is a
   cast like any other.
+- An object with an explicit alignment (`explicitAlign`) is declared with
+  `__attribute__((aligned(N)))` of that alignment, so that it has it again
+  (or, when that would not give it its alignment, because an aligned
+  typedef in its type is not spelled, of its alignment); one without gets
+  the attribute only when its alignment is not its type's (and, for an
+  array object, the ABI's minimum).
 - Every conversion with `fromCast` is printed as a cast, so it is one again
   in the output's elaboration (but for a conversion between types that
   differ only in an aligned typedef's alignment, which the output does not
@@ -2218,7 +2236,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
-`"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*): absent
+`"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
+a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`): absent
 means none, and the encoder omits them then. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent
@@ -2380,7 +2399,9 @@ accepts either case).
   `FunctionBody`), `loc`.
 - `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
-  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`.
+  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
+  the optional `"explicitAlign":N` (absent means none; a power of 2, at
+  most `align`).
 - `StringData`: `symbol`, `elem` (integer kind), `units` (array of N).
 
 `StorageDuration` is not part of a `Program` and has no encoding.

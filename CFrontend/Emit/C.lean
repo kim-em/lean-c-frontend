@@ -284,6 +284,13 @@ def staticAlign (c : Ctx) (t : CType) : Nat :=
   | .array .., some l => if l.size ≥ minSize then max nat arrAlign else nat
   | _, _ => nat
 
+/-- The alignment of the `aligned` attribute an object is printed with,
+when it has an explicit one (`GlobalVar.explicitAlign`, `LocalVar.explicitAlign`)
+`e`: `e`, so that the output's object has it too, when with the object's
+natural alignment `nat` it gives the alignment `align` again; else `align`. -/
+def explicitAlignAttr (nat align e : Nat) : Nat :=
+  if align == max nat e then e else align
+
 /-- A string as the contents of a string literal (in an attribute or an
 `__asm__` label). A control character is a three-digit octal escape, so
 that a digit after it is not read as part of it. -/
@@ -583,9 +590,18 @@ a compound literal, `__builtin_va_arg`), when `t` mentions `_Atomic` in
 def castExt (c : Ctx) (t : CType) : String :=
   if needsC11Extension c t then "__extension__ " else ""
 
+/-- The `aligned` attribute of a local's declaration: its explicit
+alignment (`explicitAlignAttr`), or its alignment when that is more than
+its type's. -/
+def localAlignAttr (c : Ctx) (v : LocalVar) : String :=
+  let nat := naturalAlign c v.type.ty
+  match v.explicitAlign with
+  | some e => attrList [s!"aligned({explicitAlignAttr nat v.align e})"]
+  | none => if v.align > nat then attrList [s!"aligned({v.align})"] else ""
+
 def localDecl (c : Ctx) (v : LocalVar) : String :=
   let n := c.locals.getD v.name (mangle v.name)
-  let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
+  let al := localAlignAttr c v
   extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ ";"
 
 /-! ## Static initialisers -/
@@ -826,7 +842,7 @@ def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) 
 
 def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
   let n := c.locals.getD v.name (mangle v.name)
-  let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
+  let al := localAlignAttr c v
   extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
 
 /-! ### Atomic operations -/
@@ -1770,7 +1786,9 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
   let cname := if g.linkage == .none then c.n.sym.getD g.symbol (mangle g.symbol) else g.name
   let label := if g.linkage == .none then "" else asmLabel g.name g.symbol
   let attrs := symAttrs g.attrs ++
-    (if g.align != staticAlign c g.type.ty then [s!"aligned({g.align})"] else []) ++
+    (match g.explicitAlign with
+     | some e => [s!"aligned({explicitAlignAttr (naturalAlign c g.type.ty) g.align e})"]
+     | none => if g.align != staticAlign c g.type.ty then [s!"aligned({g.align})"] else []) ++
     (match g.tlsModel with
      | some m => [s!"tls_model(\"{tlsName m}\")"]
      | none => [])

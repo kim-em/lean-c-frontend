@@ -138,6 +138,12 @@ structure LocalVar where
   type : QualType
   /-- Alignment in bytes. -/
   align : Nat
+  /-- The alignment the declaration gives the object explicitly, with
+  `_Alignas` (C11 6.7.5; `_Alignas(0)` gives none) or GCC's `aligned`
+  attribute on the object (the largest, if several), even when it is the
+  alignment the object would have anyway; none without one. An aligned
+  typedef in the type is not one (`Quals.align`). -/
+  explicitAlign : Option Nat := none
   loc : SrcPos
   deriving Repr, Inhabited, BEq
 

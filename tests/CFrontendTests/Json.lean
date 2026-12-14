@@ -174,6 +174,27 @@ def errorIs (name : String) (j : Json) (id frag : String) : TestCase :=
         if e.id == id && (toString e |>.splitOn frag).length > 1 then none
         else some s!"wrong error: [{e.id}] {e}" }
 
+/-- Objects with and without explicit alignments. -/
+def alignSrc : String :=
+  "_Alignas(16) char g[16]; char h[16]; int a __attribute__((aligned(8))); _Alignas(0) int z;
+   extern int w; _Alignas(8) int w; _Alignas(4) _Alignas(8) int v;
+   typedef int T __attribute__((aligned(16))); T t; _Alignas(4) char c[16];
+   int f(void) { _Alignas(32) int l = 1; int m = 2; int k __attribute__((aligned(2))) = 3;
+     static _Alignas(8) char s; return l + m + k + s; }"
+
+/-- The encoding of `p` with member `k` of its first object set to `v`. -/
+def setGlobalMember (p : Program) (k : String) (v : Json) : Json :=
+  match (JsonCodec.encode p).toOption.getD .null with
+  | .obj fs => .obj (fs.map fun (n, x) =>
+      if n == "globals" then
+        match x with
+        | .arr gs => (n, .arr (gs.modify 0 fun
+            | .obj g => .obj ((g.filter (·.1 != k)).push (k, v))
+            | j => j))
+        | j => (n, j)
+      else (n, x))
+  | j => j
+
 /-- `n` nested dereferences of a pointer-typed variable. -/
 def deepProgram (n : Nat) : Program := Id.run do
   let ty : QualType := .ofType (.pointer (.ofType (.int .int)))
@@ -359,6 +380,32 @@ def ast : List TestCase :=
       ((q.functions.find? (·.name == "h")).map (·.declLocs.toList.map fun d =>
           (d.scope, d.status, d.storage, d.implicit))) == some [(.block, .declaration, .none, true)] &&
         encodeDecode q == some q),
+   check "explicit object alignments are recorded, even when they are the ABI's (#77)"
+     (let q := elabC alignSrc
+      let gal (n : String) := (q.globals.find? (·.name == n)).map fun g => (g.align, g.explicitAlign)
+      let lal (n : String) := ((q.functions.find? (·.name == "f")).bind (·.body)).bind fun b =>
+        (b.locals.find? (·.source == n)).map fun v => (v.align, v.explicitAlign)
+      gal "g" == some (16, some 16) && gal "h" == some (16, none) && gal "a" == some (8, some 8) &&
+        gal "z" == some (4, none) && gal "w" == some (8, some 8) && gal "v" == some (8, some 8) &&
+        gal "t" == some (16, none) && gal "c" == some (4, some 4) && gal "s" == some (8, some 8) &&
+        lal "l" == some (32, some 32) && lal "m" == some (4, none) && lal "k" == some (4, some 2) &&
+        encodeDecode q == some q &&
+        (JsonCodec.encodeString q |>.splitOn "\"explicitAlign\"").length == 9),
+   check "explicit alignments survive the --emit=c round trip"
+     (let q := elabC alignSrc
+      let q2 := elabC (Emit.emitC Target.x86_64_linux Dialect.default q)
+      -- (Not `t`, whose aligned typedef the output does not spell: it gets an
+      -- `aligned` attribute instead; the lifted `s` has another name there.)
+      let ga (p : Program) := ((p.globals.filter fun g => g.name != "t" && g.name != "s").map fun g =>
+        (g.name, g.align, g.explicitAlign)).qsort (·.1 < ·.1)
+      let la (p : Program) := ((p.functions.find? (·.name == "f")).bind (·.body)).map fun b =>
+        b.locals.map fun v => (v.source, v.align, v.explicitAlign)
+      let sa (p : Program) := (p.globals.find? (·.name.startsWith "s")).map (·.explicitAlign)
+      ga q == ga q2 && la q == la q2 && sa q2 == some (some 8)),
+   errorIs "an explicit alignment that is not a power of 2"
+     (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 12)) "json.decode" "power of 2",
+   errorIs "an explicit alignment above the object's"
+     (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 16)) "json.decode" "exceeds",
    check "declLocs entries are written in full, implicit only when true"
      (let t := JsonCodec.encodeString (elabC "static int v;")
       (t.splitOn "\"scope\":\"file\",\"status\":\"tentative\",\"storage\":\"static\"}").length == 2 &&

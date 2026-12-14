@@ -2286,7 +2286,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let some size ← vmSizeOf? t pos | fail pos "internal.vla" "no size for a variable length array"
     let align ← objectAlign t s a pos
     let un ← uniqueLocal name
-    modifyFn fun c => { c with locals := c.locals.push { name := un, source := name, type := t, align, loc := pos } }
+    let v : Ast.LocalVar :=
+      { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
+    modifyFn fun c => { c with locals := c.locals.push v }
     if s.storage == some .register then
       modifyFn fun c => { c with registers := c.registers.insert un }
     bindOrdinary name (.local un t)
@@ -2305,7 +2307,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let idx := (← get).globals.size
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
-        threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
+        threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
+        attrs := symbolAttrs a, loc := pos,
         declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
@@ -2319,7 +2322,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- An automatic object. Its scope begins at the end of its declarator, so
   -- the initialiser can refer to it (6.2.1p7).
   let un ← uniqueLocal name
-  addLocal { name := un, source := name, type := t, align, loc := pos }
+  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   bindOrdinary name (.local un t)
@@ -2347,7 +2350,8 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   let idx := (← get).globals.size
   let g : Ast.GlobalVar :=
     { name, symbol := sym, type := gq, linkage := .none, status := .definition,
-      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
+      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
+        attrs := symbolAttrs a, loc := pos,
         declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
@@ -2434,6 +2438,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
+        explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
         declLocs := #[{ loc := pos, scope := if file then .file else .block, status := .definition,
                         storage := declStorage s }] }
@@ -2443,7 +2448,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     bindOrdinary name (.global idx)
     return #[]
   let un ← uniqueLocal name
-  addLocal { name := un, source := name, type := t, align, loc := pos }
+  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }

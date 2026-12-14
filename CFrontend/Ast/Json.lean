@@ -691,11 +691,15 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   -- Optional, omitted when absent.
   if let some l := g.outputLoc then key "outputLoc"; wPos l
   if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
+  if let some n := g.explicitAlign then key "explicitAlign"; wNat n
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
   openObj "name"; wStr v.name; key "source"; wStr v.source; key "type"; typeRef v.type
-  key "align"; wNat v.align; key "loc"; wPos v.loc; close
+  key "align"; wNat v.align; key "loc"; wPos v.loc
+  -- Optional, omitted when absent.
+  if let some n := v.explicitAlign then key "explicitAlign"; wNat n
+  close
 
 def wBody (b : FunctionBody) : EncM Unit := do
   openObj "params"
@@ -1468,25 +1472,44 @@ def decDeclLoc (j : Json) : DecM DeclLoc := do
     fail "a tentative definition is at file scope, without 'extern'"
   return d
 
+/-- An explicit alignment (`GlobalVar.explicitAlign`): a power of 2. -/
+def decExplicitAlign (v : Json) : DecM (Option Nat) := do
+  let n ← decNat v
+  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
+  pure (some n)
+
+/-- An object is at least as aligned as its declarations ask. -/
+def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
+  if let some n := e then
+    unless n ≤ align do fail s!"explicit alignment {n} exceeds the object's alignment {align}"
+
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs"]
-  return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
-           type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
-           status := ← fld fs "status" (decEnum "definition status"),
-           threadLocal := ← fld fs "threadLocal" decBool,
-           tlsModel := ← fld fs "tlsModel" (decOpt (decEnum "TLS model")),
-           align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
-           init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
-           loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
-           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc) }
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign"]
+  let g : GlobalVar :=
+    { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
+      type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
+      status := ← fld fs "status" (decEnum "definition status"),
+      threadLocal := ← fld fs "threadLocal" decBool,
+      tlsModel := ← fld fs "tlsModel" (decOpt (decEnum "TLS model")),
+      align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
+      init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
+      loc := ← fld fs "loc" decPos,
+      outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+      declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
+      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign }
+  checkExplicitAlign g.explicitAlign g.align
+  return g
 
 def decLocal (j : Json) : DecM LocalVar := do
-  let fs ← fields j "a local variable" #["name", "source", "type", "align", "loc"]
-  return { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
-           type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
-           loc := ← fld fs "loc" decPos }
+  let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"] #["explicitAlign"]
+  let v : LocalVar :=
+    { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
+      type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
+      loc := ← fld fs "loc" decPos,
+      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign }
+  checkExplicitAlign v.explicitAlign v.align
+  return v
 
 def decParam (j : Json) : DecM Param := do
   let fs ← fields j "a parameter" #["var", "incoming"]

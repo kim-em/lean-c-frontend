@@ -186,6 +186,12 @@ has no effect (C11 6.7.5p6), so it does not count. -/
 def explicitAlign (s : Specs) (a : AttrInfo) : Bool :=
   s.alignas.any (· != 0) || a.aligned.isSome
 
+/-- The alignment an object's declaration specifies (`explicitAlign`), as
+`GlobalVar.explicitAlign` and `LocalVar.explicitAlign` record it: the
+largest of its `_Alignas` (other than 0) and `aligned` attributes. -/
+def explicitAlignOf (s : Specs) (a : AttrInfo) : Option Nat :=
+  maxAlign (s.alignas.filter (· != 0)) a.aligned
+
 /-- The storage-class specifier of a declaration, as `DeclLoc` records it. -/
 def declStorage (s : Specs) : Ast.DeclStorage :=
   match s.storage with
@@ -426,6 +432,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
      { g with
       symbol,
       type := compositeQual st g.type t, status := status', align := max g.align align,
+      explicitAlign := maxAlign g.explicitAlign (explicitAlignOf s a),
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
       loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl }
@@ -451,7 +458,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       else none
     let g : GlobalVar :=
       { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
-        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos, outputLoc, declLocs := #[dl] }
+        tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a, attrs := symbolAttrs a,
+        loc := pos, outputLoc, declLocs := #[dl] }
     let idx := st.globals.size
     modify fun st =>
       { st with

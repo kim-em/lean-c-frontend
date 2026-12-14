@@ -3779,6 +3779,10 @@
           "items": {
             "$ref": "#/$defs/declLoc"
           }
+        },
+        "explicitAlign": {
+          "description": "The alignment its declarations give the object explicitly (_Alignas or aligned, the largest), even when it is the alignment it would have anyway (docs/AST.md, Objects); optional, absent without one.",
+          "$ref": "#/$defs/nat"
         }
       },
       "required": [
@@ -3814,6 +3818,10 @@
         },
         "loc": {
           "$ref": "#/$defs/pos"
+        },
+        "explicitAlign": {
+          "description": "The alignment its declaration gives it explicitly (_Alignas or aligned), even when it is the alignment it would have anyway; optional, absent without one.",
+          "$ref": "#/$defs/nat"
         }
       },
       "required": [

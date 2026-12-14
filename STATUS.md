@@ -419,6 +419,14 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Explicit object alignment (#77): `GlobalVar` and `LocalVar` have a new
+  field `explicitAlign : Option Nat` (JSON `explicitAlign`, optional,
+  omitted when none), the alignment the declarations give the object with
+  `_Alignas` or an `aligned` attribute on the object (the largest), even
+  when it equals the alignment it has anyway, so `_Alignas(16) char
+  g[16];` (16 is the x86-64 array minimum) is told from `char g[16];`.
+  `_Alignas(0)` and aligned typedefs do not count. `--emit=c` declares such
+  objects with `aligned(N)` of that alignment. JSON stays at version 1.
 - Linkage facts of declarations (#77): the entries of `declLocs` (on
   `GlobalVar` and `FunctionDecl`) are now records, `Array DeclLoc` instead
   of `Array SrcPos`: each has the position `loc`, the `scope` (`file` or
