@@ -18,7 +18,8 @@
 #  1. every .c file under tests/, in its dialect (`-std=` on its first line,
 #     gnu17 otherwise), also elaborating both texts;
 #  2. every standard header in every dialect;
-#  3. the real code in the cache of tests/realcode/run.sh, if it has been
+#  3. the real code in the cache of tests/realcode/run.sh and musl.sh (musl,
+#     with its generated headers and flags), if it has been
 #     fetched (this script never fetches), as in normal use and with the
 #     host's answers for both (`cpp-agree --host-queries`);
 #  4. a mutation self-test: each kind of change to the internal output must
@@ -130,7 +131,7 @@ done
 cd "$ROOT"
 mapfile -t corpus < <(find tests -name '*.c' | sort)
 [ ${#corpus[@]} -gt 100 ] || { echo "FAIL: only ${#corpus[@]} corpus files found"; fail=1; }
-for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+for std in c99 c11 c17 c23 gnu11 gnu17 gnu23; do
   files=()
   for f in "${corpus[@]}"; do [ "$(stdof "$f")" = $std ] && files+=("$f"); done
   [ ${#files[@]} = 0 ] && continue
@@ -165,6 +166,15 @@ unpack() {  # unpack NAME COMMAND...: a failure to unpack a cached archive fails
   "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" \
   "$CACHE/sqlite-amalgamation-3470200.zip" "$rc"
 [ -f "$CACHE/c-testsuite-$CTS.tar.gz" ] && unpack cts tar xzf "$CACHE/c-testsuite-$CTS.tar.gz" -C "$rc"
+# musl, from the cache of tests/realcode/musl.sh, in its own directory, with
+# its generated headers made outside the tree (tests/realcode/musl-setup.sh).
+if [ -f "$CACHE/musl-1.2.5.tar.gz" ]; then
+  . "$ROOT/tests/realcode/musl-setup.sh"
+  mkdir -p "$rc/musl" && unpack musl tar xzf "$CACHE/musl-1.2.5.tar.gz" -C "$rc/musl"
+  if [ "${realcode[-1]:-}" = musl ] && ! musl_gen "$rc/musl/musl-1.2.5" "$WORK/musl-gen"; then
+    echo "FAIL: cannot make musl's generated headers"; fail=1; unset 'realcode[-1]'
+  fi
+fi
 [ ${#realcode[@]} = 0 ] && echo "real code: not in the cache (run tests/realcode/run.sh), skipped"
 # The C files of a directory (rcrun fails the run when there are none, since
 # an empty list would pass).
@@ -184,8 +194,16 @@ rcrun() {
         pflags=(-std=gnu17 -DSQLITE_THREADSAFE=0);;
       cts) d="$rc/c-testsuite-$CTS/tests/single-exec"; files=$(cfiles "$d")
         pflags=(-std=gnu17);;
+      # The C files of libc.a and the generic ones that x86_64's replace,
+      # with musl's flags (C99).
+      musl) d="$rc/musl/musl-1.2.5"
+        files=$( (musl_sources "$d"; musl_replaced "$d") | grep '\.c$')
+        [ "$(echo "$files" | wc -l)" -gt 1000 ] || { echo "FAIL: only some of musl's files"; fail=1; }
+        musl_flags "$WORK/musl-gen"; pflags=(-std=c99 "${musl_flags[@]}");;
     esac
-    if [ -z "$(cfiles "$d")" ]; then echo "FAIL: no C files in $d"; fail=1; continue; fi
+    if [ -z "$files" ] || { [ $p != musl ] && [ -z "$(cfiles "$d")" ]; }; then
+      echo "FAIL: no C files in $d"; fail=1; continue
+    fi
     echo -n "$p: "
     # shellcheck disable=SC2086
     $fn "$d" "$@" "${pflags[@]}" -- $files
@@ -216,7 +234,7 @@ else
 fi
 
 # 5. Elaboration with either preprocessor, from the command line.
-for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+for std in c99 c11 c17 c23 gnu11 gnu17 gnu23; do
   files=()
   for f in "${corpus[@]}"; do [ "$(stdof "$f")" = $std ] && files+=("$f"); done
   [ ${#files[@]} = 0 ] && continue

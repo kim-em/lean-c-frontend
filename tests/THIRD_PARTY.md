@@ -17,8 +17,8 @@ seeds and are never committed.
 
 ## Test suites and programs
 
-Fetched by `tests/realcode/run.sh` into a cache directory and verified
-against the SHA-256 checksums pinned there.
+Fetched by `tests/realcode/run.sh` and `tests/realcode/musl.sh` into a
+cache directory and verified against the SHA-256 checksums pinned there.
 
 | Program | Version | Source | Licence |
 |---|---|---|---|
@@ -27,8 +27,10 @@ against the SHA-256 checksums pinned there.
 | Lua test suite | 5.4.7 | https://www.lua.org/tests/lua-5.4.7-tests.tar.gz | MIT |
 | SQLite (amalgamation and shell) | 3.47.2 | https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip | public domain |
 | c-testsuite | commit `5c7275656d751de0e68b2d340a95b5681858ed07` | https://github.com/c-testsuite/c-testsuite | MIT; some cases come from TinyCC and are LGPL |
+| musl | 1.2.5 | https://musl.libc.org/releases/musl-1.2.5.tar.gz (the release signature, `musl-1.2.5.tar.gz.asc`, checked against musl's key `8364 8929 0BB6 B70F 99FF DA05 56BC DB59 3020 450F` when the checksum was pinned) | MIT (`COPYRIGHT`; some parts under BSD-style or public-domain terms compatible with it, listed there) |
+| libc-test | commit `f2bac7711bec93467b73bec1465579ea0b8d5071` (2024-10-22), its `git archive` | https://repo.or.cz/libc-test.git (git.musl-libc.org's libc-test, mirrored) | MIT (`COPYRIGHT`) |
 
-Later milestones add musl and libc-test, and Valkey or curl.
+A later milestone adds Valkey or curl.
 
 The performance tests (`tests/perf`) generate their inputs; they use no
 third-party material.

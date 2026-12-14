@@ -404,11 +404,13 @@ def floatStr (v : FloatBits) (ty : FloatKind := v.kind) : String × Bool :=
       -- A quiet NaN with an empty payload is `__builtin_nan("")`, whose
       -- sign is kept (`0.0 / 0.0` computed at run time would be the
       -- target's default NaN, negative on x86-64).
-      (if m == 0 then s!"(0x1p+0{sfx} / 0x0p+0{sfx})"
-       else if m == 2 ^ (mb - 1) then
-         (if fk == .float then "__builtin_nanf(\"\")"
-          else if ty == .longDouble then "__builtin_nanl(\"\")" else "__builtin_nan(\"\")")
-       else s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
+      -- (The call is not parenthesised: `top` would strip its first and
+      -- last characters.)
+      if m == 0 then (s!"(0x1p+0{sfx} / 0x0p+0{sfx})", true)
+      else if m == 2 ^ (mb - 1) then
+        (if fk == .float then "__builtin_nanf(\"\")"
+         else if ty == .longDouble then "__builtin_nanl(\"\")" else "__builtin_nan(\"\")", false)
+      else (s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
     else if e == 0 then
       (if m == 0 then s!"0x0p+0{sfx}" else s!"0x0{frac}p-{bias - 1}{sfx}", false)
     else
@@ -888,6 +890,11 @@ def binClass : ExprNode → Option Nat
   | .comma .. => some 11
   -- Printed as its size expression.
   | .vlaSizeof _ (.mk n _ _ _) => binClass n
+  -- An infinity or a NaN printed as a division (`floatStr`), which
+  -- elaborates to that division.
+  | .floatConst b =>
+    let (str, w) := floatStr b
+    if w && !str.startsWith "(-" then some 1 else none
   | _ => none
 
 /-- The function type a declaration is printed with: for a K&R or `()`
@@ -1486,7 +1493,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let size := ((layoutOf c tgt.ty.ty).map (·.size)).getD 0
     let z ← if c.inlineOnly || c.literalStrings then do
         let z ← freshGlobal "__lcf_zeros"
-        modify fun s => { s with localStatics := s.localStatics.push s!"static const unsigned char {z}[{max size 1}] = {emptyInit c};" }
+        modify fun s => { s with localStatics := s.localStatics.push s!"static const unsigned char {z}[{max size 1}];" }
         pure z
       else zeroObject size
     return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global z)) (.ofType .void) .lvalue))
@@ -1584,7 +1591,16 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
       for x in ← stepExprs root st do
         out := out.push ((if out.isEmpty then "" else ind) ++ (← top x) ++ ";")
     return if out.isEmpty then #[";"] else out
-  | .block locals body => blockLines ind locals body
+  | .block locals body =>
+    -- The block of a selection or iteration statement (C11 6.8.4p3,
+    -- 6.8.5p5) whose objects are all compound literals printed in place is
+    -- printed as the statement, whose elaboration makes the block again
+    -- (printed in braces, it would gain a block each time).
+    if h : body.size = 1 then
+      if !locals.isEmpty && (body[0] matches .while .. | .doWhile .. | .for .. | .ite .. | .switch ..) &&
+          locals.all (fun n => c.declAtInit.contains n || (c.localVars[n]?).isNone) then
+        return ← stmtLines ind body[0]
+    blockLines ind locals body
   | .ite cnd t e =>
     let tl ← subBlock ind t
     let head := "if (" ++ (← top cnd) ++ ") "
@@ -1790,10 +1806,35 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
     return (fwd, some (st ++ core ++ alias ++ ";"))
   match g.status with
   | .definition =>
-    let init ← match g.init with
-      | some gi => withReader ({ · with inStaticInit := true }) (initStr g.type gi.typed)
-      | none => pure (if isAggregate g.type.ty then emptyInit c else "0")
-    return (fwd, some (storage ++ core ++ alias ++ " = " ++ init ++ ";"))
+    -- All zero (`.zero`, as for a block-scope static without an
+    -- initialiser, or an aggregate printed as `emptyInit`): an object of
+    -- internal or no linkage is printed without an initialiser, which
+    -- zero-initialises it all the same (C11 6.7.9p10, and 6.9.2p2 at file
+    -- scope) and elaborates to `.zero` again, where `= 0` would elaborate
+    -- to a conversion of `0`, printed otherwise (`0U`), and `{0}` (in a
+    -- dialect without `{}`) to an explicit zero first element (`{ [0] = 0
+    -- }`). An external object keeps an initialiser, so that it stays a
+    -- strong definition (a tentative one is a common symbol under
+    -- `-fcommon`): a scalar's zero as the conversion prints, an aggregate's
+    -- `{}`, under `__extension__` in a dialect without it.
+    let zeroInit : M (String × Bool) := do
+      if g.linkage != .external then return ("", false)
+      let t := match g.type.ty with
+        | .atomic b _ _ => QualType.mk b g.type.quals none
+        | _ => g.type
+      if isAggregate t.ty then
+        return (" = {}", !(c.dialect.gnu || c.dialect.std == .c23))
+      match t.ty with
+      | .int _ | .float _ | .pointer _ => return (" = " ++ (← top (zeroOf t)), false)
+      | _ => return (" = " ++ (← withReader ({ · with inStaticInit := true }) (initStr g.type .zero)), false)
+    let (init, needsExt) ← match g.init with
+      | some { typed := .zero, .. } => zeroInit
+      | some gi => do
+        let i ← withReader ({ · with inStaticInit := true }) (initStr g.type gi.typed)
+        if i == emptyInit c then zeroInit else pure (" = " ++ i, false)
+      | none => zeroInit
+    let storage := if needsExt && ext.isEmpty then "__extension__ " ++ storage else storage
+    return (fwd, some (storage ++ core ++ alias ++ init ++ ";"))
   | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
   | .declaration =>
     if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))

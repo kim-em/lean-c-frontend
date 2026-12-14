@@ -104,9 +104,41 @@ Not yet complete, and what remains for each:
   hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
-  What remains: musl (every file of `src/` with its own headers, exclusions
-  listed, the `--emit=c` output built into a static library with GCC and
-  run against `libc-test`) and Valkey (or Redis 7.2.x, or curl) are not in
+  musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
+  its Makefile selects, 504 (and `crt/crt1.c`) go through the same checks
+  with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
+  and generated headers); the other 811 are excluded, each listed with its
+  reasons in `tests/realcode/musl-exclusions.txt`, and each must fail with
+  exit status 1 and exactly the errors its reasons account for (the
+  register variable reason only for `r8`, `r9` and `r10`). The 48 generic
+  C files that x86_64 files replace are elaborated too, as an inventory
+  outside libc.a: 11 go through the checks, 37 are excluded in the same
+  way. Nearly all of the 811 libc exclusions come from
+  two headers: 533 files include `arch/x86_64/syscall_arch.h`, whose
+  `__syscall4` to `__syscall6` use GCC explicit register variables
+  (`register long r10 __asm__("r10")`, `unsupported.asm-label`, rejected
+  by docs/AST.md); and 276 include `<math.h>` (all of libm and complex,
+  and a few others), whose classification macros and comparison functions
+  compute on long double even for float and double (a non-goal). The rest:
+  `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
+  GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
+  static libc.a is built from the `--emit=c` objects, GCC's objects of the
+  excluded files and the 30 assembly files assembled unchanged, and
+  libc-test (a pinned commit) is linked statically against it and against
+  GCC's build of all of musl: the 338 tests agree test by test, with one
+  result each. 333 pass
+  in both on a development host (332 in CI's container, where
+  `regression/pthread_atfork-errno-clobber` fails in both as root); 5 fail
+  in both against musl 1.2.5 itself; these 6, the 4 tests that only exist
+  dynamically linked and the API test's `<unistd.h>` are listed in
+  `tests/realcode/libc-test-exclusions.txt`; a test that fails in both
+  must give the same output in both, with the failure lines listed there,
+  and the API test exactly its two listed errors. The run takes about 85 s
+  with 8 jobs (about 60 s in CI's container image on the same host). musl's
+  C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
+  What remains: the 811 excluded musl files (explicit register variables
+  would need an AST change, coordinated with the core; long double is a
+  non-goal), and Valkey (or Redis 7.2.x, or curl) is not in
   `tests/realcode`; and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
