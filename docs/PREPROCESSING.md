@@ -353,11 +353,12 @@ it is taken from the host compiler. Groups:
   (`Features.current` in `CFrontend/Version.lean`). An elaboration profile
   that rejects variable length arrays, atomics or complex types defines
   `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (1), and
+  sets `__GCC_IEC_559_COMPLEX` to 0 when it rejects complex types, and
   one that rejects `__int128` leaves `__SIZEOF_INT128__` undefined, for both
   preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
-  as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
+  as GCC applies it; 0 under a profile that rejects complex types) and `__STDC_ISO_10646__` 201706L. These are
   what glibc's `stdc-predef.h` gives every program that the host compiler
   compiles normally (it is pre-included unless `-nostdinc` is given, and
   `-nostdinc` suppresses it here). `float` and `double` follow IEC 60559 and Annex F for the

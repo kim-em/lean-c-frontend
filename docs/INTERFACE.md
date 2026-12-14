@@ -46,6 +46,9 @@ def elaborate (env : Env) (source : String) (file : String := "<input>") :
 def elaborateIO (env : Env) (source : String) (file : String := "<input>") :
     IO (Except (Array Diagnostic) Elaborated × Env)
 
+def elaborateOpts (opts : Options) (source : String) : Except (Array Diagnostic) Ast.Program
+def Env.ofOptions (opts : Options) : Env
+
 def Env.probe (opts : Options := {}) : IO (Except Diagnostic Env)
 def ExternalCpp.CheckedEnv.toEnv (checked : ExternalCpp.CheckedEnv) (opts : Options) :
     IO (Except Diagnostic Env)
@@ -56,8 +59,8 @@ def Env.x86_64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array
 def Env.aarch64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array String := #[]) : Env
 def Env.addFile (env : Env) (path : String) (contents : ByteArray) : Env
 def Env.addTextFile (env : Env) (path text : String) : Env
-def Env.toJson : Env → Json          def Env.ofJson : Json → Except String Env
-def Env.render : Env → String        def Env.parse : String → Except String Env
+def Env.toJson : Env → Except String Json    def Env.ofJson : Json → Except String Env
+def Env.render : Env → Except String String  def Env.parse : String → Except String Env
 ```
 
 `elaborate env source file` runs the built-in preprocessor, the lexer, the
@@ -66,6 +69,18 @@ file named `file`. It returns the checked program with its warnings, or,
 if there is any error, every diagnostic (errors, warnings and notes, in
 order). A program that the checker refuses (a bug in the elaborator) is
 the error `internal.check`. It is pure: it reads no file and no clock.
+With `noWarnings`, the warnings (and their notes) are left out of the
+result whether elaboration succeeds or fails, a failure of the
+preprocessor included.
+
+`elaborateOpts opts source` is the `Options`-based form: `elaborate` in the
+environment `Env.ofOptions opts` (the options' target, dialect, profile,
+macros, `-include` files, `-I` directories as user directories,
+`-fpermissive`, `-w` and output limit; no system directories and no files,
+so only the frontend's own headers can be included), giving the program
+alone. Options that select the external preprocessor (`cpp := .external`)
+give the single error `cpp.external-unavailable`, since running a host
+compiler needs IO; `elaborateIO` on `Env.probe opts` is the IO form.
 
 **The environment.** An `Env` holds everything besides the source text that
 determines the result:
@@ -79,7 +94,7 @@ determines the result:
 | `preIncludes` | the `-include` files, in order |
 | `searchDirs` | the `#include` search list, in order; each directory a path and whether it is a system directory |
 | `frontendIncludeDir` | the directory under which the frontend's own headers (`docs/PREPROCESSING.md`, *The frontend's headers*) are found |
-| `files` | the other files: a map from path to contents (`FileEntry`, with an optional canonical name and `__TIMESTAMP__`) |
+| `files` | the other files: a map from path to `FileEntry` (the contents, an optional canonical name and `__TIMESTAMP__`, and `readable`: a file with `readable := false` exists, so `__has_include` finds it, but cannot be read, so `#include` does not) |
 | `date`, `time` | `__DATE__` and `__TIME__`, quotes included (default `"Jan  1 1970"` and `"00:00:00"`) |
 | `permissive`, `noWarnings` | `-fpermissive` and `-w` |
 | `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
@@ -126,8 +141,11 @@ host compiler or dialect than the probe's (`cpp.target`, `cpp.compiler`,
 that a file the environment lacks is read from the disk (relative names
 from the working directory) when the preprocessor first asks for it. It
 returns the result and the environment with every file it read added
-(including files that `__has_include` found, and their canonical names and
-`__TIMESTAMP__` when the preprocessor asked for them), so `elaborate` on
+(including files that `__has_include` found, the main file when the
+preprocessor asked for its canonical name or `__TIMESTAMP__` (its disk
+contents are recorded with them, but the text read is `source`), and the
+canonical names and `__TIMESTAMP__` that the preprocessor asked for; a file
+that exists but cannot be read is recorded with `readable := false`), so `elaborate` on
 that environment, with the same text and file name, gives the same result.
 `lean-cfront` preprocesses in the same way.
 
@@ -137,12 +155,17 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 "target":S,"dialect":S,"reject":[S...],"macros":[{"define":S}|{"undef":S}...],
 "preIncludes":[S...],"searchDirs":[{"path":S,"system":B}...],
 "frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
-"maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S),
+"maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S|"readable":false),
 "realPath":S?,"timestamp":S?}...]}`. Every member is required except the
-optional `realPath` and `timestamp` of a file; unknown members, an unknown
-target, dialect or feature class, and another `version` are refused. The
-target is given by name, so only the built-in targets can be written and
-read back. A file's contents are a string when they are UTF-8 and
+optional `realPath` and `timestamp` of a file; unknown members (of the
+environment, of a search directory and of a file), an unknown target,
+dialect or feature class, and another `version` are refused. A file that
+cannot be read has `"readable":false` and no contents. The target is
+given by name, so only the built-in targets can be written and read back:
+`toJson` and `render` fail for an environment whose target is not a
+built-in target in every fact (`Target.sameFacts`), even if it has a
+built-in target's name, rather than write a name that reads back as a
+different target. A file's contents are a string when they are UTF-8 and
 lower-case hexadecimal otherwise; files are in the order of their paths,
 so equal environments give equal text.
 
@@ -168,20 +191,22 @@ rejected class is an ordinary error with the stable identifier
 `profile.CLASS`, at the use, and elaboration fails; nothing else changes
 (the program elaborates as without the profile, so one rejected use does
 not cause errors at later uses). In a system header only the first use of
-each class is reported, so `#include <stdatomic.h>` gives one diagnostic.
+each class is reported, so `#include <stdatomic.h>` gives one diagnostic
+(also when the elaborator tries a construct and rolls its state back,
+keeping the diagnostics).
 
 | class | rejects | macros |
 |---|---|---|
-| `stmt-expr` | GNU statement expressions `({ ... })` written in the source | |
-| `switch` | a `case` or `default` label that is not directly in the top-level statement list of its `switch` body: the body's block items when it is a compound statement, or else the body itself. A top-level statement may be a chain of labels (`case 1: case 2: L: s`); a label anywhere else (in a nested block, loop or `if`, as in Duff's device) is rejected. The labels of a nested `switch` are its own | |
-| `vla` | variable length arrays and every variably modified type (C11 6.7.6.2): each array declarator with a size that is not an integer constant expression, and `[*]` | `__STDC_NO_VLA__` 1 |
-| `atomics` | `_Atomic` as a qualifier and a specifier, and every atomic builtin (`__atomic_*`, `__c11_atomic_*`, `__sync_*`), so also `<stdatomic.h>` | `__STDC_NO_ATOMICS__` 1 |
+| `stmt-expr` | GNU statement expressions `({ ... })` written in the source, including one that disappears from the program (as in the type name of a compound literal that initialises an object as a braced list) | |
+| `switch` | a `case` or `default` label that is not directly in the top-level statement list of its `switch` body: the body's block items when it is a compound statement, or else the body itself. A top-level statement may be a chain of labels (`case 1: case 2: L: s`), and `#pragma` lines before the body's `{` are skipped; a label anywhere else (in a nested block, loop or `if`, as in Duff's device) is rejected. The labels of a nested `switch` are its own | |
+| `vla` | variable length arrays and every variably modified type (C11 6.7.6.2): each array declarator with a size that is not an integer constant expression, `[*]`, and the assignment to a `__vla_bound` object that `--emit=c` writes for a bound | `__STDC_NO_VLA__` 1 |
+| `atomics` | `_Atomic` as a qualifier and a specifier, and every atomic builtin (`__atomic_*`, `__c11_atomic_*`, `__sync_*`; reported whatever the arguments, also when the builtin's lowering then fails), so also `<stdatomic.h>` | `__STDC_NO_ATOMICS__` 1 |
 | `thread-local` | `_Thread_local`, C23 `thread_local` and `__thread` | |
-| `complex` | `_Complex` and `_Imaginary`, imaginary constants (`2.0i`) and `__builtin_complex`, so also `<complex.h>` and `<tgmath.h>` | `__STDC_NO_COMPLEX__` 1 |
+| `complex` | `_Complex` and `_Imaginary`, imaginary constants (`2.0i`; also the integer and `long double` ones, `2i` and `2.0Li`, which are never supported: `unsupported.complex` without the profile) and `__builtin_complex`, so also `<complex.h>` and `<tgmath.h>` | `__STDC_NO_COMPLEX__` 1, and `__GCC_IEC_559_COMPLEX` 0 (2 otherwise) |
 | `int128` | `__int128` (signed and unsigned), `__int128_t`, `__uint128_t`, `mode(TI)`, a decimal constant too large for `long long` (which GCC gives the type `__int128`), and an enumeration or enumerator that needs a 128-bit type | `__SIZEOF_INT128__` not defined |
 | `long-double` | `long double` values (constants, conversions, arithmetic, objects, functions returning it). They are never supported yet: without the profile they are `unsupported.long-double`. `long double` in prototypes, members and `sizeof` is not a value and is accepted | |
 | `bitint` | `_BitInt(N)` and its constants (never supported yet: `unsupported.bitint` without the profile) | |
-| `memcpy` | `__builtin_memcpy` whose size is not an integer constant expression | |
+| `memcpy` | `__builtin_memcpy` whose size is not an integer constant expression, or is one whose evaluation overflows | |
 
 The macros reach both preprocessors: the built-in one defines them among
 the predefined macros, and the external one gets them on the command line

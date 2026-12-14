@@ -6,8 +6,8 @@
 #            both preprocessors, lean-cfront exits 1 and reports
 #            [profile.CLASS] (at LINE:COL with the built-in preprocessor,
 #            whose columns are exact; exactly N errors with count N), and
-#            the --diagnostics=json form validates against
-#            docs/diagnostics.schema.json. Without a profile, and with a
+#            the --diagnostics=json form exits 1, has an error [profile.CLASS]
+#            and validates against docs/diagnostics.schema.json. Without a profile, and with a
 #            profile that rejects every other class, the file elaborates
 #            without errors, or, with plain=ID, fails with ID (a class that
 #            is never supported).
@@ -16,7 +16,10 @@
 #  The predefined macros of each class reach both preprocessors:
 #            __STDC_NO_VLA__, __STDC_NO_ATOMICS__ and __STDC_NO_COMPLEX__ are
 #            defined, and __SIZEOF_INT128__ is not, exactly when the profile
-#            rejects their class; __STDC_NO_THREADS__ is never defined.
+#            rejects their class, __GCC_IEC_559_COMPLEX is 0 exactly when
+#            complex types are rejected (2 otherwise), and
+#            __STDC_NO_THREADS__ is never defined. Each preprocessor run must
+#            succeed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -57,7 +60,14 @@ for f in "$DIR"/fail/*.c; do
       ok
     done
   done
-  "$BIN" -std="$std" --reject="$class" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"
+  "$BIN" -std="$std" --reject="$class" --diagnostics=json "$f" > /dev/null 2> "$WORK/diag-$nd.jsonl"; code=$?
+  if [ $code != 1 ]; then bad "$name [--diagnostics=json]: exit $code, expected 1"
+  elif ! python3 -I -c 'import json, sys
+ds = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+sys.exit(0 if any(d.get("id") == sys.argv[2] and d.get("severity") == "error" for d in ds) else 1)' \
+      "$WORK/diag-$nd.jsonl" "$id"; then
+    bad "$name [--diagnostics=json]: no error [$id]:"; head -c 400 "$WORK/diag-$nd.jsonl"
+  else ok; fi
   nd=$((nd+1))
   # Without the profile, and with every other class rejected.
   others=$(for c in $ALL; do [ "$c" = "$class" ] || printf '%s,' "$c"; done); others=${others%,}
@@ -104,26 +114,37 @@ no_threads __STDC_NO_THREADS__
 #ifndef __SIZEOF_INT128__
 no_int128
 #endif
+#if __GCC_IEC_559_COMPLEX != 2
+iec_559_complex __GCC_IEC_559_COMPLEX
+#endif
 EOF
 expect_macros() {  # expect_macros CLASSES EXPECTED
   local cpp got opt=""
   [ -n "$1" ] && opt="--reject=$1"
   for cpp in internal external; do
-    got=$("$BIN" --cpp=$cpp $opt -E "$WORK/macros.c" | grep -v '^#' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+    if ! "$BIN" --cpp=$cpp $opt -E "$WORK/macros.c" > "$WORK/macros.i" 2> "$WORK/macros.err"; then
+      bad "macros [--cpp=$cpp $opt]: the preprocessor failed:"; head -5 "$WORK/macros.err"; continue
+    fi
+    got=$(grep -v '^#' "$WORK/macros.i" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
     if [ "$got" != "$2" ]; then bad "macros [--cpp=$cpp $opt]: got '$got', expected '$2'"; else ok; fi
   done
 }
 expect_macros "" ""
 expect_macros vla "no_vla 1"
 expect_macros atomics "no_atomics 1"
-expect_macros complex "no_complex 1"
+expect_macros complex "no_complex 1 iec_559_complex 0"
 expect_macros int128 "no_int128"
 expect_macros thread-local ""
 expect_macros stmt-expr,switch,long-double,bitint,memcpy ""
-expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128"
+expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 iec_559_complex 0"
 # The user's -U and -D still apply after the profile's macros.
-got=$("$BIN" --reject=vla -U__STDC_NO_VLA__ -E "$WORK/macros.c" | grep -v '^#' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
-[ "$got" = "" ] && ok || bad "-U__STDC_NO_VLA__ after --reject=vla: got '$got'"
+for cpp in internal external; do
+  if ! "$BIN" --cpp=$cpp --reject=vla -U__STDC_NO_VLA__ -E "$WORK/macros.c" > "$WORK/macros.i" 2> "$WORK/macros.err"; then
+    bad "-U__STDC_NO_VLA__ after --reject=vla [--cpp=$cpp]: the preprocessor failed:"; head -5 "$WORK/macros.err"; continue
+  fi
+  got=$(grep -v '^#' "$WORK/macros.i" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+  [ "$got" = "" ] && ok || bad "-U__STDC_NO_VLA__ after --reject=vla [--cpp=$cpp]: got '$got'"
+done
 # An unknown class is a usage error.
 if "$BIN" --reject=vla,bogus "$WORK/macros.c" > /dev/null 2>&1; then bad "--reject=bogus accepted"; else ok; fi
 

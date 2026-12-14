@@ -183,8 +183,11 @@
   `elaborate` reproduces the result; `Env.probe` (and
   `ExternalCpp.CheckedEnv.toEnv`), the environment `lean-cfront` uses; the
   constructors `Env.x86_64LinuxGlibc` and `Env.aarch64LinuxGlibc`, which
-  probe nothing; and the environment's JSON form (`Env.toJson`,
-  `Env.ofJson`, `"format":"cfrontend/env","version":1`). Documented in
+  probe nothing; `elaborateOpts opts source`, the `Options`-based form
+  (built-in preprocessor only; `cpp.external-unavailable` for
+  `cpp := .external`); and the environment's JSON form (`Env.toJson`,
+  `Env.ofJson`, `"format":"cfrontend/env","version":1`), which refuses to
+  write a target that is not built in. Documented in
   `docs/INTERFACE.md`, *The Lean API*; tests in
   `tests/CFrontendTests/Api.lean`.
 - Elaboration profiles (#40): `lean-cfront --reject=CLASS,...` and
@@ -193,7 +196,7 @@
   thread-local storage, complex types, `__int128`, `long double` values,
   `_BitInt` and `__builtin_memcpy` with a non-constant size, each with a
   `profile.CLASS` error, and set `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
-  `__STDC_NO_COMPLEX__` and (by its absence) `__SIZEOF_INT128__` for both
+  `__STDC_NO_COMPLEX__` (with `__GCC_IEC_559_COMPLEX` 0) and (by its absence) `__SIZEOF_INT128__` for both
   preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
@@ -236,7 +239,13 @@
   (#38), not the `Options → String → Except (Array Diagnostic) Program`
   that PLAN.md and the old `docs/INTERFACE.md` named: an `Env` carries the
   search list and the header files as well as the options, and
-  `Elaborated` carries the warnings with the program. It is pure (it reads
+  `Elaborated` carries the warnings with the program. The closest pure form
+  of PLAN.md's signature is `CFrontend.elaborateOpts : Options → String →
+  Except (Array Diagnostic) Ast.Program` (the built-in preprocessor and
+  the frontend's own headers only; options that select the external
+  preprocessor fail with `cpp.external-unavailable`). `Env.toJson` and
+  `Env.render` return `Except String _`: they fail for a target that is
+  not built in. `FileEntry` has a `readable` field (default `true`). It is pure (it reads
   only `Env.files` and the frontend's own headers, from memory);
   `elaborateIO` reads the disk. Changes for code that uses the
   preprocessor's internals: `InternalCpp.PPM` takes the state token `ω`

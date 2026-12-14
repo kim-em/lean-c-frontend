@@ -54,7 +54,35 @@ def elabFails (name : String) (env : Env) (src id : String) : TestCase :=
 
 def hasFunction (n : String) (e : Elaborated) : Bool := e.program.functions.any (·.name == n)
 
+/-- The diagnostic identifiers of `elaborateOpts`. -/
+def optsIds (r : Except (Array Diagnostic) Program) : List String :=
+  match r with
+  | .ok _ => []
+  | .error ds => ds.toList.map (·.id)
+
 def pureCases : List TestCase := [
+  { name := "-w drops the warnings of a failed preprocessing", run := pure <|
+      let src := "#warning w\n#error e\n"
+      let w := ids (elaborate { Env.x86_64LinuxGlibc #[] with noWarnings := true } src)
+      let all := ids (elaborate (Env.x86_64LinuxGlibc #[]) src)
+      if w == ["cpp.error"] && all.length == 2 then none else some s!"{w}, {all}" },
+  { name := "elaborateOpts", run := pure <|
+      match elaborateOpts { dialect := ⟨.c11, false⟩ } "int add(int a, int b) { return a + b; }" with
+      | .ok p => if p.functions.any (·.name == "add") then none else some "no function"
+      | .error ds => some s!"{ds.toList.map (·.id)}" },
+  { name := "elaborateOpts uses the options' profile, macros and target", run := pure <|
+      let opts : Options :=
+        { target := Target.aarch64_linux, profile := Profile.ofList [.vla], macros := #[.define "N=3"] }
+      match elaborateOpts opts "int a[N];", optsIds (elaborateOpts opts "void f(int n) { int a[n]; }") with
+      | .ok p, ["profile.vla"] => if p.target == "aarch64-linux" then none else some p.target
+      | _, d => some s!"unexpected {d}" },
+  { name := "elaborateOpts refuses the external preprocessor", run := pure <|
+      match optsIds (elaborateOpts { cpp := .external } "int x;") with
+      | ["cpp.external-unavailable"] => none
+      | d => some s!"{d}" },
+  { name := "elaborateOpts reads no host header", run := pure <|
+      if (optsIds (elaborateOpts {} "#include <stdio.h>\n")).contains "cpp.include-not-found" then none
+      else some "found" },
   elabOk "a self-contained text" (Env.x86_64LinuxGlibc #[])
     "int add(int a, int b) { return a + b; }" (hasFunction "add"),
   elabOk "the program records the target" (Env.aarch64LinuxGlibc #[])
@@ -115,12 +143,19 @@ def pureCases : List TestCase := [
       | _, _ => some "did not elaborate" }
 ]
 
+/-- The JSON text of an environment that can be written. -/
+def text (env : Env) : String := match env.render with
+  | .ok t => t
+  | .error m => s!"<{m}>"
+
 /-- A JSON round trip gives the same text. -/
 def jsonRoundTrip (name : String) (env : Env) : TestCase :=
   { name, run := pure <|
-      match Env.parse env.render with
-      | .ok e => if e.render == env.render then none else some s!"different: {e.render}"
-      | .error m => some m }
+      match env.render with
+      | .error m => some m
+      | .ok t => match Env.parse t with
+        | .ok e => if text e == t then none else some s!"different: {text e}"
+        | .error m => some m }
 
 def jsonRefused (name : String) (text : String) : TestCase :=
   { name, run := pure <| match Env.parse text with
@@ -138,11 +173,12 @@ def jsonCases : List TestCase :=
     { contents := "x".toUTF8, realPath := some "/real/r.h", timestamp := some "\"Mon Jan  1 00:00:00 2024\"" }
   let env := { env with files := env.files.insert "/sys/r.h" r }
   let v := Env.x86_64LinuxGlibc #[]
+  let unreadable : Env := { v with files := v.files.insert "/sys/u.h" { readable := false } }
   [ jsonRoundTrip "an environment" env,
     jsonRoundTrip "the default environment" {},
     jsonRoundTrip "an AArch64 environment" (Env.aarch64LinuxGlibc #["/usr/include"]),
     { name := "the JSON form keeps every field", run := pure <|
-        match Env.parse env.render with
+        match Env.parse (text env) with
         | .error m => some m
         | .ok e =>
           if e.dialect == env.dialect && e.profile == env.profile && e.macros == env.macros &&
@@ -152,21 +188,43 @@ def jsonCases : List TestCase :=
               e.files.size == env.files.size
           then none else some "a field differs" },
     { name := "a non-UTF-8 file is hexadecimal", run := pure <|
-        if (env.render.splitOn "\"hex\":\"ff0041\"").length == 2 then none else some env.render },
+        if ((text env).splitOn "\"hex\":\"ff0041\"").length == 2 then none else some (text env) },
     { name := "files are in the order of their paths", run := pure <|
-        let r := env.render
+        let r := text env
         let at_ (s : String) := (r.splitOn s).head!.length
         if at_ "/sys/a.h" < at_ "/sys/bin.h" && at_ "/sys/bin.h" < at_ "/sys/r.h" then none
         else some "unordered" },
-    jsonRefused "another version" (v.render.replace "\"version\":1" "\"version\":2"),
-    jsonRefused "another format" (v.render.replace "cfrontend/env" "cfrontend/ast"),
-    jsonRefused "an unknown member" (v.render.replace "\"date\":" "\"extra\":1,\"date\":"),
-    jsonRefused "an unknown target" (v.render.replace "x86_64-linux" "riscv64-linux"),
+    jsonRefused "another version" ((text v).replace "\"version\":1" "\"version\":2"),
+    jsonRefused "another format" ((text v).replace "cfrontend/env" "cfrontend/ast"),
+    jsonRefused "an unknown member" ((text v).replace "\"date\":" "\"extra\":1,\"date\":"),
+    jsonRefused "an unknown target" ((text v).replace "x86_64-linux" "riscv64-linux"),
     jsonRefused "an unknown feature class"
-      ({ v with profile := Profile.ofList [.vla] }.render.replace "\"vla\"" "\"vlas\""),
-    jsonRefused "a missing member" (v.render.replace "\"noWarnings\":false," ""),
+      ((text { v with profile := Profile.ofList [.vla] }).replace "\"vla\"" "\"vlas\""),
+    jsonRefused "a missing member" ((text v).replace "\"noWarnings\":false," ""),
     jsonRefused "malformed hexadecimal"
-      ((v.addFile "f" ⟨#[0xff]⟩).render.replace "\"hex\":\"ff\"" "\"hex\":\"f\""),
+      ((text (v.addFile "f" ⟨#[0xff]⟩)).replace "\"hex\":\"ff\"" "\"hex\":\"f\""),
+    jsonRefused "an unknown member of a search directory"
+      ((text (Env.x86_64LinuxGlibc #["/sys"])).replace "\"system\":true" "\"system\":true,\"extra\":1"),
+    jsonRefused "an unknown member of a file"
+      ((text (v.addTextFile "f" "x")).replace "\"text\":\"x\"" "\"text\":\"x\",\"extra\":1"),
+    jsonRefused "an unreadable file with contents"
+      ((text unreadable).replace "\"readable\":false" "\"readable\":false,\"text\":\"\""),
+    jsonRefused "\"readable\": true"
+      ((text (v.addTextFile "f" "x")).replace "\"text\":\"x\"" "\"text\":\"x\",\"readable\":true"),
+    jsonRoundTrip "an unreadable file" unreadable,
+    { name := "an unreadable file reads back", run := pure <|
+        match Env.parse (text unreadable) with
+        | .ok e => if (e.files.get? "/sys/u.h").map (·.readable) == some false then none else some "readable"
+        | .error m => some m },
+    { name := "a modified target under a built-in name is not written", run := pure <|
+        let t := { Target.x86_64_linux with archMacros := ("__EXTRA__", "1") :: Target.x86_64_linux.archMacros }
+        match ({ v with target := t } : Env).render with
+        | .ok _ => some "written"
+        | .error _ => none },
+    { name := "a target that is not built in is not written", run := pure <|
+        match ({ v with target := { Target.x86_64_linux with name := "x86_64-other" } } : Env).render with
+        | .ok _ => some "written"
+        | .error _ => none },
     jsonRefused "not JSON" "{" ]
 
 /-- The profile through the pure entry point. -/
@@ -184,6 +242,31 @@ def profileCases : List TestCase :=
     rejected .longDouble "long double x = 1;",
     rejected .bitInt "_BitInt(4) x;",
     rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
+    elabFails "a statement expression in the type of a compound literal used as a list"
+      (env [.stmtExpr]) "int f(void) { int x = (__typeof__(({ 1; }))){2}; return x; }" "profile.stmt-expr",
+    elabFails "a bound of the --emit=c form" (env [.vla])
+      "int f(int n) { unsigned long __vla_bound0; __vla_bound0 = n; return 0; }" "profile.vla",
+    elabFails "a memcpy size whose evaluation overflows" (env [.memcpyNonConstant])
+      "void f(void *d, void *s) { __builtin_memcpy(d, s, 2147483647 + 1); }" "profile.memcpy",
+    elabOk "a constant memcpy size" (env [.memcpyNonConstant])
+      "void f(void *d, void *s) { __builtin_memcpy(d, s, sizeof(int) * 2); }",
+    elabOk "a #pragma before the body of a switch" (env [.unstructuredSwitch])
+      "int f(int x) { switch (x)\n#pragma GCC diagnostic ignored \"-Wunused\"\n{ case 1: return 2; default: return 3; } }",
+    elabFails "an atomic builtin that lowering refuses" (env [.atomics])
+      "int f(int *p) { return __sync_fetch_and_add(p, 1, p); }" "profile.atomics",
+    elabFails "an imaginary long double constant" (env [.complex])
+      "long double f(void) { return __imag__ (2.0Li); }" "profile.complex",
+    elabFails "an imaginary integer constant" (env [.complex])
+      "int f(void) { return __imag__ (2i); }" "profile.complex",
+    { name := "one error per class in a system header, across rollbacks", run := pure <|
+        let e := { envWith [("/sys/h.h", "int a = __builtin_constant_p((__int128)1);\n" ++
+            "int b = __builtin_constant_p((__int128)1);\n")] with profile := Profile.ofList [.int128] }
+        let n := (ids (elaborate e "#include <h.h>\n")).filter (· == "profile.int128") |>.length
+        if n == 1 then none else some s!"{n} errors" },
+    elabOk "__GCC_IEC_559_COMPLEX is 0 when complex types are rejected" (env [.complex])
+      "#if __GCC_IEC_559_COMPLEX != 0\n#error wrong\n#endif\n",
+    elabOk "__GCC_IEC_559_COMPLEX is 2 otherwise" (env [])
+      "#if __GCC_IEC_559_COMPLEX != 2\n#error wrong\n#endif\n",
     elabOk "a profile rejects only its classes" (env (ProfileFeature.all.toList.filter (· != .vla)))
       "void f(int n) { int a[n]; (void)a; }",
     elabOk "the profile's macros"
@@ -297,6 +380,9 @@ end
 /-- The feature classes that occur in a program. -/
 def featuresIn (p : Program) : List ProfileFeature :=
   let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (typeF ·.type.ty)) ++
+    -- An enum's compatible type, which is also its constants' type when
+    -- they have the enum's type.
+    p.enums.toList.flatMap (fun e => typeF (.int e.compatible)) ++
     p.typedefs.toList.flatMap (typeF ·.2.ty) ++
     p.globals.toList.flatMap (fun g =>
       (if g.threadLocal then [.threadLocal] else []) ++ typeF g.type.ty) ++
@@ -356,6 +442,14 @@ def completeness : TestCase :=
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
       return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }
 
+/-- Run `x` in a fresh temporary directory (under `TMPDIR`, else the
+working directory's `.lake`), which is removed afterwards. -/
+def withTmpDir (x : System.FilePath → IO α) : IO α := do
+  let base := (← IO.getEnv "TMPDIR").getD ".lake"
+  let d : System.FilePath := base / s!"cfrontend-api-{← IO.monoNanosNow}"
+  IO.FS.createDirAll d
+  try x d finally try IO.FS.removeDirAll d catch _ => pure ()
+
 /-- `Env.probe` and `elaborateIO`: the returned environment holds the files
 read, and reproduces the result purely; its JSON form does too. -/
 def ioCases : List TestCase := [
@@ -366,7 +460,7 @@ def ioCases : List TestCase := [
       let (r, env') ← elaborateIO env src "t.c"
       let .ok a := r | return some s!"elaborateIO failed: {ids r}"
       if env'.files.isEmpty then return some "no files recorded"
-      let .ok env'' := Env.parse env'.render | return some "the JSON form does not read back"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
       match elaborate env' src "t.c", elaborate env'' src "t.c" with
       | .ok b, .ok c =>
         return if a.program == b.program && b.program == c.program then none else some "the programs differ"
@@ -389,6 +483,36 @@ def ioCases : List TestCase := [
       let src := "#if __has_include(<stdint.h>)\nint yes;\n#endif\n"
       let (_, env') ← elaborateIO env src
       return if env'.files.toList.any (·.1.endsWith "/stdint.h") then none else some "not recorded" },
+  { name := "elaborateIO records the main file's timestamp and canonical name", run := withTmpDir fun dir => do
+      let real := dir / "main.c"
+      let link := dir / "link.c"
+      let src := "const char *p = __TIMESTAMP__;\n#pragma once\n#include \"link.c\"\n"
+      IO.FS.writeFile real "#pragma once\n"
+      let _ ← IO.Process.output { cmd := "ln", args := #["-s", "main.c", link.toString] }
+      let (r, env') ← elaborateIO (Env.x86_64LinuxGlibc #[]) src link.toString
+      let .ok a := r | return some s!"elaborateIO failed: {ids r}"
+      let some e := env'.files.get? link.toString | return some "the main file is not recorded"
+      if e.timestamp.isNone || e.realPath.isNone then return some "no metadata"
+      match elaborate env' src link.toString with
+      | .ok b => return if a.program == b.program then none else some "the programs differ"
+      | r => return some s!"pure elaboration failed: {ids r}" },
+  { name := "elaborateIO records a file that exists but cannot be read", run := withTmpDir fun dir => do
+      let u := dir / "unreadable.h"
+      IO.FS.writeFile u "int x;\n"
+      let _ ← IO.Process.output { cmd := "chmod", args := #["000", u.toString] }
+      -- Skipped where permissions do not stop reading (as root).
+      if (← (try some <$> IO.FS.readFile u catch _ => pure none)).isSome then return none
+      let src := "#if __has_include(\"unreadable.h\")\nint found;\n#else\nint missing;\n#endif\n"
+      let main := (dir / "m.c").toString
+      let (r, env') ← elaborateIO (Env.x86_64LinuxGlibc #[]) src main
+      let .ok a := r | return some s!"elaborateIO failed: {ids r}"
+      if !a.program.globals.any (·.name == "found") then return some "not found by __has_include"
+      if (env'.files.get? u.toString).map (·.readable) != some false then return some "not recorded as unreadable"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
+      match elaborate env' src main, elaborate env'' src main with
+      | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
+                         else some "the programs differ"
+      | r, _ => return some s!"pure elaboration failed: {ids r}" },
   completeness
 ]
 
