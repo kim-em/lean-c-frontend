@@ -1266,7 +1266,10 @@ update is the non-atomic node of the operation on `new`:
 builtins' byte arithmetic, `new = (T)((char *)new ± val)`) on a pointer.
 GCC calls `libatomic`'s sized functions here (`__atomic_fetch_add_16`, or
 loops through `__atomic_load_16` and `__atomic_compare_exchange_16`); the
-loop through the generic functions is the same operation. On both targets the
+loop through the generic functions is the same operation. (For the
+`__sync` builtins on a 16-byte object GCC 13 and 15 call
+`__sync_fetch_and_add_16` and the like, which `libatomic` does not define,
+so such a program does not link with them; GCC 11 inlines `cmpxchg16b`.) On both targets the
 lock-free sizes are 1, 2, 4 and 8, so `__int128` and structures of other
 sizes are not lock-free; neither is an object reached through a member of
 a packed structure, which may be less aligned than its type.

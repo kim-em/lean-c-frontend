@@ -27,17 +27,24 @@ int main(void) {
   pr("addf", __atomic_add_fetch(&x, 1, __ATOMIC_ACQ_REL));
   pr("nand", __atomic_nand_fetch(&x, 0xff, __ATOMIC_SEQ_CST));
   pr("xor", __atomic_fetch_xor(&x, v, __ATOMIC_RELEASE));
-  pr("sync", __sync_fetch_and_or(&x, 0x100));
-  pr("sync2", __sync_and_and_fetch(&x, ~(unsigned __int128)0xf));
-  pr("cas", __sync_val_compare_and_swap(&x, 0, 1));
+  /* GCC 13 and 15 call __sync_fetch_and_or_16 and so on for the __sync
+     builtins on 16-byte objects, which libatomic does not define: they are
+     tested on a packed member instead. */
   pr("now", x);
-  unsigned __int128 cur = x;
-  printf("bcas %d\n", __sync_bool_compare_and_swap(&x, cur, 42));
-  pr("xchg", __sync_lock_test_and_set(&x, 9));
-  __sync_lock_release(&x);
+  x = 42;
+  pr("xchg", atomic_exchange(&x, 9));
+  x = 0;
   pr("rel", x);
   pr("c11", atomic_fetch_sub(&x, 2));
   pr("final", x);
+  printf("sync %d", __sync_fetch_and_or(&s.i, 0x100));
+  printf(" %d", __sync_and_and_fetch(&s.i, ~0xf));
+  printf(" %d", __sync_val_compare_and_swap(&s.i, 0, 1));
+  printf(" %d", __sync_bool_compare_and_swap(&s.i, s.i, 41));
+  printf(" %d", __sync_lock_test_and_set(&s.i, 39));
+  __sync_lock_release(&s.i);
+  printf(" %d\n", s.i);
+  s.i = 40;
   int a = __atomic_fetch_add(&s.i, 2, __ATOMIC_SEQ_CST);
   int b = __atomic_sub_fetch(&s.i, 1, __ATOMIC_SEQ_CST);
   s.p = arr;
