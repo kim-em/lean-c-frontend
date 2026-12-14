@@ -581,8 +581,9 @@ left:
 - A block-scope `static` object of variably modified type (a pointer to a
   variable length array, a pointer to a function returning one, an array
   of such pointers) is a global of linkage none whose type has every bound
-  replaced: a one-dimensional variable length array by an incomplete one
-  (`int (*)[]`, compatible with it), and any other bound by `unspecified`
+  replaced: each variable length array by an incomplete one (`int (*)[]`,
+  compatible with it) when every one is the pointee of a pointer and of
+  constant-size elements, and otherwise every bound by `unspecified`
   (`int (*)[*][*]`, a type with `[*]` that only such a global has). In the
   function, the name refers to it as declared, `*(int (**)[n])&g`. Its
   bounds are those of its declaration: set by the declaration's own

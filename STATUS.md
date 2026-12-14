@@ -415,8 +415,8 @@ milestones 4 and 6 above.
   it does nothing at run time. Declaration statements (`vlaBound`,
   `vlaAlloc`, `vmDecl`) are direct statements of a body, never under a
   label. A block-scope `static` object of variably modified type is a
-  global of linkage none whose type has a one-dimensional VLA incomplete
-  (`int (*)[]`) and other bounds `[*]`, referred to in the function as
+  global of linkage none whose type has its VLAs incomplete (`int (*)[]`)
+  or, when that is not a type, its bounds `[*]` (`int (*)[*][*]`), referred to in the function as
   `*(int (**)[n])&g`, and its declaration is a `vmStatic` statement; an
   old-style parameter of variably modified type has an incoming type with
   its bounds, and `--emit=c` prints it as a pointer to an incomplete
