@@ -19,7 +19,7 @@ A `Program` (`Ast/Program.lean`) has:
 - `globals`: every object with static storage duration: those with
   linkage, block-scope `static` objects (lifted, with a fresh symbol
   `name.N`, and linkage `none`), and file-scope compound literals (symbol
-  `__clit.N`, linkage `none`). Fresh symbols contain a `.`, so they never
+  `__compound_literal.N`, linkage `none`). Fresh symbols contain a `.`, so they never
   collide with a C identifier;
 - `functions`: every function declared or defined;
 - `strings`: the anonymous read-only arrays that hold string literals;
@@ -27,9 +27,11 @@ A `Program` (`Ast/Program.lean`) has:
   name;
 - `fileAsms`: the file-scope basic `asm` statements (GNU), in source order,
   each its assembler text (`template`) and position (*Inline assembly*).
-  Their order relative to the function definitions is that of the
-  positions' offsets (`loc.offset`, the byte offset in the preprocessed
-  translation unit; a defined function's `loc` is its definition's).
+  Their order relative to the function definitions and the objects is
+  that of the positions' offsets (`loc.offset`, the byte offset in the
+  preprocessed translation unit): a defined function's `loc` is its
+  definition's, and where GCC outputs an object or function among them is
+  `outputLoc`, when present, else `loc` (*Objects*, *Functions*).
 
 A program elaborated under an elaboration profile (`docs/INTERFACE.md`,
 *Elaboration profiles*) contains none of the types and nodes of the
@@ -417,7 +419,19 @@ Each `GlobalVar` records:
   declaration gave is ignored with a warning (`attr.section-conflict`,
   `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias
   chain must end at a symbol defined here other than as an alias
-  (`decl.alias-undefined`, `decl.alias-cycle`).
+  (`decl.alias-undefined`, `decl.alias-cycle`);
+- its position `loc`: that of its definition, when it has one with an
+  initialiser, else of its first declaration; and `outputLoc`, optional,
+  where GCC (at `-O0`) outputs the object among the file-scope `asm` and
+  the function definitions, when that is not `loc`: at its first
+  declaration that is a definition (tentative or not), is of a
+  thread-local object, or has a `section` attribute (an `extern`
+  declaration without either does not count). A declaration at block
+  scope stands for the position of the function definition it is in: GCC
+  outputs the object before that function. So `int t; asm(...); int t =
+  1;` outputs `t` before the `asm`, and `extern int e; asm(...); int e =
+  1;` after it. A lifted block-scope static has no `outputLoc`: GCC
+  outputs those at the end of the translation unit.
 
 GCC's `__auto_type x = e;` declares `x` with the type of `e` after lvalue
 conversion and decay (so without qualifiers or atomicity), plus the
@@ -431,7 +445,10 @@ Each `FunctionDecl` records the name, the symbol, the composite type, the
 linkage, `inline`, `_Noreturn`, `always_inline` and `noinline` (passed on as
 hints), the symbol attributes, and the alignment from an `aligned`
 attribute (`align`, none without one; `_Alignas` cannot apply to a
-function). It also records what this translation
+function). Its position `loc` is its definition's, or else its first
+declaration's; `outputLoc`, optional, is where GCC (at `-O0`) outputs a
+defined function among the file-scope `asm` and the objects, when that
+is not `loc`: an earlier declaration with a `section` attribute. It also records what this translation
 unit provides (C11 6.7.4p7):
 
 - `none`: no definition;
@@ -1421,7 +1438,7 @@ typedef name a type was written with is not used.
   label or attribute string is a three-digit octal escape.
 - Generated names contain a `.`, which no C identifier contains: string
   literals `.str.N`, lifted block-scope statics `x.N`, compound literals
-  `__clit.N`, and locals renamed to resolve shadowing, `x.N`. They are
+  `__compound_literal.N`, and locals renamed to resolve shadowing, `x.N`. They are
   mangled: every character that cannot appear in an identifier becomes
   `_`, and a leading `.` gives `__` (`.str.4` is `__str_4`, `x.3` is
   `x_3`). If the result is already the name or symbol of something in the output,
@@ -1505,8 +1522,9 @@ An object or local whose alignment is larger than its type's gets
   `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
 - String literals are the arrays that hold them: `static char __str_N[n] =
   "...";` (the element type of the literal, `const` if the AST refers to
-  it as `const`, as for `__func__`). Every non-printable character, `"`,
-  `\` and `?` is an octal escape.
+  it as `const`, as for `__func__`), except in an inline definition and
+  in a program with file-scope `asm`, where they are literals (below).
+  Every non-printable character, `"`, `\` and `?` is an octal escape.
 - Builtins are printed back as `__builtin_*` calls; `__builtin_va_start`
   gets the function's last named parameter as its second argument, or `0`
   when it has none (C23 `f(...)`, as in `<stdarg.h>`). Each operand is
@@ -1546,7 +1564,7 @@ An object or local whose alignment is larger than its type's gets
   ends with an empty statement `;`, so that its type stays `void` whatever
   its last printed statement is.
 - A block-scope compound literal is the local object it names, declared at
-  the start of its block: `(*(step, ..., &__clit_N))` performs its
+  the start of its block: `(*(step, ..., &__compound_literal_N))` performs its
   initialisation steps and designates the object.
 
 ### Statements and automatic initialisers
@@ -1639,21 +1657,39 @@ An object or local whose alignment is larger than its type's gets
   ASCII as an octal escape (`\377`). An operand named
   like one of the keywords the output renames (`asm`, `typeof`, in strict
   C) is printed as `__lcf_kw_asm`, in the operand list and in the
-  template's references alike. File-scope `asm` statements are printed
-  among the function definitions, in source order (by `loc.offset`): GCC
-  emits both in that order at `-O0`, and an assembler macro a file-scope
-  `asm` defines may be used by the inline asm of a later function. With
-  file-scope `asm` the function definitions are printed in the order of
-  their definitions. GCC does not change section around a file-scope
-  `asm`: it runs in the section the output before it leaves, and objects
-  are output in the order of their first declarations. So the `asm`
-  before the first function definition is printed before the objects'
-  declarations (it runs in the section the start of the output is in, as
-  at the start of the source), and one after a function definition after
-  that function (in `.text`, as in the source). A file-scope `asm` that
-  relies on following an object definition, and so on running in that
-  object's section, is not reproduced: the objects are declared before
-  all function definitions.
+  template's references alike.
+- File-scope `asm` statements keep their place among the objects and the
+  function definitions. GCC (at `-O0`) outputs those three in source
+  order, an object or function at its `outputLoc` (else its `loc`), a
+  file-scope compound literal just before the object it initialises, a
+  string literal before the first definition that uses it, and the
+  block-scope statics at the end; it does not change section around a
+  file-scope `asm`, which runs in the section the output before it leaves
+  and may measure where the objects before it are (`. - obj`), or define
+  an assembler macro the inline `asm` of a later function uses. So with
+  file-scope `asm` the printer orders the file-scope declarations the same
+  way (`fileScopeOrder` in `CFrontend/Emit/C.lean`): the `asm` before the
+  first definition, the `extern` declarations (which do not make GCC
+  output an object; without the `section` attribute, which would, and
+  none for thread-local definitions, which would too), then by position
+  the `asm`, the function definitions and the objects, each object
+  defined there or declared as GCC outputs it there (`static T x;` or `T
+  x;`, tentative definitions, or an `extern` declaration with its
+  thread-local or section), and a function with a `section` declared with
+  it there; the objects a definition refers to that are not declared yet
+  (compound literals, string literals, the objects the printer creates for
+  a function) just before it; and the remaining definitions of internal
+  objects, and of objects declared at their position, at the end. The
+  lifted block-scope statics are printed in their functions. As in an
+  inline definition, string literals are printed as literals (so GCC
+  outputs them as read-only constants, as the original's, not as objects
+  among the others; a string C has no literal for is still an object
+  `__str_N`, declared before its first use), and the sources of automatic
+  initialisations (`__lcf_init`, `__lcf_zeros`) are `static const` objects
+  of the function's body, which GCC outputs read-only at the end.
+  Elaborating the output gives back the same order, so the output is a
+  fixed point. Without file-scope `asm` the objects are printed before the
+  function definitions.
 
 ### Declarations
 
@@ -1663,7 +1699,9 @@ An object or local whose alignment is larger than its type's gets
   is only declared.
 - The attributes `section`, `weak`, `visibility`, `used`, `aligned` and
   `tls_model` are printed on every declaration, `alias` on the defining
-  one; `noreturn`, `noinline` and `always_inline` on functions.
+  one; `noreturn`, `noinline` and `always_inline` on functions. With
+  file-scope `asm`, the first declaration of an object or function defined
+  with a `section` is printed without it (above).
 - Static data is printed from the typed initialiser (`StaticInit`):
   designators for every member (`.m = v`, members of anonymous members
   directly) and element (`[i] = v`), so union members and pointers keep
@@ -1702,8 +1740,9 @@ normalisation:
 
 - source locations; fresh and mangled names; the order of the tables
   (composites defined inline get their entries later);
-- string literals become internal-linkage globals `__str_N`, lifted block
-  statics and file-scope compound literals become internal-linkage
+- string literals become internal-linkage globals `__str_N` (without
+  file-scope `asm`), lifted block
+  statics (without file-scope `asm`) and file-scope compound literals become internal-linkage
   globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
 - block-scope compound literals become locals initialised by comma
   expressions; automatic initialisations become assignments (and
@@ -1954,6 +1993,11 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 - `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
   `complete`, `fileScope`, `inFunction`.
+
+A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
+in Lean, in order, ending with `loc`, and then the optional member
+`"outputLoc":P` (*Objects*, *Functions*): absent means none, and the
+encoder omits it then, so a document without it decodes as before.
 
 ### Expressions
 

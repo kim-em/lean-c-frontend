@@ -266,6 +266,13 @@ def ast : List TestCase :=
      (let q := elabC "__asm__(\"nop\"); int x;"
       q.fileAsms.size == 1 && ((JsonCodec.encodeString q).splitOn "\"fileAsms\"").length == 2 &&
         encodeDecode q == some q),
+   check "outputLoc is omitted when absent" ((text.splitOn "\"outputLoc\"").length == 1),
+   check "outputLoc is recorded, encoded and round-trips"
+     (let q := elabC "int t; int e; int t = 1; __attribute__((section(\"s\"))) void f(void); void f(void) {}"
+      let ol (n : String) := (q.globals.find? (·.name == n)).bind (·.outputLoc)
+      (ol "t").map (·.offset) == some 4 && (ol "e").isNone &&
+        ((q.functions.find? (·.name == "f")).bind (·.outputLoc)).isSome &&
+        ((JsonCodec.encodeString q).splitOn "\"outputLoc\"").length == 3 && encodeDecode q == some q),
    errorIs "a duplicate member" (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
      "json.decode" "duplicate member",
    errorIs "a duplicate optional member"
