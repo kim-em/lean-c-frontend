@@ -274,6 +274,25 @@ for the sign operations and same-format conversions). -/
 def noteFloat (loc : SrcPos) (exact : Bool) (operands results : List FloatBits) : M Unit :=
   if FloatBits.isFree exact operands results then noteFree loc else pure ()
 
+/-- `noteFloat` sets `IState.freeFloat` to `loc` if it was unset and the
+operation's result is free, and changes nothing else. -/
+theorem noteFloat_ok (loc : SrcPos) (exact : Bool) (ops rs : List FloatBits) (s : IState) :
+    noteFloat loc exact ops rs s =
+      .ok () { s with freeFloat := s.freeFloat <|> (if FloatBits.isFree exact ops rs then some loc else none) } := by
+  unfold noteFloat noteFree
+  cases hf : FloatBits.isFree exact ops rs <;> cases h : s.freeFloat <;>
+    simp [h, modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet, pure, EStateM.pure] <;>
+    cases s <;> simp_all
+
+/-- The reporting invariant of one operation: after `noteFloat`,
+`IState.freeFloat` is unset exactly when it was before and the operation's
+result is not free, so is forced (`CFrontend/Float/Free.lean`). -/
+theorem noteFloat_none (loc : SrcPos) (exact : Bool) (ops rs : List FloatBits) (s : IState) :
+    ∃ s', noteFloat loc exact ops rs s = .ok () s' ∧
+      (s'.freeFloat = none ↔ s.freeFloat = none ∧ FloatBits.isFree exact ops rs = false) := by
+  refine ⟨_, noteFloat_ok loc exact ops rs s, ?_⟩
+  cases s.freeFloat <;> cases FloatBits.isFree exact ops rs <;> simp
+
 def tgt : M Target := return (← get).ctx.target
 def prog : M Program := return (← get).ctx.prog
 

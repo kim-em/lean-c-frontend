@@ -12,10 +12,18 @@ result is free (`FloatBits.isFree`; `docs/INTERP.md`, *Free floating
 results*). These theorems relate that test to `lean-hardware-float`'s
 permitted-result relation of the C view (`IEEEFloat.C.BinOp.Permitted`,
 `UnOp.Permitted`, `ConvertPermitted`): when `isFree` is false for an
-operation the interpreter computes (`+ - * /`, `sqrt`, `-x`, and the
-conversions between `float` and `double`, on either target), the result
-the interpreter computed is the only result C permits. So a run that
-reports no free result had every result of these operations forced.
+operation the interpreter computes, the result the interpreter computed is
+the only result C permits. Covered, on both targets: `+ - * /` and `sqrt`
+of `float` and `double` (`arith32_forced`, `arith64_forced`,
+`sqrt32_forced`, `sqrt64_forced`), `-x` and `fabs` of both
+(`neg32_forced`, `neg64_forced`, `fabs32_forced`, `fabs64_forced`), and the conversions
+`float` to `double`, `double` to `float` and to the operand's own format
+(`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`). Not covered:
+complex `*` and `/`, whose parts are computed by several operations
+(`CFrontend.Float.Complex`), and `conj`. The run's report is the
+conjunction of these per-operation tests: `CFrontend.Interp.noteFloat_ok`
+states that recording an operation leaves `IState.freeFloat` unset
+exactly when it was unset and the operation's `isFree` is false.
 
 The generic lemmas say that a permitted result that is not a NaN, of an
 operation without signalling-NaN operands, is the only permitted result.
@@ -231,5 +239,105 @@ theorem toFloat_forced (a64 : Bool) (x : BitVec 64)
       AArch64Float.C.convertEval_permitted_of_ne_half Format.binary64_wf
         Format.binary32_wf hne (by decide) (by decide) _ rfl rfl x
     exact convert_forced hne he hs (by simpa [X86Float.F32.isNaN] using hn) r
+
+/-- **`sqrt` of a `float`**: as `arith64_forced`. -/
+theorem sqrt32_forced (a64 : Bool) (x : BitVec 32)
+    (h : FloatBits.isFree false [.binary32 x] [FloatBits.sqrt a64 (.binary32 x)] = false)
+    (r : BitVec 32) :
+    UnOp.Permitted (f := Format.binary32) .sqrt x r ↔
+      FloatBits.binary32 r = FloatBits.sqrt a64 (.binary32 x) := by
+  obtain ⟨hs, hn⟩ := isFree_false.mp h
+  have hs : Bits.isSNaN (f := Format.binary32) x = false := by
+    simpa [FloatBits.isSNaN, X86Float.F32.isSNaN] using hs _ (List.mem_singleton_self _)
+  have hn := hn rfl _ (List.mem_singleton_self _)
+  cases a64
+  · simp only [FloatBits.sqrt, Bool.false_eq_true, ↓reduceIte, FloatBits.binary32.injEq,
+      FloatBits.isNaN] at hn ⊢
+    have he : UnOp.Permitted (f := Format.binary32) .sqrt x (X86Float.C.Single.sqrt x) :=
+      X86Float.C.UnOp.eval_permitted Format.binary32_wf .sqrt x
+    exact unOp_forced he hs (by simpa [X86Float.F32.isNaN] using hn) r
+  · simp only [FloatBits.sqrt, ↓reduceIte, FloatBits.binary32.injEq, FloatBits.isNaN] at hn ⊢
+    have he : UnOp.Permitted (f := Format.binary32) .sqrt x (AArch64Float.C.Single.sqrt x) :=
+      AArch64Float.C.unEval_permitted Format.binary32_wf AArch64Float.Env.default rfl
+        (AArch64Float.C.noFlush_binary32 rfl) .sqrt x
+    exact unOp_forced he hs (by simpa [X86Float.F32.isNaN] using hn) r
+
+/-- **`-x` of a `float`**: as `neg64_forced`. -/
+theorem neg32_forced (x : BitVec 32)
+    (h : FloatBits.isFree true [.binary32 x] [(FloatBits.binary32 x).neg] = false)
+    (r : BitVec 32) :
+    UnOp.Permitted (f := Format.binary32) .neg x r ↔
+      FloatBits.binary32 r = (FloatBits.binary32 x).neg := by
+  obtain ⟨hs, -⟩ := isFree_false.mp h
+  have hs : Bits.isSNaN (f := Format.binary32) x = false := by
+    simpa [FloatBits.isSNaN, X86Float.F32.isSNaN] using hs _ (List.mem_singleton_self _)
+  simp only [FloatBits.neg, FloatBits.binary32.injEq]
+  exact unOp_exact_forced rfl (X86Float.C.UnOp.eval_permitted Format.binary32_wf .neg x) hs r
+
+/-- **`fabs` of a `double`**: exact, as `neg64_forced`. -/
+theorem fabs64_forced (x : BitVec 64)
+    (h : FloatBits.isFree true [.binary64 x] [(FloatBits.binary64 x).fabs] = false)
+    (r : BitVec 64) :
+    UnOp.Permitted (f := Format.binary64) .fabs x r ↔
+      FloatBits.binary64 r = (FloatBits.binary64 x).fabs := by
+  obtain ⟨hs, -⟩ := isFree_false.mp h
+  have hs : Bits.isSNaN (f := Format.binary64) x = false := by
+    simpa [FloatBits.isSNaN, X86Float.F64.isSNaN] using hs _ (List.mem_singleton_self _)
+  simp only [FloatBits.fabs, FloatBits.binary64.injEq]
+  exact unOp_exact_forced rfl (X86Float.C.UnOp.eval_permitted Format.binary64_wf .fabs x) hs r
+
+/-- **`fabs` of a `float`**: exact, as `neg64_forced`. -/
+theorem fabs32_forced (x : BitVec 32)
+    (h : FloatBits.isFree true [.binary32 x] [(FloatBits.binary32 x).fabs] = false)
+    (r : BitVec 32) :
+    UnOp.Permitted (f := Format.binary32) .fabs x r ↔
+      FloatBits.binary32 r = (FloatBits.binary32 x).fabs := by
+  obtain ⟨hs, -⟩ := isFree_false.mp h
+  have hs : Bits.isSNaN (f := Format.binary32) x = false := by
+    simpa [FloatBits.isSNaN, X86Float.F32.isSNaN] using hs _ (List.mem_singleton_self _)
+  simp only [FloatBits.fabs, FloatBits.binary32.injEq]
+  exact unOp_exact_forced rfl (X86Float.C.UnOp.eval_permitted Format.binary32_wf .fabs x) hs r
+
+/-- **`(double)x` of a `float`** (exact in value, but a NaN result may have
+any payload): as `arith64_forced`. -/
+theorem toDouble_forced (a64 : Bool) (x : BitVec 32)
+    (h : FloatBits.isFree false [.binary32 x] [(FloatBits.binary32 x).convert a64 .double] = false)
+    (r : BitVec 64) :
+    ConvertPermitted Format.binary32 Format.binary64 x r ↔
+      FloatBits.binary64 r = (FloatBits.binary32 x).convert a64 .double := by
+  obtain ⟨hs, hn⟩ := isFree_false.mp h
+  have hs : Bits.isSNaN (f := Format.binary32) x = false := by
+    simpa [FloatBits.isSNaN, X86Float.F32.isSNaN] using hs _ (List.mem_singleton_self _)
+  have hn := hn rfl _ (List.mem_singleton_self _)
+  have hne : Format.binary32 ≠ Format.binary64 := by decide
+  cases a64
+  · simp only [FloatBits.convert, Bool.false_eq_true, ↓reduceIte, FloatBits.binary64.injEq,
+      FloatBits.isNaN] at hn ⊢
+    have he : ConvertPermitted Format.binary32 Format.binary64 x (X86Float.C.Single.toDouble x) :=
+      X86Float.C.convertEval_permitted Format.binary32 Format.binary64 Format.binary64_wf x
+    exact convert_forced hne he hs (by simpa [X86Float.F64.isNaN] using hn) r
+  · simp only [FloatBits.convert, ↓reduceIte, FloatBits.binary64.injEq, FloatBits.isNaN] at hn ⊢
+    have he : ConvertPermitted Format.binary32 Format.binary64 x
+        (AArch64Float.C.Single.toDouble x) :=
+      AArch64Float.C.convertEval_permitted_widen AArch64Float.Env.default rfl x
+    exact convert_forced hne he hs (by simpa [X86Float.F64.isNaN] using hn) r
+
+/-- **A conversion to the operand's own format** (`(double)x` of a
+`double`): exact, so its result, the operand, is forced unless the operand
+is a signalling NaN. -/
+theorem convertSelf_forced (a64 : Bool) (fk : FloatKind) (v : FloatBits)
+    (hk : (v.convert a64 fk).kind = v.kind)
+    (h : FloatBits.isFree true [v] [v.convert a64 fk] = false) :
+    v.convert a64 fk = v ∧
+      match v with
+      | .binary32 x => ∀ r, ConvertPermitted Format.binary32 Format.binary32 x r ↔ r = x
+      | .binary64 x => ∀ r, ConvertPermitted Format.binary64 Format.binary64 x r ↔ r = x := by
+  obtain ⟨hs, -⟩ := isFree_false.mp h
+  have hs := hs _ (List.mem_singleton_self _)
+  cases v <;> cases fk <;> cases a64 <;>
+    simp only [FloatBits.convert, FloatBits.kind, Bool.false_eq_true, ↓reduceIte, reduceCtorEq]
+      at hk ⊢ <;>
+    exact ⟨trivial, fun r => convertPermitted_self_iff
+      (by simpa [FloatBits.isSNaN, X86Float.F32.isSNaN, X86Float.F64.isSNaN] using hs) r⟩
 
 end CFrontend.Float
