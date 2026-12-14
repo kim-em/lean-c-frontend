@@ -88,7 +88,7 @@ structure Limits where
   maxIncludeDepth : Nat := 200
   /-- Tokens produced by all macro replacements together. -/
   maxExpansionTokens : Nat := 200000000
-  /-- Bytes of preprocessed text; `configFor` takes it from the options
+  /-- Bytes of preprocessed text; `Env.config` takes it from the environment
   (`--max-preprocessed-size`). -/
   maxOutputBytes : Nat := 64 * 1024 * 1024
   /-- Nested argument pre-expansion (an argument containing an invocation

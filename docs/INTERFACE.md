@@ -10,9 +10,10 @@ encoding*).
 
 - **As a Lean library.** The core depends on this repository through Lake,
   pinned by commit in its `lake-manifest.json`, and calls
-  `CFrontend.elaborate : Options → String → Except (Array Diagnostic)
-  Program` (or the file/IO wrapper). The result has passed
-  `checkWellTyped`.
+  `CFrontend.elaborate : Env → String → (file : String := "<input>") →
+  Except (Array Diagnostic) Elaborated`, a pure function, or its IO
+  wrapper `CFrontend.elaborateIO` (*The Lean API* below). The program in
+  the result has passed `Check.checkWellTyped`.
 - **As JSON.** `lean-cfront --emit=json` writes the same `Program` in a
   documented, versioned encoding, for backends in other languages: see
   `docs/AST.md` (*JSON encoding*) and the JSON Schema
@@ -29,6 +30,192 @@ encoding*).
   encoding are announced under *Notes for consumers* in `STATUS.md` before
   they land. The JSON encoding carries a format version (currently 1) and
   decoders refuse unknown versions; so does the JSON form of diagnostics.
+
+## The Lean API
+
+`import CFrontend` (modules `CFrontend.Env` and `CFrontend.Elaborate`):
+
+```lean
+structure Elaborated where
+  program : Ast.Program            -- accepted by Check.checkWellTyped
+  diagnostics : Array Diagnostic   -- the warnings and their notes, in order
+
+def elaborate (env : Env) (source : String) (file : String := "<input>") :
+    Except (Array Diagnostic) Elaborated
+
+def elaborateIO (env : Env) (source : String) (file : String := "<input>") :
+    IO (Except (Array Diagnostic) Elaborated × Env)
+
+def Env.probe (opts : Options := {}) : IO (Except Diagnostic Env)
+def ExternalCpp.CheckedEnv.toEnv (checked : ExternalCpp.CheckedEnv) (opts : Options) :
+    IO (Except Diagnostic Env)
+
+def Env.forTarget (t : Target) (systemIncludeDirs : Array String)
+    (includeDirs : Array String := #[]) : Env
+def Env.x86_64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array String := #[]) : Env
+def Env.aarch64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array String := #[]) : Env
+def Env.addFile (env : Env) (path : String) (contents : ByteArray) : Env
+def Env.addTextFile (env : Env) (path text : String) : Env
+def Env.toJson : Env → Json          def Env.ofJson : Json → Except String Env
+def Env.render : Env → String        def Env.parse : String → Except String Env
+```
+
+`elaborate env source file` runs the built-in preprocessor, the lexer, the
+parser, the elaborator and the checker on the text `source`, as the main
+file named `file`. It returns the checked program with its warnings, or,
+if there is any error, every diagnostic (errors, warnings and notes, in
+order). A program that the checker refuses (a bug in the elaborator) is
+the error `internal.check`. It is pure: it reads no file and no clock.
+
+**The environment.** An `Env` holds everything besides the source text that
+determines the result:
+
+| field | meaning |
+|---|---|
+| `target` | the `Target` record (`x86_64-linux` or `aarch64-linux`) |
+| `dialect` | the `Dialect` (`-std=`) |
+| `profile` | the elaboration profile (*Elaboration profiles* below) |
+| `macros` | the user's `-D` and `-U`, in order |
+| `preIncludes` | the `-include` files, in order |
+| `searchDirs` | the `#include` search list, in order; each directory a path and whether it is a system directory |
+| `frontendIncludeDir` | the directory under which the frontend's own headers (`docs/PREPROCESSING.md`, *The frontend's headers*) are found |
+| `files` | the other files: a map from path to contents (`FileEntry`, with an optional canonical name and `__TIMESTAMP__`) |
+| `date`, `time` | `__DATE__` and `__TIME__`, quotes included (default `"Jan  1 1970"` and `"00:00:00"`) |
+| `permissive`, `noWarnings` | `-fpermissive` and `-w` |
+| `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
+
+The predefined macros follow from the target, the dialect and the profile
+(`Env.predefined`: the standard macros, then `predefinedMacros`), as for
+`lean-cfront`. The search list is used as given (`#include "..."` searches
+the including file's directory first, `#include_next` continues after the
+directory where the current file was found; a file found in a system
+directory is a system header). The preprocessor looks a file up by the
+path it forms: the directory, `/` and the name as written (or the name
+alone, for an absolute name, a `-include` file and a file in the
+including file's directory). It finds the frontend's own headers in
+memory under `frontendIncludeDir`, and every other file in `files`;
+nothing else exists. The frontend's headers wrap the compiler's and the C
+library's (`#include_next`), so the compiler's own header directory (with
+`stddef.h`, `stdarg.h`, `float.h`, `limits.h`, `stdatomic.h`) belongs on
+the list.
+
+**Building an environment without a host compiler.** `Env.x86_64LinuxGlibc
+dirs` (and `Env.aarch64LinuxGlibc`, `Env.forTarget`) gives the search list
+`includeDirs` (user directories), then `frontendIncludeDir`
+(`<cfrontend-include>`, a name no file on the disk has), then `dirs`
+(system directories), with empty `files`. For example, with GCC 13 and
+glibc on Debian: `Env.x86_64LinuxGlibc #["/usr/lib/gcc/x86_64-linux-gnu/13/include",
+"/usr/local/include", "/usr/include/x86_64-linux-gnu", "/usr/include"]`.
+The files are then added (`addFile`, `addTextFile`, or `files` directly),
+or read from the disk by `elaborateIO`.
+
+**From the host.** `Env.probe opts` probes the host compiler of `opts`
+exactly as `lean-cfront` does (`ExternalCpp.probeChecked`; a failure is its
+diagnostic, `cpp.probe` or `cpp.target`) and gives the environment that
+`lean-cfront` itself uses for those options (`CheckedEnv.toEnv`): the
+search list of the external command line (`-I` directories, `CPATH`,
+`C_INCLUDE_PATH`, the frontend's header directory and the host compiler's
+directories, with GCC's rules for missing and repeated directories), the
+target, dialect, profile, macros and `-include` files of `opts`, and the
+current `__DATE__` and `__TIME__` (or those of `SOURCE_DATE_EPOCH`). Its
+`files` are empty. `CheckedEnv.toEnv` refuses options with another target,
+host compiler or dialect than the probe's (`cpp.target`, `cpp.compiler`,
+`cpp.dialect`).
+
+**Reading the disk.** `elaborateIO env source file` is `elaborate`, except
+that a file the environment lacks is read from the disk (relative names
+from the working directory) when the preprocessor first asks for it. It
+returns the result and the environment with every file it read added
+(including files that `__has_include` found, and their canonical names and
+`__TIMESTAMP__` when the preprocessor asked for them), so `elaborate` on
+that environment, with the same text and file name, gives the same result.
+`lean-cfront` preprocesses in the same way.
+
+**JSON.** `Env.toJson` (and `Env.render`) writes an environment as one JSON
+object, and `Env.ofJson` (and `Env.parse`) reads it back, so a result can
+be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
+"target":S,"dialect":S,"reject":[S...],"macros":[{"define":S}|{"undef":S}...],
+"preIncludes":[S...],"searchDirs":[{"path":S,"system":B}...],
+"frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
+"maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S),
+"realPath":S?,"timestamp":S?}...]}`. Every member is required except the
+optional `realPath` and `timestamp` of a file; unknown members, an unknown
+target, dialect or feature class, and another `version` are refused. The
+target is given by name, so only the built-in targets can be written and
+read back. A file's contents are a string when they are UTF-8 and
+lower-case hexadecimal otherwise; files are in the order of their paths,
+so equal environments give equal text.
+
+**Purity.** The built-in preprocessor runs in `EST IO.Error ω`
+(`InternalCpp.PPM`) and reads files through a `Host ω` record of
+actions. For `elaborate` the actions only look up `Env.files` and the
+preprocessor is run with `runEST`, so `elaborate` is an ordinary function;
+for `elaborateIO` and `lean-cfront`, `ω` is `IO.RealWorld` and the actions
+read the disk.
+
+**Lower-level entry points.** `CFrontend.elaborateFile` (a probed
+`ExternalCpp.CheckedEnv`, options and a file name; it runs either
+preprocessor, as `--cpp=` selects, and not the checker),
+`CFrontend.parseFile`, `CFrontend.preprocessFile`, and
+`InternalCpp.runPure` (the built-in preprocessor alone on an `Env`).
+
+## Elaboration profiles
+
+A profile (`Profile`, the field `profile` of `Options` and `Env`;
+`lean-cfront --reject=CLASS,...`, repeatable, with `all` for every class)
+names feature classes that a consumer does not support. Each use of a
+rejected class is an ordinary error with the stable identifier
+`profile.CLASS`, at the use, and elaboration fails; nothing else changes
+(the program elaborates as without the profile, so one rejected use does
+not cause errors at later uses). In a system header only the first use of
+each class is reported, so `#include <stdatomic.h>` gives one diagnostic.
+
+| class | rejects | macros |
+|---|---|---|
+| `stmt-expr` | GNU statement expressions `({ ... })` written in the source | |
+| `switch` | a `case` or `default` label that is not directly in the top-level statement list of its `switch` body: the body's block items when it is a compound statement, or else the body itself. A top-level statement may be a chain of labels (`case 1: case 2: L: s`); a label anywhere else (in a nested block, loop or `if`, as in Duff's device) is rejected. The labels of a nested `switch` are its own | |
+| `vla` | variable length arrays and every variably modified type (C11 6.7.6.2): each array declarator with a size that is not an integer constant expression, and `[*]` | `__STDC_NO_VLA__` 1 |
+| `atomics` | `_Atomic` as a qualifier and a specifier, and every atomic builtin (`__atomic_*`, `__c11_atomic_*`, `__sync_*`), so also `<stdatomic.h>` | `__STDC_NO_ATOMICS__` 1 |
+| `thread-local` | `_Thread_local`, C23 `thread_local` and `__thread` | |
+| `complex` | `_Complex` and `_Imaginary`, imaginary constants (`2.0i`) and `__builtin_complex`, so also `<complex.h>` and `<tgmath.h>` | `__STDC_NO_COMPLEX__` 1 |
+| `int128` | `__int128` (signed and unsigned), `__int128_t`, `__uint128_t`, `mode(TI)`, a decimal constant too large for `long long` (which GCC gives the type `__int128`), and an enumeration or enumerator that needs a 128-bit type | `__SIZEOF_INT128__` not defined |
+| `long-double` | `long double` values (constants, conversions, arithmetic, objects, functions returning it). They are never supported yet: without the profile they are `unsupported.long-double`. `long double` in prototypes, members and `sizeof` is not a value and is accepted | |
+| `bitint` | `_BitInt(N)` and its constants (never supported yet: `unsupported.bitint` without the profile) | |
+| `memcpy` | `__builtin_memcpy` whose size is not an integer constant expression | |
+
+The macros reach both preprocessors: the built-in one defines them among
+the predefined macros, and the external one gets them on the command line
+(`-D__STDC_NO_VLA__=1`; `__SIZEOF_INT128__` is simply not passed, and is
+undefined with `-U` if the host compiler keeps it under `-undef`). GCC
+itself defines none of the `__STDC_NO_*__` macros and accepts them as
+`-D` options without a warning; the user's own `-D` and `-U` still come
+after them. The headers stay consistent with the macros: glibc's
+`<complex.h>` (and so `<tgmath.h>`) and GCC's `<stdatomic.h>` do not test
+them, and are rejected through the profile's diagnostic at their first
+complex or atomic declaration; every other standard header elaborates
+under `--reject=all` (`tests/profile/ok/headers.c`).
+
+`__STDC_NO_THREADS__` is not defined by `thread-local`: C11 6.10.8.3
+defines it to say that the implementation does not support `<threads.h>`,
+and that header (whose functions are ordinary library functions) needs no
+thread-local storage; `_Thread_local` is a core language feature that C11
+does not make optional.
+
+What a profile guarantees in the elaborated program of a translation unit
+that elaborates under it (`docs/AST.md`): with `vla`, no `ArrayLen.variable`
+or `unspecified`, no `vlaBound`, `vlaAlloc`, `vlaFree`, `vlaExit` or
+`vmDecl` statement and no `vmPtrAdd` or `vmPtrDiff`; with `atomics`, no
+`CType.atomic` and no atomic node; with `thread-local`, no
+`GlobalVar.threadLocal`; with `complex`, no `CType.complex` and no
+`complexConst`; with `int128`, no `IntKind.int128` or `uint128`; with
+`stmt-expr`, no `stmtExpr` node except the one that sets the bounds of a
+variably modified type name (so none with `vla` as well); with `switch`, no
+`case` or `default` statement outside the top-level statements (and their
+label chains) of a `switch` body. A unit test
+(`tests/CFrontendTests/Api.lean`, *completeness*) checks this on the test
+corpus with a scan of the AST independent of the elaborator's checks.
+`tests/profile/run.sh` has a must-fail program for each class and checks
+the macros under both preprocessors.
 
 ## Who supplies what
 

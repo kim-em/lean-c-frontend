@@ -350,7 +350,11 @@ it is taken from the host compiler. Groups:
   atomics and threads (milestone 9) and complex types (milestone 14) are
   supported, so `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
   `__STDC_NO_THREADS__` and `__STDC_NO_COMPLEX__` are not defined
-  (`Features.current` in `CFrontend/Version.lean`).
+  (`Features.current` in `CFrontend/Version.lean`). An elaboration profile
+  that rejects variable length arrays, atomics or complex types defines
+  `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (1), and
+  one that rejects `__int128` leaves `__SIZEOF_INT128__` undefined, for both
+  preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
   as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
@@ -767,6 +771,14 @@ the whole corpus and the header tests); `--cpp=external` stays available.
 `tests/cpp/agree.sh` checks that the two agree.
 
 ### Configuration
+
+The built-in preprocessor runs on an environment (`Env`, `docs/INTERFACE.md`,
+*The Lean API*): the search list, the macros, `__DATE__` and `__TIME__`, and
+the files it may read. It reads files only through a `Host` record of
+actions (`Preprocess/Internal/State.lean`): `lean-cfront` and `elaborateIO`
+read the disk (with the frontend's own headers served from memory), and the
+pure `elaborate` reads the environment's files alone. `lean-cfront` builds
+the environment from the host probe (`InternalCpp.envOf`) as follows.
 
 The built-in preprocessor uses the same facts as the external one: it
 probes the host compiler for its `#include <...>` search list (the probe of
