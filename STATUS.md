@@ -205,6 +205,10 @@
 
 ## Notes for consumers
 
+- Release tags (README, *Releases*; #35): none yet. Tags start once
+  PLAN.md's *Definition of done* is met apart from items blocked
+  upstream, one per Lean stable release and release candidate. Until
+  then, pin a commit of `main`.
 - Milestone 14 (complex arithmetic): a new type constructor `CType.complex
   k` (layout `Target.complexLayout`: two parts, aligned as the part), the
   arithmetic and comparison kinds `complexFloat` and `complexDouble`, the
