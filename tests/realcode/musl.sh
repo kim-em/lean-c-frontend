@@ -390,6 +390,7 @@ xs=$?
 sort "$lb/results.raw" > "$lb/results"
 [ $xs = 0 ] || { echo "FAIL libc-test: a worker failed (xargs exits with $xs)"; fail=1; }
 lt_check "$lb" "$LTEXCL" || fail=1
+echo "libc-test: $(wc -l < "$lb/results") tests; both builds pass $lt_np, both fail $lt_nb, they differ on $lt_nf ($((SECONDS - t1)) s)"
 mapfile -t maybe < <(awk '!/^#/ && $2 == "fails-in-both" { print $1 }' "$LTEXCL")
 for n in "${maybe[@]}"; do
   grep -q "^$n PASS PASS$" "$lb/results" && echo "note: libc-test $n is listed as failing in both builds, and passes in both here"

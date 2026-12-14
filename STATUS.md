@@ -109,7 +109,11 @@ Not yet complete, and what remains for each:
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
   and generated headers); the other 811 are excluded, each listed with its
   reasons in `tests/realcode/musl-exclusions.txt`, and each must fail with
-  exactly the errors its reasons account for. Nearly all of them come from
+  exit status 1 and exactly the errors its reasons account for (the
+  register variable reason only for `r8`, `r9` and `r10`). The 48 generic
+  C files that x86_64 files replace are elaborated too, as an inventory
+  outside libc.a: 11 go through the checks, 37 are excluded in the same
+  way. Nearly all of the 811 libc exclusions come from
   two headers: 533 files include `arch/x86_64/syscall_arch.h`, whose
   `__syscall4` to `__syscall6` use GCC explicit register variables
   (`register long r10 __asm__("r10")`, `unsupported.asm-label`, rejected
@@ -121,13 +125,17 @@ Not yet complete, and what remains for each:
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
   excluded files and the 30 assembly files assembled unchanged, and
   libc-test (a pinned commit) is linked statically against it and against
-  GCC's build of all of musl: the 338 tests agree test by test. 333 pass
+  GCC's build of all of musl: the 338 tests agree test by test, with one
+  result each. 333 pass
   in both on a development host (332 in CI's container, where
   `regression/pthread_atfork-errno-clobber` fails in both as root); 5 fail
   in both against musl 1.2.5 itself; these 6, the 4 tests that only exist
   dynamically linked and the API test's `<unistd.h>` are listed in
-  `tests/realcode/libc-test-exclusions.txt`. The run takes about 85 s with
-  8 jobs (about 60 s in CI's container image on the same host).
+  `tests/realcode/libc-test-exclusions.txt`; a test that fails in both
+  must give the same output in both, with the failure lines listed there,
+  and the API test exactly its two listed errors. The run takes about 85 s
+  with 8 jobs (about 60 s in CI's container image on the same host). musl's
+  C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
   What remains: the 811 excluded musl files (explicit register variables
   would need an AST change, coordinated with the core; long double is a
   non-goal), and Valkey (or Redis 7.2.x, or curl) is not in

@@ -1,4 +1,4 @@
-"""Checks the musl files that tests/realcode/musl.sh excludes.
+r"""Checks the musl files that tests/realcode/musl.sh excludes.
 
 usage: python3 -I musl-excluded.py EXCLUSIONS DIAGDIR FILE...
 
