@@ -32,7 +32,8 @@ release and release candidate. Each tag is named after its toolchain
 to that toolchain in `lean-toolchain` and passes CI. A tag is made only
 once this repository's own dependencies have a tag for the same toolchain.
 To use the frontend from another Lake project, require the tag that matches
-your toolchain rather than a bare commit. This policy is shared with
+your toolchain once it is published (see the repository's tags), and a
+commit of `main` until then. This policy is shared with
 lean-hardware-float, lean-verified-asm and lean-verified-c-compiler
 (lean-c-frontend#35).
 
