@@ -14,6 +14,8 @@ import CFrontend.Preprocess.Headers
 import CFrontend.Preprocess.External
 import CFrontend.Preprocess.Internal
 import CFrontend.Frontend
+import CFrontend.Env
+import CFrontend.Elaborate
 import CFrontend.Emit.C
 import CFrontend.Emit.Normal
 import CFrontend.Cli

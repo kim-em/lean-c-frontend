@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Preprocess.Internal.Engine
+import CFrontend.Env
 import CFrontend.Preprocess.External
 import CFrontend.Options
 import Std.Time
@@ -194,7 +195,7 @@ def builtinMacros (cfg : Config) : List (String × Builtin) :=
 
 /-- Define a macro from the text `NAME BODY` or `NAME(PARAMS) BODY`, at a
 pseudo-file such as `<built-in>` or `<command-line>`. -/
-def defineText (text : String) (fid : Nat) : PPM Unit := do
+def defineText (text : String) (fid : Nat) : PPM ω Unit := do
   let (ts, _, _) := lexText text { trigraphs := false, c23 := (← get).cfg.c23, sfile := fid }
   let ts := ts.map fun t => { t with sline := 1, pline := 1 }
   let d : Tok := { kind := .ident, text := "define", sfile := fid, sline := 1, pfile := fid, pline := 1 }
@@ -225,7 +226,7 @@ def readMain (file : String) : IO (Option ByteArray) := do
 
 /-- Find a `-include` file: in the working directory first, then along the
 `#include "..."` search list (GCC manual, *Preprocessor Options*). -/
-def findPreinclude (name : String) : PPM (Option (String × Option Nat × Bool)) := do
+def findPreinclude (name : String) : PPM ω (Option (String × Option Nat × Bool)) := do
   if ← fileExists name then return some (name, none, false)
   let dirs := (← get).cfg.dirs
   for i in [0:dirs.size] do
@@ -235,7 +236,7 @@ def findPreinclude (name : String) : PPM (Option (String × Option Nat × Bool))
 
 /-- The main loop: every token of the translation unit, macro-replaced, is
 written out. -/
-def mainLoop : PPM Unit := do
+def mainLoop : PPM ω Unit := do
   repeat
     let some t ← nextExpanded | break
     emit t
@@ -243,19 +244,21 @@ def mainLoop : PPM Unit := do
   -- The end of the main file.
   while !(← get).files.isEmpty do popFile
 
-/-- Run the preprocessor on `file` with the given predefined macros, user
-macros and `-include` files. -/
-def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array MacroOption)
-    (preIncludes : Array String) (file : String) : IO (Result × St) := do
-  let st0 : St := { cfg, baseFile := if file == "-" then "<stdin>" else file }
-  let go : PPM Unit := do
+/-- Run the preprocessor on the main file `file`, whose contents are `main`
+(`none` when it could not be read), with the given predefined macros, user
+macros and `-include` files, reading other files through `host`. -/
+def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List MacroDef)
+    (userMacros : Array MacroOption) (preIncludes : Array String) (file : String)
+    (main : Option ByteArray) : EST IO.Error ω (Result × St ω) := do
+  let st0 : St ω := { cfg, host, baseFile := if file == "-" then "<stdin>" else file }
+  let go : PPM ω Unit := do
     let builtinFid ← internName "<built-in>"
     let cmdFid ← internName "<command-line>"
     -- `__has_builtin`, `__has_feature` and `__has_extension` are defined
     -- after the user's `-D` and `-U` (below), as the external preprocessor's
     -- features header does (`Headers.features`, the first `-include`).
     let late (b : Builtin) := b == .hasBuiltin || b == .hasFeature || b == .hasExtension
-    let install (n : String) (b : Builtin) : PPM Unit :=
+    let install (n : String) (b : Builtin) : PPM ω Unit :=
       modify fun st => { st with macros := st.macros.insert n { name := n, builtin := b, file := builtinFid } }
     for (n, b) in builtinMacros cfg do
       if !late b then install n b
@@ -277,7 +280,7 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
     for (n, b) in builtinMacros cfg do
       if late b then install n b
     let name := if file == "-" then "<stdin>" else file
-    let some bytes ← readMain file |
+    let some bytes := main |
       fatal "cpp.file-not-found" s!"{name}: No such file or directory" none
     let key ← realKey file
     let fid ← internName name
@@ -326,7 +329,7 @@ def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array Macr
     else none
   return ({ text := if ok then text else "", diagnostics := st.diags, ok, tokens, provenance }, st)
 where
-  outToken (st : St) (t : Tok) : OutToken := Id.run do
+  outToken (st : St ω) (t : Tok) : OutToken := Id.run do
     let name (i : Nat) := st.names[i]?.getD ""
     let chain := (expansionChain st.exps t.exp).map fun r =>
       (r.name, ({ file := name r.file, line := r.line, col := r.col } : SrcPos), r.arg)
@@ -334,34 +337,143 @@ where
     return { kind := t.kind, text := t.text, spelling := sp, file := name t.pfile,
              line := t.pline, sysHeader := t.sys, chain }
 
-/-- The configuration for the options and the probed host environment. -/
-def configFor (env : ExternalCpp.CppEnv) (opts : Options) (file : String)
-    (queries : QueryMode := .frontend) (collect := false) (limits : Limits := {}) : IO Config := do
-  let (user, sys) := searchListOfArgs (ExternalCpp.cppArgs env opts file)
+/-- `__TIMESTAMP__`: the time the file was last modified, in local time,
+as GCC writes it (`"Sun Sep 16 01:03:52 1973"`). -/
+def timestampOf (path : String) : IO String := do
+  try
+    let md ← System.FilePath.metadata path
+    let secs := md.modified.sec
+    let rules ← Std.Time.Database.defaultGetLocalZoneRules
+    let ltt := rules.findLocalTimeTypeForTimestamp
+      (Std.Time.Timestamp.ofSecondsSinceUnixEpoch ⟨secs⟩)
+    let local_ := secs + ltt.getTimeZone.offset.second.val
+    let days := if local_ ≥ 0 then local_ / 86400 else -((-local_ + 86399) / 86400)
+    let r := (local_ - days * 86400).toNat
+    let (y, mo, d) := civilOfDays days
+    let wd := #["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7).toNat]!
+    let dd := if d < 10 then s!" {d}" else toString d
+    return s!"\"{wd} {monthNames[mo - 1]!} {dd} {pad2 (r / 3600)}:{pad2 (r % 3600 / 60)}:{pad2 (r % 60)} {y}\""
+  catch _ => return "\"??? ??? ?? ??:??:?? ????\""
+
+/-- What `ioHost` read from the disk, for `elaborateIO`. -/
+structure Recorded where
+  files : FileMap := {}
+  realPaths : HashMap String String := {}
+  timestamps : HashMap String String := {}
+
+/-- The recorded files, with their canonical names and timestamps. -/
+def Recorded.toFiles (r : Recorded) : FileMap :=
+  r.files.fold (init := {}) fun m p e =>
+    let real := (r.realPaths.get? p).filter (· != p)
+    m.insert p { e with realPath := real, timestamp := r.timestamps.get? p }
+
+/-- The host that serves the files of `lookup` from memory and reads every
+other file from the disk (relative names from the working directory), as
+GCC does. With `record`, each file read from the disk (and each file found
+to exist) is added to it, with its canonical name and its `__TIMESTAMP__`
+when they are asked for. `queries` answers the `__has_*` queries. -/
+def ioHost (lookup : String → Option FileEntry) (record : Option (IO.Ref Recorded))
+    (queries : QueryMode := .frontend) : Host IO.RealWorld :=
+  let readDisk (p : String) : IO (Option ByteArray) := do
+    let r ← try
+        if ← System.FilePath.isDir p then pure none
+        else some <$> IO.FS.readBinFile p
+      catch _ => pure none
+    if let (some ref, some b) := (record, r) then
+      ref.modify fun rc => { rc with files := rc.files.insert p { contents := b } }
+    return r
+  let readFile (p : String) : IO (Option ByteArray) := do
+    match lookup p with
+    | some e => return some e.contents
+    | none => readDisk p
+  let fileExists (p : String) : IO Bool := do
+    if (lookup p).isSome then return true
+    let ex ← try
+        if ← System.FilePath.isDir p then pure false
+        else System.FilePath.pathExists p
+      catch _ => pure false
+    -- A file that `__has_include` finds must be in the recorded files too.
+    if ex && record.isSome then
+      let _ ← readDisk p
+    return ex
+  let realPath (p : String) : IO String := do
+    if let some e := lookup p then return e.realPath.getD p
+    let k ← try pure (← IO.FS.realPath p).toString catch _ => pure p
+    if let some ref := record then ref.modify fun rc => { rc with realPaths := rc.realPaths.insert p k }
+    return k
+  let timestamp (p : String) : IO String := do
+    if let some e := lookup p then return e.timestamp.getD unknownTimestamp
+    let t ← timestampOf p
+    if let some ref := record then ref.modify fun rc => { rc with timestamps := rc.timestamps.insert p t }
+    return t
+  let query? : Option (String → IO (Option Int)) := match queries with
+    | .frontend => none
+    | .custom f => some f
+  { readFile, fileExists, realPath, timestamp, query? }
+
+/-- Run the preprocessor on `file` (`-` is the standard input), reading the
+disk, with the given predefined macros, user macros and `-include` files. -/
+def runWith (cfg : Config) (predefined : List MacroDef) (userMacros : Array MacroOption)
+    (preIncludes : Array String) (file : String) : IO (Result × St IO.RealWorld) := do
+  let main ← readMain file
+  runCore (ioHost (fun _ => none) none) cfg predefined userMacros preIncludes file main
+
+/-- The environment (`Env`) of the built-in preprocessor for the options
+`opts` and the probed host environment `env`: the search list is read from
+the external command line (`ExternalCpp.cppArgs`, with GCC's rules applied:
+`dedupeSearchList`), and `__DATE__` and `__TIME__` are those of now (or of
+`SOURCE_DATE_EPOCH`). The frontend's own headers are served from memory
+under the directory they were written to. -/
+def envOf (env : ExternalCpp.CppEnv) (opts : Options) : IO Env := do
+  let (user, sys) := searchListOfArgs (ExternalCpp.cppArgs env opts "-")
   let dirs ← dedupeSearchList user sys
   let (date, time) ← dateAndTime
-  -- The output limit is the one of the options (`--max-preprocessed-size`),
-  -- as for the external preprocessor.
-  let limits := { limits with maxOutputBytes := opts.maxPreprocessedBytes }
-  return { dialect := opts.dialect, target := opts.target, dirs, queries, date, time, collect,
-           limits }
+  let frontendIncludeDir ← if env.frontendIncludeDir.isEmpty then pure ""
+    else gccDirName { path := env.frontendIncludeDir, sys := true }
+  return { target := opts.target, dialect := opts.dialect, profile := opts.profile,
+           macros := opts.macros, preIncludes := opts.preIncludes, searchDirs := dirs,
+           frontendIncludeDir, date, time, permissive := opts.permissive,
+           noWarnings := opts.noWarnings, maxPreprocessedBytes := opts.maxPreprocessedBytes }
 
 /-- The predefined macros, as for the external preprocessor. -/
 def predefinedFor (opts : Options) : List MacroDef :=
   standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile)
 
+/-- Preprocess the source text `source`, the main file `file`, in the
+environment `env`, reading nothing but `env.lookup`. This is pure. With
+`track`, the result has the provenance of the output tokens; with
+`collect`, the output tokens. -/
+def runPure (env : Env) (file : String) (source : ByteArray) (track := false) (collect := false)
+    (limits : Limits := {}) : Result :=
+  let cfg := env.config track collect limits
+  match runEST fun _ => (·.1) <$> runCore env.host cfg env.predefined env.macros env.preIncludes
+      file (some source) with
+  | .ok r => r
+  | .error e => { text := "", ok := false,
+                  diagnostics := #[Diagnostic.error "internal.cpp" s!"internal error: {e}"] }
+
+/-- Preprocess `file` in the environment `env`, reading the files of
+`env.lookup` from memory and every other file from the disk. The main file
+is `main` (as read by `readMain`). With `record`, the files read from the
+disk are added to it. -/
+def runEnvIO (env : Env) (file : String) (main : Option ByteArray) (track := false)
+    (collect := false) (limits : Limits := {}) (queries : QueryMode := .frontend)
+    (record : Option (IO.Ref Recorded) := none) : IO Result := do
+  let cfg := env.config track collect limits
+  return (← runCore (ioHost env.lookup record queries) cfg env.predefined env.macros env.preIncludes
+    file main).1
+
 /-- Preprocess `file` with the built-in preprocessor. With `track`, the
 result has the provenance of the output tokens. -/
 def run (env : ExternalCpp.CppEnv) (opts : Options) (file : String) (limits : Limits := {})
     (track := false) : IO Result := do
-  let cfg ← configFor env opts file (limits := limits)
-  return (← runWith { cfg with track } (predefinedFor opts) opts.macros opts.preIncludes file).1
+  runEnvIO (← envOf env opts) file (← readMain file) (track := track) (limits := limits)
 
 /-- Preprocess `file` and also return the output tokens, with their exact
 locations and expansion chains. -/
 def preprocessTokens (env : ExternalCpp.CppEnv) (opts : Options) (file : String)
     (queries : QueryMode := .frontend) (limits : Limits := {}) : IO Result := do
-  let cfg ← configFor env opts file queries (collect := true) (limits := limits)
-  return (← runWith cfg (predefinedFor opts) opts.macros opts.preIncludes file).1
+  runEnvIO (← envOf env opts) file (← readMain file) (collect := true) (limits := limits)
+    (queries := queries)
 
 end CFrontend.InternalCpp
