@@ -170,14 +170,15 @@ where
 
 /-! ## Conversions -/
 
-/-- `v` converted to the format of `fk` (C11 6.3.1.5): exact when
-widening, rounded when narrowing; a NaN keeps its sign and the leading bits
+/-- `v` converted to the format of `fk` (C11 6.3.1.5; binary64 for
+`double` and `long double`, the only `long double` format with values):
+exact when widening, rounded when narrowing; a NaN keeps its sign and the leading bits
 of its payload, quietened. -/
 def convert (a64 : Bool) (fk : FloatKind) (v : FloatBits) : FloatBits :=
   match fk, v with
   | .float, binary64 b =>
     binary32 (if a64 then AArch64Float.C.Double.toFloat b else X86Float.C.Double.toFloat b)
-  | .double, binary32 b =>
+  | .double, binary32 b | .longDouble, binary32 b =>
     binary64 (if a64 then AArch64Float.C.Single.toDouble b else X86Float.C.Single.toDouble b)
   | _, v => v
 

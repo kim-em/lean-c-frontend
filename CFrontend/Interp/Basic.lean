@@ -123,11 +123,15 @@ def ptr : UInt8 := 10
 def int128 : UInt8 := 11
 def complex32 : UInt8 := 12
 def complex64 : UInt8 := 13
+/-- `long double` (when it is binary64, `Target.longDouble64`): a type of
+its own, distinct from `double`. -/
+def longDouble : UInt8 := 14
 def name (t : UInt8) : String :=
   match t.toNat with
   | 2 => "a character type" | 3 => "_Bool" | 4 => "short" | 5 => "int" | 6 => "long"
   | 7 => "long long" | 8 => "float" | 9 => "double" | 10 => "a pointer type"
-  | 11 => "__int128" | 12 => "float _Complex" | 13 => "double _Complex" | _ => "no type"
+  | 11 => "__int128" | 12 => "float _Complex" | 13 => "double _Complex" | 14 => "long double"
+  | _ => "no type"
 /-- The real part type's tag of a complex tag. -/
 def partOf (t : UInt8) : UInt8 :=
   if t == complex32 then float32 else if t == complex64 then float64 else t
@@ -339,6 +343,7 @@ array of two real elements, which only has the same representation (C11
 6.2.5p13). -/
 def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .float .float => Tag.float32
+  | .float .longDouble => Tag.longDouble
   | .float _ => Tag.float64
   | .complex .float => Tag.complex32
   | .complex _ => Tag.complex64

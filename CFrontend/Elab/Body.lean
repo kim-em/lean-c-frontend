@@ -399,7 +399,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "unsupported.va-arg-array" "va_arg of an array type (C11 7.16.1.1p2: undefined) is not supported"
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
-    if t.ty.isLongDouble then failUnsupported l.pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble l.pos t.ty
     -- The bounds of a pointer to a variable length array are evaluated
     -- with the `va_arg`, as with a cast.
     let pre ← if t.ty.isVM then boundStmts bs l.pos else pure #[]
@@ -429,7 +429,7 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     -- On a real operand, `__real__ x` is `x`, and `__imag__ x` is a zero
     -- of its type, with `x` still evaluated.
     if !imag then return e
-    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos t
     let v ← lvalueConv e
     let zero := mkE (match t with | .float fk => .floatConst (.zero fk) | _ => .intConst 0)
       v.ty.unqual .rvalue pos
@@ -581,8 +581,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       if a.ty.ty.isVoid then
         fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
-  if ret.ty.isLongDouble then
-    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+  requireLongDouble pos ret.ty
   -- The value of a call has the unqualified, non-atomic return type
   -- (6.5.2.2p5, 6.7.6.3p5 as GCC reads it).
   return mkE (.call f out ft) ret.unqualNonAtomic .rvalue pos
@@ -617,7 +616,7 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
     return mkE (.ptrIncDec pre inc lhs sz) lhs.ty.unqual .rvalue pos
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
-    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos t
     if t.isComplex then
       fail pos "unsupported.complex" "increment or decrement of a complex value is not supported"
     let t := match bitFieldPromotion (← get) lhs with
@@ -658,7 +657,7 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
     atomicRMWOn pos lhs (.ptrAdd sz !inc) one !pre
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
-    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos t
     let ct ← commonType t (.int .int) pos
     let k ← arithKind ct pos
     atomicRMWOn pos lhs (.arith (if inc then .add else .sub) k (.ofType ct) .usualArith .assign)
@@ -766,8 +765,8 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
     fail pos "expr.cast" s!"conversion to non-scalar type '{← showType t}' requested"
   if !et.isScalar then
     fail pos "expr.cast" s!"cannot convert '{← showType e.ty}' to a scalar type"
-  if tt.isLongDouble || et.isLongDouble then
-    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+  requireLongDouble pos tt
+  requireLongDouble pos et
   match tt, et with
   | .nullptr, _ =>
     if ← isNullPointerConstant e then return conv .nullToPointer e res
@@ -895,8 +894,8 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     let needInt := o == .rem || o == .bitAnd || o == .bitOr || o == .bitXor || o == .shl || o == .shr
     if needInt && (!lt.isInteger || !rhs.ty.ty.isInteger) then
       fail pos "expr.type" "operands must have integer type"
-    if lt.isLongDouble || rhs.ty.ty.isLongDouble then
-      failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos lt
+    requireLongDouble pos rhs.ty.ty
     -- A bit-field takes part with its promoted type.
     let lt := match bitFieldPromotion (← get) lhs with
       | some k => CType.int k
@@ -1018,16 +1017,21 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]! true] voidT)
   | "__builtin_va_copy" =>
     nargs 2; return some (mk .vaCopy #[← vaListPtr args[0]! true, ← vaListPtr args[1]! false] voidT)
-  | "__builtin_huge_val" | "__builtin_inf" | "__builtin_huge_valf" | "__builtin_inff" =>
-    -- glibc's `HUGE_VAL`, `HUGE_VALF` and `INFINITY`: constants.
+  | "__builtin_huge_val" | "__builtin_inf" | "__builtin_huge_valf" | "__builtin_inff"
+  | "__builtin_huge_vall" | "__builtin_infl" =>
+    -- glibc's `HUGE_VAL`, `HUGE_VALF`, `HUGE_VALL` and `INFINITY`: constants.
     nargs 0
-    let fk : FloatKind := if n == "__builtin_huge_valf" || n == "__builtin_inff" then .float else .double
+    let fk : FloatKind :=
+      if n == "__builtin_huge_valf" || n == "__builtin_inff" then .float
+      else if n == "__builtin_huge_vall" || n == "__builtin_infl" then .longDouble else .double
+    requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
     return some (mkE (.floatConst (FloatBits.inf fk false)) (.ofType (.float fk)) .rvalue pos)
-  | "__builtin_nan" | "__builtin_nanf" =>
+  | "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
-    let fk : FloatKind := if n.endsWith "f" then .float else .double
+    let fk : FloatKind := if n.endsWith "f" then .float else if n.endsWith "l" then .longDouble else .double
+    requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
     match args[0]! with
     | .string _ lit =>
@@ -1059,7 +1063,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | fail pos "expr.type" "__builtin_complex operand not of real binary floating-point type"
     if !b.ty.ty.same (.float k) then
       fail pos "expr.type" "__builtin_complex operands of different types"
-    if k == .longDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos (.float k)
     profileCheck pos .complex "__builtin_complex"
     let e := mk .complex #[a, b] (.ofType (.complex k))
     return some (foldComplexIn (← get) e)
@@ -2532,7 +2536,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
 /-- An operand of an `asm` statement in a register: a scalar of at most the
 target's register size (not `long double`, whose values are unsupported). -/
 partial def asmRegType (t : CType) : ElabM Bool := do
-  if !t.isScalar || t.isLongDouble then return false
+  if !t.isScalar || (← unsupportedLongDouble t) then return false
   match typeLayout (← get) t with
   | some l => return l.size ≤ (← target).asm.regOperandSize
   | none => return false
@@ -2911,8 +2915,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
   if !ft.ret.ty.isVoid && !(← isComplete ft.ret.ty) then
     error pos "decl.incomplete-return" "return type is an incomplete type"
-  if ft.ret.ty.isLongDouble then
+  if ← unsupportedLongDouble ft.ret.ty then
     errorUnsupported pos .longDouble "unsupported.long-double" "functions returning long double are not supported"
+  else if ft.ret.ty.isLongDouble then profileCheck pos .longDouble
   if let some ps := d.params then
     for p in ps do
       if hasUnspecifiedBound p.declared.ty then

@@ -36,8 +36,10 @@ inductive ProfileFeature where
   /-- `__int128`, `__int128_t`, `__uint128_t` and every other way to get
   those types. -/
   | int128
-  /-- Values of type `long double` (always rejected, with
-  `unsupported.long-double`, until they are supported). -/
+  /-- Values of type `long double`: supported on a target whose
+  `long double` is binary64 (`x86_64-linux-ldbl64`, GCC's
+  `-mlong-double-64`); on the others always rejected, with
+  `unsupported.long-double`. -/
   | longDouble
   /-- `_BitInt` (always rejected, with `unsupported.bitint`, until it is
   supported). -/

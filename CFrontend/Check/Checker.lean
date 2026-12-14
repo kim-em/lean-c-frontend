@@ -439,7 +439,7 @@ variable {Γ : Env}
 
 instance : Decidable (Common Γ T cat) := by unfold Common; infer_instance
 instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_iff.symm
-instance : Decidable (FloatConstOK bits T cat) := by
+instance : Decidable (FloatConstOK Γ bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ComplexConstOK re im T cat) := by
   unfold ComplexConstOK; repeat' (first | infer_instance | split)
@@ -1060,7 +1060,7 @@ def checkExpr (C : Ctx) : Expr → Check
       (C.fnMsg s!"integer constant {v} is not a representable rvalue of its type (6.4.4.1)")
   | .mk (.floatConst bits) T cat loc => do
     common C T cat loc
-    req (decide (FloatConstOK bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
+    req (decide (FloatConstOK C.env bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
   | .mk (.complexConst re im) T cat loc => do
     common C T cat loc
     req (decide (ComplexConstOK re im T cat)) loc (C.fnMsg "malformed complex constant")

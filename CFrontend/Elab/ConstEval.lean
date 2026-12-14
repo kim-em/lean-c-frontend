@@ -35,11 +35,8 @@ inductive ConstError where
 abbrev CEval := StateT Bool (Except ConstError)
 
 /-- Whether the target's format for `fk` is the one the frontend's floating
-values (`FloatBits`) have: binary32 for `float`, binary64 for `double`. -/
-def floatSupported (t : Target) (fk : FloatKind) : Bool :=
-  match fk, t.floatFormat fk with
-  | .float, .binary32 | .double, .binary64 => true
-  | _, _ => false
+values (`FloatBits`) have (`Target.floatSupported`). -/
+abbrev floatSupported (t : Target) (fk : FloatKind) : Bool := t.floatSupported fk
 
 /-- Whether member `i` of composite `c` is initialised by an empty
 initialiser: every member of a structure, and of a union only the first
@@ -153,7 +150,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
         match x.node, x.ty.ty with
         | .floatConst v, .float fk =>
           if kind != .cast then notC "a floating constant that is not the operand of a cast"
-          if fk == .longDouble then notC "a long double constant"
+          if !floatSupported t fk then notC "a long double constant"
           if k == .bool then return (if v.isZero then 0 else 1)
           match v.toInt? (t.intMin k) (t.intMax k) with
           | some i => return i
@@ -168,7 +165,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
         -- `(_Bool)0.5`: a floating constant converts to 1 unless it is
         -- zero (C11 6.3.1.2), not by truncation.
         if let (.floatConst v, .float fk) := (x.node, x.ty.ty) then
-          if fk == .longDouble then notC "a long double constant"
+          if !floatSupported t fk then notC "a long double constant"
           -- Infinities (and NaNs, which no literal gives) are nonzero.
           return if v.isZero then 0 else 1
         if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
