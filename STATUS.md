@@ -285,9 +285,10 @@ Not yet complete, and what remains for each:
   `tests/elab/ok/asm-forms.c`. Not supported, with explicit diagnostics:
   the forms listed under milestone 13 in *Milestones complete*, `asm goto`, and
   `asm` labels on block-scope register variables. `--emit=c` keeps
-  file-scope `asm` in order with the function definitions, but not with
-  object definitions: one that relies on running in the section of the
-  object defined before it is not reproduced (`docs/AST.md`). A `register` object as a
+  file-scope `asm` where GCC outputs it among the function definitions
+  and the objects (`docs/AST.md`, *`--emit=c`*; test
+  `tests/emitc/progs/asm_file_order.c`), so an `asm` that measures the
+  object before it in its section round-trips. A `register` object as a
   memory operand is rejected by the elaborator only (the AST does not
   record `register`).
 
@@ -397,7 +398,16 @@ milestones 4 and 6 above.
   output's places is dropped (`"=ri"` is recorded as `"=r"`). A write-only
   output whose constraint allows a register may be an aggregate in memory
   (`"=rm"` of a 24-byte structure). Templates may contain the target's
-  punctuation operands (`%;` and others on x86-64).
+  punctuation operands (`%;` and others on x86-64). `GlobalVar` and
+  `FunctionDecl` have a new optional field `outputLoc` (JSON `outputLoc`,
+  a position, absent when none; version 1): where GCC at `-O0` outputs the
+  object or defined function among the file-scope `asm` and the other
+  definitions, when that is not `loc` (an object's first definition,
+  tentative or not, or first declaration that is thread-local or has a
+  `section`; a function's earlier declaration with a `section`;
+  `docs/AST.md`, *Objects* and *Functions*). A consumer that orders
+  file-scope `asm` among the objects uses `outputLoc` when present, else
+  `loc`.
 - Milestone 10 completion: a new statement `vmStatic symbol type` (JSON
   kind `vmStatic` with `symbol` and `type`, version 1) marks where the
   declaration of a lifted block-scope `static` of variably modified type is

@@ -134,6 +134,13 @@ structure GlobalVar where
   `const`-qualified and no part of it is `volatile`. -/
   readOnly : Bool := false
   loc : SrcPos
+  /-- Where GCC (at `-O0`) outputs the object among the file-scope `asm`
+  statements and the function definitions, when that is not `loc`: at its
+  first declaration that is a definition (tentative or not), is of a
+  thread-local object, or has the `section` attribute. A declaration at
+  block scope stands for the function definition it is in (the object is
+  output before that function). -/
+  outputLoc : Option SrcPos := none
   deriving Repr, Inhabited, BEq
 
 /-- A parameter of a function definition. -/
@@ -178,6 +185,10 @@ structure FunctionDecl where
   declarations), if any. -/
   align : Option Nat := none
   loc : SrcPos
+  /-- Where GCC (at `-O0`) outputs a defined function among the file-scope
+  `asm` statements and the objects, when that is not `loc`: at its first
+  declaration that is the definition or has the `section` attribute. -/
+  outputLoc : Option SrcPos := none
   deriving Repr, Inhabited, BEq
 
 /-- An anonymous read-only array object holding a string literal. -/
