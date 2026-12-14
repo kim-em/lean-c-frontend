@@ -292,6 +292,11 @@ structure State where
   variably modified types are allowed when their bounds are not evaluated:
   `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
   vmTypeName : Bool := false
+  /-- The system headers (by file) and profile diagnostics already reported
+  in them: in a system header only the first use of each rejected class is
+  reported (`profileCheck`), so that including `<stdatomic.h>` gives one
+  diagnostic rather than one per declaration. -/
+  profileReported : Std.HashSet (String × String) := {}
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -328,6 +333,62 @@ def fail (pos : SrcPos) (id msg : String) : ElabM α := do
 def permissiveError (pos : SrcPos) (id msg : String) : ElabM Unit := do
   if (← get).opts.permissive then warn pos id msg else error pos id msg
 
+/-! ## Elaboration profiles -/
+
+/-- Whether the elaboration profile rejects `f`. -/
+def rejects (f : ProfileFeature) : ElabM Bool := return (← get).opts.profile.rejects f
+
+/-- Report a use of the rejected class `f` at `pos` (`profile.NAME`), once per
+class in each system header. -/
+def profileError (pos : SrcPos) (f : ProfileFeature) (what : String := "") : ElabM Unit := do
+  let s ← get
+  if s.systemFiles.contains pos.file then
+    if s.profileReported.contains (pos.file, f.name) then
+      -- Counted as an error, so that elaboration fails, but not reported
+      -- again.
+      modify fun s => { s with errors := s.errors + 1 }
+      return
+    modify fun s => { s with profileReported := s.profileReported.insert (pos.file, f.name) }
+  error pos f.diagId (Profile.message f what)
+
+/-- Reject a use of `f` at `pos` if the profile rejects it. Elaboration
+continues as without the profile (so that one rejected use, such as an
+`_Atomic` typedef, does not cause errors at every later use), but it fails:
+an error has been reported. -/
+def profileCheck (pos : SrcPos) (f : ProfileFeature) (what : String := "") : ElabM Unit := do
+  if (← rejects f) then profileError pos f what
+
+/-- Reject a use of a class that is not supported at all (`long double`
+values, `_BitInt`): with the profile's diagnostic when the profile rejects
+the class, so that a consumer sees only `profile.*` identifiers for the
+classes it rejects, and otherwise with `unsupported.*`. -/
+def failUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : ElabM α := do
+  if (← rejects f) then
+    profileError pos f
+    throw ()
+  fail pos id msg
+
+/-- As `failUnsupported`, but only reporting the error. -/
+def errorUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : ElabM Unit := do
+  if (← rejects f) then profileError pos f else error pos id msg
+
+/-- The state `s0` with the diagnostics of the later state `s1`: a
+rollback that keeps diagnostics. The record of the profile errors reported
+(`profileReported`) is kept with them, so that a system header still gets
+one error per class. -/
+def State.withDiagnosticsOf (s0 s1 : State) : State :=
+  { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported }
+
+/-- The state `s0` with the profile errors (`profile.*`) that the later state
+`s1` added: a rollback that discards the other diagnostics of work done
+again or abandoned, but must keep the rejection of a class whose use is not
+elaborated again (as with a compound literal's type name, `compoundAsList?`). -/
+def State.withProfileErrorsOf (s0 s1 : State) : State :=
+  let added := (s1.diags.extract s0.diags.size s1.diags.size).filter
+    (fun d => d.severity == .error && d.id.startsWith "profile.")
+  { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
+            profileReported := s1.profileReported }
+
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
   tryCatch x fun _ => recover
@@ -336,7 +397,7 @@ def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
 state is undone, whether it succeeds or fails. -/
 def checkOnly (x : ElabM α) : ElabM Unit := do
   let s ← get
-  let restore := fun (s' : State) => set { s with diags := s'.diags, errors := s'.errors }
+  let restore := fun (s' : State) => set (s.withDiagnosticsOf s')
   try
     let _ ← x
     restore (← get)

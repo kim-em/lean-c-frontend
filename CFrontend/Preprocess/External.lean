@@ -257,6 +257,11 @@ def runLimited (cmd : String) (args : Array String) (limit errLimit : Nat)
   catch e =>
     return .error s!"cannot run '{cmd}': {e}"
 
+/-- The macros that an elaboration profile adds to `predefinedMacros`. -/
+def profileMacroNames : List String :=
+  ((predefinedMacros Target.x86_64_linux Dialect.default (p := Profile.rejectAll)).map (·.name)).filter
+    fun n => !((predefinedMacros Target.x86_64_linux Dialect.default).map (·.name)).contains n
+
 /-- Probe the host compiler for the options `opts` (compiler, dialect and
 target). Also reads `CPATH` and `C_INCLUDE_PATH`. -/
 def probe (opts : Options) : IO (Except String CppEnv) := do
@@ -299,8 +304,10 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
       throw s!"'{cc}' accepts none of {", ".intercalate opts.dialect.hostStdFlags} \
         (needed for -std={opts.dialect})"
     -- Which of our macros the host still defines under `-undef`.
+    -- The names do not depend on the profile: those of the default profile,
+    -- and the ones a profile adds.
     let names := (standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect).map
-      (·.name)
+      (·.name) ++ profileMacroNames
     let kept := parseUndefProbe (← run1 #["-E", "-P", "-x", "c", stdFlag, "-undef", "-nostdinc",
       "-"] (some (undefProbeText names)))
     let hostOnly := (parseDefines (← run1 #["-dM", "-E", "-x", "c", stdFlag, "-undef", "-nostdinc",
@@ -413,7 +420,7 @@ def macroAction (env : CppEnv) (m : MacroDef) : MacroAction :=
 over a host definition. GCC warns about each of these; the warning is
 filtered out (`filterRedefinitions`). -/
 def redefinedMacros (env : CppEnv) (opts : Options) : List String :=
-  ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect).filter
+  ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile)).filter
     (macroAction env · == .redefine)).map (·.name)
 
 /-- An operand that the host driver must read as a path: one that starts
@@ -435,7 +442,7 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
     args := args ++ #["-isystem", protectAt env.frontendIncludeDir]
   for d in env.systemIncludeDirs do
     args := args ++ #["-isystem", d]
-  for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect do
+  for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) do
     match macroAction env m with
     | .define => args := args.push ("-D" ++ m.toDefineArg)
     | .keep => pure ()
@@ -446,6 +453,12 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
       -- warning is filtered out.
       if env.family == .clang then args := args.push ("-U" ++ m.name)
       args := args.push ("-D" ++ m.toDefineArg)
+  -- A macro the host keeps under `-undef` that is not ours for these options
+  -- (one that the profile omits, such as `__SIZEOF_INT128__`).
+  let ours := (standardMacros opts.dialect ++
+    predefinedMacros opts.target opts.dialect (p := opts.profile)).map (·.name)
+  for (n, _) in env.undefKept do
+    if !ours.contains n then args := args.push ("-U" ++ n)
   -- The host's own macros describe the host, not this frontend.
   for n in env.hostOnlyMacros do
     args := args.push ("-U" ++ n)

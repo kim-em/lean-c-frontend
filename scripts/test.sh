@@ -24,6 +24,7 @@ run "header macro values" tests/headers/limits.sh
 run "<stdatomic.h> operations" tests/headers/stdatomic.sh
 run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
+run "elaboration profiles" tests/profile/run.sh
 run "--emit=c round trips" tests/emitc/run.sh
 run "interpreter" tests/interp/run.sh
 run "integration fixtures" tests/integration/run.sh

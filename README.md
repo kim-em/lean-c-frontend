@@ -55,7 +55,10 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--target=x86_64-linux|aarch64-linux`, `--cpp=internal|external` (default internal), `--cc=CC`,
 `--max-preprocessed-size=BYTES`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
-`--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
+`--no-check`, `-w` and `--reject=CLASS,...` (an elaboration profile:
+`docs/INTERFACE.md`, *Elaboration profiles*). The exit status is 0 on
+success and 1 on errors. From Lean, `CFrontend.elaborate` is the pure
+entry point (`docs/INTERFACE.md`, *The Lean API*).
 Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax
 tree, the layout tables and the static data, for the cross-checks),
 `--emit=decls` (the declarations, tables and static data, normalised for

@@ -7,12 +7,15 @@ import CFrontend.Dialect
 import CFrontend.Target
 import CFrontend.Asm
 import CFrontend.Diagnostic
+import CFrontend.Profile
 import CFrontend.Options
 import CFrontend.Preprocess.Predefined
 import CFrontend.Preprocess.Headers
 import CFrontend.Preprocess.External
 import CFrontend.Preprocess.Internal
 import CFrontend.Frontend
+import CFrontend.Env
+import CFrontend.Elaborate
 import CFrontend.Emit.C
 import CFrontend.Emit.Normal
 import CFrontend.Link
