@@ -188,7 +188,8 @@ A profile (`Profile`, the field `profile` of `Options` and `Env`;
 `lean-cfront --reject=CLASS,...`, repeatable, with `all` for every class)
 names feature classes that a consumer does not support. Each use of a
 rejected class is an ordinary error with the stable identifier
-`profile.CLASS`, at the use, and elaboration fails; nothing else changes
+`profile.CLASS`, at the use, and elaboration fails (the class `annex-f`
+has no construct to reject: it changes only the macros); nothing else changes
 (the program elaborates as without the profile, so one rejected use does
 not cause errors at later uses). In a system header only the first use of
 each class is reported, so `#include <stdatomic.h>` gives one diagnostic
@@ -207,11 +208,13 @@ keeping the diagnostics).
 | `long-double` | `long double` values (constants, conversions, arithmetic, objects, functions returning it). They are never supported yet: without the profile they are `unsupported.long-double`. `long double` in prototypes, members and `sizeof` is not a value and is accepted | |
 | `bitint` | `_BitInt(N)` and its constants (never supported yet: `unsupported.bitint` without the profile) | |
 | `memcpy` | `__builtin_memcpy` whose size is not an integer constant expression, or is one whose evaluation overflows | |
+| `annex-f` | nothing in the program: the class withdraws the claim of Annex F (IEC 60559) conformance, for a consumer whose floating-point semantics differ from Annex F (for example, one for which an out-of-range conversion from a floating type to an integer type is undefined, C11 6.3.1.4p1, where F.4 makes the value unspecified and raises `FE_INVALID`). `float` and `double` keep their IEC 60559 formats, so the C23 `<float.h>` macros `FLT_IS_IEC_60559` and `DBL_IS_IEC_60559` (`__FLT_IS_IEC_60559__`, `__DBL_IS_IEC_60559__`) stay 1 | `__STDC_IEC_559__` not defined, and `__GCC_IEC_559` and `__GCC_IEC_559_COMPLEX` 0 (2 otherwise), so that glibc's `stdc-predef.h`, if a program includes it, defines neither `__STDC_IEC_559__` nor `__STDC_IEC_559_COMPLEX__` (nor C23's `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__`, which newer versions of it define on the same conditions, and which the frontend never predefines) |
 
 The macros reach both preprocessors: the built-in one defines them among
 the predefined macros, and the external one gets them on the command line
-(`-D__STDC_NO_VLA__=1`; `__SIZEOF_INT128__` is simply not passed, and is
-undefined with `-U` if the host compiler keeps it under `-undef`). GCC
+(`-D__STDC_NO_VLA__=1`, `-D__GCC_IEC_559=0`; `__SIZEOF_INT128__` and
+`__STDC_IEC_559__` are simply not passed, and are undefined with `-U` if
+the host compiler keeps them under `-undef`). GCC
 itself defines none of the `__STDC_NO_*__` macros and accepts them as
 `-D` options without a warning; the user's own `-D` and `-U` still come
 after them. The headers stay consistent with the macros: glibc's

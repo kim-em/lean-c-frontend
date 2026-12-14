@@ -40,12 +40,33 @@ structure Hooks where
 
 instance : Inhabited Hooks := ⟨{ raw := fun _ => throw (), rvalue := fun _ => throw () }⟩
 
+/-- A `#pragma STDC` line that this frontend does not support: one that
+lets the program use the floating-point environment. `FENV_ACCESS` (C11
+7.6.1) is accepted only as `OFF` or `DEFAULT` (whose state is off here),
+and C23's `FENV_ROUND` (C23 7.6.2) only with `FE_TONEAREST` or
+`FE_DYNAMIC` (the dynamic mode, which stays round-to-nearest without
+`FENV_ACCESS ON`), so every accepted program evaluates with the default
+environment: round to nearest, status flags not read. `FP_CONTRACT`,
+`CX_LIMITED_RANGE` and any other `STDC` pragma are accepted (contraction
+is never done here, and the complex operations are computed in full).
+Rejected in every dialect and every position. -/
+def unsupportedStdcPragma? : List String → Option String
+  | ["FENV_ACCESS", "OFF"] | ["FENV_ACCESS", "DEFAULT"] => none
+  | "FENV_ACCESS" :: _ => some "#pragma STDC FENV_ACCESS ON is not supported: the floating-point \
+      environment is not accessible"
+  | ["FENV_ROUND", "FE_TONEAREST"] | ["FENV_ROUND", "FE_DYNAMIC"] => none
+  | "FENV_ROUND" :: _ => some "#pragma STDC FENV_ROUND is supported only with FE_TONEAREST or \
+      FE_DYNAMIC: floating-point operations round to nearest"
+  | _ => none
+
 /-- A `#pragma` line: those that would change the meaning of the program
-(`pack`, `weak`, `redefine_extname`, `GCC visibility`) are rejected; the
-GCC pragmas that only affect diagnostics or the preprocessor, and `STDC`
-pragmas, are accepted silently; any other is ignored with a warning. -/
+(`pack`, `weak`, `redefine_extname`, `GCC visibility`, and `STDC
+FENV_ACCESS ON` and `STDC FENV_ROUND` other than to nearest or dynamic,
+`unsupportedStdcPragma?`) are rejected; the GCC pragmas that only affect
+diagnostics or the preprocessor, and the other `STDC` pragmas, are accepted
+silently; any other is ignored with a warning. -/
 def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
-  let words := ((CFrontend.Str.trim text).map fun c => if c == '(' then ' ' else c).splitOn " "
+  let words := ((CFrontend.Str.trim text).map fun c => if c == '(' || c.isWhitespace then ' ' else c).splitOn " "
     |>.filter (· != "")
   match words with
   | "pack" :: _ => error pos "unsupported.pragma-pack" "#pragma pack is not supported"
@@ -56,7 +77,8 @@ def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
         "pop_options", "optimize"].contains w then pure ()
     else warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
-  | "STDC" :: _ => pure ()
+  | "STDC" :: rest =>
+    if let some msg := unsupportedStdcPragma? rest then error pos "unsupported.pragma" msg
   | _ => warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
 
 /-! ## Constant expressions -/
@@ -101,6 +123,9 @@ def staticAssert (H : Hooks) (loc : Syntax.Loc) (cond : Syntax.Expr) (msg : Opti
 /-- The attributes this frontend honours, gathered from an attribute list. -/
 structure AttrInfo where
   aligned : Option Nat := none
+  /-- The last `aligned` attribute's alignment: on a typedef, GCC takes
+  the last one rather than the largest. -/
+  lastAligned : Option Nat := none
   packed : Bool := false
   noreturn : Bool := false
   sectionName : Option String := none
@@ -120,6 +145,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   aligned := match a.aligned, b.aligned with
     | some x, some y => some (max x y)
     | x, y => x <|> y
+  lastAligned := b.lastAligned <|> a.lastAligned
   packed := a.packed || b.packed
   noreturn := a.noreturn || b.noreturn
   sectionName := b.sectionName <|> a.sectionName
@@ -209,12 +235,9 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | _ => fail pos "attr.bad-argument" "attribute 'aligned' takes at most one argument"
     if site == .typedef then
       fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is not supported"
-    -- On a pointer, only the pointer's own alignment is accepted, as it
-    -- changes nothing.
-    if site == .pointer && v == (← target).pointer.align then return info
-    if site == .param || site == .pointer || site == .enum || site == .enumerator then
+    if site == .param || site == .enum || site == .enumerator then
       fail pos "unsupported.attribute" "attribute 'aligned' is not supported here"
-    return { info with aligned := some (max v (info.aligned.getD 1)) }
+    return { info with aligned := some (max v (info.aligned.getD 1)), lastAligned := some v }
   | "packed" =>
     match site with
     | .composite => return { info with packed := true }
@@ -311,7 +334,7 @@ def quals (qs : Array TypeQual) : Quals × Bool := Id.run do
 partial def qualify (t : QualType) (q : Quals) : QualType :=
   if q.isNone then t
   else match t.ty with
-    | .array e n => .mk (.array (qualify e q) n) {} t.written
+    | .array e n => .mk (.array (qualify e q) n) { align := t.quals.align } t.written
     | _ => t.addQuals q
 
 /-- The atomic version of a type (C11 6.7.2.4, 6.7.3p3): not of an array or
@@ -343,11 +366,22 @@ partial def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
 
 /-- A type without its qualifiers, also those of array elements, which are
 the array type's own (C11 6.7.3p9), and `_Atomic`: what C23 `typeof_unqual`
-gives. -/
+gives. An aligned typedef's alignment (`Quals.align`) stays when there
+is no qualifier to remove, and goes with them otherwise, as in GCC. -/
 partial def unqualDeep (t : QualType) : QualType :=
   match t.ty with
-  | .array e n => .ofType (.array (unqualDeep e) n)
-  | _ => t.unqualNonAtomic
+  | .array e n =>
+    -- The array type's alignment stays if no element is qualified.
+    .mk (.array (unqualDeep e) n) { align := if qualifiedDeep e then 0 else t.quals.align } none
+  | .atomic .. => t.unqualNonAtomic
+  | _ => if t.quals.isNone then t else t.unqualNonAtomic
+where
+  /-- Whether `typeof_unqual` removes something from `t`. -/
+  qualifiedDeep (t : QualType) : Bool :=
+    match t.ty with
+    | .array e _ => qualifiedDeep e
+    | .atomic .. => true
+    | _ => !t.quals.isNone
 
 /-! ## Declaration specifiers -/
 
@@ -455,7 +489,13 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut other : Array QualType := #[]
   let mut alignas : Option Nat := none
   let mut attrList : Array Syntax.Attribute := #[]
+  -- Where each run of consecutive attributes starts in `attrList`.
+  let mut runStarts : Array Nat := #[]
+  let mut prevAttr := false
   for s in specs do
+    if s matches .attr _ then
+      if !prevAttr then runStarts := runStarts.push attrList.size
+    prevAttr := s matches .attr _
     match s with
     | .storage l sc =>
       if sc == .threadLocal then
@@ -486,7 +526,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       let pending0 := (← get).pendingBounds
       let t ← elabTypeName H tn
       modify fun s => { s with pendingBounds := pending0 }
-      match typeAlign? (← get) t.ty with
+      match qualAlign? (← get) t with
       | some al => alignas := some (max al (alignas.getD 0))
       | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
     | .alignasExpr l e =>
@@ -521,7 +561,17 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     fail pos "decl.invalid-type-spec" "'__auto_type' with another type specifier"
   if autoType && !(site matches .decl) then
     fail pos "decl.auto-type" "'__auto_type' outside a data declaration"
-  let attrs ← processAttrs H site attrList
+  -- On a typedef GCC takes the alignment of the first run of attributes
+  -- with one (the last `aligned` in it), whatever the declarator has
+  -- (`AttrInfo.lastAligned`).
+  let mut attrs0 : AttrInfo := {}
+  let mut firstAligned : Option Nat := none
+  for h : k in [0:runStarts.size] do
+    let stop := runStarts[k + 1]?.getD attrList.size
+    let ai ← processAttrs H site (attrList.extract runStarts[k] stop)
+    if firstAligned.isNone then firstAligned := ai.lastAligned
+    attrs0 := attrs0.merge ai
+  let attrs := { attrs0 with lastAligned := firstAligned }
   if autoType then
     -- The qualifiers apply to the inferred type (`autoTypeOf`).
     return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
@@ -687,6 +737,16 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
     let ai ← processAttrs H .composite trailing ai
     if mems.isEmpty && !(← gnuOk pos) then
       error pos "decl.empty-struct" s!"{kw} has no members"
+    -- A bit-field whose type has the alignment of an aligned typedef
+    -- (`Quals.align`) starts at a multiple of it, as with `aligned` on the
+    -- bit-field, unless it is packed; a zero-width one moves the next
+    -- member to a multiple of it. This is GCC's layout.
+    let specs := (specs.zip mems).map fun (f, (_, ty, isBit, _)) =>
+      let qa := ty.quals.align
+      if !isBit || qa == 0 then f
+      else if f.bitWidth == some 0 then { f with natAlign := max f.natAlign qa }
+      else if ai.packed || f.packed then f
+      else { f with explicitAlign := max f.explicitAlign qa, alignGiven := true }
     let cspec : Layout.CompositeSpec :=
       { isUnion, packed := ai.packed, alignAttr := ai.aligned.getD 1, fields := specs.toList }
     -- The layout theorems about flexible array members hold for the specs
@@ -752,6 +812,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
         error l.pos "decl.member-storage" "storage class or function specifier on a member"
       if decls.isEmpty then
         if hasAnonymousComposite sp then
+          if !(← c11Ok l.pos) then
+            error l.pos "dialect.c11-anonymous-member"
+              "ISO C99 does not support anonymous structures and unions (they require -std=c11, a GNU dialect or '__extension__')"
           let some lay ← layoutOf? s.type.ty | fail l.pos "decl.incomplete-member" "incomplete member"
           checkMemberAlignas s lay.align l.pos
           if !isUnion then checkFlexibleMember s.type.ty l.pos
@@ -820,7 +883,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
             -- members of anonymous members.
             if names.size < 2 then
               fail mpos "decl.flexible-alone" "flexible array member in a struct with no named members"
-            let some el ← layoutOf? e.ty | fail mpos "decl.incomplete-member" "member has incomplete type"
+            let some el ← qualLayoutOf? e | fail mpos "decl.incomplete-member" "member has incomplete type"
             checkMemberAlignas s el.align mpos
             flexible := true
             flexPos := some mpos
@@ -829,7 +892,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
                                   alignGiven := s.alignas.isSome || ai.aligned.isSome,
                                   packed := ai.packed, flexible := true }
           | ty =>
-            let some lay ← layoutOf? ty
+            -- The alignment of an aligned typedef is the type's own here:
+            -- packing ignores it, as GCC does.
+            let some lay ← qualLayoutOf? d.type
               | fail mpos "decl.incomplete-member" s!"member '{name.getD ""}' has incomplete type"
             checkMemberAlignas s lay.align mpos
             if !isUnion then checkFlexibleMember ty mpos
@@ -1029,12 +1094,20 @@ partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrS
   let mut t := t
   for p in ptrs do
     let .mk l qs pattrs := p
-    let _ ← processAttrs H .pointer pattrs
+    let pa ← processAttrs H .pointer pattrs
     let (q, a) := quals qs
     t := .mk (.pointer t) {} none
     if a then t ← makeAtomic t l.pos
     t := t.addQuals q
     checkRestrict t l.pos
+    -- `aligned` at a pointer declarator gives the pointer type the
+    -- alignment, as on a typedef of it (`Quals.align`); the last one wins.
+    if let some al := pa.lastAligned then
+      let natural := ((← layoutOf? t.ty).map (·.align)).getD 1
+      if al < natural then
+        fail l.pos "unsupported.attribute"
+          s!"attribute 'aligned' lowering the alignment of a pointer to {al} is not supported"
+      if al > natural then t := t.withAlign al
   directDecl H t dd site
 
 partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : AttrSite) :
@@ -1049,7 +1122,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let r ← declarator H t d site
     return { r with attrs := r.attrs.merge ai }
   | .array l inner qs isStatic size attrs =>
-    let _ ← processAttrs H .pointer attrs
+    if (← processAttrs H .pointer attrs).aligned.isSome then
+      fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
     let pos := l.pos
     match t.ty with
     | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
@@ -1062,15 +1136,17 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
         fail pos "unsupported.atomic-array-alignment"
           "an array of an atomic type more aligned than its non-atomic type is not supported"
     | _ => pure ()
-    match ← layoutOf? t.ty with
+    match ← qualLayoutOf? t with
     | none =>
       if !t.ty.isVLA then
         fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
     | some l =>
-      -- Only an over-aligned typedef can make the size not a multiple of
-      -- the alignment; GCC rejects arrays of it.
-      if l.size % l.align != 0 then
+      -- Only an aligned typedef can make the size not a multiple of the
+      -- alignment; GCC rejects arrays of it.
+      if l.size > 0 && l.align > l.size then
         fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
+      if l.size % l.align != 0 then
+        fail pos "decl.array-alignment" "size of array element is not a multiple of its alignment"
     -- C11 6.7.2.1p3: a structure with a flexible array member (or a union
     -- containing one) is not an array element; GNU C allows it.
     if (← containsFlexibleArray t.ty) && !(← gnuOk pos) then

@@ -51,11 +51,14 @@ end MacroDef
 
 /-- The standard predefined macros with fixed values (C11 6.10.8.1 and
 6.10.8.2, C23 6.10.10.2), whose values this frontend requires in the
-dialect `d`. -/
+dialect `d`. `__STDC_UTF_16__` and `__STDC_UTF_32__` (C11 6.10.8.2) are
+defined where the `u` and `U` literals are, so not in `c99`, as in GCC. -/
 def standardMacros (d : Dialect) : List MacroDef :=
   [{ name := "__STDC__", body := "1" }, { name := "__STDC_HOSTED__", body := "1" },
-   { name := "__STDC_VERSION__", body := s!"{d.stdcVersion}L" },
-   { name := "__STDC_UTF_16__", body := "1" }, { name := "__STDC_UTF_32__", body := "1" }]
+   { name := "__STDC_VERSION__", body := s!"{d.stdcVersion}L" }] ++
+  (if d.hasUnicodeLiterals then
+    [{ name := "__STDC_UTF_16__", body := "1" }, { name := "__STDC_UTF_32__", body := "1" }]
+  else [])
 
 /-- Lower-case hexadecimal spelling, as GCC writes its limit macros. -/
 def natToHex (n : Nat) : String :=
@@ -124,7 +127,8 @@ length arrays, atomics or complex types adds `__STDC_NO_VLA__`,
 `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (C11 6.10.8.3), the last with
 `__GCC_IEC_559_COMPLEX` 0 (no Annex G complex arithmetic), and one that
 rejects `__int128` omits `__SIZEOF_INT128__`, as GCC does on targets without
-it. Rejecting thread-local storage does not define `__STDC_NO_THREADS__`:
+it. One that rejects Annex F omits `__STDC_IEC_559__` and sets
+`__GCC_IEC_559` and `__GCC_IEC_559_COMPLEX` to 0. Rejecting thread-local storage does not define `__STDC_NO_THREADS__`:
 that macro says that `<threads.h>` is missing (C11 6.10.8.3), and the header
 needs no thread-local storage. -/
 def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.current)
@@ -150,8 +154,15 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   if !f.atomics || p.rejects .atomics then ms := ms.push (obj "__STDC_NO_ATOMICS__" "1")
   if !f.threads then ms := ms.push (obj "__STDC_NO_THREADS__" "1")
   if p.rejects .complex then ms := ms.push (obj "__STDC_NO_COMPLEX__" "1")
-  ms := ms ++ #[obj "__STDC_IEC_559__" "1", obj "__GCC_IEC_559" "2",
-    obj "__GCC_IEC_559_COMPLEX" (if p.rejects .complex then "0" else "2"),
+  -- Annex F (IEC 60559), unless the profile rejects the claim: then the
+  -- standard macro is not defined, and GCC's macros are 0, so that glibc's
+  -- `stdc-predef.h` does not define it either (nor, in C23,
+  -- `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__`, which this
+  -- list never defines).
+  let annexF := !p.rejects .annexF
+  if annexF then ms := ms.push (obj "__STDC_IEC_559__" "1")
+  ms := ms ++ #[obj "__GCC_IEC_559" (if annexF then "2" else "0"),
+    obj "__GCC_IEC_559_COMPLEX" (if p.rejects .complex || !annexF then "0" else "2"),
     obj "__STDC_ISO_10646__" "201706L"]
   -- Architecture and operating system.
   for (n, b) in t.archMacros do ms := ms.push (obj n b)

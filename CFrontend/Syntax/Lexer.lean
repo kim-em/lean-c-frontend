@@ -76,6 +76,10 @@ def keywordTable (d : Dialect) : HashMap String Keyword := Id.run do
     m := m.insert "typeof" .typeof
   return m
 
+/-- The keywords that C11 added (C11 6.4.1). -/
+def c11Keywords : List String :=
+  ["_Alignas", "_Alignof", "_Atomic", "_Generic", "_Noreturn", "_Static_assert", "_Thread_local"]
+
 /-- A lexical error or warning. -/
 structure LexDiag where
   pos : SrcPos
@@ -512,9 +516,10 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
         if nextQ == 34 || nextQ == 39 then
           match s with
           | "L" => some .wide
-          | "u" => some .utf16
-          | "U" => some .utf32
-          | "u8" => some .utf8
+          -- C11's prefixes; in `c99` GCC lexes them as identifiers.
+          | "u" => if d.hasUnicodeLiterals then some .utf16 else none
+          | "U" => if d.hasUnicodeLiterals then some .utf32 else none
+          | "u8" => if d.hasUnicodeLiterals then some .utf8 else none
           | _ => none
         else none
       match pfx? with
@@ -528,7 +533,14 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
         let kind := match kws.get? s with
           | some k => TokKind.kw k
           | none => .ident s
-        st := push st kind
+        if !d.hasC11 && !d.gnu && c11Keywords.contains s then
+          -- A C11 keyword in `c99`: GCC accepts it, and `-pedantic`
+          -- diagnoses it ("ISO C99 does not support"), except under
+          -- `__extension__` and in a system header (see `Token.gnuOnly`).
+          let g := some ("dialect.c11-keyword",
+            s!"'{s}' is a C11 keyword: ISO C99 does not support it (it requires -std=c11, a GNU dialect or '__extension__')")
+          st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, gnuOnly := g } }
+        else st := push st kind
         i := j
       continue
     -- Character constants and string literals without a prefix.

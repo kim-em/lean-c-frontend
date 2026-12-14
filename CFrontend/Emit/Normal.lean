@@ -298,8 +298,8 @@ The bodies of the functions a program defines, under the normalisation of
   `__builtin_memcpy` from its `__lcf_init` object is the same). A compound
   literal is the comma expression of these steps, then its object;
 - conversions are printed as casts to their type, without their kind, and
-  a conversion to the operand's own type (ignoring qualifiers and whether a
-  function type has a prototype) is dropped; an integer conversion or
+  a conversion to the operand's own type (ignoring qualifiers, alignments
+  of aligned types and whether a function type has a prototype) is dropped; an integer conversion or
   negation of an integer constant, and a negation of a floating constant,
   is folded;
 - a K&R parameter whose type changes is an incoming parameter of the
@@ -356,7 +356,7 @@ def isMainRet (f : FunctionDecl) (s : Stmt) : Bool :=
      | _ => false)
 
 def sameLoose (a b : CType) : Bool :=
-  match a, b with
+  match a.dropAlign, b.dropAlign with
   | .pointer (.mk (.function (.mk r ps v p)) q _), .pointer (.mk (.function (.mk r' ps' v' p')) q' _) =>
     q == q' && r.same r' && (!p || !p' || (ps.length == ps'.length && (ps.zip ps').all (fun (x, y) => x.same y) && v == v'))
   | a, b => a.same b

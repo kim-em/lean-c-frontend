@@ -1658,7 +1658,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
   let t ← completeFromInit (hooks ()) t0 (some init) pos
   if t.ty.isFunction || t.ty.isVoid then
     fail pos "expr.compound-literal-type" "compound literal of function or void type"
-  let some lay ← layoutOf? t.ty
+  let some lay ← qualLayoutOf? t
     | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
   match ← getFn with
   | some _ =>
@@ -1757,7 +1757,10 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
 -- Initialisers
 
 /-- The code units of a string literal that initialises the character
-array type `t` (C11 6.7.9p14–15), or `none` if `e` is not such a string. -/
+array type `t` (C11 6.7.9p14–15), or `none` if `e` is not such a string.
+A literal longer than the array (its terminating null character aside) is
+an error, or with `-fpermissive` a warning and the literal's first code
+units, as many as the array has elements, as GCC does. -/
 partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Array Nat)) := do
   let .string l lit := e | return none
   let .array elem len := t.ty | return none
@@ -1772,7 +1775,12 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
     fail l.pos "init.string-type" "array of inappropriate type initialized from string constant"
   if let .fixed n := len then
     if units.size > n + 1 then
-      error l.pos "init.string-too-long" "initializer-string for array is too long"
+      -- A constraint violation (6.7.9p2). GCC warns and keeps the first `n`
+      -- code units; so does `-fpermissive` here (#45).
+      let note := if (← get).opts.permissive then
+        s!" (truncated to {n} element{if n == 1 then "" else "s"})" else ""
+      permissiveError l.pos "init.string-too-long" s!"initializer-string for array is too long{note}"
+      return some (units.extract 0 n)
   return some units
 
 /-- GCC lets a compound literal of the object's type initialise it as if
@@ -2050,6 +2058,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let (d, db) ← withBounds (declarator H s.type decl .decl)
   let (d, pre) ← if s.autoType then autoTypeOf s decl d init l.pos else pure (d, none)
   let a ← processAttrs H .decl attrs0 ((s.attrs.merge la).merge d.attrs)
+  -- The alignment of a typedef: GCC applies the declarator's attributes and
+  -- those after it in order, then those before the declarator (`lead`),
+  -- then the specifiers' (so the first of these with an `aligned` wins).
+  let a := { a with lastAligned := s.attrs.lastAligned <|> la.lastAligned <|> a.lastAligned }
   let d := { d with type := ← applyMode d.type a }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
@@ -2062,34 +2074,46 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if s.isInline || s.noreturn then
       error pos "decl.typedef-specifier" "function specifier in a typedef"
     if s.alignas.isSome then error pos "decl.typedef-alignas" "_Alignas in a typedef"
-    if let some al := a.aligned then
-      -- GCC raises the alignment of the typedef'd type without changing
-      -- its size. That is representable when the type is an anonymous
-      -- structure or union, which only this declaration can name (glibc's
-      -- `__pthread_unwind_buf_t`): the composite itself gets the alignment.
-      -- The AST has no alignment for a typedef apart from its type's, so
-      -- another declarator sharing the composite (which keeps its natural
-      -- alignment in GCC) cannot be represented.
-      -- The type's own alignment changes nothing (Linux's `__s128`,
-      -- `aligned(16)` on `__int128`), whatever the type.
-      let natural := (← layoutOf? d.type.ty).map (·.align)
-      if shared && natural != some al then
-        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is not supported in a declaration with other declarators"
-      let ok ← if natural == some al then pure true else match d.type.ty with
+    let mut d := d
+    if let some al := a.lastAligned then
+      -- GCC gives the typedef'd type the alignment without changing its
+      -- size (the last `aligned` wins, and it may lower the alignment of
+      -- an aligned typedef's type to the type's own). The type records it
+      -- as `Quals.align` (docs/AST.md, *Aligned types*). An anonymous
+      -- structure or union that only this declarator names (glibc's
+      -- `__pthread_unwind_buf_t`) gets the alignment itself instead, as
+      -- before `Quals.align`.
+      let some natural := (← layoutOf? d.type.ty).map (·.align)
+        | fail pos "unsupported.attribute" "attribute 'aligned' on a typedef of an incomplete or variably modified type is not supported"
+      if al < natural then
+        fail pos "unsupported.attribute"
+          s!"attribute 'aligned' on a typedef lowering the alignment of '{← showType d.type}' to {al} is not supported"
+      let legacy ← match d.type.ty with
         | .composite id =>
           let c ← getComposite id
-          if c.tag.isNone && c.complete then
+          if !shared && c.tag.isNone && c.complete && d.type.quals.align == 0 then
             if al > c.align then setComposite id { c with align := al }
             pure true
           else pure false
         | _ => pure false
-      if !ok then
-        fail pos "unsupported.attribute" "attribute 'aligned' on a typedef is supported only for an anonymous structure or union"
+      if !legacy then
+        d := { d with type := d.type.withAlign (if al == natural then 0 else al) }
     if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
-      if !old.same d.type then
+      -- GCC accepts a redefinition whose type differs only in the
+      -- alignments of aligned typedefs (at any depth). The name keeps its
+      -- type, with the larger of the two alignments at the top (a plain
+      -- redefinition keeps an aligned typedef's alignment; GCC 11).
+      if !old.dropAlign.same d.type.dropAlign then
         fail pos "decl.typedef-redefinition" s!"conflicting types for typedef '{name}'"
+      if d.type.quals.align > old.quals.align then
+        bindOrdinary name (.typedef (old.withAlign d.type.quals.align))
+      -- C11 6.7p3 allows the redefinition; C99 6.7p3 does not, and GCC
+      -- accepts it in C99 as an extension.
+      if !(← c11Ok pos) then
+        error pos "dialect.c11-typedef-redefinition"
+          s!"ISO C99 does not allow the redefinition of typedef '{name}' (it requires -std=c11, a GNU dialect or '__extension__')"
       -- C11 6.7p3: only a typedef name of a type that is not variably
       -- modified may be redefined.
       if old.ty.isVM then
@@ -2944,8 +2968,9 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let mut knr := false
   -- The bounds of the parameters' declarations, evaluated on entry.
   let mut pbounds : Array (Array (String × AExpr × SrcPos) × List String) := #[]
+  -- With the alignment of an aligned typedef (`Quals.align`).
   let layoutAlign (q : QualType) : ElabM Nat := do
-    return ((← layoutOf? q.ty).map (·.align)).getD 1
+    return ((← qualLayoutOf? q).map (·.align)).getD 1
   match d.krNames with
   | some names =>
     knr := true
@@ -2986,7 +3011,9 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
         bindOrdinary n (.local un p.adjusted)
       if p.register then modifyFn fun c => { c with registers := c.registers.insert un }
       ps := ps.push { var := { name := un, source := p.name.getD "", type := p.adjusted,
-                               align := ← layoutAlign p.adjusted, loc := p.pos },
+                               align := max (← layoutAlign p.adjusted)
+                                 (if p.declared.ty.isArray || p.declared.ty.isFunction then 1
+                                  else p.declared.quals.align), loc := p.pos },
                       incoming := p.adjusted }
     -- A definition with `()` before C23 is old-style too: it has no
     -- parameters, which a prototype must agree with.

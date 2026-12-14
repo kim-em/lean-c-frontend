@@ -1,0 +1,36 @@
+composite #1 struct <anonymous>: size 32, align 16
+  __max_align_ll: long long at byte 0
+  __max_align_ld: long double at byte 16
+composite #2 struct <anonymous>: size 1, align 1
+  c: char at byte 0
+composite #3 struct S: size 8, align 4
+  a: int at byte 0
+  b: int at byte 4
+composite #4 struct M: size 32, align 16
+  c: char at byte 0
+  t: T at byte 16
+  d: char at byte 20
+composite #5 struct MP: size 32, align 16
+  c: char at byte 0
+  p: int * at byte 16
+composite #6 struct PK: size 5, align 1, packed
+  c: char at byte 0
+  t: T at byte 1
+composite #7 struct BF: size 32, align 16
+  a: char at byte 0
+  b: T : 3 at byte 16 (unit 16+1, bit 0)
+  c: char at byte 17
+composite #8 struct Z: size 17, align 1
+  a: char at byte 0
+  <anonymous>: T : 0 at byte 16 (unit 16+0, bit 0)
+  b: char at byte 16
+composite #9 union UN: size 16, align 16
+  c: char at byte 0
+  t: T at byte 0
+object pp: int *, external linkage, tentative definition, align 16
+object ip: int *, external linkage, tentative definition, align 8
+object tp: T *, external linkage, tentative definition, align 8
+object x: T, external linkage, declaration, align 16
+object g: T, external linkage, definition, align 16
+  data: int4 3
+function f: int (T, T *), external linkage, external definition

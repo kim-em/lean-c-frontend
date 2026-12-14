@@ -288,6 +288,16 @@ def ast : List TestCase :=
      ((JsonCodec.decodeString "{").toOption.isNone, match JsonCodec.decodeString "{" with
        | .error e => e.id | .ok _ => "") (true, "json.parse"),
    check "the round-trip check passes" (JsonCodec.roundTrip p).toOption.isSome,
+   -- An aligned typedef's alignment (`Quals.align`, #45) is an optional
+   -- `align` member of `quals`, a power of 2 of at least 2.
+   (let q := elabC "typedef int T __attribute__((aligned(16))); T x; T *p;"
+    let t := JsonCodec.encodeString q
+    check "an aligned type round-trips, with align in its quals"
+      (encodeDecode q == some q && (t.splitOn "\"restrict\":false,\"align\":16}").length > 1)),
+   (let t := JsonCodec.encodeString (elabC "typedef int T __attribute__((aligned(16))); T x;")
+    check "an align that is not a power of 2 is refused"
+      ((JsonCodec.decodeString (t.replace "\"align\":16}" "\"align\":12}")).toOption.isNone &&
+       (JsonCodec.decodeString (t.replace "\"align\":16}" "\"align\":1}")).toOption.isNone)),
    check "fileAsms is omitted when empty" ((text.splitOn "\"fileAsms\"").length == 1),
    check "a document without fileAsms decodes (to none)"
      (match enc with

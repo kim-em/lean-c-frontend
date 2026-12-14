@@ -267,6 +267,17 @@ def profileCases : List TestCase :=
       "#if __GCC_IEC_559_COMPLEX != 0\n#error wrong\n#endif\n",
     elabOk "__GCC_IEC_559_COMPLEX is 2 otherwise" (env [])
       "#if __GCC_IEC_559_COMPLEX != 2\n#error wrong\n#endif\n",
+    elabOk "no Annex F claim when annex-f is rejected" (env [.annexF])
+      ("#if defined(__STDC_IEC_559__) || __GCC_IEC_559 != 0 || __GCC_IEC_559_COMPLEX != 0 || " ++
+       "defined(__STDC_IEC_559_COMPLEX__)\n#error wrong\n#endif\n" ++
+       "double d = 1e300 * 1e300; int f(double x) { return (int)x; }\n"),
+    elabOk "no C23 Annex F macros when annex-f is rejected"
+      { env [.annexF] with dialect := ⟨.c23, false⟩ }
+      ("#if defined(__STDC_IEC_559__) || defined(__STDC_IEC_60559_BFP__) || " ++
+       "defined(__STDC_IEC_60559_COMPLEX__) || __GCC_IEC_559 != 0\n#error wrong\n#endif\n"),
+    elabOk "the Annex F claim by default" (env [])
+      "#if __STDC_IEC_559__ != 1 || __GCC_IEC_559 != 2\n#error wrong\n#endif\n",
+    check "the annex-f class" ((Profile.parseNames "annex-f").toOption == some [.annexF]),
     elabOk "a profile rejects only its classes" (env (ProfileFeature.all.toList.filter (· != .vla)))
       "void f(int n) { int a[n]; (void)a; }",
     elabOk "the profile's macros"
