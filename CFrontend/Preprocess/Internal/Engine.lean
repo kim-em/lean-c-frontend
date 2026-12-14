@@ -1459,9 +1459,9 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
           err "cpp.macro-params" "missing ')' after \"...\"" (some t); return
     if !closed then err "cpp.macro-params" "missing ')' in macro parameter list" (some n); return
   else if let some t := rest[1]? then
-    if !t.ws && t.kind != .punct then
+    if !t.ws then
       -- C11 6.10.3p3 requires white space after the name of an object-like
-      -- macro; GCC warns.
+      -- macro; GCC warns, whatever the token (`#define A+`, `#define B"x"`).
       warn "cpp.missing-whitespace" "missing whitespace after the macro name" (some t)
   let body := rest.extract i rest.size
   let body := body.modify 0 fun t => { t with ws := false }

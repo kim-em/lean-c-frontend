@@ -128,9 +128,14 @@ def charConst (t : Tok) : IfM IfVal := do
       warn "multi-character character constant" "cpp.multichar"
       let v := units.foldl (fun acc u => acc * 256 + (u % 256 : Nat)) (0 : Nat)
       return ⟨Elab.wrapTo tg .int v, false⟩
-    | _ =>
+    | .utf8 =>
       if units.size != 1 then fail "character constant too long for its type" "cpp.if-char"
-      let v := Elab.wrapTo tg ek units[0]!
+      return ⟨Elab.wrapTo tg ek units[0]!, !tg.isSigned ek⟩
+    | _ =>
+      -- As in the elaborator (and GCC): the value of the last character,
+      -- with a warning.
+      if units.size != 1 then warn "character constant too long for its type" "cpp.if-char"
+      let v := Elab.wrapTo tg ek (units.back?.getD 0)
       return ⟨v, !tg.isSigned ek⟩
   | _ => fail s!"invalid character constant {t.text}" "cpp.if-char"
 
