@@ -1803,18 +1803,33 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
   match g.status with
   | .definition =>
     -- All zero (`.zero`, as for a block-scope static without an
-    -- initialiser, or an aggregate printed as `emptyInit`), it is printed
-    -- without an initialiser: it is zero-initialised all the same (C11
-    -- 6.7.9p10, and 6.9.2p2 at file scope), and elaborates again to `.zero`,
-    -- where `= 0` would elaborate to a conversion of `0`, printed otherwise
-    -- (`0U`), and `{0}` (in a dialect without `{}`) to an explicit zero
-    -- first element (`{ [0] = 0 }`).
-    let init ← match g.init with
-      | some { typed := .zero, .. } => pure ""
+    -- initialiser, or an aggregate printed as `emptyInit`): an object of
+    -- internal or no linkage is printed without an initialiser, which
+    -- zero-initialises it all the same (C11 6.7.9p10, and 6.9.2p2 at file
+    -- scope) and elaborates to `.zero` again, where `= 0` would elaborate
+    -- to a conversion of `0`, printed otherwise (`0U`), and `{0}` (in a
+    -- dialect without `{}`) to an explicit zero first element (`{ [0] = 0
+    -- }`). An external object keeps an initialiser, so that it stays a
+    -- strong definition (a tentative one is a common symbol under
+    -- `-fcommon`): a scalar's zero as the conversion prints, an aggregate's
+    -- `{}`, under `__extension__` in a dialect without it.
+    let zeroInit : M (String × Bool) := do
+      if g.linkage != .external then return ("", false)
+      let t := match g.type.ty with
+        | .atomic b _ _ => QualType.mk b g.type.quals none
+        | _ => g.type
+      if isAggregate t.ty then
+        return (" = {}", !(c.dialect.gnu || c.dialect.std == .c23))
+      match t.ty with
+      | .int _ | .float _ | .pointer _ => return (" = " ++ (← top (zeroOf t)), false)
+      | _ => return (" = " ++ (← withReader ({ · with inStaticInit := true }) (initStr g.type .zero)), false)
+    let (init, needsExt) ← match g.init with
+      | some { typed := .zero, .. } => zeroInit
       | some gi => do
         let i ← withReader ({ · with inStaticInit := true }) (initStr g.type gi.typed)
-        pure (if i == emptyInit c then "" else " = " ++ i)
-      | none => pure ""
+        if i == emptyInit c then zeroInit else pure (" = " ++ i, false)
+      | none => zeroInit
+    let storage := if needsExt && ext.isEmpty then "__extension__ " ++ storage else storage
     return (fwd, some (storage ++ core ++ alias ++ init ++ ";"))
   | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
   | .declaration =>

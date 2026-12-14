@@ -20,8 +20,11 @@
 #    -fno-strict-aliasing, as musl's configure chooses, at -O0. crt/crt1.c
 #    goes through the same checks with -DCRT.
 #    The files listed in musl-exclusions.txt are not: each must fail to
-#    elaborate, with exactly the errors its listed reasons account for
-#    (musl-excluded.py), so that no exclusion hides another error.
+#    elaborate, with exit status 1 and exactly the errors its listed
+#    reasons account for (musl-excluded.py), so that no exclusion hides
+#    another error.
+#    The generic C files that x86_64's replace go through the same checks
+#    (with the same exclusions), but are not part of either library.
 # 3. Two static libraries are built: the --emit=c one, from the objects of
 #    the --emit=c output, the excluded files compiled by GCC from the
 #    original, and the .s files assembled by GCC unchanged; and the
@@ -36,8 +39,14 @@
 #    programs are listed in libc-test-exclusions.txt). Each test runs under
 #    libc-test's runtest (built against the reference) and `timeout`, the two
 #    builds of a test one after the other, in a new directory. The results
-#    must agree test by test; a test that fails in both builds must be
-#    listed in libc-test-exclusions.txt, with its reason.
+#    must agree test by test, with exactly one result for each test run; a
+#    test that fails in both builds must be listed in
+#    libc-test-exclusions.txt, with its reason, and fail as documented there:
+#    the same output from both builds, with each of its `expect` strings.
+#    The API test, which does not compile, must fail with exactly the
+#    errors that its `expect` lines name.
+# The checks of the exclusions and results are first tested on made-up
+# results (the self-tests), which must be rejected.
 #
 # CFRONTEND_REALCODE_JOBS jobs run at a time (lib.sh).
 . "$(dirname "$0")/lib.sh"
@@ -46,76 +55,132 @@ EXCL="$HERE/musl-exclusions.txt"
 LTEXCL="$HERE/libc-test-exclusions.txt"
 t0=$SECONDS
 
+# lt_expect TEST [LIST]: the `expect` strings of TEST in LIST
+# (libc-test-exclusions.txt), one per line.
+lt_expect() { awk -v t="$1" '!/^#/ && $1 == t && $2 == "expect" { sub(/^[^ ]+ expect /, ""); print }' "${2:-$LTEXCL}"; }
+
+# lt_check DIR LIST: DIR/scheduled names the tests run, DIR/results has a
+# line `NAME RESULT-EMIT RESULT-REF` for each (sorted), and DIR/emit/NAME.out
+# and DIR/ref/NAME.out their outputs. There must be exactly one result for
+# each test; the results must agree; a test that fails in both must be
+# listed in LIST as fails-in-both, and fail in the documented way: the same
+# output in both (apart from the build's directory), with every `expect`
+# string of the test. Prints the counts (lt_np, lt_nb, lt_nf) and a FAIL line
+# for each problem; returns 1 if there is one.
+lt_check() {
+  local d=$1 list=$2 bad=0 n a b w
+  if ! cmp -s "$d/scheduled" <(awk '{ print $1 }' "$d/results"); then
+    echo "FAIL libc-test: the results are not one for each test:"
+    diff "$d/scheduled" <(awk '{ print $1 }' "$d/results") | head -10 | sed 's/^/  /'; bad=1
+  fi
+  local -A may_fail=()
+  for n in $(awk '!/^#/ && $2 == "fails-in-both" { print $1 }' "$list"); do may_fail[$n]=1; done
+  lt_np=0; lt_nf=0; lt_nb=0
+  while read -r n a b; do
+    if [ "$a" = PASS ] && [ "$b" = PASS ]; then lt_np=$((lt_np + 1))
+    elif [ "${a%%[*}" = FAIL ] && [ "${b%%[*}" = FAIL ]; then
+      lt_nb=$((lt_nb + 1))
+      if [ -z "${may_fail[$n]:-}" ]; then
+        echo "FAIL libc-test $n: fails in both builds ($a, $b) and is not listed in $(basename "$list")"; bad=1; continue
+      fi
+      if ! cmp -s <(sed 's|/emit/|/BUILD/|g' "$d/emit/$n.out") <(sed 's|/ref/|/BUILD/|g' "$d/ref/$n.out"); then
+        echo "FAIL libc-test $n: fails in both builds, with different output:"
+        diff <(sed 's|/emit/|/BUILD/|g' "$d/emit/$n.out") <(sed 's|/ref/|/BUILD/|g' "$d/ref/$n.out") | head -10 | sed 's/^/  /'; bad=1
+      fi
+      local want=()
+      mapfile -t want < <(lt_expect "$n" "$list")
+      [ ${#want[@]} -gt 0 ] || { echo "FAIL libc-test $n: listed as fails-in-both without expect lines"; bad=1; }
+      for w in "${want[@]}"; do
+        grep -qF -- "$w" "$d/ref/$n.out" ||
+          { echo "FAIL libc-test $n: fails in both builds, but not with \"$w\":"; head -5 "$d/ref/$n.out" | sed 's/^/  /'; bad=1; }
+      done
+    else
+      lt_nf=$((lt_nf + 1)); echo "FAIL libc-test $n: the --emit=c build gives $a, the reference $b"
+      sed 's/^/  emit: /' "$d/emit/$n.out" | head -5; sed 's/^/  ref:  /' "$d/ref/$n.out" | head -5; bad=1
+    fi
+  done < "$d/results"
+  return $bad
+}
+
+# Self-tests of the checks, on made-up results: each must be rejected.
+selftest() { # NAME EXPECTED-STATUS COMMAND...
+  local name=$1 want=$2; shift 2
+  "$@" > "$work/selftest.out" 2>&1; local got=$?
+  if [ $got != "$want" ]; then echo "FAIL self-test: $name (status $got, expected $want)"; cat "$work/selftest.out" | head -5; fail=1
+  else echo "ok self-test: $name"; fi
+}
+st="$work/selftest"; mkdir -p "$st/emit/t" "$st/ref/t"
+printf 'reason R expr.undeclared ^h\\.h$ ^\x27r(8|9|10)\x27\\sundeclared$\nt/a.c R\n' > "$st/excl.txt"
+mkdir -p "$st/excl/t"
+jdiag() { printf '{"id":"expr.undeclared","severity":"error","message":"%s","range":{"start":{"file":"h.h"}}}\n' "$1"; }
+jdiag "'r10' undeclared" > "$st/excl/t/a.json"; echo 1 > "$st/excl/t/a.rc"
+selftest "an exclusion that applies" 0 python3 -I "$HERE/musl-excluded.py" "$st/excl.txt" "$st/excl" t/a.c
+echo 139 > "$st/excl/t/a.rc"
+selftest "an excluded file whose frontend crashes" 1 python3 -I "$HERE/musl-excluded.py" "$st/excl.txt" "$st/excl" t/a.c
+echo 1 > "$st/excl/t/a.rc"; jdiag "'a4' undeclared" >> "$st/excl/t/a.json"
+selftest "an excluded file with another error than its reason's" 1 python3 -I "$HERE/musl-excluded.py" "$st/excl.txt" "$st/excl" t/a.c
+printf 't/x fails-in-both because\nt/x expect known failure\n' > "$st/list.txt"
+printf 't/p\nt/x\n' > "$st/scheduled"
+printf 't/p PASS PASS\n' > "$st/results"
+selftest "a missing result" 1 lt_check "$st" "$st/list.txt"
+printf 't/p PASS PASS\nt/x FAIL[[status_1]1] FAIL[[status_1]1]\n' > "$st/results"
+echo "known failure" > "$st/emit/t/x.out"; echo "known failure" > "$st/ref/t/x.out"
+selftest "a documented failure in both builds" 0 lt_check "$st" "$st/list.txt"
+printf 't/p PASS PASS\nt/p PASS PASS\nt/x FAIL[[status_1]1] FAIL[[status_1]1]\n' > "$st/results"
+selftest "a test with two results" 1 lt_check "$st" "$st/list.txt"
+printf 't/p PASS PASS\nt/x FAIL[[signal_Segmentation_fault]1] FAIL[[status_1]1]\n' > "$st/results"
+echo "FAIL t/x [signal Segmentation fault]" > "$st/emit/t/x.out"
+selftest "a crash where the reference has the documented failure" 1 lt_check "$st" "$st/list.txt"
+printf 't/p PASS PASS\nt/x FAIL[[status_1]1] FAIL[[status_1]1]\n' > "$st/results"
+echo "another failure" > "$st/emit/t/x.out"; echo "another failure" > "$st/ref/t/x.out"
+selftest "another failure in both builds than the documented one" 1 lt_check "$st" "$st/list.txt"
+
 fetch musl-1.2.5.tar.gz https://musl.libc.org/releases/musl-1.2.5.tar.gz \
   a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4 || exit 1
 src=$(unpack "$CACHE/musl-1.2.5.tar.gz") || { echo "FAIL extracting musl"; exit 1; }
 M="$src/musl-1.2.5"
 [ -f "$M/Makefile" ] || { echo "FAIL musl: no $M/Makefile"; exit 1; }
 
-# The generated headers (musl's Makefile: obj/include/bits/alltypes.h with
-# tools/mkalltypes.sed, whose three substitutions are these; bits/syscall.h;
-# and version.h, from VERSION as tools/version.sh does without .git).
+. "$HERE/musl-setup.sh"
 gen="$work/musl-gen"
-mkdir -p "$gen/obj/include/bits" "$gen/obj/src/internal"
-sed -e '/^TYPEDEF/s/TYPEDEF \(.*\) \([^ ]*\);$/#if defined(__NEED_\2) \&\& !defined(__DEFINED_\2)\
-typedef \1 \2;\
-#define __DEFINED_\2\
-#endif\
-/' -e '/^STRUCT/s/STRUCT * \([^ ]*\) \(.*\);$/#if defined(__NEED_struct_\1) \&\& !defined(__DEFINED_struct_\1)\
-struct \1 \2;\
-#define __DEFINED_struct_\1\
-#endif\
-/' -e '/^UNION/s/UNION * \([^ ]*\) \(.*\);$/#if defined(__NEED_union_\1) \&\& !defined(__DEFINED_union_\1)\
-union \1 \2;\
-#define __DEFINED_union_\1\
-#endif\
-/' "$M/arch/x86_64/bits/alltypes.h.in" "$M/include/alltypes.h.in" > "$gen/obj/include/bits/alltypes.h"
-{ cat "$M/arch/x86_64/bits/syscall.h.in"; sed -n -e 's/__NR_/SYS_/p' < "$M/arch/x86_64/bits/syscall.h.in"; } \
-  > "$gen/obj/include/bits/syscall.h"
-[ "$(cat "$M/VERSION")" = 1.2.5 ] || { echo "FAIL musl: VERSION is not 1.2.5"; exit 1; }
-printf '#define VERSION "%s"\n' 1.2.5 > "$gen/obj/src/internal/version.h"
-
-# musl's CFLAGS_ALL (its include path, in its order).
-flags=(-D_XOPEN_SOURCE=700 -Iarch/x86_64 -Iarch/generic "-I$gen/obj/src/internal" -Isrc/include
-       -Isrc/internal "-I$gen/obj/include" -Iinclude)
+musl_gen "$M" "$gen" || { echo "FAIL musl: the generated headers"; exit 1; }
+musl_flags "$gen"; flags=("${musl_flags[@]}")
 export UNIT_GCC_FLAGS="-ffreestanding -nostdinc -fno-stack-protector -frounding-math -fexcess-precision=standard -fno-strict-aliasing"
 export UNIT_KEEP_DIRS=1
 
-# The Makefile's selection for ARCH=x86_64 (BASE_SRCS, ARCH_SRCS and
-# REPLACED_OBJS, for LIBC_OBJS).
-sources() {
-  (cd "$M" && shopt -s nullglob && {
-    local d f r base=() arch=()
-    for d in src/*/ src/malloc/mallocng/; do base+=("$d"*.c); arch+=("$d"x86_64/*.[csS]); done
-    declare -A repl
-    for f in "${arch[@]}"; do r=${f/\/x86_64\//\/}; repl[${r%.*}]=1; done
-    for f in "${base[@]}"; do [ -z "${repl[${f%.c}]:-}" ] && echo "$f"; done
-    printf '%s\n' "${arch[@]}"
-  } | sort)
-}
-mapfile -t all < <(sources)
+mapfile -t all < <(musl_sources "$M")
 mapfile -t csrc < <(printf '%s\n' "${all[@]}" | grep '\.c$')
 mapfile -t ssrc < <(printf '%s\n' "${all[@]}" | grep -v '\.c$')
-# musl 1.2.5 for x86_64: 1315 C files and 30 assembly files.
-if [ ${#csrc[@]} != 1315 ] || [ ${#ssrc[@]} != 30 ]; then
-  echo "FAIL musl: ${#csrc[@]} C and ${#ssrc[@]} assembly sources (expected 1315 and 30)"; exit 1
+# The generic C files that the x86_64 files replace: elaborated and
+# compiled as the others, but not in libc.a.
+mapfile -t generic < <(musl_replaced "$M")
+# musl 1.2.5 for x86_64: 1315 C files and 30 assembly files, and 48
+# generic files they replace.
+if [ ${#csrc[@]} != 1315 ] || [ ${#ssrc[@]} != 30 ] || [ ${#generic[@]} != 48 ]; then
+  echo "FAIL musl: ${#csrc[@]} C and ${#ssrc[@]} assembly sources and ${#generic[@]} replaced ones (expected 1315, 30 and 48)"; exit 1
 fi
 
 # The exclusions: `FILE REASON[,REASON...]` lines (the reasons are defined in
 # the file).
 mapfile -t excluded < <(awk '!/^#/ && NF == 2 && $1 != "reason" { print $1 }' "$EXCL")
-declare -A is_src
+declare -A is_src is_generic is_excl
 for f in "${csrc[@]}"; do is_src[$f]=1; done
+for f in "${generic[@]}"; do is_generic[$f]=1; done
 for f in "${excluded[@]}"; do
-  [ -n "${is_src[$f]:-}" ] || { echo "FAIL musl: excluded file $f is not a source"; fail=1; }
+  is_excl[$f]=1
+  [ -n "${is_src[$f]:-}${is_generic[$f]:-}" ] || { echo "FAIL musl: excluded file $f is not a source"; fail=1; }
 done
-mapfile -t included < <(printf '%s\n' "${csrc[@]}" | grep -vxF -f <(printf '%s\n' "${excluded[@]}"))
+included=(); excl_libc=(); generic_in=()
+for f in "${csrc[@]}"; do if [ -n "${is_excl[$f]:-}" ]; then excl_libc+=("$f"); else included+=("$f"); fi; done
+for f in "${generic[@]}"; do [ -n "${is_excl[$f]:-}" ] || generic_in+=("$f"); done
 o="$work/musl"
 mkdir -p "$o/ref"
 
 units musl "$M" "$o" c99 lib "${flags[@]}" -- "${included[@]}"
 musl_ok=$units_ok
 units musl-crt "$M" "$o" c99 lib "${flags[@]}" -DCRT -- crt/crt1.c
+[ $units_ok = 1 ] || musl_ok=0
+units musl-generic "$M" "$o/generic" c99 lib "${flags[@]}" -- "${generic_in[@]}"
 [ $units_ok = 1 ] || musl_ok=0
 
 # excluded FILE FLAGS...: the frontend's diagnostics of an excluded file (for
@@ -156,19 +221,22 @@ emit="$o/lib-emit"; ref="$o/lib-ref"
 mkdir -p "$emit" "$ref"
 eobjs=(); robjs=()
 for f in "${included[@]}"; do eobjs+=("$o/${f%.c}.o"); robjs+=("$o/ref/${f%.c}.o"); done
-for f in "${excluded[@]}"; do eobjs+=("$o/ref/${f%.c}.o"); robjs+=("$o/ref/${f%.c}.o"); done
+for f in "${excl_libc[@]}"; do eobjs+=("$o/ref/${f%.c}.o"); robjs+=("$o/ref/${f%.c}.o"); done
 for f in "${ssrc[@]}"; do eobjs+=("$o/asm/${f%.s}.o"); robjs+=("$o/asm/${f%.s}.o"); done
 ar rcs "$emit/libc.a" "${eobjs[@]}" && ar rcs "$ref/libc.a" "${robjs[@]}" ||
   { echo "FAIL musl: ar"; exit 1; }
 cp "$o/crt/crt1.o" "$emit/crt1.o" && cp "$o/ref/crt/crt1.o" "$ref/crt1.o" &&
   for l in "$emit" "$ref"; do cp "$o/asm/crt/x86_64/crti.o" "$o/asm/crt/x86_64/crtn.o" "$l/"; done ||
   { echo "FAIL musl: the startup files"; exit 1; }
-# Both define the same external symbols.
-syms() { "$NM" -g --defined-only "$1" 2> /dev/null | awk 'NF == 3 { print $2, $3 }' | sort; }
-if ! cmp -s <(syms "$emit/libc.a") <(syms "$ref/libc.a"); then
+# Both define the same external symbols (each inventory must succeed, and
+# not be empty).
+syms() { "$NM" -g --defined-only "$1" > "$1.nm" 2> /dev/null && awk 'NF == 3 { print $2, $3 }' "$1.nm" | sort > "$1.syms" && [ -s "$1.syms" ]; }
+if ! syms "$emit/libc.a" || ! syms "$ref/libc.a"; then
+  echo "FAIL musl: the symbol inventory of a libc.a failed ($NM)"; fail=1
+elif ! cmp -s "$emit/libc.a.syms" "$ref/libc.a.syms"; then
   echo "FAIL musl: the two libc.a define different symbols"; fail=1
 fi
-echo "ok musl: libc.a from ${#included[@]} --emit=c objects, ${#excluded[@]} excluded files' GCC objects and ${#ssrc[@]} assembled files ($((SECONDS - t0)) s)"
+echo "ok musl: libc.a from ${#included[@]} --emit=c objects, ${#excl_libc[@]} excluded files' GCC objects and ${#ssrc[@]} assembled files ($((SECONDS - t0)) s)"
 
 # The installed headers (musl's install-headers: include/, then bits/ from
 # arch/x86_64, arch/generic and the generated ones, in that order of
@@ -244,12 +312,13 @@ printf '%s\n' "${tests[@]}" functional/tls_align_dso | xargs -P "$JOBS" -I{} bas
 [ $ltok = 1 ] || { echo "FAIL libc-test: compiling ($((SECONDS - t0)) s)"; exit 1; }
 # The API test: each header's file must compile (with the Makefile's
 # -pedantic-errors -Werror), apart from those listed as `api-error`, whose
-# errors are those of musl's headers, the same for both builds; main.exe
-# links the others.
+# errors (GCC's, in the C locale) must each contain one of their `expect`
+# strings, every one of which must appear: errors of musl's headers, the
+# same for both builds. main.exe links the others.
 mapfile -t api_errors < <(awk '!/^#/ && $2 == "api-error" { print $1 }' "$LTEXCL")
 declare -A api_err
 for n in "${api_errors[@]}"; do api_err[$n]=1; done
-ls "$LT"/src/api/*.c | sed "s|^$LT/src/||; s/\.c\$//" | xargs -P "$JOBS" -I{} bash -c 'lt_cc_w "$1" -pedantic-errors -Werror -Wno-unused -D_XOPEN_SOURCE=700 > /dev/null' _ {}
+ls "$LT"/src/api/*.c | sed "s|^$LT/src/||; s/\.c\$//" | LC_ALL=C xargs -P "$JOBS" -I{} bash -c 'lt_cc_w "$1" -pedantic-errors -Werror -Wno-unused -D_XOPEN_SOURCE=700 > /dev/null' _ {}
 api=()
 for c in "$LT"/src/api/*.c; do
   n=api/$(basename "$c" .c)
@@ -258,6 +327,16 @@ for c in "$LT"/src/api/*.c; do
     [ $n = api/main ] || api+=("$lb/$n.o")
   elif [ -z "${api_err[$n]:-}" ]; then
     echo "FAIL libc-test: GCC does not compile $n.c:"; grep -m5 'error:' "$lb/$n.cc.err" | sed 's/^/  /'; fail=1
+  else
+    mapfile -t want < <(lt_expect "$n")
+    [ ${#want[@]} -gt 0 ] || { echo "FAIL libc-test: $n has no expect lines"; fail=1; }
+    while IFS= read -r line; do
+      hit=0; for w in "${want[@]}"; do [[ $line == *"$w"* ]] && hit=1; done
+      [ $hit = 1 ] || { echo "FAIL libc-test: $n.c: an error its listing does not account for:"; echo "  $line"; fail=1; }
+    done < <(grep 'error:' "$lb/$n.cc.err")
+    for w in "${want[@]}"; do
+      grep -qF -- "$w" "$lb/$n.cc.err" || { echo "FAIL libc-test: $n.c: no error with \"$w\""; fail=1; }
+    done
   fi
 done
 api+=("$lb/api/main.o")
@@ -305,24 +384,13 @@ lt_run() {
 }
 export -f lt_run
 t1=$SECONDS
-printf '%s\n' "${tests[@]}" api/main | xargs -P "$JOBS" -I{} bash -c 'lt_run "$1"' _ {} | sort > "$lb/results"
+printf '%s\n' "${tests[@]}" api/main | sort > "$lb/scheduled"
+xargs -P "$JOBS" -I{} bash -c 'lt_run "$1"' _ {} < "$lb/scheduled" > "$lb/results.raw"
+xs=$?
+sort "$lb/results.raw" > "$lb/results"
+[ $xs = 0 ] || { echo "FAIL libc-test: a worker failed (xargs exits with $xs)"; fail=1; }
+lt_check "$lb" "$LTEXCL" || fail=1
 mapfile -t maybe < <(awk '!/^#/ && $2 == "fails-in-both" { print $1 }' "$LTEXCL")
-declare -A may_fail
-for n in "${maybe[@]}"; do may_fail[$n]=1; done
-np=0; nf=0; nb=0
-while read -r n a b; do
-  if [ "$a" = PASS ] && [ "$b" = PASS ]; then np=$((np + 1))
-  elif [ "${a%%[*}" = FAIL ] && [ "${b%%[*}" = FAIL ]; then
-    nb=$((nb + 1))
-    [ -n "${may_fail[$n]:-}" ] ||
-      { echo "FAIL libc-test $n: fails in both builds ($a, $b) and is not listed in $(basename "$LTEXCL")"; fail=1; }
-  else
-    nf=$((nf + 1)); echo "FAIL libc-test $n: the --emit=c build gives $a, the reference $b"
-    sed 's/^/  emit: /' "$lb/emit/$n.out" | head -5; sed 's/^/  ref:  /' "$lb/ref/$n.out" | head -5; fail=1
-  fi
-done < "$lb/results"
-nt=$(wc -l < "$lb/results")
-echo "libc-test: $nt tests; both builds pass $np, both fail $nb, they differ on $nf ($((SECONDS - t1)) s)"
 for n in "${maybe[@]}"; do
   grep -q "^$n PASS PASS$" "$lb/results" && echo "note: libc-test $n is listed as failing in both builds, and passes in both here"
 done

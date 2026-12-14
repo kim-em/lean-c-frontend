@@ -1762,12 +1762,17 @@ the layouts are those of the original.
   such a type is printed as a compound literal, `((const T){ ... })`. In a
   dialect without empty initialiser braces (C99, C11 and C17 without GNU
   extensions), an all-zero aggregate is `{0}` rather than `{}`, here and in
-  static data; but an object of static storage duration whose static
-  data is all zero (`zero`, or an aggregate printed as `{}` or `{0}`) is
-  defined without an initialiser (`T x;`, zero-initialised: C11 6.7.9p10,
-  and 6.9.2p2 at file scope), which elaborates to `zero` again, where `= 0`
-  would elaborate to a conversion of `0` (printed `0U`) and `{0}` to an
-  explicit zero first element (printed `{ [0] = 0 }`).
+  static data; but an object of internal or no linkage whose static data
+  is all zero (`zero`, or an aggregate printed as `{}` or `{0}`) is
+  defined without an initialiser (`static T x;`, zero-initialised: C11
+  6.7.9p10, and 6.9.2p2 at file scope), which elaborates to `zero` again,
+  where `= 0` would elaborate to a conversion of `0` (printed `0U`) and
+  `{0}` to an explicit zero first element (printed `{ [0] = 0 }`). An
+  external one keeps an initialiser, so that it stays a strong definition
+  (a tentative definition is a common symbol under `-fcommon`, which an
+  alias cannot target): a scalar's zero as a conversion prints it (`0U`,
+  `0x0p+0`, `((T *)0)`), and an aggregate's `{}`, after `__extension__` in
+  a dialect without empty braces, where `{}` is a GNU extension.
 - The block a selection or iteration statement has (C11 6.8.4p3, 6.8.5p5),
   when its only objects are compound literals printed in place, is not
   printed: the statement alone elaborates to it again (in braces, it would
@@ -1931,7 +1936,7 @@ normalisation:
 - sub-statements become blocks; a statement expression without a value
   gets a final null statement;
 - initialisers lose their zero members, and a character array initialised
-  from a wide string a braced list; an object of static storage duration
+  from a wide string a braced list; an object of internal or no linkage
   with all-zero static data has no initialiser (a tentative definition at
   file scope);
 - K&R definitions and unprototyped declarations of functions defined with

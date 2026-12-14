@@ -52,9 +52,13 @@ int main(void) {
   struct match second = { 0 };
   second.n = 5;
   tail->next = &second;
-  printf("%s %s\n", fill(1), fill(2));
+  /* (One call per statement: the order of evaluation of arguments is
+     unspecified.) */
+  printf("%s ", fill(1));
+  printf("%s\n", fill(2));
   printf("%d %d %d\n", count(&head), head.n, (int)strlen(file_buf));
   printf("%ld %d\n", file_pair.b[2], file_zeros[3]);
-  printf("%u %u\n", next(), next());
+  printf("%u ", next());
+  printf("%u\n", next());
   return 0;
 }

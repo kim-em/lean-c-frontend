@@ -2,12 +2,15 @@
 
 usage: python3 -I musl-excluded.py EXCLUSIONS DIAGDIR FILE...
 
-EXCLUSIONS (musl-exclusions.txt) defines reasons, `reason NAME ID REGEX`
-lines: an error that the reason NAME accounts for has the diagnostic
-identifier ID, at a location whose file matches REGEX (Python `re.search`).
+EXCLUSIONS (musl-exclusions.txt) defines reasons, `reason NAME ID REGEX
+[MESSAGE]` lines: an error that the reason NAME accounts for has the
+diagnostic identifier ID, at a location whose file matches REGEX (Python
+`re.search`), and a message that matches MESSAGE if it is given (`\s` in
+it matches a space).
 Its other lines are `FILE NAME[,NAME...]`. For each FILE, DIAGDIR/FILE
 (without `.c`) has `.rc`, the frontend's exit status, and `.json`, its
-diagnostics (`--diagnostics=json`). The check: the frontend failed, every
+diagnostics (`--diagnostics=json`). The check: the frontend failed with
+exit status 1 (a clean rejection, not a crash), every
 error is accounted for by one of the file's reasons, and every one of them
 accounts for at least one error. So an exclusion hides no other error, and
 an exclusion that no longer applies is noticed.
@@ -26,8 +29,9 @@ def main(argv):
             w = line.split()
             if not w or w[0].startswith("#"):
                 continue
-            if w[0] == "reason" and len(w) == 4:
-                reasons.setdefault(w[1], []).append((w[2], re.compile(w[3])))
+            if w[0] == "reason" and len(w) in (4, 5):
+                msg = re.compile(w[4]) if len(w) == 5 else None
+                reasons.setdefault(w[1], []).append((w[2], re.compile(w[3]), msg))
             elif len(w) == 2:
                 if w[0] in listed:
                     print(f"FAIL musl: {excl}:{ln}: {w[0]} is listed twice")
@@ -65,10 +69,16 @@ def main(argv):
             print(f"FAIL musl/{f}: excluded ({', '.join(names)}), but it elaborates")
             bad += 1
             continue
+        if rc != 1:
+            print(f"FAIL musl/{f}: the frontend exits with {rc}, not 1")
+            bad += 1
+            continue
         used = set()
         stray = []
         for (i, loc, msg) in errors:
-            hit = [n for n in names if any(i == ri and rx.search(loc) for (ri, rx) in reasons[n])]
+            hit = [n for n in names
+                   if any(i == ri and rx.search(loc) and (mx is None or mx.search(msg))
+                          for (ri, rx, mx) in reasons[n])]
             if hit:
                 used.update(hit)
             else:

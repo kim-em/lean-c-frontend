@@ -8,19 +8,33 @@ functional/tls_init_dlopen dynamic-only dlopen of functional/tls_init_dso.so
 regression/tls_get_new-dtv dynamic-only dlopen of regression/tls_get_new-dtv_dso.so
 #
 # `TEST fails-in-both REASON`: run, and allowed to fail, provided both builds
-# fail; the reason is why (here, and on CI's runners).
+# fail in the documented way: their outputs are the same (apart from the
+# build's directory), and contain each of the test's `TEST expect STRING`
+# lines (the rest of the line, a fixed string). The reason is why.
 # Environment: these pass or fail depending on where they run.
 regression/pthread_atfork-errno-clobber fails-in-both as root (CI's container), fork succeeds despite RLIMIT_NPROC 0
+regression/pthread_atfork-errno-clobber expect (pid = fork()) == -1 failed: fork succeeded despite rlimit
 #
 # These fail the same way in both builds, against musl 1.2.5 itself (not
 # the environment): what libc-test reports.
 functional/mntent fails-in-both getmntent on "none /proc proc defaults": mnt_opts is not "defaults" when the fifth and sixth fields are missing
+functional/mntent expect mntent.c:45: !strcmp(m->mnt_opts, "defaults") failed
 functional/strptime fails-in-both musl 1.2.5's strptime does not parse %F, %s and %z
+functional/strptime expect "%F": failed to parse "1856-07-10"
+functional/strptime expect "%s": failed to parse "683078400"
+functional/strptime expect "%z": failed to parse "+0200"
 math/fma fails-in-both fma(x,y,0) where x*y underflows to -0 gives +0 (src/math/x86_64/fma.c, an excluded file: GCC's object in both)
+math/fma expect RN fma(-0x1p-1000,0x1p-100,0x0p+0) want -0x0p+0 got 0x0p+0
 math/fmal fails-in-both fmal does not raise UNDERFLOW for a tiny inexact result (src/math/fmal.c, excluded: GCC's object in both)
+math/fmal expect RN fmal(-0x1p-10000,0x1.0000000000001p-6445,0x1p-16382)=0x1.fffffffffffffffcp-16383, want INEXACT|UNDERFLOW got INEXACT
 math/powf fails-in-both powf raises INEXACT and OVERFLOW or UNDERFLOW for exact results (src/math/powf.c, excluded: GCC's object in both)
+math/powf expect RU powf(0x1.fffffep+127,0x1p+0)=0x1.fffffep+127, want 0 got INEXACT|OVERFLOW
+math/powf expect RN powf(0x1.fffff8p-127,0x1p+0)=0x1.fffff8p-127, want 0 got INEXACT|UNDERFLOW
 #
 # `TEST api-error REASON`: the API test's file for a header does not compile
 # (-pedantic-errors -Werror), because of musl 1.2.5's header; it is left out
-# of api/main in both builds.
+# of api/main in both builds. Each of GCC's errors (in the C locale) must
+# contain one of the test's `expect` strings, and each string must appear.
 api/unistd api-error <unistd.h> lacks _PC_TIMESTAMP_RESOLUTION and _SC_XOPEN_UUCP (POSIX.1-2024)
+api/unistd expect '_PC_TIMESTAMP_RESOLUTION' undeclared
+api/unistd expect '_SC_XOPEN_UUCP' undeclared

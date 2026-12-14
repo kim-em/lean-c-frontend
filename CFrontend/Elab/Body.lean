@@ -1923,7 +1923,9 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       return .expr (← convertAssign v t.unqual "initialization") v
   | .list l items =>
     if items.isEmpty then
-      if !(← isC23) && !(← isGnu) then
+      -- (GCC's `-pedantic` accepts them under `__extension__` and in system
+      -- headers too.)
+      if !(← isC23) && !(← gnuOk l.pos) then
         error l.pos "init.empty" "empty initializer braces are a C23 feature"
       return .none
     -- A character array from a string literal in braces (6.7.9p14).

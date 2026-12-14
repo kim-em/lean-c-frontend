@@ -3,9 +3,13 @@
 # GCC's, from the original. Each must fail to elaborate with exactly the
 # errors its reasons account for (musl-excluded.py).
 #
-# `reason NAME ID REGEX`: the reason NAME accounts for the errors with the
-# diagnostic identifier ID at a location whose file matches REGEX. A reason
-# may have several such lines.
+# `reason NAME ID REGEX [MESSAGE]`: the reason NAME accounts for the errors
+# with the diagnostic identifier ID at a location whose file matches REGEX
+# (and, if given, whose message matches the regular expression MESSAGE, in
+# which `\s` stands for a space). A reason may have several such lines.
+#
+# The list includes the generic C files that x86_64 files replace (marked
+# below); musl.sh elaborates those too, but they are not in libc.a.
 #
 # syscall-regs: GCC explicit register variables (`register long r10
 #   __asm__("r10") = a4;`) in arch/x86_64/syscall_arch.h, which __syscall4,
@@ -13,8 +17,8 @@
 #   r10, r8 and r9; they are rejected (docs/AST.md, Inline assembly), and
 #   the variables' uses are then undeclared. Every file that includes
 #   "syscall.h" has them.
-reason syscall-regs unsupported.asm-label ^arch/x86_64/syscall_arch\.h$
-reason syscall-regs expr.undeclared ^arch/x86_64/syscall_arch\.h$
+reason syscall-regs unsupported.asm-label ^arch/x86_64/syscall_arch\.h$ ^assembler\sname\son\sthe\sblock-scope\sobject\s'r(8|9|10)'$
+reason syscall-regs expr.undeclared ^arch/x86_64/syscall_arch\.h$ ^'r(8|9|10)'\sundeclared$
 # math-h-long-double: long double values (PLAN.md, Non-goals) in musl's
 #   <math.h>: its comparison functions (__islessl, ...) are static inline
 #   definitions on long double, and its classification macros (isnan,
@@ -860,3 +864,42 @@ src/unistd/unlink.c syscall-regs
 src/unistd/unlinkat.c syscall-regs
 src/unistd/write.c syscall-regs
 src/unistd/writev.c syscall-regs
+#
+# The generic C files replaced by x86_64 files (elaborated, not in libc.a).
+src/math/__invtrigl.c long-double
+src/math/acosl.c math-h-long-double,libm-h-long-double,long-double
+src/math/asinl.c math-h-long-double,libm-h-long-double,long-double
+src/math/atan2l.c math-h-long-double,libm-h-long-double,long-double
+src/math/atanl.c math-h-long-double,libm-h-long-double,long-double
+src/math/ceill.c math-h-long-double,libm-h-long-double,long-double
+src/math/exp2l.c math-h-long-double,libm-h-long-double,long-double
+src/math/expl.c math-h-long-double,libm-h-long-double,long-double
+src/math/expm1l.c math-h-long-double,libm-h-long-double,long-double
+src/math/fabs.c math-h-long-double
+src/math/fabsf.c math-h-long-double
+src/math/fabsl.c math-h-long-double,libm-h-long-double,long-double
+src/math/floorl.c math-h-long-double,libm-h-long-double,long-double
+src/math/fma.c math-h-long-double,fenv-access
+src/math/fmaf.c math-h-long-double,fenv-access
+src/math/fmodl.c math-h-long-double,libm-h-long-double,long-double
+src/math/llrint.c math-h-long-double
+src/math/llrintf.c math-h-long-double
+src/math/llrintl.c math-h-long-double,libm-h-long-double,long-double,fenv-access
+src/math/log10l.c math-h-long-double,libm-h-long-double,long-double
+src/math/log1pl.c math-h-long-double,libm-h-long-double,long-double
+src/math/log2l.c math-h-long-double,libm-h-long-double,long-double
+src/math/logl.c math-h-long-double,libm-h-long-double,long-double
+src/math/lrint.c math-h-long-double,libm-h-long-double
+src/math/lrintf.c math-h-long-double
+src/math/lrintl.c math-h-long-double,libm-h-long-double,long-double,fenv-access
+src/math/remainderl.c math-h-long-double,long-double
+src/math/remquol.c math-h-long-double,libm-h-long-double,long-double
+src/math/rintl.c math-h-long-double,libm-h-long-double,long-double
+src/math/sqrt.c math-h-long-double,libm-h-long-double
+src/math/sqrtf.c math-h-long-double,libm-h-long-double
+src/math/sqrtl.c math-h-long-double,libm-h-long-double,long-double
+src/math/truncl.c math-h-long-double,libm-h-long-double,long-double
+src/process/vfork.c syscall-regs
+src/thread/__set_thread_area.c syscall-regs
+src/thread/__unmapself.c syscall-regs
+src/thread/clone.c syscall-regs
