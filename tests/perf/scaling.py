@@ -9,9 +9,10 @@ measuring every phase, and with `--emit=json`, measuring the `serialise`
 phase only (the JSON encoder), as the shape `NAME [json]`.
 
   * scaling: doubling the input multiplies no phase's time by more than
-    2.5, at each doubling whose two times are long enough to measure (a
-    failing doubling is measured again, keeping the faster time at each
-    size);
+    2.5, measured over every two consecutive doublings whose times are
+    long enough to measure (or over the one doubling, when only two are);
+    a failing shape is measured again, keeping the faster time at each
+    size;
   * baseline: at the largest size, no phase is more than 25% slower than the
     stored baseline (enforced in CI, where the baseline is measured). Times
     are divided by the time of a fixed calibration workload (`lean-cfront
@@ -372,22 +373,32 @@ def measure(exe, tmp, only=None):
 
 
 def scaling_failures(results):
-    """Every doubling of the size (adjacent sizes) whose two times are long
-    enough to measure multiplies the time by at most DOUBLING_LIMIT. Each
-    doubling is checked, so that a fit over all sizes cannot hide a jump
-    between two of them; a noisy measurement is dealt with by measuring
-    again (`main`)."""
+    """Doubling the size multiplies each phase's time by at most
+    DOUBLING_LIMIT, measured over every window of three consecutive sizes
+    whose times are long enough to measure (two doublings: the factor is
+    the geometric mean of the two), or over the two sizes when only two
+    are long enough.
+
+    Two doublings rather than one: the time of a phase whose work is
+    exactly linear can still grow faster over one doubling, where its
+    working set outgrows a level of the processor's caches. A superlinear
+    phase stays above the limit over two doublings (n log n is not caught
+    at these sizes; n^1.5 and a phase that becomes quadratic are). A noisy
+    measurement is dealt with by measuring again (`main`)."""
     fails = []
     for name, rows in results.items():
         for phase in rows[-1][1]:
-            for (n1, p1), (n2, p2) in zip(rows, rows[1:]):
-                t1, t2 = p1[phase], p2[phase]
-                if t1 < MIN_MS or t2 < MIN_MS:
+            pts = [(n, ps[phase]) for n, ps in rows if ps[phase] >= MIN_MS]
+            windows = [pts[i:i + 3] for i in range(len(pts) - 2)] if len(pts) >= 3 else [pts]
+            for w in windows:
+                if len(w) < 2:
                     continue
+                (n1, t1), (n2, t2) = w[0], w[-1]
                 g = (t2 / t1) ** (1 / math.log2(n2 / n1))
                 if g > DOUBLING_LIMIT:
+                    times = ", ".join(f"{t:.1f}" for _, t in w)
                     fails.append(f"{name}: doubling the input from {n1} to {n2} multiplies "
-                                 f"phase {phase}'s time by {g:.2f} ({t1:.1f} ms to {t2:.1f} ms)")
+                                 f"phase {phase}'s time by {g:.2f} per doubling ({times} ms)")
     return fails
 
 
@@ -438,14 +449,22 @@ def self_test():
     assert not scaling_failures(lin), "a linear phase was reported"
     n15 = {"s": [(n, {"parse": 30.0 * (n / 100) ** 1.5}) for n in (100, 200, 400, 800)]}
     assert scaling_failures(n15), "an n^1.5 phase was not caught"
-    # A jump between two sizes, which a fit over all of them would hide.
-    jump = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 100.0), (400, 310.0),
-                                                 (800, 500.0))]}
-    assert scaling_failures(jump), "a jump at one doubling was not caught"
+    # A phase that becomes quadratic, which a fit over all sizes would hide.
+    turn = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 100.0), (400, 200.0),
+                                                 (800, 800.0))]}
+    assert scaling_failures(turn), "a phase that becomes quadratic was not caught"
+    # A step at one doubling (a cache level outgrown), linear on either side.
+    step = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 133.0), (400, 266.0),
+                                                 (800, 532.0))]}
+    assert not scaling_failures(step), "a step at one doubling was reported"
+    # With only two sizes long enough to measure, their one doubling.
+    two = {"s": [(n, {"parse": t}) for n, t in ((100, 10.0), (200, 20.0), (400, 50.0),
+                                                (800, 130.0))]}
+    assert scaling_failures(two), "a doubling between the only two measurable sizes was not caught"
     # One noisy measurement: caught, and cleared by a second measurement
     # (the faster time at each size is kept).
-    noisy = [(100, {"parse": 40.0}), (200, {"parse": 110.0}), (400, {"parse": 160.0}),
-             (800, {"parse": 320.0})]
+    noisy = [(100, {"parse": 40.0}), (200, {"parse": 80.0}), (400, {"parse": 160.0}),
+             (800, {"parse": 560.0})]
     again = [(100, {"parse": 45.0}), (200, {"parse": 80.0}), (400, {"parse": 170.0}),
              (800, {"parse": 330.0})]
     assert scaling_failures({"s": noisy}), "a noisy doubling was not reported"

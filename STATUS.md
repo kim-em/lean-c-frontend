@@ -390,6 +390,17 @@
   and start-up 5%.
 - A measurable phase without a baseline fails the performance check (in
   CI).
+- The scaling check measures each phase's growth over two consecutive
+  doublings (the geometric mean) where three sizes are long enough to
+  measure, and over the one doubling where only two are. Open: the
+  checker on `declarations` executes exactly twice the instructions for
+  twice the input, but between 4000 and 32000 declarations its time grows
+  by 2.2 to 2.7 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
+  CI runner type; 2.0 to 2.1 per doubling from 32000 to 128000 on a
+  development host): its passes over the program are bound by memory
+  latency while the program outgrows the caches. Removing half of the
+  passes does not change the growth. Only two of its sizes take 40 ms or
+  more, so its check is still judged over one doubling.
 - Open follow-up from the review of the checker: named pointer
   initialisers (C23 `constexpr int *q2 = q1;` chains) are re-evaluated at
   each use, and `constInit` scans the global table for each lookup, so a
