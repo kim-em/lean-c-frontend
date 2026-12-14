@@ -228,6 +228,9 @@ structure State where
   strings : Array StringData := #[]
   /-- The file-scope `asm` statements, in order. -/
   fileAsms : Array Ast.FileAsm := #[]
+  /-- The number of redeclarations of objects and functions so far, each
+  a position added to `declLocs` (`State.withDiagnosticsOf`). -/
+  redeclarations : Nat := 0
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
@@ -384,11 +387,22 @@ def errorUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : Ela
   if (← rejects f) then profileError pos f else error pos id msg
 
 /-- The state `s0` with the diagnostics of the later state `s1`: a
-rollback that keeps diagnostics. The record of the profile errors reported
-(`profileReported`) is kept with them, so that a system header still gets
-one error per class. -/
+rollback that keeps diagnostics, for code that is checked but not part of
+the program (an unselected `_Generic` association). The record of the
+profile errors reported (`profileReported`) is kept with them, so that a
+system header still gets one error per class, and so are the positions of
+redeclarations (`declLocs`). -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
-  { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported }
+  let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported }
+  -- The positions of the redeclarations of objects and functions declared
+  -- before (`declLocs`, every declaration) are kept too: a declaration in
+  -- an unselected `_Generic` association still declares the entity.
+  if s1.redeclarations == s0.redeclarations then s else
+  { s with
+    globals := s0.globals.mapIdx fun i g => { g with declLocs := (s1.globals[i]?.map (·.declLocs)).getD g.declLocs },
+    functions := s0.functions.mapIdx fun i f =>
+      { f with declLocs := (s1.functions[i]?.map (·.declLocs)).getD f.declLocs },
+    redeclarations := s1.redeclarations }
 
 /-- The state `s0` with the profile errors (`profile.*`) that the later state
 `s1` added: a rollback that discards the other diagnostics of work done
@@ -714,6 +728,20 @@ partial def hasUnspecifiedBound : CType → Bool
   | .function f => hasUnspecifiedBound f.ret.ty
   | .atomic b _ _ => hasUnspecifiedBound b
   | _ => false
+
+/-- Whether `--emit=c` prints a constant `sizeof` (`alignof = false`) or
+`_Alignof` node of operand type `q` as the operator applied to the type,
+rather than as its value (`docs/AST.md`, *`--emit=c`*): the type has no
+`[*]` bound, which a type name there cannot have, and, for `_Alignof`, no
+alignment of an aligned type on it or on its array elements, which the
+output does not spell (it has no typedef names). The normalisation of
+`--emit=decls` prints the other nodes as their values. -/
+def typeQuerySpelled (alignof : Bool) (q : QualType) : Bool :=
+  !hasUnspecifiedBound q.ty && (!alignof || (q.quals.align == 0 && elemsUnaligned q.ty))
+where
+  elemsUnaligned : CType → Bool
+    | .array (.mk e eq _) _ => eq.align == 0 && elemsUnaligned e
+    | _ => true
 
 /-- The hidden bounds a type refers to, through arrays, pointers and
 function return types. -/

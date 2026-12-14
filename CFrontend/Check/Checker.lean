@@ -439,6 +439,9 @@ variable {Γ : Env}
 
 instance : Decidable (Common Γ T cat) := by unfold Common; infer_instance
 instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_iff.symm
+instance : Decidable (SizeofOK Γ A v T cat) := by unfold SizeofOK; infer_instance
+instance : Decidable (AlignofOK Γ A v T cat) := by unfold AlignofOK; infer_instance
+instance : Decidable (VlaSizeofOK Γ A sz T cat) := by unfold VlaSizeofOK; infer_instance
 instance : Decidable (FloatConstOK bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ComplexConstOK re im T cat) := by
@@ -477,7 +480,7 @@ instance : Decidable (IncDecOK Γ l k ct T cat) := by
   unfold IncDecOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
-instance : Decidable (BuiltinOK Γ b args T cat) := by
+instance : Decidable (BuiltinOK Γ b args name T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
 instance : Decidable (VaArgOK Γ ap T cat) := by unfold VaArgOK; infer_instance
 instance : Decidable (AtomicObjOK Γ x) := by
@@ -1058,6 +1061,19 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     req (decide (IntConstOK C.env v T cat)) loc
       (C.fnMsg s!"integer constant {v} is not a representable rvalue of its type (6.4.4.1)")
+  | .mk (.sizeofType A v) T cat loc => do
+    common C T cat loc
+    req (decide (SizeofOK C.env A v T cat)) loc
+      (C.fnMsg s!"sizeof: {v} is not the size of its operand type, or the result is not a size_t rvalue (6.5.3.4)")
+  | .mk (.alignofType A v) T cat loc => do
+    common C T cat loc
+    req (decide (AlignofOK C.env A v T cat)) loc
+      (C.fnMsg s!"_Alignof: {v} is not the alignment of its operand type, or the result is not a size_t rvalue (6.5.3.4)")
+  | .mk (.vlaSizeof A sz) T cat loc => do
+    common C T cat loc
+    req (decide (VlaSizeofOK C.env A sz T cat)) loc
+      (C.fnMsg "sizeof of a variable length array type: not its canonical size expression (6.5.3.4)")
+    checkExpr C sz
   | .mk (.floatConst bits) T cat loc => do
     common C T cat loc
     req (decide (FloatConstOK bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
@@ -1196,10 +1212,10 @@ def checkExpr (C : Ctx) : Expr → Check
       (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
     checkExpr C fn
     checkExprs C args
-  | .mk (.builtin b ⟨args⟩) T cat loc => do
+  | .mk (.builtin b ⟨args⟩ name) T cat loc => do
     common C T cat loc
-    req (decide (BuiltinOK C.env b ⟨args⟩ T cat)) loc
-      (C.fnMsg s!"builtin {repr b}: wrong operands or result type")
+    req (decide (BuiltinOK C.env b ⟨args⟩ name T cat)) loc
+      (C.fnMsg s!"builtin {name}: wrong operands or result type")
     checkExprs C args
   | .mk (.vaArg ap) T cat loc => do
     common C T cat loc

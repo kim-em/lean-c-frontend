@@ -270,7 +270,7 @@ partial def attrs (as : Array Attribute) : String :=
   String.join (as.toList.map fun a => attrib a ++ " ")
 
 partial def structSpec : StructSpec → String
-  | .mk isUnion as tag members trailing =>
+  | .mk isUnion as tag members trailing _ =>
     let kw := if isUnion then "union " else "struct "
     let t := match tag with | some n => n ++ " " | none => ""
     let body := match members with
@@ -291,7 +291,7 @@ partial def structMember : StructMember → String
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
 
 partial def enumSpec : EnumSpec → String
-  | .mk as tag under es trailing =>
+  | .mk as tag under es trailing _ =>
     let t := match tag with | some n => n ++ " " | none => ""
     let u := match under with | some ty => ": " ++ typeName ty ++ " " | none => ""
     let body := match es with

@@ -81,6 +81,8 @@ theorem iceVal_form (t : Target) (p : Program) :
     cases node <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp at hs <;>
       simp only [Check.iceForm, Bool.and_eq_true]
     case intConst => split at h <;> simp_all
+    case sizeofType => split at h <;> simp_all
+    case alignofType => split at h <;> simp_all
     case conv k x =>
       rcases x with ⟨xn, X, xc, xl⟩
       split at h
@@ -332,6 +334,18 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
   | n + 1, e, v, hs, hwt, h => by
     have ih := iceVal_repr Γ ht n
     cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp at hs <;> simp only [Expr.ty]
+    case sizeofType T cat A v' loc hc hok =>
+      split at h
+      · simp at h; subst h
+        obtain ⟨-, hT, -, -, -, hr⟩ := hok
+        exact ⟨_, by simp [hT, Check.intKindOf], hr⟩
+      · simp at h
+    case alignofType T cat A v' loc hc hok =>
+      split at h
+      · simp at h; subst h
+        obtain ⟨-, hT, -, -, -, hr⟩ := hok
+        exact ⟨_, by simp [hT, Check.intKindOf], hr⟩
+      · simp at h
     case intConst T cat v' loc hc hok =>
       split at h
       · rename_i hi
@@ -924,6 +938,30 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
         (iceVal_form _ _ _ e v (Nat.lt_succ_self _) h)
     have hrepr := iceVal_repr Γ ht _ e v (Nat.lt_succ_self _) hwt h
     cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp only [sz] at hs
+    case sizeofType T cat A v' loc hc hok =>
+      split at h
+      · simp at h; subst h
+        have he : Evals Γ (.mk (.sizeofType A v') T cat loc) (.int v') := by
+          intro dn s _ _ hdn hf
+          have := sz_pos (.mk (.sizeofType A v') T cat loc)
+          obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
+          refine ⟨1, by omega, ?_⟩
+          rw [Fuel.evalRV]
+          simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
+        exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+      · simp at h
+    case alignofType T cat A v' loc hc hok =>
+      split at h
+      · simp at h; subst h
+        have he : Evals Γ (.mk (.alignofType A v') T cat loc) (.int v') := by
+          intro dn s _ _ hdn hf
+          have := sz_pos (.mk (.alignofType A v') T cat loc)
+          obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
+          refine ⟨1, by omega, ?_⟩
+          rw [Fuel.evalRV]
+          simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
+        exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+      · simp at h
     case intConst T cat v' loc hc hok =>
       split at h
       · rename_i hi
@@ -1305,6 +1343,14 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
     cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp only [sz] at hs' <;>
       rw [evalIntConstN] at he <;> dsimp only [Expr.node, Expr.ty, Expr.loc] at he
     case intConst T cat v' loc hc hok =>
+      split at h
+      · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
+      · simp at h
+    case sizeofType T cat A v' loc hc hok =>
+      split at h
+      · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
+      · simp at h
+    case alignofType T cat A v' loc hc hok =>
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
       · simp at h

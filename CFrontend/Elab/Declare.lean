@@ -275,7 +275,8 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       outputLoc :=
         let place := if aux.defined || f.attrs.sectionName.isSome then some (f.outputLoc.getD f.loc)
           else if isDefinition || (symbolAttrs a).sectionName.isSome then some pos else none
-        place.filter (· != if isDefinition then pos else f.loc) }
+        place.filter (· != if isDefinition then pos else f.loc),
+      declLocs := f.declLocs.push pos }
     let aux' : FunAux :=
       { externOrNonInline := aux.externOrNonInline || externOrNonInline,
         defined := aux.defined || isDefinition,
@@ -283,7 +284,8 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
         gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none),
         asmLabeled := aux.asmLabeled || asmLabel.isSome }
     modify fun st =>
-      { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux' }
+      { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
+                redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.function idx) then
       bindOrdinary name (.function idx)
     return idx
@@ -296,7 +298,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     let f : FunctionDecl :=
       { name, symbol := asmLabel.getD name, type := ft, linkage, definition := .none,
         isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
-        attrs := symbolAttrs a, align := a.aligned, loc := pos }
+        attrs := symbolAttrs a, align := a.aligned, loc := pos, declLocs := #[pos] }
     let idx := st.functions.size
     let aux : FunAux :=
       { externOrNonInline, defined := isDefinition, gnuDef,
@@ -414,8 +416,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       type := compositeQual st g.type t, status := status', align := max g.align align,
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
-      loc, outputLoc := place.filter (· != loc) }
-    modify fun st => { st with globals := st.globals.set! idx g' }
+      loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push pos }
+    modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
     return idx
@@ -437,7 +439,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       else none
     let g : GlobalVar :=
       { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
-        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos, outputLoc }
+        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos, outputLoc, declLocs := #[pos] }
     let idx := st.globals.size
     modify fun st =>
       { st with
@@ -455,8 +457,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
 constants, so that it declares something without declarators. -/
 def declaresTag (specs : Array DeclSpec) : Bool :=
   specs.any fun
-    | .type (.struct _ (.mk _ _ (some _) _ _)) => true
-    | .type (.struct _ (.mk _ _ none (some _) _)) => true
+    | .type (.struct _ (.mk _ _ (some _) _ _ _)) => true
+    | .type (.struct _ (.mk _ _ none (some _) _ _)) => true
     | .type (.enum _ _) => true
     | _ => false
 

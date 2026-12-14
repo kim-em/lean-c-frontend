@@ -9,9 +9,10 @@ import CFrontend.Float.CView
 # Integer constant expressions
 
 `evalIntConst` evaluates an elaborated expression as an integer constant
-expression (C11 6.6p6). `sizeof`, `_Alignof`, `offsetof`, enumeration
-constants and the reads of named constants (C23 6.6p7) have already been
-replaced by constants during elaboration, so what remains is integer constants, floating constants as
+expression (C11 6.6p6). `offsetof`, enumeration constants and the reads of
+named constants (C23 6.6p7) have already been replaced by constants during
+elaboration, and a constant `sizeof` or `_Alignof` carries its value
+(`sizeofType`, `alignofType`), so what remains is integer constants, floating constants as
 immediate operands of casts, and the operators. Operands of `&&`, `||` and
 `?:` that are not evaluated need not be constant.
 
@@ -137,6 +138,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
   match _h : e.node with
   | .intConst v => return v
+  | .sizeofType _ v | .alignofType _ v => return v
   | .conv .lvalue x =>
     match namedConstant s x with
     | some (.scalar v) =>
@@ -228,8 +230,8 @@ def evalIntConst (s : State) (e : Expr) : CEval Int :=
 
 /-- The operand rules of integer constant expressions (C11 6.6p6), which
 hold for every operand, evaluated or not: each operand has integer type and
-is an integer or enumeration constant (`sizeof`, `_Alignof` and `offsetof`
-have become constants already), a named constant (C23 6.6p7), or a
+is an integer or enumeration constant (`offsetof` has become one already),
+a constant `sizeof` or `_Alignof`, a named constant (C23 6.6p7), or a
 floating constant that is the immediate operand of a cast. Assignment, increment, decrement, call and
 comma operators may appear in operands that are not evaluated (6.6p3),
 but the operands of all but the comma are objects or functions, which no
@@ -241,7 +243,7 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
     if x.ty.ty.isInteger then pure () else throw (.notConstant x.loc "an operand of non-integer type")
   integer e
   match _h : e.node with
-  | .intConst _ => pure ()
+  | .intConst _ | .sizeofType .. | .alignofType .. => pure ()
   -- A named constant (C23 6.6p7): the value of a `constexpr` object, or
   -- of a member of one, is an operand like an integer constant.
   | .conv .lvalue x =>

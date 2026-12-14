@@ -159,7 +159,8 @@ def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Tran
   ({ target := opts.target.name, composites := st.composites, enums := st.enums,
      globals := st.globals, strings := st.strings,
      functions := st.functions,
-     typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms },
+     typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms,
+     builtins := st.opts.builtins },
    st.diags, { folds := st.folds, constants := st.constants })
 
 /-- Elaborate a parsed translation unit. -/

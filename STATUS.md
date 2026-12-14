@@ -420,6 +420,56 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Declaration and definition positions (#47): `GlobalVar` and
+  `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
+  `declLocs`, optional, omitted when empty), the positions of all the
+  entity's declarations in source order, block-scope `extern`
+  declarations, tentative definitions, the definition and redeclarations
+  in unselected `_Generic` associations included (so `loc` is among them,
+  and `outputLoc` too except when it is the enclosing function's position
+  for a block-scope thread-local or `section` object). `Composite` and `EnumInfo` have
+  `defRange : Option SrcRange` (JSON `defRange`, `[start, stop]`,
+  optional), the definition from its keyword to the closing brace, whose
+  `stop` is where the type is completed (a nested definition's comes
+  first). In the CST, `StructSpec.mk` and `EnumSpec.mk` have a last field
+  `close`, the closing brace's location, or the keyword's for a
+  specifier without a body (a `match` needs the extra pattern). JSON stays at version 1.
+- Type queries and identity casts (#44): new expression kinds
+  `sizeofType operand value` and `alignofType operand value` (JSON
+  `sizeofType`/`alignofType` with `operand` and `value`), the constant
+  `sizeof` and `_Alignof`, which used to be `intConst`s, and `vlaSizeof
+  operand size` (JSON `vlaSizeof` with `operand` and `size`), the
+  `sizeof` of a variable length array, wrapping the size expression that
+  used to stand alone; all `size_t` rvalues. For `sizeof expr` the operand
+  is the expression's type (the expression itself, which is not
+  evaluated, is not kept); a variably modified operand type that is not a
+  VLA has `[*]` bounds. `__alignof__` of an object declared with another
+  alignment stays an `intConst`. Both constant forms are integer constant
+  expressions wherever one is required, and static data hold their values.
+  An explicit cast that needs no conversion (to a structure, union or
+  pointer type that is the operand's, typedefs included) is now a `conv
+  cast` (it used to vanish); `(void *)(void *)0` is still a null pointer
+  constant. A consumer that matched `intConst` for `sizeof`, or the bare
+  size expression of a VLA `sizeof`, needs the new cases; one that folds
+  should take `value`, and one that evaluates `vlaSizeof` its `size`.
+  JSON stays at version 1.
+- Embedder builtins and builtin spellings (#46): `ExprNode.builtin` has a
+  third field, `name`, the callee as written (`__builtin_clzl` or
+  `__builtin_clzll`, both `clz 64` on LP64; JSON `name`, always written,
+  optional on reading); a `match` needs the extra pattern. `Env` and
+  `Options` have a new field `builtins : Array Ast.BuiltinDecl` (default
+  none): builtins the embedder declares, with `typed`, `scalar` or
+  `common` parameters and a `typed` or `common` result, the common type
+  being the usual arithmetic conversions or the composite pointer type of
+  the `common` arguments (`docs/INTERFACE.md`, *Embedder builtins*). A call
+  of one is `builtin .embedder args name` (new `Builtin.embedder`), and
+  `Program.builtins` records the declarations (JSON `builtins`, optional,
+  omitted when empty); the environment's JSON has an optional `builtins`
+  member, always written. A `BuiltinType.pointer` carries
+  `BuiltinQuals` (`const`, `volatile`, `restrict`), not `Quals`, so a
+  pointee alignment is not representable. The interpreter does not run them
+  (`embedder-builtin`); the linker merges them by name. JSON stays at
+  version 1.
 - `Quals` has a new field, `align : Nat` (default 0; #45): the alignment
   of an aligned typedef or pointer declarator (`docs/AST.md`, *Types*:
   aligned types). It takes part in `Quals` equality and `QualType.same`

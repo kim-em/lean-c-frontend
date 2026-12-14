@@ -518,7 +518,7 @@ def assignTo (tgt v : Expr) : Expr :=
 def memcpyTo (tgt src : Expr) (n : Nat) : Expr :=
   let dst := mkE (.conv .pointerToPointer (mkE (.addrOf tgt) (ptrTo tgt.ty))) voidPtr
   let src := mkE (.conv .pointerToPointer src) constVoidPtr
-  mkE (.builtin .memcpy #[dst, src, mkE (.intConst n) (.ofType (.int .ulong))]) voidPtr
+  mkE (.builtin .memcpy #[dst, src, mkE (.intConst n) (.ofType (.int .ulong))] "__builtin_memcpy") voidPtr
 
 def isAggregate (t : CType) : Bool :=
   match t with
@@ -557,6 +557,15 @@ partial def needsExtension (c : Ctx) : CType → Bool
      | _ => false) ||
     needsExtension c e.ty || needsC11Extension c (.array e n)
   | t => needsC11Extension c t
+
+/-- Whether a type name of `t` uses a GNU extension that a strict dialect
+accepts only after `__extension__`, at any depth (through pointers and
+function return types too: `sizeof (int (*)[0])`). -/
+partial def typeNameNeedsExtension (c : Ctx) : CType → Bool
+  | t@(.array e _) => needsExtension c t || typeNameNeedsExtension c e.ty
+  | .pointer q => typeNameNeedsExtension c q.ty
+  | .function f => typeNameNeedsExtension c f.ret.ty || needsC11Extension c (.function f)
+  | t => needsExtension c t
 
 /-- `__extension__ ` for a C11 construct that `c99` accepts only after it
 (a `_Static_assert`, an anonymous member, `_Thread_local`). -/
@@ -661,15 +670,16 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
-  | .builtin _ args => args.foldl r acc
+  | .builtin _ args _ => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
   | .stmtExpr _ body v =>
     let acc := body.foldl (foldS f g) acc
@@ -873,6 +883,8 @@ def binClass : ExprNode → Option Nat
   | .logAnd .. => some 9
   | .logOr .. => some 10
   | .comma .. => some 11
+  -- Printed as its size expression.
+  | .vlaSizeof _ (.mk n _ _ _) => binClass n
   | _ => none
 
 /-- The function type a declaration is printed with: for a K&R or `()`
@@ -1004,6 +1016,7 @@ element. -/
 partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
   match e.node with
   | .intConst c => if c ≥ 0 then some ([], c.toNat) else none
+  | .vlaSizeof _ s => sizeDims? s
   | .arith .mul (.unsigned _) len el =>
     let d : Option (Sum String Nat) := match len.node with
       | .conv .lvalue (.mk (.var (.local b)) _ _ _) => some (.inl b)
@@ -1070,6 +1083,17 @@ partial def pe (e : Expr) : M (String × Bool) := do
         if let some lit := stringLiteral c.t c.dialect sd then return (lit, false)
     return (c.n.sym.getD s (mangle s), false)
   | .intConst v => return intConstStr c e.ty.ty v
+  -- `sizeof` and `_Alignof` of a type the output spells, else the value
+  -- (`Elab.typeQuerySpelled`); `void` and function operands are GNU.
+  | .sizeofType t v | .alignofType t v =>
+    let al := e.node matches .alignofType ..
+    if Elab.typeQuerySpelled al t then
+      let ext := if (t.ty matches .void | .function _) || (!c.dialect.gnu && typeNameNeedsExtension c t.ty) ||
+          needsC11Extension c t.ty then "__extension__ " else ""
+      wrap (ext ++ (if al then "__alignof__ (" else "sizeof (") ++ typeName c t ++ ")")
+    else return intConstStr c e.ty.ty v
+  -- The size expression: `sizeof (T)` would make the bounds of `T` again.
+  | .vlaSizeof _ sz => pe sz
   | .floatConst b => return floatStr b
   -- `__builtin_complex` keeps the parts exactly, signed zeros, infinities
   -- and NaNs included, which `re + im * 1.0i` would not.
@@ -1187,7 +1211,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
       | .conv .functionDecay g => pe g
       | _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
-  | .builtin b args => builtin b args
+  | .builtin b args n => builtin b args n
   | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
   | .compoundLit name steps =>
     if c.declAtInit.contains name then
@@ -1402,7 +1426,11 @@ partial def vaOperand (ap : Expr) : M String := do
     | .addrOf x => return (← pe x).1
     | _ => return "(*" ++ (← pe ap).1 ++ ")"
 
-partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
+/-- The builtin `b` is printed with its recorded spelling `n` when that is
+one of the spellings that elaborate to `b` (`__builtin_clzl` and
+`__builtin_clzll` are both `clz 64` on LP64), and otherwise with one chosen
+from its operand. An embedder's builtin is printed as `n(args)`. -/
+partial def builtin (b : Builtin) (args : Array Expr) (n : String) : M (String × Bool) := do
   let c ← read
   -- Printing is stateful (it creates objects), so each operand is printed
   -- once: the `va_*` operands by `vaOperand`, the others here.
@@ -1416,7 +1444,15 @@ partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
     match args[0]? with
     | some a => if a.ty.ty == .int .ullong then "ll" else "l"
     | none => "l"
+  -- `base`, `basel` and `basell` for a builtin on `unsigned int`, `long`
+  -- or `long long` of width `w`: the recorded spelling if it is one of
+  -- these, of that width.
+  let sized (base : String) (w : Nat) : String :=
+    let ok := [("", IntKind.uint), ("l", .ulong), ("ll", .ullong)].any fun (s, k) =>
+      n == base ++ s && c.t.intWidth k == w
+    if ok then n else base ++ sfx w
   match b with
+  | .embedder => call n as
   -- Without a named parameter (C23 `f(...)`), `0`, as in `<stdarg.h>`.
   | .vaStart => call "__builtin_va_start" [← vaOperand args[0]!, if c.lastParam.isEmpty then "0" else c.lastParam]
   | .vaEnd => call "__builtin_va_end" [← vaOperand args[0]!]
@@ -1424,9 +1460,9 @@ partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
   | .unreachable => call "__builtin_unreachable" []
   | .trap => call "__builtin_trap" []
   | .bswap w => call s!"__builtin_bswap{w}" as
-  | .clz w => call ("__builtin_clz" ++ sfx w) as
-  | .ctz w => call ("__builtin_ctz" ++ sfx w) as
-  | .popcount w => call ("__builtin_popcount" ++ sfx w) as
+  | .clz w => call (sized "__builtin_clz" w) as
+  | .ctz w => call (sized "__builtin_ctz" w) as
+  | .popcount w => call (sized "__builtin_popcount" w) as
   | .fabs => call "__builtin_fabs" as
   | .sqrt => call "__builtin_sqrt" as
   | .complex => call "__builtin_complex" as
@@ -1874,11 +1910,15 @@ def functionDeclLine (f : FunctionDecl) : M String := do
 
 /-- The parameter bound whose dimension a bound's expression computes, as
 `sizeof (*p) / sizeof (*p)[0]` elaborates (`dimOf`): the division of a size
-that reads the bound. -/
+that reads the bound (a `vlaSizeof` of it). -/
 def dimQuotient (e : Expr) : Option String :=
+  let size (x : Expr) : Option String :=
+    match x.node with
+    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _)) _ _ _) _ => some pb
+    | _ => none
   match e.node with
-  | .arith .div _ (.mk (.arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _)) _ _ _) _) _ _ _) _ =>
-    some pb
+  | .arith .div _ (.mk (.vlaSizeof _ x) _ _ _) _ => size x
+  | .arith .div _ x _ => size x
   | _ => none
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
@@ -2504,8 +2544,8 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     match e.ty.ty with
     | .array el _ => if el.quals.const then acc.insert s else acc
     | _ => acc
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. => acc
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -2514,7 +2554,7 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
     constStringsE (constStringsE (constStringsE acc x) a) b
   | .call f args _ => args.foldl constStringsE (constStringsE acc f)
-  | .builtin _ args => args.foldl constStringsE acc
+  | .builtin _ args _ => args.foldl constStringsE acc
   | .compoundLit _ steps => steps.foldl constStringsI acc
   | .stmtExpr _ body v =>
     let acc := body.foldl constStringsS acc

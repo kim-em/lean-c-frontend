@@ -31,7 +31,9 @@ A `Program` (`Ast/Program.lean`) has:
   that of the positions' offsets (`loc.offset`, the byte offset in the
   preprocessed translation unit): a defined function's `loc` is its
   definition's, and where GCC outputs an object or function among them is
-  `outputLoc`, when present, else `loc` (*Objects*, *Functions*).
+  `outputLoc`, when present, else `loc` (*Objects*, *Functions*);
+- `builtins`: the embedder's builtins the program was elaborated with
+  (`Env.builtins`), which its `embedder` builtin nodes name (*Builtins*).
 
 A program elaborated under an elaboration profile (`docs/INTERFACE.md`,
 *Elaboration profiles*) contains none of the types and nodes of the
@@ -241,7 +243,12 @@ Each entry (`Composite`) has:
 - `size` and `align` in bytes;
 - `complete`: false for a declared but not yet defined tag;
 - `hasFlexibleArray`;
-- `packed`: whether `__attribute__((packed))` applies to the type.
+- `packed`: whether `__attribute__((packed))` applies to the type;
+- `defRange`, optional: the definition, from the `struct` or `union`
+  keyword to the closing brace, whose position (`defRange.stop`) is where
+  the type is completed, so that a nested definition comes before the one
+  around it; none while incomplete (and for entry 0). After linking it is
+  that of the unit whose entry was kept.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
@@ -354,7 +361,10 @@ Each entry (`EnumInfo`) has:
 - whether a C23 fixed underlying type was given;
 - the enumerators with their values;
 - whether the constants have the enumerated type (`constantsHaveEnumType`);
-- `complete`.
+- `complete`;
+- `defRange`, optional: the definition, from the `enum` keyword to the
+  closing brace of the enumerator list; none without one (C23 `enum E :
+  T;` is complete but has none).
 
 The rules follow GCC, which `tests/layout/enums*.c` cross-check in every
 dialect.
@@ -474,7 +484,18 @@ Each `GlobalVar` records:
   outputs the object before that function. So `int t; asm(...); int t =
   1;` outputs `t` before the `asm`, and `extern int e; asm(...); int e =
   1;` after it. A lifted block-scope static has no `outputLoc`: GCC
-  outputs those at the end of the translation unit.
+  outputs those at the end of the translation unit;
+- `declLocs`: the positions of all its declarations, at file and block
+  scope, definitions (tentative or not) included, in source order; none
+  for a compound literal. `loc` is among them, and so is `outputLoc`,
+  except for the one position that is not a declaration of the object: a
+  thread-local object (or one with a `section`) first declared at block
+  scope has the enclosing function definition's position as its
+  `outputLoc`. A declaration in code that is checked but not part of the
+  program (an unselected `_Generic` association, the operand of
+  `__builtin_constant_p`) counts when it redeclares an object or function
+  declared before it; one that declares a new entity declares nothing
+  that the program keeps.
 
 GCC's `__auto_type x = e;` declares `x` with the type of `e` after lvalue
 conversion and decay (so without qualifiers or atomicity), plus the
@@ -491,7 +512,13 @@ attribute (`align`, none without one; `_Alignas` cannot apply to a
 function). Its position `loc` is its definition's, or else its first
 declaration's; `outputLoc`, optional, is where GCC (at `-O0`) outputs a
 defined function among the file-scope `asm` and the objects, when that
-is not `loc`: an earlier declaration with a `section` attribute. It also records what this translation
+is not `loc`: an earlier declaration with a `section` attribute; and
+`declLocs` the positions of all its declarations, the definition and an
+implicit declaration (at the call) included, in source order (none for a
+libatomic function the frontend declares itself), with `loc` and
+`outputLoc` among them and those in unselected `_Generic` associations
+counted as for objects. After linking, an
+entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
 - `none`: no definition;
@@ -616,8 +643,9 @@ left:
   `len * elemSize` (an `arith mul` at `size_t`), where `len` is the lvalue
   conversion of `b` (or the constant length, for an array of a variable
   length array) and `elemSize` is the element's size computed the same
-  way, or a constant. `sizeof` of such a type or object is that expression
-  (6.5.3.4p2), evaluated at run time; the operand of `sizeof expr` is
+  way, or a constant. `sizeof` of such a type or object is a `vlaSizeof
+  operand size` node, whose `size` is that expression (6.5.3.4p2),
+  evaluated at run time, and `operand` the type (*Operators*); the operand of `sizeof expr` is
   evaluated (as `(void)` in a comma before the size) unless it is a named
   object, or `*p` or `(*p)[0]` for a named pointer `p` (whose evaluation
   would only read `p`: `int (*p)[n] = malloc(sizeof *p)` is the common
@@ -958,8 +986,21 @@ of an object of atomic type is not a `conv lvalue` but a sequentially
 consistent `atomicLoad` (6.3.2.1p2), or for an object that is not
 lock-free a call of `__atomic_load` (below); its value has the non-atomic
 type. Operands of operators are rvalues; the only lvalue operands are
-those of `&`, `.`, assignment, `++`/`--`, `sizeof`/`_Alignof` (resolved
-to constants) and the left of compound assignment.
+those of `&`, `.`, assignment, `++`/`--` and the left of compound
+assignment (the operand of `sizeof` and `_Alignof` is not kept, only its
+type: *Operators*).
+
+An explicit cast (6.5.4) is always a conversion node: one that needs no
+conversion, from a pointer, structure or union type to the same type
+(typedef names aside, so `(T)p` for `typedef int *T` and `int *p`), is an
+identity `conv cast`, whose type is the cast's (with the typedef name it
+was written with, `QualType.written`). Arithmetic casts to the operand's
+own type were already `conv cast` nodes; casts to `void` are `toVoid`.
+`WellTyped` allows `cast` between arithmetic types and, as an identity,
+from a pointer or composite type to the same type. A cast of a null
+pointer constant of type `void *` to `void *` is still a null pointer
+constant, as GCC folds it. Implicit conversions to the same type are
+never nodes.
 
 ### Operators
 
@@ -986,6 +1027,25 @@ to constants) and the left of compound assignment.
 - `call fn args fnType`: arguments are converted to the parameter types;
   arguments from position `params.length` on are variadic and already
   default-promoted.
+- `sizeofType operand value`, `alignofType operand value`: `sizeof` and
+  `_Alignof` (or `__alignof__`) whose value is an integer constant
+  (6.5.3.4), of type `size_t`. `value` is the size or the alignment, in
+  bytes, of `operand`: the type name, or for `sizeof e` and `__alignof__ e`
+  the type of `e` as written, before any conversion (an array keeps its
+  array type, a string literal is `char [N]`, an lvalue keeps its
+  qualifiers). The expression operand of `sizeof` is not evaluated
+  (6.5.3.4p2) and is not kept. `void` and function types give 1 (GNU).
+  The alignment includes that of aligned types (`Quals.align`) on the
+  operand and its array elements. A variably modified operand type that
+  is not a variable length array, whose bounds are not evaluated, is
+  recorded with them `[*]` (`sizeof (int (*)[n])`, `_Alignof (int[n])`).
+  `__alignof__` of an object or member declared with an alignment that is
+  not its type's (`_Alignas`, `aligned`, `packed`, or the 16 bytes x86-64
+  gives an array object) is that alignment, as an `intConst`. Both nodes
+  are integer constant expressions, folded wherever one is required (array
+  sizes, `case` labels, static initialisers, which hold their values).
+  `sizeof` of a variable length array type is `vlaSizeof operand size`
+  (*Variably modified types*); `size` is the run-time size expression.
 - `builtin b args`, `vaArg ap`, `compoundLit name init` (a block-scope
   compound literal: the automatic object `name` of the enclosing block,
   initialised each time the literal is evaluated; an lvalue),
@@ -1224,9 +1284,10 @@ has no side effects, and otherwise not supported; and an object that is
 not lock-free is not supported (`unsupported.atomic-object`). A
 non-constant `weak` argument without side effects is taken as strong.
 
-`sizeof`, `_Alignof`, `offsetof`, enumeration constants,
-`__builtin_types_compatible_p`, `__builtin_constant_p` and `_Generic` are
-resolved to constants or to the selected expression. String literals are
+`offsetof`, enumeration constants, `__builtin_types_compatible_p`,
+`__builtin_constant_p` and `_Generic` are resolved to constants or to the
+selected expression; `sizeof` and `_Alignof` are the nodes of *Operators*,
+which keep their operand type with the value. String literals are
 `stringLit symbol`, lvalues of array type referring to an entry of
 `strings`, except where they initialise a character array.
 `__func__` is a string literal holding the function's name.
@@ -1245,6 +1306,16 @@ resolved to constants or to the selected expression. String literals are
 | `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
+| `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
+
+A `builtin b args name` node keeps the callee's spelling, `name`
+(`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on LP64, with
+the names telling them apart). An `embedder` builtin is one of
+`Program.builtins` (`docs/INTERFACE.md`, *Embedder builtins*), the first
+with that name: its arguments are converted as its parameters say (to a
+`typed` parameter's type, or to the common type of the `common` ones, the
+usual arithmetic conversions or the composite pointer type), and its type
+is its result's.
 
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
 pointer to the `va_list` structure. The source operand has the target's
@@ -1415,14 +1486,16 @@ are rejected with `unsupported.attribute`. This includes `vector_size`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
 list). `aligned` on a typedef or at a pointer declarator gives the type
 an alignment (*Types*: aligned types). On a typedef of an untagged
-structure or union that no other declarator of the declaration names
-(glibc's `__pthread_unwind_buf_t`), it raises the composite's alignment
+structure or union that the declaration defines and no other declarator
+of it names (glibc's `__pthread_unwind_buf_t`), it raises the composite's alignment
 instead, without changing its size, as in GCC; an array of it is then an
 error if the size is not a multiple of the alignment. (This is the one
 composite whose size need not be a multiple of its alignment.) In
 `typedef struct { ... } A __attribute__((aligned(16))), B;`, where GCC
 gives `B` the natural alignment, `A`'s type has the alignment and the
-composite keeps its own. Any other
+composite keeps its own, and so does an aligned typedef of an earlier
+typedef's untagged structure (`typedef S AS __attribute__((aligned(16)));`),
+which leaves `S`, and an earlier `_Alignof (S)`, unchanged. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.
@@ -1598,6 +1671,15 @@ the layouts are those of the original.
   `((__int128)((((unsigned __int128)1ULL) << 64) | 0ULL))`; a constant of a type narrower than `int`, or of an enum
   type, is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
   negation (`(-5)`), the most negative one `((-2147483647) - 1)`.
+- `sizeofType` and `alignofType` are `sizeof (T)` and `__alignof__ (T)`
+  (with `__extension__` for `void` and function types), so that the output
+  elaborates to the same nodes, and `vlaSizeof` is its size expression
+  (`sizeof (T)` would evaluate the bounds of `T` again, in new
+  variables); a constant one whose operand type has a `[*]` bound, which a type
+  name cannot have there, or, for `_Alignof`, an alignment of an aligned
+  type on it or on its array elements, which the output does not spell
+  (`Elab.typeQuerySpelled`), is its value. An identity `conv cast` is a
+  cast like any other.
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
   `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
 - String literals are the arrays that hold them: `static char __str_N[n] =
@@ -1605,7 +1687,9 @@ the layouts are those of the original.
   it as `const`, as for `__func__`), except in an inline definition and
   in a program with file-scope `asm`, where they are literals (below).
   Every non-printable character, `"`, `\` and `?` is an octal escape.
-- Builtins are printed back as `__builtin_*` calls; `__builtin_va_start`
+- Builtins are printed back as calls, with their recorded spelling when it
+  is one of the builtin's (`__builtin_clzl`, `__builtin_clzll`), and an
+  embedder's under its name; `__builtin_va_start`
   gets the function's last named parameter as its second argument, or `0`
   when it has none (C23 `f(...)`, as in `<stdarg.h>`). Each operand is
   printed once.
@@ -1828,6 +1912,8 @@ normalisation:
   expressions; automatic initialisations become assignments (and
   `__builtin_memcpy` calls), and declarations move to the start of their
   block;
+- a constant `sizeof` or `_Alignof` that the printer writes as its value
+  (*Expressions* above) becomes that integer constant;
 - the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
   `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
   constants of types narrower than `int`, negative constants and floating
@@ -1884,6 +1970,10 @@ static data, and every function body, under the normalisation above:
   `__lcf_init` object of exactly that size; any other `__builtin_memcpy`
   (a shortened copy, for example) is listed as the call. A compound literal is the comma expression of its steps, then the
   address of its object, dereferenced; `*&x` is `x`;
+- a constant `sizeof` or `_Alignof` is listed as `(sizeof T N)` or
+  `(alignof T N)`, its operand type and value, unless the output prints it
+  as its value (*Expressions* above), and then as that integer constant; a
+  `vlaSizeof` as its size expression, as the output prints it;
 - conversions are listed as casts to their type, without their kind;
   lvalue conversions and decays are not listed, and a conversion to the
   operand's own type (ignoring qualifiers, the alignments of aligned types,
@@ -2034,6 +2124,7 @@ language should do the same.
 | `strings` | array of `StringData` |
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
 | `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
+| `builtins` | array of `{"name":S,"params":[P...],"result":R}`, the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -2078,18 +2169,20 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
   `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
-  `inFunction`.
+  `inFunction`, and the optional `"defRange":[P,P]` (absent means none).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`.
 - `EnumInfo`: `tag`, `compatible` (integer kind), `fixedUnderlying`,
   `enumerators` (array of `{"name":S,"value":I}`), `constantsHaveEnumType`,
-  `complete`, `fileScope`, `inFunction`.
+  `complete`, `fileScope`, `inFunction`, and the optional
+  `"defRange":[P,P]`.
 
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
-in Lean, in order, ending with `loc`, and then the optional member
-`"outputLoc":P` (*Objects*, *Functions*): absent means none, and the
-encoder omits it then, so a document without it decodes as before.
+in Lean, in order, ending with `loc`, and then the optional members
+`"outputLoc":P` and `"declLocs":[P...]` (*Objects*, *Functions*): absent
+means none, and the encoder omits them then, so a document without them
+decodes as before.
 
 ### Expressions
 
@@ -2107,6 +2200,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `floatConst` | `bits`: bit pattern |
 | `complexConst` | `re`, `im`: bit patterns of the parts |
 | `stringLit` | `symbol`: S |
+| `sizeofType`, `alignofType` | `operand`: T; `value`: N |
+| `vlaSizeof` | `operand`: T; `size`: E |
 | `conv` | `convKind`: conversion kind; `e`: E |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |
@@ -2126,7 +2221,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
-| `builtin` | `b`: builtin; `args`: [E...] |
+| `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`) |
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
 | `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
@@ -2154,7 +2249,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "toCompute":C,"fromCompute":C}` or `{"kind":"ptrAdd","elemSize":N,
   "subtract":B}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
-  `trap`, `fabs`, `sqrt`, `memcpy` and `complex`; `{"kind":K,"width":N}` for `bswap`,
+  `trap`, `fabs`, `sqrt`, `memcpy`, `complex` and `embedder`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`.
 

@@ -167,6 +167,43 @@ The encoder writes the text directly (building no `Json` value), into the
 buffer, `types`, as they are interned; the document is assembled at the
 end. -/
 
+/-- The JSON form of an embedder builtin: `{"name":S,"params":[P...],
+"result":R}`, where a parameter is `"scalar"`, `"common"` or
+`{"type":S}` with the type's C spelling (`BuiltinType.spelling`), and
+the result `"common"` or `{"type":S}`. -/
+def builtinToJson (d : BuiltinDecl) : Json :=
+  let ty (t : BuiltinType) := Json.obj #[("type", .str t.spelling)]
+  .obj #[("name", .str d.name),
+    ("params", .arr (d.params.map fun
+      | .scalar => .str "scalar" | .common => .str "common" | .typed t => ty t)),
+    ("result", match d.result with | .common => .str "common" | .typed t => ty t)]
+
+/-- Read the JSON form of an embedder builtin (`builtinToJson`). -/
+def builtinOfJson (j : Json) : Except String BuiltinDecl := do
+  let .obj fs := j | throw "a builtin must be a JSON object"
+  for h : i in [0:fs.size] do
+    let k := fs[i].1
+    unless ["name", "params", "result"].contains k do throw s!"unknown member '{k}' in a builtin"
+    if (fs.extract 0 i).any (·.1 == k) then throw s!"duplicate member '{k}' in a builtin"
+  let some (.str name) := j.get? "name" | throw "member 'name' of a builtin must be a string"
+  let ty (what : String) (v : Json) : Except String BuiltinType := do
+    match v with
+    | .obj #[("type", .str s)] =>
+      match BuiltinType.parse? s with
+      | some t => pure t
+      | none => throw s!"the {what} of the builtin '{name}' has the type '{s}', which is not a builtin type"
+    | _ => throw s!"the {what} of the builtin '{name}' must be \"scalar\", \"common\" or \{\"type\":S}"
+  let some (.arr ps) := j.get? "params" | throw "member 'params' of a builtin must be an array"
+  let params ← ps.mapM fun
+    | .str "scalar" => pure BuiltinParam.scalar
+    | .str "common" => pure .common
+    | v => do return BuiltinParam.typed (← ty "parameter" v)
+  let result ← match j.get? "result" with
+    | some (.str "common") => pure BuiltinResult.common
+    | some v => do pure (BuiltinResult.typed (← ty "result" v))
+    | none => throw s!"missing member 'result' in the builtin '{name}'"
+  return { name, params, result }
+
 /-- An integer: a number when its magnitude is at most `maxSafe`, otherwise
 a decimal string. -/
 def encInt (v : Int) : Json := if v.natAbs ≤ maxSafe then .num v else .str (toString v)
@@ -293,6 +330,10 @@ def wPos (p : SrcPos) : EncM Unit := do
   opened; raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw ","; wNat p.offset
   closed; raw "]"
 
+/-- A range: `[start, stop]`, two positions. -/
+def wRange (r : SrcRange) : EncM Unit := do
+  opened; raw "["; wPos r.start; raw ","; wPos r.stop; closed; raw "]"
+
 /-- Run `m` with an empty output buffer; return what it wrote, a type
 table entry (so at the depth of the `types` array). -/
 def capture (m : EncM Unit) : EncM String := do
@@ -397,6 +438,7 @@ def wBuiltin : Builtin → EncM Unit
   | .memcpy => kindOnly "memcpy"
   | .overflow op => do kindObj "overflow"; key "op"; wEnum op; close
   | .complex => kindOnly "complex"
+  | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
   | .arith op k ct tc fc => do
@@ -451,7 +493,8 @@ def wFloatBits (v : FloatBits) : EncM Unit := wHex (2 * v.size) v.toNat
 def nodeKind : ExprNode → String
   | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
-  | .stringLit .. => "stringLit" | .conv .. => "conv" | .unary .. => "unary"
+  | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
+  | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
   | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
   | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
   | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
@@ -501,6 +544,8 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
+  | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
+  | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
   | .conv k x => do key "convKind"; wEnum k; e "e" x
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
   | .logNot x => e "e" x
@@ -523,7 +568,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "computeType"; typeRef ct
   | .ptrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; nat "elemSize" sz
   | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
-  | .builtin b args => do key "b"; wBuiltin b; key "args"; wArr args wExpr
+  | .builtin b args n => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n
   | .vaArg ap => e "ap" ap
   | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
   | .stmtExpr locals body v => do
@@ -586,14 +631,20 @@ def wComposite (c : Composite) : EncM Unit := do
   key "members"; wArr c.members wMember; key "size"; wNat c.size; key "align"; wNat c.align
   key "complete"; wBool c.complete; key "hasFlexibleArray"; wBool c.hasFlexibleArray
   key "packed"; wBool c.packed; key "fileScope"; wBool c.fileScope
-  key "inFunction"; wBool c.inFunction; close
+  key "inFunction"; wBool c.inFunction
+  -- Optional, omitted when absent.
+  if let some r := c.defRange then key "defRange"; wRange r
+  close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
   openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
   key "fixedUnderlying"; wBool e.fixedUnderlying
   key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
   key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
-  key "fileScope"; wBool e.fileScope; key "inFunction"; wBool e.inFunction; close
+  key "fileScope"; wBool e.fileScope; key "inFunction"; wBool e.inFunction
+  -- Optional, omitted when absent.
+  if let some r := e.defRange then key "defRange"; wRange r
+  close
 
 def wAttrs (a : SymbolAttrs) : EncM Unit := do
   openObj "sectionName"; wStrOpt a.sectionName; key "aliasOf"; wStrOpt a.aliasOf
@@ -625,6 +676,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   key "readOnly"; wBool g.readOnly; key "loc"; wPos g.loc
   -- Optional, omitted when absent.
   if let some l := g.outputLoc then key "outputLoc"; wPos l
+  if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wPos
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -645,6 +697,7 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   key "loc"; wPos f.loc
   -- Optional, omitted when absent.
   if let some l := f.outputLoc then key "outputLoc"; wPos l
+  if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wPos
   close
 
 def wStringData (s : StringData) : EncM Unit := do
@@ -666,6 +719,9 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     if !p.fileAsms.isEmpty then
       key "fileAsms"; wArr p.fileAsms fun a => do
         openObj "template"; wStr a.template; key "loc"; wPos a.loc; wTemplateHex a.bytes; close
+    -- Optional too, omitted when empty.
+    if !p.builtins.isEmpty then
+      key "builtins"; wArr p.builtins fun d => raw (Json.render (builtinToJson d))
     close
   let ((), st) := body.run {}
   let head := Json.renderString
@@ -908,6 +964,10 @@ def decPos (j : Json) : DecM SrcPos := do
   return { file, line := ← within "[1]" (decNat l), col := ← within "[2]" (decNat c),
            offset := ← within "[3]" (decNat o) }
 
+def decRange (j : Json) : DecM SrcRange := do
+  let #[a, b] ← decArr j | fail "expected a range [start, stop]"
+  return { start := ← within "[0]" (decPos a), stop := ← within "[1]" (decPos b) }
+
 def decQuals (j : Json) : DecM Quals := do
   let fs ← fieldsOpt j "qualifiers" #["const", "volatile", "restrict"] #["align"]
   -- An alignment is present only when it is not the type's own (0), and is
@@ -1023,6 +1083,7 @@ def decBuiltin (j : Json) : DecM Builtin := do
   | "sqrt" => plain .sqrt
   | "memcpy" => plain .memcpy
   | "complex" => plain .complex
+  | "embedder" => plain .embedder
   | "overflow" =>
     let fs ← fields j "a builtin" #["kind", "op"]; return .overflow (← fld fs "op" (decEnum "overflow operation"))
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
@@ -1105,6 +1166,8 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "complexConst" => fields j "an expression" (ks #["re", "im"])
     | "complexPart" => fields j "an expression" (ks #["imag", "e"])
     | "stringLit" => fields j "an expression" (ks #["symbol"])
+    | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
+    | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
     | "conv" => fields j "an expression" (ks #["convKind", "e"])
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "logNot" | "deref" | "addrOf" => fields j "an expression" (ks #["e"])
@@ -1123,7 +1186,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "incDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"])
     | "ptrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
-    | "builtin" => fields j "an expression" (ks #["b", "args"])
+    | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
     | "stmtExpr" => fields j "an expression" (ks #["locals", "body", "value"])
@@ -1157,6 +1220,11 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
+  | "sizeofType" => return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "alignofType" => return .alignofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "vlaSizeof" =>
+    let t ← fld fs "operand" decTypeRef
+    return .vlaSizeof t (← e "size")
   | "conv" => return .conv (← conv "convKind") (← e "e")
   | "unary" =>
     let op ← fld fs "op" (decEnum "unary operator")
@@ -1205,7 +1273,10 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)
     return .call f args (← fld fs "fnType" decFunType)
-  | "builtin" => return .builtin (← fld fs "b" decBuiltin) (← fld fs "args" (decArrayOf decExpr))
+  | "builtin" =>
+    let b ← fld fs "b" decBuiltin
+    -- Absent in the documents written before the spelling was kept.
+    return .builtin b (← fld fs "args" (decArrayOf decExpr)) (← fldD fs "name" b.defaultName decStr)
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
     return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
@@ -1308,23 +1379,24 @@ def decMember (j : Json) : DecM Member := do
            align := ← fld fs "align" decNat }
 
 def decComposite (j : Json) : DecM Composite := do
-  let fs ← fields j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"]
+  let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange"]
   return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
            hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
            packed := ← fld fs "packed" decBool,
            fileScope := ← fld fs "fileScope" decBool,
-           inFunction := ← fld fs "inFunction" decBool }
+           inFunction := ← fld fs "inFunction" decBool,
+           defRange := ← fldD fs "defRange" none (some <$> decRange ·) }
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]
   return (← fld fs "name" decStr, ← fld fs "value" decInt)
 
 def decEnumInfo (j : Json) : DecM EnumInfo := do
-  let fs ← fields j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
-    "constantsHaveEnumType", "complete", "fileScope", "inFunction"]
+  let fs ← fieldsOpt j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
+    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["defRange"]
   return { tag := ← fld fs "tag" (decOpt decStr),
            compatible := ← fld fs "compatible" (decEnum "integer kind"),
            fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
@@ -1332,7 +1404,8 @@ def decEnumInfo (j : Json) : DecM EnumInfo := do
            constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
            complete := ← fld fs "complete" decBool,
            fileScope := ← fld fs "fileScope" decBool,
-           inFunction := ← fld fs "inFunction" decBool }
+           inFunction := ← fld fs "inFunction" decBool,
+           defRange := ← fldD fs "defRange" none (some <$> decRange ·) }
 
 def decAttrs (j : Json) : DecM SymbolAttrs := do
   let fs ← fields j "symbol attributes" #["sectionName", "aliasOf", "weak", "visibility", "used"]
@@ -1370,7 +1443,7 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
 
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc"]
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs"]
   return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
            type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
            status := ← fld fs "status" (decEnum "definition status"),
@@ -1379,7 +1452,8 @@ def decGlobal (j : Json) : DecM GlobalVar := do
            align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
            init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
            loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·) }
+           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
 
 def decLocal (j : Json) : DecM LocalVar := do
   let fs ← fields j "a local variable" #["name", "source", "type", "align", "loc"]
@@ -1399,7 +1473,7 @@ def decBody (j : Json) : DecM FunctionBody := do
 
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
-    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc"]
+    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs"]
   return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
            type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
            definition := ← fld fs "definition" (decEnum "function definition"),
@@ -1408,7 +1482,8 @@ def decFunction (j : Json) : DecM FunctionDecl := do
            noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
            align := ← fld fs "align" (decOpt decNat),
            body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·) }
+           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
 
 def decTypedef (j : Json) : DecM (String × QualType) := do
   let fs ← fields j "a typedef" #["name", "type"]
@@ -1441,7 +1516,7 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins"]
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr
@@ -1469,7 +1544,9 @@ def decode (j : Json) : Except DecError Program := do
                functions := ← fld fs "functions" (decArrayOf decFunction),
                strings := ← fld fs "strings" (decArrayOf decStringData),
                typedefs := ← fld fs "typedefs" (decArrayOf decTypedef),
-               fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm) }
+               fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm),
+               builtins := ← fldD fs "builtins" #[] (decArrayOf fun v =>
+                 match builtinOfJson v with | .ok d => pure d | .error e => fail e) }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -1491,7 +1568,7 @@ def firstDifference (p q : Program) : Option String :=
   else arr "composites" p.composites q.composites <|> arr "enums" p.enums q.enums <|>
     arr "globals" p.globals q.globals <|> arr "functions" p.functions q.functions <|>
     arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs <|>
-    arr "fileAsms" p.fileAsms q.fileAsms
+    arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins
 
 /-- Encode `p`, decode the text, and check that the result is `p`. Returns
 the text. -/
