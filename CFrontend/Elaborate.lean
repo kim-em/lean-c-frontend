@@ -78,7 +78,7 @@ directory of `file` (none for the default name). -/
 def elaborate (env : Env) (source : String) (file : String := "<input>") :
     Except (Array Diagnostic) Elaborated :=
   let r := InternalCpp.runPure env file source.toUTF8 (track := true)
-  if !r.ok then .error r.diagnostics
+  if !r.ok then .error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics)
   else elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics
 
 /-- `elaborate`, but a file that the environment lacks is read from the disk
@@ -93,8 +93,27 @@ def elaborateIO (env : Env) (source : String) (file : String := "<input>") :
   let r ← InternalCpp.runEnvIO env file (some source.toUTF8) (track := true) (record := some record)
   let read := (← record.get).toFiles
   let env := { env with files := read.fold (init := env.files) fun m p e => m.insert p e }
-  if !r.ok then return (.error r.diagnostics, env)
+  if !r.ok then
+    return (.error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics), env)
   return (elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics, env)
+
+/-- The diagnostic of `elaborateOpts` for options that select the external
+preprocessor. -/
+def externalCppUnavailable : Diagnostic :=
+  Diagnostic.error "cpp.external-unavailable"
+    "the pure entry point uses the built-in preprocessor; the options select the external one (--cpp=external), which needs IO"
+
+/-- Elaborate the source text `source` with the options `opts`, as
+`elaborate` in the environment `Env.ofOptions opts`: the built-in
+preprocessor, with the options' target, dialect, profile, macros,
+`-include` files and `-I` directories, and no header files but the
+frontend's own (so `#include` of a host header fails). The result is the
+checked program. Options that select the external preprocessor
+(`cpp := .external`) give the error `cpp.external-unavailable`, since
+running it needs IO. Warnings are dropped; `elaborate` returns them. -/
+def elaborateOpts (opts : Options) (source : String) : Except (Array Diagnostic) Ast.Program :=
+  if opts.cpp == .external then .error #[externalCppUnavailable] else
+  (·.program) <$> elaborate (Env.ofOptions opts) source
 
 /-- The environment that `lean-cfront` uses for the options `opts`, from a
 checked probe of the host compiler (`ExternalCpp.probeChecked`): the

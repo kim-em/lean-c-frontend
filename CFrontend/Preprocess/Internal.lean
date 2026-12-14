@@ -369,42 +369,59 @@ def Recorded.toFiles (r : Recorded) : FileMap :=
 
 /-- The host that serves the files of `lookup` from memory and reads every
 other file from the disk (relative names from the working directory), as
-GCC does. With `record`, each file read from the disk (and each file found
-to exist) is added to it, with its canonical name and its `__TIMESTAMP__`
-when they are asked for. `queries` answers the `__has_*` queries. -/
+GCC does. With `record`, each file on the disk that the preprocessor reads,
+finds (`__has_include`), or asks the canonical name or the timestamp of
+(the main file, whose text is given, included) is added to it: its
+contents, or `readable := false` when it exists but cannot be read, with
+its canonical name and its `__TIMESTAMP__` when they are asked for.
+`queries` answers the `__has_*` queries. -/
 def ioHost (lookup : String → Option FileEntry) (record : Option (IO.Ref Recorded))
     (queries : QueryMode := .frontend) : Host IO.RealWorld :=
+  let isFile (p : String) : IO Bool := do
+    try
+      if ← System.FilePath.isDir p then pure false else System.FilePath.pathExists p
+    catch _ => pure false
   let readDisk (p : String) : IO (Option ByteArray) := do
     let r ← try
         if ← System.FilePath.isDir p then pure none
         else some <$> IO.FS.readBinFile p
       catch _ => pure none
-    if let (some ref, some b) := (record, r) then
-      ref.modify fun rc => { rc with files := rc.files.insert p { contents := b } }
+    if let some ref := record then
+      match r with
+      | some b => ref.modify fun rc => { rc with files := rc.files.insert p { contents := b } }
+      | none =>
+        -- A file that exists but cannot be read is found by `fileExists`.
+        if ← isFile p then
+          ref.modify fun rc => { rc with files := rc.files.insert p { readable := false } }
     return r
+  -- With `record`, a file whose metadata is asked for is recorded too.
+  let noteFile (p : String) : IO Unit := do
+    if let some ref := record then
+      if !(← ref.get).files.contains p then
+        let _ ← readDisk p
   let readFile (p : String) : IO (Option ByteArray) := do
     match lookup p with
-    | some e => return some e.contents
+    | some e => return if e.readable then some e.contents else none
     | none => readDisk p
   let fileExists (p : String) : IO Bool := do
     if (lookup p).isSome then return true
-    let ex ← try
-        if ← System.FilePath.isDir p then pure false
-        else System.FilePath.pathExists p
-      catch _ => pure false
+    let ex ← isFile p
     -- A file that `__has_include` finds must be in the recorded files too.
-    if ex && record.isSome then
-      let _ ← readDisk p
+    if ex then noteFile p
     return ex
   let realPath (p : String) : IO String := do
     if let some e := lookup p then return e.realPath.getD p
     let k ← try pure (← IO.FS.realPath p).toString catch _ => pure p
-    if let some ref := record then ref.modify fun rc => { rc with realPaths := rc.realPaths.insert p k }
+    if let some ref := record then
+      ref.modify fun rc => { rc with realPaths := rc.realPaths.insert p k }
+      noteFile p
     return k
   let timestamp (p : String) : IO String := do
     if let some e := lookup p then return e.timestamp.getD unknownTimestamp
     let t ← timestampOf p
-    if let some ref := record then ref.modify fun rc => { rc with timestamps := rc.timestamps.insert p t }
+    if let some ref := record then
+      ref.modify fun rc => { rc with timestamps := rc.timestamps.insert p t }
+      noteFile p
     return t
   let query? : Option (String → IO (Option Int)) := match queries with
     | .frontend => none

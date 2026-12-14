@@ -36,9 +36,14 @@ namespace CFrontend
 
 open InternalCpp (SearchDir Host)
 
-/-- A file the preprocessor can read. -/
+/-- A file the preprocessor can find. -/
 structure FileEntry where
-  contents : ByteArray
+  /-- The contents (empty, and unused, when the file is not `readable`). -/
+  contents : ByteArray := .empty
+  /-- Whether the file can be read. A file that exists but cannot be read
+  (no read permission) is found by `__has_include`, and `#include` cannot
+  read it; `elaborateIO` records such files with `readable := false`. -/
+  readable : Bool := true
   /-- The canonical name of the file (`realpath`), when it differs from
   the path it is found under: files with one canonical name are one file
   for `#pragma once` and include guards. -/
@@ -119,6 +124,17 @@ def x86_64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array Str
 def aarch64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array String := #[]) : Env :=
   forTarget Target.aarch64_linux systemIncludeDirs includeDirs
 
+/-- The environment of the options `opts` without a host compiler
+(`forTarget` with no system directories): the options' target, dialect,
+profile, macros, `-include` files, `-I` directories, `-fpermissive`, `-w`
+and output limit. `cpp`, `hostCC`, `maxDiagnosticBytes` and `recordFolds`
+are not part of an environment. -/
+def ofOptions (opts : Options) : Env :=
+  { forTarget opts.target #[] opts.includeDirs with
+    dialect := opts.dialect, profile := opts.profile, macros := opts.macros,
+    preIncludes := opts.preIncludes, permissive := opts.permissive, noWarnings := opts.noWarnings,
+    maxPreprocessedBytes := opts.maxPreprocessedBytes }
+
 /-- Add (or replace) the file `path`. -/
 def addFile (env : Env) (path : String) (contents : ByteArray) : Env :=
   { env with files := env.files.insert path { contents } }
@@ -161,7 +177,7 @@ def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {}
 /-- The host that reads `lookup` and nothing else. Its actions use no
 state, so a preprocessor run with it is pure. -/
 def host {ω : Type} (env : Env) : Host ω where
-  readFile p := pure ((env.lookup p).map (·.contents))
+  readFile p := pure ((env.lookup p).bind fun e => if e.readable then some e.contents else none)
   fileExists p := pure (env.lookup p).isSome
   realPath p := pure (((env.lookup p).bind (·.realPath)).getD p)
   timestamp p := pure (((env.lookup p).bind (·.timestamp)).getD InternalCpp.unknownTimestamp)
@@ -196,9 +212,16 @@ private def ofHex? (s : String) : Option ByteArray := do
 /-- The JSON form. Every member is present; files are in the order of
 their paths, so equal environments give equal text. A file's contents are
 a string (`text`) when they are UTF-8, and lower-case hexadecimal (`hex`)
-otherwise. The target is given by name, so only the built-in targets
-(`Target.all`) can be read back. -/
-def toJson (env : Env) : Json :=
+otherwise; a file that is not `readable` has `"readable": false` and no
+contents. The target is written by name, so only the built-in targets
+(`Target.all`) can be written: an environment whose target is not one of
+them in every fact (`Target.sameFacts`), even under a built-in name, is
+refused. -/
+def toJson (env : Env) : Except String Json := do
+  match Target.byName? env.target.name with
+  | some t => unless t.sameFacts env.target do
+      throw s!"the target '{env.target.name}' differs from the built-in target of that name; only built-in targets can be written"
+  | none => throw s!"the target '{env.target.name}' is not a built-in target; only built-in targets can be written"
   let str (s : String) := Json.str s
   let arr (xs : Array String) := Json.arr (xs.map str)
   let macros := env.macros.map fun
@@ -207,13 +230,14 @@ def toJson (env : Env) : Json :=
   let dirs := env.searchDirs.map fun d => Json.obj #[("path", str d.path), ("system", .bool d.sys)]
   let paths := (env.files.toArray.map (·.1)).qsort (· < ·)
   let files := paths.filterMap fun p => (env.files.get? p).map fun e =>
-    let contents := match String.fromUTF8? e.contents with
-      | some t => ("text", str t)
-      | none => ("hex", str (hexDigits e.contents))
-    Json.obj (#[("path", str p), contents] ++
+    let contents := if !e.readable then #[("readable", Json.bool false)] else
+      match String.fromUTF8? e.contents with
+      | some t => #[("text", str t)]
+      | none => #[("hex", str (hexDigits e.contents))]
+    Json.obj (#[("path", str p)] ++ contents ++
       (match e.realPath with | some r => #[("realPath", str r)] | none => #[]) ++
       (match e.timestamp with | some t => #[("timestamp", str t)] | none => #[]))
-  .obj #[("format", str jsonFormat), ("version", .num jsonVersion),
+  return .obj #[("format", str jsonFormat), ("version", .num jsonVersion),
     ("target", str env.target.name), ("dialect", str env.dialect.name),
     ("reject", arr (env.profile.rejected.map (·.name))),
     ("macros", .arr macros), ("preIncludes", arr env.preIncludes),
@@ -223,15 +247,18 @@ def toJson (env : Env) : Json :=
     ("maxPreprocessedBytes", .num env.maxPreprocessedBytes),
     ("files", .arr files)]
 
+/-- The members of the object `j` are among `known`. -/
+private def onlyMembers (what : String) (known : List String) (j : Json) : Except String Unit := do
+  let .obj fs := j | throw s!"{what} must be a JSON object"
+  for (k, _) in fs do
+    unless known.contains k do throw s!"unknown member '{k}' in {what}"
+
 /-- Read the JSON form (`toJson`). Unknown members are refused, so that a
 newer form is not misread. -/
 def ofJson (j : Json) : Except String Env := do
-  let .obj fs := j | throw "an environment must be a JSON object"
-  let known := ["format", "version", "target", "dialect", "reject", "macros", "preIncludes",
-    "searchDirs", "frontendIncludeDir", "date", "time", "permissive", "noWarnings",
-    "maxPreprocessedBytes", "files"]
-  for (k, _) in fs do
-    unless known.contains k do throw s!"unknown member '{k}' in an environment"
+  onlyMembers "an environment" ["format", "version", "target", "dialect", "reject", "macros",
+    "preIncludes", "searchDirs", "frontendIncludeDir", "date", "time", "permissive", "noWarnings",
+    "maxPreprocessedBytes", "files"] j
   let get (k : String) : Except String Json := match j.get? k with
     | some v => pure v
     | none => throw s!"missing member '{k}' in an environment"
@@ -268,6 +295,7 @@ def ofJson (j : Json) : Except String Env := do
     | .obj #[("undef", .str n)] => pure (MacroOption.undef n)
     | _ => throw "a macro option must be {\"define\":S} or {\"undef\":S}"
   let searchDirs ← (← getArr j "searchDirs").mapM fun d => do
+    onlyMembers "a search directory" ["path", "system"] d
     let path ← getStr d "path"
     let sys ← match d.get? "system" with
       | some (.bool b) => pure b
@@ -278,19 +306,26 @@ def ofJson (j : Json) : Except String Env := do
     | _ => throw "member 'maxPreprocessedBytes' must be a natural number"
   let mut files : FileMap := {}
   for f in ← getArr j "files" do
+    onlyMembers "a file" ["path", "text", "hex", "readable", "realPath", "timestamp"] f
     let path ← getStr f "path"
-    let contents ← match f.get? "text", f.get? "hex" with
-      | some (.str t), none => pure t.toUTF8
-      | none, some (.str h) => match ofHex? h with
+    let readable ← match f.get? "readable" with
+      | none => pure true
+      | some (.bool false) => pure false
+      | some _ => throw s!"member 'readable' of the file '{path}' must be false when present"
+    let contents ← match f.get? "text", f.get? "hex", readable with
+      | some (.str t), none, true => pure t.toUTF8
+      | none, some (.str h), true => match ofHex? h with
         | some b => pure b
         | none => throw s!"the hexadecimal contents of '{path}' are malformed"
-      | _, _ => throw s!"the file '{path}' must have exactly one of 'text' and 'hex'"
+      | none, none, false => pure .empty
+      | _, _, true => throw s!"the file '{path}' must have exactly one of 'text' and 'hex'"
+      | _, _, false => throw s!"the unreadable file '{path}' must have no contents"
     let opt (k : String) : Except String (Option String) := match f.get? k with
       | none => pure none
       | some (.str s) => pure (some s)
       | some _ => throw s!"member '{k}' of a file must be a string"
     if files.contains path then throw s!"the file '{path}' is given twice"
-    files := files.insert path { contents, realPath := ← opt "realPath", timestamp := ← opt "timestamp" }
+    files := files.insert path { contents, readable, realPath := ← opt "realPath", timestamp := ← opt "timestamp" }
   return { target, dialect, profile := Profile.ofList rejected.toList, macros,
            preIncludes := ← strs "preIncludes", searchDirs,
            frontendIncludeDir := ← getStr j "frontendIncludeDir", files,
@@ -298,8 +333,9 @@ def ofJson (j : Json) : Except String Env := do
            permissive := ← getBool "permissive", noWarnings := ← getBool "noWarnings",
            maxPreprocessedBytes }
 
-/-- The JSON text of the environment (`toJson`). -/
-def render (env : Env) : String := env.toJson.render
+/-- The JSON text of the environment (`toJson`), or why it cannot be
+written. -/
+def render (env : Env) : Except String String := (·.render) <$> env.toJson
 
 /-- Read an environment from JSON text. -/
 def parse (s : String) : Except String Env := do ofJson (← Json.parse s)
