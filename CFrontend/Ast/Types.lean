@@ -99,7 +99,11 @@ inductive ArrayLen where
   | variable (bound : String)
   /-- A variable length array of unspecified size, `T[*]`: only in the
   parameter types of a function type (6.7.6.2p4, 6.7.6.3p12), where every
-  variable bound of a parameter's type is unspecified. -/
+  variable bound of a parameter's type is unspecified, and in the type of a
+  lifted block-scope `static` of variably modified type (`Stmt.vmStatic`)
+  whose variable length arrays cannot all be made incomplete
+  (`int (*)[*][*]`), where every bound is, and in a cast in a static
+  initialiser. -/
   | unspecified
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 

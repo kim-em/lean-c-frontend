@@ -262,8 +262,16 @@ structure AsmInput where
 structure AsmInfo where
   /-- The template, as the assembler text with GCC's operand references
   (`%0`, `%[name]`, with modifiers) in an extended `asm`; a basic `asm`'s
-  template is passed through as written, `%` included. -/
+  template is passed through as written, `%` included. When the
+  template's bytes are not UTF-8, this is their decoding with each invalid
+  sequence replaced by U+FFFD (`String.fromUTF8Lossy`, which keeps every
+  ASCII byte), and `bytes` holds them. -/
   template : String
+  /-- The template's bytes, exactly as GCC passes them to the assembler,
+  when they are not UTF-8 (a string literal's byte escapes, `"\377"`);
+  `none` when the template is UTF-8 text (its bytes are then
+  `template.toUTF8`). -/
+  bytes : Option (Array UInt8) := none
   /-- A basic `asm` (no operands, written without a colon). -/
   basic : Bool := false
   /-- Whether the statement is volatile: written `volatile`, or implicitly
@@ -516,6 +524,14 @@ inductive Stmt where
   begins here, for the jump rules (6.8.6.1p1). It does nothing when
   executed. -/
   | vmDecl (name : String)
+  /-- The declaration of the block-scope `static` object `symbol` (a global
+  of no linkage, lifted from the block) of the variably modified type
+  `type`, which is not a variable length array: `type` is the object's type
+  as declared, with the bounds set in scope (before this statement), and is
+  compatible with the global's type, which has none. The scope of the
+  declaration begins here, for the jump rules (6.8.6.1p1). It does nothing
+  when executed. -/
+  | vmStatic (symbol : String) (type : QualType)
   /-- An `asm` statement (GNU extension). `outputs[i]` is the lvalue of
   output operand `info.outputs[i]`, and `inputs[i]` the expression of input
   operand `info.inputs[i]`: an lvalue for a memory-only constraint (the
@@ -541,6 +557,18 @@ def loc : Expr → SrcPos | .mk _ _ _ l => l
 `e.node` into subexpressions terminate. -/
 theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
   cases e; simp only [node, Expr.mk.sizeOf_spec]; omega
+
+/-- Whether a pointer constant is an address without pointer arithmetic:
+reached through conversions, `&`, `*`, members and conditionals only. GCC
+treats such an operand as an immediate even at `-O0` when its constraint
+also allows registers, which the clobbers take (`"ai"(&g)` with `eax`
+clobbered), but computes `&a[1]` printed as `&*(a + 1)` into a register. -/
+def plainAddress : Expr → Bool
+  | .mk (.ptrAdd ..) _ _ _ => false
+  | .mk (.conv _ x) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x) _ _ _
+  | .mk (.member x _ _) _ _ _ | .mk (.complexPart _ x) _ _ _ => plainAddress x
+  | .mk (.cond c a b) _ _ _ => plainAddress c && plainAddress a && plainAddress b
+  | _ => true
 end Expr
 
 end CFrontend.Ast

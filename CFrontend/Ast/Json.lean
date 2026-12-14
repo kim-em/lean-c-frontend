@@ -181,9 +181,16 @@ structure EncState where
   /-- The type table entries written so far, separated by commas. -/
   types : String := ""
   ntypes : Nat := 0
-  /-- The index of every type in the table, by `TypeKey` (which takes
-  linear time on types that share components). -/
-  typeIds : HashMap TypeIntern.TypeKey Nat := {}
+  /-- The index of every type in the table, by its entry: the entry of a
+  type names its components by index, so two types have the same entry
+  exactly when they are equal. -/
+  entryIds : HashMap String Nat := {}
+  /-- Types already met, with their index, by `TypeIntern.hashQ 3`: at most
+  `typeCacheCap` per hash, compared with `TypeIntern.typeEq` (which takes
+  a pointer-equality shortcut), so that a type shared by many others is
+  written once without walking it again. A type not found here has its
+  entry computed and looked up in `entryIds`. -/
+  typeCache : HashMap UInt64 (List (QualType × Nat)) := {}
   files : Array String := #[]
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
@@ -191,6 +198,13 @@ structure EncState where
   /-- The first floating constant met whose format is not its type's,
   which the decoder would read back in the type's format. -/
   badFloat : Option String := none
+  /-- How many arrays and objects are open where the text is written, in
+  the document (the top-level object is open; a type table entry is
+  written inside the `types` array), and the most so far: every bracket is
+  written by `kindObj`, `openObj`, `close`, `wArr` or `wPos`, which keep
+  them, so that `encodeChecked` need not scan the text (`textDepth`). -/
+  depth : Nat := 1
+  deepest : Nat := 2
 
 abbrev EncM := StateM EncState
 
@@ -206,13 +220,19 @@ compiler may evaluate it while the old state still refers to it.) -/
 plain identifier, so it is written as it is. -/
 @[inline] def raw (s : String) : EncM Unit := emit (· ++ s)
 
+/-- An array or object opens (see `EncState.depth`). -/
+@[inline] def opened : EncM Unit :=
+  modify fun st => let d := st.depth + 1; { st with depth := d, deepest := max st.deepest d }
+/-- An array or object closes. -/
+@[inline] def closed : EncM Unit := modify fun st => { st with depth := st.depth - 1 }
+
 /-- Start an object with the member `kind`. -/
-@[inline] def kindObj (k : String) : EncM Unit := do raw "{\"kind\":\""; raw k; raw "\""
+@[inline] def kindObj (k : String) : EncM Unit := do opened; raw "{\"kind\":\""; raw k; raw "\""
 /-- Start an object with the key `k`. -/
-@[inline] def openObj (k : String) : EncM Unit := do raw "{\""; raw k; raw "\":"
+@[inline] def openObj (k : String) : EncM Unit := do opened; raw "{\""; raw k; raw "\":"
 /-- A key after the first. -/
 @[inline] def key (k : String) : EncM Unit := do raw ",\""; raw k; raw "\":"
-@[inline] def close : EncM Unit := raw "}"
+@[inline] def close : EncM Unit := do closed; raw "}"
 /-- An object with only the member `kind`. -/
 @[inline] def kindOnly (k : String) : EncM Unit := do kindObj k; close
 
@@ -233,11 +253,11 @@ def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
 @[specialize] def wArr (xs : Array α) (f : α → EncM Unit) : EncM Unit := do
-  raw "["
+  opened; raw "["
   for h : i in [0:xs.size] do
     if i > 0 then raw ","
     f xs[i]
-  raw "]"
+  closed; raw "]"
 
 def wQuals (q : Quals) : EncM Unit := do
   openObj "const"; wBool q.const; key "volatile"; wBool q.volatile
@@ -267,27 +287,41 @@ def wPos (p : SrcPos) : EncM Unit := do
   let id ← match last with
     | some i => pure i
     | none => fileId p.file
-  raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw ","; wNat p.offset; raw "]"
+  opened; raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw ","; wNat p.offset
+  closed; raw "]"
 
-/-- Run `m` with an empty output buffer; return what it wrote. -/
+/-- Run `m` with an empty output buffer; return what it wrote, a type
+table entry (so at the depth of the `types` array). -/
 def capture (m : EncM Unit) : EncM String := do
-  let saved ← modifyGet fun st => (st.out, { st with out := "" })
+  let (saved, depth) ← modifyGet fun st => ((st.out, st.depth), { st with out := "", depth := 2 })
   m
-  modifyGet fun st => (st.out, { st with out := saved })
+  modifyGet fun st => (st.out, { st with out := saved, depth })
+
+/-- How many types `EncState.typeCache` keeps per hash: types that agree
+in their first levels (`int (****)[N]` for many `N`) cost a bounded number
+of comparisons each. -/
+def typeCacheCap : Nat := 8
 
 mutual
 /-- Write the index of `q` in the type table, adding it (after its
 component types) when it is new. -/
 partial def typeRef (q : QualType) : EncM Unit := do
-  if let some i ← modifyGet fun s => (s.typeIds.get? ⟨q⟩, s) then return ← wNat i
+  let h := TypeIntern.hashQ 3 q
+  let cached ← modifyGet fun s =>
+    (((s.typeCache.getD h []).find? fun e => TypeIntern.typeEq e.1 q).map (·.2), s)
+  if let some i := cached then return ← wNat i
   let entry ← capture do
     cType q.ty; key "quals"; wQuals q.quals; key "written"; wStrOpt q.written; close
-  let (i, types, ids) ← modifyGet fun st =>
-    ((st.ntypes, st.types, st.typeIds), { st with types := "", typeIds := {} })
-  let types := if i == 0 then types ++ entry else types.push ',' ++ entry
-  let ids := ids.insert ⟨q⟩ i
-  modify fun st => { st with types, typeIds := ids, ntypes := i + 1 }
-  wNat i
+  let (i, types, ids, cache) ← modifyGet fun st =>
+    ((st.ntypes, st.types, st.entryIds, st.typeCache),
+     { st with types := "", entryIds := {}, typeCache := {} })
+  let (j, types, ids, n) := match ids.get? entry with
+    | some j => (j, types, ids, i)
+    | none => (i, if i == 0 then types ++ entry else types.push ',' ++ entry, ids.insert entry i, i + 1)
+  let l := cache.getD h []
+  let cache := if l.length < typeCacheCap then cache.insert h ((q, j) :: l) else cache
+  modify fun st => { st with types, entryIds := ids, typeCache := cache, ntypes := n }
+  wNat j
 
 /-- The `kind` and fields of a `CType`, leaving the object open. -/
 partial def cType : CType → EncM Unit
@@ -383,6 +417,18 @@ def wAsmPlace : AsmPlace → EncM Unit
 def wAsmConstraint (c : AsmConstraint) : EncM Unit := do
   openObj "places"; wArr c.places.toArray wAsmPlace; key "earlyClobber"; wBool c.earlyClobber; close
 
+/-- The hexadecimal digits of bytes, two per byte, lowercase. -/
+def hexBytes (bs : Array UInt8) : String :=
+  let d (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+  String.ofList (bs.toList.flatMap fun b => [d (b.toNat / 16), d (b.toNat % 16)])
+
+/-- The optional member `templateHex` of an `asm` statement or file-scope
+`asm`: the template's bytes when they are not UTF-8 (`AsmInfo.bytes`),
+omitted otherwise. -/
+def wTemplateHex : Option (Array UInt8) → EncM Unit
+  | some bs => do key "templateHex"; wStr (hexBytes bs)
+  | none => pure ()
+
 def wAsmInfo (a : AsmInfo) : EncM Unit := do
   openObj "template"; wStr a.template; key "basic"; wBool a.basic; key "volatile"; wBool a.volatile
   key "outputs"; wArr a.outputs fun o => do
@@ -390,7 +436,9 @@ def wAsmInfo (a : AsmInfo) : EncM Unit := do
     close
   key "inputs"; wArr a.inputs fun i => do
     openObj "name"; wStrOpt i.name; key "constraint"; wAsmConstraint i.constraint; close
-  key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc; close
+  key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc
+  wTemplateHex a.bytes
+  close
 
 /-- A floating bit pattern: 8 hexadecimal digits for binary32, 16 for
 binary64. -/
@@ -516,6 +564,7 @@ partial def wStmt : Stmt → EncM Unit
   | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
   | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
   | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
+  | .vmStatic n t => do kindObj "vmStatic"; key "symbol"; wStr n; key "type"; typeRef t; close
   | .asm a outs ins => do
     kindObj "asm"; key "info"; wAsmInfo a; key "outputs"; wArr outs wExpr; key "inputs"; wArr ins wExpr
     close
@@ -592,9 +641,10 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
 def wStringData (s : StringData) : EncM Unit := do
   openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
 
-/-- The encoding of a program as text (compact, with a final newline), and the first floating constant
-whose format is not its type's (`EncState.badFloat`). -/
-def encodeStringAux (p : Program) : String × Option String :=
+/-- The encoding of a program as text (compact, with a final newline), its
+`textDepth`, and the first floating constant whose format is not its type's
+(`EncState.badFloat`). -/
+def encodeStringAux (p : Program) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -605,14 +655,21 @@ def encodeStringAux (p : Program) : String × Option String :=
     -- Optional, omitted when empty (a program without file-scope asm is
     -- encoded as before the member was added).
     if !p.fileAsms.isEmpty then
-      key "fileAsms"; wArr p.fileAsms fun a => do openObj "template"; wStr a.template; key "loc"; wPos a.loc; close
+      key "fileAsms"; wArr p.fileAsms fun a => do
+        openObj "template"; wStr a.template; key "loc"; wPos a.loc; wTemplateHex a.bytes; close
     close
   let ((), st) := body.run {}
   let head := Json.renderString
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.badFloat)
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat)
+
+/-- The encoding of a program as text, compact, with a final newline, and
+its `textDepth`. -/
+def encodeWithDepth (p : Program) : String × Nat :=
+  let (s, d, _) := encodeStringAux p
+  (s, d)
 
 /-- The encoding of a program as text: compact, with a final newline
 (`encodeChecked` also refuses what the decoder cannot read back). -/
@@ -651,9 +708,8 @@ arrays and objects more deeply than the decoder accepts
 (`Json.Limits.maxDepth`): then the document could not be read back.
 Otherwise `decodeString` inverts it. -/
 def encodeChecked (p : Program) : Except String String :=
-  let (s, bad) := encodeStringAux p
+  let (s, d, bad) := encodeStringAux p
   if let some why := bad then .error s!"cannot encode {why}" else
-  let d := textDepth s
   let lim : Json.Limits := {}
   if d > lim.maxDepth then
     .error s!"the JSON encoding nests {d} levels of arrays and objects, more than the {lim.maxDepth} the decoder accepts"
@@ -988,8 +1044,24 @@ def decAsmConstraint (j : Json) : DecM AsmConstraint := do
   return { places := (← fld fs "places" (decArrayOf decAsmPlace)).toList,
            earlyClobber := ← fld fs "earlyClobber" decBool }
 
+/-- Decode `templateHex`: an even number of hexadecimal digits. -/
+def decHexBytes (j : Json) : DecM (Array UInt8) := do
+  let s ← decStr j
+  let digit (c : Char) : Option Nat :=
+    if '0' ≤ c && c ≤ '9' then some (c.toNat - 48)
+    else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 87)
+    else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 55) else none
+  let rec go : List Char → Array UInt8 → Option (Array UInt8)
+    | [], acc => some acc
+    | a :: b :: rest, acc => do go rest (acc.push (16 * (← digit a) + (← digit b)).toUInt8)
+    | [_], _ => none
+  match go s.toList #[] with
+  | some bs => return bs
+  | none => fail "expected hexadecimal digits, two per byte"
+
 def decAsmInfo (j : Json) : DecM AsmInfo := do
-  let fs ← fields j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
+  let fs ← fieldsOpt j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
+    #["templateHex"]
   let out (j : Json) : DecM AsmOutput := do
     let fs ← fields j "an asm output" #["name", "mode", "constraint"]
     return { name := ← fld fs "name" (decOpt decStr), mode := ← fld fs "mode" (decEnum "an asm output mode"),
@@ -1000,11 +1072,12 @@ def decAsmInfo (j : Json) : DecM AsmInfo := do
   return { template := ← fld fs "template" decStr, basic := ← fld fs "basic" decBool,
            volatile := ← fld fs "volatile" decBool, outputs := ← fld fs "outputs" (decArrayOf out),
            inputs := ← fld fs "inputs" (decArrayOf inp), clobbers := ← fld fs "clobbers" (decArrayOf decStr),
-           loc := ← fld fs "loc" decPos }
+           loc := ← fld fs "loc" decPos, bytes := ← fldD fs "templateHex" none (some <$> decHexBytes ·) }
 
 def decFileAsm (j : Json) : DecM FileAsm := do
-  let fs ← fields j "a file-scope asm" #["template", "loc"]
-  return { template := ← fld fs "template" decStr, loc := ← fld fs "loc" decPos }
+  let fs ← fieldsOpt j "a file-scope asm" #["template", "loc"] #["templateHex"]
+  return { template := ← fld fs "template" decStr, loc := ← fld fs "loc" decPos,
+           bytes := ← fldD fs "templateHex" none (some <$> decHexBytes ·) }
 
 mutual
 partial def decExpr (j : Json) : DecM Expr := do
@@ -1197,6 +1270,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "names", "jump"]
     return .vlaExit (← fld fs "names" (decArrayOf decStr)) (← s fs "jump")
   | "vmDecl" => let fs ← fields j w #["kind", "name"]; return .vmDecl (← fld fs "name" decStr)
+  | "vmStatic" =>
+    let fs ← fields j w #["kind", "symbol", "type"]
+    return .vmStatic (← fld fs "symbol" decStr) (← fld fs "type" decTypeRef)
   | "asm" =>
     let fs ← fields j w #["kind", "info", "outputs", "inputs"]
     return .asm (← fld fs "info" decAsmInfo) (← fld fs "outputs" (decArrayOf decExpr))

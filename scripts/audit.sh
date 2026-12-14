@@ -47,4 +47,20 @@ for r in $roots; do
   esac
 done
 lake build CFrontend CFrontendTests lean-cfront tests audit
-lake exe audit "${modules[@]}"
+# One process per module: each import of a module's environment stays mapped
+# until its process exits, so auditing every module in one process needs the
+# sum of their environments (over 50 GB), more than a CI runner has.
+lake env bash -c '
+  total=0; problems=0; status=0
+  for m in "$@"; do
+    out=$(.lake/build/bin/audit "$m") || status=1
+    printf "%s\n" "$out" | grep -v "^audit: checked " || true
+    line=$(printf "%s\n" "$out" | grep "^audit: checked " | tail -1)
+    n=$(printf "%s\n" "$line" | sed -E "s/^audit: checked ([0-9]+) constants.*/\1/")
+    k=$(printf "%s\n" "$line" | sed -E "s/.* ([0-9]+) problems$/\1/")
+    case $n$k in ""|*[!0-9]*) echo "audit: $m: no summary line"; status=1; continue;; esac
+    total=$((total + n)); problems=$((problems + k))
+  done
+  echo "audit: checked $total constants in $# modules, $problems problems"
+  [ $status -eq 0 ] && [ $problems -eq 0 ]
+' audit "${modules[@]}"

@@ -94,7 +94,7 @@ fully expanded.
 | `float k` | `float`, `double` or `long double` |
 | `complex k` | `float _Complex`, `double _Complex` or `long double _Complex` |
 | `pointer q` | pointer to `q` |
-| `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types; see *Variably modified types*) |
+| `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types the types of lifted block-scope statics, and casts in their static initialisers; see *Variably modified types*) |
 | `function f` | a function type |
 | `composite id` | the structure or union at entry `id` of the composite table |
 | `nullptr` | C23 `nullptr_t` |
@@ -573,20 +573,51 @@ left:
   `p--`, `p += n` and `p -= n` on such a pointer `p` are assignments of
   `vmPtrAdd`s; for an lvalue other than a named object, through a
   pointer to it evaluated once into a compound literal,
-  `((void)(T **){&lv}, *t = *t + n)`. (Atomic ones are not supported.)
-- A block-scope `static` pointer to a variable length array is a global
-  whose type has the variable length array incomplete (`int (*)[]`,
-  compatible with it); in the function, the name refers to it as
-  declared, `*(int (**)[n])&g`. Its bounds are set when the declaration
-  is reached, by the declaration's own `vlaBound`s (one without bounds of
-  its own is not supported). A `va_arg` or compound literal of a pointer
-  to a variable length array sets its bounds as a cast does.
+  `((void)(T **){&lv}, *t = *t + n)`. On an atomic pointer they are an
+  `atomicRMW` with `ptrAdd 1 subtract` of the byte offset `n * elemSize`
+  computed at run time and converted to `ptrdiff_t` (so is
+  `__atomic_fetch_add` and friends on a pointer to a variable length
+  array, which GCC does not scale).
+- A block-scope `static` object of variably modified type (a pointer to a
+  variable length array, a pointer to a function returning one, an array
+  of such pointers, or an atomic one of these) is a global of linkage none
+  whose type has every bound replaced (through `_Atomic` too, which keeps
+  its layout): each variable length array by an incomplete one (`int (*)[]`,
+  compatible with it) when every one is the pointee of a pointer and of
+  constant-size elements, and otherwise every bound by `unspecified`
+  (`int (*)[*][*]`, a type with `[*]` that only such a global has). In the
+  function, the name refers to it as declared, `*(int (**)[n])&g`. Its
+  bounds are those of its declaration: set by the declaration's own
+  `vlaBound`s, or by the typedef's, for `typedef int Row[n]; static Row
+  *p;`. In the initialiser of any object with static storage, which is
+  constant, a cast to a variably modified type evaluates no bounds (GCC
+  does not, even when they have side effects), so its type name is
+  allowed at file scope too (`void *p = (int (*)[n])a;`, where a variably
+  modified type is otherwise `decl.vla-file-scope`): it is a cast to the type
+  with its variable length arrays incomplete (`(int (*)[n])a` is
+  `(int (*)[])a`), or, when the type has no such form, to the type with
+  every bound `unspecified` (`(int (*)[2][n])a` is `(int (*)[2][*])a`).
+  `--emit=c` prints a conversion to such a `[*]` type in a static
+  initialiser, from a pointer or an integer, as a cast to `void *`
+  (`(void *)16`), which converts to it implicitly. The declaration is reached at its `vmStatic g T` statement
+  (below); its initialiser is a constant (the object is initialised before
+  the program starts, 6.2.4p3), and refers to other objects without their
+  views. A `va_arg` or compound literal of a pointer to a variable length
+  array sets its bounds as a cast does.
+- `vmStatic g T`: the declaration of the lifted block-scope `static`
+  object `g` (a global of linkage none) of variably modified type `T` (not
+  a variable length array) is reached. `T` is the type as declared, with
+  bounds set before it, and is compatible with `g`'s type. It does nothing
+  at run time; the scope of the declaration begins here, as for `vmDecl`,
+  so no jump enters it. Every global of variably modified type has
+  exactly one `vmStatic` statement in the program's bodies
+  (`WellTyped.vmStatics`).
 - A statement expression whose result's type has bounds set inside it
   (`({ int n = 2; (int (*)[n])a; })`) keeps those bounds in the
   enclosing block, where the result is used.
 
 The scope of a variably modified declaration begins at its `vlaBound`,
-`vlaAlloc` or `vmDecl` statement, a direct statement of a block's or
+`vlaAlloc`, `vmDecl` or `vmStatic` statement, a direct statement of a block's or
 statement expression's body (never under a label or nested in another
 statement), and ends at the end of that body. A type's bounds are in
 scope wherever it is used, and those of an allocated array set. `WellTyped` follows
@@ -606,12 +637,17 @@ Types with `unspecified` lengths are compatible with any length
 (6.7.6.2p6); so are variable lengths, and the program is undefined if the
 lengths differ when evaluated.
 
-Not supported (diagnosed): variably modified objects with static storage
-(`unsupported.vla-static` for a block-scope `static` pointer to a VLA,
-which GCC accepts), old-style (K&R) definitions with variably modified
-parameters (`unsupported.vla-knr`), `va_arg` of a variably modified type,
-and `++`/`--`/`+=`/`-=` on a variably modified pointer that is not a named
-object (`unsupported.vla-pointer-update`). Variable length array compound
+Old-style (K&R) definitions may have variably modified parameters
+(their types are adjusted as in a prototype; the bounds are set on entry,
+in declaration order). A parameter declarator's size expression may itself
+contain a variably modified type name (`int (*a)[sizeof (int[n])]`): its
+bounds are hidden locals of the body, set on entry before the parameter's.
+
+`va_arg` of a variable length array type is an error (`expr.va-arg-type`):
+the type is not the promoted type of any argument, so the call is
+undefined (C11 7.16.1.1p2), and GCC 11, 13 and 15 fail on it with an
+internal compiler error. `va_arg` of any other array type is not supported
+(`unsupported.va-arg-array`). Variable length array compound
 literals and initialisers are constraint violations
 (`expr.compound-literal-vla`, `init.vla`), as are variably modified
 members (`decl.vm-member`) and objects with linkage (`decl.vm-linkage`).
@@ -627,9 +663,23 @@ apart from its operand expressions:
   escapes `%%`, `%=`, `%{`, `%|` and `%}`. The backend substitutes them as
   GCC does. Any other `%` sequence is rejected: `%` at the end or before
   whitespace, modifier letters without an operand, and an unterminated
-  `%[name` (`asm.template`), and `%` followed by other punctuation, which
-  some targets give a meaning (`unsupported.asm-template`). A basic
-  `asm`'s template is passed through as written, `%` included;
+  `%[name` (`asm.template`). `%` followed by other punctuation is one of
+  the target's punctuation operands (`AsmTarget.punctuation`), which the
+  backend prints as GCC does: on x86-64 `%*` (`*`, the indirect branch
+  prefix in AT&T syntax), `%+`, `%;`, `%^` and `%!` (nothing, in GCC 11,
+  13 and 15, with or without `-fcf-protection`) and `%~` (`f`, or `i`
+  with AVX2); AArch64 has none. x86-64's `%&` (the local-dynamic TLS base,
+  which GCC accepts only with local-dynamic TLS references) is
+  `unsupported.asm-template`, and any other punctuation `asm.template`
+  (GCC: "invalid %-code"). A basic `asm`'s template is passed through as
+  written, `%` included. When the template's bytes are not UTF-8,
+  `template` is their decoding with every invalid sequence replaced by
+  U+FFFD (`String.fromUTF8Lossy`, which keeps every ASCII byte, so the
+  references are the same), and the bytes themselves are in `bytes`;
+- `bytes`: the template's bytes, exactly as GCC passes them to the
+  assembler, when they are not UTF-8 (byte escapes such as `"\377"`), and
+  `none` otherwise. A backend emits these bytes, with the operand
+  references substituted, when they are present;
 - `basic`: a basic `asm` (written without a colon); it has no operands or
   clobbers;
 - `volatile`: written `volatile`, or implicitly volatile, as a basic `asm`
@@ -648,7 +698,12 @@ apart from its operand expressions:
 `outputs[i]` is the lvalue of output `info.outputs[i]`, not `const` (in
 any part) and not atomic: a modifiable lvalue when the constraint allows a
 register, and any object when it allows only memory (GNU `m` names the
-storage: an array, or an object of incomplete type, is allowed). `mode` is
+storage: an array, or an object of incomplete type, is allowed). A
+write-only output whose constraint allows memory and that is an aggregate
+(a structure, union or array) of a known size other than 1, 2, 4, 8 and 16
+bytes is in memory even when the constraint allows a register too
+(`"=rm"` of a 24-byte structure): GCC has no register for it, and uses
+memory at every optimisation level. `mode` is
 `write` for `=` (the asm writes it) and `readWrite` for `+` (it reads it,
 then writes it). `inputs[i]` is the operand of input `info.inputs[i]`: the
 object itself, an lvalue (a *memory operand*), when its constraint allows
@@ -657,7 +712,24 @@ lvalue too big for a register that is not an array (a structure with
 `"rm"`); otherwise an rvalue, converted to nothing beyond the usual lvalue
 conversion and decay (so it has the type of the C expression; an array
 with `"rm"` is its address, as with GCC); and an `intConst` node when the
-constraint allows only immediates. The operands are evaluated, unsequenced
+constraint allows only immediates, or allows immediates and the clobbers
+take all its registers, and the operand is an integer constant
+expression. On x86-64 (`AsmTarget.symbolicImm`) an immediate-only (`i`)
+input may instead be a *symbolic immediate*: a pointer constant, which is
+an address constant (`&g`, `ga + 2`, `&s.m`, a function, `"str" + 1`) or an
+integer-valued pointer (`(void *)16`), with every conditional's condition
+folded as in a static initialiser, and its integer operands and named
+constants folded, so that it reads no object (the checker accepts no load
+in one: a `const volatile` pointer is not an immediate), or such a pointer
+converted to an integer of pointer size (`(long)&g`). A condition on the
+address of a weak symbol the unit does not define is not constant: the
+address may be null (`asm.immediate`; GCC: "impossible constraint"). GCC prints its symbol and offset
+(`g+4`, `.LC0+1` for a string literal) with `%c`, `%P` and `%p`, and with
+a `$` for a plain reference. Which symbolic immediates are encodable
+depends on code-generation options, which belong to the core: GCC rejects
+a preemptible symbol under `-fpic` and an undefined function under
+`-fpie` ("impossible constraint"), and a core using those options must
+reject them likewise; the frontend accepts what GCC accepts without them. The operands are evaluated, unsequenced
 with respect to each other, before the assembly, and the outputs are
 stored after it (*Sequencing*).
 
@@ -703,26 +775,49 @@ each has a diagnostic:
   any object type), not declared `register` (`expr.register-address`,
   checked by the elaborator: the AST does not record `register`);
   an immediate-only input is an integer constant expression
-  (`const.not-constant`; a non-integer one, such as the symbolic immediate
-  `"i"(&g)` GCC accepts, is `unsupported.asm-immediate`); an output
-  allows no immediate (`asm.constraint` when it allows nothing else,
-  `unsupported.asm-constraint` for `"=ri"`);
+  (`const.not-constant`) or, on x86-64, a symbolic immediate as above
+  (`asm.immediate` for another pointer; the address of a thread-local
+  object, which GCC accepts only without PIE and PIC, and an integer
+  computed from an address in another way, `(long)&g + 4`, are
+  `unsupported.asm-immediate`, as is any non-integer immediate on AArch64,
+  where GCC rejects addresses as `i` operands); an output allows some
+  place other than an immediate (`asm.constraint` otherwise), and an
+  immediate among its places is dropped (`"=ri"` is `"=r"`: GCC never
+  uses it);
+- an output that allows a register and is not of a register type is an
+  aggregate in memory as above (`unsupported.asm-operand` otherwise:
+  aggregates of 1, 2, 4, 8 or 16 bytes, which GCC may put in a register,
+  and read-write ones, `"+rm"(*p)`, which GCC rejects through a pointer
+  but accepts for a named object);
 - a matching constraint names an output `0`–`9` (`asm.matching`) that is
   write-only (`asm.matching` for `+`, which GCC rejects) and allows a
-  register (`unsupported.asm-matching`; GCC only warns); no two inputs
-  match the same output (`asm.matching`);
+  register and is of a register type (`unsupported.asm-matching`; GCC only
+  warns for the first, and rejects an aggregate); no two inputs match the
+  same output (`asm.matching`);
 - no input is early-clobbered;
 - at most 30 operands, a `+` output counting twice
   (`asm.too-many-operands`), with distinct names (`asm.operand-name`);
 - every operand reference of an extended template names an operand
-  (`asm.operand-number`, `asm.operand-name`);
+  (`asm.operand-number`, `asm.operand-name`), or is a punctuation operand
+  of the target;
 - a clobber is `memory`, `cc` or a register name of the target
   (`asm.clobber`), and the clobbers leave every operand whose constraint
   allows registers one of them: `eax` with an `a` operand is
   `asm.clobber-conflict`, with `ra` it is accepted (another general
-  register remains), and with `am` it is `unsupported.asm-clobber-conflict`
-  (GCC's acceptance of the other places depends on its register
-  allocation). The register sets are `AsmTarget.regClasses`. The names are, on
+  register remains); an input whose constraint allows an immediate and
+  whose operand is an integer constant expression is that immediate
+  (`"ai"(7)`, `"ami"(3 + 4)`: GCC 11, 13 and 15 accept it at every
+  optimisation level), and so, on x86-64, is one whose constraint allows
+  `i` and whose operand is a symbolic immediate without pointer
+  arithmetic (`"ai"(&g)`, `"ai"(ga)`, `"ai"(&s.m)`;
+  `Expr.plainAddress`), which GCC takes as an immediate at `-O0` too,
+  while it computes `&ga[1]` (printed `&*(ga + 1)`) and `(long)&g` into a
+  register; otherwise, with `am`, it is
+  `unsupported.asm-clobber-conflict`: GCC's acceptance of the other places
+  depends on its register allocation (it accepts `"=am"(g)` for a global
+  `g`, and rejects `"=am"(ga[1])`, `"=am"(s.b)`, a local and `*p`, at every
+  level, while the AArch64 GCC rejects the global too; for an input lvalue
+  it depends on the optimisation level). The register sets are `AsmTarget.regClasses`. The names are, on
   x86-64, `rax`–`rdi` (not `rsp` and `rbp`) by all their GCC names (`eax`,
   `ax`, `al`, `ah`, ...), `r8`–`r15`, `xmm0`–`xmm15`, `st`, `st(1)`–`st(7)`,
   `mm0`–`mm7`, `fpsr` and `flags`; on AArch64, `x0`–`x28` and `x30` and
@@ -734,8 +829,11 @@ each has a diagnostic:
 
 The strings of an `asm` are ordinary string literals (`asm.string`
 otherwise). Their text is their bytes as UTF-8, however they are spelled
-(`é` and `\xC3\xA9` alike); bytes that are not UTF-8, and a null
-character, are `unsupported.asm-string`. File-scope `asm` takes no
+(`é` and `\xC3\xA9` alike). A template's bytes need not be UTF-8
+(`bytes` above; a file-scope `asm`'s `FileAsm.bytes` likewise, which
+the checker checks as an `asm` statement's, `WellTyped.fileAsms`); a
+constraint's or clobber's that are not, and a null character anywhere
+(GCC ends the template there), are `unsupported.asm-string`. File-scope `asm` takes no
 qualifiers (`parse.file-scope-asm`, as GCC).
 
 The interpreter cannot execute assembly: a run that reaches an `asm`
@@ -1184,7 +1282,8 @@ agree:
   from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
   `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
   well as the forms GCC folds: a conditional whose condition is constant
-  (only the selected arm counts), the lvalue conversion of a named
+  (only the selected arm counts; a condition on the address of a weak
+  symbol the unit does not define, which may be null, is not), the lvalue conversion of a named
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
@@ -1541,12 +1640,33 @@ An object or local whose alignment is larger than its type's gets
   recognises such bounds and prints them the same way, so the output is a
   fixed point. `va_start` names the incoming parameter. A K&R parameter of
   variably modified type is printed as an incoming pointer to an
-  incomplete array (`int (*p_in)[]`), declared in the body after its
-  bounds are set: `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`.
+  incomplete array (`int (*p_in)[]`), or, when more than one dimension is
+  variable, as `void *p_in` (a pointer to a function as `void (*)()`,
+  keeping the replaced return type when only one dimension varies),
+  declared in the body after its bounds are set:
+  `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`, before the
+  statements setting the bounds of later parameters, which may read it. A type name
+  with bounds inside a parameter declarator's size expression is printed
+  in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
+  `typeof`, with its own size expressions in place of the bounds; the
+  size of a `typeof` type name whose operand is evaluated as `sizeof
+  (__typeof__ (x))` (or `sizeof (__typeof__ (x)[3])`); and a `sizeof` of
+  an operand of variable length array type, which is evaluated, as
+  `sizeof (x)` (a comma the program wrote, `((void) n++, 3)`, is printed
+  as written).
+- A lifted block-scope `static` of variably modified type is printed in
+  the body at its `vmStatic`, with the declared type (`static int
+  (*q)[__vla_bound_1][__vla_bound_0] = a3;`), followed by the lifted
+  block-scope statics whose initialisers refer to it, each once (after the
+  `vmStatic` of the last block-scope object it refers to); its references are
+  its name. A global whose type has `[*]` (which C cannot declare
+  elsewhere) only arises this way.
 - An `asm` statement is printed as `__asm__ __volatile__ ("template" :
   outputs : inputs : clobbers);` (without `__volatile__` when it is not
   volatile), its constraints from the structured form and its operands as
-  expressions; a basic `asm` as `__asm__ ("template");`. An operand named
+  expressions; a basic `asm` as `__asm__ ("template");`. A template whose
+  bytes are not UTF-8 is printed from its bytes, each byte that is not
+  ASCII as an octal escape (`\377`). An operand named
   like one of the keywords the output renames (`asm`, `typeof`, in strict
   C) is printed as `__lcf_kw_asm`, in the operand list and in the
   template's references alike. File-scope `asm` statements are printed
@@ -1649,14 +1769,17 @@ static data, and every function body, under the normalisation above:
   enumerator names; string literals and the generated objects not listed,
   an address of a string literal printed as its contents; a function with a
   body listed with the prototype of its body; tentative definitions as
-  definitions, no linkage as internal;
+  definitions, no linkage as internal; objects of internal or no linkage
+  that share a name are numbered in program order (`x#0`, `x#1`), the
+  lifted block-scope statics of variably modified type separately (`x#v0`),
+  since the output declares those in their functions;
 - bodies one statement per line, expressions as typed prefix terms
   (`(+.s32 v1 2:int)`, the arithmetic kind after the operator). Locals and
   parameters are named `v1`, `v2`, ... in the order of their first use
   (parameters first), and a block lists its locals after its statements,
   sorted, so the position of declarations does not matter;
-  `vmDecl` statements, which mark the start of the scope of a declaration,
-  are not listed for the same reason. Blocks without locals are spliced
+  `vmDecl` and `vmStatic` statements, which mark the start of the scope of
+  a declaration, are not listed for the same reason. Blocks without locals are spliced
   into the enclosing sequence and null statements dropped, so a
   sub-statement printed as a block is the statement;
 - an initialisation (`Stmt.init`, and the steps of a compound literal) is
@@ -1733,10 +1856,13 @@ The document is an object whose first members are
 {"format":"cfrontend/ast","version":1, ...}
 ```
 
-This document describes version 1. The version changes whenever the
-encoding changes in a way an existing decoder could misread: a new
-constructor, field or kind, a renamed one, or a change of meaning. Changes
-are announced in `STATUS.md` (*Notes for consumers*) before they land.
+This document describes version 1. Version 1 is not yet declared stable:
+until it is, additive changes (a new constructor, kind or field, as in
+milestones 9, 13 and 14) keep version 1, and each is announced in
+`STATUS.md` (*Notes for consumers*), so a decoder of an earlier version 1
+may meet a kind or field it does not know and reject the document (as this
+decoder does). What changes the version after that point is to be set when
+version 1 is declared stable.
 `decode` checks `format` and `version` before anything else, and refuses any
 other format (`json.format`) or version (`json.version`, "unsupported
 format version N; this decoder reads version 1 only"). A consumer in another
@@ -1817,7 +1943,7 @@ language should do the same.
 | `functions` | array of `FunctionDecl` |
 | `strings` | array of `StringData` |
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
-| `fileAsms` | array of `{"template":S,"loc":P}`, the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
+| `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -1974,6 +2100,7 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 | `vlaBound` | `bound`: S; `size`: E |
 | `vlaAlloc` | `name`: S; `size`: E; `align`: N |
 | `vmDecl` | `name`: S |
+| `vmStatic` | `symbol`: S; `type`: T |
 | `vlaFree` | `names`: [S...] |
 | `vlaExit` | `names`: [S...]; `jump`: statement |
 | `asm` | `info`: an `AsmInfo`; `outputs`: [E...]; `inputs`: [E...] |
@@ -1985,7 +2112,11 @@ An `AsmInfo` is `{"template":S,"basic":B,"volatile":B,"outputs":[...],
 `{"places":[...],"earlyClobber":B}`, whose places are
 `{"kind":"reg","cls":R}` (R one of `"r"`, `"q"`, `"a"`, `"b"`, `"c"`, `"d"`,
 `"S"`, `"D"`, `"x"`), `{"kind":"mem"}`, `{"kind":"imm"}`,
-`{"kind":"immNum"}` and `{"kind":"matching","n":N}`.
+`{"kind":"immNum"}` and `{"kind":"matching","n":N}`. An `AsmInfo`, and a
+file-scope `asm`, has the optional member `"templateHex":S` when its
+template's bytes are not UTF-8 (`bytes`): the bytes as lowercase
+hexadecimal digits, two per byte; it is absent otherwise (a decoder
+accepts either case).
 
 ### Objects, functions and strings
 

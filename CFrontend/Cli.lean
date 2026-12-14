@@ -245,6 +245,20 @@ def writeOutput (cfg : Config) (s : String) : IO Unit := do
   | some f => if f == "-" then (← IO.getStdout).putStr s else IO.FS.writeFile f s
   | none => (← IO.getStdout).putStr s
 
+/-- End the process with exit code 0 once the output is written, without
+freeing `keep` (what the phases built): freeing the syntax tree and the
+program of a large translation unit takes about a twentieth of the run
+(0.1 s of SQLite's), and the process ends anyway. `keep` is held in a
+reference that is used after the exit, so that the compiler does not free
+it (or drop the argument) before. -/
+def exitKeeping (keep : α) : IO UInt32 := do
+  let r ← IO.mkRef (some keep)
+  (← IO.getStdout).flush
+  (← IO.getStderr).flush
+  let code : UInt32 ← IO.Process.exit 0
+  r.set none
+  return code
+
 /-- Run `act`; with `--time-phases`, report its wall-clock time on standard
 error as `phase NAME MS`. -/
 def timed (cfg : Config) (name : String) (act : IO α) : IO α := do
@@ -262,21 +276,61 @@ it outside the measured interval. -/
 def timedPure (cfg : Config) (name : String) (f : Unit → α) : IO α :=
   timed cfg name (IO.lazyPure f)
 
-/-- A fixed workload of hashing, string building and sorting, sized by
-`n`. The performance tests divide phase times by its time, so that their
-baseline does not depend on the speed of the machine. -/
+/-- A syntax tree of the calibration workload (`calibration`). -/
+inductive CalTree where
+  | leaf (name : String) (v : Nat)
+  | node (op : Nat) (l r : CalTree)
+  deriving Inhabited
+
+/-- Rename and fold a calibration tree, through an environment. -/
+def CalTree.walk (env : Std.HashMap String Nat) : CalTree → CalTree × Nat
+  | .leaf n v => let w := env.getD n v; (.leaf (n ++ "'") w, w)
+  | .node op l r =>
+    let (l', a) := l.walk env
+    let (r', b) := r.walk env
+    (.node op l' r', (a * 31 + b + op) % 1000003)
+
+/-- A fixed workload, sized by `n`, shaped like the frontend's own: build a
+source text of `n` statements, split it into tokens (small heap objects in
+an array), build a tree for each statement, walk the trees through a hash
+map environment (building new trees), and drop everything. The
+performance tests divide phase times by its time, so that their baseline
+does not depend on the speed of the machine. Its working set is, as the
+frontend's, large (over a hundred megabytes at the size the tests use) and
+scattered over the heap, so that its time depends on the memory system as
+the frontend's does, and not only on the processor. (A workload of
+hashing and sorting that fitted in the caches, used before, varied between
+CI runners independently of the frontend's phases, which vary together.) -/
 def calibration (n : Nat) : Nat := Id.run do
-  let mut m : Std.HashMap String Nat := {}
+  let mut src := ""
   for i in [0:n] do
-    m := m.insert (toString i) i
-  let mut sum := 0
-  for i in [0:n] do
-    sum := sum + m.getD (toString (i * 7 % n)) 0
-  let mut a : Array Nat := #[]
-  for i in [0:n] do
-    a := a.push (i * 7919 % 100003)
-  a := a.qsort (· < ·)
-  return sum + a[0]!
+    src := src ++ s!"v{i % 4093} = w{i * 7 % 4091} + {i} * x{i % 13};\n"
+  -- Tokens: maximal runs of letters and digits, and single other characters.
+  let mut toks : Array (Bool × String) := #[]
+  let mut cur := ""
+  for c in src.toList do
+    if c.isAlphanum then cur := cur.push c
+    else
+      if !cur.isEmpty then toks := toks.push (true, cur); cur := ""
+      if c != ' ' && c != '\n' then toks := toks.push (false, c.toString)
+  -- Statements: `a = b + c * d ;`, 8 tokens each.
+  let mut trees : Array CalTree := #[]
+  let mut i := 0
+  while i + 8 ≤ toks.size do
+    let leaf (k : Nat) : CalTree :=
+      let t := toks[i + k]!
+      .leaf t.2 (t.2.length + k)
+    trees := trees.push (.node 0 (leaf 0) (.node 1 (leaf 2) (.node 2 (leaf 4) (leaf 6))))
+    i := i + 8
+  let mut env : Std.HashMap String Nat := {}
+  let mut acc := 0
+  let mut out : Array CalTree := #[]
+  for t in trees do
+    let (t', v) := t.walk env
+    if let .node _ (.leaf n _) _ := t then env := env.insert n v
+    out := out.push t'
+    acc := (acc + v) % 1000003
+  return acc + out.size
 
 /-- The summary of a decoded program: `Elab.summary`, with a first line
 that names the encoded file. -/
@@ -510,12 +564,12 @@ def main (args : List String) : IO UInt32 := do
   if let some out := out? then
     writeOutput cfg out
     if cfg.timePhases then
-      -- This uses what every phase built, so none of it is freed inside a
-      -- measured phase (freeing a large structure takes time of its own).
       (← IO.getStderr).putStrLn (s!"sizes: {text.utf8ByteSize} bytes, {toks.size} tokens, " ++
         s!"{tu.decls.size} external declarations, {p.globals.size} objects, " ++
         s!"{p.functions.size} functions")
-    return 0
+    -- This holds what every phase built, so none of it is freed inside a
+    -- measured phase, nor at all.
+    return ← exitKeeping (text, toks, tu, p, out, origins, diags)
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
@@ -532,6 +586,6 @@ def main (args : List String) : IO UInt32 := do
       if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
       else Emit.emitC cfg.opts.target cfg.opts.dialect p
     writeOutput cfg out
-    return 0
+    exitKeeping (text, toks, tu, p, out, origins, diags)
 
 end CFrontend.Cli

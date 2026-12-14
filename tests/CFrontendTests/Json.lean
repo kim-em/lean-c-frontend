@@ -253,6 +253,9 @@ def ast : List TestCase :=
    check "the checked encoder accepts the depth limit"
      ((JsonCodec.encodeChecked (deepProgram 9990)).toOption.isSome),
    check "brackets in strings do not count" (JsonCodec.textDepth "[\"[[{\\\"\",{}]" == 2),
+   check "the encoder's depth is the text's"
+     ([p, elabC "", deepProgram 50, elabC sample].all fun q =>
+       let (t, d) := JsonCodec.encodeWithDepth q; d == JsonCodec.textDepth t),
    check "a different program is not equal" (encodeDecode p != some (elabC "int x;")),
    errorIs "unknown version refused" (withTop p "version" (.num 2)) "json.version"
      "unsupported format version 2; this decoder reads version 1",

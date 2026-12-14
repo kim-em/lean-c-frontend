@@ -145,18 +145,24 @@ bound is a `size_t` object of the innermost block, set from its promoted
 size expression. -/
 def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array Ast.Stmt) := do
   if bs.isEmpty then return #[]
-  let some _ ← getFn
-    | if (← currentScopeKind) == .file then
-        fail pos "decl.vla-file-scope" "variably modified type at file scope"
-      else fail pos "unsupported.vla" "a variable length array type is not supported here"
+  -- In a parameter declarator, before the function's context exists: the
+  -- bounds are locals of the function, if this is a definition.
+  let proto := (← getFn).isNone && (← currentScopeKind) == .prototype
+  if (← getFn).isNone && !proto then
+    if (← currentScopeKind) == .file then
+      fail pos "decl.vla-file-scope" "variably modified type at file scope"
+    else fail pos "unsupported.vla" "a variable length array type is not supported here"
   let st ← sizeTType
   let al := ((← target).intLayout (← target).sizeT).align
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
       return .expr (mkE (.conv .toVoid (← lvalueConv e)) (.ofType .void) .rvalue p)
-    modifyFn fun c => { c with usedNames := c.usedNames.insert b }
-    addLocal { name := b, type := st, align := al, loc := p }
+    if proto then
+      modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
+    else
+      modifyFn fun c => { c with usedNames := c.usedNames.insert b }
+      addLocal { name := b, type := st, align := al, loc := p }
     return .vlaBound b (← promote e)
 
 /-- Enter the scope of a variably modified declaration (`FnCtx.vmLive`). -/
@@ -382,8 +388,15 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   | .vaArg l ap tn =>
     let ap ← vaListPtr ap false
     let (t, bs) ← withBounds (elabTypeName (hooks ()) tn)
+    -- C11 7.16.1.1p2: the type is one that a pointer to is spelled by
+    -- appending `*`, which an array type is not, so the behaviour is
+    -- undefined. GCC (11 to 15) stops with an internal error on a
+    -- variable length array type, and reads a fixed array as an aggregate
+    -- passed by value, which no argument can be.
     if t.ty.isVLA then
-      fail l.pos "unsupported.vla" "va_arg of a variable length array type is not supported"
+      fail l.pos "expr.va-arg-type" "va_arg of a variable length array type (C11 7.16.1.1p2: undefined)"
+    if t.ty matches .array .. then
+      fail l.pos "unsupported.va-arg-array" "va_arg of an array type (C11 7.16.1.1p2: undefined) is not supported"
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
     if t.ty.isLongDouble then failUnsupported l.pos .longDouble "unsupported.long-double" "long double values are not supported"
@@ -432,6 +445,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
     let g := mkE (.var r) ty .lvalue pos
     -- A block-scope static object of variably modified type, as declared.
     if let some vt := (← getFn).bind (·.staticViews[idx]?) then
+      if (← get).inStaticInit then return g
       let a := mkE (.addrOf g) (.ofType (.pointer ty)) .rvalue pos
       return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt)))) vt .lvalue pos
     return g
@@ -638,7 +652,8 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
   let vt := lhs.ty.valueType
   let one := intConstE 1 .int pos
   match vt.ty with
-  | .pointer _ =>
+  | .pointer q =>
+    if q.ty.isVLA then return ← vmAtomicPtrAdd pos lhs one (!inc) (!pre)
     let sz ← pointeeSize vt.ty pos
     atomicRMWOn pos lhs (.ptrAdd sz !inc) one !pre
   | t =>
@@ -648,6 +663,21 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
     let k ← arithKind ct pos
     atomicRMWOn pos lhs (.arith (if inc then .add else .sub) k (.ofType ct) .usualArith .assign)
       (convTo .usualArith one ct) !pre
+
+/-- `p += n`, `p -= n`, `++` and `--` on an atomic pointer to a variable
+length array (C11 6.5.16.2p3): the read-modify-write in bytes that GCC's
+fetch builtins perform (`ptrAdd 1`), of `n` times the canonical size of the
+pointee, as `__atomic_add_fetch (&p, n * sizeof *p, __ATOMIC_SEQ_CST)`
+gives it: the product, converted to the pointer type and then to
+`ptrdiff_t`. -/
+partial def vmAtomicPtrAdd (pos : SrcPos) (lhs n : AExpr) (sub fetchOld : Bool) : ElabM AExpr := do
+  let vt := lhs.ty.valueType
+  let .pointer q := vt.ty | fail pos "internal.vla" "expected a pointer"
+  let some sz ← vmSizeOf? q pos | fail pos "internal.vla" "no size for a variable length array"
+  let tg ← target
+  let v ← castTo pos vt (← arithmetic .mul n sz pos)
+  let v ← castTo pos (intType tg.ptrdiffT) v
+  atomicRMWOn pos lhs (.ptrAdd 1 sub) v fetchOld
 
 /-- An atomic read-modify-write of the plain operators on an atomic object:
 sequentially consistent, on a lock-free object only. -/
@@ -706,7 +736,19 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
     return mkE (.logNot e) (intType .int) .rvalue pos
 
 partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr := do
-  let (t, bs) ← withBounds (elabTypeName (hooks ()) tn)
+  -- In the initialiser of an object with static storage, which is
+  -- constant, the bounds are not evaluated (GCC does not evaluate them,
+  -- even with side effects), so the type name may be variably modified at
+  -- file scope too (`State.vmTypeName`): the cast is to the type with its
+  -- variable length arrays incomplete, which is compatible with it
+  -- (`staticVMType?`) and has the same pointer value.
+  let inStatic := (← get).inStaticInit
+  let (t, bs) ← withBounds ((if inStatic then vmTypeName else id) (elabTypeName (hooks ()) tn))
+  if t.ty.isVM && inStatic then
+    match staticVMType? t.ty with
+    | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x)
+    -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
+    | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x)
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if t.ty.isVM then boundStmts bs pos else pure #[]
@@ -842,7 +884,9 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     if (o == .add || o == .sub) && lt.isPointer then
       if !rhs.ty.ty.isInteger then fail pos "expr.type" "invalid operands to compound assignment"
       if let .pointer q := lt then
-        if q.ty.isVLA && !atomic then return ← vmPtrUpdate pos lhs rhs (o == .sub) false
+        if q.ty.isVLA then
+          if atomic then return ← vmAtomicPtrAdd pos lhs rhs (o == .sub) false
+          return ← vmPtrUpdate pos lhs rhs (o == .sub) false
       let sz ← pointeeSize lt pos
       if atomic then return ← atomicRMWOn pos lhs (.ptrAdd sz (o == .sub)) (← promote rhs) false
       return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
@@ -1258,6 +1302,11 @@ partial def atomicFetchOp (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Qua
     if scaled then
       if !v.ty.ty.isInteger then
         fail v.loc "atomic.operand-type" s!"the operand of '{n}' on a pointer must be an integer"
+      -- On a pointer to a variable length array, scaled at run time.
+      if let .pointer q := vt.ty then
+        if let some sz ← vmSizeOf? q pos then
+          let v ← castTo v.loc vt (← arithmetic .mul v sz pos)
+          return mk (.ptrAdd 1 (op == "sub")) (← castTo v.loc (intType (← target).ptrdiffT) v)
       let v ← castTo v.loc (intType (← target).ptrdiffT) v
       return mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub")) v
     let v ← castTo v.loc vt v
@@ -1949,7 +1998,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
 /-- The initialiser of an object with static or thread storage: both forms. -/
 partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
     ElabM Ast.GlobalInit := do
-  let tree ← elabInitializer t init pre
+  let saved := (← get).inStaticInit
+  modify fun s => { s with inStaticInit := true }
+  let tree ← try elabInitializer t init pre finally modify fun s => { s with inStaticInit := saved }
   let s ← get
   if denseTooLarge s t tree then
     fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
@@ -2085,19 +2136,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if d.type.ty.isVM && s.storage == some .static then
     if d.type.ty.isVLA then
       fail pos "decl.vla-static" s!"storage size of '{name}' isn't constant"
-    -- A static pointer to a variable length array (6.7.6.2p2 allows it in
-    -- a block): its bounds are set each time the declaration is reached;
-    -- the lifted global has a type without them (`staticVMType?`). The
-    -- scope of the identifier is that of the bounds the declaration sets,
-    -- for the jump rules: one that sets none is not supported.
-    let all := (vmBounds d.type.ty).all fun b => db.any (·.1 == b)
-    match staticVMType? d.type.ty with
-    | some gt =>
-      if !all then
-        fail pos "unsupported.vla-static" s!"the static object '{name}' of variably modified type without bounds of its own is not supported"
-      return ← staticVMObject s a name pos d.type gt db init pre
-    | none =>
-      fail pos "unsupported.vla-static" s!"the static object '{name}' of this variably modified type is not supported"
+    -- A static object of variably modified type, such as a pointer to a
+    -- variable length array (6.7.6.2p2 allows it in a block): its bounds
+    -- are set each time the declaration is reached; the lifted global has
+    -- a type without them, compatible with every value they take: the
+    -- variable length arrays incomplete (`staticVMType?`), or where that
+    -- is no type (`int (*)[n][m]`) of unspecified size, `[*]`.
+    let gt := (staticVMType? d.type.ty).getD (eraseBoundsT d.type.ty)
+    return ← staticVMObject s a name pos d.type gt db init pre
   if d.type.ty.isVLA then
     -- A variable length array object (6.7.6.2p4), allocated when the
     -- declaration is reached (6.2.4p7). It has no initialiser (6.7.9p3).
@@ -2178,7 +2224,9 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
     | none => pure { typed := .zero, flat := pushZeros #[] lay.size }
   let ro := isReadOnlyObject (← get) gq
   modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
-  return bstmts
+  -- The scope of the identifier begins here, for the jump rules.
+  pushLive (linkKey false idx) false
+  return bstmts.push (.vmStatic (linkKey false idx) t)
 
 /-- The type of an object declared with GCC's `__auto_type`: that of its
 initialiser after lvalue conversion and decay, which drops qualifiers and
@@ -2365,9 +2413,11 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     caseLabelAt l.pos
     return .default (← elabStmt s)
   | .compound _ items =>
+    -- `c` is read before `pushBlock`, so that it is no longer shared when
+    -- the context is modified (sharing would copy its arrays at each block).
+    let live := c.vmLive
     withScope .block do
       pushBlock
-      let live := c.vmLive
       let body ← tryCatch (blockItems items) fun e => do let _ ← popBlock; throw e
       let locals ← popBlock
       -- The end of the block ends the lifetimes of the variable length
@@ -2422,9 +2472,9 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       let b ← loopBody body
       return .doWhile b (← condition cnd)
   | .for l init cnd step body =>
+    let live := c.vmLive
     withScope .block do
       pushBlock
-      let live := c.vmLive
       let r ← tryCatch (do
           let initStmts ← match init with
             | .none => pure #[]
@@ -2487,6 +2537,20 @@ partial def asmRegType (t : CType) : ElabM Bool := do
   | some l => return l.size ≤ (← target).asm.regOperandSize
   | none => return false
 
+/-- Whether an operand of type `t` with constraint `c` is in memory although
+`c` allows a register: `c` allows memory, and `t` is an aggregate (a
+structure, union or array) of a known size other than 1, 2, 4, 8 and 16
+bytes. GCC uses memory for such an object (it has no machine mode a
+register holds); it may use a register for one of those sizes. -/
+partial def asmMemAggregate (c : AsmConstraint) (t : CType) : ElabM Bool := do
+  if !c.hasMem then return false
+  match t with
+  | .composite _ | .array .. =>
+    match typeLayout (← get) t with
+    | some l => return !([1, 2, 4, 8, 16].contains l.size)
+    | none => return false
+  | _ => return false
+
 /-- Check that every place of a constraint is one the target has. -/
 partial def asmPlacesOnTarget (pos : SrcPos) (text : String) (c : AsmConstraint) : ElabM Unit := do
   let t ← target
@@ -2535,6 +2599,64 @@ partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) : ElabM 
   if ← asmInRegister x then
     fail pos "expr.register-address" s!"{what} is in memory, but is a register variable, whose address cannot be taken"
 
+/-- Whether an expression converts a pointer to an integer (so it may be
+an address that GCC folds, `(long)&g + 4`). -/
+partial def asmMentionsAddress (e : AExpr) : Bool :=
+  match e.node with
+  | .conv .pointerToInt _ => true
+  | .conv _ x | .unary _ _ x | .logNot x => asmMentionsAddress x
+  | .arith _ _ a b | .cmp _ _ a b | .logAnd a b | .logOr a b | .comma a b =>
+    asmMentionsAddress a || asmMentionsAddress b
+  | .cond c a b => asmMentionsAddress c || asmMentionsAddress a || asmMentionsAddress b
+  | _ => false
+
+/-- Whether a pointer is the address of (a part of) a thread-local object,
+plus an offset. -/
+partial def asmThreadLocalAddr (s : State) (e : AExpr) : Bool :=
+  match e.node with
+  | .addrOf x | .conv .arrayDecay x | .conv .pointerToPointer x | .member x _ _ => asmThreadLocalAddr s x
+  | .ptrAdd p _ _ _ => asmThreadLocalAddr s p
+  | .var (.global sym) =>
+    let idx := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
+      else match s.symbols[sym]? with
+        | some (.global idx) => some idx
+        | _ => none
+    ((idx.bind (s.globals[·]?)).map (·.threadLocal)).getD false
+  | _ => false
+
+/-- The operand `x` (an rvalue) of an immediate-only input `n`: an integer
+constant expression, folded; or, on a target with symbolic immediates
+(`AsmTarget.symbolicImm`) and when the constraint has `i` (`symbolic`; GCC
+rejects an address for `n`), a pointer constant (an address constant, the
+address of a static object or function plus an offset, or an
+integer-valued pointer: `StaticInit.ptrConst`), or such a constant
+converted to an integer of pointer size, `(long)&g`, as a static
+initialiser may be (GCC prints the symbol, `%c0` without the `$`). An
+address of a thread-local object is not a constant. -/
+partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) : ElabM AExpr := do
+  let s ← get
+  let t ← target
+  if t.asm.symbolicImm && symbolic then
+    if x.ty.ty.isPointer then
+      match ptrConst s x with
+      | some _ => return foldPtrConds s x
+      | none =>
+        if asmThreadLocalAddr s x then
+          fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a thread-local object (which GCC accepts only without PIE or PIC)"
+        fail pos "asm.immediate" s!"asm operand {n} has an immediate-only constraint, but is not a constant (an address constant or an integer-valued pointer constant)"
+    if x.ty.ty.isInteger then
+      if let .conv .pointerToInt a := x.node then
+        if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
+          if (ptrConst s a).isSome then
+            return .mk (.conv .pointerToInt (foldPtrConds s a)) x.ty x.cat x.loc
+  if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
+    if let .error (.notConstant ..) := (evalIntConstExpr s x).run false then
+      fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is an integer computed from an address other than its conversion to an integer of pointer size"
+  if !x.ty.ty.isInteger then
+    fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type{if t.asm.symbolicImm then " or a pointer" else " (symbolic immediates are not supported on " ++ t.name ++ ")"}"
+  let v ← constValue x s!"asm operand {n} (an immediate)"
+  return mkE (.intConst v) x.ty.unqual .rvalue x.loc
+
 /-- A GNU `asm` statement (GCC manual, *Extended Asm*), with the constraints
 of the documented subset (`CFrontend.Asm`). -/
 partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
@@ -2542,9 +2664,9 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
   let pos := l.pos
   if quals.contains .goto || !labels.isEmpty then
     fail pos "unsupported.asm-goto" "asm goto is not supported"
-  let template ← asmText pos "the asm template" tmpl
+  let (template, bytes) ← asmTemplate pos tmpl
   if !extended then
-    return .asm { template, basic := true, volatile := true, loc := pos } #[] #[]
+    return .asm { template, bytes, basic := true, volatile := true, loc := pos } #[] #[]
   let t ← target
   let regSize := t.asm.regOperandSize
   -- Outputs.
@@ -2559,7 +2681,12 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
       | .error e => asmConstraintError opos "output" text e
     asmPlacesOnTarget opos text c
     let x ← elabRaw e
-    if c.hasReg then
+    -- A write-only aggregate that no register can hold (`asmMemAggregate`)
+    -- is in memory even where the constraint allows a register. (GCC
+    -- rejects a read-write one through a pointer, `"+rm"(*p)`, and accepts
+    -- one that is a named object: not supported.)
+    let inReg := c.hasReg && !(mode == .write && (← asmMemAggregate c x.ty.ty))
+    if inReg then
       checkModifiable x s!"asm output {k}"
     else
       -- In memory only: the object itself, an array or of incomplete type
@@ -2570,11 +2697,11 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
         fail opos "expr.read-only" s!"asm output {k} is (or has a part that is) read-only"
     if x.ty.ty.isAtomic then
       fail opos "unsupported.asm-atomic" s!"asm output {k} is an atomic object"
-    if c.hasReg && !(← asmRegType x.ty.ty) then
-      fail opos "unsupported.asm-operand" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {regSize} bytes"
+    if inReg && !(← asmRegType x.ty.ty) then
+      fail opos "unsupported.asm-operand" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {regSize} bytes{if c.hasMem then " (nor, written only, an aggregate whose size is not 1, 2, 4, 8 or 16 bytes, which is in memory)" else ""}"
     if c.hasMem && isBitField x then
       fail opos "asm.bit-field" s!"asm output {k} is a bit-field, which has no address for a memory constraint"
-    if !c.hasReg then asmMemoryOperand opos s!"asm output {k}" x
+    if !inReg then asmMemoryOperand opos s!"asm output {k}" x
     outInfo := outInfo.push { name, mode, constraint := c }
     outEs := outEs.push x
   -- Inputs.
@@ -2595,8 +2722,8 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
         | some o =>
           if o.mode != .write then
             fail ipos "asm.matching" s!"the matching constraint of asm operand {n} names the read-write ('+') output {m}"
-          if !o.constraint.hasReg then
-            fail ipos "unsupported.asm-matching" s!"the matching constraint of asm operand {n} names output {m}, which does not allow a register"
+          if !o.constraint.hasReg || !(← asmRegType outEs[m]!.ty.ty) then
+            fail ipos "unsupported.asm-matching" s!"the matching constraint of asm operand {n} names output {m}, which is not in a register"
           if inInfo.any (·.constraint.matching? == some m) then
             fail ipos "asm.matching" s!"asm operand {n} and an earlier input both match output {m}"
           let x ← elabRValue e
@@ -2625,11 +2752,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
           if !(← asmRegType x.ty.ty) then
             fail ipos "unsupported.asm-operand" s!"asm operand {n} cannot be in a register or an immediate: its type is not a scalar of at most {regSize} bytes"
           if c.hasReg then pure x
-          else
-            if !x.ty.ty.isInteger then
-              fail ipos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type (symbolic immediates are not supported)"
-            let v ← constValue x s!"asm operand {n} (an immediate)"
-            pure (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
+          else asmImmediate ipos n (c.places.contains .imm) x
     inInfo := inInfo.push { name, constraint := c }
     inEs := inEs.push x
   -- Clobbers.
@@ -2643,11 +2766,30 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
       fail pos "asm.clobber" s!"unknown register name '{raw}' in asm clobbers (for {t.name})"
     clobbers := clobbers.push nm
   let info : Ast.AsmInfo :=
-    { template, volatile := quals.contains .volatile || outInfo.isEmpty, outputs := outInfo,
+    { template, bytes, volatile := quals.contains .volatile || outInfo.isEmpty, outputs := outInfo,
       inputs := inInfo, clobbers, loc := pos }
   for h : k in [0:info.constraints.length] do
     let c := info.constraints[k]
     if t.asm.regsClobbered clobbers.toList c then
+      -- An input that may be an immediate and is an integer constant
+      -- expression is one (GCC accepts it whatever the optimisation).
+      if k ≥ outs.size && c.hasImm then
+        if let some x := inEs[k - outs.size]? then
+          if x.ty.ty.isInteger then
+            if let .ok (v, _) := (evalIntConstExpr (← get) x).run false then
+              inEs := inEs.set! (k - outs.size) (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
+              continue
+          -- So is one that may be an `i` immediate and is a symbolic one
+          -- (`asmImmediate`) without pointer arithmetic, such as `&g`
+          -- (`Expr.plainAddress`: GCC computes `&a[1]` or `(long)&g` into a
+          -- register, which the clobbers take).
+          if t.asm.symbolicImm && c.places.contains .imm && x.ty.ty.isPointer then
+            let s ← get
+            if (ptrConst s x).isSome && !asmThreadLocalAddr s x then
+              let x' := foldPtrConds s x
+              if x'.plainAddress then
+                inEs := inEs.set! (k - outs.size) x'
+                continue
       if c.places.all AsmPlace.isReg then
         fail pos "asm.clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows"
       fail pos "unsupported.asm-clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows (whether GCC uses its other places depends on its register allocation)"
@@ -2657,12 +2799,20 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
   if let some d := names.find? (fun nm => names.count nm > 1) then
     fail pos "asm.operand-name" s!"duplicate asm operand name '{d}'"
   for r in asmTemplateRefs template do
-    if !info.refOK r then
+    let targetPunct := match r with
+      | .punct ch => t.asm.punctuation.contains ch
+      | _ => false
+    if !info.refOK r && !targetPunct then
       match r with
       | .num m => fail pos "asm.operand-number" s!"operand number {m} out of range in the asm template ({outs.size + ins.size + info.readWriteCount} operands, counting the implicit inputs of '+' outputs)"
       | .name nm => fail pos "asm.operand-name" s!"undefined named operand '{nm}' in the asm template"
       | .bad why => fail pos "asm.template" s!"invalid asm template: {why}"
-      | .punct ch => fail pos "unsupported.asm-template" s!"the asm template uses '%{ch}', which is outside the supported subset"
+      | .punct ch =>
+        -- x86-64's `%&` (the local-dynamic TLS base) is accepted only
+        -- with local-dynamic references; GCC rejects every other one.
+        if t.asm.unsupportedPunctuation.contains ch then
+          fail pos "unsupported.asm-template" s!"the asm template uses '%&', which is outside the supported subset"
+        fail pos "asm.template" s!"invalid asm template: '%{ch}' is not an operand code of {t.name}"
   return .asm info outEs inEs
 
 /-- Record a `case` range in the innermost `switch`, converted to its
@@ -2749,6 +2899,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let H := hooks ()
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
+  modify fun st => { st with protoLocals := #[] }
   let d ← declarator H s.type f.decl .decl
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
@@ -2807,10 +2958,6 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       let ty := adjustParam ty {}
-      -- A variably modified parameter is printed by --emit=c as an
-      -- incoming pointer to an incomplete array (`staticVMType?`).
-      if ty.ty.isVM && (staticVMType? ty.ty).isNone then
-        fail p "unsupported.vla-knr" s!"the variably modified type of the old-style parameter '{n}' is not supported"
       -- The default argument promotions; an enumerated type promotes as
       -- its compatible integer type.
       let incoming : QualType := match ty.ty, intKindOf? (← get) ty.ty with
@@ -2863,6 +3010,14 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if used.contains b || b.isEmpty then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
       else if hasSideEffects e then
         entry := entry.push (.expr (mkE (.conv .toVoid e) (.ofType .void) .rvalue bp))
+  -- The bounds of type names in the parameters' size expressions that the
+  -- entry evaluates (`State.protoLocals`) are locals of the body.
+  let nested := VLA.boundsIn entry
+  for v in (← get).protoLocals do
+    if nested.contains v.name then
+      modifyFn fun c => { c with usedNames := c.usedNames.insert v.name }
+      addLocal v
+  modify fun st => { st with protoLocals := #[] }
   let mut stmts := entry ++ (← blockItems items)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
   for h : k in [0:c.gotos.size] do

@@ -34,6 +34,7 @@ def after (live : Live) : Stmt → Live
   | .vlaBound b _ => (b, false) :: live
   | .vlaAlloc x _ _ => (x, true) :: live
   | .vmDecl x => (x, false) :: live
+  | .vmStatic x _ => (x, false) :: live
   | _ => live
 
 /-- Apply `g` to the body of every statement expression in an expression
@@ -131,5 +132,18 @@ def placeGotoFrees (body : Stmt) : Stmt :=
     let frees := ((live.take (live.length - target.length)).filter (·.2)).toArray.map (·.1)
     if frees.isEmpty then .goto n else .vlaExit frees (.goto n)
   Id.run (stmtM (fun _ _ => pure ()) onGoto [] body)
+
+/-- The bounds that statements set, in them and in the statement
+expressions inside their expressions. -/
+partial def boundsIn (ss : Array Stmt) : Std.HashSet String :=
+  (go ss).run {} |>.2
+where
+  go (ss : Array Stmt) : StateM (Std.HashSet String) (Array Stmt) := do
+    for s in ss do
+      match s with
+      | .vlaBound b e => modify (·.insert b); let _ ← exprM go e
+      | .expr e => let _ ← exprM go e
+      | _ => pure ()
+    return ss
 
 end CFrontend.Elab.VLA
