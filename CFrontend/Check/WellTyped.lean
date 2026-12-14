@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
+import CFrontend.Float.CView
 
 /-!
 # The `WellTyped` judgement
@@ -882,44 +883,16 @@ def evalCmp (op : CmpOp) (a b : Int) : Bool :=
   | .lt => decide (a < b) | .gt => decide (a > b) | .le => decide (a ≤ b)
   | .ge => decide (a ≥ b) | .eq => decide (a = b) | .ne => decide (a ≠ b)
 
-/-- The exponent and fraction widths of the binary32 (`float`) and binary64
-(`double`) formats. -/
-def floatFields : FloatKind → Option (Nat × Nat)
-  | .float => some (8, 23)
-  | .double => some (11, 52)
-  | .longDouble => none
-
-/-- The value of a finite `float` or `double` bit pattern truncated toward
-zero (IEEE 754: sign, biased exponent, fraction; subnormals when the
-exponent field is 0); `none` for infinities and NaNs. -/
-def floatTrunc (fk : FloatKind) (bits : Nat) : Option Int :=
-  match floatFields fk with
-  | some (eb, fb) =>
-    let frac := bits % 2 ^ fb
-    let ex := (bits / 2 ^ fb) % 2 ^ eb
-    let neg := (bits / 2 ^ (fb + eb)) % 2 = 1
-    if ex = 2 ^ eb - 1 then none
-    else
-      let m := if ex = 0 then frac else frac + 2 ^ fb
-      -- The value is `m * 2 ^ e`.
-      let e : Int := (max ex 1 : Nat) - ((2 ^ (eb - 1) - 1 : Nat) : Int) - (fb : Int)
-      let mag : Nat := if e ≥ 0 then m * 2 ^ e.toNat else m / 2 ^ (-e).toNat
-      some (if neg then -(mag : Int) else mag)
-  | none => none
-
-/-- A `float` or `double` bit pattern converted to an integer kind: to
+/-- A `float` or `double` constant converted to an integer kind: to
 `_Bool`, 0 for a zero and 1 otherwise (6.3.1.2); otherwise the value
 truncated toward zero, which must be representable (6.3.1.4p1; `none`
-where the conversion is undefined). -/
-def floatToInt (fk : FloatKind) (k : IntKind) (bits : Nat) : Option Int :=
-  match floatFields fk with
-  | some (eb, fb) =>
-    if k = .bool then some (if bits % 2 ^ (eb + fb) = 0 then 0 else 1)
-    else
-      match floatTrunc fk bits with
-      | some v => if Representable t k v then some v else none
-      | none => none
-  | none => none
+where the conversion is undefined). The truncation is
+`lean-hardware-float`'s (`FloatBits.toInt?`, whose specification is
+`IEEEFloat.Spec.toInt?`: `FloatBits.toInt?_eq_spec`). -/
+def floatToInt (fk : FloatKind) (k : IntKind) (v : FloatBits) : Option Int :=
+  if fk = .longDouble then none
+  else if k = .bool then some (if v.isZero then 0 else 1)
+  else v.toInt? (minVal t k) (maxVal t k)
 
 variable (p : Program)
 
@@ -1055,12 +1028,12 @@ possibly negated. -/
 def arithTruth : Expr → Option Bool
   | .mk (.floatConst b) C _ _ =>
     match C.ty with
-    | .float fk => (floatFields fk).map fun (eb, fb) => b % 2 ^ (eb + fb) ≠ 0
+    | .float fk => if fk = .longDouble then none else some !b.isZero
     | _ => none
   | .mk (.complexConst re im) C _ _ =>
     match C.ty with
     | .complex fk =>
-      (floatFields fk).map fun (eb, fb) => decide (re % 2 ^ (eb + fb) ≠ 0 ∨ im % 2 ^ (eb + fb) ≠ 0)
+      if fk = .longDouble then none else some (!re.isZero || !im.isZero)
     | _ => none
   | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
   | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
@@ -1173,23 +1146,23 @@ def IntConstOK (v : Int) (T : QualType) (cat : ValueCat) : Prop :=
     | none => False
 
 /-- A floating constant (6.4.4.2): a `float` or `double` rvalue whose bit
-pattern fits the format. -/
-def FloatConstOK (bits : Nat) (T : QualType) (cat : ValueCat) : Prop :=
+pattern is in the type's format (binary32 or binary64). -/
+def FloatConstOK (v : FloatBits) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧
-  match T.ty with
-  | .float .float => bits < 2 ^ 32
-  | .float .double => bits < 2 ^ 64
-  | _ => False
+  match T.ty, v with
+  | .float .float, .binary32 _ => True
+  | .float .double, .binary64 _ => True
+  | _, _ => False
 
 /-- A complex constant (docs/AST.md, *Complex arithmetic*): a `float
 _Complex` or `double _Complex` rvalue whose two bit patterns, the real and
-imaginary parts, fit the format of the corresponding real type. -/
-def ComplexConstOK (re im : Nat) (T : QualType) (cat : ValueCat) : Prop :=
+imaginary parts, are in the format of the corresponding real type. -/
+def ComplexConstOK (re im : FloatBits) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧
-  match T.ty with
-  | .complex .float => re < 2 ^ 32 ∧ im < 2 ^ 32
-  | .complex .double => re < 2 ^ 64 ∧ im < 2 ^ 64
-  | _ => False
+  match T.ty, re, im with
+  | .complex .float, .binary32 _, .binary32 _ => True
+  | .complex .double, .binary64 _, .binary64 _ => True
+  | _, _, _ => False
 
 /-- The type of a string literal's array object (6.4.5p6): array of the
 element type with one element per code unit, the null included. -/
@@ -2376,17 +2349,16 @@ def itemSize : DataItem → Nat
 def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
   | .zeros _ => acc
   | .int w v => bytesAt pos (leBytes w v) acc
-  | .float32 b => bytesAt pos (leBytes 4 b) acc
-  | .float64 b => bytesAt pos (leBytes 8 b) acc
+  | .float32 b => bytesAt pos (leBytes 4 b.toNat) acc
+  | .float64 b => bytesAt pos (leBytes 8 b.toNat) acc
   | .addr s o => relocAt pos s o ++ acc
 
 /-- An item is well formed: nonempty zero runs, integers of width 1, 2, 4 or
-8 with a value below 2^(8 width), bit patterns of the format's width. -/
+8 with a value below 2^(8 width). -/
 def itemWF : DataItem → Bool
   | .zeros n => decide (n > 0)
   | .int w v => decide ((w = 1 ∨ w = 2 ∨ w = 4 ∨ w = 8) ∧ v < 2 ^ (8 * w))
-  | .float32 b => decide (b < 2 ^ 32)
-  | .float64 b => decide (b < 2 ^ 64)
+  | .float32 _ | .float64 _ => true
   | .addr _ _ => true
 
 def itemIsZeros : DataItem → Bool
@@ -2425,19 +2397,21 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   match T.nonAtomic with
   | .float .float =>
     match e.node with
-    | .floatConst b => some (bytesAt pos (leBytes 4 b) [])
+    | .floatConst (.binary32 b) => some (bytesAt pos (leBytes 4 b.toNat) [])
     | _ => none
   | .float .double =>
     match e.node with
-    | .floatConst b => some (bytesAt pos (leBytes 8 b) [])
+    | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
     | _ => none
   | .complex .float =>
     match e.node with
-    | .complexConst re im => some (bytesAt (pos + 4) (leBytes 4 im) (bytesAt pos (leBytes 4 re) []))
+    | .complexConst (.binary32 re) (.binary32 im) =>
+      some (bytesAt (pos + 4) (leBytes 4 im.toNat) (bytesAt pos (leBytes 4 re.toNat) []))
     | _ => none
   | .complex .double =>
     match e.node with
-    | .complexConst re im => some (bytesAt (pos + 8) (leBytes 8 im) (bytesAt pos (leBytes 8 re) []))
+    | .complexConst (.binary64 re) (.binary64 im) =>
+      some (bytesAt (pos + 8) (leBytes 8 im.toNat) (bytesAt pos (leBytes 8 re.toNat) []))
     | _ => none
   | .pointer _ => ptr e
   | .nullptr =>

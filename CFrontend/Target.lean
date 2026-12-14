@@ -304,9 +304,9 @@ alignment (its size is the type's): the size, for the sizes in
 def atomicAlign (t : Target) (size align : Nat) : Nat :=
   if t.atomicAlignSizes.contains size then max size align else align
 
-/-- Whether the default NaN an invalid floating operation produces has its
-sign set: on x86-64 (SSE), not on AArch64. -/
-def defaultNaNNegative (t : Target) : Bool := t.arch != "aarch64"
+/-- Whether the target is AArch64, whose floating arithmetic differs from
+x86-64's in the NaNs it produces (`CFrontend/Float/CView.lean`). -/
+def isAArch64 (t : Target) : Bool := t.arch == "aarch64"
 
 /-- LP64: `long` and pointers are 64 bits, `int` is 32. -/
 def isLP64 (t : Target) : Bool :=

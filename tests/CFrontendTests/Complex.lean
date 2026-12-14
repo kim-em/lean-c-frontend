@@ -8,7 +8,7 @@ import CFrontend
 /-!
 # Complex arithmetic tests
 
-Known-answer vectors for `CFrontend.Float.fma` (glibc's `fma`, on x86-64)
+Known-answer vectors for `FloatBits.fma` (glibc's `fma`, on x86-64)
 and for `CFrontend.Float.Complex` (complex `*` and `/` compiled by GCC 15 at
 `-O0` for x86-64 and for AArch64, run under QEMU; random operands and
 combinations of special values), and the interpreter's complex values:
@@ -594,8 +594,16 @@ def complexVectors : Array (Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat 
   (.fdiv, 0xffc00000, 0x0, 0x7f7fffff, 0x7e967699, 0xffc00000, 0xffc00000, 0xffc00000, 0x7fc00000)
 ]
 
-def sameBits (f : Format) (actual expected : Nat) : Bool :=
-  actual == expected || (isNaN f expected && isNaN f actual)
+/-- A binary64 bit pattern. -/
+def D (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)
+/-- A binary32 bit pattern. -/
+def F (n : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 n)
+
+/-- A result in the format of `fk` (binary32 for `float`, binary64 for
+`double`) with the expected bit pattern, or a NaN when that is one. -/
+def sameBits (fk : CFrontend.FloatKind) (actual : FloatBits) (expected : Nat) : Bool :=
+  actual.kind == fk &&
+    (actual.toNat == expected || (actual.isNaN && (FloatBits.ofNat fk expected).isNaN))
 
 def hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 
@@ -604,27 +612,24 @@ def table {α : Type} (name : String) (xs : Array α) (ok : α → Bool) (render
   check s!"{name} ({xs.size} vectors)" bad.isEmpty
     s!"{bad.size} failures, first: {(bad.toList.take 5).map render}"
 
-def runOp (fused : Bool) : Op → Nat → Nat → Nat → Nat → Nat × Nat
-  | .fmul => Complex.mul binary32
-  | .fdiv => Complex.divFloat
-  | .dmul => Complex.mul binary64
-  | .ddiv => Complex.divDouble fused
+def runOp (a64 : Bool) : Op → Nat → Nat → Nat → Nat → FloatBits × FloatBits
+  | .fmul, a, b, c, d => Complex.mul a64 (F a) (F b) (F c) (F d)
+  | .fdiv, a, b, c, d => Complex.divFloat a64 (F a) (F b) (F c) (F d)
+  | .dmul, a, b, c, d => Complex.mul a64 (D a) (D b) (D c) (D d)
+  | .ddiv, a, b, c, d => Complex.divDouble a64 (D a) (D b) (D c) (D d)
 
-def Op.fmt : Op → Format
-  | .fmul | .fdiv => binary32
-  | _ => binary64
-
-def complexOk (fused : Bool) : Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat → Bool
+def complexOk (a64 : Bool) : Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat → Bool
   | (op, a, b, c, d, x, y, x', y') =>
-    let r := runOp fused op a b c d
-    let (ex, ey) := if fused then (x', y') else (x, y)
-    sameBits op.fmt r.1 ex && sameBits op.fmt r.2 ey
+    let r := runOp a64 op a b c d
+    let (ex, ey) := if a64 then (x', y') else (x, y)
+    let fk : FloatKind := match op with | .fmul | .fdiv => .float | _ => .double
+    sameBits fk r.1 ex && sameBits fk r.2 ey
 
-def complexRender (fused : Bool) : Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat → String
+def complexRender (a64 : Bool) : Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat → String
   | (op, a, b, c, d, x, y, x', y') =>
-    let r := runOp fused op a b c d
-    let (ex, ey) := if fused then (x', y') else (x, y)
-    s!"{hex a} {hex b} {hex c} {hex d}: expected {hex ex} {hex ey}, got {hex r.1} {hex r.2}"
+    let r := runOp a64 op a b c d
+    let (ex, ey) := if a64 then (x', y') else (x, y)
+    s!"{hex a} {hex b} {hex c} {hex d}: expected {hex ex} {hex ey}, got {hex r.1.toNat} {hex r.2.toNat}"
 
 /-! ## The interpreter -/
 
@@ -647,11 +652,14 @@ def dzT := ty (.complex .double)
 def fzT := ty (.complex .float)
 def intT := ty (.int .int)
 def boolT := ty (.int .bool)
-def d (x : Int) : Nat := ofInt binary64 x
-def cc (re im : Nat) : Expr := e (.complexConst re im) dzT
-def fc (x : Nat) : Expr := e (.floatConst x) dT
-def nan : Nat := defaultNaN binary64
-def negZero : Nat := 2 ^ 63
+/-- Bit patterns written as numbers are binary64 ones. -/
+local instance : OfNat FloatBits n := ⟨D n⟩
+def d (x : Int) : FloatBits := FloatBits.ofInt .double x
+def cc (re im : FloatBits) : Expr := e (.complexConst re im) dzT
+def fc (x : FloatBits) : Expr := e (.floatConst x) dT
+def nan : FloatBits := FloatBits.qNaN .double true
+def negZero : FloatBits := FloatBits.signedZero .double true
+def inf : FloatBits := FloatBits.inf .double false
 
 /-- The global object `g` of type `double _Complex` and `y` of type
 `double`. -/
@@ -695,8 +703,8 @@ def interpTests : List TestCase :=
    checkEq "1 / i" (ev (e (.arith .div .complexDouble (fc (d 1)) (cc 0 (d 1))) dzT))
      (.ok (.complex 0 (d (-1)))),
    checkEq "(inf + nan i) * (1 + 1i), recovered"
-     (ev (e (.arith .mul .complexDouble (cc binary64.infBits nan) (cc (d 1) (d 1))) dzT))
-     (.ok (.complex binary64.infBits binary64.infBits)),
+     (ev (e (.arith .mul .complexDouble (cc inf nan) (cc (d 1) (d 1))) dzT))
+     (.ok (.complex inf inf)),
    checkEq "-(1 - 0i)" (ev (e (.unary .neg .complexDouble (cc (d 1) negZero)) dzT))
      (.ok (.complex (d (-1)) 0)),
    checkEq "(_Bool)(0 + nan i)" (ev (e (.conv .toBool (cc 0 nan)) boolT)) (.ok (.int 1)),
@@ -709,7 +717,7 @@ def interpTests : List TestCase :=
    checkEq "(double _Complex)3" (ev (e (.conv .cast (e (.intConst 3) intT)) dzT)) (.ok (.complex (d 3) 0)),
    checkEq "(double)(2 + 3i)" (ev (e (.conv .cast (cc (d 2) (d 3))) dT)) (.ok (.float (d 2))),
    checkEq "(float _Complex)(1 + 2i)" (ev (e (.conv .cast (cc (d 1) (d 2))) fzT))
-     (.ok (.complex (ofInt binary32 1) (ofInt binary32 2))),
+     (.ok (.complex (FloatBits.ofInt .float 1) (FloatBits.ofInt .float 2))),
    checkEq "-0 + 0i == 0 - 0i" (ev (e (.cmp .eq .complexDouble (cc negZero 0) (cc 0 negZero)) intT))
      (.ok (.int 1)),
    checkEq "nan i != nan i" (ev (e (.cmp .ne .complexDouble (cc 0 nan) (cc 0 nan)) intT)) (.ok (.int 1)),
@@ -754,11 +762,14 @@ def interpTests : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("complex arithmetic", [
-    table "binary64 fma" fmaVectors (fun (a, b, c, r) => sameBits binary64 (fma binary64 a b c) r)
-      (fun (a, b, c, r) => s!"fma {hex a} {hex b} {hex c}: expected {hex r}, got {hex (fma binary64 a b c)}"),
+    table "binary64 fma" fmaVectors (fun (a, b, c, r) => sameBits .double (FloatBits.fma false (D a) (D b) (D c)) r)
+      (fun (a, b, c, r) => s!"fma {hex a} {hex b} {hex c}: expected {hex r}, got {hex (FloatBits.fma false (D a) (D b) (D c)).toNat}"),
+    check "sameBits checks the result's format, not only its bits"
+      (sameBits .float (F 0) 0 && !sameBits .float (D 0) 0 && !sameBits .double (F 0x3f800000) 0x3f800000 &&
+       !sameBits .float (D 0x7ff8000000000000) 0x7fc00000),
     table "complex * and / (x86-64)" complexVectors (complexOk false) (complexRender false),
     table "complex * and / (AArch64)" complexVectors (complexOk true) (complexRender true),
-    checkEq "copysign" (copysign binary64 (ofInt binary64 1) (defaultNaN binary64), copysign binary32 0xff800000 0)
+    checkEq "copysign" ((FloatBits.copysign (d 1) nan).toNat, (FloatBits.copysign (F 0xff800000) (F 0)).toNat)
       (0xbff0000000000000, 0x7f800000)]),
    ("interpreter complex values", interpTests)]
 

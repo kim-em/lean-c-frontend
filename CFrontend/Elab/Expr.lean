@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Types
 import CFrontend.Elab.Symbols
+import CFrontend.Float.Literal
 
 /-!
 # Elaboration of expressions
@@ -238,8 +239,8 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some n
           | some .zero =>
             match ty with
-            | .float _ => some (.floatConst 0)
-            | .complex _ => some (.complexConst 0 0)
+            | .float fk => some (.floatConst (.zero fk))
+            | .complex fk => some (.complexConst (.zero fk) (.zero fk))
             | _ => some (.intConst 0)
           | _ => none
         if let some n := n? then
@@ -534,19 +535,20 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
 /-! ## Literals -/
 
 def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
-  match lit.suffix with
-  | .l => failUnsupported pos .longDouble "unsupported.long-double" "long double constants are not supported"
-  | sfx =>
-    let fk : FloatKind := if sfx == .f then .float else .double
-    let some fmt := floatFormatOf (← target) fk
-      | fail pos "unsupported.float-format" "unsupported floating format"
-    let r := Float.roundLiteral fmt lit.hex lit.mantissa lit.exponent
-    if r.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
-    else if r.underflow then warn pos "const.float-underflow" "floating constant truncated to zero"
+  -- The type and bits are `Float.literalConst`'s (`Float.literalConst_f`:
+  -- an `f` literal rounds directly to binary32).
+  match Float.literalConst lit with
+  | none => failUnsupported pos .longDouble "unsupported.long-double" "long double constants are not supported"
+  | some (fk, v, flags) =>
+    if !floatSupported (← target) fk then
+      fail pos "unsupported.float-format" "unsupported floating format"
+    if flags.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
+    else if lit.mantissa != 0 && v.isZero then
+      warn pos "const.float-underflow" "floating constant truncated to zero"
     if lit.imaginary then
       profileCheck pos .complex "an imaginary constant"
-      return mkE (.complexConst 0 r.bits) (.ofType (.complex fk)) .rvalue pos
-    return mkE (.floatConst r.bits) (.ofType (.float fk)) .rvalue pos
+      return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
+    return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit

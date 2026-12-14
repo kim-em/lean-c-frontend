@@ -17,7 +17,10 @@ permissive than ISO C, that is said here.
 | `Interp/ConstFold.lean` | the constant-folding property test |
 | `Interp/ConstFoldOps.lean` | one lemma per operator of integer constant expressions, relating the specification (`Check.iceVal`) to the interpreter's checked operations and to the elaborator's folding |
 | `Interp/ConstFoldProof.lean` | the constant-folding theorem (`constFold`): the interpreter (`evalRV_iceVal`) and the elaborator (`evalIntConstN_iceVal`) give every well-typed integer constant expression the value the specification gives |
-| `Float/Arith.lean` | binary32/binary64 arithmetic (temporary stand-in, see *Floating point*) |
+| `Interp/Printf.lean` | printf's `%f`, `%e` and `%g` conversions of a floating value |
+| `Float/CView.lean` | the operations on floating values (`FloatBits`), through `lean-hardware-float`'s C view (see *Floating point*) |
+| `Float/Complex.lean` | complex multiplication and division as GCC's generated code computes them |
+| `Float/Exact.lean` | exact rational values of floating constants, for GCC's folding of complex constants and for printf |
 
 ## Running it
 
@@ -546,18 +549,25 @@ in the unsigned type and wrap. A thread-local object (`_Thread_local`,
 ## Floating point
 
 PLAN.md requires every floating-point operation to use `lean-hardware-float`'s
-C view. Until that package exists, `CFrontend/Float/Arith.lean` is a
-small stand-in with the same role: binary32 and binary64 addition,
-subtraction, multiplication, division and square root, comparisons, and
-conversions between the formats and to and from integers, all correctly
-rounded to nearest, ties to even, with signed zeros, infinities and
-subnormals, computed exactly on rationals. An operation with a NaN
-operand returns it, quietened, with its sign and payload (the first one
-of two), and a conversion between `float` and `double` keeps a NaN's sign
-and leading payload bits, as the hardware of both targets does; an invalid
-operation (`∞ - ∞`, `0 × ∞`, `0/0`, `√-1`) produces the target's default
-quiet NaN (zero payload, the sign set on x86-64 and clear on AArch64). The
-signs matter beyond NaNs: complex division's recovery reads them with
+C view, and the interpreter does: a floating value is a `FloatBits`, a
+binary32 (`float`) or binary64 (`double`) bit pattern as a `BitVec`, and
+`CFrontend/Float/CView.lean` maps each operation the interpreter needs to
+the library: `+`, `-`, `*`, `/`, `sqrt` and `fma` to the C view of the
+target (`X86Float.C` on x86-64, `AArch64Float.C` on AArch64, both C11
+Annex F's default environment: round to nearest, ties to even, no traps),
+conversions between the formats and from integers to its conversions,
+comparisons, classification and the sign operations (`fabs`, `copysign`,
+`-x`) to its bit-level operations, and the conversion to an integer type
+to its truncation (`IEEEFloat.Ref.toInt?`, proved equal to its
+specification `IEEEFloat.Spec.toInt?`). The results are correctly rounded,
+with signed zeros, infinities and subnormals. The two targets differ only
+in NaNs, as their hardware does: an invalid operation (`∞ - ∞`, `0 × ∞`,
+`0/0`, `√-1`) produces the default quiet NaN, with an empty payload and
+the sign set on x86-64 and clear on AArch64; an operation with NaN
+operands returns the first one quietened on x86-64, and on AArch64 the
+first signalling one quietened, else the first. A conversion between
+`float` and `double` keeps a NaN's sign and leading payload bits on both.
+The signs matter beyond NaNs: complex division's recovery reads them with
 `copysign`. NaN payloads are unspecified, so any payload is a
 permitted observation; the interpreter explores this where the payload is
 printed: `printf` of a NaN is a choice between `nan` and `-nan`. The bytes
@@ -695,7 +705,7 @@ def constEval (s : Elab.State) (e : Expr) : Option Int :=
   | _ => none
 
 theorem constFold (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
-    (hfl : StdFloat Γ.target) (e : Expr) (v : Int) (hwt : Check.ExprWT Γ e)
+    (e : Expr) (v : Int) (hwt : Check.ExprWT Γ e)
     (hdef : (Check.iceVal Γ.target Γ.prog e).isSome) (hc : constEval s e = some v)
     (st : IState) (hp : st.ctx.prog = Γ.prog) (htg : st.ctx.target = Γ.target)
     (hf : SizeOf.sizeOf e ≤ st.fuel) :
@@ -722,10 +732,12 @@ The terms of the PLAN.md statement:
   uses at most that many and changes nothing else.
 
 The side conditions: the elaborator's state describes the same target and
-enumerations (`Agrees`, as `--emit=constfold-check` sets it up), every
-integer type of the target has at least one byte (`WidthsOK`), and the
-target's `float` and `double` are IEEE binary32 and binary64 (`StdFloat`,
-for the casts of floating constants).
+enumerations (`Agrees`, as `--emit=constfold-check` sets it up), and every
+integer type of the target has at least one byte (`WidthsOK`). A floating
+constant carries its format (`FloatBits`), and the specification, the
+interpreter and the elaborator all truncate it with
+`lean-hardware-float`'s `toInt?`, so no hypothesis on the target's
+floating formats is needed.
 
 It is the composition of two halves:
 

@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Interp.Basic
+import CFrontend.Interp.Printf
 
 /-!
 # The libc model
@@ -315,29 +316,25 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       if len == "L" then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
       let (v, ai') ← next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let bits ← asFloat v loc
-      let fmtD := CFrontend.Float.binary64
-      let body := CFrontend.Float.formatPrintf fmtD bits conv sp.prec sp.alt
-      let nan := CFrontend.Float.isNaN fmtD bits
+      let x ← asFloat v loc
+      let body := formatPrintf x conv sp.prec sp.alt
+      let nan := x.isNaN
       -- A NaN's sign is part of its unspecified payload: both are permitted.
-      let neg ← if nan then pure ((← choose 2) == 1)
-        else pure (CFrontend.Float.isNegative fmtD bits)
+      let neg ← if nan then pure ((← choose 2) == 1) else pure x.signbit
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
-      let finite := !nan && !CFrontend.Float.isInf fmtD bits
+      let finite := x.isFinite
       out := out ++ (pad sp sign "" body finite).toUTF8
     | 'a' | 'A' =>
       if len == "L" then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
       let (v, ai') ← next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let bits ← asFloat v loc
-      let fmtD := CFrontend.Float.binary64
-      let nan := CFrontend.Float.isNaN fmtD bits
-      let neg ← if nan then pure ((← choose 2) == 1)
-        else pure (CFrontend.Float.isNegative fmtD bits)
+      let x ← asFloat v loc
+      let nan := x.isNaN
+      let neg ← if nan then pure ((← choose 2) == 1) else pure x.signbit
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
-      let finite := !nan && !CFrontend.Float.isInf fmtD bits
+      let finite := x.isFinite
       let pfx := if !finite then "" else if conv == 'A' then "0X" else "0x"
-      out := out ++ (pad sp sign pfx (hexFloatBody bits sp.prec sp.alt (conv == 'A')) finite).toUTF8
+      out := out ++ (pad sp sign pfx (hexFloatBody x.toNat sp.prec sp.alt (conv == 'A')) finite).toUTF8
     | c => unsupported "printf-conversion" loc s!"printf: the conversion '%{c}' is not supported"
   return (out, ai)
 
@@ -623,8 +620,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     | .complex re im =>
       if name.startsWith "creal" then return .float re
       if name.startsWith "cimag" then return .float im
-      let fmt := if name == "conjf" then CFrontend.Float.binary32 else CFrontend.Float.binary64
-      return .complex re (CFrontend.Float.negate fmt im)
+      return .complex re im.neg
     | _ => internal loc s!"{name} of a value that is not complex"
   | "abort" => throw (.abort "abort() called")
   | "exit" => throw (.exit (toBits 8 (← argInt 0)))

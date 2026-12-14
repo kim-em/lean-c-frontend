@@ -82,11 +82,7 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 
 Not yet complete, and what remains for each:
 
-- 4 (expressions): float literal conversion through `lean-hardware-float`
-  (its literal conversion and C view are available), replacing the
-  stand-in `CFrontend/Float/Literal.lean`,
-  and the float literal theorem reusing its rounding theorems (PLAN.md,
-  Ground rules and *Proofs: Float literals*). Bit-fields of type `long`
+- 4 (expressions): bit-fields of type `long`
   wider than 32 bits promote to their declared type, where GCC computes at
   the field's width, so such arithmetic gives other results than GCC's
   (*Notes for consumers*; PLAN.md, *Accepted language*: bit-fields of
@@ -94,10 +90,7 @@ Not yet complete, and what remains for each:
 - 6 (semantics): the constant-folding theorem (`constFold`,
   `CFrontend/Interp/ConstFoldProof.lean`) does not cover integer constant
   expressions that read a `constexpr` bit-field member (`docs/INTERP.md`:
-  `--emit=constfold-check` checks them, the proof does not); and floating
-  point in the interpreter must go through `lean-hardware-float`'s C view
-  instead of the stand-in `CFrontend/Float/Arith.lean` (PLAN.md,
-  *Semantics*: floating point).
+  `--emit=constfold-check` checks them, the proof does not).
 - 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
   zlib and c-testsuite elaborate, pass the checker and the JSON round trip,
   but their own tests do not yet run through the `--emit=c` round trip (the
@@ -170,9 +163,12 @@ Not yet complete, and what remains for each:
   thread-local objects (also in two threads), weak symbols and aliases,
   forward-declared and untagged types, and more): each file is checked as above, and the originals linked, the
   outputs linked, and the interpreter on the linked units (`lean-cfront
-  --run FILES`, `docs/INTERP.md`) behave the same. Float literals are
-  converted exactly with rationals until `lean-hardware-float`'s conversion is
-  available.
+  --run FILES`, `docs/INTERP.md`) behave the same. Floating constants are `FloatBits` (`BitVec 32`/`BitVec 64` bit
+  patterns); literals are converted by `lean-hardware-float`'s literal
+  conversion, with the float literal theorems (`CFrontend/Float/Literal.lean`:
+  `convertLit_eq`, `convertLit_overflow`, `convertLit_finite`,
+  `convertLit_zero`), and static initialisers fold floating arithmetic
+  through its C view.
 - `lean-cfront --run FILE...`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model, the linking of several translation units
@@ -184,8 +180,8 @@ Not yet complete, and what remains for each:
   initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
   and on Csmith and YARPGen programs (`tests/generators/interp.sh`). Floating
-  point uses a temporary stand-in (`CFrontend/Float/Arith.lean`) until
-  `lean-hardware-float` provides its C view.
+  point goes through `lean-hardware-float`'s C view, x86-64's or AArch64's
+  (`CFrontend/Float/CView.lean`; `docs/INTERP.md`, *Floating point*).
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 - Milestone 12 (in part): the second target, `--target=aarch64-linux`
@@ -406,8 +402,8 @@ here:
   milestone 9).
 
 `lean-hardware-float`'s literal conversion and C view, requested in
-kim-em/lean-hardware-float#3, are available (the issue is closed): adopting them is
-milestones 4 and 6 above.
+kim-em/lean-hardware-float#3, are adopted (a pinned Lake dependency,
+requirement `x86float`).
 
 ## Notes for consumers
 
@@ -517,6 +513,20 @@ milestones 4 and 6 above.
   PLAN.md's *Definition of done* is met apart from items blocked
   upstream, one per Lean stable release and release candidate. Until
   then, pin a commit of `main`.
+- Floating constants (#41): `floatConst` holds a `FloatBits` (`binary32
+  (b : BitVec 32)` for `float`, `binary64 (b : BitVec 64)` for `double`)
+  instead of a `Nat`, and so do both parts of `complexConst`; the data
+  items `float32` and `float64` hold a `BitVec 32` and a `BitVec 64`.
+  `WellTyped` requires the constructor to match the node's type. The JSON
+  encoding is unchanged (version 1); its decoder now refuses a floating
+  constant whose type is not `float`, `double` or their complex types, or
+  whose pattern does not fit the format. `long double` values remain
+  unsupported (`docs/AST.md`, *Floating constants*, for the planned
+  representation). `lean-c-frontend` now depends on `lean-hardware-float`
+  (Lake requirement `x86float`, pinned to a commit of its `main`), which
+  every floating computation goes through. The constant-folding theorem
+  `constFold` no longer has the hypothesis `StdFloat` (`float` and `double`
+  are binary32 and binary64).
 - Milestone 14 (complex arithmetic): a new type constructor `CType.complex
   k` (layout `Target.complexLayout`: two parts, aligned as the part), the
   arithmetic and comparison kinds `complexFloat` and `complexDouble`, the

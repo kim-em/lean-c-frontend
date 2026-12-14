@@ -190,6 +190,21 @@ def deepProgram (n : Nat) : Program := Id.run do
     target := "x86_64-linux", composites := #[], enums := #[], globals := #[],
     functions := #[f], strings := #[] }
 
+/-- A function whose body evaluates the floating constant `v` at type `ty`
+(a `complexConst` with parts `v` and `im`, when given). -/
+def floatProgram (v : FloatBits) (ty : CType) (im : Option FloatBits := none) : Program := Id.run do
+  let pos : SrcPos := { file := "f.c", line := 1, col := 1 }
+  let node : ExprNode := match im with | some i => .complexConst v i | none => .floatConst v
+  let e : Expr := .mk node (.ofType ty) .rvalue pos
+  let body : FunctionBody := { params := #[], locals := #[], body := .block #[] #[.expr e] }
+  let f : FunctionDecl := {
+    name := "f", symbol := "f", type := .mk (.ofType .void) [] false true,
+    linkage := .external, definition := .external, isInline := false, noreturn := false,
+    body := some body, loc := pos }
+  return {
+    target := "x86_64-linux", composites := #[], enums := #[], globals := #[],
+    functions := #[f], strings := #[] }
+
 def ast : List TestCase :=
   let p := sampleProgram
   let enc := (JsonCodec.encode p).toOption.getD .null
@@ -197,6 +212,22 @@ def ast : List TestCase :=
   [checkEq "the sample elaborates without errors" (errorsOf sample) [],
    check "the sample has objects and functions" (p.functions.size ≥ 1 && p.globals.size ≥ 10),
    check "decode (encode p) = p on the sample" (encodeDecode p == some p),
+   check "a floating constant whose format is not its type's is not encoded"
+     (let refused (p : Program) := match JsonCodec.encodeChecked p with
+        | .error e => e.startsWith JsonCodec.badFloatPrefix | .ok _ => false
+      refused (floatProgram (.binary32 0) (.float .double)) &&
+      refused (floatProgram (.binary64 0) (.float .float)) &&
+      refused (floatProgram (.binary32 0) (.complex .float) (some (.binary64 0))) &&
+      refused (floatProgram (.binary32 0) (.complex .double) (some (.binary32 0)))),
+   check "a complex constant of its type's format is encoded and decoded"
+     (let p := floatProgram (.binary32 0) (.complex .float) (some (.binary32 0x3f800000))
+      match JsonCodec.encodeChecked p with
+      | .ok t => (JsonCodec.decodeString t).toOption == some p
+      | .error _ => false),
+   check "a floating constant of its type's format is encoded and decoded"
+     (match JsonCodec.encodeChecked (floatProgram (.binary64 0x3ff0000000000000) (.float .double)) with
+      | .ok t => (JsonCodec.decodeString t).toOption == some (floatProgram (.binary64 0x3ff0000000000000) (.float .double))
+      | .error _ => false),
    check "block-scope tags (fileScope := false) round-trip"
      (let q := elabC "void f(void) { struct l { int a; } x; enum le { Q } y; (void)x; (void)y; }"
       q.composites.any (!·.fileScope) && q.enums.any (!·.fileScope) && encodeDecode q == some q),

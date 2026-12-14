@@ -334,83 +334,53 @@ theorem convert_int (src dst : CType) (k : IntKind) (v : Int) (loc : SrcPos) (s 
     · have hb' : (k == IntKind.bool) = false := by cases k <;> simp_all <;> rfl
       simp only [hb', Bool.false_eq_true, ↓reduceIte, pure_apply, wrapKind_eq _ _ _ hw]
 
-set_option exponentiation.threshold 1100 in
-theorem floatTrunc_eq (fk : FloatKind) (hfk : fk ≠ .longDouble) (bits : Nat) :
-    Check.floatTrunc fk bits = Float.toIntTrunc? (floatFmt fk) bits := by
-  cases fk <;> simp at hfk <;>
-    simp [Check.floatTrunc, Check.floatFields, Float.toIntTrunc?, Float.decode, floatFmt,
-      Float.binary32, Float.binary64, Float.Format.width, Float.Format.emin, Float.Format.bias]
-  case float =>
-    have hc : ((bits : Int) / 8388608 % 256) = ((bits / 8388608 % 256 : Nat) : Int) := by omega
-    rw [hc]
-    by_cases h255 : bits / 8388608 % 256 = 255 <;> simp only [h255, ↓reduceIte, Option.map_none]
-    by_cases h0 : bits / 8388608 % 256 = 0 <;> simp only [h0, ↓reduceIte, Option.map_some, Float.Decoded.trunc]
-    · split <;> simp_all
-    · have : max (bits / 8388608 % 256) 1 = bits / 8388608 % 256 := by omega
-      rw [this]; split <;> simp_all
-  case double =>
-    have hc : ((bits : Int) / 4503599627370496 % 2048) = ((bits / 4503599627370496 % 2048 : Nat) : Int) := by omega
-    rw [hc]
-    by_cases h255 : bits / 4503599627370496 % 2048 = 2047 <;> simp only [h255, ↓reduceIte, Option.map_none]
-    by_cases h0 : bits / 4503599627370496 % 2048 = 0 <;> simp only [h0, ↓reduceIte, Option.map_some, Float.Decoded.trunc]
-    · split <;> simp_all
-    · have : max (bits / 4503599627370496 % 2048) 1 = bits / 4503599627370496 % 2048 := by omega
-      rw [this]; split <;> simp_all
+/-- The bounds of a kind other than `_Bool`, as the specification and the
+target state them. -/
+theorem intBounds_eq (t : Target) (k : IntKind) (hb : k ≠ .bool) :
+    Check.minVal t k = t.intMin k ∧ Check.maxVal t k = (t.intMax k : Int) := by
+  simp only [Check.minVal, Check.maxVal, Target.intMin, Target.intMax, hb, ↓reduceIte]
+  have hp : (1 : Nat) ≤ 2 ^ (t.intWidth k - 1) := Nat.one_le_two_pow
+  have hq : (1 : Nat) ≤ 2 ^ t.intWidth k := Nat.one_le_two_pow
+  by_cases hs : t.isSigned k = true
+  · simp only [hs, ↓reduceIte]; rw [Int.ofNat_sub hp]; simp
+  · simp only [hs, Bool.false_eq_true, ↓reduceIte]; rw [Int.ofNat_sub hq]; simp
 
-theorem nat_beq_decide (a b : Nat) : (a == b) = decide (a = b) := by
-  by_cases h : a = b <;> simp [h]
+theorem floatToInt_ne_longDouble {t : Target} {fk : FloatKind} {k : IntKind} {v : FloatBits}
+    {r : Int} (h : Check.floatToInt t fk k v = some r) : fk ≠ .longDouble := by
+  rintro rfl; simp [Check.floatToInt] at h
 
-theorem floatNonzero_eq (fk : FloatKind) (hfk : fk ≠ .longDouble) (b : Nat) (eb fb : Nat)
-    (h : Check.floatFields fk = some (eb, fb)) : floatNonzero fk b = !decide (b % 2 ^ (eb + fb) = 0) := by
-  cases fk <;> simp [Check.floatFields] at h hfk <;> obtain ⟨rfl, rfl⟩ := h <;>
-    simp [floatNonzero, Float.isZero, floatFmt, Float.binary32, Float.binary64, Float.Format.width] <;>
-    exact nat_beq_decide _ _
+/-- A floating constant converted to `_Bool`: 0 for a zero, else 1. -/
+theorem floatToInt_bool (t : Target) (fk : FloatKind) (hfk : fk ≠ .longDouble) (v : FloatBits) :
+    Check.floatToInt t fk .bool v = some (if v.isZero then 0 else 1) := by
+  simp [Check.floatToInt, hfk]
 
-theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : Nat) (r : Int) (loc : SrcPos)
-    (s : IState) (hk : Check.intKindOf s.ctx.prog dst = some k)
+/-- A floating constant converted to an integer kind other than `_Bool`:
+the truncation, in the kind's range. -/
+theorem floatToInt_int (t : Target) (fk : FloatKind) (hfk : fk ≠ .longDouble) (k : IntKind)
+    (hk : k ≠ .bool) (v : FloatBits) :
+    Check.floatToInt t fk k v = v.toInt? (t.intMin k) (t.intMax k) := by
+  obtain ⟨h1, h2⟩ := intBounds_eq t k hk
+  simp [Check.floatToInt, hfk, hk, h1, h2]
+
+theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : FloatBits) (r : Int)
+    (loc : SrcPos) (s : IState) (hk : Check.intKindOf s.ctx.prog dst = some k)
     (h : Check.floatToInt s.ctx.target fk k b = some r) :
     convert (.float fk) dst (.float b) loc s = .ok (.int r) s := by
   have hk' := intKindOf_eq _ _ _ hk
   have hm : (Value.float b == Value.missing) = false := rfl
-  unfold Check.floatToInt at h
-  split at h
-  case h_2 => simp at h
-  rename_i eb fb hf
-  have hfk : fk ≠ .longDouble := by rintro rfl; simp [Check.floatFields] at hf
+  have hfk := floatToInt_ne_longDouble h
   cases dst <;> simp [Check.intKindOf] at hk
   all_goals
     simp only [convert, bind_apply, get_apply, hm, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hk']
   all_goals
     by_cases hb : k = .bool
     · subst hb
-      simp only [↓reduceIte] at h
-      simp [show (IntKind.bool == IntKind.bool) = true from rfl, bind_apply, truthOf, pure_apply,
-        floatNonzero_eq fk hfk b eb fb hf]
+      rw [floatToInt_bool _ _ hfk] at h
+      simp [show (IntKind.bool == IntKind.bool) = true from rfl, bind_apply, truthOf, pure_apply]
       split <;> simp_all
     · have hb' : (k == IntKind.bool) = false := by cases k <;> simp_all <;> rfl
-      simp only [hb, ↓reduceIte] at h
-      rw [floatTrunc_eq fk hfk] at h
-      split at h <;> simp at h
-      rename_i x hx
-      obtain ⟨hr, rfl⟩ := h
-      simp only [hb', Bool.false_eq_true, ↓reduceIte, hx]
-      simp only [Check.Representable, Check.minVal, Check.maxVal, hb, ↓reduceIte] at hr
-      have hp : (1 : Int) ≤ 2 ^ (s.ctx.target.intWidth k - 1) := Int.pow_pos (by decide)
-      simp only [Target.intMin, Target.intMax]
-      have hq : (1 : Int) ≤ 2 ^ s.ctx.target.intWidth k := Int.pow_pos (by decide)
-      by_cases hs : s.ctx.target.isSigned k = true <;> simp only [hs, Bool.false_eq_true, ↓reduceIte] at hr ⊢
-      · have e : (((2 ^ (s.ctx.target.intWidth k - 1) - 1 : Nat)) : Int) = 2 ^ (s.ctx.target.intWidth k - 1) - 1 := by
-          rw [Int.natCast_sub (by have := Nat.one_le_two_pow (n := s.ctx.target.intWidth k - 1); omega), two_pow_cast]; rfl
-        rw [e, two_pow_cast]
-        simp only [show (-2 ^ (s.ctx.target.intWidth k - 1) ≤ x) = True from by simp; omega,
-          show (x ≤ 2 ^ (s.ctx.target.intWidth k - 1) - 1) = True from by simp; omega]
-        rfl
-      · have e : (((2 ^ s.ctx.target.intWidth k - 1 : Nat)) : Int) = 2 ^ s.ctx.target.intWidth k - 1 := by
-          rw [Int.natCast_sub (by have := Nat.one_le_two_pow (n := s.ctx.target.intWidth k); omega), two_pow_cast]; rfl
-        rw [e]
-        simp only [show ((0 : Int) ≤ x) = True from by simp; omega,
-          show (x ≤ 2 ^ s.ctx.target.intWidth k - 1) = True from by simp; omega]
-        rfl
+      rw [floatToInt_int _ _ hfk _ hb] at h
+      simp only [hb', Bool.false_eq_true, ↓reduceIte, h, pure_apply]
   all_goals done
 
 
@@ -625,78 +595,6 @@ theorem foldIntArith_rem_min_neg_one :
     (foldIntArith default .rem (.signed 32) (-2 ^ 31) (-1)).run false = .ok (0, true) ∧
     Check.evalArith (.signed 32) .rem (-2 ^ 31) (-1) = none := by
   exact ⟨rfl, by decide⟩
-
-/-! ### Casts of floating constants -/
-
-/-- The target's `float` and `double` are IEEE binary32 and binary64. -/
-def StdFloat (t : Target) : Prop :=
-  t.floatFormat .float = .binary32 ∧ t.floatFormat .double = .binary64
-
-theorem floatFormatOf_eq (t : Target) (ht : StdFloat t) (fk : FloatKind) (hfk : fk ≠ .longDouble) :
-    floatFormatOf t fk = some (floatFmt fk) := by
-  cases fk <;> simp_all [StdFloat, floatFormatOf, floatFmt]
-
-set_option exponentiation.threshold 1100 in
-/-- A decoded floating value is zero exactly when its bits other than the
-sign are. -/
-theorem decode_m_zero (fk : FloatKind) (hfk : fk ≠ .longDouble) (b : Nat) (d : Float.Decoded)
-    (h : Float.decode (floatFmt fk) b = some d) (eb fb : Nat)
-    (hf : Check.floatFields fk = some (eb, fb)) :
-    (d.m == 0) = decide (b % 2 ^ (eb + fb) = 0) := by
-  cases fk <;> simp [Check.floatFields] at hf hfk <;> obtain ⟨rfl, rfl⟩ := hf <;>
-    simp [Float.decode, floatFmt, Float.binary32, Float.binary64, Float.Format.width] at h ⊢
-  case float =>
-    by_cases h1 : b / 8388608 % 256 = 255
-    · simp [h1] at h
-    by_cases h2 : b / 8388608 % 256 = 0
-    · simp [h2] at h; subst h; simp; rw [Bool.eq_iff_iff]; simp; omega
-    · simp [h1, h2] at h; subst h; simp; omega
-  case double =>
-    by_cases h1 : b / 4503599627370496 % 2048 = 2047
-    · simp [h1] at h
-    by_cases h2 : b / 4503599627370496 % 2048 = 0
-    · simp [h2] at h; subst h; simp; rw [Bool.eq_iff_iff]; simp; omega
-    · simp [h1, h2] at h; subst h; simp; omega
-
-/-- A floating constant cast to an integer type other than `_Bool`, as the
-elaborator folds it. -/
-theorem floatToInt_of_trunc (t : Target) (fk : FloatKind) (hfk : fk ≠ .longDouble) (k : IntKind)
-    (hk : k ≠ .bool) (b : Nat) (d : Float.Decoded) (hd : Float.decode (floatFmt fk) b = some d)
-    (hfit : fitsIn t k d.trunc = true) :
-    Check.floatToInt t fk k b = some d.trunc := by
-  have hf : ∃ eb fb, Check.floatFields fk = some (eb, fb) := by
-    cases fk <;> simp_all [Check.floatFields]
-  obtain ⟨eb, fb, hf⟩ := hf
-  have := floatTrunc_eq fk hfk b
-  simp only [Float.toIntTrunc?, hd, Option.map_some] at this
-  simp [Check.floatToInt, hf, hk, this, (fitsIn_iff t k hk _).mp hfit]
-
-/-- A finite floating constant converted to `_Bool`. -/
-theorem floatToInt_bool (t : Target) (fk : FloatKind) (hfk : fk ≠ .longDouble) (b : Nat)
-    (d : Float.Decoded) (hd : Float.decode (floatFmt fk) b = some d) :
-    Check.floatToInt t fk .bool b = some (if d.m == 0 then 0 else 1) := by
-  have hf : ∃ eb fb, Check.floatFields fk = some (eb, fb) := by
-    cases fk <;> simp_all [Check.floatFields]
-  obtain ⟨eb, fb, hf⟩ := hf
-  rw [decode_m_zero fk hfk b d hd eb fb hf]
-  simp [Check.floatToInt, hf]
-
-set_option exponentiation.threshold 1100 in
-/-- An infinite or NaN floating constant converted to `_Bool` (which no
-literal gives) is 1. -/
-theorem floatToInt_bool_none (t : Target) (fk : FloatKind) (hfk : fk ≠ .longDouble) (b : Nat)
-    (hd : Float.decode (floatFmt fk) b = none) :
-    Check.floatToInt t fk .bool b = some 1 := by
-  cases fk <;> simp at hfk <;> simp [Check.floatToInt, Check.floatFields] <;>
-    simp only [Float.decode, floatFmt, Float.binary32, Float.binary64, Float.Format.width] at hd
-  case float =>
-    by_cases h1 : b / 8388608 % 256 = 255
-    · omega
-    · by_cases h2 : b / 8388608 % 256 = 0 <;> simp [h1, h2] at hd
-  case double =>
-    by_cases h1 : b / 4503599627370496 % 2048 = 2047
-    · omega
-    · by_cases h2 : b / 4503599627370496 % 2048 = 0 <;> simp [h1, h2] at hd
 
 end Elab
 

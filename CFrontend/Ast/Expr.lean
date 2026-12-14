@@ -334,13 +334,14 @@ inductive ExprNode where
   /-- An integer constant of the node's (integer or enumerated) type; the
   value is representable in that type. -/
   | intConst (value : Int)
-  /-- A floating constant: the bit pattern of the node's floating type. -/
-  | floatConst (bits : Nat)
+  /-- A floating constant: a bit pattern in the format of the node's
+  floating type (`binary32` for `float`, `binary64` for `double`). -/
+  | floatConst (v : FloatBits)
   /-- A complex constant of the node's complex type (`float _Complex` or
   `double _Complex`): the bit patterns of its real and imaginary parts, in
   the corresponding real type's format. GNU imaginary constants (`2.0i`)
   and folded constant expressions give them. -/
-  | complexConst (re im : Nat)
+  | complexConst (re im : FloatBits)
   /-- A string literal: the anonymous read-only array object `symbol`. -/
   | stringLit (symbol : String)
   | conv (kind : ConvKind) (e : Expr)

@@ -620,24 +620,18 @@ def truthy (v : Value) (loc : SrcPos) : M Bool := do
   match v with
   | .int x => return x != 0
   | .raw _ => return (← forceInt v none loc) != 0
-  | .float b => return !CFrontend.Float.isZero CFrontend.Float.binary64 b
-  | .complex re im =>
-    return !CFrontend.Float.isZero CFrontend.Float.binary64 re ||
-      !CFrontend.Float.isZero CFrontend.Float.binary64 im
+  | .float b => return !b.isZero
+  | .complex re im => return !re.isZero || !im.isZero
   | .ptr p => return p != .null
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc "a condition that is not scalar"
 
-/-- Whether a floating value of kind `k` is nonzero. -/
-def floatNonzero (k : FloatKind) (b : Nat) : Bool :=
-  !CFrontend.Float.isZero (floatFmt k) b
-
 /-- The truth value of a scalar of type `ty`. -/
 def truthOf (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
   match ty, v with
-  | .float k, .float b => return floatNonzero k b
+  | .float _, .float b => return !b.isZero
   -- Nonzero when either part is (a NaN is nonzero).
-  | .complex k, .complex re im => return floatNonzero k re || floatNonzero k im
+  | .complex _, .complex re im => return !re.isZero || !im.isZero
   | _, _ => truthy v loc
 
 /-- Convert `v` from type `src` to type `dst` (C11 6.3). -/
@@ -662,22 +656,20 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
       | _ => return .ptr q
     | _ => return .ptr (← intToPtr (toBits 64 (← forceInt v (intKindOf? p src) loc)))
   | .float k =>
-    let fmt := floatFmt k
+    let a64 := t.isAArch64
     match v, src with
-    | .float b, .float k' => return .float (if floatFmt k' == fmt then b else CFrontend.Float.convert (floatFmt k') fmt b)
+    | .float b, .float _ => return .float (b.convert a64 k)
     -- A complex value: its real part (C11 6.3.1.7p2).
-    | .complex re _, .complex k' => return .float (if floatFmt k' == fmt then re else CFrontend.Float.convert (floatFmt k') fmt re)
-    | _, _ => return .float (CFrontend.Float.ofInt fmt (← forceInt v (intKindOf? p src) loc))
+    | .complex re _, .complex _ => return .float (re.convert a64 k)
+    | _, _ => return .float (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc))
   | .complex k =>
     -- Part by part from a complex value; a real or integer value becomes
     -- the real part, with a `+0` imaginary part (C11 6.3.1.6, 6.3.1.7p1).
-    let fmt := floatFmt k
-    let part (k' : FloatKind) (b : Nat) : Nat :=
-      if floatFmt k' == fmt then b else CFrontend.Float.convert (floatFmt k') fmt b
+    let a64 := t.isAArch64
     match v, src with
-    | .complex re im, .complex k' => return .complex (part k' re) (part k' im)
-    | .float b, .float k' => return .complex (part k' b) 0
-    | _, _ => return .complex (CFrontend.Float.ofInt fmt (← forceInt v (intKindOf? p src) loc)) 0
+    | .complex re im, .complex _ => return .complex (re.convert a64 k) (im.convert a64 k)
+    | .float b, .float _ => return .complex (b.convert a64 k) (.zero k)
+    | _, _ => return .complex (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc)) (.zero k)
   | .composite _ | .array .. | .function _ => return v
   | _ =>
     let some k := intKindOf? p dst | internal loc "conversion to a non-scalar type"
@@ -692,12 +684,12 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
       | none => return .int (wrapKind t k (← forceInt v none loc))
     | .float b | .complex b _ =>
       -- A complex value converts through its real part (C11 6.3.1.7p2).
-      let fk := match src with | .float fk | .complex fk => fk | _ => .double
-      match CFrontend.Float.toIntTrunc? (floatFmt fk) b with
-      | some x =>
-        if t.intMin k ≤ x && x ≤ (t.intMax k : Int) then return .int x
-        else ub "float-to-int-overflow" loc s!"conversion of a floating value to an integer type that cannot represent it"
-      | none => ub "float-to-int-overflow" loc "conversion of an infinite or NaN value to an integer type"
+      match b.toInt? (t.intMin k) (t.intMax k) with
+      | some x => return .int x
+      | none =>
+        if b.isFinite then
+          ub "float-to-int-overflow" loc s!"conversion of a floating value to an integer type that cannot represent it"
+        else ub "float-to-int-overflow" loc "conversion of an infinite or NaN value to an integer type"
     | .ptr q => return .int (wrapKind t k (← ptrAddress q))
     | _ => internal loc s!"conversion of {repr v} to an integer type"
 
@@ -712,34 +704,36 @@ complex values, and a real value divided by a complex one, are GCC's
 (`CFrontend.Float.Complex`); `double _Complex` division depends on the
 target. -/
 def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
-  let f := if dbl then CFrontend.Float.binary64 else CFrontend.Float.binary32
-  let fused := (← tgt).arch == "aarch64"
-  let nn := (← tgt).defaultNaNNegative
-  let cdiv (a b c d : Nat) : Nat × Nat :=
-    if dbl then CFrontend.Float.Complex.divDouble fused a b c d nn
-    else CFrontend.Float.Complex.divFloat a b c d nn
-  let pair (r : Nat × Nat) : Value := .complex r.1 r.2
+  let a64 := (← tgt).isAArch64
+  let cdiv (a b c d : FloatBits) : FloatBits × FloatBits :=
+    if dbl then CFrontend.Float.Complex.divDouble a64 a b c d
+    else CFrontend.Float.Complex.divFloat a64 a b c d
+  let pair (r : FloatBits × FloatBits) : Value := .complex r.1 r.2
+  let add := FloatBits.add a64
+  let sub := FloatBits.sub a64
+  let mul := FloatBits.mul a64
+  let div := FloatBits.div a64
   match a, b with
   | .complex x y, .complex u w =>
     match op with
-    | .add => return .complex (CFrontend.Float.add (negNaN := nn) f x u) (CFrontend.Float.add (negNaN := nn) f y w)
-    | .sub => return .complex (CFrontend.Float.sub (negNaN := nn) f x u) (CFrontend.Float.sub (negNaN := nn) f y w)
-    | .mul => return pair (CFrontend.Float.Complex.mul f x y u w nn)
+    | .add => return .complex (add x u) (add y w)
+    | .sub => return .complex (sub x u) (sub y w)
+    | .mul => return pair (CFrontend.Float.Complex.mul a64 x y u w)
     | .div => return pair (cdiv x y u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .float x, .complex u w =>
     match op with
-    | .add => return .complex (CFrontend.Float.add (negNaN := nn) f x u) w
-    | .sub => return .complex (CFrontend.Float.sub (negNaN := nn) f x u) (CFrontend.Float.negate f w)
-    | .mul => return .complex (CFrontend.Float.mul (negNaN := nn) f x u) (CFrontend.Float.mul (negNaN := nn) f x w)
-    | .div => return pair (cdiv x 0 u w)
+    | .add => return .complex (add x u) w
+    | .sub => return .complex (sub x u) w.neg
+    | .mul => return .complex (mul x u) (mul x w)
+    | .div => return pair (cdiv x (.zero x.kind) u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .complex x y, .float u =>
     match op with
-    | .add => return .complex (CFrontend.Float.add (negNaN := nn) f x u) y
-    | .sub => return .complex (CFrontend.Float.sub (negNaN := nn) f x u) y
-    | .mul => return .complex (CFrontend.Float.mul (negNaN := nn) f x u) (CFrontend.Float.mul (negNaN := nn) f y u)
-    | .div => return .complex (CFrontend.Float.div (negNaN := nn) f x u) (CFrontend.Float.div (negNaN := nn) f y u)
+    | .add => return .complex (add x u) y
+    | .sub => return .complex (sub x u) y
+    | .mul => return .complex (mul x u) (mul y u)
+    | .div => return .complex (div x u) (div y u)
     | _ => internal loc "a complex operator that is not + - * /"
   | .missing, _ | _, .missing =>
     ub "no-return-value" loc "use of the value of a function that returned without one"
@@ -750,15 +744,14 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
   match kind with
   | .complexFloat | .complexDouble => complexArith op (kind == .complexDouble) a b loc
   | .float | .double =>
-    let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
-    let nn := (← tgt).defaultNaNNegative
+    let a64 := (← tgt).isAArch64
     let x ← asFloat a loc
     let y ← asFloat b loc
     match op with
-    | .add => return .float (CFrontend.Float.add (negNaN := nn) fmt x y)
-    | .sub => return .float (CFrontend.Float.sub (negNaN := nn) fmt x y)
-    | .mul => return .float (CFrontend.Float.mul (negNaN := nn) fmt x y)
-    | .div => return .float (CFrontend.Float.div (negNaN := nn) fmt x y)
+    | .add => return .float (x.add a64 y)
+    | .sub => return .float (x.sub a64 y)
+    | .mul => return .float (x.mul a64 y)
+    | .div => return .float (x.div a64 y)
     | _ => internal loc "a floating operator that is not + - * /"
   | .signed w | .unsigned w =>
     let x ← forceInt a none loc
@@ -803,12 +796,10 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
 
 def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
   match kind, op with
-  | .float, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary32 (← asFloat v loc))
-  | .double, .neg => return .float (CFrontend.Float.negate CFrontend.Float.binary64 (← asFloat v loc))
+  | .float, .neg | .double, .neg => return .float (← asFloat v loc).neg
   | .complexFloat, .neg | .complexDouble, .neg =>
-    let f := if kind == .complexFloat then CFrontend.Float.binary32 else CFrontend.Float.binary64
     let (re, im) ← asComplex v loc
-    return .complex (CFrontend.Float.negate f re) (CFrontend.Float.negate f im)
+    return .complex re.neg im.neg
   | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
   | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
   | .signed w, .bitNot => return .int (ofBitsSigned w (toBits w (-(← forceInt v none loc) - 1)))
@@ -825,10 +816,9 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
   | .complexFloat | .complexDouble =>
     -- Equal when both parts are (IEEE equality: `-0 == +0`, a NaN is
     -- unequal to everything).
-    let f := if kind == .complexFloat then CFrontend.Float.binary32 else CFrontend.Float.binary64
     let (x, y) ← asComplex a loc
     let (u, w) ← asComplex b loc
-    let eq := CFrontend.Float.compare? f x u == some .eq && CFrontend.Float.compare? f y w == some .eq
+    let eq := x.compare? u == some .eq && y.compare? w == some .eq
     match op with
     | .eq => return eq
     | .ne => return !eq
@@ -838,11 +828,9 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
     let y ← forceInt b none loc
     return cmpResult op (Ord.compare x y)
   | .float | .double =>
-    let fmt := if kind == .float then CFrontend.Float.binary32 else CFrontend.Float.binary64
-    let nn := (← tgt).defaultNaNNegative
     let x ← asFloat a loc
     let y ← asFloat b loc
-    match CFrontend.Float.compare? fmt x y with
+    match x.compare? y with
     | some o => return cmpResult op o
     | none => return op == .ne
   | .pointer =>
@@ -1427,8 +1415,8 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let b := (← get).log.size
     let x ← convert lhs.ty.ty cty.ty old loc
     let one : Value := match kind with
-      | .float => .float (CFrontend.Float.ofInt CFrontend.Float.binary32 1)
-      | .double => .float (CFrontend.Float.ofInt CFrontend.Float.binary64 1)
+      | .float => .float (FloatBits.ofInt .float 1)
+      | .double => .float (FloatBits.ofInt .double 1)
       | _ => .int 1
     let r ← arith (if inc then .add else .sub) kind x one loc
     let new ← store lv (← convert cty.ty lhs.ty.ty r loc) (a, b) loc
@@ -1597,8 +1585,8 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Valu
     let mut n := 0
     while x > 0 do n := n + x % 2; x := x / 2
     return .int n
-  | .fabs => return .float (CFrontend.Float.fabs CFrontend.Float.binary64 (← asFloat vs[0]! loc))
-  | .sqrt => return .float (CFrontend.Float.sqrt (negNaN := (← tgt).defaultNaNNegative) CFrontend.Float.binary64 (← asFloat vs[0]! loc))
+  | .fabs => return .float (← asFloat vs[0]! loc).fabs
+  | .sqrt => return .float ((← asFloat vs[0]! loc).sqrt (← tgt).isAArch64)
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>

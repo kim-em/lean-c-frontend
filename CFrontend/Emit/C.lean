@@ -386,7 +386,9 @@ def hexFraction (n w : Nat) : String := Id.run do
   return String.ofList rev
 
 /-- A floating constant as an exact hexadecimal floating constant. -/
-def floatStr (fk : FloatKind) (bits : Nat) : String × Bool :=
+def floatStr (v : FloatBits) : String × Bool :=
+  let fk := v.kind
+  let bits := v.toNat
   let (mb, eb, bias) : Nat × Nat × Nat := if fk == .float then (23, 8, 127) else (52, 11, 1023)
   let sfx := if fk == .float then "F" else ""
   let sign := bits / 2 ^ (mb + eb) % 2 == 1
@@ -489,7 +491,7 @@ def isBitFieldE (e : Expr) : Bool :=
 def zeroOf (t : QualType) : Expr :=
   let u := t.unqual
   match t.ty with
-  | .float _ => mkE (.floatConst 0) u
+  | .float fk => mkE (.floatConst (.zero fk)) u
   | .pointer _ => mkE (.conv .nullToPointer (mkE (.intConst 0) (.ofType (.int .int)))) u
   | _ => mkE (.intConst 0) u
 
@@ -1060,16 +1062,11 @@ partial def pe (e : Expr) : M (String × Bool) := do
         if let some lit := stringLiteral c.t c.dialect sd then return (lit, false)
     return (c.n.sym.getD s (mangle s), false)
   | .intConst v => return intConstStr c e.ty.ty v
-  | .floatConst b =>
-    match e.ty.ty with
-    | .float fk => return floatStr fk b
-    | _ => return (toString b, false)
+  | .floatConst b => return floatStr b
   -- `__builtin_complex` keeps the parts exactly, signed zeros, infinities
   -- and NaNs included, which `re + im * 1.0i` would not.
   | .complexConst re im =>
-    match e.ty.ty with
-    | .complex fk => return (s!"__builtin_complex({(floatStr fk re).1}, {(floatStr fk im).1})", false)
-    | _ => return (s!"{re}, {im}", true)
+    return (s!"__builtin_complex({(floatStr re).1}, {(floatStr im).1})", false)
   | .complexPart im x => wrap ((if im then "__imag__ " else "__real__ ") ++ (← pe x).1)
   | .conv k x =>
     match k with

@@ -162,8 +162,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
         | .zeros n => s!" zeros {n}"
         | .int w v => s!" int{w} {v}"
-        | .float32 b => s!" f32 0x{String.ofList (Nat.toDigits 16 b)}"
-        | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b)}"
+        | .float32 b => s!" f32 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+        | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}") ++ "\n"
   for st in p.strings do
     out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}\n"
@@ -377,8 +377,8 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
         out := out ++ (match it with
           | .zeros n => s!"  zeros {n}"
           | .int w v => s!"  int {w} {v}"
-          | .float32 b => s!"  f32 {b}"
-          | .float64 b => s!"  f64 {b}"
+          | .float32 b => s!"  f32 {b.toNat}"
+          | .float64 b => s!"  f64 {b.toNat}"
           | .addr sym o => s!"  addr {sym} {o}") ++ "\n"
       let hex (b : Nat) : String :=
         let d (k : Nat) := "0123456789abcdef".get ⟨k⟩
