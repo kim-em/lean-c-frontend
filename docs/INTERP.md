@@ -505,7 +505,7 @@ in the unsigned type and wrap. A thread-local object (`_Thread_local`,
 
 ## Floating point
 
-PLAN.md requires every floating-point operation to use `lean-x86-float`'s
+PLAN.md requires every floating-point operation to use `lean-hardware-float`'s
 C view. Until that package exists, `CFrontend/Float/Arith.lean` is a
 small stand-in with the same role: binary32 and binary64 addition,
 subtraction, multiplication, division and square root, comparisons, and

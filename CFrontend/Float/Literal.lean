@@ -6,7 +6,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 /-!
 # Floating literal conversion (temporary)
 
-PLAN.md: every floating-point computation uses `lean-x86-float`; until it
+PLAN.md: every floating-point computation uses `lean-hardware-float`; until it
 provides literal conversion, this single module is the temporary
 implementation, to be replaced by it.
 
