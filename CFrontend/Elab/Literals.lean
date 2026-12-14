@@ -106,10 +106,13 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
     if units.size != 1 then
       fail pos "const.char-too-long" "UTF-8 character constant must be a single code unit"
     return (units[0]!, ek)
-  | _ =>
+  | pfx =>
     -- More than one character: implementation-defined (C11 6.4.4.4p11);
-    -- like GCC, the value is that of the last one.
+    -- like GCC, the value is that of the last one. C23 6.4.4.5p2 makes a
+    -- UTF-16 or UTF-32 character constant one code unit.
     if units.size != 1 then
+      if c23 && (pfx == .utf16 || pfx == .utf32) then
+        fail pos "const.char-too-long" "character constant must be a single code unit"
       warn pos "const.char-too-long" "character constant too long for its type"
     return (wrapTo t ek (units.back?.getD 0), ek)
 
