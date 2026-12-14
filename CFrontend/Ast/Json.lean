@@ -619,7 +619,10 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   key "linkage"; wEnum g.linkage; key "status"; wEnum g.status
   key "threadLocal"; wBool g.threadLocal; key "tlsModel"; wOpt wEnum g.tlsModel
   key "align"; wNat g.align; key "attrs"; wAttrs g.attrs; key "init"; wOpt wGlobalInit g.init
-  key "readOnly"; wBool g.readOnly; key "loc"; wPos g.loc; close
+  key "readOnly"; wBool g.readOnly; key "loc"; wPos g.loc
+  -- Optional, omitted when absent.
+  if let some l := g.outputLoc then key "outputLoc"; wPos l
+  close
 
 def wLocal (v : LocalVar) : EncM Unit := do
   openObj "name"; wStr v.name; key "source"; wStr v.source; key "type"; typeRef v.type
@@ -636,7 +639,10 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   key "isInline"; wBool f.isInline; key "noreturn"; wBool f.noreturn
   key "alwaysInline"; wBool f.alwaysInline; key "noinline"; wBool f.noinline
   key "attrs"; wAttrs f.attrs; key "align"; wOpt wNat f.align; key "body"; wOpt wBody f.body
-  key "loc"; wPos f.loc; close
+  key "loc"; wPos f.loc
+  -- Optional, omitted when absent.
+  if let some l := f.outputLoc then key "outputLoc"; wPos l
+  close
 
 def wStringData (s : StringData) : EncM Unit := do
   openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
@@ -1354,8 +1360,8 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
   return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem) }
 
 def decGlobal (j : Json) : DecM GlobalVar := do
-  let fs ← fields j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"]
+  let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc"]
   return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
            type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
            status := ← fld fs "status" (decEnum "definition status"),
@@ -1363,7 +1369,8 @@ def decGlobal (j : Json) : DecM GlobalVar := do
            tlsModel := ← fld fs "tlsModel" (decOpt (decEnum "TLS model")),
            align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
            init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
-           loc := ← fld fs "loc" decPos }
+           loc := ← fld fs "loc" decPos,
+           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·) }
 
 def decLocal (j : Json) : DecM LocalVar := do
   let fs ← fields j "a local variable" #["name", "source", "type", "align", "loc"]
@@ -1382,8 +1389,8 @@ def decBody (j : Json) : DecM FunctionBody := do
            body := ← fld fs "body" decStmt }
 
 def decFunction (j : Json) : DecM FunctionDecl := do
-  let fs ← fields j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
-    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"]
+  let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
+    "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc"]
   return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
            type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
            definition := ← fld fs "definition" (decEnum "function definition"),
@@ -1391,7 +1398,8 @@ def decFunction (j : Json) : DecM FunctionDecl := do
            alwaysInline := ← fld fs "alwaysInline" decBool,
            noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
            align := ← fld fs "align" (decOpt decNat),
-           body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos }
+           body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
+           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·) }
 
 def decTypedef (j : Json) : DecM (String × QualType) := do
   let fs ← fields j "a typedef" #["name", "type"]

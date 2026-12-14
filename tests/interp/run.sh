@@ -55,7 +55,7 @@ declare -A KNOWN_UB=()
 # Programs that create threads call functions the libc model does not have
 # (PLAN.md, Semantics: the interpreter runs a single thread); their expect
 # files give the results a correct build gives, which GCC's must be.
-declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_x86_forms.c]=asm [emitc/progs/asm_keyword_names.c]=asm
+declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_file_order.c]=asm [emitc/progs/asm_x86_forms.c]=asm [emitc/progs/asm_keyword_names.c]=asm
   [emitc/progs/threads_tls.c]=external-call [emitc/progs/threads_pthread.c]=external-call)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
 nocheck() { if head -2 "$1" | grep -q -- '--no-check'; then echo --no-check; fi; }

@@ -110,6 +110,14 @@ structure Ctx where
   n : Names
   locals : Std.HashMap String String := {}
   localVars : Std.HashMap String LocalVar := {}
+  /-- With file-scope asm: string literals are printed as literals, and
+  the sources of automatic initialisations are `static const` objects of
+  the body, as in an inline definition, so that GCC outputs them as it
+  does the original's constants (read-only, not among the objects). -/
+  literalStrings : Bool := false
+  /-- With file-scope asm, the function definition (by index) each lifted
+  block-scope static is in, by symbol: the last defined before it. -/
+  staticOwner : Std.HashMap String Nat := {}
   /-- Per bound: the text its `vlaBound` statement sets it to, instead of
   its expression. -/
   boundText : Std.HashMap String String := {}
@@ -143,6 +151,8 @@ structure EState where
   extras : Array GlobalVar := #[]
   /-- The all-zero object that zero-initialising steps copy from. -/
   zeroName : Option String := none
+  /-- The number of references to the all-zero object printed. -/
+  zeroUses : Nat := 0
   zeroSize : Nat := 1
   /-- The definitions of block-scope statics for the body of the inline
   definition being printed (`Ctx.inlineOnly`). -/
@@ -154,6 +164,9 @@ structure EState where
   blocks (`Stmt.vmStatic`), and the lifted objects whose initialisers
   refer to them, printed after them: none is printed at file scope. -/
   blockStatics : Std.HashSet String := {}
+  /-- The lifted statics printed in a function that is not an inline
+  definition (with file-scope asm), by symbol. -/
+  inFunction : Std.HashSet String := {}
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -911,6 +924,39 @@ declaration can give it (`docs/AST.md`, *`--emit=c`*). -/
 def blockStatic (g : GlobalVar) : Bool :=
   g.linkage == .none && Elab.hasUnspecifiedBound g.type.ty
 
+/-- The objects declared in a block: the block statics (`blockStatic`) and
+the lifted objects whose initialisers refer to one of them. -/
+def blockObjects (gs : Array GlobalVar) : Std.HashSet String := Id.run do
+  let mut inBlock : Std.HashSet String :=
+    gs.foldl (fun acc d => if blockStatic d then acc.insert d.symbol else acc) {}
+  let mut grow := true
+  while grow do
+    grow := false
+    for d in gs do
+      if d.linkage == .none && !inBlock.contains d.symbol &&
+          (initSymbols d).toList.any inBlock.contains then
+        inBlock := inBlock.insert d.symbol; grow := true
+  return inBlock
+
+/-- The objects, functions and string literals an expression refers to,
+by symbol. -/
+def exprGlobals (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
+  foldE (fun acc e => match e.node with
+    | .var (.global s) | .stringLit s => acc.insert s
+    | _ => acc) (fun acc _ => acc) acc e
+
+/-- The objects and functions an object's initialiser refers to. -/
+def initGlobals (g : GlobalVar) : Std.HashSet String :=
+  let rec go (acc : Std.HashSet String) : StaticInit → Std.HashSet String
+    | .scalar e => exprGlobals acc e
+    | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => go a x) acc
+    | .union _ v => go acc v
+    | _ => acc
+  match g.init with
+  | some gi => go (initSymbols g) gi.typed
+  | none => {}
+
+
 /-- The dimensions of a type whose canonical size expression is `e`
 (`docs/AST.md`, *Variably modified types*): each the bound it reads or a
 constant length, outermost first, and the constant size of the innermost
@@ -977,7 +1023,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .var (.local n) => return (c.locals.getD n (mangle n), false)
   | .var (.global s) => return (c.n.sym.getD s (mangle s), false)
   | .stringLit s =>
-    if c.inlineOnly then
+    if c.inlineOnly || c.literalStrings then
       if let some sd := c.p.strings.find? (·.symbol == s) then
         if let some lit := stringLiteral c.t c.dialect sd then return (lit, false)
     return (c.n.sym.getD s (mangle s), false)
@@ -996,7 +1042,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
       match x.node, x.ty.ty with
       | .stringLit sym, .array el _ =>
         let lit := (c.p.strings.find? (·.symbol == sym)).bind (stringLiteral c.t c.dialect)
-        if c.inlineOnly && el.quals.const && lit.isSome then
+        if (c.inlineOnly || c.literalStrings) && el.quals.const && lit.isSome then
           return ← wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
         pe x
       | _, _ => pe x
@@ -1351,7 +1397,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let tgt := pathExpr c root path
     if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf tgt.ty)]
     let size := ((layoutOf c tgt.ty.ty).map (·.size)).getD 0
-    let z ← if c.inlineOnly then do
+    let z ← if c.inlineOnly || c.literalStrings then do
         let z ← freshGlobal "__lcf_zeros"
         modify fun s => { s with localStatics := s.localStatics.push s!"static const unsigned char {z}[{max size 1}] = {emptyInit c};" }
         pure z
@@ -1365,7 +1411,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
     let arrTy : QualType := .ofType (.array el.unqual (.fixed n))
     let name ← freshGlobal "__lcf_init"
     let us := units.extract 0 count
-    if c.inlineOnly then
+    if c.inlineOnly || c.literalStrings then
       let cty : QualType := .ofType (.array (el.unqual.withQuals { const := true }) (.fixed n))
       let line := "static " ++ tyDecl c cty name ++ " = " ++ (← initStr cty (.string us)) ++ ";"
       modify fun s => { s with localStatics := s.localStatics.push line }
@@ -1381,6 +1427,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
 
 /-- The all-zero object, at least `size` bytes long. -/
 partial def zeroObject (size : Nat) : M String := do
+  modify fun s => { s with zeroUses := s.zeroUses + 1 }
   match (← get).zeroName with
   | some z =>
     modify fun s => { s with zeroSize := max s.zeroSize size }
@@ -1516,15 +1563,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
     if !blockStatic g then return #[]
     -- The objects declared in a block: the block statics and the lifted
     -- objects whose initialisers refer to one of them.
-    let mut inBlock : Std.HashSet String :=
-      c.p.globals.foldl (fun acc d => if blockStatic d then acc.insert d.symbol else acc) {}
-    let mut grow := true
-    while grow do
-      grow := false
-      for d in c.p.globals do
-        if d.linkage == .none && !inBlock.contains d.symbol &&
-            (initSymbols d).toList.any inBlock.contains then
-          inBlock := inBlock.insert d.symbol; grow := true
+    let inBlock := blockObjects c.p.globals
     modify fun s => { s with blockStatics := s.blockStatics.insert x }
     let mut out := #[]
     if let (_, some l) ← globalLines g (some t) then out := out.push l
@@ -1894,7 +1933,37 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       | .var (.global s) => acc.insert s
       | _ => acc) (fun acc _ => acc) ({} : Std.HashSet String) b.body
   let lifted := if inlineOnly then c.p.globals.filter fun g => g.linkage == .none && refs.contains g.symbol && !blockStatic g
-    else #[]
+    else if c.p.fileAsms.isEmpty then #[] else Id.run do
+      -- With file-scope asm, the lifted block-scope statics are printed in
+      -- their function, as inline definitions print them: GCC outputs a
+      -- block-scope static at the end of the translation unit (at -O0),
+      -- not where a file-scope declaration would put it
+      -- (`fileScopeOrder`). Those it refers to first.
+      let inBlock := blockObjects c.p.globals
+      let mut byName : Std.HashMap String GlobalVar := {}
+      for g in c.p.globals do
+        if g.linkage == .none && !inBlock.contains g.symbol then byName := byName.insert g.symbol g
+      let mut out : Array GlobalVar := #[]
+      let mut done : Std.HashSet String := {}
+      -- Depth-first, deps before users; `(symbol, expanded)`.
+      let mut stack : Array (String × Bool) :=
+        (c.p.globals.filter fun g => refs.contains g.symbol || c.staticOwner[g.symbol]? == some fi).reverse.map
+          (·.symbol, false)
+      let mut fuel := 4 * c.p.globals.size + stack.size + 1
+      while h : 0 < stack.size do
+        if fuel == 0 then break
+        fuel := fuel - 1
+        let (sym, expanded) := stack[stack.size - 1]
+        stack := stack.pop
+        if done.contains sym then continue
+        let some g := byName[sym]? | continue
+        if expanded then
+          done := done.insert sym; out := out.push g
+        else
+          stack := stack.push (sym, true)
+          for r in initGlobals g do
+            if !done.contains r && byName.contains r then stack := stack.push (r, false)
+      return out
   withReader (fun c => { c with locals := names, localVars := vars, lastParam, declAtInit, inlineOnly }) do
     let c ← read
     let (locals, body) := match b.body with
@@ -1988,15 +2057,19 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     modify fun s => { s with localStatics := #[] }
     let mut statics := #[]
     for g in lifted do
-      if let (_, some d) ← globalLines g then statics := statics.push d
-      modify fun s => { s with moved := s.moved.insert g.symbol }
+      -- Their string literals are printed as literals, as in an inline
+      -- definition: GCC outputs those with the static, at the end.
+      if let (_, some d) ← withReader ({ · with inlineOnly := true }) (globalLines g) then
+        statics := statics.push d
+      modify fun s => if inlineOnly then { s with moved := s.moved.insert g.symbol }
+        else { s with inFunction := s.inFunction.insert g.symbol }
     -- A bound with side effects is evaluated once, in the declarator; the
     -- body reads it from the parameter's type.
     let ls ← withReader (fun c => { c with boundText := replace }) do
       blockLines "" locals body knrDecls knrInits (after := inBody.map fun (o, l) =>
         ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l))
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
-    let ls := if inlineOnly && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
+    let ls := if (inlineOnly || !pre.isEmpty) && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
     return attach head ls
 
 /-! ## Composites and enums -/
@@ -2411,11 +2484,11 @@ def stringGlobals (c : Ctx) (moved : Std.HashSet String) : Array GlobalVar :=
     | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => siStrs a x) acc
     | .union _ v => siStrs acc v
     | _ => acc
-  let needed := c.p.functions.foldl (fun acc f => match f.body with
+  let needed := if c.literalStrings then {} else c.p.functions.foldl (fun acc f => match f.body with
       | some b => if f.definition == .inlineOnly then acc
         else foldS (fun acc e => strs acc e) (fun acc _ => acc) acc b.body
       | none => acc) ({} : Std.HashSet String)
-  let needed := c.p.globals.foldl (fun acc g => match g.init with
+  let needed := if c.literalStrings then needed else c.p.globals.foldl (fun acc g => match g.init with
       | some gi => if moved.contains g.symbol then acc else siStrs acc gi.typed
       | none => acc) needed
   let needed := c.p.strings.foldl (fun acc s =>
@@ -2448,6 +2521,173 @@ def renameLibatomic (p : Program) : Program :=
         { f with name := "__lcf" ++ f.name }
       else f }
 
+/-- The file-scope declarations and definitions of a program with
+file-scope `asm`, after the function declarations. `objects` are the
+objects printed at file scope, the first `nHoisted` those the output
+creates, which refer to no other object: the first `nStrings` of those
+the string literals (`strSyms` gives their symbols in the program by
+name), then the all-zero object and the character array initialisers;
+`lines` their declarations and definitions (`globalLines`), `topFwd` the
+first declaration of an object defined with a section, without it. `defs`
+are the function definitions, `fnPlacing` their declarations with a
+section, `fnHoisted` the objects the output creates that each uses (with
+file-scope asm the output creates only the string literals C has no
+literal for: `Ctx.literalStrings`).
+
+GCC (at `-O0`) outputs the function definitions, the objects and the
+file-scope `asm` in source order, an object or function where `outputLoc`
+says, a file-scope compound literal just before the object whose
+initialiser it is in, a string literal before the first function or object
+that uses it, and a block-scope static at the end (`functionDef` prints
+those in their functions, with file-scope `asm`). A file-scope `asm` runs
+in the section the output before it leaves. So the output keeps that
+order:
+
+- the `asm` before the first definition; then the `extern` declarations of
+  the external objects other than the thread-local definitions, without a
+  section (GCC outputs an object at its first declaration with one);
+- the definitions, the `asm`, the program's objects and the declarations
+  with a section of functions defined later, by position. At its position
+  an object is defined, when that is its definition, or else declared as
+  GCC outputs it there: `static T x;` (internal or no linkage) or `T x;`,
+  tentative definitions, or `extern T x;` for a thread-local object or
+  one with a section. A function definition is preceded by its declaration
+  with a section, unless that was earlier. An object a definition refers to
+  and that is not declared yet (a compound literal, a string literal, an
+  object the output creates for a function) is declared just before it;
+- the objects still not declared, and the definitions of those not
+  defined at their position, at the end, in the order of their
+  declarations, which does not change where GCC outputs them.
+
+Elaborating the output gives the same order, so printing it again gives
+the same output. -/
+def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMap String String)
+    (objects : Array GlobalVar) (lines : Array (String × Option String))
+    (topFwd : Array (Option String)) (defs : Array (Nat × Array String))
+    (fnPlacing : Array (Option String)) (fnHoisted : Array (Array Nat)) (asms : Array String) :
+    Array String := Id.run do
+  let internal (j : Nat) : Bool := (objects[j]?.map (·.linkage != .external)).getD false
+  let fwd (j : Nat) : String := ((lines[j]?).map (·.1)).getD ""
+  let defLine (j : Nat) : Option String := (lines[j]?).bind (·.2)
+  -- Whether the object's position is not its definition's.
+  let placedEarly (j : Nat) : Bool := (objects[j]?.bind (·.outputLoc)).isSome
+  -- A definition whose declarations position it (`GlobalVar.outputLoc`):
+  -- a thread-local one, or one with a section.
+  let tlsDef (j : Nat) : Bool :=
+    (objects[j]?.map fun g => (g.threadLocal || g.attrs.sectionName.isSome) &&
+      g.status != .declaration).getD false
+  -- The line that puts an object at its position when it is not defined
+  -- there: its `static` or thread-local declaration, or else a tentative
+  -- definition (its `extern` declaration without `extern`).
+  let placing (j : Nat) : String :=
+    let f := fwd j
+    if internal j || tlsDef j then f
+    else if f.startsWith "__extension__ extern " then "__extension__ " ++ (f.drop 21).toString
+    else if f.startsWith "extern " then (f.drop 7).toString
+    else f
+  let mut idx : Std.HashMap String Nat := {}
+  for h : j in [0:objects.size] do idx := idx.insert objects[j].symbol j
+  -- The program's symbols of the string literals.
+  let mut strIdx : Std.HashMap String Nat := {}
+  for h : j in [0:nStrings] do
+    if let some sym := strSyms[objects[j]?.map (·.name) |>.getD ""]? then strIdx := strIdx.insert sym j
+  -- The objects printed in functions, by symbol.
+  let inner : Std.HashMap String GlobalVar :=
+    p.globals.foldl (fun m g => if idx.contains g.symbol then m else m.insert g.symbol g) {}
+  -- Items: (offset, kind, index); kind 0 a file-scope asm, 1 an object
+  -- (index into `objects`), 2 the declaration that positions a function
+  -- defined later (index into `defs`), 3 a function definition. An object
+  -- at the offset of a function definition is output before it.
+  let mut items : Array (Nat × Nat × Nat) := #[]
+  for h : k in [0:p.fileAsms.size] do items := items.push (p.fileAsms[k].loc.offset, 0, k)
+  for h : j in [nHoisted:objects.size] do
+    let g := objects[j]
+    if internal j || g.status != .declaration then
+      items := items.push ((g.outputLoc.getD g.loc).offset, 1, j)
+  for h : k in [0:defs.size] do
+    let f? := p.functions[defs[k].1]?
+    items := items.push (((f?).map (·.loc.offset)).getD 0, 3, k)
+    if let some l := f?.bind (·.outputLoc) then
+      if (fnPlacing[k]?).join.isSome then items := items.push (l.offset, 2, k)
+  items := items.qsort fun (a, ka, ia) (b, kb, ib) =>
+    a < b || (a == b && (ka < kb || (ka == kb && ia < ib)))
+  let nLead := (items.toList.takeWhile (·.2.1 == 0)).length
+  let mut out : Array String := #[]
+  for (_, _, k) in items.extract 0 nLead do out := out ++ #["", asms[k]!]
+  for h : j in [nHoisted:objects.size] do
+    if !internal j then
+      if !tlsDef j then out := out.push (fwd j)
+      else if let some t := (topFwd[j]?).join then out := out.push t
+  -- The objects declared and not defined at their positions, in order.
+  let mut declared : Array Nat := #[]
+  let mut isDeclared : Std.HashSet Nat := {}
+  let mut fnPlaced : Std.HashSet Nat := {}
+  for (_, kind, k) in items.extract nLead items.size do
+    -- The objects the definition refers to, also through the objects
+    -- printed in functions.
+    let refs : Std.HashSet String := match kind with
+      | 3 => match (p.functions[defs[k]!.1]?).bind (·.body) with
+        | some b => foldS (fun acc e => exprGlobals acc e) (fun acc _ => acc) {} b.body
+        | none => {}
+      | 1 => if placedEarly k || (tlsDef k && internal k) then {} else (objects[k]?.map initGlobals).getD {}
+      | _ => {}
+    let mut seen : Std.HashSet String := {}
+    let mut todo := refs.toArray
+    while h : 0 < todo.size do
+      let s := todo[todo.size - 1]
+      todo := todo.pop
+      if seen.contains s then continue
+      seen := seen.insert s
+      if let some g := inner[s]? then
+        for r in initGlobals g do todo := todo.push r
+    -- The objects to declare first, in the order of `objects`, so that the
+    -- output does not depend on the order of the hash set.
+    let cands := seen.toArray.filterMap fun sym =>
+      match strIdx[sym]? with
+      | some j => some j
+      | none => (idx[sym]?).filter (nStrings ≤ ·)
+    let cands := cands ++ (if kind == 3 then (fnHoisted[k]?).getD #[] else #[])
+    let undeclared := (cands.qsort (· < ·)).filter fun j =>
+      (internal j || (tlsDef j && (topFwd[j]?).join.isNone)) && !isDeclared.contains j
+    -- GCC outputs the string literals a definition uses before it, but an
+    -- object with a section at its declarator, before the compound
+    -- literals of its initialiser: then declared first, defined at the end.
+    let (strsFirst, others) := undeclared.partition (· < nStrings)
+    for j in strsFirst do
+      out := out.push (placing j); declared := declared.push j; isDeclared := isDeclared.insert j
+    if kind == 1 && tlsDef k && !others.isEmpty then
+      out := out.push (placing k); declared := declared.push k; isDeclared := isDeclared.insert k
+    for j in others do
+      if !isDeclared.contains j then
+        out := out.push (placing j); declared := declared.push j; isDeclared := isDeclared.insert j
+    match kind with
+    | 0 => out := out ++ #["", asms[k]!]
+    | 2 =>
+      if let some d := (fnPlacing[k]?).join then out := out.push d
+      fnPlaced := fnPlaced.insert k
+    | 3 =>
+      out := out.push ""
+      -- The declaration with the section, which GCC outputs the function at.
+      if !fnPlaced.contains k then
+        if let some d := (fnPlacing[k]?).join then out := out.push d
+      out := out ++ defs[k]!.2
+    | _ =>
+      if isDeclared.contains k then pure ()
+      else if internal k || placedEarly k then
+        out := out.push (placing k); declared := declared.push k; isDeclared := isDeclared.insert k
+      else
+        if let some d := defLine k then out := out.push d
+        isDeclared := isDeclared.insert k
+  for j in [0:nHoisted] do
+    if !isDeclared.contains j then out := out.push (fwd j); declared := declared.push j
+  let mut first := true
+  for j in declared do
+    if let some d := defLine j then
+      if d != placing j then
+        if first then out := out.push ""; first := false
+        out := out.push d
+  return out
+
 /-- Print an elaborated program as C (see the module documentation and
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
@@ -2456,47 +2696,47 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=
     { target := t, dialect := d, opts := opts, composites := p.composites, enums := p.enums }
-  let ctx : Ctx := { t := t, dialect := d, p := p, st := st, n := names }
+  -- With file-scope asm, the function each lifted block-scope static is
+  -- in (file-scope compound literals, `__compound_literal.N`, are in
+  -- none): the definition with the greatest offset not after its own.
+  let staticOwner : Std.HashMap String Nat := Id.run do
+    if p.fileAsms.isEmpty then return {}
+    let fns := ((Array.range p.functions.size).filter (p.functions[·]!.body.isSome)).qsort fun i j =>
+      p.functions[i]!.loc.offset < p.functions[j]!.loc.offset
+    let mut m := {}
+    for g in p.globals do
+      if g.linkage == .none && !g.symbol.startsWith "__compound_literal." then
+        -- The last definition at or before the offset (binary search).
+        let o := g.loc.offset
+        let mut lo := 0
+        let mut hi := fns.size
+        for _ in [0:64] do
+          if lo < hi then
+            let mid := (lo + hi) / 2
+            if p.functions[fns[mid]!]!.loc.offset ≤ o then lo := mid + 1 else hi := mid
+        if 0 < lo then m := m.insert g.symbol fns[lo - 1]!
+    return m
+  let ctx : Ctx := { t := t, dialect := d, p := p, st := st, n := names, staticOwner,
+                     literalStrings := !p.fileAsms.isEmpty }
   let run {α} (x : M α) (s : EState) : α × EState := (x.run ctx).run s
   let s0 : EState := { used := names.used }
-  -- Function definitions first, since they create objects. With
-  -- file-scope asm, the definitions are in source order (by the offsets of
-  -- their positions) with the asm among them where it was: GCC emits both in
-  -- that order (at -O0), and an assembler macro the file-scope asm defines
-  -- may be used by the inline asm after it. An asm after a definition is
-  -- in `.text`, as in the source.
-  let order : Array Nat :=
-    let idx := (Array.range p.functions.size).filter (p.functions[·]!.body.isSome)
-    if p.fileAsms.isEmpty then idx
-    else idx.qsort (fun i j =>
-      let (a, b) := (p.functions[i]!.loc.offset, p.functions[j]!.loc.offset)
-      a < b || (a == b && i < j))
+  -- Function definitions first, since they create objects.
+  let order : Array Nat := (Array.range p.functions.size).filter (p.functions[·]!.body.isSome)
   let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"
-  -- The file-scope asm before the first function definition comes before
-  -- the objects' declarations: GCC does not change section around
-  -- file-scope asm, and outputs objects in the order of their first
-  -- declarations, so the asm is in the section the start of the output is
-  -- in (as at the start of the source), not an object's.
-  let firstDef : Option Nat := order[0]?.map (p.functions[·]!.loc.offset)
-  let nLead := (p.fileAsms.toList.takeWhile fun a => firstDef.all (a.loc.offset < ·)).length
-  let leadAsms : Array String :=
-    (p.fileAsms.extract 0 nLead).foldl (fun acc a => acc ++ #["", fileAsmLine a]) #[]
+  -- With each definition, the objects it creates (`EState.extras`, by
+  -- index) and whether it uses the all-zero object.
   let (defs, s1) := run (do
-      let mut out : Array String := #[]
-      let mut k := nLead
+      let mut out : Array (Nat × Array String) := #[]
+      let mut made : Array (Array Nat × Bool) := #[]
       for i in order do
         let f := p.functions[i]!
         if let some b := f.body then
-          while h : k < p.fileAsms.size do
-            if p.fileAsms[k].loc.offset < f.loc.offset then
-              out := out ++ #["", fileAsmLine p.fileAsms[k]]
-              k := k + 1
-            else break
-          out := out.push ""
-          out := out ++ (← functionDef i f b)
-      if k < p.fileAsms.size then out := out.push ""
-      for a in p.fileAsms.extract k p.fileAsms.size do out := out.push (fileAsmLine a)
-      return out) s0
+          let (e0, z0) := ((← get).extras.size, (← get).zeroUses)
+          out := out.push (i, ← functionDef i f b)
+          let (e1, z1) := ((← get).extras.size, (← get).zeroUses)
+          made := made.push ((Array.range (e1 - e0)).map (e0 + ·), z0 != z1)
+      return (out, made)) s0
+  let (defs, made) := defs
   let zeros : Array GlobalVar := match s1.zeroName with
     | some z =>
       let zt : QualType := .ofType (.array (.ofType (.int .uchar)) (.fixed s1.zeroSize))
@@ -2505,18 +2745,45 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
           align := staticAlign ctx zt.ty, loc := default }
       #[g]
     | none => #[]
-  let objects := stringGlobals ctx s1.moved ++ zeros ++ s1.extras ++ p.globals.filter (fun g => !s1.moved.contains g.symbol && !s1.blockStatics.contains g.symbol)
+  -- The objects the output creates (string literals, character array
+  -- initialisers, the all-zero object), and the program's own at file scope.
+  let strs := stringGlobals ctx (s1.moved.insertMany s1.inFunction)
+  let hoisted := strs ++ zeros ++ s1.extras
+  let own := p.globals.filter fun g =>
+    !s1.moved.contains g.symbol && !s1.blockStatics.contains g.symbol && !s1.inFunction.contains g.symbol
+  let objects := hoisted ++ own
   let symExtra := (zeros ++ s1.extras).foldl (fun m g => m.insert g.symbol g.name) names.sym
   let ctx := { ctx with n := { names with sym := symExtra } }
-  let ((fdecls, gfwd, gdefs), _) := (do
-      let fdecls ← p.functions.mapM functionDeclLine
-      let mut fwd := #[]
-      let mut dfs := #[]
-      for g in objects do
-        let (a, b) ← globalLines g
-        fwd := fwd.push a
-        if let some b := b then dfs := dfs.push b
-      return (fdecls, fwd, dfs) : M _).run ctx |>.run s1
+  -- With file-scope asm, a declaration with a section positions the object
+  -- or function (`fileScopeOrder`): the first declarations have none.
+  let asmMode := !p.fileAsms.isEmpty
+  let noSection (a : SymbolAttrs) : SymbolAttrs := { a with sectionName := none }
+  let ((fdecls, lines, topFwd, fnPlacing), _) := (do
+      let fdecls ← p.functions.mapM fun f =>
+        if asmMode && f.body.isSome && f.attrs.sectionName.isSome then
+          functionDeclLine { f with attrs := noSection f.attrs }
+        else functionDeclLine f
+      let lines ← objects.mapM (globalLines ·)
+      let topFwd ← objects.mapM fun g =>
+        if asmMode && g.linkage == .external && g.status != .declaration && !g.threadLocal &&
+            g.attrs.sectionName.isSome then
+          return some (← globalLines { g with attrs := noSection g.attrs }).1
+        else return none
+      let fnPlacing ← defs.mapM fun (i, _) => do
+        let some f := p.functions[i]? | return none
+        if f.attrs.sectionName.isSome then return some (← functionDeclLine f) else return none
+      return (fdecls, lines, topFwd, fnPlacing) : M _).run ctx |>.run s1
+  let gfwd := lines.map (·.1)
+  let gdefs := lines.filterMap (·.2)
+  let fnDefs : Array String := defs.foldl (fun acc (_, ls) => acc.push "" ++ ls) #[]
+  let decls : Array String := if !asmMode then gfwd ++ gdefs ++ fnDefs
+    else
+      let strSyms := p.strings.foldl (fun m s => m.insert (names.sym.getD s.symbol (mangle s.symbol)) s.symbol) {}
+      -- The objects of `objects` each definition needs.
+      let fnHoisted := made.map fun (es, z) =>
+        (if z then #[strs.size] else #[]) ++ es.map (strs.size + zeros.size + ·)
+      fileScopeOrder p strs.size hoisted.size strSyms objects lines topFwd defs fnPlacing fnHoisted
+        (p.fileAsms.map fileAsmLine)
   let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name} */"]
   -- The `va_list` structure: the element of the array on x86-64, the
   -- type itself on AArch64.
@@ -2528,7 +2795,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
   out := out ++ compositeDefs ctx
-  out := out ++ fdecls ++ leadAsms ++ gfwd ++ gdefs ++ defs
+  out := out ++ fdecls ++ decls
   let body := unKeywordText ("\n".intercalate (out.toList.drop 1))
   let pre := outputPrelude body
   return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"

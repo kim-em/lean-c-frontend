@@ -49,6 +49,36 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   whole runnable corpus and the multi-file programs, with the layout and
   static data cross-checks on every program and output;
   `tests/aarch64/run.sh`)
+- 13 (inline assembly; PLAN.md, *Statements: Inline assembly*, the
+  documented subset): symbolic immediates, x86-64's punctuation operands,
+  write-only `"=rm"` aggregates in memory, immediates among an output's
+  places, clobbered inputs that are immediates and templates that are not
+  UTF-8 are supported (`docs/AST.md`, *Inline assembly*). Left unsupported
+  by the owner's decision are forms whose acceptance by GCC depends on
+  its register allocation rather than on the program, so that no rule
+  the frontend can state matches it; each is rejected with its
+  `unsupported.*` diagnostic: clobbers that take every register an
+  output allows when it allows memory too (`"=am"(x)` with `eax`
+  clobbered: GCC 11 accepts it for a named global or static object, and
+  rejects it for `ga[1]`, `s.b`, `*p` and locals, at `-O0` and `-O2`;
+  `unsupported.asm-clobber-conflict`), the same for an input that is an
+  lvalue (accepted or rejected depending on the optimisation level), and
+  read-write `"+rm"` aggregates (`"+rm"(*p)` rejected through a pointer,
+  accepted for a local object; `unsupported.asm-operand`), as are
+  `"=rm"` aggregates of 1, 2, 4, 8 or 16 bytes (GCC may put them in a
+  register, with a warning for 16). Also outside the faithful subset:
+  x86-64's `%&` (accepted only with local-dynamic TLS references) and the
+  address of a thread-local object as an `i` operand (accepted only without
+  PIE and PIC). On AArch64 (GCC 15) the same rules hold for `"=rm"`
+  aggregates, `"=ri"` and clobbered immediates
+  (`tests/asm/aarch64-linux/forms.c`); GCC rejects addresses as `i`
+  operands there, and an integer-valued pointer (`"i"((void *)8)`, which it
+  accepts) stays `unsupported.asm-immediate`; `"=am"`-style output
+  conflicts are rejected even for a global, and `"+rm"` aggregates are
+  rejected at `-O0` and accepted at `-O2`. The test programs for the
+  core's inline-asm slice are `tests/emitc/progs/asm_x86.c`,
+  `tests/emitc/progs/asm_x86_forms.c`, `tests/asm/x86_64-linux/*.c` and
+  `tests/integration/fixture-m13`.
 
 Not yet complete, and what remains for each:
 
@@ -83,36 +113,6 @@ Not yet complete, and what remains for each:
   programs, with their expected observations, are
   `tests/emitc/progs/threads_tls.c` and `threads_pthread.c`; thread-local
   objects across translation units are in `tests/integration/fixture-m9`.
-- 13 (inline assembly; PLAN.md, *Statements: Inline assembly*, the
-  documented subset): symbolic immediates, x86-64's punctuation operands,
-  write-only `"=rm"` aggregates in memory, immediates among an output's
-  places, clobbered inputs that are immediates and templates that are not
-  UTF-8 are now supported (`docs/AST.md`, *Inline assembly*). What remains
-  are forms whose acceptance by GCC depends on its register allocation
-  rather than on the program, so that no rule the frontend can state
-  matches it; each stays rejected with its `unsupported.*` diagnostic
-  until a faithful rule is found: clobbers that take every register an
-  output allows when it allows memory too (`"=am"(x)` with `eax`
-  clobbered: GCC 11 accepts it for a named global or static object, and
-  rejects it for `ga[1]`, `s.b`, `*p` and locals, at `-O0` and `-O2`;
-  `unsupported.asm-clobber-conflict`), the same for an input that is an
-  lvalue (accepted or rejected depending on the optimisation level), and
-  read-write `"+rm"` aggregates (`"+rm"(*p)` rejected through a pointer,
-  accepted for a local object; `unsupported.asm-operand`), as are
-  `"=rm"` aggregates of 1, 2, 4, 8 or 16 bytes (GCC may put them in a
-  register, with a warning for 16). Also outside the faithful subset:
-  x86-64's `%&` (accepted only with local-dynamic TLS references) and the
-  address of a thread-local object as an `i` operand (accepted only without
-  PIE and PIC). On AArch64 (GCC 15) the same rules hold for `"=rm"`
-  aggregates, `"=ri"` and clobbered immediates
-  (`tests/asm/aarch64-linux/forms.c`); GCC rejects addresses as `i`
-  operands there, and an integer-valued pointer (`"i"((void *)8)`, which it
-  accepts) stays `unsupported.asm-immediate`; `"=am"`-style output
-  conflicts are rejected even for a global, and `"+rm"` aggregates are
-  rejected at `-O0` and accepted at `-O2`. The test programs for the
-  core's inline-asm slice are `tests/emitc/progs/asm_x86.c`,
-  `tests/emitc/progs/asm_x86_forms.c`, `tests/asm/x86_64-linux/*.c` and
-  `tests/integration/fixture-m13`.
 - 14 (complex arithmetic): atomic complex objects, a complex compound
   assignment to an atomic real object, and static products and quotients
   whose parts add infinities of opposite signs, all rejected for now
@@ -284,11 +284,12 @@ Not yet complete, and what remains for each:
   immediate), and templates whose bytes are not UTF-8 (`AsmInfo.bytes`);
   tests `tests/asm/x86_64-linux/forms.c`, `tests/emitc/progs/asm_x86_forms.c`,
   `tests/elab/ok/asm-forms.c`. Not supported, with explicit diagnostics:
-  the forms listed under *Not yet complete* (milestone 13), `asm goto`, and
+  the forms listed under milestone 13 in *Milestones complete*, `asm goto`, and
   `asm` labels on block-scope register variables. `--emit=c` keeps
-  file-scope `asm` in order with the function definitions, but not with
-  object definitions: one that relies on running in the section of the
-  object defined before it is not reproduced (`docs/AST.md`). A `register` object as a
+  file-scope `asm` where GCC outputs it among the function definitions
+  and the objects (`docs/AST.md`, *`--emit=c`*; test
+  `tests/emitc/progs/asm_file_order.c`), so an `asm` that measures the
+  object before it in its section round-trips. A `register` object as a
   memory operand is rejected by the elaborator only (the AST does not
   record `register`).
 
@@ -398,7 +399,16 @@ requirement `x86float`).
   output's places is dropped (`"=ri"` is recorded as `"=r"`). A write-only
   output whose constraint allows a register may be an aggregate in memory
   (`"=rm"` of a 24-byte structure). Templates may contain the target's
-  punctuation operands (`%;` and others on x86-64).
+  punctuation operands (`%;` and others on x86-64). `GlobalVar` and
+  `FunctionDecl` have a new optional field `outputLoc` (JSON `outputLoc`,
+  a position, absent when none; version 1): where GCC at `-O0` outputs the
+  object or defined function among the file-scope `asm` and the other
+  definitions, when that is not `loc` (an object's first definition,
+  tentative or not, or first declaration that is thread-local or has a
+  `section`; a function's earlier declaration with a `section`;
+  `docs/AST.md`, *Objects* and *Functions*). A consumer that orders
+  file-scope `asm` among the objects uses `outputLoc` when present, else
+  `loc`.
 - Milestone 10 completion: a new statement `vmStatic symbol type` (JSON
   kind `vmStatic` with `symbol` and `type`, version 1) marks where the
   declaration of a lifted block-scope `static` of variably modified type is

@@ -268,7 +268,13 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
       noinline := f.noinline || a.noinline,
       attrs := ← mergeSymbolAttrs pos name f.attrs (symbolAttrs a),
       align := maxAlign f.align a.aligned,
-      loc := if isDefinition then pos else f.loc }
+      loc := if isDefinition then pos else f.loc,
+      -- `FunctionDecl.outputLoc`: the first declaration that is the
+      -- definition or has a section.
+      outputLoc :=
+        let place := if aux.defined || f.attrs.sectionName.isSome then some (f.outputLoc.getD f.loc)
+          else if isDefinition || (symbolAttrs a).sectionName.isSome then some pos else none
+        place.filter (· != if isDefinition then pos else f.loc) }
     let aux' : FunAux :=
       { externOrNonInline := aux.externOrNonInline || externOrNonInline,
         defined := aux.defined || isDefinition,
@@ -394,13 +400,20 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
       | _, _ => .declaration
+    let loc := if status == .definition then pos else g.loc
+    -- `GlobalVar.outputLoc`: the first declaration that is a definition,
+    -- of a thread-local object or with a section.
+    let place := if g.threadLocal || g.status != .declaration || g.attrs.sectionName.isSome then
+        some (g.outputLoc.getD g.loc)
+      else if status != .declaration || (symbolAttrs a).sectionName.isSome then some pos
+      else none
     let g' : GlobalVar :=
      { g with
       symbol,
       type := compositeQual st g.type t, status := status', align := max g.align align,
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
-      loc := if status == .definition then pos else g.loc }
+      loc, outputLoc := place.filter (· != loc) }
     modify fun st => { st with globals := st.globals.set! idx g' }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
@@ -411,9 +424,19 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       if !(b matches .global _) then
         fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     let linkage : Linkage := if s.storage == some .static then .internal else .external
+    -- A thread-local object declared first at block scope is output
+    -- before the function definition the declaration is in
+    -- (`GlobalVar.outputLoc`).
+    let fnLoc : Option SrcPos := match st.fn with
+      | some fc => match st.linked[fc.name]? with
+        | some (.function i) => st.functions[i]?.map (·.loc)
+        | _ => none
+      | none => none
+    let outputLoc := if (s.threadLocal || (symbolAttrs a).sectionName.isSome) && !file then fnLoc
+      else none
     let g : GlobalVar :=
       { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
-        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos }
+        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos, outputLoc }
     let idx := st.globals.size
     modify fun st =>
       { st with
