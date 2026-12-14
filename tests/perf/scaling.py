@@ -244,6 +244,31 @@ def gen_pointer_arrays(n):
     return "\n".join(f"extern int (****g{i})[{i + 1}];" for i in range(n)) + "\n"
 
 
+def gen_typedef_pointers(n):
+    """n typedefs, each a pointer to the one before, and an object of each:
+    the JSON encoder finds each type's pointee, met before, in the cache of
+    types (and does not walk down the n levels of each again)."""
+    out = ["typedef int *T1;"] + [f"typedef T{i - 1} *T{i};" for i in range(2, n + 1)]
+    out += [f"T{i} g{i};" for i in range(1, n + 1)]
+    return "\n".join(out) + "\n"
+
+
+def gen_deep_typedef(n):
+    """One typedef of a pointer type n deep, and n objects of it: the JSON
+    encoder finds the type of each in a bounded number of steps (it does
+    not hash, or compare, the n levels of each)."""
+    return f"typedef int {'*' * n}T;\n" + "".join(f"T g{i};\n" for i in range(n))
+
+
+def gen_array_lengths(n):
+    """n arrays of distinct pointer types, each of length 16 times its
+    element type's index in the JSON type table (4 + 3i, after the three
+    types every program has): the type table's hash map must not let the
+    two fields of its keys cancel out (which put all of these in one
+    bucket)."""
+    return "".join(f"extern struct s{i} *a{i}[{16 * (4 + 3 * i)}];\n" for i in range(n))
+
+
 def gen_callback_params(n):
     """A prototype with n callback parameters, each taking a pointer to a
     distinct struct: the checker's memo of function types must not compare
@@ -347,9 +372,17 @@ SHAPES = [
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
+    # The JSON encoder takes under 40 ms at these sizes (so nothing is
+    # compared), and seconds when it walks each type again.
+    ("typedef-pointers", gen_typedef_pointers, [1000, 2000, 4000, 8000]),
+    ("deep-typedef", gen_deep_typedef, [1000, 2000, 4000, 8000]),
+    ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
 ]
-# Shapes measured with --emit=json only.
-JSON_ONLY = set()
+# Shapes measured with --emit=json only: they test the JSON encoder, and the
+# elaborator and the checker take time quadratic in the depth of the typedef
+# chains of `typedef-pointers` and `deep-typedef` (each use of a typedef
+# walks it).
+JSON_ONLY = {"typedef-pointers", "deep-typedef", "array-lengths"}
 
 
 def parse_phases(stderr, expected):

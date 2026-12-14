@@ -48,9 +48,9 @@ The main points:
 
 The encoding is total and deterministic: object keys are in a fixed order,
 and the tables are in order of first use in a fixed traversal. The encoder
-is linear in the size of the program, plus, per type occurrence, a hash
-lookup and a walk down the type's chain of pointer and array types
-(`typeIdx`).
+is linear in the size of the program: a type occurrence costs a bounded
+hash and lookup when the type, or one sharing its components, was met
+before, and a new type a walk down to the types it shares (`lookupIdx`).
 -/
 
 namespace CFrontend.Ast.JsonCodec
@@ -214,6 +214,122 @@ def encQuals (q : Quals) : Json :=
   .obj (#[("const", .bool q.const), ("volatile", .bool q.volatile), ("restrict", .bool q.restrict)] ++
     (if q.align == 0 then #[] else #[("align", .num q.align)]))
 
+/-- The length of the chain of pointer and array types that starts at a
+type, and a hash of the first levels of the type it ends at. Types with
+different values differ; `EncState.typeCache` compares them first, so
+that two pointer chains n deep that differ only at their ends, or in their
+lengths, are told apart without walking down them in step. -/
+def spineInfo : QualType → Nat × UInt64
+  | .mk (.pointer a) _ _ => let i := spineInfo a; (i.1 + 1, i.2)
+  | .mk (.array a _) _ _ => let i := spineInfo a; (i.1 + 1, i.2)
+  | q => (0, TypeIntern.hashQ 2 q)
+
+/-- `spineInfo q`, computed when needed (a cache lookup that finds `q`
+itself needs none) and then kept: the value of a pointer's or array's
+component is that of the type, one shorter (`QInfo.down`), so a walk down
+a chain computes it at most once. -/
+abbrev QInfo (q : QualType) := Thunk { i : Nat × UInt64 // i = spineInfo q }
+
+/-- `spineInfo q`, computed when needed. -/
+@[inline] def QInfo.of (q : QualType) : QInfo q := Thunk.mk fun _ => ⟨spineInfo q, rfl⟩
+
+/-- The `QInfo` of the component of a pointer or array type, from the
+type's. -/
+@[inline] def QInfo.down {q a : QualType} (h : spineInfo q = ((spineInfo a).1 + 1, (spineInfo a).2))
+    (i : QInfo q) : QInfo a :=
+  Thunk.mk fun _ =>
+    let v := i.get
+    ⟨(v.1.1 - 1, v.1.2), by rw [v.2, h]; simp⟩
+
+/-- A type met by the encoder, its index in the type table, and its
+`spineInfo`. -/
+structure CacheEntry where
+  ty : QualType
+  idx : Nat
+  info : QInfo ty
+
+theorem spineInfo_pointer (a : QualType) (qs : Quals) (w : Option String) :
+    spineInfo (.mk (.pointer a) qs w) = ((spineInfo a).1 + 1, (spineInfo a).2) := by
+  simp [spineInfo]
+
+theorem spineInfo_array (a : QualType) (len : ArrayLen) (qs : Quals) (w : Option String) :
+    spineInfo (.mk (.array a len) qs w) = ((spineInfo a).1 + 1, (spineInfo a).2) := by
+  simp [spineInfo]
+
+/-- Type equality: at once when `a` and `b` are the same value in memory;
+otherwise their `spineInfo`s are compared, and then the types
+structurally (`TypeIntern.typeEq`). -/
+def infoEq (a b : QualType) (ai : QInfo a) (bi : QInfo b) : Bool :=
+  withPtrEq a b (fun _ => decide (ai.get.1 = bi.get.1) && TypeIntern.typeEq a b) (by
+    intro h
+    subst h
+    simp [ai.get.2, bi.get.2, TypeIntern.typeEq_refl])
+
+theorem infoEq_refl (a : QualType) (ai bi : QInfo a) : infoEq a a ai bi = true := by
+  simp [infoEq, withPtrEq, ai.get.2, bi.get.2, TypeIntern.typeEq_refl]
+
+/-- Whether `t` is a pointer, array or atomic type: one component, so
+nothing below it is shared twice within it. -/
+@[inline] def onSpine : CType → Bool
+  | .pointer _ | .array .. | .atomic .. => true
+  | _ => false
+
+/-- Equality of the components `x` and `y` of two pointer or array types:
+`infoEq` (with their `spineInfo`s, built by `xi` and `yi` only then) when
+they are pointer, array or atomic types themselves (whose chains may be
+long), `TypeIntern.typeEq` (after the pointer-equality shortcut)
+otherwise. -/
+@[inline] def kidEq (x y : QualType) (xi : Unit → QInfo x) (yi : Unit → QInfo y) : Bool :=
+  if onSpine x.ty then infoEq x y (xi ()) (yi ())
+  else withPtrEq x y (fun _ => TypeIntern.typeEq x y) (fun h => h ▸ TypeIntern.typeEq_refl x)
+
+theorem kidEq_refl (x : QualType) (xi yi : Unit → QInfo x) : kidEq x x xi yi = true := by
+  unfold kidEq; split
+  · exact infoEq_refl _ _ _
+  · simp [withPtrEq, TypeIntern.typeEq_refl]
+
+/-- Type equality, one level of a pointer or array type compared before
+the components (`kidEq`): two types that are not the same value in memory
+but share their components (the type of each object declared with a
+typedef of a pointer type, say) are then equal at once, whatever their
+depth. `bi` is `b`'s `spineInfo`, if known. -/
+def stepEq : (a b : QualType) → QInfo a → Option (QInfo b) → Bool
+  | .mk (.pointer x) qa wa, .mk (.pointer y) qb wb, ai, bi =>
+    qa == qb && wa == wb &&
+      kidEq x y (fun _ => ai.down (spineInfo_pointer x qa wa))
+        (fun _ => match bi with
+          | some bi => bi.down (spineInfo_pointer y qb wb)
+          | none => .of y)
+  | .mk (.array x lx) qa wa, .mk (.array y ly) qb wb, ai, bi =>
+    lx == ly && qa == qb && wa == wb &&
+      kidEq x y (fun _ => ai.down (spineInfo_array x lx qa wa))
+        (fun _ => match bi with
+          | some bi => bi.down (spineInfo_array y ly qb wb)
+          | none => .of y)
+  | a, b, _, _ => TypeIntern.typeEq a b
+
+theorem stepEq_refl (a : QualType) (ai : QInfo a) (bi : Option (QInfo a)) : stepEq a a ai bi = true := by
+  obtain ⟨t, q, w⟩ := a
+  cases t <;> simp [stepEq, kidEq_refl, TypeIntern.typeEq_refl]
+
+/-- Whether a cache entry is the type `q` (`stepEq`, after the
+pointer-equality shortcut). -/
+def CacheEntry.is (e : CacheEntry) (q : QualType) (qi : Option (QInfo q)) : Bool :=
+  withPtrEq e.ty q (fun _ => stepEq e.ty q e.info qi) (by
+    intro h
+    subst h
+    exact stepEq_refl _ _ _)
+
+/-- A `packedKey`. Its hash mixes its bits: the fields of a key are laid
+out in bit ranges, which `Nat`'s identity hash (folded by `HashMap` into
+the low bits) would let cancel out (an array whose length is 16 times its
+element's index). -/
+def PackedKey := Nat
+
+instance : BEq PackedKey := inferInstanceAs (BEq Nat)
+instance : Hashable PackedKey where
+  hash (k : Nat) := mixHash (UInt64.ofNat (k % 268435456)) (UInt64.ofNat (k >>> 28))
+
 structure EncState where
   /-- The text written so far. -/
   out : String := ""
@@ -228,14 +344,13 @@ structure EncState where
   /-- The index of every type in the table that has a `packedKey`, by it:
   a scalar standing for the entry, so that the common types (pointers and
   arrays) cost no string to look up and keep none. -/
-  packedIds : HashMap Nat Nat := {}
+  packedIds : HashMap PackedKey Nat := {}
   /-- Types already met, with their index, by `cacheHash` (most recent
-  first, at most `typeCacheCap` per hash), compared with
-  `TypeIntern.typeEq` (which takes a pointer-equality shortcut), so that a
-  type shared by many others is written once without walking it again.
-  Only the types `typeIdx` is asked for are here, not the pointer and
-  array types below them (see `spineIdx`). -/
-  typeCache : HashMap Nat (List (QualType × Nat)) := {}
+  first, at most `typeCacheCap` per hash), compared with `CacheEntry.is`,
+  so that a type shared by many others is written once without walking it
+  again. A type is looked up at every level, but the pointer and array
+  types below the one asked for are not added (see `lookupIdx`). -/
+  typeCache : HashMap Nat (List CacheEntry) := {}
   files : Array String := #[]
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
@@ -353,43 +468,32 @@ in their first levels (`int (****)[N]` for many `N`) cost a bounded number
 of comparisons each. -/
 def typeCacheCap : Nat := 8
 
-/-- How many levels of a type `cacheHash` hashes with `TypeIntern.hashQ`. -/
-def cacheDepth : Nat := 3
+/-- `h` mixed with the qualifiers and array lengths of the chain of pointer
+and array types that starts at `t`, at most `n` levels of it (a bounded
+amount of work). -/
+def spinePrefixHash (t : QualType) (n : Nat) (h : UInt64) : UInt64 :=
+  match n, t with
+  | n + 1, .mk (.pointer a) q _ => spinePrefixHash a n (mixHash (mixHash h 23) (hash q))
+  | n + 1, .mk (.array a len) q _ => spinePrefixHash a n (mixHash (mixHash h (hash len)) (hash q))
+  | _, _ => h
 
-/-- `h` mixed with a hash of the chain of pointer, array and atomic types
-that starts at `t`, `d` levels down a type, from the level `cacheDepth`
-on (`TypeIntern.hashQ cacheDepth` has the levels above): its qualifiers
-and array lengths, and the first levels of the type it ends at. One step
-per level of the chain. -/
-def spineHash (t : QualType) (d : Nat) (h : UInt64) : UInt64 :=
-  match t with
-  | .mk (.pointer a) q _ =>
-    spineHash a (d + 1) (if d < cacheDepth then h else mixHash (mixHash h 23) (hash q))
-  | .mk (.array a len) q _ =>
-    spineHash a (d + 1) (if d < cacheDepth then h else mixHash (mixHash h (hash len)) (hash q))
-  | .mk (.atomic b _ _) _ _ =>
-    if d < cacheDepth then h else mixHash h (TypeIntern.hashQ 2 (.ofType b))
-  | q => if d < cacheDepth then h else mixHash h (TypeIntern.hashQ 2 q)
-
-/-- The key of a type in `EncState.typeCache`, as a scalar `Nat`: the hash
-of its first levels (`TypeIntern.hashQ cacheDepth`) and of the rest of its
-chain of pointer and array types (`spineHash`). Two pointer chains n deep
-that differ only at their ends (`enum E *...*` and `unsigned *...*`) or in
-their lengths then have different keys, so that they are not compared
-(which would walk down them), and so do types of the same shape with
-different array lengths (`int (****)[N]` for many `N`). -/
-def cacheHash (q : QualType) : Nat :=
-  (spineHash q 0 (TypeIntern.hashQ cacheDepth q) >>> 2).toNat
+/-- The key of a type in `EncState.typeCache`, as a scalar `Nat`: a hash
+of its first three levels (`TypeIntern.hashQ`) and of the qualifiers and
+array lengths of its first 12 levels of pointer and array types
+(`spinePrefixHash`; `int (****)[N]` for many `N` then have different
+keys): a bounded amount of work whatever the type's depth. -/
+@[inline] def cacheHash (q : QualType) : Nat :=
+  (spinePrefixHash q 12 (TypeIntern.hashQ 3 q) >>> 2).toNat
 
 /-- The index of `q` in `EncState.typeCache`, if it is there. -/
-def cacheFind (h : Nat) (q : QualType) : EncM (Option Nat) :=
-  modifyGet fun s => (((s.typeCache.getD h []).find? fun e => TypeIntern.typeEq e.1 q).map (·.2), s)
+def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) : EncM (Option Nat) :=
+  modifyGet fun s => (((s.typeCache.getD h []).find? fun e => e.is q qi).map (·.idx), s)
 
-/-- Record that `q` has index `j` in `EncState.typeCache`. -/
-def cacheAdd (h : Nat) (q : QualType) (j : Nat) : EncM Unit := do
+/-- Record a type in `EncState.typeCache`. -/
+def cacheAdd (h : Nat) (e : CacheEntry) : EncM Unit := do
   let cache ← modifyGet fun st => (st.typeCache, { st with typeCache := {} })
   let l := cache.getD h []
-  let cache := cache.insert h ((q, j) :: l.take (typeCacheCap - 1))
+  let cache := cache.insert h (e :: l.take (typeCacheCap - 1))
   modify fun st => { st with typeCache := cache }
 
 /-- Bounds for the fields of a `packedKey`. -/
@@ -397,10 +501,10 @@ def packedBound : Nat := 2 ^ 28
 
 /-- A scalar that stands for the type table entry of a type without
 alignment or typedef name whose kind is `tag` (`1` to `6`, see
-`spineIdx`), with qualifiers `q`, scalar field `n` and component index
+`internIdx`), with qualifiers `q`, scalar field `n` and component index
 `kid`, when the fields are in bounds: distinct entries have distinct keys,
 and a key is below `2 ^ 62` (a scalar `Nat`). -/
-@[inline] def packedKey (tag : Nat) (q : QualType) (n kid : Nat) : Option Nat :=
+@[inline] def packedKey (tag : Nat) (q : QualType) (n kid : Nat) : Option PackedKey :=
   match q with
   | .mk _ qs none =>
     if qs.align == 0 && n < packedBound && kid < packedBound then
@@ -428,7 +532,7 @@ def addEntry (m : EncM Unit) : EncM Nat := do
 /-- The index of the entry written by `m` (the whole entry of `q`, whose
 components already have their indices): `packed` is its `packedKey`, if
 it has one; the entry is added when it is new. -/
-def intern (q : QualType) (packed : Option Nat) (m : EncM Unit) : EncM Nat := do
+def intern (q : QualType) (packed : Option PackedKey) (m : EncM Unit) : EncM Nat := do
   match packed with
   | some k =>
     if let some j ← modifyGet fun st => (st.packedIds.get? k, st) then return j
@@ -459,39 +563,40 @@ def wArrayLen : ArrayLen → EncM Unit
   | .variable b => do kindObj "variable"; key "bound"; wStr b; close
   | .unspecified => kindOnly "unspecified"
 
-/-- Whether `spineIdx` walks down `t` without looking it up in
-`EncState.typeCache`. -/
-@[inline] def onSpine : CType → Bool
-  | .pointer _ | .array .. | .atomic .. => true
-  | _ => false
-
 mutual
 /-- The index of `q` in the type table, adding it (after its component
-types) when it is new. -/
-partial def typeIdx (q : QualType) : EncM Nat := do
+types) when it is new; `qi` is its `spineInfo`, if known. `q` is looked
+up in `EncState.typeCache` first (which finds a type met before in a
+bounded number of steps when it is the same value in memory or shares its
+components, and otherwise compares the `spineInfo`s first), and added to
+it when it is not there and `keep` holds. The pointer and array types below the type asked for
+are looked up but not added: a walk down a pointer chain n deep would
+otherwise fill the cache with its levels, which agree with each other in
+their first levels, and push out the types asked for. -/
+partial def lookupIdx (q : QualType) (qi : Option (QInfo q)) (keep : Bool) : EncM Nat := do
   let h := cacheHash q
-  if let some j ← cacheFind h q then return j
-  let j ← spineIdx q
-  cacheAdd h q j
+  if let some j ← cacheFind h q qi then return j
+  let qi := qi.getD (.of q)
+  let j ← internIdx q qi
+  if keep then cacheAdd h ⟨q, j, qi⟩
   return j
 
-/-- The index of `q`, without looking `q` up in `EncState.typeCache`: a
-pointer, array or atomic type is interned from its component's index, its
-component found the same way when it is one of these too. Each step down
-is a constant amount of work (`packedKey`), and only the types `typeIdx`
-is asked for (the top of the walk, function types' components, the
-leaves) are compared with the cache: comparing every level of a pointer
-chain n deep with the cache's other chains (which typically agree with it
-down to near their ends) would take time quadratic in n. Below the
-pointers of a chain there is no sharing to miss (only a function type has
-two components), so the walk is linear in the depth of the chain. -/
-partial def spineIdx (q : QualType) : EncM Nat := do
-  match q.ty with
-  | .pointer a =>
-    let i ← kidIdx a
+/-- The index of a component `a` of a type, with its `spineInfo`. -/
+partial def kidIdx (a : QualType) (ai : QInfo a) : EncM Nat :=
+  lookupIdx a (some ai) (!onSpine a.ty)
+
+/-- The index of `q`, its components' indices found first: a pointer,
+array or atomic type is interned from its component's index
+(`packedKey`). -/
+partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
+  match q, qi with
+  | .mk (.pointer a) qs w, qi =>
+    let q := QualType.mk (.pointer a) qs w
+    let i ← kidIdx a (qi.down (spineInfo_pointer a qs w))
     intern q (packedKey 1 q 0 i) do kindObj "pointer"; key "pointee"; wNat i
-  | .array a len =>
-    let i ← kidIdx a
+  | .mk (.array a len) qs w, qi =>
+    let q := QualType.mk (.array a len) qs w
+    let i ← kidIdx a (qi.down (spineInfo_array a len qs w))
     let packed := match len with
       | .fixed n => packedKey 2 q n i
       | .incomplete => packedKey 3 q 0 i
@@ -499,38 +604,30 @@ partial def spineIdx (q : QualType) : EncM Nat := do
       | .variable _ => none
     intern q packed do kindObj "array"; key "elem"; wNat i; key "len"; wArrayLen len
   -- The base type is unqualified: its entry is that of `QualType.ofType`.
-  | .atomic b sz al =>
-    let i ← kidIdx (.ofType b)
+  | q@(.mk (.atomic b sz al) _ _), _ =>
+    let i ← kidIdx (.ofType b) (.of _)
     intern q none do kindObj "atomic"; key "base"; wNat i; key "size"; wNat sz; key "align"; wNat al
-  | .function f =>
+  | q@(.mk (.function f) _ _), _ =>
     let r ← typeIdx f.ret
     let ps ← f.params.toArray.mapM typeIdx
     intern q none do kindObj "function"; key "f"; wFunTypeIdx f r ps
-  | .void => intern q none (kindObj "void")
-  | .int k => intern q none do kindObj "int"; key "k"; wEnum k
-  | .enum id => intern q (packedKey 5 q id 0) do kindObj "enum"; key "id"; wNat id
-  | .float k => intern q none do kindObj "float"; key "k"; wEnum k
-  | .complex k => intern q none do kindObj "complex"; key "k"; wEnum k
-  | .composite id => intern q (packedKey 6 q id 0) do kindObj "composite"; key "id"; wNat id
-  | .nullptr => intern q none (kindObj "nullptr")
+  | q@(.mk .void _ _), _ => intern q none (kindObj "void")
+  | q@(.mk (.int k) _ _), _ => intern q none do kindObj "int"; key "k"; wEnum k
+  | q@(.mk (.enum id) _ _), _ => intern q (packedKey 5 q id 0) do kindObj "enum"; key "id"; wNat id
+  | q@(.mk (.float k) _ _), _ => intern q none do kindObj "float"; key "k"; wEnum k
+  | q@(.mk (.complex k) _ _), _ => intern q none do kindObj "complex"; key "k"; wEnum k
+  | q@(.mk (.composite id) _ _), _ =>
+    intern q (packedKey 6 q id 0) do kindObj "composite"; key "id"; wNat id
+  | q@(.mk .nullptr _ _), _ => intern q none (kindObj "nullptr")
 
-/-- The index of a component of a type: walked down by `spineIdx` when it
-is a pointer, array or atomic type, and otherwise looked up (`typeIdx`). -/
-partial def kidIdx (q : QualType) : EncM Nat :=
-  if onSpine q.ty then spineIdx q else typeIdx q
+/-- The index of `q` in the type table, adding it (after its component
+types) when it is new. -/
+partial def typeIdx (q : QualType) : EncM Nat := lookupIdx q none true
 end
 
 /-- Write the index of `q` in the type table, adding it (after its
-component types) when it is new: `wNat (← typeIdx q)`, with the lookup
-inlined. -/
-def typeRef (q : QualType) : EncM Unit := do
-  let h := cacheHash q
-  match ← cacheFind h q with
-  | some j => wNat j
-  | none =>
-    let j ← spineIdx q
-    cacheAdd h q j
-    wNat j
+component types) when it is new. -/
+def typeRef (q : QualType) : EncM Unit := do wNat (← typeIdx q)
 
 /-- A function type, as an object (`wFunTypeIdx`), its components added to
 the type table first. -/
