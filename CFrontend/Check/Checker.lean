@@ -513,7 +513,7 @@ instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_if
 instance : Decidable (SizeofOK Γ A v T cat) := by unfold SizeofOK; infer_instance
 instance : Decidable (AlignofOK Γ A v T cat) := by unfold AlignofOK; infer_instance
 instance : Decidable (VlaSizeofOK Γ A sz T cat) := by unfold VlaSizeofOK; infer_instance
-instance : Decidable (FloatConstOK bits T cat) := by
+instance : Decidable (FloatConstOK Γ bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ComplexConstOK re im T cat) := by
   unfold ComplexConstOK; repeat' (first | infer_instance | split)
@@ -823,6 +823,11 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   | .float .double =>
     match e.node with
     | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
+    | _ => none
+  | .float .longDouble =>
+    match e.node with
+    | .floatConst (.binary64 b) =>
+      if t.longDouble64 then some (bytesAt pos (leBytes 8 b.toNat) []) else none
     | _ => none
   | .complex .float =>
     match e.node with
@@ -1196,7 +1201,7 @@ def checkExpr (C : Ctx) : Expr → Check
     checkExpr C sz
   | .mk (.floatConst bits) T cat loc => do
     common C T cat loc
-    req (decide (FloatConstOK bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
+    req (decide (FloatConstOK C.env bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
   | .mk (.complexConst re im) T cat loc => do
     common C T cat loc
     req (decide (ComplexConstOK re im T cat)) loc (C.fnMsg "malformed complex constant")

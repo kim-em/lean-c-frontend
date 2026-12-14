@@ -90,6 +90,17 @@
     "expressions [json]": {
       "serialise": 0.16182486084152778
     },
+    "float-chains": {
+      "check": 0.0019938396317027126,
+      "elaborate": 1.1804524227469944,
+      "lex": 0.747616997317259,
+      "parse": 0.548259530354718,
+      "preprocess": 0.650899215049846,
+      "serialise": 0.0005564203623356407
+    },
+    "float-chains [json]": {
+      "serialise": 0.002660633484162896
+    },
     "functions": {
       "check": 1.647497586504751,
       "elaborate": 3.1345842217484012,
@@ -326,6 +337,17 @@
       "expressions [json]": {
         "serialise": 0.14032091097308488
       },
+      "float-chains": {
+        "check": 0.0019938396317027126,
+        "elaborate": 1.1804524227469944,
+        "lex": 0.747616997317259,
+        "parse": 0.548259530354718,
+        "preprocess": 0.650899215049846,
+        "serialise": 0.0005564203623356407
+      },
+      "float-chains [json]": {
+        "serialise": 0.002660633484162896
+      },
       "functions": {
         "check": 1.647497586504751,
         "elaborate": 2.847693779514737,
@@ -561,6 +583,17 @@
       "expressions [json]": {
         "serialise": 0.16182486084152778
       },
+      "float-chains": {
+        "check": 0.0019938396317027126,
+        "elaborate": 1.1804524227469944,
+        "lex": 0.747616997317259,
+        "parse": 0.548259530354718,
+        "preprocess": 0.650899215049846,
+        "serialise": 0.0005564203623356407
+      },
+      "float-chains [json]": {
+        "serialise": 0.002660633484162896
+      },
       "functions": {
         "check": 1.5513781740647412,
         "elaborate": 3.1345842217484012,
@@ -795,6 +828,17 @@
       },
       "expressions [json]": {
         "serialise": 0.12701117231506548
+      },
+      "float-chains": {
+        "check": 0.0019938396317027126,
+        "elaborate": 1.1804524227469944,
+        "lex": 0.747616997317259,
+        "parse": 0.548259530354718,
+        "preprocess": 0.650899215049846,
+        "serialise": 0.0005564203623356407
+      },
+      "float-chains [json]": {
+        "serialise": 0.002660633484162896
       },
       "functions": {
         "check": 1.1415774113965944,

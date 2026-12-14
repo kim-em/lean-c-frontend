@@ -640,7 +640,15 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   if simple .float && !sign && nLong == 0 && !hasInt then return .ofType (.float .float)
   if simple .double && !sign && !hasInt then
     if nLong == 0 then return .ofType (.float .double)
-    if nLong == 1 then return .ofType (.float .longDouble)
+    if nLong == 1 then
+      -- The type `long double` written in the program, also where it is
+      -- not a value (#79): at its first specifier. Declarations in system
+      -- headers (`strtold`, the `l` functions of `<math.h>`, GCC's
+      -- `max_align_t`) are not rejected; their uses with values are.
+      let p := ((bases.find? fun (b, _) => b == .long || b == .double).map (·.2)).getD pos
+      unless (← get).systemFiles.contains p.file do
+        profileCheck p .longDouble
+      return .ofType (.float .longDouble)
     bad
   if simple .char && nLong == 0 && !hasInt then
     return intType (if nSigned == 1 then .schar else if nUnsigned == 1 then .uchar else .char)
