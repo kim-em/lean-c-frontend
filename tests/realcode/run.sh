@@ -3,8 +3,11 @@
 # checksums, and for every translation unit:
 #  - it elaborates without errors and passes the checker (`--emit=c`, which
 #    runs the checker), and its JSON encoding decodes to the same program;
-#  - the --emit=c output elaborates again without any diagnostic, and
-#    printing it again gives the same text (PLAN.md, Testing 6);
+#  - the --emit=c output elaborates again without any diagnostic, to the
+#    same declarations, composite and enum tables, static data and
+#    normalised function bodies as the original (`--emit=decls`, under the
+#    normalisation of docs/AST.md; PLAN.md, Testing 6), and printing it
+#    again gives the same text;
 #  - GCC compiles the --emit=c output (-O0 -std=gnu17, PLAN.md, Outputs;
 #    -Werror=implicit-function-declaration, and without GCC's warning that an
 #    inline definition refers to internal linkage), and the external symbols
@@ -63,6 +66,8 @@ unpack() {
 # FILE.expected. Prints one FAIL line (and details) and returns 1 on
 # failure.
 unit() {
+  # (A worker is a new shell: the script's options do not reach it.)
+  set -o pipefail
   local label=$1 dir=$2 out=$3 std=$4 kind=$5 f=$6; shift 6
   local name b e
   name="$label/$f"; b=$(basename "$f" .c); e="$out/$b"
@@ -79,6 +84,13 @@ unit() {
   [ -s "$e.err" ] && { bad "the --emit=c output elaborates with diagnostics" "$e.err"; return 1; }
   cmp -s "$e.c" "$e.2.c" || { bad "printing the --emit=c output again changes it"; return 1; }
   rm -f "$e.2.c"
+  # The output is the same program as the original, normalised.
+  "$BIN" --cc="$GCC" -std="$std" "$@" -w --emit=decls "$f" > "$e.d0" 2> "$e.err" &&
+    "$BIN" --cc="$GCC" -std=gnu17 --emit=decls "$e.c" > "$e.d1" 2>> "$e.err" ||
+    { bad "--emit=decls failed" "$e.err"; return 1; }
+  diff -u "$e.d0" "$e.d1" > "$e.err" ||
+    { bad "the --emit=c output elaborates to another program (--emit=decls)" "$e.err"; return 1; }
+  rm -f "$e.d0" "$e.d1"
   "$GCC" -O0 -std=gnu17 -Werror=implicit-function-declaration -c "$e.c" -o "$e.o" 2> "$e.err" ||
     { bad "GCC rejects the --emit=c output" "$e.err"; return 1; }
   if grep -q 'in inline function .* which is not static' "$e.err"; then
@@ -87,9 +99,10 @@ unit() {
   "$GCC" -O0 -std="$std" "$@" -w -c "$f" -o "$out/ref/$b.o" 2> "$e.err" ||
     { bad "GCC rejects the original" "$e.err"; return 1; }
   local s1 s2
-  s1=$("$NM" -g --defined-only "$out/ref/$b.o" | awk 'NF { print $(NF-1), $NF }') &&
-    s2=$("$NM" -g --defined-only "$e.o" | awk 'NF { print $(NF-1), $NF }') ||
-    { bad "the symbol inventory failed ($NM)"; return 1; }
+  "$NM" -g --defined-only "$out/ref/$b.o" > "$e.nm0" 2> "$e.err" &&
+    "$NM" -g --defined-only "$e.o" > "$e.nm1" 2>> "$e.err" ||
+    { bad "the symbol inventory failed ($NM)" "$e.err"; return 1; }
+  s1=$(awk 'NF { print $(NF-1), $NF }' "$e.nm0"); s2=$(awk 'NF { print $(NF-1), $NF }' "$e.nm1")
   [ "$s1" = "$s2" ] || { diff <(echo "$s1") <(echo "$s2") > "$e.err"; bad "the defined external symbols differ" "$e.err"; return 1; }
   if [ "$kind" = prog ]; then
     # c-testsuite's runner: stdout and stderr together are the expected
@@ -163,21 +176,22 @@ if fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3
       # compressing and decompressing.
       for b in "$o" "$o/ref"; do
         mkdir -p "$b/run"
-        (cd "$b/run" && "$b/example" "$b/run/foo.gz") > "$b/example.out" 2>&1 ||
+        (cd "$b/run" && timeout -k 5 120 "$b/example" "$b/run/foo.gz") > "$b/example.out" 2>&1 ||
           { echo "FAIL zlib: $b/example exits with $?"; fail=1; zok=0; }
-        echo "hello world" | "$b/minigzip" | "$b/minigzip" -d > "$b/hello.out" 2>&1
-        [ "$(cat "$b/hello.out")" = "hello world" ] || { echo "FAIL zlib: $b/minigzip on hello world"; fail=1; zok=0; }
+        # (`set -o pipefail`: each stage's status counts.)
+        echo "hello world" | timeout -k 5 60 "$b/minigzip" | timeout -k 5 60 "$b/minigzip" -d > "$b/hello.out" 2>&1 &&
+          [ "$(cat "$b/hello.out")" = "hello world" ] || { echo "FAIL zlib: $b/minigzip on hello world"; fail=1; zok=0; }
       done
       same "zlib example" "$o/example.out" "$o/ref/example.out" || zok=0
       # minigzip on a larger input: the compressed bytes agree, and each
       # build decompresses the other's.
       cat "$d"/*.c "$d"/*.h > "$work/zlib-input"
       for lv in -1 -6 -9 -f -h -r; do
-        "$o/minigzip" $lv < "$work/zlib-input" > "$work/z-emit$lv.gz" &&
-          "$o/ref/minigzip" $lv < "$work/zlib-input" > "$work/z-ref$lv.gz" &&
+        timeout -k 5 120 "$o/minigzip" $lv < "$work/zlib-input" > "$work/z-emit$lv.gz" &&
+          timeout -k 5 120 "$o/ref/minigzip" $lv < "$work/zlib-input" > "$work/z-ref$lv.gz" &&
           same "zlib minigzip $lv" "$work/z-emit$lv.gz" "$work/z-ref$lv.gz" &&
-          "$o/minigzip" -d < "$work/z-ref$lv.gz" | cmp -s - "$work/zlib-input" &&
-          "$o/ref/minigzip" -d < "$work/z-emit$lv.gz" | cmp -s - "$work/zlib-input" ||
+          timeout -k 5 120 "$o/minigzip" -d < "$work/z-ref$lv.gz" | cmp -s - "$work/zlib-input" &&
+          timeout -k 5 120 "$o/ref/minigzip" -d < "$work/z-emit$lv.gz" | cmp -s - "$work/zlib-input" ||
           { echo "FAIL zlib: minigzip $lv"; fail=1; zok=0; }
       done
       [ $zok = 1 ] && echo "ok zlib: example and minigzip (6 modes) agree with the reference"
@@ -208,7 +222,8 @@ if fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
       # memory use and figures from randomly seeded runs).
       for b in "$o" "$o/ref"; do
         t=$(unpack "$CACHE/lua-5.4.7-tests.tar.gz") || { echo "FAIL extracting the Lua tests"; fail=1; lok=0; continue; }
-        (cd "$t/lua-5.4.7-tests" && timeout -k 10 900 "$b/lua" -e"_U=true" all.lua) > "$b/tests.log" 2>&1 ||
+        # Without the caller's LUA_INIT hooks.
+        (cd "$t/lua-5.4.7-tests" && timeout -k 10 900 env -u LUA_INIT -u LUA_INIT_5_4 "$b/lua" -e"_U=true" all.lua) > "$b/tests.log" 2>&1 ||
           { echo "FAIL Lua: the test suite with $b/lua exits with $?:"; tail -5 "$b/tests.log" | sed 's/^/  /'; fail=1; lok=0; }
         grep -q '^final OK' "$b/tests.log" || { echo "FAIL Lua: no final OK with $b/lua"; fail=1; lok=0; }
         # (A test's random choice, `testing short-circuit optimizations (1)`,
@@ -216,7 +231,13 @@ if fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
         grep -E '^(testing |\*\*\*\*\* FILE |OK$|final OK)' "$b/tests.log" | sed 's/ ([0-9]*)$//' > "$b/tests.cmp"
       done
       same "Lua test suite" "$o/tests.cmp" "$o/ref/tests.cmp" || lok=0
-      [ $lok = 1 ] && echo "ok Lua: the test suite in basic mode passes ($(grep -c '^\*\*\*\*\* FILE' "$o/tests.cmp") files, $(grep -c '^testing ' "$o/tests.cmp") test groups, final OK), as with the reference"
+      # The suite ran: all.lua runs 26 files and 51 groups of tests in this
+      # mode (5.4.7).
+      nfiles=$(grep -c '^\*\*\*\*\* FILE' "$o/tests.cmp"); ngroups=$(grep -c '^testing ' "$o/tests.cmp")
+      if [ "$nfiles" -lt 26 ] || [ "$ngroups" -lt 51 ]; then
+        echo "FAIL Lua: the test suite ran $nfiles files and $ngroups test groups (expected at least 26 and 51)"; fail=1; lok=0
+      fi
+      [ $lok = 1 ] && echo "ok Lua: the test suite in basic mode passes ($nfiles files, $ngroups test groups, final OK), as with the reference"
     fi
   elif [ $units_ok = 1 ]; then fail=1; fi
 else fail=1; fi
@@ -239,11 +260,15 @@ if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amal
     if [ $sok = 1 ]; then
       for b in "$o" "$o/ref"; do
         mkdir -p "$b/run"
-        "$b/sqlite3" -bail "$b/run/smoke.db" < "$ROOT/tests/realcode/sqlite-smoke.sql" > "$b/smoke.out" 2>&1 ||
+        # `-init /dev/null`: without the caller's ~/.sqliterc.
+        timeout -k 5 300 "$b/sqlite3" -init /dev/null -bail "$b/run/smoke.db" < "$ROOT/tests/realcode/sqlite-smoke.sql" > "$b/smoke.out" 2>&1 ||
           { echo "FAIL SQLite: the smoke query with $b/sqlite3 exits with $?:"; tail -5 "$b/smoke.out" | sed 's/^/  /'; fail=1; sok=0; }
       done
       same "SQLite smoke query" "$o/smoke.out" "$o/ref/smoke.out" || sok=0
-      [ $sok = 1 ] && echo "ok SQLite: the smoke query ($(wc -l < "$o/smoke.out") lines) agrees with the reference"
+      # The script's output: 53 lines.
+      nl=$(wc -l < "$o/smoke.out")
+      [ "$nl" = 53 ] || { echo "FAIL SQLite: the smoke query printed $nl lines, expected 53"; fail=1; sok=0; }
+      [ $sok = 1 ] && echo "ok SQLite: the smoke query ($nl lines) agrees with the reference"
     fi
   fi
   # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including

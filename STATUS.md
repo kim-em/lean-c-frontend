@@ -110,7 +110,7 @@ Not yet complete, and what remains for each:
   `tests/realcode`; and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
-  baseline comparison now holds the measurements of every runner type, but
+  baseline comparison now uses a baseline per runner type, but
   the doubling check fails now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, and the JSON encoder on
   `pointer-arrays`, 2.74, each on one run), and expressions on types that
@@ -721,9 +721,12 @@ requirement `x86float`).
   on the Intel Xeon 6975P-C and AMD EPYC 9V74 runners the baseline was
   taken on; the work did not change: the user-space instructions of every
   scaling shape at its largest size are within 3% of those at #31
-  (`perf stat`). The baseline is now the largest value of each phase over
-  the earlier baseline and seven CI runs on the three runner types
-  (`scaling.py --from-logs`). Found on the way in `--emit=c` and fixed:
+  (`perf stat`). `tests/perf/baseline.json` now has one baseline per
+  processor model (the `model name` of /proc/cpuinfo), each the largest
+  value of each phase over that model's CI runs (`scaling.py --from-logs`,
+  seven runs on the three models), so the 25% guard holds per runner type;
+  a model without a baseline is compared with the largest of them
+  (`default`; `tests/perf/scaling.py` documents the format). Found on the way in `--emit=c` and fixed:
   stripping the parentheses of the left operand of an operator chain went
   through a list of characters, quadratic in the chain's length (64
   chains of 1000 terms: 3.06 s to print, now 84 ms); two traversals for
