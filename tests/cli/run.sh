@@ -270,6 +270,7 @@ expect cpp-internal-undef 0 "" - -- --cpp=internal -U__GNUC__ nognuc.c
 expect cpp-internal-pre-include 0 "" - -- --cpp=internal -include pre.h pre.c
 expect cpp-internal-include-dir 0 "" - -- --cpp=internal -Iinc useinc.c
 expect cpp-internal-include-missing 1 "[cpp.include-not-found]" - -- --cpp=internal missing.c
+expect cpp-internal-file-missing 1 "[cpp.file-not-found]" - -- --cpp=internal nonexistent.c
 expect cpp-internal-warning 0 "warn.c:3:4: warning:" - -- --cpp=internal warn.c
 expect cpp-internal-c11 0 "" - -- --cpp=internal -std=c11 c11.c
 expect cpp-internal-target 0 "" - -- --cpp=internal target.c
@@ -471,6 +472,13 @@ if [ -n "$CLANG" ]; then
   expect clang-bare-error 1 "bare.c:1:2: error:  [cpp.error]" - -- --cpp=external --cc="$CLANG" bare.c
   grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL clang-bare-error: not located"; cat err.txt; }
 fi
+
+# Output of the host preprocessor that is not a diagnostic is kept whole, as
+# a warning; a failure without an error is reported as one.
+printf '#!/bin/sh\nfor a; do case $a in *odd.c) echo "something odd" >&2; exec cc "$@";; *failing.c) echo "something odd" >&2; exit 3;; esac; done\nexec cc "$@"\n' > oddcc; chmod +x oddcc
+printf 'int x;\n' > odd.c; cp odd.c failing.c
+expect unrecognised-host-output 0 "lean-cfront: warning: something odd [cpp.output]" - -- --cpp=external --cc=./oddcc odd.c
+expect host-failure-without-error 1 "[cpp.failed]" - -- --cpp=external --cc=./oddcc failing.c
 
 # A file name that looks like a line of a source excerpt keeps the location
 # of a diagnostic in it: the line markers name the file.

@@ -109,6 +109,11 @@ def lexerTests : List TestCase :=
    checkEq "L prefix needs adjacency" (kinds Dialect.default "L \"x\"")
      [.ident "L", .str { pfx := .none, elems := #[.unit 120] }],
    checkEq "unterminated" (errId "\"abc") (some "lex.unterminated-string"),
+   -- Only with the external preprocessor, whose output the lexer reads,
+   -- can these reach it.
+   checkEq "unterminated char" (errId "'a") (some "lex.unterminated-char"),
+   checkEq "unterminated comment" (errId "a /* b") (some "lex.unterminated-comment"),
+   checkEq "directive in preprocessed input" (errId "#define A 1\nA") (some "lex.directive"),
    checkEq "keyword" (one "while") (some (.kw .while)),
    checkEq "gnu keyword" (one "__attribute__") (some (.kw .attribute)),
    checkEq "typeof is gnu-only before c23" (one "typeof" c17) (some (.ident "typeof")),
