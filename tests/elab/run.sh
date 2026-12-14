@@ -126,7 +126,8 @@ for f in "$DIR"/warn/*.c; do
   if oldc23 "$std"; then
     gccsk=$((gccsk+1))
   # -fpermissive too: GCC 14 and later make some warnings errors without it.
-  elif ! "$GCC" -std="$(gccstd "$std")" "${extra[@]}" -pedantic -Wall -Wextra -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
+  # LC_ALL=C: ASCII quotes in GCC's messages, which the patterns expect.
+  elif ! LC_ALL=C "$GCC" -std="$(gccstd "$std")" "${extra[@]}" -pedantic -Wall -Wextra -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
     echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue
   elif ! gre=$(sed -n '2s|^/\* gcc: \(.*\) \*/$|\1|p' "$f") || [ -z "$gre" ]; then
     echo "FAIL $(basename "$f"): no /* gcc: REGEX */ on its second line"; fail=1; continue

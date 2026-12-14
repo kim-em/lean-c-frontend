@@ -588,7 +588,7 @@ partial def vmSizeOf? (t : QualType) (pos : SrcPos) : ElabM (Option AExpr) := do
   let len : AExpr ← match n with
     | .variable b => pure (readLvalue (mkE (.var (.local b)) st .lvalue pos))
     | .fixed k => pure (intConstE k tg.sizeT pos)
-    | .unspecified => fail pos "expr.vla-unspecified" "use of a variable length array of unspecified size '[*]'"
+    | .unspecified => fail pos "unsupported.vla-unspecified" "use of the size of a variable length array of unspecified size '[*]' is not supported"
     | .incomplete => fail pos "expr.sizeof-incomplete" s!"the size of an incomplete type '{← showType t}'"
   let el ← match ← vmSizeOf? e pos with
     | some x => pure x
