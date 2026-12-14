@@ -286,13 +286,38 @@ other files (PLAN.md, Testing 5, as amended in #5: no common symbols).
 
 ## Integration fixture
 
-The fixture is the gate on finishing milestone 2: a program goes through
-this frontend and the core, then GCC's assembler and linker, and runs.
-Until the core's skeleton exists, work continues elsewhere; no stand-in core
-is built here.
+The fixtures are programs of two translation units, `a.c` and `b.c`, in
+the directories of `tests/integration/`. Running them through the core,
+then GCC's assembler and linker, is a gate on `lean-verified-c-compiler`'s
+milestones, not on this repository's (PLAN.md, *Integration with the
+compiler core*); no stand-in core is built here. For each fixture this
+repository supplies:
 
-The first fixture has two translation units, an external call and
-initialised data:
+- the sources, `tests/integration/<fixture>/a.c` and `b.c`;
+- the hand-built elaborated AST of each unit, for `x86_64-linux`, as Lean
+  values in `CFrontend.Integration.Fixture` (`stage1` to `stage4`: arrays of
+  file name and `CFrontend.Ast.Program`). The module imports only the AST
+  types, so a core can consume the fixture without calling the elaborator.
+  Source positions are positions in the files (line and column from 1, and
+  the byte offset);
+- the expected observations, `tests/integration/<fixture>/expected`: the
+  results a correct build may give, each a line `exit N` and a line with
+  the program's standard output as a double-quoted string, with `\n`,
+  `\t`, `\\`, `\"` and `\xHH` escapes (the format of
+  `tests/interp/progs/*.expect`).
+
+The tests here (`tests/CFrontendTests/Integration.lean` and
+`tests/integration/run.sh`) check that each hand-built AST passes the
+checker; that the elaborator produces exactly it from the file (lexed
+without preprocessing, the files having no directives) and, through the
+whole pipeline, the same declarations, tables and static data under the
+normalisation of `--emit=decls`; that the units, linked by `CFrontend.Link.link`, give the expected
+observations in the interpreter, with GCC, and through the `--emit=c` round
+trip (on x86-64, and, for the fixtures without a `targets` file that
+excludes it, on AArch64 under `qemu-aarch64` from `tests/aarch64/run.sh`).
+
+The first fixture, `tests/integration/fixture` (`stage1`), is for the
+core's skeleton: an external call and initialised data.
 
 ```c
 /* tests/integration/fixture/a.c */
@@ -305,12 +330,27 @@ int counter = 40;
 int add(int a, int b) { return a + b; }
 ```
 
-Until the elaborator exists (milestone 2 has only the parser), the fixture
-goes through a hand-built elaborated AST. The fixture grows with each
-milestone: string literals and static pointers (milestone 5), floating
-point (milestone 4 onwards), TLS and atomics (milestone 9), VLAs
-(milestone 10), inline assembly (milestone 13) and complex arguments and
-return values (milestone 14, once the core's complex slice exists).
+The fixture grows with the milestones in further stages, so that each core
+milestone can take the stage it supports. The second,
+`tests/integration/fixture-m9` (`stage2`), has the interface facts of
+milestones 4, 5 and 9 that cross a translation-unit boundary: a call into
+libc (`puts`), a string literal (an anonymous read-only global with a fresh
+name), static pointers (to the literal, and to an element of an object
+with internal linkage: a symbol plus an offset), a function with internal
+linkage, `double` arithmetic, constants and conversions, a thread-local
+object defined in one unit and used in the other (no TLS model requested,
+so the core chooses it), and an atomic object, a merged tentative
+definition, updated by an atomic read-modify-write and an atomic load in
+the other unit. The third, `tests/integration/fixture-m10` (`stage3`), has
+a variable length array, its bound, allocation and frees, and a runtime
+`sizeof` (milestone 10), in a function called from the other unit. The
+fourth, `tests/integration/fixture-m13` (`stage4`), has an extended `asm`
+statement with a register output and input (milestone 13); its template is
+x86-64 assembly, so its `targets` file lists `x86_64-linux` only, and the
+interpreter, which does not execute assembly, reports it as `unsupported
+asm` (its expected observations are those of a correct build). Complex
+arguments and return values join the fixture once the core's complex slice
+exists.
 
 ## Diagnostics
 

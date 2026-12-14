@@ -46,7 +46,11 @@ declare -A KNOWN_UB=()
 # Programs of the emit-c corpus that the interpreter cannot run, with what it
 # reports: for them every observation must be that unsupported outcome.
 # Programs with asm statements execute assembly (PLAN.md, Statements).
-declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_keyword_names.c]=asm)
+# Programs that create threads call functions the libc model does not have
+# (PLAN.md, Semantics: the interpreter runs a single thread); their expect
+# files give the results a correct build gives, which GCC's must be.
+declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_keyword_names.c]=asm
+  [emitc/progs/threads_tls.c]=external-call [emitc/progs/threads_pthread.c]=external-call)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
 nocheck() { if head -2 "$1" | grep -q -- '--no-check'; then echo --no-check; fi; }
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }
@@ -90,6 +94,12 @@ for f in "${progs[@]}"; do
     detail=$("${CMP[@]}" ub "$TMP/run.out" "${KNOWN_UB[$name]}"); r=$?
   elif [ -n "${KNOWN_UNSUPPORTED[$name]:-}" ]; then
     detail=$("${CMP[@]}" unsupported "$TMP/run.out" "${KNOWN_UNSUPPORTED[$name]}"); r=$?
+    # The results a correct build gives, for the programs the interpreter
+    # cannot run (the thread programs, for the core's tests): GCC's must be
+    # one of them.
+    if [ $r = 0 ] && [ ${#expect[@]} = 1 ]; then
+      detail=$("${CMP[@]}" expect "${expect[0]}" "$TMP/gcc.out" "$status"); r=$?
+    fi
   else
     detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/gcc.out" "$status" "${expect[@]}"); r=$?
   fi
