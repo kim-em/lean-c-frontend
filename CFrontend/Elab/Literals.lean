@@ -124,11 +124,11 @@ def stringUnits (pos : SrcPos) (lit : StrLit) : ElabM (Array Nat × IntKind) := 
     error pos "const.escape-out-of-range" "escape sequence out of range for the string's element type"
   return (units.map (· % limit) |>.push 0, ek)
 
-/-- The text of a string literal in an `asm` statement (template,
-constraint or clobber): an ordinary string literal, whose bytes (characters
-in UTF-8, and byte escapes) are the text. Bytes that are not UTF-8, and a
-null character, are rejected. -/
-def asmText (pos : SrcPos) (what : String) (lit : StrLit) : ElabM String := do
+/-- The bytes of a string literal in an `asm` statement (template,
+constraint or clobber): an ordinary string literal, whose bytes
+(characters in UTF-8, and byte escapes) are the text. A null character is
+rejected. -/
+def asmBytes (pos : SrcPos) (what : String) (lit : StrLit) : ElabM ByteArray := do
   if lit.pfx != .none then
     fail pos "asm.string" s!"{what} must be an ordinary string literal, without an encoding prefix"
   let mut bs : ByteArray := .empty
@@ -141,8 +141,21 @@ def asmText (pos : SrcPos) (what : String) (lit : StrLit) : ElabM String := do
     | .codePoint c =>
       if c == 0 then fail pos "unsupported.asm-string" s!"{what} contains a null character"
       bs := bs ++ (Char.ofNat c).toString.toUTF8
-  match String.fromUTF8? bs with
+  return bs
+
+/-- The text of a constraint or clobber (`asmBytes`), which must be UTF-8. -/
+def asmText (pos : SrcPos) (what : String) (lit : StrLit) : ElabM String := do
+  match String.fromUTF8? (← asmBytes pos what lit) with
   | some s => return s
   | none => fail pos "unsupported.asm-string" s!"{what} contains bytes that are not UTF-8 text"
+
+/-- An `asm` template (`asmBytes`): its text, and its bytes when they are
+not UTF-8 (`AsmInfo.template` and `bytes`); GCC passes the bytes through to
+the assembler. -/
+def asmTemplate (pos : SrcPos) (lit : StrLit) : ElabM (String × Option (Array UInt8)) := do
+  let bs ← asmBytes pos "the asm template" lit
+  match String.fromUTF8? bs with
+  | some s => return (s, none)
+  | none => return (String.fromUTF8Lossy bs, some bs.data)
 
 end CFrontend.Elab

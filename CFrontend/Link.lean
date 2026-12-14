@@ -152,6 +152,7 @@ partial def mapS (r : Remap) (s : Stmt) : Stmt :=
   | .vlaAlloc n x al => .vlaAlloc n (e x) al
   | .vlaExit ns j => .vlaExit ns (st j)
   | .asm info outs ins => .asm info (outs.map e) (ins.map e)
+  | .vmStatic x t => .vmStatic (r.sym x) (mapQT r t)
   | s => s
 end
 

@@ -9,17 +9,30 @@ measuring every phase, and with `--emit=json`, measuring the `serialise`
 phase only (the JSON encoder), as the shape `NAME [json]`.
 
   * scaling: doubling the input multiplies no phase's time by more than
-    2.5, at each doubling whose two times are long enough to measure (a
-    failing doubling is measured again, keeping the faster time at each
-    size);
-  * baseline: at the largest size, no phase is more than 25% slower than the
-    stored baseline (enforced in CI, where the baseline is measured). Times are divided by the time of a fixed calibration
-    workload (`lean-cfront --calibrate=N`) measured in the same run, so the
-    baseline does not depend on the speed of the machine.
+    2.5, measured over every two consecutive doublings whose times are
+    long enough to measure (or over the one doubling, when only two are);
+    a failing shape is measured again, keeping the faster time at each
+    size;
+  * baseline: at the largest size, no phase long enough to measure is more
+    than 25% slower than the stored baseline (enforced in CI, where the
+    baseline is measured), and a shape with such a phase has a baseline.
+    Every phase is recorded, the short ones too, so that a phase short on
+    the machine that measured the baseline is compared on a slower one. Times
+    are divided by the time of a fixed calibration workload (`lean-cfront
+    --calibrate=N`, shaped like the frontend's own work) measured in the
+    same run, so the baseline does not depend on the speed of the machine.
+    The baseline is CI's `measured:` line (printed by every run: the
+    times the verdict used, after any re-measuring), taken
+    over several runs (the largest value of each phase).
 
 Usage: scaling.py EXE BASELINE [--update] [--self-test]
+       scaling.py --from-logs BASELINE [--shape=NAME]... LOG...
   --update     write the measured values to BASELINE instead of comparing
   --self-test  check that a quadratic phase and a slowed phase are caught
+  --from-logs  write to BASELINE the largest value of each phase over the
+               `measured:` lines of the LOGs (CI logs, `gh run view --log`);
+               with --shape=NAME, only the shapes NAME and NAME [json]
+               (repeatable), keeping BASELINE's values for the others
 """
 import json
 import math
@@ -36,7 +49,7 @@ RUNS = 3
 MIN_MS = 40.0
 DOUBLING_LIMIT = 2.5
 BASELINE_LIMIT = 1.25
-CALIBRATION_N = 300000
+CALIBRATION_N = 100000
 # The phases `--time-phases` reports, in order: every successful run must
 # report each of them exactly once, and no other. The preprocessing phase is the built-in
 # preprocessor's, except for shapes run with `--cpp=external`, where it is
@@ -161,12 +174,30 @@ def gen_typedef_chain(n):
     """log2(n) typedefs, each naming a pointer to a function from the one
     before to the one before (so the last is exponentially larger as a tree
     than in memory), and n objects of the last: the JSON encoder interns
-    each type in time proportional to its size in memory."""
+    each type, and the checker checks it, in time proportional to its size
+    in memory (issue #19)."""
     d = max(1, int(math.log2(n)))
     out = ["typedef int T0;"]
     for i in range(1, d + 1):
         out.append(f"typedef T{i - 1} (*T{i})(T{i - 1});")
     out += [f"T{d} g{k};" for k in range(n)]
+    return "\n".join(out) + "\n"
+
+
+def gen_pointer_arrays(n):
+    """n objects of distinct types that agree in their first levels
+    (pointers to pointers to arrays of distinct lengths): the checker's
+    cache of object types must not compare each with all the others."""
+    return "\n".join(f"extern int (****g{i})[{i + 1}];" for i in range(n)) + "\n"
+
+
+def gen_callback_params(n):
+    """A prototype with n callback parameters, each taking a pointer to a
+    distinct struct: the checker's memo of function types must not compare
+    each with all the others."""
+    out = [f"struct s{i} {{ int v; }};" for i in range(n)]
+    params = ", ".join(f"void (*cb{i})(struct s{i} *)" for i in range(n))
+    out.append(f"void f({params});")
     return "\n".join(out) + "\n"
 
 
@@ -238,7 +269,13 @@ SHAPES = [
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-shadowing", gen_typedef_shadowing, [60, 120, 240, 480]),
     ("sparse-init", gen_sparse_init, [4000, 8000, 16000, 32000]),
-    ("declarations", gen_declarations, [2000, 4000, 8000, 16000]),
+    # From 32000: below that the checker's time is bound by memory latency
+    # while the program outgrows the caches (2.1 to 2.8 per doubling from
+    # 4000 to 32000 on AMD Zen 4, 2.66 from 8000 to 16000 on one CI runner
+    # type, for exactly twice the instructions). From 32000 to 64000 every
+    # phase grows by 1.7 to 2.2 on a development host (peak 1.1 GB with
+    # --emit=json at 64000; 3 to 10 s per run).
+    ("declarations", gen_declarations, [32000, 64000]),
     ("switch", gen_switch, [10000, 20000, 40000, 80000]),
     ("strings", gen_strings, [32768, 65536, 131072, 262144]),
     ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
@@ -253,10 +290,11 @@ SHAPES = [
     ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),
     ("emit-c-functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-chain", gen_typedef_chain, [1000, 2000, 4000, 8000]),
+    ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
+    ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
 ]
-# Shapes measured with --emit=json only. typedef-chain: the checker's
-# time on it is a known milestone-4 follow-up (quadratic, STATUS.md).
-JSON_ONLY = {"typedef-chain"}
+# Shapes measured with --emit=json only.
+JSON_ONLY = set()
 
 
 def parse_phases(stderr, expected):
@@ -346,22 +384,32 @@ def measure(exe, tmp, only=None):
 
 
 def scaling_failures(results):
-    """Every doubling of the size (adjacent sizes) whose two times are long
-    enough to measure multiplies the time by at most DOUBLING_LIMIT. Each
-    doubling is checked, so that a fit over all sizes cannot hide a jump
-    between two of them; a noisy measurement is dealt with by measuring
-    again (`main`)."""
+    """Doubling the size multiplies each phase's time by at most
+    DOUBLING_LIMIT, measured over every window of three consecutive sizes
+    whose times are long enough to measure (two doublings: the factor is
+    the geometric mean of the two), or over the two sizes when only two
+    are long enough.
+
+    Two doublings rather than one: the time of a phase whose work is
+    exactly linear can still grow faster over one doubling, where its
+    working set outgrows a level of the processor's caches. A superlinear
+    phase stays above the limit over two doublings (n log n is not caught
+    at these sizes; n^1.5 and a phase that becomes quadratic are). A noisy
+    measurement is dealt with by measuring again (`main`)."""
     fails = []
     for name, rows in results.items():
         for phase in rows[-1][1]:
-            for (n1, p1), (n2, p2) in zip(rows, rows[1:]):
-                t1, t2 = p1[phase], p2[phase]
-                if t1 < MIN_MS or t2 < MIN_MS:
+            pts = [(n, ps[phase]) for n, ps in rows if ps[phase] >= MIN_MS]
+            windows = [pts[i:i + 3] for i in range(len(pts) - 2)] if len(pts) >= 3 else [pts]
+            for w in windows:
+                if len(w) < 2:
                     continue
+                (n1, t1), (n2, t2) = w[0], w[-1]
                 g = (t2 / t1) ** (1 / math.log2(n2 / n1))
                 if g > DOUBLING_LIMIT:
+                    times = ", ".join(f"{t:.1f}" for _, t in w)
                     fails.append(f"{name}: doubling the input from {n1} to {n2} multiplies "
-                                 f"phase {phase}'s time by {g:.2f} ({t1:.1f} ms to {t2:.1f} ms)")
+                                 f"phase {phase}'s time by {g:.2f} per doubling ({times} ms)")
     return fails
 
 
@@ -373,23 +421,38 @@ def keep_faster(rows, rows2):
 
 def normalised(results, cals):
     """Phase times at the largest size of each shape, divided by the
-    calibration time measured with them; phases too short to measure are
-    left out."""
-    return {name: {phase: t / cals[name] for phase, t in rows[-1][1].items() if t >= MIN_MS}
+    calibration time measured with them: every phase, so that the
+    `measured:` line (and a baseline taken from it) has a value for a phase
+    that is too short to measure on one machine but not on a slower one."""
+    return {name: {phase: t / cals[name] for phase, t in rows[-1][1].items()}
             for name, rows in results.items()}
 
 
-def baseline_failures(norm, base):
-    """Every phase long enough to measure is at most BASELINE_LIMIT times its
-    baseline; one without a baseline fails too, so that it cannot slow down
-    unnoticed."""
+def long_phases(results):
+    """The phases of each shape long enough to measure at its largest size."""
+    return {name: {phase for phase, t in rows[-1][1].items() if t >= MIN_MS}
+            for name, rows in results.items()}
+
+
+def baseline_failures(norm, base, long):
+    """Every phase long enough to measure now (`long`) is at most
+    BASELINE_LIMIT times its baseline. A shape with such a phase and no
+    baseline at all fails, so that it cannot slow down unnoticed; a phase
+    missing from its shape's baseline (one too short to measure where the
+    baseline was taken, before every phase was recorded) is not
+    compared."""
     fails = []
     for name, phases in norm.items():
-        for phase, v in phases.items():
-            b = base.get(name, {}).get(phase)
-            if b is None:
-                fails.append(f"{name}: phase {phase} has no baseline ({v:.3f} calibration units)")
-            elif v > b * BASELINE_LIMIT:
+        measured = {ph: v for ph, v in phases.items() if ph in long.get(name, set())}
+        if not measured:
+            continue
+        if name not in base:
+            fails.append(f"{name}: has no baseline (" + ", ".join(
+                f"{ph} {v:.3f}" for ph, v in sorted(measured.items())) + " calibration units)")
+            continue
+        for phase, v in measured.items():
+            b = base[name].get(phase)
+            if b is not None and v > b * BASELINE_LIMIT:
                 fails.append(f"{name}: phase {phase} is {v / b:.2f}x the baseline "
                              f"({v:.3f} vs {b:.3f} calibration units)")
     return fails
@@ -412,14 +475,22 @@ def self_test():
     assert not scaling_failures(lin), "a linear phase was reported"
     n15 = {"s": [(n, {"parse": 30.0 * (n / 100) ** 1.5}) for n in (100, 200, 400, 800)]}
     assert scaling_failures(n15), "an n^1.5 phase was not caught"
-    # A jump between two sizes, which a fit over all of them would hide.
-    jump = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 100.0), (400, 310.0),
-                                                 (800, 500.0))]}
-    assert scaling_failures(jump), "a jump at one doubling was not caught"
+    # A phase that becomes quadratic, which a fit over all sizes would hide.
+    turn = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 100.0), (400, 200.0),
+                                                 (800, 800.0))]}
+    assert scaling_failures(turn), "a phase that becomes quadratic was not caught"
+    # A step at one doubling (a cache level outgrown), linear on either side.
+    step = {"s": [(n, {"parse": t}) for n, t in ((100, 50.0), (200, 133.0), (400, 266.0),
+                                                 (800, 532.0))]}
+    assert not scaling_failures(step), "a step at one doubling was reported"
+    # With only two sizes long enough to measure, their one doubling.
+    two = {"s": [(n, {"parse": t}) for n, t in ((100, 10.0), (200, 20.0), (400, 50.0),
+                                                (800, 130.0))]}
+    assert scaling_failures(two), "a doubling between the only two measurable sizes was not caught"
     # One noisy measurement: caught, and cleared by a second measurement
     # (the faster time at each size is kept).
-    noisy = [(100, {"parse": 40.0}), (200, {"parse": 110.0}), (400, {"parse": 160.0}),
-             (800, {"parse": 320.0})]
+    noisy = [(100, {"parse": 40.0}), (200, {"parse": 80.0}), (400, {"parse": 160.0}),
+             (800, {"parse": 560.0})]
     again = [(100, {"parse": 45.0}), (200, {"parse": 80.0}), (400, {"parse": 170.0}),
              (800, {"parse": 330.0})]
     assert scaling_failures({"s": noisy}), "a noisy doubling was not reported"
@@ -438,15 +509,65 @@ def self_test():
             raise AssertionError(f"bad timing output accepted: {bad!r}")
         except ValueError:
             pass
-    base = normalised(lin, {"s": 100.0})
+    cal = {"s": 100.0}
+    def bfails(results, base):
+        return baseline_failures(normalised(results, cal), base, long_phases(results))
+    base = normalised(lin, cal)
     slow = {"s": [(n, {"parse": 1.3 * t}) for n, ps in lin["s"] for t in ps.values()]}
-    assert baseline_failures(normalised(slow, {"s": 100.0}), base), "a 30% slowdown was not caught"
+    assert bfails(slow, base), "a 30% slowdown was not caught"
     ok = {"s": [(n, {"parse": 1.1 * t}) for n, ps in lin["s"] for t in ps.values()]}
-    assert not baseline_failures(normalised(ok, {"s": 100.0}), base), "a 10% slowdown was reported"
-    assert baseline_failures(normalised(lin, {"s": 100.0}), {}), "a phase without a baseline passed"
-    assert not baseline_failures(normalised(short, {"s": 100.0}), {}), \
-        "a phase too short to measure needed a baseline"
+    assert not bfails(ok, base), "a 10% slowdown was reported"
+    assert bfails(lin, {}), "a shape without a baseline passed"
+    assert not bfails(short, {}), "a phase too short to measure needed a baseline"
+    # Every phase is recorded, short ones too.
+    assert set(normalised(short, cal)["s"]) == {"parse"}, "a short phase was not recorded"
+    # A phase over the floor now, recorded under it where the baseline was
+    # taken: compared.
+    small = normalised({"s": [(400, {"parse": 20.0})]}, cal)
+    assert bfails({"s": [(400, {"parse": 45.0})]}, small), "a phase short in the baseline was not compared"
+    assert not bfails({"s": [(400, {"parse": 24.0})]}, small), "a 20% slower phase was reported"
+    # A phase missing from its shape's baseline is not compared.
+    two = {"s": [(400, {"parse": 120.0, "lex": 80.0})]}
+    assert not bfails(two, {"s": {"parse": 1.2}}), "a phase missing from the baseline failed"
+    merged = merge_measured(['x measured: {"s": {"parse": 1.0, "lex": 2.0}}',
+                             'y measured: {"s": {"parse": 1.5}, "t": {}}'])
+    assert merged == {"s": {"parse": 1.5, "lex": 2.0}, "t": {}}, merged
+    old = {"s": {"parse": 9.0}, "s [json]": {"serialise": 9.0}, "u": {"lex": 3.0}}
+    new = update_baseline(old, {"s": {"parse": 1.0}, "s [json]": {"serialise": 2.0},
+                                "u": {"lex": 5.0}}, ["s"])
+    assert new == {"s": {"parse": 1.0}, "s [json]": {"serialise": 2.0}, "u": {"lex": 3.0}}, new
+    try:
+        update_baseline(old, {"u": {}}, ["s"])
+        raise AssertionError("a shape missing from the logs was accepted")
+    except ValueError:
+        pass
     print("performance self-tests passed")
+
+
+def update_baseline(old, merged, names):
+    """`merged` (from `merge_measured`) for the shapes `names` and their
+    [json] variants, `old` for every other shape."""
+    pick = set(names) | {n + " [json]" for n in names}
+    missing = sorted(pick - set(merged))
+    if missing:
+        raise ValueError("not in the logs: " + ", ".join(missing))
+    new = {k: v for k, v in old.items() if k not in pick}
+    new.update({k: v for k, v in merged.items() if k in pick})
+    return new
+
+
+def merge_measured(lines):
+    """The largest value of each phase over the `measured:` lines."""
+    base = {}
+    for line in lines:
+        _, sep, rest = line.partition("measured: ")
+        if not sep:
+            continue
+        for name, phases in json.loads(rest).items():
+            shape = base.setdefault(name, {})
+            for phase, v in phases.items():
+                shape[phase] = max(v, shape.get(phase, v))
+    return base
 
 
 def main():
@@ -454,26 +575,50 @@ def main():
     if "--self-test" in args:
         self_test()
         return
+    if args[:1] == ["--from-logs"]:
+        names = [a[len("--shape="):] for a in args[2:] if a.startswith("--shape=")]
+        logs = [a for a in args[2:] if not a.startswith("--shape=")]
+        lines = []
+        for log in logs:
+            with open(log, errors="replace") as f:
+                lines += [l for l in f if "measured: " in l]
+        if not lines:
+            sys.exit("no measured: line in the logs")
+        # Parsed before BASELINE is opened for writing, so that a bad log
+        # leaves it be.
+        merged = merge_measured(lines)
+        if names:
+            with open(args[1]) as f:
+                old = json.load(f)
+            try:
+                merged = update_baseline(old, merged, names)
+            except ValueError as e:
+                sys.exit(str(e))
+        with open(args[1], "w") as f:
+            json.dump(merged, f, indent=2, sort_keys=True)
+            f.write("\n")
+        print(f"wrote {args[1]} from {len(lines)} runs")
+        return
     exe, baseline_path = args[0], args[1]
     with tempfile.TemporaryDirectory() as tmp:
         results, cals = measure(exe, tmp)
         report(results, cals)
         norm = normalised(results, cals)
+        long = long_phases(results)
         if "--update" in args:
             with open(baseline_path, "w") as f:
                 json.dump(norm, f, indent=2, sort_keys=True)
                 f.write("\n")
             print(f"wrote {baseline_path}")
             return
-        # Printed so that a baseline can be taken from a CI log.
-        print("measured: " + json.dumps(norm, sort_keys=True))
         with open(baseline_path) as f:
             base = json.load(f)
-        fails = baseline_failures(norm, base)
-        if fails:
-            # A slowdown must persist: measure the shapes concerned again,
-            # so that a burst of load on a shared machine does not fail.
-            again = sorted({msg.split(":")[0] for msg in fails})
+        fails = baseline_failures(norm, base, long)
+        # A slowdown must persist: measure the shapes concerned again, so
+        # that a burst of load on a shared machine does not fail. (A missing
+        # baseline stays missing.)
+        again = sorted({msg.split(":")[0] for msg in fails if "has no baseline" not in msg})
+        if again:
             print("re-measuring " + ", ".join(again))
             r2, c2 = measure(exe, tmp, only=again)
             n2 = normalised(r2, c2)
@@ -481,7 +626,10 @@ def main():
                 for phase in norm[name]:
                     if phase in n2.get(name, {}):
                         norm[name][phase] = min(norm[name][phase], n2[name][phase])
-            fails = baseline_failures(norm, base)
+            fails = baseline_failures(norm, base, long)
+        # The times the verdict used (after any re-measuring), printed so
+        # that a baseline can be taken from a CI log.
+        print("measured: " + json.dumps(norm, sort_keys=True))
     # The baseline was measured on a CI runner, so it is enforced there (or
     # when CFRONTEND_PERF_STRICT is set); elsewhere, a slowdown is only reported.
     # A busy shared machine slows the frontend's memory-bound work much more

@@ -22,6 +22,14 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
+- 10 (variably modified types: every variably modified type of PLAN.md,
+  *Accepted language*, including block-scope `static` objects of any
+  variably modified type, old-style definitions with variably modified
+  parameters, type names with bounds in parameter declarators, and
+  pointer updates of every form, atomic ones included, and casts to
+  variably modified types in static initialisers; `va_arg` of a VLA
+  type is an error, `expr.va-arg-type`, since GCC fails on it with an
+  internal compiler error: `docs/AST.md`, *Variably modified types*)
 - 11 (the built-in preprocessor, including `#embed`; it agrees with the
   external one on the whole corpus, the headers and the real code, and is
   the default)
@@ -77,32 +85,36 @@ Not yet complete, and what remains for each:
   programs, with their expected observations, are
   `tests/emitc/progs/threads_tls.c` and `threads_pthread.c`; thread-local
   objects across translation units are in `tests/integration/fixture-m9`.
-- 10 (variably modified types; PLAN.md, *Accepted language*: every
-  variably modified type): the forms still rejected (`docs/AST.md`,
-  *Variably modified types*): a block-scope `static` pointer to a VLA
-  whose declaration sets no bounds of its own, such as `typedef int
-  Row[n]; static Row *p;`, or whose type is not a pointer to a
-  one-dimensional VLA (`unsupported.vla-static`, which GCC accepts);
-  old-style (K&R) definitions with variably modified parameters
-  (`unsupported.vla-knr`); a VLA type in a size expression of a parameter's
-  declarator, `int (*a)[sizeof (int[n])]` (`unsupported.vla`); `va_arg` of
-  a variably modified type; and `++`, `--`, `+=` and `-=` on a variably
-  modified pointer that is not a named object, and atomic arithmetic on a
-  pointer to a VLA (`unsupported.vla-pointer-update`).
 - 13 (inline assembly; PLAN.md, *Statements: Inline assembly*, the
-  documented subset): symbolic immediates, `"i"(&g)` and `"i"("str")`,
-  which GCC accepts on x86-64 (`unsupported.asm-immediate`); `%` followed
-  by punctuation in a template (`%=` and the target's punctuation
-  operands, `unsupported.asm-template`); and the other forms within the
-  subset still rejected (*Available*, milestone 13): an output allowing a
-  register and memory of a type that does not fit a register (`"=rm"` of a
-  structure, `unsupported.asm-operand`), an immediate among an output's
-  places (`"=ri"`, `unsupported.asm-constraint`), clobbers that take every
-  register an operand allows when it allows other places too
-  (`unsupported.asm-clobber-conflict`), and template bytes that are not
-  UTF-8 (`unsupported.asm-string`). The test programs for the core's
-  inline-asm slice are `tests/emitc/progs/asm_x86.c`,
-  `tests/asm/x86_64-linux/*.c` and `tests/integration/fixture-m13`.
+  documented subset): symbolic immediates, x86-64's punctuation operands,
+  write-only `"=rm"` aggregates in memory, immediates among an output's
+  places, clobbered inputs that are immediates and templates that are not
+  UTF-8 are now supported (`docs/AST.md`, *Inline assembly*). What remains
+  are forms whose acceptance by GCC depends on its register allocation
+  rather than on the program, so that no rule the frontend can state
+  matches it; each stays rejected with its `unsupported.*` diagnostic
+  until a faithful rule is found: clobbers that take every register an
+  output allows when it allows memory too (`"=am"(x)` with `eax`
+  clobbered: GCC 11 accepts it for a named global or static object, and
+  rejects it for `ga[1]`, `s.b`, `*p` and locals, at `-O0` and `-O2`;
+  `unsupported.asm-clobber-conflict`), the same for an input that is an
+  lvalue (accepted or rejected depending on the optimisation level), and
+  read-write `"+rm"` aggregates (`"+rm"(*p)` rejected through a pointer,
+  accepted for a local object; `unsupported.asm-operand`), as are
+  `"=rm"` aggregates of 1, 2, 4, 8 or 16 bytes (GCC may put them in a
+  register, with a warning for 16). Also outside the faithful subset:
+  x86-64's `%&` (accepted only with local-dynamic TLS references) and the
+  address of a thread-local object as an `i` operand (accepted only without
+  PIE and PIC). On AArch64 (GCC 15) the same rules hold for `"=rm"`
+  aggregates, `"=ri"` and clobbered immediates
+  (`tests/asm/aarch64-linux/forms.c`); GCC rejects addresses as `i`
+  operands there, and an integer-valued pointer (`"i"((void *)8)`, which it
+  accepts) stays `unsupported.asm-immediate`; `"=am"`-style output
+  conflicts are rejected even for a global, and `"+rm"` aggregates are
+  rejected at `-O0` and accepted at `-O2`. The test programs for the
+  core's inline-asm slice are `tests/emitc/progs/asm_x86.c`,
+  `tests/emitc/progs/asm_x86_forms.c`, `tests/asm/x86_64-linux/*.c` and
+  `tests/integration/fixture-m13`.
 - 14 (complex arithmetic): atomic complex objects, a complex compound
   assignment to an atomic real object, and static products and quotients
   whose parts add infinities of opposite signs, all rejected for now
@@ -262,16 +274,16 @@ Not yet complete, and what remains for each:
   round trip, for x86-64 on the host and for AArch64 under qemu from
   `tests/aarch64/run.sh`, and target-specific diagnostics), and
   `tests/CFrontendTests/Asm.lean`.
-  Not supported, with explicit diagnostics: symbolic immediates
-  (`"i"(&g)`, `"i"("str")`, which GCC accepts on x86-64:
-  `unsupported.asm-immediate`; they need an address-constant operand form
-  in the AST and `AsmOK`), an output allowing a register and memory whose
-  type does not fit a register (`"=rm"` of a structure:
-  `unsupported.asm-operand`), an immediate among an output's places
-  (`"=ri"`: `unsupported.asm-constraint`), clobbers that take every
-  register of an operand allowing other places too (`unsupported.asm-clobber-conflict`),
-  `%` and punctuation in a template (`unsupported.asm-template`), template
-  bytes that are not UTF-8 (`unsupported.asm-string`), `asm goto`, and
+  Also supported since: symbolic immediates on x86-64 (`"i"(&g)`,
+  `"i"("str" + 1)`, `"i"((long)&g)`), x86-64's punctuation operands
+  (`%*`, `%+`, `%;`, `%~`, `%^`, `%!`), write-only `"=rm"` aggregates of
+  sizes other than 1, 2, 4, 8 and 16 bytes (in memory), immediates among an
+  output's places (dropped), an input with an immediate place whose
+  registers are all clobbered when it is an integer constant (that
+  immediate), and templates whose bytes are not UTF-8 (`AsmInfo.bytes`);
+  tests `tests/asm/x86_64-linux/forms.c`, `tests/emitc/progs/asm_x86_forms.c`,
+  `tests/elab/ok/asm-forms.c`. Not supported, with explicit diagnostics:
+  the forms listed under *Not yet complete* (milestone 13), `asm goto`, and
   `asm` labels on block-scope register variables. `--emit=c` keeps
   file-scope `asm` in order with the function definitions, but not with
   object definitions: one that relies on running in the section of the
@@ -448,6 +460,44 @@ milestones 4 and 6 above.
   ties to `<threads.h>`, not to `_Thread_local`. `_BitInt(N)` now parses
   (and is rejected by the elaborator) instead of being a parse error.
 
+- Milestone 13 additions: `AsmInfo` and `FileAsm` have a new optional
+  field `bytes` (JSON `templateHex`, lowercase hexadecimal, absent when the
+  template is UTF-8; version 1), the template's exact bytes when they are
+  not UTF-8, and `template` is then their lossy decoding: a backend must
+  emit `bytes` when present. `AsmTarget` has new fields `punctuation`,
+  `unsupportedPunctuation` and `symbolicImm`. An `i` input on x86-64 may be
+  a pointer constant or one converted to an integer of pointer size (not
+  only an `intConst`), and an input with an immediate place whose
+  registers the clobbers all take is an `intConst`. An immediate among an
+  output's places is dropped (`"=ri"` is recorded as `"=r"`). A write-only
+  output whose constraint allows a register may be an aggregate in memory
+  (`"=rm"` of a 24-byte structure). Templates may contain the target's
+  punctuation operands (`%;` and others on x86-64).
+- Milestone 10 completion: a new statement `vmStatic symbol type` (JSON
+  kind `vmStatic` with `symbol` and `type`, version 1) marks where the
+  declaration of a lifted block-scope `static` of variably modified type is
+  reached, with its type as declared. Such a global (linkage none) may now
+  have a variably modified type with `[*]` bounds (`int (*)[*][*]`), so a
+  consumer that assumed globals never have variably modified types must
+  treat these as the pointers they are (their layout does not depend on
+  the bounds). Atomic arithmetic on a pointer to a VLA is an `atomicRMW`
+  with `ptrAdd 1 subtract` of a run-time byte offset. `va_arg` of a VLA
+  type is now `expr.va-arg-type`, and of any other array type
+  `unsupported.va-arg-array` (it used to fail in the checker). In a static
+  initialiser, a cast to a variably modified type evaluates no bounds and
+  is a cast to the type with its VLAs incomplete or its bounds `[*]`, so an
+  expression may now have a type with `[*]` there. `--emit=decls` numbers
+  same-named lifted statics of variably modified type separately (`x#v0`).
+  The checker now requires exactly one `vmStatic` per global of variably
+  modified type, and checks a file-scope `asm`'s `bytes` as a statement's.
+  Such a cast is accepted in a file-scope static initialiser too, and
+  `_Atomic` pointers to VLAs may be lifted statics (and parameter types
+  erase their bounds through `_Atomic`). A conditional on the address of a
+  weak symbol the unit does not define is no longer constant (in a static
+  initialiser or an `i` operand). A symbolic immediate reads no object
+  (its named constants are folded, and the checker rejects a load), and
+  may be an `i` input whose registers the clobbers take when it has no
+  pointer arithmetic (`"ai"(&g)` with `eax`).
 - Release tags (README, *Releases*; #35): none yet. Tags start once
   PLAN.md's *Definition of done* is met apart from items blocked
   upstream, one per Lean stable release and release candidate. Until
@@ -483,23 +533,13 @@ milestones 4 and 6 above.
   object of variably modified type that is not a VLA (a pointer to one);
   it does nothing at run time. Declaration statements (`vlaBound`,
   `vlaAlloc`, `vmDecl`) are direct statements of a body, never under a
-  label. A block-scope `static` pointer to a VLA is a global whose type
-  has the VLA incomplete (`int (*)[]`), referred to in the function as
-  `*(int (**)[n])&g`; an old-style parameter of variably modified type has
-  an incoming type with its bounds, and `--emit=c` prints it as a pointer
-  to an incomplete array. Not supported, each with an `unsupported.*`
-  diagnostic: a VLA type in a size expression of a parameter's declarator
-  (`int (*a)[sizeof (int[n])]`, `unsupported.vla`: the parameter's bounds
-  are elaborated before the function's body exists, where the inner bound
-  has no object to live in, and substituting its expression would lose the
-  check of its value); a block-scope `static` pointer to a VLA whose
-  declaration sets no bounds of its own (`typedef int A[n]; static A *p;`)
-  or whose type is not a pointer to a one-dimensional VLA, and old-style
-  parameters of such types (`unsupported.vla-static`,
-  `unsupported.vla-knr`: the lifted global's type, and the printed
-  incoming one, must be an incomplete array type, which C allows only
-  outermost); `va_arg` of a VLA type itself; atomic arithmetic on a pointer
-  to a VLA (`unsupported.vla-pointer-update`).
+  label. A block-scope `static` object of variably modified type is a
+  global of linkage none whose type has its VLAs incomplete (`int (*)[]`)
+  or, when that is not a type, its bounds `[*]` (`int (*)[*][*]`), referred to in the function as
+  `*(int (**)[n])&g`, and its declaration is a `vmStatic` statement; an
+  old-style parameter of variably modified type has an incoming type with
+  its bounds, and `--emit=c` prints it as a pointer to an incomplete
+  array, or `void *`.
 - Milestone 13 (inline assembly): a new statement `Stmt.asm info outputs
   inputs` (`AsmInfo`, `AsmOutput`, `AsmInput`, and `AsmConstraint`,
   `AsmPlace`, `AsmReg` and `AsmOutputMode` in `CFrontend/Asm.lean`), a new
@@ -588,16 +628,9 @@ milestones 4 and 6 above.
   lvalue. A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`; accepted since
   #45).
-- `tests/perf` now measures the preprocessing phase (the built-in
-  preprocessor's, which includes the host probe) and has two preprocessor
-  shapes, `macro-chain` and `macro-argument`. Their baselines, and those
-  of the phases that the development host measures and the stored
-  baselines lack (the lex phase of arithmetic chains and shared types,
-  the check phase of case ranges and member-by-member initialisers, the
-  parse phase of `macro-argument`), are estimates as below: the larger of
-  two runs on a development host, scaled by the shape's median ratio of
-  stored baselines to that host's measurements (the median over all
-  shapes, 0.59, for the two new ones).
+- `tests/perf` measures the preprocessing phase (the built-in
+  preprocessor's) and has two preprocessor shapes, `macro-chain` and
+  `macro-argument`.
 - Since the review of the checker (PR #12): each C name with linkage is
   its own entity, even when `__asm__` labels give two of them one symbol.
   Entities sharing a symbol are merged at the end of the translation unit
@@ -615,13 +648,52 @@ milestones 4 and 6 above.
   initialisers only for character (and `wchar_t`, `char16_t`, `char32_t`)
   element kinds, no access to zero-width bit-fields, and parameter types
   of a definition compatible (not identical) with the prototype's.
-- The scaling tests' baselines for the newer shapes (case ranges,
-  member-by-member initialisers, jumps, shared composite types, arithmetic
-  chains, const chains, typedef chains, and the preprocessing phase and shapes above) are estimates from a development host, scaled to
-  the CI runner by the ratio of the stored baselines to that host's
-  measurements; CI's measurements should replace them
-  (`tests/perf/scaling.py --update`). A measurable phase without a
-  baseline now fails the check (in CI).
+- Performance (the CI performance group failed from milestone 12 on):
+  the baselines were estimates from a development host, and the
+  calibration workload (hashing and sorting in a small working set) varied
+  between CI runners independently of the frontend's phases, which vary
+  together. The calibration is now shaped like the frontend's work (a large
+  working set of small heap objects), and `tests/perf/baseline.json` holds
+  CI's measurements only (`scaling.py --from-logs`, the largest value of
+  each phase over several runs); it is empty until the first CI run of
+  this change is measured. Slowdowns found on the way and fixed: the
+  elaborator copied the function context's block stack at every block
+  (milestone 10; 45% of the elaboration of deeply nested blocks), and
+  rebuilt every function body when renaming symbols at the end of the
+  translation unit (milestone 4; 20% of elaboration). The checker's time
+  grew by about 20% with milestones 10 and 14 (the variably modified and
+  complex forms it decides), and the summary output's by a walk of every
+  body (atomic operations, milestone 9); these are the cost of the
+  features. The built-in preprocessor takes about twice the lexer's time,
+  which is most of the growth of the SQLite time since milestone 11.
+  SQLite's time (PLAN.md's 2 s budget; 1.99 s on one CI runner) also fell
+  by about 12% from three changes: the process no longer frees what the
+  phases built before exiting (a tenth of the run), the host-compiler
+  probe starts its nine runs at once, and the JSON encoder counts the
+  nesting depth as it writes instead of scanning its 48 MB output again,
+  and finds types by their table entry (the JSON run, about 15% faster,
+  has a budget of its own, 3 s: ours, not PLAN.md's). The rest of
+  SQLite's time, on a development host: preprocessing 35%, lexing 16%,
+  parsing 14%, elaboration 19%, checking 11%, the summary 2%, the probe
+  and start-up 5%.
+- The `measured:` line, and so the baseline, records every phase, also
+  those under the 40 ms floor; the floor applies to the current
+  measurement only. A shape without a baseline fails the performance
+  check (in CI) when it has a phase over the floor; a phase missing from
+  its shape's baseline is not compared.
+- The scaling check measures each phase's growth over two consecutive
+  doublings (the geometric mean) where three sizes are long enough to
+  measure, and over the one doubling where only two are. The
+  checker on `declarations` executes exactly twice the instructions for
+  twice the input, but between 4000 and 32000 declarations its time grows
+  by 2.1 to 2.8 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
+  CI runner type; 2.0 to 2.1 per doubling from 32000 to 128000 on a
+  development host): its passes over the program are bound by memory
+  latency while the program outgrows the caches. Removing half of the
+  passes does not change the growth. The `declarations` shape is
+  therefore measured at 32000 and 64000 declarations, where every phase
+  (the JSON encoder included) grows by 1.7 to 2.2 per doubling on a
+  development host; a run there takes 3 to 10 s and at most 1.1 GB.
 - Open follow-up from the review of the checker: named pointer
   initialisers (C23 `constexpr int *q2 = q1;` chains) are re-evaluated at
   each use, and `constInit` scans the global table for each lookup, so a
@@ -631,9 +703,22 @@ milestones 4 and 6 above.
   (`ptrVal`, `scalarWrites`, `typedWrites`, `InitAgrees`) or a parallel
   checker evaluator with an equivalence proof; deferred as a redesign.
   Such chains do not occur in the real-code corpus.
-- The checker's time is quadratic on a long chain of typedefs that each
-  refer to the last (the `typedef-chain` scaling shape), so that shape
-  measures JSON serialisation only. This is a milestone-4 follow-up.
+- Types that share components (`typedef T0 (*T1)(T0); typedef T1
+  (*T2)(T1); ...`, exponentially larger as trees than in memory; issue
+  #19): the checker decides `tyOK` once per distinct function type
+  (`tyOKFast`, through `@[csimp]`) and once per distinct object type, so
+  objects of such types are checked in linear time (the `typedef-chain`
+  scaling shape now measures every phase). Both caches (`TyCache`) are
+  indexed by a hash of a type's first levels and keep at most 8 types per
+  hash, so that types agreeing in their first levels cost a bounded
+  number of comparisons each (the `pointer-arrays` and `callback-params`
+  shapes); the types beyond the bound are walked again, in time
+  proportional to their size. Expressions of such types are
+  still exponential, in the elaborator (type compatibility and composite
+  types) and in the checker (`eqErase`, `compatB`): `a = b` with `a` and
+  `b` of the 14th such typedef takes seconds. Both compare types
+  structurally; a pointer-equality shortcut like `TypeIntern.typeEq`'s
+  would make them linear.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,

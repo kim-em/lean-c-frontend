@@ -267,58 +267,92 @@ target). Also reads `CPATH` and `C_INCLUDE_PATH`. -/
 def probe (opts : Options) : IO (Except String CppEnv) := do
   let cc := opts.hostCC
   let firstLine (s : String) := Str.trim ((s.splitOn "\n").headD "")
-  let run (args : Array String) (input? : Option String := none) :
+  -- The host-compiler runs are independent (but for the dialect flag, see
+  -- below), so they are all started at once: run one after the other, they
+  -- take a large part of the time of a small translation unit.
+  let start (args : Array String) (input? : Option String := none) :
+      IO (Task (Except IO.Error (Except String IO.Process.Output))) :=
+    IO.asTask (prio := .dedicated) (runCapture cc args input?)
+  let await (t : Task (Except IO.Error (Except String IO.Process.Output))) :
       ExceptT String IO IO.Process.Output :=
-    ExceptT.mk (runCapture cc args input?)
-  let run1 (args : Array String) (input? : Option String := none) :
+    match t.get with
+    | .ok r => ExceptT.mk (pure r)
+    | .error e => throw s!"cannot run '{cc}': {e}"
+  let await1 (args : Array String) (t : Task (Except IO.Error (Except String IO.Process.Output))) :
       ExceptT String IO String := do
-    let out ← run args input?
+    let out ← await t
     if out.exitCode != 0 then
       throw s!"'{cc} {" ".intercalate args.toList}' failed: {Str.trim out.stderr}"
     return out.stdout
+  let run (args : Array String) (input? : Option String := none) :
+      ExceptT String IO IO.Process.Output := do await (← start args input?)
+  let run1 (args : Array String) (input? : Option String := none) :
+      ExceptT String IO String := do await1 args (← start args input?)
+  -- Which of our macros the host still defines under `-undef`, and which
+  -- others it defines, under the dialect flag `f`. The names do not depend
+  -- on the profile: those of the default profile, and the ones a profile
+  -- adds.
+  let names := (standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect).map
+    (·.name) ++ profileMacroNames
+  let undefArgs (f : String) := #["-E", "-P", "-x", "c", f, "-undef", "-nostdinc", "-"]
+  let hostOnlyArgs (f : String) := #["-dM", "-E", "-x", "c", f, "-undef", "-nostdinc", "/dev/null"]
+  let flagArgs (f : String) := #[f, "-E", "-x", "c", "/dev/null", "-o", "/dev/null"]
   let go : ExceptT String IO CppEnv := do
-    let version := firstLine (← run1 #["--version"])
-    let native := parseDefines (← run1 #["-dM", "-E", "-x", "c", "/dev/null"])
+    let tVersion ← start #["--version"]
+    let tNative ← start #["-dM", "-E", "-x", "c", "/dev/null"]
+    let tTriple ← start #["-dumpmachine"]
+    let tSysroot ← start #["-print-sysroot"]
+    let tBuiltin ← start #["-print-file-name=include"]
+    let tSearch ← start #["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"]
+    -- The dialect flag is the first of `hostStdFlags` that the host
+    -- accepts; the runs that use it are started with the first one, which
+    -- the host usually accepts.
+    let f0 := opts.dialect.hostStdFlags.headD ""
+    let tFlag0 ← start (flagArgs f0)
+    let tUndef0 ← start (undefArgs f0) (some (undefProbeText names))
+    let tHostOnly0 ← start (hostOnlyArgs f0)
+    let version := firstLine (← await1 #["--version"] tVersion)
+    let native := parseDefines (← await1 #["-dM", "-E", "-x", "c", "/dev/null"] tNative)
     let lookup (n : String) := (native.find? (·.1 == n)).map (·.2)
     let family : Family := if (lookup "__clang__").isSome then .clang else .gcc
     let majorVersion := ((lookup (if family == .clang then "__clang_major__" else "__GNUC__")).bind
       String.toNat?).getD 0
-    let triple := firstLine (← run1 #["-dumpmachine"])
+    let triple := firstLine (← await1 #["-dumpmachine"] tTriple)
     -- Clang has no `-print-sysroot`; its failure means "not reported".
-    let sysrootOut ← run #["-print-sysroot"]
+    let sysrootOut ← await tSysroot
     let sysroot := if sysrootOut.exitCode == 0 then some (firstLine sysrootOut.stdout) else none
-    let builtin := firstLine (← run1 #["-print-file-name=include"])
-    let out ← run #["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"]
+    let builtin := firstLine (← await1 #["-print-file-name=include"] tBuiltin)
+    let out ← await tSearch
     if out.exitCode != 0 then
       throw s!"'{cc} -E -v' failed: {Str.trim out.stderr}"
     let dirs := parseSearchList out.stderr
     if dirs.isEmpty then
       throw s!"could not read the #include search list of '{cc}'"
-    -- The first `-std=` flag that the host accepts.
     let mut stdFlag := ""
     -- Clang reads `u"x"`, `U"x"` and `u8"x"` as an identifier and a string
     -- in `gnu99` (GCC, and the built-in preprocessor, as one literal); in
     -- `gnu11` it agrees. Every macro comes from the frontend (`-undef`),
     -- `__STDC_VERSION__` included, so the flag changes nothing else.
-    let stdFlags := if family == .clang && opts.dialect == ⟨.c99, true⟩ then
-        "-std=gnu11" :: opts.dialect.hostStdFlags
-      else opts.dialect.hostStdFlags
-    for f in stdFlags do
-      if stdFlag.isEmpty then
-        let o ← run #[f, "-E", "-x", "c", "/dev/null", "-o", "/dev/null"]
-        if o.exitCode == 0 then stdFlag := f
+    if family == .clang && opts.dialect == ⟨.c99, true⟩ then
+      if (← run (flagArgs "-std=gnu11")).exitCode == 0 then stdFlag := "-std=gnu11"
+    if stdFlag.isEmpty then
+      if (← await tFlag0).exitCode == 0 then stdFlag := f0
+      else
+        for f in opts.dialect.hostStdFlags.drop 1 do
+          if stdFlag.isEmpty then
+            let o ← run (flagArgs f)
+            if o.exitCode == 0 then stdFlag := f
     if stdFlag.isEmpty then
       throw s!"'{cc}' accepts none of {", ".intercalate opts.dialect.hostStdFlags} \
         (needed for -std={opts.dialect})"
-    -- Which of our macros the host still defines under `-undef`.
-    -- The names do not depend on the profile: those of the default profile,
-    -- and the ones a profile adds.
-    let names := (standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect).map
-      (·.name) ++ profileMacroNames
-    let kept := parseUndefProbe (← run1 #["-E", "-P", "-x", "c", stdFlag, "-undef", "-nostdinc",
-      "-"] (some (undefProbeText names)))
-    let hostOnly := (parseDefines (← run1 #["-dM", "-E", "-x", "c", stdFlag, "-undef", "-nostdinc",
-      "/dev/null"])).filterMap fun (n, _) => if names.contains n then none else some n
+    let (undefOut, hostOnlyOut) ← if stdFlag == f0 then
+        pure (← await1 (undefArgs f0) tUndef0, ← await1 (hostOnlyArgs f0) tHostOnly0)
+      else
+        pure (← run1 (undefArgs stdFlag) (some (undefProbeText names)),
+          ← run1 (hostOnlyArgs stdFlag))
+    let kept := parseUndefProbe undefOut
+    let hostOnly := (parseDefines hostOnlyOut).filterMap fun (n, _) =>
+      if names.contains n then none else some n
     let cpath := splitSearchPath ((← IO.getEnv "CPATH").getD "")
     let cip := splitSearchPath ((← IO.getEnv "C_INCLUDE_PATH").getD "")
     let own ← ExceptT.mk Headers.materialise

@@ -84,6 +84,11 @@
           "template": {
             "type": "string"
           },
+          "templateHex": {
+            "description": "The template's bytes in hexadecimal, two digits per byte, when they are not UTF-8 (the template is then their decoding with invalid sequences replaced by U+FFFD); optional, absent when the template is UTF-8.",
+            "type": "string",
+            "pattern": "^([0-9a-f]{2})+$"
+          },
           "loc": {
             "$ref": "#/$defs/pos"
           }
@@ -3163,6 +3168,26 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "vmStatic"
+            },
+            "symbol": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            }
+          },
+          "required": [
+            "kind",
+            "symbol",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "vlaFree"
             },
             "names": {
@@ -3960,6 +3985,11 @@
       "properties": {
         "template": {
           "type": "string"
+        },
+        "templateHex": {
+          "description": "The template's bytes in hexadecimal, two digits per byte, when they are not UTF-8 (the template is then their decoding with invalid sequences replaced by U+FFFD); optional, absent when the template is UTF-8.",
+          "type": "string",
+          "pattern": "^([0-9a-f]{2})+$"
         },
         "basic": {
           "type": "boolean"

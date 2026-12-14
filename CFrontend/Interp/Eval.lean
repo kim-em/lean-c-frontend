@@ -1993,7 +1993,7 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
     modify fun s => { s with frame := { s.frame with locals := s.frame.locals.insert name id } }
     return .normal
   | .vlaFree names => freeVLAs names; return .normal
-  | .vmDecl _ => return .normal
+  | .vmDecl _ | .vmStatic .. => return .normal
   | .vlaExit names j =>
     let f ← exec dn j
     freeVLAs names

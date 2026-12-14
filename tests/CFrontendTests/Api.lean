@@ -316,11 +316,11 @@ partial def funF (f : FunType) : List ProfileFeature :=
 end
 
 /-- A `stmtExpr` that only sets the bounds of a variably modified type name
-(`(({ bounds }), x)`, `Elab/Body.lean`, `afterBounds`) is part of the
-lowering of variable length arrays, not a statement expression of the
-source. -/
+and evaluates the operands of its `typeof`s (`(({ bounds }), x)`,
+`Elab/Body.lean`, `afterBounds` and `boundStmts`) is part of the lowering
+of variable length arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
-  v.isNone && body.all (· matches .vlaBound ..)
+  v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _) _ _ _)
 
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
@@ -359,7 +359,7 @@ partial def stmtF : Stmt → List ProfileFeature
   | .for c s b => c.toList.flatMap exprF ++ s.toList.flatMap exprF ++ stmtF b
   | .case _ _ s | .default s | .label _ s => stmtF s
   | .vlaBound _ e | .vlaAlloc _ e _ => .vla :: exprF e
-  | .vlaFree _ | .vmDecl _ => [.vla]
+  | .vlaFree _ | .vmDecl _ | .vmStatic .. => [.vla]
   | .vlaExit _ j => .vla :: stmtF j
   | .asm _ outs ins => outs.toList.flatMap exprF ++ ins.toList.flatMap exprF
   | _ => []

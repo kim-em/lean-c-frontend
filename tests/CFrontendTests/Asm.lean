@@ -133,6 +133,22 @@ def checker : List TestCase :=
   let basic := elabC "void f(void) { __asm__(\"nop\"); }"
   let two := elabC "int f(int x, int y) { int o; __asm__(\"\" : \"=r\"(o) : \"0\"(x), \"r\"(y)); return o; }"
   let eleven := elabC srcEleven
+  let sym := elabC "int g; int *gp; void f(void) { __asm__ volatile(\"# %c0\" : : \"i\"(&g)); }"
+  let symLong := elabC "int g; void f(void) { __asm__ volatile(\"# %c0\" : : \"i\"((long)&g)); }"
+  let agg := elabC "struct S { long a, b, c; }; void f(struct S *s) { __asm__(\"# %0\" : \"=rm\"(*s)); }"
+  let clobImm := elabC "void f(void) { __asm__ volatile(\"# %0\" : : \"ai\"(3 + 4) : \"eax\"); }"
+  -- An address in a register, on aarch64 and x86-64: made an `i`
+  -- immediate by mutation.
+  let regA := elabC "int g; void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&g)); }" Target.aarch64_linux
+  let regX := elabC "int g; void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&g)); }"
+  let cvLoad := elabC "int g; int *const volatile p = &g; void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(p)); }"
+  let weakC := elabC ("extern int w __attribute__((weak)); int a, b; " ++
+    "void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&w ? &a : &b)); }")
+  let weakD := elabC ("int w __attribute__((weak)) = 1; int a, b; " ++
+    "void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&w ? &a : &b)); }")
+  let clobSym := elabC "int g; void f(void) { __asm__ volatile(\"# %c0\" : : \"ai\"(&g) : \"eax\"); }"
+  let aiArith := elabC "int h[4]; void f(void) { __asm__ volatile(\"# %c0\" : : \"ai\"(&h[1])); }"
+  let asImm : AsmInfo → Array Expr → Array Expr → Stmt := setIn 0 { places := [.imm] }
   [passes "the elaborated program" p,
    passes "the elaborated program (aarch64)" pa Target.aarch64_linux,
    fails "a register class the target lacks" (mutate pa (setOut { places := [.reg .a] })) Target.aarch64_linux,
@@ -161,7 +177,39 @@ def checker : List TestCase :=
   onlyFails "a basic asm with clobbers" basic (fun a o i => .asm { a with clobbers := #["cc"] } o i) ++
   onlyFails "two inputs matching one output" two (setIn 1 { places := [.matching 0] }) ++
   [passes "matching output 9" (mutate eleven (setIn 0 { places := [.matching 9] }))] ++
-  onlyFails "matching output 10" eleven (setIn 0 { places := [.matching 10] })
+  onlyFails "matching output 10" eleven (setIn 0 { places := [.matching 10] }) ++
+  -- Milestone 13 forms.
+  [passes "x86-64 punctuation operands" (mutate p fun a o i => .asm { a with template := a.template ++ " %; %* %~" } o i),
+   fails "punctuation on aarch64" (mutate pa (fun a o i => .asm { a with template := a.template ++ " %;" } o i))
+     Target.aarch64_linux,
+   fails "other punctuation" (mutate p fun a o i => .asm { a with template := a.template ++ " %@" } o i),
+   passes "template bytes" (mutate p fun a o i => .asm { a with template := "\uFFFD", bytes := some #[0xff] } o i),
+   fails "template bytes that are UTF-8" (mutate p fun a o i => .asm { a with template := "a", bytes := some #[0x61] } o i),
+   fails "template bytes that are not the template" (mutate p fun a o i => .asm { a with template := "a", bytes := some #[0xff] } o i),
+   passes "a symbolic immediate" sym,
+   passes "a symbolic immediate converted to long" symLong,
+   fails "a symbolic immediate on aarch64" sym Target.aarch64_linux,
+   passes "an address in a register on aarch64" regA Target.aarch64_linux,
+   fails "an address as an immediate on aarch64" (mutate regA asImm) Target.aarch64_linux,
+   passes "an address as an immediate on x86-64" (mutate regX asImm),
+   passes "a const volatile pointer in a register" cvLoad,
+   fails "a const volatile pointer as an immediate" (mutate cvLoad asImm),
+   passes "a condition on a weak symbol's address in a register" weakC,
+   fails "a condition on an undefined weak symbol's address as an immediate" (mutate weakC asImm),
+   passes "a condition on a defined weak symbol's address as an immediate" (mutate weakD asImm),
+   passes "a clobbered input that is a symbolic immediate" clobSym,
+   passes "an address with arithmetic that may be in a register" aiArith,
+   fails "a clobbered input that is an address with arithmetic"
+     (mutate aiArith fun a o i => .asm { a with clobbers := a.clobbers.push "eax" } o i),
+   fails "an immediate that is a pointer variable"
+     (mutate sym fun a o i => .asm a o (i.map fun x => match x.node with
+       | .addrOf y => .mk (.conv .lvalue (.mk (.var (.global "gp")) x.ty .lvalue x.loc)) x.ty .rvalue x.loc
+       | _ => x)),
+   passes "a write-only aggregate in memory" agg,
+   fails "a read-write aggregate in memory" (mutate agg fun a o i => .asm { a with outputs := a.outputs.map readWrite } o i),
+   passes "a clobbered input that is an immediate" clobImm,
+   fails "a clobbered input that is not an immediate"
+     (mutate clobImm fun a o i => .asm { a with inputs := a.inputs.map fun x => { x with constraint := { places := [.reg .a] } } } o i)]
 
 def suites : List (String × List TestCase) :=
   [("asm: constraints", parsing), ("asm: template references", refs), ("asm: checker", checker)]
