@@ -664,6 +664,7 @@ partial def staticVMType? : CType → Option CType
   | .function f =>
     if !f.ret.ty.isVM then some (.function f)
     else (staticVMType? f.ret.ty).map fun r => .function (.mk (.mk r f.ret.quals none) f.params f.variadic f.prototyped)
+  | .atomic b sz al => (staticVMType? b).map (.atomic · sz al)
   | t => if t.isVM then none else some t
 
 /-- The printed incoming type of a K&R parameter (`--emit=c`, and the
@@ -691,15 +692,17 @@ partial def eraseBoundsT : CType → CType
   | .array e n => .array (eraseBounds e) (if n.isVariable then .unspecified else n)
   | .pointer q => .pointer (eraseBounds q)
   | .function (.mk r ps v p) => .function (.mk (eraseBounds r) ps v p)
+  | .atomic b sz al => .atomic (eraseBoundsT b) sz al
   | t => t
 end
 
-/-- Whether a type has a `[*]` bound, through arrays, pointers and
-function return types. -/
+/-- Whether a type has a `[*]` bound, through arrays, pointers, function
+return types and atomic types. -/
 partial def hasUnspecifiedBound : CType → Bool
   | .array e n => n matches .unspecified || hasUnspecifiedBound e.ty
   | .pointer q => hasUnspecifiedBound q.ty
   | .function f => hasUnspecifiedBound f.ret.ty
+  | .atomic b _ _ => hasUnspecifiedBound b
   | _ => false
 
 /-- The hidden bounds a type refers to, through arrays, pointers and

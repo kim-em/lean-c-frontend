@@ -305,11 +305,11 @@ partial def funF (f : FunType) : List ProfileFeature :=
 end
 
 /-- A `stmtExpr` that only sets the bounds of a variably modified type name
-(`(({ bounds }), x)`, `Elab/Body.lean`, `afterBounds`) is part of the
-lowering of variable length arrays, not a statement expression of the
-source. -/
+and evaluates the operands of its `typeof`s (`(({ bounds }), x)`,
+`Elab/Body.lean`, `afterBounds` and `boundStmts`) is part of the lowering
+of variable length arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
-  v.isNone && body.all (· matches .vlaBound ..)
+  v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _) _ _ _)
 
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=

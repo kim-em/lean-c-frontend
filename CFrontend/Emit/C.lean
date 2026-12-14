@@ -926,6 +926,32 @@ partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
     | _, _ => none
   | _ => none
 
+/-- The dimensions `sizeDims?` gives for the canonical size expression of
+the variable length array type `t`: each bound or constant length of `t`
+and its elements while they are variable length arrays. -/
+partial def vlaDims (t : CType) : List (Sum String Nat) :=
+  match t with
+  | .array e n =>
+    if !t.isVLA then [] else
+    let d : Sum String Nat := match n with
+      | .variable b => .inl b
+      | .fixed k => .inr k
+      | _ => .inr 0
+    d :: vlaDims e.ty
+  | _ => []
+
+/-- Whether `((void) x), b` is the elaborator's `sizeof x` for an operand
+`x` of variable length array type: `x` is the decayed operand, and `b` the
+canonical size of its type, reading its bounds (which a program cannot
+name). A comma the program wrote, such as `((void) n++, 3)`, is not. -/
+def sizeofComma (x b : Expr) : Bool :=
+  match x.node with
+  | .conv .arrayDecay y =>
+    y.ty.ty.isVLA && match sizeDims? b with
+      | some (ds, _) => ds == vlaDims y.ty.ty
+      | none => false
+  | _ => false
+
 /-- The block static `x` that the reference `*(T *)&x` (as the elaborator
 refers to a block-scope static of variably modified type) designates. -/
 def staticView? (e : Expr) : Option String :=
@@ -1004,6 +1030,9 @@ partial def pe (e : Expr) : M (String × Bool) := do
       -- `void *`, which converts to it implicitly.
       if Elab.hasUnspecifiedBound e.ty.ty then
         if c.inStaticInit && x.ty.ty.isPointer && !Elab.hasUnspecifiedBound x.ty.ty && !isVoidPtr x.ty.ty then
+          return ← wrap ("(void *)" ++ (← pe x).1)
+        -- (from an integer, `(void *)16`.)
+        if c.inStaticInit && k matches .intToPointer then
           return ← wrap ("(void *)" ++ (← pe x).1)
         pe x
       -- ... and its conversion to `void *` is that cast.
@@ -1152,6 +1181,23 @@ partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
         (if k == 1 then "" else s!"[{k}]") ++ ")")
     else none
   match a.node with
+  -- `sizeof (__typeof__ (y))` for a `typeof` operand `y` of variably
+  -- modified type, which is evaluated (and sets the bounds its type reads).
+  | .stmtExpr #[] #[.expr (.mk (.conv .toVoid y') _ _ _)] none =>
+    let y := match y'.node with
+      | .conv .arrayDecay y | .conv .lvalue y => y
+      | _ => y'
+    match sizeDims? b with
+    | some (ds, _) =>
+      -- An array of constant lengths of that type: `__typeof__ (y)[3]`.
+      let vd := vlaDims y.ty.ty
+      let outer := ds.take (ds.length - vd.length)
+      let lens := outer.filterMap fun d => match d with | .inr k => some k | .inl _ => none
+      if ds.drop outer.length == vd && lens.length == outer.length then
+        let dims := String.join (lens.map fun k => s!"[{k}]")
+        return some ("sizeof (__typeof__ (" ++ (← top y) ++ ")" ++ dims ++ ")", false)
+      return none
+    | none => return none
   | .stmtExpr #[] body none =>
     let mut m := c.locals
     for st in body do
@@ -1162,7 +1208,7 @@ partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
       if let some t := dimsText m ds k then return some (t, false)
     return some (← withReader (fun c => { c with locals := m }) (pe b))
   | .conv .toVoid x =>
-    if (sizeDims? b).isSome then return some ("sizeof (" ++ (← top x) ++ ")", false)
+    if sizeofComma x b then return some ("sizeof (" ++ (← top x) ++ ")", false)
     return none
   | _ => return none
 
@@ -1465,33 +1511,35 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
     return #[localDecl c v]
   -- A block-scope static whose type only its declaration can give (one
   -- with `[*]` bounds in the program) is declared in its block, followed by
-  -- the lifted objects whose initialisers refer to it, those they refer to
-  -- first.
+  -- the lifted objects whose initialisers refer to it, each once all the
+  -- block-scope objects it refers to are declared (those it refers to
+  -- first).
   | .vmStatic x t =>
     let some g := c.p.globals.find? (·.symbol == x) | return #[]
     if !blockStatic g then return #[]
-    let mut inBlock : Std.HashSet String := ({} : Std.HashSet String).insert x
-    let mut deps : Array GlobalVar := #[]
+    -- The objects declared in a block: the block statics and the lifted
+    -- objects whose initialisers refer to one of them.
+    let mut inBlock : Std.HashSet String :=
+      c.p.globals.foldl (fun acc d => if blockStatic d then acc.insert d.symbol else acc) {}
     let mut grow := true
     while grow do
       grow := false
-      for h : i in [0:c.p.globals.size] do
-        let d := c.p.globals[i]
+      for d in c.p.globals do
         if d.linkage == .none && !inBlock.contains d.symbol &&
             (initSymbols d).toList.any inBlock.contains then
-          inBlock := inBlock.insert d.symbol; deps := deps.push d; grow := true
-    modify fun s => { s with blockStatics := inBlock.fold (·.insert ·) s.blockStatics }
+          inBlock := inBlock.insert d.symbol; grow := true
+    modify fun s => { s with blockStatics := s.blockStatics.insert x }
     let mut out := #[]
     if let (_, some l) ← globalLines g (some t) then out := out.push l
-    let mut done : Std.HashSet String := ({} : Std.HashSet String).insert x
-    let mut todo := deps
-    for _ in [0:deps.size] do
-      let (ready, rest) := todo.partition fun d =>
-        (initSymbols d).toList.all fun s => !inBlock.contains s || done.contains s || s == d.symbol
+    for _ in [0:c.p.globals.size] do
+      let declared := (← get).blockStatics
+      let ready := c.p.globals.filter fun d =>
+        inBlock.contains d.symbol && !blockStatic d && !declared.contains d.symbol &&
+          (initSymbols d).toList.all fun s => !inBlock.contains s || declared.contains s || s == d.symbol
+      if ready.isEmpty then break
+      modify fun s => { s with blockStatics := ready.foldl (·.insert ·.symbol) s.blockStatics }
       for d in ready do
         if let (_, some l) ← globalLines d then out := out.push (if out.isEmpty then l else ind ++ l)
-        done := done.insert d.symbol
-      todo := rest
     return out
   | .asm a outs ins =>
     if a.basic then return #["__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"]
@@ -1860,7 +1908,10 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let mut subst := c.locals
     let mut sizes : Std.HashMap String String := {}
     let mut ps := ps
-    let mut inBody : Array String := #[]
+    -- Lines declaring parameters in the body, each after the statement
+    -- (by index in `topBody`) setting the last of its bounds, or (`none`)
+    -- after all those of the split parameters.
+    let mut inBody : Array (Option Nat × String) := #[]
     let mut lastEntry := 0
     let mut dropped : Std.HashSet Nat := {}
     let mut droppedBounds : Std.HashSet String := {}
@@ -1892,15 +1943,17 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       if split k then
         let inc := mkE (.var (.local s!"{p.var.name}#in")) p.var.type .lvalue
         inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc) p.var.type.unqual))
-          p.var.type.unqual))
+          p.var.type.unqual)).map (none, ·)
     -- K&R parameters of variably modified type: after the statements
-    -- setting their bounds.
+    -- setting their bounds, and before those of later parameters' bounds,
+    -- which may read them.
     for (v, e) in vmConv do
       let bs := Elab.vmBounds v.type.ty
+      let mut own : Option Nat := none
       for h : i in [0:topBody.size] do
         if let .vlaBound bn _ := topBody[i] then
-          if bs.contains bn then lastEntry := max lastEntry (i + 1)
-      inBody := inBody ++ (← entryInit v e)
+          if bs.contains bn then own := some (max i (own.getD 0))
+      inBody := inBody ++ (← entryInit v e).map (own, ·)
     for (bn, pb) in quotient.toList do
       if let some k := owner[pb]? then
         if let some p := b.params[k]? then
@@ -1911,9 +1964,11 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let locals := locals.filter fun n => !droppedBounds.contains n
     let mut body' : Array Stmt := #[]
     let mut lastKept := 0
+    -- Per statement, the number of statements kept up to it.
+    let mut keptTo : Array Nat := #[]
     for h : i in [0:body.size] do
-      if dropped.contains i then continue
-      body' := body'.push body[i]
+      if !dropped.contains i then body' := body'.push body[i]
+      keptTo := keptTo.push body'.size
       if i < lastEntry then lastKept := body'.size
     lastEntry := lastKept
     let body := body'
@@ -1941,7 +1996,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     -- A bound with side effects is evaluated once, in the declarator; the
     -- body reads it from the parameter's type.
     let ls ← withReader (fun c => { c with boundText := replace }) do
-      blockLines "" locals body knrDecls knrInits (after := inBody.map (lastEntry - 1, ·))
+      blockLines "" locals body knrDecls knrInits (after := inBody.map fun (o, l) =>
+        ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l))
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
     let ls := if inlineOnly && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
     return attach head ls
