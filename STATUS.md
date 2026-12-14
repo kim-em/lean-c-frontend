@@ -187,6 +187,33 @@
   memory operand is rejected by the elaborator only (the AST does not
   record `register`).
 
+- The Lean API (#38): `CFrontend.elaborate env source`, a pure function
+  from a source text and an explicit environment (`CFrontend.Env`: target,
+  dialect, profile, `-D`/`-U`, `-include`, search list, header files,
+  `__DATE__`/`__TIME__`) to a checked `Ast.Program` with its warnings, or
+  the diagnostics; `elaborateIO`, which reads missing headers from the
+  disk on demand and returns the environment with them, so that
+  `elaborate` reproduces the result; `Env.probe` (and
+  `ExternalCpp.CheckedEnv.toEnv`), the environment `lean-cfront` uses; the
+  constructors `Env.x86_64LinuxGlibc` and `Env.aarch64LinuxGlibc`, which
+  probe nothing; `elaborateOpts opts source`, the `Options`-based form
+  (built-in preprocessor only; `cpp.external-unavailable` for
+  `cpp := .external`); and the environment's JSON form (`Env.toJson`,
+  `Env.ofJson`, `"format":"cfrontend/env","version":1`), which refuses to
+  write a target that is not built in. Documented in
+  `docs/INTERFACE.md`, *The Lean API*; tests in
+  `tests/CFrontendTests/Api.lean`.
+- Elaboration profiles (#40): `lean-cfront --reject=CLASS,...` and
+  `Options.profile`/`Env.profile` reject statement expressions,
+  unstructured `switch` labels, variably modified types, atomics,
+  thread-local storage, complex types, `__int128`, `long double` values,
+  `_BitInt` and `__builtin_memcpy` with a non-constant size, each with a
+  `profile.CLASS` error, and set `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
+  `__STDC_NO_COMPLEX__` (with `__GCC_IEC_559_COMPLEX` 0) and (by its absence) `__SIZEOF_INT128__` for both
+  preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
+  profiles*; tests in `tests/profile/run.sh` and
+  `tests/CFrontendTests/Api.lean`.
+
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
   header; other warnings in system headers are still not reported
@@ -215,6 +242,39 @@
   be added to that repository's `docs/PROFILE.md`.
 
 ## Notes for consumers
+
+- The library entry point is `CFrontend.elaborate : Env → String →
+  (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
+  (#38), not the `Options → String → Except (Array Diagnostic) Program`
+  that PLAN.md and the old `docs/INTERFACE.md` named: an `Env` carries the
+  search list and the header files as well as the options, and
+  `Elaborated` carries the warnings with the program. The closest pure form
+  of PLAN.md's signature is `CFrontend.elaborateOpts : Options → String →
+  Except (Array Diagnostic) Ast.Program` (the built-in preprocessor and
+  the frontend's own headers only; options that select the external
+  preprocessor fail with `cpp.external-unavailable`). `Env.toJson` and
+  `Env.render` return `Except String _`: they fail for a target that is
+  not built in. `FileEntry` has a `readable` field (default `true`). It is pure (it reads
+  only `Env.files` and the frontend's own headers, from memory);
+  `elaborateIO` reads the disk. Changes for code that uses the
+  preprocessor's internals: `InternalCpp.PPM` takes the state token `ω`
+  (`PPM ω`; `PPM IO.RealWorld` is the old monad), files are read through
+  `InternalCpp.Host ω` (`St ω` has a `host` field), `Config` has no
+  `queries` field (a `QueryMode` is passed to `preprocessTokens` and
+  `runEnvIO`, and becomes `Host.query?`), and `InternalCpp.configFor` is
+  replaced by `Env.config` and `InternalCpp.envOf`. `InternalCpp.runWith`,
+  `run` and `preprocessTokens` keep their signatures.
+- Elaboration profiles (#40): `Options` and `Env` have a `profile` field
+  (default: rejects nothing, so nothing changes without it), and
+  `predefinedMacros` an optional profile argument. New diagnostic
+  identifiers `profile.stmt-expr`, `profile.switch`, `profile.vla`,
+  `profile.atomics`, `profile.thread-local`, `profile.complex`,
+  `profile.int128`, `profile.long-double`, `profile.bitint` and
+  `profile.memcpy`; under a profile that rejects `long-double` or `bitint`
+  they replace `unsupported.long-double` and `unsupported.bitint`. Rejecting
+  thread-local storage does not define `__STDC_NO_THREADS__`, which C11
+  ties to `<threads.h>`, not to `_Thread_local`. `_BitInt(N)` now parses
+  (and is rejected by the elaborator) instead of being a parse error.
 
 - Release tags (README, *Releases*; #35): none yet. Tags start once
   PLAN.md's *Definition of done* is met apart from items blocked

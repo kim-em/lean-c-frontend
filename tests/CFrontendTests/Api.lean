@@ -1,0 +1,523 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontendTests.Harness
+import CFrontend
+
+/-!
+Unit tests for the library entry points (`CFrontend.elaborate`,
+`elaborateIO`, `Env`; issue #38) and for elaboration profiles (#40):
+
+* the pure entry point on self-contained text and on headers held in the
+  environment, its diagnostics, and the environment's JSON form;
+* `Env.probe` and `elaborateIO`, whose returned environment reproduces the
+  result with the pure entry point;
+* the profile's diagnostics and macros through the pure entry point;
+* the completeness of the profile on the corpus: for each program of
+  `tests/elab/ok`, `tests/emitc/progs` and `tests/profile/fail`, and each feature class that its
+  elaborated program contains (found by `featuresIn`, a scan of the AST
+  independent of the elaborator's checks), the profile rejecting that class
+  rejects the program.
+-/
+
+namespace CFrontendTests.ApiTests
+
+open CFrontend CFrontend.Ast
+
+/-- The diagnostic identifiers of a result. -/
+def ids (r : Except (Array Diagnostic) Elaborated) : List String :=
+  match r with
+  | .ok e => e.diagnostics.toList.map (·.id)
+  | .error ds => ds.toList.map (·.id)
+
+/-- A pure environment for x86-64 with the given files. -/
+def envWith (files : List (String × String)) (sys : Array String := #["/sys"])
+    (user : Array String := #[]) : Env :=
+  files.foldl (fun e (p, t) => e.addTextFile p t) (Env.x86_64LinuxGlibc sys user)
+
+/-- `src` elaborates in `env` without errors, and `test` holds of the
+result. -/
+def elabOk (name : String) (env : Env) (src : String) (test : Elaborated → Bool := fun _ => true)
+    (file := "<input>") : TestCase :=
+  { name, run := pure <|
+      match elaborate env src file with
+      | .ok e => if test e then none else some "the result is not as expected"
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}" }
+
+/-- `src` fails in `env` with the diagnostic `id`. -/
+def elabFails (name : String) (env : Env) (src id : String) : TestCase :=
+  { name, run := pure <|
+      match elaborate env src with
+      | .ok _ => some s!"elaborated; expected [{id}]"
+      | .error ds => if ds.any (·.id == id) then none else some s!"expected [{id}], got {ds.toList.map (·.id)}" }
+
+def hasFunction (n : String) (e : Elaborated) : Bool := e.program.functions.any (·.name == n)
+
+/-- The diagnostic identifiers of `elaborateOpts`. -/
+def optsIds (r : Except (Array Diagnostic) Program) : List String :=
+  match r with
+  | .ok _ => []
+  | .error ds => ds.toList.map (·.id)
+
+def pureCases : List TestCase := [
+  { name := "-w drops the warnings of a failed preprocessing", run := pure <|
+      let src := "#warning w\n#error e\n"
+      let w := ids (elaborate { Env.x86_64LinuxGlibc #[] with noWarnings := true } src)
+      let all := ids (elaborate (Env.x86_64LinuxGlibc #[]) src)
+      if w == ["cpp.error"] && all.length == 2 then none else some s!"{w}, {all}" },
+  { name := "elaborateOpts", run := pure <|
+      match elaborateOpts { dialect := ⟨.c11, false⟩ } "int add(int a, int b) { return a + b; }" with
+      | .ok p => if p.functions.any (·.name == "add") then none else some "no function"
+      | .error ds => some s!"{ds.toList.map (·.id)}" },
+  { name := "elaborateOpts uses the options' profile, macros and target", run := pure <|
+      let opts : Options :=
+        { target := Target.aarch64_linux, profile := Profile.ofList [.vla], macros := #[.define "N=3"] }
+      match elaborateOpts opts "int a[N];", optsIds (elaborateOpts opts "void f(int n) { int a[n]; }") with
+      | .ok p, ["profile.vla"] => if p.target == "aarch64-linux" then none else some p.target
+      | _, d => some s!"unexpected {d}" },
+  { name := "elaborateOpts refuses the external preprocessor", run := pure <|
+      match optsIds (elaborateOpts { cpp := .external } "int x;") with
+      | ["cpp.external-unavailable"] => none
+      | d => some s!"{d}" },
+  { name := "elaborateOpts reads no host header", run := pure <|
+      if (optsIds (elaborateOpts {} "#include <stdio.h>\n")).contains "cpp.include-not-found" then none
+      else some "found" },
+  elabOk "a self-contained text" (Env.x86_64LinuxGlibc #[])
+    "int add(int a, int b) { return a + b; }" (hasFunction "add"),
+  elabOk "the program records the target" (Env.aarch64LinuxGlibc #[])
+    "long x;" (·.program.target == "aarch64-linux"),
+  elabOk "a header from the environment, on the search list"
+    (envWith [("/sys/h.h", "int from_header(void);\n")])
+    "#include <h.h>\nint f(void) { return from_header(); }" (hasFunction "from_header"),
+  elabOk "a user directory is searched before the system directories"
+    (envWith [("/sys/h.h", "#error system\n"), ("/user/h.h", "int user;\n")] (user := #["/user"]))
+    "#include <h.h>\n",
+  elabOk "#include \"...\" looks in the main file's directory first"
+    (envWith [("/src/local.h", "int local;\n"), ("/sys/local.h", "#error system\n")])
+    "#include \"local.h\"\n" (file := "/src/main.c"),
+  elabOk "#include_next continues along the list"
+    (envWith [("/a/h.h", "#include_next <h.h>\nint a;\n"), ("/b/h.h", "int b;\n")] #["/a", "/b"])
+    "#include <h.h>\nint *p = &b;\n",
+  elabOk "__has_include sees the environment's files"
+    (envWith [("/sys/yes.h", "")])
+    "#if !__has_include(<yes.h>) || __has_include(<no.h>)\n#error wrong\n#endif\n",
+  elabOk "the frontend's own headers are served from memory"
+    (envWith [("/sys/stddef.h", "typedef unsigned long size_t;\n")])
+    "#include <stddef.h>\nsize_t n;\n",
+  elabOk "-D and -U from the environment, after the predefined macros"
+    { Env.x86_64LinuxGlibc #[] with macros := #[.define "X=2", .undef "__STDC_HOSTED__"] }
+    "#if X != 2 || defined(__STDC_HOSTED__)\n#error wrong\n#endif\n",
+  elabOk "-include files from the environment"
+    { envWith [("pre.h", "int pre;\n")] with preIncludes := #["pre.h"] }
+    "int *p = &pre;\n",
+  { name := "__DATE__, __TIME__ and __TIMESTAMP__ come from the environment", run := pure <|
+      let env := { (envWith [("/sys/h.h", "const char *ts = __TIMESTAMP__;\n")]) with
+        date := "\"Feb  3 2001\"", time := "\"04:05:06\"" }
+      let env := { env with files := env.files.modify "/sys/h.h" ({ · with timestamp := some "\"T\"" }) }
+      let r := InternalCpp.runPure env "<input>" "#include <h.h>\n__DATE__ __TIME__\n".toUTF8
+      let has (s : String) := (r.text.splitOn s).length > 1
+      if r.ok && has "\"Feb  3 2001\" \"04:05:06\"" && has "ts = \"T\"" then none else some r.text },
+  elabOk "the dialect of the environment" { Env.x86_64LinuxGlibc #[] with dialect := ⟨.c23, false⟩ }
+    "constexpr int n = 3; int a[n];" (·.program.globals.any (·.name == "a")),
+  elabOk "warnings are returned with the program" (Env.x86_64LinuxGlibc #[])
+    "#warning careful\nint x;" (·.diagnostics.any (·.id == "cpp.warning")),
+  elabOk "-w drops them" { Env.x86_64LinuxGlibc #[] with noWarnings := true }
+    "#warning careful\nint x;" (·.diagnostics.isEmpty),
+  elabFails "a missing header" (Env.x86_64LinuxGlibc #[]) "#include <stdio.h>\n"
+    "cpp.include-not-found",
+  elabFails "a file of the disk is not read" (Env.x86_64LinuxGlibc #["/usr/include"])
+    "#include <stdio.h>\n" "cpp.include-not-found",
+  elabFails "a parse error" (Env.x86_64LinuxGlibc #[]) "int f( {" "parse.expected",
+  elabFails "an elaboration error" (Env.x86_64LinuxGlibc #[]) "int f(void) { return y; }"
+    "expr.undeclared",
+  elabFails "-fpermissive is off" (Env.x86_64LinuxGlibc #[]) "f(void) { return 0; }"
+    "decl.implicit-int",
+  elabOk "-fpermissive" { Env.x86_64LinuxGlibc #[] with permissive := true }
+    "f(void) { return 0; }",
+  { name := "elaborate is deterministic", run := pure <|
+      let env := envWith [("/sys/h.h", "struct S { int a; char b; };\n")]
+      let src := "#include <h.h>\nstruct S s = { 1, 2 };\nint g(struct S *p) { return p->a + p->b; }"
+      match elaborate env src, elaborate env src with
+      | .ok a, .ok b => if a.program == b.program then none else some "the programs differ"
+      | _, _ => some "did not elaborate" }
+]
+
+/-- The JSON text of an environment that can be written. -/
+def text (env : Env) : String := match env.render with
+  | .ok t => t
+  | .error m => s!"<{m}>"
+
+/-- A JSON round trip gives the same text. -/
+def jsonRoundTrip (name : String) (env : Env) : TestCase :=
+  { name, run := pure <|
+      match env.render with
+      | .error m => some m
+      | .ok t => match Env.parse t with
+        | .ok e => if text e == t then none else some s!"different: {text e}"
+        | .error m => some m }
+
+def jsonRefused (name : String) (text : String) : TestCase :=
+  { name, run := pure <| match Env.parse text with
+      | .ok _ => some "accepted"
+      | .error _ => none }
+
+def jsonCases : List TestCase :=
+  let env : Env :=
+    { (envWith [("/sys/a.h", "int a;\n"), ("/sys/q\"uote.h", "\n")] #["/sys", "/other"] #["inc"]).addFile
+        "/sys/bin.h" ⟨#[0xff, 0x00, 0x41]⟩ with
+      dialect := ⟨.c11, false⟩, profile := Profile.ofList [.vla, .complex],
+      macros := #[.define "A=1", .undef "B"], preIncludes := #["x.h"], permissive := true,
+      date := "\"Jan  2 2003\"" }
+  let r : FileEntry :=
+    { contents := "x".toUTF8, realPath := some "/real/r.h", timestamp := some "\"Mon Jan  1 00:00:00 2024\"" }
+  let env := { env with files := env.files.insert "/sys/r.h" r }
+  let v := Env.x86_64LinuxGlibc #[]
+  let unreadable : Env := { v with files := v.files.insert "/sys/u.h" { readable := false } }
+  [ jsonRoundTrip "an environment" env,
+    jsonRoundTrip "the default environment" {},
+    jsonRoundTrip "an AArch64 environment" (Env.aarch64LinuxGlibc #["/usr/include"]),
+    { name := "the JSON form keeps every field", run := pure <|
+        match Env.parse (text env) with
+        | .error m => some m
+        | .ok e =>
+          if e.dialect == env.dialect && e.profile == env.profile && e.macros == env.macros &&
+              e.searchDirs == env.searchDirs && e.permissive && e.date == env.date &&
+              (e.files.get? "/sys/bin.h").map (·.contents.toList) == some [0xff, 0x00, 0x41] &&
+              (e.files.get? "/sys/r.h").bind (·.realPath) == some "/real/r.h" &&
+              e.files.size == env.files.size
+          then none else some "a field differs" },
+    { name := "a non-UTF-8 file is hexadecimal", run := pure <|
+        if ((text env).splitOn "\"hex\":\"ff0041\"").length == 2 then none else some (text env) },
+    { name := "files are in the order of their paths", run := pure <|
+        let r := text env
+        let at_ (s : String) := (r.splitOn s).head!.length
+        if at_ "/sys/a.h" < at_ "/sys/bin.h" && at_ "/sys/bin.h" < at_ "/sys/r.h" then none
+        else some "unordered" },
+    jsonRefused "another version" ((text v).replace "\"version\":1" "\"version\":2"),
+    jsonRefused "another format" ((text v).replace "cfrontend/env" "cfrontend/ast"),
+    jsonRefused "an unknown member" ((text v).replace "\"date\":" "\"extra\":1,\"date\":"),
+    jsonRefused "an unknown target" ((text v).replace "x86_64-linux" "riscv64-linux"),
+    jsonRefused "an unknown feature class"
+      ((text { v with profile := Profile.ofList [.vla] }).replace "\"vla\"" "\"vlas\""),
+    jsonRefused "a missing member" ((text v).replace "\"noWarnings\":false," ""),
+    jsonRefused "malformed hexadecimal"
+      ((text (v.addFile "f" ⟨#[0xff]⟩)).replace "\"hex\":\"ff\"" "\"hex\":\"f\""),
+    jsonRefused "an unknown member of a search directory"
+      ((text (Env.x86_64LinuxGlibc #["/sys"])).replace "\"system\":true" "\"system\":true,\"extra\":1"),
+    jsonRefused "an unknown member of a file"
+      ((text (v.addTextFile "f" "x")).replace "\"text\":\"x\"" "\"text\":\"x\",\"extra\":1"),
+    jsonRefused "an unreadable file with contents"
+      ((text unreadable).replace "\"readable\":false" "\"readable\":false,\"text\":\"\""),
+    jsonRefused "\"readable\": true"
+      ((text (v.addTextFile "f" "x")).replace "\"text\":\"x\"" "\"text\":\"x\",\"readable\":true"),
+    jsonRoundTrip "an unreadable file" unreadable,
+    { name := "an unreadable file reads back", run := pure <|
+        match Env.parse (text unreadable) with
+        | .ok e => if (e.files.get? "/sys/u.h").map (·.readable) == some false then none else some "readable"
+        | .error m => some m },
+    { name := "a modified target under a built-in name is not written", run := pure <|
+        let t := { Target.x86_64_linux with archMacros := ("__EXTRA__", "1") :: Target.x86_64_linux.archMacros }
+        match ({ v with target := t } : Env).render with
+        | .ok _ => some "written"
+        | .error _ => none },
+    { name := "a target that is not built in is not written", run := pure <|
+        match ({ v with target := { Target.x86_64_linux with name := "x86_64-other" } } : Env).render with
+        | .ok _ => some "written"
+        | .error _ => none },
+    jsonRefused "not JSON" "{" ]
+
+/-- The profile through the pure entry point. -/
+def profileCases : List TestCase :=
+  let env (fs : List ProfileFeature) : Env := { Env.x86_64LinuxGlibc #[] with profile := Profile.ofList fs }
+  let rejected (f : ProfileFeature) (src : String) : TestCase :=
+    elabFails s!"{f} is rejected" (env [f]) src f.diagId
+  [ rejected .stmtExpr "int f(void) { return ({ 1; }); }",
+    rejected .unstructuredSwitch "void f(int x) { switch (x) { { case 1: ; } } }",
+    rejected .vla "void f(int n) { int a[n]; (void)a; }",
+    rejected .atomics "_Atomic int x;",
+    rejected .threadLocal "_Thread_local int x;",
+    rejected .complex "float _Complex z;",
+    rejected .int128 "__int128 x;",
+    rejected .longDouble "long double x = 1;",
+    rejected .bitInt "_BitInt(4) x;",
+    rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
+    elabFails "a statement expression in the type of a compound literal used as a list"
+      (env [.stmtExpr]) "int f(void) { int x = (__typeof__(({ 1; }))){2}; return x; }" "profile.stmt-expr",
+    elabFails "a bound of the --emit=c form" (env [.vla])
+      "int f(int n) { unsigned long __vla_bound0; __vla_bound0 = n; return 0; }" "profile.vla",
+    elabFails "a memcpy size whose evaluation overflows" (env [.memcpyNonConstant])
+      "void f(void *d, void *s) { __builtin_memcpy(d, s, 2147483647 + 1); }" "profile.memcpy",
+    elabOk "a constant memcpy size" (env [.memcpyNonConstant])
+      "void f(void *d, void *s) { __builtin_memcpy(d, s, sizeof(int) * 2); }",
+    elabOk "a #pragma before the body of a switch" (env [.unstructuredSwitch])
+      "int f(int x) { switch (x)\n#pragma GCC diagnostic ignored \"-Wunused\"\n{ case 1: return 2; default: return 3; } }",
+    elabFails "an atomic builtin that lowering refuses" (env [.atomics])
+      "int f(int *p) { return __sync_fetch_and_add(p, 1, p); }" "profile.atomics",
+    elabFails "an imaginary long double constant" (env [.complex])
+      "long double f(void) { return __imag__ (2.0Li); }" "profile.complex",
+    elabFails "an imaginary integer constant" (env [.complex])
+      "int f(void) { return __imag__ (2i); }" "profile.complex",
+    { name := "one error per class in a system header, across rollbacks", run := pure <|
+        let e := { envWith [("/sys/h.h", "int a = __builtin_constant_p((__int128)1);\n" ++
+            "int b = __builtin_constant_p((__int128)1);\n")] with profile := Profile.ofList [.int128] }
+        let n := (ids (elaborate e "#include <h.h>\n")).filter (· == "profile.int128") |>.length
+        if n == 1 then none else some s!"{n} errors" },
+    elabOk "__GCC_IEC_559_COMPLEX is 0 when complex types are rejected" (env [.complex])
+      "#if __GCC_IEC_559_COMPLEX != 0\n#error wrong\n#endif\n",
+    elabOk "__GCC_IEC_559_COMPLEX is 2 otherwise" (env [])
+      "#if __GCC_IEC_559_COMPLEX != 2\n#error wrong\n#endif\n",
+    elabOk "a profile rejects only its classes" (env (ProfileFeature.all.toList.filter (· != .vla)))
+      "void f(int n) { int a[n]; (void)a; }",
+    elabOk "the profile's macros"
+      (env [.vla, .atomics, .complex, .int128])
+      ("#if !defined(__STDC_NO_VLA__) || !defined(__STDC_NO_ATOMICS__) || " ++
+       "!defined(__STDC_NO_COMPLEX__) || defined(__SIZEOF_INT128__) || defined(__STDC_NO_THREADS__)\n" ++
+       "#error wrong\n#endif\n"),
+    elabOk "no profile macros by default" (env [])
+      ("#if defined(__STDC_NO_VLA__) || defined(__STDC_NO_ATOMICS__) || " ++
+       "defined(__STDC_NO_COMPLEX__) || !defined(__SIZEOF_INT128__)\n#error wrong\n#endif\n"),
+    elabOk "rejecting thread-local storage leaves __STDC_NO_THREADS__ undefined" (env [.threadLocal])
+      "#ifdef __STDC_NO_THREADS__\n#error wrong\n#endif\n",
+    check "--reject= names" ((Profile.parseNames "vla,switch").toOption == some [.vla, .unstructuredSwitch]),
+    check "--reject=all" ((Profile.parseNames "all").toOption == some ProfileFeature.all.toList),
+    check "an unknown name" (Profile.parseNames "vla,nope").toOption.isNone,
+    check "Profile.ofList orders and deduplicates"
+      ((Profile.ofList [.memcpyNonConstant, .vla, .vla]).rejected == #[.vla, .memcpyNonConstant]),
+    check "every class has a distinct name"
+      ((ProfileFeature.all.toList.map (·.name)).eraseDups.length == ProfileFeature.all.size),
+    check "names read back" (ProfileFeature.all.all fun f => ProfileFeature.ofName? f.name == some f) ]
+
+/-! ## The feature classes in an elaborated program -/
+
+mutual
+partial def typeF : CType → List ProfileFeature
+  | .int .int128 | .int .uint128 => [.int128]
+  | .complex _ => [.complex]
+  | .atomic b _ _ => .atomics :: typeF b
+  | .pointer p => typeF p.ty
+  | .array e n => (if n matches .variable _ | .unspecified then [.vla] else []) ++ typeF e.ty
+  | .function f => funF f
+  | _ => []
+
+partial def funF (f : FunType) : List ProfileFeature :=
+  typeF f.ret.ty ++ f.params.flatMap (typeF ·.ty)
+end
+
+/-- A `stmtExpr` that only sets the bounds of a variably modified type name
+(`(({ bounds }), x)`, `Elab/Body.lean`, `afterBounds`) is part of the
+lowering of variable length arrays, not a statement expression of the
+source. -/
+def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
+  v.isNone && body.all (· matches .vlaBound ..)
+
+mutual
+partial def exprF (x : Expr) : List ProfileFeature :=
+  typeF x.ty.ty ++ match x.node with
+    | .complexConst .. => [.complex]
+    | .stmtExpr _ body v =>
+      (if boundsOnly body v then [] else [.stmtExpr]) ++ body.toList.flatMap stmtF ++ v.toList.flatMap exprF
+    | .atomicLoad a _ => .atomics :: exprF a
+    | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => .atomics :: exprF a ++ exprF b
+    | .atomicCompareExchange a b c .. => .atomics :: exprF a ++ exprF b ++ exprF c
+    | .atomicFence _ | .atomicSignalFence _ => [.atomics]
+    | .vmPtrAdd a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
+    | .vmPtrDiff a b c => .vla :: exprF a ++ exprF b ++ exprF c
+    | .conv _ a | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
+    | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ => exprF a
+    | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+    | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ =>
+      exprF a ++ exprF b
+    | .cond a b c => exprF a ++ exprF b ++ exprF c
+    | .call f args ft => exprF f ++ args.toList.flatMap exprF ++ funF ft
+    | .builtin _ args => args.toList.flatMap exprF
+    | .compoundLit _ init => init.toList.flatMap initF
+    | _ => []
+
+partial def initF : InitStep → List ProfileFeature
+  | .store _ v => exprF v
+  | _ => []
+
+partial def stmtF : Stmt → List ProfileFeature
+  | .expr x | .ret (some x) => exprF x
+  | .init _ steps => steps.toList.flatMap initF
+  | .block _ b => b.toList.flatMap stmtF
+  | .ite c a b => exprF c ++ stmtF a ++ stmtF b
+  | .while c b | .doWhile b c => exprF c ++ stmtF b
+  | .switch c b => exprF c ++ (if structuredSwitch b then [] else [.unstructuredSwitch]) ++ stmtF b
+  | .for c s b => c.toList.flatMap exprF ++ s.toList.flatMap exprF ++ stmtF b
+  | .case _ _ s | .default s | .label _ s => stmtF s
+  | .vlaBound _ e | .vlaAlloc _ e _ => .vla :: exprF e
+  | .vlaFree _ | .vmDecl _ => [.vla]
+  | .vlaExit _ j => .vla :: stmtF j
+  | .asm _ outs ins => outs.toList.flatMap exprF ++ ins.toList.flatMap exprF
+  | _ => []
+
+/-- Whether every `case` and `default` label of a `switch` body is in its
+top-level statement list, possibly after other labels. -/
+partial def structuredSwitch (b : Stmt) : Bool :=
+  let tops := match b with
+    | .block _ ss => ss.toList
+    | s => [s]
+  tops.all fun s => !hasCase (stripLabels s)
+
+partial def stripLabels : Stmt → Stmt
+  | .case _ _ s | .default s | .label _ s => stripLabels s
+  | s => s
+
+/-- Whether a statement has a `case` or `default` label outside nested
+`switch` statements. -/
+partial def hasCase : Stmt → Bool
+  | .case .. | .default _ => true
+  | .label _ s => hasCase s
+  | .block _ b => b.any hasCase
+  | .ite _ a b => hasCase a || hasCase b
+  | .while _ b | .doWhile b _ | .for _ _ b => hasCase b
+  | .vlaExit _ j => hasCase j
+  | _ => false
+end
+
+/-- The feature classes that occur in a program. -/
+def featuresIn (p : Program) : List ProfileFeature :=
+  let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (typeF ·.type.ty)) ++
+    -- An enum's compatible type, which is also its constants' type when
+    -- they have the enum's type.
+    p.enums.toList.flatMap (fun e => typeF (.int e.compatible)) ++
+    p.typedefs.toList.flatMap (typeF ·.2.ty) ++
+    p.globals.toList.flatMap (fun g =>
+      (if g.threadLocal then [.threadLocal] else []) ++ typeF g.type.ty) ++
+    p.functions.toList.flatMap fun f =>
+      funF f.type ++ match f.body with
+        | some b => b.params.toList.flatMap (fun q => typeF q.var.type.ty ++ typeF q.incoming.ty) ++
+            b.locals.toList.flatMap (typeF ·.type.ty) ++ stmtF b.body
+        | none => []
+  ProfileFeature.all.toList.filter fs.contains
+
+/-- The test programs to scan. -/
+def corpus : IO (Array System.FilePath) := do
+  let mut out := #[]
+  for d in ["tests/elab/ok", "tests/emitc/progs", "tests/profile/fail"] do
+    if ← System.FilePath.isDir d then
+      for e in ← System.FilePath.readDir d do
+        if e.path.extension == some "c" then out := out.push e.path
+  return out.qsort (·.toString < ·.toString)
+
+/-- The dialect a test program asks for (`lean-cfront: -std=STD` on its
+first line), if any. -/
+def dialectOf (src : String) : Option Dialect :=
+  match ((src.splitOn "\n").headD "").splitOn "lean-cfront: -std=" with
+  | [_, rest] => Dialect.parse? ((rest.splitOn " ").headD "")
+  | _ => none
+
+/-- `featuresIn` finds what the corpus uses (so that the completeness test
+tests something), and the profile rejecting a class found in a program
+rejects it. Every environment is probed once per dialect, and each program
+is read with `elaborateIO`, then elaborated again purely for each class. -/
+def completeness : TestCase :=
+  { name := "the profile rejects every class found in the corpus's programs", run := do
+      let files ← corpus
+      if files.isEmpty then return some "no corpus (run from the repository root)"
+      let mut envs : Std.HashMap String Env := {}
+      let mut found : List ProfileFeature := []
+      let mut problems : Array String := #[]
+      for f in files do
+        let src ← IO.FS.readFile f
+        let d := (dialectOf src).getD Dialect.default
+        if !envs.contains d.name then
+          if let .ok e ← Env.probe { dialect := d } then envs := envs.insert d.name e
+        -- A dialect the host compiler lacks is skipped.
+        let some env := envs.get? d.name | continue
+        let (r, env') ← elaborateIO env src f.toString
+        let .ok e := r | continue
+        let fs := featuresIn e.program
+        found := found ++ fs
+        for c in fs do
+          match elaborate { env' with profile := Profile.ofList [c] } src f.toString with
+          | .ok _ => problems := problems.push s!"{f}: {c} is not rejected"
+          | .error ds =>
+            if !ds.any (·.id == c.diagId) then
+              problems := problems.push s!"{f}: {c} fails without [{c.diagId}]: {ds.toList.take 2 |>.map (·.render)}"
+      let missing := [ProfileFeature.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal,
+        .complex, .int128].filter (!found.contains ·)
+      if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
+      return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }
+
+/-- Run `x` in a fresh temporary directory (under `TMPDIR`, else the
+working directory's `.lake`), which is removed afterwards. -/
+def withTmpDir (x : System.FilePath → IO α) : IO α := do
+  let base := (← IO.getEnv "TMPDIR").getD ".lake"
+  let d : System.FilePath := base / s!"cfrontend-api-{← IO.monoNanosNow}"
+  IO.FS.createDirAll d
+  try x d finally try IO.FS.removeDirAll d catch _ => pure ()
+
+/-- `Env.probe` and `elaborateIO`: the returned environment holds the files
+read, and reproduces the result purely; its JSON form does too. -/
+def ioCases : List TestCase := [
+  { name := "elaborateIO, then elaborate on the environment it returns", run := do
+      let .ok env ← Env.probe {} | return some "probe failed"
+      let src := "#include <stdio.h>\n#include <stdlib.h>\n" ++
+        "int main(void) { printf(\"%d\\n\", abs(-3)); return 0; }\n"
+      let (r, env') ← elaborateIO env src "t.c"
+      let .ok a := r | return some s!"elaborateIO failed: {ids r}"
+      if env'.files.isEmpty then return some "no files recorded"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
+      match elaborate env' src "t.c", elaborate env'' src "t.c" with
+      | .ok b, .ok c =>
+        return if a.program == b.program && b.program == c.program then none else some "the programs differ"
+      | r, _ => return some s!"pure elaboration failed: {ids r}" },
+  { name := "Env.probe gives the options' search list, profile and macros", run := do
+      let opts : Options := { profile := Profile.ofList [.vla], macros := #[.define "Z"], includeDirs := #["."] }
+      let .ok env ← Env.probe opts | return some "probe failed"
+      return if env.profile == opts.profile && env.macros == opts.macros &&
+          env.searchDirs.any (fun d => d.path == "." && !d.sys) &&
+          env.searchDirs.any (fun d => d.path == env.frontendIncludeDir && d.sys) &&
+          env.searchDirs.any (·.sys)
+        then none else some s!"unexpected environment {env.searchDirs.map (·.path)}" },
+  { name := "CheckedEnv.toEnv refuses options of another dialect", run := do
+      let .ok checked ← ExternalCpp.probeChecked {} | return some "probe failed"
+      match ← checked.toEnv { dialect := ⟨.c11, false⟩ } with
+      | .error d => return if d.id == "cpp.dialect" then none else some d.id
+      | .ok _ => return some "accepted" },
+  { name := "elaborateIO records a file found only by __has_include", run := do
+      let .ok env ← Env.probe {} | return some "probe failed"
+      let src := "#if __has_include(<stdint.h>)\nint yes;\n#endif\n"
+      let (_, env') ← elaborateIO env src
+      return if env'.files.toList.any (·.1.endsWith "/stdint.h") then none else some "not recorded" },
+  { name := "elaborateIO records the main file's timestamp and canonical name", run := withTmpDir fun dir => do
+      let real := dir / "main.c"
+      let link := dir / "link.c"
+      let src := "const char *p = __TIMESTAMP__;\n#pragma once\n#include \"link.c\"\n"
+      IO.FS.writeFile real "#pragma once\n"
+      let _ ← IO.Process.output { cmd := "ln", args := #["-s", "main.c", link.toString] }
+      let (r, env') ← elaborateIO (Env.x86_64LinuxGlibc #[]) src link.toString
+      let .ok a := r | return some s!"elaborateIO failed: {ids r}"
+      let some e := env'.files.get? link.toString | return some "the main file is not recorded"
+      if e.timestamp.isNone || e.realPath.isNone then return some "no metadata"
+      match elaborate env' src link.toString with
+      | .ok b => return if a.program == b.program then none else some "the programs differ"
+      | r => return some s!"pure elaboration failed: {ids r}" },
+  { name := "elaborateIO records a file that exists but cannot be read", run := withTmpDir fun dir => do
+      let u := dir / "unreadable.h"
+      IO.FS.writeFile u "int x;\n"
+      let _ ← IO.Process.output { cmd := "chmod", args := #["000", u.toString] }
+      -- Skipped where permissions do not stop reading (as root).
+      if (← (try some <$> IO.FS.readFile u catch _ => pure none)).isSome then return none
+      let src := "#if __has_include(\"unreadable.h\")\nint found;\n#else\nint missing;\n#endif\n"
+      let main := (dir / "m.c").toString
+      let (r, env') ← elaborateIO (Env.x86_64LinuxGlibc #[]) src main
+      let .ok a := r | return some s!"elaborateIO failed: {ids r}"
+      if !a.program.globals.any (·.name == "found") then return some "not found by __has_include"
+      if (env'.files.get? u.toString).map (·.readable) != some false then return some "not recorded as unreadable"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
+      match elaborate env' src main, elaborate env'' src main with
+      | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
+                         else some "the programs differ"
+      | r, _ => return some s!"pure elaboration failed: {ids r}" },
+  completeness
+]
+
+def suites : List (String × List TestCase) :=
+  [("api: pure elaborate", pureCases), ("api: environment JSON", jsonCases),
+   ("api: profiles", profileCases), ("api: probe and elaborateIO", ioCases)]
+
+end CFrontendTests.ApiTests

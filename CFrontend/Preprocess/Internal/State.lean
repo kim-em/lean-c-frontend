@@ -88,7 +88,7 @@ structure Limits where
   maxIncludeDepth : Nat := 200
   /-- Tokens produced by all macro replacements together. -/
   maxExpansionTokens : Nat := 200000000
-  /-- Bytes of preprocessed text; `configFor` takes it from the options
+  /-- Bytes of preprocessed text; `Env.config` takes it from the environment
   (`--max-preprocessed-size`). -/
   maxOutputBytes : Nat := 64 * 1024 * 1024
   /-- Nested argument pre-expansion (an argument containing an invocation
@@ -108,13 +108,43 @@ inductive QueryMode where
 
 instance : Inhabited QueryMode := ⟨.frontend⟩
 
+/-- What the preprocessor asks of the world outside the translation unit:
+the files it reads, and the answers to `__has_*` queries when they are not
+the frontend's own. The actions are in `EST IO.Error ω`. With `ω =
+IO.RealWorld` that is `IO`, so they can read the disk (`ioHost` in
+`Preprocess/Internal.lean`); with `ω` left variable they can only use
+mutable state, so the preprocessor run on them is pure (`runEST`; see
+`Host.ofFiles` in `CFrontend/Env.lean`). -/
+structure Host (ω : Type) where
+  /-- The contents of the regular file `path`: `none` if there is none (no
+  such file, a directory, or a file that cannot be read). -/
+  readFile : String → EST IO.Error ω (Option ByteArray)
+  /-- Whether there is a regular file `path` (not a directory). -/
+  fileExists : String → EST IO.Error ω Bool
+  /-- The canonical name of the file `path`, which identifies it for
+  `#pragma once` and include guards. -/
+  realPath : String → EST IO.Error ω String
+  /-- `__TIMESTAMP__` in the file `path`: a string literal, quotes
+  included. -/
+  timestamp : String → EST IO.Error ω String
+  /-- The answerer of `__has_*` queries (`QueryMode.custom`), if not the
+  frontend. -/
+  query? : Option (String → EST IO.Error ω (Option Int)) := none
+
+/-- `__TIMESTAMP__` when the time is not known, as GCC writes it. -/
+def unknownTimestamp : String := "\"??? ??? ?? ??:??:?? ????\""
+
+/-- A host with no files. -/
+instance : Inhabited (Host ω) :=
+  ⟨{ readFile := fun _ => pure none, fileExists := fun _ => pure false, realPath := pure,
+     timestamp := fun _ => pure unknownTimestamp }⟩
+
 structure Config where
   dialect : Dialect
   target : Target
   /-- The `#include <...>` search list, deduplicated, in order. -/
   dirs : Array SearchDir := #[]
   limits : Limits := {}
-  queries : QueryMode := .frontend
   /-- `__DATE__`, `__TIME__`, with their quotes. -/
   date : String := "\"Jan  1 1970\""
   time : String := "\"00:00:00\""
@@ -186,8 +216,9 @@ structure EmbedParams where
   ifEmpty : Array Tok := #[]
   deriving Inhabited
 
-structure St where
+structure St (ω : Type) where
   cfg : Config
+  host : Host ω
   macros : HashMap String Macro := {}
   ctxs : Array Ctx := #[]
   /-- For each macro, how many of its contexts are on `ctxs` (so that
@@ -245,7 +276,8 @@ structure St where
   stopped : Bool := false
   deriving Inhabited
 
-abbrev PPM := StateRefT St IO
+/-- The preprocessor's monad. With `ω = IO.RealWorld` it is `StateRefT St IO`. -/
+abbrev PPM (ω : Type) := StateRefT' ω (St ω) (EST IO.Error ω)
 
 /-- Raised to stop preprocessing after a fatal diagnostic. -/
 def abortMessage : String := "lean-cfront: internal preprocessor stopped"

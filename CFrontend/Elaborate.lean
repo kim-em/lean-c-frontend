@@ -1,0 +1,137 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import CFrontend.Frontend
+import CFrontend.Check.Checker
+
+/-!
+# The library entry points
+
+`CFrontend.elaborate env source` runs the built-in preprocessor, the lexer,
+the parser, the elaborator and the checker (`Check.checkWellTyped`) on a
+source text, in an explicit environment (`Env`), and gives either the
+checked program or the diagnostics. It is a pure function: the
+preprocessor reads headers from `env.files` (and the frontend's own headers
+from memory), never from the disk.
+
+`CFrontend.elaborateIO` does the same but reads the headers that `env.files`
+lacks from the disk, when the preprocessor first asks for them, and returns
+the environment with those files added: `elaborate` on that environment and
+the same text gives the same result.
+
+`Env.probe` builds the environment that `lean-cfront` uses, from the host
+compiler's search list (`ExternalCpp.probeChecked`).
+
+`docs/INTERFACE.md`, *The Lean API*, describes these functions.
+-/
+
+namespace CFrontend
+
+/-- A successful elaboration. -/
+structure Elaborated where
+  /-- The elaborated program, which the checker has accepted. -/
+  program : Ast.Program
+  /-- The diagnostics (warnings and their notes; none is an error), in
+  order. -/
+  diagnostics : Array Diagnostic := #[]
+
+/-- The diagnostics without warnings and the notes that follow a warning
+(`-w`; the notes of an error are kept). -/
+def withoutWarnings (ds : Array Diagnostic) : Array Diagnostic := Id.run do
+  let mut out := #[]
+  let mut inWarning := false
+  for d in ds do
+    match d.severity with
+    | .warning => inWarning := true
+    | .note => if !inWarning then out := out.push d
+    | .error => inWarning := false; out := out.push d
+  return out
+
+/-- Lex, parse, elaborate and check preprocessed text (`name` is the main
+file's name), after the preprocessor's diagnostics `cppDiags`. -/
+def elaboratePreprocessed (opts : Options) (name text : String)
+    (prov? : Option InternalCpp.Provenance) (cppDiags : Array Diagnostic := #[]) :
+    Except (Array Diagnostic) Elaborated :=
+  let shown (ds : Array Diagnostic) := if opts.noWarnings then withoutWarnings ds else ds
+  let (toks, lexDiags, origins) := lexPreprocessed opts.dialect name text prov?
+  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
+    if t.sysHeader then acc.insert t.pos.file else acc) {}
+  let (tu, parseDiags) := Syntax.parse opts.dialect toks
+  let front := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic opts) ++ parseDiags)
+  if front.any (·.severity == .error) then .error (shown front) else
+  let (p, ds) := Elab.elaborate opts sys tu
+  let diags := front ++ TokenOrigins.annotate origins ds
+  if diags.any (·.severity == .error) then .error (shown diags) else
+  match Check.checkWellTyped opts.target p with
+  | .ok () => .ok { program := p, diagnostics := shown diags }
+  | .error e => .error (shown diags |>.push (Diagnostic.error "internal.check"
+      s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
+      (e.loc.map fun l => ⟨l, l⟩)))
+
+/-- Elaborate the source text `source`, the main file `file`, in the
+environment `env`: the built-in preprocessor (reading only `env.files` and
+the frontend's own headers), the lexer, the parser, the elaborator and the
+checker. The result is the checked program with its warnings, or every
+diagnostic when there is an error. `#include "..."` looks first in the
+directory of `file` (none for the default name). -/
+def elaborate (env : Env) (source : String) (file : String := "<input>") :
+    Except (Array Diagnostic) Elaborated :=
+  let r := InternalCpp.runPure env file source.toUTF8 (track := true)
+  if !r.ok then .error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics)
+  else elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics
+
+/-- `elaborate`, but a file that the environment lacks is read from the disk
+(relative names from the working directory) when the preprocessor first
+asks for it. Returns the result and the environment with every file read
+from the disk added, with its canonical name and `__TIMESTAMP__` when the
+preprocessor asked for them: `elaborate` on it, with the same text and
+file name, gives the same result. -/
+def elaborateIO (env : Env) (source : String) (file : String := "<input>") :
+    IO (Except (Array Diagnostic) Elaborated × Env) := do
+  let record ← IO.mkRef ({} : InternalCpp.Recorded)
+  let r ← InternalCpp.runEnvIO env file (some source.toUTF8) (track := true) (record := some record)
+  let read := (← record.get).toFiles
+  let env := { env with files := read.fold (init := env.files) fun m p e => m.insert p e }
+  if !r.ok then
+    return (.error (if env.noWarnings then withoutWarnings r.diagnostics else r.diagnostics), env)
+  return (elaboratePreprocessed env.toOptions (displayName file) r.text r.provenance r.diagnostics, env)
+
+/-- The diagnostic of `elaborateOpts` for options that select the external
+preprocessor. -/
+def externalCppUnavailable : Diagnostic :=
+  Diagnostic.error "cpp.external-unavailable"
+    "the pure entry point uses the built-in preprocessor; the options select the external one (--cpp=external), which needs IO"
+
+/-- Elaborate the source text `source` with the options `opts`, as
+`elaborate` in the environment `Env.ofOptions opts`: the built-in
+preprocessor, with the options' target, dialect, profile, macros,
+`-include` files and `-I` directories, and no header files but the
+frontend's own (so `#include` of a host header fails). The result is the
+checked program. Options that select the external preprocessor
+(`cpp := .external`) give the error `cpp.external-unavailable`, since
+running it needs IO. Warnings are dropped; `elaborate` returns them. -/
+def elaborateOpts (opts : Options) (source : String) : Except (Array Diagnostic) Ast.Program :=
+  if opts.cpp == .external then .error #[externalCppUnavailable] else
+  (·.program) <$> elaborate (Env.ofOptions opts) source
+
+/-- The environment that `lean-cfront` uses for the options `opts`, from a
+checked probe of the host compiler (`ExternalCpp.probeChecked`): the
+search list of the built-in preprocessor (`InternalCpp.envOf`), and the
+options' target, dialect, profile, macros and `-include` files. Its files
+are empty: `elaborateIO` reads them from the disk. Fails with the
+diagnostic of `CheckedEnv.mismatch?` when `checked` was not probed for
+these options. -/
+def ExternalCpp.CheckedEnv.toEnv (checked : ExternalCpp.CheckedEnv) (opts : Options) :
+    IO (Except Diagnostic Env) := do
+  if let some d := checked.mismatch? opts then return .error d
+  return .ok (← InternalCpp.envOf checked.env opts)
+
+/-- Probe the host compiler for `opts` and build its environment
+(`ExternalCpp.probeChecked`, then `CheckedEnv.toEnv`). -/
+def Env.probe (opts : Options := {}) : IO (Except Diagnostic Env) := do
+  match ← ExternalCpp.probeChecked opts with
+  | .error d => return .error d
+  | .ok checked => checked.toEnv opts
+
+end CFrontend

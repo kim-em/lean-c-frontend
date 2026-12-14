@@ -3,7 +3,6 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Preprocess.Internal.State
-import Std.Time
 
 /-!
 # Translation phase 4
@@ -52,16 +51,18 @@ namespace CFrontend.InternalCpp
 
 open Std
 
+variable {ω : Type}
+
 /-! ## Basic operations -/
 
-def internName (s : String) : PPM Nat := do
+def internName (s : String) : PPM ω Nat := do
   match (← get).nameIds.get? s with
   | some i => return i
   | none =>
     modifyGet fun st => (st.names.size,
       { st with names := st.names.push s, nameIds := st.nameIds.insert s st.names.size })
 
-def nameOf (i : Nat) : PPM String := return (← get).names[i]?.getD ""
+def nameOf (i : Nat) : PPM ω String := return (← get).names[i]?.getD ""
 
 /-- The records from `e` on, innermost first, up to `stop`. An argument
 record is preceded by the expansions that produced the token before it
@@ -96,17 +97,17 @@ def expansionsOf (exps : Array ExpRec) (names : Array String) (exp : Nat) : List
     { «macro» := r.name, range := some ⟨p, p⟩ }
 
 /-- The notes "in expansion of macro M" for a token's expansion records. -/
-def expansionNotes (st : St) (exp : Nat) : List DiagNote := notesOf st.exps st.names exp
+def expansionNotes (st : St ω) (exp : Nat) : List DiagNote := notesOf st.exps st.names exp
 
 /-- The location of a token, as a source range covering its spelling. -/
-def tokRange (st : St) (t : Tok) : SrcRange :=
+def tokRange (st : St ω) (t : Tok) : SrcRange :=
   let p : SrcPos := { file := st.names[t.sfile]?.getD "", line := t.sline, col := t.col }
   let len := t.text.length
   ⟨p, { p with col := t.col + (if len > 0 then len - 1 else 0) }⟩
 
 /-- Report a diagnostic at a token. Warnings in system headers are not
 reported, as in GCC. -/
-def report (sev : Severity) (id msg : String) (t? : Option Tok) (force := false) : PPM Unit := do
+def report (sev : Severity) (id msg : String) (t? : Option Tok) (force := false) : PPM ω Unit := do
   if sev == .warning && !force && (t?.map (·.sys)).getD false then return
   modify fun st =>
     let range := t?.map (tokRange st)
@@ -119,11 +120,11 @@ def report (sev : Severity) (id msg : String) (t? : Option Tok) (force := false)
     { st with diags := st.diags.push { id, severity := sev, range, message := msg, notes, expansion },
               errors := st.errors + (if sev == .error then 1 else 0) }
 
-def err (id msg : String) (t? : Option Tok) : PPM Unit := report .error id msg t?
-def warn (id msg : String) (t? : Option Tok) : PPM Unit := report .warning id msg t?
+def err (id msg : String) (t? : Option Tok) : PPM ω Unit := report .error id msg t?
+def warn (id msg : String) (t? : Option Tok) : PPM ω Unit := report .warning id msg t?
 
 /-- Stop preprocessing with a fatal error. -/
-def fatal (id msg : String) (t? : Option Tok) : PPM α := do
+def fatal (id msg : String) (t? : Option Tok) : PPM ω α := do
   err id msg t?
   modify fun st => { st with stopped := true }
   throw (IO.userError abortMessage)
@@ -132,7 +133,7 @@ def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
   { trigraphs := cfg.trigraphs, c23 := cfg.c23, sfile := f.fid, lineDelta := f.delta, sys := f.sys }
 
 /-- Count tokens produced by replacement against the limit. -/
-def addWork (n : Nat) (at_ : Tok) : PPM Unit := do
+def addWork (n : Nat) (at_ : Tok) : PPM ω Unit := do
   let st ← get
   let w := st.work + n
   -- Replacement is done in memory before its tokens are written, so the
@@ -149,17 +150,17 @@ def addWork (n : Nat) (at_ : Tok) : PPM Unit := do
       s!"macro expansion produced more than {st.cfg.limits.maxExpansionTokens} tokens" (some at_)
   set { st with work := w }
 
-def newExp (name : String) (n : Tok) (arg := false) (inner := 0) : PPM Nat :=
+def newExp (name : String) (n : Tok) (arg := false) (inner := 0) : PPM ω Nat :=
   let r : ExpRec := { name, file := n.sfile, line := n.sline, col := n.col, parent := n.exp, arg, inner }
   modifyGet fun st => (st.exps.size, { st with exps := st.exps.push r })
 
-def modifyFile (g : FileState → FileState) : PPM Unit :=
+def modifyFile (g : FileState → FileState) : PPM ω Unit :=
   modify fun st => { st with files := st.files.modify (st.files.size - 1) g }
 
-def isDefined (name : String) : PPM Bool := return (← get).macros.contains name
+def isDefined (name : String) : PPM ω Bool := return (← get).macros.contains name
 
 /-- Whether a macro's context is on the stack. -/
-@[inline] def disabled (st : St) (name : String) : Bool := st.active.getD name 0 > 0
+@[inline] def disabled (st : St ω) (name : String) : Bool := st.active.getD name 0 > 0
 
 /-- One context of `name` fewer on the stack. -/
 @[inline] def deactivate (active : HashMap String Nat) (name : String) : HashMap String Nat :=
@@ -171,33 +172,33 @@ def isDefined (name : String) : PPM Bool := return (← get).macros.contains nam
 /-- Stop when the output has grown beyond its limit. Called after every
 write to the output (tokens, directive lines and line markers), and the
 final line break is checked by `runWith`. -/
-def checkOutput (at_ : Option Tok) : PPM Unit := do
+def checkOutput (at_ : Option Tok) : PPM ω Unit := do
   let st ← get
   if st.w.buf.utf8ByteSize > st.cfg.limits.maxOutputBytes then
     fatal "cpp.output-limit"
       s!"the preprocessed text exceeds {st.cfg.limits.maxOutputBytes} bytes" at_
 
-def writeLine (text : String) (at_ : Tok) : PPM Unit := do
+def writeLine (text : String) (at_ : Tok) : PPM ω Unit := do
   modify fun st => { st with w := st.w.directiveLine st.names text at_.pfile at_.pline at_.sys }
   checkOutput (some at_)
 
 /-- Write a directive line (`#pragma`, `#ident`). While looking ahead for
 the `(` of a macro invocation it is kept until the token before it has been
 written. -/
-def emitLine (text : String) (at_ : Tok) : PPM Unit := do
+def emitLine (text : String) (at_ : Tok) : PPM ω Unit := do
   if (← get).lookahead > 0 then
     modify fun st => { st with deferred := st.deferred.push (text, at_) }
   else writeLine text at_
 
 /-- Write the directive lines kept by `emitLine`. -/
-def flushDeferred : PPM Unit := do
+def flushDeferred : PPM ω Unit := do
   let ds := (← get).deferred
   if ds.isEmpty then return
   modify fun st => { st with deferred := #[] }
   for (text, at_) in ds do writeLine text at_
 
 /-- Write a token to the output. -/
-def emit (t : Tok) : PPM Unit := do
+def emit (t : Tok) : PPM ω Unit := do
   modify fun st => { st with w := st.w.token st.names t,
                              outToks := if st.cfg.collect then st.outToks.push t else st.outToks,
                              trackCols := if st.cfg.track then st.trackCols.push t.pcol else st.trackCols,
@@ -318,25 +319,22 @@ def quote (s : String) : String := Id.run do
 /-! ## Files -/
 
 /-- Read a file, once. -/
-def readFileCached (path : String) : PPM (Option ByteArray) := do
-  if let some r := (← get).contents.get? path then return r
-  let r ← try
-      if ← System.FilePath.isDir path then pure none
-      else some <$> IO.FS.readBinFile path
-    catch _ => pure none
+def readFileCached (path : String) : PPM ω (Option ByteArray) := do
+  let st ← get
+  if let some r := st.contents.get? path then return r
+  let r ← st.host.readFile path
   modify fun st => { st with contents := st.contents.insert path r }
   return r
 
-def fileExists (path : String) : PPM Bool := do
-  if let some r := (← get).contents.get? path then return r.isSome
-  try
-    if ← System.FilePath.isDir path then return false
-    return ← System.FilePath.pathExists path
-  catch _ => return false
+def fileExists (path : String) : PPM ω Bool := do
+  let st ← get
+  if let some r := st.contents.get? path then return r.isSome
+  st.host.fileExists path
 
-def realKey (path : String) : PPM String := do
-  if let some k := (← get).realPaths.get? path then return k
-  let k ← try pure (← IO.FS.realPath path).toString catch _ => pure path
+def realKey (path : String) : PPM ω String := do
+  let st ← get
+  if let some k := st.realPaths.get? path then return k
+  let k ← st.host.realPath path
   modify fun st => { st with realPaths := st.realPaths.insert path k }
   return k
 
@@ -353,7 +351,7 @@ def dirOf (path : String) : String :=
 /-- Find an included file. `quoted`: `#include "..."`; `next`:
 `#include_next`. Returns the path, the search directory index and whether it
 is a system header. -/
-def findInclude (name : String) (quoted next : Bool) : PPM (Option (String × Option Nat × Bool)) := do
+def findInclude (name : String) (quoted next : Bool) : PPM ω (Option (String × Option Nat × Bool)) := do
   let st ← get
   let dirs := st.cfg.dirs
   if name.startsWith "/" then
@@ -406,24 +404,6 @@ def civilOfDays (z : Int) : Int × Nat × Nat :=
 
 def pad2 (n : Nat) : String := if n < 10 then s!"0{n}" else toString n
 
-/-- `__TIMESTAMP__`: the time the file was last modified, in local time,
-as GCC writes it (`"Sun Sep 16 01:03:52 1973"`). -/
-def timestampOf (path : String) : IO String := do
-  try
-    let md ← System.FilePath.metadata path
-    let secs := md.modified.sec
-    let rules ← Std.Time.Database.defaultGetLocalZoneRules
-    let ltt := rules.findLocalTimeTypeForTimestamp
-      (Std.Time.Timestamp.ofSecondsSinceUnixEpoch ⟨secs⟩)
-    let local_ := secs + ltt.getTimeZone.offset.second.val
-    let days := if local_ ≥ 0 then local_ / 86400 else -((-local_ + 86399) / 86400)
-    let r := (local_ - days * 86400).toNat
-    let (y, mo, d) := civilOfDays days
-    let wd := #["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7).toNat]!
-    let dd := if d < 10 then s!" {d}" else toString d
-    return s!"\"{wd} {monthNames[mo - 1]!} {dd} {pad2 (r / 3600)}:{pad2 (r % 3600 / 60)}:{pad2 (r % 60)} {y}\""
-  catch _ => return "\"??? ??? ?? ??:??:?? ????\""
-
 /-- A step of `nextRaw` on the context stack. -/
 inductive RawStep where
   | tok (t : Tok)
@@ -432,7 +412,7 @@ inductive RawStep where
   | file
 
 /-- Take the next token from the innermost context. -/
-def rawStep (st : St) : RawStep × St :=
+def rawStep (st : St ω) : RawStep × St ω :=
   let n := st.ctxs.size
   if n == 0 then (.file, st) else
   let top := st.ctxs[n - 1]!
@@ -450,7 +430,7 @@ def rawStep (st : St) : RawStep × St :=
                           active := deactivate st.active top.macro_ })
 
 /-- Take the next token of the line buffer. -/
-def lineStep (st : St) : Option Tok × St :=
+def lineStep (st : St ω) : Option Tok × St ω :=
   if st.lineIdx < st.line.size then
     let t := withPending st.pending st.line[st.lineIdx]!
     (some t, { st with lineIdx := st.lineIdx + 1, pending := false })
@@ -462,7 +442,7 @@ mutual
 or from the file. `none` at the end of a barrier context, or at the end of
 the current file while arguments are being collected, or at the end of the
 input. -/
-partial def nextRaw : PPM (Option Tok) := do
+partial def nextRaw : PPM ω (Option Tok) := do
   repeat
     -- The state is updated in place (`modifyGet`), not copied.
     match ← modifyGet rawStep with
@@ -474,7 +454,7 @@ partial def nextRaw : PPM (Option Tok) := do
 
 /-- The next token of the current line of the current file, reading lines
 (and processing directives) as needed. -/
-partial def nextFileTok : PPM (Option Tok) := do
+partial def nextFileTok : PPM ω (Option Tok) := do
   repeat
     if let some t ← modifyGet lineStep then return some t
     let st ← get
@@ -490,7 +470,7 @@ partial def nextFileTok : PPM (Option Tok) := do
 
 /-- Read the next logical line of the current file into the line buffer,
 processing it if it is a directive. `false` at the end of the file. -/
-partial def readLine : PPM Bool := do
+partial def readLine : PPM ω Bool := do
   let st ← get
   let some f := st.files.back? | return false
   if f.lp.pos ≥ f.src.buf.size then return false
@@ -540,7 +520,7 @@ partial def readLine : PPM Bool := do
 source after the pragma is an error, wherever it is in active text
 (directives and macro arguments included), except in another `#pragma GCC
 poison`. A use that comes from a macro defined before the pragma is not. -/
-partial def checkPoisoned (ts : Array Tok) : PPM Unit := do
+partial def checkPoisoned (ts : Array Tok) : PPM ω Unit := do
   let word (i : Nat) := (ts[i]?.map fun t => if t.kind == .ident then t.text else "").getD ""
   if (ts[0]?.map (·.isHash)).getD false && word 1 == "pragma" && word 2 == "GCC" &&
       word 3 == "poison" then return
@@ -548,11 +528,11 @@ partial def checkPoisoned (ts : Array Tok) : PPM Unit := do
     if t.kind == .ident && (← get).poisoned.contains t.name then
       err "cpp.poisoned" s!"attempt to use poisoned \"{t.text}\"" (some t)
 
-partial def setLp (lp : LexPos) : PPM Unit :=
+partial def setLp (lp : LexPos) : PPM ω Unit :=
   modify fun st => { st with files := st.files.modify (st.files.size - 1) fun f => { f with lp } }
 
 /-- Leave the current file at its end. -/
-partial def popFile : PPM Unit := do
+partial def popFile : PPM ω Unit := do
   let st ← get
   let some f := st.files.back? | return
   for c in f.conds.reverse do
@@ -568,7 +548,7 @@ partial def popFile : PPM Unit := do
       checkOutput none
 
 /-- The next token after macro replacement. -/
-partial def nextExpanded : PPM (Option Tok) := do
+partial def nextExpanded : PPM ω (Option Tok) := do
   repeat
     let some t ← nextRaw | return none
     if t.kind != .ident || t.painted then return some t
@@ -592,7 +572,7 @@ partial def nextExpanded : PPM (Option Tok) := do
 directive line between the name and the `(` ends the search: the name is
 not an invocation, and what the directive writes (a `#pragma` line) comes
 after it. -/
-partial def lookParen : PPM Bool := do
+partial def lookParen : PPM ω Bool := do
   let before := (← get).directives
   modify fun st => { st with inArgs := st.inArgs + 1, lookahead := st.lookahead + 1 }
   let n? ← nextRaw
@@ -607,12 +587,12 @@ partial def lookParen : PPM Bool := do
     pushBack n
     return false
 
-partial def pushBack (t : Tok) : PPM Unit :=
+partial def pushBack (t : Tok) : PPM ω Unit :=
   modify fun st => { st with ctxs := st.ctxs.push { toks := #[t] } }
 
 /-- Collect the arguments of an invocation of `m` (the `(` has been read).
 Returns the arguments and whether the variable arguments were omitted. -/
-partial def collectArgs (m : Macro) (name : Tok) : PPM (Option (Array (Array Tok) × Bool)) := do
+partial def collectArgs (m : Macro) (name : Tok) : PPM ω (Option (Array (Array Tok) × Bool)) := do
   modify fun st => { st with inArgs := st.inArgs + 1 }
   let mut args : Array (Array Tok) := #[]
   let mut cur : Array Tok := #[]
@@ -661,7 +641,7 @@ partial def collectArgs (m : Macro) (name : Tok) : PPM (Option (Array (Array Tok
 
 /-- Macro-replace tokens on their own. Returns the result and the white
 space that its end passes on. -/
-partial def expandList (ts : Array Tok) (at_ : Tok) : PPM (Array Tok × Bool) := do
+partial def expandList (ts : Array Tok) (at_ : Tok) : PPM ω (Array Tok × Bool) := do
   let st ← get
   if st.nesting ≥ st.cfg.limits.maxNesting then
     fatal "cpp.expansion-depth"
@@ -678,16 +658,16 @@ partial def expandList (ts : Array Tok) (at_ : Tok) : PPM (Array Tok × Bool) :=
   return (out, trail)
 
 /-- Push a replacement as a context. -/
-partial def pushExpansion (m : Macro) (ts : Array Tok) (trail : Bool) (name : Tok) : PPM Unit := do
+partial def pushExpansion (m : Macro) (ts : Array Tok) (trail : Bool) (name : Tok) : PPM ω Unit := do
   addWork ts.size name
   modify fun st => { st with ctxs := st.ctxs.push { toks := ts, macro_ := m.name, trail },
                              active := st.active.insert m.name (st.active.getD m.name 0 + 1) }
 
 /-- Replace an object-like macro. -/
-partial def expandObj (m : Macro) (name : Tok) : PPM Unit := do
+partial def expandObj (m : Macro) (name : Tok) : PPM ω Unit := do
   let rec_ ← newExp m.name name
   if m.hasPaste then
-    let (ts, trail) ← substitute m name rec_ #[] false m.items true (← IO.mkRef #[])
+    let (ts, trail) ← substitute m name rec_ #[] false m.items true (← ST.mkRef #[])
     pushExpansion m ts (trail || (ts.isEmpty && name.ws)) name
   else
     let ts := m.body.mapIdx fun i t =>
@@ -697,14 +677,14 @@ partial def expandObj (m : Macro) (name : Tok) : PPM Unit := do
 
 /-- Replace a function-like macro. -/
 partial def expandFn (m : Macro) (name : Tok) (args : Array (Array Tok)) (omitted : Bool) :
-    PPM Unit := do
+    PPM ω Unit := do
   let rec_ ← newExp m.name name
-  let cache ← IO.mkRef (Array.replicate args.size none)
+  let cache ← ST.mkRef (Array.replicate args.size none)
   let (ts, trail) ← substitute m name rec_ args omitted m.items true cache
   pushExpansion m ts (trail || (ts.isEmpty && name.ws)) name
 
 /-- Paste two tokens (C11 6.10.3.3p3). -/
-partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM (Array Tok) := do
+partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
   if l.kind == .placemarker then return #[{ r with ws := l.ws }]
   if r.kind == .placemarker then return #[l]
   let text := l.text ++ r.text
@@ -723,8 +703,8 @@ taken to have no white space before it. Each argument of an invocation is
 replaced at most once, however many times its parameter occurs (and
 `__VA_OPT__` looks at it), so that a macro with side effects such as
 `__COUNTER__` is replaced once, as in GCC. -/
-partial def expandArgOnce (cache : IO.Ref (Array (Option (Array Tok × Bool))))
-    (args : Array (Array Tok)) (i : Nat) (name : Tok) : PPM (Array Tok × Bool) := do
+partial def expandArgOnce (cache : ST.Ref ω (Array (Option (Array Tok × Bool))))
+    (args : Array (Array Tok)) (i : Nat) (name : Tok) : PPM ω (Array Tok × Bool) := do
   if let some (some r) := (← cache.get)[i]? then return r
   let a := args[i]!
   let a := if a.isEmpty then a else a.modify 0 fun t => { t with ws := false }
@@ -740,7 +720,7 @@ when `top`) and the white space that its end passes on. `cache` holds the
 arguments already macro-replaced (`expandArgOnce`). -/
 partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Array Tok))
     (omitted : Bool) (items : Array BItem) (top : Bool)
-    (cache : IO.Ref (Array (Option (Array Tok × Bool)))) : PPM (Array Tok × Bool) := do
+    (cache : ST.Ref ω (Array (Option (Array Tok × Bool)))) : PPM ω (Array Tok × Bool) := do
   let st ← get
   let gnu := st.cfg.dialect.gnu
   let place (ws : Bool) : Tok := { name with kind := .placemarker, text := "", ws, exp := rec_ }
@@ -847,15 +827,15 @@ partial def substitute (m : Macro) (name : Tok) (rec_ : Nat) (args : Array (Arra
       carry := false
   return (res, pend || carry)
 where
-  vaExpanded (vaIdx : Nat) (args : Array (Array Tok)) : PPM (Array Tok) := do
+  vaExpanded (vaIdx : Nat) (args : Array (Array Tok)) : PPM ω (Array Tok) := do
     match args[vaIdx]? with
     | some a => if a.isEmpty then return #[] else return (← expandArgOnce cache args vaIdx name).1
     | none => return #[]
-  adjustArgs (seq : Array Tok) : PPM (Array Tok) := do
+  adjustArgs (seq : Array Tok) : PPM ω (Array Tok) := do
     return (← adjustArgsWith seq {}).1
   /-- Tokens of an argument: at the invocation's position, with an argument
   record. -/
-  adjustArgsWith (seq : Array Tok) (recs : HashMap Nat Nat) : PPM (Array Tok × HashMap Nat Nat) := do
+  adjustArgsWith (seq : Array Tok) (recs : HashMap Nat Nat) : PPM ω (Array Tok × HashMap Nat Nat) := do
     let mut recs := recs
     let mut out := Array.mkEmpty seq.size
     for t in seq do
@@ -872,7 +852,7 @@ where
     return (out, recs)
   /-- Append a sequence, pasting its first token to the last one when a
   `##` precedes it. -/
-  appendSeq (out seq : Array Tok) (pend : Bool) (pasteOp : Option Tok) : PPM (Array Tok) := do
+  appendSeq (out seq : Array Tok) (pend : Bool) (pasteOp : Option Tok) : PPM ω (Array Tok) := do
     if seq.isEmpty then return out
     let seq := if pend then seq.modify 0 fun t => { t with ws := true } else seq
     match pasteOp, out.back? with
@@ -883,7 +863,7 @@ where
     | _, _ => return out ++ seq
 
 /-- `defined X` or `defined ( X )` in `#if` (C11 6.10.1p1). -/
-partial def evalDefined (t : Tok) : PPM Tok := do
+partial def evalDefined (t : Tok) : PPM ω Tok := do
   let some a ← nextRaw | err "cpp.defined" "operator \"defined\" requires an identifier" (some t); return mkTok .number "0" t
   let (nameTok, paren) ← if a.isPunct "(" then
       match ← nextRaw with
@@ -903,31 +883,31 @@ partial def evalDefined (t : Tok) : PPM Tok := do
   return mkTok .number (if d then "1" else "0") t
 
 /-- Whether a name is defined, for `defined` and `#ifdef`. -/
-partial def definedForIf (n : String) : PPM Bool := do
+partial def definedForIf (n : String) : PPM ω Bool := do
   let st ← get
   match st.macros.get? n with
   | some m =>
     if m.builtin != .none && m.builtin != .hasBuiltin && m.builtin != .hasFeature &&
         m.builtin != .hasExtension then
-      if let .custom _ := st.cfg.queries then
+      if st.host.query?.isSome then
         return ((← query s!"defined({n})").getD 1) != 0
     return true
   | none => return false
 
 /-- Ask a `__has_*` query of the configured answerer. -/
-partial def query (q : String) : PPM (Option Int) := do
+partial def query (q : String) : PPM ω (Option Int) := do
   let st ← get
   if let some r := st.answers.get? q then return r
-  match st.cfg.queries with
-  | .frontend => return none
-  | .custom f =>
+  match st.host.query? with
+  | none => return none
+  | some f =>
     let r ← f q
     modify fun st => { st with answers := st.answers.insert q r }
     return r
 
 /-- The operand of a `__has_*` operator: the tokens between the
 parentheses. -/
-partial def operand (t : Tok) : PPM (Option (Array Tok)) := do
+partial def operand (t : Tok) : PPM ω (Option (Array Tok)) := do
   let some a ← nextRaw | err "cpp.has-operator" s!"missing '(' after \"{t.text}\"" (some t); return none
   if !a.isPunct "(" then
     err "cpp.has-operator" s!"missing '(' after \"{t.text}\"" (some a)
@@ -949,7 +929,7 @@ partial def operand (t : Tok) : PPM (Option (Array Tok)) := do
 a header-name token, or tokens that macro-replace to a string literal or to
 `<` ... `>`. Returns the name and whether it was `"..."`, and the tokens
 after it. -/
-partial def headerName (ts : Array Tok) (at_ : Tok) : PPM (Option (String × Bool × Array Tok)) := do
+partial def headerName (ts : Array Tok) (at_ : Tok) : PPM ω (Option (String × Bool × Array Tok)) := do
   let some h := ts[0]? | return none
   if h.kind == .header then
     return some ((h.text.drop 1).dropEnd 1 |>.toString, h.text.startsWith "\"", ts.extract 1 ts.size)
@@ -976,13 +956,13 @@ partial def headerName (ts : Array Tok) (at_ : Tok) : PPM (Option (String × Boo
 
 /-- The text of a `__has_attribute`-like operand, after macro
 replacement. -/
-partial def attrOperand (ts : Array Tok) (at_ : Tok) : PPM String := do
+partial def attrOperand (ts : Array Tok) (at_ : Tok) : PPM ω String := do
   let (es, _) ← expandList ts at_
   return String.join (es.toList.map (·.text))
 
 /-- The macros that the preprocessor computes. `none` when the token is
 consumed (`_Pragma`). -/
-partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
+partial def builtin (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
   let st ← get
   match m.builtin with
   | .file => return some (mkTok .string (quote (st.names[t.pfile]?.getD "")) t)
@@ -994,7 +974,7 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
   | .time => return some (mkTok .string st.cfg.time t)
   | .timestamp =>
     let path := (st.files.back?.map (·.path)).getD ""
-    return some (mkTok .string (← timestampOf path) t)
+    return some (mkTok .string (← st.host.timestamp path) t)
   | .includeLevel =>
     let lvl := st.files.size - 1
     return some (mkTok .number (toString lvl) t)
@@ -1047,17 +1027,17 @@ partial def builtin (m : Macro) (t : Tok) : PPM (Option Tok) := do
       | .hasFeature => hasFeature a
       | .hasExtension => hasExtension a
       | _ => 0
-    let v ← match st.cfg.queries with
-      | .custom _ =>
+    let v ← match st.host.query? with
+      | some _ =>
         if frontendOnly then pure (Int.ofNat local_)
         else pure ((← query s!"{t.text}({a})").getD (Int.ofNat local_))
-      | .frontend => pure (Int.ofNat local_)
+      | none => pure (Int.ofNat local_)
     return some (mkTok .number (toString v) t)
   | .none => return some t
 
 /-- `_Pragma ( string-literal )` (C11 6.10.9). -/
-partial def pragmaOperator (t : Tok) : PPM Unit := do
-  let bad (at_ : Tok) : PPM Unit :=
+partial def pragmaOperator (t : Tok) : PPM ω Unit := do
+  let bad (at_ : Tok) : PPM ω Unit :=
     err "cpp.pragma-operator" "_Pragma takes a parenthesized string literal" (some at_)
   -- The operand is macro-replaced (GCC accepts `_Pragma(ARG)` with `ARG`
   -- a string literal).
@@ -1080,7 +1060,7 @@ partial def pragmaOperator (t : Tok) : PPM Unit := do
 pragmas that GCC's preprocessor carries out are carried out; the others are
 written out, with their operands macro-replaced for `redefine_extname` and
 `message` (as GCC's preprocessor does). -/
-partial def pragma (ts : Array Tok) (at_ : Tok) : PPM Unit := do
+partial def pragma (ts : Array Tok) (at_ : Tok) : PPM ω Unit := do
   let word (i : Nat) : String := match ts[i]? with
     | some t => if t.kind == .ident then t.text else ""
     | none => ""
@@ -1152,7 +1132,7 @@ partial def pragma (ts : Array Tok) (at_ : Tok) : PPM Unit := do
 
 /-- The value of `__has_embed` for a found resource (C23 6.10.4.1): 1 if it
 is not empty, 2 if it is, 0 if a parameter is not supported. -/
-partial def embedAvailability (path : String) (params : Array Tok) (at_ : Tok) : PPM Nat := do
+partial def embedAvailability (path : String) (params : Array Tok) (at_ : Tok) : PPM ω Nat := do
   let some ps ← embedParams params at_ (check := true) | return 0
   let some bytes ← readFileCached path | return 0
   let n := match ps.limit with
@@ -1163,7 +1143,7 @@ partial def embedAvailability (path : String) (params : Array Tok) (at_ : Tok) :
 /-- Parse the parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). With
 `check`, an unknown parameter makes the result `none` (for `__has_embed`)
 instead of an error. -/
-partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM (Option EmbedParams) := do
+partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM ω (Option EmbedParams) := do
   let mut ps : EmbedParams := {}
   let mut seen : Array String := #[]
   let mut i := 0
@@ -1236,7 +1216,7 @@ partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM (Opt
 
 /-- Process a directive line (`ts[0]` is `#`). `skipping`: the current group
 is skipped, so only conditional directives matter. -/
-partial def directive (ts : Array Tok) (skipping : Bool) : PPM Unit := do
+partial def directive (ts : Array Tok) (skipping : Bool) : PPM ω Unit := do
   modify fun st => { st with directives := st.directives + 1 }
   let hash := ts[0]!
   let some d := ts[1]? | return  -- the null directive
@@ -1318,10 +1298,10 @@ partial def directive (ts : Array Tok) (skipping : Bool) : PPM Unit := do
       err "unsupported.cpp-assert" s!"#{d.text} is not supported" (some d)
     | n => err "cpp.invalid-directive" s!"invalid preprocessing directive #{n}" (some d)
 
-partial def pushCond (c : Cond) : PPM Unit :=
+partial def pushCond (c : Cond) : PPM ω Unit :=
   modifyFile fun f => { f with conds := f.conds.push c }
 
-partial def setCond (c : Cond) : PPM Unit :=
+partial def setCond (c : Cond) : PPM ω Unit :=
   modifyFile fun f =>
     -- A guard with an `#else` or `#elif` is not an include guard.
     let mi := match f.mi with
@@ -1331,7 +1311,7 @@ partial def setCond (c : Cond) : PPM Unit :=
 
 /-- `#elif`, `#elifdef` (`some true`) and `#elifndef` (`some false`). The
 condition is not evaluated once a group has been taken. -/
-partial def elifDirective (rest : Array Tok) (d : Tok) (defKind : Option Bool) : PPM Unit := do
+partial def elifDirective (rest : Array Tok) (d : Tok) (defKind : Option Bool) : PPM ω Unit := do
   let some c := (← get).files.back!.conds.back? |
     err "cpp.elif-without-if" s!"#{d.text} without #if" (some d)
   if c.sawElse then err "cpp.elif-after-else" s!"#{d.text} after #else" (some d)
@@ -1346,7 +1326,7 @@ partial def elifDirective (rest : Array Tok) (d : Tok) (defKind : Option Bool) :
 
 /-- `#ifdef`/`#ifndef` (and `#elifdef`/`#elifndef`): whether the name is
 defined (negated for the `n` forms). -/
-partial def ifdefCond (rest : Array Tok) (d : Tok) : PPM Bool := do
+partial def ifdefCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
   let some n := rest[0]? |
     err "cpp.missing-name" s!"no macro name given in #{d.text} directive" (some d); return false
   if n.kind != .ident then
@@ -1358,7 +1338,7 @@ partial def ifdefCond (rest : Array Tok) (d : Tok) : PPM Bool := do
   return if d.text == "ifndef" || d.text == "elifndef" then !v else v
 
 /-- Evaluate a `#if` or `#elif` condition. -/
-partial def evalCond (rest : Array Tok) (d : Tok) : PPM Bool := do
+partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
   modify fun st => { st with inIf := true }
   let r ← try
       let (es, _) ← expandList rest d
@@ -1378,7 +1358,7 @@ partial def evalCond (rest : Array Tok) (d : Tok) : PPM Bool := do
 
 /-- `#line` (C11 6.10.4) and the line markers `# N "file" flags` that GCC
 accepts in source. -/
-partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM Unit := do
+partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
   let d := ts[1]!
   let rest := if marker then ts.extract 1 ts.size else ts.extract 2 ts.size
   -- The operands are macro-replaced (C11 6.10.4p5), all of them, even when
@@ -1418,7 +1398,7 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM Unit := do
     { st with w := st.w.marker st.names f.fid v f.sys }
   checkOutput (some d)
 
-partial def undefDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
+partial def undefDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   let some n := rest[0]? | err "cpp.missing-name" "no macro name given in #undef directive" (some d)
   if n.kind != .ident then err "cpp.missing-name" "macro names must be identifiers" (some n); return
   if n.text == "defined" then
@@ -1429,7 +1409,7 @@ partial def undefDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
   modify fun st => { st with macros := st.macros.erase n.name }
 
 /-- `#define` (C11 6.10.3). -/
-partial def defineDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
+partial def defineDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   let some n := rest[0]? | err "cpp.missing-name" "no macro name given in #define directive" (some d)
   if n.kind != .ident then err "cpp.missing-name" "macro names must be identifiers" (some n); return
   if n.text == "defined" || ((← get).cfg.c23 && (n.text == "__has_c_attribute" ||
@@ -1516,7 +1496,7 @@ partial def sameDefinition (a b : Macro) : Bool :=
 /-- Compile a replacement list: find the parameters, `#`, `##` and
 `__VA_OPT__`, and check the constraints of C11 6.10.3.2p1 and 6.10.3.3p1. -/
 partial def compileBody (body : Array Tok) (params : Array String) (variadic fnLike : Bool) :
-    PPM (Option (Array BItem)) := do
+    PPM ω (Option (Array BItem)) := do
   let st ← get
   let paramIdx (t : Tok) : Option Nat :=
     if t.kind != .ident then none else params.findIdx? (· == t.name)
@@ -1573,7 +1553,7 @@ partial def compileBody (body : Array Tok) (params : Array String) (variadic fnL
   return some compiled
 where
   /-- The parenthesised content after `__VA_OPT__`. -/
-  vaOpt (body : Array Tok) (j : Nat) (t : Tok) : PPM (Option (Array Tok × Nat)) := do
+  vaOpt (body : Array Tok) (j : Nat) (t : Tok) : PPM ω (Option (Array Tok × Nat)) := do
     if !((body[j]?.map (·.isPunct "(")).getD false) then
       err "cpp.va-opt" "__VA_OPT__ must be followed by an open parenthesis" (some t)
       return none
@@ -1593,7 +1573,7 @@ where
     return none
 
 /-- `#include`, `#include_next` and `#import`. -/
-partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : PPM Unit := do
+partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : PPM ω Unit := do
   let some (name, quoted, extra) ← headerName rest d |
     err "cpp.include-syntax" s!"#{d.text} expects \"FILENAME\" or <FILENAME>" (some d)
   if name.isEmpty then err "cpp.include-syntax" s!"empty filename in #{d.text}" (some d); return
@@ -1621,7 +1601,7 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
   pushFile path key bytes sys idx .include
 
 partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx : Option Nat)
-    (kind : FileKind) : PPM Unit := do
+    (kind : FileKind) : PPM ω Unit := do
   let fid ← internName path
   let src := Src.ofBytes bytes (← get).cfg.trigraphs
   let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, path, key, sys, dirIdx := idx,
@@ -1634,7 +1614,7 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
 list of integer constants, with the `prefix` and `suffix` tokens, or the
 `if_empty` tokens for an empty resource. The tokens are at the position of
 the directive. -/
-partial def embedDirective (rest : Array Tok) (d : Tok) : PPM Unit := do
+partial def embedDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
   let some (name, quoted, params) ← headerName rest d |
     err "cpp.embed" "#embed expects \"FILENAME\" or <FILENAME>" (some d)
   let some ps ← embedParams params d | return

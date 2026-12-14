@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import CFrontend.Target
 import CFrontend.Dialect
 import CFrontend.Version
+import CFrontend.Profile
 
 /-!
 # Predefined macros
@@ -117,10 +118,17 @@ chosen deliberately: it keeps glibc away from newer extensions (such as
 `_Float128`) that this frontend does not implement. -/
 def gnucVersion : Nat × Nat × Nat := (4, 2, 1)
 
-/-- The predefined macros for a target, dialect and feature set, in the
-order they are defined. -/
-def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.current) :
-    List MacroDef := Id.run do
+/-- The predefined macros for a target, dialect, feature set and elaboration
+profile, in the order they are defined. A profile that rejects variable
+length arrays, atomics or complex types adds `__STDC_NO_VLA__`,
+`__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (C11 6.10.8.3), the last with
+`__GCC_IEC_559_COMPLEX` 0 (no Annex G complex arithmetic), and one that
+rejects `__int128` omits `__SIZEOF_INT128__`, as GCC does on targets without
+it. Rejecting thread-local storage does not define `__STDC_NO_THREADS__`:
+that macro says that `<threads.h>` is missing (C11 6.10.8.3), and the header
+needs no thread-local storage. -/
+def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.current)
+    (p : Profile := {}) : List MacroDef := Id.run do
   let mut ms : Array MacroDef := #[]
   let obj (n b : String) : MacroDef := { name := n, body := b }
   -- This frontend, and the GCC dialect it accepts.
@@ -138,11 +146,13 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
     obj "__FINITE_MATH_ONLY__" "0"]
   if !d.gnu then ms := ms.push (obj "__STRICT_ANSI__" "1")
   -- Conditional features (C11 6.10.8.3) and library conformance.
-  if !f.vla then ms := ms.push (obj "__STDC_NO_VLA__" "1")
-  if !f.atomics then ms := ms.push (obj "__STDC_NO_ATOMICS__" "1")
+  if !f.vla || p.rejects .vla then ms := ms.push (obj "__STDC_NO_VLA__" "1")
+  if !f.atomics || p.rejects .atomics then ms := ms.push (obj "__STDC_NO_ATOMICS__" "1")
   if !f.threads then ms := ms.push (obj "__STDC_NO_THREADS__" "1")
+  if p.rejects .complex then ms := ms.push (obj "__STDC_NO_COMPLEX__" "1")
   ms := ms ++ #[obj "__STDC_IEC_559__" "1", obj "__GCC_IEC_559" "2",
-    obj "__GCC_IEC_559_COMPLEX" "2", obj "__STDC_ISO_10646__" "201706L"]
+    obj "__GCC_IEC_559_COMPLEX" (if p.rejects .complex then "0" else "2"),
+    obj "__STDC_ISO_10646__" "201706L"]
   -- Architecture and operating system.
   for (n, b) in t.archMacros do ms := ms.push (obj n b)
   if d.gnu then
@@ -161,9 +171,9 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   -- Sizes.
   let sz (k : IntKind) := toString (t.intLayout k).size
   ms := ms ++ #[obj "__SIZEOF_SHORT__" (sz .short), obj "__SIZEOF_INT__" (sz .int),
-    obj "__SIZEOF_LONG__" (sz .long), obj "__SIZEOF_LONG_LONG__" (sz .llong),
-    obj "__SIZEOF_INT128__" (sz .int128),
-    obj "__SIZEOF_POINTER__" (toString t.pointer.size),
+    obj "__SIZEOF_LONG__" (sz .long), obj "__SIZEOF_LONG_LONG__" (sz .llong)]
+  if !p.rejects .int128 then ms := ms.push (obj "__SIZEOF_INT128__" (sz .int128))
+  ms := ms ++ #[obj "__SIZEOF_POINTER__" (toString t.pointer.size),
     obj "__SIZEOF_FLOAT__" (toString (t.floatLayout .float).size),
     obj "__SIZEOF_DOUBLE__" (toString (t.floatLayout .double).size),
     obj "__SIZEOF_LONG_DOUBLE__" (toString (t.floatLayout .longDouble).size),
