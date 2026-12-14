@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Version
+import CFrontend.Target
 
 /-!
 # The frontend's own headers
@@ -494,6 +495,17 @@ def acceptedBuiltins : List String :=
    "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
    "nanf", "complex"].map ("__builtin_" ++ ·)
 
+/-- The `long double` constants, which the frontend accepts only on a target
+whose `long double` is binary64 (`Target.longDouble64`): `__has_builtin` is
+1 for them there, and 0 elsewhere (the features header tests
+`__LDBL_MANT_DIG__`). -/
+def longDoubleBuiltins : List String :=
+  ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
+
+/-- The builtins that the frontend accepts for target `t`. -/
+def acceptedBuiltinsFor (t : Target) : List String :=
+  if t.longDouble64 then acceptedBuiltins ++ longDoubleBuiltins else acceptedBuiltins
+
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
 def featuresName : String := "__lean_cfront_features.h"
@@ -527,7 +539,13 @@ def features : String :=
 #define __lean_cfront_has_extension_c_atomic 1
 #undef __has_feature
 #define __has_feature(X) 0
-" ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n")
+" ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "/* The long double constants, accepted where long double is binary64
+   (x86_64-linux-ldbl64). */
+#if __LDBL_MANT_DIG__ == 53
+" ++ String.join (longDoubleBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "#endif
+"
 
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=

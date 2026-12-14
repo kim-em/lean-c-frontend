@@ -162,13 +162,16 @@ done > "$WORK/builtins.txt"
 # Feature queries describe the frontend, not the host compiler: through the
 # frontend, __has_builtin is 1 for every builtin of builtins.txt and 0 for
 # builtins that only host compilers have, __has_extension is 1 for c_atomic
-# only, and __has_feature is 0; all three are defined. (The probe file has one line
-# per query, `NAME VALUE`.)
+# only, and __has_feature is 0; all three are defined. The long double
+# constants (__builtin_infl, __builtin_huge_vall, __builtin_nanl) are
+# accepted only where long double is binary64 (x86_64-linux-ldbl64), and
+# __has_builtin is 1 for them exactly there. Both preprocessors are asked.
+# (The probe file has one line per query, `NAME VALUE`.)
 {
   printf '#if defined __has_builtin && defined __has_extension && defined __has_feature\nlcf_defined 1\n#endif\n'
   for q in $(cat "$WORK/builtins.txt") __builtin_assume __builtin_c23_va_start __builtin_isgreater \
       __builtin_isnan __builtin_signbit __builtin_flt_rounds __builtin_bit_cast __builtin_infl \
-      __builtin_tgmath __builtin_classify_type; do
+      __builtin_huge_vall __builtin_nanl __builtin_tgmath __builtin_classify_type; do
     printf '#if __has_builtin(%s)\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
   done
   for q in 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
@@ -178,10 +181,12 @@ done > "$WORK/builtins.txt"
 { echo "lcf_defined 1"
   sed 's/$/ 1/; s/^/lcf_has /' "$WORK/builtins.txt"
   for q in __builtin_assume __builtin_c23_va_start __builtin_isgreater __builtin_isnan \
-      __builtin_signbit __builtin_flt_rounds __builtin_bit_cast __builtin_infl __builtin_tgmath \
-      __builtin_classify_type; do
+      __builtin_signbit __builtin_flt_rounds __builtin_bit_cast; do
     echo "lcf_has $q 0"
   done
+  case $TARGET in *-ldbl64) ld=1;; *) ld=0;; esac
+  for q in __builtin_infl __builtin_huge_vall __builtin_nanl; do echo "lcf_has $q $ld"; done
+  for q in __builtin_tgmath __builtin_classify_type; do echo "lcf_has $q 0"; done
   echo "lcf_has extension(c_atomic) 1"
   for q in 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
     echo "lcf_has $q 0"
@@ -194,15 +199,17 @@ for cc in $CCS; do
   family=gcc
   "$cc" -dM -E -x c /dev/null | grep -q '^#define __clang__ ' && family=clang
   for std in c11 gnu23; do
-    if ! "$BIN" --target="$TARGET" --cc="$cc" -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \
+    for cpp in internal external; do
+    if ! "$BIN" --target="$TARGET" --cc="$cc" --cpp=$cpp -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \
         || [ -s "$WORK/err.txt" ]; then
-      echo "FAIL [$cc $std] feature queries:"; head -5 "$WORK/err.txt"; fail=1
+      echo "FAIL [$cc $std $cpp] feature queries:"; head -5 "$WORK/err.txt"; fail=1
     elif ! diff <(grep '^lcf_' "$WORK/has.i") "$WORK/has.want" > "$WORK/diff.txt"; then
-      echo "FAIL [$cc $std] feature queries describe the host, not the frontend:"
+      echo "FAIL [$cc $std $cpp] feature queries describe the host, not the frontend:"
       head -10 "$WORK/diff.txt"; fail=1
     else
-      echo "ok [$cc $std] $(grep -c '^lcf_has' "$WORK/has.want") feature queries describe the frontend"
+      echo "ok [$cc $std $cpp] $(grep -c '^lcf_has' "$WORK/has.want") feature queries describe the frontend"
     fi
+    done
   done
   for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     hoststd=$std
