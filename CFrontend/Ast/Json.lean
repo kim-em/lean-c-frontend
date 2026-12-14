@@ -14,8 +14,11 @@ import Std.Data.HashMap
 building a `Json` value) and `decode` turns one back:
 `decodeString (encodeString p) = p` for every program whose document nests
 arrays and objects at most `Json.Limits.maxDepth` deep, the bound of the
-decoder (the test suite checks this, with `roundTrip`, on every program it
-elaborates). `encodeChecked`, which `--emit=json` uses, refuses a deeper
+decoder, and whose floating constants have the format of their types (as
+`WellTyped` requires: the wire format does not repeat it; the test suite
+checks this, with `roundTrip`, on every program it elaborates).
+`encodeChecked`, which `--emit=json` uses, refuses a program with a
+floating constant of another format, and a deeper
 program instead of writing a document that cannot be read back. The encoding is documented in `docs/AST.md`
 (section *JSON encoding*) and described by the JSON Schema
 `docs/ast.schema.json`.
@@ -192,6 +195,9 @@ structure EncState where
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
   lastFile : Option (String × Nat) := none
+  /-- The first floating constant met whose format is not its type's,
+  which the decoder would read back in the type's format. -/
+  badFloat : Option String := none
   /-- How many arrays and objects are open where the text is written, in
   the document (the top-level object is open; a type table entry is
   written inside the `types` array), and the most so far: every bracket is
@@ -434,11 +440,9 @@ def wAsmInfo (a : AsmInfo) : EncM Unit := do
   wTemplateHex a.bytes
   close
 
-/-- The number of hexadecimal digits of a floating constant of type `q`. -/
-def floatDigits (q : QualType) : Nat :=
-  match q.ty with
-  | .float .float | .complex .float => 8
-  | _ => 16
+/-- A floating bit pattern: 8 hexadecimal digits for binary32, 16 for
+binary64. -/
+def wFloatBits (v : FloatBits) : EncM Unit := wHex (2 * v.size) v.toNat
 
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
@@ -457,23 +461,41 @@ def nodeKind : ExprNode → String
   | .atomicCompareExchange .. => "atomicCompareExchange" | .atomicFence .. => "atomicFence"
   | .atomicSignalFence .. => "atomicSignalFence"
 
+/-- Whether a floating constant's bit pattern `v` has the format the
+decoder reads for type `ty` (`decFloatBits`). -/
+def floatTagOK (ty : QualType) (v : FloatBits) : Bool :=
+  match ty.ty, v with
+  | .float .float, .binary32 _ | .complex .float, .binary32 _ => true
+  | .float .double, .binary64 _ | .complex .double, .binary64 _ => true
+  | _, _ => false
+
+/-- Record a floating constant of the wrong format (`EncState.badFloat`). -/
+def noteFloat (ty : QualType) (vs : List FloatBits) (loc : SrcPos) : EncM Unit := do
+  if vs.all (floatTagOK ty) then return
+  modify fun st => if st.badFloat.isSome then st else
+    { st with badFloat := some s!"a floating constant at {loc.file}:{loc.line}:{loc.col} whose format is not that of its type" }
+
 mutual
 partial def wExpr : Expr → EncM Unit
   | .mk node ty cat loc => do
+    match node with
+    | .floatConst v => noteFloat ty [v] loc
+    | .complexConst re im => noteFloat ty [re, im] loc
+    | _ => pure ()
     kindObj (nodeKind node); key "type"; typeRef ty; key "cat"; wEnum cat; key "loc"; wPos loc
-    wNode node ty
+    wNode node
     close
 
-/-- The fields of a node; `ty` is the type of its expression. -/
-partial def wNode (n : ExprNode) (ty : QualType) : EncM Unit := do
+/-- The fields of a node. -/
+partial def wNode (n : ExprNode) : EncM Unit := do
   let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x
   let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
   let bool (k : String) (v : Bool) : EncM Unit := do key k; wBool v
   match n with
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
-  | .floatConst b => do key "bits"; wHex (floatDigits ty) b
-  | .complexConst re im => do key "re"; wHex (floatDigits ty) re; key "im"; wHex (floatDigits ty) im
+  | .floatConst b => do key "bits"; wFloatBits b
+  | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
   | .conv k x => do key "convKind"; wEnum k; e "e" x
@@ -585,8 +607,8 @@ partial def wStaticInit : StaticInit → EncM Unit
 def wDataItem : DataItem → EncM Unit
   | .zeros n => do kindObj "zeros"; key "n"; wNat n; close
   | .int w v => do kindObj "int"; key "width"; wNat w; key "value"; wNat v; close
-  | .float32 b => do kindObj "float32"; key "bits"; wHex 8 b; close
-  | .float64 b => do kindObj "float64"; key "bits"; wHex 16 b; close
+  | .float32 b => do kindObj "float32"; key "bits"; wHex 8 b.toNat; close
+  | .float64 b => do kindObj "float64"; key "bits"; wHex 16 b.toNat; close
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
 
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
@@ -625,9 +647,10 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
 def wStringData (s : StringData) : EncM Unit := do
   openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
 
-/-- The encoding of a program as text, compact, with a final newline, and
-its `textDepth`. -/
-def encodeWithDepth (p : Program) : String × Nat :=
+/-- The encoding of a program as text (compact, with a final newline), its
+`textDepth`, and the first floating constant whose format is not its type's
+(`EncState.badFloat`). -/
+def encodeStringAux (p : Program) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -646,10 +669,17 @@ def encodeWithDepth (p : Program) : String × Nat :=
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest)
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat)
 
-/-- The encoding of a program as text: compact, with a final newline. -/
-def encodeString (p : Program) : String := (encodeWithDepth p).1
+/-- The encoding of a program as text, compact, with a final newline, and
+its `textDepth`. -/
+def encodeWithDepth (p : Program) : String × Nat :=
+  let (s, d, _) := encodeStringAux p
+  (s, d)
+
+/-- The encoding of a program as text: compact, with a final newline
+(`encodeChecked` also refuses what the decoder cannot read back). -/
+def encodeString (p : Program) : String := (encodeStringAux p).1
 
 /-- The scan behind `textDepth`, from byte `i`: `depth` arrays and objects
 are open, `deepest` is the most so far, `inStr` and `esc` the string state. -/
@@ -673,12 +703,19 @@ termination_by b.utf8ByteSize - i
 strings do not count). -/
 def textDepth (s : String) : Nat := textDepthAux s 0 0 0 false false
 
-/-- The encoding of a program as text, refused when it nests arrays and
-objects more deeply than the decoder accepts (`Json.Limits.maxDepth`):
-then the document could not be read back. Within that bound,
-`decodeString` inverts it. -/
+/-- The start of `encodeChecked`'s error for a floating constant whose
+format is not its type's. -/
+def badFloatPrefix : String := "cannot encode a floating constant"
+
+/-- The encoding of a program as text, refused when it has a floating
+constant whose bit pattern's format is not its type's (the decoder would
+read it back in the type's format, `EncState.badFloat`), or when it nests
+arrays and objects more deeply than the decoder accepts
+(`Json.Limits.maxDepth`): then the document could not be read back.
+Otherwise `decodeString` inverts it. -/
 def encodeChecked (p : Program) : Except String String :=
-  let (s, d) := encodeWithDepth p
+  let (s, d, bad) := encodeStringAux p
+  if let some why := bad then .error s!"cannot encode {why}" else
   let lim : Json.Limits := {}
   if d > lim.maxDepth then
     .error s!"the JSON encoding nests {d} levels of arrays and objects, more than the {lim.maxDepth} the decoder accepts"
@@ -774,6 +811,21 @@ def decHex : Json → DecM Nat
         else fail s!"invalid bit pattern {Json.render (.str s)}"
     | _ => fail s!"expected a bit pattern (0x and hexadecimal digits), found {Json.render (.str s)}"
   | j => fail s!"expected a bit pattern (a string), found {describe j}"
+
+/-- A bit pattern of `w` bits. -/
+def decBits (w : Nat) (j : Json) : DecM (BitVec w) := do
+  let n ← decHex j
+  if n < 2 ^ w then return BitVec.ofNat w n
+  fail s!"the bit pattern {Json.render j} does not fit in {w} bits"
+
+/-- The bit pattern of a floating constant, or of a part of a complex
+constant, of type `ty`: in the format of `float` (binary32) or `double`
+(binary64). -/
+def decFloatBits (ty : QualType) (j : Json) : DecM FloatBits := do
+  match ty.ty with
+  | .float .float | .complex .float => return .binary32 (← decBits 32 j)
+  | .float .double | .complex .double => return .binary64 (← decBits 64 j)
+  | _ => fail "a floating constant whose type is not float, double or their complex types"
 
 def decEnum [JsonEnum α] (what : String) (j : Json) : DecM α := do
   let s ← decStr j
@@ -1076,11 +1128,12 @@ partial def decExpr (j : Json) : DecM Expr := do
   let ty ← fld fs "type" decTypeRef
   let cat ← fld fs "cat" (decEnum "value category")
   let loc ← fld fs "loc" decPos
-  let node ← decNode k fs
+  let node ← decNode k fs ty
   return .mk node ty cat loc
 
-/-- The node of an expression of kind `k`, from its members `fs`. -/
-partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode := do
+/-- The node of an expression of kind `k` and type `ty`, from its members
+`fs`. -/
+partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) : DecM ExprNode := do
   let e (key : String) : DecM Expr := fld fs key decExpr
   let nat (key : String) : DecM Nat := fld fs key decNat
   let bool (key : String) : DecM Bool := fld fs key decBool
@@ -1091,8 +1144,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) : DecM ExprNode :
   match k with
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
-  | "floatConst" => return .floatConst (← fld fs "bits" decHex)
-  | "complexConst" => return .complexConst (← fld fs "re" decHex) (← fld fs "im" decHex)
+  | "floatConst" => return .floatConst (← fld fs "bits" (decFloatBits ty))
+  | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
   | "conv" => return .conv (← conv "convKind") (← e "e")
@@ -1297,8 +1350,8 @@ def decDataItem (j : Json) : DecM DataItem := do
   match ← kindOf j w with
   | "zeros" => let fs ← fields j w #["kind", "n"]; return .zeros (← fld fs "n" decNat)
   | "int" => let fs ← fields j w #["kind", "width", "value"]; return .int (← fld fs "width" decNat) (← fld fs "value" decNat)
-  | "float32" => let fs ← fields j w #["kind", "bits"]; return .float32 (← fld fs "bits" decHex)
-  | "float64" => let fs ← fields j w #["kind", "bits"]; return .float64 (← fld fs "bits" decHex)
+  | "float32" => let fs ← fields j w #["kind", "bits"]; return .float32 (← fld fs "bits" (decBits 32))
+  | "float64" => let fs ← fields j w #["kind", "bits"]; return .float64 (← fld fs "bits" (decBits 64))
   | "addr" => let fs ← fields j w #["kind", "symbol", "offset"]; return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 

@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
-import CFrontend.Float.Arith
+import CFrontend.Float.CView
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -68,10 +68,12 @@ inductive Value where
   indeterminate byte, or a fragment of a pointer. It can be copied, but any
   computation on an indeterminate one is undefined (see `docs/INTERP.md`). -/
   | raw (b : MByte)
-  | float (bits : Nat)
+  /-- A value of floating type: its bit pattern, binary32 for `float` and
+  binary64 for `double`. -/
+  | float (v : FloatBits)
   /-- A value of complex type: the bit patterns of its real and imaginary
   parts, each in the format of the corresponding real type. -/
-  | complex (re im : Nat)
+  | complex (re im : FloatBits)
   | ptr (p : Ptr)
   /-- A structure or union value: its bytes. -/
   | agg (bytes : Array MByte)
@@ -626,21 +628,14 @@ def wrapKind (t : Target) (k : IntKind) (v : Int) : Int :=
     let b := toBits w v
     if t.isSigned k then ofBitsSigned w b else b
 
-def floatFmt : FloatKind → CFrontend.Float.Format
-  | .float => CFrontend.Float.binary32
-  | _ => CFrontend.Float.binary64
-
-/-- The `n` bytes of a floating value of kind `fk`, those of a NaN marked
+/-- The `n` bytes of a floating value, those of a NaN marked
 (`MByte.nan`). -/
-def floatBytes (fk : Option FloatKind) (bits n : Nat) : Array MByte :=
-  let nan := match fk with
-    | some k => CFrontend.Float.isNaN (floatFmt k) bits
-    | none => false
-  let bs := leBytes bits n
-  if nan then bs.map fun | .lit b => .nan b | b => b else bs
+def floatBytes (v : FloatBits) (n : Nat) : Array MByte :=
+  let bs := leBytes v.toNat n
+  if v.isNaN then bs.map fun | .lit b => .nan b | b => b else bs
 
 /-- Decode bytes as a floating value of kind `k`. -/
-def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M Nat := do
+def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits := do
   let mut v := 0
   let mut nan := 0
   for h : i in [0:bs.size] do
@@ -651,9 +646,10 @@ def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M Nat := do
       | some b => v := v + b * 2 ^ (8 * i)
       | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
   -- Bytes of a NaN combined with others could spell a value of their own.
-  if nan > 0 && (nan < bs.size || !CFrontend.Float.isNaN (floatFmt k) v) then
+  let x := FloatBits.ofNat k v
+  if nan > 0 && (nan < bs.size || !x.isNaN) then
     unsupported "nan-payload" loc "a floating object holds part of the representation of a NaN"
-  return v
+  return x
 
 /-- Encode a scalar or aggregate value of type `ty`. -/
 def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
@@ -665,16 +661,8 @@ def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
   | .agg bs => return bs
   | .raw b => return #[b]
   | .int x => return leBytes (toBits (8 * n) x) n
-  | .float bits =>
-    let fk := match ty with
-      | .float k => some k
-      | _ => none
-    return floatBytes fk bits n
-  | .complex re im =>
-    let fk := match ty with
-      | .complex k => some k
-      | _ => none
-    return floatBytes fk re (n / 2) ++ floatBytes fk im (n / 2)
+  | .float v => return floatBytes v n
+  | .complex re im => return floatBytes re (n / 2) ++ floatBytes im (n / 2)
   | .ptr .null => return leBytes 0 n
   | .ptr (.int a) => return leBytes a n
   | .ptr q@(.addr ..) => return (List.range n).toArray.map (MByte.frag q)
@@ -744,14 +732,14 @@ def forceInt (v : Value) (k : Option IntKind) (loc : SrcPos) : M Int := do
 
 /-- The bits of a floating value; using a missing return value is
 undefined (C11 6.9.1p12). -/
-def asFloat (v : Value) (loc : SrcPos) : M Nat := do
+def asFloat (v : Value) (loc : SrcPos) : M FloatBits := do
   match v with
   | .float b => return b
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected a floating value, got {repr v}"
 
 /-- The parts of a complex value. -/
-def asComplex (v : Value) (loc : SrcPos) : M (Nat × Nat) := do
+def asComplex (v : Value) (loc : SrcPos) : M (FloatBits × FloatBits) := do
   match v with
   | .complex re im => return (re, im)
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"

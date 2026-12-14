@@ -37,8 +37,11 @@ import CFrontend.Elab.LiteralProofs
 import CFrontend.Check.WellTyped
 import CFrontend.Check.Checker
 import CFrontend.Check.Soundness
-import CFrontend.Float.Arith
+import CFrontend.Float.CView
+import CFrontend.Float.Exact
+import CFrontend.Float.Literal
 import CFrontend.Float.Complex
+import CFrontend.Interp.Printf
 import CFrontend.Interp.Run
 import CFrontend.Interp.FlatInit
 import CFrontend.Interp.ConstFold

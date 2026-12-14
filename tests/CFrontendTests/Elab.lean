@@ -34,8 +34,18 @@ def intTyping : List TestCase :=
    checkEq "4294967296u" (intConstType t (lit 4294967296 .decimal true)) (.ok .ulong),
    checkEq "binary like hex" (intConstType t (lit 0x80000000 .binary)) (.ok .uint)]
 
-def r64 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.roundLiteral Float.binary64 hex m e).bits
-def r32 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.roundLiteral Float.binary32 hex m e).bits
+def flit (hex : Bool) (m : Nat) (e : Int) : FloatLit :=
+  { (default : FloatLit) with hex := hex, mantissa := m, exponent := e }
+/-- The bits of a literal without a suffix and with `f`, through the
+elaborator's suffix dispatch (`Float.literalConst`); `tests/floatlit`
+checks source spellings against strtod and strtof. -/
+def r64 (hex : Bool) (m : Nat) (e : Int) : Nat :=
+  (((Float.literalConst (flit hex m e)).map (·.2.1)).map (·.toNat)).getD 0
+def r32 (hex : Bool) (m : Nat) (e : Int) : Nat :=
+  (((Float.literalConst { flit hex m e with suffix := .f }).map (·.2.1)).map (·.toNat)).getD 0
+def flags64 (hex : Bool) (m : Nat) (e : Int) : Bool × Bool :=
+  let fl := (Float.literalBits .double (flit hex m e)).2
+  (fl.overflow, fl.underflow)
 
 def floats : List TestCase :=
   [checkEq "1.0" (r64 false 1 0) 0x3FF0000000000000,
@@ -59,10 +69,10 @@ def floats : List TestCase :=
    -- become the tie 1 + 2^-24 and round to even, 1.0.
    checkEq "no double rounding for f" (r32 false 10000000596046447753906251 (-25)) 0x3F800001,
    checkEq "binary32 tie to even" (r32 false 1000000059604644775390625 (-24)) 0x3F800000,
-   checkEq "decode 2.75 truncates to 2"
-     ((Float.decode Float.binary64 0x4006000000000000).map (·.trunc)) (some 2),
-   checkEq "decode -0.5 truncates to 0"
-     ((Float.decode Float.binary64 0xBFE0000000000000).map (·.trunc)) (some 0)]
+   checkEq "1e309 and 1e-400 raise overflow and underflow" (flags64 false 1 309, flags64 false 1 (-400))
+     ((true, false), (false, true)),
+   checkEq "2.75 truncates to 2" (FloatBits.binary64 0x4006000000000000).trunc? (some 2),
+   checkEq "-0.5 truncates to 0" (FloatBits.binary64 0xBFE0000000000000).trunc? (some 0)]
 
 def wrapping : List TestCase :=
   [checkEq "wrap 256 to uchar" (wrapTo t .uchar 256) 0,
@@ -96,6 +106,24 @@ def int128Aarch64 : List TestCase :=
      (some #[.int 8 2, .int 8 3]),
    checkEq "int128 data on aarch64" (dataOf "__int128 x = -2;" "x" a)
      (some #[.int 8 (2 ^ 64 - 2), .int 8 (2 ^ 64 - 1)])]
+
+/-- Source literals through the parser and the elaborator's suffix
+dispatch: `1 + 2^-24 + 10^-26` with `f` rounds directly to binary32 (up, to
+`1 + 2^-23`); without a suffix it rounds to binary64, and converting that
+to `float` meets the tie `1 + 2^-24` and gives 1 (the double rounding an
+`f` literal must not have). `tests/floatlit` compares many more spellings
+with strtof and strtod. -/
+def sourceLiterals : List TestCase :=
+  [checkEq "1.00000005960464477539062501f is binary32, rounded once"
+     (dataOf "float x = 1.00000005960464477539062501f;" "x") (some #[.float32 0x3F800001]),
+   checkEq "1.00000005960464477539062501 is binary64"
+     (dataOf "double x = 1.00000005960464477539062501;" "x") (some #[.float64 0x3FF0000010000000]),
+   checkEq "(float)1.00000005960464477539062501 rounds twice"
+     (dataOf "float x = 1.00000005960464477539062501;" "x") (some #[.float32 0x3F800000]),
+   checkEq "0x1.000001p0f is a binary32 tie, to even"
+     (dataOf "float x = 0x1.000001p0f;" "x") (some #[.float32 0x3F800000]),
+   checkEq "0x1.0000010000000001p0F rounds up"
+     (dataOf "float x = 0x1.0000010000000001p0F;" "x") (some #[.float32 0x3F800001])]
 
 /-- The scoped binding table: shadowing, removal on scope exit, and
 binding at file scope underneath block-scope bindings. -/
@@ -246,7 +274,8 @@ def sameCases : List TestCase :=
    checkEq "same prototyped" (CType.same (f []) (.function (.mk (.ofType .void) [] false false))) false]
 
 def suites : List (String × List TestCase) :=
-  [("integer constant types", intTyping), ("float literals", floats), ("integer conversions", wrapping),
+  [("integer constant types", intTyping), ("float literals", floats), ("float literals from source", sourceLiterals),
+   ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
    ("scoped bindings", scopedMaps)]

@@ -98,9 +98,9 @@ inductive DataItem where
   below `2 ^ (8 * width)`. -/
   | int (width : Nat) (value : Nat)
   /-- A binary32 bit pattern. -/
-  | float32 (bits : Nat)
+  | float32 (bits : BitVec 32)
   /-- A binary64 bit pattern. -/
-  | float64 (bits : Nat)
+  | float64 (bits : BitVec 64)
   /-- The address of `symbol` plus `offset` bytes, as an 8-byte pointer. -/
   | addr (symbol : String) (offset : Int)
   deriving DecidableEq, Repr, Inhabited, BEq

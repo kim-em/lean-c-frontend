@@ -31,6 +31,9 @@
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
 set -uo pipefail
+# GCC's programs run under runprog.py, which disables their core dumps (also
+# those piped to a handler such as systemd-coredump, which would otherwise
+# keep an aborting program alive past its timeout) and kills on timeout.
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 GCC="${GCC:-gcc}"
@@ -39,7 +42,10 @@ CMP=(python3 -I "$DIR/compare.py")
 RUNPROG=(python3 -I "$DIR/runprog.py")
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
+fail=0
+# runprog.py itself: the core-size limit, an abort, and the timeout.
+bash "$DIR/runprog_test.sh" || fail=1
+ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 # None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
 declare -A KNOWN_UB=()
@@ -49,7 +55,7 @@ declare -A KNOWN_UB=()
 # Programs that create threads call functions the libc model does not have
 # (PLAN.md, Semantics: the interpreter runs a single thread); their expect
 # files give the results a correct build gives, which GCC's must be.
-declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_file_order.c]=asm [emitc/progs/asm_x86_forms.c]=asm [emitc/progs/asm_keyword_names.c]=asm
+declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_file_order.c]=asm [emitc/progs/asm_file_order_float.c]=asm [emitc/progs/asm_x86_forms.c]=asm [emitc/progs/asm_keyword_names.c]=asm
   [emitc/progs/threads_tls.c]=external-call [emitc/progs/threads_pthread.c]=external-call)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
 nocheck() { if head -2 "$1" | grep -q -- '--no-check'; then echo --no-check; fi; }

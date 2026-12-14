@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Dump
+import CFrontend.Float.CView
 
 /-!
 # `--emit=decls`: the program's declarations, normalised
@@ -201,8 +202,8 @@ def target (ext : Std.HashMap String String) (strs : Strings) (sym : String) : S
 def dataItem (ext : Std.HashMap String String) (strs : Strings) : DataItem → String
   | .zeros n => s!"zeros {n}"
   | .int w v => s!"int {w} {v}"
-  | .float32 b => s!"float32 {b}"
-  | .float64 b => s!"float64 {b}"
+  | .float32 b => s!"float32 {b.toNat}"
+  | .float64 b => s!"float64 {b.toNat}"
   | .addr s o => s!"addr {target ext strs s} {o}"
 
 def tlsName : TlsModel → String
@@ -441,16 +442,18 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     let x := simp c x
     match x.node, ty.ty with
     | .intConst v, .int kk => .mk (.intConst (Elab.wrapTo c.t kk (-v))) ty .rvalue loc
-    | .floatConst b, .float .float => .mk (.floatConst ((b + 2 ^ 31) % 2 ^ 32)) ty .rvalue loc
-    | .floatConst b, .float .double => .mk (.floatConst ((b + 2 ^ 63) % 2 ^ 64)) ty .rvalue loc
+    | .floatConst b, .float .float | .floatConst b, .float .double => .mk (.floatConst b.neg) ty .rvalue loc
     | _, _ => .mk (.unary .neg kind x) ty cat loc
   -- The infinities `--emit=c` prints as `1.0 / 0.0`.
   | .mk (.arith .div kind a b) ty cat loc =>
     let a := simp c a
     let b := simp c b
     match a.node, b.node, ty.ty with
-    | .floatConst 0x3f800000, .floatConst 0, .float .float => .mk (.floatConst 0x7f800000) ty .rvalue loc
-    | .floatConst 0x3ff0000000000000, .floatConst 0, .float .double => .mk (.floatConst 0x7ff0000000000000) ty .rvalue loc
+    | .floatConst x, .floatConst y, .float fk =>
+      -- Bit patterns compared exactly: `+1.0 / +0.0` in the type's format.
+      if (fk == .float || fk == .double) && x == FloatBits.ofInt fk 1 && y == FloatBits.zero fk then
+        .mk (.floatConst (FloatBits.inf fk false)) ty .rvalue loc
+      else .mk (.arith .div kind a b) ty cat loc
     | _, _, _ => .mk (.arith .div kind a b) ty cat loc
   -- `*&x` is `x`.
   | .mk (.deref x) ty cat loc =>
@@ -518,8 +521,8 @@ partial def px (e : Expr) : B String := do
   | .var (.local n) => localName n
   | .var (.global s) => return "@" ++ target c.ext c.strs s
   | .intConst v => return s!"{v}:{← tyB e.ty}"
-  | .floatConst b => return s!"f{b}:{← tyB e.ty}"
-  | .complexConst re im => return s!"c{re},{im}:{← tyB e.ty}"
+  | .floatConst b => return s!"f{b.toNat}:{← tyB e.ty}"
+  | .complexConst re im => return s!"c{re.toNat},{im.toNat}:{← tyB e.ty}"
   | .stringLit s => return "@" ++ target c.ext c.strs s
   | .conv .lvalue x | .conv .arrayDecay x | .conv .functionDecay x => px x
   | .conv _ x => return s!"(({← tyB e.ty}) {← px x})"
@@ -616,7 +619,7 @@ partial def stepStrs (root : Expr) (st : InitStep) : B (Array String) := do
     let t := pathType c.p root.ty path
     if isScalarTy t.ty || (lv.node matches .bitField ..) then
       let z : Expr := match t.ty with
-        | .float _ => .mk (.floatConst 0) t.unqual .rvalue default
+        | .float fk => .mk (.floatConst (FloatBits.zero fk)) t.unqual .rvalue default
         | .pointer _ => .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue default)) t.unqual .rvalue default
         | _ => .mk (.intConst 0) t.unqual .rvalue default
       return #[s!"(= {← px lv} {← px z})"]

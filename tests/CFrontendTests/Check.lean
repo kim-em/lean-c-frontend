@@ -31,6 +31,10 @@ def lv (n : ExprNode) (q : QualType) : Expr := e n q .lvalue
 def local_ (n : String) (q : QualType) : Expr := lv (.var (.local n)) q
 def rd (x : Expr) : Expr := e (.conv .lvalue x) x.ty.unqual
 def ic (v : Int) (q : QualType := intT) : Expr := e (.intConst v) q
+/-- A `double` bit pattern. -/
+def fd (b : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 b)
+/-- A `float` bit pattern. -/
+def ff (b : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 b)
 
 def var (n : String) (q : QualType) : LocalVar := { name := n, type := q, align := 4, loc := pos }
 def param (n : String) (q : QualType) : Param := { var := var n q, incoming := q }
@@ -168,11 +172,11 @@ def initTests : List TestCase :=
    pass "int *p = 0 ? &g : &a[2];" (gPtr (condAddr (ic 0)) #[.addr "a" 8]),
    reject "conditional address constant, the other arm" (gPtr (condAddr (ic 1)) #[.addr "a" 8]),
    pass "int *p = 0.5 ? &g : &a[2];"
-     (gPtr (condAddr (e (.floatConst 0x3FE0000000000000) (ty (.float .double)))) #[.addr "g" 0]),
+     (gPtr (condAddr (e (.floatConst (fd 0x3FE0000000000000)) (ty (.float .double)))) #[.addr "g" 0]),
    pass "int *p = -0.0 ? &g : &a[2];"
-     (gPtr (condAddr (e (.floatConst 0x8000000000000000) (ty (.float .double)))) #[.addr "a" 8]),
+     (gPtr (condAddr (e (.floatConst (fd 0x8000000000000000)) (ty (.float .double)))) #[.addr "a" 8]),
    reject "int *p = -0.0 ? &g : &a[2]; selecting the first arm"
-     (gPtr (condAddr (e (.floatConst 0x8000000000000000) (ty (.float .double)))) #[.addr "g" 0]),
+     (gPtr (condAddr (e (.floatConst (fd 0x8000000000000000)) (ty (.float .double)))) #[.addr "g" 0]),
    reject "conditional address constant, a condition that is not constant"
      (gPtr (condAddr (rd (lv (.var (.global "g")) intT))) #[.addr "g" 0]),
    pass "int *const q = &g; int *p = q;" (gNamed (.scalar addrG) true #[.addr "g" 0]),
@@ -588,7 +592,7 @@ def dupSymbol : TestCase :=
         else some s!"the message does not name the symbol: {err}" }
 
 /-- `(int)v` for a `double` constant of bits `b`. -/
-def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst b) (ty (.float .double)))) q
+def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst (fd b)) (ty (.float .double)))) q
 /-- The bits of 0.5, 1.5 and -2.5 as `double`. -/
 def d05 : Nat := 0x3FE0000000000000
 def d15 : Nat := 0x3FF8000000000000
@@ -615,7 +619,7 @@ def floatCastTests : List TestCase :=
   [pass "int *f(void) { return (int)0.5; }" (retNull (castD d05)),
    reject "(int)1.5 is not a null pointer constant" (retNull (castD d15)),
    reject "a floating constant converted implicitly is not an integer constant expression"
-     (retNull (e (.conv .assign (e (.floatConst d05) (ty (.float .double)))) intT)),
+     (retNull (e (.conv .assign (e (.floatConst (fd d05)) (ty (.float .double)))) intT)),
    pass "int *p = &a[(int)1.5];" (gPtr (addrAIdx (castD d15)) #[.addr "a" 4]),
    reject "int *p = &a[(int)1.5]; at the rounded offset" (gPtr (addrAIdx (castD d15)) #[.addr "a" 8]),
    pass "int *p = &a[(int)-2.5 + 3];"
@@ -702,13 +706,21 @@ def cplxExpr (x : Expr) : Program := cplxFn #[.expr x, retZ]
 
 def complexTests : List TestCase :=
   [pass "double _Complex g = 1.0 + 2.0i;"
-     (withGlobals #[gvar "g" dzT (some (gi (.scalar (e (.complexConst one two) dzT)) #[.float64 one, .float64 two]))]),
+     (withGlobals #[gvar "g" dzT (some (gi (.scalar (e (.complexConst (fd one) (fd two)) dzT)) #[.float64 (BitVec.ofNat 64 one), .float64 (BitVec.ofNat 64 two)]))]),
    reject "double _Complex g = 1.0 + 2.0i; with the parts swapped"
-     (withGlobals #[gvar "g" dzT (some (gi (.scalar (e (.complexConst one two) dzT)) #[.float64 two, .float64 one]))]),
+     (withGlobals #[gvar "g" dzT (some (gi (.scalar (e (.complexConst (fd one) (fd two)) dzT)) #[.float64 (BitVec.ofNat 64 two), .float64 (BitVec.ofNat 64 one)]))]),
    pass "float _Complex g = 1.0fi;"
-     (withGlobals #[gvar "g" fzT (some (gi (.scalar (e (.complexConst 0 0x3F800000) fzT)) #[.zeros 4, .float32 0x3F800000]))]),
-   reject "a float _Complex constant with a part too wide"
-     (withGlobals #[gvar "g" fzT (some (gi (.scalar (e (.complexConst 0 (2 ^ 32)) fzT)) #[.zeros 8]))]),
+     (withGlobals #[gvar "g" fzT (some (gi (.scalar (e (.complexConst (ff 0) (ff 0x3F800000)) fzT)) #[.zeros 4, .float32 0x3F800000]))]),
+   -- In a function body, where only `ComplexConstOK` can reject it (the
+   -- same statement with binary32 parts passes).
+   pass "a float _Complex constant with binary32 parts, as a statement"
+     (cplxExpr (e (.complexConst (ff 0) (ff 0x3F800000)) fzT)),
+   reject "a float _Complex constant with binary64 parts, as a statement"
+     (cplxExpr (e (.complexConst (fd 0) (fd 0x3FF0000000000000)) fzT)),
+   reject "a float _Complex constant with one binary64 part, as a statement"
+     (cplxExpr (e (.complexConst (ff 0) (fd 0)) fzT)),
+   reject "a double constant with a binary32 bit pattern"
+     (retNull (e (.conv .cast (e (.floatConst (ff 0)) (ty (.float .double)))) intT)),
    pass "return z * x;" (cplxFn #[.ret (some (e (.arith .mul .complexDouble zR xR) dzT))]),
    pass "return x / z;" (cplxFn #[.ret (some (e (.arith .div .complexDouble xR zR) dzT))]),
    reject "complex arithmetic with no complex operand"
@@ -730,7 +742,7 @@ def complexTests : List TestCase :=
    pass "(_Bool)z" (cplxExpr (e (.conv .toBool zR) (ty (.int .bool)))),
    pass "if (z)" (cplxFn #[.ite zR .null .null, retZ]),
    pass "__real__ z = 1.0"
-     (cplxExpr (e (.assign (lv (.complexPart false (local_ "z" dzT)) dT) (e (.floatConst one) dT)) dT)),
+     (cplxExpr (e (.assign (lv (.complexPart false (local_ "z" dzT)) dT) (e (.floatConst (fd one)) dT)) dT)),
    reject "__imag__ of a real operand" (cplxExpr (e (.complexPart true xR) dT)),
    reject "__imag__ z as an rvalue of an lvalue operand"
      (cplxExpr (e (.complexPart true (local_ "z" dzT)) dT)),
