@@ -3585,6 +3585,10 @@
         },
         "loc": {
           "$ref": "#/$defs/pos"
+        },
+        "outputLoc": {
+          "description": "Where GCC (at -O0) outputs the object among the file-scope asm and the function definitions, when that is not loc (docs/AST.md, Objects); optional, absent then.",
+          "$ref": "#/$defs/pos"
         }
       },
       "required": [
@@ -3733,6 +3737,10 @@
           ]
         },
         "loc": {
+          "$ref": "#/$defs/pos"
+        },
+        "outputLoc": {
+          "description": "Where GCC (at -O0) outputs a defined function among the file-scope asm and the objects, when that is not loc (docs/AST.md, Functions); optional, absent then.",
           "$ref": "#/$defs/pos"
         }
       },

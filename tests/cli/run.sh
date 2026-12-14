@@ -234,6 +234,26 @@ if command -v "${GCC:-gcc}" > /dev/null; then
   "${GCC:-gcc}" -std=c99 -pedantic-errors -fsyntax-only c99-atomic-out.c && pass=$((pass+1)) ||
     { fail=1; echo "FAIL c99-atomic-gcc: GCC -std=c99 -pedantic-errors rejects the output"; }
 fi
+# ... and so does the output of a program with file-scope asm, whose
+# declarations are printed in source order (fileScopeOrder).
+cat > c99-atomic-asm.c <<'EOF'
+__extension__ typedef _Atomic(int) A;
+typedef int I __attribute__((aligned(16)));
+__asm__ (".globl lcf_marker\nlcf_marker:");
+__extension__ A ga __attribute__((section(".data.lcf")));
+I gi;
+void *p;
+int f(I x) { return *(A *)(void *)p + x + (int)sizeof gi; }
+__asm__ ("");
+int main(void) { p = &ga; return f(0) == 4 ? 0 : 1; }
+EOF
+expect c99-atomic-asm 0 "" - -- -std=c99 c99-atomic-asm.c
+expect c99-atomic-asm-emit 0 "" - -- -std=c99 --emit=c -o c99-atomic-asm-out.c c99-atomic-asm.c
+expect c99-atomic-asm-reelab 0 "" - -- -std=c99 c99-atomic-asm-out.c
+if command -v "${GCC:-gcc}" > /dev/null; then
+  "${GCC:-gcc}" -std=c99 -pedantic-errors -fsyntax-only c99-atomic-asm-out.c && pass=$((pass+1)) ||
+    { fail=1; echo "FAIL c99-atomic-asm-gcc: GCC -std=c99 -pedantic-errors rejects the output"; }
+fi
 # gnu99 reads u"x" as one literal with both preprocessors, a Clang host
 # included (which reads it so only from gnu11, so it preprocesses gnu99
 # as gnu11; the frontend defines every macro).
