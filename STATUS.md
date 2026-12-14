@@ -348,7 +348,7 @@ Not yet complete, and what remains for each:
 - Elaboration profiles (#40): `lean-cfront --reject=CLASS,...` and
   `Options.profile`/`Env.profile` reject statement expressions,
   unstructured `switch` labels, variably modified types, atomics,
-  thread-local storage, complex types, `__int128`, `long double` values,
+  thread-local storage, complex types, `__int128`, `long double` (#79),
   `_BitInt` and `__builtin_memcpy` with a non-constant size, each with a
   `profile.CLASS` error, and set `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
   `__STDC_NO_COMPLEX__` (with `__GCC_IEC_559_COMPLEX` 0) and (by its absence) `__SIZEOF_INT128__` for both
@@ -363,6 +363,18 @@ Not yet complete, and what remains for each:
   program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
   in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
   `tests/cli/run.sh` (both preprocessors).
+- `long double` in every type position under a profile (#79):
+  `--reject=long-double` (also in `--reject=all`) rejects `long double`
+  written anywhere in the program, also where it is not a value
+  (declarations, casts, `sizeof`/`_Alignof` operands, compound literals,
+  `_Generic` associations, so also folded constants such as `char
+  a[sizeof(long double)];`, case labels and static initialisers), on
+  every target including `x86_64-linux-ldbl64`, with `profile.long-double`;
+  declarations in system headers are not rejected, the values they give
+  are. The other option of #79, a target with a binary64 `long double`,
+  is `x86_64-linux-ldbl64` (#48). Documented in `docs/INTERFACE.md`,
+  *Elaboration profiles*; tests in `tests/profile/fail/long-double*.c`
+  (also on `x86_64-linux-ldbl64`) and `tests/CFrontendTests/Api.lean`.
 - No Annex F claim under a profile (#50): `--reject=annex-f`
   (`ProfileFeature.annexF`, also in `--reject=all`) rejects no construct;
   it leaves `__STDC_IEC_559__` undefined and sets `__GCC_IEC_559` and
@@ -409,6 +421,31 @@ Not yet complete, and what remains for each:
     `u"x"` alike). The
     `--emit=c` output for `c99` puts `__extension__` on the C11 forms.
 
+- The 64-bit `long double` target (#48): `lean-cfront -mlong-double-64`
+  (or `--target=x86_64-linux-ldbl64`; `Target.x86_64_linux_ldbl64` in the
+  library) is x86-64 Linux with GCC's `-mlong-double-64`: `long double` is
+  binary64 (8 bytes, aligned to 8), its values are accepted (constants
+  with `L`, arithmetic, conversions, objects, calls, `va_arg`,
+  `__builtin_infl`, `__builtin_huge_vall`, `__builtin_nanl`) and
+  interpreted, the predefined macros and `<float.h>` match
+  `gcc -mlong-double-64`, and `--emit=c` output says it needs
+  `-mlong-double-64` and refuses to compile without it (a
+  `_Static_assert`). x86-64 only (GCC has no such AArch64 option).
+  Documented in `docs/AST.md`, *Targets*, and `docs/INTERFACE.md`; tests
+  in `tests/ldbl64/run.sh`.
+- Free floating results (#51): `--run` reports on a second line,
+  `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
+  executed a floating operation whose result C does not determine (a NaN
+  result of an operation that is not exact, or a signalling-NaN operand),
+  counting typed static initialisers; `Interp.Result.freeFloat` holds the
+  first such location. `CFrontend/Float/Free.lean` proves that a result
+  not reported free is the only one the C view permits, for `+ - * /`,
+  `sqrt`, `-x` and `fabs` of `float` and `double` and the conversions
+  between them (not complex `*` and `/`), on both targets, and
+  `Interp.noteFloat_ok` that recording leaves the report `forced` only
+  for such results. Documented in
+  `docs/INTERP.md`, *Free floating results*; tests in
+  `tests/interp/floating`.
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
   header; other warnings in system headers are still not reported
@@ -443,6 +480,28 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- `--reject=long-double` (#79) now also rejects `long double` in type
+  positions that are not values (declarations, prototypes, members,
+  casts, `sizeof`/`_Alignof` operands, compound literals, `_Generic`
+  associations), on every target, except in system headers; a program
+  that declares but never computes a `long double` and elaborated under
+  `--reject=all` before is now rejected with `profile.long-double`. The
+  class's message says "rejects long double" (was "long double values").
+- 64-bit `long double` (#48): a new built-in target `x86_64-linux-ldbl64`
+  (`Target.all` has three entries), and `Target` has a new field
+  `ccFlags` (the host compiler's options for the target, compared by
+  `Target.sameFacts`). On that target the AST has values of type `long
+  double`: `floatConst` of type `long double` holds a `binary64` pattern
+  (JSON as for `double`; the decoder accepts it), its static data is a
+  `float64` item, and its `arith`, `cmp`, conversion and other nodes use
+  the kind `double`. On the other targets nothing changes.
+- Free floating results (#51): `GlobalInit` has a new optional field
+  `freeFloat` (JSON `freeFloat`, a position, absent when none; version 1),
+  the first floating operation of the initialiser whose result C does not
+  determine. The `--run` report has a new second line, `floating: forced`
+  or `floating: free FILE:LINE:COL` (`docs/INTERP.md`, *The report*):
+  tools that parse the report must skip it. `Interp.Result` and
+  `Observation` have a new field `freeFloat`.
 - Declaration and definition positions (#47): `GlobalVar` and
   `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
   `declLocs`, optional, omitted when empty), the positions of all the

@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# The 64-bit long double target, x86_64-linux-ldbl64 (GCC's
+# -mlong-double-64 on x86-64; docs/INTERFACE.md, Targets), against
+# `gcc -mlong-double-64`:
+#   - the option: -mlong-double-64 selects the target, as --target does;
+#     it is rejected for aarch64-linux, where GCC has no such option; and
+#     without it long double values stay unsupported;
+#   - the programs progs/*.c (arithmetic, conversions, literals, layout,
+#     <float.h>, _Generic, calls): through the interpreter, GCC's output
+#     must be among the observations (tests/interp/compare.py); their
+#     --emit=c output, compiled by gcc -mlong-double-64, must behave as the
+#     original, and compiled without the option must be refused (its
+#     static assertion); their JSON encoding must round trip, validate
+#     against docs/ast.schema.json and decode to the same program;
+#   - the layout and static data cross-checks (tests/layout/crosscheck.py,
+#     tests/staticdata/crosscheck.py) on progs/*.c, against
+#     gcc -mlong-double-64;
+#   - the must-fail programs fail/*.c (first line `/* expect: ID */`):
+#     long double _Complex values, however they arise, are rejected with ID;
+#   - the external preprocessor with GCC itself (no wrapper): the probes and
+#     the preprocessing command get -mlong-double-64 from the target, and the
+#     programs run the same with --cpp=external;
+#   - with GCC behind a wrapper that adds -mlong-double-64: the predefined
+#     macros (tests/cli/predefined.sh), the header macro values and feature
+#     queries (tests/headers/limits.sh), the layout cross-checks
+#     (tests/layout/run.sh) and the static data cross-checks
+#     (tests/staticdata/run.sh).
+# GCC names the compiler (default gcc).
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
+GCC="${GCC:-gcc}"
+CMP=(python3 -I "$ROOT/tests/interp/compare.py")
+RUNPROG=(python3 -I "$ROOT/tests/interp/runprog.py")
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+fail=0; pass=0
+ok() { pass=$((pass+1)); }
+bad() { echo "FAIL $*"; fail=1; }
+"$GCC" --version | head -1
+
+# The option.
+p="$ROOT/tests/ldbl64/progs/arith.c"
+"$BIN" -mlong-double-64 --cc="$GCC" --emit=json -o "$WORK/a.json" "$p" 2> "$WORK/err" || bad "-mlong-double-64: $(head -1 "$WORK/err")"
+"$BIN" --target=x86_64-linux-ldbl64 --cc="$GCC" --emit=json -o "$WORK/b.json" "$p" 2> "$WORK/err" || bad "--target=x86_64-linux-ldbl64: $(head -1 "$WORK/err")"
+if cmp -s "$WORK/a.json" "$WORK/b.json" && grep -q '"target":"x86_64-linux-ldbl64"' "$WORK/a.json"; then ok
+else bad "-mlong-double-64 and --target=x86_64-linux-ldbl64 differ"; fi
+if "$BIN" --target=aarch64-linux -mlong-double-64 "$p" > /dev/null 2> "$WORK/err"; then
+  bad "-mlong-double-64 accepted for aarch64-linux"
+elif grep -q "not supported for the target .aarch64-linux." "$WORK/err"; then ok; else bad "aarch64-linux -mlong-double-64: $(head -1 "$WORK/err")"; fi
+if "$BIN" --cc="$GCC" "$p" > /dev/null 2> "$WORK/err"; then bad "long double values accepted without -mlong-double-64"
+elif grep -q "unsupported.long-double" "$WORK/err"; then ok; else bad "without -mlong-double-64: $(head -1 "$WORK/err")"; fi
+
+# GCC behind a wrapper that adds -mlong-double-64, and the frontend for the
+# target, for the cross-check scripts.
+printf '#!/bin/sh\nexec %s -mlong-double-64 "$@"\n' "$GCC" > "$WORK/gcc"; chmod +x "$WORK/gcc"
+printf '#!/bin/sh\nexec "%s" --target=x86_64-linux-ldbl64 --cc="%s" -w "$@"\n' "$BIN" "$GCC" > "$WORK/fe"
+chmod +x "$WORK/fe"
+
+# The programs.
+fe() { "$BIN" -mlong-double-64 --cc="$GCC" -w "$@"; }
+for p in "$ROOT"/tests/ldbl64/progs/*.c; do
+  n=$(basename "$p")
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/p" "$p" -lm 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; continue
+  fi
+  st=$("${RUNPROG[@]}" "$WORK/p" "$WORK/gcc.out")
+  for cpp in internal external; do
+    timeout 300 "$BIN" -mlong-double-64 --cc="$GCC" --cpp=$cpp -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
+    if d=$("${CMP[@]}" prog "$WORK/run.out" "$WORK/gcc.out" "$st"); then ok
+    else bad "$n: interpreter (--cpp=$cpp): $d"; head -3 "$WORK/run.err"; fi
+  done
+  if GCC="$WORK/gcc" python3 "$ROOT/tests/layout/crosscheck.py" "$WORK/fe" "$WORK/gcc" gnu17 "$p" > "$WORK/err" 2>&1
+  then ok; else bad "$n: the layout cross-check fails:"; tail -5 "$WORK/err"; fi
+  if CFRONTEND_TARGET=x86_64-linux-ldbl64 GCC="$WORK/gcc" CFRONTEND_CORPUS=1 \
+      python3 "$ROOT/tests/staticdata/crosscheck.py" "$BIN" gnu17 "$p" > "$WORK/err" 2>&1
+  then ok; else bad "$n: the static data cross-check fails:"; tail -5 "$WORK/err"; fi
+  if ! fe --emit=c -o "$WORK/e.c" "$p" 2> "$WORK/err"; then bad "$n: --emit=c: $(head -1 "$WORK/err")"; continue; fi
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/e" "$WORK/e.c" -lm 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects the --emit=c output: $(head -1 "$WORK/err")"
+  else
+    est=$("${RUNPROG[@]}" "$WORK/e" "$WORK/e.out")
+    if [ "$est" = "$st" ] && cmp -s "$WORK/gcc.out" "$WORK/e.out"; then ok
+    else bad "$n: the --emit=c round trip gives $est, the original $st (or stdout differs)"; fi
+  fi
+  if "$GCC" -O0 -w -c -o "$WORK/x.o" "$WORK/e.c" 2> "$WORK/err"; then
+    bad "$n: the --emit=c output compiles without -mlong-double-64"
+  elif grep -q "compile with -mlong-double-64" "$WORK/err"; then ok
+  else bad "$n: the --emit=c output without -mlong-double-64: $(head -1 "$WORK/err")"; fi
+  if fe --emit=json-roundtrip "$p" > /dev/null 2> "$WORK/err"; then ok
+  else bad "$n: --emit=json-roundtrip: $(head -1 "$WORK/err")"; fi
+  # Fresh files for each program, and each emit's status checked.
+  rm -f "$WORK/p.json" "$WORK/q.json"
+  if ! fe --emit=json -o "$WORK/p.json" "$p" 2> "$WORK/err"; then
+    bad "$n: --emit=json: $(head -1 "$WORK/err")"; continue
+  fi
+  if python3 -I "$ROOT/tests/json/schema.py" "$ROOT/docs/ast.schema.json" "$WORK/p.json" > "$WORK/err" 2>&1; then ok
+  else bad "$n: the JSON does not validate: $(head -1 "$WORK/err")"; fi
+  if "$BIN" --decode-json "$WORK/p.json" --emit=json -o "$WORK/q.json" 2> "$WORK/err" \
+      && cmp -s "$WORK/p.json" "$WORK/q.json"; then ok
+  else bad "$n: --decode-json does not reproduce the JSON: $(head -1 "$WORK/err")"; fi
+done
+
+# The must-fail programs.
+for p in "$ROOT"/tests/ldbl64/fail/*.c; do
+  n=$(basename "$p")
+  id=$(head -1 "$p" | sed -n 's|^/\* expect: \([a-z0-9.-]*\) \*/$|\1|p')
+  if fe "$p" > /dev/null 2> "$WORK/err"; then bad "fail/$n: accepted"
+  elif grep -q "\[$id\]" "$WORK/err" && ! grep -q "internal" "$WORK/err"; then ok
+  else bad "fail/$n: not $id: $(head -1 "$WORK/err")"; fi
+done
+
+# The external preprocessor with GCC itself: the target's -mlong-double-64
+# reaches the probes (which would otherwise refuse GCC's __LDBL_MANT_DIG__
+# 64, cpp.target) and the preprocessing command.
+p="$ROOT/tests/ldbl64/progs/macros.c"
+if cmd=$("$BIN" -mlong-double-64 --cc="$GCC" --print-cpp-command "$p" 2> "$WORK/err") &&
+    grep -q -- " -mlong-double-64 " <<< " $cmd "; then ok
+else bad "the external preprocessing command has no -mlong-double-64: $cmd $(head -1 "$WORK/err")"; fi
+if "$BIN" -mlong-double-64 --cc="$GCC" --cpp=external -E -o "$WORK/m.i" "$p" 2> "$WORK/err" && [ -s "$WORK/m.i" ]
+then ok; else bad "--cpp=external with $GCC: $(head -1 "$WORK/err")"; fi
+if "$BIN" --cc="$WORK/gcc" --cpp=external -E "$p" > /dev/null 2> "$WORK/err"; then
+  bad "x86_64-linux accepted a compiler with -mlong-double-64"
+elif grep -q "cpp.target" "$WORK/err"; then ok
+else bad "x86_64-linux with a -mlong-double-64 compiler: $(head -1 "$WORK/err")"; fi
+
+# The cross-checks, with GCC behind the wrapper that adds -mlong-double-64.
+for check in tests/cli/predefined.sh tests/headers/limits.sh tests/layout/run.sh tests/staticdata/run.sh; do
+  if CFRONTEND_TARGET=x86_64-linux-ldbl64 CC="$WORK/gcc" GCC="$WORK/gcc" "$ROOT/$check" > "$WORK/out" 2>&1; then
+    ok; tail -1 "$WORK/out"
+  else bad "$check for x86_64-linux-ldbl64:"; grep FAIL "$WORK/out" | head -10; fi
+done
+
+if [ $fail = 0 ]; then echo "x86_64-linux-ldbl64: $pass checks passed"; else echo "x86_64-linux-ldbl64: FAILED"; fi
+exit $fail

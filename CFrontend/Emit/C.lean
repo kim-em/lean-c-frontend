@@ -385,12 +385,14 @@ def hexFraction (n w : Nat) : String := Id.run do
   let rev := (ds.reverse.dropWhile (· == '0')).reverse
   return String.ofList rev
 
-/-- A floating constant as an exact hexadecimal floating constant. -/
-def floatStr (v : FloatBits) : String × Bool :=
+/-- A floating constant as an exact hexadecimal floating constant of type
+`ty`: `float`, `double`, or `long double` with a binary64 bit pattern
+(suffix `L`, which is exact there: `Target.longDouble64`). -/
+def floatStr (v : FloatBits) (ty : FloatKind := v.kind) : String × Bool :=
   let fk := v.kind
   let bits := v.toNat
   let (mb, eb, bias) : Nat × Nat × Nat := if fk == .float then (23, 8, 127) else (52, 11, 1023)
-  let sfx := if fk == .float then "F" else ""
+  let sfx := if fk == .float then "F" else if ty == .longDouble then "L" else ""
   let sign := bits / 2 ^ (mb + eb) % 2 == 1
   let e := bits / 2 ^ mb % 2 ^ eb
   let m := bits % 2 ^ mb
@@ -406,7 +408,8 @@ def floatStr (v : FloatBits) : String × Bool :=
       -- last characters.)
       if m == 0 then (s!"(0x1p+0{sfx} / 0x0p+0{sfx})", true)
       else if m == 2 ^ (mb - 1) then
-        (if fk == .float then "__builtin_nanf(\"\")" else "__builtin_nan(\"\")", false)
+        (if fk == .float then "__builtin_nanf(\"\")"
+         else if ty == .longDouble then "__builtin_nanl(\"\")" else "__builtin_nan(\"\")", false)
       else (s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
     else if e == 0 then
       (if m == 0 then s!"0x0p+0{sfx}" else s!"0x0{frac}p-{bias - 1}{sfx}", false)
@@ -1101,7 +1104,8 @@ partial def pe (e : Expr) : M (String × Bool) := do
     else return intConstStr c e.ty.ty v
   -- The size expression: `sizeof (T)` would make the bounds of `T` again.
   | .vlaSizeof _ sz => pe sz
-  | .floatConst b => return floatStr b
+  | .floatConst b =>
+    return floatStr b (match e.ty.ty with | .float k => k | _ => b.kind)
   -- `__builtin_complex` keeps the parts exactly, signed zeros, infinities
   -- and NaNs included, which `re + im * 1.0i` would not.
   | .complexConst re im =>
@@ -2955,7 +2959,13 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         (if z then #[strs.size] else #[]) ++ es.map (strs.size + zeros.size + ·)
       fileScopeOrder p strs.size hoisted.size strSyms objects lines topFwd defs fnPlacing fnHoisted
         (p.fileAsms.map fileAsmLine)
-  let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name} */"]
+  let flags := if t.ccFlags.isEmpty then "" else s!" (compile with {" ".intercalate t.ccFlags})"
+  let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name}{flags} */"]
+  -- A binary64 `long double` (`Target.longDouble64`) needs GCC's
+  -- `-mlong-double-64`; the output says so, and refuses to compile without.
+  if t.longDouble64 then
+    out := out.push ("_Static_assert(sizeof(long double) == 8 && _Alignof(long double) == 8 && " ++
+      "__LDBL_MANT_DIG__ == 53, \"long double must be binary64: compile with -mlong-double-64\");")
   -- The `va_list` structure: the element of the array on x86-64, the
   -- type itself on AArch64.
   out := out.push (match t.vaList with

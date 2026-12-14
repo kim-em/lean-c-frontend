@@ -39,6 +39,7 @@ import CFrontend.Check.Checker
 import CFrontend.Check.Soundness
 import CFrontend.Float.CView
 import CFrontend.Float.Exact
+import CFrontend.Float.Free
 import CFrontend.Float.Literal
 import CFrontend.Float.Complex
 import CFrontend.Interp.Printf

@@ -40,9 +40,9 @@ def flit (hex : Bool) (m : Nat) (e : Int) : FloatLit :=
 elaborator's suffix dispatch (`Float.literalConst`); `tests/floatlit`
 checks source spellings against strtod and strtof. -/
 def r64 (hex : Bool) (m : Nat) (e : Int) : Nat :=
-  (((Float.literalConst (flit hex m e)).map (·.2.1)).map (·.toNat)).getD 0
+  (Float.literalConst (flit hex m e)).2.1.toNat
 def r32 (hex : Bool) (m : Nat) (e : Int) : Nat :=
-  (((Float.literalConst { flit hex m e with suffix := .f }).map (·.2.1)).map (·.toNat)).getD 0
+  (Float.literalConst { flit hex m e with suffix := .f }).2.1.toNat
 def flags64 (hex : Bool) (m : Nat) (e : Int) : Bool × Bool :=
   let fl := (Float.literalBits .double (flit hex m e)).2
   (fl.overflow, fl.underflow)
