@@ -58,6 +58,10 @@ ALLOWLIST = {
                        "type name with them is variably modified",
     "unsupported.float-format": "both targets give float and double the IEEE binary32 and "
                                 "binary64 formats",
+    # A profile class that rejects no construct.
+    "profile.annex-f": "--reject=annex-f only withdraws the Annex F macros (__STDC_IEC_559__, "
+                       "__GCC_IEC_559); no construct is rejected under it, which "
+                       "tests/profile/run.sh checks with the macros",
     # Not reachable from text at all.
     "lex.bad-utf8": "the lexer reads a Lean String, which is always valid UTF-8",
     "unsupported.json-depth": "the parser's nesting bound keeps the JSON of every elaborated "
