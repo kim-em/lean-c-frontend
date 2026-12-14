@@ -305,7 +305,9 @@ The bodies of the functions a program defines, under the normalisation of
   expression;
 - conversions are printed as casts to their type, without their kind, and
   a conversion to the operand's own type (ignoring qualifiers, alignments
-  of aligned types and whether a function type has a prototype) is dropped; an integer conversion or
+  of aligned types and whether a function type has a prototype) is dropped,
+  and so is the promotion of a bit-field's value to GCC's type of its width
+  (`IntKind.bits`) under a conversion to another type; an integer conversion or
   negation of an integer constant, and a negation of a floating constant,
   is folded;
 - a K&R parameter whose type changes is an incoming parameter of the
@@ -438,6 +440,12 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
   | .mk (.vlaSizeof _ sz) _ _ _ => simp c sz
   | .mk (.conv k x) ty cat loc =>
     let x := simp c x
+    -- A bit-field's value promoted to GCC's type of its width
+    -- (`IntKind.bits`), then converted to another type: `--emit=c` prints
+    -- the promotion implicitly, so the cast applies to the value itself.
+    let x := match x.node, x.ty.ty, ty.ty with
+      | .conv .intPromotion y, .int (.bits ..), t => if t matches .int (.bits ..) then x else y
+      | _, _, _ => x
     if k != .toVoid && sameLoose x.ty.ty ty.ty then x
     else match x.node, ty.ty, x.ty.ty with
       | .intConst v, .int kk, .int _ | .intConst v, .int kk, .enum _ =>

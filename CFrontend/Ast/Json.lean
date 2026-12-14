@@ -78,6 +78,10 @@ instance : JsonEnum IntKind where
     | .short => "short" | .ushort => "ushort" | .int => "int" | .uint => "uint"
     | .long => "long" | .ulong => "ulong" | .llong => "llong" | .ullong => "ullong"
     | .int128 => "int128" | .uint128 => "uint128"
+    -- A `bits` type is written as the kind of its carrier, with a `width`
+    -- (`cType`).
+    | .bits s w =>
+      if w ≤ 64 then (if s then "long" else "ulong") else (if s then "int128" else "uint128")
 
 instance : JsonEnum FloatKind where
   all := [.float, .double, .longDouble]
@@ -370,7 +374,9 @@ partial def typeRef (q : QualType) : EncM Unit := do
 /-- The `kind` and fields of a `CType`, leaving the object open. -/
 partial def cType : CType → EncM Unit
   | .void => kindObj "void"
-  | .int k => do kindObj "int"; key "k"; wEnum k
+  | .int k => do
+    kindObj "int"; key "k"; wEnum k
+    if let .bits _ w := k then key "width"; wNat w
   | .enum id => do kindObj "enum"; key "id"; wNat id
   | .float k => do kindObj "float"; key "k"; wEnum k
   | .complex k => do kindObj "complex"; key "k"; wEnum k
@@ -999,7 +1005,18 @@ def decTypeEntry (j : Json) : DecM QualType := do
   let ks (extra : Array String) := #["kind"] ++ extra ++ #["quals", "written"]
   let (fs, ty) ← match k with
     | "void" => do let fs ← fields j "a type" (ks #[]); pure (fs, CType.void)
-    | "int" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .int (← fld fs "k" (decEnum "integer kind")))
+    | "int" => do
+      let fs ← fieldsOpt j "a type" (ks #["k"]) #["width"]
+      let k : IntKind ← fld fs "k" (decEnum "integer kind")
+      -- GCC's type of a bit-field's width (`IntKind.bits`): the kind of its
+      -- carrier, and the width.
+      match ← fldD fs "width" none (fun v => some <$> decNat v) with
+      | none => pure (fs, .int k)
+      | some w =>
+        let b := IntKind.bits (k == .long || k == .int128) w
+        unless IntKind.bitsWidthOK w && b.carrier == k do
+          within ".width" (fail s!"no {w}-bit integer type is carried by \"{JsonEnum.name k}\"")
+        pure (fs, .int b)
     | "enum" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .enum (← fld fs "id" decNat))
     | "float" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .float (← fld fs "k" (decEnum "floating kind")))
     | "complex" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .complex (← fld fs "k" (decEnum "floating kind")))

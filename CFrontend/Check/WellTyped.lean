@@ -165,6 +165,7 @@ def toUnsignedKind : IntKind → IntKind
   | .int => .uint
   | .long => .ulong
   | .llong => .ullong
+  | .bits _ w => .bits false w
   | k => k
 
 /-- The element kinds of an array that a string literal initialises
@@ -435,7 +436,7 @@ def defaultPromote (ty : CType) : CType :=
   | .float .float => .float .double
   | _ =>
     match intKindOf p ty with
-    | some k => .int (promoteKind t k)
+    | some k => .int (promoteKind t k).carrier
     | none => ty
 
 /-- A type that the default argument promotions leave unchanged: the type of
@@ -1253,42 +1254,52 @@ def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
   | .toBool => isScalarTy Γ.prog src ∧ dst = .int .bool
   | _ => False
 
-/-- The width and signedness of the bit-field an rvalue reads, when it is the
-lvalue conversion of a bit-field member, or a bit-field member of an rvalue
-(`f().x`). -/
-def bitFieldRead? (x : Expr) : Option BitFieldLayout :=
-  match x.node with
-  | .conv .lvalue (.mk (.bitField _ c i) _ _ _) =>
-    match memberOf Γ.prog c i with
-    | some (_, m) => m.bitField
-    | none => none
-  | .bitField _ c i =>
-    if x.cat = .rvalue then
-      match memberOf Γ.prog c i with
-      | some (_, m) => m.bitField
-      | none => none
-    else none
-  | _ => none
-
-/-- The bit-field a bit-field lvalue designates. -/
-def bitFieldOf? (l : Expr) : Option BitFieldLayout :=
+/-- The bit-field member a bit-field lvalue designates. -/
+def bitFieldOf? (l : Expr) : Option Member :=
   match l.node with
   | .bitField _ c i =>
     match memberOf Γ.prog c i with
-    | some (_, m) => m.bitField
+    | some (_, m) => if m.bitField.isSome then some m else none
     | none => none
   | _ => none
+
+/-- The bit-field member whose value an rvalue is, which has the field's
+type as GCC types it (promoting by the width, `bitFieldPromotion?`): the
+lvalue conversion of a bit-field member, a bit-field member of an rvalue
+(`f().x`), an assignment, compound assignment, increment or decrement of a
+bit-field, and a comma or statement expression whose value is one of
+these. -/
+def bitFieldRead? (x : Expr) : Option Member :=
+  match _h : x.node with
+  | .conv .lvalue l => bitFieldOf? Γ l
+  | .bitField .. => if x.cat = .rvalue then bitFieldOf? Γ x else none
+  | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => bitFieldOf? Γ l
+  | .comma _ r => bitFieldRead? r
+  | .stmtExpr _ _ (some v) => bitFieldRead? v
+  | _ => none
+termination_by x
+decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt x; rw [_h] at this; simp at this; omega)
 
 /-- The integer promotion of a bit-field (6.3.1.1p2, applied as GCC applies
 it to bit-fields of every integer type): `int` when `int` represents every
 value of the field's width and signedness, `unsigned int` for an unsigned
-field as wide as `int`, and `none` (no promotion by width; the declared type
-promotes as usual) for a wider field. -/
-def bitFieldPromotion? (bf : BitFieldLayout) : Option IntKind :=
-  let w := Γ.target.intWidth .int
-  if bf.width < w ∨ (bf.signed = true ∧ bf.width = w) then some .int
-  else if bf.width = w then some .uint
-  else none
+field as wide as `int`; for a wider field, `none` (no promotion by width;
+the declared type promotes as usual) when it is as wide as its declared
+type, and otherwise the type of exactly its width that GCC computes in:
+`long` or `unsigned long` for 64 bits, else `IntKind.bits`. -/
+def bitFieldPromotion? (m : Member) : Option IntKind :=
+  match m.bitField with
+  | none => none
+  | some bf =>
+    let w := Γ.target.intWidth .int
+    if bf.width < w ∨ (bf.signed = true ∧ bf.width = w) then some .int
+    else if bf.width = w then some .uint
+    else match intKindOf Γ.prog m.type.ty with
+      | none => none
+      | some k =>
+        if bf.width = Γ.target.intWidth k then none
+        else if bf.width = Γ.target.intWidth .long then some (if bf.signed then .long else .ulong)
+        else some (.bits bf.signed bf.width)
 
 /-- An rvalue the integer promotions leave unchanged, as an operand that
 they apply to must be (6.3.1.1p2): not a bit-field read whose promotion by
@@ -1356,7 +1367,12 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   | .pointerToPointer => x.cat = .rvalue ∧ isPointerTy x.ty.ty ∧ isPointerTy T.ty
   | .defaultArgPromotion =>
     x.cat = .rvalue ∧
-    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨ IntPromotionOK Γ x T.ty)
+    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨ IntPromotionOK Γ x T.ty ∨
+      -- A value of GCC's type of a bit-field's width is passed as one of
+      -- the standard type that carries it.
+      (match x.ty.ty with
+       | .int (.bits sg w) => T.ty = .int (IntKind.bits sg w).carrier
+       | _ => False))
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
 
 /-- The floating kind of the parts of a complex arithmetic. -/

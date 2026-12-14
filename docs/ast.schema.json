@@ -383,6 +383,9 @@
             "k": {
               "$ref": "#/$defs/intKind"
             },
+            "width": {
+              "$ref": "#/$defs/nat"
+            },
             "quals": {
               "$ref": "#/$defs/quals"
             },

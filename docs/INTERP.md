@@ -769,8 +769,13 @@ Two properties of the elaborator make the statement hold as written:
   reach the evaluators as reads: the elaborator replaces every read of the
   value of one of arithmetic or `nullptr_t` type by its value
   (`docs/AST.md`, *Conversions*), so the expression does not depend on
-  memory. The exception is a bit-field member, whose read stays a read
-  (no constant can have its type). A read has no value in `Check.iceVal`,
-  so the theorem does not cover an expression with one: `evalIntConst`
-  folds `s.a + 1` for a `constexpr` bit-field `s.a`, and
-  `--emit=constfold-check` checks it, but the proof does not.
+  memory. A bit-field member's read is replaced by its value promoted by
+  the field's width (an `int`, `unsigned int` or the declared type), so
+  `s.a + 1` for a `constexpr` bit-field `s.a` is covered. The exception
+  is a bit-field whose value promotes to GCC's type of its width
+  (`IntKind.bits`, a field wider than `int` and narrower than its declared
+  type, such as `unsigned long a : 40`): its read stays a read, since no
+  constant has that type and the `--emit=c` output could not print one.
+  A read has no value in `Check.iceVal`, so the theorem does not cover an
+  expression with one: `evalIntConst` folds `s.a + 1` for such a field,
+  and `--emit=constfold-check` checks it, but the proof does not.

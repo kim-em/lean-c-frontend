@@ -82,15 +82,33 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 
 Not yet complete, and what remains for each:
 
-- 4 (expressions): bit-fields of type `long`
-  wider than 32 bits promote to their declared type, where GCC computes at
-  the field's width, so such arithmetic gives other results than GCC's
-  (*Notes for consumers*; PLAN.md, *Accepted language*: bit-fields of
-  every integer type).
+- 4 (expressions): bit-field values now have GCC's types (*Notes for
+  consumers*), but two uses of them that GCC accepts are rejected
+  (`unsupported.bit-field-type`): `typeof` or `__auto_type` of a value of
+  GCC's type of a field's width (`__typeof__ (s.f + 0)` for an `unsigned
+  long f : 40`), which C cannot spell, so the `--emit=c` output could not
+  declare the object; and `sizeof`, `__alignof__` or `typeof` of a
+  bit-field value whose GCC type no standard type is (`sizeof ((0, s.g))`
+  for an `int g : 5`). Accepting the first needs a printable spelling
+  for the type (a `typeof` of an expression of it, such as `__typeof__
+  (((struct T *)0)->f + 0)` through a generated structure); the second
+  needs the type's size and alignment, which GCC takes from the field's
+  mode.
 - 6 (semantics): the constant-folding theorem (`constFold`,
-  `CFrontend/Interp/ConstFoldProof.lean`) does not cover integer constant
-  expressions that read a `constexpr` bit-field member (`docs/INTERP.md`:
-  `--emit=constfold-check` checks them, the proof does not).
+  `CFrontend/Interp/ConstFoldProof.lean`) covers reads of `constexpr`
+  bit-field members, which the elaborator now replaces by their promoted
+  values, except for a field whose value has GCC's type of its width
+  (`IntKind.bits`: wider than `int` and narrower than its declared type,
+  such as `unsigned long f : 40`). That read stays a read, since no
+  constant has that type, and `Check.iceVal` gives a read no value, so the
+  theorem says nothing about the expression (`--emit=constfold-check`
+  checks it). Replacing it by a constant needs either an `intConst` of a
+  `bits` kind, which `--emit=c` cannot print (C has no such constants; a
+  printed `(T)v` would have another type, and arithmetic on it wraps at
+  another width), or extending `iceVal` and the theorem with the values of
+  the program's named constants (an environment of `constexpr` objects'
+  values as a hypothesis that memory holds them), which the interpreter's
+  side of `Agrees` would then have to establish for static storage.
 - 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
   zlib and c-testsuite pass (`tests/realcode/run.sh`): every translation
   unit elaborates, passes the checker and the JSON round trip, and its
@@ -419,6 +437,29 @@ kim-em/lean-hardware-float#3, are adopted (a pinned Lake dependency,
 requirement `x86float`).
 
 ## Notes for consumers
+
+- Bit-field values have GCC's types (`docs/AST.md`, *The composite
+  table*). A field wider than `int` and narrower than its declared type
+  (`unsigned long f : 40`, `long g : 33`, `__int128 h : 70`) promotes to
+  a type of exactly its width, in which arithmetic on it is done and
+  wraps: a new integer kind `IntKind.bits (signed : Bool) (width : Nat)`
+  (only the type of expressions, never of a declaration), with
+  `ArithKind`/`CmpKind` at that width (`unsigned 40`). In JSON it is its
+  carrier kind with an optional member `width` (`{"kind":"int","k":"ulong",
+  "width":40,...}`); JSON stays at version 1. A 64-bit field of a 128-bit
+  type promotes to `long` or `unsigned long`. The values of assignments,
+  compound assignments, increments and decrements of bit-fields, and comma
+  and statement expressions ending in one, now promote by the field's
+  width too (an `intPromotion` conversion, so `(0, s.f) - 4` is `-1` for
+  an `unsigned f : 5` holding 3, as in GCC), and `_Generic`, `sizeof`,
+  `__alignof__`, `typeof` and `__auto_type` see GCC's type of the field
+  (an `unsigned long f : 8` is an `unsigned char`). A default argument
+  promotion of a value of a `bits` kind converts it to its carrier.
+  `typeof` of a bit-field is now an error (`expr.typeof-bitfield`), and
+  the uses of bit-field types C cannot spell are `unsupported.bit-field-type`.
+  The read of a `constexpr` bit-field member is now an `intConst` of its
+  promoted type (except for a `bits` kind). `--emit=c` prints a 128-bit
+  constant in the range of `long long` as a cast of one.
 
 - Declaration and definition positions (#47): `GlobalVar` and
   `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
@@ -841,16 +882,6 @@ requirement `x86float`).
   `QualType.erase` and `QualType.beqS` in `scalarWrites` (the static
   initialiser of a pointer to such a type). Each needs a reflexivity proof
   for the shortcut, and the elaborator's are `partial`.
-- Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
-  to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
-  promotes to its declared type. GCC gives it a type of exactly its width,
-  so arithmetic on it wraps at that width (`s.f + 1` on a 40-bit field
-  holding 2^40 - 1 is 0 in GCC, 2^40 here, and so in the `--emit=c`
-  output). Matching GCC needs an arithmetic form of N-bit width in the AST
-  (`ArithKind` and the conversions to and from it), the elaborator, the
-  checker and its proof, and `--emit=c` (which C cannot spell directly);
-  deferred as a design change. The corpus avoids the operation
-  (`tests/emitc/progs/bitfield_values.c`).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

@@ -157,6 +157,19 @@ Kinds with the same representation are still different types: on x86-64,
 `long` and `long long` are both 64-bit signed but distinct. `char` is
 distinct from both `signed char` and `unsigned char`.
 
+One more kind, `bits signed width` (a width above 32 and below 128, other
+than 64), is GCC's integer type of exactly that width, which no standard
+type is: the type of the value of a bit-field that wide whose declared
+type is wider (*The composite table* below). It appears only as the type of
+expressions (never of an object, member, parameter or type name), has the
+rank of a type of its width (above `int` and below `long` for a width
+below 64, above `long long` and below `__int128` for one above), and is
+stored in its *carrier*, `long` or `unsigned long` for a width below 64
+and `__int128` or `unsigned __int128` above, whose size and alignment it
+has. Arithmetic in it (`arith`, `cmp`, `ArithKind` `signed width` or
+`unsigned width`) is done at its width: unsigned wraps modulo `2^width`
+and signed overflow is undefined.
+
 Qualifiers on an array type are kept on its element type (C11 6.7.3p9).
 
 **Atomic types.** `_Atomic` is not a qualifier in this AST: both
@@ -284,10 +297,32 @@ accesses to a chain of member accesses.
 A bit-field read promotes (C11 6.3.1.1p2) by its width, as in GCC and for
 every declared type: to `int` when `int` represents every value of the
 field, to `unsigned int` for an unsigned field as wide as `int`. A field
-wider than `int` keeps its declared type. (GCC computes with such a field
-in a type of exactly its width, so `s.f + 1` on an `unsigned long f : 40`
-holding `2^40 - 1` is 0 in GCC; the elaborator computes in `unsigned
-long`. This difference is not yet resolved.)
+wider than `int` keeps its declared type when it is as wide; otherwise,
+as in GCC, it has a type of exactly its width and signedness, in which
+arithmetic on it is done: `long` or `unsigned long` for a 64-bit field of
+a 128-bit type, and otherwise the kind `bits signed width` (so `s.f + 1`
+on an `unsigned long f : 40` holding `2^40 - 1` is 0, and `s.f == -1` is
+true for it when it holds `2^40 - 1`). The promotion is a `conv
+intPromotion` to that type. The usual arithmetic conversions treat it as
+an integer type of its width (an `unsigned long f : 40` with a `long`
+gives `long`, a `long g : 48` with it the 48-bit signed type), and a
+default argument promotion passes its value as one of its carrier.
+
+The values of an assignment, compound assignment, increment or decrement
+of a bit-field, and of a comma expression or statement expression whose
+value is one of these, are bit-field values too (they promote by the
+field's width, as in GCC: `(0, s.f) - 4` is `-1` for an `unsigned f : 5`
+holding 3). The type `_Generic`, `sizeof`, `__alignof__`, `typeof` and
+`__auto_type` see for a bit-field value is GCC's: the declared type when
+the field is as wide, otherwise the standard integer type of exactly its
+width and signedness if there is one (an `unsigned long f : 8` is an
+`unsigned char`, a `long f : 32` an `int`), and for a field wider than
+`int`, its promoted type. A `_Generic` whose controlling expression has
+none of these types (an `int f : 5`) selects its `default` association;
+`sizeof`, `__alignof__` and `typeof` of such a value, and `typeof` and
+`__auto_type` of a value of a `bits` kind, which C cannot spell, are
+rejected (`unsupported.bit-field-type`). `typeof` of a bit-field lvalue
+itself is an error (`expr.typeof-bitfield`, C23 6.7.2.5p2), as in GCC.
 
 ### Layout rules
 
@@ -973,15 +1008,18 @@ including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an explicit arithmetic cast) and
 `toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
-type (a `constexpr` object, or a member of one other than a bit-field) is
+type (a `constexpr` object, or a member of one) is
 not an lvalue conversion but the constant it holds (`intConst`,
 `floatConst` or `complexConst`, of the object's unqualified type), so that
 constant expressions using it are visible as such (C23 6.6) and do not
-read memory. Of an empty-initialised union, only the first named member is
+read memory. For a bit-field member, the constant has the type the
+field's value promotes to (`int`, `unsigned int`, or the declared type of
+a field as wide as it), not the bit-field's own type; `_Generic`, `sizeof`
+and `typeof` still see the field's type (*The composite table*), and the constant
+is already promoted. The read of a bit-field whose value promotes to a
+`bits` kind stays a read: no constant has that type. Of an empty-initialised union, only the first named member is
 a named constant (C23 6.6p16). Other uses of the object (`&x`, `sizeof x`,
-a member access, a `constexpr` pointer's value) are left as they are, and
-so is the read of a bit-field member, whose type (which `_Generic` sees
-and which promotes by the field's width) no constant can have. The lvalue conversion
+a member access, a `constexpr` pointer's value) are left as they are. The lvalue conversion
 of an object of atomic type is not a `conv lvalue` but a sequentially
 consistent `atomicLoad` (6.3.2.1p2), or for an object that is not
 lock-free a call of `__atomic_load` (below); its value has the non-atomic
@@ -1914,6 +1952,9 @@ normalisation:
   block;
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
   (*Expressions* above) becomes that integer constant;
+- a 128-bit integer constant in the range of `long long` becomes a cast of
+  one; the promotion of a bit-field's value to a `bits` kind (which the
+  printer leaves implicit) is dropped under a conversion to another type;
 - the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
   `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
   constants of types narrower than `int`, negative constants and floating
@@ -2158,7 +2199,11 @@ For example `const char *` is two entries:
 
 An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
 `"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"llong"`,
-`"ullong"`, `"int128"` and `"uint128"`.
+`"ullong"`, `"int128"` and `"uint128"`. A `bits signed width` kind is
+written as its carrier (`"long"`, `"ulong"`, `"int128"` or `"uint128"`)
+with a member `"width"`, N, after `k` (`{"kind":"int","k":"ulong","width":40,...}`);
+`width` is absent for every other kind, so older documents decode
+unchanged, and a reader that ignores it sees the carrier type.
 
 A function type (`FunType`) is not interned on its own: it is the object
 `{"ret":T,"params":[T...],"variadic":B,"prototyped":B}` with type

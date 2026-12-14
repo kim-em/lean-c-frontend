@@ -353,6 +353,7 @@ def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
       | .long | .ulong => Tag.long
       | .llong | .ullong => Tag.llong
       | .int128 | .uint128 => Tag.int128
+      | .bits _ w => if w ≤ 64 then Tag.long else Tag.int128
     | none => Tag.any
 
 /-- The tags of a declared object of type `ty`, written at `off`. -/

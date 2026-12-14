@@ -731,12 +731,14 @@ partial def hasUnspecifiedBound : CType → Bool
 
 /-- Whether `--emit=c` prints a constant `sizeof` (`alignof = false`) or
 `_Alignof` node of operand type `q` as the operator applied to the type,
-rather than as its value (`docs/AST.md`, *`--emit=c`*): the type has no
-`[*]` bound, which a type name there cannot have, and, for `_Alignof`, no
+rather than as its value (`docs/AST.md`, *`--emit=c`*): the type is not
+GCC's type of a bit-field's width (`IntKind.bits`), which has no spelling,
+has no `[*]` bound, which a type name there cannot have, and, for `_Alignof`, no
 alignment of an aligned type on it or on its array elements, which the
 output does not spell (it has no typedef names). The normalisation of
 `--emit=decls` prints the other nodes as their values. -/
 def typeQuerySpelled (alignof : Bool) (q : QualType) : Bool :=
+  !(q.ty matches .int (.bits ..)) &&
   !hasUnspecifiedBound q.ty && (!alignof || (q.quals.align == 0 && elemsUnaligned q.ty))
 where
   elemsUnaligned : CType → Bool
@@ -889,6 +891,7 @@ def _root_.CFrontend.IntKind.toUnsigned : IntKind → IntKind
   | .long => .ulong
   | .llong => .ullong
   | .int128 => .uint128
+  | .bits _ w => .bits false w
   | k => k
 
 /-- The common integer kind of the usual arithmetic conversions, for two
@@ -1029,6 +1032,7 @@ where
       | .int => "int" | .uint => "unsigned int" | .long => "long"
       | .ulong => "unsigned long" | .llong => "long long" | .ullong => "unsigned long long"
       | .int128 => "__int128" | .uint128 => "unsigned __int128"
+      | .bits sg w => s!"{if sg then "" else "unsigned "}{w}-bit integer"
     | .enum id => match s.enums[id]? >>= (·.tag) with
       | some t => s!"enum {t}"
       | none => "enum <anonymous>"

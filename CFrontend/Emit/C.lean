@@ -364,7 +364,12 @@ def intLit (t : Target) (k : IntKind) (v : Int) : String × Bool :=
 def intConstStr (c : Ctx) (ty : CType) (v : Int) : String × Bool :=
   match ty with
   | .int k =>
-    if k.rank ≥ IntKind.int.rank then intLit c.t k v
+    -- A 128-bit constant in the range of `long long` is a cast of one, as
+    -- the elaboration of the output prints it (there are no 128-bit
+    -- integer constants).
+    if (k == .int128 || k == .uint128) && v < 2 ^ 63 && v > -(2 ^ 63) then
+      (s!"(({intKindName k}){(intLit c.t (if c.t.intMin .int ≤ v && v ≤ c.t.intMax .int then .int else .llong) v).1})", true)
+    else if k.rank ≥ IntKind.int.rank then intLit c.t k v
     else (s!"(({intKindName k}){(intLit c.t .int v).1})", true)
   | .enum id =>
     let k := (c.p.enums[id]?.map (·.compatible)).getD .int
@@ -1137,7 +1142,13 @@ partial def pe (e : Expr) : M (String × Bool) := do
       -- In a static initialiser, such a conversion is a cast to a variably
       -- modified type whose bounds are not evaluated: printed through
       -- `void *`, which converts to it implicitly.
-      if Elab.hasUnspecifiedBound e.ty.ty then
+      -- GCC's type of a bit-field's width (`IntKind.bits`) has no
+      -- spelling: a conversion to it is implicit in the output, where the
+      -- operator's other operand (or the bit-field) has it, as in the
+      -- source; and so is a default argument promotion from it.
+      if (e.ty.ty matches .int (.bits ..)) || (k == .defaultArgPromotion && x.ty.ty matches .int (.bits ..)) then
+        pe x
+      else if Elab.hasUnspecifiedBound e.ty.ty then
         if c.inStaticInit && x.ty.ty.isPointer && !Elab.hasUnspecifiedBound x.ty.ty && !isVoidPtr x.ty.ty then
           return ← wrap ("(void *)" ++ (← pe x).1)
         -- (from an integer, `(void *)16`.)

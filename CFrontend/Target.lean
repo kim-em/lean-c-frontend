@@ -35,6 +35,15 @@ inductive IntKind where
   | int128
   /-- GCC's `unsigned __int128` (also `__uint128_t`). -/
   | uint128
+  /-- GCC's integer type of exactly `width` bits, signed or unsigned, which
+  no standard type has: the type of a bit-field of that width wider than
+  `int` whose declared type is wider still (`unsigned long x : 40`), to
+  which the field's value promotes (C11 6.3.1.1p2, as GCC applies it), so
+  that arithmetic on it is done at the field's width. Only `width`s above
+  `int`'s and below 128 other than 64 occur. Its values are stored as those
+  of the standard type of the next width (`carrier`). It is never the type
+  of an object. -/
+  | bits (signed : Bool) (width : Nat)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace IntKind
@@ -46,15 +55,35 @@ def all : List IntKind :=
 
 /-- The integer conversion rank of C11 6.3.1.1p1, as a natural number.
 `_Bool` has the lowest rank; the character types share one rank; `__int128`
-ranks above `long long`, as in GCC. -/
+ranks above `long long`, as in GCC. A `bits` type ranks by its width among
+the standard types (GCC orders integer types by precision): between `int`
+and `long` below 64 bits, between `long long` and `__int128` above. -/
 def rank : IntKind → Nat
   | .bool => 0
-  | .char | .schar | .uchar => 1
-  | .short | .ushort => 2
-  | .int | .uint => 3
-  | .long | .ulong => 4
-  | .llong | .ullong => 5
-  | .int128 | .uint128 => 6
+  | .char | .schar | .uchar => 1000
+  | .short | .ushort => 2000
+  | .int | .uint => 3000
+  | .long | .ulong => 4000
+  | .llong | .ullong => 5000
+  | .int128 | .uint128 => 6000
+  | .bits _ w => if w < 64 then 3000 + w else 5000 + w
+
+/-- The standard type whose storage holds the values of a `bits` type:
+`long` or `unsigned long` up to 64 bits, `__int128` or `unsigned __int128`
+above (both targets are LP64); any other kind is its own. -/
+def carrier : IntKind → IntKind
+  | .bits s w => if w ≤ 64 then (if s then .long else .ulong) else (if s then .int128 else .uint128)
+  | k => k
+
+/-- The widths a `bits` type has: those of the bit-fields wider than `int`
+that no standard type of their signedness and wider declared type has, on
+both (LP64) targets. -/
+def bitsWidthOK (w : Nat) : Bool := 32 < w && w < 128 && w != 64
+
+/-- Whether this is a `bits` type. -/
+def isBits : IntKind → Bool
+  | .bits .. => true
+  | _ => false
 
 /-- The spelling used in the predefined type macros (GCC's order of words,
 so the spelling of every macro matches the host compiler's). -/
@@ -73,6 +102,7 @@ def macroSpelling : IntKind → String
   | .ullong => "long long unsigned int"
   | .int128 => "__int128"
   | .uint128 => "__int128 unsigned"
+  | .bits s w => s!"{if s then "" else "unsigned "}{w}-bit integer"
 
 /-- The integer-constant suffix that gives a constant of this type, for the
 types that have one (C11 6.4.4.1). Types of lower rank than `int` have no
@@ -233,10 +263,14 @@ structure Target where
 namespace Target
 
 /-- Width in bits (C11 6.2.6.2p6: the value bits and the sign bit) of an
-integer kind. `_Bool` has width 1 (C23 5.2.5.3.2, `BOOL_WIDTH`); neither
-target has padding bits in any other integer type. -/
+integer kind. `_Bool` has width 1 (C23 5.2.5.3.2, `BOOL_WIDTH`), a `bits`
+type its own (at least 1); neither target has padding bits in any other
+integer type. -/
 def intWidth (t : Target) (k : IntKind) : Nat :=
-  if k == .bool then 1 else 8 * (t.intLayout k).size
+  if k == .bool then 1 else
+  match k with
+  | .bits _ w => max w 1
+  | _ => 8 * (t.intLayout k).size
 
 /-- Whether an integer kind is signed on this target. -/
 def isSigned (t : Target) : IntKind → Bool
@@ -244,6 +278,7 @@ def isSigned (t : Target) : IntKind → Bool
   | .char => t.charSigned
   | .schar | .short | .int | .long | .llong | .int128 => true
   | .uchar | .ushort | .uint | .ulong | .ullong | .uint128 => false
+  | .bits s _ => s
 
 /-- The largest value of an integer kind. -/
 def intMax (t : Target) (k : IntKind) : Nat :=
@@ -322,6 +357,7 @@ def x86_64_linux : Target where
     | .int | .uint => ⟨4, 4⟩
     | .long | .ulong | .llong | .ullong => ⟨8, 8⟩
     | .int128 | .uint128 => ⟨16, 16⟩
+    | .bits _ w => if w ≤ 64 then ⟨8, 8⟩ else ⟨16, 16⟩
   pointer := ⟨8, 8⟩
   floatLayout
     | .float => ⟨4, 4⟩
@@ -398,6 +434,7 @@ def aarch64_linux : Target where
     | .int | .uint => ⟨4, 4⟩
     | .long | .ulong | .llong | .ullong => ⟨8, 8⟩
     | .int128 | .uint128 => ⟨16, 16⟩
+    | .bits _ w => if w ≤ 64 then ⟨8, 8⟩ else ⟨16, 16⟩
   pointer := ⟨8, 8⟩
   floatLayout
     | .float => ⟨4, 4⟩
