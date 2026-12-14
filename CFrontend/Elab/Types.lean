@@ -40,12 +40,33 @@ structure Hooks where
 
 instance : Inhabited Hooks := ⟨{ raw := fun _ => throw (), rvalue := fun _ => throw () }⟩
 
+/-- A `#pragma STDC` line that this frontend does not support: one that
+lets the program use the floating-point environment. `FENV_ACCESS` (C11
+7.6.1) is accepted only as `OFF` or `DEFAULT` (whose state is off here),
+and C23's `FENV_ROUND` (C23 7.6.2) only with `FE_TONEAREST` or
+`FE_DYNAMIC` (the dynamic mode, which stays round-to-nearest without
+`FENV_ACCESS ON`), so every accepted program evaluates with the default
+environment: round to nearest, status flags not read. `FP_CONTRACT`,
+`CX_LIMITED_RANGE` and any other `STDC` pragma are accepted (contraction
+is never done here, and the complex operations are computed in full).
+Rejected in every dialect and every position. -/
+def unsupportedStdcPragma? : List String → Option String
+  | ["FENV_ACCESS", "OFF"] | ["FENV_ACCESS", "DEFAULT"] => none
+  | "FENV_ACCESS" :: _ => some "#pragma STDC FENV_ACCESS ON is not supported: the floating-point \
+      environment is not accessible"
+  | ["FENV_ROUND", "FE_TONEAREST"] | ["FENV_ROUND", "FE_DYNAMIC"] => none
+  | "FENV_ROUND" :: _ => some "#pragma STDC FENV_ROUND is supported only with FE_TONEAREST or \
+      FE_DYNAMIC: floating-point operations round to nearest"
+  | _ => none
+
 /-- A `#pragma` line: those that would change the meaning of the program
-(`pack`, `weak`, `redefine_extname`, `GCC visibility`) are rejected; the
-GCC pragmas that only affect diagnostics or the preprocessor, and `STDC`
-pragmas, are accepted silently; any other is ignored with a warning. -/
+(`pack`, `weak`, `redefine_extname`, `GCC visibility`, and `STDC
+FENV_ACCESS ON` and `STDC FENV_ROUND` other than to nearest or dynamic,
+`unsupportedStdcPragma?`) are rejected; the GCC pragmas that only affect
+diagnostics or the preprocessor, and the other `STDC` pragmas, are accepted
+silently; any other is ignored with a warning. -/
 def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
-  let words := ((CFrontend.Str.trim text).map fun c => if c == '(' then ' ' else c).splitOn " "
+  let words := ((CFrontend.Str.trim text).map fun c => if c == '(' || c.isWhitespace then ' ' else c).splitOn " "
     |>.filter (· != "")
   match words with
   | "pack" :: _ => error pos "unsupported.pragma-pack" "#pragma pack is not supported"
@@ -56,7 +77,8 @@ def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
         "pop_options", "optimize"].contains w then pure ()
     else warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
-  | "STDC" :: _ => pure ()
+  | "STDC" :: rest =>
+    if let some msg := unsupportedStdcPragma? rest then error pos "unsupported.pragma" msg
   | _ => warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
 
 /-! ## Constant expressions -/

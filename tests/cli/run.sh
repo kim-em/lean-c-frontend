@@ -153,6 +153,19 @@ expect max-size 1 "[cpp.output-limit]" - -- --cpp=external --max-preprocessed-si
 expect max-size-ok 0 "" - -- --cpp=external --max-preprocessed-size=100000 empty.c
 expect max-size-internal 1 "[cpp.output-limit]" - -- --cpp=internal --max-preprocessed-size=10 decl.c
 expect max-size-internal-ok 0 "" - -- --cpp=internal --max-preprocessed-size=100000 decl.c
+# `#pragma STDC FENV_ACCESS ON` and `FENV_ROUND` other than to nearest or
+# dynamic are rejected with both preprocessors (both pass pragmas through),
+# at every position; the other STDC pragmas are accepted (#49).
+for cpp in internal external; do
+  for t in "pragma-fenv-access.c 7 gnu17" "pragma-fenv-round.c 5 c23" "pragma-fenv-round-c17.c 1 gnu17"; do
+    read -r pf pn ps <<< "$t"
+    "$BIN" --cpp=$cpp -std=$ps "$ROOT/tests/elab/fail/$pf" > out.txt 2> err.txt; code=$?
+    n=$(grep -c ': error: .*\[unsupported.pragma\]' err.txt)
+    if [ $code = 1 ] && [ "$n" = "$pn" ] && [ "$(grep -c ': error: ' err.txt)" = "$pn" ]; then pass=$((pass+1))
+    else fail=1; echo "FAIL $pf [--cpp=$cpp]: exit $code, $n of $pn errors"; head -5 err.txt; fi
+  done
+  expect "pragma-stdc-$cpp" 0 "" - -- --cpp=$cpp -std=c23 "$ROOT/tests/elab/ok/pragma-stdc.c"
+done
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
 expect diag-json-format 1 '{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c

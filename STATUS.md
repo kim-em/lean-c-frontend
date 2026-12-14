@@ -305,6 +305,14 @@ Not yet complete, and what remains for each:
   preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
+- No access to the floating-point environment (#49): `#pragma STDC
+  FENV_ACCESS ON` (any on-off switch other than `OFF` or `DEFAULT`) and
+  C23's `#pragma STDC FENV_ROUND` with a direction other than
+  `FE_TONEAREST` or `FE_DYNAMIC` are `unsupported.pragma` errors, in every
+  dialect and position and with both preprocessors, so every accepted
+  program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
+  in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
+  `tests/cli/run.sh` (both preprocessors).
 
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
@@ -340,6 +348,10 @@ milestones 4 and 6 above.
 
 ## Notes for consumers
 
+- `#pragma STDC FENV_ACCESS ON`, and `#pragma STDC FENV_ROUND` other than
+  `FE_TONEAREST` or `FE_DYNAMIC`, are now errors (`unsupported.pragma`;
+  #49), where they used to be ignored: a program that elaborates relies on
+  neither the status flags nor a rounding mode other than to nearest.
 - The library entry point is `CFrontend.elaborate : Env → String →
   (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
   (#38; PLAN.md, *Outputs*, since #43), replacing the earlier

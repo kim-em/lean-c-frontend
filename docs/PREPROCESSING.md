@@ -594,8 +594,17 @@ search list (as a compiler's builtin headers are), and is shown as
   - `<float.h>` defines `FLT_ROUNDS` as `1` (rounding to nearest), as
     GCC's does. Clang's defines it as `(__builtin_flt_rounds())`, a
     builtin outside the accepted set (*Builtins in header macros*, below).
-    Like GCC, the frontend does not support `FENV_ACCESS`; its constant
-    evaluation and its interpreter round to nearest.
+    The frontend does not support access to the floating-point
+    environment: `#pragma STDC FENV_ACCESS ON` (C11 7.6.1), and C23's
+    `#pragma STDC FENV_ROUND` with a direction other than `FE_TONEAREST`
+    or `FE_DYNAMIC` (C23 7.6.2), are rejected with `unsupported.pragma`, in
+    every dialect, wherever they appear (at file scope, at the start of a
+    compound statement, or elsewhere) and with either preprocessor
+    (*Pragmas*, below). GCC ignores them. `FENV_ACCESS OFF` and
+    `DEFAULT`, and `FP_CONTRACT` and `CX_LIMITED_RANGE` in every state,
+    are accepted. Every accepted program therefore runs in the default
+    environment, where the constant evaluation, the interpreter and
+    `FLT_ROUNDS` round to nearest and no status flag is read.
   - `<limits.h>` removes `BITINT_MAXWIDTH` in C23 dialects when
     `__BITINT_MAXWIDTH__` is not defined, which is always, since `_BitInt`
     is not supported: code that tests `#ifdef BITINT_MAXWIDTH` must take
@@ -967,6 +976,12 @@ error` and `GCC dependency`. A poisoned identifier is an error wherever it
 is written in active source text after the pragma (directives and macro
 arguments included, another `GCC poison` excepted), as in GCC; a token
 that comes from a macro defined before the pragma is not.
+
+The `STDC` pragmas are written to the output like any other (they are not
+macro-replaced, C11 6.10.6p1), with both preprocessors, and the elaborator
+judges them: `FENV_ACCESS ON` and `FENV_ROUND` other than to nearest or
+dynamic are `unsupported.pragma` (*The frontend's headers*, `<float.h>`),
+and the others are accepted silently.
 
 ### `#embed`
 

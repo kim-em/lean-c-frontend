@@ -1,0 +1,2 @@
+function f: double (double, double, double), external linkage, external definition
+function g: double (double), external linkage, external definition
