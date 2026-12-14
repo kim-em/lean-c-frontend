@@ -535,6 +535,11 @@ def node : Expr → ExprNode | .mk n _ _ _ => n
 def ty : Expr → QualType | .mk _ t _ _ => t
 def cat : Expr → ValueCat | .mk _ _ c _ => c
 def loc : Expr → SrcPos | .mk _ _ _ l => l
+
+/-- A node is smaller than its expression: functions that recurse through
+`e.node` into subexpressions terminate. -/
+theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
+  cases e; simp only [node, Expr.mk.sizeOf_spec]; omega
 end Expr
 
 end CFrontend.Ast
