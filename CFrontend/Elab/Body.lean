@@ -196,6 +196,45 @@ def leavesTo (target : List (String × Bool)) : ElabM (Option (Array String)) :=
 def jumpFreeing (frees : Array String) (j : Ast.Stmt) : Ast.Stmt :=
   if frees.isEmpty then j else .vlaExit frees j
 
+/-- A statement without the labels (and `#pragma` lines) in front of it. -/
+partial def afterLabels : Syntax.Stmt → Syntax.Stmt
+  | .labeled _ _ _ s | .case _ _ s | .caseRange _ _ _ s | .default _ s | .withPragma _ _ s =>
+    afterLabels s
+  | s => s
+
+/-- The positions of the `case` and `default` labels in `s` (but not in
+nested `switch` statements, whose labels are theirs), added to `acc`. -/
+partial def caseLabelsIn (acc : Array SrcPos) : Syntax.Stmt → Array SrcPos
+  | .case l _ s | .caseRange l _ _ s | .default l s => caseLabelsIn (acc.push l.pos) s
+  | .labeled _ _ _ s | .withPragma _ _ s => caseLabelsIn acc s
+  | .compound _ items => items.foldl (init := acc) fun a i => match i with
+    | .stmt s => caseLabelsIn a s
+    | .decl _ => a
+  | .if _ _ t e =>
+    let a := caseLabelsIn acc t
+    match e with
+    | some e => caseLabelsIn a e
+    | none => a
+  | .while _ _ b | .doWhile _ b _ | .for _ _ _ _ b => caseLabelsIn acc b
+  | _ => acc
+
+/-- The `case` and `default` labels of a `switch` with body `body` that are
+not directly in the body's top-level statement list
+(`ProfileFeature.unstructuredSwitch`). The top-level statements are the
+block items of a compound body, or else the body itself; each may be a chain
+of labels (`case 1: case 2: L: s`), which is allowed. `#pragma` lines
+before the body's `{` are skipped. -/
+def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
+  let rec unwrap : Syntax.Stmt → Syntax.Stmt
+    | .withPragma _ _ s => unwrap s
+    | s => s
+  let tops : Array Syntax.Stmt := match unwrap body with
+    | .compound _ items => items.filterMap fun
+      | .stmt s => some s
+      | .decl _ => none
+    | s => #[s]
+  tops.foldl (fun acc s => caseLabelsIn acc (afterLabels s)) #[]
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -235,6 +274,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       -- GCC gives it `__int128` (C11 6.4.4.1p6: an extended integer type,
       -- signed as every candidate is), with this warning.
       warn l.pos "const.decimal-unsigned" "integer constant is so large that it is unsigned"
+      profileCheck l.pos .int128 "an integer constant of that type"
       return intConstE lit.value .int128 l.pos
     | .tooLarge => fail l.pos "const.too-large" "integer constant is too large for its type"
   | .float l lit => floatConstant l.pos lit
@@ -346,7 +386,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "unsupported.vla" "va_arg of a variable length array type is not supported"
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
-    if t.ty.isLongDouble then fail l.pos "unsupported.long-double" "long double values are not supported"
+    if t.ty.isLongDouble then failUnsupported l.pos .longDouble "unsupported.long-double" "long double values are not supported"
     -- The bounds of a pointer to a variable length array are evaluated
     -- with the `va_arg`, as with a cast.
     let pre ← if t.ty.isVM then boundStmts bs l.pos else pure #[]
@@ -376,7 +416,7 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     -- On a real operand, `__real__ x` is `x`, and `__imag__ x` is a zero
     -- of its type, with `x` still evaluated.
     if !imag then return e
-    if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
     let v ← lvalueConv e
     let zero := mkE (if t.isInteger then .intConst 0 else .floatConst 0) v.ty.unqual .rvalue pos
     if !hasSideEffects v then return zero
@@ -493,7 +533,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
                 | .ok (.flt f b, false) => isFiniteBits f b
                 | .ok (.cpx f re im, false) => isFiniteBits f re && isFiniteBits f im
                 | _ => false
-        set { s0 with diags := s1.diags, errors := s1.errors }
+        set (s0.withDiagnosticsOf s1)
         return intConstE (if r then 1 else 0) .int pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
@@ -527,7 +567,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
   if ret.ty.isLongDouble then
-    fail pos "unsupported.long-double" "long double values are not supported"
+    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
   -- The value of a call has the unqualified, non-atomic return type
   -- (6.5.2.2p5, 6.7.6.3p5 as GCC reads it).
   return mkE (.call f out ft) ret.unqualNonAtomic .rvalue pos
@@ -562,7 +602,7 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
     return mkE (.ptrIncDec pre inc lhs sz) lhs.ty.unqual .rvalue pos
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
-    if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
     if t.isComplex then
       fail pos "unsupported.complex" "increment or decrement of a complex value is not supported"
     let t := match bitFieldPromotion (← get) lhs with
@@ -602,7 +642,7 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
     atomicRMWOn pos lhs (.ptrAdd sz !inc) one !pre
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
-    if t.isLongDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
     let ct ← commonType t (.int .int) pos
     let k ← arithKind ct pos
     atomicRMWOn pos lhs (.arith (if inc then .add else .sub) k (.ofType ct) .usualArith .assign)
@@ -684,7 +724,7 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
   if !et.isScalar then
     fail pos "expr.cast" s!"cannot convert '{← showType e.ty}' to a scalar type"
   if tt.isLongDouble || et.isLongDouble then
-    fail pos "unsupported.long-double" "long double values are not supported"
+    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
   match tt, et with
   | .nullptr, _ =>
     if ← isNullPointerConstant e then return conv .nullToPointer e res
@@ -811,7 +851,7 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     if needInt && (!lt.isInteger || !rhs.ty.ty.isInteger) then
       fail pos "expr.type" "operands must have integer type"
     if lt.isLongDouble || rhs.ty.ty.isLongDouble then
-      fail pos "unsupported.long-double" "long double values are not supported"
+      failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
     -- A bit-field takes part with its promoted type.
     let lt := match bitFieldPromotion (← get) lhs with
       | some k => CType.int k
@@ -974,7 +1014,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | fail pos "expr.type" "__builtin_complex operand not of real binary floating-point type"
     if !b.ty.ty.same (.float k) then
       fail pos "expr.type" "__builtin_complex operands of different types"
-    if k == .longDouble then fail pos "unsupported.long-double" "long double values are not supported"
+    if k == .longDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    profileCheck pos .complex "__builtin_complex"
     let e := mk .complex #[a, b] (.ofType (.complex k))
     return some (foldComplexIn (← get) e)
   | "__builtin_fabs" | "__builtin_sqrt" =>
@@ -985,7 +1026,14 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     nargs 3
     let vp : QualType := .ofType (.pointer (.ofType .void))
     let cvp : QualType := .ofType (.pointer (.mk .void { const := true } none))
-    return some (mk .memcpy #[← argAs 0 vp, ← argAs 1 cvp, ← argAs 2 (intType t.sizeT)] vp)
+    let d ← argAs 0 vp
+    let s ← argAs 1 cvp
+    let n ← argAs 2 (intType t.sizeT)
+    if ← rejects .memcpyNonConstant then
+      -- An integer constant expression whose evaluation does not overflow.
+      if !((evalIntConstExpr (← get) n).run false matches .ok (_, false)) then
+        profileCheck n.loc .memcpyNonConstant
+    return some (mk .memcpy #[d, s, n] vp)
   | "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" =>
     nargs 3
     let op : Ast.OverflowOp := if n == "__builtin_add_overflow" then .add
@@ -1004,8 +1052,14 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     return some (mk (.overflow op) #[a, b, r] (intType .bool))
   | _ =>
     if n.startsWith "__atomic_" || n.startsWith "__sync_" then
-      if let some r ← atomicBuiltin pos n args then return some r
-    if n.startsWith "__c11_atomic_" then return some (← c11Builtin pos n args)
+      -- Before lowering, which can fail, so that the profile's error is
+      -- reported whatever the arguments.
+      profileCheck pos .atomics n
+      if let some r ← atomicBuiltin pos n args then
+        return some r
+    if n.startsWith "__c11_atomic_" then
+      profileCheck pos .atomics n
+      return some (← c11Builtin pos n args)
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
       fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
     return none
@@ -1583,6 +1637,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
 /-- A GNU statement expression: its value is that of the last expression
 statement, if the body ends with one. -/
 partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExpr := do
+  profileCheck pos .stmtExpr
   if (← getFn).isNone then
     fail pos "expr.stmt-expr-scope" "statement expressions are allowed only inside functions"
   let .compound _ items := body | fail pos "expr.stmt-expr" "malformed statement expression"
@@ -1677,14 +1732,17 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   let .compoundLit l tn items := e | return none
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
-  -- elaborated again, as an initialiser list or as itself.
+  -- elaborated again, as an initialiser list or as itself. As a list, its
+  -- type name is not elaborated again, so its profile errors are kept.
   let s0 ← get
   let ct ← tryCatch (some <$> elabTypeName (hooks ()) tn) fun _ => pure none
+  let s1 ← get
   set s0
   let some ct := ct | return none
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
+  if same then set (s0.withProfileErrorsOf s1)
   return if same then some (.list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9). -/
@@ -2326,6 +2384,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
           if ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
             let r ← elabRValue rhs
             if r.ty.ty.isInteger then
+              -- A bound of a variable length array, without its declarator.
+              profileCheck (exprPos e) .vla
               pushLive u false
               return .vlaBound u (← promote r)
     return .expr (← elabRValue e)
@@ -2339,6 +2399,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       return .ite cnd t e
   | .switch l e body =>
     asBlock do
+      if ← rejects .unstructuredSwitch then
+        for p in unstructuredLabels body do profileError p .unstructuredSwitch
       let v ← elabRValue e
       if !v.ty.ty.isInteger then fail l.pos "stmt.switch-type" "switch quantity not an integer"
       let v ← promote v
@@ -2698,7 +2760,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if !ft.ret.ty.isVoid && !(← isComplete ft.ret.ty) then
     error pos "decl.incomplete-return" "return type is an incomplete type"
   if ft.ret.ty.isLongDouble then
-    error pos "unsupported.long-double" "functions returning long double are not supported"
+    errorUnsupported pos .longDouble "unsupported.long-double" "functions returning long double are not supported"
   if let some ps := d.params then
     for p in ps do
       if hasUnspecifiedBound p.declared.ty then

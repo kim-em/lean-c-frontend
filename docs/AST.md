@@ -31,6 +31,13 @@ A `Program` (`Ast/Program.lean`) has:
   positions' offsets (`loc.offset`, the byte offset in the preprocessed
   translation unit; a defined function's `loc` is its definition's).
 
+A program elaborated under an elaboration profile (`docs/INTERFACE.md`,
+*Elaboration profiles*) contains none of the types and nodes of the
+rejected classes: for example, under `--reject=vla` no variably modified
+type and none of the statements and nodes of *Variably modified types*,
+under `--reject=atomics` no atomic type and none of the nodes of *Atomic
+operations*, and under `--reject=complex` no complex type.
+
 Entry 0 of the composite table is the structure behind
 `__builtin_va_list`. On x86-64 this is `struct __va_list_tag { unsigned
 gp_offset; unsigned fp_offset; void *overflow_arg_area; void
