@@ -949,7 +949,7 @@ decreasing_by exact sizeOf_lt_of_combinerKids _h (by assumption)
 
 mutual
 partial def compatQ (p : Program) (a b : QualType) : Bool :=
-  a.quals == b.quals && compatT p a.ty b.ty
+  a.quals.cvr == b.quals.cvr && compatT p a.ty b.ty
 
 /-- Type compatibility (C11 6.2.7), within one translation unit. -/
 partial def compatT (p : Program) : CType → CType → Bool

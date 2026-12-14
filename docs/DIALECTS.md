@@ -1,10 +1,12 @@
 # Dialects
 
-`-std=c11|c17|c23` selects an ISO dialect. `-std=gnu11|gnu17|gnu23` selects
-the same dialect plus the GNU extensions. The default is `gnu17`.
+`-std=c99|c11|c17|c23` selects an ISO dialect. `-std=gnu99|gnu11|gnu17|gnu23`
+selects the same dialect plus the GNU extensions. The default is `gnu17`.
 
 | Option | `__STDC_VERSION__` | GNU extensions |
 |---|---|---|
+| `-std=c99` (`c9x`, `iso9899:1999`, `iso9899:199x`) | `199901L` | no |
+| `-std=gnu99` (`gnu9x`) | `199901L` | yes |
 | `-std=c11` | `201112L` | no |
 | `-std=c17` | `201710L` | no |
 | `-std=c23` | `202311L` | no |
@@ -19,6 +21,36 @@ In the ISO dialects, a GNU extension is an error, except:
 
 GCC's `-pedantic-errors` behaves the same way. The tests in `tests/elab`
 check every such rejection against GCC.
+
+## C99
+
+C99 is accepted as GCC accepts it, which is C11 with C11's additions
+diagnosed by `-pedantic` (so `-pedantic-errors` rejects them, and
+`__extension__` silences them):
+
+- the C11 keywords `_Alignas`, `_Alignof`, `_Atomic`, `_Generic`,
+  `_Noreturn`, `_Static_assert` and `_Thread_local` are accepted in
+  `gnu99`, and in `c99` after `__extension__` or in a system header;
+  otherwise each is an error, `dialect.c11-keyword`;
+- likewise anonymous structure and union members
+  (`dialect.c11-anonymous-member`) and the redefinition of a typedef
+  (`dialect.c11-typedef-redefinition`);
+- in `c99`, `u`, `U` and `u8` are not string or character literal
+  prefixes (`u8"x"` is the identifier `u8` and a string), and
+  `__STDC_UTF_16__` and `__STDC_UTF_32__` are not predefined; in `gnu99`
+  both are as in C11. This holds for both preprocessors.
+
+Everything else is as in C11 (`__STDC_VERSION__` aside): the C17 defect
+resolutions below apply, and the headers are the same (they test
+`__STDC_VERSION__` and use `__extension__` where needed). The
+`--emit=c` output for `c99` puts `__extension__` on the C11 forms it
+prints (static assertions, anonymous members, `_Thread_local` objects,
+`_Atomic` types), so it elaborates again in `c99`. Implicit function
+declarations and implicit `int`, which C99 removed, are errors as in the
+other dialects (`-fpermissive` makes them warnings). Tests: the C99 cases
+in `tests/cli/run.sh` (macros with both preprocessors, the keywords, the
+prefixes, the `--emit=c` round trip) and the dialect loops of
+`tests/cli/predefined.sh` and `tests/headers`.
 
 ## C17: defect resolutions
 

@@ -51,11 +51,14 @@ end MacroDef
 
 /-- The standard predefined macros with fixed values (C11 6.10.8.1 and
 6.10.8.2, C23 6.10.10.2), whose values this frontend requires in the
-dialect `d`. -/
+dialect `d`. `__STDC_UTF_16__` and `__STDC_UTF_32__` (C11 6.10.8.2) are
+defined where the `u` and `U` literals are, so not in `c99`, as in GCC. -/
 def standardMacros (d : Dialect) : List MacroDef :=
   [{ name := "__STDC__", body := "1" }, { name := "__STDC_HOSTED__", body := "1" },
-   { name := "__STDC_VERSION__", body := s!"{d.stdcVersion}L" },
-   { name := "__STDC_UTF_16__", body := "1" }, { name := "__STDC_UTF_32__", body := "1" }]
+   { name := "__STDC_VERSION__", body := s!"{d.stdcVersion}L" }] ++
+  (if d.hasUnicodeLiterals then
+    [{ name := "__STDC_UTF_16__", body := "1" }, { name := "__STDC_UTF_32__", body := "1" }]
+  else [])
 
 /-- Lower-case hexadecimal spelling, as GCC writes its limit macros. -/
 def natToHex (n : Nat) : String :=

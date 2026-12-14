@@ -323,6 +323,35 @@ Not yet complete, and what remains for each:
   *Elaboration profiles*, and `docs/PREPROCESSING.md`, *Library
   conformance*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
+- GNU compatibility (#45):
+  - `aligned` on a typedef of any complete type, and at a pointer
+    declarator, as in GCC: the type keeps its size and gets the alignment
+    (`Quals.align`; `docs/AST.md`, *Types*: aligned types), which objects,
+    members, bit-fields, parameters, compound literals and arrays of an
+    aligned array type take; an array of an element whose alignment
+    exceeds or does not divide its size is an error
+    (`decl.array-alignment`). Not supported: lowering an alignment below
+    the type's own (`unsupported.attribute`). Tests in
+    `tests/elab/ok/typedef-aligned.c`, `tests/elab/fail/array-aligned-*.c`
+    and `attr-aligned-*.c`, `tests/layout/aligned_scalar_typedef.c` and
+    `tests/emitc/progs/typedef_aligned_scalar.c`.
+  - Under `-fpermissive`, a character array initialised from a string
+    literal longer than the array (its terminating null aside) is a warning
+    and the string is truncated, as GCC does by default
+    (`init.string-too-long`; otherwise an error, as before).
+  - Under `-fpermissive`, K&R implicit `int` (`decl.implicit-int`) is a
+    warning, as in GCC 13 and earlier (GCC 14 made it an error unless
+    `-fpermissive`).
+  - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
+    `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
+    `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
+    `gnu99` and, in `c99`, under `__extension__` or in system headers
+    (otherwise `dialect.c11-keyword`), and so are anonymous members and
+    typedef redefinitions (`dialect.c11-anonymous-member`,
+    `dialect.c11-typedef-redefinition`); in `c99` the `u`, `U` and `u8`
+    prefixes are not string or character prefixes and `__STDC_UTF_16__`
+    and `__STDC_UTF_32__` are not predefined (`docs/DIALECTS.md`). The
+    `--emit=c` output for `c99` puts `__extension__` on the C11 forms.
 
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
@@ -358,6 +387,17 @@ milestones 4 and 6 above.
 
 ## Notes for consumers
 
+- `Quals` has a new field, `align : Nat` (default 0; #45): the alignment
+  of an aligned typedef or pointer declarator (`docs/AST.md`, *Types*:
+  aligned types). It takes part in `Quals` equality and `QualType.same`
+  but not in compatibility; `Quals.isNone` still means no C qualifier, and
+  `Quals.cvr` drops the alignment. Objects, members and composites already
+  record the alignments it gives, so a consumer that reads those needs
+  nothing new; one that computes the alignment of a type itself must take
+  the larger of the type's and `quals.align` (also for array elements).
+  The JSON encoding stays at version 1: `quals` has an optional `align`
+  member. `Standard` has a new first constructor, `c99` (a `match` needs
+  the case), and `-fpermissive` now also downgrades `init.string-too-long`.
 - A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
   whose floating-point semantics are not Annex F's (an out-of-range
   floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it
@@ -540,7 +580,8 @@ milestones 4 and 6 above.
   rejected (`unsupported.init-size`); `--emit=data` gives each object's
   defined-bit mask; a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
-  other declarators is rejected (`unsupported.attribute`).
+  other declarators is rejected (`unsupported.attribute`; accepted since
+  #45).
 - `tests/perf` now measures the preprocessing phase (the built-in
   preprocessor's, which includes the host probe) and has two preprocessor
   shapes, `macro-chain` and `macro-argument`. Their baselines, and those
@@ -628,12 +669,6 @@ milestones 4 and 6 above.
     the nightly range of `tests/generators/interp.sh` skips them, and its CI
     seeds are ones that elaborate.
 - Open follow-ups from the second milestone-3 review:
-  - `aligned` on a typedef or at a pointer declarator (including C23
-    `int * [[gnu::aligned(16)]] p`) is still rejected with
-    `unsupported.attribute`. Honouring it needs an alignment that travels
-    with `QualType` (kept through qualification and typedef names, ignored
-    by compatibility) and is used by every layout query; that is a type
-    representation change, deferred rather than made under time pressure.
   - The layout cross-check still takes untagged composites reached only as
     members, and untagged enums, from their containing types: they get no
     size and alignment probes of their own. Probing them needs the dump to

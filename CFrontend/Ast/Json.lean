@@ -170,7 +170,8 @@ def encInt (v : Int) : Json := if v.natAbs ≤ maxSafe then .num v else .str (to
 
 /-- The qualifiers of a type. -/
 def encQuals (q : Quals) : Json :=
-  .obj #[("const", .bool q.const), ("volatile", .bool q.volatile), ("restrict", .bool q.restrict)]
+  .obj (#[("const", .bool q.const), ("volatile", .bool q.volatile), ("restrict", .bool q.restrict)] ++
+    (if q.align == 0 then #[] else #[("align", .num q.align)]))
 
 structure EncState where
   /-- The text written so far. -/
@@ -235,7 +236,9 @@ def wStrOpt : Option String → EncM Unit := wOpt wStr
 
 def wQuals (q : Quals) : EncM Unit := do
   openObj "const"; wBool q.const; key "volatile"; wBool q.volatile
-  key "restrict"; wBool q.restrict; close
+  key "restrict"; wBool q.restrict
+  if q.align != 0 then key "align"; wNat q.align
+  close
 
 /-- The index of file `f`, adding it when it is new. -/
 def fileId (f : String) : EncM Nat := do
@@ -795,9 +798,15 @@ def decPos (j : Json) : DecM SrcPos := do
            offset := ← within "[3]" (decNat o) }
 
 def decQuals (j : Json) : DecM Quals := do
-  let fs ← fields j "qualifiers" #["const", "volatile", "restrict"]
+  let fs ← fieldsOpt j "qualifiers" #["const", "volatile", "restrict"] #["align"]
+  -- An alignment is present only when it is not the type's own (0), and is
+  -- a power of 2.
+  let align ← fldD fs "align" 0 fun v => do
+    let n ← decNat v
+    unless n ≥ 2 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2, at least 2"
+    pure n
   return { const := ← fld fs "const" decBool, volatile := ← fld fs "volatile" decBool,
-           restrict := ← fld fs "restrict" decBool }
+           restrict := ← fld fs "restrict" decBool, align }
 
 def decFunType (j : Json) : DecM FunType := do
   let fs ← fields j "a function type" #["ret", "params", "variadic", "prototyped"]

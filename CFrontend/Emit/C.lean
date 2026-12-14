@@ -228,7 +228,16 @@ where
 
 def typeName (c : Ctx) (q : QualType) : String := tyDecl c q ""
 
-def layoutOf (c : Ctx) (t : CType) : Option ScalarLayout := Elab.typeLayout c.st t
+/-- A type without the alignments of aligned typedefs (`Quals.align`) in
+it that change its layout: those of array elements. The output does not
+spell them (it has no typedef names); the objects, members and composites
+record their alignments, which the output gives with `aligned`. -/
+partial def stripAlign : CType → CType
+  | .array e n => .array (.mk (stripAlign e.ty) e.quals.cvr e.written) n
+  | t => t
+
+/-- The layout of `t` as the output spells it (`stripAlign`). -/
+def layoutOf (c : Ctx) (t : CType) : Option ScalarLayout := Elab.typeLayout c.st (stripAlign t)
 
 /-- The alignment a declaration of type `t` has without attributes. -/
 partial def naturalAlign (c : Ctx) (t : CType) : Nat :=
@@ -474,6 +483,20 @@ def arithOpStr : ArithOp → String
 def cmpOpStr : CmpOp → String
   | .lt => "<" | .gt => ">" | .le => "<=" | .ge => ">=" | .eq => "==" | .ne => "!="
 
+/-- Whether a type mentions `_Atomic`, a C11 keyword that `c99` accepts
+only after `__extension__` (as GCC's `-pedantic` does). -/
+partial def mentionsAtomic : CType → Bool
+  | .atomic .. => true
+  | .pointer q => mentionsAtomic q.ty
+  | .array e _ => mentionsAtomic e.ty
+  | .function f => mentionsAtomic f.ret.ty || f.params.any (mentionsAtomic ·.ty)
+  | _ => false
+
+/-- Whether a declaration of type `t` needs `__extension__` in `c99` (and
+not in `gnu99` or C11 and later): its type mentions `_Atomic`. -/
+partial def needsC11Extension (c : Ctx) (t : CType) : Bool :=
+  !c.dialect.hasC11 && !c.dialect.gnu && mentionsAtomic t
+
 /-- Whether an object type uses a GNU extension that a strict dialect
 accepts only after `__extension__`: an array of zero elements, or an array
 of structures with a flexible array member. -/
@@ -483,8 +506,13 @@ partial def needsExtension (c : Ctx) : CType → Bool
     (match e.ty with
      | .composite id => (c.p.composites[id]?.map (·.hasFlexibleArray)).getD false
      | _ => false) ||
-    needsExtension c e.ty
-  | _ => false
+    needsExtension c e.ty || needsC11Extension c (.array e n)
+  | t => needsC11Extension c t
+
+/-- `__extension__ ` for a C11 construct that `c99` accepts only after it
+(a `_Static_assert`, an anonymous member, `_Thread_local`). -/
+def c11Ext (c : Ctx) : String :=
+  if !c.dialect.hasC11 && !c.dialect.gnu then "__extension__ " else ""
 
 /-- `__extension__ ` for a declaration of an object of type `t` that needs
 it outside the GNU dialects. -/
@@ -902,6 +930,9 @@ partial def pe (e : Expr) : M (String × Bool) := do
       -- erased in the function type) cannot be written as a cast outside a
       -- prototype; C converts the argument implicitly.
       if Elab.hasUnspecifiedBound e.ty.ty then pe x
+      -- Between types that differ only in the alignments of aligned
+      -- typedefs, which the output does not spell.
+      else if !e.ty.ty.same x.ty.ty && e.ty.ty.dropAlign.same x.ty.ty.dropAlign then pe x
       else match retypedFnPtr c x with
         | some pt =>
           if e.ty.ty.same (.pointer (.ofType (.function pt))) then
@@ -1518,7 +1549,8 @@ def globalLines (g : GlobalVar) : M (String × Option String) := do
      | some m => [s!"tls_model(\"{tlsName m}\")"]
      | none => [])
   let core := (if g.threadLocal then "_Thread_local " else "") ++ tyDecl c g.type cname ++ label
-  let ext := if needsExtension c g.type.ty then "__extension__ " else ""
+  let ext := if needsExtension c g.type.ty then "__extension__ "
+    else if g.threadLocal then c11Ext c else ""
   let storage := ext ++ if g.linkage == .external then "" else "static "
   let alias := attrList (attrs ++ aliasAttr g.attrs)
   let fwd := ext ++ (if g.linkage == .external then "extern " else "static ") ++ core ++ attrList attrs ++ ";"
@@ -1552,7 +1584,8 @@ def functionDeclLine (f : FunctionDecl) : M String := do
     (match f.align with
      | some a => [s!"aligned({a})"]
      | none => []) ++ symAttrs f.attrs ++ aliasAttr f.attrs
-  return storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
+  let ext := if needsC11Extension c (.function (printedFunType f)) then "__extension__ " else ""
+  return ext ++ storage ++ inl ++ tyDecl c (.ofType (.function (printedFunType f))) cname ++
     asmLabel f.name f.symbol ++ attrList attrs ++ ";"
 
 /-- The parameter bound whose dimension a bound's expression computes, as
@@ -1671,6 +1704,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let mut conv : Array (LocalVar × Expr) := #[]
   -- Those of variably modified type, declared after the bounds are set.
   let mut vmConv : Array (LocalVar × Expr) := #[]
+  let mut alignTypedefs := ""
   for p in b.params do
     if b.knr && knrConverted p then
       let inName := s!"{p.var.name}#in"
@@ -1682,6 +1716,13 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
     else if vmParam p then
       ps := ps.push ""
+    else if p.var.align > naturalAlign c p.var.type.ty then
+      -- A parameter of an aligned type (`Quals.align`): a parameter takes
+      -- no `aligned`, so it is declared with a typedef that has it.
+      let t := s!"__lcf_param_align_{f.name}_{ps.size}"
+      alignTypedefs := alignTypedefs ++
+        s!"typedef {tyDecl c (if b.knr then p.incoming else p.var.type) t} __attribute__((aligned({p.var.align})));\n"
+      ps := ps.push s!"{t} {cn p.var.name}"
     else
       ps := ps.push (tyDecl c (if b.knr then p.incoming else p.var.type) (cn p.var.name))
   let storage := if f.linkage == .internal then "static " else ""
@@ -1749,7 +1790,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           if let some x := dimOf p.var.type.ty pb (printedName k) then replace := replace.insert bn x
     let plist := if ps.isEmpty && !f.type.variadic then "void"
       else ", ".intercalate (ps.toList ++ (if f.type.variadic then ["..."] else []))
-    let head := storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " "
+    let ext := if needsC11Extension c (.function f.type) then "__extension__ " else ""
+    let head := alignTypedefs ++ ext ++ storage ++ inl ++ tyDecl c f.type.ret (cname ++ "(" ++ plist ++ ")") ++ " "
     let locals := locals.filter fun n => !droppedBounds.contains n
     let mut body' : Array Stmt := #[]
     let mut lastKept := 0
@@ -1873,7 +1915,7 @@ partial def compBody (c : Ctx) (id : CompositeId) (ind : String) : Array String 
         let sc := c.p.composites[sub]!
         let (attrs, _) := compAttrs c sc
         let qs := " ".intercalate (qualWords m.type.quals)
-        let ext := if sc.members.isEmpty then "__extension__ " else ""
+        let ext := if sc.members.isEmpty then "__extension__ " else c11Ext c
         let head := ext ++ (if qs.isEmpty then "" else qs ++ " ") ++ compKeyword c sub ++ " " ++ attrs
         let body := compBody c sub ind2
         out := out.push (ind2 ++ head ++ body[0]!) ++ (body.extract 1 body.size).pop
@@ -1963,10 +2005,10 @@ partial def compositeDefs (c : Ctx) : Array String := Id.run do
       out := out.push (ext ++ "typedef " ++ kw ++ " " ++ attrs ++ body[0]!) ++ (body.extract 1 body.size).pop
       out := out.push s!"} {td} __attribute__((aligned({comp.align})));"
     let ty := if td.isEmpty then kw ++ " " ++ tag else td
-    out := out.push s!"_Static_assert(sizeof({ty}) == {comp.size}, \"size of {ty}\");"
-    out := out.push s!"_Static_assert(_Alignof({ty}) == {comp.align}, \"alignment of {ty}\");"
+    out := out.push s!"{c11Ext c}_Static_assert(sizeof({ty}) == {comp.size}, \"size of {ty}\");"
+    out := out.push s!"{c11Ext c}_Static_assert(_Alignof({ty}) == {comp.align}, \"alignment of {ty}\");"
     for (path, off) in ordinaryMembers c id 0 do
-      out := out.push s!"_Static_assert(__builtin_offsetof({ty}, {path}) == {off}, \"offset of {ty}.{unKeywordName path}\");"
+      out := out.push s!"{c11Ext c}_Static_assert(__builtin_offsetof({ty}, {path}) == {off}, \"offset of {ty}.{unKeywordName path}\");"
   return out
 
 def enumDefs (c : Ctx) : Array String := Id.run do
@@ -1989,8 +2031,8 @@ def enumDefs (c : Ctx) : Array String := Id.run do
     out := out.push s!"enum {pk}{tag}{fixed} \{ {", ".intercalate items} };"
     let size := (c.t.intLayout e.compatible).size
     let sg := if c.t.isSigned e.compatible then 1 else 0
-    out := out.push s!"_Static_assert(sizeof(enum {tag}) == {size}, \"size of enum {tag}\");"
-    out := out.push s!"_Static_assert((((enum {tag})(-1)) < 0) == {sg}, \"signedness of enum {tag}\");"
+    out := out.push s!"{c11Ext c}_Static_assert(sizeof(enum {tag}) == {size}, \"size of enum {tag}\");"
+    out := out.push s!"{c11Ext c}_Static_assert((((enum {tag})(-1)) < 0) == {sg}, \"signedness of enum {tag}\");"
   return out
 
 /-! ## Names -/

@@ -53,7 +53,7 @@ lcf_bitint BITINT_MAXWIDTH ;
 EOF
 
 fail=0
-for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
   if ! "$BIN" --cc="$WORK/hostcc" -std=$std -E "$WORK/t.c" > "$WORK/t.i" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then
     echo "FAIL [$std] preprocessing:"; head -5 "$WORK/err.txt"; fail=1; continue

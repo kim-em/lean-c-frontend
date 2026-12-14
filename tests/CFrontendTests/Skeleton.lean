@@ -20,7 +20,15 @@ def dialectTests : List TestCase :=
   [checkEq "default is gnu17" Dialect.default.name "gnu17",
    checkEq "c18 synonym" (Dialect.parse? "c18") (some ⟨.c17, false⟩),
    checkEq "gnu2x synonym" (Dialect.parse? "gnu2x") (some ⟨.c23, true⟩),
-   checkEq "unknown" (Dialect.parse? "c99") none,
+   checkEq "unknown" (Dialect.parse? "c89") none,
+   checkEq "c9x synonym" (Dialect.parse? "c9x") (some ⟨.c99, false⟩),
+   checkEq "gnu99" (Dialect.parse? "gnu99") (some ⟨.c99, true⟩),
+   checkEq "C99 version" (Dialect.stdcVersion ⟨.c99, false⟩) 199901,
+   checkEq "host flags c99" (Dialect.hostStdFlags ⟨.c99, false⟩) ["-std=c99"],
+   checkEq "no __STDC_UTF_16__ in c99"
+     ((standardMacros ⟨.c99, false⟩).find? (·.name == "__STDC_UTF_16__") |>.map (·.body)) none,
+   checkEq "__STDC_UTF_16__ in gnu99, as GCC"
+     ((standardMacros ⟨.c99, true⟩).find? (·.name == "__STDC_UTF_16__") |>.map (·.body)) (some "1"),
    checkEq "C11 version" (Dialect.stdcVersion ⟨.c11, true⟩) 201112,
    checkEq "C17 version" (Dialect.stdcVersion ⟨.c17, false⟩) 201710,
    checkEq "C23 version" (Dialect.stdcVersion ⟨.c23, false⟩) 202311,

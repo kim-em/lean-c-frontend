@@ -83,7 +83,7 @@ def finish : ElabM Unit := do
     -- The type may have become complete after a declaration (`struct S s;
     -- struct S { double d; };`): the alignment is that of the final type.
     let g := globals[i]!
-    if let some l := typeLayout st g.type.ty then
+    if let some l := qualLayout st g.type then
       -- An array object of at least the target's size is aligned to at
       -- least its minimum (System V AMD64 ABI §3.1.2), for the final type,
       -- unless a declaration gives it an explicit alignment, which GCC

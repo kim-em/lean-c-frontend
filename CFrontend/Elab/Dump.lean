@@ -242,7 +242,9 @@ partial def untaggedRoots (p : Program) : Array (CompositeId × String) := Id.ru
       | .atomic b _ _ => t := .ofType b
       | .composite id =>
         let c := p.composites[id]!
-        if c.tag.isNone && c.complete && !seen.contains id then
+        -- Not through an aligned typedef (`Quals.align`): GCC's type of
+        -- the comma would keep its alignment.
+        if c.tag.isNone && c.complete && !seen.contains id && t.quals.align == 0 then
           seen := seen.insert id
           -- The comma drops qualifiers, so the probes can assign members.
           out := out.push (id, s!"__typeof__((0,{e}))")

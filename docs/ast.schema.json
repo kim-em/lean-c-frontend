@@ -224,6 +224,10 @@
         },
         "restrict": {
           "type": "boolean"
+        },
+        "align": {
+          "type": "integer",
+          "minimum": 2
         }
       },
       "required": [
