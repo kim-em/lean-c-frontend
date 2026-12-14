@@ -313,6 +313,16 @@ Not yet complete, and what remains for each:
   program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
   in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
   `tests/cli/run.sh` (both preprocessors).
+- No Annex F claim under a profile (#50): `--reject=annex-f`
+  (`ProfileFeature.annexF`, also in `--reject=all`) rejects no construct;
+  it leaves `__STDC_IEC_559__` undefined and sets `__GCC_IEC_559` and
+  `__GCC_IEC_559_COMPLEX` to 0, for both preprocessors, so that glibc's
+  `stdc-predef.h` claims neither Annex F nor Annex G either (in C23, nor
+  `__STDC_IEC_60559_BFP__` or `__STDC_IEC_60559_COMPLEX__`). Without it the
+  GCC-compatible macros are kept. Documented in `docs/INTERFACE.md`,
+  *Elaboration profiles*, and `docs/PREPROCESSING.md`, *Library
+  conformance*; tests in `tests/profile/run.sh` and
+  `tests/CFrontendTests/Api.lean`.
 
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
@@ -348,6 +358,13 @@ milestones 4 and 6 above.
 
 ## Notes for consumers
 
+- A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
+  whose floating-point semantics are not Annex F's (an out-of-range
+  floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it
+  so that no Annex F conformance macro is predefined. It is the only class
+  with no `profile.*` diagnostic, and `--reject=all` now includes it, so
+  under `all` `__STDC_IEC_559__` is no longer defined. A `match` on
+  `ProfileFeature` needs the new case.
 - `#pragma STDC FENV_ACCESS ON`, and `#pragma STDC FENV_ROUND` other than
   `FE_TONEAREST` or `FE_DYNAMIC`, are now errors (`unsupported.pragma`;
   #49), where they used to be ignored: a program that elaborates relies on

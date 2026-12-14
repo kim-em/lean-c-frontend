@@ -124,8 +124,8 @@ options:
   -w                      suppress warnings
   --reject=CLASS,...      the elaboration profile: reject these feature classes
                           (stmt-expr, switch, vla, atomics, thread-local, complex,
-                          int128, long-double, bitint, memcpy, or all) with
-                          profile.CLASS errors, and set their macros
+                          int128, long-double, bitint, memcpy, annex-f, or all)
+                          with profile.CLASS errors, and set their macros
                           (docs/INTERFACE.md, Elaboration profiles)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit

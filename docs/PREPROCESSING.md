@@ -358,12 +358,30 @@ it is taken from the host compiler. Groups:
   preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
-  as GCC applies it; 0 under a profile that rejects complex types) and `__STDC_ISO_10646__` 201706L. These are
+  as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
   what glibc's `stdc-predef.h` gives every program that the host compiler
   compiles normally (it is pre-included unless `-nostdinc` is given, and
-  `-nostdinc` suppresses it here). `float` and `double` follow IEC 60559 and Annex F for the
-  operations this frontend supports; `long double` values are rejected
-  with a diagnostic (PLAN.md, *Accepted language*).
+  `-nostdinc` suppresses it here; `__STDC_IEC_559_COMPLEX__`, which it
+  also defines, is not predefined here). `float` and `double` follow IEC 60559 and Annex F for the
+  operations this frontend supports, and evaluation is always in the
+  default floating-point environment (no `FENV_ACCESS ON`, *The
+  frontend's headers*, `<float.h>`); `long double` values are rejected
+  with a diagnostic (PLAN.md, *Accepted language*). The C23 macros
+  `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__` are not
+  predefined. Under an elaboration profile (`docs/INTERFACE.md`,
+  *Elaboration profiles*):
+  - one that rejects `annex-f` (a consumer whose floating-point
+    semantics are not Annex F's, such as the compiler core's, for which an
+    out-of-range conversion of a floating value to an integer type is
+    undefined) leaves `__STDC_IEC_559__` undefined and sets
+    `__GCC_IEC_559` and `__GCC_IEC_559_COMPLEX` to 0, so that glibc's
+    `stdc-predef.h`, if a program includes it, claims neither Annex F nor
+    Annex G, in any dialect;
+  - one that rejects complex types sets `__GCC_IEC_559_COMPLEX` to 0.
+
+  Both preprocessors see the same values: the external one gets `-D` for
+  the values that differ from the host's and `-U` for the macros the
+  profile leaves undefined that the host keeps under `-undef`.
 - **Target.** Architecture and OS macros from `Target.archMacros`
   (`__x86_64__`, `__amd64__`, the baseline `__MMX__`, `__SSE__`,
   `__SSE2__`, `__FXSR__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__linux__`,
