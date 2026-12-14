@@ -24,6 +24,18 @@ lake build                 # library and the lean-cfront executable
 .lake/build/bin/lean-cfront --help
 ```
 
+## Releases
+
+Starting with `v4.37.0-rc2`, there is a release tag for every Lean stable
+release and release candidate. Each tag is named after its toolchain
+(for example `v4.37.0-rc2`) and points to a commit of `main` that is pinned
+to that toolchain in `lean-toolchain` and passes CI. A tag is made only
+once this repository's own dependencies have a tag for the same toolchain.
+To use the frontend from another Lake project, require the tag that matches
+your toolchain rather than a bare commit. This policy is shared with
+lean-hardware-float, lean-verified-asm and lean-verified-c-compiler
+(lean-c-frontend#35).
+
 ## Running
 
 ```bash
