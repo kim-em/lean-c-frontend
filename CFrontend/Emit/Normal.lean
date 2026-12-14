@@ -326,7 +326,7 @@ def unKwRefs (t : String) : String := Id.run do
     while (cs[i]?.any Char.isAlpha) do out := out.push cs[i]!; i := i + 1
     if cs[i]? == some '[' then
       out := out.push '['; i := i + 1
-      if String.mk (cs.extract i (i + 9)).toList == "__lcf_kw_" then i := i + 9
+      if String.ofList (cs.extract i (i + 9)).toList == "__lcf_kw_" then i := i + 9
   return out
 
 /-- The prototype a call without one is checked against in the output
