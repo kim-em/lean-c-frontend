@@ -228,8 +228,8 @@ does not make optional.
 
 What a profile guarantees in the elaborated program of a translation unit
 that elaborates under it (`docs/AST.md`): with `vla`, no `ArrayLen.variable`
-or `unspecified`, no `vlaBound`, `vlaAlloc`, `vlaFree`, `vlaExit` or
-`vmDecl` statement and no `vmPtrAdd` or `vmPtrDiff`; with `atomics`, no
+or `unspecified`, no `vlaBound`, `vlaAlloc`, `vlaFree`, `vlaExit`,
+`vmDecl` or `vmStatic` statement and no `vmPtrAdd` or `vmPtrDiff`; with `atomics`, no
 `CType.atomic` and no atomic node; with `thread-local`, no
 `GlobalVar.threadLocal`; with `complex`, no `CType.complex` and no
 `complexConst`; with `int128`, no `IntKind.int128` or `uint128`; with

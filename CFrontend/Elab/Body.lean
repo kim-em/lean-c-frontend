@@ -145,18 +145,24 @@ bound is a `size_t` object of the innermost block, set from its promoted
 size expression. -/
 def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (Array Ast.Stmt) := do
   if bs.isEmpty then return #[]
-  let some _ ← getFn
-    | if (← currentScopeKind) == .file then
-        fail pos "decl.vla-file-scope" "variably modified type at file scope"
-      else fail pos "unsupported.vla" "a variable length array type is not supported here"
+  -- In a parameter declarator, before the function's context exists: the
+  -- bounds are locals of the function, if this is a definition.
+  let proto := (← getFn).isNone && (← currentScopeKind) == .prototype
+  if (← getFn).isNone && !proto then
+    if (← currentScopeKind) == .file then
+      fail pos "decl.vla-file-scope" "variably modified type at file scope"
+    else fail pos "unsupported.vla" "a variable length array type is not supported here"
   let st ← sizeTType
   let al := ((← target).intLayout (← target).sizeT).align
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
       return .expr (mkE (.conv .toVoid (← lvalueConv e)) (.ofType .void) .rvalue p)
-    modifyFn fun c => { c with usedNames := c.usedNames.insert b }
-    addLocal { name := b, type := st, align := al, loc := p }
+    if proto then
+      modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
+    else
+      modifyFn fun c => { c with usedNames := c.usedNames.insert b }
+      addLocal { name := b, type := st, align := al, loc := p }
     return .vlaBound b (← promote e)
 
 /-- Enter the scope of a variably modified declaration (`FnCtx.vmLive`). -/
@@ -382,8 +388,15 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   | .vaArg l ap tn =>
     let ap ← vaListPtr ap false
     let (t, bs) ← withBounds (elabTypeName (hooks ()) tn)
+    -- C11 7.16.1.1p2: the type is one that a pointer to is spelled by
+    -- appending `*`, which an array type is not, so the behaviour is
+    -- undefined. GCC (11 to 15) stops with an internal error on a
+    -- variable length array type, and reads a fixed array as an aggregate
+    -- passed by value, which no argument can be.
     if t.ty.isVLA then
-      fail l.pos "unsupported.vla" "va_arg of a variable length array type is not supported"
+      fail l.pos "expr.va-arg-type" "va_arg of a variable length array type (C11 7.16.1.1p2: undefined)"
+    if t.ty matches .array .. then
+      fail l.pos "unsupported.va-arg-array" "va_arg of an array type (C11 7.16.1.1p2: undefined) is not supported"
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
     if t.ty.isLongDouble then failUnsupported l.pos .longDouble "unsupported.long-double" "long double values are not supported"
@@ -431,6 +444,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
     let g := mkE (.var r) ty .lvalue pos
     -- A block-scope static object of variably modified type, as declared.
     if let some vt := (← getFn).bind (·.staticViews[idx]?) then
+      if (← get).inStaticInit then return g
       let a := mkE (.addrOf g) (.ofType (.pointer ty)) .rvalue pos
       return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt)))) vt .lvalue pos
     return g
@@ -637,7 +651,8 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
   let vt := lhs.ty.valueType
   let one := intConstE 1 .int pos
   match vt.ty with
-  | .pointer _ =>
+  | .pointer q =>
+    if q.ty.isVLA then return ← vmAtomicPtrAdd pos lhs one (!inc) (!pre)
     let sz ← pointeeSize vt.ty pos
     atomicRMWOn pos lhs (.ptrAdd sz !inc) one !pre
   | t =>
@@ -647,6 +662,21 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
     let k ← arithKind ct pos
     atomicRMWOn pos lhs (.arith (if inc then .add else .sub) k (.ofType ct) .usualArith .assign)
       (convTo .usualArith one ct) !pre
+
+/-- `p += n`, `p -= n`, `++` and `--` on an atomic pointer to a variable
+length array (C11 6.5.16.2p3): the read-modify-write in bytes that GCC's
+fetch builtins perform (`ptrAdd 1`), of `n` times the canonical size of the
+pointee, as `__atomic_add_fetch (&p, n * sizeof *p, __ATOMIC_SEQ_CST)`
+gives it: the product, converted to the pointer type and then to
+`ptrdiff_t`. -/
+partial def vmAtomicPtrAdd (pos : SrcPos) (lhs n : AExpr) (sub fetchOld : Bool) : ElabM AExpr := do
+  let vt := lhs.ty.valueType
+  let .pointer q := vt.ty | fail pos "internal.vla" "expected a pointer"
+  let some sz ← vmSizeOf? q pos | fail pos "internal.vla" "no size for a variable length array"
+  let tg ← target
+  let v ← castTo pos vt (← arithmetic .mul n sz pos)
+  let v ← castTo pos (intType tg.ptrdiffT) v
+  atomicRMWOn pos lhs (.ptrAdd 1 sub) v fetchOld
 
 /-- An atomic read-modify-write of the plain operators on an atomic object:
 sequentially consistent, on a lock-free object only. -/
@@ -841,7 +871,9 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     if (o == .add || o == .sub) && lt.isPointer then
       if !rhs.ty.ty.isInteger then fail pos "expr.type" "invalid operands to compound assignment"
       if let .pointer q := lt then
-        if q.ty.isVLA && !atomic then return ← vmPtrUpdate pos lhs rhs (o == .sub) false
+        if q.ty.isVLA then
+          if atomic then return ← vmAtomicPtrAdd pos lhs rhs (o == .sub) false
+          return ← vmPtrUpdate pos lhs rhs (o == .sub) false
       let sz ← pointeeSize lt pos
       if atomic then return ← atomicRMWOn pos lhs (.ptrAdd sz (o == .sub)) (← promote rhs) false
       return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
@@ -1257,6 +1289,11 @@ partial def atomicFetchOp (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Qua
     if scaled then
       if !v.ty.ty.isInteger then
         fail v.loc "atomic.operand-type" s!"the operand of '{n}' on a pointer must be an integer"
+      -- On a pointer to a variable length array, scaled at run time.
+      if let .pointer q := vt.ty then
+        if let some sz ← vmSizeOf? q pos then
+          let v ← castTo v.loc vt (← arithmetic .mul v sz pos)
+          return mk (.ptrAdd 1 (op == "sub")) (← castTo v.loc (intType (← target).ptrdiffT) v)
       let v ← castTo v.loc (intType (← target).ptrdiffT) v
       return mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub")) v
     let v ← castTo v.loc vt v
@@ -1948,7 +1985,9 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
 /-- The initialiser of an object with static or thread storage: both forms. -/
 partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
     ElabM Ast.GlobalInit := do
-  let tree ← elabInitializer t init pre
+  let saved := (← get).inStaticInit
+  modify fun s => { s with inStaticInit := true }
+  let tree ← try elabInitializer t init pre finally modify fun s => { s with inStaticInit := saved }
   let s ← get
   if denseTooLarge s t tree then
     fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
@@ -2084,19 +2123,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if d.type.ty.isVM && s.storage == some .static then
     if d.type.ty.isVLA then
       fail pos "decl.vla-static" s!"storage size of '{name}' isn't constant"
-    -- A static pointer to a variable length array (6.7.6.2p2 allows it in
-    -- a block): its bounds are set each time the declaration is reached;
-    -- the lifted global has a type without them (`staticVMType?`). The
-    -- scope of the identifier is that of the bounds the declaration sets,
-    -- for the jump rules: one that sets none is not supported.
-    let all := (vmBounds d.type.ty).all fun b => db.any (·.1 == b)
-    match staticVMType? d.type.ty with
-    | some gt =>
-      if !all then
-        fail pos "unsupported.vla-static" s!"the static object '{name}' of variably modified type without bounds of its own is not supported"
-      return ← staticVMObject s a name pos d.type gt db init pre
-    | none =>
-      fail pos "unsupported.vla-static" s!"the static object '{name}' of this variably modified type is not supported"
+    -- A static object of variably modified type, such as a pointer to a
+    -- variable length array (6.7.6.2p2 allows it in a block): its bounds
+    -- are set each time the declaration is reached; the lifted global has
+    -- a type without them, compatible with every value they take: the
+    -- variable length arrays incomplete (`staticVMType?`), or where that
+    -- is no type (`int (*)[n][m]`) of unspecified size, `[*]`.
+    let gt := (staticVMType? d.type.ty).getD (eraseBoundsT d.type.ty)
+    return ← staticVMObject s a name pos d.type gt db init pre
   if d.type.ty.isVLA then
     -- A variable length array object (6.7.6.2p4), allocated when the
     -- declaration is reached (6.2.4p7). It has no initialiser (6.7.9p3).
@@ -2177,7 +2211,9 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
     | none => pure { typed := .zero, flat := pushZeros #[] lay.size }
   let ro := isReadOnlyObject (← get) gq
   modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
-  return bstmts
+  -- The scope of the identifier begins here, for the jump rules.
+  pushLive (linkKey false idx) false
+  return bstmts.push (.vmStatic (linkKey false idx) t)
 
 /-- The type of an object declared with GCC's `__auto_type`: that of its
 initialiser after lvalue conversion and decay, which drops qualifiers and
@@ -2748,6 +2784,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let H := hooks ()
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
+  modify fun st => { st with protoLocals := #[] }
   let d ← declarator H s.type f.decl .decl
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
@@ -2806,10 +2843,6 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       let ty := adjustParam ty {}
-      -- A variably modified parameter is printed by --emit=c as an
-      -- incoming pointer to an incomplete array (`staticVMType?`).
-      if ty.ty.isVM && (staticVMType? ty.ty).isNone then
-        fail p "unsupported.vla-knr" s!"the variably modified type of the old-style parameter '{n}' is not supported"
       -- The default argument promotions; an enumerated type promotes as
       -- its compatible integer type.
       let incoming : QualType := match ty.ty, intKindOf? (← get) ty.ty with
@@ -2862,6 +2895,14 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       if used.contains b || b.isEmpty then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
       else if hasSideEffects e then
         entry := entry.push (.expr (mkE (.conv .toVoid e) (.ofType .void) .rvalue bp))
+  -- The bounds of type names in the parameters' size expressions that the
+  -- entry evaluates (`State.protoLocals`) are locals of the body.
+  let nested := VLA.boundsIn entry
+  for v in (← get).protoLocals do
+    if nested.contains v.name then
+      modifyFn fun c => { c with usedNames := c.usedNames.insert v.name }
+      addLocal v
+  modify fun st => { st with protoLocals := #[] }
   let mut stmts := entry ++ (← blockItems items)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
   for h : k in [0:c.gotos.size] do

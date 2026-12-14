@@ -515,6 +515,14 @@ inductive Stmt where
   begins here, for the jump rules (6.8.6.1p1). It does nothing when
   executed. -/
   | vmDecl (name : String)
+  /-- The declaration of the block-scope `static` object `symbol` (a global
+  of no linkage, lifted from the block) of the variably modified type
+  `type`, which is not a variable length array: `type` is the object's type
+  as declared, with the bounds set in scope (before this statement), and is
+  compatible with the global's type, which has none. The scope of the
+  declaration begins here, for the jump rules (6.8.6.1p1). It does nothing
+  when executed. -/
+  | vmStatic (symbol : String) (type : QualType)
   /-- An `asm` statement (GNU extension). `outputs[i]` is the lvalue of
   output operand `info.outputs[i]`, and `inputs[i]` the expression of input
   operand `info.inputs[i]`: an lvalue for a memory-only constraint (the

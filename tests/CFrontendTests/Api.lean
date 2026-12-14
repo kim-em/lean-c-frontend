@@ -348,7 +348,7 @@ partial def stmtF : Stmt → List ProfileFeature
   | .for c s b => c.toList.flatMap exprF ++ s.toList.flatMap exprF ++ stmtF b
   | .case _ _ s | .default s | .label _ s => stmtF s
   | .vlaBound _ e | .vlaAlloc _ e _ => .vla :: exprF e
-  | .vlaFree _ | .vmDecl _ => [.vla]
+  | .vlaFree _ | .vmDecl _ | .vmStatic .. => [.vla]
   | .vlaExit _ j => .vla :: stmtF j
   | .asm _ outs ins => outs.toList.flatMap exprF ++ ins.toList.flatMap exprF
   | _ => []

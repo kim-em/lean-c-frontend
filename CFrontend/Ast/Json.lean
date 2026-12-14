@@ -494,6 +494,7 @@ partial def wStmt : Stmt → EncM Unit
   | .vlaFree ns => do kindObj "vlaFree"; key "names"; wStrs ns; close
   | .vlaExit ns j => do kindObj "vlaExit"; key "names"; wStrs ns; key "jump"; wStmt j; close
   | .vmDecl n => do kindObj "vmDecl"; key "name"; wStr n; close
+  | .vmStatic n t => do kindObj "vmStatic"; key "symbol"; wStr n; key "type"; typeRef t; close
   | .asm a outs ins => do
     kindObj "asm"; key "info"; wAsmInfo a; key "outputs"; wArr outs wExpr; key "inputs"; wArr ins wExpr
     close
@@ -1147,6 +1148,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "names", "jump"]
     return .vlaExit (← fld fs "names" (decArrayOf decStr)) (← s fs "jump")
   | "vmDecl" => let fs ← fields j w #["kind", "name"]; return .vmDecl (← fld fs "name" decStr)
+  | "vmStatic" =>
+    let fs ← fields j w #["kind", "symbol", "type"]
+    return .vmStatic (← fld fs "symbol" decStr) (← fld fs "type" decTypeRef)
   | "asm" =>
     let fs ← fields j w #["kind", "info", "outputs", "inputs"]
     return .asm (← fld fs "info" decAsmInfo) (← fld fs "outputs" (decArrayOf decExpr))

@@ -94,7 +94,7 @@ fully expanded.
 | `float k` | `float`, `double` or `long double` |
 | `complex k` | `float _Complex`, `double _Complex` or `long double _Complex` |
 | `pointer q` | pointer to `q` |
-| `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types; see *Variably modified types*) |
+| `array q len` | array of `q`: `fixed n`, `incomplete` (`T[]`), `variable b` (a variable length array whose length is held by the hidden local `b`) or `unspecified` (`[*]`, only in the parameter types of function types and the types of lifted block-scope statics; see *Variably modified types*) |
 | `function f` | a function type |
 | `composite id` | the structure or union at entry `id` of the composite table |
 | `nullptr` | C23 `nullptr_t` |
@@ -573,20 +573,37 @@ left:
   `p--`, `p += n` and `p -= n` on such a pointer `p` are assignments of
   `vmPtrAdd`s; for an lvalue other than a named object, through a
   pointer to it evaluated once into a compound literal,
-  `((void)(T **){&lv}, *t = *t + n)`. (Atomic ones are not supported.)
-- A block-scope `static` pointer to a variable length array is a global
-  whose type has the variable length array incomplete (`int (*)[]`,
-  compatible with it); in the function, the name refers to it as
-  declared, `*(int (**)[n])&g`. Its bounds are set when the declaration
-  is reached, by the declaration's own `vlaBound`s (one without bounds of
-  its own is not supported). A `va_arg` or compound literal of a pointer
-  to a variable length array sets its bounds as a cast does.
+  `((void)(T **){&lv}, *t = *t + n)`. On an atomic pointer they are an
+  `atomicRMW` with `ptrAdd 1 subtract` of the byte offset `n * elemSize`
+  computed at run time and converted to `ptrdiff_t` (so is
+  `__atomic_fetch_add` and friends on a pointer to a variable length
+  array, which GCC does not scale).
+- A block-scope `static` object of variably modified type (a pointer to a
+  variable length array, a pointer to a function returning one, an array
+  of such pointers) is a global of linkage none whose type has every bound
+  replaced: a one-dimensional variable length array by an incomplete one
+  (`int (*)[]`, compatible with it), and any other bound by `unspecified`
+  (`int (*)[*][*]`, a type with `[*]` that only such a global has). In the
+  function, the name refers to it as declared, `*(int (**)[n])&g`. Its
+  bounds are those of its declaration: set by the declaration's own
+  `vlaBound`s, or by the typedef's, for `typedef int Row[n]; static Row
+  *p;`. The declaration is reached at its `vmStatic g T` statement
+  (below); its initialiser is a constant (the object is initialised before
+  the program starts, 6.2.4p3), and refers to other objects without their
+  views. A `va_arg` or compound literal of a pointer to a variable length
+  array sets its bounds as a cast does.
+- `vmStatic g T`: the declaration of the lifted block-scope `static`
+  object `g` (a global of linkage none) of variably modified type `T` (not
+  a variable length array) is reached. `T` is the type as declared, with
+  bounds set before it, and is compatible with `g`'s type. It does nothing
+  at run time; the scope of the declaration begins here, as for `vmDecl`,
+  so no jump enters it.
 - A statement expression whose result's type has bounds set inside it
   (`({ int n = 2; (int (*)[n])a; })`) keeps those bounds in the
   enclosing block, where the result is used.
 
 The scope of a variably modified declaration begins at its `vlaBound`,
-`vlaAlloc` or `vmDecl` statement, a direct statement of a block's or
+`vlaAlloc`, `vmDecl` or `vmStatic` statement, a direct statement of a block's or
 statement expression's body (never under a label or nested in another
 statement), and ends at the end of that body. A type's bounds are in
 scope wherever it is used, and those of an allocated array set. `WellTyped` follows
@@ -606,12 +623,17 @@ Types with `unspecified` lengths are compatible with any length
 (6.7.6.2p6); so are variable lengths, and the program is undefined if the
 lengths differ when evaluated.
 
-Not supported (diagnosed): variably modified objects with static storage
-(`unsupported.vla-static` for a block-scope `static` pointer to a VLA,
-which GCC accepts), old-style (K&R) definitions with variably modified
-parameters (`unsupported.vla-knr`), `va_arg` of a variably modified type,
-and `++`/`--`/`+=`/`-=` on a variably modified pointer that is not a named
-object (`unsupported.vla-pointer-update`). Variable length array compound
+Old-style (K&R) definitions may have variably modified parameters
+(their types are adjusted as in a prototype; the bounds are set on entry,
+in declaration order). A parameter declarator's size expression may itself
+contain a variably modified type name (`int (*a)[sizeof (int[n])]`): its
+bounds are hidden locals of the body, set on entry before the parameter's.
+
+`va_arg` of a variable length array type is an error (`expr.va-arg-type`):
+the type is not the promoted type of any argument, so the call is
+undefined (C11 7.16.1.1p2), and GCC 11, 13 and 15 fail on it with an
+internal compiler error. `va_arg` of any other array type is not supported
+(`unsupported.va-arg-array`). Variable length array compound
 literals and initialisers are constraint violations
 (`expr.compound-literal-vla`, `init.vla`), as are variably modified
 members (`decl.vm-member`) and objects with linkage (`decl.vm-linkage`).
@@ -1511,8 +1533,20 @@ An object or local whose alignment is larger than its type's gets
   recognises such bounds and prints them the same way, so the output is a
   fixed point. `va_start` names the incoming parameter. A K&R parameter of
   variably modified type is printed as an incoming pointer to an
-  incomplete array (`int (*p_in)[]`), declared in the body after its
-  bounds are set: `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`.
+  incomplete array (`int (*p_in)[]`), or, when more than one dimension is
+  variable, as `void *p_in` (a pointer to a function as `void (*)()`,
+  keeping the replaced return type when only one dimension varies),
+  declared in the body after its bounds are set:
+  `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`. A type name
+  with bounds inside a parameter declarator's size expression is printed
+  in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
+  `typeof`, with its own size expressions in place of the bounds.
+- A lifted block-scope `static` of variably modified type is printed in
+  the body at its `vmStatic`, with the declared type (`static int
+  (*q)[__vla_bound_1][__vla_bound_0] = a3;`), followed by the lifted
+  block-scope statics whose initialisers refer to it; its references are
+  its name. A global whose type has `[*]` (which C cannot declare
+  elsewhere) only arises this way.
 - An `asm` statement is printed as `__asm__ __volatile__ ("template" :
   outputs : inputs : clobbers);` (without `__volatile__` when it is not
   volatile), its constraints from the structured form and its operands as
@@ -1625,8 +1659,8 @@ static data, and every function body, under the normalisation above:
   parameters are named `v1`, `v2`, ... in the order of their first use
   (parameters first), and a block lists its locals after its statements,
   sorted, so the position of declarations does not matter;
-  `vmDecl` statements, which mark the start of the scope of a declaration,
-  are not listed for the same reason. Blocks without locals are spliced
+  `vmDecl` and `vmStatic` statements, which mark the start of the scope of
+  a declaration, are not listed for the same reason. Blocks without locals are spliced
   into the enclosing sequence and null statements dropped, so a
   sub-statement printed as a block is the statement;
 - an initialisation (`Stmt.init`, and the steps of a compound literal) is
@@ -1936,6 +1970,7 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 | `vlaBound` | `bound`: S; `size`: E |
 | `vlaAlloc` | `name`: S; `size`: E; `align`: N |
 | `vmDecl` | `name`: S |
+| `vmStatic` | `symbol`: S; `type`: T |
 | `vlaFree` | `names`: [S...] |
 | `vlaExit` | `names`: [S...]; `jump`: statement |
 | `asm` | `info`: an `AsmInfo`; `outputs`: [E...]; `inputs`: [E...] |

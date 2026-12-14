@@ -685,7 +685,7 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .vlaFree ns => return #[s!"vla-free {← ns.toList.mapM localName}"]
   | .vlaExit ns j => return #[s!"vla-exit {← ns.toList.mapM localName}"] ++ (← stmtLines j)
   -- Where a declaration is: the output moves declarations.
-  | .vmDecl _ => return #[]
+  | .vmDecl _ | .vmStatic .. => return #[]
   | .asm info outs ins =>
     -- `--emit=c` spells operand names like keywords as `__lcf_kw_*`, in
     -- their declarations and in the template's references to them.

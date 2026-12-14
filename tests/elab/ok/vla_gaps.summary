@@ -1,0 +1,16 @@
+object a: int [2][3][4], external linkage, tentative definition, align 16
+object p: int (*)[], none linkage, definition, align 8, symbol p.1
+  data: zeros 8
+object q: int (*)[*][*], none linkage, definition, align 8, symbol q.4
+  data: addr a+0
+object fp: int (*(*)(void))[*][*], none linkage, definition, align 8, symbol fp.7
+  data: zeros 8
+object r: void *, none linkage, definition, align 8, symbol r.8
+  data: addr q.4+0
+function statics: int (int, int), external linkage, external definition
+function knr: int (), external linkage, external definition
+  variably modified parameters: p: int (*)[*][*]
+function params: int (int, int (*)[*], int (*)[*]), external linkage, external definition
+  variably modified parameters: a: int (*)[*], b: int (*)[*]
+function atomics: void (int), external linkage, external definition
+  atomic operations: fetch-ptr-add 1 seq_cst, ptr-add 1 seq_cst, ptr-sub 1 seq_cst, ptr-sub 1 seq_cst

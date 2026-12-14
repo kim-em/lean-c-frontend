@@ -552,6 +552,7 @@ def Live.after (live : Live) : Stmt → Live
   | .vlaBound b _ => (b, false) :: live
   | .vlaAlloc x _ _ => (x, true) :: live
   | .vmDecl x => (x, false) :: live
+  | .vmStatic x _ => (x, false) :: live
   | _ => live
 
 /-- The variable length array objects among declarations. -/
@@ -662,7 +663,7 @@ def bindersS (acc : List String × List String) : Stmt → List String × List S
   | .case _ _ s | .default s => bindersS acc s
   | .label n s => bindersS (acc.1, n :: acc.2) s
   | .ret e => bindersO acc e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ => acc
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. => acc
   | .vlaBound _ e => bindersE acc e
   | .vlaAlloc n e _ => bindersE (n :: acc.1, acc.2) e
   | .vlaExit _ j => bindersS acc j
@@ -2038,6 +2039,14 @@ inductive StmtsWT : Env → List Stmt → Prop
   modified type other than a variable length array (6.7.6p3). -/
   | vmDecl : x ∈ Γ.scope → v ∈ Γ.vars → v.name = x → isVMTy v.type.ty = true →
       isVLATy v.type.ty = false → StmtsWT (Γ.after (.vmDecl x)) ss → StmtsWT Γ (.vmDecl x :: ss)
+  /-- The declaration of a block-scope `static` object, the global `g` of
+  no linkage, of a variably modified type `T` other than a variable length
+  array (6.7.6.2p2), whose bounds are set in scope, and with which the
+  global's type is compatible (6.2.7). -/
+  | vmStatic : g ∈ Γ.prog.globals.toList → g.symbol = x → g.linkage = .none → isVMTy T.ty = true →
+      isVLATy T.ty = false → (∀ b ∈ typeBounds T.ty, (b, false) ∈ Γ.vmLive) →
+      Compatible Γ.target Γ.prog T.ty g.type.ty → StmtsWT (Γ.after (.vmStatic x T)) ss →
+      StmtsWT Γ (.vmStatic x T :: ss)
 
 end
 
@@ -2536,8 +2545,12 @@ structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
   noThreadLocalAddr : ∀ gi, g.init = some gi → ∀ it ∈ gi.flat.toList, addrNotThreadLocal p it
   tlsModel : g.tlsModel.isSome → g.threadLocal = true
   /-- No object with static storage duration or linkage has a variably
-  modified type (6.7.6.2p2). -/
-  notVM : isVMTy g.type.ty = false
+  modified type (6.7.6.2p2), except a lifted block-scope `static` object
+  (of no linkage), whose type may have variable length arrays of
+  unspecified size (`[*]`; `Stmt.vmStatic` gives its type as declared),
+  but no bounds and no variable length array type. -/
+  notVM : isVMTy g.type.ty = false ∨
+    (g.linkage = .none ∧ isVLATy g.type.ty = false ∧ typeBounds g.type.ty = [])
 
 /-- The environment of a function body: its parameters and locals, the
 parameters in scope, its return type, and the labels of its body. -/

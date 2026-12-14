@@ -292,6 +292,17 @@ structure State where
   variably modified types are allowed when their bounds are not evaluated:
   `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
   vmTypeName : Bool := false
+  /-- In a static initialiser, which has no automatic objects: a
+  block-scope static of variably modified type is referred to as the global
+  it is lifted to, without the bounds of its declared type
+  (`FnCtx.staticViews`). Only its address can be used there. -/
+  inStaticInit : Bool := false
+  /-- The hidden bounds of variable length array type names inside the
+  size expressions of a parameter declarator (`int (*a)[sizeof (int[n])]`),
+  elaborated before the function's context exists: the definition's body
+  declares those its parameters' bounds evaluate (`Elab/Body.lean`,
+  `functionBody`). -/
+  protoLocals : Array Ast.LocalVar := #[]
   /-- The system headers (by file) and profile diagnostics already reported
   in them: in a system header only the first use of each rejected class is
   reported (`profileCheck`), so that including `<stdatomic.h>` gives one
@@ -648,6 +659,11 @@ partial def staticVMType? : CType → Option CType
     | t => if !t.isVM then some (.pointer q) else (staticVMType? t).map fun t' => .pointer (.mk t' q.quals none)
   | .array e n =>
     if n.isVariable then none else (staticVMType? e.ty).map fun t' => .array (.mk t' e.quals none) n
+  -- A function returning a pointer to a variable length array: compatible
+  -- with the one returning a pointer to an incomplete array (6.7.6.3p15).
+  | .function f =>
+    if !f.ret.ty.isVM then some (.function f)
+    else (staticVMType? f.ret.ty).map fun r => .function (.mk (.mk r f.ret.quals none) f.params f.variadic f.prototyped)
   | t => if t.isVM then none else some t
 
 /-- The printed incoming type of a K&R parameter (`--emit=c`, and the
@@ -657,7 +673,13 @@ def knrIncoming (p : Param) : QualType :=
   if p.incoming.ty.isVM then
     match staticVMType? p.incoming.ty with
     | some t => .mk t p.incoming.quals none
-    | none => p.incoming
+    -- No such type (`int (*)[n][m]`): the incoming pointer is printed as
+    -- `void *` (or, for a pointer to a function, `void (*)()`), which the
+    -- body converts to the declared type.
+    | none => match p.incoming.ty with
+      | .pointer (.mk (.function _) _ _) =>
+        .mk (.pointer (.ofType (.function (.mk (.ofType .void) [] false false)))) p.incoming.quals none
+      | _ => .mk (.pointer (.ofType .void)) p.incoming.quals none
   else p.incoming
 
 mutual

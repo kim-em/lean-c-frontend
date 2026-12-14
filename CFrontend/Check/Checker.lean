@@ -1170,7 +1170,7 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
     checkExpr C e
   | .null => .ok ()
-  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ =>
+  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ | .vmStatic .. =>
     failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body")
   | .vlaFree _ => failAt loc (C.fnMsg "vlaFree that does not end a block")
   | .vlaExit fs j => do
@@ -1219,6 +1219,14 @@ def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
           req (C.scope.contains x && isVMTy v.type.ty && !isVLATy v.type.ty && decide (v.name = x)) loc
             (C.fnMsg s!"variably modified declaration of '{x}': not an object in scope of such a type (6.7.6)")
         | none => failAt loc (C.fnMsg s!"declaration of an unknown object '{x}'")
+      | .vmStatic x T =>
+        match C.syms[x]? with
+        | some (.global g) =>
+          req (decide (g.symbol = x ∧ g.linkage = .none) && isVMTy T.ty && !isVLATy T.ty &&
+              decide (∀ b ∈ typeBounds T.ty, (b, false) ∈ C.env.vmLive) &&
+              compatB C.env.target C.env.prog T.ty g.type.ty) loc
+            (C.fnMsg s!"static variably modified declaration of '{x}': not a lifted object, not of such a type, with bounds not set, or of a type incompatible with the object's (6.7.6.2)")
+        | _ => failAt loc (C.fnMsg s!"declaration of an unknown static object '{x}'")
       | s => checkStmt C loc s) fun _ =>
       checkStmts { C with env := C.env.after s } loc ss
 
@@ -1258,7 +1266,8 @@ def checkGlobal (C : Ctx) (tls : List String) (g : GlobalVar) : Check := do
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
   req (!g.tlsModel.isSome || g.threadLocal) g.loc
     s!"object '{g.name}': a TLS model on an object that is not thread-local"
-  req (!isVMTy g.type.ty) g.loc
+  req (!isVMTy g.type.ty || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
+      (typeBounds g.type.ty).isEmpty)) g.loc
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
   | some gi => do

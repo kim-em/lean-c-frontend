@@ -3159,6 +3159,26 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "vmStatic"
+            },
+            "symbol": {
+              "type": "string"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            }
+          },
+          "required": [
+            "kind",
+            "symbol",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "vlaFree"
             },
             "names": {

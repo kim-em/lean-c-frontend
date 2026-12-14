@@ -768,6 +768,7 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
   | C, hC, loc, .vlaBound .., h => by simp [checkStmt] at h
   | C, hC, loc, .vlaAlloc .., h => by simp [checkStmt] at h
   | C, hC, loc, .vmDecl _, h => by simp [checkStmt] at h
+  | C, hC, loc, .vmStatic .., h => by simp [checkStmt] at h
   | C, hC, loc, .vlaFree _, h => by simp [checkStmt] at h
   | C, hC, loc, .vlaExit fs j, h => by
     simp only [checkStmt, bind_ok, req_ok, Bool.and_eq_true, Bool.not_eq_true',
@@ -822,6 +823,15 @@ theorem checkStmts_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (ss : L
           simp only [req_ok, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h1
           obtain ⟨⟨⟨hs, hvm⟩, hnv⟩, hn⟩ := h1
           exact .vmDecl ((hC.scope x).1 hs) (hC.vars x v hv).1 hn hvm hnv ih
+        · simp at h1
+      | vmStatic x T =>
+        dsimp only at h1
+        split at h1
+        next g hg =>
+          simp only [req_ok, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h1
+          obtain ⟨⟨⟨⟨⟨hs, hl⟩, hvm⟩, hnv⟩, hbs⟩, hc⟩ := h1
+          exact .vmStatic (hC.syms x _ hg).1 hs hl hvm hnv hbs
+            (compatB_sound C.env.target C.env.prog _ _ hc) ih
         · simp at h1
       | _ => exact .cons (checkStmt_sound C hC loc _ h1) ih
 
@@ -1380,7 +1390,8 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
   simp only [checkGlobal, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
   obtain ⟨h1, h2, h3, h5, hvm, h4⟩ := h
-  refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_, hvm⟩
+  refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_,
+    by simpa [Bool.and_eq_true, List.isEmpty_iff, and_assoc] using hvm⟩
   · rcases h2 with h2 | h2
     · simp [h2] at hs
     · exact h2
