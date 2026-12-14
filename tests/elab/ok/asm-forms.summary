@@ -8,14 +8,14 @@ object g: int, external linkage, tentative definition, align 4
 object ga: int [4], external linkage, tentative definition, align 16
 object gs: struct S, external linkage, tentative definition, align 8
 string .str.0: 4 units of char
-function fn: void (void), external linkage, no definition
+function fn: void (void), internal linkage, internal definition
 function f: void (struct S *, struct T *, int *), external linkage, external definition
-  asm volatile "# %c0 %c1 %c2 %c3 %c4 %c5 %c6"; outputs none; inputs i i i i i i i; clobbers none
-  asm volatile "# %* %+ %; %~ %^ %! %="; outputs none; inputs none; clobbers none
   asm "# %0 %1"; outputs =rm =rm; inputs none; clobbers none
   asm "# %0"; outputs =rm; inputs none; clobbers none
   asm "# %0 %1 %2"; outputs =r =m +rm; inputs none; clobbers none
-  asm volatile "# %0 %1"; outputs none; inputs ai ami; clobbers eax
   asm basic volatile "# � %%"
   asm volatile "# � %0"; outputs none; inputs r; clobbers none
+  asm volatile "# %c0 %c1 %c2 %c3 %c4 %c5 %c6"; outputs none; inputs i i i i i i i; clobbers none
+  asm volatile "# %* %+ %; %~ %^ %! %="; outputs none; inputs none; clobbers none
+  asm volatile "# %0 %1"; outputs none; inputs ai ami; clobbers eax
 file-scope asm "# ��"

@@ -104,9 +104,13 @@ Not yet complete, and what remains for each:
   register, with a warning for 16). Also outside the faithful subset:
   x86-64's `%&` (accepted only with local-dynamic TLS references) and the
   address of a thread-local object as an `i` operand (accepted only without
-  PIE and PIC). The AArch64 behaviour of the new forms (`"=rm"` aggregates,
-  `"=ri"`, clobbered immediates, `tests/asm/aarch64-linux/forms.c`) is
-  still to be checked in the `lcf-aarch64` image. The test programs for the
+  PIE and PIC). On AArch64 (GCC 15) the same rules hold for `"=rm"`
+  aggregates, `"=ri"` and clobbered immediates
+  (`tests/asm/aarch64-linux/forms.c`); GCC rejects addresses as `i`
+  operands there, and an integer-valued pointer (`"i"((void *)8)`, which it
+  accepts) stays `unsupported.asm-immediate`; `"=am"`-style output
+  conflicts are rejected even for a global, and `"+rm"` aggregates are
+  rejected at `-O0` and accepted at `-O2`. The test programs for the
   core's inline-asm slice are `tests/emitc/progs/asm_x86.c`,
   `tests/emitc/progs/asm_x86_forms.c`, `tests/asm/x86_64-linux/*.c` and
   `tests/integration/fixture-m13`.

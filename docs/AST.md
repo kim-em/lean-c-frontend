@@ -794,7 +794,8 @@ each has a diagnostic:
   `unsupported.asm-clobber-conflict`: GCC's acceptance of the other places
   depends on its register allocation (it accepts `"=am"(g)` for a global
   `g`, and rejects `"=am"(ga[1])`, `"=am"(s.b)`, a local and `*p`, at every
-  level; for an input lvalue it depends on the optimisation level). The register sets are `AsmTarget.regClasses`. The names are, on
+  level, while the AArch64 GCC rejects the global too; for an input lvalue
+  it depends on the optimisation level). The register sets are `AsmTarget.regClasses`. The names are, on
   x86-64, `rax`–`rdi` (not `rsp` and `rbp`) by all their GCC names (`eax`,
   `ax`, `al`, `ah`, ...), `r8`–`r15`, `xmm0`–`xmm15`, `st`, `st(1)`–`st(7)`,
   `mm0`–`mm7`, `fpsr` and `flags`; on AArch64, `x0`–`x28` and `x30` and
