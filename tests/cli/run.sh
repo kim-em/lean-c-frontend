@@ -525,6 +525,45 @@ printf '#include <stdio.h>\nint f(void) { putchar(102); return 0; }\nint g(void)
 expect run-orders 121 "" "run: 2 observations from 2 runs (complete)" -- --run order.c
 expect run-seed 0 "" "run: 1 observation from 1 run (seed 5)" -- --run --seed 5 order.c
 expect run-bad-number 1 "needs a number" - -- --run --fuel x seven.c
+# Several translation units, linked (docs/INTERP.md, *Several translation
+# units*): shared external objects and functions, each unit's own internal
+# ones, a weak definition overridden; two strong definitions are an error.
+printf 'int shared = 5;\nstatic int own = 1;\nint get_a(void) { return own; }\n__attribute__((weak)) int pick(void) { return 1; }\n' > tu_a.c
+printf 'extern int shared;\nstatic int own = 20;\nint get_a(void);\nint pick(void) { return 300; }\nint main(void) { return shared + own + get_a() + pick(); }\n' > tu_b.c
+printf 'int shared = 6;\n' > tu_dup.c
+expect run-linked 70 "" "observation 1: exit 70" -- --run tu_a.c tu_b.c
+expect run-linked-reversed 70 "" "observation 1: exit 70" -- --run tu_b.c tu_a.c
+expect run-link-duplicate 1 "[link.error]" - -- --run tu_a.c tu_b.c tu_dup.c
+expect run-link-one-file 1 "exactly one input file" - -- --emit=c tu_a.c tu_b.c
+# One namespace for objects and functions: a strong definition of each is
+# a duplicate.
+printf 'int clash = 4;\n' > tu_obj.c
+printf 'int clash(void) { return 1; }\nint main(void) { return 0; }\n' > tu_fn.c
+expect run-link-object-function 1 "multiple definition of 'clash'" - -- --run tu_obj.c tu_fn.c
+expect run-link-function-object 1 "multiple definition of 'clash'" - -- --run tu_fn.c tu_obj.c
+# The output may not be any of the inputs (by name, symbolic or hard link).
+cp tu_a.c tu_out.c; cp tu_a.c tu_out.orig; ln -s tu_out.c tu_out-sym.c; ln tu_out.c tu_out-hard.c
+for o in tu_out.c tu_out-sym.c tu_out-hard.c; do
+  expect "run-linked-output-is-input-$o" 1 "is the same as output file" - -- --run -o "$o" tu_b.c tu_out.c
+  cmp -s tu_out.c tu_out.orig || { fail=1; echo "FAIL run-linked-output-is-input-$o: an input was overwritten"; cp tu_out.orig tu_out.c; }
+done
+# --time-phases times each unit's phases, the link and the run.
+expect run-linked-time-phases 70 "phase link" "observation 1: exit 70" -- --time-phases --run tu_a.c tu_b.c
+grep -c '^phase elaborate ' err.txt | grep -qx 2 && grep -q '^phase run ' err.txt && pass=$((pass+1)) ||
+  { fail=1; echo "FAIL run-linked-time-phases: not every phase timed"; cat err.txt; }
+# C23 forward declarations of an enumeration with a fixed underlying type,
+# completed in the other unit, in both orders.
+printf 'enum E : int;\nenum E get(void);\nint main(void) { enum E e = get(); return (int)e + (int)sizeof e; }\n' > tu_efwd.c
+printf 'enum E : int { A = 5, B };\nenum E get(void) { return B; }\n' > tu_edef.c
+expect run-linked-enum-fixed 10 "" "observation 1: exit 10" -- -std=c23 --run tu_efwd.c tu_edef.c
+expect run-linked-enum-fixed-reversed 10 "" "observation 1: exit 10" -- -std=c23 --run tu_edef.c tu_efwd.c
+# An opaque structure bound to the definition its declarations connect it
+# to, whatever the order of the units (tests/emitc/multi/opaque_choice).
+OC="$ROOT/tests/emitc/multi/opaque_choice"
+for ord in "a_other b_main c_impl" "c_impl b_main a_other" "b_main a_other c_impl" "b_main c_impl a_other"; do
+  files=(); for u in $ord; do files+=("$OC/$u.c"); done
+  expect "run-linked-opaque-$ord" 15 "" "observation 1: exit 15" -- --run "${files[@]}"
+done
 
 echo "$pass CLI checks passed"
 exit $fail

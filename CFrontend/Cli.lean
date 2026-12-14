@@ -8,6 +8,7 @@ import CFrontend.Check.Checker
 import CFrontend.Emit.C
 import CFrontend.Ast.Json
 import CFrontend.Emit.Normal
+import CFrontend.Link
 import CFrontend.Syntax.RoundTrip
 import CFrontend.Util.Str
 import CFrontend.Interp.ConstFold
@@ -109,7 +110,8 @@ options:
                           for the --emit=c round trip (testing aid)
   --time-phases           report the time of each phase on standard error
   --run, --emit=run       run the program in the interpreter and print the
-                          set of permitted observations (docs/INTERP.md)
+                          set of permitted observations (docs/INTERP.md);
+                          with several files, their translation units linked
   --fuel N                interpreter step budget per run (default 20000000)
   --seed N                one run, with unspecified orders chosen from seed N
                           (default: explore every order, up to --max-runs)
@@ -120,6 +122,11 @@ options:
   -fpermissive            downgrade four common errors to warnings
   --no-check              do not run the checker on the output
   -w                      suppress warnings
+  --reject=CLASS,...      the elaboration profile: reject these feature classes
+                          (stmt-expr, switch, vla, atomics, thread-local, complex,
+                          int128, long-double, bitint, memcpy, or all) with
+                          profile.CLASS errors, and set their macros
+                          (docs/INTERFACE.md, Elaboration profiles)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit
   --version, --help
@@ -203,6 +210,10 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       | some n => parseArgs rest { cfg with calibrate := some n }
       | none => .error s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
+    else if a.startsWith "--reject=" then
+      match Profile.parseNames (value "--reject=") with
+      | .ok fs => parseArgs rest (withOpts fun o => { o with profile := o.profile.add fs })
+      | .error e => .error e
     else if a.startsWith "-" && a != "-" then .error s!"unknown option '{a}'"
     else parseArgs rest { cfg with files := cfg.files.push a }
 
@@ -394,6 +405,45 @@ def sameFile (input output : String) : IO Bool := do
       ma.modified == mb.modified && ma.accessed == mb.accessed
   catch _ => return false
 
+/-- Write the interpreter's report. -/
+def writeRun (cfg : Config) (r : Interp.Result) : IO UInt32 := do
+  match cfg.output with
+  | some f => if f != "-" then IO.FS.writeBinFile f r.render else
+    let out ← IO.getStdout
+    out.write r.render
+    out.flush
+  | none =>
+    let out ← IO.getStdout
+    out.write r.render
+    out.flush
+  return r.exitCode
+
+/-- `--run` with several files: each is elaborated (and checked) as its own
+translation unit, and the units are linked (`Link.link`) and run. -/
+def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
+  -- As for one file, the output may not overwrite an input.
+  if let some out := cfg.output then
+    for file in cfg.files do
+      if ← sameFile file out then
+        (← IO.getStderr).putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+        return 1
+  let mut units := #[]
+  for file in cfg.files do
+    let (diags, p?) ← timed cfg "elaborate" (elaborateFile env cfg.opts file)
+    printDiagnostics cfg diags
+    let some p := p? | return 1
+    if diags.any (·.severity == .error) then return 1
+    if !cfg.noCheck then
+      if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
+        printDiagnostics cfg #[Diagnostic.error "internal.check"
+          s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
+          (e.loc.map fun l => ⟨l, l⟩)]
+        return 1
+    units := units.push p
+  match ← timedPure cfg "link" fun _ => Link.link units with
+  | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
+  | .ok p => writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
+
 def main (args : List String) : IO UInt32 := do
   let stderr ← IO.getStderr
   let cfg ← match parseArgs args with
@@ -429,6 +479,8 @@ def main (args : List String) : IO UInt32 := do
     let file := cfg.files[0]?.getD "file.c"
     IO.println (ExternalCpp.cppCommandLine env.env cfg.opts file); return 0
   | _ => pure ()
+  if cfg.emit == .run && cfg.files.size > 1 && cfg.action != .preprocess then
+    return ← runLinked env cfg
   let #[file] := cfg.files
     | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1
   if let some out := cfg.output then
@@ -466,8 +518,8 @@ def main (args : List String) : IO UInt32 := do
   let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
     if t.sysHeader then acc.insert t.pos.file else acc) {}
   let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
-  let frontDiags := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (fun ld =>
-    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags)
+  let frontDiags := cppDiags ++ TokenOrigins.annotate origins
+    (lexDiags.map (lexDiagnostic cfg.opts) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
   let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
@@ -503,7 +555,7 @@ def main (args : List String) : IO UInt32 := do
       | .error e =>
         printDiagnostics cfg #[Diagnostic.error "internal.json-roundtrip" e]
         return 1
-    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls p
+    | .decls => some <$> timedPure cfg "serialise" fun _ => Emit.Normal.decls cfg.opts.target p
     | _ => pure none
   if let some out := out? then
     writeOutput cfg out
@@ -517,18 +569,7 @@ def main (args : List String) : IO UInt32 := do
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
-  | .run =>
-    let r := Interp.run p cfg.opts.target cfg.interp
-    match cfg.output with
-    | some f => if f != "-" then IO.FS.writeBinFile f r.render else
-      let out ← IO.getStdout
-      out.write r.render
-      out.flush
-    | none =>
-      let out ← IO.getStdout
-      out.write r.render
-      out.flush
-    return r.exitCode
+  | .run => writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
   | .constfoldCheck =>
     let r := Interp.checkConstFold cfg.opts p folds
     for m in r.mismatches do

@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Target
 import CFrontend.Dialect
+import CFrontend.Profile
 
 /-!
 # Options
@@ -63,6 +64,10 @@ structure Options where
   /-- Record every integer constant expression the elaborator folds, with
   its value (`--emit=constfold-check`). -/
   recordFolds : Bool := false
+  /-- The elaboration profile (`--reject=`): the feature classes rejected
+  with `profile.*` diagnostics, whose predefined macros both preprocessors
+  see. -/
+  profile : Profile := {}
 
 instance : Inhabited Options := ⟨{}⟩
 

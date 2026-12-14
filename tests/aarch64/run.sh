@@ -17,7 +17,16 @@
 #   - asm statements: AArch64 programs with asm, compiled by the cross
 #     compiler, against their --emit=c round trip, under qemu-aarch64, and
 #     the AArch64 constraint and clobber diagnostics (tests/asm/run.sh);
-#   - a cross compiler configured for -fshort-enums is rejected.
+#   - the --emit=c round trip of the corpus and of the cross-translation-unit
+#     programs (tests/emitc/run.sh), compiled by the cross compiler and run
+#     under qemu-aarch64 through tests/aarch64/runguest.py, with the layout
+#     and static data cross-checks on every program and output;
+#   - a cross compiler configured for -fshort-enums is rejected;
+#   - complex arithmetic through the interpreter, against the cross compiler;
+#   - the interpreter's programs (tests/interp/progs), which tests/emitc/run.sh
+#     compiles but does not run, run under qemu-aarch64 against their
+#     --emit=c round trip and their expect files (tests/aarch64/roundtrip.sh);
+#   - the integration fixtures (tests/integration/run.sh).
 #
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
 # readelf and objcopy are TRIPLE-readelf and TRIPLE-objcopy for the triple
@@ -41,7 +50,7 @@ command -v "$CROSS" > /dev/null 2>&1 || missing "$CROSS"
 TRIPLE="$("$CROSS" -dumpmachine)"
 READELF="${AARCH64_READELF:-$TRIPLE-readelf}"
 OBJCOPY="${AARCH64_OBJCOPY:-$TRIPLE-objcopy}"
-for tool in "$READELF" "$OBJCOPY" qemu-aarch64; do
+for tool in "$READELF" "$OBJCOPY" "$TRIPLE-nm" qemu-aarch64; do
   command -v "$tool" > /dev/null 2>&1 || missing "$tool"
 done
 export CFRONTEND_TARGET=aarch64-linux
@@ -76,6 +85,8 @@ short_enums() {
 }
 run "short enums rejected" short_enums
 run "asm statements" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/asm/run.sh"
+run "--emit=c round trips" env GCC="$CROSS" NM="$TRIPLE-nm" READELF="$READELF" OBJCOPY="$OBJCOPY" \
+  CFRONTEND_RUN="$RUN" "$ROOT/tests/emitc/run.sh"
 run "preprocessor agreement" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/cpp/agree.sh"
 # Complex arithmetic, whose double division GCC computes with fused
 # multiply-adds on AArch64 (docs/INTERP.md): the interpreter's observations
@@ -122,6 +133,8 @@ complex_interp() {
   [ $bad = 0 ]
 }
 run "complex arithmetic through the interpreter" complex_interp
+run "the interpreter's programs under qemu" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/aarch64/roundtrip.sh"
+run "integration fixtures" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/integration/run.sh"
 if [ ${#failed[@]} -ne 0 ]; then
   echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
 fi

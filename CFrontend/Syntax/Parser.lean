@@ -1173,7 +1173,13 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | .int128 => specs ← base .int128; sawType := true
       | .int128T => specs ← base .int128T; sawType := true
       | .uint128T => specs ← base .uint128T; sawType := true
-      | .bitInt => specs ← base .bitInt; sawType := true
+      | .bitInt =>
+        specs ← base .bitInt; sawType := true
+        -- `_BitInt ( N )` (C23 6.7.2): the width is read, so that the
+        -- elaborator can reject the type, and dropped.
+        if ← tryPunct .lparen then
+          let _ ← constExpr
+          expectPunct .rparen
       | .decimalFloat => specs ← base .decimalFloat; sawType := true
       | .autoType => specs ← base .autoType; sawType := true
       | .struct =>

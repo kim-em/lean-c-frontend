@@ -55,7 +55,10 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--target=x86_64-linux|aarch64-linux`, `--cpp=internal|external` (default internal), `--cc=CC`,
 `--max-preprocessed-size=BYTES`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
-`--no-check` and `-w`. The exit status is 0 on success and 1 on errors.
+`--no-check`, `-w` and `--reject=CLASS,...` (an elaboration profile:
+`docs/INTERFACE.md`, *Elaboration profiles*). The exit status is 0 on
+success and 1 on errors. From Lean, `CFrontend.elaborate` is the pure
+entry point (`docs/INTERFACE.md`, *The Lean API*).
 Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax
 tree, the layout tables and the static data, for the cross-checks),
 `--emit=decls` (the declarations, tables and static data, normalised for
@@ -81,7 +84,8 @@ both preprocessors use (and which runs `--cpp=external`):
 macro, header, layout, enum, static data and preprocessor agreement
 cross-checks for it against
 `aarch64-linux-gnu-gcc`, running the generated probes under
-`qemu-aarch64`. It needs `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`,
+`qemu-aarch64`, and the `--emit=c` round trip of the whole runnable corpus
+under `qemu-aarch64` (`tests/aarch64/roundtrip.sh`). It needs `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`,
 `binutils-aarch64-linux-gnu` and `qemu-user` (Ubuntu), and is skipped when
 they are missing, except in CI. With Docker, an Ubuntu 26.04 image with
 those packages and `python3` can run it on the host-built tree:
