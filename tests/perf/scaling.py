@@ -226,7 +226,10 @@ def gen_typedef_exprs(n):
 def gen_composite_chains(n):
     """Pointers n deep to an enumerated type and to its compatible integer
     type, and conditionals between them: compatibility and the composite
-    type are one walk down the two types, not one per level."""
+    type are one walk down the two types, not one per level; and the JSON
+    encoder interns each pointer type of the chains once, and finds the
+    type of each expression without comparing the two chains (issue
+    #81)."""
     stars = "*" * n
     out = ["enum E { X };", f"enum E {stars}p; unsigned {stars}q; int c;", "void f(void) {"]
     out += ["  p = c ? p : q;"] * 200
@@ -239,6 +242,31 @@ def gen_pointer_arrays(n):
     (pointers to pointers to arrays of distinct lengths): the checker's
     cache of object types must not compare each with all the others."""
     return "\n".join(f"extern int (****g{i})[{i + 1}];" for i in range(n)) + "\n"
+
+
+def gen_typedef_pointers(n):
+    """n typedefs, each a pointer to the one before, and an object of each:
+    the JSON encoder finds each type's pointee, met before, in the cache of
+    types (and does not walk down the n levels of each again)."""
+    out = ["typedef int *T1;"] + [f"typedef T{i - 1} *T{i};" for i in range(2, n + 1)]
+    out += [f"T{i} g{i};" for i in range(1, n + 1)]
+    return "\n".join(out) + "\n"
+
+
+def gen_deep_typedef(n):
+    """One typedef of a pointer type n deep, and n objects of it: the JSON
+    encoder finds the type of each in a bounded number of steps (it does
+    not hash, or compare, the n levels of each)."""
+    return f"typedef int {'*' * n}T;\n" + "".join(f"T g{i};\n" for i in range(n))
+
+
+def gen_array_lengths(n):
+    """n arrays of distinct pointer types, each of length 16 times its
+    element type's index in the JSON type table (4 + 3i, after the three
+    types every program has): the type table's hash map must not let the
+    two fields of its keys cancel out (which put all of these in one
+    bucket)."""
+    return "".join(f"extern struct s{i} *a{i}[{16 * (4 + 3 * i)}];\n" for i in range(n))
 
 
 def gen_callback_params(n):
@@ -326,11 +354,7 @@ def gen_flat_struct(n):
 
 
 # Shapes measured with an option other than the default emit, by name.
-# `composite-chains` without its [json] variant: the JSON encoder takes
-# about 2 ms per level of its 8000-deep pointer types (16 s at the largest
-# size, as before #19's fix), which is not what the shape measures.
-EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
-        "composite-chains": ["--emit=summary"]}
+EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"]}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -363,9 +387,17 @@ SHAPES = [
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
+    # The JSON encoder takes under 40 ms at these sizes (so nothing is
+    # compared), and seconds when it walks each type again.
+    ("typedef-pointers", gen_typedef_pointers, [1000, 2000, 4000, 8000]),
+    ("deep-typedef", gen_deep_typedef, [1000, 2000, 4000, 8000]),
+    ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
 ]
-# Shapes measured with --emit=json only.
-JSON_ONLY = set()
+# Shapes measured with --emit=json only: they test the JSON encoder, and the
+# elaborator and the checker take time quadratic in the depth of the typedef
+# chains of `typedef-pointers` and `deep-typedef` (each use of a typedef
+# walks it).
+JSON_ONLY = {"typedef-pointers", "deep-typedef", "array-lengths"}
 
 
 def parse_phases(stderr, expected):
