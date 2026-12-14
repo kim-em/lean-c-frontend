@@ -337,7 +337,7 @@ def tyOKM (M : TyMemo) : CType → Bool × TyMemo
   | .function f => funTyOKM M f
   | .atomic b sz al =>
     let r := tyOKM M b
-    (r.1 && (sizeOfTy t p (.atomic b sz al)).isSome, r.2)
+    (r.1 && atomicTyOK t p b sz al, r.2)
   | _ => (true, M)
 def qtyOKM (M : TyMemo) : QualType → Bool × TyMemo
   | .mk ty qs w =>
@@ -433,7 +433,7 @@ def tyOKFast (t : Target) (p : Program) : CType → Bool
   | .pointer (.mk ty _ _) => tyOKFast t p ty
   | .array (.mk ty _ _) _ => tyOKFast t p ty
   | .function f => (funTyOKM t p {} f).1
-  | .atomic b sz al => tyOKFast t p b && (sizeOfTy t p (.atomic b sz al)).isSome
+  | .atomic b sz al => tyOKFast t p b && atomicTyOK t p b sz al
   | _ => true
 
 theorem tyOKFast_eq (t : Target) (p : Program) : ∀ ty, tyOKFast t p ty = tyOK t p ty

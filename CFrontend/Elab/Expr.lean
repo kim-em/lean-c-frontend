@@ -205,8 +205,11 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return mkE (.conv .arrayDecay e) (.ofType (.pointer elem)) .rvalue e.loc
   | .function _ =>
     return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
-  | .atomic base size _ =>
+  | .atomic base _ _ =>
     if e.cat != .lvalue then return e
+    let some lay ← layoutOf? e.ty.ty
+      | fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
+    let size := lay.size
     if base.isLongDouble then
       failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
     let vt := e.ty.valueType

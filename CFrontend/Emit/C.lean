@@ -85,6 +85,12 @@ structure Names where
   /-- Per composite: the typedef it is printed as, when its alignment comes
   from an `aligned` typedef (`typedefAligned`); empty otherwise. -/
   compTypedef : Array String := #[]
+  /-- Per composite: the typedef its atomic type is printed as when that
+  type has the composite's own alignment where the usual atomic one is
+  larger (an atomic type formed while the composite was incomplete,
+  `docs/AST.md`, *Atomic types*); empty for a composite whose atomic
+  alignment is its own. -/
+  compAtomic : Array String := #[]
   /-- Per composite: whether it is the type of an anonymous member. -/
   inlineComp : Array Bool
   enumTag : Array String
@@ -244,8 +250,14 @@ where
         else ", ".intercalate (f.params.map (go · "" false) ++ (if f.variadic then ["..."] else []))
       go f.ret (i ++ "(" ++ ps ++ ")") false
     -- `_Atomic(T)`: the specifier form, which also covers atomic pointers.
-    | .atomic b _ _ =>
-      let b := (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ go (.ofType b) "" false ++ ")"
+    | .atomic b _ al =>
+      let early := match b with
+        | .composite id =>
+          let n := (c.n.compAtomic[id]?).getD ""
+          if !n.isEmpty && (c.p.composites[id]?).any (fun (x : Composite) => x.align == al) then some n else none
+        | _ => none
+      let b := (if qs.isEmpty then "" else qs ++ " ") ++
+        (early.getD ("_Atomic(" ++ go (.ofType b) "" false ++ ")"))
       if inner.isEmpty then b else b ++ " " ++ inner
     | t =>
       let b := (if qs.isEmpty then "" else qs ++ " ") ++ baseName c t
@@ -1843,6 +1855,40 @@ def outputPrelude (text : String) : Array String := Id.run do
     if found.contains w then out := out.push s!"#define {w} __lcf_kw_{w}"
   return out
 
+/-- The typedefs of the atomic types of composites that have the
+composite's own alignment (`Names.compAtomic`) that the lines `text` use:
+`typedef _Atomic(struct S) __lcf_atomic_S;`, after the forward declaration
+of `struct S` and before its definition, so that the atomic type is formed
+while `S` is incomplete and gets its layout (`docs/AST.md`, *Atomic
+types*). -/
+def atomicTypedefs (c : Ctx) (text : Array String) : Array String := Id.run do
+  let names := c.n.compAtomic
+  if names.all (·.isEmpty) then return #[]
+  let mut want : Std.HashSet String := {}
+  for n in names do if !n.isEmpty then want := want.insert n
+  let needle := "__lcf_atomic_".toUTF8
+  let mut used : Std.HashSet String := {}
+  for line in text do
+    let b := line.toUTF8
+    if b.size < needle.size then continue
+    let mut i := 0
+    while i + needle.size ≤ b.size do
+      let mut ok := true
+      for j in [0:needle.size] do
+        if b.get! (i + j) != needle.get! j then ok := false; break
+      if ok && (i == 0 || !(Char.ofNat (b.get! (i - 1)).toNat).isAlphanum && b.get! (i - 1) != 95) then
+        let mut k := i + needle.size
+        while k < b.size && ((Char.ofNat (b.get! k).toNat).isAlphanum || b.get! k == 95) do k := k + 1
+        if let some w := String.fromUTF8? (b.extract i k) then
+          if want.contains w then used := used.insert w
+        i := k
+      else i := i + 1
+  let mut out := #[]
+  for h : i in [0:names.size] do
+    if used.contains names[i] then
+      out := out.push s!"typedef _Atomic({compKeyword c i} {c.n.compTag[i]!}) {names[i]};"
+  return out
+
 /-- Whether `needle` occurs in `hay`. -/
 def bytesContain (hay needle : ByteArray) : Bool := Id.run do
   if needle.size == 0 then return true
@@ -2407,7 +2453,7 @@ def enumDefs (c : Ctx) : Array String := Id.run do
 
 /-! ## Names -/
 
-def computeNames (p : Program) : Names := Id.run do
+def computeNames (t : Target) (p : Program) : Names := Id.run do
   let mut file : Std.HashSet String := {}
   for g in p.globals do
     if g.linkage != .none then file := file.insert g.name
@@ -2503,6 +2549,19 @@ def computeNames (p : Program) : Names := Id.run do
       all := all.insert t; file := file.insert t
       compTypedef := compTypedef.push t
     else compTypedef := compTypedef.push ""
+  -- The typedefs of atomic types with the composite's own alignment, which
+  -- the output forms before the composite's definition, as the original
+  -- did (`atomicTypedefs`).
+  let mut compAtomic : Array String := #[]
+  for h : i in [0:p.composites.size] do
+    let comp := p.composites[i]
+    if i == 0 || inlineComp[i]! || !compTypedef[i]!.isEmpty || !comp.complete ||
+        t.atomicAlign comp.size comp.align == comp.align then
+      compAtomic := compAtomic.push ""
+    else
+      let n := pick [all] ("__lcf_atomic_" ++ compTag[i]!)
+      all := all.insert n; file := file.insert n
+      compAtomic := compAtomic.push n
   -- Locals: a local keeps its name unless it is not an identifier or a
   -- file-scope name would be hidden by it.
   let mut fnLocals : Array (Std.HashMap String String) := #[]
@@ -2532,7 +2591,8 @@ def computeNames (p : Program) : Names := Id.run do
             m := m.insert s!"{q.var.name}#in" n
       for n in taken do all := all.insert n
     fnLocals := fnLocals.push m
-  return { compTag, compTypedef, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag, used := all }
+  return { compTag, compTypedef, compAtomic, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag,
+           used := all }
 
 /-! ## The program -/
 
@@ -2822,7 +2882,7 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let p := renameLibatomic p
-  let names := computeNames p
+  let names := computeNames t p
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=
     { target := t, dialect := d, opts := opts, composites := p.composites, enums := p.enums }
@@ -2924,8 +2984,9 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   for h : i in [1:p.composites.size] do
     if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
-  out := out ++ compositeDefs ctx
-  out := out ++ fdecls ++ decls
+  let rest := compositeDefs ctx ++ fdecls ++ decls
+  out := out ++ atomicTypedefs ctx rest
+  out := out ++ rest
   let body := unKeywordText ("\n".intercalate (out.toList.drop 1))
   let pre := outputPrelude body
   return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"

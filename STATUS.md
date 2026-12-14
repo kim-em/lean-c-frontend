@@ -32,6 +32,20 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
+- 9 (threads and atomics: `_Thread_local`/`__thread`, `_Atomic` and
+  `<stdatomic.h>`, and the atomic builtins, on every object: read-modify-
+  writes of objects that are not lock-free (`_Atomic unsigned __int128`,
+  packed members) are compare-exchange loops through the generic
+  `libatomic` functions, memory orders with side effects are evaluated
+  before the operation, which is then sequentially consistent, and
+  `_Atomic` of a structure or union that is still incomplete gets GCC's
+  layout once the base is completed (docs/AST.md, *Atomic types*, *Atomic
+  operations*); `_Atomic` of an incomplete enumeration, a constant order
+  outside 0 to 5 on a fence, and `__real__`/`__imag__` of an atomic complex
+  object stay rejected. The two-thread test programs, with their expected
+  observations, are `tests/emitc/progs/threads_tls.c` and
+  `threads_pthread.c`; thread-local objects across translation units are
+  in `tests/integration/fixture-m9`)
 - 10 (variably modified types: every variably modified type of PLAN.md,
   *Accepted language*, including block-scope `static` objects of any
   variably modified type, old-style definitions with variably modified
@@ -114,22 +128,9 @@ Not yet complete, and what remains for each:
   the doubling check fails now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, and the JSON encoder on
   `pointer-arrays`, 2.74, each on one run).
-- 9 (threads and atomics): the forms still rejected (*Notes for
-  consumers*): `x++` and `x op= v` on an atomic object that is not
-  lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
-  *Expressions*: plain operations on `_Atomic` objects) and the fetch
-  builtins on such objects (`unsupported.atomic-object`); side-effecting
-  run-time memory orders of the read-modify-write, flag and fence
-  operations (`unsupported.atomic-order`); and `_Atomic` of a type that is
-  still incomplete (`unsupported.atomic-incomplete`). The two-thread test
-  programs, with their expected observations, are
-  `tests/emitc/progs/threads_tls.c` and `threads_pthread.c`; thread-local
-  objects across translation units are in `tests/integration/fixture-m9`.
-- 14 (complex arithmetic): atomic complex objects, a complex compound
-  assignment to an atomic real object, and static products and quotients
-  whose parts add infinities of opposite signs, all rejected for now
-  (PLAN.md, *Accepted language* and milestone 14: static initialisers;
-  see *Available*).
+- 14 (complex arithmetic): static products and quotients whose parts add
+  infinities of opposite signs, rejected for now (PLAN.md, *Accepted
+  language* and milestone 14: static initialisers; see *Available*).
 
 ## Available
 
@@ -241,15 +242,9 @@ Not yet complete, and what remains for each:
   `<tgmath.h>` has its complex half. `__STDC_NO_COMPLEX__` is no longer
   defined. Still to come: calls and returns of complex values through the
   core (see *Waiting on*), and these parts of milestone 14, each rejected
-  with `unsupported.complex` or `unsupported.complex-constant` for now:
-  - atomic complex objects (`_Atomic double _Complex`): their layout,
-    lock-free and `libatomic` accesses, and read-modify-write compound
-    assignment, in the elaborator, `WellTyped`, the interpreter and
-    `--emit=c`;
-  - a complex compound assignment to an atomic real object
-    (`_Atomic double x; x += 2.0i;`, an atomic read-modify-write that
-    stores the real part): `WellTyped`'s read-modify-write rule has no
-    complex kinds yet;
+  with `unsupported.complex-constant` for now (atomic complex objects and
+  complex compound assignment to atomic objects are supported, *Notes for
+  consumers*):
   - a static product or quotient one of whose parts adds infinities of
     opposite signs while the other part is not a NaN (`(-∞ + 3i)(∞ + i)`):
     GCC's result is sometimes the first infinity rather than a NaN, and
@@ -657,31 +652,51 @@ requirement `x86float`).
   `--emit=data` gives thread-local objects the kinds `tls-data` and
   `tls-zero`. See `docs/AST.md` (*Atomic types*, *Atomic operations*).
   The JSON encoding, the interpreter and `--emit=c` cover them too.
-- Open milestone-9 follow-ups from the Codex review of PR #17. Each is
-  rejected with an `unsupported.*` diagnostic, never miscompiled:
-  - Read-modify-write operations on objects that are not lock-free:
-    `x++` and `x op= v` on an `_Atomic unsigned __int128`
-    (`unsupported.atomic-rmw`), and the `__atomic_fetch_OP`,
+- The milestone-9 and milestone-14 follow-ups (JSON still version 1; no
+  new node, type or field):
+  - Read-modify-writes of objects that are not lock-free (`x++` and `x op=
+    v` on an `_Atomic unsigned __int128`, and the `__atomic_fetch_OP`,
     `__atomic_OP_fetch`, `__sync_*` and `__c11_atomic_fetch_OP` builtins
-    on such objects (`unsupported.atomic-object`). GCC calls the sized
-    `libatomic` entry points (`__atomic_fetch_add_16`) here. The frontend
-    declares only the generic functions, and lowering these operations
-    needs either those sized functions (one per operation and size, and
-    their ABI) or a compare-exchange loop in a statement expression. Both
-    are larger additions than the review fixes. The load, store, exchange
-    and compare-exchange forms already go through the generic functions.
-  - Run-time memory orders and side-effecting order operands of the
-    read-modify-write, flag and fence operations. A side-effect-free
-    run-time order is taken as `seq_cst`, which refines every order (as
-    GCC does). A side-effecting one is `unsupported.atomic-order`. These
-    operations have no generic `libatomic` form that takes the order. The
-    loads, stores, exchanges and compare-exchanges keep the order and pass
-    it to `libatomic`.
-  - `_Atomic` of a type that is still incomplete, as in `struct S;
-    _Atomic struct S *p;` (`unsupported.atomic-incomplete`). `CType.atomic`
-    records the atomic type's size and alignment when it is formed.
-    Deferring them needs atomic types without a recorded layout, or
-    rewriting every such type once the base is completed.
+    on such objects, or on packed members) are a compare-exchange loop in
+    a `stmtExpr`, with `__atomic_tmp.N` temporaries, through calls of the
+    generic `__atomic_load` and `__atomic_compare_exchange` (docs/AST.md,
+    *Atomic operations*: the exact shape); the `__sync` compare-and-swap,
+    lock-test-and-set and lock-release builtins on such objects call
+    `__atomic_compare_exchange`, `__atomic_exchange` and `__atomic_store`.
+    So `atomicRMW` still only applies to lock-free objects.
+    `unsupported.atomic-rmw` and `unsupported.atomic-object` are gone.
+  - A memory order (or a compare-exchange's `weak` argument) with side
+    effects, on a read-modify-write, flag or fence operation, is evaluated
+    before the operation: `comma (conv toVoid order) op`, with `op`
+    sequentially consistent (strong). `unsupported.atomic-order` remains
+    only for a constant order outside 0 to 5 on a fence.
+    `__atomic_always_lock_free` and a constant `__atomic_is_lock_free` no
+    longer reject a pointer operand with side effects: as in GCC, it is not
+    evaluated.
+  - `_Atomic` of a structure or union that is still incomplete is
+    accepted. Such a type is `atomic base 0 0` while the base is
+    incomplete; at the end of the translation unit (in `Link.fixAtomics`,
+    and in `Link.link` across units) it gets the base's own size and
+    alignment, which GCC gives it, and so does every atomic type of that
+    base formed later in the unit (docs/AST.md, *Atomic types*). So the
+    recorded alignment of an atomic structure or union may now be the
+    base's even where `Target.atomicAlign` is larger, and an atomic type
+    whose base is never completed records size and alignment 0;
+    `WellTyped`'s `sizeOfTy` and `tyOK` (through the new `atomicTyOK`)
+    accept both. `--emit=c` prints such a type, when its alignment differs
+    from the usual atomic one, as a typedef `__lcf_atomic_TAG` declared
+    before the composite's definition. `_Atomic` of an incomplete
+    enumeration stays `unsupported.atomic-incomplete`.
+  - Atomic complex types (`_Atomic float _Complex`, 8 bytes and 8-aligned,
+    lock-free; `_Atomic double _Complex`, 16 and 16, through `libatomic`)
+    are accepted: `isAtomicBase` allows complex bases, and their loads,
+    stores, exchanges and compare-exchanges are the usual nodes or calls.
+    A complex compound assignment to an atomic object, complex or real
+    (`_Atomic double x; x += 2.0i;`), is an `atomicRMW` whose `arith` has
+    a complex `kind`, with the fields of the corresponding
+    `compoundAssign` (`RMWOpOK` has the complex rule of
+    `CompoundAssignOK`). `__real__` and `__imag__` of an atomic complex
+    object, and `++`/`--` on one, are `unsupported.complex`.
 - The built-in preprocessor is the default (milestone 11). With it,
   `__has_attribute` and `__has_c_attribute` describe this frontend, not the
   host compiler (with `--cpp=external` they describe the host), so code

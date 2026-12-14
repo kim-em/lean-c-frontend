@@ -353,12 +353,21 @@ of variable length arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
   v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _) _ _ _)
 
+/-- A `stmtExpr` that is the compare-exchange loop of a read-modify-write
+of an atomic object that is not lock-free (a `libatomic` call, then
+`do ... while (!call)`, `Elab/Body.lean`, `casLoop`) is part of the
+lowering of atomics, not a statement expression of the source. -/
+def casLoopOnly (body : Array Stmt) : Bool :=
+  body.size == 2 && body[0]! matches .expr (.mk (.call ..) _ _ _) &&
+    body[1]! matches .doWhile _ (.mk (.logNot (.mk (.call ..) _ _ _)) _ _ _)
+
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
   typeF x.ty.ty ++ match x.node with
     | .complexConst .. => [.complex]
     | .stmtExpr _ body v =>
-      (if boundsOnly body v then [] else [.stmtExpr]) ++ body.toList.flatMap stmtF ++ v.toList.flatMap exprF
+      (if boundsOnly body v then [] else if casLoopOnly body then [.atomics] else [.stmtExpr]) ++
+        body.toList.flatMap stmtF ++ v.toList.flatMap exprF
     | .atomicLoad a _ => .atomics :: exprF a
     | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => .atomics :: exprF a ++ exprF b
     | .atomicCompareExchange a b c .. => .atomics :: exprF a ++ exprF b ++ exprF c

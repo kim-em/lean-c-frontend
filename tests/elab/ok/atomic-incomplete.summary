@@ -1,0 +1,21 @@
+composite #1 struct S: size 8, align 4
+  a: int at byte 0
+  b: int at byte 4
+composite #2 struct N: incomplete
+composite #3 union U: size 4, align 2
+  s: short at byte 0
+  c: char [3] at byte 0
+composite #4 struct T: size 8, align 4
+  a: int at byte 0
+  b: int at byte 4
+composite #5 struct M: size 12, align 4
+  c: char at byte 0
+  s: AS at byte 4
+object never: _Atomic(struct N) *, external linkage, tentative definition, align 8
+object gu: _Atomic(union U), external linkage, tentative definition, align 2
+object gs: AS, external linkage, tentative definition, align 4
+function get: struct S (AS *), external linkage, external definition
+function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
+function put: void (_Atomic(struct S) *, struct S), external linkage, external definition
+function __atomic_store: void (unsigned long, void *, void *, int), external linkage, no definition
+function same: _Atomic(struct N) *(_Atomic(struct N) *), external linkage, external definition

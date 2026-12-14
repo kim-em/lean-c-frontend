@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Body
+import CFrontend.Link
 import CFrontend.Util.Str
 
 /-!
@@ -156,11 +157,15 @@ def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Tran
     match st.ordinary.findAt? 0 n with
     | some (.typedef t) => some (n, t)
     | _ => none
-  ({ target := opts.target.name, composites := st.composites, enums := st.enums,
-     globals := st.globals, strings := st.strings,
-     functions := st.functions,
-     typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms,
-     builtins := st.opts.builtins },
+  let p : Program :=
+    { target := opts.target.name, composites := st.composites, enums := st.enums,
+      globals := st.globals, strings := st.strings,
+      functions := st.functions,
+      typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms,
+      builtins := st.opts.builtins }
+  -- The atomic types formed while their bases were incomplete get their
+  -- layouts (`makeAtomic`).
+  (if st.earlyAtomics.isEmpty then p else Link.fixAtomics p,
    st.diags, { folds := st.folds, constants := st.constants })
 
 /-- Elaborate a parsed translation unit. -/

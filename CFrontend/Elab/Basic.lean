@@ -235,6 +235,11 @@ structure State where
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
+  /-- The structures and unions that `_Atomic` was applied to while they
+  were incomplete (`makeAtomic`): their atomic types have the base's
+  layout, recorded as size and alignment 0 until the end of the
+  translation unit (`Link.fixAtomics`). -/
+  earlyAtomics : Std.HashSet Nat := {}
   /-- The first entity of each symbol in `globals`, `functions` and
   `strings`. Several C names may share a symbol through assembler names;
   `resolveSymbols` makes them one entity at the end. -/
@@ -648,6 +653,9 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
     match s.composites[id]? with
     | some c => if c.complete then some ⟨c.size, c.align⟩ else none
     | none => none
+  -- An atomic type formed while its base was incomplete has the base's
+  -- layout (`makeAtomic`).
+  | .atomic b 0 0 => typeLayout s b
   | .atomic _ size align => some ⟨size, align⟩
 
 /-! ## Variably modified types -/

@@ -163,14 +163,29 @@ Qualifiers on an array type are kept on its element type (C11 6.7.3p9).
 `_Atomic(T)` and the `_Atomic` qualifier give `atomic base size align`,
 where `base` is the unqualified non-atomic type, and the other qualifiers
 stay outside (`const _Atomic int` is `atomic (int int) 4 4` with `const`).
-`base` is a complete object type, not an array, function, `void` or atomic
-type (6.7.2.4p3, 6.7.3p3); `_Atomic` of an incomplete structure is
-rejected (`unsupported.atomic-incomplete`). The size is that of `base`;
-the alignment is the target's (`Target.atomicAlign`): on x86-64, as in GCC,
-an atomic type of size 1, 2, 4, 8 or 16 is aligned to its size (so
-`_Atomic struct { char c[8]; }` has alignment 8), and any other keeps the
-alignment of `base`. An object of atomic type is *lock-free* when its size
-is one of the target's lock-free sizes (1, 2, 4 and 8 on x86-64) and its
+`base` is an object type, not an array, function, `void` or atomic type
+(6.7.2.4p3, 6.7.3p3). The size is that of `base`; the alignment is the
+target's (`Target.atomicAlign`): on x86-64, as in GCC, an atomic type of
+size 1, 2, 4, 8 or 16 is aligned to its size (so `_Atomic struct { char
+c[8]; }` has alignment 8, and `_Atomic double _Complex` 16), and any other
+keeps the alignment of `base`. `base` may be a structure or union that is
+still incomplete where `_Atomic` is applied (`struct S; _Atomic struct S
+*p;`): GCC then gives the atomic type, once `S` is completed, the size
+and alignment of `S` itself, not the atomic alignment (so with `struct S {
+int a, b; }`, `_Atomic struct S` formed before the completion has
+alignment 4, and formed after it 8). The frontend does the same, for every
+atomic type of `S` once one was formed while `S` was incomplete; GCC
+gives an atomic type of `S` formed after the completion with other
+qualifiers than the early one (`const _Atomic struct S`, where the early
+one was unqualified) the usual atomic alignment, which the frontend does
+not (the AST's atomic types of one base have one layout, so that they stay
+compatible). While `S` is incomplete such a type records size and
+alignment 0; at the end of the translation unit (and, for a structure
+another unit completes, when the units are linked) they become those of
+`S`. A type whose base is never completed keeps 0 (it is incomplete, as
+its base is). `_Atomic` of an incomplete enumeration (a GNU forward
+declaration) is rejected (`unsupported.atomic-incomplete`). An object of
+atomic type is *lock-free* when its size is one of the target's lock-free sizes (1, 2, 4 and 8 on x86-64) and its
 alignment is at least its size (`Target.isLockFreeObj`). `CType.nonAtomic`
 gives `base`, and `QualType.valueType` the type of an atomic object's value:
 `base`, unqualified. Atomic types are compatible only with atomic types of
@@ -230,8 +245,11 @@ are arithmetic and scalar types but not real types (6.2.5p17, p18, p21).
 Values of type `long double _Complex` are rejected, as for `long double`,
 but declarations and `sizeof` are accepted. Not supported: `_Imaginary`
 (Annex G imaginary types, which GCC does not implement), GCC's integer
-complex types (`_Complex int`), and `_Atomic` complex types
-(`unsupported.complex`).
+complex types (`_Complex int`), and `__real__` and `__imag__` of an atomic
+complex object, which GCC accesses as a plain object
+(`unsupported.complex`). Atomic complex types are supported: `_Atomic
+float _Complex` is 8 bytes aligned to 8 (lock-free), `_Atomic double
+_Complex` 16 aligned to 16 (accessed through `libatomic`).
 
 ## The composite table
 
@@ -1112,9 +1130,9 @@ when `lhs` has a complex type and `R` when it has a real or integer type;
 `rhs` has type `T` or `R`; at least one of them has type `T`; the result,
 of type `T`, converts back to the type of `lhs` with `fromCompute`
 (`assign`, or `toBool` for `_Bool`). So `y *= z` with `double y` computes
-`y * z` as a mixed product and stores its real part. A compound
-assignment to an atomic complex lvalue cannot occur: atomic complex types
-are rejected.
+`y * z` as a mixed product and stores its real part. On an atomic `lhs`,
+complex or real, the same operation is an `atomicRMW` with `arith op kind
+computeType toCompute fromCompute` (*Atomic operations*).
 
 The conditions of `if`, `while`, `do`, `for`, `?:`, `!`, `&&` and `||` may
 be complex rvalues: they are true when either part is nonzero. The second
@@ -1199,7 +1217,10 @@ operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,
 `x = v` is a valued `atomicStore`, `x op= v` an `atomicRMW` with the
 operation's `arith` (or `ptrAdd` for `+=`/`-=` on a pointer) giving the new
 value, and `++`/`--` an `atomicRMW` adding or subtracting 1 (old value for
-the postfix forms). Member access in an atomic structure or union is
+the postfix forms). The `arith` of a complex compound assignment has a
+complex `kind`, as `compoundAssign`'s (*Complex arithmetic*), whether the
+object is complex (`_Atomic double _Complex z; z *= w;`) or real
+(`_Atomic double x; x += 2.0i;`, which stores the real part). Member access in an atomic structure or union is
 undefined (6.5.2.3p5) and rejected (`unsupported.atomic-member`).
 
 **Objects that are not lock-free** are accessed by calls of the generic
@@ -1221,8 +1242,31 @@ object of the non-atomic type (named `__atomic_tmp.N`, a local of the
 function, with no `init`), and `x = v` is
 `(__atomic_store(n, &x, &lit, 5), lit)`, where `lit` is a compound literal
 (`__atomic_val.N`) initialised with `v`, so that `&x` and `v` are evaluated
-unsequenced, as call arguments. Compound assignment and `++`/`--` on such
-objects are not supported (`unsupported.atomic-rmw`). On both targets the
+unsequenced, as call arguments. A read-modify-write of such an object
+(compound assignment, `++` and `--`, and the fetch builtins below) with
+order `o` is a compare-exchange loop in a statement expression, with
+temporaries `p`, `val`, `old` and `new` (`__atomic_tmp.N`):
+
+```c
+({ __atomic_load(n, (void *)(p = &x), &old, ((void)(val = v), o'));
+   do { new = old; new op= val; }
+   while (!__atomic_compare_exchange(n, (void *)p, &old, &new, o, o'));
+   old_or_new; })
+```
+
+where `o'` is `o` without its release part (`relaxed` for `release`,
+`acquire` for `acqRel`). The address and the operand are each evaluated
+once, unsequenced with each other as the operands of the operation are;
+`p` is `&x` itself when `x` is a named object, and `val` is `v` itself
+when it is a constant. The result is `old` (the value replaced) for the
+postfix forms and the fetch-then-operate builtins, `new` otherwise. The
+update is the non-atomic node of the operation on `new`:
+`compoundAssign` with the `atomicRMW`'s `arith` fields, `new = fromCompute
+(~(toCompute new & val))` for nand, and `ptrCompoundAssign` (or, for the
+builtins' byte arithmetic, `new = (T)((char *)new ± val)`) on a pointer.
+GCC calls `libatomic`'s sized functions here (`__atomic_fetch_add_16`, or
+loops through `__atomic_load_16` and `__atomic_compare_exchange_16`); the
+loop through the generic functions is the same operation. On both targets the
 lock-free sizes are 1, 2, 4 and 8, so `__int128` and structures of other
 sizes are not lock-free; neither is an object reached through a member of
 a packed structure, which may be less aligned than its type.
@@ -1246,8 +1290,8 @@ become these nodes:
 | `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo` |
 | `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo` |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
-| `__atomic_always_lock_free(n, p)` | a `_Bool` constant |
-| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free, else a call of `__atomic_is_lock_free` |
+| `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
+| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `(tmp = o, atomicCompareExchange (*p) tmp n false seqCst seqCst)` |
 | `__sync_val_compare_and_swap(p, o, n)` | the same, then `tmp` |
@@ -1270,7 +1314,10 @@ complete object type and pointers to buffers of the same size. They are
 the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not
 `volatile`); otherwise they are calls of the `libatomic` function of the
-same name, which copies the buffers' bytes. A constant memory order must
+same name, which copies the buffers' bytes. The `_n` and `__sync`
+compare-exchange, exchange and store forms on an object that is not
+lock-free are calls of the generic functions too, and the
+read-modify-write builtins the loop above. A constant memory order must
 be from 0 to 5; one that is invalid for the operation is an error
 (`atomic.invalid-order`; GCC warns with `-Winvalid-memory-model`), and the
 x86 HLE bits are not supported. A load, store, exchange or compare-exchange
@@ -1279,10 +1326,13 @@ not lock-free, is a call of the generic `libatomic` function, with the
 order as its argument and values passed in temporaries as above (a weak
 compare-exchange is done as a strong one). For the read-modify-write,
 flag and fence operations, which have no generic `libatomic` form, a
-non-constant order is taken as `seqCst` (as GCC does at run time) when it
-has no side effects, and otherwise not supported; and an object that is
-not lock-free is not supported (`unsupported.atomic-object`). A
-non-constant `weak` argument without side effects is taken as strong.
+non-constant order is taken as `seqCst`, as GCC does at run time. An
+order with side effects is still evaluated, before the operation:
+`((void)order, op)`, where `op` is the operation with `seqCst` (GCC too
+evaluates the order before the other operands). A non-constant `weak`
+argument is taken as strong, and evaluated in the same way when it has
+side effects. A constant order other than 0 to 5 on a fence is not
+supported (`unsupported.atomic-order`).
 
 `offsetof`, enumeration constants, `__builtin_types_compatible_p`,
 `__builtin_constant_p` and `_Generic` are resolved to constants or to the
@@ -1698,7 +1748,13 @@ the layouts are those of the original.
   its structure is what an array operand decays to), and `*ap` on targets
   whose `va_list` is not an array (`x` when the pointer is `&x`, which is
   what elaborating `x` gives).
-- An atomic type is `_Atomic(T)`. The atomic nodes are printed as what
+- An atomic type is `_Atomic(T)`, except that an atomic type of a
+  structure or union with the composite's own alignment where the usual
+  atomic alignment is larger (one formed while the composite was
+  incomplete, *Atomic types*) is printed as `__lcf_atomic_TAG`, declared
+  `typedef _Atomic(struct TAG) __lcf_atomic_TAG;` after the forward
+  declarations and before the composites' definitions, so that it is
+  formed while the composite is incomplete again. The atomic nodes are printed as what
   elaborates to them again: the lvalue conversion of an `_Atomic` object
   (a sequentially consistent `atomicLoad`) is the object; assignment to
   one (an `atomicStore` with a value) is `x = v`; an `atomicRMW` of an
@@ -2147,7 +2203,7 @@ the typedef name or `null`.
 | `function` | `f`: a function type |
 | `composite` | `id`: index into `composites` |
 | `nullptr` | |
-| `atomic` | `base`: type reference to the unqualified base type (no qualifiers, no typedef name); `size`: N; `align`: N |
+| `atomic` | `base`: type reference to the unqualified base type (no qualifiers, no typedef name); `size`: N; `align`: N (both 0 when `base` is an incomplete structure or union, *Atomic types*) |
 
 For example `const char *` is two entries:
 

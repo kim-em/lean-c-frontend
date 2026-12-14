@@ -347,8 +347,17 @@ def makeAtomic (t : QualType) (pos : SrcPos) : ElabM QualType := do
   | .atomic .. => return t
   | .array .. => fail pos "decl.atomic-array" "'_Atomic' applied to an array type"
   | .function _ => fail pos "decl.atomic-function" "'_Atomic' applied to a function type"
-  | .complex _ => fail pos "unsupported.complex" "'_Atomic' complex types are not supported"
   | ty =>
+    -- A structure or union that is incomplete here: as GCC lays it out,
+    -- the atomic type has the base's own size and alignment once the base
+    -- is completed, and so does every atomic type of the base formed
+    -- later (where GCC gives one formed with other qualifiers the usual
+    -- atomic layout: docs/AST.md, *Atomic types*). They are recorded as 0
+    -- until the end of the translation unit.
+    if let .composite id := ty then
+      if (← get).earlyAtomics.contains id || !(← isComplete ty) then
+        modify fun s => { s with earlyAtomics := s.earlyAtomics.insert id }
+        return .mk (.atomic ty 0 0) t.quals none
     match atomicOf? (← get) ty with
     | some a => return .mk a t.quals none
     | none => fail pos "unsupported.atomic-incomplete" "'_Atomic' of an incomplete type is not supported"
