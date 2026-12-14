@@ -7,6 +7,7 @@ import CFrontend.Dialect
 import CFrontend.Target
 import CFrontend.Asm
 import CFrontend.Diagnostic
+import CFrontend.Profile
 import CFrontend.Options
 import CFrontend.Preprocess.Predefined
 import CFrontend.Preprocess.Headers

@@ -286,7 +286,9 @@ def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
     let cands := if tg.isSigned k then [IntKind.schar, .short, .int, .long, .int128]
       else [IntKind.uchar, .ushort, .uint, .ulong, .uint128]
     match cands.find? (fun c => (tg.intLayout c).size == bytes) with
-    | some c => return .mk (.int c) t.quals none
+    | some c =>
+      if c == .int128 || c == .uint128 then profileCheck pos .int128 "attribute 'mode'"
+      return .mk (.int c) t.quals none
     | none => fail pos "unsupported.attribute" "no integer type has the size 'mode' asks for"
   | _ => fail pos "unsupported.attribute" "attribute 'mode' on a non-integer type is not supported"
 
@@ -317,6 +319,7 @@ function type, and, on this target, only of a complete type, whose size
 and alignment the atomic type records. The qualifiers of `t` stay outside.
 An atomic type stays as it is (the `_Atomic` qualifier may be repeated). -/
 def makeAtomic (t : QualType) (pos : SrcPos) : ElabM QualType := do
+  profileCheck pos .atomics "_Atomic"
   match t.ty with
   | .atomic .. => return t
   | .array .. => fail pos "decl.atomic-array" "'_Atomic' applied to an array type"
@@ -456,6 +459,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     match s with
     | .storage l sc =>
       if sc == .threadLocal then
+        profileCheck l.pos .threadLocal
         if threadLocal then error l.pos "decl.duplicate-specifier" "duplicate _Thread_local"
         threadLocal := true
       else if sc == .auto && (← isC23) then
@@ -544,6 +548,7 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   -- `_Complex` (C11 6.7.2p2) with `float`, `double` or `long double`; alone,
   -- GCC takes it as `double _Complex`.
   if let some (_, cp) := bases.find? (·.1 == .complex) then
+    profileCheck cp .complex "_Complex"
     if count .complex > 1 then
       fail cp "decl.invalid-type-spec" "duplicate '_Complex'"
     let rest := bases.filter (·.1 != .complex)
@@ -557,8 +562,9 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   for (b, p) in bases do
     match b with
     | .complex => pure ()
-    | .imaginary => fail p "unsupported.complex" "_Imaginary is not supported"
-    | .bitInt => fail p "unsupported.bitint" "_BitInt is not supported"
+    | .imaginary => failUnsupported p .complex "unsupported.complex" "_Imaginary is not supported"
+    | .int128 | .int128T | .uint128T => profileCheck p .int128
+    | .bitInt => failUnsupported p .bitInt "unsupported.bitint" "_BitInt is not supported"
     | .decimalFloat => fail p "unsupported.decimal-float" "decimal floating types are not supported"
     | .autoType => fail p "unsupported.auto-type" "__auto_type is not supported"
     | _ => pure ()
@@ -960,6 +966,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
               else [IntKind.uint, .ulong, .ullong, .uint128]
             let some k := if fitsIn t pk v then some pk else wider.find? (fitsIn t · v)
               | fail l.pos "enum.overflow" s!"overflow in enumeration value '{name}'"
+            if k == .int128 || k == .uint128 then profileCheck l.pos .int128 "an enumerator of that type"
             pure (v, k)
       let ty ← match fixed with
         | some k =>
@@ -1000,7 +1007,9 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
         let cands := small ++ if lo ≥ 0 then [IntKind.uint, .ulong, .ullong, .uint128]
           else [IntKind.int, .long, .llong, .int128]
         match cands.find? (fun k => fitsIn t k lo && fitsIn t k hi) with
-        | some k => pure k
+        | some k =>
+          if k == .int128 || k == .uint128 then profileCheck pos .int128 "an enumeration of that type"
+          pure k
         | none => fail pos "enum.value-out-of-range" "enumeration values do not fit any integer type"
     let allInt := values.all fun (_, v) => fitsIn t .int v
     setEnum id { tag, compatible := compat, fixedUnderlying := fixed.isSome,
@@ -1069,6 +1078,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let len ← match size with
       | .none => pure ArrayLen.incomplete
       | .star =>
+        profileCheck pos .vla "[*]"
         -- `[*]` only in a function prototype (6.7.6.2p4).
         if (← currentScopeKind) != .prototype then
           fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
@@ -1130,6 +1140,7 @@ expression `x`: a fresh hidden bound, whose size expression is pending
 until the enclosing declaration takes it. Only inside a function or in a
 function prototype (C11 6.7.6.2p2). -/
 partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
+  profileCheck pos .vla
   if (← getFn).isNone && (← currentScopeKind) != .prototype && !(← get).vmTypeName then
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved

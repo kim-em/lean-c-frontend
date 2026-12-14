@@ -153,6 +153,14 @@ def TokenOrigins.annotate (o? : Option TokenOrigins) (ds : Array Diagnostic) : A
       | none => d
     | none => d
 
+/-- The diagnostic for a lexer error. A `_BitInt` constant
+(`unsupported.bitint`) is `profile.bitint` when the profile rejects
+`_BitInt`, as the elaborator reports the type. -/
+def lexDiagnostic (opts : Options) (ld : Syntax.LexDiag) : Diagnostic :=
+  if ld.id == "unsupported.bitint" && opts.profile.rejects .bitInt then
+    Diagnostic.error ProfileFeature.bitInt.diagId (Profile.message .bitInt) (some ⟨ld.pos, ld.pos⟩)
+  else Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+
 /-- Run the preprocessor, lexer and parser on a file, with the external
 preprocessor environment already probed and checked
 (`ExternalCpp.probeChecked`). `-` is the standard input. -/
@@ -166,7 +174,7 @@ where
     let (diags, r?) ← preprocessFull env opts file
     let some (text, prov?) := r? | return ({ diagnostics := diags, tu := none }, none)
     let (toks, lexDiags, origins) := lexPreprocessed opts.dialect (displayName file) text prov?
-    let ds := lexDiags.map fun ld => Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+    let ds := lexDiags.map (lexDiagnostic opts)
     let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
       if t.sysHeader then acc.insert t.pos.file else acc) {}
     let (tu, pds) := Syntax.parse opts.dialect toks

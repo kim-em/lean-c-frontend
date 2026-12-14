@@ -348,7 +348,7 @@ def configFor (env : ExternalCpp.CppEnv) (opts : Options) (file : String)
 
 /-- The predefined macros, as for the external preprocessor. -/
 def predefinedFor (opts : Options) : List MacroDef :=
-  standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect
+  standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile)
 
 /-- Preprocess `file` with the built-in preprocessor. With `track`, the
 result has the provenance of the output tokens. -/

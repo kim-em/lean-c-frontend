@@ -1,0 +1,134 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+
+/-!
+# Elaboration profiles
+
+A profile names feature classes that a consumer does not support. The
+elaborator rejects each use of a rejected class with an ordinary error
+diagnostic, `profile.NAME`, and the preprocessors (both of them) see the
+matching predefined macros (`__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
+`__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`). `docs/INTERFACE.md`,
+*Elaboration profiles*, says exactly what each class covers.
+-/
+
+namespace CFrontend
+
+/-- A feature class that a profile can reject. -/
+inductive ProfileFeature where
+  /-- GNU statement expressions `({ ... })`. -/
+  | stmtExpr
+  /-- A `case` or `default` label that is not directly in the top-level
+  statement list of its `switch` body (possibly after other labels). -/
+  | unstructuredSwitch
+  /-- Variable length arrays and every variably modified type. -/
+  | vla
+  /-- `_Atomic` (qualifier and specifier) and the atomic builtins, so also
+  `<stdatomic.h>`. -/
+  | atomics
+  /-- `_Thread_local`, `thread_local` and `__thread`. -/
+  | threadLocal
+  /-- `_Complex`, imaginary constants and `__builtin_complex`, so also
+  `<complex.h>`. -/
+  | complex
+  /-- `__int128`, `__int128_t`, `__uint128_t` and every other way to get
+  those types. -/
+  | int128
+  /-- Values of type `long double` (always rejected, with
+  `unsupported.long-double`, until they are supported). -/
+  | longDouble
+  /-- `_BitInt` (always rejected, with `unsupported.bitint`, until it is
+  supported). -/
+  | bitInt
+  /-- `__builtin_memcpy` whose size is not an integer constant expression. -/
+  | memcpyNonConstant
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+namespace ProfileFeature
+
+/-- Every feature class, in the order of `docs/INTERFACE.md`. -/
+def all : Array ProfileFeature :=
+  #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
+    .bitInt, .memcpyNonConstant]
+
+/-- The class's name: in `--reject=`, in the JSON form of an environment,
+and in its diagnostic's identifier (`profile.NAME`). -/
+def name : ProfileFeature → String
+  | .stmtExpr => "stmt-expr"
+  | .unstructuredSwitch => "switch"
+  | .vla => "vla"
+  | .atomics => "atomics"
+  | .threadLocal => "thread-local"
+  | .complex => "complex"
+  | .int128 => "int128"
+  | .longDouble => "long-double"
+  | .bitInt => "bitint"
+  | .memcpyNonConstant => "memcpy"
+
+instance : ToString ProfileFeature := ⟨name⟩
+
+def ofName? (s : String) : Option ProfileFeature := all.find? (·.name == s)
+
+/-- The identifier of the diagnostic that rejects a use of the class. -/
+def diagId (f : ProfileFeature) : String := "profile." ++ f.name
+
+/-- What the class is, for messages. -/
+def description : ProfileFeature → String
+  | .stmtExpr => "statement expressions"
+  | .unstructuredSwitch => "case and default labels outside the top level of the switch body"
+  | .vla => "variable length arrays and variably modified types"
+  | .atomics => "atomic types and operations"
+  | .threadLocal => "thread-local storage"
+  | .complex => "complex types"
+  | .int128 => "__int128"
+  | .longDouble => "long double values"
+  | .bitInt => "_BitInt"
+  | .memcpyNonConstant => "__builtin_memcpy with a size that is not an integer constant expression"
+
+end ProfileFeature
+
+/-- An elaboration profile: the feature classes it rejects. The default
+rejects nothing. -/
+structure Profile where
+  /-- The rejected classes, without duplicates, in `ProfileFeature.all`
+  order (`Profile.ofList` normalises). -/
+  rejected : Array ProfileFeature := #[]
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+namespace Profile
+
+/-- The profile rejecting exactly the classes in `fs`. -/
+def ofList (fs : List ProfileFeature) : Profile :=
+  { rejected := ProfileFeature.all.filter fs.contains }
+
+/-- The profile rejecting every class. -/
+def rejectAll : Profile := { rejected := ProfileFeature.all }
+
+/-- Whether the profile rejects `f`. -/
+def rejects (p : Profile) (f : ProfileFeature) : Bool := p.rejected.contains f
+
+/-- Also reject `fs`. -/
+def add (p : Profile) (fs : List ProfileFeature) : Profile := ofList (p.rejected.toList ++ fs)
+
+/-- Parse the argument of `--reject=`: names separated by commas, or `all`. -/
+def parseNames (s : String) : Except String (List ProfileFeature) := do
+  let mut out := []
+  for n in s.splitOn "," do
+    if n == "all" then out := out ++ ProfileFeature.all.toList
+    else match ProfileFeature.ofName? n with
+      | some f => out := out ++ [f]
+      | none =>
+        throw s!"unknown feature class '{n}' (expected all or one of \
+          {", ".intercalate (ProfileFeature.all.toList.map (·.name))})"
+  return out
+
+/-- The message of the diagnostic for a use of `f`. -/
+def message (f : ProfileFeature) (what : String := "") : String :=
+  let w := if what.isEmpty then "" else s!" ({what})"
+  s!"the elaboration profile rejects {f.description}{w}"
+
+end Profile
+
+end CFrontend

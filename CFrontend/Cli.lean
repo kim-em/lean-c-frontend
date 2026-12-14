@@ -120,6 +120,11 @@ options:
   -fpermissive            downgrade four common errors to warnings
   --no-check              do not run the checker on the output
   -w                      suppress warnings
+  --reject=CLASS,...      the elaboration profile: reject these feature classes
+                          (stmt-expr, switch, vla, atomics, thread-local, complex,
+                          int128, long-double, bitint, memcpy, or all) with
+                          profile.CLASS errors, and set their macros
+                          (docs/INTERFACE.md, Elaboration profiles)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit
   --version, --help
@@ -203,6 +208,10 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       | some n => parseArgs rest { cfg with calibrate := some n }
       | none => .error s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
+    else if a.startsWith "--reject=" then
+      match Profile.parseNames (value "--reject=") with
+      | .ok fs => parseArgs rest (withOpts fun o => { o with profile := o.profile.add fs })
+      | .error e => .error e
     else if a.startsWith "-" && a != "-" then .error s!"unknown option '{a}'"
     else parseArgs rest { cfg with files := cfg.files.push a }
 
@@ -412,8 +421,8 @@ def main (args : List String) : IO UInt32 := do
   let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
     if t.sysHeader then acc.insert t.pos.file else acc) {}
   let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
-  let frontDiags := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (fun ld =>
-    Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)) ++ parseDiags)
+  let frontDiags := cppDiags ++ TokenOrigins.annotate origins
+    (lexDiags.map (lexDiagnostic cfg.opts) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
   let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
