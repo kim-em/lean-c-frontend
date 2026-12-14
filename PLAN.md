@@ -750,9 +750,14 @@ bug.
     main correctness oracle.
 - `--emit=summary`: a short, human-readable dump for debugging.
 - `--print-cpp-command`: the exact external preprocessor command.
-- As a library: `CFrontend.elaborate : Options → String → Except
-  (Array Diagnostic) Program`, plus a file/IO wrapper. `Options` carries
-  the `Target`, the dialect and the preprocessor choice.
+- As a library: `CFrontend.elaborate : Env → String → Except
+  (Array Diagnostic) Elaborated`, pure (built-in preprocessor, elaborator
+  and checker), plus an IO wrapper that reads headers from disk and
+  returns the environment it used. `Env` carries the `Target`, the
+  dialect, the profile, the macros, the include paths and the header
+  contents. It can be built without probing a host compiler and
+  serialised as JSON. A thin `CFrontend.elaborateOpts : Options → String
+  → Except (Array Diagnostic) Program` uses the built-in preprocessor.
 
 CLI: `lean-cfront [options] file.c`. The options are the usual
 `-I/-D/-U/-include`, `-o`, `-std`, `--target`, `--cpp`, `--emit`,
