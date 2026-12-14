@@ -338,7 +338,7 @@ yes3
   diags "overflow" "#if 0x7fffffffffffffff + 1\n#endif" ["cpp.if-overflow"],
   diags "syntax" "#if 1 +\n#endif" ["cpp.if-syntax"],
   diags "unterminated conditional" "#if 1\n" ["cpp.unterminated-conditional"],
-  diags "#else after #else" "#if 1\n#else\n#else\n#endif" ["cpp.else-after-else"],
+  diags "#else after #else" "#if 1\n#else\n#else\n#endif" ["cpp.else-after-else", "cpp.else-after-else"],
   diags "#endif without #if" "#endif" ["cpp.endif-without-if"],
   diags "#error" "#error stop here" ["cpp.error"],
   -- GCC accepts #assert, so the agreement test (tests/cpp/agree.sh) keeps

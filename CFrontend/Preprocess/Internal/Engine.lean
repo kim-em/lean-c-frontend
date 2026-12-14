@@ -1255,7 +1255,10 @@ partial def directive (ts : Array Tok) (skipping : Bool) : PPM ω Unit := do
   | "else" =>
     let some c := (← get).files.back!.conds.back? |
       err "cpp.else-without-if" "#else without #if" (some d)
-    if c.sawElse then err "cpp.else-after-else" "#else after #else" (some d)
+    if c.sawElse then
+      err "cpp.else-after-else" "#else after #else" (some d)
+      -- GCC reports the start of the conditional as a second error.
+      err "cpp.else-after-else" "the conditional began here" (some c.tok)
     let parentActive := !c.taken || c.active
     if !rest.isEmpty && parentActive && (c.active || !c.taken) then
       warn "cpp.extra-tokens" "extra tokens at end of #else directive" (some rest[0]!)
@@ -1314,7 +1317,9 @@ condition is not evaluated once a group has been taken. -/
 partial def elifDirective (rest : Array Tok) (d : Tok) (defKind : Option Bool) : PPM ω Unit := do
   let some c := (← get).files.back!.conds.back? |
     err "cpp.elif-without-if" s!"#{d.text} without #if" (some d)
-  if c.sawElse then err "cpp.elif-after-else" s!"#{d.text} after #else" (some d)
+  if c.sawElse then
+    err "cpp.elif-after-else" s!"#{d.text} after #else" (some d)
+    err "cpp.elif-after-else" "the conditional began here" (some c.tok)
   if c.taken then
     setCond { c with active := false }
     return
