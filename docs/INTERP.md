@@ -78,6 +78,7 @@ The report goes to standard output (or `-o FILE`), in this format:
 
 ```
 run: K observations from R runs (complete|truncated|seed S)
+floating: forced|free FILE:LINE:COL
 observation 1: OUTCOME
 stdout N
 <exactly N bytes: what the program wrote to stdout>
@@ -90,6 +91,11 @@ distinct pairs (outcome, stdout) found, in the order found. `complete` means
 every evaluation order was explored; `truncated` that `--max-runs` stopped
 the exploration first; `seed S` that one run was made with orders chosen
 from seed S.
+
+The `floating:` line says whether some run executed a floating operation
+whose result C does not determine: `free` with the source location of the
+first such operation found (in the order of the runs), `forced` when there
+was none. See *Free floating results*.
 
 OUTCOME is one of:
 
@@ -158,7 +164,8 @@ statement is executed: the interpreter cannot run assembly; one that is
 never reached does not matter; and a program with file-scope `asm`, which
 may define symbols or run code before `main`, is not run at all), `main-signature`, `no-main`, and
 `internal` (an interpreter error; please report it). Constructs the
-elaborator rejects (`long double` values, `asm goto`) never reach the interpreter.
+elaborator rejects (`long double` values, except on the target
+`x86_64-linux-ldbl64`, and `asm goto`) never reach the interpreter.
 
 ## Memory model
 
@@ -577,6 +584,53 @@ integer, a character, or a part of another floating value) is
 `unsupported nan-payload`, since the interpreter does not enumerate the
 payloads. (Static initialisers are laid out from their constant bit
 patterns.)
+
+On the target `x86_64-linux-ldbl64` (GCC's `-mlong-double-64`,
+`docs/INTERFACE.md`, *Targets*) `long double` is binary64: its values are
+binary64 bit patterns, and its arithmetic, conversions and comparisons are
+those of `double` (the AST's kind `double`), while it stays a type of its
+own. The `printf` length modifier `L` stays `unsupported
+printf-conversion` there: glibc's `printf` reads an x87 value for it,
+which a program built with `-mlong-double-64` does not pass.
+
+### Free floating results
+
+C does not always determine the result of a floating operation: when an
+operand is a signalling NaN any result is permitted (C11 F.2.1), and when
+a result is a NaN, any quiet NaN is (NaN payloads are unspecified). The
+interpreter computes one of the permitted results (the target's hardware
+result), and reports on the `floating:` line of the report whether any
+run executed an operation with such a free result, and where the first
+one was. An operation's result is free when one of its operand parts is a
+signalling NaN, or when it is not exact and one of its result parts is a
+NaN (`FloatBits.isFree`, `CFrontend/Float/CView.lean`). The exact
+operations, whose NaN results are determined, are the sign operations
+(`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
+operations counted are those that compute floating results: `+ - * /` of
+real and complex operands (complex multiplication and division count each
+part of the operands and of the result), the conversions between the
+floating and complex types, `-x`, `sqrt`, `fabs` and the modelled library
+calls (`conj`). Comparisons are not counted (their result is determined
+also for NaNs), nor are conversions to integer types (undefined for NaNs)
+or from them (never NaNs), nor floating constants. A typed static
+initialiser that evaluates such an operation counts too
+(`static double x = 0.0/0.0;`), at program start, whether or not the
+object is read: the elaborator records the first one in the
+initialiser's `freeFloat` (`docs/AST.md`, *Objects*).
+
+`CFrontend/Float/Free.lean` proves what `forced` means: for `+ - * /` of
+`float` and `double`, `sqrt`, `-x`, and the conversion from `double` to
+`float`, on both targets, when `isFree` is false the result the
+interpreter computed is the only one that `lean-hardware-float`'s
+permitted-result relation of the C view allows
+(`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`, `ConvertPermitted`):
+`arith64_forced`, `arith32_forced`, `sqrt64_forced`, `neg64_forced`,
+`toFloat_forced`, from generic lemmas (`binOp_forced`, `unOp_forced`,
+`convert_forced`) that hold in every format: a permitted result that is
+not a NaN, of operands that are not signalling NaNs, is the only
+permitted result. A run reporting `forced` therefore had every result of
+these operations determined by C. The tests are in
+`tests/interp/floating` (tests/interp/run.sh).
 
 ### Complex multiplication and division
 

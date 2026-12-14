@@ -53,7 +53,9 @@ cannot name either tag.
 ## Targets
 
 Every target fact comes from the `Target` record (`CFrontend/Target.lean`)
-named by the program's `target`. There are two, selected with `--target=`:
+named by the program's `target`. There are three, selected with `--target=`:
+`x86_64-linux` and `aarch64-linux` below, and `x86_64-linux-ldbl64`
+(*The 64-bit `long double` target* below).
 
 | | `x86_64-linux` | `aarch64-linux` |
 |---|---|---|
@@ -77,6 +79,19 @@ All other scalar sizes are the same on both (below). Values of `long
 double` are rejected on both targets, whatever their format. The external preprocessor refuses a host compiler
 whose triple or ABI macros do not match the target
 (`docs/PREPROCESSING.md`).
+
+**The 64-bit `long double` target.** `x86_64-linux-ldbl64`
+(`Target.x86_64_linux_ldbl64`) is `x86_64-linux` as GCC's
+`-mlong-double-64` changes it, and is selected with
+`--target=x86_64-linux-ldbl64` or with `-mlong-double-64`: `long double`
+is IEEE binary64, 8 bytes aligned to 8, and `long double _Complex` 16
+bytes aligned to 8; the predefined `__LDBL_*__` macros, `__SIZEOF_LONG_DOUBLE__`
+and `__DECIMAL_DIG__` are those of binary64, and `__LONG_DOUBLE_64__` is
+1; the host compiler is run with `-mlong-double-64` (`Target.ccFlags`).
+All its other facts are `x86_64-linux`'s. On this target values of type
+`long double` are accepted (*Floating constants*); `long double _Complex`
+values are still rejected. There is no AArch64 form: GCC has no
+`-mlong-double-64` for AArch64.
 
 ## Types
 
@@ -150,8 +165,10 @@ Sizes and alignments (both targets): `_Bool` and the character types are 1
 byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
 128-bit kinds are 16, aligned to 16; `float` is 4; `double` is 8; `long
 double` is 16 (x87 extended precision on x86-64, IEEE binary128 on
-AArch64, aligned to 16 on both). Values of type `long double` are
-rejected, but declarations and `sizeof` of `long double` are accepted.
+AArch64, aligned to 16 on both; binary64, 8 bytes aligned to 8, on
+`x86_64-linux-ldbl64`). Values of type `long double` are rejected, except
+on `x86_64-linux-ldbl64`, but declarations and `sizeof` of `long double`
+are accepted.
 
 **`__int128`.** GCC's `__int128` (also `signed __int128` and the type name
 `__int128_t`) is the kind `int128`, and `unsigned __int128` (the type name
@@ -180,10 +197,12 @@ _Complex` (also spelled `_Complex double`, `__complex__ double`, and plain
 `long double _Complex`. A complex value is an array of two elements of the
 real type, the real part first (6.2.5p13), so `float _Complex` is 8 bytes
 aligned to 4, `double _Complex` 16 aligned to 8, and `long double _Complex`
-32 aligned to 16, on both targets (`Target.complexLayout`). Complex types
+32 aligned to 16, on both targets (16 aligned to 8 on
+`x86_64-linux-ldbl64`; `Target.complexLayout`). Complex types
 are arithmetic and scalar types but not real types (6.2.5p17, p18, p21).
-Values of type `long double _Complex` are rejected, as for `long double`,
-but declarations and `sizeof` are accepted. Not supported: `_Imaginary`
+Values of type `long double _Complex` are rejected, as for `long double`
+(also on `x86_64-linux-ldbl64`), but declarations and `sizeof` are
+accepted. Not supported: `_Imaginary`
 (Annex G imaginary types, which GCC does not implement), GCC's integer
 complex types (`_Complex int`), and `_Atomic` complex types
 (`unsupported.complex`).
@@ -866,17 +885,25 @@ Every `Expr` carries its node, its type (`QualType`), its value category
 
 ### Floating constants
 
-`floatConst v`, of type `float` or `double`, holds the constant's IEEE 754
+`floatConst v`, of type `float` or `double` (or `long double`, below), holds the constant's IEEE 754
 bit pattern `v : FloatBits`: `binary32 b` with `b : BitVec 32` for
 `float`, and `binary64 b` with `b : BitVec 64` for `double`, on both
 targets. The constructor matches the node's type (`WellTyped` checks it),
 and the pattern is exact: NaN payloads and the sign of zero are kept. The
 parts of a `complexConst re im` are `FloatBits` in the format of the
 corresponding real type, and the static data items `float32` and `float64`
-hold a `BitVec 32` and a `BitVec 64`. Values of type `long double` are not
-supported, so `FloatBits` has no constructor for them; when they are, an
-x87 extended value (x86-64) will be a `BitVec 80`, stored in 16 bytes with
-6 bytes of padding, and a binary128 value (AArch64) a `BitVec 128`.
+hold a `BitVec 32` and a `BitVec 64`. Values of type `long double` are
+supported only on `x86_64-linux-ldbl64`, where `long double` is binary64:
+a `floatConst` of type `long double` there is a `binary64` pattern, a
+`long double` object's static data is a `float64` item, and the
+arithmetic, comparison and conversion nodes on `long double` operands use
+the kind `double` (`ArithKind.double`, `CmpKind.double`), since their
+semantics is `double`'s; the type stays `long double` (it is not
+compatible with `double`, and `_Generic` tells them apart). Elsewhere
+`FloatBits` has no constructor for `long double`; when it is supported
+there, an x87 extended value (x86-64) will be a `BitVec 80`, stored in 16
+bytes with 6 bytes of padding, and a binary128 value (AArch64) a
+`BitVec 128`.
 
 A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
 or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,
@@ -1312,7 +1339,12 @@ agree:
   adjacent zero runs are merged, and bit-field storage is given byte by
   byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
   significant first. A complex value is two `float32` or `float64` items,
-  the real part first.
+  the real part first;
+- `freeFloat`, optional: where the evaluation of the initialiser's source
+  expression performed its first floating operation whose result C does
+  not determine (a NaN result of an operation that is not exact, or a
+  signalling-NaN operand; `docs/INTERP.md`, *Free floating results*).
+  The interpreter reports it for the run; a core may ignore it.
 
 An object of atomic type is initialised as its non-atomic type; the
 initialisation is not an atomic operation (7.17.2.1p2), in static and
@@ -1428,11 +1460,20 @@ scoped enumerator NAME
 `--emit=c` prints the elaborated program as C, for GCC with `-std=gnu17`
 (`-std=gnu2x` for C23 input). It is a debugging and differential-testing
 aid (`tests/emitc/run.sh`), printed by `CFrontend.Emit.emitC`. The
-output depends only on the program, so it is deterministic.
+output depends only on the program, so it is deterministic. For a target
+with host-compiler options (`Target.ccFlags`: `-mlong-double-64` for
+`x86_64-linux-ldbl64`) GCC must be given them too: the header comment
+names them, and the output for `x86_64-linux-ldbl64` begins with a
+`_Static_assert` that `long double` is binary64 (8 bytes, aligned to 8,
+`__LDBL_MANT_DIG__` 53), so that compiling it without `-mlong-double-64`
+fails with a message that says so. Its `long double` constants are
+written with the suffix `L` (`__builtin_nanl("")` for a NaN).
 
 ### Layout of the output
 
-1. A comment naming the target and dialect, and
+1. A comment naming the target and dialect (and the host-compiler
+   options, if any), the `long double` assertion on
+   `x86_64-linux-ldbl64`, and
    `typedef __typeof__(((__builtin_va_list *)0)[0][0]) __lcf_va_tag;`, the
    name under which composite 0 (the structure behind `__builtin_va_list`)
    is printed.
@@ -1941,7 +1982,9 @@ language should do the same.
   `"0xc002000000000000"`. The pattern is exact: NaN payloads and the sign
   of zero are kept. The decoder takes the format of a `floatConst` or
   `complexConst` from the node's type (binary32 for `float` and `float
-  _Complex`, binary64 for `double` and `double _Complex`) and refuses a
+  _Complex`, binary64 for `double` and `double _Complex`, and for `long
+  double`, which the checker accepts on `x86_64-linux-ldbl64` only) and
+  refuses a
   constant of another type, or a pattern that does not fit the format;
   it accepts fewer digits than the padding. Since the format is not
   written, `--emit=json` and `JsonCodec.encodeChecked` refuse a program
@@ -2173,7 +2216,8 @@ accepts either case).
   `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
   `"internalVis"`), `used`.
 - `GlobalInit`: `typed` (a static initialiser) and `flat` (array of data
-  items).
+  items), then the optional `"freeFloat":P`, omitted when absent (a
+  document without it decodes as before).
 - Static initialisers (`StaticInit`): `{"kind":"scalar","e":E}`,
   `{"kind":"array","elems":[...]}`, `{"kind":"string","units":[N...]}`,
   `{"kind":"struct","members":[...]}`, `{"kind":"union","index":N,

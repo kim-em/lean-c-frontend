@@ -320,6 +320,28 @@ Not yet complete, and what remains for each:
   profiles*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
 
+- The 64-bit `long double` target (#48): `lean-cfront -mlong-double-64`
+  (or `--target=x86_64-linux-ldbl64`; `Target.x86_64_linux_ldbl64` in the
+  library) is x86-64 Linux with GCC's `-mlong-double-64`: `long double` is
+  binary64 (8 bytes, aligned to 8), its values are accepted (constants
+  with `L`, arithmetic, conversions, objects, calls, `va_arg`,
+  `__builtin_infl`, `__builtin_huge_vall`, `__builtin_nanl`) and
+  interpreted, the predefined macros and `<float.h>` match
+  `gcc -mlong-double-64`, and `--emit=c` output says it needs
+  `-mlong-double-64` and refuses to compile without it (a
+  `_Static_assert`). x86-64 only (GCC has no such AArch64 option).
+  Documented in `docs/AST.md`, *Targets*, and `docs/INTERFACE.md`; tests
+  in `tests/ldbl64/run.sh`.
+- Free floating results (#51): `--run` reports on a second line,
+  `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
+  executed a floating operation whose result C does not determine (a NaN
+  result of an operation that is not exact, or a signalling-NaN operand),
+  counting typed static initialisers; `Interp.Result.freeFloat` holds the
+  first such location. `CFrontend/Float/Free.lean` proves that a result
+  not reported free is the only one the C view permits, for `+ - * /`,
+  `sqrt`, `-x` and `double` to `float` on both targets. Documented in
+  `docs/INTERP.md`, *Free floating results*; tests in
+  `tests/interp/floating`.
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
   header; other warnings in system headers are still not reported
@@ -353,6 +375,22 @@ kim-em/lean-hardware-float#3, are adopted (a pinned Lake dependency,
 requirement `x86float`).
 
 ## Notes for consumers
+
+- 64-bit `long double` (#48): a new built-in target `x86_64-linux-ldbl64`
+  (`Target.all` has three entries), and `Target` has a new field
+  `ccFlags` (the host compiler's options for the target, compared by
+  `Target.sameFacts`). On that target the AST has values of type `long
+  double`: `floatConst` of type `long double` holds a `binary64` pattern
+  (JSON as for `double`; the decoder accepts it), its static data is a
+  `float64` item, and its `arith`, `cmp`, conversion and other nodes use
+  the kind `double`. On the other targets nothing changes.
+- Free floating results (#51): `GlobalInit` has a new optional field
+  `freeFloat` (JSON `freeFloat`, a position, absent when none; version 1),
+  the first floating operation of the initialiser whose result C does not
+  determine. The `--run` report has a new second line, `floating: forced`
+  or `floating: free FILE:LINE:COL` (`docs/INTERP.md`, *The report*):
+  tools that parse the report must skip it. `Interp.Result` and
+  `Observation` have a new field `freeFloat`.
 
 - The library entry point is `CFrontend.elaborate : Env → String →
   (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
