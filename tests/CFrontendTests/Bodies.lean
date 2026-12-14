@@ -562,8 +562,12 @@ def variadicBuiltinTests : List TestCase :=
      ["expr.void-argument"],
    checkEq "the fixed arguments are still converted"
      (errorIds (elabB "void f(int *p) { __builtin_note(p, 1); }").2) ["conv.incompatible-pointer"],
-   check "--emit=c prints the call with all its arguments"
-     (((Emit.emitC Target.x86_64_linux Dialect.default p).splitOn "__builtin_note(").length == 4)]
+   check "--emit=c keeps every argument, with its promoted type (review of #86)"
+     (let (p2, ds2) := elabB (Emit.emitC Target.x86_64_linux Dialect.default p)
+      let argTys2 := (nodesOf p2 "f").filterMap fun e => match e.node with
+        | .builtin .embedder args _ => some (args.toList.drop 1 |>.map (·.ty.ty))
+        | _ => none
+      errorIds ds2 == [] && argTys2 == argTys && ok p2)]
 
 /-- The conversions of cast expressions (`fromCast`, #77). -/
 def castFlagTests : List TestCase :=
@@ -587,6 +591,11 @@ def castFlagTests : List TestCase :=
   let out := Emit.emitC Target.x86_64_linux Dialect.default p
   let (p2, ds2) := elabC out
   let json := JsonCodec.encodeString p
+  let (at1, _) := elabC "_Atomic(int *) a; int *p; void f(void) { __atomic_store_n(&a, (int *)p, 0); }"
+  -- (The test elaborates without the predefined macros.)
+  let (at2, _) := elabC ((Emit.emitC Target.x86_64_linux Dialect.default at1).replace "__ATOMIC_RELAXED" "0")
+  -- (`exprNodes` does not reach atomic operations; the encoding does.)
+  let nflag (q : Program) := ((JsonCodec.encodeString q).splitOn "\"fromCast\":true").length - 1
   [checkEq "no errors" (errorIds ds) [],
    check "the checker accepts it" (ok p),
    checkEq "each cast expression is one flagged conversion, of its kind" flagged
@@ -616,6 +625,16 @@ def castFlagTests : List TestCase :=
      (!ok (mapAssignConv (fun k _ => if k == .assign then some true else none) p)),
    check "an unflagged identity cast is rejected (must fail)"
      (!ok (mapAssignConv (fun k _ => if k == .cast then some false else none) p)),
+   check "an atomic builtin's cast operand stays a cast in --emit=c (review of #86)"
+     (nflag at1 == 1 && nflag at2 == 1) s!"{nflag at1} {nflag at2}",
+   check "a floating operand of an integer constant needs a cast (review of #86)"
+     (let (z, dz) := elabC "int *f(void) { return (int)0.5; }"
+      let unflag (q : Program) : Program := mapBodies q fun
+        | .ret (some (.mk (.conv k (.mk (.conv k' x _) t' c' l') c0) t c l)) =>
+          #[.ret (some (.mk (.conv k (.mk (.conv k' x false) t' c' l') c0) t c l))]
+        | s => #[s]
+      errorIds dz == [] && ok z && !ok (unflag z) &&
+        errorIds (elabC "int a[(int)1.5]; _Static_assert((_Bool)0.5, \"\");").2 == []),
    check "an unflagged pointer conversion is accepted"
      (ok (mapAssignConv (fun k _ => if k == .pointerToPointer then some false else none) p))]
 

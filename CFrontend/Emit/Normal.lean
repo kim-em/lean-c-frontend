@@ -36,21 +36,16 @@ The normalisation:
   identifiers that are GNU keywords with macros);
 - static data is the flattened initialiser (`GlobalInit.flat`), with the
   union members the typed initialiser selects;
-- an object's explicit alignment (`explicitAlign`) is printed only when it
-  is not the object's alignment: `--emit=c` gives an object whose
-  alignment comes from an aligned typedef, which it does not spell, an
-  `aligned` attribute of that alignment.
+- an object's explicit alignment (`explicitAlign`) is not printed, only its
+  alignment: `--emit=c` declares every object with an explicit alignment,
+  and one whose alignment an aligned typedef it does not spell gives, with
+  an `aligned` attribute of the object's alignment, so the output's
+  objects have explicit alignments equal to their alignments.
 -/
 
 namespace CFrontend.Emit.Normal
 
 open CFrontend.Ast
-
-/-- An object's explicit alignment, when it is not the object's alignment
-(see above). -/
-def explicitAlignStr (align : Nat) : Option Nat → String
-  | some e => if e != align then s!" explicit-align {e}" else ""
-  | none => ""
 
 /-- The mangling of generated names (`docs/AST.md`, *Names*). -/
 def mangle (s : String) : String :=
@@ -246,8 +241,7 @@ def objectLines (ext : Std.HashMap String String) (strs : Strings) (g : GlobalVa
     | some m => s!" tls-model={tlsName m}"
     | none => ""
   let ro := if g.readOnly then " read-only" else ""
-  let ea := explicitAlignStr g.align g.explicitAlign
-  let mut out := #[s!"object {symName ext g.symbol} {link} {status} align {g.align}{ea}{tls}{model}{ro}{symAttrs g.attrs} : {← ty g.type}"]
+  let mut out := #[s!"object {symName ext g.symbol} {link} {status} align {g.align}{tls}{model}{ro}{symAttrs g.attrs} : {← ty g.type}"]
   if let some gi := g.init then
     for it in gi.flat do out := out.push ("  " ++ dataItem ext strs it)
     let us := unionSels "" gi.typed
@@ -662,7 +656,7 @@ partial def localsLine (locals : Array String) : B (Array String) := do
   for n in locals do
     let k ← localName n
     let t ← match c.vars[n]? with
-      | some v => pure s!"{← liftN (ty v.type)} align {v.align}{explicitAlignStr v.align v.explicitAlign}"
+      | some v => pure s!"{← liftN (ty v.type)} align {v.align}"
       | none => pure "?"
     items := items.push s!"{k} : {t}"
   return #["locals " ++ ", ".intercalate (items.qsort (· < ·)).toList]

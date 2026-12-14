@@ -401,11 +401,54 @@ def ast : List TestCase :=
       let la (p : Program) := ((p.functions.find? (·.name == "f")).bind (·.body)).map fun b =>
         b.locals.map fun v => (v.source, v.align, v.explicitAlign)
       let sa (p : Program) := (p.globals.find? (·.name.startsWith "s")).map (·.explicitAlign)
-      ga q == ga q2 && la q == la q2 && sa q2 == some (some 8)),
+      -- `k`'s request (2) is below its alignment (4): the output asks for 4.
+      let fixK (xs : Option (Array (String × Nat × Option Nat))) :=
+        xs.map (·.map fun (n, a, e) => if n == "k" then (n, a, some a) else (n, a, e))
+      ga q == ga q2 && fixK (la q) == la q2 && sa q2 == some (some 8)),
+   check "a weaker explicit alignment from another declaration is printed as the object's (review of #86)"
+     (let q := elabC "extern int x __attribute__((aligned(2))); int x = 42;"
+      let out := Emit.emitC Target.x86_64_linux Dialect.default q
+      let q2 := elabC out
+      ((q.globals.find? (·.name == "x")).map fun g => (g.align, g.explicitAlign)) == some (4, some 2) &&
+        (out.splitOn "aligned(2)").length == 1 && (out.splitOn "int x __attribute__((aligned(4)))").length > 1 &&
+        ((q2.globals.find? (·.name == "x")).map (·.align)) == some 4) s!"{Emit.emitC Target.x86_64_linux Dialect.default (elabC "extern int x __attribute__((aligned(2))); int x = 42;")}",
+   check "an explicit alignment replaces the array minimum for lifted statics too (review of #86)"
+     (let q := elabC "char *f(void) { static _Alignas(4) char a[16]; return a; }"
+      ((q.globals.find? (·.name == "a")).map fun g => (g.align, g.explicitAlign)) == some (4, some 4)),
+   check "the normalised listing agrees when an aligned typedef is not spelled (review of #86)"
+     (let src := "typedef int I __attribute__((aligned(16))); I x __attribute__((aligned(2)));
+        int f(void) { I l __attribute__((aligned(2))) = 1; return l; }"
+      let q := elabC src
+      let q2 := elabC (Emit.emitC Target.x86_64_linux Dialect.default q)
+      Emit.Normal.decls Target.x86_64_linux q == Emit.Normal.decls Target.x86_64_linux q2),
+   check "a redeclaration in an unselected _Generic association keeps its alignment (review of #86)"
+     (let q := elabC "int x;\nint f(void) { return _Generic(0, long: ({ _Alignas(64) extern int x; x; }), default: 1); }"
+      ((q.globals.find? (·.name == "x")).map fun g => (g.align, g.explicitAlign)) == some (64, some 64)),
    errorIs "an explicit alignment that is not a power of 2"
      (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 12)) "json.decode" "power of 2",
    errorIs "an explicit alignment above the object's"
      (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 16)) "json.decode" "exceeds",
+   check "an implicit declaration at file scope has file scope (review of #86)"
+     (let (tu, _) := Syntax.parseText Dialect.default "t.c" "__typeof__(foo()) x;"
+      let q := (Elab.elaborate { permissive := true } {} tu).1
+      ((q.functions.find? (·.name == "foo")).map (·.declLocs.toList.map fun d =>
+          (d.scope, d.status, d.storage, d.implicit))) == some [(.file, .declaration, .none, true)] &&
+        encodeDecode q == some q),
+   check "a function's tentative declaration is rejected (review of #86)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "int f(void);")).replace
+        "\"status\":\"declaration\"" "\"status\":\"tentative\"") with
+      | .error e => ((toString e).splitOn "tentative definition").length > 1
+      | .ok _ => false),
+   check "an object's implicit declaration is rejected (review of #86)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "extern int x;")).replace
+        "\"storage\":\"extern\"}" "\"storage\":\"none\",\"implicit\":true}") with
+      | .error e => ((toString e).splitOn "implicit").length > 1
+      | .ok _ => false),
+   check "an object's block-scope declaration without extern is rejected (review of #86)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "int f(void) { extern int x; return x; }")).replace
+        "\"storage\":\"extern\"}" "\"storage\":\"none\"}") with
+      | .error e => ((toString e).splitOn "block-scope").length > 1
+      | .ok _ => false),
    check "declLocs entries are written in full, implicit only when true"
      (let t := JsonCodec.encodeString (elabC "static int v;")
       (t.splitOn "\"scope\":\"file\",\"status\":\"tentative\",\"storage\":\"static\"}").length == 2 &&

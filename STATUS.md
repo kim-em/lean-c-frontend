@@ -432,8 +432,14 @@ requirement `x86float`).
   `_Alignas` or an `aligned` attribute on the object (the largest), even
   when it equals the alignment it has anyway, so `_Alignas(16) char
   g[16];` (16 is the x86-64 array minimum) is told from `char g[16];`.
-  `_Alignas(0)` and aligned typedefs do not count. `--emit=c` declares such
-  objects with `aligned(N)` of that alignment. JSON stays at version 1.
+  `_Alignas(0)` and aligned typedefs do not count. With one, the ABI's
+  array minimum does not apply, block-scope statics included (they used to
+  get it: `static _Alignas(4) char a[16];` in a function is now aligned to
+  4, as in GCC); a redeclaration in an unselected `_Generic` association
+  counts. `--emit=c` declares such objects with `aligned(N)` of their
+  alignment, so the output's explicit alignment is the alignment (the same
+  as the original's when the request was the alignment). JSON stays at
+  version 1.
 - Linkage facts of declarations (#77): the entries of `declLocs` (on
   `GlobalVar` and `FunctionDecl`) are now records, `Array DeclLoc` instead
   of `Array SrcPos`: each has the position `loc`, the `scope` (`file` or
@@ -441,7 +447,8 @@ requirement `x86float`).
   `declaration`; the entity's `status` combines them) and the
   storage-class specifier as written, `storage` (`extern`, `static` or
   `none`), and `implicit` (JSON only when true) for an implicit function
-  declaration. In JSON each entry is
+  declaration (at block scope, or at file scope in a type there). The
+  decoder rejects facts impossible for the entity. In JSON each entry is
   `{"loc":P,"scope":...,"status":...,"storage":...}` where it was `P`; a
   consumer of the positions reads `loc`. A record rather than a parallel
   array keeps each declaration's facts with its position, and leaves room
@@ -455,7 +462,9 @@ requirement `x86float`).
   a `conv cast` without it is a conversion the frontend inserts, between
   arithmetic types. The checker rejects the flag on a kind a cast does not
   perform (`ConvKind.castable`: not `lvalue`, the decays, the promotions,
-  `usualArith` or `assign`) and an identity `cast` without it. `--emit=c`
+  `usualArith` or `assign`) and an identity `cast` without it; a floating
+  constant in an integer constant expression must be the operand of a
+  flagged conversion (6.6p6), in the checker and the elaborator. `--emit=c`
   prints every flagged conversion as a cast, and makes most implicit
   conversions casts too, so the flag survives the round trip but may be
   gained (`docs/AST.md`, *Conversions* and *--emit=c*). JSON stays at

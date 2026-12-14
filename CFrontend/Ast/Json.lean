@@ -1471,11 +1471,28 @@ def decDeclLoc (j : Json) : DecM DeclLoc := do
       status := ← fld fs "status" (decEnum "definition status"),
       storage := ← fld fs "storage" (decEnum "storage-class specifier"),
       implicit := ← fldD fs "implicit" false decBool }
-  if d.implicit && (d.scope, d.status, d.storage) != (.block, .declaration, .none) then
-    fail "an implicit declaration is a block-scope declaration without a storage-class specifier"
+  if d.implicit && (d.status, d.storage) != (.declaration, .none) then
+    fail "an implicit declaration is a declaration without a storage-class specifier"
   if d.status == .tentative && (d.scope != .file || d.storage == .extern) then
     fail "a tentative definition is at file scope, without 'extern'"
   return d
+
+/-- The declarations of an object (`GlobalVar.declLocs`): none is an
+implicit declaration (of a function), and one at block scope has a
+storage-class specifier (`extern`, or `static` for a lifted object). -/
+def checkObjectDecls (ds : Array DeclLoc) : DecM Unit := do
+  for d in ds do
+    if d.implicit then fail "an object's declaration is an implicit (function) declaration"
+    if d.scope == .block && d.storage == .none then
+      fail "an object's block-scope declaration has no 'extern' or 'static'"
+
+/-- The declarations of a function (`FunctionDecl.declLocs`): none is a
+tentative definition (of an object), and none at block scope is `static`. -/
+def checkFunctionDecls (ds : Array DeclLoc) : DecM Unit := do
+  for d in ds do
+    if d.status == .tentative then fail "a function's declaration is a tentative definition"
+    if d.scope == .block && d.storage == .static then
+      fail "a function's block-scope declaration is 'static'"
 
 /-- An explicit alignment (`GlobalVar.explicitAlign`): a power of 2. -/
 def decExplicitAlign (v : Json) : DecM (Option Nat) := do
@@ -1504,6 +1521,7 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
       explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign }
   checkExplicitAlign g.explicitAlign g.align
+  within ".declLocs" (checkObjectDecls g.declLocs)
   return g
 
 def decLocal (j : Json) : DecM LocalVar := do
@@ -1529,16 +1547,19 @@ def decBody (j : Json) : DecM FunctionBody := do
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
     "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs"]
-  return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
-           type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
-           definition := ← fld fs "definition" (decEnum "function definition"),
-           isInline := ← fld fs "isInline" decBool, noreturn := ← fld fs "noreturn" decBool,
-           alwaysInline := ← fld fs "alwaysInline" decBool,
-           noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
-           align := ← fld fs "align" (decOpt decNat),
-           body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
-           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc) }
+  let f : FunctionDecl :=
+    { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
+      type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
+      definition := ← fld fs "definition" (decEnum "function definition"),
+      isInline := ← fld fs "isInline" decBool, noreturn := ← fld fs "noreturn" decBool,
+      alwaysInline := ← fld fs "alwaysInline" decBool,
+      noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
+      align := ← fld fs "align" (decOpt decNat),
+      body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
+      outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+      declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc) }
+  within ".declLocs" (checkFunctionDecls f.declLocs)
+  return f
 
 def decTypedef (j : Json) : DecM (String × QualType) := do
   let fs ← fields j "a typedef" #["name", "type"]

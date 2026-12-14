@@ -180,15 +180,11 @@ def tlsModelCheck (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM AttrInfo := 
     warn pos "attr.ignored" "attribute 'tls_model' ignored: the object is not thread-local"
     return { a with tlsModel := none }
   return a
-/-- Whether an object's declaration specifies its alignment, which then
-replaces the ABI's minimum for array objects (`Decl.finish`). `_Alignas(0)`
-has no effect (C11 6.7.5p6), so it does not count. -/
-def explicitAlign (s : Specs) (a : AttrInfo) : Bool :=
-  s.alignas.any (· != 0) || a.aligned.isSome
-
-/-- The alignment an object's declaration specifies (`explicitAlign`), as
+/-- The alignment an object's declaration specifies, as
 `GlobalVar.explicitAlign` and `LocalVar.explicitAlign` record it: the
-largest of its `_Alignas` (other than 0) and `aligned` attributes. -/
+largest of its `_Alignas` and `aligned` attributes. `_Alignas(0)` has no
+effect (C11 6.7.5p6), so it does not count. With one, the alignment
+replaces the ABI's minimum for array objects (`Decl.finish`). -/
 def explicitAlignOf (s : Specs) (a : AttrInfo) : Option Nat :=
   maxAlign (s.alignas.filter (· != 0)) a.aligned
 
@@ -415,8 +411,6 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     let st ← get
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
-    if explicitAlign s a then
-      modify fun st => { st with alignedGlobals := st.alignedGlobals.insert idx }
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
@@ -467,9 +461,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         linked := st.linked.insert name (.global idx),
         symbols := if st.symbols.contains g.symbol then st.symbols else st.symbols.insert g.symbol (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
-          else st.asmLabeledGlobals,
-        alignedGlobals := if explicitAlign s a then st.alignedGlobals.insert idx
-          else st.alignedGlobals }
+          else st.asmLabeledGlobals }
     bindOrdinary name (.global idx)
     return idx
 

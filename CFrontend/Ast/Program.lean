@@ -67,8 +67,9 @@ structure DeclLoc where
   status : DefStatus
   storage : DeclStorage
   /-- An implicit declaration of a function at a call (C90 6.3.2.2, kept by
-  GCC): nothing is written, so it is a block-scope `declaration` with no
-  storage-class specifier, at the called identifier. -/
+  GCC): nothing is written, so it is a `declaration` with no storage-class
+  specifier, at the called identifier; at block scope, or at file scope
+  for a call in a type there (`__typeof__(f()) x;`, with `-fpermissive`). -/
   implicit : Bool := false
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 

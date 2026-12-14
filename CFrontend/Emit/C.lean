@@ -284,13 +284,6 @@ def staticAlign (c : Ctx) (t : CType) : Nat :=
   | .array .., some l => if l.size ≥ minSize then max nat arrAlign else nat
   | _, _ => nat
 
-/-- The alignment of the `aligned` attribute an object is printed with,
-when it has an explicit one (`GlobalVar.explicitAlign`, `LocalVar.explicitAlign`)
-`e`: `e`, so that the output's object has it too, when with the object's
-natural alignment `nat` it gives the alignment `align` again; else `align`. -/
-def explicitAlignAttr (nat align e : Nat) : Nat :=
-  if align == max nat e then e else align
-
 /-- A string as the contents of a string literal (in an attribute or an
 `__asm__` label). A control character is a three-digit octal escape, so
 that a digit after it is not read as part of it. -/
@@ -590,14 +583,16 @@ a compound literal, `__builtin_va_arg`), when `t` mentions `_Atomic` in
 def castExt (c : Ctx) (t : CType) : String :=
   if needsC11Extension c t then "__extension__ " else ""
 
-/-- The `aligned` attribute of a local's declaration: its explicit
-alignment (`explicitAlignAttr`), or its alignment when that is more than
-its type's. -/
+/-- The `aligned` attribute of a local's declaration: its alignment, when
+it has an explicit one (`LocalVar.explicitAlign`) or its alignment is more
+than its type's. With an explicit one, the attribute is always of the
+alignment itself, not of the alignment requested: GCC applies the
+attribute of a definition as written, even below the type's alignment
+(`int x __attribute__((aligned(2)))` is aligned to 2), while the object
+may have its alignment from other declarations or its type. -/
 def localAlignAttr (c : Ctx) (v : LocalVar) : String :=
-  let nat := naturalAlign c v.type.ty
-  match v.explicitAlign with
-  | some e => attrList [s!"aligned({explicitAlignAttr nat v.align e})"]
-  | none => if v.align > nat then attrList [s!"aligned({v.align})"] else ""
+  if v.explicitAlign.isSome || v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"]
+  else ""
 
 def localDecl (c : Ctx) (v : LocalVar) : String :=
   let n := c.locals.getD v.name (mangle v.name)
@@ -862,7 +857,8 @@ conversion to the object's type `t` that the elaborator adds (as by a
 cast), which elaborating the printed builtin adds again. -/
 def valOperand (v : Expr) (t : CType) : Expr :=
   match v.node with
-  | .conv _ x _ => if v.ty.ty.same t then x else v
+  -- (Not a cast as written, `fromCast`, which the output must keep.)
+  | .conv _ x false => if v.ty.ty.same t then x else v
   | _ => v
 
 /-- The operand of a read-modify-write builtin on an object of type `t` as
@@ -871,7 +867,7 @@ the promoted type, or `ptrdiff_t` for a pointer) and the one to `t`, which
 elaborating the printed builtin adds again. -/
 def rmwOperand (v : Expr) (t : CType) : Expr :=
   let v := match v.node with
-    | .conv _ x _ => if x.ty.ty.same t && !v.ty.ty.same t then x else v
+    | .conv _ x false => if x.ty.ty.same t && !v.ty.ty.same t then x else v
     | _ => v
   valOperand v t
 
@@ -1408,7 +1404,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
       | .ptrAdd _ sub => (if sub then "-" else "+", v.ty.ty)
       | _ => ("+", v.ty.ty)
     let r := match v.node with
-      | .conv _ x _ => if v.ty.ty.same ct then x else v
+      | .conv _ x false => if v.ty.ty.same ct then x else v
       | _ => v
     return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
   let name (n : String) := if fetchOld then s!"__atomic_fetch_{n}" else s!"__atomic_{n}_fetch"
@@ -1786,9 +1782,9 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
   let cname := if g.linkage == .none then c.n.sym.getD g.symbol (mangle g.symbol) else g.name
   let label := if g.linkage == .none then "" else asmLabel g.name g.symbol
   let attrs := symAttrs g.attrs ++
-    (match g.explicitAlign with
-     | some e => [s!"aligned({explicitAlignAttr (naturalAlign c g.type.ty) g.align e})"]
-     | none => if g.align != staticAlign c g.type.ty then [s!"aligned({g.align})"] else []) ++
+    -- An explicit alignment as `localAlignAttr`: the object's own.
+    (if g.explicitAlign.isSome || g.align != staticAlign c g.type.ty then [s!"aligned({g.align})"]
+     else []) ++
     (match g.tlsModel with
      | some m => [s!"tls_model(\"{tlsName m}\")"]
      | none => [])

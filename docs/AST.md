@@ -474,7 +474,8 @@ Each `GlobalVar` records:
   so `_Alignas(16) char g[16];` (16 is the x86-64 minimum for that array)
   has 16 and `char h[16];` none. An aligned typedef in the type is not one
   (it is the type's, `Quals.align`). With one, the ABI's array minimum
-  does not apply (above); `align` is at least `explicitAlign`, and more
+  does not apply (above, block-scope `static` objects included); `align`
+  is at least `explicitAlign`, and more
   when the type needs more (`int k __attribute__((aligned(2)))` has
   `align` 4 and `explicitAlign` 2);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
@@ -544,7 +545,9 @@ their positions and those in unselected `_Generic` associations counted as
 for objects. Each `DeclLoc` records the scope, the status (`definition`
 for the one with the body, or an alias; `declaration` for the others) and
 the storage-class specifier as for objects; an implicit declaration, which
-writes none, is `(block, declaration, none)` with `implicit` true. After linking, an
+writes none, is a `declaration` with no storage-class specifier and
+`implicit` true, at block scope, or at file scope for a call in a type at
+file scope (`__typeof__(f()) x;`, with `-fpermissive`). After linking, an
 entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
@@ -1038,7 +1041,10 @@ conversion of an index to `ptrdiff_t` in pointer arithmetic, of the
 arguments of the atomic builtins), always between arithmetic types. `WellTyped`
 (`ConvOK`, `CastFlagOK`) allows `cast` between arithmetic types and, as
 an identity with `fromCast`, from a pointer or composite type to the same
-type, and `fromCast` only on the castable kinds. A cast of a null
+type, and `fromCast` only on the castable kinds. In an integer constant
+expression, a floating constant is allowed only as the immediate operand
+of a cast (6.6p6): of a `cast` or `toBool` conversion with `fromCast`
+(`iceVal`, `iceForm`). A cast of a null
 pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
 never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
@@ -1724,11 +1730,19 @@ the layouts are those of the original.
   (`Elab.typeQuerySpelled`), is its value. An identity `conv cast` is a
   cast like any other.
 - An object with an explicit alignment (`explicitAlign`) is declared with
-  `__attribute__((aligned(N)))` of that alignment, so that it has it again
-  (or, when that would not give it its alignment, because an aligned
-  typedef in its type is not spelled, of its alignment); one without gets
-  the attribute only when its alignment is not its type's (and, for an
-  array object, the ABI's minimum).
+  `__attribute__((aligned(N)))` of its alignment (`align`), not of the
+  alignment requested: GCC applies an `aligned` attribute on a definition
+  as written, even below the type's alignment, while the object may have
+  its alignment from another declaration or from an aligned typedef the
+  output does not spell. So the output's object has the same alignment,
+  and an explicit alignment equal to it: the requested one when that was
+  the alignment (`_Alignas(16) char g[16];`, the case explicit alignments
+  are kept for), else its alignment (`extern int x
+  __attribute__((aligned(2))); int x;` has `explicitAlign` 2 and
+  `align` 4, and its output 4 and 4). One without gets the attribute only
+  when its alignment is not its type's (and, for an array object, the
+  ABI's minimum). The normalisation of *Idempotence* (`--emit=decls`)
+  prints alignments, not explicit alignments.
 - Every conversion with `fromCast` is printed as a cast, so it is one again
   in the output's elaboration (but for a conversion between types that
   differ only in an aligned typedef's alignment, which the output does not
@@ -2243,9 +2257,12 @@ a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`): absent
 means none, and the encoder omits them then. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent
-means false). The decoder rejects an implicit declaration that is not
-`(block, declaration, none)` and a tentative definition at block scope or
-with `extern`. (Before #77, `declLocs` was an array of positions P.)
+means false). The decoder rejects an implicit declaration that is not a
+`declaration` without a storage-class specifier, a tentative definition at
+block scope or with `extern`, and facts impossible for the entity: for an
+object, an implicit declaration or a block-scope declaration without
+`extern` or `static`; for a function, a tentative definition or a
+block-scope `static` declaration. (Before #77, `declLocs` was an array of positions P.)
 
 ### Expressions
 

@@ -604,10 +604,12 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
   -- A function of another name whose assembler name is `n` shares its
   -- symbol (`resolveSymbols`).
   let idx := (← get).functions.size
+  -- At file scope only in a type (`__typeof__(f()) x;`, with `-fpermissive`).
+  let scope : Ast.DeclScope := if ← atFileScope then .file else .block
   let fd : Ast.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
       isInline := false, noreturn := false, loc := pos,
-      declLocs := #[{ loc := pos, scope := .block, status := .declaration, storage := .none, implicit := true }] }
+      declLocs := #[{ loc := pos, scope, status := .declaration, storage := .none, implicit := true }] }
   modify fun s => { s with functions := s.functions.push fd }
   addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)

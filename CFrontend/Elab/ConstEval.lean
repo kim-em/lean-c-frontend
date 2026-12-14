@@ -147,14 +147,14 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       | fuel + 1 => evalIntConstN fuel s v
     | some .zero => if e.ty.ty.isInteger then return 0 else notC "a value of non-integer type"
     | _ => notC "an object's value"
-  | .conv kind x _ =>
+  | .conv kind x fc =>
     match intKindOf? s e.ty.ty with
     | some k =>
       match kind with
       | .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion =>
         match x.node, x.ty.ty with
         | .floatConst v, .float fk =>
-          if kind != .cast then notC "a floating constant that is not the operand of a cast"
+          if kind != .cast || !fc then notC "a floating constant that is not the operand of a cast"
           if fk == .longDouble then notC "a long double constant"
           if k == .bool then return (if v.isZero then 0 else 1)
           match v.toInt? (t.intMin k) (t.intMax k) with
@@ -170,6 +170,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
         -- `(_Bool)0.5`: a floating constant converts to 1 unless it is
         -- zero (C11 6.3.1.2), not by truncation.
         if let (.floatConst v, .float fk) := (x.node, x.ty.ty) then
+          if !fc then notC "a floating constant that is not the operand of a cast"
           if fk == .longDouble then notC "a long double constant"
           -- Infinities (and NaNs, which no literal gives) are nonzero.
           return if v.isZero then 0 else 1
@@ -249,9 +250,10 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   | .conv .lvalue x _ =>
     if (namedConstant s x).isSome then pure ()
     else notC "an object's value"
-  | .conv kind x _ =>
+  | .conv kind x fc =>
     match kind, x.node, x.ty.ty with
-    | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ => pure ()
+    | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ =>
+      if !fc then notC "a floating constant that is not the operand of a cast"
     | .intPromotion, _, _ | .usualArith, _, _ | .cast, _, _ | .assign, _, _
     | .defaultArgPromotion, _, _ | .toBool, _, _ => checkIntConstForm s x
     | _, _, _ => notC "a conversion that is not allowed in an integer constant expression"

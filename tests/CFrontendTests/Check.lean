@@ -592,7 +592,7 @@ def dupSymbol : TestCase :=
         else some s!"the message does not name the symbol: {err}" }
 
 /-- `(int)v` for a `double` constant of bits `b`. -/
-def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst (fd b)) (ty (.float .double))) false) q
+def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst (fd b)) (ty (.float .double))) true) q
 /-- The bits of 0.5, 1.5 and -2.5 as `double`. -/
 def d05 : Nat := 0x3FE0000000000000
 def d15 : Nat := 0x3FF8000000000000
@@ -618,6 +618,8 @@ def unevaluatedTests : List TestCase :=
 def floatCastTests : List TestCase :=
   [pass "int *f(void) { return (int)0.5; }" (retNull (castD d05)),
    reject "(int)1.5 is not a null pointer constant" (retNull (castD d15)),
+   reject "a floating operand of an integer constant that is not a cast's (#77)"
+     (retNull (e (.conv .cast (e (.floatConst (fd d05)) (ty (.float .double))) false) intT)),
    reject "a floating constant converted implicitly is not an integer constant expression"
      (retNull (e (.conv .assign (e (.floatConst (fd d05)) (ty (.float .double))) false) intT)),
    pass "int *p = &a[(int)1.5];" (gPtr (addrAIdx (castD d15)) #[.addr "a" 4]),
@@ -720,7 +722,7 @@ def complexTests : List TestCase :=
    reject "a float _Complex constant with one binary64 part, as a statement"
      (cplxExpr (e (.complexConst (ff 0) (fd 0)) fzT)),
    reject "a double constant with a binary32 bit pattern"
-     (retNull (e (.conv .cast (e (.floatConst (ff 0)) (ty (.float .double))) false) intT)),
+     (retNull (e (.conv .cast (e (.floatConst (ff 0)) (ty (.float .double))) true) intT)),
    pass "return z * x;" (cplxFn #[.ret (some (e (.arith .mul .complexDouble zR xR) dzT))]),
    pass "return x / z;" (cplxFn #[.ret (some (e (.arith .div .complexDouble xR zR) dzT))]),
    reject "complex arithmetic with no complex operand"

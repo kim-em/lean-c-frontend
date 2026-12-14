@@ -936,11 +936,12 @@ object. An evaluated comma has no value (`iceVal`). -/
 def iceForm : Expr → Bool
   | .mk (.intConst _) T _ _ | .mk (.sizeofType ..) T _ _ | .mk (.alignofType ..) T _ _ =>
     isIntegerTy p T.ty
-  | .mk (.conv k x _) T _ _ =>
+  | .mk (.conv k x fc) T _ _ =>
     iceConvKind k && isIntegerTy p T.ty &&
       match x with
       | .mk (.floatConst _) X _ _ =>
-        (k = .cast || k = .toBool) && (X.ty = .float .float || X.ty = .float .double)
+        -- The immediate operand of a cast (6.6p6): `fromCast`.
+        fc && (k = .cast || k = .toBool) && (X.ty = .float .float || X.ty = .float .double)
       | _ => isIntegerTy p x.ty.ty && iceForm x
   | .mk (.unary _ _ x) _ _ _ | .mk (.logNot x) _ _ _ => iceForm x
   | .mk (.arith _ _ a b) _ _ _ | .mk (.logAnd a b) _ _ _ | .mk (.logOr a b) _ _ _ =>
@@ -955,7 +956,8 @@ def iceForm : Expr → Bool
 (the elaborator has already folded enumeration and character constants
 into them), constant `sizeof` and `_Alignof` (`sizeofType`, `alignofType`,
 with their values), conversions between integer types, a
-floating constant as the immediate operand of a cast to an integer type,
+floating constant as the immediate operand of a cast to an integer type
+(a conversion with `fromCast`),
 and the integer operators. `none` for anything else, or where evaluation is
 undefined. Operands that are not evaluated (`&&`, `||`, `?:`) must have the
 form of one (`iceForm`), but are not evaluated. -/
@@ -963,17 +965,18 @@ def iceVal : Expr → Option Int
   | .mk (.intConst v) T _ _ => if isIntegerTy p T.ty then some v else none
   | .mk (.sizeofType _ v) T _ _ | .mk (.alignofType _ v) T _ _ =>
     if isIntegerTy p T.ty then some (v : Int) else none
-  | .mk (.conv k x _) T _ _ =>
+  | .mk (.conv k x fc) T _ _ =>
     if k = .intPromotion ∨ k = .usualArith ∨ k = .assign ∨ k = .cast ∨ k = .toBool ∨
         k = .defaultArgPromotion then
       match intKindOf p T.ty with
       | some kt =>
         match x with
         | .mk (.floatConst b) X _ _ =>
-          -- (A cast to `_Bool` is a `toBool` node.)
-          match k, X.ty with
-          | .cast, .float fk | .toBool, .float fk => floatToInt t fk kt b
-          | _, _ => none
+          -- The immediate operand of a cast (`fromCast`; a cast to `_Bool`
+          -- is a `toBool` node).
+          match k, fc, X.ty with
+          | .cast, true, .float fk | .toBool, true, .float fk => floatToInt t fk kt b
+          | _, _, _ => none
         | _ =>
           match iceVal x with
           | some v => if isIntegerTy p x.ty.ty then some (convertInt t kt v) else none
