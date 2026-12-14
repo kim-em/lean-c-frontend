@@ -330,15 +330,19 @@ Not yet complete, and what remains for each:
     members, bit-fields, parameters, compound literals and arrays of an
     aligned array type take; an array of an element whose alignment
     exceeds or does not divide its size is an error
-    (`decl.array-alignment`). Not supported: lowering an alignment below
-    the type's own (`unsupported.attribute`). Tests in
-    `tests/elab/ok/typedef-aligned.c`, `tests/elab/fail/array-aligned-*.c`
+    (`decl.array-alignment`). Which `aligned` counts, and redefinitions,
+    follow GCC 11 (`docs/AST.md`, *Types*); compatibility, in the
+    elaborator, the checker (`Compatible`, `compatB`) and the
+    interpreter, ignores the alignment at every level. Not supported:
+    lowering an alignment below the type's own (`unsupported.attribute`). Tests in
+    `tests/elab/ok/typedef-aligned.c` and `typedef-aligned-review.c`, `tests/elab/fail/array-aligned-*.c`
     and `attr-aligned-*.c`, `tests/layout/aligned_scalar_typedef.c` and
     `tests/emitc/progs/typedef_aligned_scalar.c`.
   - Under `-fpermissive`, a character array initialised from a string
     literal longer than the array (its terminating null aside) is a warning
     and the string is truncated, as GCC does by default
-    (`init.string-too-long`; otherwise an error, as before).
+    (`init.string-too-long`; otherwise an error, as before; PLAN.md,
+    *Diagnostics*).
   - Under `-fpermissive`, K&R implicit `int` (`decl.implicit-int`) is a
     warning, as in GCC 13 and earlier (GCC 14 made it an error unless
     `-fpermissive`).
@@ -350,7 +354,9 @@ Not yet complete, and what remains for each:
     typedef redefinitions (`dialect.c11-anonymous-member`,
     `dialect.c11-typedef-redefinition`); in `c99` the `u`, `U` and `u8`
     prefixes are not string or character prefixes and `__STDC_UTF_16__`
-    and `__STDC_UTF_32__` are not predefined (`docs/DIALECTS.md`). The
+    and `__STDC_UTF_32__` are not predefined (`docs/DIALECTS.md`; a Clang
+    host preprocesses `gnu99` as `gnu11`, so both preprocessors read
+    `u"x"` alike). The
     `--emit=c` output for `c99` puts `__extension__` on the C11 forms.
 
 - `const.overflow` (a constant expression whose folding overflowed,

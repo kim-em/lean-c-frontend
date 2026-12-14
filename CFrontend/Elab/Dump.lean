@@ -224,48 +224,51 @@ partial def memberPaths (st : State) (p : Program) (id : CompositeId) (prefix_ :
 
 /-- The untagged composites that a file-scope typedef or object reaches
 through pointers, arrays and atomic types, each with a GNU C type that denotes it
-(`__typeof__(...)`, without spaces). -/
-partial def untaggedRoots (p : Program) : Array (CompositeId × String) := Id.run do
-  let mut out : Array (CompositeId × String) := #[]
+(`__typeof__(...)`, without spaces), and the alignment of an aligned
+typedef (`Quals.align`) that the type has in GCC: 0 when it is reached
+without one. A root without one is preferred: GCC's type of the comma
+keeps an aligned typedef's alignment, and no expression drops it. -/
+partial def untaggedRoots (p : Program) : Array (CompositeId × String × Nat) := Id.run do
+  let mut out : Array (CompositeId × String × Nat) := #[]
   let mut seen : Std.HashSet CompositeId := {}
   let roots := p.typedefs.map (fun (n, t) => (t, s!"(*({n}*)0)")) ++
     p.globals.map (fun g => (g.type, g.name))
-  for (t, e) in roots do
-    let mut t := t
-    let mut e := e
-    for _ in [0:8] do
-      match t.ty with
-      | .pointer q => t := q; e := s!"(*{e})"
-      | .array q _ => t := q; e := s!"({e})[0]"
-      -- An atomic structure (`atomic_flag`): the comma below gives the
-      -- non-atomic version, of the same layout.
-      | .atomic b _ _ => t := .ofType b
-      | .composite id =>
-        let c := p.composites[id]!
-        -- Not through an aligned typedef (`Quals.align`): GCC's type of
-        -- the comma would keep its alignment.
-        if c.tag.isNone && c.complete && !seen.contains id && t.quals.align == 0 then
-          seen := seen.insert id
-          -- The comma drops qualifiers, so the probes can assign members.
-          out := out.push (id, s!"__typeof__((0,{e}))")
-        break
-      | _ => break
+  for aligned in [false, true] do
+    for (t, e) in roots do
+      let mut t := t
+      let mut e := e
+      for _ in [0:8] do
+        match t.ty with
+        | .pointer q => t := q; e := s!"(*{e})"
+        | .array q _ => t := q; e := s!"({e})[0]"
+        -- An atomic structure (`atomic_flag`): the comma below gives the
+        -- non-atomic version, of the same layout.
+        | .atomic b _ _ => t := .ofType b
+        | .composite id =>
+          let c := p.composites[id]!
+          if c.tag.isNone && c.complete && !seen.contains id && (t.quals.align != 0) == aligned then
+            seen := seen.insert id
+            -- The comma drops qualifiers, so the probes can assign members.
+            out := out.push (id, s!"__typeof__((0,{e}))", t.quals.align)
+          break
+        | _ => break
   return out
 
 def layout (opts : Options) (p : Program) : String := Id.run do
   let t := opts.target
   let st := tablesState opts p
   let mut out := ""
-  let mut comps : Array (CompositeId × String) := #[]
+  let mut comps : Array (CompositeId × String × Nat) := #[]
   for h : i in [1:p.composites.size] do
     let c := p.composites[i]
     let some tag := c.tag | continue
     if !c.complete || !c.fileScope then continue
-    comps := comps.push (i, s!"{if c.isUnion then "union" else "struct"} {tag}")
-  for (i, e) in untaggedRoots p do comps := comps.push (i, s!"type {e}")
-  for (i, ty) in comps do
+    comps := comps.push (i, s!"{if c.isUnion then "union" else "struct"} {tag}", 0)
+  for (i, e, al) in untaggedRoots p do comps := comps.push (i, s!"type {e}", al)
+  for (i, ty, al) in comps do
     let c := p.composites[i]!
-    out := out ++ s!"composite {ty} size {c.size} align {c.align}\n"
+    let alias := if al == 0 then "" else s!" alias {al}"
+    out := out ++ s!"composite {ty} size {c.size} align {c.align}{alias}\n"
     for (path, fact) in memberPaths st p i "" 0 do
       match fact with
       | .ordinary off sz =>

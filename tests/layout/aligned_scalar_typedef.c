@@ -24,3 +24,6 @@ struct __attribute__((packed)) B3 { char c; T b : 3; char d; };
 struct B4 { char a; T : 0; char b; };
 union U1 { char c; T t; };
 struct N { char c; struct M1 m; union U1 u; };
+/* An untagged structure that only aligned typedefs name: the dump probes
+   it through one (`alias`). */
+typedef struct { char c; int x; } OA __attribute__((aligned(16))), OB __attribute__((aligned(32)));

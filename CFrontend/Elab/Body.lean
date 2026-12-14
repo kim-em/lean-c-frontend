@@ -2006,6 +2006,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let (d, db) ← withBounds (declarator H s.type decl .decl)
   let (d, pre) ← if s.autoType then autoTypeOf s decl d init l.pos else pure (d, none)
   let a ← processAttrs H .decl attrs0 ((s.attrs.merge la).merge d.attrs)
+  -- The alignment of a typedef: GCC applies the declarator's attributes and
+  -- those after it in order, then those before the declarator (`lead`),
+  -- then the specifiers' (so the first of these with an `aligned` wins).
+  let a := { a with lastAligned := s.attrs.lastAligned <|> la.lastAligned <|> a.lastAligned }
   let d := { d with type := ← applyMode d.type a }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
@@ -2045,13 +2049,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
-      -- GCC accepts a redefinition that changes only the alignment of an
-      -- aligned typedef, and the name has the new one.
-      let cvr (t : QualType) : QualType := t.withAlign 0
-      if !(cvr old).same (cvr d.type) then
+      -- GCC accepts a redefinition whose type differs only in the
+      -- alignments of aligned typedefs (at any depth). The name keeps its
+      -- type, with the larger of the two alignments at the top (a plain
+      -- redefinition keeps an aligned typedef's alignment; GCC 11).
+      if !old.dropAlign.same d.type.dropAlign then
         fail pos "decl.typedef-redefinition" s!"conflicting types for typedef '{name}'"
-      if old.quals.align != d.type.quals.align then
-        bindOrdinary name (.typedef (d.type.withWritten (some name)))
+      if d.type.quals.align > old.quals.align then
+        bindOrdinary name (.typedef (old.withAlign d.type.quals.align))
       -- C11 6.7p3 allows the redefinition; C99 6.7p3 does not, and GCC
       -- accepts it in C99 as an extension.
       if !(← c11Ok pos) then

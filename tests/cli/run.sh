@@ -214,6 +214,40 @@ expect c99-ext 0 "" - -- -std=c99 c99-ext.c
 expect c99-ext-emit 0 "" - -- -std=c99 --emit=c -o c99-ext-out.c c99-ext.c
 grep -qF "__extension__ _Static_assert(" c99-ext-out.c && pass=$((pass+1)) || { fail=1; echo "FAIL c99-ext-emit: no __extension__ _Static_assert"; }
 expect c99-ext-reelab 0 "" - -- -std=c99 c99-ext-out.c
+# Every _Atomic the c99 output spells is under __extension__: casts,
+# compound literals, va_arg and the typedef of an aligned parameter.
+cat > c99-atomic.c <<'EOF'
+#include <stdarg.h>
+__extension__ typedef _Atomic(int) A;
+__extension__ typedef _Atomic(int) AT __attribute__((aligned(16)));
+void *p;
+int f(void) { return *(A *)(void *)p; }
+int g(AT x) { return x + (int)sizeof((A *)p); }
+int h(int n, ...) { va_list ap; va_start(ap, n); A *q = va_arg(ap, A *); va_end(ap); return q == 0; }
+int k(void) { A *const *r = (A *const[]){ 0, 0 }; return r[1] == 0; }
+int main(void) { static A v; p = &v; return f() + g(1) + h(1, (A *)0) + k(); }
+EOF
+expect c99-atomic 0 "" - -- -std=c99 c99-atomic.c
+expect c99-atomic-emit 0 "" - -- -std=c99 --emit=c -o c99-atomic-out.c c99-atomic.c
+expect c99-atomic-reelab 0 "" - -- -std=c99 c99-atomic-out.c
+if command -v "${GCC:-gcc}" > /dev/null; then
+  "${GCC:-gcc}" -std=c99 -pedantic-errors -fsyntax-only c99-atomic-out.c && pass=$((pass+1)) ||
+    { fail=1; echo "FAIL c99-atomic-gcc: GCC -std=c99 -pedantic-errors rejects the output"; }
+fi
+# gnu99 reads u"x" as one literal with both preprocessors, a Clang host
+# included (which reads it so only from gnu11, so it preprocesses gnu99
+# as gnu11; the frontend defines every macro).
+printf '#define u\nint main(void) { return sizeof(u"x"); }\n' > gnu99-u-macro.c
+for cpp in internal external; do
+  expect "gnu99-u-macro-$cpp" 4 "" "observation 1: exit 4" -- --cpp=$cpp -std=gnu99 --run gnu99-u-macro.c
+  if command -v clang > /dev/null; then
+    expect "gnu99-u-macro-clang-$cpp" 4 "" "observation 1: exit 4" -- --cpp=$cpp --cc=clang -std=gnu99 --run gnu99-u-macro.c
+  fi
+done
+# typeof_unqual keeps the alignment of an aligned array typedef when no
+# qualifier is removed (C23).
+printf 'typedef int A[4] __attribute__((aligned(32)));\ntypedef const int CA[4] __attribute__((aligned(32)));\n_Static_assert(_Alignof(typeof_unqual(A)) == 32, "");\n_Static_assert(_Alignof(typeof_unqual(CA)) == 4, "");\n' > typeof-unqual-align.c
+expect typeof-unqual-align 0 "" - -- -std=c23 typeof-unqual-align.c
 expect target-macros 0 "" - -- target.c
 expect strict-macros 0 "" - -- -std=c17 strict.c
 expect cpp-internal 0 "" - -- --cpp=internal empty.c
@@ -617,8 +651,8 @@ expect run-linked-enum-fixed-reversed 10 "" "observation 1: exit 10" -- -std=c23
 # an old-style parameter that is named but not declared is an int, with a
 # warning (GCC 13 warns in every dialect, GCC 14 and later need
 # -fpermissive). Both are errors otherwise. The --emit=c output of such a
-# program compiles with GCC, behaves the same, and elaborates again without
-# a diagnostic.
+# program compiles with GCC, behaves the same (output and exit status), and
+# elaborates again without a diagnostic.
 cat > permissive.c <<'EOF'
 extern int printf(const char *, ...);
 char g[2] = "abc";
@@ -629,14 +663,14 @@ int main(void) {
   char z[1] = "xy";
   printf("%c%c %c%c%c %d %c%c%c%c %c %d\n", g[0], g[1], s.a[0], s.a[1], s.a[2], s.x,
          l[0], l[1], l[2], l[3], z[0], f(40, 2));
-  return 0;
+  return 3;
 }
 EOF
 expect permissive-off 1 "[init.string-too-long]" - -- permissive.c
 expect permissive-knr-off 1 "[decl.implicit-int]" - -- permissive.c
 expect permissive-strings 0 "warning: initializer-string for array is too long (truncated to 2 elements) [init.string-too-long]" - -- -fpermissive permissive.c
 expect permissive-knr 0 "warning: type of 'a' defaults to 'int' [decl.implicit-int]" - -- -fpermissive permissive.c
-expect permissive-run 0 - 'ab hel 7 abcd x 42' -- -fpermissive --run permissive.c
+expect permissive-run 3 - 'ab hel 7 abcd x 42' -- -fpermissive --run permissive.c
 # The other implicit-int forms (no type specifier at all), likewise.
 printf 'static x = 3;\nconst y = 4;\nf(void) { return x + y; }\nint main(void) { register z = 1; return f() + z; }\n' > implicit-int.c
 expect implicit-int-off 1 "[decl.implicit-int]" - -- implicit-int.c
@@ -646,10 +680,16 @@ expect permissive-reelab 0 "" - -- permissive-out.c
 if command -v "${GCC:-gcc}" > /dev/null; then
   # GCC 14 and later need -fpermissive for the implicit int (older ones
   # ignore it for C).
-  if "${GCC:-gcc}" -w -fpermissive permissive.c -o permissive-orig 2> /dev/null && "${GCC:-gcc}" -w permissive-out.c -o permissive-emitted \
-      && [ "$(./permissive-orig)" = "ab hel 7 abcd x 42" ] && [ "$(./permissive-emitted)" = "ab hel 7 abcd x 42" ]; then
-    pass=$((pass+1))
-  else fail=1; echo "FAIL permissive round trip: GCC's results differ"; fi
+  ok=0
+  if "${GCC:-gcc}" -w -fpermissive permissive.c -o permissive-orig 2> /dev/null \
+      && "${GCC:-gcc}" -w permissive-out.c -o permissive-emitted; then
+    o1=$(./permissive-orig); s1=$?
+    o2=$(./permissive-emitted); s2=$?
+    want='ab hel 7 abcd x 42'
+    [ "$o1" = "$want" ] && [ $s1 = 3 ] && [ "$o2" = "$want" ] && [ $s2 = 3 ] && ok=1
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL permissive round trip: GCC's results differ (output and exit status)"; fi
 fi
 # An opaque structure bound to the definition its declarations connect it
 # to, whatever the order of the units (tests/emitc/multi/opaque_choice).

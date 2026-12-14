@@ -447,13 +447,13 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
     match a, b with
     | .enum e, .int k => decide (intKindOf p (.enum e) = some k)
     | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
-    | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq = yq) && compatB t p x y
+    | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq.cvr = yq.cvr) && compatB t p x y
     | .array (.mk x xq _) n, .array (.mk y yq _) m =>
-      decide (xq = yq) && compatB t p x y &&
+      decide (xq.cvr = yq.cvr) && compatB t p x y &&
         decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
     | .atomic x xs xa, .atomic y ys ya => decide (xs = ys ∧ xa = ya) && compatB t p x y
     | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
-      decide (rq = rq') && compatB t p r r' &&
+      decide (rq.cvr = rq'.cvr) && compatB t p r r' &&
       match pr, pr' with
       | true, true => decide (v = v') && compatParamsB t p ps qs
       | false, false => true

@@ -111,11 +111,17 @@ unless the member or the structure is packed (packing ignores the
 typedef's alignment as it does the type's own); a zero-width one aligns
 the next member to it without aligning the structure. An array whose
 element type's alignment is larger than its size, or does not divide it,
-is an error (`decl.array-alignment`), as in GCC. The last `aligned` on a
-typedef wins (GCC's rule); in the specifiers of a typedef it is every
-declarator's, after a declarator only that one's. A typedef may be
-redefined with only a different alignment, and then has the new one (GCC
-accepts it). Not supported (`unsupported.attribute`): an alignment below
+is an error (`decl.array-alignment`), as in GCC. Which `aligned` of a
+typedef counts follows GCC 11: in the specifiers (every declarator's) or
+before a declarator other than the first (that one's), the first run of
+consecutive attributes that has one, and in it the last; otherwise the
+last of the declarator's own (inside it and after it), so
+`typedef int __attribute__((aligned(32))) T __attribute__((aligned(16)))`
+is aligned to 32. A typedef may be redefined with a type that differs
+only in the alignments of aligned typedefs, at any depth (GCC accepts
+it): the name keeps its first type, with the larger of the two
+alignments at the top (a plain redefinition keeps an aligned typedef's
+alignment). Not supported (`unsupported.attribute`): an alignment below
 the type's own (GCC allows lowering it on a typedef), and an alignment on
 a typedef of an incomplete or variably modified type. An untagged structure
 or union that only the aligned typedef declares gets the alignment in the
@@ -1281,7 +1287,7 @@ A line-oriented dump of the tables, which the cross-checks read
 (`tests/layout/crosscheck.py`). It has one line per fact:
 
 ```
-composite DESIG size N align N
+composite DESIG size N align N [alias N]
 member DESIG PATH offset N size N|flexible
 bitfield DESIG PATH bit N width N signed 0|1 unit OFFSET SIZE inunion 0|1
 enum TAG size N compatible TYPE
@@ -1295,7 +1301,12 @@ scoped enumerator NAME
   declared at file scope, or `type T` for an untagged one that a
   file-scope typedef or object reaches through pointers and arrays. `T` is
   a GNU C type without spaces that denotes it, such as
-  `__typeof__((0,(*(T*)0)))`.
+  `__typeof__((0,(*(T*)0)))`. One reached without an aligned typedef
+  (*Types*: aligned types) is preferred; when only aligned typedefs reach
+  the composite, `T` goes through one, and `alias N` gives the alignment
+  N that GCC's type `T` then has (GCC keeps an aligned typedef's
+  alignment in the type of the comma, and no expression drops it), so
+  `_Alignof (T)` is the larger of N and the composite's own.
 - Only complete enums declared at file scope get `enum` and `enumerator`
   lines.
 - The `scoped` lines list the complete composites, enums and enumerators

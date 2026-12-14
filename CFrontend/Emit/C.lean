@@ -519,6 +519,12 @@ it outside the GNU dialects. -/
 def extFor (c : Ctx) (t : CType) : String :=
   if !c.dialect.gnu && needsExtension c t then "__extension__ " else ""
 
+/-- `__extension__ ` before an expression that spells the type `t` (a cast,
+a compound literal, `__builtin_va_arg`), when `t` mentions `_Atomic` in
+`c99`. -/
+def castExt (c : Ctx) (t : CType) : String :=
+  if needsC11Extension c t then "__extension__ " else ""
+
 def localDecl (c : Ctx) (v : LocalVar) : String :=
   let n := c.locals.getD v.name (mangle v.name)
   let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
@@ -904,11 +910,11 @@ partial def pe (e : Expr) : M (String × Bool) := do
       | .stringLit sym, .array el _ =>
         let lit := (c.p.strings.find? (·.symbol == sym)).bind (stringLiteral c.t c.dialect)
         if c.inlineOnly && el.quals.const && lit.isSome then
-          return ← wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+          return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
         pe x
       | _, _ => pe x
     | .functionDecay =>
-      if (retypedFn c x).isSome then return ← wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+      if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
       pe x
     | .lvalue => pe x
     | .toVoid =>
@@ -940,8 +946,8 @@ partial def pe (e : Expr) : M (String × Bool) := do
             | .conv _ f => pe f
             | .addrOf f => wrap ("&" ++ (← pe f).1)
             | _ => pe x
-          else wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
-        | none => wrap ("(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+          else wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
+        | none => wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
   | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
   | .logNot x => wrap ("!" ++ (← pe x).1)
   | .arith op _ a b =>
@@ -964,7 +970,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .comma a b => wrap ((← peLeft e.node a) ++ ", " ++ (← pe b).1)
   | .deref x => wrap ("*" ++ (← pe x).1)
   | .addrOf x =>
-    if (retypedFn c x).isSome then return ← wrap ("(" ++ typeName c e.ty ++ ")&" ++ (← pe x).1)
+    if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")&" ++ (← pe x).1)
     wrap ("&" ++ (← pe x).1)
   | .member x cid i | .bitField x cid i =>
     match (memberOf c cid i).bind (·.name) with
@@ -988,11 +994,11 @@ partial def pe (e : Expr) : M (String × Bool) := do
       | _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
   | .builtin b args => builtin b args
-  | .vaArg ap => wrap ("__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
+  | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
   | .compoundLit name steps =>
     if c.declAtInit.contains name then
       if let some items := initPlan c e.ty steps true then
-        return ("((" ++ typeName c e.ty ++ ")" ++ (← initFromPlan items true) ++ ")", true)
+        return ("(" ++ castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← initFromPlan items true) ++ ")", true)
     -- `(*(step, ..., &name))`: the steps, then the object as an lvalue.
     let root := mkE (.var (.local name)) e.ty .lvalue
     let mut acc : Option Expr := none
@@ -1072,7 +1078,7 @@ partial def bufferOf (v : Expr) : M String := do
 where
   literal : M String := do
     let c ← read
-    return "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← top v) ++ "}"
+    return castExt c v.ty.ty ++ "&(" ++ typeName c (.ofType v.ty.ty) ++ "){" ++ (← top v) ++ "}"
 
 /-- A generic builtin whose result is written to a buffer, as a statement
 expression yielding the buffer's value: `call` gives the builtin's name and
@@ -1388,7 +1394,7 @@ partial def initStr (t : QualType) (si : StaticInit) : M String := do
   | .zero =>
     -- A null pointer is printed as the conversion elaborating `0` gives.
     return if isAggregate t.ty then emptyInit c
-      else if t.ty matches .pointer _ then "((" ++ typeName c t.unqual ++ ")0)" else "0"
+      else if t.ty matches .pointer _ then "(" ++ castExt c t.ty ++ "(" ++ typeName c t.unqual ++ ")0)" else "0"
   | .scalar e => return (← pe (foldNamed c.p 10000 e)).1
   | .string units =>
     let some (el, n, es) := charArrayInfo c t | return emptyInit c
@@ -1721,7 +1727,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       -- no `aligned`, so it is declared with a typedef that has it.
       let t := s!"__lcf_param_align_{f.name}_{ps.size}"
       alignTypedefs := alignTypedefs ++
-        s!"typedef {tyDecl c (if b.knr then p.incoming else p.var.type) t} __attribute__((aligned({p.var.align})));\n"
+        s!"{castExt c p.var.type.ty}typedef {tyDecl c (if b.knr then p.incoming else p.var.type) t} __attribute__((aligned({p.var.align})));\n"
       ps := ps.push s!"{t} {cn p.var.name}"
     else
       ps := ps.push (tyDecl c (if b.knr then p.incoming else p.var.type) (cn p.var.name))

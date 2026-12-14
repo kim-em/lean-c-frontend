@@ -140,6 +140,7 @@ partial def CType.dropAlign : CType → CType
   | .pointer q => .pointer q.dropAlign
   | .array q n => .array q.dropAlign n
   | .function (.mk r ps v p) => .function (.mk r.dropAlign (ps.map (·.dropAlign)) v p)
+  | .atomic b sz al => .atomic b.dropAlign sz al
   | t => t
 /-- `CType.dropAlign`, and the type's own alignment. -/
 partial def QualType.dropAlign (q : QualType) : QualType :=

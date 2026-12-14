@@ -38,7 +38,11 @@ diagnosed by `-pedantic` (so `-pedantic-errors` rejects them, and
 - in `c99`, `u`, `U` and `u8` are not string or character literal
   prefixes (`u8"x"` is the identifier `u8` and a string), and
   `__STDC_UTF_16__` and `__STDC_UTF_32__` are not predefined; in `gnu99`
-  both are as in C11. This holds for both preprocessors.
+  both are as in C11. This holds for both preprocessors. Clang reads the
+  prefixes only from `gnu11`, so with a Clang host the external
+  preprocessor runs it in `gnu11` for `gnu99` (every macro, and so
+  `__STDC_VERSION__`, comes from the frontend, which is otherwise all the
+  difference makes).
 
 Everything else is as in C11 (`__STDC_VERSION__` aside): the C17 defect
 resolutions below apply, and the headers are the same (they test

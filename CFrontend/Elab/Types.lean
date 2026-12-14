@@ -370,9 +370,18 @@ gives. An aligned typedef's alignment (`Quals.align`) stays when there
 is no qualifier to remove, and goes with them otherwise, as in GCC. -/
 partial def unqualDeep (t : QualType) : QualType :=
   match t.ty with
-  | .array e n => .ofType (.array (unqualDeep e) n)
+  | .array e n =>
+    -- The array type's alignment stays if no element is qualified.
+    .mk (.array (unqualDeep e) n) { align := if qualifiedDeep e then 0 else t.quals.align } none
   | .atomic .. => t.unqualNonAtomic
   | _ => if t.quals.isNone then t else t.unqualNonAtomic
+where
+  /-- Whether `typeof_unqual` removes something from `t`. -/
+  qualifiedDeep (t : QualType) : Bool :=
+    match t.ty with
+    | .array e _ => qualifiedDeep e
+    | .atomic .. => true
+    | _ => !t.quals.isNone
 
 /-! ## Declaration specifiers -/
 
@@ -480,7 +489,13 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut other : Array QualType := #[]
   let mut alignas : Option Nat := none
   let mut attrList : Array Syntax.Attribute := #[]
+  -- Where each run of consecutive attributes starts in `attrList`.
+  let mut runStarts : Array Nat := #[]
+  let mut prevAttr := false
   for s in specs do
+    if s matches .attr _ then
+      if !prevAttr then runStarts := runStarts.push attrList.size
+    prevAttr := s matches .attr _
     match s with
     | .storage l sc =>
       if sc == .threadLocal then
@@ -546,7 +561,17 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     fail pos "decl.invalid-type-spec" "'__auto_type' with another type specifier"
   if autoType && !(site matches .decl) then
     fail pos "decl.auto-type" "'__auto_type' outside a data declaration"
-  let attrs ← processAttrs H site attrList
+  -- On a typedef GCC takes the alignment of the first run of attributes
+  -- with one (the last `aligned` in it), whatever the declarator has
+  -- (`AttrInfo.lastAligned`).
+  let mut attrs0 : AttrInfo := {}
+  let mut firstAligned : Option Nat := none
+  for h : k in [0:runStarts.size] do
+    let stop := runStarts[k + 1]?.getD attrList.size
+    let ai ← processAttrs H site (attrList.extract runStarts[k] stop)
+    if firstAligned.isNone then firstAligned := ai.lastAligned
+    attrs0 := attrs0.merge ai
+  let attrs := { attrs0 with lastAligned := firstAligned }
   if autoType then
     -- The qualifiers apply to the inferred type (`autoTypeOf`).
     return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,

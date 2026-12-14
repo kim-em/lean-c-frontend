@@ -296,7 +296,14 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
       throw s!"could not read the #include search list of '{cc}'"
     -- The first `-std=` flag that the host accepts.
     let mut stdFlag := ""
-    for f in opts.dialect.hostStdFlags do
+    -- Clang reads `u"x"`, `U"x"` and `u8"x"` as an identifier and a string
+    -- in `gnu99` (GCC, and the built-in preprocessor, as one literal); in
+    -- `gnu11` it agrees. Every macro comes from the frontend (`-undef`),
+    -- `__STDC_VERSION__` included, so the flag changes nothing else.
+    let stdFlags := if family == .clang && opts.dialect == ⟨.c99, true⟩ then
+        "-std=gnu11" :: opts.dialect.hostStdFlags
+      else opts.dialect.hostStdFlags
+    for f in stdFlags do
       if stdFlag.isEmpty then
         let o ← run #[f, "-E", "-x", "c", "/dev/null", "-o", "/dev/null"]
         if o.exitCode == 0 then stdFlag := f
