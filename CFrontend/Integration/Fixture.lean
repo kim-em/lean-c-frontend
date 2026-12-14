@@ -71,7 +71,7 @@ def load (e : Expr) : Expr := rv (.conv .lvalue e) e.ty.unqual e.loc
 /-- A conversion of kind `k` to `t`, at the operand's position. -/
 def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e) t e.loc
 def int (v : Int) (l : SrcPos) : Expr := rv (.intConst v) intT l
-def dbl (bits : Nat) (l : SrcPos) : Expr := rv (.floatConst bits) doubleT l
+def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bits)) doubleT l
 
 /-- A call of the function `sym` of type `ft`; `at` is the position of the
 `(`, where the call is, and `fnAt` that of the function's name. -/
