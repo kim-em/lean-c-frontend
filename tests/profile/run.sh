@@ -17,7 +17,12 @@
 #            __STDC_NO_VLA__, __STDC_NO_ATOMICS__ and __STDC_NO_COMPLEX__ are
 #            defined, and __SIZEOF_INT128__ is not, exactly when the profile
 #            rejects their class, __GCC_IEC_559_COMPLEX is 0 exactly when
-#            complex types are rejected (2 otherwise), and
+#            complex types or Annex F are rejected (2 otherwise),
+#            __STDC_IEC_559__ is 1 and __GCC_IEC_559 2 unless Annex F is
+#            rejected (then the first is undefined and the second 0; in C23,
+#            __STDC_IEC_60559_BFP__ and __STDC_IEC_60559_COMPLEX__ are never
+#            defined, nor in any dialect __STDC_IEC_559_COMPLEX__, even after
+#            an explicit #include <stdc-predef.h>), and
 #            __STDC_NO_THREADS__ is never defined. Each preprocessor run must
 #            succeed.
 set -uo pipefail
@@ -30,7 +35,7 @@ trap 'rm -rf "$WORK"' EXIT
 fail=0; pass=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
-ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy"
+ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy annex-f"
 
 nd=0
 for f in "$DIR"/fail/*.c; do
@@ -117,16 +122,27 @@ no_int128
 #if __GCC_IEC_559_COMPLEX != 2
 iec_559_complex __GCC_IEC_559_COMPLEX
 #endif
+#ifndef __STDC_IEC_559__
+no_iec_559
+#elif __STDC_IEC_559__ != 1
+iec_559 __STDC_IEC_559__
+#endif
+#if __GCC_IEC_559 != 2
+gcc_iec_559 __GCC_IEC_559
+#endif
+#if defined __STDC_IEC_559_COMPLEX__ || defined __STDC_IEC_60559_BFP__ || defined __STDC_IEC_60559_COMPLEX__
+iec_559_complex_or_bfp
+#endif
 EOF
-expect_macros() {  # expect_macros CLASSES EXPECTED
-  local cpp got opt=""
+expect_macros() {  # expect_macros CLASSES EXPECTED [STD] [FILE]
+  local cpp got opt="" std=${3:-gnu17} file=${4:-$WORK/macros.c}
   [ -n "$1" ] && opt="--reject=$1"
   for cpp in internal external; do
-    if ! "$BIN" --cpp=$cpp $opt -E "$WORK/macros.c" > "$WORK/macros.i" 2> "$WORK/macros.err"; then
-      bad "macros [--cpp=$cpp $opt]: the preprocessor failed:"; head -5 "$WORK/macros.err"; continue
+    if ! "$BIN" --cpp=$cpp -std=$std $opt -E "$file" > "$WORK/macros.i" 2> "$WORK/macros.err"; then
+      bad "macros [--cpp=$cpp -std=$std $opt]: the preprocessor failed:"; head -5 "$WORK/macros.err"; continue
     fi
     got=$(grep -v '^#' "$WORK/macros.i" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
-    if [ "$got" != "$2" ]; then bad "macros [--cpp=$cpp $opt]: got '$got', expected '$2'"; else ok; fi
+    if [ "$got" != "$2" ]; then bad "macros [--cpp=$cpp -std=$std $opt]: got '$got', expected '$2'"; else ok; fi
   done
 }
 expect_macros "" ""
@@ -136,7 +152,19 @@ expect_macros complex "no_complex 1 iec_559_complex 0"
 expect_macros int128 "no_int128"
 expect_macros thread-local ""
 expect_macros stmt-expr,switch,long-double,bitint,memcpy ""
-expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 iec_559_complex 0"
+expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0"
+expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 iec_559_complex 0 no_iec_559 gcc_iec_559 0"
+for std in c11 gnu23 c23; do
+  expect_macros "" "" $std
+  expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0" $std
+done
+# glibc's stdc-predef.h, included explicitly, follows __GCC_IEC_559 and
+# __GCC_IEC_559_COMPLEX: it defines no Annex F or G macro under annex-f.
+if [ -f /usr/include/stdc-predef.h ]; then
+  { echo '#include <stdc-predef.h>'; cat "$WORK/macros.c"; } > "$WORK/predef.c"
+  expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0" gnu17 "$WORK/predef.c"
+  expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0" c23 "$WORK/predef.c"
+fi
 # The user's -U and -D still apply after the profile's macros.
 for cpp in internal external; do
   if ! "$BIN" --cpp=$cpp --reject=vla -U__STDC_NO_VLA__ -E "$WORK/macros.c" > "$WORK/macros.i" 2> "$WORK/macros.err"; then

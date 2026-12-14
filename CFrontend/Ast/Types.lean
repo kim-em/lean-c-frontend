@@ -65,21 +65,38 @@ end FloatBits
 
 /-- Type qualifiers. `_Atomic` is not among them: an atomic type is a type
 of its own (`CType.atomic`), because its size and alignment may differ from
-those of the non-atomic type (C11 6.2.5p27). -/
+those of the non-atomic type (C11 6.2.5p27).
+
+`align` is not a C qualifier but travels like one: the alignment, in bytes,
+that GNU `__attribute__((aligned(N)))` on a typedef or at a pointer
+declarator gives the type, as GCC gives it to the typedef's type (`typedef
+int T __attribute__((aligned(16)))`: `sizeof (T)` is 4, `_Alignof (T)` is
+16). 0 means the type's own alignment; otherwise it is a power of 2 larger
+than that. It is kept through qualification and typedef names, dropped
+with the qualifiers (lvalue conversion, casts), and ignored by
+compatibility (`T *` and `int *` are compatible). The size never changes.
+Every object, member and composite records the alignment it gets from it
+(`docs/AST.md`, *Aligned types*). -/
 structure Quals where
   const : Bool := false
   volatile : Bool := false
   restrict : Bool := false
+  align : Nat := 0
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace Quals
 def none : Quals := {}
+/-- The qualifiers of `a` and of `b`, with the alignment of `a` (the type
+being qualified). -/
 def union (a b : Quals) : Quals :=
   { const := a.const || b.const, volatile := a.volatile || b.volatile,
-    restrict := a.restrict || b.restrict }
+    restrict := a.restrict || b.restrict, align := a.align }
+/-- The C qualifiers alone, without an alignment. -/
+def cvr (q : Quals) : Quals := { q with align := 0 }
 /-- `a` has all the qualifiers of `b` (C11 6.5.16.1p1). -/
 def includes (a b : Quals) : Bool :=
   (a.const || !b.const) && (a.volatile || !b.volatile) && (a.restrict || !b.restrict)
+/-- No C qualifier (an alignment may be present). -/
 def isNone (q : Quals) : Bool := !q.const && !q.volatile && !q.restrict
 end Quals
 
@@ -162,7 +179,24 @@ def withQuals (q : QualType) (qs : Quals) : QualType := .mk q.ty qs q.written
 def addQuals (q : QualType) (qs : Quals) : QualType := .mk q.ty (q.quals.union qs) q.written
 def unqual (q : QualType) : QualType := .mk q.ty {} none
 def withWritten (q : QualType) (n : Option String) : QualType := .mk q.ty q.quals n
+/-- The type with the alignment `n` of an aligned typedef (`Quals.align`). -/
+def withAlign (q : QualType) (n : Nat) : QualType := q.withQuals { q.quals with align := n }
 end QualType
+
+mutual
+/-- A type without the alignments of aligned typedefs (`Quals.align`) in
+it, at any depth: what `--emit=c`, which spells no typedef names, prints
+for it. -/
+partial def CType.dropAlign : CType → CType
+  | .pointer q => .pointer q.dropAlign
+  | .array q n => .array q.dropAlign n
+  | .function (.mk r ps v p) => .function (.mk r.dropAlign (ps.map (·.dropAlign)) v p)
+  | .atomic b sz al => .atomic b.dropAlign sz al
+  | t => t
+/-- `CType.dropAlign`, and the type's own alignment. -/
+partial def QualType.dropAlign (q : QualType) : QualType :=
+  .mk q.ty.dropAlign { q.quals with align := 0 } q.written
+end
 
 namespace CType
 /-- The non-atomic version of a type (C11 6.2.5p27). -/

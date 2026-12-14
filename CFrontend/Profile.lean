@@ -10,7 +10,8 @@ A profile names feature classes that a consumer does not support. The
 elaborator rejects each use of a rejected class with an ordinary error
 diagnostic, `profile.NAME`, and the preprocessors (both of them) see the
 matching predefined macros (`__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
-`__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`). `docs/INTERFACE.md`,
+`__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`, no `__STDC_IEC_559__`). One
+class, `annex-f`, has no construct to reject and changes only the macros. `docs/INTERFACE.md`,
 *Elaboration profiles*, says exactly what each class covers.
 -/
 
@@ -46,6 +47,14 @@ inductive ProfileFeature where
   | bitInt
   /-- `__builtin_memcpy` whose size is not an integer constant expression. -/
   | memcpyNonConstant
+  /-- The claim of Annex F (IEC 60559) conformance, `__STDC_IEC_559__`. No
+  construct of the program is rejected: the class only changes the
+  predefined macros (no `__STDC_IEC_559__`, and `__GCC_IEC_559` and
+  `__GCC_IEC_559_COMPLEX` 0), for a consumer whose semantics differ from
+  Annex F (such as an out-of-range floating-to-integer conversion that is
+  undefined, C11 6.3.1.4p1, rather than unspecified with `FE_INVALID`,
+  F.4). -/
+  | annexF
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace ProfileFeature
@@ -53,7 +62,7 @@ namespace ProfileFeature
 /-- Every feature class, in the order of `docs/INTERFACE.md`. -/
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
-    .bitInt, .memcpyNonConstant]
+    .bitInt, .memcpyNonConstant, .annexF]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -68,6 +77,7 @@ def name : ProfileFeature → String
   | .longDouble => "long-double"
   | .bitInt => "bitint"
   | .memcpyNonConstant => "memcpy"
+  | .annexF => "annex-f"
 
 instance : ToString ProfileFeature := ⟨name⟩
 
@@ -88,6 +98,7 @@ def description : ProfileFeature → String
   | .longDouble => "long double values"
   | .bitInt => "_BitInt"
   | .memcpyNonConstant => "__builtin_memcpy with a size that is not an integer constant expression"
+  | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
 
 end ProfileFeature
 

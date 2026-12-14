@@ -719,7 +719,9 @@ bug.
   above. This includes implicit function declarations, implicit `int`,
   integer-to-pointer conversion without a cast, and incompatible pointer
   assignment. `-fpermissive` downgrades exactly those four to warnings,
-  and treats an implicit function declaration as a C89-style `int f()`.
+  and treats an implicit function declaration as a C89-style `int f()`;
+  it also downgrades a string literal too long for the character array it
+  initialises, which it then truncates, as GCC does by default (#45).
 - **Recovery.** Errors are not fatal. Recover at declaration and statement
   boundaries, keeping the typedef and scope state consistent so that later
   diagnostics are genuine. Report as many as reasonable, then exit with

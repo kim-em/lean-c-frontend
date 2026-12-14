@@ -295,6 +295,12 @@ def main():
         if kind == "composite":
             ty = type_of(f)
             size, align = int(f[4]), int(f[6])
+            # An untagged composite that only aligned typedefs reach is
+            # probed through one (`alias N`), whose alignment GCC's type
+            # of the probe keeps: its own alignment is then checked as
+            # max(own, N), its size and members as usual.
+            if len(f) > 8 and f[7] == "alias":
+                align = max(align, int(f[8]))
             check("sizeof(%s) == %d" % (ty, size), "sizeof(%s) != %d" % (ty, size))
             check("_Alignof(%s) == %d" % (ty, align), "_Alignof(%s) != %d" % (ty, align))
         elif kind == "member":

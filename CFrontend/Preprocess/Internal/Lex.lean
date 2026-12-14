@@ -39,6 +39,9 @@ structure LexCfg where
   trigraphs : Bool
   /-- C23: digit separators, `::`, `u8` character constants. -/
   c23 : Bool
+  /-- The C11 encoding prefixes `u`, `U` and `u8` (not in `c99`, where GCC
+  reads them as identifiers). -/
+  unicodePrefixes : Bool := true
   /-- The presumed file id given to the tokens. -/
   sfile : Nat
   /-- Presumed line minus physical line (from `#line`). -/
@@ -452,8 +455,9 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
           let isQuote := (q == 34 || q == 39) && d < n
           let pfxLen := d - i
           let isPfx := isQuote &&
-            ((pfxLen == 1 && (ch == 76 || ch == 117 || ch == 85)) ||
-             (pfxLen == 2 && ch == 117 && rawAt bs (i + 1) == 56 && (q == 34 || cfg.c23)))
+            ((pfxLen == 1 && (ch == 76 || (cfg.unicodePrefixes && (ch == 117 || ch == 85)))) ||
+             (pfxLen == 2 && cfg.unicodePrefixes && ch == 117 && rawAt bs (i + 1) == 56 &&
+               (q == 34 || cfg.c23)))
           if isPfx then some d else none
         | none => if ch == 34 || ch == 39 then some i else none
       match idEnd, qStart with

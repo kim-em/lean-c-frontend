@@ -127,13 +127,13 @@ options:
   --max-depth N           deepest call nesting (default 100000)
   -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
-  -fpermissive            downgrade four common errors to warnings
+  -fpermissive            downgrade five common errors to warnings
   --no-check              do not run the checker on the output
   -w                      suppress warnings
   --reject=CLASS,...      the elaboration profile: reject these feature classes
                           (stmt-expr, switch, vla, atomics, thread-local, complex,
-                          int128, long-double, bitint, memcpy, or all) with
-                          profile.CLASS errors, and set their macros
+                          int128, long-double, bitint, memcpy, annex-f, or all)
+                          with profile.CLASS errors, and set their macros
                           (docs/INTERFACE.md, Elaboration profiles)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit

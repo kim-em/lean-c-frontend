@@ -227,7 +227,8 @@ structure Token where
   /-- The token is in a system header (line-marker flag 3). -/
   sysHeader : Bool := false
   /-- A GNU spelling outside the GNU dialects (a binary constant before
-  C23, the `\e` escape): the diagnostic ID and message to report unless
+  C23, the `\e` escape), or a C11 keyword in `c99` (which GCC accepts as an
+  extension there): the diagnostic ID and message to report unless
   GNU syntax is allowed where the token is consumed, under `__extension__`
   or in a system header. The lexer cannot tell, so the parser reports it. -/
   gnuOnly : Option (String × String) := none

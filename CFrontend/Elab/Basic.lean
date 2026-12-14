@@ -448,6 +448,14 @@ def gnuOk (pos : SrcPos) : ElabM Bool := do
   return s.dialect.gnu || s.systemFiles.contains pos.file ||
     s.extRegions.any fun (a, b) => pos.within a b
 
+/-- Whether a C11 feature that GCC accepts in C99 as an extension (an
+anonymous structure or union member, the redefinition of a typedef; C11
+6.7.2.1p13, 6.7p3) is accepted at `pos`: in C11 and later, and in `c99`
+where GCC's `-pedantic` would not diagnose it (`gnuOk`). -/
+def c11Ok (pos : SrcPos) : ElabM Bool := do
+  if (← get).dialect.hasC11 then return true
+  gnuOk pos
+
 /-! ## Scopes -/
 
 def pushScope (k : ScopeKind) : ElabM Unit :=
@@ -615,7 +623,9 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
   | .float k => some (s.target.floatLayout k)
   | .complex k => some (s.target.complexLayout k)
   | .pointer _ | .nullptr => some s.target.pointer
-  | .array elem (.fixed n) => (typeLayout s elem.ty).map fun l => ⟨n * l.size, l.align⟩
+  -- An element type's alignment includes that of an aligned typedef
+  -- (`Quals.align`); the size is a multiple of it (`checkArrayElement`).
+  | .array elem (.fixed n) => (typeLayout s elem.ty).map fun l => ⟨n * l.size, max l.align elem.quals.align⟩
   -- A variable length array has no constant size (`vmTypeAlign?`).
   | .array _ _ => none
   | .function _ => none
@@ -718,8 +728,21 @@ partial def vmBounds : CType → List String
 /-- The alignment of a complete object type, a variable length array
 type included (whose size is not constant, so `typeLayout` has none). -/
 partial def typeAlign? (s : State) : CType → Option Nat
-  | .array e n => if n.isVariable || e.ty.isVLA then typeAlign? s e.ty else (typeLayout s (.array e n)).map (·.align)
+  | .array e n =>
+    if n.isVariable || e.ty.isVLA then (typeAlign? s e.ty).map (max · e.quals.align)
+    else (typeLayout s (.array e n)).map (·.align)
   | t => (typeLayout s t).map (·.align)
+
+/-- The size and alignment of an object of the qualified type `q`: its
+type's, with the alignment of an aligned typedef or pointer declarator
+(`Quals.align`, which only raises it). -/
+def qualLayout (s : State) (q : QualType) : Option ScalarLayout :=
+  (typeLayout s q.ty).map fun l => ⟨l.size, max l.align q.quals.align⟩
+
+/-- The alignment of an object of the qualified type `q`, a variable
+length array type included (`typeAlign?`, `qualLayout`). -/
+def qualAlign? (s : State) (q : QualType) : Option Nat :=
+  (typeAlign? s q.ty).map (max · q.quals.align)
 
 /-- The atomic version of a type (C11 6.2.5p27): its size, and the
 alignment the target gives it. `none` for an incomplete base. -/
@@ -727,6 +750,9 @@ def atomicOf? (s : State) (base : CType) : Option CType :=
   (typeLayout s base).map fun l => .atomic base l.size (s.target.atomicAlign l.size l.align)
 
 def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
+
+/-- `qualLayout` in the current state. -/
+def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q
 
 def isComplete (t : CType) : ElabM Bool := return (typeLayout (← get) t).isSome
 
@@ -911,7 +937,7 @@ partial def compatibleType (s : State) (a b : CType) : Bool :=
   | _, _ => false
 
 partial def compatibleQual (s : State) (a b : QualType) : Bool :=
-  a.quals == b.quals && compatibleType s a.ty b.ty
+  a.quals.cvr == b.quals.cvr && compatibleType s a.ty b.ty
 
 partial def compatibleFun (s : State) (f g : FunType) : Bool :=
   compatibleQual s f.ret g.ret &&

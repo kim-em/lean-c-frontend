@@ -153,6 +153,19 @@ expect max-size 1 "[cpp.output-limit]" - -- --cpp=external --max-preprocessed-si
 expect max-size-ok 0 "" - -- --cpp=external --max-preprocessed-size=100000 empty.c
 expect max-size-internal 1 "[cpp.output-limit]" - -- --cpp=internal --max-preprocessed-size=10 decl.c
 expect max-size-internal-ok 0 "" - -- --cpp=internal --max-preprocessed-size=100000 decl.c
+# `#pragma STDC FENV_ACCESS ON` and `FENV_ROUND` other than to nearest or
+# dynamic are rejected with both preprocessors (both pass pragmas through),
+# at every position; the other STDC pragmas are accepted (#49).
+for cpp in internal external; do
+  for t in "pragma-fenv-access.c 7 gnu17" "pragma-fenv-round.c 5 c23" "pragma-fenv-round-c17.c 1 gnu17"; do
+    read -r pf pn ps <<< "$t"
+    "$BIN" --cpp=$cpp -std=$ps "$ROOT/tests/elab/fail/$pf" > out.txt 2> err.txt; code=$?
+    n=$(grep -c ': error: .*\[unsupported.pragma\]' err.txt)
+    if [ $code = 1 ] && [ "$n" = "$pn" ] && [ "$(grep -c ': error: ' err.txt)" = "$pn" ]; then pass=$((pass+1))
+    else fail=1; echo "FAIL $pf [--cpp=$cpp]: exit $code, $n of $pn errors"; head -5 err.txt; fi
+  done
+  expect "pragma-stdc-$cpp" 0 "" - -- --cpp=$cpp -std=c23 "$ROOT/tests/elab/ok/pragma-stdc.c"
+done
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
 expect diag-json-format 1 '{"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error",' - -- --diagnostics=json needfoo.c
@@ -160,6 +173,101 @@ expect diag-json-range 1 '"range":{"start":{"file":"needfoo.c","line":2,"col":2}
 expect diag-json-range-internal 1 '"range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":6}}' - -- --cpp=internal --diagnostics=json needfoo.c
 expect diag-json-chain 1 '"notes":[],"expansion":[]}' - -- --diagnostics=json needfoo.c
 expect std-c11 0 "" - -- -std=c11 c11.c
+# C99 (#45): __STDC_VERSION__ 199901L, no __STDC_UTF_16__ in c99 (GCC
+# defines it in gnu99), C11 keywords and features only as GCC accepts them.
+printf '#if __STDC_VERSION__ != 199901L || defined __STDC_UTF_16__ || !defined __STRICT_ANSI__\n#error\n#endif\n' > c99.c
+printf '#if __STDC_VERSION__ != 199901L || !defined __STDC_UTF_16__ || defined __STRICT_ANSI__\n#error\n#endif\n' > gnu99.c
+cat > c99-c11.c <<'EOF'
+_Static_assert(1, "C11");
+_Noreturn void f(void);
+_Alignas(8) int x;
+int y = _Alignof(int) + _Generic(1, int: 1);
+_Atomic int a;
+_Thread_local int t;
+EOF
+printf 'struct S { struct { int m; }; };\ntypedef int T; typedef int T;\n' > c99-c11b.c
+printf 'const void *s = u"x";\n' > c99-u.c
+for cpp in internal external; do
+  expect "std-c99-$cpp" 0 "" - -- --cpp=$cpp -std=c99 c99.c
+  expect "std-c9x-$cpp" 0 "" - -- --cpp=$cpp -std=c9x c99.c
+  expect "std-gnu99-$cpp" 0 "" - -- --cpp=$cpp -std=gnu99 gnu99.c
+  # gnu99 accepts the C11 keywords and features silently, as GCC does
+  # without -pedantic.
+  expect "gnu99-c11-$cpp" 0 "" - -- --cpp=$cpp -std=gnu99 c99-c11.c
+  expect "gnu99-c11b-$cpp" 0 "" - -- --cpp=$cpp -std=gnu99 c99-c11b.c
+  expect "c99-c11-$cpp" 1 "[dialect.c11-keyword]" - -- --cpp=$cpp -std=c99 c99-c11.c
+  # GCC reads the C11 prefix as an identifier in c99.
+  expect "c99-u-$cpp" 1 "[parse.expected]" - -- --cpp=$cpp -std=c99 c99-u.c
+  expect "gnu99-u-$cpp" 0 "" - -- --cpp=$cpp -std=gnu99 c99-u.c
+done
+"$BIN" -std=c99 c99-c11b.c > out.txt 2> err.txt
+for id in dialect.c11-anonymous-member dialect.c11-typedef-redefinition; do
+  grep -qF "[$id]" err.txt && pass=$((pass+1)) || { fail=1; echo "FAIL c99-c11b: no [$id]"; }
+done
+"$BIN" -std=c99 c99-c11.c > out.txt 2> err.txt
+[ "$(grep -c '\[dialect.c11-keyword\]' err.txt)" = 7 ] && pass=$((pass+1)) || { fail=1; echo "FAIL c99-c11: not 7 [dialect.c11-keyword]"; cat err.txt; }
+# The --emit=c output of a c99 program puts its C11 constructs (the layout
+# assertions, anonymous members, _Thread_local, _Atomic) after
+# __extension__, so it elaborates again in c99.
+printf 'struct S { int a; __extension__ union { int b; float c; }; };\n__extension__ _Thread_local int t;\n__extension__ _Atomic int g;\nstruct S s;\nint main(void) { return s.a + t + g; }\n' > c99-ext.c
+expect c99-ext 0 "" - -- -std=c99 c99-ext.c
+expect c99-ext-emit 0 "" - -- -std=c99 --emit=c -o c99-ext-out.c c99-ext.c
+grep -qF "__extension__ _Static_assert(" c99-ext-out.c && pass=$((pass+1)) || { fail=1; echo "FAIL c99-ext-emit: no __extension__ _Static_assert"; }
+expect c99-ext-reelab 0 "" - -- -std=c99 c99-ext-out.c
+# Every _Atomic the c99 output spells is under __extension__: casts,
+# compound literals, va_arg and the typedef of an aligned parameter.
+cat > c99-atomic.c <<'EOF'
+#include <stdarg.h>
+__extension__ typedef _Atomic(int) A;
+__extension__ typedef _Atomic(int) AT __attribute__((aligned(16)));
+void *p;
+int f(void) { return *(A *)(void *)p; }
+int g(AT x) { return x + (int)sizeof((A *)p); }
+int h(int n, ...) { va_list ap; va_start(ap, n); A *q = va_arg(ap, A *); va_end(ap); return q == 0; }
+int k(void) { A *const *r = (A *const[]){ 0, 0 }; return r[1] == 0; }
+int main(void) { static A v; p = &v; return f() + g(1) + h(1, (A *)0) + k(); }
+EOF
+expect c99-atomic 0 "" - -- -std=c99 c99-atomic.c
+expect c99-atomic-emit 0 "" - -- -std=c99 --emit=c -o c99-atomic-out.c c99-atomic.c
+expect c99-atomic-reelab 0 "" - -- -std=c99 c99-atomic-out.c
+if command -v "${GCC:-gcc}" > /dev/null; then
+  "${GCC:-gcc}" -std=c99 -pedantic-errors -fsyntax-only c99-atomic-out.c && pass=$((pass+1)) ||
+    { fail=1; echo "FAIL c99-atomic-gcc: GCC -std=c99 -pedantic-errors rejects the output"; }
+fi
+# ... and so does the output of a program with file-scope asm, whose
+# declarations are printed in source order (fileScopeOrder).
+cat > c99-atomic-asm.c <<'EOF'
+__extension__ typedef _Atomic(int) A;
+typedef int I __attribute__((aligned(16)));
+__asm__ (".globl lcf_marker\nlcf_marker:");
+__extension__ A ga __attribute__((section(".data.lcf")));
+I gi;
+void *p;
+int f(I x) { return *(A *)(void *)p + x + (int)sizeof gi; }
+__asm__ ("");
+int main(void) { p = &ga; return f(0) == 4 ? 0 : 1; }
+EOF
+expect c99-atomic-asm 0 "" - -- -std=c99 c99-atomic-asm.c
+expect c99-atomic-asm-emit 0 "" - -- -std=c99 --emit=c -o c99-atomic-asm-out.c c99-atomic-asm.c
+expect c99-atomic-asm-reelab 0 "" - -- -std=c99 c99-atomic-asm-out.c
+if command -v "${GCC:-gcc}" > /dev/null; then
+  "${GCC:-gcc}" -std=c99 -pedantic-errors -fsyntax-only c99-atomic-asm-out.c && pass=$((pass+1)) ||
+    { fail=1; echo "FAIL c99-atomic-asm-gcc: GCC -std=c99 -pedantic-errors rejects the output"; }
+fi
+# gnu99 reads u"x" as one literal with both preprocessors, a Clang host
+# included (which reads it so only from gnu11, so it preprocesses gnu99
+# as gnu11; the frontend defines every macro).
+printf '#define u\nint main(void) { return sizeof(u"x"); }\n' > gnu99-u-macro.c
+for cpp in internal external; do
+  expect "gnu99-u-macro-$cpp" 4 "" "observation 1: exit 4" -- --cpp=$cpp -std=gnu99 --run gnu99-u-macro.c
+  if command -v clang > /dev/null; then
+    expect "gnu99-u-macro-clang-$cpp" 4 "" "observation 1: exit 4" -- --cpp=$cpp --cc=clang -std=gnu99 --run gnu99-u-macro.c
+  fi
+done
+# typeof_unqual keeps the alignment of an aligned array typedef when no
+# qualifier is removed (C23).
+printf 'typedef int A[4] __attribute__((aligned(32)));\ntypedef const int CA[4] __attribute__((aligned(32)));\n_Static_assert(_Alignof(typeof_unqual(A)) == 32, "");\n_Static_assert(_Alignof(typeof_unqual(CA)) == 4, "");\n' > typeof-unqual-align.c
+expect typeof-unqual-align 0 "" - -- -std=c23 typeof-unqual-align.c
 expect target-macros 0 "" - -- target.c
 expect strict-macros 0 "" - -- -std=c17 strict.c
 expect cpp-internal 0 "" - -- --cpp=internal empty.c
@@ -565,6 +673,52 @@ printf 'enum E : int;\nenum E get(void);\nint main(void) { enum E e = get(); ret
 printf 'enum E : int { A = 5, B };\nenum E get(void) { return B; }\n' > tu_edef.c
 expect run-linked-enum-fixed 10 "" "observation 1: exit 10" -- -std=c23 --run tu_efwd.c tu_edef.c
 expect run-linked-enum-fixed-reversed 10 "" "observation 1: exit 10" -- -std=c23 --run tu_edef.c tu_efwd.c
+
+# -fpermissive (#45): a character array initialised from a longer string
+# literal keeps the literal's first elements, with a warning, as GCC does;
+# an old-style parameter that is named but not declared is an int, with a
+# warning (GCC 13 warns in every dialect, GCC 14 and later need
+# -fpermissive). Both are errors otherwise. The --emit=c output of such a
+# program compiles with GCC, behaves the same (output and exit status), and
+# elaborates again without a diagnostic.
+cat > permissive.c <<'EOF'
+extern int printf(const char *, ...);
+char g[2] = "abc";
+struct S { char a[3]; int x; } s = { "hello", 7 };
+int f(a, b) char b; { return a + b; }
+int main(void) {
+  char l[4] = "abcdefg";
+  char z[1] = "xy";
+  printf("%c%c %c%c%c %d %c%c%c%c %c %d\n", g[0], g[1], s.a[0], s.a[1], s.a[2], s.x,
+         l[0], l[1], l[2], l[3], z[0], f(40, 2));
+  return 3;
+}
+EOF
+expect permissive-off 1 "[init.string-too-long]" - -- permissive.c
+expect permissive-knr-off 1 "[decl.implicit-int]" - -- permissive.c
+expect permissive-strings 0 "warning: initializer-string for array is too long (truncated to 2 elements) [init.string-too-long]" - -- -fpermissive permissive.c
+expect permissive-knr 0 "warning: type of 'a' defaults to 'int' [decl.implicit-int]" - -- -fpermissive permissive.c
+expect permissive-run 3 - 'ab hel 7 abcd x 42' -- -fpermissive --run permissive.c
+# The other implicit-int forms (no type specifier at all), likewise.
+printf 'static x = 3;\nconst y = 4;\nf(void) { return x + y; }\nint main(void) { register z = 1; return f() + z; }\n' > implicit-int.c
+expect implicit-int-off 1 "[decl.implicit-int]" - -- implicit-int.c
+expect implicit-int-permissive 8 "warning: type specifier missing" "observation 1: exit 8" -- -fpermissive --run implicit-int.c
+expect permissive-emit 0 - - -- -fpermissive -w --emit=c -o permissive-out.c permissive.c
+expect permissive-reelab 0 "" - -- permissive-out.c
+if command -v "${GCC:-gcc}" > /dev/null; then
+  # GCC 14 and later need -fpermissive for the implicit int (older ones
+  # ignore it for C).
+  ok=0
+  if "${GCC:-gcc}" -w -fpermissive permissive.c -o permissive-orig 2> /dev/null \
+      && "${GCC:-gcc}" -w permissive-out.c -o permissive-emitted; then
+    o1=$(./permissive-orig); s1=$?
+    o2=$(./permissive-emitted); s2=$?
+    want='ab hel 7 abcd x 42'
+    [ "$o1" = "$want" ] && [ $s1 = 3 ] && [ "$o2" = "$want" ] && [ $s2 = 3 ] && ok=1
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL permissive round trip: GCC's results differ (output and exit status)"; fi
+fi
 # An opaque structure bound to the definition its declarations connect it
 # to, whatever the order of the units (tests/emitc/multi/opaque_choice).
 OC="$ROOT/tests/emitc/multi/opaque_choice"

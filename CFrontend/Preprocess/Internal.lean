@@ -196,7 +196,7 @@ def builtinMacros (cfg : Config) : List (String × Builtin) :=
 /-- Define a macro from the text `NAME BODY` or `NAME(PARAMS) BODY`, at a
 pseudo-file such as `<built-in>` or `<command-line>`. -/
 def defineText (text : String) (fid : Nat) : PPM ω Unit := do
-  let (ts, _, _) := lexText text { trigraphs := false, c23 := (← get).cfg.c23, sfile := fid }
+  let (ts, _, _) := lexText text { trigraphs := false, c23 := (← get).cfg.c23, unicodePrefixes := (← get).cfg.dialect.hasUnicodeLiterals, sfile := fid }
   let ts := ts.map fun t => { t with sline := 1, pline := 1 }
   let d : Tok := { kind := .ident, text := "define", sfile := fid, sline := 1, pfile := fid, pline := 1 }
   defineDirective ts d

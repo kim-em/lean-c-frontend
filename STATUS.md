@@ -319,6 +319,59 @@ Not yet complete, and what remains for each:
   preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
+- No access to the floating-point environment (#49): `#pragma STDC
+  FENV_ACCESS ON` (any on-off switch other than `OFF` or `DEFAULT`) and
+  C23's `#pragma STDC FENV_ROUND` with a direction other than
+  `FE_TONEAREST` or `FE_DYNAMIC` are `unsupported.pragma` errors, in every
+  dialect and position and with both preprocessors, so every accepted
+  program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
+  in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
+  `tests/cli/run.sh` (both preprocessors).
+- No Annex F claim under a profile (#50): `--reject=annex-f`
+  (`ProfileFeature.annexF`, also in `--reject=all`) rejects no construct;
+  it leaves `__STDC_IEC_559__` undefined and sets `__GCC_IEC_559` and
+  `__GCC_IEC_559_COMPLEX` to 0, for both preprocessors, so that glibc's
+  `stdc-predef.h` claims neither Annex F nor Annex G either (in C23, nor
+  `__STDC_IEC_60559_BFP__` or `__STDC_IEC_60559_COMPLEX__`). Without it the
+  GCC-compatible macros are kept. Documented in `docs/INTERFACE.md`,
+  *Elaboration profiles*, and `docs/PREPROCESSING.md`, *Library
+  conformance*; tests in `tests/profile/run.sh` and
+  `tests/CFrontendTests/Api.lean`.
+- GNU compatibility (#45):
+  - `aligned` on a typedef of any complete type, and at a pointer
+    declarator, as in GCC: the type keeps its size and gets the alignment
+    (`Quals.align`; `docs/AST.md`, *Types*: aligned types), which objects,
+    members, bit-fields, parameters, compound literals and arrays of an
+    aligned array type take; an array of an element whose alignment
+    exceeds or does not divide its size is an error
+    (`decl.array-alignment`). Which `aligned` counts, and redefinitions,
+    follow GCC 11 (`docs/AST.md`, *Types*); compatibility, in the
+    elaborator, the checker (`Compatible`, `compatB`) and the
+    interpreter, ignores the alignment at every level. Not supported:
+    lowering an alignment below the type's own (`unsupported.attribute`). Tests in
+    `tests/elab/ok/typedef-aligned.c` and `typedef-aligned-review.c`, `tests/elab/fail/array-aligned-*.c`
+    and `attr-aligned-*.c`, `tests/layout/aligned_scalar_typedef.c` and
+    `tests/emitc/progs/typedef_aligned_scalar.c`.
+  - Under `-fpermissive`, a character array initialised from a string
+    literal longer than the array (its terminating null aside) is a warning
+    and the string is truncated, as GCC does by default
+    (`init.string-too-long`; otherwise an error, as before; PLAN.md,
+    *Diagnostics*).
+  - Under `-fpermissive`, K&R implicit `int` (`decl.implicit-int`) is a
+    warning, as in GCC 13 and earlier (GCC 14 made it an error unless
+    `-fpermissive`).
+  - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
+    `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
+    `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
+    `gnu99` and, in `c99`, under `__extension__` or in system headers
+    (otherwise `dialect.c11-keyword`), and so are anonymous members and
+    typedef redefinitions (`dialect.c11-anonymous-member`,
+    `dialect.c11-typedef-redefinition`); in `c99` the `u`, `U` and `u8`
+    prefixes are not string or character prefixes and `__STDC_UTF_16__`
+    and `__STDC_UTF_32__` are not predefined (`docs/DIALECTS.md`; a Clang
+    host preprocesses `gnu99` as `gnu11`, so both preprocessors read
+    `u"x"` alike). The
+    `--emit=c` output for `c99` puts `__extension__` on the C11 forms.
 
 - The 64-bit `long double` target (#48): `lean-cfront -mlong-double-64`
   (or `--target=x86_64-linux-ldbl64`; `Target.x86_64_linux_ldbl64` in the
@@ -391,7 +444,28 @@ requirement `x86float`).
   or `floating: free FILE:LINE:COL` (`docs/INTERP.md`, *The report*):
   tools that parse the report must skip it. `Interp.Result` and
   `Observation` have a new field `freeFloat`.
-
+- `Quals` has a new field, `align : Nat` (default 0; #45): the alignment
+  of an aligned typedef or pointer declarator (`docs/AST.md`, *Types*:
+  aligned types). It takes part in `Quals` equality and `QualType.same`
+  but not in compatibility; `Quals.isNone` still means no C qualifier, and
+  `Quals.cvr` drops the alignment. Objects, members and composites already
+  record the alignments it gives, so a consumer that reads those needs
+  nothing new; one that computes the alignment of a type itself must take
+  the larger of the type's and `quals.align` (also for array elements).
+  The JSON encoding stays at version 1: `quals` has an optional `align`
+  member. `Standard` has a new first constructor, `c99` (a `match` needs
+  the case), and `-fpermissive` now also downgrades `init.string-too-long`.
+- A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
+  whose floating-point semantics are not Annex F's (an out-of-range
+  floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it
+  so that no Annex F conformance macro is predefined. It is the only class
+  with no `profile.*` diagnostic, and `--reject=all` now includes it, so
+  under `all` `__STDC_IEC_559__` is no longer defined. A `match` on
+  `ProfileFeature` needs the new case.
+- `#pragma STDC FENV_ACCESS ON`, and `#pragma STDC FENV_ROUND` other than
+  `FE_TONEAREST` or `FE_DYNAMIC`, are now errors (`unsupported.pragma`;
+  #49), where they used to be ignored: a program that elaborates relies on
+  neither the status flags nor a rounding mode other than to nearest.
 - The library entry point is `CFrontend.elaborate : Env → String →
   (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
   (#38; PLAN.md, *Outputs*, since #43), replacing the earlier
@@ -614,7 +688,8 @@ requirement `x86float`).
   rejected (`unsupported.init-size`); `--emit=data` gives each object's
   defined-bit mask; a statement expression that is only an lvalue is an
   lvalue. A typedef with `aligned` that shares its anonymous structure with
-  other declarators is rejected (`unsupported.attribute`).
+  other declarators is rejected (`unsupported.attribute`; accepted since
+  #45).
 - `tests/perf` measures the preprocessing phase (the built-in
   preprocessor's) and has two preprocessor shapes, `macro-chain` and
   `macro-argument`.
@@ -747,12 +822,6 @@ requirement `x86float`).
     the nightly range of `tests/generators/interp.sh` skips them, and its CI
     seeds are ones that elaborate.
 - Open follow-ups from the second milestone-3 review:
-  - `aligned` on a typedef or at a pointer declarator (including C23
-    `int * [[gnu::aligned(16)]] p`) is still rejected with
-    `unsupported.attribute`. Honouring it needs an alignment that travels
-    with `QualType` (kept through qualification and typedef names, ignored
-    by compatibility) and is used by every layout query; that is a type
-    representation change, deferred rather than made under time pressure.
   - The layout cross-check still takes untagged composites reached only as
     members, and untagged enums, from their containing types: they get no
     size and alignment probes of their own. Probing them needs the dump to

@@ -56,7 +56,7 @@ CC="${CC:-cc}"
 TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
 fail=0
 : > "$WORK/empty.c"
-for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
   # 1. Empty translation unit.
   if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std "$WORK/empty.c" > "$WORK/out.txt" 2> "$WORK/err.txt" \
       || [ -s "$WORK/err.txt" ]; then

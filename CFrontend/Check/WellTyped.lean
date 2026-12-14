@@ -508,23 +508,26 @@ agree as 6.7.6.3p15 requires: with both prototyped, the same number of
 parameters, each pair compatible (unqualified), and the same variadicness;
 with one prototyped, that one not variadic and each of its parameter types
 compatible with its default promotion (`SelfPromoting`); with neither,
-nothing more; and atomic versions of compatible types. -/
+nothing more; and atomic versions of compatible types. "Identically
+qualified" compares the C qualifiers alone (`Quals.cvr`): the alignment of
+an aligned typedef (`Quals.align`) does not affect compatibility, as in
+GCC. -/
 inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
   | same : a.erase = b.erase → Compatible t p a b
   | enumInt : intKindOf p (.enum e) = some k → Compatible t p (.enum e) (.int k)
   | intEnum : intKindOf p (.enum e) = some k → Compatible t p (.int k) (.enum e)
-  | pointer : a.quals = b.quals → Compatible t p a.ty b.ty → Compatible t p (.pointer a) (.pointer b)
-  | array : a.quals = b.quals → Compatible t p a.ty b.ty →
+  | pointer : a.quals.cvr = b.quals.cvr → Compatible t p a.ty b.ty → Compatible t p (.pointer a) (.pointer b)
+  | array : a.quals.cvr = b.quals.cvr → Compatible t p a.ty b.ty →
       (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst) →
       Compatible t p (.array a n) (.array b m)
-  | funProto : r.quals = r'.quals → Compatible t p r.ty r'.ty → ParamsCompatible t p ps qs →
+  | funProto : r.quals.cvr = r'.quals.cvr → Compatible t p r.ty r'.ty → ParamsCompatible t p ps qs →
       Compatible t p (.function (.mk r ps v true)) (.function (.mk r' qs v true))
-  | funOld : r.quals = r'.quals → Compatible t p r.ty r'.ty →
+  | funOld : r.quals.cvr = r'.quals.cvr → Compatible t p r.ty r'.ty →
       Compatible t p (.function (.mk r ps v false)) (.function (.mk r' qs v' false))
-  | funProtoOld : r.quals = r'.quals → Compatible t p r.ty r'.ty →
+  | funProtoOld : r.quals.cvr = r'.quals.cvr → Compatible t p r.ty r'.ty →
       (∀ q ∈ ps, SelfPromoting t p q.ty) →
       Compatible t p (.function (.mk r ps false true)) (.function (.mk r' qs v' false))
-  | funOldProto : r.quals = r'.quals → Compatible t p r.ty r'.ty →
+  | funOldProto : r.quals.cvr = r'.quals.cvr → Compatible t p r.ty r'.ty →
       (∀ q ∈ qs, SelfPromoting t p q.ty) →
       Compatible t p (.function (.mk r ps v false)) (.function (.mk r' qs false true))
   /-- Atomic versions of compatible types (6.2.7p1, 6.7.3p10), with the same

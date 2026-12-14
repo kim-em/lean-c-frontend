@@ -141,7 +141,7 @@ def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AE
 generic `libatomic` function reads or writes; the current function must
 exist. An lvalue. -/
 def atomicTemp (t : QualType) (pos : SrcPos) : ElabM AExpr := do
-  let some lay ← layoutOf? t.ty | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
+  let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
   let name ← freshName "__atomic_tmp"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
@@ -154,7 +154,7 @@ other arguments, as the operands of the operation are (C11 6.5.2.2p10,
 6.5.16p3). Returns the literal and a later reference to its object. -/
 def valueTemp (v : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr) := do
   let t := v.ty
-  let some lay ← layoutOf? t.ty | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
+  let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
   let name ← freshName "__atomic_val"
   modifyFn fun c => { c with usedNames := c.usedNames.insert name }
   addLocal { name, type := t, align := lay.align, loc := pos }
@@ -528,8 +528,9 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
   for (cid, i) in path do
     let c ← getComposite cid
     let m := c.members[i]!
-    let q := e.ty.quals.union m.type.quals
-    let ty := (qualify (m.type.withQuals {}) q).withWritten m.type.written
+    -- The member's own alignment (`Quals.align`) stays; the object's is
+    -- not the member's.
+    let ty := (qualify m.type e.ty.quals.cvr).withWritten m.type.written
     let node := if m.bitField.isSome then ExprNode.bitField e cid i else .member e cid i
     e := mkE node ty e.cat pos
   return e
@@ -604,8 +605,9 @@ def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
   | .function _ | .void =>
     if ← gnuOk pos then return 1
     fail pos "expr.alignof-incomplete" "_Alignof applied to an incomplete type"
-  | ty =>
-    match typeAlign? (← get) ty with
+  | _ =>
+    -- With the alignment of an aligned typedef (`Quals.align`).
+    match qualAlign? (← get) t with
     | some a => return a
     | none => fail pos "expr.alignof-incomplete" s!"_Alignof applied to an incomplete type '{← showType t}'"
 

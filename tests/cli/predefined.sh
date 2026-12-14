@@ -107,8 +107,12 @@ normalise() {
 # missing OURS.tsv STD: print each required macro that OURS.tsv does not
 # define in the dialect STD.
 missing() {
+  # The list has no C99 columns: C99 is checked against C11's, a superset
+  # of what the headers need in C99.
+  local std=$2
+  case $std in c99) std=c11;; gnu99) std=gnu11;; esac
   { for m in $REQUIRED; do echo "$m"; done
-    awk -v std="$2" '!/^#/ { for (i = 2; i <= NF; i++) if ($i == std) print $1 }' "$REQUIRED_LIST"
+    awk -v std="$std" '!/^#/ { for (i = 2; i <= NF; i++) if ($i == std) print $1 }' "$REQUIRED_LIST"
   } | sort -u | while read -r m; do
     cut -f1 "$1" | grep -xF "$m" > /dev/null || echo "$m"
   done
@@ -129,7 +133,7 @@ compare() {
 
 fail=0
 selfchecked=0
-for std in c11 c17 c23 gnu11 gnu17 gnu23; do
+for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
   stdfail=0
   hoststd=$std
   case $std in
@@ -155,7 +159,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
     fi
   done
   case $std in
-    *11) want=201112L;; *17) want=201710L;; *23) want=202311L;;
+    *99) want=199901L;; *11) want=201112L;; *17) want=201710L;; *23) want=202311L;;
   esac
   got=$(awk -F'\t' '$1=="__STDC_VERSION__" { print $2 }' "$WORK/ours.tsv")
   if [ "$got" != "$want" ]; then

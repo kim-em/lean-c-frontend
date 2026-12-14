@@ -331,12 +331,19 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
     if dirs.isEmpty then
       throw s!"could not read the #include search list of '{cc}'"
     let mut stdFlag := ""
-    if (← await tFlag0).exitCode == 0 then stdFlag := f0
-    else
-      for f in opts.dialect.hostStdFlags.drop 1 do
-        if stdFlag.isEmpty then
-          let o ← run (flagArgs f)
-          if o.exitCode == 0 then stdFlag := f
+    -- Clang reads `u"x"`, `U"x"` and `u8"x"` as an identifier and a string
+    -- in `gnu99` (GCC, and the built-in preprocessor, as one literal); in
+    -- `gnu11` it agrees. Every macro comes from the frontend (`-undef`),
+    -- `__STDC_VERSION__` included, so the flag changes nothing else.
+    if family == .clang && opts.dialect == ⟨.c99, true⟩ then
+      if (← run (flagArgs "-std=gnu11")).exitCode == 0 then stdFlag := "-std=gnu11"
+    if stdFlag.isEmpty then
+      if (← await tFlag0).exitCode == 0 then stdFlag := f0
+      else
+        for f in opts.dialect.hostStdFlags.drop 1 do
+          if stdFlag.isEmpty then
+            let o ← run (flagArgs f)
+            if o.exitCode == 0 then stdFlag := f
     if stdFlag.isEmpty then
       throw s!"'{cc}' accepts none of {", ".intercalate opts.dialect.hostStdFlags} \
         (needed for -std={opts.dialect})"

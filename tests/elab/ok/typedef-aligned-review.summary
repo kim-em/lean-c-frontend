@@ -1,0 +1,11 @@
+composite #1 struct SA: size 64, align 32
+  c: char at byte 0
+  a: A1 at byte 32
+object fp: int (*)(T *), external linkage, definition, align 8
+  data: addr h+0
+object ai: _Atomic(int *) *, external linkage, tentative definition, align 8
+object ap: _Atomic(T *) *, external linkage, tentative definition, align 8
+function f: void (T *), external linkage, external definition
+function g: void (T *), external linkage, external definition
+function h: int (int *), external linkage, external definition
+function k: void (void), external linkage, external definition

@@ -284,7 +284,9 @@ def resolveSymbols : ElabM Unit := do
         match T.ty, own.ty with
         | .function a, .function b => compatibleFun st a b
         | _, _ => false
-      else compatibleQual st T own
+      -- The reference keeps the object's exact qualifiers (an aligned
+      -- typedef's alignment included).
+      else compatibleQual st T own && T.quals == own.quals
     let osym := sym (linkKey isF o)
     if compatible then some (.mk (.var (.global osym)) T .lvalue loc)
     else some (retargetRef isF osym own T loc)

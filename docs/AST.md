@@ -96,10 +96,53 @@ values are still rejected. There is no AArch64 form: GCC has no
 ## Types
 
 `QualType` is an unqualified type (`CType`), plus qualifiers (`const`,
-`volatile`, `restrict`), plus the typedef name the type was written with.
+`volatile`, `restrict`, and the alignment of an aligned typedef, below),
+plus the typedef name the type was written with.
 The typedef name is used only in diagnostics: two types are the same type
 (`QualType.same`) exactly when they agree apart from it. Typedefs are always
 fully expanded.
+
+**Aligned types.** GNU `__attribute__((aligned(N)))` on a typedef, or at a
+pointer declarator (`int *__attribute__((aligned(16))) p`, C23 `[[gnu::
+aligned(16)]]` too), gives the type the alignment N without changing its
+size, as GCC does: after `typedef int T __attribute__((aligned(16)))`,
+`sizeof (T)` is 4 and `_Alignof (T)` 16. The qualifiers record it
+(`Quals.align`, in bytes; 0 for none, otherwise a power of 2 larger than
+the type's own alignment). It is kept through qualification and typedef
+names (`const T`, `typedef T T2`, `typeof`, `_Atomic T`), is part of
+`QualType.same`, and is dropped with the qualifiers: an rvalue has none
+(the value of `(T)1`, of `a + b`, of `1 ? a : b`, of `(0, a)` and of
+`a = b`; GCC keeps it for the last three, so their `__alignof__` and
+`typeof` differ from GCC's), and C23 `typeof_unqual` drops it when it drops
+a qualifier (it keeps `typeof_unqual (t)` for an unqualified `t`, as GCC
+does). Compatibility ignores it: `T *` and `int *` are compatible, and
+`_Generic` does not tell them apart. The alignment of an object, member,
+parameter or compound literal of the type, and of an array type whose
+elements have it (`typedef int A4[4] __attribute__((aligned(16)))`;
+`A4 a[2]` is aligned to 16), includes it; so every object and member
+records it in its own alignment (`GlobalVar.align`, a local's `align`,
+`Member.align`), and the
+composite table's layouts include it. A bit-field of an aligned type
+starts at a multiple of the alignment, as with `aligned` on the member,
+unless the member or the structure is packed (packing ignores the
+typedef's alignment as it does the type's own); a zero-width one aligns
+the next member to it without aligning the structure. An array whose
+element type's alignment is larger than its size, or does not divide it,
+is an error (`decl.array-alignment`), as in GCC. Which `aligned` of a
+typedef counts follows GCC 11: in the specifiers (every declarator's) or
+before a declarator other than the first (that one's), the first run of
+consecutive attributes that has one, and in it the last; otherwise the
+last of the declarator's own (inside it and after it), so
+`typedef int __attribute__((aligned(32))) T __attribute__((aligned(16)))`
+is aligned to 32. A typedef may be redefined with a type that differs
+only in the alignments of aligned typedefs, at any depth (GCC accepts
+it): the name keeps its first type, with the larger of the two
+alignments at the top (a plain redefinition keeps an aligned typedef's
+alignment). Not supported (`unsupported.attribute`): an alignment below
+the type's own (GCC allows lowering it on a typedef), and an alignment on
+a typedef of an incomplete or variably modified type. An untagged structure
+or union that only the aligned typedef declares gets the alignment in the
+composite table instead (*Attributes*).
 
 `CType` is one of:
 
@@ -1402,17 +1445,16 @@ Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
 `transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
-list). So is `aligned` on a typedef of anything but an anonymous
-structure or union (see STATUS.md), unless it requests the type's own
-alignment, which changes nothing. On such a typedef (glibc's
-`__pthread_unwind_buf_t`), `aligned` raises the composite's alignment
-without changing its size, as in GCC; an array of it is then an error if
-the size is not a multiple of the alignment. (This is the one composite
-whose size need not be a multiple of its alignment.) A declaration that
-declares anything else with the same structure, such as
-`typedef struct { ... } A __attribute__((aligned(16))), B;`, is rejected:
-GCC gives `B` the natural alignment, and the AST has no place for an
-alignment that belongs to a typedef rather than to its type. Any other
+list). `aligned` on a typedef or at a pointer declarator gives the type
+an alignment (*Types*: aligned types). On a typedef of an untagged
+structure or union that no other declarator of the declaration names
+(glibc's `__pthread_unwind_buf_t`), it raises the composite's alignment
+instead, without changing its size, as in GCC; an array of it is then an
+error if the size is not a multiple of the alignment. (This is the one
+composite whose size need not be a multiple of its alignment.) In
+`typedef struct { ... } A __attribute__((aligned(16))), B;`, where GCC
+gives `B` the natural alignment, `A`'s type has the alignment and the
+composite keeps its own. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.
@@ -1423,7 +1465,7 @@ A line-oriented dump of the tables, which the cross-checks read
 (`tests/layout/crosscheck.py`). It has one line per fact:
 
 ```
-composite DESIG size N align N
+composite DESIG size N align N [alias N]
 member DESIG PATH offset N size N|flexible
 bitfield DESIG PATH bit N width N signed 0|1 unit OFFSET SIZE inunion 0|1
 enum TAG size N compatible TYPE
@@ -1437,7 +1479,12 @@ scoped enumerator NAME
   declared at file scope, or `type T` for an untagged one that a
   file-scope typedef or object reaches through pointers and arrays. `T` is
   a GNU C type without spaces that denotes it, such as
-  `__typeof__((0,(*(T*)0)))`.
+  `__typeof__((0,(*(T*)0)))`. One reached without an aligned typedef
+  (*Types*: aligned types) is preferred; when only aligned typedefs reach
+  the composite, `T` goes through one, and `alias N` gives the alignment
+  N that GCC's type `T` then has (GCC keeps an aligned typedef's
+  alignment in the type of the comma, and no expression drops it), so
+  `_Alignof (T)` is the larger of N and the composite's own.
 - Only complete enums declared at file scope get `enum` and `enumerator`
   lines.
 - The `scoped` lines list the complete composites, enums and enumerators
@@ -1565,7 +1612,10 @@ typedef without rounding its size up). It is printed as that typedef,
 named by it everywhere; composites that name it come after it.
 
 An object or local whose alignment is larger than its type's gets
-`__attribute__((aligned(N)))`.
+`__attribute__((aligned(N)))`. The output spells no typedef names, so the
+alignment of an aligned type (*Types*) is not in the types it prints: the
+objects and members of such a type get it with `aligned`, as above, and
+the layouts are those of the original.
 
 ### Expressions
 
@@ -1877,7 +1927,8 @@ static data, and every function body, under the normalisation above:
   address of its object, dereferenced; `*&x` is `x`;
 - conversions are listed as casts to their type, without their kind;
   lvalue conversions and decays are not listed, and a conversion to the
-  operand's own type (ignoring qualifiers, and whether a function type has
+  operand's own type (ignoring qualifiers, the alignments of aligned types,
+  and whether a function type has
   a prototype) is dropped, as is one that only adds qualifiers to the
   element type of a string literal's decayed array (`__func__` is `const`;
   a string literal printed as a literal is not). Integer and enum
@@ -2031,7 +2082,10 @@ language should do the same.
 
 A type entry is a `QualType`: the members of its `CType` (a `kind` and that
 constructor's fields), then `quals`, an object `{"const":B,"volatile":B,
-"restrict":B}`, then `written`, the typedef name or `null`.
+"restrict":B}`, with a fourth member `"align":N` when the type has the
+alignment N of an aligned typedef (*Types*; N a power of 2, at least 2;
+absent for none, so older documents decode unchanged), then `written`,
+the typedef name or `null`.
 
 | `kind` | other members of the `CType` |
 |---|---|
