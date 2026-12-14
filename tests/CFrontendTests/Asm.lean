@@ -133,6 +133,10 @@ def checker : List TestCase :=
   let basic := elabC "void f(void) { __asm__(\"nop\"); }"
   let two := elabC "int f(int x, int y) { int o; __asm__(\"\" : \"=r\"(o) : \"0\"(x), \"r\"(y)); return o; }"
   let eleven := elabC srcEleven
+  let sym := elabC "int g; int *gp; void f(void) { __asm__ volatile(\"# %c0\" : : \"i\"(&g)); }"
+  let symLong := elabC "int g; void f(void) { __asm__ volatile(\"# %c0\" : : \"i\"((long)&g)); }"
+  let agg := elabC "struct S { long a, b, c; }; void f(struct S *s) { __asm__(\"# %0\" : \"=rm\"(*s)); }"
+  let clobImm := elabC "void f(void) { __asm__ volatile(\"# %0\" : : \"ai\"(3 + 4) : \"eax\"); }"
   [passes "the elaborated program" p,
    passes "the elaborated program (aarch64)" pa Target.aarch64_linux,
    fails "a register class the target lacks" (mutate pa (setOut { places := [.reg .a] })) Target.aarch64_linux,
@@ -161,7 +165,27 @@ def checker : List TestCase :=
   onlyFails "a basic asm with clobbers" basic (fun a o i => .asm { a with clobbers := #["cc"] } o i) ++
   onlyFails "two inputs matching one output" two (setIn 1 { places := [.matching 0] }) ++
   [passes "matching output 9" (mutate eleven (setIn 0 { places := [.matching 9] }))] ++
-  onlyFails "matching output 10" eleven (setIn 0 { places := [.matching 10] })
+  onlyFails "matching output 10" eleven (setIn 0 { places := [.matching 10] }) ++
+  -- Milestone 13 forms.
+  [passes "x86-64 punctuation operands" (mutate p fun a o i => .asm { a with template := a.template ++ " %; %* %~" } o i),
+   fails "punctuation on aarch64" (mutate pa (fun a o i => .asm { a with template := a.template ++ " %;" } o i))
+     Target.aarch64_linux,
+   fails "other punctuation" (mutate p fun a o i => .asm { a with template := a.template ++ " %@" } o i),
+   passes "template bytes" (mutate p fun a o i => .asm { a with template := "\uFFFD", bytes := some #[0xff] } o i),
+   fails "template bytes that are UTF-8" (mutate p fun a o i => .asm { a with template := "a", bytes := some #[0x61] } o i),
+   fails "template bytes that are not the template" (mutate p fun a o i => .asm { a with template := "a", bytes := some #[0xff] } o i),
+   passes "a symbolic immediate" sym,
+   passes "a symbolic immediate converted to long" symLong,
+   fails "a symbolic immediate on aarch64" sym Target.aarch64_linux,
+   fails "an immediate that is a pointer variable"
+     (mutate sym fun a o i => .asm a o (i.map fun x => match x.node with
+       | .addrOf y => .mk (.conv .lvalue (.mk (.var (.global "gp")) x.ty .lvalue x.loc)) x.ty .rvalue x.loc
+       | _ => x)),
+   passes "a write-only aggregate in memory" agg,
+   fails "a read-write aggregate in memory" (mutate agg fun a o i => .asm { a with outputs := a.outputs.map readWrite } o i),
+   passes "a clobbered input that is an immediate" clobImm,
+   fails "a clobbered input that is not an immediate"
+     (mutate clobImm fun a o i => .asm { a with inputs := a.inputs.map fun x => { x with constraint := { places := [.reg .a] } } } o i)]
 
 def suites : List (String × List TestCase) :=
   [("asm: constraints", parsing), ("asm: template references", refs), ("asm: checker", checker)]

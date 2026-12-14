@@ -650,9 +650,23 @@ apart from its operand expressions:
   escapes `%%`, `%=`, `%{`, `%|` and `%}`. The backend substitutes them as
   GCC does. Any other `%` sequence is rejected: `%` at the end or before
   whitespace, modifier letters without an operand, and an unterminated
-  `%[name` (`asm.template`), and `%` followed by other punctuation, which
-  some targets give a meaning (`unsupported.asm-template`). A basic
-  `asm`'s template is passed through as written, `%` included;
+  `%[name` (`asm.template`). `%` followed by other punctuation is one of
+  the target's punctuation operands (`AsmTarget.punctuation`), which the
+  backend prints as GCC does: on x86-64 `%*` (`*`, the indirect branch
+  prefix in AT&T syntax), `%+`, `%;`, `%^` and `%!` (nothing, in GCC 11,
+  13 and 15, with or without `-fcf-protection`) and `%~` (`f`, or `i`
+  with AVX2); AArch64 has none. x86-64's `%&` (the local-dynamic TLS base,
+  which GCC accepts only with local-dynamic TLS references) is
+  `unsupported.asm-template`, and any other punctuation `asm.template`
+  (GCC: "invalid %-code"). A basic `asm`'s template is passed through as
+  written, `%` included. When the template's bytes are not UTF-8,
+  `template` is their decoding with every invalid sequence replaced by
+  U+FFFD (`String.fromUTF8Lossy`, which keeps every ASCII byte, so the
+  references are the same), and the bytes themselves are in `bytes`;
+- `bytes`: the template's bytes, exactly as GCC passes them to the
+  assembler, when they are not UTF-8 (byte escapes such as `"\377"`), and
+  `none` otherwise. A backend emits these bytes, with the operand
+  references substituted, when they are present;
 - `basic`: a basic `asm` (written without a colon); it has no operands or
   clobbers;
 - `volatile`: written `volatile`, or implicitly volatile, as a basic `asm`
@@ -671,7 +685,12 @@ apart from its operand expressions:
 `outputs[i]` is the lvalue of output `info.outputs[i]`, not `const` (in
 any part) and not atomic: a modifiable lvalue when the constraint allows a
 register, and any object when it allows only memory (GNU `m` names the
-storage: an array, or an object of incomplete type, is allowed). `mode` is
+storage: an array, or an object of incomplete type, is allowed). A
+write-only output whose constraint allows memory and that is an aggregate
+(a structure, union or array) of a known size other than 1, 2, 4, 8 and 16
+bytes is in memory even when the constraint allows a register too
+(`"=rm"` of a 24-byte structure): GCC has no register for it, and uses
+memory at every optimisation level. `mode` is
 `write` for `=` (the asm writes it) and `readWrite` for `+` (it reads it,
 then writes it). `inputs[i]` is the operand of input `info.inputs[i]`: the
 object itself, an lvalue (a *memory operand*), when its constraint allows
@@ -680,7 +699,20 @@ lvalue too big for a register that is not an array (a structure with
 `"rm"`); otherwise an rvalue, converted to nothing beyond the usual lvalue
 conversion and decay (so it has the type of the C expression; an array
 with `"rm"` is its address, as with GCC); and an `intConst` node when the
-constraint allows only immediates. The operands are evaluated, unsequenced
+constraint allows only immediates, or allows immediates and the clobbers
+take all its registers, and the operand is an integer constant
+expression. On x86-64 (`AsmTarget.symbolicImm`) an immediate-only (`i`)
+input may instead be a *symbolic immediate*: a pointer constant, which is
+an address constant (`&g`, `ga + 2`, `&s.m`, a function, `"str" + 1`) or an
+integer-valued pointer (`(void *)16`), with every conditional's condition
+folded as in a static initialiser, or such a pointer converted to an
+integer of pointer size (`(long)&g`). GCC prints its symbol and offset
+(`g+4`, `.LC0+1` for a string literal) with `%c`, `%P` and `%p`, and with
+a `$` for a plain reference. Which symbolic immediates are encodable
+depends on code-generation options, which belong to the core: GCC rejects
+a preemptible symbol under `-fpic` and an undefined function under
+`-fpie` ("impossible constraint"), and a core using those options must
+reject them likewise; the frontend accepts what GCC accepts without them. The operands are evaluated, unsequenced
 with respect to each other, before the assembly, and the outputs are
 stored after it (*Sequencing*).
 
@@ -726,26 +758,43 @@ each has a diagnostic:
   any object type), not declared `register` (`expr.register-address`,
   checked by the elaborator: the AST does not record `register`);
   an immediate-only input is an integer constant expression
-  (`const.not-constant`; a non-integer one, such as the symbolic immediate
-  `"i"(&g)` GCC accepts, is `unsupported.asm-immediate`); an output
-  allows no immediate (`asm.constraint` when it allows nothing else,
-  `unsupported.asm-constraint` for `"=ri"`);
+  (`const.not-constant`) or, on x86-64, a symbolic immediate as above
+  (`asm.immediate` for another pointer; the address of a thread-local
+  object, which GCC accepts only without PIE and PIC, and an integer
+  computed from an address in another way, `(long)&g + 4`, are
+  `unsupported.asm-immediate`, as is any non-integer immediate on AArch64,
+  where GCC rejects addresses as `i` operands); an output allows some
+  place other than an immediate (`asm.constraint` otherwise), and an
+  immediate among its places is dropped (`"=ri"` is `"=r"`: GCC never
+  uses it);
+- an output that allows a register and is not of a register type is an
+  aggregate in memory as above (`unsupported.asm-operand` otherwise:
+  aggregates of 1, 2, 4, 8 or 16 bytes, which GCC may put in a register,
+  and read-write ones, `"+rm"(*p)`, which GCC rejects through a pointer
+  but accepts for a named object);
 - a matching constraint names an output `0`–`9` (`asm.matching`) that is
   write-only (`asm.matching` for `+`, which GCC rejects) and allows a
-  register (`unsupported.asm-matching`; GCC only warns); no two inputs
-  match the same output (`asm.matching`);
+  register and is of a register type (`unsupported.asm-matching`; GCC only
+  warns for the first, and rejects an aggregate); no two inputs match the
+  same output (`asm.matching`);
 - no input is early-clobbered;
 - at most 30 operands, a `+` output counting twice
   (`asm.too-many-operands`), with distinct names (`asm.operand-name`);
 - every operand reference of an extended template names an operand
-  (`asm.operand-number`, `asm.operand-name`);
+  (`asm.operand-number`, `asm.operand-name`), or is a punctuation operand
+  of the target;
 - a clobber is `memory`, `cc` or a register name of the target
   (`asm.clobber`), and the clobbers leave every operand whose constraint
   allows registers one of them: `eax` with an `a` operand is
   `asm.clobber-conflict`, with `ra` it is accepted (another general
-  register remains), and with `am` it is `unsupported.asm-clobber-conflict`
-  (GCC's acceptance of the other places depends on its register
-  allocation). The register sets are `AsmTarget.regClasses`. The names are, on
+  register remains); an input whose constraint allows an immediate and
+  whose operand is an integer constant expression is that immediate
+  (`"ai"(7)`, `"ami"(3 + 4)`: GCC 11, 13 and 15 accept it at every
+  optimisation level); otherwise, with `am`, it is
+  `unsupported.asm-clobber-conflict`: GCC's acceptance of the other places
+  depends on its register allocation (it accepts `"=am"(g)` for a global
+  `g`, and rejects `"=am"(ga[1])`, `"=am"(s.b)`, a local and `*p`, at every
+  level; for an input lvalue it depends on the optimisation level). The register sets are `AsmTarget.regClasses`. The names are, on
   x86-64, `rax`–`rdi` (not `rsp` and `rbp`) by all their GCC names (`eax`,
   `ax`, `al`, `ah`, ...), `r8`–`r15`, `xmm0`–`xmm15`, `st`, `st(1)`–`st(7)`,
   `mm0`–`mm7`, `fpsr` and `flags`; on AArch64, `x0`–`x28` and `x30` and
@@ -757,8 +806,10 @@ each has a diagnostic:
 
 The strings of an `asm` are ordinary string literals (`asm.string`
 otherwise). Their text is their bytes as UTF-8, however they are spelled
-(`é` and `\xC3\xA9` alike); bytes that are not UTF-8, and a null
-character, are `unsupported.asm-string`. File-scope `asm` takes no
+(`é` and `\xC3\xA9` alike). A template's bytes need not be UTF-8
+(`bytes` above; a file-scope `asm`'s `FileAsm.bytes` likewise); a
+constraint's or clobber's that are not, and a null character anywhere
+(GCC ends the template there), are `unsupported.asm-string`. File-scope `asm` takes no
 qualifiers (`parse.file-scope-asm`, as GCC).
 
 The interpreter cannot execute assembly: a run that reaches an `asm`
@@ -1551,7 +1602,9 @@ An object or local whose alignment is larger than its type's gets
 - An `asm` statement is printed as `__asm__ __volatile__ ("template" :
   outputs : inputs : clobbers);` (without `__volatile__` when it is not
   volatile), its constraints from the structured form and its operands as
-  expressions; a basic `asm` as `__asm__ ("template");`. An operand named
+  expressions; a basic `asm` as `__asm__ ("template");`. A template whose
+  bytes are not UTF-8 is printed from its bytes, each byte that is not
+  ASCII as an octal escape (`\377`). An operand named
   like one of the keywords the output renames (`asm`, `typeof`, in strict
   C) is printed as `__lcf_kw_asm`, in the operand list and in the
   template's references alike. File-scope `asm` statements are printed
@@ -1814,7 +1867,7 @@ language should do the same.
 | `functions` | array of `FunctionDecl` |
 | `strings` | array of `StringData` |
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
-| `fileAsms` | array of `{"template":S,"loc":P}`, the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
+| `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -1983,7 +2036,11 @@ An `AsmInfo` is `{"template":S,"basic":B,"volatile":B,"outputs":[...],
 `{"places":[...],"earlyClobber":B}`, whose places are
 `{"kind":"reg","cls":R}` (R one of `"r"`, `"q"`, `"a"`, `"b"`, `"c"`, `"d"`,
 `"S"`, `"D"`, `"x"`), `{"kind":"mem"}`, `{"kind":"imm"}`,
-`{"kind":"immNum"}` and `{"kind":"matching","n":N}`.
+`{"kind":"immNum"}` and `{"kind":"matching","n":N}`. An `AsmInfo`, and a
+file-scope `asm`, has the optional member `"templateHex":S` when its
+template's bytes are not UTF-8 (`bytes`): the bytes as lowercase
+hexadecimal digits, two per byte; it is absent otherwise (a decoder
+accepts either case).
 
 ### Objects, functions and strings
 

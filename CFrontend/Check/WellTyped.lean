@@ -957,6 +957,122 @@ def isNullPtrConst (x : Expr) : Bool :=
 
 end
 
+section
+variable (t : Target) (p : Program)
+
+/-- The value of a pointer constant: an integer (a null pointer is 0), or
+a symbol's address plus an offset in bytes. -/
+inductive PtrVal where
+  | int (v : Int)
+  | addr (sym : String) (off : Int)
+  deriving DecidableEq, Repr
+
+/-- The static initialiser of the object whose symbol is `sym`, when its
+type is const-qualified (so that its value is that initialiser's). -/
+def constInit (sym : String) : Option StaticInit :=
+  match p.globals.find? (·.symbol = sym) with
+  | some g => if g.type.quals.const then g.init.map (·.typed) else none
+  | none => none
+
+/-- The initialiser of a named constant (C23 6.6p7): a const object with
+a static initialiser, or a member of one. -/
+def namedInit : Expr → Option StaticInit
+  | .mk (.var (.global s)) _ _ _ => constInit p s
+  | .mk (.member y _ i) _ _ _ =>
+    match namedInit y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i = j then some v else none
+    | some .zero => some .zero
+    | _ => none
+  | _ => none
+
+/-- Whether an arithmetic constant expression (6.6p8) is nonzero, for the
+condition of a conditional in a pointer constant: an integer constant
+expression (`iceVal`), or a floating constant (nonzero unless it is a zero
+of either sign) or complex constant (nonzero unless both parts are),
+possibly negated. -/
+def arithTruth : Expr → Option Bool
+  | .mk (.floatConst b) C _ _ =>
+    match C.ty with
+    | .float fk => (floatFields fk).map fun (eb, fb) => b % 2 ^ (eb + fb) ≠ 0
+    | _ => none
+  | .mk (.complexConst re im) C _ _ =>
+    match C.ty with
+    | .complex fk =>
+      (floatFields fk).map fun (eb, fb) => decide (re % 2 ^ (eb + fb) ≠ 0 ∨ im % 2 ^ (eb + fb) ≠ 0)
+    | _ => none
+  | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
+  | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
+    arithTruth x
+  | c => (iceVal t p c).map (· ≠ 0)
+
+/-- The bound on the steps of `lvalAddr` and `ptrVal`: an expression whose
+value takes more steps is not accepted. -/
+def addrFuel : Nat := 2 ^ 20
+
+mutual
+/-- The address an lvalue of an address constant designates (6.6p9):
+`symbol + offset`. A part of a complex lvalue (`__real__`, `__imag__`) is
+at offset 0 or the size of the real type. -/
+def lvalAddr : Nat → Expr → Option (String × Int)
+  | 0, _ => none
+  | n + 1, .mk (.var (.global s)) _ _ _ => some (s, 0)
+  | n + 1, .mk (.stringLit s) _ _ _ => some (s, 0)
+  | n + 1, .mk (.member x c i) _ _ _ =>
+    match lvalAddr n x, memberOf p c i with
+    | some (s, o), some (_, m) => if m.bitField.isNone then some (s, o + m.offset) else none
+    | _, _ => none
+  | n + 1, .mk (.deref x) _ _ _ =>
+    match ptrVal n x with
+    | some (.addr s o) => some (s, o)
+    | _ => none
+  | n + 1, .mk (.complexPart im x) _ _ _ =>
+    match lvalAddr n x, x.ty.ty with
+    | some (s, o), .complex fk => some (s, if im then o + (t.floatLayout fk).size else o)
+    | _, _ => none
+  | _ + 1, _ => none
+/-- The value of a pointer constant (6.6p7, p9): `&` of an lvalue, a
+decayed array or function, a pointer conversion, a null pointer constant
+converted to a pointer, an integer constant expression (`iceVal`)
+converted to a pointer, a named constant (`namedInit`), the selected arm of
+a conditional whose condition is constant (a pointer constant, or an
+arithmetic constant, `arithTruth`), or such a pointer plus or minus
+an integer constant expression scaled by the element size. An integer
+value is a pointer's bits: converting an integer to a pointer, or moving an
+integer-valued pointer, keeps the value modulo 2^(pointer width)
+(6.3.2.3p5, as GCC converts), so a value that is zero there is null. -/
+def ptrVal : Nat → Expr → Option PtrVal
+  | 0, _ => none
+  | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
+  | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr n x).map fun (s, o) => .addr s o
+  | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal n x
+  | _ + 1, .mk (.conv .nullToPointer x) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
+  | _ + 1, .mk (.conv .intToPointer x) _ _ _ =>
+    (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
+  | n + 1, .mk (.conv .lvalue x) _ _ _ =>
+    match namedInit p x with
+    | some (.scalar v) => ptrVal n v
+    | some .zero => some (.int 0)
+    | _ => none
+  | n + 1, .mk (.cond c a b) _ _ _ =>
+    let nz : Option Bool :=
+      if (match c.ty.ty with | .pointer _ | .nullptr => true | _ => false) then
+        (ptrVal n c).map fun | .int v => v ≠ 0 | .addr .. => true
+      else arithTruth t p c
+    match nz with
+    | some true => ptrVal n a
+    | some false => ptrVal n b
+    | none => none
+  | n + 1, .mk (.ptrAdd q k sz sub) _ _ _ =>
+    match ptrVal n q, iceVal t p k with
+    | some (.addr s o), some k => some (.addr s (if sub then o - k * sz else o + k * sz))
+    | some (.int v), some k =>
+      some (.int (toBits (8 * t.pointer.size) (if sub then v - k * sz else v + k * sz)))
+    | _, _ => none
+  | _ + 1, .mk (.intConst v) T _ _ => if T.ty = .nullptr then some (.int v) else none
+  | _ + 1, _ => none
+end
+
 /-! ## Local conditions of expression nodes -/
 
 section
@@ -1761,14 +1877,28 @@ a bit-field (it has no address) and not atomic. -/
 def asmMemOperand (x : Expr) : Bool :=
   x.cat == .lvalue && !isFunctionTy x.ty.ty && !x.isBitFieldB && !x.ty.ty.isAtomic
 
+/-- An aggregate (structure, union or array) type of a known size other
+than 1, 2, 4, 8 and 16 bytes: an operand of this type whose constraint
+allows memory is in memory, even where it allows a register (GCC has no
+register for it). -/
+def asmMemAggregate (ty : CType) : Bool :=
+  (match ty with
+   | .composite _ | .array .. => true
+   | _ => false) &&
+  (sizeOfTy Γ.target Γ.prog ty).any fun n => !([1, 2, 4, 8, 16].contains n)
+
 /-- An output operand: an lvalue that is not atomic (the absence of `const`
 is a separate premise); a constraint of registers of the target and memory;
 an operand that may be in a register is a modifiable lvalue of a register
-type; one that may be in memory is not a bit-field. -/
+type, unless it is write-only, the constraint allows memory and it is an
+aggregate in memory (`asmMemAggregate`); one that may be in memory is not a
+bit-field. -/
 def AsmOutputOK (o : AsmOutput) (x : Expr) : Prop :=
   x.cat = .lvalue ∧ isFunctionTy x.ty.ty = false ∧ x.ty.ty.isAtomic = false ∧ o.constraint.places ≠ [] ∧
     (∀ pl ∈ o.constraint.places, asmPlaceOn Γ pl = true ∧ (pl.isReg = true ∨ pl = .mem)) ∧
-    (o.constraint.hasReg = true → LvalueShapeOK Γ x ∧ AsmRegTyOK Γ x.ty.ty) ∧
+    (o.constraint.hasReg = true →
+      (LvalueShapeOK Γ x ∧ AsmRegTyOK Γ x.ty.ty) ∨
+        (o.mode = .write ∧ o.constraint.hasMem = true ∧ asmMemAggregate Γ x.ty.ty = true)) ∧
     (o.constraint.hasMem = true → x.isBitFieldB = false)
 
 instance : Decidable (AsmOutputOK Γ o x) := by unfold AsmOutputOK LvalueShapeOK; infer_instance
@@ -1786,6 +1916,23 @@ def _root_.CFrontend.Ast.Expr.isIntConstB (x : Expr) : Bool :=
   | .intConst _ => true
   | _ => false
 
+/-- A symbolic immediate, where the target has them
+(`AsmTarget.symbolicImm`): a pointer constant (`ptrVal`) that is not the
+address of a thread-local object, or one converted to an integer of
+pointer size. -/
+def asmSymbolicImm (x : Expr) : Bool :=
+  let ok (y : Expr) : Bool :=
+    match ptrVal Γ.target Γ.prog addrFuel y with
+    | some (.addr s _) => (Γ.prog.globals.find? (·.symbol == s)).all (!·.threadLocal)
+    | some (.int _) => true
+    | none => false
+  Γ.target.asm.symbolicImm &&
+  match x.ty.ty, x.node with
+  | .pointer _, _ => ok x
+  | _, .conv .pointerToInt y =>
+    isIntegerTy Γ.prog x.ty.ty && sizeOfTy Γ.target Γ.prog x.ty.ty == some Γ.target.pointer.size && ok y
+  | _, _ => false
+
 /-- An input operand, which is never early-clobbered:
 * a matching constraint names an output as `asmMatchedOK` says, and the
   operand is an rvalue of a register type;
@@ -1793,7 +1940,8 @@ def _root_.CFrontend.Ast.Expr.isIntConstB (x : Expr) : Bool :=
   a memory operand (`asmMemOperand`); a constraint allowing memory and a
   register may take a memory operand that is not an array (GCC passes an
   array's address); any other operand is an rvalue of a register type, and
-  an integer constant if the constraint allows no register. -/
+  an integer constant or a symbolic immediate (`asmSymbolicImm`) if the
+  constraint allows no register (a symbolic one only for `i`, not `n`). -/
 def AsmInputOK (outs : Array AsmOutput) (i : AsmInput) (x : Expr) : Prop :=
   i.constraint.earlyClobber = false ∧ i.constraint.places ≠ [] ∧
   match i.constraint.matching? with
@@ -1806,7 +1954,9 @@ def AsmInputOK (outs : Array AsmOutput) (i : AsmInput) (x : Expr) : Prop :=
       asmMemOperand x = true ∧ isArrayTy x.ty.ty = false
     else
       x.cat = .rvalue ∧ AsmRegTyOK Γ x.ty.ty ∧
-        (i.constraint.hasReg = false → isIntegerTy Γ.prog x.ty.ty = true ∧ x.isIntConstB = true)
+        (i.constraint.hasReg = false →
+          (isIntegerTy Γ.prog x.ty.ty = true ∧ x.isIntConstB = true) ∨
+            (i.constraint.places.contains .imm = true ∧ asmSymbolicImm Γ x = true))
 
 instance : Decidable (AsmInputOK Γ outs i x) := by
   unfold AsmInputOK; split <;> infer_instance
@@ -1815,23 +1965,37 @@ instance : Decidable (AsmInputOK Γ outs i x) := by
 def asmClobberOK (c : String) : Bool :=
   c == "memory" || c == "cc" || (Γ.target.asm.clobberRegs.lookup c).isSome
 
+/-- The bytes of a template that is not UTF-8, as `AsmInfo.bytes` says:
+not UTF-8, and decoded to the template. -/
+def asmBytesOK (template : String) : Option (Array UInt8) → Bool
+  | some bs => (String.fromUTF8? ⟨bs⟩).isNone && String.fromUTF8Lossy ⟨bs⟩ == template
+  | none => true
+
 /-- An `asm` statement: one expression per operand; a basic `asm` has no
 operands or clobbers; a basic `asm`, or one without outputs, is volatile;
 at most 30 operands (a read-write output counting twice), with distinct
-names; the references of an extended template name operands; the operands
-as above, with no two inputs matching the same output; the clobbers as
-above, leaving every operand that may be in a register some register. -/
+names; the references of an extended template name operands, or are the
+target's punctuation operands; the operands as above, with no two inputs
+matching the same output, and an output an input matches of a register
+type; the clobbers as above, leaving every output that may be in a register
+some register, and every input too, unless it may be an immediate and is
+an integer constant. -/
 def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
+  asmBytesOK a.template a.bytes = true ∧
   outs.size = a.outputs.size ∧ ins.size = a.inputs.size ∧
     (a.basic = true → a.outputs.size = 0 ∧ a.inputs.size = 0 ∧ a.clobbers.size = 0) ∧
     ((a.basic = true ∨ a.outputs.size = 0) → a.volatile = true) ∧
     a.weight ≤ 30 ∧ a.operandNames.Nodup ∧
-    (a.basic = false → ∀ r ∈ asmTemplateRefs a.template, a.refOK r = true) ∧
+    (a.basic = false → ∀ r ∈ asmTemplateRefs a.template,
+      a.refOK r = true ∨ ∃ c ∈ Γ.target.asm.punctuation, r = .punct c) ∧
     (∀ ox ∈ a.outputs.toList.zip outs.toList, AsmOutputOK Γ ox.1 ox.2) ∧
     (∀ ix ∈ a.inputs.toList.zip ins.toList, AsmInputOK Γ a.outputs ix.1 ix.2) ∧
     a.matchedOutputs.Nodup ∧
+    (∀ m ∈ a.matchedOutputs, ∀ x ∈ outs[m]?, AsmRegTyOK Γ x.ty.ty) ∧
     (∀ c ∈ a.clobbers.toList, asmClobberOK Γ c = true) ∧
-    ∀ c ∈ a.constraints, Γ.target.asm.regsClobbered a.clobbers.toList c = false
+    (∀ o ∈ a.outputs.toList, Γ.target.asm.regsClobbered a.clobbers.toList o.constraint = false) ∧
+    ∀ ix ∈ a.inputs.toList.zip ins.toList, Γ.target.asm.regsClobbered a.clobbers.toList ix.1.constraint = true →
+      ix.1.constraint.hasImm = true ∧ isIntegerTy Γ.prog ix.2.ty.ty = true ∧ ix.2.isIntConstB = true
 
 instance : Decidable (AsmOK Γ a outs ins) := by unfold AsmOK; infer_instance
 
@@ -2164,121 +2328,6 @@ def zerosMerged : List DataItem → Bool
   | a :: b :: rest => !(itemIsZeros a && itemIsZeros b) && zerosMerged (b :: rest)
   | _ => true
 
-section
-variable (t : Target) (p : Program)
-
-/-- The value of a pointer constant: an integer (a null pointer is 0), or
-a symbol's address plus an offset in bytes. -/
-inductive PtrVal where
-  | int (v : Int)
-  | addr (sym : String) (off : Int)
-  deriving DecidableEq, Repr
-
-/-- The static initialiser of the object whose symbol is `sym`, when its
-type is const-qualified (so that its value is that initialiser's). -/
-def constInit (sym : String) : Option StaticInit :=
-  match p.globals.find? (·.symbol = sym) with
-  | some g => if g.type.quals.const then g.init.map (·.typed) else none
-  | none => none
-
-/-- The initialiser of a named constant (C23 6.6p7): a const object with
-a static initialiser, or a member of one. -/
-def namedInit : Expr → Option StaticInit
-  | .mk (.var (.global s)) _ _ _ => constInit p s
-  | .mk (.member y _ i) _ _ _ =>
-    match namedInit y with
-    | some (.struct ms) => ms[i]?
-    | some (.union j v) => if i = j then some v else none
-    | some .zero => some .zero
-    | _ => none
-  | _ => none
-
-/-- Whether an arithmetic constant expression (6.6p8) is nonzero, for the
-condition of a conditional in a pointer constant: an integer constant
-expression (`iceVal`), or a floating constant (nonzero unless it is a zero
-of either sign) or complex constant (nonzero unless both parts are),
-possibly negated. -/
-def arithTruth : Expr → Option Bool
-  | .mk (.floatConst b) C _ _ =>
-    match C.ty with
-    | .float fk => (floatFields fk).map fun (eb, fb) => b % 2 ^ (eb + fb) ≠ 0
-    | _ => none
-  | .mk (.complexConst re im) C _ _ =>
-    match C.ty with
-    | .complex fk =>
-      (floatFields fk).map fun (eb, fb) => decide (re % 2 ^ (eb + fb) ≠ 0 ∨ im % 2 ^ (eb + fb) ≠ 0)
-    | _ => none
-  | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
-  | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
-    arithTruth x
-  | c => (iceVal t p c).map (· ≠ 0)
-
-/-- The bound on the steps of `lvalAddr` and `ptrVal`: an expression whose
-value takes more steps is not accepted. -/
-def addrFuel : Nat := 2 ^ 20
-
-mutual
-/-- The address an lvalue of an address constant designates (6.6p9):
-`symbol + offset`. A part of a complex lvalue (`__real__`, `__imag__`) is
-at offset 0 or the size of the real type. -/
-def lvalAddr : Nat → Expr → Option (String × Int)
-  | 0, _ => none
-  | n + 1, .mk (.var (.global s)) _ _ _ => some (s, 0)
-  | n + 1, .mk (.stringLit s) _ _ _ => some (s, 0)
-  | n + 1, .mk (.member x c i) _ _ _ =>
-    match lvalAddr n x, memberOf p c i with
-    | some (s, o), some (_, m) => if m.bitField.isNone then some (s, o + m.offset) else none
-    | _, _ => none
-  | n + 1, .mk (.deref x) _ _ _ =>
-    match ptrVal n x with
-    | some (.addr s o) => some (s, o)
-    | _ => none
-  | n + 1, .mk (.complexPart im x) _ _ _ =>
-    match lvalAddr n x, x.ty.ty with
-    | some (s, o), .complex fk => some (s, if im then o + (t.floatLayout fk).size else o)
-    | _, _ => none
-  | _ + 1, _ => none
-/-- The value of a pointer constant (6.6p7, p9): `&` of an lvalue, a
-decayed array or function, a pointer conversion, a null pointer constant
-converted to a pointer, an integer constant expression (`iceVal`)
-converted to a pointer, a named constant (`namedInit`), the selected arm of
-a conditional whose condition is constant (a pointer constant, or an
-arithmetic constant, `arithTruth`), or such a pointer plus or minus
-an integer constant expression scaled by the element size. An integer
-value is a pointer's bits: converting an integer to a pointer, or moving an
-integer-valued pointer, keeps the value modulo 2^(pointer width)
-(6.3.2.3p5, as GCC converts), so a value that is zero there is null. -/
-def ptrVal : Nat → Expr → Option PtrVal
-  | 0, _ => none
-  | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
-  | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr n x).map fun (s, o) => .addr s o
-  | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal n x
-  | _ + 1, .mk (.conv .nullToPointer x) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
-  | _ + 1, .mk (.conv .intToPointer x) _ _ _ =>
-    (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
-  | n + 1, .mk (.conv .lvalue x) _ _ _ =>
-    match namedInit p x with
-    | some (.scalar v) => ptrVal n v
-    | some .zero => some (.int 0)
-    | _ => none
-  | n + 1, .mk (.cond c a b) _ _ _ =>
-    let nz : Option Bool :=
-      if (match c.ty.ty with | .pointer _ | .nullptr => true | _ => false) then
-        (ptrVal n c).map fun | .int v => v ≠ 0 | .addr .. => true
-      else arithTruth t p c
-    match nz with
-    | some true => ptrVal n a
-    | some false => ptrVal n b
-    | none => none
-  | n + 1, .mk (.ptrAdd q k sz sub) _ _ _ =>
-    match ptrVal n q, iceVal t p k with
-    | some (.addr s o), some k => some (.addr s (if sub then o - k * sz else o + k * sz))
-    | some (.int v), some k =>
-      some (.int (toBits (8 * t.pointer.size) (if sub then v - k * sz else v + k * sz)))
-    | _, _ => none
-  | _ + 1, .mk (.intConst v) T _ _ => if T.ty = .nullptr then some (.int v) else none
-  | _ + 1, _ => none
-end
 
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`

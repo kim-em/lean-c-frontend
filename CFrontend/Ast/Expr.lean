@@ -262,8 +262,16 @@ structure AsmInput where
 structure AsmInfo where
   /-- The template, as the assembler text with GCC's operand references
   (`%0`, `%[name]`, with modifiers) in an extended `asm`; a basic `asm`'s
-  template is passed through as written, `%` included. -/
+  template is passed through as written, `%` included. When the
+  template's bytes are not UTF-8, this is their decoding with each invalid
+  sequence replaced by U+FFFD (`String.fromUTF8Lossy`, which keeps every
+  ASCII byte), and `bytes` holds them. -/
   template : String
+  /-- The template's bytes, exactly as GCC passes them to the assembler,
+  when they are not UTF-8 (a string literal's byte escapes, `"\377"`);
+  `none` when the template is UTF-8 text (its bytes are then
+  `template.toUTF8`). -/
+  bytes : Option (Array UInt8) := none
   /-- A basic `asm` (no operands, written without a colon). -/
   basic : Bool := false
   /-- Whether the statement is volatile: written `volatile`, or implicitly

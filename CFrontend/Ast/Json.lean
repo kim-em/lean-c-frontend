@@ -377,6 +377,18 @@ def wAsmPlace : AsmPlace → EncM Unit
 def wAsmConstraint (c : AsmConstraint) : EncM Unit := do
   openObj "places"; wArr c.places.toArray wAsmPlace; key "earlyClobber"; wBool c.earlyClobber; close
 
+/-- The hexadecimal digits of bytes, two per byte, lowercase. -/
+def hexBytes (bs : Array UInt8) : String :=
+  let d (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+  String.ofList (bs.toList.flatMap fun b => [d (b.toNat / 16), d (b.toNat % 16)])
+
+/-- The optional member `templateHex` of an `asm` statement or file-scope
+`asm`: the template's bytes when they are not UTF-8 (`AsmInfo.bytes`),
+omitted otherwise. -/
+def wTemplateHex : Option (Array UInt8) → EncM Unit
+  | some bs => do key "templateHex"; wStr (hexBytes bs)
+  | none => pure ()
+
 def wAsmInfo (a : AsmInfo) : EncM Unit := do
   openObj "template"; wStr a.template; key "basic"; wBool a.basic; key "volatile"; wBool a.volatile
   key "outputs"; wArr a.outputs fun o => do
@@ -384,7 +396,9 @@ def wAsmInfo (a : AsmInfo) : EncM Unit := do
     close
   key "inputs"; wArr a.inputs fun i => do
     openObj "name"; wStrOpt i.name; key "constraint"; wAsmConstraint i.constraint; close
-  key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc; close
+  key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc
+  wTemplateHex a.bytes
+  close
 
 /-- The number of hexadecimal digits of a floating constant of type `q`. -/
 def floatDigits (q : QualType) : Nat :=
@@ -583,7 +597,8 @@ def encodeString (p : Program) : String :=
     -- Optional, omitted when empty (a program without file-scope asm is
     -- encoded as before the member was added).
     if !p.fileAsms.isEmpty then
-      key "fileAsms"; wArr p.fileAsms fun a => do openObj "template"; wStr a.template; key "loc"; wPos a.loc; close
+      key "fileAsms"; wArr p.fileAsms fun a => do
+        openObj "template"; wStr a.template; key "loc"; wPos a.loc; wTemplateHex a.bytes; close
     close
   let ((), st) := body.run {}
   let head := Json.renderString
@@ -940,8 +955,24 @@ def decAsmConstraint (j : Json) : DecM AsmConstraint := do
   return { places := (← fld fs "places" (decArrayOf decAsmPlace)).toList,
            earlyClobber := ← fld fs "earlyClobber" decBool }
 
+/-- Decode `templateHex`: an even number of hexadecimal digits. -/
+def decHexBytes (j : Json) : DecM (Array UInt8) := do
+  let s ← decStr j
+  let digit (c : Char) : Option Nat :=
+    if '0' ≤ c && c ≤ '9' then some (c.toNat - 48)
+    else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 87)
+    else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 55) else none
+  let rec go : List Char → Array UInt8 → Option (Array UInt8)
+    | [], acc => some acc
+    | a :: b :: rest, acc => do go rest (acc.push (16 * (← digit a) + (← digit b)).toUInt8)
+    | [_], _ => none
+  match go s.toList #[] with
+  | some bs => return bs
+  | none => fail "expected hexadecimal digits, two per byte"
+
 def decAsmInfo (j : Json) : DecM AsmInfo := do
-  let fs ← fields j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
+  let fs ← fieldsOpt j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
+    #["templateHex"]
   let out (j : Json) : DecM AsmOutput := do
     let fs ← fields j "an asm output" #["name", "mode", "constraint"]
     return { name := ← fld fs "name" (decOpt decStr), mode := ← fld fs "mode" (decEnum "an asm output mode"),
@@ -952,11 +983,12 @@ def decAsmInfo (j : Json) : DecM AsmInfo := do
   return { template := ← fld fs "template" decStr, basic := ← fld fs "basic" decBool,
            volatile := ← fld fs "volatile" decBool, outputs := ← fld fs "outputs" (decArrayOf out),
            inputs := ← fld fs "inputs" (decArrayOf inp), clobbers := ← fld fs "clobbers" (decArrayOf decStr),
-           loc := ← fld fs "loc" decPos }
+           loc := ← fld fs "loc" decPos, bytes := ← fldD fs "templateHex" none (some <$> decHexBytes ·) }
 
 def decFileAsm (j : Json) : DecM FileAsm := do
-  let fs ← fields j "a file-scope asm" #["template", "loc"]
-  return { template := ← fld fs "template" decStr, loc := ← fld fs "loc" decPos }
+  let fs ← fieldsOpt j "a file-scope asm" #["template", "loc"] #["templateHex"]
+  return { template := ← fld fs "template" decStr, loc := ← fld fs "loc" decPos,
+           bytes := ← fldD fs "templateHex" none (some <$> decHexBytes ·) }
 
 mutual
 partial def decExpr (j : Json) : DecM Expr := do

@@ -2522,6 +2522,20 @@ partial def asmRegType (t : CType) : ElabM Bool := do
   | some l => return l.size ≤ (← target).asm.regOperandSize
   | none => return false
 
+/-- Whether an operand of type `t` with constraint `c` is in memory although
+`c` allows a register: `c` allows memory, and `t` is an aggregate (a
+structure, union or array) of a known size other than 1, 2, 4, 8 and 16
+bytes. GCC uses memory for such an object (it has no machine mode a
+register holds); it may use a register for one of those sizes. -/
+partial def asmMemAggregate (c : AsmConstraint) (t : CType) : ElabM Bool := do
+  if !c.hasMem then return false
+  match t with
+  | .composite _ | .array .. =>
+    match typeLayout (← get) t with
+    | some l => return !([1, 2, 4, 8, 16].contains l.size)
+    | none => return false
+  | _ => return false
+
 /-- Check that every place of a constraint is one the target has. -/
 partial def asmPlacesOnTarget (pos : SrcPos) (text : String) (c : AsmConstraint) : ElabM Unit := do
   let t ← target
@@ -2570,6 +2584,64 @@ partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) : ElabM 
   if ← asmInRegister x then
     fail pos "expr.register-address" s!"{what} is in memory, but is a register variable, whose address cannot be taken"
 
+/-- Whether an expression converts a pointer to an integer (so it may be
+an address that GCC folds, `(long)&g + 4`). -/
+partial def asmMentionsAddress (e : AExpr) : Bool :=
+  match e.node with
+  | .conv .pointerToInt _ => true
+  | .conv _ x | .unary _ _ x | .logNot x => asmMentionsAddress x
+  | .arith _ _ a b | .cmp _ _ a b | .logAnd a b | .logOr a b | .comma a b =>
+    asmMentionsAddress a || asmMentionsAddress b
+  | .cond c a b => asmMentionsAddress c || asmMentionsAddress a || asmMentionsAddress b
+  | _ => false
+
+/-- Whether a pointer is the address of (a part of) a thread-local object,
+plus an offset. -/
+partial def asmThreadLocalAddr (s : State) (e : AExpr) : Bool :=
+  match e.node with
+  | .addrOf x | .conv .arrayDecay x | .conv .pointerToPointer x | .member x _ _ => asmThreadLocalAddr s x
+  | .ptrAdd p _ _ _ => asmThreadLocalAddr s p
+  | .var (.global sym) =>
+    let idx := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
+      else match s.symbols[sym]? with
+        | some (.global idx) => some idx
+        | _ => none
+    ((idx.bind (s.globals[·]?)).map (·.threadLocal)).getD false
+  | _ => false
+
+/-- The operand `x` (an rvalue) of an immediate-only input `n`: an integer
+constant expression, folded; or, on a target with symbolic immediates
+(`AsmTarget.symbolicImm`) and when the constraint has `i` (`symbolic`; GCC
+rejects an address for `n`), a pointer constant (an address constant, the
+address of a static object or function plus an offset, or an
+integer-valued pointer: `StaticInit.ptrConst`), or such a constant
+converted to an integer of pointer size, `(long)&g`, as a static
+initialiser may be (GCC prints the symbol, `%c0` without the `$`). An
+address of a thread-local object is not a constant. -/
+partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) : ElabM AExpr := do
+  let s ← get
+  let t ← target
+  if t.asm.symbolicImm && symbolic then
+    if x.ty.ty.isPointer then
+      match ptrConst s x with
+      | some _ => return foldPtrConds s x
+      | none =>
+        if asmThreadLocalAddr s x then
+          fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a thread-local object (which GCC accepts only without PIE or PIC)"
+        fail pos "asm.immediate" s!"asm operand {n} has an immediate-only constraint, but is not a constant (an address constant or an integer-valued pointer constant)"
+    if x.ty.ty.isInteger then
+      if let .conv .pointerToInt a := x.node then
+        if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
+          if (ptrConst s a).isSome then
+            return .mk (.conv .pointerToInt (foldPtrConds s a)) x.ty x.cat x.loc
+  if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
+    if let .error (.notConstant ..) := (evalIntConstExpr s x).run false then
+      fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is an integer computed from an address other than its conversion to an integer of pointer size"
+  if !x.ty.ty.isInteger then
+    fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type{if t.asm.symbolicImm then " or a pointer" else " (symbolic immediates are not supported on " ++ t.name ++ ")"}"
+  let v ← constValue x s!"asm operand {n} (an immediate)"
+  return mkE (.intConst v) x.ty.unqual .rvalue x.loc
+
 /-- A GNU `asm` statement (GCC manual, *Extended Asm*), with the constraints
 of the documented subset (`CFrontend.Asm`). -/
 partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
@@ -2577,9 +2649,9 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
   let pos := l.pos
   if quals.contains .goto || !labels.isEmpty then
     fail pos "unsupported.asm-goto" "asm goto is not supported"
-  let template ← asmText pos "the asm template" tmpl
+  let (template, bytes) ← asmTemplate pos tmpl
   if !extended then
-    return .asm { template, basic := true, volatile := true, loc := pos } #[] #[]
+    return .asm { template, bytes, basic := true, volatile := true, loc := pos } #[] #[]
   let t ← target
   let regSize := t.asm.regOperandSize
   -- Outputs.
@@ -2594,7 +2666,12 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
       | .error e => asmConstraintError opos "output" text e
     asmPlacesOnTarget opos text c
     let x ← elabRaw e
-    if c.hasReg then
+    -- A write-only aggregate that no register can hold (`asmMemAggregate`)
+    -- is in memory even where the constraint allows a register. (GCC
+    -- rejects a read-write one through a pointer, `"+rm"(*p)`, and accepts
+    -- one that is a named object: not supported.)
+    let inReg := c.hasReg && !(mode == .write && (← asmMemAggregate c x.ty.ty))
+    if inReg then
       checkModifiable x s!"asm output {k}"
     else
       -- In memory only: the object itself, an array or of incomplete type
@@ -2605,11 +2682,11 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
         fail opos "expr.read-only" s!"asm output {k} is (or has a part that is) read-only"
     if x.ty.ty.isAtomic then
       fail opos "unsupported.asm-atomic" s!"asm output {k} is an atomic object"
-    if c.hasReg && !(← asmRegType x.ty.ty) then
-      fail opos "unsupported.asm-operand" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {regSize} bytes"
+    if inReg && !(← asmRegType x.ty.ty) then
+      fail opos "unsupported.asm-operand" s!"asm output {k} cannot be in a register: its type is not a scalar of at most {regSize} bytes{if c.hasMem then " (nor, written only, an aggregate whose size is not 1, 2, 4, 8 or 16 bytes, which is in memory)" else ""}"
     if c.hasMem && isBitField x then
       fail opos "asm.bit-field" s!"asm output {k} is a bit-field, which has no address for a memory constraint"
-    if !c.hasReg then asmMemoryOperand opos s!"asm output {k}" x
+    if !inReg then asmMemoryOperand opos s!"asm output {k}" x
     outInfo := outInfo.push { name, mode, constraint := c }
     outEs := outEs.push x
   -- Inputs.
@@ -2630,8 +2707,8 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
         | some o =>
           if o.mode != .write then
             fail ipos "asm.matching" s!"the matching constraint of asm operand {n} names the read-write ('+') output {m}"
-          if !o.constraint.hasReg then
-            fail ipos "unsupported.asm-matching" s!"the matching constraint of asm operand {n} names output {m}, which does not allow a register"
+          if !o.constraint.hasReg || !(← asmRegType outEs[m]!.ty.ty) then
+            fail ipos "unsupported.asm-matching" s!"the matching constraint of asm operand {n} names output {m}, which is not in a register"
           if inInfo.any (·.constraint.matching? == some m) then
             fail ipos "asm.matching" s!"asm operand {n} and an earlier input both match output {m}"
           let x ← elabRValue e
@@ -2660,11 +2737,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
           if !(← asmRegType x.ty.ty) then
             fail ipos "unsupported.asm-operand" s!"asm operand {n} cannot be in a register or an immediate: its type is not a scalar of at most {regSize} bytes"
           if c.hasReg then pure x
-          else
-            if !x.ty.ty.isInteger then
-              fail ipos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type (symbolic immediates are not supported)"
-            let v ← constValue x s!"asm operand {n} (an immediate)"
-            pure (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
+          else asmImmediate ipos n (c.places.contains .imm) x
     inInfo := inInfo.push { name, constraint := c }
     inEs := inEs.push x
   -- Clobbers.
@@ -2678,11 +2751,19 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
       fail pos "asm.clobber" s!"unknown register name '{raw}' in asm clobbers (for {t.name})"
     clobbers := clobbers.push nm
   let info : Ast.AsmInfo :=
-    { template, volatile := quals.contains .volatile || outInfo.isEmpty, outputs := outInfo,
+    { template, bytes, volatile := quals.contains .volatile || outInfo.isEmpty, outputs := outInfo,
       inputs := inInfo, clobbers, loc := pos }
   for h : k in [0:info.constraints.length] do
     let c := info.constraints[k]
     if t.asm.regsClobbered clobbers.toList c then
+      -- An input that may be an immediate and is an integer constant
+      -- expression is one (GCC accepts it whatever the optimisation).
+      if k ≥ outs.size && c.hasImm then
+        if let some x := inEs[k - outs.size]? then
+          if x.ty.ty.isInteger then
+            if let .ok (v, _) := (evalIntConstExpr (← get) x).run false then
+              inEs := inEs.set! (k - outs.size) (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
+              continue
       if c.places.all AsmPlace.isReg then
         fail pos "asm.clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows"
       fail pos "unsupported.asm-clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows (whether GCC uses its other places depends on its register allocation)"
@@ -2692,12 +2773,20 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
   if let some d := names.find? (fun nm => names.count nm > 1) then
     fail pos "asm.operand-name" s!"duplicate asm operand name '{d}'"
   for r in asmTemplateRefs template do
-    if !info.refOK r then
+    let targetPunct := match r with
+      | .punct ch => t.asm.punctuation.contains ch
+      | _ => false
+    if !info.refOK r && !targetPunct then
       match r with
       | .num m => fail pos "asm.operand-number" s!"operand number {m} out of range in the asm template ({outs.size + ins.size + info.readWriteCount} operands, counting the implicit inputs of '+' outputs)"
       | .name nm => fail pos "asm.operand-name" s!"undefined named operand '{nm}' in the asm template"
       | .bad why => fail pos "asm.template" s!"invalid asm template: {why}"
-      | .punct ch => fail pos "unsupported.asm-template" s!"the asm template uses '%{ch}', which is outside the supported subset"
+      | .punct ch =>
+        -- x86-64's `%&` (the local-dynamic TLS base) is accepted only
+        -- with local-dynamic references; GCC rejects every other one.
+        if t.asm.unsupportedPunctuation.contains ch then
+          fail pos "unsupported.asm-template" s!"the asm template uses '%&', which is outside the supported subset"
+        fail pos "asm.template" s!"invalid asm template: '%{ch}' is not an operand code of {t.name}"
   return .asm info outEs inEs
 
 /-- Record a `case` range in the innermost `switch`, converted to its

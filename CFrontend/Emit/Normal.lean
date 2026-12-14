@@ -691,6 +691,9 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
     -- their declarations and in the template's references to them.
     let info := { info with
       loc := default, template := if info.basic then info.template else unKwRefs info.template
+      bytes := if info.basic then info.bytes else info.bytes.map fun (bs : Array UInt8) =>
+        ((unKwRefs (String.ofList (bs.toList.map fun (b : UInt8) => Char.ofNat b.toNat))).toList.map
+          fun (c : Char) => c.toNat.toUInt8).toArray
       outputs := info.outputs.map fun (o : AsmOutput) => { o with name := o.name.map unKw }
       inputs := info.inputs.map fun (o : AsmInput) => { o with name := o.name.map unKw } }
     return #[s!"asm {reprStr info} outputs {← outs.toList.mapM px} inputs {← ins.toList.mapM px}"]

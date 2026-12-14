@@ -85,19 +85,31 @@ Not yet complete, and what remains for each:
   `tests/emitc/progs/threads_tls.c` and `threads_pthread.c`; thread-local
   objects across translation units are in `tests/integration/fixture-m9`.
 - 13 (inline assembly; PLAN.md, *Statements: Inline assembly*, the
-  documented subset): symbolic immediates, `"i"(&g)` and `"i"("str")`,
-  which GCC accepts on x86-64 (`unsupported.asm-immediate`); `%` followed
-  by punctuation in a template (`%=` and the target's punctuation
-  operands, `unsupported.asm-template`); and the other forms within the
-  subset still rejected (*Available*, milestone 13): an output allowing a
-  register and memory of a type that does not fit a register (`"=rm"` of a
-  structure, `unsupported.asm-operand`), an immediate among an output's
-  places (`"=ri"`, `unsupported.asm-constraint`), clobbers that take every
-  register an operand allows when it allows other places too
-  (`unsupported.asm-clobber-conflict`), and template bytes that are not
-  UTF-8 (`unsupported.asm-string`). The test programs for the core's
-  inline-asm slice are `tests/emitc/progs/asm_x86.c`,
-  `tests/asm/x86_64-linux/*.c` and `tests/integration/fixture-m13`.
+  documented subset): symbolic immediates, x86-64's punctuation operands,
+  write-only `"=rm"` aggregates in memory, immediates among an output's
+  places, clobbered inputs that are immediates and templates that are not
+  UTF-8 are now supported (`docs/AST.md`, *Inline assembly*). What remains
+  are forms whose acceptance by GCC depends on its register allocation
+  rather than on the program, so that no rule the frontend can state
+  matches it; each stays rejected with its `unsupported.*` diagnostic
+  until a faithful rule is found: clobbers that take every register an
+  output allows when it allows memory too (`"=am"(x)` with `eax`
+  clobbered: GCC 11 accepts it for a named global or static object, and
+  rejects it for `ga[1]`, `s.b`, `*p` and locals, at `-O0` and `-O2`;
+  `unsupported.asm-clobber-conflict`), the same for an input that is an
+  lvalue (accepted or rejected depending on the optimisation level), and
+  read-write `"+rm"` aggregates (`"+rm"(*p)` rejected through a pointer,
+  accepted for a local object; `unsupported.asm-operand`), as are
+  `"=rm"` aggregates of 1, 2, 4, 8 or 16 bytes (GCC may put them in a
+  register, with a warning for 16). Also outside the faithful subset:
+  x86-64's `%&` (accepted only with local-dynamic TLS references) and the
+  address of a thread-local object as an `i` operand (accepted only without
+  PIE and PIC). The AArch64 behaviour of the new forms (`"=rm"` aggregates,
+  `"=ri"`, clobbered immediates, `tests/asm/aarch64-linux/forms.c`) is
+  still to be checked in the `lcf-aarch64` image. The test programs for the
+  core's inline-asm slice are `tests/emitc/progs/asm_x86.c`,
+  `tests/emitc/progs/asm_x86_forms.c`, `tests/asm/x86_64-linux/*.c` and
+  `tests/integration/fixture-m13`.
 - 14 (complex arithmetic): atomic complex objects, a complex compound
   assignment to an atomic real object, and static products and quotients
   whose parts add infinities of opposite signs, all rejected for now
@@ -257,16 +269,16 @@ Not yet complete, and what remains for each:
   round trip, for x86-64 on the host and for AArch64 under qemu from
   `tests/aarch64/run.sh`, and target-specific diagnostics), and
   `tests/CFrontendTests/Asm.lean`.
-  Not supported, with explicit diagnostics: symbolic immediates
-  (`"i"(&g)`, `"i"("str")`, which GCC accepts on x86-64:
-  `unsupported.asm-immediate`; they need an address-constant operand form
-  in the AST and `AsmOK`), an output allowing a register and memory whose
-  type does not fit a register (`"=rm"` of a structure:
-  `unsupported.asm-operand`), an immediate among an output's places
-  (`"=ri"`: `unsupported.asm-constraint`), clobbers that take every
-  register of an operand allowing other places too (`unsupported.asm-clobber-conflict`),
-  `%` and punctuation in a template (`unsupported.asm-template`), template
-  bytes that are not UTF-8 (`unsupported.asm-string`), `asm goto`, and
+  Also supported since: symbolic immediates on x86-64 (`"i"(&g)`,
+  `"i"("str" + 1)`, `"i"((long)&g)`), x86-64's punctuation operands
+  (`%*`, `%+`, `%;`, `%~`, `%^`, `%!`), write-only `"=rm"` aggregates of
+  sizes other than 1, 2, 4, 8 and 16 bytes (in memory), immediates among an
+  output's places (dropped), an input with an immediate place whose
+  registers are all clobbered when it is an integer constant (that
+  immediate), and templates whose bytes are not UTF-8 (`AsmInfo.bytes`);
+  tests `tests/asm/x86_64-linux/forms.c`, `tests/emitc/progs/asm_x86_forms.c`,
+  `tests/elab/ok/asm-forms.c`. Not supported, with explicit diagnostics:
+  the forms listed under *Not yet complete* (milestone 13), `asm goto`, and
   `asm` labels on block-scope register variables. `--emit=c` keeps
   file-scope `asm` in order with the function definitions, but not with
   object definitions: one that relies on running in the section of the
@@ -368,6 +380,19 @@ milestones 4 and 6 above.
   ties to `<threads.h>`, not to `_Thread_local`. `_BitInt(N)` now parses
   (and is rejected by the elaborator) instead of being a parse error.
 
+- Milestone 13 additions: `AsmInfo` and `FileAsm` have a new optional
+  field `bytes` (JSON `templateHex`, lowercase hexadecimal, absent when the
+  template is UTF-8; version 1), the template's exact bytes when they are
+  not UTF-8, and `template` is then their lossy decoding: a backend must
+  emit `bytes` when present. `AsmTarget` has new fields `punctuation`,
+  `unsupportedPunctuation` and `symbolicImm`. An `i` input on x86-64 may be
+  a pointer constant or one converted to an integer of pointer size (not
+  only an `intConst`), and an input with an immediate place whose
+  registers the clobbers all take is an `intConst`. An immediate among an
+  output's places is dropped (`"=ri"` is recorded as `"=r"`). A write-only
+  output whose constraint allows a register may be an aggregate in memory
+  (`"=rm"` of a 24-byte structure). Templates may contain the target's
+  punctuation operands (`%;` and others on x86-64).
 - Milestone 10 completion: a new statement `vmStatic symbol type` (JSON
   kind `vmStatic` with `symbol` and `type`, version 1) marks where the
   declaration of a lifted block-scope `static` of variably modified type is

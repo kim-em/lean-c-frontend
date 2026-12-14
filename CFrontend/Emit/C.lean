@@ -283,6 +283,23 @@ references alike (the macro does not reach into the template). -/
 def asmOperandName (n : String) : String :=
   if outputKeywords.contains n then "__lcf_kw_" ++ n else n
 
+/-- Bytes in a string literal: as `strEscape`, and each byte that is not
+ASCII as an octal escape (an `asm` template that is not UTF-8). -/
+def bytesEscape (bs : Array UInt8) : String :=
+  String.join (bs.toList.map fun b =>
+    if b.toNat ≥ 0x80 then
+      let u := b.toNat
+      "\\" ++ String.ofList ((Nat.toDigits 8 (u / 64 % 8)) ++ Nat.toDigits 8 (u / 8 % 8) ++ Nat.toDigits 8 (u % 8))
+    else strEscape (Char.ofNat b.toNat).toString)
+
+/-- An `asm` template as the text of a string literal: its bytes when they
+are not UTF-8, its text otherwise; in an extended `asm`, with the operand
+names of its references as printed (`asmOperandName`). -/
+def templateEscape (template : String) (bytes : Option (Array UInt8)) (extended : Bool) : String :=
+  match bytes with
+  | some bs => bytesEscape (if extended then asmRenameRefsBytes asmOperandName bs else bs)
+  | none => strEscape (if extended then asmRenameRefs asmOperandName template else template)
+
 def attrList (as : List String) : String :=
   if as.isEmpty then "" else " __attribute__((" ++ ", ".intercalate as ++ "))"
 
@@ -1462,8 +1479,8 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
       todo := rest
     return out
   | .asm a outs ins =>
-    if a.basic then return #["__asm__ (\"" ++ strEscape a.template ++ "\");"]
-    let tmpl := "\"" ++ strEscape (asmRenameRefs asmOperandName a.template) ++ "\""
+    if a.basic then return #["__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"]
+    let tmpl := "\"" ++ templateEscape a.template a.bytes true ++ "\""
     let name (n : Option String) := match n with | some n => "[" ++ asmOperandName n ++ "] " | none => ""
     let mut os := #[]
     for (o, x) in a.outputs.zip outs do
@@ -2386,7 +2403,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     else idx.qsort (fun i j =>
       let (a, b) := (p.functions[i]!.loc.offset, p.functions[j]!.loc.offset)
       a < b || (a == b && i < j))
-  let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ strEscape a.template ++ "\");"
+  let fileAsmLine (a : FileAsm) : String := "__asm__ (\"" ++ templateEscape a.template a.bytes false ++ "\");"
   -- The file-scope asm before the first function definition comes before
   -- the objects' declarations: GCC does not change section around
   -- file-scope asm, and outputs objects in the order of their first
