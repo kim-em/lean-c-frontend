@@ -31,9 +31,9 @@
 # (default gnu17); C23 programs are skipped when the host GCC lacks the gnu2x
 # features they need (GCC < 13), as in tests/emitc/run.sh.
 set -uo pipefail
-# No core files: on hosts that pipe core dumps to a handler (systemd-coredump),
-# writing the core of an aborting program can outlast the run's timeout.
-ulimit -c 0
+# GCC's programs run under runprog.py, which disables their core dumps (also
+# those piped to a handler such as systemd-coredump, which would otherwise
+# keep an aborting program alive past its timeout) and kills on timeout.
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 GCC="${GCC:-gcc}"
@@ -42,7 +42,10 @@ CMP=(python3 -I "$DIR/compare.py")
 RUNPROG=(python3 -I "$DIR/runprog.py")
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-fail=0; ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
+fail=0
+# runprog.py itself: the core-size limit, an abort, and the timeout.
+bash "$DIR/runprog_test.sh" || fail=1
+ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 # None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
 declare -A KNOWN_UB=()
