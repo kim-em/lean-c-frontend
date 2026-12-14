@@ -337,13 +337,13 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
     case sizeofType T cat A v' loc hc hok =>
       split at h
       · simp at h; subst h
-        obtain ⟨-, hT, -, -, hr⟩ := hok
+        obtain ⟨-, hT, -, -, -, hr⟩ := hok
         exact ⟨_, by simp [hT, Check.intKindOf], hr⟩
       · simp at h
     case alignofType T cat A v' loc hc hok =>
       split at h
       · simp at h; subst h
-        obtain ⟨-, hT, -, -, hr⟩ := hok
+        obtain ⟨-, hT, -, -, -, hr⟩ := hok
         exact ⟨_, by simp [hT, Check.intKindOf], hr⟩
       · simp at h
     case intConst T cat v' loc hc hok =>

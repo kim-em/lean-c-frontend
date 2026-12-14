@@ -1016,8 +1016,9 @@ partial def initializer : P Initializer := do
 
 -- Declarations
 
-partial def structSpec (isUnion : Bool) : P StructSpec := nest do
-  let mut close ← loc
+/-- A structure or union specifier after its keyword, at `kw`. -/
+partial def structSpec (isUnion : Bool) (kw : Loc) : P StructSpec := nest do
+  let mut close := kw
   let attrs ← attributes
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
@@ -1084,8 +1085,9 @@ partial def structMember : P StructMember := do
   expectPunct .semi "after member declaration"
   return .field fl specs decls
 
-partial def enumSpec : P EnumSpec := nest do
-  let mut close ← loc
+/-- An enum specifier after its keyword, at `kw`. -/
+partial def enumSpec (kw : Loc) : P EnumSpec := nest do
+  let mut close := kw
   let attrs ← attributes
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
@@ -1188,13 +1190,13 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | .autoType => specs ← base .autoType; sawType := true
       | .struct =>
         advance
-        specs := specs.push (.type (.struct l (← structSpec false))); sawType := true
+        specs := specs.push (.type (.struct l (← structSpec false l))); sawType := true
       | .union =>
         advance
-        specs := specs.push (.type (.struct l (← structSpec true))); sawType := true
+        specs := specs.push (.type (.struct l (← structSpec true l))); sawType := true
       | .enum =>
         advance
-        specs := specs.push (.type (.enum l (← enumSpec))); sawType := true
+        specs := specs.push (.type (.enum l (← enumSpec l))); sawType := true
       | .typeof | .typeofUnqual =>
         advance
         let unqual := k == .typeofUnqual

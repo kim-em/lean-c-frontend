@@ -142,8 +142,10 @@ structure GlobalVar where
   output before that function). -/
   outputLoc : Option SrcPos := none
   /-- The positions of all its declarations, definitions included, in
-  source order (those of `loc` and `outputLoc` among them); none for an
-  object the program does not declare (a compound literal). -/
+  source order (that of `loc` among them, and that of `outputLoc` unless
+  it is a function definition's, for a declaration at block scope); none
+  for an object the program does not declare (a compound literal).
+  Redeclarations in unselected `_Generic` associations count. -/
   declLocs : Array SrcPos := #[]
   deriving Repr, Inhabited, BEq
 
@@ -196,7 +198,8 @@ structure FunctionDecl where
   /-- The positions of all its declarations, the definition included, in
   source order (an implicit declaration at the call; those of `loc` and
   `outputLoc` among them); none for a function the program does not
-  declare (a libatomic function an atomic operation calls). -/
+  declare (a libatomic function an atomic operation calls).
+  Redeclarations in unselected `_Generic` associations count. -/
   declLocs : Array SrcPos := #[]
   deriving Repr, Inhabited, BEq
 

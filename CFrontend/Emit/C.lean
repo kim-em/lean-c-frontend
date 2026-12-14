@@ -558,6 +558,15 @@ partial def needsExtension (c : Ctx) : CType → Bool
     needsExtension c e.ty || needsC11Extension c (.array e n)
   | t => needsC11Extension c t
 
+/-- Whether a type name of `t` uses a GNU extension that a strict dialect
+accepts only after `__extension__`, at any depth (through pointers and
+function return types too: `sizeof (int (*)[0])`). -/
+partial def typeNameNeedsExtension (c : Ctx) : CType → Bool
+  | t@(.array e _) => needsExtension c t || typeNameNeedsExtension c e.ty
+  | .pointer q => typeNameNeedsExtension c q.ty
+  | .function f => typeNameNeedsExtension c f.ret.ty || needsC11Extension c (.function f)
+  | t => needsExtension c t
+
 /-- `__extension__ ` for a C11 construct that `c99` accepts only after it
 (a `_Static_assert`, an anonymous member, `_Thread_local`). -/
 def c11Ext (c : Ctx) : String :=
@@ -1071,7 +1080,8 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .sizeofType t v | .alignofType t v =>
     let al := e.node matches .alignofType ..
     if Elab.typeQuerySpelled al t then
-      let ext := if t.ty matches .void | .function _ then "__extension__ " else castExt c t.ty
+      let ext := if (t.ty matches .void | .function _) || (!c.dialect.gnu && typeNameNeedsExtension c t.ty) ||
+          needsC11Extension c t.ty then "__extension__ " else ""
       wrap (ext ++ (if al then "__alignof__ (" else "sizeof (") ++ typeName c t ++ ")")
     else return intConstStr c e.ty.ty v
   -- The size expression: `sizeof (T)` would make the bounds of `T` again.

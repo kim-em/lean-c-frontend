@@ -329,6 +329,15 @@ def ast : List TestCase :=
         ((dr "A").map fun r => (r.start.col, r.stop.col)) == some (1, 36) &&
         ((q.enums.find? (·.tag == some "E")).bind (·.defRange)).isSome &&
         ((JsonCodec.encodeString q).splitOn "\"declLocs\"").length == 3 && encodeDecode q == some q),
+   check "a redeclaration in an unselected _Generic association has a position"
+     (let q := elabC "int x;\nint f(void) { return _Generic(0, long: ({ extern int x; x; }), default: 1); }\nextern int x;"
+      (((q.globals.find? (·.name == "x")).map (·.declLocs.toList.map (·.line))) == some [1, 2, 3])),
+   check "a block-scope thread-local's outputLoc is the function's, not a declaration"
+     (let q := elabC "int f(void) { extern _Thread_local int x; return x; }\n_Thread_local int x = 1;"
+      match q.globals.find? (·.name == "x"), q.functions.find? (·.name == "f") with
+      | some g, some f => g.outputLoc == some f.loc && !g.declLocs.contains f.loc &&
+          g.declLocs.toList.map (·.line) == [1, 2]
+      | _, _ => false),
    errorIs "a duplicate member" (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
      "json.decode" "duplicate member",
    errorIs "a duplicate optional member"

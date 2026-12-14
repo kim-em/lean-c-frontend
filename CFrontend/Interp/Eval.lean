@@ -651,6 +651,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
       -- the object (C11 6.3.2.3p7): it is not limited to a subarray.
       match q with
       | .addr a o (some _) =>
+        -- A conversion to the pointer's own type (an identity cast, kept in
+        -- the AST) changes nothing, its subarray bound included.
+        if src.same dst then return .ptr q
         if pt.ty == .void || (intKindOf? p pt.ty).any isCharKind then return .ptr (.addr a o none)
         else return .ptr q
       | _ => return .ptr q

@@ -181,8 +181,10 @@ def builtinToJson (d : BuiltinDecl) : Json :=
 /-- Read the JSON form of an embedder builtin (`builtinToJson`). -/
 def builtinOfJson (j : Json) : Except String BuiltinDecl := do
   let .obj fs := j | throw "a builtin must be a JSON object"
-  for (k, _) in fs do
+  for h : i in [0:fs.size] do
+    let k := fs[i].1
     unless ["name", "params", "result"].contains k do throw s!"unknown member '{k}' in a builtin"
+    if (fs.extract 0 i).any (·.1 == k) then throw s!"duplicate member '{k}' in a builtin"
   let some (.str name) := j.get? "name" | throw "member 'name' of a builtin must be a string"
   let ty (what : String) (v : Json) : Except String BuiltinType := do
     match v with

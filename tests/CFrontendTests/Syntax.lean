@@ -255,6 +255,14 @@ def parserTests : List TestCase :=
    check "attribute after struct body" (match parse1 "struct S { char c; } __attribute__((packed));" with
       | some (.decl (.mk _ #[.type (.struct _ (.mk _ #[] _ _ as _))] #[])) => as.size == 1
       | _ => false),
+   check "the closing brace, or the keyword without a body"
+     (let cols (src : String) : Option (Nat × Nat) := match parse1 src with
+        | some (.decl (.mk _ #[.type (.struct k (.mk _ _ _ _ _ c))] _)) => some (k.pos.col, c.pos.col)
+        | some (.decl (.mk _ #[.type (.enum k (.mk _ _ _ _ _ c))] _)) => some (k.pos.col, c.pos.col)
+        | _ => none
+      cols "struct S { int a; };" == some (1, 19) && cols "struct S;" == some (1, 1) &&
+        cols "union U;" == some (1, 1) && cols "enum E { A };" == some (1, 12) &&
+        cols "enum E x;" == some (1, 1)),
    check "C23 attributes" (parse1 "[[nodiscard, gnu::cold]] int f(void);" ⟨.c23, false⟩).isSome,
    checkEq "C23 attributes rejected in C17" (parseErr "[[nodiscard]] int f(void);" ⟨.c17, false⟩)
      (some "parse.expected-declaration"),

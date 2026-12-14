@@ -284,7 +284,8 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
         gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none),
         asmLabeled := aux.asmLabeled || asmLabel.isSome }
     modify fun st =>
-      { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux' }
+      { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
+                redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.function idx) then
       bindOrdinary name (.function idx)
     return idx
@@ -416,7 +417,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
       loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push pos }
-    modify fun st => { st with globals := st.globals.set! idx g' }
+    modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
     return idx

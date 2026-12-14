@@ -411,14 +411,16 @@ requirement `x86float`).
   `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
   `declLocs`, optional, omitted when empty), the positions of all the
   entity's declarations in source order, block-scope `extern`
-  declarations, tentative definitions and the definition included (so
-  `loc` and `outputLoc` are among them). `Composite` and `EnumInfo` have
+  declarations, tentative definitions, the definition and redeclarations
+  in unselected `_Generic` associations included (so `loc` is among them,
+  and `outputLoc` too except when it is the enclosing function's position
+  for a block-scope thread-local or `section` object). `Composite` and `EnumInfo` have
   `defRange : Option SrcRange` (JSON `defRange`, `[start, stop]`,
   optional), the definition from its keyword to the closing brace, whose
   `stop` is where the type is completed (a nested definition's comes
   first). In the CST, `StructSpec.mk` and `EnumSpec.mk` have a last field
-  `close`, the closing brace's location (a `match` needs the extra
-  pattern). JSON stays at version 1.
+  `close`, the closing brace's location, or the keyword's for a
+  specifier without a body (a `match` needs the extra pattern). JSON stays at version 1.
 - Type queries and identity casts (#44): new expression kinds
   `sizeofType operand value` and `alignofType operand value` (JSON
   `sizeofType`/`alignofType` with `operand` and `value`), the constant
@@ -450,7 +452,9 @@ requirement `x86float`).
   of one is `builtin .embedder args name` (new `Builtin.embedder`), and
   `Program.builtins` records the declarations (JSON `builtins`, optional,
   omitted when empty); the environment's JSON has an optional `builtins`
-  member, always written. The interpreter does not run them
+  member, always written. A `BuiltinType.pointer` carries
+  `BuiltinQuals` (`const`, `volatile`, `restrict`), not `Quals`, so a
+  pointee alignment is not representable. The interpreter does not run them
   (`embedder-builtin`); the linker merges them by name. JSON stays at
   version 1.
 - `Quals` has a new field, `align : Nat` (default 0; #45): the alignment

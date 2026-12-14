@@ -123,10 +123,15 @@ argument, unconverted) or `common`; the result is `typed t` or `common`.
 The arguments of the `common` parameters are converted to their common
 type: their usual arithmetic conversions (C11 6.3.1.8) when they are all
 arithmetic, and otherwise their composite pointer type, as for the second
-and third operands of `?:` (6.5.15p6; null pointer constants allowed, at
-least one pointer needed). A `common` result has that type. The types `t`
-are `Ast.BuiltinType`s: `void`, the integer, real floating and complex
-types, and pointers to them with qualified pointees. For example, a
+and third operands of `?:` (6.5.15p6): a null pointer constant such as
+`(void *)0` takes the type of the other pointers (when every argument
+is one, those of pointer type form the type; at least one pointer is
+needed). A `common` result has that type; a `long double` (or `long
+double _Complex`) result or argument is `unsupported.long-double`. The
+types `t` are `Ast.BuiltinType`s: `void`, the integer, real floating and
+complex types, and pointers to them whose pointees have C qualifiers only
+(`Ast.BuiltinQuals`: `const`, `volatile`, `restrict`; no alignment). For
+example, a
 select builtin `__builtin_sel(c, a, b)`, whose value is that of `c ? a :
 b` but which evaluates all three operands, is `{ name := "__builtin_sel",
 params := #[.scalar, .common, .common], result := .common }`. A call

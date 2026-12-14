@@ -369,16 +369,60 @@ def typeQueryTests : List TestCase :=
    checkEq "identity casts are kept, typedef'd ones too" casts.size 3,
    checkEq "a cast null pointer constant is still one" (errorIds (elabC "void *p = (void *)(void *)0;").2) [],
    check "and compares" (ok z),
+   -- In C11 a function pointer compares only with a null pointer constant,
+   -- not with an object pointer such as `(void *)p`.
+   (let (fp, dfp) := elabC "int (*fp)(void); int g(void) { return fp == (void *)(void *)0 && (void *)(void *)0 != fp; }" "c11"
+    check "a function pointer compares with a cast null pointer constant in C11"
+      (errorIds dfp == [] && ok fp && !(errorIds (elabC "int (*fp)(void); void *p; int g(void) { return fp == (void *)(void *)p; }" "c11").2).isEmpty)
+      s!"{errorIds dfp}"),
+   check "a constant query reading a hidden bound is rejected"
+     (let (q, _) := elabC "unsigned long f(int n) { return sizeof (int (*)[n]); }"
+      ok q && !ok (mapRet (fun e => match e.node with
+        | .sizeofType _ v => (.mk (.sizeofType (.ofType (.pointer (.ofType (.array (.ofType (.int .int)) (.variable "missing"))))) v) e.ty e.cat e.loc)
+        | _ => e) q)),
+   check "a VLA sizeof reading a bound out of scope is rejected"
+     -- The bound under the pointer is not part of the size expression, so
+     -- only the scope premise sees it.
+     (let (q, _) := elabC "unsigned long f(int n, int m) { return sizeof (int (*[n])[m]); }"
+      let hide : QualType → QualType
+        | .mk (.array (.mk (.pointer (.mk (.array el _) q2 a2)) q1 a1) n) q0 a0 =>
+          .mk (.array (.mk (.pointer (.mk (.array el (.variable "missing")) q2 a2)) q1 a1) n) q0 a0
+        | A => A
+      ok q && !ok (mapRet (fun e => match e.node with
+        | .vlaSizeof A sz => (.mk (.vlaSizeof (hide A) sz) e.ty e.cat e.loc)
+        | _ => e) q) &&
+        -- and the change is seen
+        mapRet (fun e => match e.node with
+          | .vlaSizeof A sz => (.mk (.vlaSizeof (hide A) sz) e.ty e.cat e.loc)
+          | _ => e) q != q),
+   check "_Alignof of an array of void is rejected"
+     (let (q, _) := elabC "unsigned long f(void) { return _Alignof (char); }"
+      ok q && !ok (mapRet (fun e => match e.node with
+        | .alignofType _ v => (.mk (.alignofType (.ofType (.array (.ofType .void) (.fixed 2))) v) e.ty e.cat e.loc)
+        | _ => e) q) &&
+        ok (mapRet (fun e => match e.node with
+        | .alignofType _ v => (.mk (.alignofType (.ofType .void) v) e.ty e.cat e.loc)
+        | _ => e) q)),
    check "integer constant expressions still fold"
      (enumC.enums.any (·.enumerators.toList.map (·.2) == [8, 4]) && ok enumC),
    check "a wrong sizeof value is rejected" (ok w && !ok (bump w)) "accepted"]
 where
   w : Program := (elabC "unsigned long w(void) { return sizeof (int); }").1
   /-- The program with its `return sizeof` values plus one. -/
-  bump (q : Program) : Program :=
+  bump (q : Program) : Program := mapRet (fun e => match e.node with
+    | .sizeofType t v => (.mk (.sizeofType t (v + 1)) e.ty e.cat e.loc)
+    | _ => e) q
+  /-- The program with `g` applied to the value of each `return` (and to
+  the operand of a conversion there, or the right operand of a comma). -/
+  mapRet (g : Expr → Expr) (q : Program) : Program :=
+    let atV (e : Expr) : Expr := match e.node with
+      | .conv k x => (.mk (.conv k (g x)) e.ty e.cat e.loc)
+      | .comma x y => (.mk (.comma x (g y)) e.ty e.cat e.loc)
+      | _ => g e
     let rec go : Stmt → Stmt
       | .block ls ss => .block ls (ss.map go)
-      | .ret (some (.mk (.sizeofType t v) T c l)) => .ret (some (.mk (.sizeofType t (v + 1)) T c l))
+      | .vlaExit n s => .vlaExit n (go s)
+      | .ret (some e) => .ret (some (atV e))
       | s => s
     { q with functions := q.functions.map fun f => { f with body := f.body.map fun b => { b with body := go b.body } } }
 
@@ -439,6 +483,26 @@ def builtinTests : List TestCase :=
      ["expr.builtin-args"],
    checkEq "a scalar argument that is not" (errorIds (elabB "struct S { int a; } s; int f(void) { return __builtin_sel(s, 1, 2); }").2)
      ["expr.type"],
+   checkEq "a null pointer constant (void *)0 takes the other pointer's type"
+     (let (q, ds) := elabB "int *f(int c, int *p) { return __builtin_sel(c, p, (void *)0); }
+        int (*g(int c, int (*fp)(void)))(void) { return __builtin_sel(c, (void *)0, fp); }"
+      (errorIds ds, ok q, ((embedded q "f").map (·.2.1)) ++ (embedded q "g").map (·.2.1)))
+     ([], true, #[.pointer (.ofType (.int .int)),
+       .pointer (.ofType (.function (.mk (.ofType (.int .int)) [] false true)))]),
+   checkEq "a long double result is unsupported"
+     (let ld : BuiltinDecl := { name := "ld", params := #[], result := .typed (.float .longDouble) }
+      let ldc : BuiltinDecl := { name := "ldc", params := #[], result := .typed (.complex .longDouble) }
+      let opts : Options := { builtins := #[ld, ldc] }
+      let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" "void f(void) { ld(); } void g(void) { ldc(); }"
+      errorIds (ds ++ (Elab.elaborate opts sys tu).2))
+     ["unsupported.long-double", "unsupported.long-double"],
+   check "every builtin type's C spelling reads back as it"
+     (let bases : List BuiltinType := BuiltinType.baseNames.map (·.2)
+      let qs : List BuiltinQuals := [{}, { const := true }, { volatile := true, restrict := true },
+        { const := true, volatile := true, restrict := true }]
+      let ts := bases ++ (bases.flatMap fun b => qs.map (.pointer b ·)) ++
+        (qs.flatMap fun q => qs.map fun q' => .pointer (.pointer (.int .char) q) q')
+      ts.all fun t => BuiltinType.parse? t.spelling == some t),
    checkEq "builtin spellings: no errors" (errorIds dn) [],
    checkEq "the spellings are kept"
      names #[(.clz 64, "__builtin_clzl"), (.clz 64, "__builtin_clzll"), (.ctz 32, "__builtin_ctz")],

@@ -318,16 +318,21 @@ def sizeofValue : CType → Option Nat
 
 /-- The value of `_Alignof` of a type (6.5.3.4p3): its alignment, raised by
 the alignments of aligned types (`Quals.align`) on it and on its array
-elements, or 1 for `void` and function types, as GCC gives them. The
-alignment of an array of known, variable or unspecified length is its
-element type's. `none` for an incomplete type. -/
+elements, or 1 for `void` and function types themselves (not as array
+elements), as GCC gives them. The alignment of an array of known, variable
+or unspecified length is its element type's. `none` for an incomplete
+type. -/
 def alignofValue : QualType → Option Nat
   | .mk .void _ _ | .mk (.function _) _ _ => some 1
-  | .mk (.array el n) q _ =>
-    match n with
-    | .incomplete => none
-    | _ => (alignofValue el).map (max · q.align)
-  | .mk ty q _ => (alignOfTy t p ty).map (max · q.align)
+  | q => objAlign q
+where
+  /-- The alignment of an object type, or of an array of one. -/
+  objAlign : QualType → Option Nat
+    | .mk (.array el n) q _ =>
+      match n with
+      | .incomplete => none
+      | _ => (objAlign el).map (max · q.align)
+    | .mk ty q _ => (alignOfTy t p ty).map (max · q.align)
 
 /-- A length that is not an integer constant expression: a hidden bound,
 or `[*]` (6.7.6.2p4). -/
@@ -1811,22 +1816,25 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
 /-- A constant `sizeof` (6.5.3.4p2, p5): a `size_t` rvalue whose value,
 representable in `size_t`, is the size of the operand type `A`
 (`sizeofValue`: not incomplete, not a variable length array), whose
-composites and enums exist. -/
+composites and enums exist and which reads no hidden bound (a variably
+modified operand has `[*]` bounds). -/
 def SizeofOK (A : QualType) (v : Nat) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧
+  cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧ typeBounds A.ty = [] ∧
     sizeofValue Γ.target Γ.prog A.ty = some v ∧ Representable Γ.target Γ.target.sizeT v
 
 /-- `_Alignof` (6.5.3.4p3, p5): a `size_t` rvalue whose value is the
 alignment of the operand type `A` (`alignofValue`), whose composites and
-enums exist. -/
+enums exist and which reads no hidden bound. -/
 def AlignofOK (A : QualType) (v : Nat) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧
+  cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧ typeBounds A.ty = [] ∧
     alignofValue Γ.target Γ.prog A = some v ∧ Representable Γ.target Γ.target.sizeT v
 
 /-- `sizeof` of a variable length array type `A` (6.5.3.4p2): a `size_t`
-rvalue computed by the canonical expression of `A`'s size (`vlaSizeB`). -/
+rvalue computed by the canonical expression of `A`'s size (`vlaSizeB`);
+the hidden bounds `A` reads are objects in scope. -/
 def VlaSizeofOK (A : QualType) (sz : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧
+    (∀ b ∈ typeBounds A.ty, b ∈ Γ.scope) ∧
     isVLATy A.ty = true ∧ vlaSizeB Γ.target Γ.prog A.ty sz = true
 
 /-- `va_arg(ap, T)` (7.16.1.1): `ap` is a `va_list` pointer and `T` a

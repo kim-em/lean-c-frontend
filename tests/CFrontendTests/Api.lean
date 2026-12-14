@@ -198,6 +198,8 @@ def jsonCases : List TestCase :=
       ((text withBuiltins).replace "\"double\"" "\"const double\""),
     jsonRefused "an unknown builtin parameter kind"
       ((text withBuiltins).replace "\"scalar\"" "\"any\""),
+    jsonRefused "a duplicate member of a builtin"
+      ((text withBuiltins).replace "\"name\":\"z\"" "\"name\":\"z\",\"name\":\"y\""),
     jsonRefused "an unknown member of a builtin"
       ((text withBuiltins).replace "\"name\":\"z\"" "\"name\":\"z\",\"extra\":1"),
     { name := "elaborating with builtins", run := pure <|

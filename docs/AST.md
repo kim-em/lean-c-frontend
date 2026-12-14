@@ -486,8 +486,16 @@ Each `GlobalVar` records:
   1;` after it. A lifted block-scope static has no `outputLoc`: GCC
   outputs those at the end of the translation unit;
 - `declLocs`: the positions of all its declarations, at file and block
-  scope, definitions (tentative or not) included, in source order, so
-  that `loc` and `outputLoc` are among them; none for a compound literal.
+  scope, definitions (tentative or not) included, in source order; none
+  for a compound literal. `loc` is among them, and so is `outputLoc`,
+  except for the one position that is not a declaration of the object: a
+  thread-local object (or one with a `section`) first declared at block
+  scope has the enclosing function definition's position as its
+  `outputLoc`. A declaration in code that is checked but not part of the
+  program (an unselected `_Generic` association, the operand of
+  `__builtin_constant_p`) counts when it redeclares an object or function
+  declared before it; one that declares a new entity declares nothing
+  that the program keeps.
 
 GCC's `__auto_type x = e;` declares `x` with the type of `e` after lvalue
 conversion and decay (so without qualifiers or atomicity), plus the
@@ -507,7 +515,9 @@ defined function among the file-scope `asm` and the objects, when that
 is not `loc`: an earlier declaration with a `section` attribute; and
 `declLocs` the positions of all its declarations, the definition and an
 implicit declaration (at the call) included, in source order (none for a
-libatomic function the frontend declares itself). After linking, an
+libatomic function the frontend declares itself), with `loc` and
+`outputLoc` among them and those in unselected `_Generic` associations
+counted as for objects. After linking, an
 entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
@@ -1476,14 +1486,16 @@ are rejected with `unsupported.attribute`. This includes `vector_size`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
 list). `aligned` on a typedef or at a pointer declarator gives the type
 an alignment (*Types*: aligned types). On a typedef of an untagged
-structure or union that no other declarator of the declaration names
-(glibc's `__pthread_unwind_buf_t`), it raises the composite's alignment
+structure or union that the declaration defines and no other declarator
+of it names (glibc's `__pthread_unwind_buf_t`), it raises the composite's alignment
 instead, without changing its size, as in GCC; an array of it is then an
 error if the size is not a multiple of the alignment. (This is the one
 composite whose size need not be a multiple of its alignment.) In
 `typedef struct { ... } A __attribute__((aligned(16))), B;`, where GCC
 gives `B` the natural alignment, `A`'s type has the alignment and the
-composite keeps its own. Any other
+composite keeps its own, and so does an aligned typedef of an earlier
+typedef's untagged structure (`typedef S AS __attribute__((aligned(16)));`),
+which leaves `S`, and an earlier `_Alignof (S)`, unchanged. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.

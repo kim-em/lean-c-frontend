@@ -1033,30 +1033,49 @@ partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Synt
       for i in commonIdx do xs := xs.set! i (convTo .usualArith (← promote xs[i]!) t)
       cty := some (.ofType t)
     else
-      let mut pt : Option QualType := none
+      -- As for `?:` (6.5.15p6): a null pointer constant takes the other
+      -- operands' type, so only the other pointers form the composite type
+      -- (all of them, when every one is a null pointer constant).
+      let mut nulls : Array Bool := #[]
       for x in common do
-        if let .pointer q := x.ty.ty then
-          pt := match pt with
-            | none => some q
-            | some p =>
-              if compatibleType s p.ty q.ty then
-                some (qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals))
-              else if voidAndObject p q then some (qualify (.ofType .void) (p.quals.union q.quals))
-              else none
-          if pt.isNone then
-            fail pos "expr.builtin-args" s!"the pointer arguments of {n} have no composite type"
-        else if !(← isNullPointerConstant x) then
+        let isNull ← isNullPointerConstant x
+        if !isNull && !x.ty.ty.isPointer then
           fail x.loc "expr.builtin-args" s!"the arguments of {n} with the common type are neither all arithmetic nor pointers or null pointer constants"
+        nulls := nulls.push isNull
+      let ptrs := (common.zip nulls.toList).filterMap fun (x, isNull) =>
+        match x.ty.ty with
+        | .pointer q => if isNull then none else some q
+        | _ => none
+      let ptrs := if ptrs.isEmpty then common.filterMap (fun x => match x.ty.ty with
+        | .pointer q => some q
+        | _ => none) else ptrs
+      let mut pt : Option QualType := none
+      for q in ptrs do
+        pt := match pt with
+          | none => some q
+          | some p =>
+            if compatibleType s p.ty q.ty then
+              some (qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals))
+            else if voidAndObject p q then some (qualify (.ofType .void) (p.quals.union q.quals))
+            else none
+        if pt.isNone then
+          fail pos "expr.builtin-args" s!"the pointer arguments of {n} have no composite type"
       let some p := pt | fail pos "expr.builtin-args" s!"the arguments of {n} with the common type include no pointer"
       let t : QualType := .ofType (.pointer p)
       for i in commonIdx do
         let x := xs[i]!
-        xs := xs.set! i (if x.ty.ty.isPointer then convTo .pointerToPointer x t.ty else conv .nullToPointer x t)
+        let isNull ← isNullPointerConstant x
+        xs := xs.set! i (if x.ty.ty.same t.ty then x
+          else if isNull then conv .nullToPointer x t
+          else convTo .pointerToPointer x t.ty)
       cty := some t
   let res ← match d.result, cty with
     | .typed t, _ => pure t.toQualType
     | .common, some t => pure t
     | .common, none => fail pos "expr.builtin-args" s!"{n} has a common result type but no common parameter"
+  -- As for a call: no value of these types (PLAN.md, *Accepted language*).
+  if res.ty.isLongDouble || xs.any (·.ty.ty.isLongDouble) then
+    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
   return mkE (.builtin .embedder xs n) res .rvalue pos
 
 /-- The builtins of PLAN.md, *Accepted language*, other than those with
@@ -2116,11 +2135,16 @@ partial def elabDeclaration (d : Syntax.Declaration) : ElabM (Array Ast.Stmt) :=
       fail l.pos "decl.auto-type" "'__auto_type' may only be used with a single declarator"
     let mut out ← declBounds sb l.pos
     for idecl in inits do
-      out := out ++ (← recovering (declOne s idecl (inits.size > 1)) (pure #[]))
+      -- Only a declaration whose own specifiers define an anonymous
+      -- structure or union can give it an aligned typedef's alignment
+      -- (`declOne`); an earlier typedef's type is shared with what used it.
+      out := out ++ (← recovering (declOne s idecl (inits.size > 1 || !hasAnonymousComposite specs))
+        (pure #[]))
     return out
 
 /-- One declarator of a declaration; `shared` when the declaration has
-others, which share its specifiers' type. -/
+others, which share its specifiers' type, or when its specifiers do not
+define the anonymous structure or union they denote. -/
 partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array Ast.Stmt) := do
   let H := hooks ()
   let .mk l lead decl asmLabel attrs0 init := idecl
@@ -2154,8 +2178,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       -- an aligned typedef's type to the type's own). The type records it
       -- as `Quals.align` (docs/AST.md, *Aligned types*). An anonymous
       -- structure or union that only this declarator names (glibc's
-      -- `__pthread_unwind_buf_t`) gets the alignment itself instead, as
-      -- before `Quals.align`.
+      -- `__pthread_unwind_buf_t`, defined in this declaration) gets the
+      -- alignment itself instead, as before `Quals.align`.
       let some natural := (← layoutOf? d.type.ty).map (·.align)
         | fail pos "unsupported.attribute" "attribute 'aligned' on a typedef of an incomplete or variably modified type is not supported"
       if al < natural then

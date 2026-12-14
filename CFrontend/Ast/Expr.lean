@@ -202,16 +202,29 @@ def Builtin.defaultName : Builtin → String
   | .overflow .mul => "__builtin_mul_overflow" | .complex => "__builtin_complex"
   | .embedder => ""
 
+/-- The qualifiers of a type pointed to in a builtin's signature: the C
+qualifiers only (no alignment, which a C spelling cannot give). -/
+structure BuiltinQuals where
+  const : Bool := false
+  volatile : Bool := false
+  restrict : Bool := false
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- As AST qualifiers. -/
+def BuiltinQuals.toQuals (q : BuiltinQuals) : Quals :=
+  { const := q.const, volatile := q.volatile, restrict := q.restrict }
+
 /-- A type in the signature of an embedder builtin (`BuiltinDecl`): `void`,
 an arithmetic type, or a pointer to one of these types with the qualifiers
 `quals` (of the type pointed to). It names no structure, union, enumeration
-or typedef, so that it means the same in every program. -/
+or typedef, so that it means the same in every program, and every one has
+a C spelling (`spelling`). -/
 inductive BuiltinType where
   | void
   | int (k : IntKind)
   | float (k : FloatKind)
   | complex (k : FloatKind)
-  | pointer (pointee : BuiltinType) (quals : Quals := {})
+  | pointer (pointee : BuiltinType) (quals : BuiltinQuals := {})
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- How an argument of an embedder builtin is passed (`BuiltinDecl`). -/
@@ -263,7 +276,7 @@ def toQualType : BuiltinType → QualType
   | .int k => .ofType (.int k)
   | .float k => .ofType (.float k)
   | .complex k => .ofType (.complex k)
-  | .pointer p q => .ofType (.pointer (.mk p.toQualType.ty q none))
+  | .pointer p q => .ofType (.pointer (.mk p.toQualType.ty q.toQuals none))
 
 /-- The base types, by their C spelling. -/
 def baseNames : List (String × BuiltinType) :=
@@ -276,17 +289,16 @@ def baseNames : List (String × BuiltinType) :=
    ("long double", .float .longDouble), ("float _Complex", .complex .float),
    ("double _Complex", .complex .double), ("long double _Complex", .complex .longDouble)]
 
-private def qualWords (q : Quals) : List String :=
+private def qualWords (q : BuiltinQuals) : List String :=
   (if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
     (if q.restrict then ["restrict"] else [])
 
 /-- The C spelling, with qualifiers before the base type and after each
-`*`: `const char *`, `int * const *`. The alignment of an aligned type has
-no spelling. -/
+`*`: `const char *`, `int * const *`. -/
 def spelling (t : BuiltinType) : String :=
   go t {}
 where
-  go : BuiltinType → Quals → String
+  go : BuiltinType → BuiltinQuals → String
     | .pointer p qp, q => " ".intercalate ([go p qp, "*"] ++ qualWords q)
     | b, q => " ".intercalate (qualWords q ++ [(baseNames.find? (·.2 == b)).map (·.1) |>.getD "?"])
 
@@ -297,7 +309,7 @@ itself, has none). -/
 def parse? (s : String) : Option BuiltinType := do
   let words := (s.replace "*" " * ").splitOn " " |>.filter (· ≠ "")
   let isQual (w : String) := w == "const" || w == "volatile" || w == "restrict"
-  let addQual (q : Quals) (w : String) : Quals :=
+  let addQual (q : BuiltinQuals) (w : String) : BuiltinQuals :=
     if w == "const" then { q with const := true } else if w == "volatile" then { q with volatile := true }
     else { q with restrict := true }
   let (head, rest) := words.span (· ≠ "*")
