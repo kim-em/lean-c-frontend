@@ -413,6 +413,16 @@ milestones 4 and 6 above.
   is a cast to the type with its VLAs incomplete or its bounds `[*]`, so an
   expression may now have a type with `[*]` there. `--emit=decls` numbers
   same-named lifted statics of variably modified type separately (`x#v0`).
+  The checker now requires exactly one `vmStatic` per global of variably
+  modified type, and checks a file-scope `asm`'s `bytes` as a statement's.
+  Such a cast is accepted in a file-scope static initialiser too, and
+  `_Atomic` pointers to VLAs may be lifted statics (and parameter types
+  erase their bounds through `_Atomic`). A conditional on the address of a
+  weak symbol the unit does not define is no longer constant (in a static
+  initialiser or an `i` operand). A symbolic immediate reads no object
+  (its named constants are folded, and the checker rejects a load), and
+  may be an `i` input whose registers the clobbers take when it has no
+  pointer arithmetic (`"ai"(&g)` with `eax`).
 - Release tags (README, *Releases*; #35): none yet. Tags start once
   PLAN.md's *Definition of done* is met apart from items blocked
   upstream, one per Lean stable release and release candidate. Until

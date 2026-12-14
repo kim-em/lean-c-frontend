@@ -580,8 +580,9 @@ left:
   array, which GCC does not scale).
 - A block-scope `static` object of variably modified type (a pointer to a
   variable length array, a pointer to a function returning one, an array
-  of such pointers) is a global of linkage none whose type has every bound
-  replaced: each variable length array by an incomplete one (`int (*)[]`,
+  of such pointers, or an atomic one of these) is a global of linkage none
+  whose type has every bound replaced (through `_Atomic` too, which keeps
+  its layout): each variable length array by an incomplete one (`int (*)[]`,
   compatible with it) when every one is the pointee of a pointer and of
   constant-size elements, and otherwise every bound by `unspecified`
   (`int (*)[*][*]`, a type with `[*]` that only such a global has). In the
@@ -590,12 +591,15 @@ left:
   `vlaBound`s, or by the typedef's, for `typedef int Row[n]; static Row
   *p;`. In the initialiser of any object with static storage, which is
   constant, a cast to a variably modified type evaluates no bounds (GCC
-  does not, even when they have side effects): it is a cast to the type
+  does not, even when they have side effects), so its type name is
+  allowed at file scope too (`void *p = (int (*)[n])a;`, where a variably
+  modified type is otherwise `decl.vla-file-scope`): it is a cast to the type
   with its variable length arrays incomplete (`(int (*)[n])a` is
   `(int (*)[])a`), or, when the type has no such form, to the type with
   every bound `unspecified` (`(int (*)[2][n])a` is `(int (*)[2][*])a`).
   `--emit=c` prints a conversion to such a `[*]` type in a static
-  initialiser as a cast to `void *`, which converts to it implicitly. The declaration is reached at its `vmStatic g T` statement
+  initialiser, from a pointer or an integer, as a cast to `void *`
+  (`(void *)16`), which converts to it implicitly. The declaration is reached at its `vmStatic g T` statement
   (below); its initialiser is a constant (the object is initialised before
   the program starts, 6.2.4p3), and refers to other objects without their
   views. A `va_arg` or compound literal of a pointer to a variable length
@@ -605,7 +609,9 @@ left:
   a variable length array) is reached. `T` is the type as declared, with
   bounds set before it, and is compatible with `g`'s type. It does nothing
   at run time; the scope of the declaration begins here, as for `vmDecl`,
-  so no jump enters it.
+  so no jump enters it. Every global of variably modified type has
+  exactly one `vmStatic` statement in the program's bodies
+  (`WellTyped.vmStatics`).
 - A statement expression whose result's type has bounds set inside it
   (`({ int n = 2; (int (*)[n])a; })`) keeps those bounds in the
   enclosing block, where the result is used.
@@ -712,8 +718,12 @@ expression. On x86-64 (`AsmTarget.symbolicImm`) an immediate-only (`i`)
 input may instead be a *symbolic immediate*: a pointer constant, which is
 an address constant (`&g`, `ga + 2`, `&s.m`, a function, `"str" + 1`) or an
 integer-valued pointer (`(void *)16`), with every conditional's condition
-folded as in a static initialiser, or such a pointer converted to an
-integer of pointer size (`(long)&g`). GCC prints its symbol and offset
+folded as in a static initialiser, and its integer operands and named
+constants folded, so that it reads no object (the checker accepts no load
+in one: a `const volatile` pointer is not an immediate), or such a pointer
+converted to an integer of pointer size (`(long)&g`). A condition on the
+address of a weak symbol the unit does not define is not constant: the
+address may be null (`asm.immediate`; GCC: "impossible constraint"). GCC prints its symbol and offset
 (`g+4`, `.LC0+1` for a string literal) with `%c`, `%P` and `%p`, and with
 a `$` for a plain reference. Which symbolic immediates are encodable
 depends on code-generation options, which belong to the core: GCC rejects
@@ -797,7 +807,12 @@ each has a diagnostic:
   register remains); an input whose constraint allows an immediate and
   whose operand is an integer constant expression is that immediate
   (`"ai"(7)`, `"ami"(3 + 4)`: GCC 11, 13 and 15 accept it at every
-  optimisation level); otherwise, with `am`, it is
+  optimisation level), and so, on x86-64, is one whose constraint allows
+  `i` and whose operand is a symbolic immediate without pointer
+  arithmetic (`"ai"(&g)`, `"ai"(ga)`, `"ai"(&s.m)`;
+  `Expr.plainAddress`), which GCC takes as an immediate at `-O0` too,
+  while it computes `&ga[1]` (printed `&*(ga + 1)`) and `(long)&g` into a
+  register; otherwise, with `am`, it is
   `unsupported.asm-clobber-conflict`: GCC's acceptance of the other places
   depends on its register allocation (it accepts `"=am"(g)` for a global
   `g`, and rejects `"=am"(ga[1])`, `"=am"(s.b)`, a local and `*p`, at every
@@ -815,7 +830,8 @@ each has a diagnostic:
 The strings of an `asm` are ordinary string literals (`asm.string`
 otherwise). Their text is their bytes as UTF-8, however they are spelled
 (`é` and `\xC3\xA9` alike). A template's bytes need not be UTF-8
-(`bytes` above; a file-scope `asm`'s `FileAsm.bytes` likewise); a
+(`bytes` above; a file-scope `asm`'s `FileAsm.bytes` likewise, which
+the checker checks as an `asm` statement's, `WellTyped.fileAsms`); a
 constraint's or clobber's that are not, and a null character anywhere
 (GCC ends the template there), are `unsupported.asm-string`. File-scope `asm` takes no
 qualifiers (`parse.file-scope-asm`, as GCC).
@@ -1238,7 +1254,8 @@ agree:
   from `var`, `stringLit`, `arrayDecay`, `functionDecay`, `addrOf`,
   `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
   well as the forms GCC folds: a conditional whose condition is constant
-  (only the selected arm counts), the lvalue conversion of a named
+  (only the selected arm counts; a condition on the address of a weak
+  symbol the unit does not define, which may be null, is not), the lvalue conversion of a named
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
@@ -1597,14 +1614,21 @@ An object or local whose alignment is larger than its type's gets
   variable, as `void *p_in` (a pointer to a function as `void (*)()`,
   keeping the replaced return type when only one dimension varies),
   declared in the body after its bounds are set:
-  `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`. A type name
+  `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`, before the
+  statements setting the bounds of later parameters, which may read it. A type name
   with bounds inside a parameter declarator's size expression is printed
   in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
-  `typeof`, with its own size expressions in place of the bounds.
+  `typeof`, with its own size expressions in place of the bounds; the
+  size of a `typeof` type name whose operand is evaluated as `sizeof
+  (__typeof__ (x))` (or `sizeof (__typeof__ (x)[3])`); and a `sizeof` of
+  an operand of variable length array type, which is evaluated, as
+  `sizeof (x)` (a comma the program wrote, `((void) n++, 3)`, is printed
+  as written).
 - A lifted block-scope `static` of variably modified type is printed in
   the body at its `vmStatic`, with the declared type (`static int
   (*q)[__vla_bound_1][__vla_bound_0] = a3;`), followed by the lifted
-  block-scope statics whose initialisers refer to it; its references are
+  block-scope statics whose initialisers refer to it, each once (after the
+  `vmStatic` of the last block-scope object it refers to); its references are
   its name. A global whose type has `[*]` (which C cannot declare
   elsewhere) only arises this way.
 - An `asm` statement is printed as `__asm__ __volatile__ ("template" :
@@ -1802,10 +1826,13 @@ The document is an object whose first members are
 {"format":"cfrontend/ast","version":1, ...}
 ```
 
-This document describes version 1. The version changes whenever the
-encoding changes in a way an existing decoder could misread: a new
-constructor, field or kind, a renamed one, or a change of meaning. Changes
-are announced in `STATUS.md` (*Notes for consumers*) before they land.
+This document describes version 1. Version 1 is not yet declared stable:
+until it is, additive changes (a new constructor, kind or field, as in
+milestones 9, 13 and 14) keep version 1, and each is announced in
+`STATUS.md` (*Notes for consumers*), so a decoder of an earlier version 1
+may meet a kind or field it does not know and reject the document (as this
+decoder does). What changes the version after that point is to be set when
+version 1 is declared stable.
 `decode` checks `format` and `version` before anything else, and refuses any
 other format (`json.format`) or version (`json.version`, "unsupported
 format version N; this decoder reads version 1 only"). A consumer in another
