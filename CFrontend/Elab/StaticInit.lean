@@ -131,7 +131,7 @@ value to the format's precision with an unbounded exponent range, and
 then to the format, so a subnormal part is rounded twice (black-box
 tests). -/
 def roundPart (fk : FloatKind) (x : Exact) (negZero : Bool) (twice : Bool := true) : FloatBits :=
-  ofExact fk (if twice then x.roundToPrecision (precisionOf fk) else x) negZero
+  ofExact fk (if twice then Float.roundToPrecision fk x else x) negZero
 
 /-- An exact sum `p + q` of two exact values that are the products
 `p` (sign `sp` when zero) and `q` (sign `sq`), rounded once to `fk`; the
@@ -199,7 +199,7 @@ def cpxMulDivExact (fk : FloatKind) (div : Bool) (a b c d : FloatBits) : Bool :=
       if den.isZero then [] else
       [((ea.mul ec).add (eb.mul ed)).div den, ((eb.mul ec).add (ea.mul ed).neg).div den]
   return parts.all fun x =>
-    let r := x.roundToPrecision (precisionOf fk)
+    let r := Float.roundToPrecision fk x
     r.isZero || match exactOf (ofExact fk r) with
       | some y => y.num * r.den == r.num * y.den
       | none => false

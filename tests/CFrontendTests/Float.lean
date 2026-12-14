@@ -1572,11 +1572,43 @@ def binop : Char → FloatBits → FloatBits → FloatBits
   | '+' => FloatBits.add false | '-' => FloatBits.sub false | '*' => FloatBits.mul false
   | _ => FloatBits.div false
 
+/-- `x` rounded to the precision of `fk` with no exponent limit
+(`CFrontend.Float.roundToPrecision`, the first rounding of GCC's folding of complex
+products and quotients) equals `num / den`, compared as rationals. -/
+def roundsTo (fk : CFrontend.FloatKind) (x : CFrontend.Float.Exact) (num : Int) (den : Nat) : Bool :=
+  let r := CFrontend.Float.roundToPrecision fk x
+  r.num * den == num * r.den
+
+def two (k : Nat) : Nat := 2 ^ k
+
+/-- Exact values and their roundings to 24 or 53 bits: ties to even both
+ways, a value just above a tie, a non-dyadic value, signs, and values far
+outside binary64's range, which only an unbounded exponent range keeps at
+full precision. -/
+def precisionVectors : Array (CFrontend.FloatKind × CFrontend.Float.Exact × Int × Nat) := #[
+  (.float, ⟨two 24 + 1, two 24⟩, 1, 1),
+  (.float, ⟨two 24 + 3, two 24⟩, two 22 + 1, two 22),
+  (.float, ⟨two 80 + two 56 + 1, two 80⟩, two 23 + 1, two 23),
+  (.float, ⟨-(two 24 + 1 : Nat), two 24⟩, -1, 1),
+  (.float, ⟨1, 3⟩, 0xAAAAAB, two 25),
+  (.double, ⟨two 53 + 1, 1⟩, two 53, 1),
+  (.double, ⟨two 53 + 3, 1⟩, two 53 + 4, 1),
+  (.double, ⟨1, 3⟩, 0x15555555555555, two 54),
+  (.double, ⟨two 53 + 1, two 3053⟩, 1, two 3000),
+  (.double, ⟨two 53 + 3, two 3053⟩, two 53 + 4, two 3053),
+  (.double, ⟨(two 53 + 3) * two 3000, 1⟩, (two 53 + 4) * two 3000, 1),
+  (.float, ⟨-(two 24 + 3 : Nat), two 4224⟩, -(two 22 + 1 : Nat), two 4222),
+  (.double, ⟨0, 7⟩, 0, 1)
+]
+
 def tests : List TestCase := [
   table "binary64 + - * /" dOps (fun (o, a, b, r) => sameBits .double (binop o (d a) (d b)) r)
     (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (d a) (d b)).toNat}"),
   table "binary32 + - * /" fOps (fun (o, a, b, r) => sameBits .float (binop o (f a) (f b)) r)
     (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (f a) (f b)).toNat}"),
+  table "rounding to a precision, no exponent limit" precisionVectors
+    (fun (fk, x, n, dn) => roundsTo fk x n dn)
+    (fun (fk, x, n, dn) => s!"{repr x} to {repr fk}: expected {n}/{dn}, got {repr (CFrontend.Float.roundToPrecision fk x)}"),
   check "sameBits checks the result's format, not only its bits"
     (sameBits .float (f 0) 0 && !sameBits .float (d 0) 0 && !sameBits .double (f 0x3f800000) 0x3f800000 &&
      sameBits .float (f 0x7fc00001) 0x7fc00000 && !sameBits .float (d 0x7ff8000000000000) 0x7fc00000),
