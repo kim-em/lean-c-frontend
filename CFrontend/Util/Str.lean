@@ -21,7 +21,7 @@ def fnv1aHex (s : String) : String := Id.run do
   let mut h : UInt64 := 0xcbf29ce484222325
   for b in s.toUTF8 do
     h := (h ^^^ b.toUInt64) * 0x100000001b3
-  let digits := (Nat.toDigits 16 h.toNat).asString
+  let digits := String.ofList (Nat.toDigits 16 h.toNat)
   return "".pushn '0' (16 - digits.length) ++ digits
 
 end CFrontend.Str
