@@ -388,8 +388,11 @@
   SQLite's time, on a development host: preprocessing 35%, lexing 16%,
   parsing 14%, elaboration 19%, checking 11%, the summary 2%, the probe
   and start-up 5%.
-- A measurable phase without a baseline fails the performance check (in
-  CI).
+- The `measured:` line, and so the baseline, records every phase, also
+  those under the 40 ms floor; the floor applies to the current
+  measurement only. A shape without a baseline fails the performance
+  check (in CI) when it has a phase over the floor; a phase missing from
+  its shape's baseline is not compared.
 - The scaling check measures each phase's growth over two consecutive
   doublings (the geometric mean) where three sizes are long enough to
   measure, and over the one doubling where only two are. The
