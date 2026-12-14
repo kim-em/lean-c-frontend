@@ -110,6 +110,14 @@ verifies that they agree. -/
 structure GlobalInit where
   typed : StaticInit
   flat : Array DataItem
+  /-- Where the folding of the initialiser first evaluated a floating
+  operation whose result C does not fix (more than one result permitted:
+  an operand that is a signalling NaN, or a NaN result of an operation
+  that is not exact, `FloatBits.isFree`), as in `static double x = 0.0 /
+  0.0;`; `none` if it evaluated none. The folded value is the one GCC's
+  folding gives, but a compiler may give another (`docs/INTERP.md`, *Free
+  floating results*). -/
+  freeFloat : Option SrcPos := none
   deriving Repr, Inhabited, BEq
 
 /-- An object with static or thread storage duration. -/

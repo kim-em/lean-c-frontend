@@ -241,6 +241,11 @@ structure IState where
   /-- Objects of the libc model, created when first needed: the ctype
   tables and the standard streams. -/
   libcObjs : Std.HashMap String AllocId := {}
+  /-- Where the run first executed a floating operation with a free result
+  (`FloatBits.isFree`: more than one result permitted), counting the
+  folding of static initialisers (`GlobalInit.freeFloat`); `none` if it has
+  executed none, so that every floating result so far was forced. -/
+  freeFloat : Option SrcPos := none
   deriving Inhabited
 
 abbrev M := EStateM Stop IState
@@ -257,6 +262,17 @@ def tick : M Unit := do
   let s ← get
   if s.fuel == 0 then throw (.outOfFuel s!"step budget of {s.cfg.fuel} exhausted")
   set { s with fuel := s.fuel - 1 }
+
+/-- Record that the run executed, at `loc`, a floating operation whose
+result is free (`IState.freeFloat`); the first location is kept. -/
+def noteFree (loc : SrcPos) : M Unit :=
+  modify fun s => if s.freeFloat.isSome then s else { s with freeFloat := some loc }
+
+/-- A floating operation at `loc` on the parts `operands` gave the parts
+`results`: record it if its result is free (`FloatBits.isFree`; `exact`
+for the sign operations and same-format conversions). -/
+def noteFloat (loc : SrcPos) (exact : Bool) (operands results : List FloatBits) : M Unit :=
+  if FloatBits.isFree exact operands results then noteFree loc else pure ()
 
 def tgt : M Target := return (← get).ctx.target
 def prog : M Program := return (← get).ctx.prog

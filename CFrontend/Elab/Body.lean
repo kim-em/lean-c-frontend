@@ -2013,7 +2013,7 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
     for p in overflows do
       warn p "const.overflow" "integer overflow in constant expression"
     let size := ((typeLayout s t.ty).map (·.size)).getD 0
-    return { typed := si, flat := flatten s t size si }
+    return { typed := si, flat := flatten s t size si, freeFloat := tree.freeFloat s }
   | .error (p, id, msg) => fail p id msg
 
 -- Declarations
@@ -2300,7 +2300,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   if file || s.storage == some .static then
     let sym ← if file then pure name else freshName name
     let idx := (← get).globals.size
-    let gi : Ast.GlobalInit := { typed := si, flat := flatten st t lay.size si }
+    let gi : Ast.GlobalInit :=
+      { typed := si, flat := flatten st t lay.size si, freeFloat := tree.freeFloat st }
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,

@@ -657,18 +657,27 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
     | _ => return .ptr (← intToPtr (toBits 64 (← forceInt v (intKindOf? p src) loc)))
   | .float k =>
     let a64 := t.isAArch64
+    -- A conversion to the operand's own format is exact (`noteFloat`).
+    let cv (b : FloatBits) : M FloatBits := do
+      let r := b.convert a64 k
+      noteFloat loc (r.kind == b.kind) [b] [r]
+      return r
     match v, src with
-    | .float b, .float _ => return .float (b.convert a64 k)
+    | .float b, .float _ => return .float (← cv b)
     -- A complex value: its real part (C11 6.3.1.7p2).
-    | .complex re _, .complex _ => return .float (re.convert a64 k)
+    | .complex re _, .complex _ => return .float (← cv re)
     | _, _ => return .float (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc))
   | .complex k =>
     -- Part by part from a complex value; a real or integer value becomes
     -- the real part, with a `+0` imaginary part (C11 6.3.1.6, 6.3.1.7p1).
     let a64 := t.isAArch64
+    let cv (b : FloatBits) : M FloatBits := do
+      let r := b.convert a64 k
+      noteFloat loc (r.kind == b.kind) [b] [r]
+      return r
     match v, src with
-    | .complex re im, .complex _ => return .complex (re.convert a64 k) (im.convert a64 k)
-    | .float b, .float _ => return .complex (b.convert a64 k) (.zero k)
+    | .complex re im, .complex _ => return .complex (← cv re) (← cv im)
+    | .float b, .float _ => return .complex (← cv b) (.zero k)
     | _, _ => return .complex (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc)) (.zero k)
   | .composite _ | .array .. | .function _ => return v
   | _ =>
@@ -702,8 +711,8 @@ is a complex value or a real value of the corresponding real type, which
 takes part as a real value (C11 G.5.1). The products and quotients of two
 complex values, and a real value divided by a complex one, are GCC's
 (`CFrontend.Float.Complex`); `double _Complex` division depends on the
-target. -/
-def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+target. This is the computation; `complexArith` records a free result. -/
+def complexArithCore (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
   let a64 := (← tgt).isAArch64
   let cdiv (a b c d : FloatBits) : FloatBits × FloatBits :=
     if dbl then CFrontend.Float.Complex.divDouble a64 a b c d
@@ -739,6 +748,18 @@ def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Va
     ub "no-return-value" loc "use of the value of a function that returned without one"
   | _, _ => internal loc s!"complex arithmetic on {repr a} and {repr b}"
 
+/-- `complexArithCore`, recording a free result (`noteFloat`). -/
+def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+  let r ← complexArithCore op dbl a b loc
+  -- Free when an operand part is a signalling NaN or a result part is a
+  -- NaN (`FloatBits.isFree`).
+  let parts : Value → List FloatBits
+    | .complex x y => [x, y]
+    | .float x => [x]
+    | _ => []
+  noteFloat loc false (parts a ++ parts b) (parts r)
+  return r
+
 /-- Integer and floating arithmetic in the tagged kind. -/
 def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value := do
   match kind with
@@ -747,12 +768,14 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
     let a64 := (← tgt).isAArch64
     let x ← asFloat a loc
     let y ← asFloat b loc
-    match op with
-    | .add => return .float (x.add a64 y)
-    | .sub => return .float (x.sub a64 y)
-    | .mul => return .float (x.mul a64 y)
-    | .div => return .float (x.div a64 y)
-    | _ => internal loc "a floating operator that is not + - * /"
+    let r ← match op with
+      | .add => pure (x.add a64 y)
+      | .sub => pure (x.sub a64 y)
+      | .mul => pure (x.mul a64 y)
+      | .div => pure (x.div a64 y)
+      | _ => internal loc "a floating operator that is not + - * /"
+    noteFloat loc false [x, y] [r]
+    return .float r
   | .signed w | .unsigned w =>
     let x ← forceInt a none loc
     let y ← forceInt b none loc
@@ -796,9 +819,13 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
 
 def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
   match kind, op with
-  | .float, .neg | .double, .neg => return .float (← asFloat v loc).neg
+  | .float, .neg | .double, .neg =>
+    let x ← asFloat v loc
+    noteFloat loc true [x] [x.neg]
+    return .float x.neg
   | .complexFloat, .neg | .complexDouble, .neg =>
     let (re, im) ← asComplex v loc
+    noteFloat loc true [re, im] [re.neg, im.neg]
     return .complex re.neg im.neg
   | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
   | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
@@ -1585,8 +1612,15 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Valu
     let mut n := 0
     while x > 0 do n := n + x % 2; x := x / 2
     return .int n
-  | .fabs => return .float (← asFloat vs[0]! loc).fabs
-  | .sqrt => return .float ((← asFloat vs[0]! loc).sqrt (← tgt).isAArch64)
+  | .fabs =>
+    let x ← asFloat vs[0]! loc
+    noteFloat loc true [x] [x.fabs]
+    return .float x.fabs
+  | .sqrt =>
+    let x ← asFloat vs[0]! loc
+    let r := x.sqrt (← tgt).isAArch64
+    noteFloat loc false [x] [r]
+    return .float r
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>

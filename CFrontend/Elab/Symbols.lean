@@ -290,7 +290,7 @@ def resolveSymbols : ElabM Unit := do
     else some (retargetRef isF osym own T loc)
   let f : Symbols.Renaming := { sym, retarget }
   let fixInit (gi : GlobalInit) : GlobalInit :=
-    { typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }
+    { gi with typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }
   -- Generated block-scope objects keep a `.var (.global symbol)` reference
   -- only through their key, so renaming the object is enough for them.
   globals := globals.map fun g => { g with init := g.init.map fixInit }

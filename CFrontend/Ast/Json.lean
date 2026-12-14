@@ -615,7 +615,10 @@ def wDataItem : DataItem → EncM Unit
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
 
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
-  openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem; close
+  openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem
+  -- Optional, omitted when absent.
+  if let some l := g.freeFloat then key "freeFloat"; wPos l
+  close
 
 def wGlobal (g : GlobalVar) : EncM Unit := do
   openObj "name"; wStr g.name; key "symbol"; wStr g.symbol; key "type"; typeRef g.type
@@ -1361,8 +1364,9 @@ def decDataItem (j : Json) : DecM DataItem := do
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 
 def decGlobalInit (j : Json) : DecM GlobalInit := do
-  let fs ← fields j "an initialiser" #["typed", "flat"]
-  return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem) }
+  let fs ← fieldsOpt j "an initialiser" #["typed", "flat"] #["freeFloat"]
+  return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem),
+           freeFloat := ← fldD fs "freeFloat" none (some <$> decPos ·) }
 
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",

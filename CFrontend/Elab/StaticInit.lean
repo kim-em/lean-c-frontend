@@ -606,6 +606,65 @@ partial def ptrConst (s : State) (e : AExpr) : Option PtrConst :=
   | _ => none
 end
 
+/-! ## Free floating results in folding -/
+
+/-- The parts of a folded value: none for an integer. -/
+def CVal.parts : CVal → List FloatBits
+  | .int _ => []
+  | .flt v => [v]
+  | .cpx re im => [re, im]
+
+/-- Where the folding of the arithmetic constant expression `e`
+(`evalArith`) first evaluates a floating operation whose result is free
+(`FloatBits.isFree`: an operand part that is a signalling NaN, or a NaN
+result part of an operation that is not exact), in evaluation order
+(operands first; of `&&`, `||` and `?:` only the operands evaluated).
+Negation and a conversion to the operand's own format are exact; a
+comparison, a truth test or a conversion to an integer type has no
+floating result. `none` if there is none, or `e` does not fold. -/
+partial def foldFreeFloat (s : State) (e : AExpr) : Option SrcPos :=
+  let val (x : AExpr) : Option CVal :=
+    match (evalArith s x).run false with
+    | .ok (v, _) => some v
+    | .error _ => none
+  let here (exact : Bool) (ops : List AExpr) : Option SrcPos :=
+    match val e with
+    | some r =>
+      let operands := ops.flatMap fun x => ((val x).map CVal.parts).getD []
+      if FloatBits.isFree exact operands r.parts then some e.loc else none
+    | none => none
+  let sameFormat (x : AExpr) : Bool :=
+    match (val x).map CVal.parts, (val e).map CVal.parts with
+    | some (a :: _), some (b :: _) => a.kind == b.kind
+    | _, _ => true
+  match e.node with
+  | .arith _ _ l r => foldFreeFloat s l <|> foldFreeFloat s r <|> here false [l, r]
+  | .unary _ _ x => foldFreeFloat s x <|> here true [x]
+  | .conv .lvalue _ => none
+  | .conv _ x => foldFreeFloat s x <|> here (sameFormat x) [x]
+  | .builtin .complex args => args.toList.firstM (foldFreeFloat s)
+  | .complexPart _ x | .logNot x => foldFreeFloat s x
+  | .cmp _ _ l r => foldFreeFloat s l <|> foldFreeFloat s r
+  | .logAnd l r | .logOr l r =>
+    foldFreeFloat s l <|>
+      match val l with
+      | some v => if v.isZero == (e.node matches .logAnd ..) then none else foldFreeFloat s r
+      | none => none
+  | .cond c a b =>
+    foldFreeFloat s c <|>
+      match val c with
+      | some v => if v.isZero then foldFreeFloat s b else foldFreeFloat s a
+      | none => none
+  | _ => none
+
+/-- `foldFreeFloat` over the scalars of a resolved initialiser, in order. -/
+partial def ITree.freeFloat (s : State) : ITree → Option SrcPos
+  | .none | .string _ => Option.none
+  | .expr e _ => foldFreeFloat s e
+  | .arr entries => entries.toList.firstM fun (_, _, t) => t.freeFloat s
+  | .struct members => members.toList.firstM (·.freeFloat s)
+  | .uni _ t => t.freeFloat s
+
 /-! ## Static initialisers -/
 
 /-- The element and member types an `ITree` follows. -/
