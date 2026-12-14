@@ -223,6 +223,20 @@ def gen_arith_chains(n):
     return "\n".join(out) + "\n"
 
 
+def gen_float_chains(n):
+    """Static initialisers that are long chains of floating operators,
+    complex ones and pointer conditionals on floating conditions: folding
+    them, which records the first free floating operation
+    (`GlobalInit.freeFloat`), visits each operation once."""
+    out = ["static int a, b;"]
+    for k in range(32):
+        terms = " + ".join(f"{i % 9}.5 * 0.25" for i in range(n))
+        out.append(f"double fchain{k} = {terms};")
+        out.append(f"double _Complex cchain{k} = __builtin_complex(1.0, 2.0) * ({terms});")
+        out.append(f"int *pchain{k} = ({terms} > 1.0) ? &a : &b;")
+    return "\n".join(out) + "\n"
+
+
 def gen_strings(n):
     """Long string literals: a pointer to one and an array initialised by
     one, each 8n bytes."""
@@ -285,6 +299,7 @@ SHAPES = [
     ("shared-types", gen_shared_types, [2000, 4000, 8000, 16000]),
     ("const-chain", gen_const_chain, [2000, 4000, 8000, 16000]),
     ("arith-chains", gen_arith_chains, [96, 192, 384, 768]),
+    ("float-chains", gen_float_chains, [96, 192, 384, 768]),
     ("macro-chain", gen_macro_chain, [48000, 96000, 192000, 384000]),
     ("macro-argument", gen_macro_argument, [25000, 50000, 100000, 200000]),
     ("emit-c-members", gen_flat_struct, [8000, 16000, 32000, 64000]),

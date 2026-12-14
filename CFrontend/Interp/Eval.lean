@@ -634,7 +634,8 @@ def truthOf (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
   | .complex _, .complex re im => return !re.isZero || !im.isZero
   | _, _ => truthy v loc
 
-/-- Convert `v` from type `src` to type `dst` (C11 6.3). -/
+/-- Convert `v` from type `src` to type `dst` (C11 6.3). A floating
+conversion is recorded if its result is free (`noteFloat`). -/
 def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   let s ← get
   let p := s.ctx.prog
@@ -711,13 +712,24 @@ is a complex value or a real value of the corresponding real type, which
 takes part as a real value (C11 G.5.1). The products and quotients of two
 complex values, and a real value divided by a complex one, are GCC's
 (`CFrontend.Float.Complex`); `double _Complex` division depends on the
-target. This is the computation; `complexArith` records a free result. -/
-def complexArithCore (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+target. Each part computed is recorded if its result is free
+(`noteFloat`); a part copied from an operand is not an operation. -/
+def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
   let a64 := (← tgt).isAArch64
   let cdiv (a b c d : FloatBits) : FloatBits × FloatBits :=
     if dbl then CFrontend.Float.Complex.divDouble a64 a b c d
     else CFrontend.Float.Complex.divFloat a64 a b c d
-  let pair (r : FloatBits × FloatBits) : Value := .complex r.1 r.2
+  let bin (f : FloatBits → FloatBits → FloatBits) (x y : FloatBits) : M FloatBits := do
+    let r := f x y
+    noteFloat loc false [x, y] [r]
+    return r
+  let neg (x : FloatBits) : M FloatBits := do
+    noteFloat loc true [x] [x.neg]
+    return x.neg
+  -- A product or quotient of complex values: every part takes part.
+  let whole (ops : List FloatBits) (r : FloatBits × FloatBits) : M Value := do
+    noteFloat loc false ops [r.1, r.2]
+    return .complex r.1 r.2
   let add := FloatBits.add a64
   let sub := FloatBits.sub a64
   let mul := FloatBits.mul a64
@@ -725,40 +737,28 @@ def complexArithCore (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : 
   match a, b with
   | .complex x y, .complex u w =>
     match op with
-    | .add => return .complex (add x u) (add y w)
-    | .sub => return .complex (sub x u) (sub y w)
-    | .mul => return pair (CFrontend.Float.Complex.mul a64 x y u w)
-    | .div => return pair (cdiv x y u w)
+    | .add => return .complex (← bin add x u) (← bin add y w)
+    | .sub => return .complex (← bin sub x u) (← bin sub y w)
+    | .mul => whole [x, y, u, w] (CFrontend.Float.Complex.mul a64 x y u w)
+    | .div => whole [x, y, u, w] (cdiv x y u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .float x, .complex u w =>
     match op with
-    | .add => return .complex (add x u) w
-    | .sub => return .complex (sub x u) w.neg
-    | .mul => return .complex (mul x u) (mul x w)
-    | .div => return pair (cdiv x (.zero x.kind) u w)
+    | .add => return .complex (← bin add x u) w
+    | .sub => return .complex (← bin sub x u) (← neg w)
+    | .mul => return .complex (← bin mul x u) (← bin mul x w)
+    | .div => whole [x, u, w] (cdiv x (.zero x.kind) u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .complex x y, .float u =>
     match op with
-    | .add => return .complex (add x u) y
-    | .sub => return .complex (sub x u) y
-    | .mul => return .complex (mul x u) (mul y u)
-    | .div => return .complex (div x u) (div y u)
+    | .add => return .complex (← bin add x u) y
+    | .sub => return .complex (← bin sub x u) y
+    | .mul => return .complex (← bin mul x u) (← bin mul y u)
+    | .div => return .complex (← bin div x u) (← bin div y u)
     | _ => internal loc "a complex operator that is not + - * /"
   | .missing, _ | _, .missing =>
     ub "no-return-value" loc "use of the value of a function that returned without one"
   | _, _ => internal loc s!"complex arithmetic on {repr a} and {repr b}"
-
-/-- `complexArithCore`, recording a free result (`noteFloat`). -/
-def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
-  let r ← complexArithCore op dbl a b loc
-  -- Free when an operand part is a signalling NaN or a result part is a
-  -- NaN (`FloatBits.isFree`).
-  let parts : Value → List FloatBits
-    | .complex x y => [x, y]
-    | .float x => [x]
-    | _ => []
-  noteFloat loc false (parts a ++ parts b) (parts r)
-  return r
 
 /-- Integer and floating arithmetic in the tagged kind. -/
 def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value := do
@@ -1473,7 +1473,13 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let t := (← get).ctx.target
     if !vaArgCompat p t aty e.ty v then ub "va-arg" loc "va_arg with a type incompatible with the argument's"
     modify fun s => { s with vaLists := s.vaLists.modify h fun st => { st with pos := st.pos + 1 } }
-    convert aty.ty e.ty.ty v loc
+    -- A value transfer, not a conversion: the argument's type is
+    -- compatible with the one asked for (`vaArgCompat`), so a free result
+    -- `convert` records is not one.
+    let saved := (← get).freeFloat
+    let r ← convert aty.ty e.ty.ty v loc
+    modify fun s => { s with freeFloat := saved }
+    return r
   | .stmtExpr locals body value =>
     let savedTemps := (← get).temps
     modify fun s => { s with temps := #[] }

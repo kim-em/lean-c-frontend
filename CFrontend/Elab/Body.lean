@@ -75,13 +75,15 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
   match e.node, e.ty.ty with
   | .builtin .complex args, _ =>
     if args.any hasRuntimeComplex then e else
-    match (evalArith s e).run false with
-    | .ok (.cpx re im, false) => ok re im
+    -- Not when a free floating operation would be folded away: the
+    -- interpreter reports it when it evaluates it.
+    match (evalArithF s e).run false with
+    | .ok ((.cpx re im, none), false) => ok re im
     | _ => e
   | .arith op _ l r, .complex fk =>
     if hasRuntimeComplex l || hasRuntimeComplex r then e else
-    match floatSupported s.target fk, (evalArith s l).run false, (evalArith s r).run false with
-    | true, .ok (vl, false), .ok (vr, false) =>
+    match floatSupported s.target fk, (evalArithF s l).run false, (evalArithF s r).run false with
+    | true, .ok ((vl, none), false), .ok ((vr, none), false) =>
       let (a, b) := vl.toCpx fk
       let (c, d) := vr.toCpx fk
       if ![a, b, c, d].all (·.isFinite) then e else
@@ -544,7 +546,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
               -- A floating or complex constant expression that GCC folds:
               -- with a finite value, and no complex `*` or `/` left for
               -- run time (black-box tests).
-              !hasRuntimeComplex a && match (evalArith s1 a).run false with
+              !hasRuntimeComplex a && match (evalArithV s1 a).run false with
                 | .ok (.flt b, false) => b.isFinite
                 | .ok (.cpx re im, false) => re.isFinite && im.isFinite
                 | _ => false
@@ -2016,12 +2018,12 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
   let s ← get
   if denseTooLarge s t tree then
     fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  match (toStatic s t tree).run #[] with
-  | .ok (si, overflows) =>
+  match (toStatic s t tree).run (#[], none) with
+  | .ok (si, overflows, free) =>
     for p in overflows do
       warn p "const.overflow" "integer overflow in constant expression"
     let size := ((typeLayout s t.ty).map (·.size)).getD 0
-    return { typed := si, flat := flatten s t size si, freeFloat := tree.freeFloat s }
+    return { typed := si, flat := flatten s t size si, freeFloat := free }
   | .error (p, id, msg) => fail p id msg
 
 -- Declarations
@@ -2311,13 +2313,13 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   let st ← get
   if denseTooLarge st t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  let si ← match (toStatic st t tree).run #[] with
-    | .ok (si, overflows) =>
+  let (si, free) ← match (toStatic st t tree).run (#[], none) with
+    | .ok (si, overflows, free) =>
       -- The value checks come first: an overflow in an integer member is an
       -- error, not the warning of an ordinary static initialiser.
       if let some (p, msg) := constexprProblem st t none tree then fail p "decl.constexpr-value" msg
       for p in overflows do warn p "const.overflow" "integer overflow in constant expression"
-      pure si
+      pure (si, free)
     | .error (p, id, msg) =>
       fail p (if id == "init.not-constant" then "decl.constexpr-not-constant" else id) msg
   let file ← atFileScope
@@ -2325,7 +2327,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     let sym ← if file then pure name else freshName name
     let idx := (← get).globals.size
     let gi : Ast.GlobalInit :=
-      { typed := si, flat := flatten st t lay.size si, freeFloat := tree.freeFloat st }
+      { typed := si, flat := flatten st t lay.size si, freeFloat := free }
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,

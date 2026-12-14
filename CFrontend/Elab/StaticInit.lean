@@ -370,12 +370,46 @@ def weakUndefined (s : State) (sym : String) : Bool :=
   ((fi.bind (s.functions[·]?)).any fun f => f.attrs.weak && f.attrs.aliasOf.isNone &&
     (f.definition == .none || f.definition == .inlineOnly))
 
+/-! ## Free floating results in folding -/
+
+/-- Folding (`evalArith`), recording where it first evaluates a floating
+operation whose result is free (`FloatBits.isFree`: an operand part that is
+a signalling NaN, or a NaN result part of an operation that is not exact;
+`docs/INTERP.md`, *Free floating results*), as the interpreter does when it
+evaluates the same expression. -/
+abbrev AEval := StateT (Option SrcPos) CEval
+
+/-- Pointer constants (`ptrConst`), recording free floating operations in
+the conditions they evaluate, as `AEval`. -/
+abbrev PEval := StateT (Option SrcPos) Option
+
+/-- A floating operation at `loc` on the parts `ops` gave the parts `rs`:
+record it if its result is free and none was recorded before. -/
+def noteFree (loc : SrcPos) (exact : Bool) (ops rs : List FloatBits) : AEval Unit :=
+  modify fun f => if f.isNone && FloatBits.isFree exact ops rs then some loc else f
+
+/-- `CVal.toCpx`, recording the conversions of floating parts (exact when
+the format does not change). -/
+def toCpxNote (loc : SrcPos) (fk : FloatKind) (v : CVal) : AEval (FloatBits × FloatBits) := do
+  match v with
+  | .int i => return (FloatBits.ofInt fk i, .zero fk)
+  | .flt x =>
+    let r := fltConvert fk x
+    noteFree loc (r.kind == x.kind) [x] [r]
+    return (r, .zero fk)
+  | .cpx a b =>
+    let (ra, rb) := (fltConvert fk a, fltConvert fk b)
+    noteFree loc (ra.kind == a.kind) [a, b] [ra, rb]
+    return (ra, rb)
+
 mutual
 /-- Fold an arithmetic constant expression (C11 6.6p8): integer, floating
 and character constants, `sizeof` and `_Alignof` results, and casts between
 arithmetic types, combined by operators other than assignment, increment,
-call and comma. -/
-partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
+call and comma. The state records the first free floating operation
+evaluated (`AEval`): operands first, and of `&&`, `||` and `?:` only the
+operands evaluated. -/
+partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
   let t := s.target
   let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
   let fmtOf (ty : CType) : CEval (Option FloatKind) :=
@@ -384,15 +418,24 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     | _ => pure none
   let cfmtOf (ty : CType) : CEval (Option FloatKind) :=
     match ty with
+    | .complex .longDouble => notC "a long double _Complex value"
     | .complex fk => fmtOf (.float fk)
     | _ => pure none
   let unsupportedC {α} (why : String) : CEval α :=
     throw (.unsupported e.loc "unsupported.complex-constant"
       s!"complex constant expression not supported: {why}")
+  -- A floating operation of `e`, recorded.
+  let ar (op : ArithOp) (x y : FloatBits) : AEval FloatBits := do
+    match fltArith op x y with
+    | some z => noteFree e.loc false [x, y] [z]; pure z
+    | none => notC "an integer operator on floating values"
+  let neg (x : FloatBits) : AEval FloatBits := do
+    noteFree e.loc true [x] [x.neg]; pure x.neg
   if let some f ← cfmtOf e.ty.ty then
     match e.node with
     | .complexConst re im => return .cpx re im
     | .builtin .complex #[x, y] =>
+      -- The parts, of the real type: no conversion.
       let (re, _) := (← evalArith s x).toCpx f
       let (im, _) := (← evalArith s y).toCpx f
       return .cpx re im
@@ -405,33 +448,34 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       if !(kind matches .usualArith | .cast | .assign) then
         notC "a conversion that is not allowed in an arithmetic constant expression"
       if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
-      let (re, im) := (← evalArith s x).toCpx f
+      let (re, im) ← toCpxNote e.loc f (← evalArith s x)
       return .cpx re im
     | .unary .neg _ x =>
       let (re, im) := (← evalArith s x).toCpx f
-      return .cpx re.neg im.neg
+      return .cpx (← neg re) (← neg im)
     | .arith op _ l r =>
       let vl ← evalArith s l
       let vr ← evalArith s r
-      let ar (x y : FloatBits) : CEval FloatBits := match fltArith op x y with
-        | some z => pure z
-        | none => notC "an integer operator on complex values"
+      -- Only the parts computed are operations: a part copied from a real
+      -- operand's complex partner is not (Annex G's mixed operations).
       match vl, vr, op with
       | .cpx a b, .cpx c d, .add | .cpx a b, .cpx c d, .sub =>
-        return .cpx (← ar a c) (← ar b d)
-      | .cpx a b, .flt x, .add | .cpx a b, .flt x, .sub => return .cpx (← ar a x) b
-      | .flt x, .cpx c d, .add => return .cpx (← ar x c) d
-      | .flt x, .cpx c d, .sub => return .cpx (← ar x c) d.neg
+        return .cpx (← ar op a c) (← ar op b d)
+      | .cpx a b, .flt x, .add | .cpx a b, .flt x, .sub => return .cpx (← ar op a x) b
+      | .flt x, .cpx c d, .add => return .cpx (← ar op x c) d
+      | .flt x, .cpx c d, .sub => return .cpx (← ar op x c) (← neg d)
       | .cpx a b, .flt x, .mul | .cpx a b, .flt x, .div =>
-        return .cpx (← ar a x) (← ar b x)
-      | .flt x, .cpx c d, .mul => return .cpx (← ar x c) (← ar x d)
+        return .cpx (← ar op a x) (← ar op b x)
+      | .flt x, .cpx c d, .mul => return .cpx (← ar op x c) (← ar op x d)
       | _, _, .mul | _, _, .div =>
         let (a, b) := vl.toCpx f
         let (c, d) := vr.toCpx f
         let special := ![a, b, c, d].all (·.isFinite) || (op == .div && c.isZero && d.isZero)
         match (if special then cpxMulDivSpecial f (op == .div) a b c d
           else cpxMulDiv f (op == .div) a b c d) with
-        | some (re, im) => return .cpx re im
+        | some (re, im) =>
+          noteFree e.loc false [a, b, c, d] [re, im]
+          return .cpx re im
         | none => unsupportedC "infinities of opposite signs added in a product or quotient"
       | _, _, _ => notC "an operator that does not apply to complex values"
     | .cond c a b => return ← (if (← evalArith s c).isZero then evalArith s b else evalArith s a)
@@ -464,9 +508,10 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
   | .conv .toBool x =>
     -- A pointer constant converts too: null to 0, an address to 1.
     if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
-      match ptrConst s x with
-      | some (.int v) => return .int (if v == 0 then 0 else 1)
-      | some (.addr sym _) =>
+      match (ptrConstP s x).run (← get) with
+      | some (.int v, f) => set f; return .int (if v == 0 then 0 else 1)
+      | some (.addr sym _, f) =>
+        set f
         if weakUndefined s sym then notC "the address of an undefined weak symbol, which may be null"
         return .int 1
       | none => notC "a pointer that is not an address constant"
@@ -497,14 +542,17 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     | none, some f =>
       match v with
       | .int i => return .flt (FloatBits.ofInt f i)
-      | .flt v => return .flt (fltConvert f v)
+      | .flt v =>
+        let r := fltConvert f v
+        noteFree e.loc (r.kind == v.kind) [v] [r]
+        return .flt r
       | .cpx .. => notC "a complex value"
     | none, none => notC "a conversion to a non-arithmetic type"
   | .unary op kind x =>
     match ← evalArith s x, op with
     | .int v, .neg => return .int (← normArith kind (-v))
     | .int v, .bitNot => return .int (← normArith kind (-v - 1))
-    | .flt b, .neg => return .flt b.neg
+    | .flt b, .neg => return .flt (← neg b)
     | .flt _, .bitNot => notC "~ on a floating value"
     | .cpx .., _ => notC "a complex operand"
   | .logNot x => return .int (if (← evalArith s x).isZero then 1 else 0)
@@ -512,10 +560,7 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     match ← evalArith s l, ← evalArith s r with
     -- The operator applies to the operands' values, already evaluated.
     | .int a, .int b => return .int (← foldIntArith e.loc op kind a b)
-    | .flt a, .flt b =>
-      match fltArith op a b with
-      | some r => return .flt r
-      | none => notC "an integer operator on floating values"
+    | .flt a, .flt b => return .flt (← ar op a b)
     | _, _ => notC "mixed integer and floating operands"
   | .cmp op _ l r =>
     let res : Bool ← match ← evalArith s l, ← evalArith s r with
@@ -543,8 +588,9 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
   | .cond c a b => if (← evalArith s c).isZero then evalArith s b else evalArith s a
   | _ => notC "an expression that is not an arithmetic constant"
 
-/-- The address designated by a static lvalue. -/
-partial def lvalueAddr (s : State) (e : AExpr) : Option (String × Int) :=
+/-- The address designated by a static lvalue (`PEval`: recording the free
+floating operations of the conditions it evaluates). -/
+partial def lvalueAddrP (s : State) (e : AExpr) : PEval (String × Int) :=
   match e.node with
   | .var (.global sym) =>
     -- The address of a thread-local object is not an address constant: it
@@ -555,115 +601,79 @@ partial def lvalueAddr (s : State) (e : AExpr) : Option (String × Int) :=
       else match s.symbols[sym]? with
         | some (.global idx) => some idx
         | _ => none
-    if ((idx.bind (s.globals[·]?)).map (·.threadLocal)).getD false then none else some (sym, 0)
-  | .stringLit sym => some (sym, 0)
-  | .member x c i => (lvalueAddr s x).map fun (sym, o) => (sym, o + memberOffset s c i)
-  | .deref p => match ptrConst s p with
-    | some (.addr sym o) => some (sym, o)
-    | _ => none
-  | _ => none
+    if ((idx.bind (s.globals[·]?)).map (·.threadLocal)).getD false then failure else pure (sym, 0)
+  | .stringLit sym => pure (sym, 0)
+  | .member x c i => do
+    let (sym, o) ← lvalueAddrP s x
+    return (sym, o + memberOffset s c i)
+  | .deref p => do
+    match ← ptrConstP s p with
+    | .addr sym o => return (sym, o)
+    | _ => failure
+  | _ => failure
 
-/-- The value of an address constant or integer-valued pointer constant. -/
-partial def ptrConst (s : State) (e : AExpr) : Option PtrConst :=
+/-- The value of an address constant or integer-valued pointer constant
+(`PEval`, as `lvalueAddrP`). -/
+partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   match e.node with
-  | .conv .arrayDecay x | .conv .functionDecay x | .addrOf x =>
-    (lvalueAddr s x).map fun (sym, o) => .addr sym o
-  | .conv .pointerToPointer x => ptrConst s x
-  | .conv .nullToPointer _ => some (.int 0)
+  | .conv .arrayDecay x | .conv .functionDecay x | .addrOf x => do
+    let (sym, o) ← lvalueAddrP s x
+    return .addr sym o
+  | .conv .pointerToPointer x => ptrConstP s x
+  | .conv .nullToPointer _ => pure (.int 0)
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
   | .conv .lvalue x =>
     match namedConstant s x with
-    | some (.scalar v) => ptrConst s v
-    | some .zero => some (.int 0)
-    | _ => none
+    | some (.scalar v) => ptrConstP s v
+    | some .zero => pure (.int 0)
+    | _ => failure
   -- The selected arm of a conditional with a constant condition.
-  | .cond c a b =>
-    let cv : Option Bool :=
-      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
-        (ptrConst s c).bind fun
-          | .int v => some (v != 0)
-          | .addr sym _ => if weakUndefined s sym then none else some true
-      else match (evalArith s c).run false with
-        | .ok (v, _) => some !v.isZero
-        | .error _ => none
-    cv.bind fun nz => ptrConst s (if nz then a else b)
+  | .cond c a b => do
+    let nz : Bool ←
+      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then do
+        match ← ptrConstP s c with
+        | .int v => pure (v != 0)
+        | .addr sym _ => if weakUndefined s sym then failure else pure true
+      else do
+        match ((evalArith s c).run (← get)).run false with
+        | .ok ((v, f), _) => set f; pure !v.isZero
+        | .error _ => failure
+    ptrConstP s (if nz then a else b)
   -- An integer-valued pointer is its bits: the value modulo 2^(pointer
   -- width), as GCC converts (so `(void *)((unsigned __int128)1 << 64)` is
   -- null).
   | .conv .intToPointer x =>
     match (evalIntConst s x).run false with
-    | .ok (v, _) => some (.int (v % (2 ^ (8 * s.target.pointer.size) : Nat)))
-    | .error _ => none
-  | .ptrAdd p i sz sub =>
-    match ptrConst s p, (evalIntConst s i).run false with
-    | some (.addr sym o), .ok (k, _) =>
-      some (.addr sym (if sub then o - k * sz else o + k * sz))
-    | some (.int v), .ok (k, _) =>
-      some (.int ((if sub then v - k * sz else v + k * sz) % (2 ^ (8 * s.target.pointer.size) : Nat)))
-    | _, _ => none
-  | .intConst v => if e.ty.ty matches .nullptr then some (.int v) else none
-  | _ => none
+    | .ok (v, _) => pure (.int (v % (2 ^ (8 * s.target.pointer.size) : Nat)))
+    | .error _ => failure
+  | .ptrAdd p i sz sub => do
+    let pc ← ptrConstP s p
+    match pc, (evalIntConst s i).run false with
+    | .addr sym o, .ok (k, _) =>
+      return .addr sym (if sub then o - k * sz else o + k * sz)
+    | .int v, .ok (k, _) =>
+      return .int ((if sub then v - k * sz else v + k * sz) % (2 ^ (8 * s.target.pointer.size) : Nat))
+    | _, _ => failure
+  | .intConst v => if e.ty.ty matches .nullptr then pure (.int v) else failure
+  | _ => failure
 end
 
-/-! ## Free floating results in folding -/
+/-- `evalArith` without the free-operation record. -/
+def evalArithV (s : State) (e : AExpr) : CEval CVal := (evalArith s e).run' none
 
-/-- The parts of a folded value: none for an integer. -/
-def CVal.parts : CVal → List FloatBits
-  | .int _ => []
-  | .flt v => [v]
-  | .cpx re im => [re, im]
+/-- `evalArith`, with the first free floating operation it evaluates. -/
+def evalArithF (s : State) (e : AExpr) : CEval (CVal × Option SrcPos) := (evalArith s e).run none
 
-/-- Where the folding of the arithmetic constant expression `e`
-(`evalArith`) first evaluates a floating operation whose result is free
-(`FloatBits.isFree`: an operand part that is a signalling NaN, or a NaN
-result part of an operation that is not exact), in evaluation order
-(operands first; of `&&`, `||` and `?:` only the operands evaluated).
-Negation and a conversion to the operand's own format are exact; a
-comparison, a truth test or a conversion to an integer type has no
-floating result. `none` if there is none, or `e` does not fold. -/
-partial def foldFreeFloat (s : State) (e : AExpr) : Option SrcPos :=
-  let val (x : AExpr) : Option CVal :=
-    match (evalArith s x).run false with
-    | .ok (v, _) => some v
-    | .error _ => none
-  let here (exact : Bool) (ops : List AExpr) : Option SrcPos :=
-    match val e with
-    | some r =>
-      let operands := ops.flatMap fun x => ((val x).map CVal.parts).getD []
-      if FloatBits.isFree exact operands r.parts then some e.loc else none
-    | none => none
-  let sameFormat (x : AExpr) : Bool :=
-    match (val x).map CVal.parts, (val e).map CVal.parts with
-    | some (a :: _), some (b :: _) => a.kind == b.kind
-    | _, _ => true
-  match e.node with
-  | .arith _ _ l r => foldFreeFloat s l <|> foldFreeFloat s r <|> here false [l, r]
-  | .unary _ _ x => foldFreeFloat s x <|> here true [x]
-  | .conv .lvalue _ => none
-  | .conv _ x => foldFreeFloat s x <|> here (sameFormat x) [x]
-  | .builtin .complex args => args.toList.firstM (foldFreeFloat s)
-  | .complexPart _ x | .logNot x => foldFreeFloat s x
-  | .cmp _ _ l r => foldFreeFloat s l <|> foldFreeFloat s r
-  | .logAnd l r | .logOr l r =>
-    foldFreeFloat s l <|>
-      match val l with
-      | some v => if v.isZero == (e.node matches .logAnd ..) then none else foldFreeFloat s r
-      | none => none
-  | .cond c a b =>
-    foldFreeFloat s c <|>
-      match val c with
-      | some v => if v.isZero then foldFreeFloat s b else foldFreeFloat s a
-      | none => none
-  | _ => none
+/-- The address designated by a static lvalue. -/
+def lvalueAddr (s : State) (e : AExpr) : Option (String × Int) := (lvalueAddrP s e).run' none
 
-/-- `foldFreeFloat` over the scalars of a resolved initialiser, in order. -/
-partial def ITree.freeFloat (s : State) : ITree → Option SrcPos
-  | .none | .string _ => Option.none
-  | .expr e _ => foldFreeFloat s e
-  | .arr entries => entries.toList.firstM fun (_, _, t) => t.freeFloat s
-  | .struct members => members.toList.firstM (·.freeFloat s)
-  | .uni _ t => t.freeFloat s
+/-- The value of an address constant or integer-valued pointer constant. -/
+def ptrConst (s : State) (e : AExpr) : Option PtrConst := (ptrConstP s e).run' none
+
+/-- `ptrConst`, with the first free floating operation of the conditions it
+evaluates. -/
+def ptrConstF (s : State) (e : AExpr) : Option (PtrConst × Option SrcPos) := (ptrConstP s e).run none
 
 /-! ## Static initialisers -/
 
@@ -673,10 +683,16 @@ def arrayElem (t : QualType) : Option (QualType × Nat) :=
   | .array e (.fixed n) => some (e, n)
   | _ => none
 
-/-- Folding static initialisers: errors, and the positions of the
-constant expressions whose signed arithmetic overflowed (folded modulo
-2^width, as GCC does; the caller warns). -/
-abbrev StaticM := StateT (Array SrcPos) (Except (SrcPos × String × String))
+/-- Folding static initialisers: errors, the positions of the constant
+expressions whose signed arithmetic overflowed (folded modulo 2^width, as
+GCC does; the caller warns), and the first floating operation evaluated
+whose result is free (`GlobalInit.freeFloat`). -/
+abbrev StaticM := StateT (Array SrcPos × Option SrcPos) (Except (SrcPos × String × String))
+
+/-- Record the free floating operation `f` of a scalar's folding, unless an
+earlier one was recorded. -/
+def noteStaticFree (f : Option SrcPos) : StaticM Unit :=
+  modify fun (o, g) => (o, g <|> f)
 
 /-- A pointer constant with the arithmetic condition of each conditional on
 its path folded to the integer constant 1 or 0 (`ptrConst`), so that the
@@ -706,7 +722,7 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
     let c' : AExpr :=
       if c.ty.ty.isPointer || c.ty.ty matches .nullptr then foldPtrConds s c
       else if c.node matches .intConst _ then c
-      else match (evalArith s c).run false with
+      else match (evalArithV s c).run false with
         | .ok (v, _) => .mk (.intConst (if v.isZero then 0 else 1)) (.ofType (.int .int)) .rvalue c.loc
         | .error _ => c
     re (.cond c' (foldPtrConds s a) (foldPtrConds s b))
@@ -727,16 +743,14 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
   let ty := t.unqualNonAtomic
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc
   if t.ty.nonAtomic.isArithmetic then
-    match (evalArith s e).run false with
-    | .ok (.int v, ovf) =>
-      if ovf then modify (·.push e.loc)
-      return mk (.intConst v)
-    | .ok (.flt v, ovf) =>
-      if ovf then modify (·.push e.loc)
-      return mk (.floatConst v)
-    | .ok (.cpx re im, ovf) =>
-      if ovf then modify (·.push e.loc)
-      return mk (.complexConst re im)
+    match (evalArithF s e).run false with
+    | .ok ((v, free), ovf) =>
+      if ovf then modify fun (o, f) => (o.push e.loc, f)
+      noteStaticFree free
+      match v with
+      | .int v => return mk (.intConst v)
+      | .flt v => return mk (.floatConst v)
+      | .cpx re im => return mk (.complexConst re im)
     | .error (.unsupported p id msg) => throw (p, id, msg)
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of
@@ -747,8 +761,8 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
       throw (p, "init.not-constant", s!"initializer element is not constant: {why}")
     | .error (.divByZero p) => throw (p, "init.not-constant", "division by zero in a constant expression")
   else if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then
-    match ptrConst s e with
-    | some _ => return foldPtrConds s e
+    match ptrConstF s e with
+    | some (_, free) => noteStaticFree free; return foldPtrConds s e
     | none => throw (e.loc, "init.not-constant", "initializer element is not constant")
   else
     throw (e.loc, "init.not-constant", "initializer element is not a constant")
@@ -1252,7 +1266,7 @@ partial def constexprProblem (s : State) (t : QualType) (bf : Option Ast.BitFiel
     else if !(t.ty.nonAtomic matches .complex _) && src.ty.ty matches .complex _ then
       some (e.loc, "'constexpr' initializer for a real type is of complex type")
     else
-      match (evalArith s src).run false, (evalArith s e).run false with
+      match (evalArithV s src).run false, (evalArithV s e).run false with
       | .ok (a, _), .ok (b, _) =>
         let keeps (x? y? : Option Exact) : Bool :=
           match x?, y? with
