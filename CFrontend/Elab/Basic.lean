@@ -6,6 +6,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeMap
 import CFrontend.Ast.Program
+import CFrontend.Ast.TypeIntern
 import CFrontend.Options
 import CFrontend.Syntax.Cst
 
@@ -918,83 +919,213 @@ def wrapTo (t : Target) (k : IntKind) (v : Int) : Int :=
     let r := if r < 0 then r + m else r
     if t.isSigned k && r > (t.intMax k : Int) then r - m else r
 
-/-! ## Compatibility and composite types (C11 6.2.7) -/
+/-! ## Compatibility and composite types (C11 6.2.7)
 
-mutual
-partial def compatibleType (s : State) (a b : CType) : Bool :=
-  match a, b with
-  | .void, .void => true
-  | .int x, .int y => x == y
-  | .enum x, .enum y => x == y
-  -- An incomplete enum (a GNU forward declaration) is compatible with no
-  -- integer type: its compatible type is not known yet.
-  | .enum x, .int k | .int k, .enum x =>
-    (s.enums[x]?.bind fun e => if e.complete then some e.compatible else none) == some k
-  | .float x, .float y => x == y
-  | .complex x, .complex y => x == y
-  | .pointer p, .pointer q => compatibleQual s p q
-  | .array e n, .array f m =>
-    compatibleQual s e f &&
-      (match n, m with
-       | .fixed i, .fixed j => i == j
-       | _, _ => true)
-  | .function f, .function g => compatibleFun s f g
-  | .composite x, .composite y => x == y
-  | .nullptr, .nullptr => true
-  | .atomic x xs xa, .atomic y ys ya => xs == ys && xa == ya && compatibleType s x y
-  | _, _ => false
+Types share their components (a typedef used twice in the type it names is
+the same value twice), so a type can be exponentially larger as a tree than
+in memory (issue #19). Both walks take a pointer-equality shortcut at every
+level (`withPtrEq`), and otherwise take one structural step, so a shared
+component costs constant time and no part of a type is compared twice.
 
-partial def compatibleQual (s : State) (a b : QualType) : Bool :=
-  a.quals.cvr == b.quals.cvr && compatibleType s a.ty b.ty
-
-partial def compatibleFun (s : State) (f g : FunType) : Bool :=
-  compatibleQual s f.ret g.ret &&
-  (match f.prototyped, g.prototyped with
-   | true, true =>
-     f.variadic == g.variadic && f.params.length == g.params.length &&
-       (f.params.zip g.params).all fun (p, q) => compatibleQual s p.unqual q.unqual
-   | true, false => !f.variadic && f.params.all (fun p => selfPromoting s p.ty)
-   | false, true => !g.variadic && g.params.all (fun p => selfPromoting s p.ty)
-   | false, false => true)
+Compatibility is `compatSpecC`, structural and total, and reflexive
+(`compatSpecC_refl`); the walk is `compatCP`, which returns it with the
+proof (`Ast.ptrEqOr`). The composite type is computed by `compC` together
+with whether the two types are equal (`TypeIntern.eqC`, typedef names
+included); two equal types are their own composite (with the qualifiers
+and typedef names of the first, and an unprototyped function type
+without parameters, as the elaborator builds every one), which the
+shortcut returns as it is, shared. -/
 
 /-- A parameter type compatible with an unprototyped declaration must be
 compatible with its default argument promotion (6.7.6.3p15). -/
-partial def selfPromoting (s : State) : CType → Bool
+def selfPromoting (s : State) : CType → Bool
   | .float .float => false
   | t => match intKindOf? s t with
     | some k => promoteKind s.target k == k
     | none => true
+
+/-- Enumerated type `x` is complete and compatible with integer kind `k`.
+An incomplete enum (a GNU forward declaration) is compatible with no
+integer type: its compatible type is not known yet. -/
+def enumCompatInt (s : State) (x : EnumId) (k : IntKind) : Bool :=
+  (s.enums[x]?.bind fun e => if e.complete then some e.compatible else none) == some k
+
+/-- Array lengths agree where both are known constants. -/
+def lenCompat : ArrayLen → ArrayLen → Bool
+  | .fixed i, .fixed j => i == j
+  | _, _ => true
+
+mutual
+/-- Compatible types (C11 6.2.7p1). -/
+def compatSpecC (s : State) : CType → CType → Bool
+  | .void, .void => true
+  | .int x, .int y => x == y
+  | .enum x, .enum y => x == y
+  | .enum x, .int k => enumCompatInt s x k
+  | .int k, .enum x => enumCompatInt s x k
+  | .float x, .float y => x == y
+  | .complex x, .complex y => x == y
+  | .pointer p, .pointer q => compatSpecQ s p q
+  | .array e n, .array f m => compatSpecQ s e f && lenCompat n m
+  | .function f, .function g => compatSpecF s f g
+  | .composite x, .composite y => x == y
+  | .nullptr, .nullptr => true
+  | .atomic x xs xa, .atomic y ys ya => xs == ys && xa == ya && compatSpecC s x y
+  | _, _ => false
+termination_by structural a => a
+def compatSpecQ (s : State) : QualType → QualType → Bool
+  | .mk t q _, .mk t' q' _ => q.cvr == q'.cvr && compatSpecC s t t'
+termination_by structural a => a
+def compatSpecF (s : State) : FunType → FunType → Bool
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    compatSpecQ s r r' &&
+    match p, p' with
+    | true, true => v == v' && compatSpecL s ps ps'
+    | true, false => !v && ps.all (fun q => selfPromoting s q.ty)
+    | false, true => !v' && ps'.all (fun q => selfPromoting s q.ty)
+    | false, false => true
+termination_by structural f => f
+/-- Parameter lists of the same length whose unqualified types are
+pairwise compatible. -/
+def compatSpecL (s : State) : List QualType → List QualType → Bool
+  | [], [] => true
+  | .mk t _ _ :: as, .mk t' _ _ :: bs => compatSpecC s t t' && compatSpecL s as bs
+  | _, _ => false
+termination_by structural l => l
+end
+
+theorem lenCompat_refl (n : ArrayLen) : lenCompat n n = true := by
+  cases n <;> simp [lenCompat]
+
+mutual
+theorem compatSpecC_refl (s : State) : ∀ t : CType, compatSpecC s t t = true
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    simp [compatSpecC]
+  | .pointer a => by simp [compatSpecC, compatSpecQ_refl s a]
+  | .array a n => by simp [compatSpecC, compatSpecQ_refl s a, lenCompat_refl]
+  | .function f => by simp [compatSpecC, compatSpecF_refl s f]
+  | .atomic a _ _ => by simp [compatSpecC, compatSpecC_refl s a]
+theorem compatSpecQ_refl (s : State) : ∀ a : QualType, compatSpecQ s a a = true
+  | .mk t _ _ => by simp [compatSpecQ, compatSpecC_refl s t]
+theorem compatSpecF_refl (s : State) : ∀ f : FunType, compatSpecF s f f = true
+  | .mk r ps _ p => by
+    cases p <;> simp [compatSpecF, compatSpecQ_refl s r, compatSpecL_refl s ps]
+theorem compatSpecL_refl (s : State) : ∀ l : List QualType, compatSpecL s l l = true
+  | [] => by simp [compatSpecL]
+  | .mk t _ _ :: as => by simp [compatSpecL, compatSpecC_refl s t, compatSpecL_refl s as]
 end
 
 mutual
-/-- The composite type of two compatible types (C11 6.2.7p3). -/
-partial def compositeType (s : State) (a b : CType) : CType :=
-  match a, b with
-  | .pointer p, .pointer q => .pointer (compositeQual s p q)
-  | .array e n, .array f m =>
-    -- An array of known constant size wins over a variable length one
-    -- (6.2.7p3).
-    .array (compositeQual s e f) (match n, m with
-      | .fixed _, _ => n
-      | _, .fixed _ => m
-      | .incomplete, _ => m
-      | _, _ => n)
-  | .function f, .function g => .function (compositeFun s f g)
-  | .atomic x sz al, .atomic y _ _ => .atomic (compositeType s x y) sz al
-  | _, _ => a
-
-partial def compositeQual (s : State) (a b : QualType) : QualType :=
-  .mk (compositeType s a.ty b.ty) a.quals (a.written <|> b.written)
-
-partial def compositeFun (s : State) (f g : FunType) : FunType :=
-  let ret := compositeQual s f.ret g.ret
-  match f.prototyped, g.prototyped with
-  | true, true =>
-    .mk ret ((f.params.zip g.params).map fun (p, q) => compositeQual s p q) f.variadic true
-  | true, false => .mk ret f.params f.variadic true
-  | false, true => .mk ret g.params g.variadic true
-  | false, false => .mk ret [] false false
+/-- `compatSpecC`, with the pointer-equality shortcut at every type. -/
+def compatCP (s : State) (a b : CType) : { r : Bool // r = compatSpecC s a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecC_refl s) a b fun _ =>
+    match a, b with
+    | .pointer p, .pointer q =>
+      ⟨(compatQP s p q).1, by simp [compatSpecC, (compatQP s p q).2]⟩
+    | .array e n, .array f m =>
+      ⟨(compatQP s e f).1 && lenCompat n m, by simp [compatSpecC, (compatQP s e f).2]⟩
+    | .function f, .function g =>
+      ⟨(compatFP s f g).1, by simp [compatSpecC, (compatFP s f g).2]⟩
+    | .atomic x xs xa, .atomic y ys ya =>
+      ⟨xs == ys && xa == ya && (compatCP s x y).1, by simp [compatSpecC, (compatCP s x y).2]⟩
+    | a, b => ⟨compatSpecC s a b, rfl⟩
+termination_by structural a
+def compatQP (s : State) (a b : QualType) : { r : Bool // r = compatSpecQ s a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatSpecQ_refl s) a b fun _ =>
+    match a, b with
+    | .mk t q _, .mk t' q' _ =>
+      -- The qualifiers first: a mismatch there ends the walk.
+      ⟨q.cvr == q'.cvr && (compatCP s t t').1, by simp [compatSpecQ, (compatCP s t t').2]⟩
+termination_by structural a
+def compatFP (s : State) : (f g : FunType) → { r : Bool // r = compatSpecF s f g }
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    ⟨(compatQP s r r').1 &&
+      (match p, p' with
+       | true, true => v == v' && (compatLP s ps ps').1
+       | true, false => !v && ps.all (fun q => selfPromoting s q.ty)
+       | false, true => !v' && ps'.all (fun q => selfPromoting s q.ty)
+       | false, false => true), by
+      cases p <;> cases p' <;> simp [compatSpecF, (compatQP s r r').2, (compatLP s ps ps').2]⟩
+termination_by structural f => f
+def compatLP (s : State) : (l l' : List QualType) → { r : Bool // r = compatSpecL s l l' }
+  | [], [] => ⟨true, by simp [compatSpecL]⟩
+  | .mk t _ _ :: as, .mk t' _ _ :: bs =>
+    ⟨(compatCP s t t').1 && (compatLP s as bs).1, by
+      simp [compatSpecL, (compatCP s t t').2, (compatLP s as bs).2]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatSpecL]⟩
+termination_by structural l => l
 end
+
+def compatibleType (s : State) (a b : CType) : Bool := (compatCP s a b).1
+def compatibleQual (s : State) (a b : QualType) : Bool := (compatQP s a b).1
+def compatibleFun (s : State) (f g : FunType) : Bool := (compatFP s f g).1
+
+open TypeIntern in
+mutual
+/-- The composite type of two compatible types (C11 6.2.7p3), and whether
+the two are equal (`TypeIntern.eqC`). -/
+def compC (s : State) (a b : CType) : { r : CType × Bool // r.2 = eqC a b } :=
+  ptrEqOrPair withPtrEq (fun _ _ _ _ => rfl) eqC_refl a b a fun _ =>
+    match a, b with
+    | .pointer p, .pointer q =>
+      let x := compQ s p q
+      ⟨(.pointer x.1.1, x.1.2), by simp only [eqC]; exact x.2⟩
+    | .array e n, .array f m =>
+      let x := compQ s e f
+      -- An array of known constant size wins over a variable length one
+      -- (6.2.7p3).
+      let len := match n, m with
+        | .fixed _, _ => n
+        | _, .fixed _ => m
+        | .incomplete, _ => m
+        | _, _ => n
+      ⟨(.array x.1.1 len, x.1.2 && decide (n = m)), by simp only [eqC]; rw [x.2]⟩
+    | .function f, .function g =>
+      let x := compF s f g
+      ⟨(.function x.1.1, x.1.2), by simp only [eqC]; exact x.2⟩
+    | .atomic x sz al, .atomic y sz' al' =>
+      let r := compC s x y
+      ⟨(.atomic r.1.1 sz al, r.1.2 && decide (sz = sz') && decide (al = al')), by
+        simp only [eqC]; rw [r.2]⟩
+    | a, b => ⟨(a, eqC a b), rfl⟩
+termination_by structural a
+def compQ (s : State) (a b : QualType) : { r : QualType × Bool // r.2 = eqQ a b } :=
+  ptrEqOrPair withPtrEq (fun _ _ _ _ => rfl) eqQ_refl a b a fun _ =>
+    match a, b with
+    | .mk t q w, .mk t' q' w' =>
+      let x := compC s t t'
+      ⟨(.mk x.1.1 q (w <|> w'), x.1.2 && decide (q = q') && decide (w = w')), by
+        simp only [eqQ]; rw [x.2]⟩
+termination_by structural a
+def compF (s : State) : (f g : FunType) → { r : FunType × Bool // r.2 = eqF f g }
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    let x := compQ s r r'
+    let l := compL s ps ps'
+    let f : FunType := match p, p' with
+      | true, true => .mk x.1.1 l.1.1 v true
+      | true, false => .mk x.1.1 ps v true
+      | false, true => .mk x.1.1 ps' v' true
+      | false, false => .mk x.1.1 [] false false
+    ⟨(f, x.1.2 && l.1.2 && decide (v = v') && decide (p = p')), by
+      simp only [eqF]; rw [x.2, l.2]⟩
+termination_by structural f => f
+/-- The pairwise composites of two parameter lists (as far as the shorter
+goes), and whether the two are equal. -/
+def compL (s : State) : (l l' : List QualType) → { r : List QualType × Bool // r.2 = eqL l l' }
+  | [], [] => ⟨([], true), by simp [eqL]⟩
+  | a :: as, b :: bs =>
+    let x := compQ s a b
+    let y := compL s as bs
+    ⟨(x.1.1 :: y.1.1, x.1.2 && y.1.2), by simp only [eqL]; rw [x.2, y.2]⟩
+  | [], _ :: _ => ⟨([], false), by simp [eqL]⟩
+  | _ :: _, [] => ⟨([], false), by simp [eqL]⟩
+termination_by structural l => l
+end
+
+/-- The composite type of two compatible types (C11 6.2.7p3). -/
+def compositeType (s : State) (a b : CType) : CType := (compC s a b).1.1
+def compositeQual (s : State) (a b : QualType) : QualType := (compQ s a b).1.1
+def compositeFun (s : State) (f g : FunType) : FunType := (compF s f g).1.1
 
 /-- Whether a prototype agrees with a K&R definition whose parameters have
 the promoted types `promoted` (C11 6.7.6.3p15): the same number of
