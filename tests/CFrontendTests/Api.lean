@@ -351,7 +351,7 @@ and evaluates the operands of its `typeof`s (`(({ bounds }), x)`,
 `Elab/Body.lean`, `afterBounds` and `boundStmts`) is part of the lowering
 of variable length arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
-  v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _) _ _ _)
+  v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _ _) _ _ _)
 
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
@@ -365,7 +365,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .atomicFence _ | .atomicSignalFence _ => [.atomics]
     | .vmPtrAdd a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrDiff a b c => .vla :: exprF a ++ exprF b ++ exprF c
-    | .conv _ a | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
+    | .conv _ a _ | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
     | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ => exprF a
     | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ =>

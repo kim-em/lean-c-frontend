@@ -1623,6 +1623,9 @@
             },
             "e": {
               "$ref": "#/$defs/expr"
+            },
+            "fromCast": {
+              "type": "boolean"
             }
           },
           "required": [

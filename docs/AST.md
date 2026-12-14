@@ -965,14 +965,14 @@ nonzero one that rounds to zero `const.float-underflow`.
 
 ### Conversions
 
-Every implicit conversion is a `conv kind e` node whose type is the target
+Every conversion is a `conv kind e fromCast` node whose type is the target
 type. The kinds are `intPromotion`, `usualArith`, `lvalue` (lvalue
 conversion: the value of the object, of the unqualified type), `arrayDecay`,
 `functionDecay`, `toBool`, `nullToPointer` (a null pointer constant,
 including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
-argument passing, `return`), `cast` (an explicit arithmetic cast) and
-`toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
+argument passing, `return`), `cast` (an arithmetic conversion with the
+semantics of a cast, or an identity cast, below) and `toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
 type (a `constexpr` object, or a member of one other than a bit-field) is
 not an lvalue conversion but the constant it holds (`intConst`,
 `floatConst` or `complexConst`, of the object's unqualified type), so that
@@ -990,17 +990,29 @@ those of `&`, `.`, assignment, `++`/`--` and the left of compound
 assignment (the operand of `sizeof` and `_Alignof` is not kept, only its
 type: *Operators*).
 
-An explicit cast (6.5.4) is always a conversion node: one that needs no
-conversion, from a pointer, structure or union type to the same type
-(typedef names aside, so `(T)p` for `typedef int *T` and `int *p`), is an
-identity `conv cast`, whose type is the cast's (with the typedef name it
-was written with, `QualType.written`). Arithmetic casts to the operand's
-own type were already `conv cast` nodes; casts to `void` are `toVoid`.
-`WellTyped` allows `cast` between arithmetic types and, as an identity,
-from a pointer or composite type to the same type. A cast of a null
+A cast expression (6.5.4) `(T)e` is always exactly one conversion node
+with `fromCast` true, applied to the operand after its own lvalue
+conversion or decay (which, like every implicit conversion, have
+`fromCast` false). So `(char *)vp` is `conv pointerToPointer (conv lvalue
+vp) true`, and the conversion of `char *q = vp;` is the same node with
+`fromCast` false. The node's kind is the conversion the cast performs, one
+of `ConvKind.castable`: `cast` (arithmetic), `toBool`, `toVoid`,
+`nullToPointer`, `pointerToInt`, `intToPointer` or `pointerToPointer`. A
+cast that needs no conversion, from a pointer, structure or union type to
+the same type (typedef names aside, so `(T)p` for `typedef int *T` and
+`int *p`), is an identity `conv cast` with `fromCast`, whose type is the
+cast's (with the typedef name it was written with, `QualType.written`);
+an arithmetic cast to the operand's own type is a `conv cast` too. So the
+flag, not the kind, says whether a conversion was written: a `cast` node
+without it is one the frontend inserts with the semantics of a cast (the
+conversion of an index to `ptrdiff_t` in pointer arithmetic, of the
+arguments of the atomic builtins), always between arithmetic types. `WellTyped`
+(`ConvOK`, `CastFlagOK`) allows `cast` between arithmetic types and, as
+an identity with `fromCast`, from a pointer or composite type to the same
+type, and `fromCast` only on the castable kinds. A cast of a null
 pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
-never nodes.
+never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
 
 ### Operators
 
@@ -1680,6 +1692,15 @@ the layouts are those of the original.
   type on it or on its array elements, which the output does not spell
   (`Elab.typeQuerySpelled`), is its value. An identity `conv cast` is a
   cast like any other.
+- Every conversion with `fromCast` is printed as a cast, so it is one again
+  in the output's elaboration (but for a conversion between types that
+  differ only in an aligned typedef's alignment, which the output does not
+  spell, and the casts to `[*]`-bounded types of static initialisers,
+  printed through `void *`). The converse does not hold: the output makes
+  most implicit conversions explicit casts (`pointerToPointer`,
+  `usualArith`, `assign` and so on), which then elaborate with `fromCast`.
+  The normalisation of *Idempotence* (`--emit=decls`) prints neither
+  conversion kinds nor the flag.
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
   `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
 - String literals are the arrays that hold them: `static char __str_N[n] =
@@ -2202,7 +2223,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `stringLit` | `symbol`: S |
 | `sizeofType`, `alignofType` | `operand`: T; `value`: N |
 | `vlaSizeof` | `operand`: T; `size`: E |
-| `conv` | `convKind`: conversion kind; `e`: E |
+| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false) |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |
 | `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs` |

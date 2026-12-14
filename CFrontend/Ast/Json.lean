@@ -546,7 +546,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .stringLit s => do key "symbol"; wStr s
   | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
-  | .conv k x => do key "convKind"; wEnum k; e "e" x
+  | .conv k x c => do key "convKind"; wEnum k; e "e" x; if c then bool "fromCast" true
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
   | .logNot x => e "e" x
   | .arith op k a b => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
@@ -1168,7 +1168,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "stringLit" => fields j "an expression" (ks #["symbol"])
     | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
-    | "conv" => fields j "an expression" (ks #["convKind", "e"])
+    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "logNot" | "deref" | "addrOf" => fields j "an expression" (ks #["e"])
     | "arith" => fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs"])
@@ -1225,7 +1225,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
-  | "conv" => return .conv (← conv "convKind") (← e "e")
+  | "conv" => return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool)
   | "unary" =>
     let op ← fld fs "op" (decEnum "unary operator")
     return .unary op (← ak) (← e "e")

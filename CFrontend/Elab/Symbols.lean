@@ -52,7 +52,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .stringLit s => .stringLit (f.sym s)
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
-  | .conv k e => .conv k (expr f e)
+  | .conv k e c => .conv k (expr f e) c
   | .vlaSizeof t e => .vlaSizeof t (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)
@@ -140,9 +140,9 @@ function designator is decayed rather than having its address taken. -/
 def retargetRef (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
   let x : Expr := .mk (.var (.global sym)) own .lvalue loc
   let addr : Expr :=
-    if isFunction then .mk (.conv .functionDecay x) (.ofType (.pointer own)) .rvalue loc
+    if isFunction then .mk (.conv .functionDecay x false) (.ofType (.pointer own)) .rvalue loc
     else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
-  .mk (.deref (.mk (.conv .pointerToPointer addr) (.ofType (.pointer T)) .rvalue loc)) T .lvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr false) (.ofType (.pointer T)) .rvalue loc)) T .lvalue loc
 
 /-- Replace every `linkKey` by the final symbol, after renaming each
 generated symbol that an assembler name also uses.

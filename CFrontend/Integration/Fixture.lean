@@ -67,9 +67,11 @@ def glob (sym : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.global 
 /-- A local object (here, only parameters). -/
 def loc (name : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.local name)) t l
 /-- Lvalue conversion: the value of an object, of the unqualified type. -/
-def load (e : Expr) : Expr := rv (.conv .lvalue e) e.ty.unqual e.loc
+def load (e : Expr) : Expr := rv (.conv .lvalue e false) e.ty.unqual e.loc
 /-- A conversion of kind `k` to `t`, at the operand's position. -/
-def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e) t e.loc
+def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false) t e.loc
+/-- The conversion of a cast expression, of kind `k` to `t` (`fromCast`). -/
+def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true) t e.loc
 def int (v : Int) (l : SrcPos) : Expr := rv (.intConst v) intT l
 def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bits)) doubleT l
 
@@ -386,7 +388,7 @@ def unitB : Program :=
         (rv (.arith .add (.signed 32) (load (elem (int 0 (b 5 12 70)) (b 5 10 68) (b 5 11 69)))
           (load (elem (rv (.arith .sub (.signed 32) (nAt (b 5 19 77)) (int 1 (b 5 23 81))) intT (b 5 21 79))
             (b 5 17 75) (b 5 18 76)))) intT (b 5 15 73))
-        (conv .cast intT (rv (.vlaSizeof vlaT (vSize (b 5 33 91))) sizeT (b 5 33 91)))) intT (b 5 26 84)))),
+        (castE .cast intT (rv (.vlaSizeof vlaT (vSize (b 5 33 91))) sizeT (b 5 33 91)))) intT (b 5 26 84)))),
       .vlaFree #["v"]]
     (b 1 5 4)
   -- The bound is a local of the body's block; the array is a local that

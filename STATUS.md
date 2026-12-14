@@ -419,6 +419,20 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Cast expressions (#77): `ExprNode.conv` has a third field, `fromCast :
+  Bool` (JSON `fromCast`, optional, written only when true), set on the
+  one conversion node of each cast expression (C11 6.5.4) and on no other,
+  so that `(char *)vp` and the implicit conversion of `char *q = vp;`
+  (both `pointerToPointer`) can be told apart. A `match` needs the extra
+  pattern. The identity casts of #44 are `conv cast` nodes with the flag;
+  a `conv cast` without it is a conversion the frontend inserts, between
+  arithmetic types. The checker rejects the flag on a kind a cast does not
+  perform (`ConvKind.castable`: not `lvalue`, the decays, the promotions,
+  `usualArith` or `assign`) and an identity `cast` without it. `--emit=c`
+  prints every flagged conversion as a cast, and makes most implicit
+  conversions casts too, so the flag survives the round trip but may be
+  gained (`docs/AST.md`, *Conversions* and *--emit=c*). JSON stays at
+  version 1.
 - Declaration and definition positions (#47): `GlobalVar` and
   `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
   `declLocs`, optional, omitted when empty), the positions of all the

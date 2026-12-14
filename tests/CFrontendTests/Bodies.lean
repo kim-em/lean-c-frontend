@@ -31,7 +31,7 @@ mutual
 /-- Every expression node in an expression, outermost first. -/
 partial def exprNodes (e : Expr) : Array Expr :=
   #[e] ++ match e.node with
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
@@ -350,7 +350,7 @@ def typeQueryTests : List TestCase :=
     | _ => none
   let vla := ns.filter (·.node matches .vlaSizeof ..)
   let casts := ns.filter fun e => match e.node with
-    | .conv .cast x => e.ty.ty.same x.ty.ty
+    | .conv .cast x _ => e.ty.ty.same x.ty.ty
     | _ => false
   let (z, _) := elabC "int g(int *p) { return (void *)0 == (void *)(void *)0 && p != (void *)(void *)0; }"
   let (enumC, _) := elabC "enum E { A = sizeof (long), B = _Alignof (int) }; int a[sizeof (short)];"
@@ -416,7 +416,7 @@ where
   the operand of a conversion there, or the right operand of a comma). -/
   mapRet (g : Expr → Expr) (q : Program) : Program :=
     let atV (e : Expr) : Expr := match e.node with
-      | .conv k x => (.mk (.conv k (g x)) e.ty e.cat e.loc)
+      | .conv k x c => (.mk (.conv k (g x) c) e.ty e.cat e.loc)
       | .comma x y => (.mk (.comma x (g y)) e.ty e.cat e.loc)
       | _ => g e
     let rec go : Stmt → Stmt
@@ -512,6 +512,68 @@ def builtinTests : List TestCase :=
       let has (q : Program) (t : String) := ((out q).splitOn t).length > 1
       has n "__builtin_clzl(" && has n "__builtin_clzll(" && has a "__builtin_sel(" && has c "my_store(")]
 
+/-- The conversion of each assignment statement's right operand, rewritten
+by `g` (for the checker's must-fail tests). -/
+def mapAssignConv (g : ConvKind → Bool → Option Bool) (q : Program) : Program :=
+  mapBodies q fun
+    | .expr (.mk (.assign l (.mk (.conv k x c) rt rc rl)) t cat loc) =>
+      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c)) rt rc rl)) t cat loc)]
+    | s => #[s]
+
+/-- The conversions of cast expressions (`fromCast`, #77). -/
+def castFlagTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let src := "typedef struct S { int a; } S;
+    void *vp; char *q, *r; int i, j, *ip, *z; long l, m, pl; double d; _Bool b; S s, t;
+    void f(void) {
+      q = vp; r = (char *)vp; l = i; m = (long)i; t = (S)s; z = (int *)0;
+      b = (_Bool)d; pl = (long)r; ip = (int *)16; (void)q; m = (long)(char)(short)i;
+      int k = (int)d; j = i;
+    }"
+  let (p, ds) := elabC src
+  let ns := nodesOf p "f"
+  let flagged := ns.filterMap fun e => match e.node with
+    | .conv k _ true => some k
+    | _ => none
+  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false
+  let castKinds (q : Program) : Array ConvKind := (nodesOf q "f").filterMap fun e => match e.node with
+    | .conv k _ true => some k
+    | _ => none
+  let out := Emit.emitC Target.x86_64_linux Dialect.default p
+  let (p2, ds2) := elabC out
+  let json := JsonCodec.encodeString p
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   checkEq "each cast expression is one flagged conversion, of its kind" flagged
+     #[.pointerToPointer, .cast, .cast, .nullToPointer, .toBool, .pointerToInt, .intToPointer,
+       .toVoid, .cast, .cast, .cast, .cast],
+   checkEq "the implicit conversion of q = vp is not flagged" unflaggedPtr 1,
+   check "no implicit conversion is flagged"
+     (ns.all fun e => match e.node with
+       | .conv .lvalue _ c | .conv .arrayDecay _ c | .conv .functionDecay _ c | .conv .assign _ c => !c
+       | _ => true),
+   check "the JSON round trip keeps the flags" ((JsonCodec.roundTrip p).toOption.isSome),
+   check "fromCast is written only when true"
+     ((json.splitOn "\"fromCast\":true").length == flagged.size + 1 &&
+      (json.splitOn "\"fromCast\":false").length == 1) s!"{(json.splitOn "\"fromCast\"").length - 1}",
+   check "a conversion without fromCast reads as not flagged"
+     (match JsonCodec.decodeString (json.replace ",\"fromCast\":true" "") with
+      | .ok q => castKinds q == #[] && ok q == false
+      | .error _ => false),
+   check "--emit=c keeps every cast (it may add more)"
+     (errorIds ds2 == [] && flagged.all fun k => (castKinds p2).contains k) s!"{out}",
+   check "a flagged lvalue conversion is rejected (must fail)"
+     (!ok (mapBodies p fun
+        | .expr (.mk (.assign l (.mk (.conv .lvalue x _) rt rc rl)) t cat loc) =>
+          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true) rt rc rl)) t cat loc)]
+        | s => #[s])),
+   check "a flagged assign conversion is rejected (must fail)"
+     (!ok (mapAssignConv (fun k _ => if k == .assign then some true else none) p)),
+   check "an unflagged identity cast is rejected (must fail)"
+     (!ok (mapAssignConv (fun k _ => if k == .cast then some false else none) p)),
+   check "an unflagged pointer conversion is accepted"
+     (ok (mapAssignConv (fun k _ => if k == .pointerToPointer then some false else none) p))]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -520,6 +582,7 @@ def suites : List (String × List TestCase) :=
    ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
-   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests)]
+   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
+   ("cast expressions", castFlagTests)]
 
 end CFrontendTests.BodyTests

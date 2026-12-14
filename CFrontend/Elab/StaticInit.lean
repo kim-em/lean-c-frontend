@@ -69,7 +69,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .vlaSizeof _ x => hasSideEffects x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
@@ -397,12 +397,12 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       let (re, _) := (← evalArith s x).toCpx f
       let (im, _) := (← evalArith s y).toCpx f
       return .cpx re im
-    | .conv .lvalue x =>
+    | .conv .lvalue x _ =>
       match namedConstant s x with
       | some (.scalar v) => return ← evalArith s v
       | some .zero => return .cpx (.zero f) (.zero f)
       | _ => notC "an object's value"
-    | .conv kind x =>
+    | .conv kind x _ =>
       if !(kind matches .usualArith | .cast | .assign) then
         notC "a conversion that is not allowed in an arithmetic constant expression"
       if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
@@ -448,7 +448,7 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
     match ← fmtOf e.ty.ty with
     | some _ => return .flt v
     | none => notC "a floating constant of non-floating type"
-  | .conv .lvalue (.mk (.complexPart imag y) _ _ _) =>
+  | .conv .lvalue (.mk (.complexPart imag y) _ _ _) _ =>
     -- A part of a `constexpr` complex object.
     match namedConstant s y, ← fmtOf e.ty.ty with
     | some (.scalar v), _ =>
@@ -457,13 +457,13 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       | _ => notC "a part of a non-complex value"
     | some .zero, some f => return .flt (.zero f)
     | _, _ => notC "an object's value"
-  | .conv .lvalue x =>
+  | .conv .lvalue x _ =>
     match namedConstant s x, ← fmtOf e.ty.ty with
     | some (.scalar v), _ => evalArith s v
     | some .zero, some f => return .flt (.zero f)
     | some .zero, none => if e.ty.ty.isInteger then return .int 0 else notC "an object's value"
     | _, _ => notC "an object's value"
-  | .conv .toBool x =>
+  | .conv .toBool x _ =>
     -- A pointer constant converts too: null to 0, an address to 1.
     if x.ty.ty.isPointer || x.ty.ty matches .nullptr then
       match ptrConst s x with
@@ -476,7 +476,7 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
       let v ← evalArith s x
       if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
       return .int (if v.isZero then 0 else 1)
-  | .conv kind x =>
+  | .conv kind x _ =>
     if !(kind matches .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion) then
       notC "a conversion that is not allowed in an arithmetic constant expression"
     if !x.ty.ty.isArithmetic then notC "a conversion from a non-arithmetic type"
@@ -568,15 +568,15 @@ partial def lvalueAddr (s : State) (e : AExpr) : Option (String × Int) :=
 /-- The value of an address constant or integer-valued pointer constant. -/
 partial def ptrConst (s : State) (e : AExpr) : Option PtrConst :=
   match e.node with
-  | .conv .arrayDecay x | .conv .functionDecay x | .addrOf x =>
+  | .conv .arrayDecay x _ | .conv .functionDecay x _ | .addrOf x =>
     (lvalueAddr s x).map fun (sym, o) => .addr sym o
-  | .conv .pointerToPointer x => ptrConst s x
+  | .conv .pointerToPointer x _ => ptrConst s x
   -- A pointer cast that needs no conversion.
-  | .conv .cast x => if e.ty.ty.isPointer then ptrConst s x else none
-  | .conv .nullToPointer _ => some (.int 0)
+  | .conv .cast x _ => if e.ty.ty.isPointer then ptrConst s x else none
+  | .conv .nullToPointer _ _ => some (.int 0)
   -- A named constant: a `constexpr` pointer object or member (C23 6.6p7),
   -- which is null.
-  | .conv .lvalue x =>
+  | .conv .lvalue x _ =>
     match namedConstant s x with
     | some (.scalar v) => ptrConst s v
     | some .zero => some (.int 0)
@@ -595,7 +595,7 @@ partial def ptrConst (s : State) (e : AExpr) : Option PtrConst :=
   -- An integer-valued pointer is its bits: the value modulo 2^(pointer
   -- width), as GCC converts (so `(void *)((unsigned __int128)1 << 64)` is
   -- null).
-  | .conv .intToPointer x =>
+  | .conv .intToPointer x _ =>
     match (evalIntConst s x).run false with
     | .ok (v, _) => some (.int (v % (2 ^ (8 * s.target.pointer.size) : Nat)))
     | .error _ => none
@@ -636,18 +636,18 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
     | .error _ => x
   match e.node with
   -- Through the lvalue whose address it is (`&(c ? a : b)[1]`).
-  | .conv .arrayDecay x => re (.conv .arrayDecay (foldLvalue x))
-  | .conv .functionDecay x => re (.conv .functionDecay (foldLvalue x))
+  | .conv .arrayDecay x _ => re (.conv .arrayDecay (foldLvalue x) false)
+  | .conv .functionDecay x _ => re (.conv .functionDecay (foldLvalue x) false)
   | .addrOf x => re (.addrOf (foldLvalue x))
-  | .conv .intToPointer x => re (.conv .intToPointer (int x))
-  | .conv .lvalue x =>
+  | .conv .intToPointer x c => re (.conv .intToPointer (int x) c)
+  | .conv .lvalue x _ =>
     match namedConstant s x with
     | some (.scalar v) => foldPtrConds s v
-    | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc))
+    | some .zero => re (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue e.loc) false)
     | _ => e
-  | .conv k x =>
+  | .conv k x c =>
     if k matches .pointerToPointer || (k matches .cast && e.ty.ty.isPointer) then
-      re (.conv k (foldPtrConds s x))
+      re (.conv k (foldPtrConds s x) c)
     else e
   | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p) (int i) sz sub)
   | .cond c a b =>
@@ -689,7 +689,7 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of
       -- pointer width, as GCC accepts.
-      if let .conv .pointerToInt a := e.node then
+      if let .conv .pointerToInt a _ := e.node then
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
           if (ptrConst s a).isSome then return e
       throw (p, "init.not-constant", s!"initializer element is not constant: {why}")
@@ -784,7 +784,7 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
       { st with pieces := st.pieces.push (off + 8, .f64 im) }
     | _, _ =>
       let a := match e.node with
-        | .conv .pointerToInt a => a
+        | .conv .pointerToInt a _ => a
         | _ => e
       match ptrConst s a with
       | some (.int v) => pushInt (toBits (8 * size) v)
