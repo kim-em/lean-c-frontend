@@ -385,6 +385,13 @@ if [ -n "$CLANG" ]; then
   grep -qF -e "[cpp.failed]" -e "[cpp.output]" err.txt && { fail=1; echo "FAIL clang-bare-error: not located"; cat err.txt; }
 fi
 
+# Output of the host preprocessor that is not a diagnostic is kept whole, as
+# a warning; a failure without an error is reported as one.
+printf '#!/bin/sh\nfor a; do case $a in *odd.c) echo "something odd" >&2; exec cc "$@";; *failing.c) echo "something odd" >&2; exit 3;; esac; done\nexec cc "$@"\n' > oddcc; chmod +x oddcc
+printf 'int x;\n' > odd.c; cp odd.c failing.c
+expect unrecognised-host-output 0 "lean-cfront: warning: something odd [cpp.output]" - -- --cpp=external --cc=./oddcc odd.c
+expect host-failure-without-error 1 "[cpp.failed]" - -- --cpp=external --cc=./oddcc failing.c
+
 # A file name that looks like a line of a source excerpt keeps the location
 # of a diagnostic in it: the line markers name the file.
 printf '#error hello\n' > '  27 | warn.c'
