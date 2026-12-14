@@ -222,9 +222,13 @@ partial def caseLabelsIn (acc : Array SrcPos) : Syntax.Stmt → Array SrcPos
 not directly in the body's top-level statement list
 (`ProfileFeature.unstructuredSwitch`). The top-level statements are the
 block items of a compound body, or else the body itself; each may be a chain
-of labels (`case 1: case 2: L: s`), which is allowed. -/
+of labels (`case 1: case 2: L: s`), which is allowed. `#pragma` lines
+before the body's `{` are skipped. -/
 def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
-  let tops : Array Syntax.Stmt := match body with
+  let rec unwrap : Syntax.Stmt → Syntax.Stmt
+    | .withPragma _ _ s => unwrap s
+    | s => s
+  let tops : Array Syntax.Stmt := match unwrap body with
     | .compound _ items => items.filterMap fun
       | .stmt s => some s
       | .decl _ => none
@@ -529,7 +533,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
                 | .ok (.flt f b, false) => isFiniteBits f b
                 | .ok (.cpx f re im, false) => isFiniteBits f re && isFiniteBits f im
                 | _ => false
-        set { s0 with diags := s1.diags, errors := s1.errors }
+        set (s0.withDiagnosticsOf s1)
         return intConstE (if r then 1 else 0) .int pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
@@ -1026,7 +1030,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let s ← argAs 1 cvp
     let n ← argAs 2 (intType t.sizeT)
     if ← rejects .memcpyNonConstant then
-      if !((evalIntConstExpr (← get) n).run false matches .ok _) then
+      -- An integer constant expression whose evaluation does not overflow.
+      if !((evalIntConstExpr (← get) n).run false matches .ok (_, false)) then
         profileCheck n.loc .memcpyNonConstant
     return some (mk .memcpy #[d, s, n] vp)
   | "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" =>
@@ -1047,8 +1052,10 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     return some (mk (.overflow op) #[a, b, r] (intType .bool))
   | _ =>
     if n.startsWith "__atomic_" || n.startsWith "__sync_" then
+      -- Before lowering, which can fail, so that the profile's error is
+      -- reported whatever the arguments.
+      profileCheck pos .atomics n
       if let some r ← atomicBuiltin pos n args then
-        profileCheck pos .atomics n
         return some r
     if n.startsWith "__c11_atomic_" then
       profileCheck pos .atomics n
@@ -1725,14 +1732,17 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) : ElabM (Option Ini
   let .compoundLit l tn items := e | return none
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
-  -- elaborated again, as an initialiser list or as itself.
+  -- elaborated again, as an initialiser list or as itself. As a list, its
+  -- type name is not elaborated again, so its profile errors are kept.
   let s0 ← get
   let ct ← tryCatch (some <$> elabTypeName (hooks ()) tn) fun _ => pure none
+  let s1 ← get
   set s0
   let some ct := ct | return none
   let same := match ct.ty, t.ty with
     | .array a .incomplete, .array b _ => compatibleType s0 a.ty b.ty
     | x, y => compatibleType s0 x y
+  if same then set (s0.withProfileErrorsOf s1)
   return if same then some (.list l items) else none
 
 /-- Elaborate the initialiser of an object of type `t` (C11 6.7.9). -/
@@ -2374,6 +2384,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
           if ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
             let r ← elabRValue rhs
             if r.ty.ty.isInteger then
+              -- A bound of a variable length array, without its declarator.
+              profileCheck (exprPos e) .vla
               pushLive u false
               return .vlaBound u (← promote r)
     return .expr (← elabRValue e)

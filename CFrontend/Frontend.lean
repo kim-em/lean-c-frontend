@@ -155,10 +155,14 @@ def TokenOrigins.annotate (o? : Option TokenOrigins) (ds : Array Diagnostic) : A
 
 /-- The diagnostic for a lexer error. A `_BitInt` constant
 (`unsupported.bitint`) is `profile.bitint` when the profile rejects
-`_BitInt`, as the elaborator reports the type. -/
+`_BitInt`, as the elaborator reports the type, and an imaginary constant
+that the lexer refuses (`unsupported.complex`: an integer or `long double`
+one) is `profile.complex` when the profile rejects complex types. -/
 def lexDiagnostic (opts : Options) (ld : Syntax.LexDiag) : Diagnostic :=
-  if ld.id == "unsupported.bitint" && opts.profile.rejects .bitInt then
-    Diagnostic.error ProfileFeature.bitInt.diagId (Profile.message .bitInt) (some ⟨ld.pos, ld.pos⟩)
+  let asProfile (f : ProfileFeature) :=
+    Diagnostic.error f.diagId (Profile.message f) (some ⟨ld.pos, ld.pos⟩)
+  if ld.id == "unsupported.bitint" && opts.profile.rejects .bitInt then asProfile .bitInt
+  else if ld.id == "unsupported.complex" && opts.profile.rejects .complex then asProfile .complex
   else Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
 
 /-- Run the preprocessor, lexer and parser on a file, with the external

@@ -372,6 +372,23 @@ def failUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : Elab
 def errorUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : ElabM Unit := do
   if (← rejects f) then profileError pos f else error pos id msg
 
+/-- The state `s0` with the diagnostics of the later state `s1`: a
+rollback that keeps diagnostics. The record of the profile errors reported
+(`profileReported`) is kept with them, so that a system header still gets
+one error per class. -/
+def State.withDiagnosticsOf (s0 s1 : State) : State :=
+  { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported }
+
+/-- The state `s0` with the profile errors (`profile.*`) that the later state
+`s1` added: a rollback that discards the other diagnostics of work done
+again or abandoned, but must keep the rejection of a class whose use is not
+elaborated again (as with a compound literal's type name, `compoundAsList?`). -/
+def State.withProfileErrorsOf (s0 s1 : State) : State :=
+  let added := (s1.diags.extract s0.diags.size s1.diags.size).filter
+    (fun d => d.severity == .error && d.id.startsWith "profile.")
+  { s0 with diags := s0.diags ++ added, errors := s0.errors + added.size,
+            profileReported := s1.profileReported }
+
 /-- Run `x`; if it fails, run `recover`. Diagnostics are kept. -/
 def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
   tryCatch x fun _ => recover
@@ -380,7 +397,7 @@ def recovering (x : ElabM α) (recover : ElabM α) : ElabM α :=
 state is undone, whether it succeeds or fails. -/
 def checkOnly (x : ElabM α) : ElabM Unit := do
   let s ← get
-  let restore := fun (s' : State) => set { s with diags := s'.diags, errors := s'.errors }
+  let restore := fun (s' : State) => set (s.withDiagnosticsOf s')
   try
     let _ ← x
     restore (← get)

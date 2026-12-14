@@ -121,7 +121,8 @@ def gnucVersion : Nat × Nat × Nat := (4, 2, 1)
 /-- The predefined macros for a target, dialect, feature set and elaboration
 profile, in the order they are defined. A profile that rejects variable
 length arrays, atomics or complex types adds `__STDC_NO_VLA__`,
-`__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (C11 6.10.8.3), and one that
+`__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (C11 6.10.8.3), the last with
+`__GCC_IEC_559_COMPLEX` 0 (no Annex G complex arithmetic), and one that
 rejects `__int128` omits `__SIZEOF_INT128__`, as GCC does on targets without
 it. Rejecting thread-local storage does not define `__STDC_NO_THREADS__`:
 that macro says that `<threads.h>` is missing (C11 6.10.8.3), and the header
@@ -150,7 +151,8 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   if !f.threads then ms := ms.push (obj "__STDC_NO_THREADS__" "1")
   if p.rejects .complex then ms := ms.push (obj "__STDC_NO_COMPLEX__" "1")
   ms := ms ++ #[obj "__STDC_IEC_559__" "1", obj "__GCC_IEC_559" "2",
-    obj "__GCC_IEC_559_COMPLEX" "2", obj "__STDC_ISO_10646__" "201706L"]
+    obj "__GCC_IEC_559_COMPLEX" (if p.rejects .complex then "0" else "2"),
+    obj "__STDC_ISO_10646__" "201706L"]
   -- Architecture and operating system.
   for (n, b) in t.archMacros do ms := ms.push (obj n b)
   if d.gnu then
