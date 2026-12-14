@@ -385,13 +385,20 @@ Not yet complete, and what remains for each:
     `'\777'`, `u'\x12345'`, in character constants and string literals
     of every prefix) is a warning, and the unit keeps its low bits, as GCC
     does (a plain or `u8` constant's byte is then read as its `char` or
-    `unsigned char`); in `#if` it is the warning `cpp.if-escape`, with the
-    same truncation, in every mode and with either preprocessor, as GCC's
-    preprocessor warns. Both are errors otherwise, as before (PLAN.md,
-    *Diagnostics*). Tests in `tests/elab/warn/*-permissive.c`,
+    `unsigned char`), also in `asm` strings. In `#if` the built-in
+    preprocessor gives the warning `cpp.if-escape`, with the same
+    truncation, in every mode, as GCC's preprocessor warns: with
+    `--cpp=external` a GCC host gives its warning (`cpp.warning`) and the
+    same value, but a Clang host rejects the escape (`cpp.error`), even
+    with `-fpermissive`. Both are errors otherwise, as before (PLAN.md,
+    *Diagnostics*). A pointer converted to a wider integer (`__int128`) is
+    sign-extended, as GCC does on both targets, at run time and in static
+    initialisers, and `&*q` in a static initialiser is `q` (C11
+    6.5.3.2p3), also for an integer-valued `q` (`&*(int *)0`). Tests in `tests/elab/warn/*-permissive.c`,
     `cpp-if-escape.c`, `tests/elab/fail/pointer-to-int-*.c` and
-    `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors and
-    the `--emit=c` round trip against GCC).
+    `asm-escape-out-of-range.c`, `tests/interp/progs/pointer_to_int128.c`
+    and `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors,
+    the external one GCC, and the `--emit=c` round trip against GCC).
   - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
     `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
     `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in

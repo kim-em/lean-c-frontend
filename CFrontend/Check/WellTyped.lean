@@ -1111,7 +1111,7 @@ def lvalAddr (ld : Bool) : Nat → Expr → Option (String × Int)
     | _, _ => none
   | _ + 1, _ => none
 /-- The value of a pointer constant (6.6p7, p9): `&` of an lvalue, a
-decayed array or function, a pointer conversion, a null pointer constant
+decayed array or function (`&*q` being `q`), a pointer conversion, a null pointer constant
 converted to a pointer, an integer constant expression (`iceVal`)
 converted to a pointer, a named constant (`namedInit`; only with `ld`, which
 lets the value read an object), the selected arm of a conditional whose
@@ -1124,6 +1124,9 @@ integer-valued pointer, keeps the value modulo 2^(pointer width)
 (6.3.2.3p5, as GCC converts), so a value that is zero there is null. -/
 def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
   | 0, _ => none
+  -- `&*q` is `q`, which is not dereferenced (6.5.3.2p3), also when it is
+  -- an integer value.
+  | n + 1, .mk (.addrOf (.mk (.deref q) _ _ _)) _ _ _ => ptrVal ld n q
   | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
   | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr ld n x).map fun (s, o) => .addr s o
   | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal ld n x

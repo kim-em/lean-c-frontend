@@ -739,6 +739,8 @@ long gl = &g;
 static int h(int x) { return x; }
 static int r(void) { return NULL; }
 static long rl(int *p) { return p; }
+int nz = &*(int *)0;
+__int128 big = (void *)-1;
 int ca = '\x1234', cb = '\777', cc = '\x180', cd = 'a\x162';
 int wa = L'\x123456789', wb = L'\x1ffffffff';
 int ua = u'\x12345';
@@ -758,15 +760,16 @@ int main(void) {
   long b; b = p;
   unsigned char c = &g;
   int d = h(NULL);
-  printf("%d %d %d %d %d %d %d %d %d %d\n", t[0], t[1], gl == (long)&g, r(), rl(&g) == (long)&g,
-         a, b == (long)p, c == (unsigned char)(long)&g, d, ifs);
-  printf("%x %x %x %x %x %x %x %x\n", ca, cb, cc, cd, wa, wb, ua, Ua);
+  printf("%d %d %d %d %d %d %d %d %d %d %d %d\n", t[0], t[1], gl == (long)&g, r(), rl(&g) == (long)&g,
+         a, b == (long)p, c == (unsigned char)(long)&g, d, ifs, nz, big == -1);
+  printf("%x %x %x %x %x %x %x %x\n", (unsigned)ca, (unsigned)cb, (unsigned)cc, (unsigned)cd,
+         (unsigned)wa, (unsigned)wb, (unsigned)ua, Ua);
   printf("%x %x %d %x %x %x %x\n", (unsigned char)s[0], (unsigned char)s[1], (int)sizeof s,
-         s16[0], s16[1], s32[0], sw[0]);
+         (unsigned)s16[0], (unsigned)s16[1], (unsigned)s32[0], (unsigned)sw[0]);
   return 5;
 }
 EOF
-want2='0 0 1 0 1 0 1 1 0 1
+want2='0 0 1 0 1 0 1 1 0 1 0 1
 34 ffffffff ffffff80 6162 23456789 ffffffff 2345 ffffffff
 34 ff 3 2345 0 23456789 ffffffff'
 expect permissive2-off 1 "[conv.pointer-to-int]" - -- permissive2.c
@@ -775,8 +778,13 @@ expect permissive2-if-escape 1 "warning: escape sequence out of range for the ch
 expect permissive2-ptr 0 "warning: initialization makes an integer from a pointer without a cast [conv.pointer-to-int]" - -- -fpermissive permissive2.c
 expect permissive2-escape 0 "warning: escape sequence out of range for the character constant's type (truncated) [const.escape-out-of-range]" - -- -fpermissive permissive2.c
 expect permissive2-string 0 "warning: escape sequence out of range for the string's element type (truncated) [const.escape-out-of-range]" - -- -fpermissive permissive2.c
+# The whole of the program's stdout, with each preprocessor; the external
+# one is GCC (Clang's preprocessor rejects the out-of-range escapes in #if).
 for c in internal external; do
-  expect "permissive2-run-$c" 5 - "$want2" -- --cpp=$c -w -fpermissive --run permissive2.c
+  expect "permissive2-run-$c" 5 - "observation 1: exit 5" -- --cpp=$c --cc="${GCC:-gcc}" -w -fpermissive --run permissive2.c
+  got2=$(sed -n '/^stdout [0-9]*$/,$p' out.txt | tail -n +2)
+  if [ "$got2" = "$want2" ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL permissive2-stdout-$c:"; sed 's/^/  stdout: /' out.txt; fi
 done
 expect permissive2-emit 0 - - -- -fpermissive -w --emit=c -o permissive2-out.c permissive2.c
 expect permissive2-reelab 0 "" - -- permissive2-out.c

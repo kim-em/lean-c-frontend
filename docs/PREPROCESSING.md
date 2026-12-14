@@ -899,7 +899,9 @@ looked at beyond its directive name.
   multi-character constants as GCC, with `cpp.multichar`; an escape out of
   range for the code unit keeps its low bits, as GCC, with the warning
   `cpp.if-escape` in every mode, where the elaborator's
-  `const.escape-out-of-range` is an error without `-fpermissive`), integer
+  `const.escape-out-of-range` is an error without `-fpermissive`; with
+  `--cpp=external`, a GCC host warns alike, `cpp.warning`, while a Clang
+  host rejects the escape, `cpp.error`), integer
   constants with their suffixes (one too large for `intmax_t` is unsigned,
   with `cpp.if-unsigned`, or an error if it does not fit `uintmax_t`),
   short-circuit evaluation (division by zero is an error only in an
