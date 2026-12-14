@@ -711,8 +711,14 @@ def complexTests : List TestCase :=
      (withGlobals #[gvar "g" dzT (some (gi (.scalar (e (.complexConst (fd one) (fd two)) dzT)) #[.float64 (BitVec.ofNat 64 two), .float64 (BitVec.ofNat 64 one)]))]),
    pass "float _Complex g = 1.0fi;"
      (withGlobals #[gvar "g" fzT (some (gi (.scalar (e (.complexConst (ff 0) (ff 0x3F800000)) fzT)) #[.zeros 4, .float32 0x3F800000]))]),
-   reject "a float _Complex constant with binary64 parts"
-     (withGlobals #[gvar "g" fzT (some (gi (.scalar (e (.complexConst (fd 0) (fd 0)) fzT)) #[.zeros 8]))]),
+   -- In a function body, where only `ComplexConstOK` can reject it (the
+   -- same statement with binary32 parts passes).
+   pass "a float _Complex constant with binary32 parts, as a statement"
+     (cplxExpr (e (.complexConst (ff 0) (ff 0x3F800000)) fzT)),
+   reject "a float _Complex constant with binary64 parts, as a statement"
+     (cplxExpr (e (.complexConst (fd 0) (fd 0x3FF0000000000000)) fzT)),
+   reject "a float _Complex constant with one binary64 part, as a statement"
+     (cplxExpr (e (.complexConst (ff 0) (fd 0)) fzT)),
    reject "a double constant with a binary32 bit pattern"
      (retNull (e (.conv .cast (e (.floatConst (ff 0)) (ty (.float .double)))) intT)),
    pass "return z * x;" (cplxFn #[.ret (some (e (.arith .mul .complexDouble zR xR) dzT))]),
