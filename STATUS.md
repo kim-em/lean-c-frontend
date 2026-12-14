@@ -342,8 +342,8 @@ milestones 4 and 6 above.
 
 - The library entry point is `CFrontend.elaborate : Env → String →
   (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
-  (#38), not the `Options → String → Except (Array Diagnostic) Program`
-  that PLAN.md and the old `docs/INTERFACE.md` named: an `Env` carries the
+  (#38; PLAN.md, *Outputs*, since #43), replacing the earlier
+  `Options → String → Except (Array Diagnostic) Program`: an `Env` carries the
   search list and the header files as well as the options, and
   `Elaborated` carries the warnings with the program. The closest pure form
   of PLAN.md's signature is `CFrontend.elaborateOpts : Options → String →
