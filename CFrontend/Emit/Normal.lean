@@ -297,6 +297,12 @@ The bodies of the functions a program defines, under the normalisation of
   the copy of its code units, without trailing zeros (the output's
   `__builtin_memcpy` from its `__lcf_init` object is the same). A compound
   literal is the comma expression of these steps, then its object;
+- a constant `sizeof` or `_Alignof` is printed with its operand type and
+  value, unless `--emit=c` prints it as its value
+  (`Elab.typeQuerySpelled`: a `[*]` bound, or for `_Alignof` an
+  alignment of an aligned type), and then as that integer constant; a
+  `sizeof` of a variable length array type with its operand type and size
+  expression;
 - conversions are printed as casts to their type, without their kind, and
   a conversion to the operand's own type (ignoring qualifiers, alignments
   of aligned types and whether a function type has a prototype) is dropped; an integer conversion or
@@ -424,6 +430,12 @@ def isStringArray (c : BCtx) (x : Expr) : Bool :=
 /-- The expression with conversions simplified (see above). -/
 partial def simp (c : BCtx) (e : Expr) : Expr :=
   match e with
+  -- A constant `sizeof` or `_Alignof` that `--emit=c` prints as its value.
+  | .mk (.sizeofType t v) ty cat loc | .mk (.alignofType t v) ty cat loc =>
+    if Elab.typeQuerySpelled (e.node matches .alignofType ..) t then e
+    else .mk (.intConst v) ty cat loc
+  -- `--emit=c` prints a `vlaSizeof` as its size expression.
+  | .mk (.vlaSizeof _ sz) _ _ _ => simp c sz
   | .mk (.conv k x) ty cat loc =>
     let x := simp c x
     if k != .toVoid && sameLoose x.ty.ty ty.ty then x
@@ -521,6 +533,9 @@ partial def px (e : Expr) : B String := do
   | .var (.local n) => localName n
   | .var (.global s) => return "@" ++ target c.ext c.strs s
   | .intConst v => return s!"{v}:{← tyB e.ty}"
+  | .sizeofType t v => return s!"(sizeof {← liftN (ty t)} {v})"
+  | .alignofType t v => return s!"(alignof {← liftN (ty t)} {v})"
+  | .vlaSizeof t sz => return s!"(vla-sizeof {← liftN (ty t)} {← px sz})"
   | .floatConst b => return s!"f{b.toNat}:{← tyB e.ty}"
   | .complexConst re im => return s!"c{re.toNat},{im.toNat}:{← tyB e.ty}"
   | .stringLit s => return "@" ++ target c.ext c.strs s
@@ -721,7 +736,10 @@ partial def matchBounds : CType → CType → List (String × String)
 arithmetic (so without side effects), the same up to locations. -/
 partial def pureSame (a b : Expr) : Bool :=
   a.ty == b.ty && match a.node, b.node with
+  | .vlaSizeof _ x, _ => pureSame x b
+  | _, .vlaSizeof _ y => pureSame a y
   | .intConst x, .intConst y => x == y
+  | .sizeofType t x, .sizeofType t' y | .alignofType t x, .alignofType t' y => t == t' && x == y
   | .var x, .var y => x == y
   | .conv k x, .conv k' y => k == k' && pureSame x y
   | .arith op k x y, .arith op' k' x' y' => op == op' && k == k' && pureSame x x' && pureSame y y'
@@ -729,13 +747,24 @@ partial def pureSame (a b : Expr) : Bool :=
 
 /-- Whether `e` is the bound the output recomputes from a split parameter
 whose bound at the same position is `w`: `sizeof (*P) / sizeof (*P)[0]`,
-elaborated as `(w * B) / B`. -/
+elaborated as `(w * B) / B` (the size a `vlaSizeof`, and the element's
+size, when constant, a `sizeofType`). -/
 def recomputedBound (w : String) (e : Expr) : Bool :=
+  let size (x : Expr) : Expr := match x.node with
+    | .vlaSizeof _ s => s
+    | _ => x
+  let constant (x : Expr) : Option Int := match (stripConvs x).node with
+    | .intConst v => some v
+    | .sizeofType _ v => some v
+    | _ => none
   match (stripConvs e).node with
-  | .arith .div _ (.mk (.arith .mul _ x b) _ _ _) b' =>
-    (match (stripConvs x).node with
-     | .var (.local v) => v == w
-     | _ => false) && pureSame b b'
+  | .arith .div _ n b' =>
+    match (size n).node with
+    | .arith .mul _ x b =>
+      (match (stripConvs x).node with
+       | .var (.local v) => v == w
+       | _ => false) && (pureSame b b' || ((constant b).isSome && constant b == constant b'))
+    | _ => false
   | _ => false
 
 /-- A variably modified parameter that `--emit=c` splits (`docs/AST.md`,

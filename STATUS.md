@@ -407,6 +407,25 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Type queries and identity casts (#44): new expression kinds
+  `sizeofType operand value` and `alignofType operand value` (JSON
+  `sizeofType`/`alignofType` with `operand` and `value`), the constant
+  `sizeof` and `_Alignof`, which used to be `intConst`s, and `vlaSizeof
+  operand size` (JSON `vlaSizeof` with `operand` and `size`), the
+  `sizeof` of a variable length array, wrapping the size expression that
+  used to stand alone; all `size_t` rvalues. For `sizeof expr` the operand
+  is the expression's type (the expression itself, which is not
+  evaluated, is not kept); a variably modified operand type that is not a
+  VLA has `[*]` bounds. `__alignof__` of an object declared with another
+  alignment stays an `intConst`. Both constant forms are integer constant
+  expressions wherever one is required, and static data hold their values.
+  An explicit cast that needs no conversion (to a structure, union or
+  pointer type that is the operand's, typedefs included) is now a `conv
+  cast` (it used to vanish); `(void *)(void *)0` is still a null pointer
+  constant. A consumer that matched `intConst` for `sizeof`, or the bare
+  size expression of a VLA `sizeof`, needs the new cases; one that folds
+  should take `value`, and one that evaluates `vlaSizeof` its `size`.
+  JSON stays at version 1.
 - `Quals` has a new field, `align : Nat` (default 0; #45): the alignment
   of an aligned typedef or pointer declarator (`docs/AST.md`, *Types*:
   aligned types). It takes part in `Quals` equality and `QualType.same`

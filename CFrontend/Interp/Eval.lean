@@ -127,8 +127,8 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
       | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .stmtExpr .. => true
   | .builtin b args => b == .memcpy || args.attach.any fun ⟨x, _⟩ => mayCall pure x
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     mayCall pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -177,7 +177,7 @@ objects and calls only functions in `pure`. -/
 partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .var (.global _) => (e.ty.ty matches .function _)
-  | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => true
+  | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
   | .deref p => localAddr pure p
   | .call fn args _ =>
     (match directCallee? fn with
@@ -188,7 +188,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
-  | .conv _ x | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
@@ -243,8 +243,8 @@ mutual
 partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     exprsOfExpr x acc
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -316,7 +316,7 @@ object in `private_` (those whose address is never taken). Its position
 in an evaluation order does not matter. -/
 def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   match _h : e.node with
-  | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .var _ => true
+  | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
   | .conv .lvalue x =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
@@ -356,8 +356,8 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
       | _ => true) || args.any (hasEffect ro)
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
@@ -403,8 +403,8 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all ex
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => true
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
@@ -1310,6 +1310,8 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
   let p := s.ctx.prog
   match e.node with
   | .intConst v => if e.ty.ty matches .nullptr then return .ptr .null else return .int v
+  | .sizeofType _ v | .alignofType _ v => return .int v
+  | .vlaSizeof _ x => evalRV dn x
   | .floatConst b => return .float b
   | .complexConst re im => return .complex re im
   | .complexPart imag x =>

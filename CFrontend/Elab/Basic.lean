@@ -715,6 +715,20 @@ partial def hasUnspecifiedBound : CType → Bool
   | .atomic b _ _ => hasUnspecifiedBound b
   | _ => false
 
+/-- Whether `--emit=c` prints a constant `sizeof` (`alignof = false`) or
+`_Alignof` node of operand type `q` as the operator applied to the type,
+rather than as its value (`docs/AST.md`, *`--emit=c`*): the type has no
+`[*]` bound, which a type name there cannot have, and, for `_Alignof`, no
+alignment of an aligned type on it or on its array elements, which the
+output does not spell (it has no typedef names). The normalisation of
+`--emit=decls` prints the other nodes as their values. -/
+def typeQuerySpelled (alignof : Bool) (q : QualType) : Bool :=
+  !hasUnspecifiedBound q.ty && (!alignof || (q.quals.align == 0 && elemsUnaligned q.ty))
+where
+  elemsUnaligned : CType → Bool
+    | .array (.mk e eq _) _ => eq.align == 0 && elemsUnaligned e
+    | _ => true
+
 /-- The hidden bounds a type refers to, through arrays, pointers and
 function return types. -/
 partial def vmBounds : CType → List String

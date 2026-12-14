@@ -451,7 +451,8 @@ def wFloatBits (v : FloatBits) : EncM Unit := wHex (2 * v.size) v.toNat
 def nodeKind : ExprNode → String
   | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
-  | .stringLit .. => "stringLit" | .conv .. => "conv" | .unary .. => "unary"
+  | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
+  | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
   | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
   | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
   | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
@@ -501,6 +502,8 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
+  | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
+  | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
   | .conv k x => do key "convKind"; wEnum k; e "e" x
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
   | .logNot x => e "e" x
@@ -1105,6 +1108,8 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "complexConst" => fields j "an expression" (ks #["re", "im"])
     | "complexPart" => fields j "an expression" (ks #["imag", "e"])
     | "stringLit" => fields j "an expression" (ks #["symbol"])
+    | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
+    | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
     | "conv" => fields j "an expression" (ks #["convKind", "e"])
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "logNot" | "deref" | "addrOf" => fields j "an expression" (ks #["e"])
@@ -1157,6 +1162,11 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
+  | "sizeofType" => return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "alignofType" => return .alignofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "vlaSizeof" =>
+    let t ← fld fs "operand" decTypeRef
+    return .vlaSizeof t (← e "size")
   | "conv" => return .conv (← conv "convKind") (← e "e")
   | "unary" =>
     let op ← fld fs "op" (decEnum "unary operator")

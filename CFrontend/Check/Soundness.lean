@@ -444,6 +444,15 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
   | C, hC, .mk (.intConst v) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .intConst h.1 h.2
+  | C, hC, .mk (.sizeofType A v) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .sizeofType h.1 h.2
+  | C, hC, .mk (.alignofType A v) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .alignofType h.1 h.2
+  | C, hC, .mk (.vlaSizeof A sz) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
+    exact .vlaSizeof h.1 h.2.1 (checkExpr_sound C hC sz h.2.2)
   | C, hC, .mk (.floatConst b) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .floatConst h.1 h.2

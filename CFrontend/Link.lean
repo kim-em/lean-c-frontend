@@ -92,6 +92,9 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   match n with
   | .var (.global s) => .var (.global (r.sym s))
   | .stringLit s => .stringLit (r.sym s)
+  | .sizeofType t v => .sizeofType (mapQT r t) v
+  | .alignofType t v => .alignofType (mapQT r t) v
+  | .vlaSizeof t x => .vlaSizeof (mapQT r t) (e x)
   | .conv k x => .conv k (e x)
   | .unary op k x => .unary op k (e x)
   | .logNot x => .logNot (e x)

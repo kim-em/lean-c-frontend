@@ -385,7 +385,7 @@ def unitB : Program :=
         (rv (.arith .add (.signed 32) (load (elem (int 0 (b 5 12 70)) (b 5 10 68) (b 5 11 69)))
           (load (elem (rv (.arith .sub (.signed 32) (nAt (b 5 19 77)) (int 1 (b 5 23 81))) intT (b 5 21 79))
             (b 5 17 75) (b 5 18 76)))) intT (b 5 15 73))
-        (conv .cast intT (vSize (b 5 33 91)))) intT (b 5 26 84)))),
+        (conv .cast intT (rv (.vlaSizeof vlaT (vSize (b 5 33 91))) sizeT (b 5 33 91)))) intT (b 5 26 84)))),
       .vlaFree #["v"]]
     (b 1 5 4)
   -- The bound is a local of the body's block; the array is a local that

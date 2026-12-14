@@ -329,6 +329,59 @@ def fileAsmTests : List TestCase :=
    check "bytes that are UTF-8 (must fail)" (!ok (withBytes "# a" #[0x61])) "the checker accepts them",
    check "bytes that are not the template (must fail)" (!ok (withBytes "# a" #[0xff])) "the checker accepts them"]
 
+/-- The operand types of `sizeof` and `_Alignof`, VLA `sizeof`, and casts
+that need no conversion (#44). -/
+def typeQueryTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
+  let (p, ds) := elabC "typedef struct S { int a[3]; } S; typedef int *IP;
+    int f(int n, int *ip, S s) {
+      S t = (S)s; IP q = (IP)ip; int *r = (int *)ip;
+      int x = sizeof (int) + sizeof s + _Alignof (double) + sizeof (char[n]) + sizeof (S[2]);
+      (void)t; (void)q; (void)r;
+      return x;
+    }"
+  let ns := nodesOf p "f"
+  let sizeofs := ns.filterMap fun e => match e.node with
+    | .sizeofType t v => some (t.ty, v)
+    | _ => none
+  let aligns := ns.filterMap fun e => match e.node with
+    | .alignofType t v => some (t.ty, v)
+    | _ => none
+  let vla := ns.filter (·.node matches .vlaSizeof ..)
+  let casts := ns.filter fun e => match e.node with
+    | .conv .cast x => e.ty.ty.same x.ty.ty
+    | _ => false
+  let (z, _) := elabC "int g(int *p) { return (void *)0 == (void *)(void *)0 && p != (void *)(void *)0; }"
+  let (enumC, _) := elabC "enum E { A = sizeof (long), B = _Alignof (int) }; int a[sizeof (short)];"
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   check "the JSON round trip" (rt p),
+   checkEq "constant sizeof keeps the operand type and value"
+     (sizeofs.map (·.2)) #[4, 12, 24],
+   check "sizeof of an expression records its type" (sizeofs.any fun (t, _) => t matches .composite _),
+   checkEq "_Alignof keeps the operand type" aligns #[(.float .double, 8)],
+   checkEq "a VLA sizeof is one vlaSizeof node" vla.size 1,
+   check "its operand is the variable length array type"
+     (vla.all fun e => match e.node with
+       | .vlaSizeof t _ => (t.ty matches .array _ (.variable _))
+       | _ => false),
+   checkEq "identity casts are kept, typedef'd ones too" casts.size 3,
+   checkEq "a cast null pointer constant is still one" (errorIds (elabC "void *p = (void *)(void *)0;").2) [],
+   check "and compares" (ok z),
+   check "integer constant expressions still fold"
+     (enumC.enums.any (·.enumerators.toList.map (·.2) == [8, 4]) && ok enumC),
+   check "a wrong sizeof value is rejected" (ok w && !ok (bump w)) "accepted"]
+where
+  w : Program := (elabC "unsigned long w(void) { return sizeof (int); }").1
+  /-- The program with its `return sizeof` values plus one. -/
+  bump (q : Program) : Program :=
+    let rec go : Stmt → Stmt
+      | .block ls ss => .block ls (ss.map go)
+      | .ret (some (.mk (.sizeofType t v) T c l)) => .ret (some (.mk (.sizeofType t (v + 1)) T c l))
+      | s => s
+    { q with functions := q.functions.map fun f => { f with body := f.body.map fun b => { b with body := go b.body } } }
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -336,6 +389,7 @@ def suites : List (String × List TestCase) :=
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
    ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
-   ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests)]
+   ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
+   ("type queries and identity casts", typeQueryTests)]
 
 end CFrontendTests.BodyTests

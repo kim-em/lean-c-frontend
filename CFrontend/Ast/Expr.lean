@@ -344,6 +344,29 @@ inductive ExprNode where
   | complexConst (re im : FloatBits)
   /-- A string literal: the anonymous read-only array object `symbol`. -/
   | stringLit (symbol : String)
+  /-- `sizeof` whose value is an integer constant (C11 6.5.3.4p2): `value`,
+  of the node's type `size_t`, is the size in bytes of `operand` (1 for
+  `void` and function types, as GCC gives them). `operand` is the type
+  name, or the type of the operand expression, which is not evaluated and is
+  not kept: an array operand keeps its array type and an lvalue its
+  qualifiers, since no conversion applies to the operand. A variably
+  modified operand type that is not a variable length array (a pointer to
+  one) is recorded with its bounds `[*]`. -/
+  | sizeofType (operand : QualType) (value : Nat)
+  /-- `_Alignof(T)` or `__alignof__` (C11 6.5.3.4p3): `value`, of the node's
+  type `size_t`, is the alignment in bytes of `operand`, with that of an
+  aligned type (`Quals.align`; 1 for `void` and function types). For
+  `__alignof__ e`, `operand` is the type of `e`; when the object or member
+  `e` designates was declared with another alignment, that alignment is the
+  value and the node is an `intConst` instead. Variably modified operand
+  types are recorded with their bounds `[*]`. -/
+  | alignofType (operand : QualType) (value : Nat)
+  /-- `sizeof` of a variable length array type (6.5.3.4p2), computed at run
+  time: `size` is the canonical expression of `operand`'s size, a `size_t`
+  rvalue that reads the saved bounds (`docs/AST.md`, *Variably modified
+  types*). An operand expression that is evaluated is a `comma` before
+  this node. -/
+  | vlaSizeof (operand : QualType) (size : Expr)
   | conv (kind : ConvKind) (e : Expr)
   | unary (op : UnaryArith) (kind : ArithKind) (e : Expr)
   /-- `!e`: the operand is compared with 0; the result has type `int`. -/

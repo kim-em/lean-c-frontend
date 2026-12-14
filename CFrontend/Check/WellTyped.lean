@@ -309,6 +309,26 @@ def sizeOfTy : CType → Option Nat
 /-- A complete object type (6.2.5p1). -/
 def isCompleteObj (ty : CType) : Bool := (sizeOfTy t p ty).isSome
 
+/-- The value of a constant `sizeof` of a type (6.5.3.4p2): its size, or 1
+for `void` and function types, as GCC gives them. `none` for an incomplete
+type and a variable length array type. -/
+def sizeofValue : CType → Option Nat
+  | .void | .function _ => some 1
+  | ty => sizeOfTy t p ty
+
+/-- The value of `_Alignof` of a type (6.5.3.4p3): its alignment, raised by
+the alignments of aligned types (`Quals.align`) on it and on its array
+elements, or 1 for `void` and function types, as GCC gives them. The
+alignment of an array of known, variable or unspecified length is its
+element type's. `none` for an incomplete type. -/
+def alignofValue : QualType → Option Nat
+  | .mk .void _ _ | .mk (.function _) _ _ => some 1
+  | .mk (.array el n) q _ =>
+    match n with
+    | .incomplete => none
+    | _ => (alignofValue el).map (max · q.align)
+  | .mk ty q _ => (alignOfTy t p ty).map (max · q.align)
+
 /-- A length that is not an integer constant expression: a hidden bound,
 or `[*]` (6.7.6.2p4). -/
 def _root_.CFrontend.Ast.ArrayLen.nonConst : ArrayLen → Bool
@@ -631,8 +651,9 @@ whole expression, whatever the scope. -/
 def bindersE (acc : List String × List String) : Expr → List String × List String
   | .mk n _ _ _ => bindersN acc n
 def bindersN (acc : List String × List String) : ExprNode → List String × List String
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
-  | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ e | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     bindersE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -687,8 +708,9 @@ mutual
 def vmStaticsE (acc : List String) : Expr → List String
   | .mk n _ _ _ => vmStaticsN acc n
 def vmStaticsN (acc : List String) : ExprNode → List String
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
-  | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ e | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     vmStaticsE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -907,7 +929,8 @@ is the form an operand that is not evaluated (of `&&`, `||` or `?:`) must
 have: 6.6p3 lets it divide by zero or contain a comma operator, not read an
 object. An evaluated comma has no value (`iceVal`). -/
 def iceForm : Expr → Bool
-  | .mk (.intConst _) T _ _ => isIntegerTy p T.ty
+  | .mk (.intConst _) T _ _ | .mk (.sizeofType ..) T _ _ | .mk (.alignofType ..) T _ _ =>
+    isIntegerTy p T.ty
   | .mk (.conv k x) T _ _ =>
     iceConvKind k && isIntegerTy p T.ty &&
       match x with
@@ -924,14 +947,17 @@ def iceForm : Expr → Bool
   | _ => false
 
 /-- The value of an integer constant expression (6.6p6): integer constants
-(the elaborator has already folded `sizeof`, `_Alignof`, enumeration and
-character constants into them), conversions between integer types, a
+(the elaborator has already folded enumeration and character constants
+into them), constant `sizeof` and `_Alignof` (`sizeofType`, `alignofType`,
+with their values), conversions between integer types, a
 floating constant as the immediate operand of a cast to an integer type,
 and the integer operators. `none` for anything else, or where evaluation is
 undefined. Operands that are not evaluated (`&&`, `||`, `?:`) must have the
 form of one (`iceForm`), but are not evaluated. -/
 def iceVal : Expr → Option Int
   | .mk (.intConst v) T _ _ => if isIntegerTy p T.ty then some v else none
+  | .mk (.sizeofType _ v) T _ _ | .mk (.alignofType _ v) T _ _ =>
+    if isIntegerTy p T.ty then some (v : Int) else none
   | .mk (.conv k x) T _ _ =>
     if k = .intPromotion ∨ k = .usualArith ∨ k = .assign ∨ k = .cast ∨ k = .toBool ∨
         k = .defaultArgPromotion then
@@ -979,7 +1005,9 @@ def iceVal : Expr → Option Int
 
 /-- A null pointer constant (6.3.2.3p3, C23 6.3.2.4): an integer constant
 expression with value 0, such an expression converted to `void *`, or a
-value of type `nullptr_t`. -/
+value of type `nullptr_t`; and, as GCC folds casts, a cast of a null
+pointer constant of type `void *` to its own type (`(void *)NULL`, an
+identity `conv cast`). -/
 def isNullPtrConst (x : Expr) : Bool :=
   x.cat = .rvalue &&
   (x.ty.ty = .nullptr ||
@@ -987,7 +1015,11 @@ def isNullPtrConst (x : Expr) : Bool :=
    match x with
    | .mk (.conv .nullToPointer y) T _ _ =>
      T.ty.erase = .pointer (.mk .void {} none) && isIntegerTy p y.ty.ty && iceVal t p y = some 0
+   | .mk (.conv .cast y) T _ _ =>
+     T.ty.erase = .pointer (.mk .void {} none) && y.ty.ty.erase = T.ty.erase && isNullPtrConst y
    | _ => false)
+termination_by sizeOf x
+decreasing_by simp_wf; omega
 
 end
 
@@ -1090,6 +1122,7 @@ def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
   | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
   | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr ld n x).map fun (s, o) => .addr s o
   | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal ld n x
+  | n + 1, .mk (.conv .cast x) T _ _ => if isPointerTy T.ty then ptrVal ld n x else none
   | _ + 1, .mk (.conv .nullToPointer x) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
   | _ + 1, .mk (.conv .intToPointer x) _ _ _ =>
     (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
@@ -1194,7 +1227,10 @@ instance : Decidable (StringTypeOK sd T) := by unfold StringTypeOK; infer_instan
   arithmetic*). The other operand is not seen here, so this is looser than
   6.3.1.8 for complex targets;
 * conversion as if by assignment (6.5.16.1p2) and by a cast (6.5.4p2):
-  between arithmetic types (6.3.1.6, 6.3.1.7 for complex types);
+  between arithmetic types (6.3.1.6, 6.3.1.7 for complex types); and an
+  explicit cast that needs no conversion (6.5.4, docs/AST.md,
+  *Conversions*), from a pointer, structure or union type to the same
+  type (typedef names aside);
 * conversion to `_Bool` (6.3.1.2): from a scalar type. -/
 def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
   match k with
@@ -1205,7 +1241,10 @@ def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
   | .usualArith =>
     isArithTy Γ.prog src ∧ isArithTy Γ.prog dst ∧ (isComplexTy src = true → isComplexTy dst = true) ∧
       commonReal Γ.target Γ.prog (corrReal src) (corrReal dst) = some (corrReal dst)
-  | .assign | .cast => isArithTy Γ.prog src ∧ isArithTy Γ.prog dst
+  | .assign => isArithTy Γ.prog src ∧ isArithTy Γ.prog dst
+  | .cast =>
+    (isArithTy Γ.prog src ∧ isArithTy Γ.prog dst) ∨
+      (src.erase = dst.erase ∧ (isPointerTy src = true ∨ isCompositeTy src = true))
   | .toBool => isScalarTy Γ.prog src ∧ dst = .int .bool
   | _ => False
 
@@ -1722,6 +1761,27 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (T : QualType) (cat : ValueCat) 
     T.ty = .int .bool
   | _, _ => False
 
+/-- A constant `sizeof` (6.5.3.4p2, p5): a `size_t` rvalue whose value,
+representable in `size_t`, is the size of the operand type `A`
+(`sizeofValue`: not incomplete, not a variable length array), whose
+composites and enums exist. -/
+def SizeofOK (A : QualType) (v : Nat) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧
+    sizeofValue Γ.target Γ.prog A.ty = some v ∧ Representable Γ.target Γ.target.sizeT v
+
+/-- `_Alignof` (6.5.3.4p3, p5): a `size_t` rvalue whose value is the
+alignment of the operand type `A` (`alignofValue`), whose composites and
+enums exist. -/
+def AlignofOK (A : QualType) (v : Nat) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧
+    alignofValue Γ.target Γ.prog A = some v ∧ Representable Γ.target Γ.target.sizeT v
+
+/-- `sizeof` of a variable length array type `A` (6.5.3.4p2): a `size_t`
+rvalue computed by the canonical expression of `A`'s size (`vlaSizeB`). -/
+def VlaSizeofOK (A : QualType) (sz : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ T.ty = .int Γ.target.sizeT ∧ qtyOK Γ.target Γ.prog A = true ∧
+    isVLATy A.ty = true ∧ vlaSizeB Γ.target Γ.prog A.ty sz = true
+
 /-- `va_arg(ap, T)` (7.16.1.1): `ap` is a `va_list` pointer and `T` a
 complete non-array object type. -/
 def VaArgOK (ap : Expr) (T : QualType) (cat : ValueCat) : Prop :=
@@ -2079,6 +2139,14 @@ inductive ExprWT : Env → Expr → Prop
       f.symbol = s → T.quals = {} → Compatible Γ.target Γ.prog T.ty (.function f.type) →
       ExprWT Γ (.mk (.var (.global s)) T cat loc)
   | intConst : Common Γ T cat → IntConstOK Γ v T cat → ExprWT Γ (.mk (.intConst v) T cat loc)
+  /-- A constant `sizeof` (6.5.3.4p2). -/
+  | sizeofType : Common Γ T cat → SizeofOK Γ A v T cat → ExprWT Γ (.mk (.sizeofType A v) T cat loc)
+  /-- `_Alignof` (6.5.3.4p3). -/
+  | alignofType : Common Γ T cat → AlignofOK Γ A v T cat →
+      ExprWT Γ (.mk (.alignofType A v) T cat loc)
+  /-- `sizeof` of a variable length array type (6.5.3.4p2). -/
+  | vlaSizeof : Common Γ T cat → VlaSizeofOK Γ A sz T cat → ExprWT Γ sz →
+      ExprWT Γ (.mk (.vlaSizeof A sz) T cat loc)
   | floatConst : Common Γ T cat → FloatConstOK bits T cat →
       ExprWT Γ (.mk (.floatConst bits) T cat loc)
   | complexConst : Common Γ T cat → ComplexConstOK re im T cat →

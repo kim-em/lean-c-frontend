@@ -340,23 +340,24 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     -- for the idiom `int (*p)[n] = malloc(sizeof *p)` (and the dimensions
     -- --emit=c prints, `sizeof (*p)[0]`).
     if let some sz ← vmSizeOf? x.ty l.pos then
+      let sz := mkE (.vlaSizeof x.ty sz) sz.ty .rvalue l.pos
       if trivialSizeofOperand x then return sz
       let v := mkE (.conv .toVoid (← lvalueConv x)) (.ofType .void) .rvalue l.pos
       return mkE (.comma v sz) sz.ty .rvalue l.pos
     let n ← sizeOfType x.ty l.pos "sizeof"
-    return intConstE n (← target).sizeT l.pos
+    return ← sizeConstE .sizeofType x.ty n l.pos
   | .sizeofType l tn =>
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- The size expressions of a variable length array type name are
     -- evaluated (6.5.3.4p2); of another type, whether they are is
     -- unspecified (6.7.6.2p5), and they are not.
     if let some sz ← vmSizeOf? t l.pos then
-      return afterBounds (← boundStmts bs l.pos) sz l.pos
+      return afterBounds (← boundStmts bs l.pos) (mkE (.vlaSizeof t sz) sz.ty .rvalue l.pos) l.pos
     let n ← sizeOfType t l.pos "sizeof"
-    return intConstE n (← target).sizeT l.pos
+    return ← sizeConstE .sizeofType t n l.pos
   | .alignofType l _ tn =>
     let (t, _) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
-    return intConstE (← alignOfType t l.pos) (← target).sizeT l.pos
+    return ← sizeConstE .alignofType t (← alignOfType t l.pos) l.pos
   | .alignofExpr l x =>
     let x ← elabRaw x
     if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
@@ -373,10 +374,14 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       | .var (.local n) => (st.fn.bind fun c => c.locals.find? (·.name == n)).map (·.align)
       | .member _ cid i => (st.composites[cid]?.bind (·.members[i]?)).map (·.align)
       | _ => none
-    let a ← match declared with
-      | some a => pure a
-      | none => alignOfType x.ty l.pos
-    return intConstE a (← target).sizeT l.pos
+    -- The alignment of the operand's type is an `alignofType` node; an
+    -- alignment the object or member was declared with that is not its
+    -- type's is only a constant.
+    match declared with
+    | some a =>
+      if qualAlign? st x.ty == some a then return ← sizeConstE .alignofType x.ty a l.pos
+      return intConstE a (← target).sizeT l.pos
+    | none => return ← sizeConstE .alignofType x.ty (← alignOfType x.ty l.pos) l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
   | .cond l c a b => conditional l.pos c a b
@@ -746,23 +751,28 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   let (t, bs) ← withBounds ((if inStatic then vmTypeName else id) (elabTypeName (hooks ()) tn))
   if t.ty.isVM && inStatic then
     match staticVMType? t.ty with
-    | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x)
+    | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x) true
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
-    | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x)
+    | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if t.ty.isVM then boundStmts bs pos else pure #[]
-  return afterBounds pre (← castTo pos t (← elabRValue x)) pos
+  return afterBounds pre (← castTo pos t (← elabRValue x) true) pos
 
-/-- Convert an rvalue as a cast to `t` does (C11 6.5.4). -/
-partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
+/-- Convert an rvalue as a cast to `t` does (C11 6.5.4). With `explicit`
+(a cast expression), a cast that needs no conversion (to the operand's
+own type, as a pointer or a structure) is kept as an identity `conv cast`
+(`docs/AST.md`, *Conversions*); otherwise it is the operand itself. -/
+partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool := false) :
+    ElabM AExpr := do
   let et := e.ty.ty
   -- A cast to an atomic type gives the non-atomic value (6.5.4p5).
   let res := if t.ty.isAtomic then t.unqualNonAtomic else t.unqual.withWritten t.written
   let tt := res.ty
   if tt.isVoid then return conv .toVoid e res
+  let same : AExpr := if explicit then conv .cast e res else e
   if !tt.isScalar then
-    if tt.same et then return e
+    if tt.same et then return same
     fail pos "expr.cast" s!"conversion to non-scalar type '{← showType t}' requested"
   if !et.isScalar then
     fail pos "expr.cast" s!"cannot convert '{← showType e.ty}' to a scalar type"
@@ -776,7 +786,7 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) : ElabM AExpr := do
     if tt.isPointer then return conv .nullToPointer e res
     if tt == .int .bool then return conv .toBool e res
     fail pos "expr.cast" "nullptr_t converts only to pointer types, bool and void"
-  | .pointer _, .pointer _ => return if tt.same et then e else conv .pointerToPointer e res
+  | .pointer _, .pointer _ => return if tt.same et then same else conv .pointerToPointer e res
   | .pointer _, .float _ | .float _, .pointer _ | .pointer _, .complex _ | .complex _, .pointer _ =>
     fail pos "expr.cast" "cannot convert between pointer and floating types"
   | .pointer _, _ =>

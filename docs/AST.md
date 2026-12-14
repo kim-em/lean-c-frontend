@@ -616,8 +616,9 @@ left:
   `len * elemSize` (an `arith mul` at `size_t`), where `len` is the lvalue
   conversion of `b` (or the constant length, for an array of a variable
   length array) and `elemSize` is the element's size computed the same
-  way, or a constant. `sizeof` of such a type or object is that expression
-  (6.5.3.4p2), evaluated at run time; the operand of `sizeof expr` is
+  way, or a constant. `sizeof` of such a type or object is a `vlaSizeof
+  operand size` node, whose `size` is that expression (6.5.3.4p2),
+  evaluated at run time, and `operand` the type (*Operators*); the operand of `sizeof expr` is
   evaluated (as `(void)` in a comma before the size) unless it is a named
   object, or `*p` or `(*p)[0]` for a named pointer `p` (whose evaluation
   would only read `p`: `int (*p)[n] = malloc(sizeof *p)` is the common
@@ -958,8 +959,21 @@ of an object of atomic type is not a `conv lvalue` but a sequentially
 consistent `atomicLoad` (6.3.2.1p2), or for an object that is not
 lock-free a call of `__atomic_load` (below); its value has the non-atomic
 type. Operands of operators are rvalues; the only lvalue operands are
-those of `&`, `.`, assignment, `++`/`--`, `sizeof`/`_Alignof` (resolved
-to constants) and the left of compound assignment.
+those of `&`, `.`, assignment, `++`/`--` and the left of compound
+assignment (the operand of `sizeof` and `_Alignof` is not kept, only its
+type: *Operators*).
+
+An explicit cast (6.5.4) is always a conversion node: one that needs no
+conversion, from a pointer, structure or union type to the same type
+(typedef names aside, so `(T)p` for `typedef int *T` and `int *p`), is an
+identity `conv cast`, whose type is the cast's (with the typedef name it
+was written with, `QualType.written`). Arithmetic casts to the operand's
+own type were already `conv cast` nodes; casts to `void` are `toVoid`.
+`WellTyped` allows `cast` between arithmetic types and, as an identity,
+from a pointer or composite type to the same type. A cast of a null
+pointer constant of type `void *` to `void *` is still a null pointer
+constant, as GCC folds it. Implicit conversions to the same type are
+never nodes.
 
 ### Operators
 
@@ -986,6 +1000,25 @@ to constants) and the left of compound assignment.
 - `call fn args fnType`: arguments are converted to the parameter types;
   arguments from position `params.length` on are variadic and already
   default-promoted.
+- `sizeofType operand value`, `alignofType operand value`: `sizeof` and
+  `_Alignof` (or `__alignof__`) whose value is an integer constant
+  (6.5.3.4), of type `size_t`. `value` is the size or the alignment, in
+  bytes, of `operand`: the type name, or for `sizeof e` and `__alignof__ e`
+  the type of `e` as written, before any conversion (an array keeps its
+  array type, a string literal is `char [N]`, an lvalue keeps its
+  qualifiers). The expression operand of `sizeof` is not evaluated
+  (6.5.3.4p2) and is not kept. `void` and function types give 1 (GNU).
+  The alignment includes that of aligned types (`Quals.align`) on the
+  operand and its array elements. A variably modified operand type that
+  is not a variable length array, whose bounds are not evaluated, is
+  recorded with them `[*]` (`sizeof (int (*)[n])`, `_Alignof (int[n])`).
+  `__alignof__` of an object or member declared with an alignment that is
+  not its type's (`_Alignas`, `aligned`, `packed`, or the 16 bytes x86-64
+  gives an array object) is that alignment, as an `intConst`. Both nodes
+  are integer constant expressions, folded wherever one is required (array
+  sizes, `case` labels, static initialisers, which hold their values).
+  `sizeof` of a variable length array type is `vlaSizeof operand size`
+  (*Variably modified types*); `size` is the run-time size expression.
 - `builtin b args`, `vaArg ap`, `compoundLit name init` (a block-scope
   compound literal: the automatic object `name` of the enclosing block,
   initialised each time the literal is evaluated; an lvalue),
@@ -1224,9 +1257,10 @@ has no side effects, and otherwise not supported; and an object that is
 not lock-free is not supported (`unsupported.atomic-object`). A
 non-constant `weak` argument without side effects is taken as strong.
 
-`sizeof`, `_Alignof`, `offsetof`, enumeration constants,
-`__builtin_types_compatible_p`, `__builtin_constant_p` and `_Generic` are
-resolved to constants or to the selected expression. String literals are
+`offsetof`, enumeration constants, `__builtin_types_compatible_p`,
+`__builtin_constant_p` and `_Generic` are resolved to constants or to the
+selected expression; `sizeof` and `_Alignof` are the nodes of *Operators*,
+which keep their operand type with the value. String literals are
 `stringLit symbol`, lvalues of array type referring to an entry of
 `strings`, except where they initialise a character array.
 `__func__` is a string literal holding the function's name.
@@ -1598,6 +1632,15 @@ the layouts are those of the original.
   `((__int128)((((unsigned __int128)1ULL) << 64) | 0ULL))`; a constant of a type narrower than `int`, or of an enum
   type, is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
   negation (`(-5)`), the most negative one `((-2147483647) - 1)`.
+- `sizeofType` and `alignofType` are `sizeof (T)` and `__alignof__ (T)`
+  (with `__extension__` for `void` and function types), so that the output
+  elaborates to the same nodes, and `vlaSizeof` is its size expression
+  (`sizeof (T)` would evaluate the bounds of `T` again, in new
+  variables); a constant one whose operand type has a `[*]` bound, which a type
+  name cannot have there, or, for `_Alignof`, an alignment of an aligned
+  type on it or on its array elements, which the output does not spell
+  (`Elab.typeQuerySpelled`), is its value. An identity `conv cast` is a
+  cast like any other.
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
   `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
 - String literals are the arrays that hold them: `static char __str_N[n] =
@@ -1828,6 +1871,8 @@ normalisation:
   expressions; automatic initialisations become assignments (and
   `__builtin_memcpy` calls), and declarations move to the start of their
   block;
+- a constant `sizeof` or `_Alignof` that the printer writes as its value
+  (*Expressions* above) becomes that integer constant;
 - the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
   `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
   constants of types narrower than `int`, negative constants and floating
@@ -1884,6 +1929,10 @@ static data, and every function body, under the normalisation above:
   `__lcf_init` object of exactly that size; any other `__builtin_memcpy`
   (a shortened copy, for example) is listed as the call. A compound literal is the comma expression of its steps, then the
   address of its object, dereferenced; `*&x` is `x`;
+- a constant `sizeof` or `_Alignof` is listed as `(sizeof T N)` or
+  `(alignof T N)`, its operand type and value, unless the output prints it
+  as its value (*Expressions* above), and then as that integer constant; a
+  `vlaSizeof` as its size expression, as the output prints it;
 - conversions are listed as casts to their type, without their kind;
   lvalue conversions and decays are not listed, and a conversion to the
   operand's own type (ignoring qualifiers, the alignments of aligned types,
@@ -2107,6 +2156,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `floatConst` | `bits`: bit pattern |
 | `complexConst` | `re`, `im`: bit patterns of the parts |
 | `stringLit` | `symbol`: S |
+| `sizeofType`, `alignofType` | `operand`: T; `value`: N |
+| `vlaSizeof` | `operand`: T; `size`: E |
 | `conv` | `convKind`: conversion kind; `e`: E |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |

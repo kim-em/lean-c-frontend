@@ -661,8 +661,9 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   let acc := f acc e
   let r := foldE f g
   match e.node with
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
@@ -873,6 +874,8 @@ def binClass : ExprNode → Option Nat
   | .logAnd .. => some 9
   | .logOr .. => some 10
   | .comma .. => some 11
+  -- Printed as its size expression.
+  | .vlaSizeof _ (.mk n _ _ _) => binClass n
   | _ => none
 
 /-- The function type a declaration is printed with: for a K&R or `()`
@@ -998,6 +1001,7 @@ element. -/
 partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
   match e.node with
   | .intConst c => if c ≥ 0 then some ([], c.toNat) else none
+  | .vlaSizeof _ s => sizeDims? s
   | .arith .mul (.unsigned _) len el =>
     let d : Option (Sum String Nat) := match len.node with
       | .conv .lvalue (.mk (.var (.local b)) _ _ _) => some (.inl b)
@@ -1062,6 +1066,16 @@ partial def pe (e : Expr) : M (String × Bool) := do
         if let some lit := stringLiteral c.t c.dialect sd then return (lit, false)
     return (c.n.sym.getD s (mangle s), false)
   | .intConst v => return intConstStr c e.ty.ty v
+  -- `sizeof` and `_Alignof` of a type the output spells, else the value
+  -- (`Elab.typeQuerySpelled`); `void` and function operands are GNU.
+  | .sizeofType t v | .alignofType t v =>
+    let al := e.node matches .alignofType ..
+    if Elab.typeQuerySpelled al t then
+      let ext := if t.ty matches .void | .function _ then "__extension__ " else castExt c t.ty
+      wrap (ext ++ (if al then "__alignof__ (" else "sizeof (") ++ typeName c t ++ ")")
+    else return intConstStr c e.ty.ty v
+  -- The size expression: `sizeof (T)` would make the bounds of `T` again.
+  | .vlaSizeof _ sz => pe sz
   | .floatConst b => return floatStr b
   -- `__builtin_complex` keeps the parts exactly, signed zeros, infinities
   -- and NaNs included, which `re + im * 1.0i` would not.
@@ -1835,11 +1849,15 @@ def functionDeclLine (f : FunctionDecl) : M String := do
 
 /-- The parameter bound whose dimension a bound's expression computes, as
 `sizeof (*p) / sizeof (*p)[0]` elaborates (`dimOf`): the division of a size
-that reads the bound. -/
+that reads the bound (a `vlaSizeof` of it). -/
 def dimQuotient (e : Expr) : Option String :=
+  let size (x : Expr) : Option String :=
+    match x.node with
+    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _)) _ _ _) _ => some pb
+    | _ => none
   match e.node with
-  | .arith .div _ (.mk (.arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _)) _ _ _) _) _ _ _) _ =>
-    some pb
+  | .arith .div _ (.mk (.vlaSizeof _ x) _ _ _) _ => size x
+  | .arith .div _ x _ => size x
   | _ => none
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
@@ -2465,8 +2483,8 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     match e.ty.ty with
     | .array el _ => if el.quals.const then acc.insert s else acc
     | _ => acc
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. => acc
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => acc
+  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
