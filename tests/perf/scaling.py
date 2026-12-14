@@ -226,7 +226,10 @@ def gen_typedef_exprs(n):
 def gen_composite_chains(n):
     """Pointers n deep to an enumerated type and to its compatible integer
     type, and conditionals between them: compatibility and the composite
-    type are one walk down the two types, not one per level."""
+    type are one walk down the two types, not one per level; and the JSON
+    encoder interns each pointer type of the chains once, and finds the
+    type of each expression without comparing the two chains (issue
+    #81)."""
     stars = "*" * n
     out = ["enum E { X };", f"enum E {stars}p; unsigned {stars}q; int c;", "void f(void) {"]
     out += ["  p = c ? p : q;"] * 200
@@ -312,11 +315,7 @@ def gen_flat_struct(n):
 
 
 # Shapes measured with an option other than the default emit, by name.
-# `composite-chains` without its [json] variant: the JSON encoder takes
-# about 2 ms per level of its 8000-deep pointer types (16 s at the largest
-# size, as before #19's fix), which is not what the shape measures.
-EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
-        "composite-chains": ["--emit=summary"]}
+EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"]}
 
 SHAPES = [
     # name, generator, sizes (doubling)

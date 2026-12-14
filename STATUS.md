@@ -111,9 +111,9 @@ Not yet complete, and what remains for each:
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
   baseline comparison now uses a baseline per runner type, but
-  the doubling check fails now and then on single shapes (the checker on
-  `declarations`, 2.51 per doubling, and the JSON encoder on
-  `pointer-arrays`, 2.74, each on one run).
+  the doubling check failed now and then on single shapes (the checker on
+  `declarations`, 2.51 per doubling, on one run; the JSON encoder on
+  `pointer-arrays`, 2.68 and 2.74, before issue #81's fix).
 - 9 (threads and atomics): the forms still rejected (*Notes for
   consumers*): `x++` and `x op= v` on an atomic object that is not
   lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
@@ -868,6 +868,41 @@ requirement `x86float`).
   processor model) were measured on a development host (AMD EPYC 9R14),
   until CI's measurement replaces them (`scaling.py --from-logs
   --shape=typedef-exprs --shape=composite-chains`).
+- The JSON encoder's type table (issue #81, closed). A type
+  occurrence was looked up in a cache indexed by a hash of the type's
+  first three levels, keeping the first 8 types per hash; a type not found
+  had its table entry written out as text and looked up in a hash map of
+  every entry so far, its components first, in the same way. Pointer
+  types deeper than the cache's hash were therefore found again by
+  writing out every level's entry, at each occurrence: `composite-chains`
+  (pointer chains 8000 deep, 200 conditionals) took 16 s to encode. On
+  `pointer-arrays` (distinct `int (****)[N]`), every type was new and
+  kept its 100-byte entry text as a hash map key; the encoder executes
+  linear instructions there, but its time grew by 2.68 and 2.74 per
+  doubling from 8000 to 16000 objects on one CI runner type (the step
+  of the hash map outgrowing the caches). Now (`JsonCodec.typeIdx`): the
+  cache's hash also covers the type's whole chain of pointer and array
+  types (the qualifiers, the array lengths and the type at the end), so
+  two chains differing only at their ends are not compared; it keeps the
+  8 most recent types per hash, and only the types looked up (an
+  occurrence, a function type's components, a leaf), not the pointers
+  below them; a type not found is walked down its chain of pointer and
+  array types without lookups, each level found from its component's
+  index; and the entry of a pointer, enumeration, structure or array type
+  of fixed or no length without alignment or typedef name is found by a
+  scalar key (`packedKey`), its text written only when it is new, directly
+  into the table. The output is byte for byte the same (every program of
+  the corpus, both targets, `--emit=json` and `--emit=c`; `sqlite3.c`).
+  The encoder's user-space instructions (the `--emit=json` run's less the
+  `--emit=summary` run's): `pointer-arrays` at 2000 to 16000 objects 118,
+  237, 477 and 958 million before, 72, 146, 294 and 591 million now;
+  `composite-chains` at 500 to 2000 levels 14.0, 28.4 and 56.8 billion
+  before, 0.17, 0.33 and 0.65 billion now (2.45 billion at 8000);
+  `sqlite3.c` 0.7% more for the whole `--emit=json` run (the hash of the
+  chains; its serialise time is unchanged within the noise).
+  `composite-chains` has a [json] variant again, its baseline measured on a
+  development host (AMD EPYC 9R14) until CI's replaces it
+  (`scaling.py --from-logs --shape=composite-chains`).
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,
