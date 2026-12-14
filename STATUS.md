@@ -64,8 +64,10 @@
 - `lean-cfront --run FILE...`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model, the linking of several translation units
-  (`CFrontend/Link.lean`) and the constant-folding property test
-  (`--emit=constfold-check`); documented in `docs/INTERP.md`. The proof
+  (`CFrontend/Link.lean`), the constant-folding property test
+  (`--emit=constfold-check`) and the constant-folding theorem
+  (`CFrontend/Interp/ConstFoldProof.lean`, `constFold`); documented in
+  `docs/INTERP.md`. The proof
   that merging zero runs preserves the bytes and size of a flattened
   initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
@@ -215,6 +217,10 @@
 
 ## Notes for consumers
 
+- Release tags (README, *Releases*; #35): none yet. Tags start once
+  PLAN.md's *Definition of done* is met apart from items blocked
+  upstream, one per Lean stable release and release candidate. Until
+  then, pin a commit of `main`.
 - Milestone 14 (complex arithmetic): a new type constructor `CType.complex
   k` (layout `Target.complexLayout`: two parts, aligned as the part), the
   arithmetic and comparison kinds `complexFloat` and `complexDouble`, the
@@ -429,21 +435,6 @@
   text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
   `⟨file, line, col, 0⟩`.
 - Outstanding for milestone 6 (the interpreter):
-  - The constant-folding theorem (PLAN.md, *Proofs*) is not proved; it is
-    checked as a property (`--emit=constfold-check`, at the elaborator's
-    folding sites and on every integer subexpression of every function
-    body, run on the whole corpus). What remains: `Elab.evalIntConst` and
-    the interpreter's `evalRV` are `partial` (evalRV is mutually recursive
-    with statements and calls, and evalIntConst evaluates named constants'
-    initialisers, which are not subterms), so nothing can be proved about
-    them. The proof needs total versions of both (structural or
-    well-founded recursion, with the interpreter's fuel made a decreasing
-    argument), a lemma that the expressions evalIntConst accepts read no
-    memory except named constants, and one lemma per operator relating
-    `normArith`/`wrapTo`/`bitwise`/`foldIntArith` to the interpreter's
-    checked arithmetic and conversions. `docs/INTERP.md` (*The
-    constant-folding property*) states the plan. This is the outstanding
-    item for this milestone.
   - A call's arguments, and other operands that are not value combinators,
     are evaluated without interleaving calls of sibling operands between
     their evaluations (`docs/INTERP.md`, *Unspecified orders*).

@@ -119,14 +119,14 @@ def directCallee? (fn : Expr) : Option String :=
 mutual
 /-- Whether evaluating `e` may call a function (or run statements) whose
 effects could be observed: calls of functions in `pure` don't count. -/
-partial def mayCall (pure : Std.HashSet String) (e : Expr) : Bool :=
-  match e.node with
+def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
+  match _h : ex.node with
   | .call fn args _ =>
     (match directCallee? fn with
       | some s => !pure.contains s
-      | none => true) || args.any (mayCall pure)
+      | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .stmtExpr .. => true
-  | .builtin b args => b == .memcpy || args.any (mayCall pure)
+  | .builtin b args => b == .memcpy || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => false
   | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
@@ -136,15 +136,24 @@ partial def mayCall (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .ptrCompoundAssign a b _ _ => mayCall pure a || mayCall pure b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     mayCall pure c || mayCall pure a || mayCall pure b
-  | .compoundLit _ steps => steps.any (stepMayCall pure)
+  | .compoundLit _ steps => steps.attach.any fun ⟨st, _⟩ => stepMayCall pure st
   | .atomicLoad x _ => mayCall pure x
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => mayCall pure a || mayCall pure b
   | .atomicCompareExchange a b c .. => mayCall pure a || mayCall pure b || mayCall pure c
   | .atomicFence _ | .atomicSignalFence _ => false
+termination_by SizeOf.sizeOf ex
+decreasing_by
+  all_goals
+    have := Ast.Expr.sizeOf_node_lt ex
+    rw [_h] at this
+    simp at this
+    first | omega | (have := Array.sizeOf_lt_of_mem (by assumption); omega)
 
-partial def stepMayCall (pure : Std.HashSet String) : InitStep → Bool
+def stepMayCall (pure : Std.HashSet String) (st : InitStep) : Bool :=
+  match st with
   | .store _ e => mayCall pure e
   | _ => false
+termination_by SizeOf.sizeOf st
 end
 
 mutual
@@ -280,11 +289,13 @@ end
 
 /-- The base object of an lvalue path (`x`, `x.m`, `x.m[...]` via decay is
 not a path), if it is an automatic object. -/
-partial def localBase? (e : Expr) : Option String :=
-  match e.node with
+def localBase? (e : Expr) : Option String :=
+  match _h : e.node with
   | .var (.local n) | .compoundLit n _ => some n
   | .member x _ _ | .bitField x _ _ | .complexPart _ x => localBase? x
   | _ => none
+termination_by e
+decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
 
 /-- The automatic objects of a function whose address is taken (by `&` or
 by array decay) somewhere in its body. The others can be read or written
@@ -303,9 +314,8 @@ memory that another evaluation could change: a constant, an address
 computed from constants and named objects, or a read of an automatic
 object in `private_` (those whose address is never taken). Its position
 in an evaluation order does not matter. -/
-partial def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
-  let tr := trivialExpr private_
-  match e.node with
+def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
+  match _h : e.node with
   | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .var _ => true
   | .conv .lvalue x =>
     -- A read of an automatic object whose address is never taken: no call
@@ -313,13 +323,15 @@ partial def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
     -- reported whatever the order.
     (match localBase? x with
       | some n => private_.contains n
-      | none => false) && tr x
+      | none => false) && trivialExpr private_ x
   | .conv k x => (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
       k == .intPromotion || k == .cast || k == .usualArith || k == .assign ||
-      k == .defaultArgPromotion || k == .pointerToPointer) && tr x
-  | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x => tr x
-  | .ptrAdd a b _ _ => tr a && tr b
+      k == .defaultArgPromotion || k == .pointerToPointer) && trivialExpr private_ x
+  | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x => trivialExpr private_ x
+  | .ptrAdd a b _ _ => trivialExpr private_ a && trivialExpr private_ b
   | _ => false
+termination_by e
+decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
 
 /-- The libc functions of the model that read memory but write none and
 produce no output. -/
@@ -911,15 +923,27 @@ def combinerKids? (e : Expr) : Option (Array Expr) :=
     | _ => some #[x]
   | _ => none
 
+theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
+    (h : combinerKids? e = some kids) (hk : k ∈ kids) : SizeOf.sizeOf k < SizeOf.sizeOf e := by
+  have hn := Ast.Expr.sizeOf_node_lt e
+  unfold combinerKids? at h
+  generalize e.node = nd at h hn
+  cases nd <;> simp at h
+  all_goals first
+    | (subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
+    | (rename_i ck _; cases ck <;> simp at h <;> (subst h; simp at hk; simp at hn; subst hk; omega))
+
 /-- Flatten `e`, appending its leaves to `leaves`. -/
-partial def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
-  match combinerKids? e with
+def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
+  match _h : combinerKids? e with
   | some kids =>
-    let (ps, leaves) := kids.foldl (init := (#[], leaves)) fun (ps, ls) k =>
+    let (ps, leaves) := kids.attach.foldl (init := (#[], leaves)) fun (ps, ls) ⟨k, _⟩ =>
       let (p, ls) := mkPlan k ls
       (ps.push p, ls)
     (.node e ps, leaves)
   | none => (.leaf leaves.size, leaves.push e)
+termination_by e
+decreasing_by exact sizeOf_lt_of_combinerKids _h (by assumption)
 
 /-! ## Functions -/
 
@@ -1077,99 +1101,8 @@ def markReadOnly (p : Ptr) : M Unit := do
   if let .addr id .. := p then
     modify fun s => { s with mem := s.mem.modify id fun a => { a with readOnly := true } }
 
-mutual
-
-/-- The object an lvalue designates. -/
-partial def evalLV (e : Expr) : M LVal := do
-  tick
-  let loc := e.loc
-  match e.node with
-  | .var (.local n) =>
-    let s ← get
-    let some id := s.frame.locals[n]? | internal loc s!"local object '{n}' is not live"
-    return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
-  | .var (.global sym) | .stringLit sym =>
-    let some id := (← get).symbols[sym]? | internal loc s!"unknown symbol '{sym}'"
-    return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
-  | .deref x =>
-    let p ← asPtr (← evalRV x) loc
-    -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
-    -- subarray.
-    let ext ← match p, e.ty.ty with
-      | .addr _ o .., .array _ (.fixed _) | .addr _ o .., .array _ (.variable _) =>
-        pure (some (o, o + (← typeSize e.ty.ty)))
-      | _, _ => pure none
-    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext }
-  | .member x c i =>
-    let base ← objectOf x
-    let (comp, m) ← getMember c i loc
-    let ma ← typeAlign m.type.ty
-    let ptr := ptrOffset base.ptr m.offset
-    -- An array member of a structure, other than its last (which code may
-    -- use as a flexible array), is a subarray.
-    let ext ← match ptr, m.type.ty with
-      | .addr _ o .., .array _ (.fixed _) =>
-        if !comp.isUnion && i + 1 < comp.members.size then
-          pure (some (o, o + (← typeSize m.type.ty)))
-        else pure none
-      | _, _ => pure none
-    -- A member is as aligned as its placement (`Member.align`, reduced for
-    -- a packed member) within its containing object.
-    return { ptr, ty := e.ty, align := min (min base.align m.align) ma, ext }
-  | .bitField x c i =>
-    let base ← objectOf x
-    let (_, m) ← getMember c i loc
-    return { ptr := base.ptr, ty := e.ty, align := 1, bf := m.bitField }
-  | .complexPart imag x =>
-    -- The part object: offset 0 (real) or `sizeof (R)` (imaginary) of the
-    -- complex object, of the real type.
-    let base ← evalLV x
-    match x.ty.ty with
-    | .complex _ =>
-      let off ← if imag then typeSize e.ty.ty else pure 0
-      return { ptr := ptrOffset base.ptr off, ty := e.ty, align := min base.align (← typeAlign e.ty.ty),
-               partOf := some (off, x.ty.ty) }
-    | _ => internal loc "the part of an lvalue that is not complex"
-  | .compoundLit n steps =>
-    let lv ← localLV n loc
-    runInit lv steps loc
-    if isConstType lv.ty.ty lv.ty.quals then markReadOnly lv.ptr
-    return lv
-  | _ => materialize e
-
-/-- The object of a member access: an lvalue, or a temporary holding an
-rvalue structure (C11 6.2.4p8). -/
-partial def objectOf (x : Expr) : M LVal := do
-  if x.cat == .lvalue then evalLV x else materialize x
-
-partial def materialize (e : Expr) : M LVal := do
-  let v ← evalRV e
-  let .agg bs := v | internal e.loc "an lvalue was expected"
-  let n ← typeSize e.ty.ty
-  let id ← newAlloc "a temporary" .temp n (← typeAlign e.ty.ty) bs (some e.ty.ty)
-  modify fun s => { s with temps := s.temps.push id }
-  return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
-
-/-- Evaluate unsequenced operands, flattened (see `Plan`): the leaves of all
-of them in a chosen order, then the nodes that combine their values. -/
-partial def evalOperands (loc : SrcPos) (es : Array Expr) : M (Array Value × Nat × Nat) := do
-  let (plans, leaves) := es.foldl (init := (#[], #[])) fun (ps, ls) e =>
-    let (p, ls) := mkPlan e ls
-    (ps.push p, ls)
-  let (rs, a, b) ← unseq loc leaves (leaves.map fun x => do return { v := ← evalRV x })
-  let vals := rs.map (·.v)
-  return (← plans.mapM (runPlan vals), a, b)
-
-/-- The value of a flattened operand, from the values of its leaves. -/
-partial def runPlan (vals : Array Value) : Plan → M Value
-  | .leaf i => return vals[i]!
-  | .node e kids => do
-    tick
-    let vs ← kids.mapM (runPlan vals)
-    combine e vs
-
 /-- The value of a node that only combines its operands' values `vs`. -/
-partial def combine (e : Expr) (vs : Array Value) : M Value := do
+def combine (e : Expr) (vs : Array Value) : M Value := do
   let loc := e.loc
   match e.node with
   | .arith op kind _ _ => arith op kind vs[0]! vs[1]! loc
@@ -1192,94 +1125,283 @@ partial def combine (e : Expr) (vs : Array Value) : M Value := do
   | .conv _ x => convert x.ty.ty e.ty.ty vs[0]! loc
   | _ => internal loc "combining the operands of a node that is not a value combinator"
 
+
+/-- The store of an assignment: sequenced after the value computations of
+its operands, unsequenced with their side effects (log range `r`). -/
+def store (lv : LVal) (v : Value) (r : Nat × Nat) (loc : SrcPos) : M Value := do
+  let stored ← writeLV lv v loc
+  let st := (← get).log.back!
+  checkStore loc r st
+  match lv.bf with
+  | some _ => return stored
+  | none => return v
+
+
+/-- Allocate a parameter object. -/
+def enterLocals' (v : LocalVar) (_loc : SrcPos) : M AllocId := do
+  let size ← typeSize v.type.ty
+  let id ← newAlloc (if v.source.isEmpty then v.name else v.source) .auto size v.align
+    (Array.replicate size .undef) (some v.type.ty)
+  modify fun s => { s with frame := { s.frame with locals := s.frame.locals.insert v.name id } }
+  return id
+
+
+/-- The subobject at `path` of the object `lv`. -/
+def subobject (lv : LVal) (path : Array SubobjectStep) (loc : SrcPos) : M LVal := do
+  let mut cur := lv
+  for st in path do
+    match st with
+    | .member c i =>
+      let (_, m) ← getMember c i loc
+      match m.bitField with
+      | some bf => cur := { ptr := cur.ptr, ty := m.type, align := 1, bf := some bf }
+      | none =>
+        let ma ← typeAlign m.type.ty
+        cur := { ptr := ptrOffset cur.ptr m.offset, ty := m.type, align := min (min cur.align m.align) ma }
+    | .element i =>
+      let .array et _ := cur.ty.ty | internal loc "element of a non-array"
+      let es ← typeSize et.ty
+      cur := { ptr := ptrOffset cur.ptr (i * es), ty := et, align := min cur.align (← typeAlign et.ty) }
+  return cur
+
+
+/-- End the lifetimes of variable length arrays (C11 6.2.4p7). -/
+def freeVLAs (names : Array String) : M Unit := do
+  for n in names do
+    if let some id := (← get).frame.locals[n]? then
+      if (← getAlloc id).live then killAlloc id
+
+
+/-- Whether the jump target `t` is inside `st` (a `case` or `default` of an
+enclosing switch is never inside a nested switch). -/
+def contains (t : Seek) (st : Stmt) : Bool :=
+  match st with
+  | .label n s => t == .label n || contains t s
+  | .case lo hi s =>
+    (match t with | .caseV v => lo ≤ v && v ≤ hi | _ => false) || contains t s
+  | .default s => t == .dflt || contains t s
+  | .block _ body => body.any (contains t)
+  | .ite _ a b => contains t a || contains t b
+  | .while _ b | .doWhile b _ | .for _ _ b => contains t b
+  | .switch _ b => (t matches .label _) && contains t b
+  | _ => false
+termination_by st
+
+
+/-- The end of the interpreter's recursion budget (see `Fuel`). -/
+def outOfDepth : M α := throw (.outOfFuel "the interpreter's recursion budget is exhausted")
+
+/-!
+## The evaluator
+
+The evaluator's functions are mutually recursive (expressions contain
+statement expressions and calls, statements contain expressions). Each takes
+a recursion budget `dn` as its first argument, which every call decreases,
+so that the definitions are structurally recursive and total: they can be
+reasoned about (`Interp/ConstFoldProof.lean`). The budget never runs out
+before the step budget does: along any chain of nested calls, at most five
+calls are made between two that `tick` (the longest is a call of `qsort`'s
+comparison function: `evalRV`, `callPtr`, `callFunction`, `callExternal`,
+`callPtr`, `callFunction`, `exec`), and each `tick` uses one step, so the
+nesting depth is less than 6 times the steps used plus 6. The entry points
+(`evalRV`, `callFunction`) give a budget of 8 times the remaining steps
+plus 8.
+-/
+
+namespace Fuel
+
+mutual
+
+
+/-- The object an lvalue designates. -/
+def evalLV (dn : Nat) (e : Expr) : M LVal := do
+  let dn + 1 := dn | outOfDepth
+  tick
+  let loc := e.loc
+  match e.node with
+  | .var (.local n) =>
+    let s ← get
+    let some id := s.frame.locals[n]? | internal loc s!"local object '{n}' is not live"
+    return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
+  | .var (.global sym) | .stringLit sym =>
+    let some id := (← get).symbols[sym]? | internal loc s!"unknown symbol '{sym}'"
+    return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
+  | .deref x =>
+    let p ← asPtr (← evalRV dn x) loc
+    -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
+    -- subarray.
+    let ext ← match p, e.ty.ty with
+      | .addr _ o .., .array _ (.fixed _) | .addr _ o .., .array _ (.variable _) =>
+        pure (some (o, o + (← typeSize e.ty.ty)))
+      | _, _ => pure none
+    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext }
+  | .member x c i =>
+    let base ← objectOf dn x
+    let (comp, m) ← getMember c i loc
+    let ma ← typeAlign m.type.ty
+    let ptr := ptrOffset base.ptr m.offset
+    -- An array member of a structure, other than its last (which code may
+    -- use as a flexible array), is a subarray.
+    let ext ← match ptr, m.type.ty with
+      | .addr _ o .., .array _ (.fixed _) =>
+        if !comp.isUnion && i + 1 < comp.members.size then
+          pure (some (o, o + (← typeSize m.type.ty)))
+        else pure none
+      | _, _ => pure none
+    -- A member is as aligned as its placement (`Member.align`, reduced for
+    -- a packed member) within its containing object.
+    return { ptr, ty := e.ty, align := min (min base.align m.align) ma, ext }
+  | .bitField x c i =>
+    let base ← objectOf dn x
+    let (_, m) ← getMember c i loc
+    return { ptr := base.ptr, ty := e.ty, align := 1, bf := m.bitField }
+  | .complexPart imag x =>
+    -- The part object: offset 0 (real) or `sizeof (R)` (imaginary) of the
+    -- complex object, of the real type.
+    let base ← evalLV dn x
+    match x.ty.ty with
+    | .complex _ =>
+      let off ← if imag then typeSize e.ty.ty else pure 0
+      return { ptr := ptrOffset base.ptr off, ty := e.ty, align := min base.align (← typeAlign e.ty.ty),
+               partOf := some (off, x.ty.ty) }
+    | _ => internal loc "the part of an lvalue that is not complex"
+  | .compoundLit n steps =>
+    let lv ← localLV n loc
+    runInit dn lv steps loc
+    if isConstType lv.ty.ty lv.ty.quals then markReadOnly lv.ptr
+    return lv
+  | _ => materialize dn e
+termination_by structural dn
+
+/-- The object of a member access: an lvalue, or a temporary holding an
+rvalue structure (C11 6.2.4p8). -/
+def objectOf (dn : Nat) (x : Expr) : M LVal := do
+  let dn + 1 := dn | outOfDepth
+  if x.cat == .lvalue then evalLV dn x else materialize dn x
+termination_by structural dn
+
+def materialize (dn : Nat) (e : Expr) : M LVal := do
+  let dn + 1 := dn | outOfDepth
+  let v ← evalRV dn e
+  let .agg bs := v | internal e.loc "an lvalue was expected"
+  let n ← typeSize e.ty.ty
+  let id ← newAlloc "a temporary" .temp n (← typeAlign e.ty.ty) bs (some e.ty.ty)
+  modify fun s => { s with temps := s.temps.push id }
+  return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
+termination_by structural dn
+
+/-- Evaluate unsequenced operands, flattened (see `Plan`): the leaves of all
+of them in a chosen order, then the nodes that combine their values. -/
+def evalOperands (dn : Nat) (loc : SrcPos) (es : Array Expr) : M (Array Value × Nat × Nat) := do
+  let dn + 1 := dn | outOfDepth
+  let (plans, leaves) := es.foldl (init := (#[], #[])) fun (ps, ls) e =>
+    let (p, ls) := mkPlan e ls
+    (ps.push p, ls)
+  let (rs, a, b) ← unseq loc leaves (leaves.map fun x => do return { v := ← evalRV dn x })
+  let vals := rs.map (·.v)
+  return (← plans.mapM (runPlan dn vals), a, b)
+termination_by structural dn
+
+/-- The value of a flattened operand, from the values of its leaves. -/
+def runPlan (dn : Nat) (vals : Array Value) (pl : Plan) : M Value := do
+  let dn + 1 := dn | outOfDepth
+  match pl with
+  | .leaf i => return vals[i]!
+  | .node e kids =>
+    tick
+    let vs ← kids.mapM (runPlan dn vals)
+    combine e vs
+termination_by structural dn
+
 /-- The value of an expression. -/
-partial def evalRV (e : Expr) : M Value := do
+def evalRV (dn : Nat) (e : Expr) : M Value := do
+  let dn + 1 := dn | outOfDepth
   tick
   let loc := e.loc
   let s ← get
   let p := s.ctx.prog
   match e.node with
-  | .intConst v => if e.ty.ty == .nullptr then return .ptr .null else return .int v
+  | .intConst v => if e.ty.ty matches .nullptr then return .ptr .null else return .int v
   | .floatConst b => return .float b
   | .complexConst re im => return .complex re im
   | .complexPart imag x =>
-    if x.cat == .lvalue then lvalueConv e
+    if x.cat == .lvalue then lvalueConv dn e
     else
-      let (re, im) ← asComplex (← evalRV x) loc
+      let (re, im) ← asComplex (← evalRV dn x) loc
       return .float (if imag then im else re)
   | .var _ | .stringLit _ | .deref _ | .member .. | .bitField .. | .compoundLit .. =>
-    lvalueConv e
+    lvalueConv dn e
   | .conv k x =>
     match k with
-    | .lvalue => lvalueConv x
+    | .lvalue => lvalueConv dn x
     | .arrayDecay | .functionDecay =>
-      let lv ← objectOf x
+      let lv ← objectOf dn x
       match lv.ptr, lv.ext with
       | .addr a o _, some b => return .ptr (.addr a o (some b))
       | p, _ => return .ptr p
-    | .toVoid => let _ ← evalRV x; return .void
-    | .nullToPointer => let _ ← evalRV x; return .ptr .null
-    | _ => convert x.ty.ty e.ty.ty (← evalRV x) loc
-  | .unary op kind x => unaryOp op kind (← evalRV x) loc
-  | .logNot x => return .int (if (← truthOf x.ty.ty (← evalRV x) loc) then 0 else 1)
+    | .toVoid => let _ ← evalRV dn x; return .void
+    | .nullToPointer => let _ ← evalRV dn x; return .ptr .null
+    | _ => convert x.ty.ty e.ty.ty (← evalRV dn x) loc
+  | .unary op kind x => unaryOp op kind (← evalRV dn x) loc
+  | .logNot x => return .int (if (← truthOf x.ty.ty (← evalRV dn x) loc) then 0 else 1)
   | .arith op kind a b =>
-    let (vs, _, _) ← evalOperands loc #[a, b]
+    let (vs, _, _) ← evalOperands dn loc #[a, b]
     arith op kind vs[0]! vs[1]! loc
   | .cmp op kind a b =>
-    let (vs, _, _) ← evalOperands loc #[a, b]
+    let (vs, _, _) ← evalOperands dn loc #[a, b]
     return .int (if (← compare op kind vs[0]! vs[1]! loc) then 1 else 0)
   | .ptrAdd pe ie sz sub =>
-    let (vs, _, _) ← evalOperands loc #[pe, ie]
+    let (vs, _, _) ← evalOperands dn loc #[pe, ie]
     let q ← asPtr vs[0]! loc
     let i ← forceInt vs[1]! none loc
     return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
   | .ptrDiff a b sz =>
-    let (vs, _, _) ← evalOperands loc #[a, b]
+    let (vs, _, _) ← evalOperands dn loc #[a, b]
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz loc)
   | .vmPtrAdd pe ie se sub =>
-    let (vs, _, _) ← evalOperands loc #[pe, ie, se]
+    let (vs, _, _) ← evalOperands dn loc #[pe, ie, se]
     let q ← asPtr vs[0]! loc
     let i ← forceInt vs[1]! none loc
     let sz ← forceInt vs[2]! none loc
     return .ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)
   | .vmPtrDiff a b se =>
-    let (vs, _, _) ← evalOperands loc #[a, b, se]
+    let (vs, _, _) ← evalOperands dn loc #[a, b, se]
     let sz ← forceInt vs[2]! none loc
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .logAnd a b =>
     let st := (← get).log.size
-    let x ← truthOf a.ty.ty (← evalRV a) loc
+    let x ← truthOf a.ty.ty (← evalRV dn a) loc
     settle st
     if !x then return .int 0
-    return .int (if (← truthOf b.ty.ty (← evalRV b) loc) then 1 else 0)
+    return .int (if (← truthOf b.ty.ty (← evalRV dn b) loc) then 1 else 0)
   | .logOr a b =>
     let st := (← get).log.size
-    let x ← truthOf a.ty.ty (← evalRV a) loc
+    let x ← truthOf a.ty.ty (← evalRV dn a) loc
     settle st
     if x then return .int 1
-    return .int (if (← truthOf b.ty.ty (← evalRV b) loc) then 1 else 0)
+    return .int (if (← truthOf b.ty.ty (← evalRV dn b) loc) then 1 else 0)
   | .cond c a b =>
     let st := (← get).log.size
-    let x ← truthOf c.ty.ty (← evalRV c) loc
+    let x ← truthOf c.ty.ty (← evalRV dn c) loc
     settle st
-    if x then evalRV a else evalRV b
+    if x then evalRV dn a else evalRV dn b
   | .comma a b =>
     let st := (← get).log.size
-    let _ ← evalRV a
+    let _ ← evalRV dn a
     settle st
-    evalRV b
+    evalRV dn b
   | .addrOf x =>
     match x.ty.ty with
-    | .function _ => return .ptr (← evalLV x).ptr
-    | _ => return .ptr (← objectOf x).ptr
+    | .function _ => return .ptr (← evalLV dn x).ptr
+    | _ => return .ptr (← objectOf dn x).ptr
   | .assign lhs rhs =>
-    let (rs, a, b) ← unseq loc #[lhs, rhs] #[do return { lv := ← evalLV lhs }, do return { v := ← evalRV rhs }]
+    let (rs, a, b) ← unseq loc #[lhs, rhs] #[do return { lv := ← evalLV dn lhs }, do return { v := ← evalRV dn rhs }]
     let some lv := rs[0]!.lv | internal loc "assignment"
     store lv rs[1]!.v (a, b) loc
   | .compoundAssign op kind lhs rhs cty _ _ =>
     let (rs, a, b) ← unseq loc #[lhs, rhs] #[do
-        let lv ← evalLV lhs
-        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV rhs }] (readsFirst := true)
+        let lv ← evalLV dn lhs
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn rhs }] (readsFirst := true)
     let some lv := rs[0]!.lv | internal loc "compound assignment"
     let old ← convert lhs.ty.ty cty.ty rs[0]!.v loc
     let r ← arith op kind old rs[1]!.v loc
@@ -1292,15 +1414,15 @@ partial def evalRV (e : Expr) : M Value := do
     store lv (← convert rty lhs.ty.ty r loc) (a, b) loc
   | .ptrCompoundAssign lhs ie sz sub =>
     let (rs, a, b) ← unseq loc #[lhs, ie] #[do
-        let lv ← evalLV lhs
-        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV ie }] (readsFirst := true)
+        let lv ← evalLV dn lhs
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn ie }] (readsFirst := true)
     let some lv := rs[0]!.lv | internal loc "compound assignment"
     let q ← asPtr rs[0]!.v loc
     let i ← forceInt rs[1]!.v none loc
     store lv (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)) (a, b) loc
   | .incDec pre inc lhs kind cty =>
     let a := (← get).log.size
-    let lv ← evalLV lhs
+    let lv ← evalLV dn lhs
     let old ← readLV lv loc
     let b := (← get).log.size
     let x ← convert lhs.ty.ty cty.ty old loc
@@ -1313,22 +1435,22 @@ partial def evalRV (e : Expr) : M Value := do
     return if pre then new else old
   | .ptrIncDec pre inc lhs sz =>
     let a := (← get).log.size
-    let lv ← evalLV lhs
+    let lv ← evalLV dn lhs
     let old ← readLV lv loc
     let b := (← get).log.size
     let q ← asPtr old loc
     let new ← store lv (.ptr (← ptrAddBytes q (if inc then sz else -(sz : Int)) loc)) (a, b) loc
     return if pre then new else old
   | .call fn args fnType =>
-    let (vs, st, _) ← evalOperands loc (#[fn] ++ args)
+    let (vs, st, _) ← evalOperands dn loc (#[fn] ++ args)
     -- A sequence point before the call (C11 6.5.2.2p10).
     settle st
     let fp ← asPtr vs[0]! loc
     let argVals := (args.map (·.ty)).zip (vs.extract 1 vs.size)
-    callPtr fp fnType argVals loc
-  | .builtin b args => builtin b args loc
+    callPtr dn fp fnType argVals loc
+  | .builtin b args => builtin dn b args loc
   | .vaArg ap =>
-    let q ← asPtr (← evalRV ap) loc
+    let q ← asPtr (← evalRV dn ap) loc
     let h ← vaHandle q true loc
     let st := (← get).vaLists[h]!
     let some (aty, v) := st.args[st.pos]?
@@ -1344,7 +1466,7 @@ partial def evalRV (e : Expr) : M Value := do
       let ids ← enterLocals locals loc
       let mut r := Flow.normal
       for st in body do
-        r ← exec st
+        r ← exec dn st
         match r with
         | .normal => pure ()
         | _ => break
@@ -1352,7 +1474,7 @@ partial def evalRV (e : Expr) : M Value := do
       | .normal => pure ()
       | _ => unsupported "stmt-expr-jump" loc "a jump out of a statement expression"
       let v ← match value with
-        | some x => evalRV x
+        | some x => evalRV dn x
         | none => pure .void
       for id in ids do killAlloc id
       return v
@@ -1360,23 +1482,23 @@ partial def evalRV (e : Expr) : M Value := do
     return v
   -- Atomic operations: one thread runs, so each is an indivisible access
   -- and the memory orders do not matter (see `docs/INTERP.md`).
-  | .atomicLoad obj _ => readLV (← evalLV obj) loc
+  | .atomicLoad obj _ => readLV (← evalLV dn obj) loc
   | .atomicStore obj v _ =>
-    let (rs, a, b) ← unseq loc #[obj, v] #[do return { lv := ← evalLV obj }, do return { v := ← evalRV v }]
+    let (rs, a, b) ← unseq loc #[obj, v] #[do return { lv := ← evalLV dn obj }, do return { v := ← evalRV dn v }]
     let some lv := rs[0]!.lv | internal loc "atomic store"
     let r ← store lv rs[1]!.v (a, b) loc
     return if e.ty.ty == .void then .void else r
   | .atomicExchange obj v _ =>
     let (rs, a, b) ← unseq loc #[obj, v] #[do
-        let lv ← evalLV obj
-        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV v }] (readsFirst := true)
+        let lv ← evalLV dn obj
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn v }] (readsFirst := true)
     let some lv := rs[0]!.lv | internal loc "atomic exchange"
     let _ ← store lv rs[1]!.v (a, b) loc
     return rs[0]!.v
   | .atomicRMW op obj v fetchOld _ =>
     let (rs, a, b) ← unseq loc #[obj, v] #[do
-        let lv ← evalLV obj
-        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV v }] (readsFirst := true)
+        let lv ← evalLV dn obj
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn v }] (readsFirst := true)
     let some lv := rs[0]!.lv | internal loc "atomic read-modify-write"
     let vt := e.ty.ty
     let old := rs[0]!.v
@@ -1396,8 +1518,8 @@ partial def evalRV (e : Expr) : M Value := do
   | .atomicCompareExchange obj ex d _ _ _ =>
     -- A weak compare-exchange is run as a strong one: it never fails
     -- spuriously (one of the behaviours it allows).
-    let (rs, a, b) ← unseq loc #[obj, ex, d] #[do return { lv := ← evalLV obj },
-        do return { lv := ← evalLV ex }, do return { v := ← evalRV d }]
+    let (rs, a, b) ← unseq loc #[obj, ex, d] #[do return { lv := ← evalLV dn obj },
+        do return { lv := ← evalLV dn ex }, do return { v := ← evalRV dn d }]
     let (some lv, some elv) := (rs[0]!.lv, rs[1]!.lv) | internal loc "atomic compare-exchange"
     let cur ← readLV lv loc
     let expected ← readLV elv loc
@@ -1409,13 +1531,15 @@ partial def evalRV (e : Expr) : M Value := do
     let _ ← writeLV elv cur loc
     return .int 0
   | .atomicFence _ | .atomicSignalFence _ => return .void
+termination_by structural dn
 
 /-- Lvalue conversion (C11 6.3.2.1p2). Reading an indeterminate character
 is allowed (it copies the byte), except from an automatic object that could
 have been declared `register` (its address is never taken) and that has
 never been stored into: that is undefined. -/
-partial def lvalueConv (x : Expr) : M Value := do
-  let lv ← evalLV x
+def lvalueConv (dn : Nat) (x : Expr) : M Value := do
+  let dn + 1 := dn | outOfDepth
+  let lv ← evalLV dn x
   let v ← readLV lv x.loc
   if let .raw b := v then
     if (← byteValue b x.loc).isNone then
@@ -1427,19 +1551,11 @@ partial def lvalueConv (x : Expr) : M Value := do
               ub "indeterminate-read" x.loc
                 s!"read of the uninitialised automatic object '{(← getAlloc id).name}', whose address is never taken (C11 6.3.2.1p2)"
   return v
+termination_by structural dn
 
-/-- The store of an assignment: sequenced after the value computations of
-its operands, unsequenced with their side effects (log range `r`). -/
-partial def store (lv : LVal) (v : Value) (r : Nat × Nat) (loc : SrcPos) : M Value := do
-  let stored ← writeLV lv v loc
-  let st := (← get).log.back!
-  checkStore loc r st
-  match lv.bf with
-  | some _ => return stored
-  | none => return v
-
-partial def builtin (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value := do
-  let (vs, _, _) ← evalOperands loc args
+def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value := do
+  let dn + 1 := dn | outOfDepth
+  let (vs, _, _) ← evalOperands dn loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
   | .complex => return .complex (← asFloat vs[0]! loc) (← asFloat vs[1]! loc)
@@ -1496,21 +1612,25 @@ partial def builtin (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value :
     let wrapped := wrapKind t k r
     let _ ← writeLV { ptr := q, ty := pt.unqual, align := ← typeAlign pt.ty } (.int wrapped) loc
     return .int (if wrapped == r then 0 else 1)
+termination_by structural dn
 
 /-- Call through a function pointer. -/
-partial def callPtr (fp : Ptr) (fnType : FunType) (args : Array (QualType × Value)) (loc : SrcPos) :
+def callPtr (dn : Nat) (fp : Ptr) (fnType : FunType) (args : Array (QualType × Value)) (loc : SrcPos) :
     M Value := do
+  let dn + 1 := dn | outOfDepth
   match fp with
   | .null => ub "null-dereference" loc "call through a null function pointer"
   | .addr id 0 .. =>
     let a ← getAlloc id
     match a.kind with
-    | .function idx => callFunction idx fnType args loc
+    | .function idx => callFunction dn idx fnType args loc
     | _ => ub "invalid-pointer" loc s!"call through a pointer to the object '{a.name}'"
   | _ => ub "invalid-pointer" loc "call through a pointer that does not point to a function"
+termination_by structural dn
 
-partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType × Value)) (loc : SrcPos) :
+def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualType × Value)) (loc : SrcPos) :
     M Value := do
+  let dn + 1 := dn | outOfDepth
   let s ← get
   let p := s.ctx.prog
   let t := s.ctx.target
@@ -1556,7 +1676,7 @@ partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType 
         if !compatQ p aty.unqual pty.unqual then
           bad "without a prototype, with an argument whose promoted type is not compatible with its parameter"
   match fd.body with
-  | none => isolated (callExternal fd.symbol args loc)
+  | none => isolated (callExternal dn fd.symbol args loc)
   | some body =>
     if s.depth ≥ s.cfg.maxDepth then
       throw (.outOfFuel s!"call depth limit of {s.cfg.maxDepth} reached")
@@ -1574,7 +1694,7 @@ partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType 
         let lv : LVal := { ptr := .addr ids 0, ty := prm.var.type, align := ← typeAlign prm.var.type.ty }
         let _ ← writeLV lv v prm.var.loc (init := true)
         if isConstType prm.var.type.ty prm.var.type.quals then markReadOnly lv.ptr
-      let r ← exec body.body
+      let r ← exec dn body.body
       let ret ← match r with
         | .ret v => pure v
         | .normal => pure (if fd.type.ret.ty == .void then .void else .missing)
@@ -1588,12 +1708,14 @@ partial def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType 
         vaLists := s.vaLists.map fun st => if st.depth == d then { st with live := false } else st,
         frame := savedFrame, depth := s.depth - 1, temps := savedTemps }
       return ret
+termination_by structural dn
 
 /-- A call of a function this translation unit does not define: `qsort`
 and `bsearch` (C11 7.22.5), which call back into the program, or the rest
 of the libc model. -/
-partial def callExternal (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
+def callExternal (dn : Nat) (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     M Value := do
+  let dn + 1 := dn | outOfDepth
   if name != "qsort" && name != "bsearch" then return ← callLibc name args loc
   let k := if name == "qsort" then 0 else 1
   if args.size != k + 4 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
@@ -1607,7 +1729,7 @@ partial def callExternal (name : String) (args : Array (QualType × Value)) (loc
   let pty : QualType := fnType.params.headD (.ofType (.pointer (.ofType .void)))
   let elt (i : Nat) : Ptr := ptrOffset base (i * size)
   let compare (a b : Ptr) : M Int := do
-    let r ← callPtr cmp fnType #[(pty, .ptr a), (pty, .ptr b)] loc
+    let r ← callPtr dn cmp fnType #[(pty, .ptr a), (pty, .ptr b)] loc
     match r with
     | .int x => return x
     | .missing => ub "no-return-value" loc s!"{name}: the comparison function returned without a value"
@@ -1643,32 +1765,7 @@ partial def callExternal (name : String) (args : Array (QualType × Value)) (loc
       writeBytes did doff saved
       if !(← getAlloc did).declared then copyTags did doff tags
   return .void
-
-/-- Allocate a parameter object. -/
-partial def enterLocals' (v : LocalVar) (_loc : SrcPos) : M AllocId := do
-  let size ← typeSize v.type.ty
-  let id ← newAlloc (if v.source.isEmpty then v.name else v.source) .auto size v.align
-    (Array.replicate size .undef) (some v.type.ty)
-  modify fun s => { s with frame := { s.frame with locals := s.frame.locals.insert v.name id } }
-  return id
-
-/-- The subobject at `path` of the object `lv`. -/
-partial def subobject (lv : LVal) (path : Array SubobjectStep) (loc : SrcPos) : M LVal := do
-  let mut cur := lv
-  for st in path do
-    match st with
-    | .member c i =>
-      let (_, m) ← getMember c i loc
-      match m.bitField with
-      | some bf => cur := { ptr := cur.ptr, ty := m.type, align := 1, bf := some bf }
-      | none =>
-        let ma ← typeAlign m.type.ty
-        cur := { ptr := ptrOffset cur.ptr m.offset, ty := m.type, align := min (min cur.align m.align) ma }
-    | .element i =>
-      let .array et _ := cur.ty.ty | internal loc "element of a non-array"
-      let es ← typeSize et.ty
-      cur := { ptr := ptrOffset cur.ptr (i * es), ty := et, align := min cur.align (← typeAlign et.ty) }
-  return cur
+termination_by structural dn
 
 /-- Run the initialisation steps of an automatic object or compound literal
 (C11 6.7.9). The value expressions are indeterminately sequenced
@@ -1677,7 +1774,8 @@ are evaluated first, in the chosen order, and the subobjects are then
 written in layout order. A read of a GNU range temporary (`docs/AST.md`,
 *Initialisers*) depends on the store that assigns it, so it is evaluated
 with the writes, after every chosen evaluation. -/
-partial def runInit (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit := do
+def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit := do
+  let dn + 1 := dn | outOfDepth
   let values := steps.map fun
     | .store _ v => v
     | _ => default
@@ -1704,14 +1802,14 @@ partial def runInit (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit
   let order ← chooseOrder values early (indeterminate := true)
   let mut vals : Array (Option Value) := Array.replicate steps.size none
   for i in order do
-    if early[i]! then vals := vals.set! i (some (← evalRV values[i]!))
+    if early[i]! then vals := vals.set! i (some (← evalRV dn values[i]!))
   for h : i in [0:steps.size] do
     match steps[i] with
     | .store path value =>
       let sub ← subobject lv path loc
       let v ← match vals[i]! with
         | some v => pure v
-        | none => evalRV value
+        | none => evalRV dn value
       let _ ← writeLV sub v value.loc (init := true)
     | .zero path =>
       let sub ← subobject lv path loc
@@ -1734,56 +1832,68 @@ partial def runInit (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M Unit
       if bs.size > 0 then
         let (id, o) ← checkAccess sub.ptr bs.size 1 true loc
         writeBytes id o bs
+termination_by structural dn
 
 /-- A full expression (C11 6.8p4): a fresh access log; temporaries end
 with it. -/
-partial def fullExpr (e : Expr) : M Value := do
+def fullExpr (dn : Nat) (e : Expr) : M Value := do
+  let dn + 1 := dn | outOfDepth
   modify fun s => { s with log := #[] }
-  let v ← evalRV e
+  let v ← evalRV dn e
   let ts := (← get).temps
   for id in ts do killAlloc id
   modify fun s => { s with temps := #[], log := #[] }
   return v
+termination_by structural dn
 
-partial def condition (e : Expr) : M Bool := do
-  truthOf e.ty.ty (← fullExpr e) e.loc
+def condition (dn : Nat) (e : Expr) : M Bool := do
+  let dn + 1 := dn | outOfDepth
+  truthOf e.ty.ty (← fullExpr dn e) e.loc
+termination_by structural dn
 
-partial def execSeq (body : Array Stmt) (start : Nat) : M Flow := do
+def execSeq (dn : Nat) (body : Array Stmt) (start : Nat) : M Flow := do
+  let dn + 1 := dn | outOfDepth
   for h : i in [start:body.size] do
-    let f ← exec body[i]
+    let f ← exec dn body[i]
     match f with
     | .normal => pure ()
     | _ => return f
   return .normal
+termination_by structural dn
 
-partial def seekSeq (body : Array Stmt) (t : Seek) : M Flow := do
+def seekSeq (dn : Nat) (body : Array Stmt) (t : Seek) : M Flow := do
+  let dn + 1 := dn | outOfDepth
   match body.findIdx? (contains t) with
   | none => return .normal
   | some j =>
-    let f ← seekExec body[j]! t
+    let f ← seekExec dn body[j]! t
     match f with
-    | .normal => execSeq body (j + 1)
+    | .normal => execSeq dn body (j + 1)
     | _ => return f
+termination_by structural dn
 
 /-- A block: its objects live from entry to every exit (C11 6.2.4p6); a
 `goto` to a label inside it is resolved here. -/
-partial def runBlock (locals : Array String) (body : Array Stmt) (start : Option Seek) : M Flow := do
+def runBlock (dn : Nat) (locals : Array String) (body : Array Stmt) (start : Option Seek) : M Flow := do
+  let dn + 1 := dn | outOfDepth
   let ids ← enterLocals locals default
   let mut r ← match start with
-    | none => execSeq body 0
-    | some t => seekSeq body t
+    | none => execSeq dn body 0
+    | some t => seekSeq dn body t
   repeat
     match r with
     | .goto l =>
-      if body.any (contains (.label l)) then r ← seekSeq body (.label l) else break
+      if body.any (contains (.label l)) then r ← seekSeq dn body (.label l) else break
     | _ => break
   for id in ids do killAlloc id
   return r
+termination_by structural dn
 
 /-- A `while` or `for` loop, entered at the top or, with `start`, at a jump
 target inside its body (the condition is then not evaluated first). -/
-partial def loop (cond : Option Expr) (step : Option Expr) (body : Stmt) (start : Option Seek) :
+def loop (dn : Nat) (cond : Option Expr) (step : Option Expr) (body : Stmt) (start : Option Seek) :
     M Flow := do
+  let dn + 1 := dn | outOfDepth
   let mut pending := start
   repeat
     tick
@@ -1791,26 +1901,28 @@ partial def loop (cond : Option Expr) (step : Option Expr) (body : Stmt) (start 
     match pending with
     | some t =>
       pending := none
-      f ← seekExec body t
+      f ← seekExec dn body t
     | none =>
       if let some c := cond then
-        if !(← condition c) then break
-      f ← exec body
+        if !(← condition dn c) then break
+      f ← exec dn body
     match f with
     | .brk => break
     | .normal | .cont => pure ()
     | other => return other
-    if let some st := step then let _ ← fullExpr st
+    if let some st := step then let _ ← fullExpr dn st
   return .normal
+termination_by structural dn
 
-partial def exec (st : Stmt) : M Flow := do
+def exec (dn : Nat) (st : Stmt) : M Flow := do
+  let dn + 1 := dn | outOfDepth
   tick
   match st with
-  | .expr e => let _ ← fullExpr e; return .normal
+  | .expr e => let _ ← fullExpr dn e; return .normal
   | .init name steps =>
     modify fun s => { s with log := #[] }
     let lv ← localLV name default
-    runInit lv steps (match steps[0]? with
+    runInit dn lv steps (match steps[0]? with
       | some (InitStep.store _ e) => e.loc
       | _ => default)
     if isConstType lv.ty.ty lv.ty.quals then markReadOnly lv.ptr
@@ -1818,27 +1930,27 @@ partial def exec (st : Stmt) : M Flow := do
     for id in ts do killAlloc id
     modify fun s => { s with temps := #[], log := #[] }
     return .normal
-  | .block locals body => runBlock locals body none
-  | .ite c t e => if (← condition c) then exec t else exec e
-  | .while c b => loop (some c) none b none
-  | .doWhile b c => doLoop b c none
-  | .for c step b => loop c step b none
+  | .block locals body => runBlock dn locals body none
+  | .ite c t e => if (← condition dn c) then exec dn t else exec dn e
+  | .while c b => loop dn (some c) none b none
+  | .doWhile b c => doLoop dn b c none
+  | .for c step b => loop dn c step b none
   | .switch e b =>
-    let v ← forceInt (← fullExpr e) none e.loc
-    if contains (.caseV v) b then switchBody b (.caseV v)
-    else if contains .dflt b then switchBody b .dflt
+    let v ← forceInt (← fullExpr dn e) none e.loc
+    if contains (.caseV v) b then switchBody dn b (.caseV v)
+    else if contains .dflt b then switchBody dn b .dflt
     else return .normal
-  | .case _ _ s | .default s | .label _ s => exec s
+  | .case _ _ s | .default s | .label _ s => exec dn s
   | .goto l => return .goto l
   | .break => return .brk
   | .continue => return .cont
   | .ret none => return .ret .void
-  | .ret (some e) => return .ret (← fullExpr e)
+  | .ret (some e) => return .ret (← fullExpr dn e)
   | .null => return .normal
   | .vlaBound b e =>
     -- C11 6.7.6.2p5: the size must be greater than zero.
     let t ← tgt
-    let n ← forceInt (← fullExpr e) none e.loc
+    let n ← forceInt (← fullExpr dn e) none e.loc
     if n ≤ 0 then
       ub "vla-size" e.loc s!"variable length array bound {n} is not positive"
     if n > t.intMax t.sizeT then
@@ -1848,7 +1960,7 @@ partial def exec (st : Stmt) : M Flow := do
     return .normal
   | .vlaAlloc name size align =>
     let t ← tgt
-    let sz ← forceInt (← fullExpr size) none size.loc
+    let sz ← forceInt (← fullExpr dn size) none size.loc
     let info := (← get).ctx.localInfo[(← get).frame.fn]?.getD {}
     let some v := info[name]? | internal size.loc s!"unknown local object '{name}'"
     -- The size computation is in `size_t`: compare with the exact size.
@@ -1883,70 +1995,70 @@ partial def exec (st : Stmt) : M Flow := do
   | .vlaFree names => freeVLAs names; return .normal
   | .vmDecl _ => return .normal
   | .vlaExit names j =>
-    let f ← exec j
+    let f ← exec dn j
     freeVLAs names
     return f
   | .asm a _ _ =>
     unsupported "asm" a.loc "an asm statement (the interpreter cannot execute assembly)"
+termination_by structural dn
 
-/-- End the lifetimes of variable length arrays (C11 6.2.4p7). -/
-partial def freeVLAs (names : Array String) : M Unit := do
-  for n in names do
-    if let some id := (← get).frame.locals[n]? then
-      if (← getAlloc id).live then killAlloc id
-
-partial def switchBody (b : Stmt) (t : Seek) : M Flow := do
-  match ← seekExec b t with
+def switchBody (dn : Nat) (b : Stmt) (t : Seek) : M Flow := do
+  let dn + 1 := dn | outOfDepth
+  match ← seekExec dn b t with
   | .brk => return .normal
   | f => return f
+termination_by structural dn
 
-partial def doLoop (body : Stmt) (c : Expr) (start : Option Seek) : M Flow := do
+def doLoop (dn : Nat) (body : Stmt) (c : Expr) (start : Option Seek) : M Flow := do
+  let dn + 1 := dn | outOfDepth
   let mut pending := start
   repeat
     tick
     let f ← match pending with
-      | some t => seekExec body t
-      | none => exec body
+      | some t => seekExec dn body t
+      | none => exec dn body
     pending := none
     match f with
     | .brk => break
     | .normal | .cont => pure ()
     | other => return other
-    if !(← condition c) then break
+    if !(← condition dn c) then break
   return .normal
+termination_by structural dn
 
 /-- Run `st` from the jump target `t` inside it. -/
-partial def seekExec (st : Stmt) (t : Seek) : M Flow := do
+def seekExec (dn : Nat) (st : Stmt) (t : Seek) : M Flow := do
+  let dn + 1 := dn | outOfDepth
   tick
   match st with
-  | .label n s => if t == .label n then exec s else seekExec s t
+  | .label n s => if t == .label n then exec dn s else seekExec dn s t
   | .case lo hi s =>
     match t with
-    | .caseV v => if lo ≤ v && v ≤ hi then exec s else seekExec s t
-    | _ => seekExec s t
-  | .default s => if t == .dflt then exec s else seekExec s t
-  | .block locals body => runBlock locals body (some t)
-  | .ite _ a b => if contains t a then seekExec a t else seekExec b t
-  | .while c b => loop (some c) none b (some t)
-  | .for c step b => loop c step b (some t)
-  | .doWhile b c => doLoop b c (some t)
-  | .switch _ b => switchBody b t
+    | .caseV v => if lo ≤ v && v ≤ hi then exec dn s else seekExec dn s t
+    | _ => seekExec dn s t
+  | .default s => if t == .dflt then exec dn s else seekExec dn s t
+  | .block locals body => runBlock dn locals body (some t)
+  | .ite _ a b => if contains t a then seekExec dn a t else seekExec dn b t
+  | .while c b => loop dn (some c) none b (some t)
+  | .for c step b => loop dn c step b (some t)
+  | .doWhile b c => doLoop dn b c (some t)
+  | .switch _ b => switchBody dn b t
   | _ => return .normal
-
-/-- Whether the jump target `t` is inside `st` (a `case` or `default` of an
-enclosing switch is never inside a nested switch). -/
-partial def contains (t : Seek) (st : Stmt) : Bool :=
-  match st with
-  | .label n s => t == .label n || contains t s
-  | .case lo hi s =>
-    (match t with | .caseV v => lo ≤ v && v ≤ hi | _ => false) || contains t s
-  | .default s => t == .dflt || contains t s
-  | .block _ body => body.any (contains t)
-  | .ite _ a b => contains t a || contains t b
-  | .while _ b | .doWhile b _ | .for _ _ b => contains t b
-  | .switch _ b => (t matches .label _) && contains t b
-  | _ => false
+termination_by structural dn
 
 end
+
+end Fuel
+
+/-- The recursion budget for an evaluation that starts now (see `Fuel`). -/
+def depthBudget : M Nat := do return 8 * ((← get).fuel + 1)
+
+/-- The value of an expression. -/
+def evalRV (e : Expr) : M Value := do Fuel.evalRV (← depthBudget) e
+
+/-- Call the function `idx` of the program. -/
+def callFunction (idx : Nat) (fnType : FunType) (args : Array (QualType × Value)) (loc : SrcPos) :
+    M Value := do
+  Fuel.callFunction (← depthBudget) idx fnType args loc
 
 end CFrontend.Interp

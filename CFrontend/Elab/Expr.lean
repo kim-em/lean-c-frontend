@@ -222,19 +222,29 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
         fail e.loc "unsupported.long-double" "long double values are not supported"
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
-      -- The value of a named constant of integer or `nullptr_t` type (a
-      -- C23 `constexpr` object, or a member of one, not a bit-field) is its
-      -- initialiser's: the read is that constant, so that the AST shows
-      -- the integer constant expression it is part of (C23 6.6p6, p8).
-      if ty.isInteger || ty matches .nullptr then
-        if !(e.node matches .bitField ..) then
-          let v? : Option Int := match namedConstant (← get) e with
-            | some (.scalar (.mk (.intConst v) _ _ _)) => some v
-            | some .zero => some 0
-            | _ => none
-          if let some v := v? then
-            return mkE (.intConst v) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
-      return mkE (.conv .lvalue e) (e.ty.unqual.withWritten e.ty.written) .rvalue e.loc
+      -- The value of a named constant of arithmetic or `nullptr_t` type (a
+      -- C23 `constexpr` object, or a member of one) is its initialiser's:
+      -- the read is that constant, so that the AST shows the constant
+      -- expression it is part of (C23 6.6p6, p8) and does not depend on
+      -- memory. A bit-field member's read stays a read: no constant can
+      -- have its type, which `_Generic` sees and which promotes by the
+      -- field's width (6.3.1.1p2).
+      let vt := e.ty.unqual.withWritten e.ty.written
+      if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
+        let s ← get
+        let n? : Option ExprNode := match namedConstant s e with
+          | some (.scalar (.mk n@(.intConst _) _ _ _))
+          | some (.scalar (.mk n@(.floatConst _) _ _ _))
+          | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some n
+          | some .zero =>
+            match ty with
+            | .float _ => some (.floatConst 0)
+            | .complex _ => some (.complexConst 0 0)
+            | _ => some (.intConst 0)
+          | _ => none
+        if let some n := n? then
+          return mkE n vt .rvalue e.loc
+      return mkE (.conv .lvalue e) vt .rvalue e.loc
     else return e
 
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,

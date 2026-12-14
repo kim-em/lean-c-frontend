@@ -39,3 +39,5 @@ import CFrontend.Float.Complex
 import CFrontend.Interp.Run
 import CFrontend.Interp.FlatInit
 import CFrontend.Interp.ConstFold
+import CFrontend.Interp.ConstFoldOps
+import CFrontend.Interp.ConstFoldProof
