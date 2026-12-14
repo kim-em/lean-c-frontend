@@ -681,7 +681,10 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
 
 def wLocal (v : LocalVar) : EncM Unit := do
   openObj "name"; wStr v.name; key "source"; wStr v.source; key "type"; typeRef v.type
-  key "align"; wNat v.align; key "loc"; wPos v.loc; close
+  key "align"; wNat v.align; key "loc"; wPos v.loc
+  -- Optional, omitted when absent.
+  if let some r := v.asmRegister then key "asmRegister"; wStr r
+  close
 
 def wBody (b : FunctionBody) : EncM Unit := do
   openObj "params"
@@ -1456,10 +1459,11 @@ def decGlobal (j : Json) : DecM GlobalVar := do
            declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
 
 def decLocal (j : Json) : DecM LocalVar := do
-  let fs ← fields j "a local variable" #["name", "source", "type", "align", "loc"]
+  let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"] #["asmRegister"]
   return { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
            type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
-           loc := ← fld fs "loc" decPos }
+           loc := ← fld fs "loc" decPos,
+           asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·) }
 
 def decParam (j : Json) : DecM Param := do
   let fs ← fields j "a parameter" #["var", "incoming"]

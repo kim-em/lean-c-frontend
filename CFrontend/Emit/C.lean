@@ -583,10 +583,18 @@ a compound literal, `__builtin_va_arg`), when `t` mentions `_Atomic` in
 def castExt (c : Ctx) (t : CType) : String :=
   if needsC11Extension c t then "__extension__ " else ""
 
-def localDecl (c : Ctx) (v : LocalVar) : String :=
+/-- The declaration of a local, without its `;` or initialiser: an explicit
+register variable is declared `register`, with its register as its `asm`
+label. -/
+def localDeclHead (c : Ctx) (v : LocalVar) : String :=
   let n := c.locals.getD v.name (mangle v.name)
   let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
-  extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ ";"
+  match v.asmRegister with
+  | some r => extFor c v.type.ty ++ "register " ++ tyDecl c v.type n ++ s!" __asm__(\"{r}\")" ++ al
+  | none => extFor c v.type.ty ++ tyDecl c v.type n ++ al
+
+def localDecl (c : Ctx) (v : LocalVar) : String :=
+  localDeclHead c v ++ ";"
 
 /-! ## Static initialisers -/
 
@@ -825,9 +833,7 @@ def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) 
       | _ => acc) {} body
 
 def localDeclWith (c : Ctx) (v : LocalVar) (init : String) : String :=
-  let n := c.locals.getD v.name (mangle v.name)
-  let al := if v.align > naturalAlign c v.type.ty then attrList [s!"aligned({v.align})"] else ""
-  extFor c v.type.ty ++ tyDecl c v.type n ++ al ++ " = " ++ init ++ ";"
+  localDeclHead c v ++ " = " ++ init ++ ";"
 
 /-! ### Atomic operations -/
 

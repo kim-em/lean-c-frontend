@@ -211,7 +211,117 @@ def checker : List TestCase :=
    fails "a clobbered input that is not an immediate"
      (mutate clobImm fun a o i => .asm { a with inputs := a.inputs.map fun x => { x with constraint := { places := [.reg .a] } } } o i)]
 
+/-! ## Explicit register variables -/
+
+/-- Apply `f` to every local (not the parameters) of every function. -/
+def mapLocals (p : Program) (f : LocalVar → LocalVar) : Program :=
+  { p with functions := p.functions.map fun fd =>
+      { fd with body := fd.body.map fun b => { b with locals := b.locals.map f } } }
+
+def srcSys4 : String :=
+  "long f(long n, long a1, long a4) { unsigned long ret; register long r10 __asm__(\"r10\") = a4; " ++
+  "__asm__ __volatile__(\"syscall\" : \"=a\"(ret) : \"a\"(n), \"D\"(a1), \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); " ++
+  "return ret; }"
+
+def srcSys1A64 : String :=
+  "long f(long n, long a) { register long x8 __asm__(\"x8\") = n; register long x0 __asm__(\"x0\") = a; " ++
+  "__asm__ __volatile__(\"svc 0\" : \"=r\"(x0) : \"r\"(x8), \"0\"(x0) : \"memory\", \"cc\"); return x0; }"
+
+def pin (c : String) (v : Option (String × String) := none) : AsmPinOperand :=
+  { constraint := (AsmConstraint.parseInput c).toOption.getD default, var := v }
+def pinOut (c : String) (v : Option (String × String) := none) : AsmOutputMode × AsmPinOperand :=
+  let (m, k) := (AsmConstraint.parseOutput c).toOption.getD (.write, default)
+  (m, { constraint := k, var := v })
+
+def regVars : List TestCase :=
+  let x := AsmTarget.x86_64
+  let a := AsmTarget.aarch64
+  let p := elabC srcSys4
+  let pa := elabC srcSys1A64 Target.aarch64_linux
+  let setReg (r : String) : LocalVar → LocalVar := fun v =>
+    if v.asmRegister.isSome then { v with asmRegister := some r } else v
+  [checkEq "eax is rax" (x.regVarName "eax") (.reg "rax"),
+   checkEq "%r10" (x.regVarName "%r10") (.reg "r10"),
+   checkEq "xmm3" (x.regVarName "xmm3") (.reg "xmm3"),
+   checkEq "rsp" (x.regVarName "rsp") .unsupported,
+   checkEq "mm0" (x.regVarName "mm0") .unsupported,
+   checkEq "a register number" (x.regVarName "10") .unsupported,
+   checkEq "an unknown name" (x.regVarName "foo") .invalid,
+   checkEq "an empty name" (x.regVarName "") .invalid,
+   checkEq "w3 is x3" (a.regVarName "w3") (.reg "x3"),
+   checkEq "d0 is v0" (a.regVarName "d0") (.reg "v0"),
+   checkEq "r3 on aarch64" (a.regVarName "r3") .unsupported,
+   checkEq "x29" (a.regVarName "x29") .unsupported,
+   checkEq "v20 (no class of the subset)" (a.regVarName "v20") .unsupported,
+   check "a long in r10" (x.regVarOK false "r10") "rejected",
+   check "a double in xmm3" (x.regVarOK true "xmm3") "rejected",
+   check "a double in rax (must fail)" (!x.regVarOK true "rax") "accepted",
+   checkEq "musl's __syscall6"
+     (x.pinProblem [pinOut "=a"] [pin "a", pin "D", pin "S", pin "d", pin "r" (some ("r10", "r10")),
+       pin "r" (some ("r8", "r8")), pin "r" (some ("r9", "r9"))] ["rcx", "r11", "memory"]) none,
+   checkEq "musl's aarch64 __syscall1"
+     (a.pinProblem [pinOut "=r" (some ("x0", "x0"))] [pin "r" (some ("x8", "x8")), pin "0" (some ("x0", "x0"))]
+       ["memory", "cc"]) none,
+   checkEq "a clobbered register variable"
+     (x.pinProblem [] [pin "r" (some ("v", "rax"))] ["eax"]) (some (.clobbered 0 "rax")),
+   checkEq "a constraint without the register"
+     (x.pinProblem [] [pin "a" (some ("v", "r10"))] []) (some (.notAllowed 0 "r10")),
+   checkEq "two outputs in one register"
+     (x.pinProblem [pinOut "=r" (some ("a", "r10")), pinOut "=r" (some ("b", "r10"))] [] [])
+     (some (.conflict 0 1 "r10")),
+   checkEq "a single-register output and a register variable output"
+     (x.pinProblem [pinOut "=a", pinOut "=r" (some ("b", "rax"))] [] []) (some (.conflict 0 1 "rax")),
+   checkEq "an output in the register of a matching input"
+     (x.pinProblem [pinOut "=r", pinOut "=r" (some ("b", "rdi"))] [pin "0" (some ("a", "rdi"))] [])
+     (some (.shared 0 1 "rdi")),
+   checkEq "a matching input in another register"
+     (x.pinProblem [pinOut "=r" (some ("b", "rsi"))] [pin "0" (some ("a", "rdi"))] [])
+     (some (.conflict 0 1 "rdi")),
+   checkEq "two inputs, two variables, one register"
+     (x.pinProblem [] [pin "r" (some ("a", "r10")), pin "r" (some ("b", "r10"))] [])
+     (some (.shared 0 1 "r10")),
+   checkEq "one variable twice"
+     (x.pinProblem [] [pin "r" (some ("a", "r10")), pin "rm" (some ("a", "r10"))] []) none,
+   checkEq "a '+' output and an input in its register"
+     (x.pinProblem [pinOut "+r" (some ("a", "r10"))] [pin "r" (some ("b", "r10"))] [])
+     (some (.shared 1 0 "r10")),
+   checkEq "a single-register input and a register variable input"
+     (x.pinProblem [pinOut "=r"] [pin "a", pin "r" (some ("a", "rax"))] []) (some (.conflict 1 2 "rax")),
+   checkEq "an output and an input in one register" 
+     (x.pinProblem [pinOut "=r" (some ("o", "r14"))] [pin "r" (some ("i", "r14"))] []) none,
+   checkEq "an early-clobbered output in an input's register"
+     (x.pinProblem [pinOut "=&r" (some ("o", "r14"))] [pin "r" (some ("i", "r14"))] [])
+     (some (.conflict 0 1 "r14")),
+   checkEq "an early-clobbered single-register output and a register variable input"
+     (x.pinProblem [pinOut "=&a"] [pin "r" (some ("i", "rax"))] []) (some (.conflict 0 1 "rax")),
+   checkEq "an early-clobbered output and its own matching input"
+     (x.pinProblem [pinOut "=&r" (some ("o", "r14"))] [pin "0" (some ("o", "r14"))] []) none,
+   passes "the syscall wrapper" p,
+   passes "the aarch64 syscall wrapper" pa Target.aarch64_linux,
+   check "the register is recorded"
+     ((p.functions.toList.flatMap fun fd => (fd.body.map (·.locals.toList)).getD []).any
+       (·.asmRegister == some "r10")) "no local in r10",
+   passes "another general register" (mapLocals p (setReg "r12")),
+   fails "the stack pointer" (mapLocals p (setReg "rsp")),
+   fails "an SSE register for a long" (mapLocals p (setReg "xmm1")),
+   fails "an unknown register" (mapLocals p (setReg "foo")),
+   fails "an aarch64 register on x86-64" (mapLocals p (setReg "x0")),
+   fails "a volatile register variable"
+     (mapLocals p fun v => if v.asmRegister.isSome then { v with type := .mk v.type.ty { volatile := true } none } else v),
+   fails "an aggregate register variable"
+     (mapLocals p fun v => if v.asmRegister.isSome then { v with type := .ofType (.array v.type (.fixed 2)) } else v),
+   fails "a parameter with a register"
+     { p with functions := p.functions.map fun fd => { fd with body := fd.body.map fun b =>
+         { b with params := b.params.map fun q => { q with var := { q.var with asmRegister := some "rdx" } } } } },
+   fails "its register clobbered"
+     (mutate p fun a o i => .asm { a with clobbers := a.clobbers.push "r10" } o i),
+   fails "a constraint without its register"
+     (mutate p (setIn 2 { places := [.reg .a] })),
+   fails "a matching input in another register than its output"
+     (mutate pa fun a o i => .asm a o (i.set! 1 i[0]!)) Target.aarch64_linux]
+
 def suites : List (String × List TestCase) :=
-  [("asm: constraints", parsing), ("asm: template references", refs), ("asm: checker", checker)]
+  [("asm: constraints", parsing), ("asm: template references", refs), ("asm: checker", checker),
+   ("asm: register variables", regVars)]
 
 end CFrontendTests.AsmTests

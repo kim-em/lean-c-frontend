@@ -126,6 +126,15 @@ structure LocalVar where
   /-- Alignment in bytes. -/
   align : Nat
   loc : SrcPos
+  /-- The register of a GCC local explicit register variable
+  (`register long r10 __asm__("r10");`, GCC manual, *Local Register
+  Variables*), by the target's canonical name (`AsmTarget.regClasses`:
+  `r10`, `rax` for `"eax"`, `x0` for `"w0"`, `v0` for `"d0"`). The object
+  is otherwise an ordinary automatic object, declared `register`; when it
+  is itself an operand of an extended `asm` whose constraint allows that
+  register, the operand is in that register (docs/AST.md, *Inline
+  assembly*). `none` for every other local and every parameter. -/
+  asmRegister : Option String := none
   deriving Repr, Inhabited, BEq
 
 /-- One step from an object to one of its subobjects. -/

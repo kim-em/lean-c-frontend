@@ -266,7 +266,8 @@ def x86_64 : AsmTarget where
 `x29` or the stack pointer) and `x` (`v0`–`v15`), and the registers
 `x0`–`x28` and `x30` by their `x` and `w` names and the SIMD and
 floating-point registers `v0`–`v31` by their `v`, `q`, `d`, `s`, `h` and
-`b` names. -/
+`b` names. GCC also accepts the general registers as `r0`–`r30`, which are
+not supported. -/
 def aarch64 : AsmTarget where
   regClasses :=
     [(.r, ((List.range 31).filter (· != 29)).map (s!"x{·}")), (.x, (List.range 16).map (s!"v{·}"))]
@@ -275,13 +276,200 @@ def aarch64 : AsmTarget where
     (gp.map fun i => (s!"x{i}", s!"x{i}")) ++ (gp.map fun i => (s!"w{i}", s!"x{i}")) ++
     (["v", "q", "d", "s", "h", "b"].flatMap fun p => (List.range 32).map fun i => (s!"{p}{i}", s!"v{i}"))
   unsupportedClobbers :=
-    ["sp", "x29", "w29"] ++ ((List.range 32).map fun i => s!"z{i}") ++ ((List.range 16).map fun i => s!"p{i}")
+    ["sp", "wsp", "x29", "w29"] ++ ((List.range 31).map fun i => s!"r{i}") ++
+    ((List.range 32).map fun i => s!"z{i}") ++ ((List.range 16).map fun i => s!"p{i}")
 
 end AsmTarget
 
 /-- The name a clobber denotes: a leading `%` is dropped (GCC accepts it). -/
 def asmClobberName (s : String) : String :=
   if s.startsWith "%" then (s.drop 1).toString else s
+
+/-! ## Explicit register variables
+
+A GCC local explicit register variable (GCC manual, *Local Register
+Variables*), `register long r10 __asm__("r10") = x;`, names a register of
+one of the target's classes. When the variable itself is an operand of an
+extended `asm` and the constraint allows its register, the operand is in that
+register. -/
+
+/-- What the name in a register variable's `asm` label denotes. -/
+inductive AsmRegVarName where
+  /-- A register of one of the target's register classes, by its canonical
+  name. -/
+  | reg (canonical : String)
+  /-- A register name GCC accepts that is outside the subset: the stack and
+  frame pointers, registers of no class of the subset (the x87 stack, MMX,
+  the vector registers of extensions), and registers by number. -/
+  | unsupported
+  /-- Not a register name of the target (GCC: "invalid register name"). -/
+  | invalid
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+namespace AsmTarget
+
+/-- The registers of the target's classes. -/
+def classRegs (t : AsmTarget) : List String := t.regClasses.flatMap (·.2)
+
+/-- The registers of a class (none if the target does not have it). -/
+def regsOf (t : AsmTarget) (cls : AsmReg) : List String := (t.regClasses.lookup cls).getD []
+
+/-- Classify the name of a register variable's `asm` label: the names a
+clobber may list (a leading `%` dropped), when they denote a register of one
+of the target's classes. -/
+def regVarName (t : AsmTarget) (raw : String) : AsmRegVarName :=
+  let n := asmClobberName raw
+  match t.clobberRegs.lookup n with
+  | some r => if t.classRegs.contains r then .reg r else .unsupported
+  | none =>
+    if t.unsupportedClobbers.contains n || (!n.isEmpty && n.all Char.isDigit) then .unsupported
+    else .invalid
+
+/-- A register a register variable may name, for a variable of an integer
+or pointer type (`float = false`: a general register, class `r`) or of a
+floating type (`float = true`: class `x`, the SSE or SIMD and floating-point
+registers). -/
+def regVarOK (t : AsmTarget) (float : Bool) (r : String) : Bool :=
+  (t.regsOf (if float then .x else .r)).contains r
+
+/-- The register a constraint confines its operand to, when it allows
+exactly one register and nothing else (`"=a"`, `"D"`). -/
+def singleReg (t : AsmTarget) (c : AsmConstraint) : Option String :=
+  if c.places.all AsmPlace.isReg then
+    match (t.constraintRegs c).eraseDups with
+    | [r] => some r
+    | _ => none
+  else none
+
+end AsmTarget
+
+/-- An operand of an `asm` statement, for the rules of explicit register
+variables: its constraint, and when the operand is itself a register
+variable (`AsmTarget.regVarName`), the variable's name and register. -/
+structure AsmPinOperand where
+  constraint : AsmConstraint
+  var : Option (String × String) := none
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- Why the register variables among an `asm` statement's operands are
+refused. Operands are numbered as in the template (outputs, then inputs). -/
+inductive AsmPinProblem where
+  /-- Operand `k` is a register variable whose register the clobbers name
+  (GCC: "'asm' specifier for variable conflicts with 'asm' clobber
+  list"). -/
+  | clobbered (k : Nat) (reg : String)
+  /-- Operand `k` is a register variable whose register its constraint (or,
+  for a matching input, the constraint of the output it matches) does not
+  allow: GCC then puts the value elsewhere, which is not supported. -/
+  | notAllowed (k : Nat) (reg : String)
+  /-- Two operands GCC requires in different registers are both in `reg`
+  (GCC: "invalid hard register usage", "impossible constraints"). -/
+  | conflict (k l : Nat) (reg : String)
+  /-- Two operands with different values, or two outputs, would share the
+  register `reg`, which GCC accepts: not supported. -/
+  | shared (k l : Nat) (reg : String)
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+namespace AsmTarget
+
+/-- The first problem with the register variables among the operands of an
+`asm` statement, with `outs` its outputs (with their modes), `ins` its
+inputs and `clobbers` its clobbers (the names as `asmClobberName` gives
+them), or `none`:
+
+* no register variable operand has its register clobbered;
+* each one's constraint allows its register (for a matching input, the
+  output's does, and the output, if itself a register variable, has the same
+  register);
+* no two outputs are in the same register, an output's register being that
+  of its register variable, or of a register variable that is a matching
+  input of it, or the one register its constraint allows;
+* no two inputs (the implicit input of each `+` output included) with
+  different values are in the same register, unless neither is a register
+  variable: two register variables in one register are the same variable;
+* no early-clobbered output is in the register of an input.
+
+Pairs where neither operand is a register variable (or matches one) are
+left to the other rules. A pair where a register comes from a matching
+input, or two register variable inputs, is `shared` (GCC accepts it); the
+others are `conflict`s, which GCC rejects. -/
+def pinProblem (t : AsmTarget) (outs : List (AsmOutputMode × AsmPinOperand)) (ins : List AsmPinOperand)
+    (clobbers : List String) : Option AsmPinProblem := Id.run do
+  let nOut := outs.length
+  let ops : List AsmPinOperand := outs.map (·.2) ++ ins
+  let clob := t.clobbered clobbers
+  -- Clobbered registers.
+  for (op, k) in ops.zipIdx do
+    if let some (_, r) := op.var then
+      if clob.contains r then return some (.clobbered k r)
+  -- Registers the constraints allow.
+  for (op, k) in ops.zipIdx do
+    if let some (_, r) := op.var then
+      match op.constraint.matching? with
+      | some m =>
+        match (outs[m]?).map (·.2) with
+        | some o =>
+          match o.var with
+          | some (_, r') => if r' != r then return some (.conflict m k r)
+          | none => if !(t.constraintRegs o.constraint).contains r then return some (.notAllowed k r)
+        | none => pure ()
+      | none => if !(t.constraintRegs op.constraint).contains r then return some (.notAllowed k r)
+  -- The register of each output: its variable's, or that of a register
+  -- variable matching it (`fromMatch`), or its constraint's single one.
+  let matchVar (m : Nat) : Option (String × String) :=
+    (ins.find? fun i => i.constraint.matching? == some m && i.var.isSome).bind (·.var)
+  let outInfo : List (Option String × Bool × Bool) := outs.zipIdx.map fun ((_, o), m) =>
+    match o.var with
+    | some (_, r) => (some r, true, false)
+    | none =>
+      match matchVar m with
+      | some (_, r) => (some r, true, true)
+      | none => (t.singleReg o.constraint, false, false)
+  for (a, k) in outInfo.zipIdx do
+    for (b, l) in outInfo.zipIdx do
+      if k < l then
+        if let (some r, pa, ma) := a then
+          if let (some r', pb, mb) := b then
+            if r == r' && (pa || pb) then
+              return some (if ma || mb then .shared k l r else .conflict k l r)
+  -- The inputs, then the implicit inputs of the `+` outputs: the register,
+  -- the variable (its name) when the value is a register variable's, whether
+  -- the register is a register variable's (or comes from one), and whether
+  -- it comes from a matching constraint.
+  let inInfo : List (Option String × Option String × Bool × Bool × Nat) :=
+    ins.zipIdx.map (fun (i, k) =>
+      match i.var, i.constraint.matching? with
+      | some (v, r), _ => (some r, some v, true, false, nOut + k)
+      | none, some m =>
+        match outInfo[m]? with
+        | some (some r, true, _) => (some r, none, true, true, nOut + k)
+        | _ => (none, none, false, false, nOut + k)
+      | none, none => (t.singleReg i.constraint, none, false, false, nOut + k)) ++
+    (outs.zipIdx.filter (·.1.1 == .readWrite)).map fun ((_, o), m) =>
+      match o.var with
+      | some (v, r) => (some r, some v, true, false, m)
+      | none => (t.singleReg o.constraint, none, false, false, m)
+  for (a, k) in inInfo.zipIdx do
+    for (b, l) in inInfo.zipIdx do
+      if k < l then
+        if let (some r, va, pa, ma, ka) := a then
+          if let (some r', vb, pb, mb, kb) := b then
+            if r == r' && (pa || pb) then
+              match va, vb with
+              | some x, some y => if x != y then return some (.shared ka kb r)
+              | _, _ => return some (if ma || mb || pa == pb then .shared ka kb r else .conflict ka kb r)
+  -- Early-clobbered outputs against the inputs (other than those of the
+  -- output itself: its implicit input, and inputs matching it).
+  for ((o, m), (r?, po, _)) in (outs.zipIdx).zip outInfo do
+    if o.2.constraint.earlyClobber then
+      if let some r := r? then
+        for (ri, _, pi, _, ki) in inInfo do
+          let own := ki == m ||
+            (ki ≥ nOut && ((ins[ki - nOut]?).bind (·.constraint.matching?)) == some m)
+          if !own && ri == some r && (po || pi) then return some (.conflict m ki r)
+  return none
+
+end AsmTarget
 
 /-- An operand reference in an extended `asm` template, or a `%` sequence
 that is not one. -/

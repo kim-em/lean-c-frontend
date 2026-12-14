@@ -651,7 +651,7 @@ partial def localsLine (locals : Array String) : B (Array String) := do
   for n in locals do
     let k ← localName n
     let t ← match c.vars[n]? with
-      | some v => pure s!"{← liftN (ty v.type)} align {v.align}"
+      | some v => pure s!"{← liftN (ty v.type)} align {v.align}{match v.asmRegister with | some r => s!" register {r}" | none => ""}"
       | none => pure "?"
     items := items.push s!"{k} : {t}"
   return #["locals " ++ ", ".intercalate (items.qsort (· < ·)).toList]

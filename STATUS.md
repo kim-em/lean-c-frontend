@@ -296,14 +296,38 @@ Not yet complete, and what remains for each:
   immediate), and templates whose bytes are not UTF-8 (`AsmInfo.bytes`);
   tests `tests/asm/x86_64-linux/forms.c`, `tests/emitc/progs/asm_x86_forms.c`,
   `tests/elab/ok/asm-forms.c`. Not supported, with explicit diagnostics:
-  the forms listed under milestone 13 in *Milestones complete*, `asm goto`, and
-  `asm` labels on block-scope register variables. `--emit=c` keeps
+  the forms listed under milestone 13 in *Milestones complete* and `asm goto`. `--emit=c` keeps
   file-scope `asm` where GCC outputs it among the function definitions
   and the objects (`docs/AST.md`, *`--emit=c`*; test
   `tests/emitc/progs/asm_file_order.c`), so an `asm` that measures the
   object before it in its section round-trips. A `register` object as a
   memory operand is rejected by the elaborator only (the AST does not
   record `register`).
+- GCC local explicit register variables (`register long r10
+  __asm__("r10") = x;`, GCC manual, *Local Register Variables*), as musl's
+  `arch/x86_64/syscall_arch.h` and `arch/aarch64/syscall_arch.h` use them
+  for system calls: `LocalVar.asmRegister` records the register (by its
+  canonical name), the object is otherwise an ordinary automatic object
+  (in the interpreter too), and as an operand of an extended `asm` whose
+  constraint allows the register it is in that register (`docs/AST.md`,
+  *Explicit register variables*). The register names are checked against
+  the target's (`asm.register-name`), and GCC's other rejections among the
+  operands are diagnosed (`asm.register-clobber`, `asm.register-conflict`);
+  `WellTyped` (`FunctionBodyWT.regVars`, and `AsmOK` through
+  `AsmTarget.pinProblem`), the checker and its soundness proof cover them;
+  `--emit=c` prints them back (`register long r10 __asm__("r10");`),
+  `--emit=summary` lists them, and JSON encodes them. Not supported, with
+  explicit diagnostics: global register variables
+  (`unsupported.global-register`), `asm` labels on other block-scope
+  objects and on K&R parameter declarations (`unsupported.asm-label`), and
+  the registers, types and operand uses GCC accepts outside the subset
+  (`unsupported.asm-register`, `unsupported.asm-register-operand`). Tests:
+  `tests/elab/ok/asm-register-vars.c`, `tests/elab/fail/asm-register-*.c`,
+  `tests/emitc/progs/asm_regvars_x86.c` (raw `write` and `getpid` system
+  calls, original against round trip), `tests/emitc/progs/regvars_plain_x86.c`
+  (register variables without `asm`, which the interpreter runs),
+  `tests/asm/aarch64-linux/regvars.c` (the same under qemu),
+  `tests/asm/*/fail/regvar-*.c` and `tests/CFrontendTests/Asm.lean`.
 
 - The Lean API (#38): `CFrontend.elaborate env source`, a pure function
   from a source text and an explicit environment (`CFrontend.Env`: target,
@@ -418,6 +442,25 @@ kim-em/lean-hardware-float#3, are adopted (a pinned Lake dependency,
 requirement `x86float`).
 
 ## Notes for consumers
+
+- Explicit register variables: `LocalVar` has a new optional last field
+  `asmRegister : Option String` (JSON `asmRegister`, a string, omitted when
+  none; version 1), the canonical register (`r10`, `rax` for `"eax"`, `x0`
+  for `"w0"`, `v0` for `"d0"`) of a local declared `register T x
+  __asm__("reg")`. Such a local is an ordinary automatic object, never a
+  parameter and never address-taken; when it is itself an operand of an
+  extended `asm` (an output that is the variable, or an input that is its
+  lvalue conversion) and the constraint allows its register, a backend must
+  put the operand in that register (`docs/AST.md`, *Explicit register
+  variables*, which also says why keeping the value as an ordinary object
+  refines GCC, whose register may be clobbered between the assignment and
+  the `asm`). AArch64's `r0`–`r30` and `wsp` are now `unsupported.asm-clobber`
+  (GCC accepts them) instead of `asm.clobber`. New diagnostic identifiers
+  `asm.register-name`, `asm.register-clobber`, `asm.register-conflict`,
+  `unsupported.asm-register`, `unsupported.asm-register-operand` and
+  `unsupported.global-register`; an `asm` label on a block-scope `register`
+  object is no longer `unsupported.asm-label`, and one on a K&R parameter
+  declaration, which was ignored (as GCC ignores it), now is.
 
 - Declaration and definition positions (#47): `GlobalVar` and
   `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON

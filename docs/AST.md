@@ -564,7 +564,8 @@ A defined function's `FunctionBody` has:
   incoming value is converted to the declared type as if by assignment;
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
-  `x.N`), its type and alignment;
+  `x.N`), its type and alignment, and for a GCC explicit register variable
+  its register (`asmRegister`, *Explicit register variables*);
 - `body`: a `block` statement. Reaching the closing brace of `main`
   returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.
 
@@ -823,9 +824,78 @@ stored after it (*Sequencing*).
 
 `asm goto` is rejected (`unsupported.asm-goto`), as are `asm` operands of
 atomic type (`unsupported.asm-atomic`). `asm inline` is accepted, and its
-size hint is not recorded. An `asm` label on a block-scope object (a GCC
-explicit register variable) is rejected (`unsupported.asm-label`); `asm`
-labels on file-scope and `extern` declarations set the symbol (*Objects*).
+size hint is not recorded. An `asm` label on a block-scope object declared
+`register` makes it an explicit register variable (below); on any other
+block-scope object without linkage (an automatic object, for which GCC
+ignores the label with a warning, or a `static` one, for which it sets the
+symbol) and on a K&R parameter declaration (which GCC ignores) it is
+rejected (`unsupported.asm-label`); `asm` labels on file-scope and
+`extern` declarations set the symbol (*Objects*). A file-scope `register`
+object with an `asm` label (a GCC global register variable) is
+`unsupported.global-register`.
+
+**Explicit register variables** (GCC manual, *Local Register Variables*).
+`register long r10 __asm__("r10") = x;` declares an ordinary automatic
+object, whose `LocalVar.asmRegister` is the register, by its canonical name
+(`AsmTarget.regVarName`; the names a clobber may list, a leading `%`
+dropped: `"eax"` and `"al"` are `rax`, `"w0"` is `x0`, `"d0"` is `v0`). The
+object is declared `register`, so its address is never taken
+(`expr.register-address`), and it is never a memory operand. Its one extra
+meaning is for an extended `asm` of which it is itself an operand (an
+output that is the variable, or an input that is its value, its lvalue
+conversion; `AsmPinOperand`): there the operand is in that register. The
+interpreter treats it as any other automatic object (and still reports
+`unsupported asm` when it reaches an `asm`). GCC keeps the variable in its
+register, and its manual says the register's contents are guaranteed only
+at such an `asm`: code between the assignment and the `asm` that uses the
+register (a call, for a register the call may clobber, or a libcall for an
+operation on other variables) may change it, and GCC at `-O0` reads the
+register for every use, so even a plain read after a call may see another
+value. A program that relies on the value across such code has no
+behaviour GCC guarantees; one that does not (the assignments, then the
+`asm`, as musl's system call wrappers do) behaves as the ordinary object
+does. A backend that keeps the object in memory, or in any register, and
+loads it into the named register for the `asm` (and stores an output back)
+therefore implements the guarantee.
+
+The register is one of the target's register classes (`AsmTarget.classRegs`):
+on x86-64 a general register other than `rsp` and `rbp`, or `xmm0`–`xmm15`;
+on AArch64 `x0`–`x28` and `x30`, or `v0`–`v15`. A variable of an integer
+type of at most 8 bytes or of a pointer type is in a general register, one
+of type `float` or `double` in an SSE or SIMD and floating-point register
+(`AsmTarget.regVarOK`). Diagnostics:
+
+- a name that is not a register name of the target (`"foo"`, `""`, `"x0"`
+  on x86-64, `"rax"` on AArch64) is `asm.register-name` (GCC: "invalid
+  register name");
+- names GCC accepts that are outside the subset are
+  `unsupported.asm-register`: the stack and frame pointers (`rsp`, `rbp`,
+  `sp`, `x29`), registers of no class of the subset (the x87 stack, MMX,
+  `xmm16` and up, `ymm`, `zmm`, `k`, AArch64's `v16`–`v31`, `z` and `p`
+  registers), AArch64's `r0`–`r30` names, and registers by number (`"10"`).
+  So are types other than those above (structures, arrays, `__int128`,
+  `long double`, complex and atomic types, `nullptr_t`), a `float` or `double`
+  in a general register or an integer in an SSE register (which GCC
+  accepts), a `volatile` variable (GCC warns that optimisation may remove
+  its reads and writes) and an alignment of its own (`aligned`, or an
+  aligned typedef's);
+- among the operands of an `asm` (`AsmTarget.pinProblem`; operands numbered
+  as in the template): a register variable whose register the clobbers name
+  (by any of its names) is `asm.register-clobber` (GCC: "'asm' specifier
+  for variable conflicts with 'asm' clobber list"); two outputs in one
+  register, an early-clobbered output in the register of an input, a
+  matching input that is a register variable in another register than the
+  output it matches (when that is a register variable too), and an operand
+  whose constraint allows exactly one register (`"a"`, `"=a"`) where a
+  register variable of the same kind (input or output) is, are
+  `asm.register-conflict` (GCC: "invalid hard register usage",
+  "impossible constraints"); a register variable whose constraint (for a
+  matching input, the matched output's) does not allow its register
+  (`"a"(r10)`: GCC copies the value to `rax`), two inputs with different
+  values in one register (two register variables, or a `+` output's
+  implicit input and another variable), and an output that a matching input
+  puts in the register of another output, which GCC all accept, are
+  `unsupported.asm-register-operand`.
 
 **Constraints** (`CFrontend/Asm.lean`) are parsed into `AsmConstraint`:
 `places`, the places the operand may be in, in the order written, and
@@ -854,6 +924,8 @@ constraint on an output, and `=`, `+` or `&` in an input are
 **Rules.** The checker's `AsmOK` (`Check/WellTyped.lean`) states them;
 each has a diagnostic:
 
+- the explicit register variables among the operands are as
+  `AsmTarget.pinProblem` says (above);
 - an output's places are registers and memory. A register operand
   (output or input) has a scalar type (integer, pointer, `float`,
   `double`) of at most 8 bytes (`unsupported.asm-operand` otherwise:
@@ -861,7 +933,9 @@ each has a diagnostic:
   bit-field (`asm.bit-field`);
 - a memory operand is an lvalue designating an object (`asm.memory-input`;
   any object type), not declared `register` (`expr.register-address`,
-  checked by the elaborator: the AST does not record `register`);
+  checked by the elaborator: the AST does not record `register`, apart
+  from the explicit register variables, which `pinProblem` keeps out of
+  memory);
   an immediate-only input is an integer constant expression
   (`const.not-constant`) or, on x86-64, a symbolic immediate as above
   (`asm.immediate` for another pointer; the address of a thread-local
@@ -910,9 +984,9 @@ each has a diagnostic:
   `ax`, `al`, `ah`, ...), `r8`–`r15`, `xmm0`–`xmm15`, `st`, `st(1)`–`st(7)`,
   `mm0`–`mm7`, `fpsr` and `flags`; on AArch64, `x0`–`x28` and `x30` and
   their `w` names, and `v0`–`v31` by their `v`, `q`, `d`, `s`, `h` and `b`
-  names. The stack and frame pointers and the vector registers of later
-  extensions (`ymm`, `zmm`, `k`, `z`, `p` registers) are
-  `unsupported.asm-clobber`;
+  names. The stack and frame pointers, the vector registers of later
+  extensions (`ymm`, `zmm`, `k`, `z`, `p` registers) and AArch64's
+  `r0`–`r30` and `wsp` names are `unsupported.asm-clobber`;
 - a basic `asm`, or one without outputs, is volatile.
 
 The strings of an `asm` are ordinary string literals (`asm.string`
@@ -1737,7 +1811,10 @@ the layouts are those of the original.
   the start of the block that bounds their lifetime (`Stmt.block`'s
   `locals`); a statement expression declares its own at its start. This
   gives the same lifetimes: an object's lifetime is its whole block (C11
-  6.2.4p6).
+  6.2.4p6). An explicit register variable is declared `register`, with its
+  register as its `asm` label: `register long r10 __asm__("r10");`. Its
+  initialisation stays where it was, so the output adds no code between it
+  and the `asm` that uses it.
 - An initialisation (`Stmt.init`) is printed as its steps, in order, at
   the point of the declaration:
   - `store`: an assignment to the subobject, `(*(x.a + 1)) = v`. A `const`
@@ -2338,7 +2415,9 @@ accepts either case).
   `FunctionBody`), `loc`.
 - `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
-  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`.
+  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, with
+  an optional last member `asmRegister` (S, the register of an explicit
+  register variable; absent when none).
 - `StringData`: `symbol`, `elem` (integer kind), `units` (array of N).
 
 `StorageDuration` is not part of a `Program` and has no encoding.

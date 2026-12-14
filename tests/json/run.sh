@@ -115,6 +115,23 @@ d["types"][t["base"]]["quals"]["const"] = True
 json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-atomics-gnu17.json" "$WORK/atomicq.json" &&
   refuse "a qualified atomic base" json.decode "$WORK/atomicq.json"
 grep -qF "the base of an atomic type must be an unqualified type" "$WORK/err" || bad "qualified atomic base: unclear message"
+# Explicit register variables (tests/elab/ok/asm-register-vars.c): the
+# decoder refuses an `asmRegister` that is not a string, and the checker one
+# the target does not allow for the variable, and one on a parameter.
+regmut() {  # regmut NAME ID PYTHON
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+b = next(f for f in d["functions"] if f.get("body"))["body"]
+v = next(l for l in b["locals"] if "asmRegister" in l)
+'"$3"'
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/ok-asm-register-vars-gnu17.json" "$WORK/reg-$1.json" &&
+    refuse "register variable: $1" "$2" "$WORK/reg-$1.json"
+}
+regmut number json.decode 'v["asmRegister"] = 10'
+regmut stack-pointer json.check 'v["asmRegister"] = "rsp"'
+regmut sse json.check 'v["asmRegister"] = "xmm0"'
+regmut parameter json.check 'b["params"][0]["var"]["asmRegister"] = "rdi"'
 # Variably modified declarations (tests/json/vla.c): the checker refuses a
 # removed bound, an allocation under a label, an allocation aligned below its
 # element type, and a type bound by a name that is not in scope.

@@ -3772,6 +3772,9 @@
         },
         "loc": {
           "$ref": "#/$defs/pos"
+        },
+        "asmRegister": {
+          "type": "string"
         }
       },
       "required": [
