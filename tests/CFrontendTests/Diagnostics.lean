@@ -17,7 +17,7 @@ can produce (PLAN.md, Testing 2; `scripts/diag-coverage.py`):
   accepts the program (`tests/elab/run.sh` requires GCC to reject the
   programs of `tests/elab/fail`).
 
-Each test checks that the diagnostics are exactly the one expected.
+Each test checks that the diagnostics are exactly the one error expected.
 -/
 
 namespace CFrontendTests.DiagnosticTests
@@ -28,7 +28,8 @@ def c17 : Dialect := ⟨.c17, false⟩
 def c23 : Dialect := ⟨.c23, false⟩
 
 /-- The diagnostics of parsing `src` (as `t.c`) in dialect `d`, with the tree
-changed by `edit`, then elaborating it with `opts`, must be exactly `[id]`. -/
+changed by `edit`, then elaborating it with `opts`, must be exactly one
+error, `id`. -/
 def treeFails (name src id : String) (edit : TranslationUnit → Option TranslationUnit := some)
     (d : Dialect := Dialect.default) (opts : Options := {}) : TestCase :=
   { name, run := pure <|
@@ -37,8 +38,8 @@ def treeFails (name src id : String) (edit : TranslationUnit → Option Translat
       else match edit tu with
         | none => some "the tree does not have the expected shape"
         | some tu =>
-          let ids := (Elab.elaborate opts {} tu).2.toList.map (·.id)
-          if ids == [id] then none else some s!"expected [{id}], got {ids}" }
+          let ds := (Elab.elaborate opts {} tu).2.toList.map fun d => (d.id, d.severity)
+          if ds == [(id, .error)] then none else some s!"expected the error [{id}], got {repr ds}" }
 
 /-- The tree of a function definition with `decl` and `specs` in place of
 its own. -/
@@ -128,6 +129,15 @@ def limits : List TestCase := [
     (String.join ((List.range 9).map fun k =>
         s!"typedef {if k == 0 then "int" else s!"T{k - 1}"} T{k}{dims 512};\n") ++ "T8 v = { 1 };")
     "init.too-deep",
+  -- C23 6.4.4.5p2, a constraint: a UTF-16 or UTF-32 character constant is
+  -- one code unit (GCC only warns; before C23, a warning here too,
+  -- tests/elab/warn/char16-too-long.c).
+  treeFails "a multi-character UTF-16 character constant in C23"
+    "int a = u'ab';" "const.char-too-long" (d := c23) (opts := { dialect := c23 }),
+  treeFails "a UTF-16 character constant of two code units in C23"
+    "int c = u'😀';" "const.char-too-long" (d := c23) (opts := { dialect := c23 }),
+  treeFails "a multi-character UTF-32 character constant in C23"
+    "int b = U'ab';" "const.char-too-long" (d := c23) (opts := { dialect := c23 }),
   -- An object named as the generic libatomic function that a large atomic
   -- load calls (GCC emits the call regardless).
   treeFails "libatomic name taken by an object"

@@ -131,10 +131,14 @@ def charConst (t : Tok) : IfM IfVal := do
     | .utf8 =>
       if units.size != 1 then fail "character constant too long for its type" "cpp.if-char"
       return ⟨Elab.wrapTo tg ek units[0]!, !tg.isSigned ek⟩
-    | _ =>
-      -- As in the elaborator (and GCC): the value of the last character,
-      -- with a warning.
-      if units.size != 1 then warn "character constant too long for its type" "cpp.if-char"
+    | pfx =>
+      -- C23 6.4.4.5p2: a UTF-16 or UTF-32 character constant is one code
+      -- unit. Otherwise, as in the elaborator (and GCC): the value of the
+      -- last code unit, with a warning.
+      if units.size != 1 then
+        if cfg.dialect.std == .c23 && (pfx == .utf16 || pfx == .utf32) then
+          fail "character constant must be a single code unit" "cpp.if-char"
+        warn "character constant too long for its type" "cpp.if-char"
       let v := Elab.wrapTo tg ek (units.back?.getD 0)
       return ⟨v, !tg.isSigned ek⟩
   | _ => fail s!"invalid character constant {t.text}" "cpp.if-char"
@@ -193,8 +197,10 @@ partial def primary (ev : Bool) (depth : Nat) : IfM IfVal := do
   if depth > 512 then fail "#if expression nested too deeply" "cpp.if-depth"
   let some t ← peek? | fail "#if expression ends unexpectedly"
   match t.kind with
-  | .number => advance; number cfg t
-  | .char => advance; charConst cfg t
+  -- Evaluated before advancing, so that their diagnostics are the
+  -- constant's (with its macro expansions).
+  | .number => do let v ← number cfg t; advance; return v
+  | .char => do let v ← charConst cfg t; advance; return v
   | .ident =>
     advance
     if cfg.dialect.std == .c23 && t.text == "true" then return ⟨1, false⟩
