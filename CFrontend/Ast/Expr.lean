@@ -285,6 +285,12 @@ structure BuiltinDecl where
   name : String
   params : Array BuiltinParam
   result : BuiltinResult
+  /-- Whether a call may pass any number of further arguments after those
+  of `params`, as to the `...` of a prototype (C11 6.5.2.2p7): each is
+  given the default argument promotions (6.5.2.2p6). For an annotation
+  `void __builtin_note(const char *fmt, ...)`, `params` is the format's
+  parameter. -/
+  variadic : Bool := false
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace BuiltinType

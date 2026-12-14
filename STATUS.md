@@ -419,6 +419,13 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Variadic embedder builtins (#77): `Ast.BuiltinDecl` has a new field
+  `variadic : Bool` (default false; JSON `variadic`, optional, written only
+  when true, in the environment's JSON and the AST's `builtins`): a call
+  may pass any number of further arguments after the parameters, each
+  given the default argument promotions as for the `...` of a prototype,
+  so `builtin .embedder args name` can have more arguments than the
+  declaration has parameters. JSON stays at version 1.
 - Explicit object alignment (#77): `GlobalVar` and `LocalVar` have a new
   field `explicitAlign : Option Nat` (JSON `explicitAlign`, optional,
   omitted when none), the alignment the declarations give the object with

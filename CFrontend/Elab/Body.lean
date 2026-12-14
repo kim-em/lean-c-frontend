@@ -1020,11 +1020,18 @@ and an object type `void`; the qualifiers are those of both). -/
 partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Syntax.Expr) :
     ElabM AExpr := do
   let n := d.name
-  if args.size != d.params.size then
-    fail pos "expr.builtin-args" s!"{n} takes {d.params.size} argument{if d.params.size == 1 then "" else "s"}"
+  if args.size != d.params.size && !(d.variadic && args.size > d.params.size) then
+    fail pos "expr.builtin-args"
+      s!"{n} takes {if d.variadic then "at least " else ""}{d.params.size} argument{if d.params.size == 1 then "" else "s"}"
   let mut xs : Array AExpr := #[]
   for h : i in [0:args.size] do
     let x ← elabRValue args[i]
+    -- A further argument of a variadic builtin, as to `...` (6.5.2.2p7).
+    if i ≥ d.params.size then
+      if x.ty.ty.isVoid then
+        fail x.loc "expr.void-argument" s!"argument {i + 1} of {n}: invalid use of a void expression"
+      xs := xs.push (← defaultArgPromote x)
+      continue
     match d.params[i]! with
     | .typed t =>
       if t matches .void then

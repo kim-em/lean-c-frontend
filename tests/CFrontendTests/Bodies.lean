@@ -520,6 +520,51 @@ def mapAssignConv (g : ConvKind → Bool → Option Bool) (q : Program) : Progra
       #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c)) rt rc rl)) t cat loc)]
     | s => #[s]
 
+/-- Variadic embedder builtins (`BuiltinDecl.variadic`, #77). -/
+def variadicBuiltinTests : List TestCase :=
+  let note : BuiltinDecl :=
+    { name := "__builtin_note", params := #[.typed (.pointer (.int .char) { const := true })],
+      result := .typed .void, variadic := true }
+  let elabB (src : String) : Program × Array Diagnostic :=
+    let opts : Options := { builtins := #[note] }
+    let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+    let (p, ds2) := Elab.elaborate opts sys tu
+    (p, ds ++ ds2)
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let (p, ds) := elabB "struct S { int a; } s; void f(char c, float x, long l, int *q) {
+      __builtin_note(\"a\"); __builtin_note(\"%d %f %ld %p\", c, x, l, q); __builtin_note(\"%d\", s); }"
+  let argTys := (nodesOf p "f").filterMap fun e => match e.node with
+    | .builtin .embedder args _ => some (args.toList.drop 1 |>.map (·.ty.ty))
+    | _ => none
+  -- The builtin with its extra arguments unpromoted (a `char` and a `float`).
+  let unpromote (q : Program) : Program := mapBodies q fun
+    | .expr (.mk (.builtin .embedder args n) t c l) =>
+      #[.expr (.mk (.builtin .embedder (args.map fun a => match a.node with
+        | .conv .defaultArgPromotion x _ => x
+        | _ => a) n) t c l)]
+    | s => #[s]
+  let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   checkEq "the further arguments get the default argument promotions" argTys
+     (#[[], [.int .int, .float .double, .int .long, .pointer (.ofType (.int .int))],
+      [.composite 1]] : Array (List CType)),
+   check "unpromoted further arguments are rejected (must fail)" (!ok (unpromote p)),
+   check "the program's declaration round-trips with variadic"
+     (rt p && p.builtins == #[note] &&
+      ((JsonCodec.encodeString p).splitOn "\"variadic\":true").length == 2),
+   check "a non-variadic declaration is written without it"
+     (((Json.render (JsonCodec.builtinToJson { note with variadic := false })).splitOn "variadic").length == 1),
+   check "and reads back"
+     ((JsonCodec.builtinOfJson (JsonCodec.builtinToJson note)).toOption == some note),
+   checkEq "too few arguments" (errorIds (elabB "void f(void) { __builtin_note(); }").2) ["expr.builtin-args"],
+   checkEq "a void further argument" (errorIds (elabB "void g(void); void f(void) { __builtin_note(\"\", g()); }").2)
+     ["expr.void-argument"],
+   checkEq "the fixed arguments are still converted"
+     (errorIds (elabB "void f(int *p) { __builtin_note(p, 1); }").2) ["conv.incompatible-pointer"],
+   check "--emit=c prints the call with all its arguments"
+     (((Emit.emitC Target.x86_64_linux Dialect.default p).splitOn "__builtin_note(").length == 4)]
+
 /-- The conversions of cast expressions (`fromCast`, #77). -/
 def castFlagTests : List TestCase :=
   let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
@@ -583,6 +628,6 @@ def suites : List (String × List TestCase) :=
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
-   ("cast expressions", castFlagTests)]
+   ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests)]
 
 end CFrontendTests.BodyTests

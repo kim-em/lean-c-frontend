@@ -4309,6 +4309,10 @@
             ]
           }
         },
+        "variadic": {
+          "description": "Whether a call may pass further arguments after params, each with the default argument promotions; optional, absent means false.",
+          "type": "boolean"
+        },
         "result": {
           "oneOf": [
             {

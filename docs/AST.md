@@ -1356,7 +1356,9 @@ the names telling them apart). An `embedder` builtin is one of
 with that name: its arguments are converted as its parameters say (to a
 `typed` parameter's type, or to the common type of the `common` ones, the
 usual arithmetic conversions or the composite pointer type), and its type
-is its result's.
+is its result's. A variadic one (`BuiltinDecl.variadic`) has any number
+of further arguments, each with the default argument promotions, as for
+the `...` of a prototype.
 
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
 pointer to the `va_list` structure. The source operand has the target's
@@ -2180,7 +2182,7 @@ language should do the same.
 | `strings` | array of `StringData` |
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
 | `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
-| `builtins` | array of `{"name":S,"params":[P...],"result":R}`, the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
+| `builtins` | array of `{"name":S,"params":[P...],"result":R}` (then `"variadic":true` for a variadic one), the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 

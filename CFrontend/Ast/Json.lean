@@ -176,22 +176,23 @@ buffer, `types`, as they are interned; the document is assembled at the
 end. -/
 
 /-- The JSON form of an embedder builtin: `{"name":S,"params":[P...],
-"result":R}`, where a parameter is `"scalar"`, `"common"` or
-`{"type":S}` with the type's C spelling (`BuiltinType.spelling`), and
-the result `"common"` or `{"type":S}`. -/
+"result":R}`, then `"variadic":true` for a variadic one, where a parameter
+is `"scalar"`, `"common"` or `{"type":S}` with the type's C spelling
+(`BuiltinType.spelling`), and the result `"common"` or `{"type":S}`. -/
 def builtinToJson (d : BuiltinDecl) : Json :=
   let ty (t : BuiltinType) := Json.obj #[("type", .str t.spelling)]
-  .obj #[("name", .str d.name),
+  .obj (#[("name", .str d.name),
     ("params", .arr (d.params.map fun
       | .scalar => .str "scalar" | .common => .str "common" | .typed t => ty t)),
-    ("result", match d.result with | .common => .str "common" | .typed t => ty t)]
+    ("result", match d.result with | .common => .str "common" | .typed t => ty t)] ++
+    (if d.variadic then #[("variadic", .bool true)] else #[]))
 
 /-- Read the JSON form of an embedder builtin (`builtinToJson`). -/
 def builtinOfJson (j : Json) : Except String BuiltinDecl := do
   let .obj fs := j | throw "a builtin must be a JSON object"
   for h : i in [0:fs.size] do
     let k := fs[i].1
-    unless ["name", "params", "result"].contains k do throw s!"unknown member '{k}' in a builtin"
+    unless ["name", "params", "result", "variadic"].contains k do throw s!"unknown member '{k}' in a builtin"
     if (fs.extract 0 i).any (·.1 == k) then throw s!"duplicate member '{k}' in a builtin"
   let some (.str name) := j.get? "name" | throw "member 'name' of a builtin must be a string"
   let ty (what : String) (v : Json) : Except String BuiltinType := do
@@ -210,7 +211,11 @@ def builtinOfJson (j : Json) : Except String BuiltinDecl := do
     | some (.str "common") => pure BuiltinResult.common
     | some v => do pure (BuiltinResult.typed (← ty "result" v))
     | none => throw s!"missing member 'result' in the builtin '{name}'"
-  return { name, params, result }
+  let variadic ← match j.get? "variadic" with
+    | some (.bool b) => pure b
+    | some _ => throw s!"member 'variadic' of the builtin '{name}' must be a boolean"
+    | none => pure false
+  return { name, params, result, variadic }
 
 /-- An integer: a number when its magnitude is at most `maxSafe`, otherwise
 a decimal string. -/

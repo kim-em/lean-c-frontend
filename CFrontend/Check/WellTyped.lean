@@ -1743,7 +1743,10 @@ def isCommonTy (ty : CType) : Bool :=
   isComplexTy ty || isPointerTy ty || (isRealTy Γ.prog ty && commonReal Γ.target Γ.prog ty ty == some ty)
 
 /-- A call of the embedder builtin `d` (`Env.builtins`): one argument for
-each parameter, each of a complete non-array object type; the argument of a
+each parameter (and, when `d` is variadic, any number after them, each of
+a type the default argument promotions leave unchanged and not a bit-field
+read they would change, 6.5.2.2p6), each of a complete non-array object
+type; the argument of a
 `typed t` parameter has type `t`, that of a `scalar` one a scalar type, and
 the arguments of the `common` ones all have one type `C` (`isCommonTy`: the
 elaborator converts them to their usual arithmetic conversions, or to their
@@ -1751,8 +1754,10 @@ composite pointer type). The result has type `t` for `typed t`, and `C` for
 `common` (which needs a common parameter); it is unqualified. -/
 def embedderOK (d : BuiltinDecl) (args : Array Expr) (T : QualType) : Bool :=
   let common := builtinCommonArgs d args
-  args.size == d.params.size && T.quals == {} &&
+  (if d.variadic then args.size ≥ d.params.size else args.size == d.params.size) && T.quals == {} &&
   args.all (fun a => isCompleteObj Γ.target Γ.prog a.ty.ty && !isArrayTy a.ty.ty) &&
+  (args.toList.drop d.params.size).all (fun a =>
+    isDefaultPromoted Γ.target Γ.prog a.ty.ty && decide (NoPendingPromotion Γ a)) &&
   (d.params.toList.zip args.toList).all (fun pa =>
     match pa.1 with
     | .typed t => decide (pa.2.ty.ty.erase = t.toQualType.ty.erase)
