@@ -105,21 +105,20 @@ Not yet complete, and what remains for each:
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 504 (and `crt/crt1.c`) go through the same checks
+  its Makefile selects, 1028 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
-  and generated headers); the other 811 are excluded, each listed with its
-  reasons in `tests/realcode/musl-exclusions.txt`, and each must fail with
-  exit status 1 and exactly the errors its reasons account for (the
-  register variable reason only for `r8`, `r9` and `r10`). The 48 generic
-  C files that x86_64 files replace are elaborated too, as an inventory
-  outside libc.a: 11 go through the checks, 37 are excluded in the same
-  way. Nearly all of the 811 libc exclusions come from
-  two headers: 533 files include `arch/x86_64/syscall_arch.h`, whose
-  `__syscall4` to `__syscall6` use GCC explicit register variables
-  (`register long r10 __asm__("r10")`, `unsupported.asm-label`, rejected
-  by docs/AST.md); and 276 include `<math.h>` (all of libm and complex,
-  and a few others), whose classification macros and comparison functions
-  compute on long double even for float and double (a non-goal). The rest:
+  and generated headers), among them the 524 that used to be excluded only
+  for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
+  (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`); the
+  other 287 are
+  excluded, each listed with its reasons in
+  `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
+  1 and exactly the errors its reasons account for. The 48 generic C files
+  that x86_64 files replace are elaborated too, as an inventory outside
+  libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
+  all of the 287 libc exclusions include `<math.h>` (all of libm and
+  complex, and a few others), whose classification macros and comparison
+  functions compute on long double even for float and double (a non-goal). The rest:
   `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
@@ -136,9 +135,9 @@ Not yet complete, and what remains for each:
   and the API test exactly its two listed errors. The run takes about 85 s
   with 8 jobs (about 60 s in CI's container image on the same host). musl's
   C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
-  What remains: the 811 excluded musl files (explicit register variables
-  would need an AST change, coordinated with the core; long double is a
-  non-goal), and Valkey (or Redis 7.2.x, or curl) is not in
+  What remains: the 287 excluded musl files (long double is a non-goal;
+  the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
+  and GNU extensions outside `-std=c99`), and Valkey (or Redis 7.2.x, or curl) is not in
   `tests/realcode`; and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
