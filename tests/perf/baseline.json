@@ -24,17 +24,6 @@
     "preprocess": 0.5391752168918116
   },
   "const-chain [json]": {},
-  "declarations": {
-    "check": 1.1978625808301213,
-    "elaborate": 4.7012391297423,
-    "lex": 1.809511674577135,
-    "parse": 1.9986939763641576,
-    "preprocess": 2.276717739623483,
-    "serialise": 0.5559201095785685
-  },
-  "declarations [json]": {
-    "serialise": 2.3375017921717935
-  },
   "emit-c-functions": {
     "check": 1.532356170311661,
     "elaborate": 2.9877066587596066,

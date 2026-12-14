@@ -392,15 +392,17 @@
   CI).
 - The scaling check measures each phase's growth over two consecutive
   doublings (the geometric mean) where three sizes are long enough to
-  measure, and over the one doubling where only two are. Open: the
+  measure, and over the one doubling where only two are. The
   checker on `declarations` executes exactly twice the instructions for
   twice the input, but between 4000 and 32000 declarations its time grows
-  by 2.2 to 2.7 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
+  by 2.1 to 2.8 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
   CI runner type; 2.0 to 2.1 per doubling from 32000 to 128000 on a
   development host): its passes over the program are bound by memory
   latency while the program outgrows the caches. Removing half of the
-  passes does not change the growth. Only two of its sizes take 40 ms or
-  more, so its check is still judged over one doubling.
+  passes does not change the growth. The `declarations` shape is
+  therefore measured at 32000 and 64000 declarations, where every phase
+  (the JSON encoder included) grows by 1.7 to 2.2 per doubling on a
+  development host; a run there takes 3 to 10 s and at most 1.1 GB.
 - Open follow-up from the review of the checker: named pointer
   initialisers (C23 `constexpr int *q2 = q1;` chains) are re-evaluated at
   each use, and `constInit` scans the global table for each lookup, so a

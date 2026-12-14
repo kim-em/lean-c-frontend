@@ -266,7 +266,13 @@ SHAPES = [
     ("functions", gen_functions, [1000, 2000, 4000, 8000]),
     ("typedef-shadowing", gen_typedef_shadowing, [60, 120, 240, 480]),
     ("sparse-init", gen_sparse_init, [4000, 8000, 16000, 32000]),
-    ("declarations", gen_declarations, [2000, 4000, 8000, 16000]),
+    # From 32000: below that the checker's time is bound by memory latency
+    # while the program outgrows the caches (2.1 to 2.8 per doubling from
+    # 4000 to 32000 on AMD Zen 4, 2.66 from 8000 to 16000 on one CI runner
+    # type, for exactly twice the instructions). From 32000 to 64000 every
+    # phase grows by 1.7 to 2.2 on a development host (peak 1.1 GB with
+    # --emit=json at 64000; 3 to 10 s per run).
+    ("declarations", gen_declarations, [32000, 64000]),
     ("switch", gen_switch, [10000, 20000, 40000, 80000]),
     ("strings", gen_strings, [32768, 65536, 131072, 262144]),
     ("expressions", gen_expressions, [500, 1000, 2000, 4000]),
