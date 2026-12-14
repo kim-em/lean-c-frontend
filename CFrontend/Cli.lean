@@ -78,6 +78,10 @@ structure Config where
   files : Array String := #[]
   /-- Interpreter options (`--run`). -/
   interp : Interp.Config := {}
+  /-- `-mlong-double-64`: the target's variant with a binary64 `long
+  double` (`Target.withLongDouble64`), applied after the whole command line
+  is read, whatever the order of `--target=` and this option. -/
+  longDouble64 : Bool := false
 
 instance : Inhabited Config := ⟨{}⟩
 
@@ -89,7 +93,11 @@ options:
                           preprocessor options, as for cc
   -E                      preprocess only: write the preprocessed text
   -std=STD                c11, c17, c23, gnu11, gnu17 (default) or gnu23
-  --target=TARGET         x86_64-linux (default)
+  --target=TARGET         x86_64-linux (default), aarch64-linux or
+                          x86_64-linux-ldbl64
+  -mlong-double-64        long double is binary64, 8 bytes with 8-byte alignment,
+                          as with GCC's -mlong-double-64 (x86-64 only: the
+                          target x86_64-linux-ldbl64)
   --cpp=internal|external choose the preprocessor (default internal)
   --cc=CC                 the host compiler, probed for the search list and
                           run by --cpp=external (default cc)
@@ -132,11 +140,23 @@ options:
   --version, --help
 "
 
+/-- The target of `-mlong-double-64` (`Config.longDouble64`) for the target
+`t` of the command line: `Target.x86_64_linux_ldbl64` for x86-64 Linux (or
+itself); an error for AArch64, whose GCC does not accept the option. -/
+def longDouble64Target (t : Target) : Except String Target :=
+  if t.sameFacts Target.x86_64_linux || t.sameFacts Target.x86_64_linux_ldbl64 then
+    .ok Target.x86_64_linux_ldbl64
+  else .error s!"-mlong-double-64 is not supported for the target '{t.name}' (only for x86_64-linux)"
+
 /-- Parse the command line. -/
 partial def parseArgs (args : List String) (cfg : Config := {}) : Except String Config :=
   let withOpts (f : Options → Options) : Config := { cfg with opts := f cfg.opts }
   match args with
-  | [] => .ok cfg
+  | [] =>
+    if cfg.longDouble64 then do
+      let t ← longDouble64Target cfg.opts.target
+      .ok { cfg with opts := { cfg.opts with target := t } }
+    else .ok cfg
   | a :: rest =>
     let needArg (k : String → Except String Config) : Except String Config :=
       match rest with
@@ -171,6 +191,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       match Target.byName? (value "--target=") with
       | some t => parseArgs rest (withOpts fun o => { o with target := t })
       | none => .error s!"unknown target '{value "--target="}'"
+    else if a == "-mlong-double-64" then parseArgs rest { cfg with longDouble64 := true }
     else if a == "--cpp=external" then parseArgs rest (withOpts fun o => { o with cpp := .external })
     else if a == "--cpp=internal" then parseArgs rest (withOpts fun o => { o with cpp := .internal })
     else if a.startsWith "--max-preprocessed-size=" then

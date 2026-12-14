@@ -296,9 +296,9 @@ fi
 interp_agrees() {
   local n
   n=$(wc -c < "$2")
-  [ "$(sed -n 2p "$1")" = "observation 1: exit $3" ] && [ "$(sed -n 3p "$1")" = "stdout $n" ] &&
-    head -1 "$1" | grep -q '^run: 1 observation ' &&
-    cmp -s <(tail -n +4 "$1" | head -c "$n") "$2"
+  [ "$(sed -n 3p "$1")" = "observation 1: exit $3" ] && [ "$(sed -n 4p "$1")" = "stdout $n" ] &&
+    head -1 "$1" | grep -q '^run: 1 observation ' && sed -n 2p "$1" | grep -q '^floating: ' &&
+    cmp -s <(tail -n +5 "$1" | head -c "$n") "$2"
 }
 multi_pass=0
 for d in "$DIR"/multi/*/; do
@@ -363,7 +363,7 @@ for d in "$DIR"/multi/*/; do
     if [ $which = originals ]; then files=("$d"*.c); else files=("${objs[@]}"); fi
     "$BIN" --target="$TARGET" --cc="$GCC" -w --run "${files[@]}" > "$w/run.$which" 2> "$w/err"
     if [ -f "$d/interp-unsupported" ]; then
-      if ! sed -n 2p "$w/run.$which" | grep -Eq "^observation 1: unsupported $(head -1 "$d/interp-unsupported")"; then
+      if ! sed -n 3p "$w/run.$which" | grep -Eq "^observation 1: unsupported $(head -1 "$d/interp-unsupported")"; then
         report "$name" "the interpreter was expected to report the unsupported outcome '$(head -1 "$d/interp-unsupported")' on the $which" "$w/run.$which"; ok=0
       fi
     elif ! interp_agrees "$w/run.$which" "$w/out.orig" "$co"; then
