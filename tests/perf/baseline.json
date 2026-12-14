@@ -81,6 +81,17 @@
   "expressions [json]": {
     "serialise": 0.14657418236076944
   },
+  "float-chains": {
+    "check": 0.0019938396317027126,
+    "elaborate": 1.1804524227469944,
+    "lex": 0.747616997317259,
+    "parse": 0.548259530354718,
+    "preprocess": 0.650899215049846,
+    "serialise": 0.0005564203623356407
+  },
+  "float-chains [json]": {
+    "serialise": 0.002660633484162896
+  },
   "functions": {
     "check": 1.6288197335553707,
     "elaborate": 3.0525311418966106,
