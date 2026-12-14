@@ -37,9 +37,12 @@ inductive ProfileFeature where
   /-- `__int128`, `__int128_t`, `__uint128_t` and every other way to get
   those types. -/
   | int128
-  /-- Values of type `long double`: supported on a target whose
+  /-- `long double` in every type position written in the program
+  (declarations, casts, `sizeof` and `_Alignof` operands, compound
+  literals, `_Generic` associations), on every target, and every value of
+  type `long double` (#79). Values are supported only on a target whose
   `long double` is binary64 (`x86_64-linux-ldbl64`, GCC's
-  `-mlong-double-64`); on the others always rejected, with
+  `-mlong-double-64`); on the others they are always rejected, with
   `unsupported.long-double`. -/
   | longDouble
   /-- `_BitInt` (always rejected, with `unsupported.bitint`, until it is
@@ -95,7 +98,7 @@ def description : ProfileFeature → String
   | .threadLocal => "thread-local storage"
   | .complex => "complex types"
   | .int128 => "__int128"
-  | .longDouble => "long double values"
+  | .longDouble => "long double"
   | .bitInt => "_BitInt"
   | .memcpyNonConstant => "__builtin_memcpy with a size that is not an integer constant expression"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"

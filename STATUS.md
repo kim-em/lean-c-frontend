@@ -324,7 +324,7 @@ Not yet complete, and what remains for each:
 - Elaboration profiles (#40): `lean-cfront --reject=CLASS,...` and
   `Options.profile`/`Env.profile` reject statement expressions,
   unstructured `switch` labels, variably modified types, atomics,
-  thread-local storage, complex types, `__int128`, `long double` values,
+  thread-local storage, complex types, `__int128`, `long double` (#79),
   `_BitInt` and `__builtin_memcpy` with a non-constant size, each with a
   `profile.CLASS` error, and set `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
   `__STDC_NO_COMPLEX__` (with `__GCC_IEC_559_COMPLEX` 0) and (by its absence) `__SIZEOF_INT128__` for both
@@ -339,6 +339,18 @@ Not yet complete, and what remains for each:
   program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
   in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
   `tests/cli/run.sh` (both preprocessors).
+- `long double` in every type position under a profile (#79):
+  `--reject=long-double` (also in `--reject=all`) rejects `long double`
+  written anywhere in the program, also where it is not a value
+  (declarations, casts, `sizeof`/`_Alignof` operands, compound literals,
+  `_Generic` associations, so also folded constants such as `char
+  a[sizeof(long double)];`, case labels and static initialisers), on
+  every target including `x86_64-linux-ldbl64`, with `profile.long-double`;
+  declarations in system headers are not rejected, the values they give
+  are. The other option of #79, a target with a binary64 `long double`,
+  is `x86_64-linux-ldbl64` (#48). Documented in `docs/INTERFACE.md`,
+  *Elaboration profiles*; tests in `tests/profile/fail/long-double*.c`
+  (also on `x86_64-linux-ldbl64`) and `tests/CFrontendTests/Api.lean`.
 - No Annex F claim under a profile (#50): `--reject=annex-f`
   (`ProfileFeature.annexF`, also in `--reject=all`) rejects no construct;
   it leaves `__STDC_IEC_559__` undefined and sets `__GCC_IEC_559` and
@@ -444,6 +456,13 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- `--reject=long-double` (#79) now also rejects `long double` in type
+  positions that are not values (declarations, prototypes, members,
+  casts, `sizeof`/`_Alignof` operands, compound literals, `_Generic`
+  associations), on every target, except in system headers; a program
+  that declares but never computes a `long double` and elaborated under
+  `--reject=all` before is now rejected with `profile.long-double`. The
+  class's message says "rejects long double" (was "long double values").
 - 64-bit `long double` (#48): a new built-in target `x86_64-linux-ldbl64`
   (`Target.all` has three entries), and `Target` has a new field
   `ccFlags` (the host compiler's options for the target, compared by
