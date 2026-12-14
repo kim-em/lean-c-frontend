@@ -295,12 +295,47 @@ def paramTests : List TestCase :=
    checked "a K&R definition with an enumerated parameter after a prototype"
      "enum E { A }; int f(unsigned int); int f(x) enum E x; { return x; }"]
 
+/-- Rewrite the statements of every function body, through blocks. -/
+partial def mapStmts (f : Stmt → Array Stmt) : Stmt → Stmt
+  | .block ls body => .block ls (body.flatMap fun s => f (mapStmts f s))
+  | s => s
+
+def mapBodies (p : Program) (f : Stmt → Array Stmt) : Program :=
+  { p with functions := p.functions.map fun fd =>
+      { fd with body := fd.body.map fun b => { b with body := mapStmts f b.body } } }
+
+/-- Every lifted object of variably modified type is declared by exactly
+one `vmStatic` statement (`WellTyped.vmStatics`). -/
+def vmStaticTests : List TestCase :=
+  let (p, ds) := elabC "int f(int n, int m) { static int (*p)[n][m]; return p != 0; }"
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  [check "a block-scope static of variably modified type elaborates" (errorIds ds).isEmpty "errors",
+   check "with its vmStatic statement, the checker accepts it" (ok p) "the checker rejects it",
+   check "without it, the checker rejects it (must fail)"
+     (!ok (mapBodies p fun s => if s matches .vmStatic .. then #[.null] else #[s])) "the checker accepts it",
+   check "with it twice, the checker rejects it (must fail)"
+     (!ok (mapBodies p fun s => if s matches .vmStatic .. then #[s, s] else #[s])) "the checker accepts it"]
+
+/-- File-scope `asm` bytes are checked as an `asm` statement's are
+(`WellTyped.fileAsms`). -/
+def fileAsmTests : List TestCase :=
+  let (p, _) := elabC "__asm__(\"# a\"); int x;"
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let withBytes (t : String) (bs : Array UInt8) : Program :=
+    { p with fileAsms := p.fileAsms.map ({ · with template := t, bytes := some bs }) }
+  [check "a file-scope asm passes" (ok p && p.fileAsms.size == 1) "the checker rejects it",
+   check "bytes that are not UTF-8 and decode to the template pass" (ok (withBytes "\uFFFD" #[0xff]))
+     "the checker rejects them",
+   check "bytes that are UTF-8 (must fail)" (!ok (withBytes "# a" #[0x61])) "the checker accepts them",
+   check "bytes that are not the template (must fail)" (!ok (withBytes "# a" #[0xff])) "the checker accepts them"]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
    ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
-   ("parameter types", paramTests), ("va_list operands", vaListTests)]
+   ("parameter types", paramTests), ("va_list operands", vaListTests),
+   ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests)]
 
 end CFrontendTests.BodyTests

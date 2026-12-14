@@ -1560,6 +1560,13 @@ def stringWFB (t : Target) (s : StringData) : Bool :=
   let b := 2 ^ t.intWidth s.elem
   s.units.all fun u => decide (u < b)
 
+/-- Decide `WellTyped.vmStatics`, collecting the `vmStatic` statements only
+when there is an object of variably modified type. -/
+def vmStaticsOK (p : Program) : Bool :=
+  !p.globals.any (fun g => isVMTy g.type.ty) ||
+  let vs := programVMStatics p
+  p.globals.all fun g => !isVMTy g.type.ty || vs.count g.symbol == 1
+
 /-- Decide `WellTyped t p`. -/
 def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   req (decide (p.target = t.name)) none s!"the program is for target '{p.target}', not '{t.name}'"
@@ -1579,5 +1586,9 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   forAllA (checkFunction C0) p.functions 0
   forAllA (fun td => req (tyOK t p td.2.ty) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
+  req (vmStaticsOK p) none
+    "an object of variably modified type is not declared by exactly one vmStatic statement"
+  forAllA (fun a => req (asmBytesOK a.template a.bytes) a.loc
+    "file-scope asm: templateHex is UTF-8 or does not decode to the template") p.fileAsms 0
 
 end CFrontend.Check

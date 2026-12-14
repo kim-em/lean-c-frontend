@@ -2778,6 +2778,17 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
             if let .ok (v, _) := (evalIntConstExpr (← get) x).run false then
               inEs := inEs.set! (k - outs.size) (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
               continue
+          -- So is one that may be an `i` immediate and is a symbolic one
+          -- (`asmImmediate`) without pointer arithmetic, such as `&g`
+          -- (`Expr.plainAddress`: GCC computes `&a[1]` or `(long)&g` into a
+          -- register, which the clobbers take).
+          if t.asm.symbolicImm && c.places.contains .imm && x.ty.ty.isPointer then
+            let s ← get
+            if (ptrConst s x).isSome && !asmThreadLocalAddr s x then
+              let x' := foldPtrConds s x
+              if x'.plainAddress then
+                inEs := inEs.set! (k - outs.size) x'
+                continue
       if c.places.all AsmPlace.isReg then
         fail pos "asm.clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows"
       fail pos "unsupported.asm-clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows (whether GCC uses its other places depends on its register allocation)"

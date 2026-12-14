@@ -677,6 +677,64 @@ end
 body, and its labels, wherever they are. -/
 def bodyBinders (body : Stmt) : List String × List String := bindersS ([], []) body
 
+mutual
+/-- The symbols the `vmStatic` statements of an expression declare, onto
+`acc`, wherever they are (statement expressions included). -/
+def vmStaticsE (acc : List String) : Expr → List String
+  | .mk n _ _ _ => vmStaticsN acc n
+def vmStaticsN (acc : List String) : ExprNode → List String
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ => acc
+  | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+    vmStaticsE acc e
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+    vmStaticsE (vmStaticsE acc a) b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    vmStaticsE (vmStaticsE (vmStaticsE acc a) b) c
+  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .call f ⟨args⟩ _ => vmStaticsEs (vmStaticsE acc f) args
+  | .builtin _ ⟨args⟩ => vmStaticsEs acc args
+  | .compoundLit _ ⟨steps⟩ => vmStaticsIs acc steps
+  | .stmtExpr _ ⟨body⟩ v => vmStaticsO (vmStaticsSs acc body) v
+def vmStaticsO (acc : List String) : Option Expr → List String
+  | none => acc
+  | some e => vmStaticsE acc e
+def vmStaticsEs (acc : List String) : List Expr → List String
+  | [] => acc
+  | e :: es => vmStaticsEs (vmStaticsE acc e) es
+def vmStaticsIs (acc : List String) : List InitStep → List String
+  | [] => acc
+  | .store _ v :: ss => vmStaticsIs (vmStaticsE acc v) ss
+  | _ :: ss => vmStaticsIs acc ss
+def vmStaticsS (acc : List String) : Stmt → List String
+  | .expr e => vmStaticsE acc e
+  | .init _ ⟨steps⟩ => vmStaticsIs acc steps
+  | .block _ ⟨body⟩ => vmStaticsSs acc body
+  | .ite c a b => vmStaticsS (vmStaticsS (vmStaticsE acc c) a) b
+  | .while c s | .switch c s => vmStaticsS (vmStaticsE acc c) s
+  | .doWhile s c => vmStaticsE (vmStaticsS acc s) c
+  | .for c st s => vmStaticsS (vmStaticsO (vmStaticsO acc c) st) s
+  | .case _ _ s | .default s | .label _ s => vmStaticsS acc s
+  | .ret e => vmStaticsO acc e
+  | .vmStatic x _ => x :: acc
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ => acc
+  | .vlaBound _ e | .vlaAlloc _ e _ => vmStaticsE acc e
+  | .vlaExit _ j => vmStaticsS acc j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => vmStaticsEs (vmStaticsEs acc outs) ins
+def vmStaticsSs (acc : List String) : List Stmt → List String
+  | [] => acc
+  | s :: ss => vmStaticsSs (vmStaticsS acc s) ss
+end
+
+/-- The symbols the `vmStatic` statements of the program's function bodies
+declare, one per statement. -/
+def programVMStatics (p : Program) : List String :=
+  p.functions.foldl (fun acc f => match f.body with
+    | some b => vmStaticsS acc b.body
+    | none => acc) []
+
 /-- A `case` range or `default` label. -/
 inductive CaseLabel where
   | range (lo hi : Int)
@@ -1010,61 +1068,74 @@ def arithTruth : Expr → Option Bool
 value takes more steps is not accepted. -/
 def addrFuel : Nat := 2 ^ 20
 
+/-- Whether the address of the symbol `sym` may be null: it is a weak
+symbol (`SymbolAttrs.weak`) that the program does not define (nor alias),
+which may resolve to nothing when linked, as GCC assumes. -/
+def weakUndefined (sym : String) : Bool :=
+  p.globals.any (fun g => g.symbol == sym && g.attrs.weak && g.status == .declaration && g.attrs.aliasOf.isNone) ||
+  p.functions.any fun f => f.symbol == sym && f.attrs.weak && f.attrs.aliasOf.isNone &&
+    (f.definition == .none || f.definition == .inlineOnly)
+
 mutual
 /-- The address an lvalue of an address constant designates (6.6p9):
 `symbol + offset`. A part of a complex lvalue (`__real__`, `__imag__`) is
 at offset 0 or the size of the real type. -/
-def lvalAddr : Nat → Expr → Option (String × Int)
+def lvalAddr (ld : Bool) : Nat → Expr → Option (String × Int)
   | 0, _ => none
   | n + 1, .mk (.var (.global s)) _ _ _ => some (s, 0)
   | n + 1, .mk (.stringLit s) _ _ _ => some (s, 0)
   | n + 1, .mk (.member x c i) _ _ _ =>
-    match lvalAddr n x, memberOf p c i with
+    match lvalAddr ld n x, memberOf p c i with
     | some (s, o), some (_, m) => if m.bitField.isNone then some (s, o + m.offset) else none
     | _, _ => none
   | n + 1, .mk (.deref x) _ _ _ =>
-    match ptrVal n x with
+    match ptrVal ld n x with
     | some (.addr s o) => some (s, o)
     | _ => none
   | n + 1, .mk (.complexPart im x) _ _ _ =>
-    match lvalAddr n x, x.ty.ty with
+    match lvalAddr ld n x, x.ty.ty with
     | some (s, o), .complex fk => some (s, if im then o + (t.floatLayout fk).size else o)
     | _, _ => none
   | _ + 1, _ => none
 /-- The value of a pointer constant (6.6p7, p9): `&` of an lvalue, a
 decayed array or function, a pointer conversion, a null pointer constant
 converted to a pointer, an integer constant expression (`iceVal`)
-converted to a pointer, a named constant (`namedInit`), the selected arm of
-a conditional whose condition is constant (a pointer constant, or an
+converted to a pointer, a named constant (`namedInit`; only with `ld`, which
+lets the value read an object), the selected arm of a conditional whose
+condition is constant (a pointer constant, whose address is not null
+unless it may be that of an undefined weak symbol, `weakUndefined`, or an
 arithmetic constant, `arithTruth`), or such a pointer plus or minus
 an integer constant expression scaled by the element size. An integer
 value is a pointer's bits: converting an integer to a pointer, or moving an
 integer-valued pointer, keeps the value modulo 2^(pointer width)
 (6.3.2.3p5, as GCC converts), so a value that is zero there is null. -/
-def ptrVal : Nat → Expr → Option PtrVal
+def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
   | 0, _ => none
   | n + 1, .mk (.conv .arrayDecay x) _ _ _ | n + 1, .mk (.conv .functionDecay x) _ _ _
-  | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr n x).map fun (s, o) => .addr s o
-  | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal n x
+  | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr ld n x).map fun (s, o) => .addr s o
+  | n + 1, .mk (.conv .pointerToPointer x) _ _ _ => ptrVal ld n x
   | _ + 1, .mk (.conv .nullToPointer x) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
   | _ + 1, .mk (.conv .intToPointer x) _ _ _ =>
     (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
   | n + 1, .mk (.conv .lvalue x) _ _ _ =>
+    if !ld then none else
     match namedInit p x with
-    | some (.scalar v) => ptrVal n v
+    | some (.scalar v) => ptrVal ld n v
     | some .zero => some (.int 0)
     | _ => none
   | n + 1, .mk (.cond c a b) _ _ _ =>
     let nz : Option Bool :=
       if (match c.ty.ty with | .pointer _ | .nullptr => true | _ => false) then
-        (ptrVal n c).map fun | .int v => v ≠ 0 | .addr .. => true
+        (ptrVal ld n c).bind fun
+          | .int v => some (v ≠ 0)
+          | .addr s _ => if weakUndefined p s then none else some true
       else arithTruth t p c
     match nz with
-    | some true => ptrVal n a
-    | some false => ptrVal n b
+    | some true => ptrVal ld n a
+    | some false => ptrVal ld n b
     | none => none
   | n + 1, .mk (.ptrAdd q k sz sub) _ _ _ =>
-    match ptrVal n q, iceVal t p k with
+    match ptrVal ld n q, iceVal t p k with
     | some (.addr s o), some k => some (.addr s (if sub then o - k * sz else o + k * sz))
     | some (.int v), some k =>
       some (.int (toBits (8 * t.pointer.size) (if sub then v - k * sz else v + k * sz)))
@@ -1919,10 +1990,11 @@ def _root_.CFrontend.Ast.Expr.isIntConstB (x : Expr) : Bool :=
 /-- A symbolic immediate, where the target has them
 (`AsmTarget.symbolicImm`): a pointer constant (`ptrVal`) that is not the
 address of a thread-local object, or one converted to an integer of
-pointer size. -/
+pointer size; a constant whose value reads no object (not even a `const`
+one, whose value a `volatile` one need not keep). -/
 def asmSymbolicImm (x : Expr) : Bool :=
   let ok (y : Expr) : Bool :=
-    match ptrVal Γ.target Γ.prog addrFuel y with
+    match ptrVal Γ.target Γ.prog false addrFuel y with
     | some (.addr s _) => (Γ.prog.globals.find? (·.symbol == s)).all (!·.threadLocal)
     | some (.int _) => true
     | none => false
@@ -1979,7 +2051,8 @@ target's punctuation operands; the operands as above, with no two inputs
 matching the same output, and an output an input matches of a register
 type; the clobbers as above, leaving every output that may be in a register
 some register, and every input too, unless it may be an immediate and is
-an integer constant. -/
+an integer constant, or may be an `i` immediate and is a symbolic one, a
+pointer without pointer arithmetic (`Expr.plainAddress`). -/
 def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
   asmBytesOK a.template a.bytes = true ∧
   outs.size = a.outputs.size ∧ ins.size = a.inputs.size ∧
@@ -1995,7 +2068,9 @@ def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
     (∀ c ∈ a.clobbers.toList, asmClobberOK Γ c = true) ∧
     (∀ o ∈ a.outputs.toList, Γ.target.asm.regsClobbered a.clobbers.toList o.constraint = false) ∧
     ∀ ix ∈ a.inputs.toList.zip ins.toList, Γ.target.asm.regsClobbered a.clobbers.toList ix.1.constraint = true →
-      ix.1.constraint.hasImm = true ∧ isIntegerTy Γ.prog ix.2.ty.ty = true ∧ ix.2.isIntConstB = true
+      (ix.1.constraint.hasImm = true ∧ isIntegerTy Γ.prog ix.2.ty.ty = true ∧ ix.2.isIntConstB = true) ∨
+        (ix.1.constraint.places.contains .imm = true ∧ isPointerTy ix.2.ty.ty = true ∧
+          asmSymbolicImm Γ ix.2 = true ∧ ix.2.plainAddress = true)
 
 instance : Decidable (AsmOK Γ a outs ins) := by unfold AsmOK; infer_instance
 
@@ -2340,7 +2415,7 @@ integer. `e` must have type `T`, or its non-atomic version for an atomic
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   if e.ty.ty.erase ≠ T.nonAtomic.erase then none else
   let ptr (a : Expr) : Option (List Write) :=
-    match ptrVal t p addrFuel a with
+    match ptrVal t p true addrFuel a with
     | some (.int v) => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) v)) [])
     | some (.addr s o) => if t.pointer.size = 8 then some (relocAt pos s o) else none
     | none => none
@@ -2363,7 +2438,7 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | _ => none
   | .pointer _ => ptr e
   | .nullptr =>
-    match ptrVal t p addrFuel e with
+    match ptrVal t p true addrFuel e with
     | some (.int 0) => some []
     | _ => none
   | ty =>
@@ -2674,5 +2749,12 @@ structure WellTyped (t : Target) (p : Program) : Prop where
   /-- The types of the file-scope typedef names (which tools, and the layout
   output, name types by) refer to existing composites and enums. -/
   typedefs : ∀ td ∈ p.typedefs.toList, tyOK t p td.2.ty = true
+  /-- Each object of variably modified type (a lifted block-scope `static`,
+  `GlobalWT.notVM`) is declared by exactly one `vmStatic` statement, which
+  begins its scope in its block (and gives its declared type). -/
+  vmStatics : ∀ g ∈ p.globals.toList, isVMTy g.type.ty = true → (programVMStatics p).count g.symbol = 1
+  /-- The bytes of a file-scope `asm` that is not UTF-8 (`asmBytesOK`, as
+  for an `asm` statement). -/
+  fileAsms : ∀ a ∈ p.fileAsms.toList, asmBytesOK a.template a.bytes = true
 
 end CFrontend.Check

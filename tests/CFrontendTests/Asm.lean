@@ -137,6 +137,18 @@ def checker : List TestCase :=
   let symLong := elabC "int g; void f(void) { __asm__ volatile(\"# %c0\" : : \"i\"((long)&g)); }"
   let agg := elabC "struct S { long a, b, c; }; void f(struct S *s) { __asm__(\"# %0\" : \"=rm\"(*s)); }"
   let clobImm := elabC "void f(void) { __asm__ volatile(\"# %0\" : : \"ai\"(3 + 4) : \"eax\"); }"
+  -- An address in a register, on aarch64 and x86-64: made an `i`
+  -- immediate by mutation.
+  let regA := elabC "int g; void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&g)); }" Target.aarch64_linux
+  let regX := elabC "int g; void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&g)); }"
+  let cvLoad := elabC "int g; int *const volatile p = &g; void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(p)); }"
+  let weakC := elabC ("extern int w __attribute__((weak)); int a, b; " ++
+    "void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&w ? &a : &b)); }")
+  let weakD := elabC ("int w __attribute__((weak)) = 1; int a, b; " ++
+    "void f(void) { __asm__ volatile(\"# %0\" : : \"r\"(&w ? &a : &b)); }")
+  let clobSym := elabC "int g; void f(void) { __asm__ volatile(\"# %c0\" : : \"ai\"(&g) : \"eax\"); }"
+  let aiArith := elabC "int h[4]; void f(void) { __asm__ volatile(\"# %c0\" : : \"ai\"(&h[1])); }"
+  let asImm : AsmInfo → Array Expr → Array Expr → Stmt := setIn 0 { places := [.imm] }
   [passes "the elaborated program" p,
    passes "the elaborated program (aarch64)" pa Target.aarch64_linux,
    fails "a register class the target lacks" (mutate pa (setOut { places := [.reg .a] })) Target.aarch64_linux,
@@ -177,6 +189,18 @@ def checker : List TestCase :=
    passes "a symbolic immediate" sym,
    passes "a symbolic immediate converted to long" symLong,
    fails "a symbolic immediate on aarch64" sym Target.aarch64_linux,
+   passes "an address in a register on aarch64" regA Target.aarch64_linux,
+   fails "an address as an immediate on aarch64" (mutate regA asImm) Target.aarch64_linux,
+   passes "an address as an immediate on x86-64" (mutate regX asImm),
+   passes "a const volatile pointer in a register" cvLoad,
+   fails "a const volatile pointer as an immediate" (mutate cvLoad asImm),
+   passes "a condition on a weak symbol's address in a register" weakC,
+   fails "a condition on an undefined weak symbol's address as an immediate" (mutate weakC asImm),
+   passes "a condition on a defined weak symbol's address as an immediate" (mutate weakD asImm),
+   passes "a clobbered input that is a symbolic immediate" clobSym,
+   passes "an address with arithmetic that may be in a register" aiArith,
+   fails "a clobbered input that is an address with arithmetic"
+     (mutate aiArith fun a o i => .asm { a with clobbers := a.clobbers.push "eax" } o i),
    fails "an immediate that is a pointer variable"
      (mutate sym fun a o i => .asm a o (i.map fun x => match x.node with
        | .addrOf y => .mk (.conv .lvalue (.mk (.var (.global "gp")) x.ty .lvalue x.loc)) x.ty .rvalue x.loc

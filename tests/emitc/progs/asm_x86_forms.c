@@ -1,11 +1,14 @@
-/* emitc-target: x86_64-linux. Milestone 13 forms: symbolic immediates, punctuation operands,
-   register-or-memory outputs of aggregates in memory, immediates among an output's places,
-   clobbers that leave an input an immediate, and template bytes that are not UTF-8. The
+/* emitc-target: x86_64-linux. Milestone 13 forms: symbolic immediates (through `&`, and with
+   conditions on a defined weak symbol), punctuation operands, register-or-memory outputs of
+   aggregates in memory, immediates among an output's places, clobbers that leave an input an
+   immediate (an integer or a symbolic one), and template bytes that are not UTF-8. The
    interpreter reports this program as unsupported (tests/interp/run.sh). */
 #include <stdio.h>
 
 int g = 42;
 int ga[4] = {10, 20, 30, 40};
+int gb[4] = {50, 60, 70, 80};
+int gw __attribute__((weak)) = 5;
 struct S { long a, b, c; } gs = {1, 2, 3};
 static int seven(void) { return 7; }
 __asm__("# file-scope asm \376\375");
@@ -34,7 +37,12 @@ int main(void) {
   printf(" %d", *p);
   void *v;
   __asm__("mov %1, %0" : "=r"(v) : "i"((void *)8));
-  printf(" %ld\n", (long)v);
+  printf(" %ld", (long)v);
+  /* A floating condition under `&`, and one on a defined weak symbol. */
+  __asm__("lea %c1(%%rip), %0" : "=r"(p) : "i"(&(1.0 + 2.0 ? ga : gb)[1]));
+  printf(" %d", *p);
+  __asm__("lea %c1(%%rip), %0" : "=r"(p) : "i"(&gw ? &gb[2] : &g));
+  printf(" %d\n", *p);
 
   /* Punctuation operands. */
   int x = 0;
@@ -66,7 +74,12 @@ int main(void) {
   __asm__("movl %1, %0" : "=r"(y) : "ai"(42) : "eax");
   printf(" %d", y);
   __asm__("movl %1, %0" : "=r"(y) : "ami"(40 + 3) : "eax");
-  printf(" %d\n", y);
+  printf(" %d", y);
+  /* A symbolic immediate where the clobbers take the register. */
+  __asm__("lea %c1(%%rip), %0" : "=r"(p) : "ai"(&g) : "eax");
+  printf(" %d", *p);
+  __asm__("lea %c1(%%rip), %0" : "=r"(p) : "ai"(gb) : "eax");
+  printf(" %d\n", *p);
 
   /* Template bytes that are not UTF-8. */
   const unsigned char *b;

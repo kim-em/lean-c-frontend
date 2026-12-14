@@ -556,6 +556,18 @@ def loc : Expr → SrcPos | .mk _ _ _ l => l
 `e.node` into subexpressions terminate. -/
 theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
   cases e; simp only [node, Expr.mk.sizeOf_spec]; omega
+
+/-- Whether a pointer constant is an address without pointer arithmetic:
+reached through conversions, `&`, `*`, members and conditionals only. GCC
+treats such an operand as an immediate even at `-O0` when its constraint
+also allows registers, which the clobbers take (`"ai"(&g)` with `eax`
+clobbered), but computes `&a[1]` printed as `&*(a + 1)` into a register. -/
+def plainAddress : Expr → Bool
+  | .mk (.ptrAdd ..) _ _ _ => false
+  | .mk (.conv _ x) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x) _ _ _
+  | .mk (.member x _ _) _ _ _ | .mk (.complexPart _ x) _ _ _ => plainAddress x
+  | .mk (.cond c a b) _ _ _ => plainAddress c && plainAddress a && plainAddress b
+  | _ => true
 end Expr
 
 end CFrontend.Ast
