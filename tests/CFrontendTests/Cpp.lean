@@ -80,6 +80,16 @@ def diags (name src : String) (expected : List String) (s : Setup := {}) : TestC
       if ids r == expected then return none
       return some s!"expected diagnostics {expected}, got {ids r}" }
 
+/-- Preprocessing must fail, with errors of exactly these identifiers, in
+order, and no other diagnostics. -/
+def fails (name src : String) (expected : List String) (s : Setup := {}) : TestCase :=
+  { name, run := do
+      let r ← run src s
+      if r.ok then return some s!"preprocessing succeeded, with diagnostics {ids r}"
+      if ids r != expected then return some s!"expected errors {expected}, got {ids r}"
+      if r.diagnostics.any (·.severity != .error) then return some "a diagnostic is not an error"
+      return none }
+
 /-- A custom check on the result. -/
 def custom (name src : String) (f : Result → Option String) (s : Setup := {}) : TestCase :=
   { name, run := do return f (← run src s) }
@@ -338,9 +348,28 @@ yes3
   diags "overflow" "#if 0x7fffffffffffffff + 1\n#endif" ["cpp.if-overflow"],
   diags "syntax" "#if 1 +\n#endif" ["cpp.if-syntax"],
   diags "unterminated conditional" "#if 1\n" ["cpp.unterminated-conditional"],
-  diags "#else after #else" "#if 1\n#else\n#else\n#endif" ["cpp.else-after-else"],
+  diags "#else after #else" "#if 1\n#else\n#else\n#endif" ["cpp.else-after-else", "cpp.else-after-else"],
   diags "#endif without #if" "#endif" ["cpp.endif-without-if"],
   diags "#error" "#error stop here" ["cpp.error"],
+  -- GCC accepts #assert, so the agreement test (tests/cpp/agree.sh) keeps
+  -- it out of the corpus.
+  fails "#assert" "#assert machine(x86_64)\n#unassert machine" ["unsupported.cpp-assert", "unsupported.cpp-assert"],
+  -- C23 6.4.4.5p2 (a constraint; GCC only warns): a UTF-16 or UTF-32
+  -- character constant is one code unit. Before C23, a warning
+  -- (tests/elab/warn/cpp-if-char-too-long.c).
+  fails "u'ab', U'ab' and u'😀' in C23 #if" "#if u'ab'\n#endif\n#if U'ab'\n#endif\n#if u'😀'\n#endif"
+    ["cpp.if-char", "cpp.if-char", "cpp.if-char"] c23,
+  -- The warning about a constant is at the constant, with its expansion.
+  custom "a #if constant's warning is at the constant" "#if 1 + u'ab'\n#endif" fun r =>
+    match r.diagnostics.toList.map fun d => (d.id, d.severity, d.range.map (·.start.col)) with
+    | [("cpp.if-char", Severity.warning, some 9)] => none
+    | ds => some s!"expected a warning at column 9, got {repr ds}",
+  custom "a #if constant's warning keeps the macro expansion" "#define C u'ab'\n#if C\n#endif" fun r =>
+    match r.diagnostics.toList with
+    | [d] => if d.id == "cpp.if-char" &&
+          d.expansion.map (·.macro) == ["C"] then none
+        else some s!"got {d.render} with expansion {d.expansion.map (·.macro)}"
+    | ds => some s!"expected one warning, got {ds.map (·.id)}",
   diags "#warning" "#warning careful" ["cpp.warning"],
   diags "deep #if nesting" ("#if " ++ String.join (List.replicate 100000 "(") ++ "1" ++
     String.join (List.replicate 100000 ")") ++ "\n#endif") ["cpp.if-depth"]

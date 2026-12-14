@@ -19,6 +19,16 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   `tests/integration`: stages for milestones 2, 9, 10 and 13)
 - 3 (target, types, declarations, linkage, inline semantics and layout;
   the layout proofs; the layout and enum cross-checks)
+- 5 (statements, functions and initialisers; the cross-translation-unit
+  tests, Testing 5, and the normalised comparison of function bodies,
+  Testing 6; every diagnostic has a test, PLAN.md, Testing 2, checked by
+  `scripts/diag-coverage.py` in `scripts/test.sh`: errors in
+  `tests/elab/fail` and the other must-fail suites, warnings in
+  `tests/elab/warn`, diagnostics of syntax trees the parser never builds
+  and of implementation limits GCC lacks in
+  `tests/CFrontendTests/Diagnostics.lean`; the script's commented
+  allowlist names the identifiers no program can produce: the
+  `internal.*` invariant failures and a few defensive checks)
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
@@ -47,11 +57,6 @@ Not yet complete, and what remains for each:
   the field's width, so such arithmetic gives other results than GCC's
   (*Notes for consumers*; PLAN.md, *Accepted language*: bit-fields of
   every integer type).
-- 5 (statements, functions and initialisers): the hand-written corpus
-  must have every diagnostic as a must-fail test (PLAN.md, Testing 2):
-  about 100 of the diagnostic identifiers in `CFrontend/` are named by no
-  test. (The cross-translation-unit tests, Testing 5, and the normalised
-  comparison of function bodies, Testing 6, are done.)
 - 6 (semantics): the constant-folding theorem (`constFold`,
   `CFrontend/Interp/ConstFoldProof.lean`) does not cover integer constant
   expressions that read a `constexpr` bit-field member (`docs/INTERP.md`:

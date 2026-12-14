@@ -1255,7 +1255,10 @@ partial def directive (ts : Array Tok) (skipping : Bool) : PPM ω Unit := do
   | "else" =>
     let some c := (← get).files.back!.conds.back? |
       err "cpp.else-without-if" "#else without #if" (some d)
-    if c.sawElse then err "cpp.else-after-else" "#else after #else" (some d)
+    if c.sawElse then
+      err "cpp.else-after-else" "#else after #else" (some d)
+      -- GCC reports the start of the conditional as a second error.
+      err "cpp.else-after-else" "the conditional began here" (some c.tok)
     let parentActive := !c.taken || c.active
     if !rest.isEmpty && parentActive && (c.active || !c.taken) then
       warn "cpp.extra-tokens" "extra tokens at end of #else directive" (some rest[0]!)
@@ -1314,7 +1317,9 @@ condition is not evaluated once a group has been taken. -/
 partial def elifDirective (rest : Array Tok) (d : Tok) (defKind : Option Bool) : PPM ω Unit := do
   let some c := (← get).files.back!.conds.back? |
     err "cpp.elif-without-if" s!"#{d.text} without #if" (some d)
-  if c.sawElse then err "cpp.elif-after-else" s!"#{d.text} after #else" (some d)
+  if c.sawElse then
+    err "cpp.elif-after-else" s!"#{d.text} after #else" (some d)
+    err "cpp.elif-after-else" "the conditional began here" (some c.tok)
   if c.taken then
     setCond { c with active := false }
     return
@@ -1459,9 +1464,9 @@ partial def defineDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
           err "cpp.macro-params" "missing ')' after \"...\"" (some t); return
     if !closed then err "cpp.macro-params" "missing ')' in macro parameter list" (some n); return
   else if let some t := rest[1]? then
-    if !t.ws && t.kind != .punct then
+    if !t.ws then
       -- C11 6.10.3p3 requires white space after the name of an object-like
-      -- macro; GCC warns.
+      -- macro; GCC warns, whatever the token (`#define A+`, `#define B"x"`).
       warn "cpp.missing-whitespace" "missing whitespace after the macro name" (some t)
   let body := rest.extract i rest.size
   let body := body.modify 0 fun t => { t with ws := false }
