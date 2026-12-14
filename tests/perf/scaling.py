@@ -25,13 +25,28 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
     times the verdict used, after any re-measuring), taken
     over several runs (the largest value of each phase).
 
+Baselines per machine. The calibration does not make memory-bound phases
+comparable across processors (on AMD EPYC 9V45 runners, checking `jumps`
+takes 1.4 times as many calibration units as on Intel Xeon 6975P-C and AMD
+EPYC 9V74 runners, for the same instructions), so BASELINE has one baseline
+per processor model, the `model name` of /proc/cpuinfo (MACHINE overrides
+it), each taken from the runs on that model only:
+
+    {"machines": {"MODEL": {SHAPE: {PHASE: VALUE}}}, "default": {...}}
+
+A machine whose model has no baseline is compared with "default", the
+largest value of each phase over every model's (and so the most lenient).
+
 Usage: scaling.py EXE BASELINE [--update] [--self-test]
        scaling.py --from-logs BASELINE [--shape=NAME]... LOG...
-  --update     write the measured values to BASELINE instead of comparing
+  --update     write the measured values to this machine's baseline (and
+               raise "default" to them) instead of comparing
   --self-test  check that a quadratic phase and a slowed phase are caught
-  --from-logs  write to BASELINE the largest value of each phase over the
-               `measured:` lines of the LOGs (CI logs, `gh run view --log`);
-               with --shape=NAME, only the shapes NAME and NAME [json]
+  --from-logs  write to BASELINE, for each machine model, the largest value
+               of each phase over the `measured:` lines of the LOGs run on
+               it (CI logs, `gh run view --log`: the model is the `machine:`
+               line before them), and "default" from all of them; with
+               --shape=NAME, only the shapes NAME and NAME [json]
                (repeatable), keeping BASELINE's values for the others
 """
 import json
@@ -541,6 +556,19 @@ def self_test():
         raise AssertionError("a shape missing from the logs was accepted")
     except ValueError:
         pass
+    # One baseline per machine model, and the default for the others.
+    log = ['t machine: CPU A, 4 processors', 't measured: {"s": {"parse": 1.0}}',
+           't machine: CPU B, 4 processors', 't measured: {"s": {"parse": 1.4}}',
+           't measured: {"s": {"parse": 1.2}}']
+    by = measured_by_machine(log)
+    assert sorted(by) == ["CPU A", "CPU B"] and len(by["CPU B"]) == 2, by
+    file = with_default({m: merge_measured(ls) for m, ls in by.items()})
+    assert select_baseline(file, "CPU A") == {"s": {"parse": 1.0}}, file
+    assert select_baseline(file, "CPU B") == {"s": {"parse": 1.4}}, file
+    assert select_baseline(file, "CPU C") == {"s": {"parse": 1.4}}, file
+    # A slower model does not loosen another's baseline.
+    assert bfails({"s": [(400, {"parse": 130.0})]}, select_baseline(file, "CPU A")), \
+        "a 30% slowdown on one model passed against another model's baseline"
     print("performance self-tests passed")
 
 
@@ -554,6 +582,58 @@ def update_baseline(old, merged, names):
     new = {k: v for k, v in old.items() if k not in pick}
     new.update({k: v for k, v in merged.items() if k in pick})
     return new
+
+
+def machine_model():
+    """This machine's processor model (`model name` in /proc/cpuinfo), or
+    MACHINE when set; "" when unknown."""
+    if os.environ.get("MACHINE"):
+        return os.environ["MACHINE"]
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def select_baseline(baseline, model):
+    """The baseline of machine `model`, or the default one."""
+    return baseline.get("machines", {}).get(model, baseline.get("default", {}))
+
+
+def max_merge(a, b):
+    """The largest value of each phase of `a` and `b`."""
+    out = {name: dict(phases) for name, phases in a.items()}
+    for name, phases in b.items():
+        shape = out.setdefault(name, {})
+        for phase, v in phases.items():
+            shape[phase] = max(v, shape.get(phase, v))
+    return out
+
+
+def with_default(machines):
+    """The baseline file of the per-machine baselines `machines`."""
+    default = {}
+    for base in machines.values():
+        default = max_merge(default, base)
+    return {"default": default, "machines": machines}
+
+
+def measured_by_machine(lines):
+    """The `measured:` lines of a log by machine model: each belongs to the
+    last `machine: MODEL, N processors` line before it ("" if none)."""
+    out = {}
+    model = ""
+    for line in lines:
+        _, sep, rest = line.partition("machine: ")
+        if sep:
+            model = rest.strip().rsplit(",", 1)[0].strip()
+        elif "measured: " in line:
+            out.setdefault(model, []).append(line)
+    return out
 
 
 def merge_measured(lines):
@@ -578,26 +658,30 @@ def main():
     if args[:1] == ["--from-logs"]:
         names = [a[len("--shape="):] for a in args[2:] if a.startswith("--shape=")]
         logs = [a for a in args[2:] if not a.startswith("--shape=")]
-        lines = []
+        by = {}
         for log in logs:
             with open(log, errors="replace") as f:
-                lines += [l for l in f if "measured: " in l]
-        if not lines:
-            sys.exit("no measured: line in the logs")
+                for model, ls in measured_by_machine(f.readlines()).items():
+                    by.setdefault(model, []).extend(ls)
+        by.pop("", None)
+        if not by:
+            sys.exit("no measured: line after a machine: line in the logs")
         # Parsed before BASELINE is opened for writing, so that a bad log
         # leaves it be.
-        merged = merge_measured(lines)
+        machines = {m: merge_measured(ls) for m, ls in by.items()}
         if names:
             with open(args[1]) as f:
-                old = json.load(f)
+                old = json.load(f).get("machines", {})
             try:
-                merged = update_baseline(old, merged, names)
+                machines = {m: update_baseline(old.get(m, {}), machines[m], names) for m in machines} | \
+                    {m: b for m, b in old.items() if m not in machines}
             except ValueError as e:
                 sys.exit(str(e))
         with open(args[1], "w") as f:
-            json.dump(merged, f, indent=2, sort_keys=True)
+            json.dump(with_default(machines), f, indent=2, sort_keys=True)
             f.write("\n")
-        print(f"wrote {args[1]} from {len(lines)} runs")
+        print(f"wrote {args[1]} from {sum(len(ls) for ls in by.values())} runs on "
+              f"{len(by)} machine models")
         return
     exe, baseline_path = args[0], args[1]
     with tempfile.TemporaryDirectory() as tmp:
@@ -605,14 +689,24 @@ def main():
         report(results, cals)
         norm = normalised(results, cals)
         long = long_phases(results)
+        model = machine_model()
         if "--update" in args:
+            try:
+                with open(baseline_path) as f:
+                    machines = json.load(f).get("machines", {})
+            except (OSError, ValueError):
+                machines = {}
+            machines[model] = norm
             with open(baseline_path, "w") as f:
-                json.dump(norm, f, indent=2, sort_keys=True)
+                json.dump(with_default(machines), f, indent=2, sort_keys=True)
                 f.write("\n")
-            print(f"wrote {baseline_path}")
+            print(f"wrote {baseline_path} for {model!r}")
             return
         with open(baseline_path) as f:
-            base = json.load(f)
+            baseline = json.load(f)
+        own = model in baseline.get("machines", {})
+        print(f"baseline: {model if own else 'default'}")
+        base = select_baseline(baseline, model)
         fails = baseline_failures(norm, base, long)
         # A slowdown must persist: measure the shapes concerned again, so
         # that a burst of load on a shared machine does not fail. (A missing

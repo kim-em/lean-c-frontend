@@ -92,16 +92,29 @@ Not yet complete, and what remains for each:
   expressions that read a `constexpr` bit-field member (`docs/INTERP.md`:
   `--emit=constfold-check` checks them, the proof does not).
 - 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
-  zlib and c-testsuite elaborate, pass the checker and the JSON round trip,
-  but their own tests do not yet run through the `--emit=c` round trip (the
-  SQLite smoke query, Lua's suite in the basic mode, zlib's example and
-  minigzip, the c-testsuite programs' expected output); musl (every file of
-  `src/` with its own headers, exclusions listed, the `--emit=c` output
-  built into a static library with GCC and run against `libc-test`) and
-  Valkey (or Redis 7.2.x, or curl) are not in `tests/realcode`; the
-  c-testsuite exclusions 00162 and 00207 (variable length arrays, now
-  supported) are stale; and the performance targets fail in CI
-  (Testing 11).
+  zlib and c-testsuite pass (`tests/realcode/run.sh`): every translation
+  unit elaborates, passes the checker and the JSON round trip, and its
+  `--emit=c` output elaborates again without diagnostics to the same text,
+  compiles with GCC (`-O0 -std=gnu17`) and defines the same external
+  symbols as the original; the projects' own tests then run against the
+  programs linked from the `--emit=c` output and agree with GCC's build of
+  the original: zlib's example, and minigzip in six modes (the compressed
+  bytes identical, and each build decompressing the other's); Lua's test
+  suite in the basic mode (`lua -e"_U=true" all.lua`, the suite pinned by
+  hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
+  and the 216 c-testsuite programs (00162 and 00207, the variable length
+  arrays, included again) print their `.expected` output and exit with 0.
+  What remains: musl (every file of `src/` with its own headers, exclusions
+  listed, the `--emit=c` output built into a static library with GCC and
+  run against `libc-test`) and Valkey (or Redis 7.2.x, or curl) are not in
+  `tests/realcode`; and the performance targets do not yet pass in CI
+  reliably (Testing 11; *Notes for consumers*, Performance): the
+  `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
+  baseline comparison now uses a baseline per runner type, but
+  the doubling check fails now and then on single shapes (the checker on
+  `declarations`, 2.51 per doubling, and the JSON encoder on
+  `pointer-arrays`, 2.74, each on one run), and expressions on types that
+  share components are still exponential (issue #19).
 - 9 (threads and atomics): the forms still rejected (*Notes for
   consumers*): `x++` and `x op= v` on an atomic object that is not
   lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
@@ -143,8 +156,8 @@ Not yet complete, and what remains for each:
   expressions and builtins; static data (`--emit=data`, cross-checked
   against GCC); the C17 defect resolutions and the C23 subset, including
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
-  (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate
-  (`tests/realcode`). The `WellTyped` judgement
+  (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate, and pass
+  their own tests through the `--emit=c` round trip (`tests/realcode`). The `WellTyped` judgement
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
@@ -751,6 +764,31 @@ requirement `x86float`).
   SQLite's time, on a development host: preprocessing 35%, lexing 16%,
   parsing 14%, elaboration 19%, checking 11%, the summary 2%, the probe
   and start-up 5%.
+- Performance, the real code (milestone 7): the CI failures of the
+  baseline comparison after #31 (`jumps`: elaboration 1.28 and checking
+  1.38 times the baseline) came from a new runner type, AMD EPYC 9V45,
+  where both phases take that much longer relative to the calibration than
+  on the Intel Xeon 6975P-C and AMD EPYC 9V74 runners the baseline was
+  taken on; the work did not change: the user-space instructions of every
+  scaling shape at its largest size are within 3% of those at #31
+  (`perf stat`). `tests/perf/baseline.json` now has one baseline per
+  processor model (the `model name` of /proc/cpuinfo), each the largest
+  value of each phase over that model's CI runs (`scaling.py --from-logs`,
+  seven runs on the three models), so the 25% guard holds per runner type;
+  a model without a baseline is compared with the largest of them
+  (`default`; `tests/perf/scaling.py` documents the format). Found on the way in `--emit=c` and fixed:
+  stripping the parentheses of the left operand of an operator chain went
+  through a list of characters, quadratic in the chain's length (64
+  chains of 1000 terms: 3.06 s to print, now 84 ms); two traversals for
+  the strings and objects a body refers to ran a whole traversal at every
+  node (quadratic in the depth of expressions); and the scan of the output
+  for the identifiers the prelude renames built a list per identifier. On
+  `sqlite3.c`, `--emit=c` executes 8.7% fewer instructions (the printer
+  34% fewer); printing is now about a sixth of the run (the JSON
+  encoder's share), checking a tenth. The `--emit=c` output of
+  `sqlite3.c` takes 25% more instructions to elaborate and check than the
+  original (16.0 against 12.8 billion), the largest difference in parsing
+  (its explicit casts and parentheses).
 - The `measured:` line, and so the baseline, records every phase, also
   those under the 40 ms floor; the floor applies to the current
   measurement only. A shape without a baseline fails the performance
@@ -793,7 +831,16 @@ requirement `x86float`).
   types) and in the checker (`eqErase`, `compatB`): `a = b` with `a` and
   `b` of the 14th such typedef takes seconds. Both compare types
   structurally; a pointer-equality shortcut like `TypeIntern.typeEq`'s
-  would make them linear.
+  would make them linear. Measured (a function with six expressions on
+  globals of the k-th typedef; elaboration and checking, ms): k = 16:
+  327 and 1081; k = 20: 2106 and 3031; k = 22: 8744 and 10199. A sampled
+  profile at k = 20: in the elaborator, `compatibleType`/`compatibleFun`
+  (from `convertAssign`), `compositeType` (the conditional operator) and
+  `CType.same`; in the checker, `eqEraseQ` (from the conditions of
+  conversions, assignments, conditionals and stores, and `compatB`), and
+  `QualType.erase` and `QualType.beqS` in `scalarWrites` (the static
+  initialiser of a pointer to such a type). Each needs a reflexivity proof
+  for the shortcut, and the elaborator's are `partial`.
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,
