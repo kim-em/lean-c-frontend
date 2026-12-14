@@ -1553,9 +1553,11 @@ def d (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)
 /-- A binary32 bit pattern. -/
 def f (n : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 n)
 
-/-- Equal bit patterns, or both NaNs. -/
-def sameBits (actual : FloatBits) (expected : Nat) : Bool :=
-  actual.toNat == expected || (actual.isNaN && (FloatBits.ofNat actual.kind expected).isNaN)
+/-- A result in the format of `fk` (binary32 for `float`, binary64 for
+`double`) with the expected bit pattern, or a NaN when that is one. -/
+def sameBits (fk : CFrontend.FloatKind) (actual : FloatBits) (expected : Nat) : Bool :=
+  actual.kind == fk &&
+    (actual.toNat == expected || (actual.isNaN && (FloatBits.ofNat fk expected).isNaN))
 
 def hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 
@@ -1571,17 +1573,20 @@ def binop : Char → FloatBits → FloatBits → FloatBits
   | _ => FloatBits.div false
 
 def tests : List TestCase := [
-  table "binary64 + - * /" dOps (fun (o, a, b, r) => sameBits (binop o (d a) (d b)) r)
+  table "binary64 + - * /" dOps (fun (o, a, b, r) => sameBits .double (binop o (d a) (d b)) r)
     (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (d a) (d b)).toNat}"),
-  table "binary32 + - * /" fOps (fun (o, a, b, r) => sameBits (binop o (f a) (f b)) r)
+  table "binary32 + - * /" fOps (fun (o, a, b, r) => sameBits .float (binop o (f a) (f b)) r)
     (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (f a) (f b)).toNat}"),
-  table "binary64 sqrt" dSqrt (fun (a, r) => sameBits ((d a).sqrt false) r)
+  check "sameBits checks the result's format, not only its bits"
+    (sameBits .float (f 0) 0 && !sameBits .float (d 0) 0 && !sameBits .double (f 0x3f800000) 0x3f800000 &&
+     sameBits .float (f 0x7fc00001) 0x7fc00000 && !sameBits .float (d 0x7ff8000000000000) 0x7fc00000),
+  table "binary64 sqrt" dSqrt (fun (a, r) => sameBits .double ((d a).sqrt false) r)
     (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex ((d a).sqrt false).toNat}"),
-  table "binary32 sqrt" fSqrt (fun (a, r) => sameBits ((f a).sqrt false) r)
+  table "binary32 sqrt" fSqrt (fun (a, r) => sameBits .float ((f a).sqrt false) r)
     (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex ((f a).sqrt false).toNat}"),
-  table "double to float" narrow (fun (a, r) => sameBits ((d a).convert false .float) r)
+  table "double to float" narrow (fun (a, r) => sameBits .float ((d a).convert false .float) r)
     (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((d a).convert false .float).toNat}"),
-  table "float to double" widen (fun (a, r) => sameBits ((f a).convert false .double) r)
+  table "float to double" widen (fun (a, r) => sameBits .double ((f a).convert false .double) r)
     (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((f a).convert false .double).toNat}"),
   table "double to integer" dTrunc (fun (a, v) => (d a).trunc? == some v)
     (fun (a, v) => s!"{hex a}: expected {v}, got {(d a).trunc?}"),

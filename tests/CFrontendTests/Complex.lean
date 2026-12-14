@@ -599,9 +599,11 @@ def D (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)
 /-- A binary32 bit pattern. -/
 def F (n : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 n)
 
-/-- Equal bit patterns, or both NaNs. -/
-def sameBits (actual : FloatBits) (expected : Nat) : Bool :=
-  actual.toNat == expected || (actual.isNaN && (FloatBits.ofNat actual.kind expected).isNaN)
+/-- A result in the format of `fk` (binary32 for `float`, binary64 for
+`double`) with the expected bit pattern, or a NaN when that is one. -/
+def sameBits (fk : CFrontend.FloatKind) (actual : FloatBits) (expected : Nat) : Bool :=
+  actual.kind == fk &&
+    (actual.toNat == expected || (actual.isNaN && (FloatBits.ofNat fk expected).isNaN))
 
 def hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 
@@ -620,7 +622,8 @@ def complexOk (a64 : Bool) : Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat
   | (op, a, b, c, d, x, y, x', y') =>
     let r := runOp a64 op a b c d
     let (ex, ey) := if a64 then (x', y') else (x, y)
-    sameBits r.1 ex && sameBits r.2 ey
+    let fk : FloatKind := match op with | .fmul | .fdiv => .float | _ => .double
+    sameBits fk r.1 ex && sameBits fk r.2 ey
 
 def complexRender (a64 : Bool) : Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat × Nat → String
   | (op, a, b, c, d, x, y, x', y') =>
@@ -759,8 +762,11 @@ def interpTests : List TestCase :=
 
 def suites : List (String × List TestCase) :=
   [("complex arithmetic", [
-    table "binary64 fma" fmaVectors (fun (a, b, c, r) => sameBits (FloatBits.fma false (D a) (D b) (D c)) r)
+    table "binary64 fma" fmaVectors (fun (a, b, c, r) => sameBits .double (FloatBits.fma false (D a) (D b) (D c)) r)
       (fun (a, b, c, r) => s!"fma {hex a} {hex b} {hex c}: expected {hex r}, got {hex (FloatBits.fma false (D a) (D b) (D c)).toNat}"),
+    check "sameBits checks the result's format, not only its bits"
+      (sameBits .float (F 0) 0 && !sameBits .float (D 0) 0 && !sameBits .double (F 0x3f800000) 0x3f800000 &&
+       !sameBits .float (D 0x7ff8000000000000) 0x7fc00000),
     table "complex * and / (x86-64)" complexVectors (complexOk false) (complexRender false),
     table "complex * and / (AArch64)" complexVectors (complexOk true) (complexRender true),
     checkEq "copysign" ((FloatBits.copysign (d 1) nan).toNat, (FloatBits.copysign (F 0xff800000) (F 0)).toNat)
