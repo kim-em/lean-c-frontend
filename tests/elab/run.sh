@@ -5,7 +5,7 @@
 #            and GCC accepts them with -pedantic-errors in the same dialect.
 #  fail/*.c  fail (exit 1) with the diagnostic named on their first line,
 #            `/* expect: ID [-std=STD] [-fpermissive] [gcc=FLAG] [gcc13]
-#            [at LINE:COL] [count N] [gcc-c] */`: at LINE:COL, the diagnostic must be
+#            [gcc-before15] [at LINE:COL] [count N] [gcc-c] */`: at LINE:COL, the diagnostic must be
 #            reported there; with count N, exactly N errors are reported (so
 #            recovery adds none of its own); -fpermissive is passed to
 #            lean-cfront. Unless the ID is `unsupported.*`, GCC must also
@@ -14,7 +14,9 @@
 #            -Werror=invalid-memory-model), so each one is a genuine
 #            constraint violation or invalid use (with gcc-c, when compiling
 #            it, for errors GCC reports only then; with gcc13, only GCC 13 and
-#            later reject it, so an older GCC is not compared).
+#            later reject it, so an older GCC is not compared; with gcc-before15,
+#            only GCC before 15 reject it, so a newer GCC is not compared:
+#            each such test names the issue that tracks accepting it).
 #  warn/*.c  elaborate (exit 0) without errors but with the warning named on
 #            their first line, `/* expect: ID [-std=STD] [-fpermissive] */`;
 #            GCC must accept the program (-pedantic -Wall -Wextra, and
@@ -86,6 +88,7 @@ for f in "$DIR"/fail/*.c; do
   count=$(echo "$first" | sed -n 's|.* count \([0-9]*\).*|\1|p')
   gflag=$(echo "$first" | sed -n 's|.*gcc=\([^ ]*\).*|\1|p')
   gcc13=no; case $first in *" gcc13"*) [ "$gccmajor" -lt 13 ] && gcc13=yes ;; esac
+  gccnew=no; case $first in *" gcc-before15"*) [ "$gccmajor" -ge 15 ] && gccnew=yes ;; esac
   extra=(); case $first in *-fpermissive*) extra=(-fpermissive) ;; esac
   out=$("$BIN" -std="$std" "${extra[@]}" --emit=summary "$f" 2>&1); code=$?
   if [ $code -ne 1 ] || ! echo "$out" | grep -qF "[$id]"; then
@@ -101,7 +104,10 @@ for f in "$DIR"/fail/*.c; do
     unsupported.*) ;;
     # GCC would reject the program for an attribute it lacks, not the
     # constraint violation.
-    *) if [ $gcc13 = yes ]; then
+    *) if [ $gccnew = yes ]; then
+         echo "note $(basename "$f"): GCC $gccmajor accepts it (GCC before 15 rejects it); not compared with GCC"
+         gccsk=$((gccsk+1))
+       elif [ $gcc13 = yes ]; then
          echo "note $(basename "$f"): GCC $gccmajor does not reject it (GCC 13 and later do); not compared with GCC"
          gccsk=$((gccsk+1))
        elif lacks=$(missing_attrs "$f" "$std"); [ -n "$lacks" ]; then
