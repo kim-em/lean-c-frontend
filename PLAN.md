@@ -750,14 +750,21 @@ bug.
     main correctness oracle.
 - `--emit=summary`: a short, human-readable dump for debugging.
 - `--print-cpp-command`: the exact external preprocessor command.
-- As a library: `CFrontend.elaborate : Env → String → Except
-  (Array Diagnostic) Elaborated`, pure (built-in preprocessor, elaborator
-  and checker), plus an IO wrapper that reads headers from disk and
-  returns the environment it used. `Env` carries the `Target`, the
-  dialect, the profile, the macros, the include paths and the header
-  contents. It can be built without probing a host compiler and
-  serialised as JSON. A thin `CFrontend.elaborateOpts : Options → String
-  → Except (Array Diagnostic) Program` uses the built-in preprocessor.
+- As a library: `CFrontend.elaborate : Env → String → (file : String :=
+  "<input>") → Except (Array Diagnostic) Elaborated`. It is pure: the
+  built-in preprocessor, the elaborator and the checker. `file` names the
+  main file, whose directory is searched first for `#include "..."`.
+  There is also an IO wrapper that reads headers from disk and returns
+  the environment it used.
+  - `Env` carries the `Target`, the dialect, the profile, the macros, the
+    include paths and the header contents. It can be built without
+    probing a host compiler.
+  - An `Env` whose target is a built-in one can be serialised as JSON and
+    replayed.
+  - A thin `CFrontend.elaborateOpts : Options → String → Except (Array
+    Diagnostic) Program` sees only the frontend's own headers. It fails
+    with `cpp.external-unavailable` when `Options` selects the external
+    preprocessor.
 
 CLI: `lean-cfront [options] file.c`. The options are the usual
 `-I/-D/-U/-include`, `-o`, `-std`, `--target`, `--cpp`, `--emit`,
