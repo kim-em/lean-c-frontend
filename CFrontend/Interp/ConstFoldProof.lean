@@ -98,8 +98,8 @@ theorem iceVal_form (t : Target) (p : Program) :
             all_goals first
               | simp at h
               | (rename_i fk _ _
-                 have key : ∀ fk, Check.floatToInt t fk kt b.toNat = some v → fk = .float ∨ fk = .double := by
-                   intro fk; cases fk <;> simp [Check.floatToInt, Check.floatFields]
+                 have key : ∀ fk, Check.floatToInt t fk kt b = some v → fk = .float ∨ fk = .double := by
+                   intro fk; cases fk <;> simp [Check.floatToInt]
                  rcases key _ h with rfl | rfl <;> simp_all)
           all_goals
             simp only at h ⊢
@@ -279,19 +279,21 @@ theorem convertInt_range (t : Target) (k : IntKind) (hw : 0 < t.intWidth k) (v :
       rw [← Int.pow_succ']; congr 1; omega
     cases t.isSigned k <;> simp only [InRange, Bool.false_eq_true, ↓reduceIte] <;> split <;> omega
 
-theorem floatToInt_range (t : Target) (fk : FloatKind) (k : IntKind) (b : Nat) (r : Int)
+theorem floatToInt_range (t : Target) (fk : FloatKind) (k : IntKind) (b : FloatBits) (r : Int)
     (h : Check.floatToInt t fk k b = some r) : Check.Representable t k r := by
-  unfold Check.floatToInt at h
-  split at h
-  · split at h
-    · rename_i hb; subst hb; simp at h; subst h
-      simp [Check.Representable, Check.minVal, Check.maxVal]; split <;> simp
-    · split at h
+  have hfk := floatToInt_ne_longDouble h
+  by_cases hb : k = .bool
+  · subst hb; rw [floatToInt_bool _ _ hfk] at h; simp at h; subst h
+    simp [Check.Representable, Check.minVal, Check.maxVal]; split <;> simp
+  · simp only [Check.floatToInt, hfk, hb, ↓reduceIte] at h
+    simp only [CFrontend.Ast.FloatBits.toInt?_eq_spec] at h
+    split at h <;>
+    · simp only [IEEEFloat.Spec.toInt?] at h
+      split at h
       · split at h
-        · simp at h; subst h; assumption
+        · rename_i hr; simp at h; subst h; exact hr
         · simp at h
       · simp at h
-  · simp at h
 
 /-- Every integer type of the target has at least one byte. -/
 def WidthsOK (t : Target) : Prop := ∀ k, k ≠ .bool → 0 < (t.intLayout k).size
@@ -817,7 +819,7 @@ theorem planOK_node1 (Γ : Check.Env) (e x : Expr) (wx w : Value)
 
 /-- A floating constant (the operand of a cast to an integer type). -/
 theorem evals_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :
-    Evals Γ (.mk (.floatConst b) X c l) (.float b.toNat) := by
+    Evals Γ (.mk (.floatConst b) X c l) (.float b) := by
   intro dn s _ _ hdn hf
   have := sz_pos (.mk (.floatConst b) X c l)
   obtain ⟨d, rfl⟩ : ∃ d, dn = d + 1 := ⟨dn - 1, by omega⟩
@@ -826,7 +828,7 @@ theorem evals_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCa
   simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, pure_apply]
 
 theorem planOK_float (Γ : Check.Env) (b : FloatBits) (X : QualType) (c : ValueCat) (l : SrcPos) :
-    PlanOK Γ (.mk (.floatConst b) X c l) (.float b.toNat) :=
+    PlanOK Γ (.mk (.floatConst b) X c l) (.float b) :=
   planOK_leaf Γ _ _ rfl (evals_float Γ b X c l) (fun P => by rw [mayCall]; rfl)
 
 /-- A sequence point after an operand that logged no access changes
@@ -965,13 +967,13 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             · rename_i b X c l
               split at h
               · rename_i fk hXty
-                refine ⟨.float b.toNat, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
+                refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
                 simp only [Expr.ty]; rw [hXty]
-                exact convert_float fk T.ty kt b.toNat v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
+                exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · rename_i fk hXty
-                refine ⟨.float b.toNat, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
+                refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
                 simp only [Expr.ty]; rw [hXty]
-                exact convert_float fk T.ty kt b.toNat v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
+                exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · simp at h
             · split at h
               · rename_i v' hv'
@@ -1292,14 +1294,13 @@ theorem foldIntArith_ikind_ok (t : Target) (ht : WidthsOK t) (kl : IntKind) (pos
 /-- The elaborator folds an integer constant expression whose evaluation is
 defined to its value, if it folds it at all, and reports no overflow (the
 flag is as it was): by strong induction on the size, as `frag`. -/
-theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
-    (hfl : StdFloat Γ.target) :
+theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target) :
     ∀ n (e : Expr) (v : Int), sz e < n → Check.ExprWT Γ e →
       Check.iceVal Γ.target Γ.prog e = some v →
       ∀ fuel f r f', (evalIntConstN fuel s e).run f = .ok (r, f') → r = v ∧ f = f'
   | 0, _, _, h, _, _ => absurd h (Nat.not_lt_zero _)
   | n + 1, e, v, hs', hwt, h => by
-    have ih := evalIntConstN_iceVal Γ s hs ht hfl n
+    have ih := evalIntConstN_iceVal Γ s hs ht n
     intro fuel f res f' he
     cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp only [sz] at hs' <;>
       rw [evalIntConstN] at he <;> dsimp only [Expr.node, Expr.ty, Expr.loc] at he
@@ -1319,53 +1320,36 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
           · -- A floating constant, cast to an integer type or converted to `_Bool`.
             rename_i _ bits X' c' l' hxeq
             simp only [Expr.mk.injEq] at hxeq; obtain ⟨rfl, rfl, rfl, rfl⟩ := hxeq
-            have hfk : ∀ fk, X.ty = .float fk → Check.floatToInt Γ.target fk kt bits.toNat = some v →
-                fk ≠ .longDouble := by
-              rintro fk - h' rfl; simp [Check.floatToInt, Check.floatFields] at h'
             split at h
             · rename_i fk hXty
+              have hfk := floatToInt_ne_longDouble h
+              have hl : (fk == FloatKind.longDouble) = false := by
+                cases fk <;> first | rfl | exact absurd rfl hfk
               dsimp only at he; simp only [hkt', hXty] at he
-              rw [hs.target, floatFormatOf_eq _ hfl fk (hfk fk hXty h)] at he
-              simp only [show (ConvKind.cast != ConvKind.cast) = false from rfl, Bool.false_eq_true, ↓reduceIte] at he
-              cases hd : Float.decode (floatFmt fk) bits.toNat with
-              | none =>
-                simp only [hd] at he
-                exact absurd he (by simp [StateT.run, throw, throwThe, MonadExceptOf.throw, StateT.lift,
-                  bind, Except.bind])
-              | some d =>
-                simp only [hd] at he
-                by_cases hb : kt = .bool
-                · subst hb
-                  simp only [show (IntKind.bool == IntKind.bool) = true from rfl, ↓reduceIte] at he
-                  obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                  rw [floatToInt_bool _ fk (hfk fk hXty h) bits.toNat d hd] at h
-                  refine ⟨?_, rfl⟩; simpa using h
-                · simp only [kind_beq_bool, hb, decide_false, Bool.false_eq_true, ↓reduceIte] at he
-                  cases hfit : fitsIn Γ.target kt d.trunc
-                  · simp only [hfit] at he
-                    exact absurd he (by simp [StateT.run, throw, throwThe, MonadExceptOf.throw,
-                      StateT.lift, bind, StateT.bind, Except.bind])
-                  · simp only [hfit, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at he
-                    obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                    rw [floatToInt_of_trunc _ fk (hfk fk hXty h) kt hb bits.toNat d hd hfit] at h
-                    simp at h; exact ⟨h, rfl⟩
+              simp only [show (ConvKind.cast != ConvKind.cast) = false from rfl, hl, Bool.false_eq_true,
+                ↓reduceIte] at he
+              by_cases hb : kt = .bool
+              · subst hb
+                simp only [show (IntKind.bool == IntKind.bool) = true from rfl, ↓reduceIte] at he
+                obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
+                rw [floatToInt_bool _ fk hfk] at h
+                refine ⟨?_, rfl⟩; simpa using h
+              · simp only [kind_beq_bool, hb, decide_false, Bool.false_eq_true, ↓reduceIte] at he
+                rw [floatToInt_int _ fk hfk kt hb, ← hs.target] at h
+                simp only [h] at he
+                obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
+                exact ⟨rfl, rfl⟩
             · rename_i fk hXty
-              dsimp only at he; simp only [hkt', hXty] at he
-              rw [hs.target, floatFormatOf_eq _ hfl fk (hfk fk hXty h)] at he
+              have hfk := floatToInt_ne_longDouble h
+              have hl : (fk == FloatKind.longDouble) = false := by
+                cases fk <;> first | rfl | exact absurd rfl hfk
+              dsimp only at he; simp only [hkt', hXty, hl, Bool.false_eq_true, ↓reduceIte] at he
               simp only [Check.ConvOK, Check.ConvPairOK] at hconv
               obtain ⟨-, -, -, hTb⟩ := hconv
               rw [hTb] at hkt; simp [Check.intKindOf] at hkt; subst hkt
-              cases hd : Float.decode (floatFmt fk) bits.toNat with
-              | none =>
-                simp only [hd] at he
-                obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                rw [floatToInt_bool_none _ fk (hfk fk hXty h) bits.toNat hd] at h
-                simp at h; exact ⟨h, rfl⟩
-              | some d =>
-                simp only [hd] at he
-                obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
-                rw [floatToInt_bool _ fk (hfk fk hXty h) bits.toNat d hd] at h
-                refine ⟨?_, rfl⟩; simpa using h
+              obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
+              rw [floatToInt_bool _ fk hfk] at h
+              refine ⟨?_, rfl⟩; simpa using h
             · simp at h
           · rename_i hnf
             split at h
@@ -1545,12 +1529,12 @@ def constEval (s : Elab.State) (e : Expr) : Option Int :=
 
 /-- **Constant folding, the elaborator's side.** -/
 theorem constEval_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
-    (hfl : StdFloat Γ.target) (e : Expr) (v v' : Int) (hwt : Check.ExprWT Γ e)
+    (e : Expr) (v v' : Int) (hwt : Check.ExprWT Γ e)
     (hdef : Check.iceVal Γ.target Γ.prog e = some v') (hc : constEval s e = some v) : v = v' := by
   simp only [constEval] at hc
   split at hc
   · rename_i w hw; simp at hc; subst hc
-    exact (evalIntConstN_iceVal Γ s hs ht hfl _ e v' (Nat.lt_succ_self _) hwt hdef _ false w false hw).1
+    exact (evalIntConstN_iceVal Γ s hs ht _ e v' (Nat.lt_succ_self _) hwt hdef _ false w false hw).1
   · simp at hc
 
 /-- **Constant folding** (PLAN.md, *Proofs*). For a well-typed integer
@@ -1560,16 +1544,15 @@ interpreter evaluates `e` to `v` in any state for the same program and
 target, whatever its memory, objects, frame and access log, given
 `SizeOf.sizeOf e` steps. The elaborator's state agrees with the program
 on the target and the enumerations (`Agrees`), the target's integer types
-have at least one byte (`WidthsOK`), and its `float` and `double` are
-IEEE binary32 and binary64 (`StdFloat`). -/
+have at least one byte (`WidthsOK`). -/
 theorem constFold (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : WidthsOK Γ.target)
-    (hfl : StdFloat Γ.target) (e : Expr) (v : Int) (hwt : Check.ExprWT Γ e)
+    (e : Expr) (v : Int) (hwt : Check.ExprWT Γ e)
     (hdef : (Check.iceVal Γ.target Γ.prog e).isSome) (hc : constEval s e = some v)
     (st : IState) (hp : st.ctx.prog = Γ.prog) (htg : st.ctx.target = Γ.target)
     (hf : SizeOf.sizeOf e ≤ st.fuel) :
     ∃ c ≤ SizeOf.sizeOf e, evalRV e st = .ok (.int v) { st with fuel := st.fuel - c } := by
   obtain ⟨v', hv'⟩ := Option.isSome_iff_exists.mp hdef
-  obtain rfl := constEval_iceVal Γ s hs ht hfl e v v' hwt hv' hc
+  obtain rfl := constEval_iceVal Γ s hs ht e v v' hwt hv' hc
   exact evalRV_iceVal Γ ht e v hwt hv' st hp htg hf
 
 /-- `1 || (0, 0)` is an integer constant expression whose evaluation is

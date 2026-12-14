@@ -3,7 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Basic
-import CFrontend.Float.Literal
+import CFrontend.Float.CView
 
 /-!
 # Integer constant expressions
@@ -34,11 +34,12 @@ inductive ConstError where
 /-- The evaluation monad: errors, and a flag recording overflow. -/
 abbrev CEval := StateT Bool (Except ConstError)
 
-def floatFormatOf (t : Target) : FloatKind → Option Float.Format
-  | k => match t.floatFormat k with
-    | .binary32 => some Float.binary32
-    | .binary64 => some Float.binary64
-    | _ => none
+/-- Whether the target's format for `fk` is the one the frontend's floating
+values (`FloatBits`) have: binary32 for `float`, binary64 for `double`. -/
+def floatSupported (t : Target) (fk : FloatKind) : Bool :=
+  match fk, t.floatFormat fk with
+  | .float, .binary32 | .double, .binary64 => true
+  | _, _ => false
 
 /-- Whether member `i` of composite `c` is initialised by an empty
 initialiser: every member of a structure, and of a union only the first
@@ -150,19 +151,15 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       match kind with
       | .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion =>
         match x.node, x.ty.ty with
-        | .floatConst bits, .float fk =>
+        | .floatConst v, .float fk =>
           if kind != .cast then notC "a floating constant that is not the operand of a cast"
-          match floatFormatOf t fk with
-          | none => notC "a long double constant"
-          | some fmt =>
-            match Float.decode fmt bits.toNat with
-            | none => notC "an infinite or NaN floating constant converted to an integer"
-            | some d =>
-              let v := d.trunc
-              if k == .bool then return (if d.m == 0 then 0 else 1)
-              if !fitsIn t k v then
-                notC "a floating constant whose value does not fit the integer type"
-              return v
+          if fk == .longDouble then notC "a long double constant"
+          if k == .bool then return (if v.isZero then 0 else 1)
+          match v.toInt? (t.intMin k) (t.intMax k) with
+          | some i => return i
+          | none =>
+            if v.isFinite then notC "a floating constant whose value does not fit the integer type"
+            else notC "an infinite or NaN floating constant converted to an integer"
         | _, _ =>
           if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
           let v ← evalIntConstN fuel s x
@@ -170,14 +167,10 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       | .toBool =>
         -- `(_Bool)0.5`: a floating constant converts to 1 unless it is
         -- zero (C11 6.3.1.2), not by truncation.
-        if let (.floatConst bits, .float fk) := (x.node, x.ty.ty) then
-          match floatFormatOf t fk with
-          | none => notC "a long double constant"
-          | some fmt =>
-            match Float.decode fmt bits.toNat with
-            | some d => return if d.m == 0 then 0 else 1
-            -- Infinities (and NaNs, which no literal gives) are nonzero.
-            | none => return 1
+        if let (.floatConst v, .float fk) := (x.node, x.ty.ty) then
+          if fk == .longDouble then notC "a long double constant"
+          -- Infinities (and NaNs, which no literal gives) are nonzero.
+          return if v.isZero then 0 else 1
         if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
         let v ← evalIntConstN fuel s x
         return if v == 0 then 0 else 1

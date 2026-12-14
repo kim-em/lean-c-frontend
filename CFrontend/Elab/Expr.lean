@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Types
 import CFrontend.Elab.Symbols
+import CFrontend.Float.Literal
 
 /-!
 # Elaboration of expressions
@@ -537,14 +538,15 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
   | .l => fail pos "unsupported.long-double" "long double constants are not supported"
   | sfx =>
     let fk : FloatKind := if sfx == .f then .float else .double
-    let some fmt := floatFormatOf (← target) fk
-      | fail pos "unsupported.float-format" "unsupported floating format"
-    let r := Float.roundLiteral fmt lit.hex lit.mantissa lit.exponent
-    if r.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
-    else if r.underflow then warn pos "const.float-underflow" "floating constant truncated to zero"
+    if !floatSupported (← target) fk then
+      fail pos "unsupported.float-format" "unsupported floating format"
+    let (v, flags) := Float.literalBits fk lit
+    if flags.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
+    else if lit.mantissa != 0 && v.isZero then
+      warn pos "const.float-underflow" "floating constant truncated to zero"
     if lit.imaginary then
-      return mkE (.complexConst (.zero fk) (.ofNat fk r.bits)) (.ofType (.complex fk)) .rvalue pos
-    return mkE (.floatConst (.ofNat fk r.bits)) (.ofType (.float fk)) .rvalue pos
+      return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
+    return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit

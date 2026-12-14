@@ -2,176 +2,112 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import X86Float
+import CFrontend.Syntax.Token
+import CFrontend.Ast.Types
 
 /-!
-# Floating literal conversion (temporary)
+# Floating literal conversion
 
-PLAN.md: every floating-point computation uses `lean-hardware-float`; until it
-provides literal conversion, this single module is the temporary
-implementation, to be replaced by it.
-
-A literal's exact value is a positive rational `num / den`. It is rounded to
-the nearest representable value of an IEEE 754 binary format, ties to even,
-in exact integer arithmetic. Values beyond the largest finite value round
-to infinity.
+A floating constant's exact value (`litValue`) is rounded to the format of
+its type, to nearest with ties to even, by `lean-hardware-float`'s literal
+conversion (`IEEEFloat.ofDecimal`, `IEEEFloat.ofHex`), which also reports
+overflow and underflow. The conversion is the library's rounding
+specification applied to the exact value (`convertLit_eq`); the float
+literal theorems below (PLAN.md, *Proofs*) restate nothing about rounding
+but read the results off the library's own theorems
+(`IEEEFloat.round_nearestEven_spec`).
 -/
 
 namespace CFrontend.Float
 
-structure Format where
-  /-- Precision, including the implicit bit. -/
-  precision : Nat
-  /-- Width of the exponent field. -/
-  expBits : Nat
-  deriving Repr, BEq
+open IEEEFloat (Format Bits Flags)
+open CFrontend.Ast (FloatBits)
+open CFrontend.Syntax (FloatLit)
 
-def binary32 : Format := ⟨24, 8⟩
-def binary64 : Format := ⟨53, 11⟩
+/-- The exact value of a floating constant: `mantissa × 10 ^ exponent` for a
+decimal constant, `mantissa × 2 ^ exponent` for a hexadecimal one. -/
+def litValue (lit : FloatLit) : Rat :=
+  if lit.hex then IEEEFloat.Literal.hexValue lit.mantissa lit.exponent
+  else IEEEFloat.Literal.decimalValue lit.mantissa lit.exponent
 
-namespace Format
-def bias (f : Format) : Nat := 2 ^ (f.expBits - 1) - 1
-/-- The exponent of the smallest normal value. -/
-def emin (f : Format) : Int := 1 - (f.bias : Int)
-def emax (f : Format) : Int := f.bias
-def width (f : Format) : Nat := f.precision + f.expBits
-def infBits (f : Format) : Nat := (2 ^ f.expBits - 1) * 2 ^ (f.precision - 1)
-end Format
+/-- A floating constant converted to format `f`, rounded to nearest, ties
+to even (the translation-time rounding, C11 6.4.4.2p3 and F.8.2), with the
+flags rounding raises. -/
+def convertLit (f : Format) (lit : FloatLit) : Bits f × Flags :=
+  if lit.hex then IEEEFloat.ofHex f .nearestEven lit.mantissa lit.exponent
+  else IEEEFloat.ofDecimal f .nearestEven lit.mantissa lit.exponent
 
-/-- `⌊log₂ (num / den)⌋` for positive `num`, `den`. -/
-def floorLog2 (num den : Nat) : Int :=
-  let k : Int := (num.log2 : Int) - (den.log2 : Int)
-  -- 2^k ≤ num/den < 2^(k+2); correct downwards if num/den < 2^k.
-  let below : Bool :=
-    if k ≥ 0 then num < den * 2 ^ k.toNat else num * 2 ^ (-k).toNat < den
-  if below then k - 1 else k
+/-- A floating constant converted to the format of `fk`: binary32 for
+`float` (rounded directly from the exact value, never through binary64),
+binary64 for `double`. -/
+def literalBits (fk : FloatKind) (lit : FloatLit) : FloatBits × Flags :=
+  match fk with
+  | .float => let r := convertLit Format.binary32 lit; (.binary32 r.1, r.2)
+  | _ => let r := convertLit Format.binary64 lit; (.binary64 r.1, r.2)
 
-/-- Divide and round to nearest, ties to even. -/
-def divRoundEven (a b : Nat) : Nat :=
-  let q := a / b
-  let r := a % b
-  if 2 * r > b then q + 1
-  else if 2 * r < b then q
-  else if q % 2 == 0 then q else q + 1
+theorem litValue_nonneg (lit : FloatLit) : 0 ≤ litValue lit := by
+  unfold litValue IEEEFloat.Literal.hexValue IEEEFloat.Literal.decimalValue
+  split
+  · exact Rat.mul_nonneg (Rat.natCast_nonneg) (Rat.zpow_nonneg (by decide))
+  · exact Rat.mul_nonneg (Rat.natCast_nonneg) (Rat.zpow_nonneg (by decide))
 
-/-- The result of rounding: the bit pattern, and whether the value
-overflowed to infinity or underflowed to zero. -/
-structure Rounded where
-  bits : Nat
-  overflow : Bool := false
-  underflow : Bool := false
-  deriving Repr, BEq
+/-! ## The float literal theorem (PLAN.md, *Proofs*) -/
 
-/-- Round the positive rational `num / den` (or zero, when `num = 0`). -/
-def roundRat (f : Format) (num den : Nat) : Rounded :=
-  if num = 0 then { bits := 0 }
-  else
-    let p := f.precision
-    let k := max (floorLog2 num den) f.emin
-    -- Scale so that the significand has `p` bits: m ≈ num/den × 2^(p-1-k).
-    let s : Int := (p : Int) - 1 - k
-    let (a, b) := if s ≥ 0 then (num * 2 ^ s.toNat, den) else (num, den * 2 ^ (-s).toNat)
-    let m := divRoundEven a b
-    let (m, k) := if m ≥ 2 ^ p then (m / 2, k + 1) else (m, k)
-    if k > f.emax then { bits := f.infBits, overflow := true }
-    else if m = 0 then { bits := 0, underflow := true }
-    else if m < 2 ^ (p - 1) then
-      -- Subnormal: biased exponent 0.
-      { bits := m }
-    else
-      let e := (k + f.bias).toNat
-      { bits := e * 2 ^ (p - 1) + (m - 2 ^ (p - 1)) }
+/-- Converting a literal gives the bit pattern that `lean-hardware-float`'s
+rounding specification (`IEEEFloat.roundBits`) assigns to its exact value. -/
+theorem convertLit_eq (f : Format) (lit : FloatLit) :
+    convertLit f lit = IEEEFloat.roundBits f .nearestEven (litValue lit) := by
+  unfold convertLit litValue; split <;> rfl
 
-/-- Round `mantissa × radix^exponent`, where the radix is 2 for hexadecimal
-literals and 10 for decimal ones. Exponents far outside the format's range
-are decided without computing huge powers. -/
-def roundLiteral (f : Format) (hex : Bool) (mantissa : Nat) (exponent : Int) : Rounded :=
-  if mantissa = 0 then { bits := 0 }
-  else if hex then
-    let mag : Int := (mantissa.log2 : Int) + exponent
-    if mag > f.emax + 2 then { bits := f.infBits, overflow := true }
-    else if mag < f.emin - (f.precision : Int) - 2 then { bits := 0, underflow := true }
-    else if exponent ≥ 0 then roundRat f (mantissa * 2 ^ exponent.toNat) 1
-    else roundRat f mantissa (2 ^ (-exponent).toNat)
-  else
-    let digits : Int := (toString mantissa).length
-    -- 10^(digits - 1 + exponent) ≤ value < 10^(digits + exponent).
-    let mag := digits + exponent
-    -- 2^(emax+1) < 10^((emax+1)·0.302 + 1); likewise for the low end.
-    if mag - 1 > (f.emax + 1) * 31 / 100 + 1 then { bits := f.infBits, overflow := true }
-    else if mag < (f.emin - (f.precision : Int)) * 31 / 100 - 2 then { bits := 0, underflow := true }
-    else if exponent ≥ 0 then roundRat f (mantissa * 10 ^ exponent.toNat) 1
-    else roundRat f mantissa (10 ^ (-exponent).toNat)
+/-- The value the converted bits decode to is the rounded exact value. -/
+theorem decode_convertLit (f : Format) (hf : f.WF) (lit : FloatLit) :
+    IEEEFloat.decode (convertLit f lit).1 = (IEEEFloat.round f .nearestEven (litValue lit)).1 := by
+  rw [convertLit_eq]
+  exact IEEEFloat.decode_encode (IEEEFloat.round_valid hf _ _)
 
-/-- A finite value decoded from a bit pattern: `(-1)^sign × m × 2^e`. -/
-structure Decoded where
-  negative : Bool
-  m : Nat
-  e : Int
-  deriving Repr, BEq
+theorem abs_litValue (lit : FloatLit) : (litValue lit).abs = litValue lit :=
+  Rat.abs_of_nonneg (litValue_nonneg lit)
 
-/-- Decode a finite bit pattern; `none` for infinities and NaNs. -/
-def decode (f : Format) (bits : Nat) : Option Decoded :=
-  let fracBits := f.precision - 1
-  let frac := bits % 2 ^ fracBits
-  let be := (bits / 2 ^ fracBits) % 2 ^ f.expBits
-  let neg := bits / 2 ^ (f.width - 1) % 2 == 1
-  if be = 2 ^ f.expBits - 1 then none
-  else if be = 0 then some ⟨neg, frac, f.emin - fracBits⟩
-  else some ⟨neg, frac + 2 ^ fracBits, (be : Int) - f.bias - fracBits⟩
+/-- **Overflow.** A literal at or beyond the overflow threshold of round to
+nearest (`maxFinite + ulp(maxFinite)/2`) converts to `+∞`. -/
+theorem convertLit_overflow (f : Format) (hf : f.WF) (lit : FloatLit)
+    (h : f.overflowThreshold ≤ litValue lit) :
+    IEEEFloat.decode (convertLit f lit).1 = .inf false := by
+  rw [decode_convertLit f hf]
+  have := (IEEEFloat.round_nearestEven_spec hf).overflow (litValue lit) (by rw [abs_litValue]; exact h)
+  rw [this]
+  simp [Rat.not_lt.mpr (litValue_nonneg lit)]
 
-/-- Truncate a finite value toward zero (C11 6.3.1.4p1). -/
-def Decoded.trunc (d : Decoded) : Int :=
-  let mag : Nat := if d.e ≥ 0 then d.m * 2 ^ d.e.toNat else d.m / 2 ^ (-d.e).toNat
-  if d.negative then -(mag : Int) else mag
+/-- **Finite results, subnormals included.** Below the overflow threshold a
+literal converts to a nearest representable value (normal, subnormal or
+zero: `IEEEFloat.Representable`), and of two nearest ones to the one with
+the even significand. -/
+theorem convertLit_finite (f : Format) (hf : f.WF) (lit : FloatLit)
+    (h : litValue lit < f.overflowThreshold) :
+    ∃ r, (IEEEFloat.decode (convertLit f lit).1).toRat? = some r ∧
+      IEEEFloat.IsNearest f (litValue lit) r ∧
+      ∀ y, IEEEFloat.IsNearest f (litValue lit) y → y ≠ r →
+        (IEEEFloat.decode (convertLit f lit).1).sig % 2 = 0 := by
+  rw [decode_convertLit f hf]
+  exact (IEEEFloat.round_nearestEven_spec hf).finite (litValue lit) (by rw [abs_litValue]; exact h)
 
-/-- The bit pattern of `-x`. -/
-def negate (f : Format) (bits : Nat) : Nat :=
-  let sign := 2 ^ (f.width - 1)
-  if bits ≥ sign then bits - sign else bits + sign
+/-- A literal whose value is zero converts to `+0`. -/
+theorem convertLit_zero (f : Format) (hf : f.WF) (lit : FloatLit) (h : litValue lit = 0) :
+    IEEEFloat.decode (convertLit f lit).1 = .finite false 0 0 := by
+  rw [decode_convertLit f hf, h]
+  exact (IEEEFloat.round_nearestEven_spec hf).zero
 
-/-- Convert an integer exactly or with rounding to the format. -/
-def ofInt (f : Format) (v : Int) : Nat :=
-  let r := (roundRat f v.natAbs 1).bits
-  if v < 0 then negate f r else r
+/-- The elaborator's conversion (`literalBits`) at `float` and `double`. -/
+theorem literalBits_float (lit : FloatLit) :
+    (literalBits .float lit).1 = .binary32 (IEEEFloat.roundBits Format.binary32 .nearestEven (litValue lit)).1 := by
+  simp [literalBits, convertLit_eq]
 
-/-! ## Exact arithmetic for constant folding
+theorem literalBits_double (lit : FloatLit) :
+    (literalBits .double lit).1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 := by
+  simp [literalBits, convertLit_eq]
 
-Arithmetic constant expressions are folded exactly on rationals and then
-rounded once, which gives the correctly rounded IEEE result for finite
-operands (round to nearest, ties to even). -/
-
-/-- An exact finite value `num / den`, with `den > 0`. -/
-structure Exact where
-  num : Int
-  den : Nat
-  deriving Repr, BEq
-
-def Decoded.toExact (d : Decoded) : Exact :=
-  let mag : Int := d.m
-  let v : Exact := if d.e ≥ 0 then ⟨mag * (2 ^ d.e.toNat : Nat), 1⟩ else ⟨mag, 2 ^ (-d.e).toNat⟩
-  if d.negative then { v with num := -v.num } else v
-
-/-- Round an exact value; a negative zero result keeps its sign when
-`negZero` is set. -/
-def ofExact (f : Format) (x : Exact) (negZero : Bool := false) : Rounded :=
-  let r := roundRat f x.num.natAbs x.den
-  if x.num < 0 || (x.num == 0 && negZero) then { r with bits := negate f r.bits } else r
-
-def Exact.add (a b : Exact) : Exact := ⟨a.num * b.den + b.num * a.den, a.den * b.den⟩
-def Exact.sub (a b : Exact) : Exact := ⟨a.num * b.den - b.num * a.den, a.den * b.den⟩
-def Exact.mul (a b : Exact) : Exact := ⟨a.num * b.num, a.den * b.den⟩
-/-- Division by a nonzero value. -/
-def Exact.div (a b : Exact) : Exact :=
-  let n := a.num * b.den
-  let d := (b.num * a.den)
-  if d < 0 then ⟨-n, d.natAbs⟩ else ⟨n, d.toNat⟩
-def Exact.lt (a b : Exact) : Bool := a.num * b.den < b.num * a.den
-def Exact.isZero (a : Exact) : Bool := a.num == 0
-
-/-- Whether a bit pattern has its sign bit set. -/
-def isNegative (f : Format) (bits : Nat) : Bool := bits / 2 ^ (f.width - 1) % 2 == 1
-
-/-- Whether a bit pattern is an infinity. -/
-def isInf (f : Format) (bits : Nat) : Bool := bits % 2 ^ (f.width - 1) == f.infBits
+theorem wf32 : Format.binary32.WF := by decide
+theorem wf64 : Format.binary64.WF := by decide
 
 end CFrontend.Float

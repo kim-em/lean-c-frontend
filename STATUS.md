@@ -43,16 +43,19 @@
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. Still to come for milestones 4 and 5:
-  cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
-  every output unless `--no-check`. `--emit=c` (milestone 5) and its round
+  cross-translation-unit tests and idempotence. `--emit=c` (milestone 5) and its round
   trip (`tests/emitc/run.sh`): the corpus runs identically after the round
   trip, the output elaborates again to the same declarations, tables and
   static data (`--emit=decls`), the layout (with bit probes) and static
   data cross-checks pass on the corpus and on the output, separately
   emitted translation units link (`tests/emitc/multi`), and printing
   reaches a fixed point. Still to come for milestone 5: see the follow-ups
-  below. Float literals are converted exactly with rationals until
-  `lean-hardware-float`'s conversion is available.
+  below. Floating constants are `FloatBits` (`BitVec 32`/`BitVec 64` bit
+  patterns); literals are converted by `lean-hardware-float`'s literal
+  conversion, with the float literal theorems (`CFrontend/Float/Literal.lean`:
+  `convertLit_eq`, `convertLit_overflow`, `convertLit_finite`,
+  `convertLit_zero`), and static initialisers fold floating arithmetic
+  through its C view.
 - `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
   a libc model, the constant-folding property test
@@ -63,8 +66,8 @@
   initialiser (`CFrontend/Interp/FlatInit.lean`). Differential tests on
   hand-written programs (`tests/interp`, with the `--emit=c` round trip)
   and on Csmith and YARPGen programs (`tests/generators/interp.sh`). Floating
-  point uses a temporary stand-in (`CFrontend/Float/Arith.lean`) until
-  `lean-hardware-float` provides its C view.
+  point goes through `lean-hardware-float`'s C view, x86-64's or AArch64's
+  (`CFrontend/Float/CView.lean`; `docs/INTERP.md`, *Floating point*).
 - `docs/INTERFACE.md`: who supplies what across the frontend/core
   interface, and the two-translation-unit fixture.
 - Milestone 12 (in part): the second target, `--target=aarch64-linux`
@@ -181,10 +184,6 @@
 
 ## Waiting on
 
-- `kim-em/lean-hardware-float`: literal conversion with its correctness
-  theorems, and the C view (its milestones 6 and 7), needed by milestone 4
-  (request: kim-em/lean-hardware-float#3). A temporary stand-in module is
-  allowed until it is ready.
 - `kim-em/lean-verified-c-compiler`: the compiler core's skeleton (its
   milestone 1), needed for the milestone-2 integration gate (request:
   kim-em/lean-verified-c-compiler#4). Milestone 2 is otherwise done; it is
@@ -211,6 +210,20 @@
   PLAN.md's *Definition of done* is met apart from items blocked
   upstream, one per Lean stable release and release candidate. Until
   then, pin a commit of `main`.
+- Floating constants (#41): `floatConst` holds a `FloatBits` (`binary32
+  (b : BitVec 32)` for `float`, `binary64 (b : BitVec 64)` for `double`)
+  instead of a `Nat`, and so do both parts of `complexConst`; the data
+  items `float32` and `float64` hold a `BitVec 32` and a `BitVec 64`.
+  `WellTyped` requires the constructor to match the node's type. The JSON
+  encoding is unchanged (version 1); its decoder now refuses a floating
+  constant whose type is not `float`, `double` or their complex types, or
+  whose pattern does not fit the format. `long double` values remain
+  unsupported (`docs/AST.md`, *Floating constants*, for the planned
+  representation). `lean-c-frontend` now depends on `lean-hardware-float`
+  (Lake requirement `x86float`, pinned to a commit of its `main`), which
+  every floating computation goes through. The constant-folding theorem
+  `constFold` no longer has the hypothesis `StdFloat` (`float` and `double`
+  are binary32 and binary64).
 - Milestone 14 (complex arithmetic): a new type constructor `CType.complex
   k` (layout `Target.complexLayout`: two parts, aligned as the part), the
   arithmetic and comparison kinds `complexFloat` and `complexDouble`, the

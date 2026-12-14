@@ -19,7 +19,7 @@ namespace CFrontend.Elab
 open Syntax
 open CFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
   ExprNode ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
-  CompositeId EnumId)
+  CompositeId EnumId FloatBits)
 
 /-- The position of a syntactic expression. -/
 def exprPos : Syntax.Expr → SrcPos
@@ -70,25 +70,24 @@ to the format's precision is representable (so a part is not rounded again
 below the normal range), the operands contain no complex `*` or `/` left
 for run time and no signed overflow; anything else stays for run time. -/
 def foldComplexIn (s : State) (e : AExpr) : AExpr :=
-  let ok (f : Float.Format) (re im : Nat) : AExpr :=
-    .mk (.complexConst (bitsOf f re) (bitsOf f im)) e.ty .rvalue e.loc
+  let ok (re im : FloatBits) : AExpr :=
+    .mk (.complexConst re im) e.ty .rvalue e.loc
   match e.node, e.ty.ty with
   | .builtin .complex args, _ =>
     if args.any hasRuntimeComplex then e else
     match (evalArith s e).run false with
-    | .ok (.cpx f re im, false) => ok f re im
+    | .ok (.cpx re im, false) => ok re im
     | _ => e
   | .arith op _ l r, .complex fk =>
     if hasRuntimeComplex l || hasRuntimeComplex r then e else
-    match floatFormatOf s.target fk, (evalArith s l).run false, (evalArith s r).run false with
-    | some f, .ok (vl, false), .ok (vr, false) =>
-      let (a, b) := vl.toCpx f
-      let (c, d) := vr.toCpx f
-      if ![a, b, c, d].all (isFiniteBits f) then e else
-      match cpxMulDiv f (op == .div) a b c d with
+    match floatSupported s.target fk, (evalArith s l).run false, (evalArith s r).run false with
+    | true, .ok (vl, false), .ok (vr, false) =>
+      let (a, b) := vl.toCpx fk
+      let (c, d) := vr.toCpx fk
+      if ![a, b, c, d].all (·.isFinite) then e else
+      match cpxMulDiv fk (op == .div) a b c d with
       | some (re, im) =>
-        if isFiniteBits f re && isFiniteBits f im && cpxMulDivExact f (op == .div) a b c d then
-          ok f re im
+        if re.isFinite && im.isFinite && cpxMulDivExact fk (op == .div) a b c d then ok re im
         else e
       | none => e
     | _, _, _ => e
@@ -492,8 +491,8 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
               -- with a finite value, and no complex `*` or `/` left for
               -- run time (black-box tests).
               !hasRuntimeComplex a && match (evalArith s1 a).run false with
-                | .ok (.flt f b, false) => isFiniteBits f b
-                | .ok (.cpx f re im, false) => isFiniteBits f re && isFiniteBits f im
+                | .ok (.flt b, false) => b.isFinite
+                | .ok (.cpx re im, false) => re.isFinite && im.isFinite
                 | _ => false
         set { s0 with diags := s1.diags, errors := s1.errors }
         return intConstE (if r then 1 else 0) .int pos
@@ -939,20 +938,19 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     -- glibc's `HUGE_VAL`, `HUGE_VALF` and `INFINITY`: constants.
     nargs 0
     let fk : FloatKind := if n == "__builtin_huge_valf" || n == "__builtin_inff" then .float else .double
-    let some fmt := floatFormatOf t fk | fail pos "unsupported.float-format" "unsupported floating format"
-    return some (mkE (.floatConst (.ofNat fk fmt.infBits)) (.ofType (.float fk)) .rvalue pos)
+    if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
+    return some (mkE (.floatConst (FloatBits.inf fk false)) (.ofType (.float fk)) .rvalue pos)
   | "__builtin_nan" | "__builtin_nanf" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
     let fk : FloatKind := if n.endsWith "f" then .float else .double
-    let some fmt := floatFormatOf t fk | fail pos "unsupported.float-format" "unsupported floating format"
+    if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
     match args[0]! with
     | .string _ lit =>
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
-      return some (mkE (.floatConst (.ofNat fk (fmt.infBits + 2 ^ (fmt.precision - 2))))
-        (.ofType (.float fk)) .rvalue pos)
+      return some (mkE (.floatConst (FloatBits.qNaN fk false)) (.ofType (.float fk)) .rvalue pos)
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)

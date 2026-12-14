@@ -756,6 +756,20 @@ supported, so `FloatBits` has no constructor for them; when they are, an
 x87 extended value (x86-64) will be a `BitVec 80`, stored in 16 bytes with
 6 bytes of padding, and a binary128 value (AArch64) a `BitVec 128`.
 
+A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
+or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,
+to nearest with ties to even, directly (a `float` literal is never rounded
+through binary64): `lean-hardware-float`'s literal conversion
+(`IEEEFloat.ofDecimal`, `IEEEFloat.ofHex`), in `CFrontend/Float/Literal.lean`.
+The float literal theorems there (PLAN.md, *Proofs*) state that the pattern
+is the one the library's rounding specification assigns to the exact value
+(`convertLit_eq`), and read off the library's theorems what it decodes to:
+`+∞` at or beyond the overflow threshold (`convertLit_overflow`), else a
+nearest representable value, normal, subnormal or zero, the even one of
+two (`convertLit_finite`), and `+0` for a zero literal (`convertLit_zero`).
+A literal that overflows gets the warning `const.float-overflow`, and a
+nonzero one that rounds to zero `const.float-underflow`.
+
 ### Conversions
 
 Every implicit conversion is a `conv kind e` node whose type is the target
@@ -1189,9 +1203,11 @@ block-scope `static` object without an initialiser gets an explicit zero
 one.
 
 Arithmetic constant expressions in static initialisers are folded exactly:
-integers with the target's wrap-around, floating values on rationals and
-rounded once to nearest (ties to even), which is the correctly rounded IEEE
-result for finite operands. Complex constant expressions fold as GCC
+integers with the target's wrap-around, floating values by IEEE arithmetic
+(`lean-hardware-float`'s C view: correctly rounded to nearest, ties to
+even), except that an invalid operation gives the quiet NaN with an empty
+payload that GCC's folding produces on both targets: positive for `+` and
+`-`, with the sign of the product of the operands' signs for `*` and `/`. Complex constant expressions fold as GCC
 folds them: addition, subtraction, negation and the mixed real/complex
 operations part by part, as above; the product and quotient of two complex
 constants (and a real constant divided by a complex one) exactly, each

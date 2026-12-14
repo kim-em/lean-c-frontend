@@ -34,8 +34,13 @@ def intTyping : List TestCase :=
    checkEq "4294967296u" (intConstType t (lit 4294967296 .decimal true)) (.ok .ulong),
    checkEq "binary like hex" (intConstType t (lit 0x80000000 .binary)) (.ok .uint)]
 
-def r64 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.roundLiteral Float.binary64 hex m e).bits
-def r32 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.roundLiteral Float.binary32 hex m e).bits
+def flit (hex : Bool) (m : Nat) (e : Int) : FloatLit :=
+  { (default : FloatLit) with hex := hex, mantissa := m, exponent := e }
+def r64 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.literalBits .double (flit hex m e)).1.toNat
+def r32 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.literalBits .float (flit hex m e)).1.toNat
+def flags64 (hex : Bool) (m : Nat) (e : Int) : Bool × Bool :=
+  let fl := (Float.literalBits .double (flit hex m e)).2
+  (fl.overflow, fl.underflow)
 
 def floats : List TestCase :=
   [checkEq "1.0" (r64 false 1 0) 0x3FF0000000000000,
@@ -59,10 +64,10 @@ def floats : List TestCase :=
    -- become the tie 1 + 2^-24 and round to even, 1.0.
    checkEq "no double rounding for f" (r32 false 10000000596046447753906251 (-25)) 0x3F800001,
    checkEq "binary32 tie to even" (r32 false 1000000059604644775390625 (-24)) 0x3F800000,
-   checkEq "decode 2.75 truncates to 2"
-     ((Float.decode Float.binary64 0x4006000000000000).map (·.trunc)) (some 2),
-   checkEq "decode -0.5 truncates to 0"
-     ((Float.decode Float.binary64 0xBFE0000000000000).map (·.trunc)) (some 0)]
+   checkEq "1e309 and 1e-400 raise overflow and underflow" (flags64 false 1 309, flags64 false 1 (-400))
+     ((true, false), (false, true)),
+   checkEq "2.75 truncates to 2" (FloatBits.binary64 0x4006000000000000).trunc? (some 2),
+   checkEq "-0.5 truncates to 0" (FloatBits.binary64 0xBFE0000000000000).trunc? (some 0)]
 
 def wrapping : List TestCase :=
   [checkEq "wrap 256 to uchar" (wrapTo t .uchar 256) 0,

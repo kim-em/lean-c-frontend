@@ -2,21 +2,25 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import CFrontend.Float.Arith
+import CFrontend.Float.CView
+import CFrontend.Interp.Printf
 import CFrontendTests.Harness
 
 /-!
 # Floating-point arithmetic tests
 
-Known-answer vectors for `CFrontend.Float.Arith`, generated once by a C
-program compiled with GCC at `-O0` on x86-64 (SSE2 arithmetic, glibc
+Known-answer vectors for the floating operations on `FloatBits`
+(`CFrontend/Float/CView.lean`, through `lean-hardware-float`'s C view) and
+for printf's conversions (`CFrontend/Interp/Printf.lean`), generated once by
+a C program compiled with GCC at `-O0` on x86-64 (SSE2 arithmetic, glibc
 `printf`). A NaN result is checked only for being a NaN: NaN payloads are
 unspecified.
 -/
 
 namespace CFrontendTests.FloatTests
 
-open CFrontend.Float
+open CFrontend.Ast (FloatBits)
+open CFrontend.Interp (formatPrintf)
 
 def dOps : Array (Char × Nat × Nat × Nat) := #[
   ('+', 0x3ff7ce9100000000, 0x3ff7ce9100000000, 0x4007ce9100000000),
@@ -1544,9 +1548,14 @@ def printfs : Array (Nat × Char × Option Nat × Bool × String) := #[
   (0x32006b37f27096c, 'G', some 10, false, "1.254654519E-293")
 ]
 
+/-- A binary64 bit pattern. -/
+def d (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)
+/-- A binary32 bit pattern. -/
+def f (n : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 n)
+
 /-- Equal bit patterns, or both NaNs. -/
-def sameBits (f : Format) (actual expected : Nat) : Bool :=
-  actual == expected || (isNaN f expected && isNaN f actual)
+def sameBits (actual : FloatBits) (expected : Nat) : Bool :=
+  actual.toNat == expected || (actual.isNaN && (FloatBits.ofNat actual.kind expected).isNaN)
 
 def hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 
@@ -1556,52 +1565,70 @@ def table {α : Type} (name : String) (xs : Array α) (ok : α → Bool) (render
   check s!"{name} ({xs.size} vectors)" bad.isEmpty
     s!"{bad.size} failures, first: {(bad.toList.take 5).map render}"
 
-def binop (f : Format) : Char → Nat → Nat → Nat
-  | '+' => add f | '-' => sub f | '*' => mul f | _ => div f
+/-- An x86-64 binary operation. -/
+def binop : Char → FloatBits → FloatBits → FloatBits
+  | '+' => FloatBits.add false | '-' => FloatBits.sub false | '*' => FloatBits.mul false
+  | _ => FloatBits.div false
 
 def tests : List TestCase := [
-  table "binary64 + - * /" dOps (fun (o, a, b, r) => sameBits binary64 (binop binary64 o a b) r)
-    (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop binary64 o a b)}"),
-  table "binary32 + - * /" fOps (fun (o, a, b, r) => sameBits binary32 (binop binary32 o a b) r)
-    (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop binary32 o a b)}"),
-  table "binary64 sqrt" dSqrt (fun (a, r) => sameBits binary64 (sqrt binary64 a) r)
-    (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex (sqrt binary64 a)}"),
-  table "binary32 sqrt" fSqrt (fun (a, r) => sameBits binary32 (sqrt binary32 a) r)
-    (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex (sqrt binary32 a)}"),
-  table "double to float" narrow (fun (a, r) => sameBits binary32 (convert binary64 binary32 a) r)
-    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex (convert binary64 binary32 a)}"),
-  table "float to double" widen (fun (a, r) => sameBits binary64 (convert binary32 binary64 a) r)
-    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex (convert binary32 binary64 a)}"),
-  table "double to integer" dTrunc (fun (a, v) => toIntTrunc? binary64 a == some v)
-    (fun (a, v) => s!"{hex a}: expected {v}, got {toIntTrunc? binary64 a}"),
+  table "binary64 + - * /" dOps (fun (o, a, b, r) => sameBits (binop o (d a) (d b)) r)
+    (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (d a) (d b)).toNat}"),
+  table "binary32 + - * /" fOps (fun (o, a, b, r) => sameBits (binop o (f a) (f b)) r)
+    (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (f a) (f b)).toNat}"),
+  table "binary64 sqrt" dSqrt (fun (a, r) => sameBits ((d a).sqrt false) r)
+    (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex ((d a).sqrt false).toNat}"),
+  table "binary32 sqrt" fSqrt (fun (a, r) => sameBits ((f a).sqrt false) r)
+    (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex ((f a).sqrt false).toNat}"),
+  table "double to float" narrow (fun (a, r) => sameBits ((d a).convert false .float) r)
+    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((d a).convert false .float).toNat}"),
+  table "float to double" widen (fun (a, r) => sameBits ((f a).convert false .double) r)
+    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((f a).convert false .double).toNat}"),
+  table "double to integer" dTrunc (fun (a, v) => (d a).trunc? == some v)
+    (fun (a, v) => s!"{hex a}: expected {v}, got {(d a).trunc?}"),
   table "integer to double and float" fromInt
-    (fun (v, d, s) => ofInt binary64 v == d && ofInt binary32 v == s)
-    (fun (v, d, s) => s!"{v}: expected {hex d} {hex s}, got {hex (ofInt binary64 v)} {hex (ofInt binary32 v)}"),
+    (fun (v, dv, sv) => (FloatBits.ofInt .double v).toNat == dv && (FloatBits.ofInt .float v).toNat == sv)
+    (fun (v, dv, sv) => s!"{v}: expected {hex dv} {hex sv}, got {hex (FloatBits.ofInt .double v).toNat} {hex (FloatBits.ofInt .float v).toNat}"),
   table "binary64 comparison" dCmp
-    (fun (a, b, c) => (match compare? binary64 a b with
+    (fun (a, b, c) => (match (d a).compare? (d b) with
       | none => -2 | some .lt => -1 | some .eq => 0 | some .gt => (1 : Int)) == c)
     (fun (a, b, c) => s!"{hex a} vs {hex b}: expected {c}"),
   table "printf %f %e %g" printfs
-    (fun (x, c, p, alt, s) => formatPrintf binary64 x c p alt == s)
-    (fun (x, c, p, alt, s) => s!"{hex x} %{if alt then "#" else ""}{p}{c}: expected {s}, got {formatPrintf binary64 x c p alt}"),
-  check "binary32 printf" (formatPrintf binary32 0x3dcccccd 'f' (some 10) false == "0.1000000015"),
-  check "NaN and infinity text" (formatPrintf binary64 (defaultNaN binary64) 'f' none false == "nan" &&
-    formatPrintf binary64 0x7ff0000000000000 'G' none false == "INF"),
-  checkEq "default NaNs" (defaultNaN binary32, defaultNaN binary64) (0xFFC00000, 0xFFF8000000000000),
-  checkEq "a NaN operand passes through, quietened, the first one of two"
-    (add binary64 0x7ff8000000000001 0x3ff0000000000000, mul binary64 0x3ff0000000000000 0xfff0000000000001,
-     sub binary64 0x7ff8000000000002 0xfff8000000000003, div binary32 0x3f800000 0x7f800001,
-     sqrt binary64 0xfff8000000000005)
-    (0x7ff8000000000001, 0xfff8000000000001, 0x7ff8000000000002, 0x7fc00001, 0xfff8000000000005),
+    (fun (x, c, p, alt, s) => formatPrintf (d x) c p alt == s)
+    (fun (x, c, p, alt, s) => s!"{hex x} %{if alt then "#" else ""}{p}{c}: expected {s}, got {formatPrintf (d x) c p alt}"),
+  check "binary32 printf" (formatPrintf (f 0x3dcccccd) 'f' (some 10) false == "0.1000000015"),
+  check "NaN and infinity text" (formatPrintf (FloatBits.qNaN .double true) 'f' none false == "nan" &&
+    formatPrintf (d 0x7ff0000000000000) 'G' none false == "INF"),
+  checkEq "constants" ((FloatBits.inf .double true).toNat, (FloatBits.qNaN .float false).toNat,
+      (FloatBits.qNaN .double true).toNat, (FloatBits.signedZero .float true).toNat)
+    (0xfff0000000000000, 0x7fc00000, 0xfff8000000000000, 0x80000000),
+  checkEq "a NaN operand passes through, quietened, the first one of two (x86-64)"
+    ((FloatBits.add false (d 0x7ff8000000000001) (d 0x3ff0000000000000)).toNat,
+     (FloatBits.mul false (d 0x3ff0000000000000) (d 0xfff0000000000001)).toNat,
+     (FloatBits.sub false (d 0x7ff8000000000002) (d 0xfff8000000000003)).toNat,
+     (FloatBits.div false (f 0x3f800000) (f 0x7f800001)).toNat,
+     ((d 0xfff8000000000005).sqrt false).toNat,
+     (FloatBits.add false (d 0x7ff8000000000002) (d 0x7ff0000000000003)).toNat)
+    (0x7ff8000000000001, 0xfff8000000000001, 0x7ff8000000000002, 0x7fc00001, 0xfff8000000000005,
+     0x7ff8000000000002),
+  checkEq "AArch64 returns a signalling NaN operand first, quietened"
+    ((FloatBits.add true (d 0x7ff8000000000002) (d 0x7ff0000000000003)).toNat,
+     (FloatBits.sub true (d 0x7ff8000000000002) (d 0xfff8000000000003)).toNat)
+    (0x7ff8000000000003, 0x7ff8000000000002),
   checkEq "an invalid operation gives the target's default NaN"
-    (sub binary64 0x7ff0000000000000 0x7ff0000000000000, mul binary64 0 0x7ff0000000000000 (negNaN := false),
-     div binary32 0 0 (negNaN := false), fma binary64 0 0x7ff0000000000000 0x3ff0000000000000)
-    (defaultNaN binary64, 0x7ff8000000000000, 0x7fc00000, 0xfff8000000000000),
-  checkEq "signed zeros" (add binary64 0x8000000000000000 0x8000000000000000,
-    add binary64 0x3ff0000000000000 0xbff0000000000000, sqrt binary64 0x8000000000000000,
-    mul binary64 0x8000000000000000 0x3ff0000000000000)
+    ((FloatBits.sub false (d 0x7ff0000000000000) (d 0x7ff0000000000000)).toNat,
+     (FloatBits.mul true (d 0) (d 0x7ff0000000000000)).toNat,
+     (FloatBits.div true (f 0) (f 0)).toNat,
+     (FloatBits.fma false (d 0) (d 0x7ff0000000000000) (d 0x3ff0000000000000)).toNat)
+    (0xfff8000000000000, 0x7ff8000000000000, 0x7fc00000, 0xfff8000000000000),
+  checkEq "signed zeros" ((FloatBits.add false (d 0x8000000000000000) (d 0x8000000000000000)).toNat,
+    (FloatBits.add false (d 0x3ff0000000000000) (d 0xbff0000000000000)).toNat,
+    ((d 0x8000000000000000).sqrt false).toNat,
+    (FloatBits.mul false (d 0x8000000000000000) (d 0x3ff0000000000000)).toNat)
     (0x8000000000000000, 0, 0x8000000000000000, 0x8000000000000000),
-  checkEq "fabs" (fabs binary64 0xfff8000000000000, fabs binary32 0xbf800000) (0x7ff8000000000000, 0x3f800000)
+  checkEq "fabs" ((d 0xfff8000000000000).fabs.toNat, (f 0xbf800000).fabs.toNat) (0x7ff8000000000000, 0x3f800000),
+  checkEq "truncation in range" ((d 0x41e0000000000000).toInt? (-2 ^ 31) (2 ^ 31 - 1),
+      (d 0xc1e0000000000000).toInt? (-2 ^ 31) (2 ^ 31 - 1), (d 0x7ff0000000000000).toInt? 0 1)
+    (none, some (-2 ^ 31), none)
 ]
 
 def suites : List (String × List TestCase) := [("floating-point arithmetic", tests)]

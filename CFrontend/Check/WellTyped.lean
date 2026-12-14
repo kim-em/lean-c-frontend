@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
+import CFrontend.Float.CView
 
 /-!
 # The `WellTyped` judgement
@@ -820,44 +821,16 @@ def evalCmp (op : CmpOp) (a b : Int) : Bool :=
   | .lt => decide (a < b) | .gt => decide (a > b) | .le => decide (a ≤ b)
   | .ge => decide (a ≥ b) | .eq => decide (a = b) | .ne => decide (a ≠ b)
 
-/-- The exponent and fraction widths of the binary32 (`float`) and binary64
-(`double`) formats. -/
-def floatFields : FloatKind → Option (Nat × Nat)
-  | .float => some (8, 23)
-  | .double => some (11, 52)
-  | .longDouble => none
-
-/-- The value of a finite `float` or `double` bit pattern truncated toward
-zero (IEEE 754: sign, biased exponent, fraction; subnormals when the
-exponent field is 0); `none` for infinities and NaNs. -/
-def floatTrunc (fk : FloatKind) (bits : Nat) : Option Int :=
-  match floatFields fk with
-  | some (eb, fb) =>
-    let frac := bits % 2 ^ fb
-    let ex := (bits / 2 ^ fb) % 2 ^ eb
-    let neg := (bits / 2 ^ (fb + eb)) % 2 = 1
-    if ex = 2 ^ eb - 1 then none
-    else
-      let m := if ex = 0 then frac else frac + 2 ^ fb
-      -- The value is `m * 2 ^ e`.
-      let e : Int := (max ex 1 : Nat) - ((2 ^ (eb - 1) - 1 : Nat) : Int) - (fb : Int)
-      let mag : Nat := if e ≥ 0 then m * 2 ^ e.toNat else m / 2 ^ (-e).toNat
-      some (if neg then -(mag : Int) else mag)
-  | none => none
-
-/-- A `float` or `double` bit pattern converted to an integer kind: to
+/-- A `float` or `double` constant converted to an integer kind: to
 `_Bool`, 0 for a zero and 1 otherwise (6.3.1.2); otherwise the value
 truncated toward zero, which must be representable (6.3.1.4p1; `none`
-where the conversion is undefined). -/
-def floatToInt (fk : FloatKind) (k : IntKind) (bits : Nat) : Option Int :=
-  match floatFields fk with
-  | some (eb, fb) =>
-    if k = .bool then some (if bits % 2 ^ (eb + fb) = 0 then 0 else 1)
-    else
-      match floatTrunc fk bits with
-      | some v => if Representable t k v then some v else none
-      | none => none
-  | none => none
+where the conversion is undefined). The truncation is
+`lean-hardware-float`'s (`FloatBits.toInt?`, whose specification is
+`IEEEFloat.Spec.toInt?`: `FloatBits.toInt?_eq_spec`). -/
+def floatToInt (fk : FloatKind) (k : IntKind) (v : FloatBits) : Option Int :=
+  if fk = .longDouble then none
+  else if k = .bool then some (if v.isZero then 0 else 1)
+  else v.toInt? (minVal t k) (maxVal t k)
 
 variable (p : Program)
 
@@ -906,7 +879,7 @@ def iceVal : Expr → Option Int
         | .mk (.floatConst b) X _ _ =>
           -- (A cast to `_Bool` is a `toBool` node.)
           match k, X.ty with
-          | .cast, .float fk | .toBool, .float fk => floatToInt t fk kt b.toNat
+          | .cast, .float fk | .toBool, .float fk => floatToInt t fk kt b
           | _, _ => none
         | _ =>
           match iceVal x with
@@ -2191,13 +2164,12 @@ possibly negated. -/
 def arithTruth : Expr → Option Bool
   | .mk (.floatConst b) C _ _ =>
     match C.ty with
-    | .float fk => (floatFields fk).map fun (eb, fb) => b.toNat % 2 ^ (eb + fb) ≠ 0
+    | .float fk => if fk = .longDouble then none else some !b.isZero
     | _ => none
   | .mk (.complexConst re im) C _ _ =>
     match C.ty with
     | .complex fk =>
-      (floatFields fk).map fun (eb, fb) =>
-        decide (re.toNat % 2 ^ (eb + fb) ≠ 0 ∨ im.toNat % 2 ^ (eb + fb) ≠ 0)
+      if fk = .longDouble then none else some (!re.isZero || !im.isZero)
     | _ => none
   | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
   | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
