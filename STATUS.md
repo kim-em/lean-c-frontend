@@ -42,20 +42,29 @@
   (`tests/realcode`). The `WellTyped` judgement
   (`CFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`CFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
-  every output unless `--no-check`. Still to come for milestones 4 and 5:
-  cross-translation-unit tests and idempotence. Float literals are converted exactly with rationals until
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
   trip (`tests/emitc/run.sh`): the corpus runs identically after the round
-  trip, the output elaborates again to the same declarations, tables and
-  static data (`--emit=decls`), the layout (with bit probes) and static
-  data cross-checks pass on the corpus and on the output, separately
-  emitted translation units link (`tests/emitc/multi`), and printing
-  reaches a fixed point. Still to come for milestone 5: see the follow-ups
-  below. Float literals are converted exactly with rationals until
-  `lean-hardware-float`'s conversion is available.
-- `lean-cfront --run FILE`: the interpreter (`CFrontend.Interp`,
+  trip; the output elaborates again to the same declarations, tables,
+  static data and function bodies, under the normalisation of
+  `docs/AST.md` (`--emit=decls`, which lists the bodies with their locals,
+  initialisation steps and casts normalised); the layout (with bit probes)
+  and static data cross-checks pass on the corpus and on the output; the
+  output is a fixed point after one iteration, and the same with either
+  preprocessor; all of it also for `aarch64-linux` under `qemu-aarch64`
+  (`tests/aarch64/run.sh`). Cross-translation-unit tests
+  (`tests/emitc/multi`, 31 multi-file programs: shared declarations,
+  tentative definitions, `extern` objects of incomplete type, C99 and GNU
+  inline semantics, static locals, enums and typedefs, function pointers,
+  thread-local objects (also in two threads), weak symbols and aliases,
+  forward-declared and untagged types, and more): each file is checked as above, and the originals linked, the
+  outputs linked, and the interpreter on the linked units (`lean-cfront
+  --run FILES`, `docs/INTERP.md`) behave the same. Float literals are
+  converted exactly with rationals until `lean-hardware-float`'s conversion is
+  available.
+- `lean-cfront --run FILE...`: the interpreter (`CFrontend.Interp`,
   milestone 6), with UB detection, the exploration of unspecified orders,
-  a libc model, the constant-folding property test
+  a libc model, the linking of several translation units
+  (`CFrontend/Link.lean`), the constant-folding property test
   (`--emit=constfold-check`) and the constant-folding theorem
   (`CFrontend/Interp/ConstFoldProof.lean`, `constFold`); documented in
   `docs/INTERP.md`. The proof
@@ -76,8 +85,9 @@
   against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI),
   which also runs the preprocessor agreement test for it: the built-in
   preprocessor (the default for both targets) takes the cross compiler's
-  search list and agrees with it. Still to come: the `--emit=c` round trip under `qemu-aarch64` (PLAN.md,
-  Testing 13), once `--emit=c` is available.
+  search list and agrees with it, and runs the `--emit=c` round trip of
+  the corpus and the cross-translation-unit programs under
+  `qemu-aarch64` (PLAN.md, Testing 13).
 - `lean-cfront --emit=json FILE`: the elaborated AST as versioned JSON
   (`"format":"cfrontend/ast","version":1`, milestone 7), with interned
   types and a files table; documented in `docs/AST.md` with the schema
@@ -462,16 +472,6 @@
   checker and its proof, and `--emit=c` (which C cannot spell directly);
   deferred as a design change. The corpus avoids the operation
   (`tests/emitc/progs/bitfield_values.c`).
-- Follow-ups from the review of `--emit=c` (milestone 5):
-  - the hand-written differential corpus has 67 runnable programs, 3
-    multi-file programs and the elaborator's valid fixtures; PLAN.md asks
-    for at least 300 runnable programs (Testing 2), still to be written;
-  - the round trip compares function bodies by running the programs, not
-    as ASTs: `--emit=decls` covers declarations, tables and static data,
-    and a normalised comparison of bodies (locals, initialisation steps
-    and casts under the normalisation of `docs/AST.md`) is still to come;
-  - the cross-translation-unit tests do not yet cover thread-local
-    objects (milestone 9).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
@@ -495,11 +495,6 @@
   text, default 0): an anonymous constructor `⟨file, line, col⟩` needs
   `⟨file, line, col, 0⟩`.
 - Outstanding for milestone 6 (the interpreter):
-  - The hand-written differential corpus has 121 defined programs
-    (`tests/interp/progs` and `tests/emitc/progs`), not the 300 PLAN.md
-    asks for. Each existing program exercises several features; growing the
-    corpus to 300 is ongoing work that does not block the interpreter, and
-    every UB kind and unsupported outcome has its own must-fail test.
   - A call's arguments, and other operands that are not value combinators,
     are evaluated without interleaving calls of sibling operands between
     their evaluations (`docs/INTERP.md`, *Unspecified orders*).

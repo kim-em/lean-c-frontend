@@ -18,6 +18,7 @@ import CFrontend.Env
 import CFrontend.Elaborate
 import CFrontend.Emit.C
 import CFrontend.Emit.Normal
+import CFrontend.Link
 import CFrontend.Cli
 import CFrontend.Syntax.Lexer
 import CFrontend.Syntax.Cst

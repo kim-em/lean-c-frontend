@@ -1,4 +1,4 @@
-/* GNU asm statements on x86-64 (milestone 13): basic and extended asm,
+/* emitc-target: x86_64-linux. GNU asm statements on x86-64 (milestone 13): basic and extended asm,
    file-scope asm, outputs (= and +, early clobber), inputs (registers, the
    fixed-register classes, memory, immediates, matching constraints), named
    operands and operand modifiers, clobbers and volatile. The interpreter
