@@ -107,11 +107,13 @@ They may appear in integer and arithmetic constant expressions, in array
 sizes, `case` labels, bit-field widths, enumerator values and static
 initialisers; a floating one may be the operand of a cast in an integer
 constant expression (C23 6.6p8: `int a[(int)cd];`). Every read of the value
-of a named constant of arithmetic or `nullptr_t` type, wherever it occurs,
-is replaced by its value (`docs/AST.md`, *Conversions*). Array elements of
-a `constexpr` array are not named constants, and other uses of the object
-(its address, a `constexpr` pointer's value) are ordinary uses of a `const`
-object.
+of a named constant of arithmetic or `nullptr_t` type other than a
+bit-field member, wherever it occurs, is replaced by its value
+(`docs/AST.md`, *Conversions*). Array elements of a `constexpr` array are
+not named constants, nor are the members of an empty-initialised
+`constexpr` union other than the first named one (C23 6.6p16). Other uses
+of the object (its address, a `constexpr` pointer's value) are ordinary
+uses of a `const` object.
 
 One deliberate difference from GCC 15: `constexpr unsigned char c = 256;`
 is an error here, while GCC only warns ("changes value"). The value is not

@@ -40,18 +40,28 @@ def floatFormatOf (t : Target) : FloatKind → Option Float.Format
     | .binary64 => some Float.binary64
     | _ => none
 
+/-- Whether member `i` of composite `c` is initialised by an empty
+initialiser: every member of a structure, and of a union only the first
+named member (C11 6.7.9p10), the first that is not an unnamed bit-field. -/
+def zeroInitialised (s : State) (c : CompositeId) (i : Nat) : Bool :=
+  match s.composites[c]? with
+  | some comp =>
+    !comp.isUnion || comp.members.findIdx? (fun m => !(m.name.isNone && m.bitField.isSome)) == some i
+  | none => false
+
 /-- The value of a named constant (C23 6.6p7): an lvalue that designates a
 `constexpr` object, or a member of one, with the initialiser it was given.
-Array elements are not named constants. -/
+Array elements are not named constants, nor are the members of a union
+other than the one initialised (C23 6.6p16). -/
 def namedConstant (s : State) (x : Expr) : Option StaticInit :=
   match _h : x.node with
   | .var (.global sym) => s.constants[sym]?
   | .var (.local n) => s.fn.bind (·.constants[n]?)
-  | .member y _ i | .bitField y _ i =>
+  | .member y c i | .bitField y c i =>
     match namedConstant s y with
     | some (.struct ms) => ms[i]?
     | some (.union j v) => if i == j then some v else none
-    | some .zero => some .zero
+    | some .zero => if zeroInitialised s c i then some .zero else none
     | _ => none
   | _ => none
 termination_by x

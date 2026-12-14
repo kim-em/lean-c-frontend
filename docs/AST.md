@@ -752,13 +752,15 @@ including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an explicit arithmetic cast) and
 `toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
-type (a `constexpr` object, or a member of one) is not an lvalue
-conversion but the constant it holds (`intConst`, `floatConst` or
-`complexConst`, of the object's unqualified type; for a bit-field member,
-an `intConst` of the type the field promotes to), so that constant
-expressions using it are visible as such (C23 6.6) and do not read
-memory. Other uses of the object (`&x`, `sizeof x`, a member access, a
-`constexpr` pointer's value) are left as they are. The lvalue conversion
+type (a `constexpr` object, or a member of one other than a bit-field) is
+not an lvalue conversion but the constant it holds (`intConst`,
+`floatConst` or `complexConst`, of the object's unqualified type), so that
+constant expressions using it are visible as such (C23 6.6) and do not
+read memory. Of an empty-initialised union, only the first named member is
+a named constant (C23 6.6p16). Other uses of the object (`&x`, `sizeof x`,
+a member access, a `constexpr` pointer's value) are left as they are, and
+so is the read of a bit-field member, whose type (which `_Generic` sees
+and which promotes by the field's width) no constant can have. The lvalue conversion
 of an object of atomic type is not a `conv lvalue` but a sequentially
 consistent `atomicLoad` (6.3.2.1p2), or for an object that is not
 lock-free a call of `__atomic_load` (below); its value has the non-atomic

@@ -672,7 +672,8 @@ The terms of the PLAN.md statement:
   where the behaviour is undefined (signed overflow, including
   `INT_MIN % -1`; division by zero; out-of-range shifts; a left shift of a
   negative value). An operand that is not evaluated (`&&`, `||`, `?:`)
-  only needs the form of one (`Check.iceForm`).
+  only needs the form of one (`Check.iceForm`), which may contain comma
+  operators (C11 6.6p3: `1 || (0, 0)`, `iceVal_logOr_comma`).
 - *`constEval e = some v`*: `Elab.evalIntConst` folds `e` to `v` without
   reporting overflow, as the elaborator uses it.
 - *In any environment and memory state*: any interpreter state whose
@@ -710,9 +711,12 @@ Two properties of the elaborator make the statement hold as written:
   representable). `foldIntArith` reports it as an overflow, as it does
   `INT_MIN / -1` and as GCC does (`overflow in constant expression`), so
   `constEval` gives no value for it (`foldIntArith_rem_min_neg_one`).
-- **Named constants** (C23 `constexpr` objects and their members) never
+- **Named constants** (C23 `constexpr` objects and their members) do not
   reach the evaluators as reads: the elaborator replaces every read of the
   value of one of arithmetic or `nullptr_t` type by its value
   (`docs/AST.md`, *Conversions*), so the expression does not depend on
-  memory. A read that is not replaced (in an AST from elsewhere) has no
-  value in `Check.iceVal`, so the theorem does not cover it.
+  memory. The exception is a bit-field member, whose read stays a read
+  (no constant can have its type). A read has no value in `Check.iceVal`,
+  so the theorem does not cover an expression with one: `evalIntConst`
+  folds `s.a + 1` for a `constexpr` bit-field `s.a`, and
+  `--emit=constfold-check` checks it, but the proof does not.

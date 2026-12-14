@@ -1572,4 +1572,12 @@ theorem constFold (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s) (ht : Wid
   obtain rfl := constEval_iceVal Γ s hs ht hfl e v v' hwt hv' hc
   exact evalRV_iceVal Γ ht e v hwt hv' st hp htg hf
 
+/-- `1 || (0, 0)` is an integer constant expression whose evaluation is
+defined (the comma is not evaluated, C11 6.6p3), so `constFold` covers it. -/
+theorem iceVal_logOr_comma (t : Target) (p : Program) (T : QualType) (hT : T.ty = .int .int)
+    (c : ValueCat) (l : SrcPos) :
+    Check.iceVal t p (.mk (.logOr (.mk (.intConst 1) T c l)
+      (.mk (.comma (.mk (.intConst 0) T c l) (.mk (.intConst 0) T c l)) T c l)) T c l) = some 1 := by
+  simp [Check.iceVal, Check.iceForm, Check.isIntegerTy, Check.intKindOf, hT]
+
 end CFrontend.Interp.ConstFold
