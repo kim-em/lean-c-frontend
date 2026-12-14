@@ -378,8 +378,26 @@ def main():
             out.write("\n".join(body))
             out.write("\n  return bad;\n}\n")
             out.write("int main(void) { return __lcf_layout_check(); }\n")
-        c = subprocess.run([gcc, "-std=" + gcc_std(std), "-w", "-Wl,--unresolved-symbols=ignore-all",
-                            "-o", exe, src], capture_output=True, text=True)
+        obj = os.path.join(tmp, "check.o")
+        c = subprocess.run([gcc, "-std=" + gcc_std(std), "-w", "-c", "-o", obj, src],
+                           capture_output=True, text=True)
+        objs = [obj]
+        if c.returncode == 0:
+            # A unit of a multi-file program may refer to thread-local
+            # objects defined in another unit. Ignoring those undefined
+            # references crashes some linkers (binutils 2.46 for AArch64),
+            # so they are given placeholder definitions (never accessed).
+            syms = subprocess.run(["readelf", "-sW", obj], capture_output=True, text=True).stdout
+            tls = sorted({l.split()[7] for l in syms.splitlines()
+                          if len(l.split()) >= 8 and l.split()[3] == "TLS" and l.split()[6] == "UND"})
+            if tls:
+                stub = os.path.join(tmp, "tls.c")
+                with open(stub, "w") as out:
+                    for name in tls:
+                        out.write("__thread unsigned char %s[256] __attribute__((aligned(64)));\n" % name)
+                objs.append(stub)
+            c = subprocess.run([gcc, "-std=" + gcc_std(std), "-w", "-Wl,--unresolved-symbols=ignore-all",
+                                "-o", exe] + objs, capture_output=True, text=True)
         if c.returncode != 0:
             print("FAIL %s [%s]: the generated check does not compile:\n%s"
                   % (path, std, c.stderr[:2000]), end="")
