@@ -84,7 +84,8 @@ both preprocessors use (and which runs `--cpp=external`):
 macro, header, layout, enum, static data and preprocessor agreement
 cross-checks for it against
 `aarch64-linux-gnu-gcc`, running the generated probes under
-`qemu-aarch64`. It needs `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`,
+`qemu-aarch64`, and the `--emit=c` round trip of the whole runnable corpus
+under `qemu-aarch64` (`tests/aarch64/roundtrip.sh`). It needs `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`,
 `binutils-aarch64-linux-gnu` and `qemu-user` (Ubuntu), and is skipped when
 they are missing, except in CI. With Docker, an Ubuntu 26.04 image with
 those packages and `python3` can run it on the host-built tree:

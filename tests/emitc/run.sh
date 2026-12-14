@@ -71,6 +71,37 @@ printf '#!/usr/bin/env bash\nexec "%s" --target="%s" --cc="%s" -w "$@"\n' "$BIN"
 printf '#!/usr/bin/env bash\nexec "%s" --target="%s" --cc="%s" -w --no-check "$@"\n' "$BIN" "$TARGET" "$GCC" > "$WORK/fe-nc"
 chmod +x "$WORK/fe" "$WORK/fe-nc"
 
+# runx <program> <stdout file>: runs a program and prints its exit code
+# (128 + N when signal N ended it). It has a deadline, after which it is
+# killed with what it started (a thread program that loses an atomic update
+# waits forever). Under the emulator ($RUN), it runs through
+# tests/aarch64/runguest.py: the guest's stdout is unbuffered, so what it
+# prints before an abort is kept, and a fatal signal is reported without a
+# core dump. The status is 1, and the reason printed, when the program did
+# not run to an end: it ran past the deadline, or the emulator did not
+# start it. That is a failure of the test, never an observation.
+if [ -n "$RUN" ]; then
+  PRELOAD="$WORK/guest_preload.so"
+  if ! "$GCC" -shared -fPIC -O1 -o "$PRELOAD" "$ROOT/tests/aarch64/guest_preload.c" 2> "$WORK/err"; then
+    echo "FAIL the guest preload library does not build:"; head -5 "$WORK/err"; exit 1
+  fi
+fi
+runx() {
+  if [ -n "$RUN" ]; then
+    local r
+    r=$(CFRONTEND_RUN="$RUN" python3 -I "$ROOT/tests/aarch64/runguest.py" "$PRELOAD" "$1" "$2") || { echo "$r"; return 1; }
+    case $r in
+      "exit "*) echo "${r#exit }" ;;
+      "signal "*) echo $((128 + ${r#signal })) ;;
+      *) echo "$r"; return 1 ;;
+    esac
+  else
+    timeout -k 10 120 "$1" > "$2"; local c=$?
+    if [ $c = 124 ] || [ $c = 137 ]; then echo "timeout"; return 1; fi
+    echo "$c"
+  fi
+}
+
 # The external symbols an object defines, and their kinds.
 symbols() {  # symbols <object> <out>
   local raw
@@ -119,14 +150,27 @@ check() {  # check <file> <program|object>
     if ! "$GCC" -O0 -std="$ostd" -w "$f" -o "$w/orig" 2> "$w/err"; then
       report "$name" "GCC rejects the original" "$w/err"; return
     fi
-    $RUN "$w/orig" > "$w/out.orig"; local code_orig=$?
+    local code_orig code_emit
+    if ! code_orig=$(runx "$w/orig" "$w/out.orig"); then
+      report "$name" "the original did not run to an end: $code_orig"; return
+    fi
+    # An expect file (NAME.expect, tests/interp/compare.py) lists the results
+    # a correct build gives: the original's is one of them.
+    if [ -e "${f%.c}.expect" ]; then
+      local how="exit $code_orig"; [ "$code_orig" -gt 128 ] && how="signal $((code_orig - 128))"
+      if ! python3 -I "$ROOT/tests/interp/compare.py" expect "${f%.c}.expect" "$w/out.orig" "$how" > "$w/err"; then
+        report "$name" "the original's result is not in its expect file" "$w/err"; return
+      fi
+    fi
     if ! "$GCC" -O0 -std="$gstd" -Werror=implicit-function-declaration "$w/e1.c" -o "$w/emitted" 2> "$w/err"; then
       report "$name" "GCC rejects the --emit=c output" "$w/err"; return
     fi
     if grep -q 'in inline function .* which is not static' "$w/err"; then
       report "$name" "the --emit=c output refers to internal linkage from an inline definition" "$w/err"; return
     fi
-    $RUN "$w/emitted" > "$w/out.emit"; local code_emit=$?
+    if ! code_emit=$(runx "$w/emitted" "$w/out.emit"); then
+      report "$name" "the --emit=c output did not run to an end: $code_emit"; return
+    fi
     if [ $code_orig -ne $code_emit ]; then
       report "$name" "exit code $code_emit, expected $code_orig"; return
     fi
@@ -262,7 +306,9 @@ for d in "$DIR"/multi/*/; do
   if ! "$GCC" -O0 -std=gnu17 -w -pthread "$d"*.c -o "$w/orig" 2> "$w/err"; then
     report "$name" "GCC rejects the original" "$w/err"; continue
   fi
-  $RUN "$w/orig" > "$w/out.orig"; co=$?
+  if ! co=$(runx "$w/orig" "$w/out.orig"); then
+    report "$name" "the original did not run to an end: $co"; continue
+  fi
   ok=1; objs=()
   for f in "$d"*.c; do
     b=$(basename "$f" .c); fx=()
@@ -307,7 +353,9 @@ for d in "$DIR"/multi/*/; do
   if ! "$GCC" -O0 -std=gnu17 -pthread "${objs[@]}" -o "$w/emitted" 2> "$w/err"; then
     report "$name" "the --emit=c outputs do not compile and link" "$w/err"; continue
   fi
-  $RUN "$w/emitted" > "$w/out.emit"; ce=$?
+  if ! ce=$(runx "$w/emitted" "$w/out.emit"); then
+    report "$name" "the linked --emit=c outputs did not run to an end: $ce"; continue
+  fi
   if [ $co -ne $ce ] || ! diff -u "$w/out.orig" "$w/out.emit" > "$w/diff"; then
     report "$name" "the linked outputs behave differently (exit $ce, expected $co)" "$w/diff"; continue
   fi

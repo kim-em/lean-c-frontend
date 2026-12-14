@@ -15,6 +15,7 @@ import CFrontendTests.Interp
 import CFrontendTests.Json
 import CFrontendTests.Complex
 import CFrontendTests.Asm
+import CFrontendTests.Integration
 import CFrontendTests.Api
 
 def main : IO UInt32 :=
@@ -23,4 +24,5 @@ def main : IO UInt32 :=
     CFrontendTests.CppTests.suites ++ CFrontendTests.CheckTests.suites ++ CFrontendTests.AtomicTests.suites ++
     CFrontendTests.FloatTests.suites ++ CFrontendTests.InterpTests.suites ++
     CFrontendTests.JsonTests.suites ++ CFrontendTests.ComplexTests.suites ++
-    CFrontendTests.AsmTests.suites ++ CFrontendTests.ApiTests.suites)
+    CFrontendTests.AsmTests.suites ++ CFrontendTests.IntegrationTests.suites ++
+    CFrontendTests.ApiTests.suites)
