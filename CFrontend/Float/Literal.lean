@@ -107,6 +107,43 @@ theorem literalBits_double (lit : FloatLit) :
     (literalBits .double lit).1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 := by
   simp [literalBits, convertLit_eq]
 
+/-! ## The suffix-selected conversion the elaborator uses -/
+
+/-- The type a floating literal's suffix gives it (C11 6.4.4.2p4): `float`
+for `f` or `F`, `double` without a suffix; `none` for `l` or `L`
+(`long double`, not supported). -/
+def literalKind (lit : FloatLit) : Option FloatKind :=
+  match lit.suffix with
+  | .f => some .float
+  | .none => some .double
+  | .l => none
+
+/-- The constant a literal denotes, as `Elab.floatConstant` puts it in the
+AST: its type's kind, its bit pattern and the flags of the rounding;
+`none` for a `long double` literal. -/
+def literalConst (lit : FloatLit) : Option (FloatKind × FloatBits × Flags) :=
+  (literalKind lit).map fun fk => (fk, literalBits fk lit)
+
+/-- **An `f` literal rounds directly to binary32**: its pattern is the one
+the library's rounding specification assigns to its exact value in
+binary32 (never through binary64). -/
+theorem literalConst_f (lit : FloatLit) (h : lit.suffix = .f) :
+    (literalConst lit).map (·.2.1) =
+      some (.binary32 (IEEEFloat.roundBits Format.binary32 .nearestEven (litValue lit)).1) ∧
+    (literalConst lit).map (·.1) = some .float := by
+  simp [literalConst, literalKind, h, literalBits_float]
+
+/-- A literal without a suffix rounds to binary64. -/
+theorem literalConst_none (lit : FloatLit) (h : lit.suffix = .none) :
+    (literalConst lit).map (·.2.1) =
+      some (.binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1) ∧
+    (literalConst lit).map (·.1) = some .double := by
+  simp [literalConst, literalKind, h, literalBits_double]
+
+/-- An `l` literal is not converted. -/
+theorem literalConst_l (lit : FloatLit) (h : lit.suffix = .l) : literalConst lit = none := by
+  simp [literalConst, literalKind, h]
+
 theorem wf32 : Format.binary32.WF := by decide
 theorem wf64 : Format.binary64.WF := by decide
 

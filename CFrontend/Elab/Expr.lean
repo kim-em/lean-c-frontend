@@ -534,13 +534,13 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
 /-! ## Literals -/
 
 def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
-  match lit.suffix with
-  | .l => failUnsupported pos .longDouble "unsupported.long-double" "long double constants are not supported"
-  | sfx =>
-    let fk : FloatKind := if sfx == .f then .float else .double
+  -- The type and bits are `Float.literalConst`'s (`Float.literalConst_f`:
+  -- an `f` literal rounds directly to binary32).
+  match Float.literalConst lit with
+  | none => failUnsupported pos .longDouble "unsupported.long-double" "long double constants are not supported"
+  | some (fk, v, flags) =>
     if !floatSupported (← target) fk then
       fail pos "unsupported.float-format" "unsupported floating format"
-    let (v, flags) := Float.literalBits fk lit
     if flags.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
     else if lit.mantissa != 0 && v.isZero then
       warn pos "const.float-underflow" "floating constant truncated to zero"

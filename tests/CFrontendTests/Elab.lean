@@ -36,8 +36,12 @@ def intTyping : List TestCase :=
 
 def flit (hex : Bool) (m : Nat) (e : Int) : FloatLit :=
   { (default : FloatLit) with hex := hex, mantissa := m, exponent := e }
-def r64 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.literalBits .double (flit hex m e)).1.toNat
-def r32 (hex : Bool) (m : Nat) (e : Int) : Nat := (Float.literalBits .float (flit hex m e)).1.toNat
+/-- The bits of a literal without a suffix and with `f`, through the
+elaborator's suffix dispatch (`Float.literalConst`). -/
+def r64 (hex : Bool) (m : Nat) (e : Int) : Nat :=
+  (((Float.literalConst (flit hex m e)).map (·.2.1)).map (·.toNat)).getD 0
+def r32 (hex : Bool) (m : Nat) (e : Int) : Nat :=
+  (((Float.literalConst { flit hex m e with suffix := .f }).map (·.2.1)).map (·.toNat)).getD 0
 def flags64 (hex : Bool) (m : Nat) (e : Int) : Bool × Bool :=
   let fl := (Float.literalBits .double (flit hex m e)).2
   (fl.overflow, fl.underflow)
