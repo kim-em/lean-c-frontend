@@ -4,6 +4,8 @@
 # CFRONTEND_TARGET selects the target (--target=, default x86_64-linux), and CC the
 # compiler for it: for example
 #   CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/cli/predefined.sh
+# For x86_64-linux-ldbl64 the host compiler is run with -mlong-double-64
+# (Target.ccFlags), as the frontend runs it.
 #
 # Every macro this frontend predefines that the host compiler also defines
 # (matched by identifier) must have the same definition, except for the
@@ -20,6 +22,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 CC="${CC:-cc}"
 TARGET="${CFRONTEND_TARGET:-x86_64-linux}"
+HOSTFLAGS=()
+case $TARGET in *-ldbl64) HOSTFLAGS=(-mlong-double-64);; esac
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 : > "$WORK/empty.c"
@@ -56,7 +60,7 @@ __LDBL_IS_IEC_60559__ "
 # derived from the headers alone (scripts/required-macros.sh), not from the
 # frontend's own list.
 REQUIRED_LIST="$ROOT/tests/headers/required-macros.txt"
-[ "$TARGET" = x86_64-linux ] || REQUIRED_LIST="$ROOT/tests/headers/required-macros.$TARGET.txt"
+[ "${TARGET%-ldbl64}" = x86_64-linux ] || REQUIRED_LIST="$ROOT/tests/headers/required-macros.$TARGET.txt"
 REQUIRED="__${TARGET%%-*}__ __linux__ __LP64__ __CHAR_BIT__ __SIZEOF_INT__ __SIZEOF_LONG__ \
 __SIZEOF_POINTER__ __INT_MAX__ __LONG_MAX__ __SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__ \
 __STDC_VERSION__ \
@@ -139,7 +143,7 @@ for std in c11 c17 c23 gnu11 gnu17 gnu23; do
   if ! eval "$cmd -dM" 2> /dev/null > "$WORK/ours.txt"; then
     echo "FAIL [$std] the printed preprocessor command failed"; fail=1; continue
   fi
-  "$CC" -std=$hoststd -dM -E -x c "$WORK/empty.c" > "$WORK/host.txt"
+  "$CC" "${HOSTFLAGS[@]}" -std=$hoststd -dM -E -x c "$WORK/empty.c" > "$WORK/host.txt"
   normalise "$WORK/ours.txt" > "$WORK/ours.tsv"
   normalise "$WORK/host.txt" > "$WORK/host.tsv"
   for m in $(missing "$WORK/ours.tsv" $std); do

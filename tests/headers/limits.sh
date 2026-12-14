@@ -27,9 +27,9 @@
 # The feature queries (__has_builtin, __has_extension, __has_feature) are
 # checked too (below).
 #
-# CFRONTEND_TARGET selects another target than x86-64 Linux, with CC a compiler
-# for it (Clang is then not tried) and CFRONTEND_RUN the command that runs its
-# programs, for example
+# CFRONTEND_TARGET selects another target than x86-64 Linux (aarch64-linux,
+# x86_64-linux-ldbl64), with CC a compiler for it (Clang is then not tried)
+# and CFRONTEND_RUN the command that runs its programs, for example
 #   CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc \
 #     CFRONTEND_RUN="qemu-aarch64 -L /usr/aarch64-linux-gnu" tests/headers/limits.sh
 set -euo pipefail
@@ -84,12 +84,14 @@ done
 #    bool is 1 (C23 5.2.5.3.2: BOOL_WIDTH is 1), which is the frontend's;
 #  - FLT_IS_IEC_60559, DBL_IS_IEC_60559 and LDBL_IS_IEC_60559 with GCC 11
 #    and 12: 2 there, with a different meaning, and 1 here (C23 5.2.5.3.3;
-#    see tests/cli/predefined.sh).
+#    see tests/cli/predefined.sh), written 0x8p-2 and 0x8p-3 by %La, and
+#    0x1p+1 and 0x1p+0 by %a for x86_64-linux-ldbl64 (below).
 allowed() {  # allowed FAMILY NATIVE-LINE FRONTEND-LINE
   case "$1|$2|$3" in
     *"|BITINT_MAXWIDTH "*"|-") return 0;;
     "clang|BOOL_WIDTH int 0x8p+0|BOOL_WIDTH int 0x8p-3") return 0;;
     "gcc|"*"_IS_IEC_60559 int 0x8p-2|"*"_IS_IEC_60559 int 0x8p-3") return 0;;
+    "gcc|"*"_IS_IEC_60559 int 0x1p+1|"*"_IS_IEC_60559 int 0x1p+0") return 0;;
   esac
   return 1
 }
@@ -104,6 +106,12 @@ cat > "$WORK/prelude.h" <<'PRE'
 #define lcf_begin
 #define lcf_end
 PRE
+# With a binary64 long double (x86_64-linux-ldbl64, CC then a compiler
+# that runs with -mlong-double-64), glibc's %La would read an x87 value:
+# the values are shown as doubles, which is what such a long double holds.
+case $TARGET in
+  *-ldbl64) sed -i 's/%La\\n", n, lcf_type(x), (long double)(x)/%a\\n", n, lcf_type(x), (double)(x)/' "$WORK/prelude.h";;
+esac
 
 # probe BFP: the probe program.
 probe() {
