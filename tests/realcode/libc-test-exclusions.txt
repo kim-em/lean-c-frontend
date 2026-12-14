@@ -1,0 +1,26 @@
+# libc-test tests that tests/realcode/musl.sh does not compare.
+#
+# `TEST dynamic-only REASON`: not built. libc-test only has the dynamically
+# linked program of these (their .mk files), and musl.sh links statically.
+functional/dlopen dynamic-only dlopen of functional/dlopen_dso.so
+functional/tls_align_dlopen dynamic-only dlopen of functional/tls_align_dso.so
+functional/tls_init_dlopen dynamic-only dlopen of functional/tls_init_dso.so
+regression/tls_get_new-dtv dynamic-only dlopen of regression/tls_get_new-dtv_dso.so
+#
+# `TEST fails-in-both REASON`: run, and allowed to fail, provided both builds
+# fail; the reason is why (here, and on CI's runners).
+# Environment: these pass or fail depending on where they run.
+regression/pthread_atfork-errno-clobber fails-in-both as root (CI's container), fork succeeds despite RLIMIT_NPROC 0
+#
+# These fail the same way in both builds, against musl 1.2.5 itself (not
+# the environment): what libc-test reports.
+functional/mntent fails-in-both getmntent on "none /proc proc defaults": mnt_opts is not "defaults" when the fifth and sixth fields are missing
+functional/strptime fails-in-both musl 1.2.5's strptime does not parse %F, %s and %z
+math/fma fails-in-both fma(x,y,0) where x*y underflows to -0 gives +0 (src/math/x86_64/fma.c, an excluded file: GCC's object in both)
+math/fmal fails-in-both fmal does not raise UNDERFLOW for a tiny inexact result (src/math/fmal.c, excluded: GCC's object in both)
+math/powf fails-in-both powf raises INEXACT and OVERFLOW or UNDERFLOW for exact results (src/math/powf.c, excluded: GCC's object in both)
+#
+# `TEST api-error REASON`: the API test's file for a header does not compile
+# (-pedantic-errors -Werror), because of musl 1.2.5's header; it is left out
+# of api/main in both builds.
+api/unistd api-error <unistd.h> lacks _PC_TIMESTAMP_RESOLUTION and _SC_XOPEN_UUCP (POSIX.1-2024)

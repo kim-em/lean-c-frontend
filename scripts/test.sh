@@ -36,6 +36,7 @@ run "static data cross-checks" tests/staticdata/run.sh
 run "second target (aarch64-linux)" tests/aarch64/run.sh
 run "JSON interface" tests/json/run.sh
 run "real code" tests/realcode/run.sh
+run "musl and libc-test" tests/realcode/musl.sh
 run "preprocessor agreement" tests/cpp/agree.sh
 run "performance" tests/perf/run.sh
 run "determinism" tests/determinism/run.sh

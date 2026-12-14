@@ -21,7 +21,9 @@ The normalisation:
   mangles generated names (`x.3` is `x_3`), for an object without numeric
   suffixes and numbered among those with the same name (`listedNames`). An object of no linkage (a
   lifted block-scope static, a file-scope compound literal) is listed as
-  internal; a tentative definition as a definition;
+  internal; a tentative definition as a definition, and static data that
+  is all zeros (without union selections) as no static data, which is what
+  a definition without an initialiser has;
 - the string literals, and the objects `--emit=c` generates for them and
   for automatic initialisers (`__str_*`, `__lcf_init*`, `__lcf_zeros*`),
   are not listed. An address of a string literal in static data is printed
@@ -238,8 +240,11 @@ def objectLines (ext : Std.HashMap String String) (strs : Strings) (g : GlobalVa
   let ro := if g.readOnly then " read-only" else ""
   let mut out := #[s!"object {symName ext g.symbol} {link} {status} align {g.align}{tls}{model}{ro}{symAttrs g.attrs} : {← ty g.type}"]
   if let some gi := g.init then
-    for it in gi.flat do out := out.push ("  " ++ dataItem ext strs it)
     let us := unionSels "" gi.typed
+    -- All zeros, as a definition without an initialiser (tentative, or a
+    -- block-scope static) is.
+    unless us.isEmpty && gi.flat.all (· matches .zeros _) do
+      for it in gi.flat do out := out.push ("  " ++ dataItem ext strs it)
     if !us.isEmpty then out := out.push s!"  unions {us}"
   return out
 

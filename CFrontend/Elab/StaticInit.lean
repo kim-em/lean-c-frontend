@@ -1085,7 +1085,7 @@ partial def advance (s : State) (t : QualType) (p : List (Nat × Nat)) : Option 
 /-- The initialisation steps for an automatic object of type `t` from a
 resolved initialiser, in layout order. Members not explicitly initialised
 are zero-initialised (C11 6.7.9p21); unnamed bit-fields are left alone
-(6.7.9p9). -/
+(6.7.9p9), and so is a flexible array member. -/
 partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
     ITree → Array InitStep
   | .none => #[.zero path]
@@ -1116,6 +1116,9 @@ partial def toSteps (s : State) (t : QualType) (path : Array SubobjectStep) :
           for h : i in [0:min ms.size members.size] do
             let m := ms[i]!
             if m.name.isNone && m.bitField.isSome then continue
+            -- A flexible array member has no elements to zero (C11
+            -- 6.7.2.1p18).
+            if members[i]!.isNone && m.type.ty matches .array _ .incomplete then continue
             out := out ++ toSteps s m.type (path.push (.member c i)) members[i]!
           return out
       | _ => #[]
