@@ -5,7 +5,8 @@
 #     valid, and corrupted copies of it are rejected.
 #  2. Every program of the corpus (tests/json, tests/elab/ok, tests/layout,
 #     tests/staticdata, tests/cli/jumps.c, tests/interp/progs,
-#     tests/emitc/progs), in every dialect it is written for:
+#     tests/emitc/progs, and each unit of tests/emitc/multi), in every
+#     dialect it is written for:
 #     - `--emit=json-roundtrip` passes: decode (encode p) = p;
 #     - the `--emit=json` output validates against docs/ast.schema.json;
 #     - `--decode-json` reads it back: with --emit=json it reproduces the
@@ -41,9 +42,10 @@ jsons=()
 n=0
 for f in "$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*.c \
          "$ROOT"/tests/staticdata/*.c "$ROOT/tests/cli/jumps.c" \
-         "$ROOT"/tests/interp/progs/*.c "$ROOT"/tests/emitc/progs/*.c; do
+         "$ROOT"/tests/interp/progs/*.c "$ROOT"/tests/emitc/progs/*.c "$ROOT"/tests/emitc/multi/*/*.c; do
   for std in $(dialects_of "$f"); do
     name="$(basename "$(dirname "$f")")-$(basename "$f" .c)-$std"
+    case "$f" in */multi/*) name="multi-$name" ;; esac
     n=$((n+1))
     j="$WORK/$name.json"
     if ! out=$("$BIN" -std="$std" -w --emit=json-roundtrip "$f" 2>&1); then

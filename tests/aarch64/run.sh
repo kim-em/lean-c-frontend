@@ -17,6 +17,9 @@
 #   - asm statements: AArch64 programs with asm, compiled by the cross
 #     compiler, against their --emit=c round trip, under qemu-aarch64, and
 #     the AArch64 constraint and clobber diagnostics (tests/asm/run.sh);
+#   - the --emit=c round trip of the corpus and of the cross-translation-unit
+#     programs (tests/emitc/run.sh), compiled by the cross compiler and run
+#     under qemu-aarch64;
 #   - a cross compiler configured for -fshort-enums is rejected.
 #
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
@@ -41,7 +44,7 @@ command -v "$CROSS" > /dev/null 2>&1 || missing "$CROSS"
 TRIPLE="$("$CROSS" -dumpmachine)"
 READELF="${AARCH64_READELF:-$TRIPLE-readelf}"
 OBJCOPY="${AARCH64_OBJCOPY:-$TRIPLE-objcopy}"
-for tool in "$READELF" "$OBJCOPY" qemu-aarch64; do
+for tool in "$READELF" "$OBJCOPY" "$TRIPLE-nm" qemu-aarch64; do
   command -v "$tool" > /dev/null 2>&1 || missing "$tool"
 done
 export CFRONTEND_TARGET=aarch64-linux
@@ -76,6 +79,8 @@ short_enums() {
 }
 run "short enums rejected" short_enums
 run "asm statements" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/asm/run.sh"
+run "--emit=c round trips" env GCC="$CROSS" NM="$TRIPLE-nm" READELF="$READELF" OBJCOPY="$OBJCOPY" \
+  CFRONTEND_RUN="$RUN" "$ROOT/tests/emitc/run.sh"
 run "preprocessor agreement" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/cpp/agree.sh"
 # Complex arithmetic, whose double division GCC computes with fused
 # multiply-adds on AArch64 (docs/INTERP.md): the interpreter's observations

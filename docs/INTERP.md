@@ -25,12 +25,52 @@ permissive than ISO C, that is said here.
 ## Running it
 
 ```
-lean-cfront --run [--fuel N] [--seed N] [--max-runs N] [--max-depth N] [options] FILE
+lean-cfront --run [--fuel N] [--seed N] [--max-runs N] [--max-depth N] [options] FILE...
 ```
 
 `--emit=run` is a synonym of `--run`. The usual preprocessing and dialect
 options apply; the program is elaborated first, and elaboration errors are
 reported as usual (exit status 1).
+
+### Several translation units
+
+With several files, each is elaborated (and checked) as its own
+translation unit, and the units are linked into one program
+(`CFrontend.Link.link`) before it is run, as a static linker would combine
+their objects:
+
+- identifiers of internal linkage (and lifted objects of no linkage) and
+  string literals of unit `N` (counting from 0) are renamed `NAME@N`, so
+  that each unit's stay its own. A `static` function named `main` is not
+  the program's entry point: the run starts at the external `main`;
+- an external object or function is one entity: its declarations in other
+  units refer to its definition. Objects and functions share one
+  namespace: two strong definitions of one symbol (two objects, two
+  functions, or one of each) are an error (`link.error`, exit status 1).
+  Otherwise the strong definition prevails, or the first weak one. A GNU
+  alias denotes the definition of its own unit, even when that definition
+  is weak and another unit's overrides it (it is kept, renamed
+  `NAME@N`, for the alias). A tentative definition is an ordinary
+  definition, never a common symbol (GCC's `-fno-common`). An inline
+  definition (`inlineOnly`) is dropped when another unit has an external
+  definition, so calls use the external one (C11 6.7.4p7 allows either);
+- a complete structure, union or enumeration of a later unit that is
+  compatible with one of an earlier unit (C11 6.2.7p1: the same tag, or
+  both untagged, and the same members, a structure contained by value
+  compared with its own members) is the same table entry, so effective
+  types and calls through function types compare as within one unit. A
+  forward declaration (`struct S;`, `enum E;`, C23 `enum E : T;`) is the
+  definition of its tag; when units define the tag differently, the one
+  that the declarations of a shared external object or function connect it
+  to, whatever the order of the files. Types that are not compatible stay
+  distinct: an access or call that relies on them is reported as
+  undefined, as in one unit.
+
+With `--time-phases`, each unit's elaboration and check, the link and the
+run are timed. As with one file, `-o` may not name any of the inputs.
+
+`tests/emitc/run.sh` runs the multi-file programs of `tests/emitc/multi`
+this way, on the original files and on their `--emit=c` outputs.
 
 ### The report
 
