@@ -178,13 +178,27 @@ structure EncState where
   /-- The type table entries written so far, separated by commas. -/
   types : String := ""
   ntypes : Nat := 0
-  /-- The index of every type in the table, by `TypeKey` (which takes
-  linear time on types that share components). -/
-  typeIds : HashMap TypeIntern.TypeKey Nat := {}
+  /-- The index of every type in the table, by its entry: the entry of a
+  type names its components by index, so two types have the same entry
+  exactly when they are equal. -/
+  entryIds : HashMap String Nat := {}
+  /-- Types already met, with their index, by `TypeIntern.hashQ 3`: at most
+  `typeCacheCap` per hash, compared with `TypeIntern.typeEq` (which takes
+  a pointer-equality shortcut), so that a type shared by many others is
+  written once without walking it again. A type not found here has its
+  entry computed and looked up in `entryIds`. -/
+  typeCache : HashMap UInt64 (List (QualType × Nat)) := {}
   files : Array String := #[]
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
   lastFile : Option (String × Nat) := none
+  /-- How many arrays and objects are open where the text is written, in
+  the document (the top-level object is open; a type table entry is
+  written inside the `types` array), and the most so far: every bracket is
+  written by `kindObj`, `openObj`, `close`, `wArr` or `wPos`, which keep
+  them, so that `encodeChecked` need not scan the text (`textDepth`). -/
+  depth : Nat := 1
+  deepest : Nat := 2
 
 abbrev EncM := StateM EncState
 
@@ -200,13 +214,19 @@ compiler may evaluate it while the old state still refers to it.) -/
 plain identifier, so it is written as it is. -/
 @[inline] def raw (s : String) : EncM Unit := emit (· ++ s)
 
+/-- An array or object opens (see `EncState.depth`). -/
+@[inline] def opened : EncM Unit :=
+  modify fun st => let d := st.depth + 1; { st with depth := d, deepest := max st.deepest d }
+/-- An array or object closes. -/
+@[inline] def closed : EncM Unit := modify fun st => { st with depth := st.depth - 1 }
+
 /-- Start an object with the member `kind`. -/
-@[inline] def kindObj (k : String) : EncM Unit := do raw "{\"kind\":\""; raw k; raw "\""
+@[inline] def kindObj (k : String) : EncM Unit := do opened; raw "{\"kind\":\""; raw k; raw "\""
 /-- Start an object with the key `k`. -/
-@[inline] def openObj (k : String) : EncM Unit := do raw "{\""; raw k; raw "\":"
+@[inline] def openObj (k : String) : EncM Unit := do opened; raw "{\""; raw k; raw "\":"
 /-- A key after the first. -/
 @[inline] def key (k : String) : EncM Unit := do raw ",\""; raw k; raw "\":"
-@[inline] def close : EncM Unit := raw "}"
+@[inline] def close : EncM Unit := do closed; raw "}"
 /-- An object with only the member `kind`. -/
 @[inline] def kindOnly (k : String) : EncM Unit := do kindObj k; close
 
@@ -227,11 +247,11 @@ def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
 @[specialize] def wArr (xs : Array α) (f : α → EncM Unit) : EncM Unit := do
-  raw "["
+  opened; raw "["
   for h : i in [0:xs.size] do
     if i > 0 then raw ","
     f xs[i]
-  raw "]"
+  closed; raw "]"
 
 def wQuals (q : Quals) : EncM Unit := do
   openObj "const"; wBool q.const; key "volatile"; wBool q.volatile
@@ -261,27 +281,41 @@ def wPos (p : SrcPos) : EncM Unit := do
   let id ← match last with
     | some i => pure i
     | none => fileId p.file
-  raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw ","; wNat p.offset; raw "]"
+  opened; raw "["; wNat id; raw ","; wNat p.line; raw ","; wNat p.col; raw ","; wNat p.offset
+  closed; raw "]"
 
-/-- Run `m` with an empty output buffer; return what it wrote. -/
+/-- Run `m` with an empty output buffer; return what it wrote, a type
+table entry (so at the depth of the `types` array). -/
 def capture (m : EncM Unit) : EncM String := do
-  let saved ← modifyGet fun st => (st.out, { st with out := "" })
+  let (saved, depth) ← modifyGet fun st => ((st.out, st.depth), { st with out := "", depth := 2 })
   m
-  modifyGet fun st => (st.out, { st with out := saved })
+  modifyGet fun st => (st.out, { st with out := saved, depth })
+
+/-- How many types `EncState.typeCache` keeps per hash: types that agree
+in their first levels (`int (****)[N]` for many `N`) cost a bounded number
+of comparisons each. -/
+def typeCacheCap : Nat := 8
 
 mutual
 /-- Write the index of `q` in the type table, adding it (after its
 component types) when it is new. -/
 partial def typeRef (q : QualType) : EncM Unit := do
-  if let some i ← modifyGet fun s => (s.typeIds.get? ⟨q⟩, s) then return ← wNat i
+  let h := TypeIntern.hashQ 3 q
+  let cached ← modifyGet fun s =>
+    (((s.typeCache.getD h []).find? fun e => TypeIntern.typeEq e.1 q).map (·.2), s)
+  if let some i := cached then return ← wNat i
   let entry ← capture do
     cType q.ty; key "quals"; wQuals q.quals; key "written"; wStrOpt q.written; close
-  let (i, types, ids) ← modifyGet fun st =>
-    ((st.ntypes, st.types, st.typeIds), { st with types := "", typeIds := {} })
-  let types := if i == 0 then types ++ entry else types.push ',' ++ entry
-  let ids := ids.insert ⟨q⟩ i
-  modify fun st => { st with types, typeIds := ids, ntypes := i + 1 }
-  wNat i
+  let (i, types, ids, cache) ← modifyGet fun st =>
+    ((st.ntypes, st.types, st.entryIds, st.typeCache),
+     { st with types := "", entryIds := {}, typeCache := {} })
+  let (j, types, ids, n) := match ids.get? entry with
+    | some j => (j, types, ids, i)
+    | none => (i, if i == 0 then types ++ entry else types.push ',' ++ entry, ids.insert entry i, i + 1)
+  let l := cache.getD h []
+  let cache := if l.length < typeCacheCap then cache.insert h ((q, j) :: l) else cache
+  modify fun st => { st with types, entryIds := ids, typeCache := cache, ntypes := n }
+  wNat j
 
 /-- The `kind` and fields of a `CType`, leaving the object open. -/
 partial def cType : CType → EncM Unit
@@ -585,8 +619,9 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
 def wStringData (s : StringData) : EncM Unit := do
   openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
 
-/-- The encoding of a program as text: compact, with a final newline. -/
-def encodeString (p : Program) : String :=
+/-- The encoding of a program as text, compact, with a final newline, and
+its `textDepth`. -/
+def encodeWithDepth (p : Program) : String × Nat :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -605,7 +640,10 @@ def encodeString (p : Program) : String :=
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n"
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest)
+
+/-- The encoding of a program as text: compact, with a final newline. -/
+def encodeString (p : Program) : String := (encodeWithDepth p).1
 
 /-- The scan behind `textDepth`, from byte `i`: `depth` arrays and objects
 are open, `deepest` is the most so far, `inStr` and `esc` the string state. -/
@@ -634,8 +672,7 @@ objects more deeply than the decoder accepts (`Json.Limits.maxDepth`):
 then the document could not be read back. Within that bound,
 `decodeString` inverts it. -/
 def encodeChecked (p : Program) : Except String String :=
-  let s := encodeString p
-  let d := textDepth s
+  let (s, d) := encodeWithDepth p
   let lim : Json.Limits := {}
   if d > lim.maxDepth then
     .error s!"the JSON encoding nests {d} levels of arrays and objects, more than the {lim.maxDepth} the decoder accepts"

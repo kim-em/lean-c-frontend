@@ -95,11 +95,15 @@ Third-party tools and test inputs are fetched at test time, never committed;
 see `tests/THIRD_PARTY.md`.
 
 The performance tests divide each phase's time by that of a fixed
-calibration workload and compare the result with `tests/perf/baseline.json`.
-After a deliberate change in speed, regenerate the baseline with
-`python3 tests/perf/scaling.py .lake/build/bin/lean-cfront
-tests/perf/baseline.json --update`, preferably from a CI log (the run
-prints its measurements on a `measured:` line).
+calibration workload (shaped like the frontend's own work) and compare the
+result with `tests/perf/baseline.json`. The baseline is CI's: each run
+prints on a `measured:` line the measurements its verdict used (after
+any re-measuring), and after a deliberate change
+in speed `python3 tests/perf/scaling.py --from-logs tests/perf/baseline.json
+LOG...` takes the largest value of each phase over the CI logs given (`gh
+run view RUN --log > LOG`, for several runs of the same commit). With
+`--shape=NAME` it replaces only the shapes NAME and NAME [json] and keeps
+the others' values.
 
 ## Documentation
 

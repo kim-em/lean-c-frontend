@@ -2400,9 +2400,11 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     caseLabelAt l.pos
     return .default (← elabStmt s)
   | .compound _ items =>
+    -- `c` is read before `pushBlock`, so that it is no longer shared when
+    -- the context is modified (sharing would copy its arrays at each block).
+    let live := c.vmLive
     withScope .block do
       pushBlock
-      let live := c.vmLive
       let body ← tryCatch (blockItems items) fun e => do let _ ← popBlock; throw e
       let locals ← popBlock
       -- The end of the block ends the lifetimes of the variable length
@@ -2457,9 +2459,9 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       let b ← loopBody body
       return .doWhile b (← condition cnd)
   | .for l init cnd step body =>
+    let live := c.vmLive
     withScope .block do
       pushBlock
-      let live := c.vmLive
       let r ← tryCatch (do
           let initStmts ← match init with
             | .none => pure #[]
