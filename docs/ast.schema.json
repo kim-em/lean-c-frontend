@@ -99,6 +99,13 @@
         ],
         "additionalProperties": false
       }
+    },
+    "builtins": {
+      "description": "The embedder builtins the program was elaborated with (Program.builtins), which its embedder builtin nodes name; optional, absent when there are none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/builtinDecl"
+      }
     }
   },
   "required": [
@@ -1281,6 +1288,18 @@
             "op"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "embedder"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -2420,6 +2439,10 @@
               "items": {
                 "$ref": "#/$defs/expr"
               }
+            },
+            "name": {
+              "description": "The callee's spelling (__builtin_clzl, or the embedder builtin's name); optional, written always, and read as the builtin's usual spelling when absent.",
+              "type": "string"
             }
           },
           "required": [
@@ -4164,6 +4187,67 @@
         "inputs",
         "clobbers",
         "loc"
+      ],
+      "additionalProperties": false
+    },
+    "builtinDecl": {
+      "description": "An embedder builtin (Env.builtins).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "enum": [
+                  "scalar",
+                  "common"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "result": {
+          "oneOf": [
+            {
+              "const": "common"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "params",
+        "result"
       ],
       "additionalProperties": false
     }

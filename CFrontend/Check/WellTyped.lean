@@ -664,7 +664,7 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
     bindersE (bindersE (bindersE acc a) b) c
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => bindersEs (bindersE acc f) args
-  | .builtin _ ⟨args⟩ => bindersEs acc args
+  | .builtin _ ⟨args⟩ _ => bindersEs acc args
   | .compoundLit _ ⟨steps⟩ => bindersIs acc steps
   | .stmtExpr ls ⟨body⟩ v => bindersO (bindersSs (ls.toList ++ acc.1, acc.2) body) v
 def bindersO (acc : List String × List String) : Option Expr → List String × List String
@@ -721,7 +721,7 @@ def vmStaticsN (acc : List String) : ExprNode → List String
     vmStaticsE (vmStaticsE (vmStaticsE acc a) b) c
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .call f ⟨args⟩ _ => vmStaticsEs (vmStaticsE acc f) args
-  | .builtin _ ⟨args⟩ => vmStaticsEs acc args
+  | .builtin _ ⟨args⟩ _ => vmStaticsEs acc args
   | .compoundLit _ ⟨steps⟩ => vmStaticsIs acc steps
   | .stmtExpr _ ⟨body⟩ v => vmStaticsO (vmStaticsSs acc body) v
 def vmStaticsO (acc : List String) : Option Expr → List String
@@ -1714,6 +1714,44 @@ def isUnsignedOfWidth (w : Nat) (ty : CType) : Bool :=
   | some k => k ≠ .bool && !Γ.target.isSigned k && Γ.target.intWidth k = w
   | none => false
 
+/-- The arguments of an embedder builtin's call that correspond to its
+`common` parameters. -/
+def builtinCommonArgs (d : BuiltinDecl) (args : Array Expr) : List Expr :=
+  (d.params.toList.zip args.toList).filterMap fun pa =>
+    match pa.1 with
+    | .common => some pa.2
+    | _ => none
+
+/-- A type the usual arithmetic conversions can give (6.3.1.8p1): a real
+type they leave unchanged, or a complex type; or a pointer type (the
+composite pointer type, 6.5.15p6). -/
+def isCommonTy (ty : CType) : Bool :=
+  isComplexTy ty || isPointerTy ty || (isRealTy Γ.prog ty && commonReal Γ.target Γ.prog ty ty == some ty)
+
+/-- A call of the embedder builtin `d` (`Env.builtins`): one argument for
+each parameter, each of a complete non-array object type; the argument of a
+`typed t` parameter has type `t`, that of a `scalar` one a scalar type, and
+the arguments of the `common` ones all have one type `C` (`isCommonTy`: the
+elaborator converts them to their usual arithmetic conversions, or to their
+composite pointer type). The result has type `t` for `typed t`, and `C` for
+`common` (which needs a common parameter); it is unqualified. -/
+def embedderOK (d : BuiltinDecl) (args : Array Expr) (T : QualType) : Bool :=
+  let common := builtinCommonArgs d args
+  args.size == d.params.size && T.quals == {} &&
+  args.all (fun a => isCompleteObj Γ.target Γ.prog a.ty.ty && !isArrayTy a.ty.ty) &&
+  (d.params.toList.zip args.toList).all (fun pa =>
+    match pa.1 with
+    | .typed t => decide (pa.2.ty.ty.erase = t.toQualType.ty.erase)
+    | .scalar => isScalarTy Γ.prog pa.2.ty.ty
+    | .common => true) &&
+  (match common with
+   | [] => true
+   | c :: cs => isCommonTy Γ c.ty.ty && cs.all fun a => decide (a.ty.ty.erase = c.ty.ty.erase)) &&
+  match d.result, common with
+  | .typed t, _ => decide (T.ty.erase = t.toQualType.ty.erase)
+  | .common, c :: _ => decide (T.ty.erase = c.ty.ty.erase)
+  | .common, [] => false
+
 /-- The builtins (GCC manual, *Other Builtins*, *Integer Overflow Builtins*;
 C11 7.16.1 for the `va_` macros), with fixed operand types:
 * `va_start(ap)` in a variadic function, `va_end(ap)`, `va_copy(d, s)`:
@@ -1728,9 +1766,14 @@ C11 7.16.1 for the `va_` macros), with fixed operand types:
 * `memcpy(d, s, n)`: pointers to `void` and a `size_t`; the result is `d`'s
   type;
 * `{add,sub,mul}_overflow(a, b, r)`: integer operands and a pointer to a
-  non-`const`, non-`_Bool`, non-enumerated integer type; a `_Bool` result.
-All operands are rvalues, and so is the result. -/
-def BuiltinOK (b : Builtin) (args : Array Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  non-`const`, non-`_Bool`, non-enumerated integer type; a `_Bool` result;
+* an embedder builtin: the first of the program's `builtins` with the
+  spelling `name`, called as `embedderOK` says.
+All operands are rvalues, and so is the result. The spelling `name` is
+otherwise free (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on
+LP64). -/
+def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (cat : ValueCat) :
+    Prop :=
   cat = .rvalue ∧ (∀ a ∈ args.toList, a.cat = .rvalue) ∧
   match b, args.toList with
   | .vaStart, [ap] => Γ.variadic = true ∧ isVaPtr ap ∧ T.ty = .void
@@ -1759,6 +1802,10 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (T : QualType) (cat : ValueCat) 
        | _ => False)
      | _ => False) ∧
     T.ty = .int .bool
+  | .embedder, _ =>
+    match Γ.prog.builtins.find? (·.name == name) with
+    | some d => embedderOK Γ d args T = true
+    | none => False
   | _, _ => False
 
 /-- A constant `sizeof` (6.5.3.4p2, p5): a `size_t` rvalue whose value,
@@ -2206,8 +2253,8 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ l → ExprWT Γ (.mk (.ptrIncDec pre inc l sz) T cat loc)
   | call : Common Γ T cat → CallOK Γ fn args ft T cat → ExprWT Γ fn →
       (∀ a ∈ args.toList, ExprWT Γ a) → ExprWT Γ (.mk (.call fn args ft) T cat loc)
-  | builtin : Common Γ T cat → BuiltinOK Γ b args T cat → (∀ a ∈ args.toList, ExprWT Γ a) →
-      ExprWT Γ (.mk (.builtin b args) T cat loc)
+  | builtin : Common Γ T cat → BuiltinOK Γ b args name T cat → (∀ a ∈ args.toList, ExprWT Γ a) →
+      ExprWT Γ (.mk (.builtin b args name) T cat loc)
   | vaArg : Common Γ T cat → VaArgOK Γ ap T cat → ExprWT Γ ap → ExprWT Γ (.mk (.vaArg ap) T cat loc)
   /-- A block-scope compound literal (6.5.2.5p5): the automatic object `n`,
   in scope, an lvalue of its type, initialised by `init`. -/

@@ -167,6 +167,41 @@ The encoder writes the text directly (building no `Json` value), into the
 buffer, `types`, as they are interned; the document is assembled at the
 end. -/
 
+/-- The JSON form of an embedder builtin: `{"name":S,"params":[P...],
+"result":R}`, where a parameter is `"scalar"`, `"common"` or
+`{"type":S}` with the type's C spelling (`BuiltinType.spelling`), and
+the result `"common"` or `{"type":S}`. -/
+def builtinToJson (d : BuiltinDecl) : Json :=
+  let ty (t : BuiltinType) := Json.obj #[("type", .str t.spelling)]
+  .obj #[("name", .str d.name),
+    ("params", .arr (d.params.map fun
+      | .scalar => .str "scalar" | .common => .str "common" | .typed t => ty t)),
+    ("result", match d.result with | .common => .str "common" | .typed t => ty t)]
+
+/-- Read the JSON form of an embedder builtin (`builtinToJson`). -/
+def builtinOfJson (j : Json) : Except String BuiltinDecl := do
+  let .obj fs := j | throw "a builtin must be a JSON object"
+  for (k, _) in fs do
+    unless ["name", "params", "result"].contains k do throw s!"unknown member '{k}' in a builtin"
+  let some (.str name) := j.get? "name" | throw "member 'name' of a builtin must be a string"
+  let ty (what : String) (v : Json) : Except String BuiltinType := do
+    match v with
+    | .obj #[("type", .str s)] =>
+      match BuiltinType.parse? s with
+      | some t => pure t
+      | none => throw s!"the {what} of the builtin '{name}' has the type '{s}', which is not a builtin type"
+    | _ => throw s!"the {what} of the builtin '{name}' must be \"scalar\", \"common\" or \{\"type\":S}"
+  let some (.arr ps) := j.get? "params" | throw "member 'params' of a builtin must be an array"
+  let params ← ps.mapM fun
+    | .str "scalar" => pure BuiltinParam.scalar
+    | .str "common" => pure .common
+    | v => do return BuiltinParam.typed (← ty "parameter" v)
+  let result ← match j.get? "result" with
+    | some (.str "common") => pure BuiltinResult.common
+    | some v => do pure (BuiltinResult.typed (← ty "result" v))
+    | none => throw s!"missing member 'result' in the builtin '{name}'"
+  return { name, params, result }
+
 /-- An integer: a number when its magnitude is at most `maxSafe`, otherwise
 a decimal string. -/
 def encInt (v : Int) : Json := if v.natAbs ≤ maxSafe then .num v else .str (toString v)
@@ -397,6 +432,7 @@ def wBuiltin : Builtin → EncM Unit
   | .memcpy => kindOnly "memcpy"
   | .overflow op => do kindObj "overflow"; key "op"; wEnum op; close
   | .complex => kindOnly "complex"
+  | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
   | .arith op k ct tc fc => do
@@ -526,7 +562,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "computeType"; typeRef ct
   | .ptrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; nat "elemSize" sz
   | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
-  | .builtin b args => do key "b"; wBuiltin b; key "args"; wArr args wExpr
+  | .builtin b args n => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n
   | .vaArg ap => e "ap" ap
   | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
   | .stmtExpr locals body v => do
@@ -669,6 +705,9 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     if !p.fileAsms.isEmpty then
       key "fileAsms"; wArr p.fileAsms fun a => do
         openObj "template"; wStr a.template; key "loc"; wPos a.loc; wTemplateHex a.bytes; close
+    -- Optional too, omitted when empty.
+    if !p.builtins.isEmpty then
+      key "builtins"; wArr p.builtins fun d => raw (Json.render (builtinToJson d))
     close
   let ((), st) := body.run {}
   let head := Json.renderString
@@ -1026,6 +1065,7 @@ def decBuiltin (j : Json) : DecM Builtin := do
   | "sqrt" => plain .sqrt
   | "memcpy" => plain .memcpy
   | "complex" => plain .complex
+  | "embedder" => plain .embedder
   | "overflow" =>
     let fs ← fields j "a builtin" #["kind", "op"]; return .overflow (← fld fs "op" (decEnum "overflow operation"))
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
@@ -1128,7 +1168,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "incDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"])
     | "ptrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
-    | "builtin" => fields j "an expression" (ks #["b", "args"])
+    | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
     | "stmtExpr" => fields j "an expression" (ks #["locals", "body", "value"])
@@ -1215,7 +1255,10 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)
     return .call f args (← fld fs "fnType" decFunType)
-  | "builtin" => return .builtin (← fld fs "b" decBuiltin) (← fld fs "args" (decArrayOf decExpr))
+  | "builtin" =>
+    let b ← fld fs "b" decBuiltin
+    -- Absent in the documents written before the spelling was kept.
+    return .builtin b (← fld fs "args" (decArrayOf decExpr)) (← fldD fs "name" b.defaultName decStr)
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
     return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
@@ -1451,7 +1494,7 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins"]
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr
@@ -1479,7 +1522,9 @@ def decode (j : Json) : Except DecError Program := do
                functions := ← fld fs "functions" (decArrayOf decFunction),
                strings := ← fld fs "strings" (decArrayOf decStringData),
                typedefs := ← fld fs "typedefs" (decArrayOf decTypedef),
-               fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm) }
+               fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm),
+               builtins := ← fldD fs "builtins" #[] (decArrayOf fun v =>
+                 match builtinOfJson v with | .ok d => pure d | .error e => fail e) }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -1501,7 +1546,7 @@ def firstDifference (p q : Program) : Option String :=
   else arr "composites" p.composites q.composites <|> arr "enums" p.enums q.enums <|>
     arr "globals" p.globals q.globals <|> arr "functions" p.functions q.functions <|>
     arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs <|>
-    arr "fileAsms" p.fileAsms q.fileAsms
+    arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins
 
 /-- Encode `p`, decode the text, and check that the result is `p`. Returns
 the text. -/

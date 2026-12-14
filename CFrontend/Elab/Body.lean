@@ -60,7 +60,7 @@ partial def hasRuntimeComplex (e : AExpr) : Bool :=
   | .conv _ x | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
   | .cmp _ _ l r | .logAnd l r | .logOr l r | .comma l r => hasRuntimeComplex l || hasRuntimeComplex r
   | .cond c t f => hasRuntimeComplex c || hasRuntimeComplex t || hasRuntimeComplex f
-  | .builtin _ args => args.any hasRuntimeComplex
+  | .builtin _ args _ => args.any hasRuntimeComplex
   | _ => false
 
 /-- Fold a complex `*` or `/` (or `__builtin_complex`) of constants in a
@@ -73,7 +73,7 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
   let ok (re im : FloatBits) : AExpr :=
     .mk (.complexConst re im) e.ty .rvalue e.loc
   match e.node, e.ty.ty with
-  | .builtin .complex args, _ =>
+  | .builtin .complex args _, _ =>
     if args.any hasRuntimeComplex then e else
     match (evalArith s e).run false with
     | .ok (.cpx re im, false) => ok re im
@@ -521,6 +521,8 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
 partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : ElabM AExpr := do
   -- Builtins with special typing.
   if let .ident _ n := fn then
+    if let some d := (← get).opts.builtins.find? (·.name == n) then
+      return ← embedderCall pos d args
     match n with
     | "__builtin_expect" =>
       if h : args.size = 2 then
@@ -996,6 +998,67 @@ partial def vaListPtr (ap : Syntax.Expr) (modifies : Bool) : ElabM AExpr := do
     addLocal { name, type := ty, align, loc := raw.loc }
     return ptrTo (mkE (.compoundLit name #[.store #[] raw]) ty .lvalue raw.loc)
 
+/-- A call of the embedder builtin `d` (`Env.builtins`): each argument is
+converted to its parameter's type (`typed`, as by assignment), must be a
+scalar (`scalar`), or takes part in the common type of the `common` ones.
+That is their usual arithmetic conversions when they are all arithmetic;
+otherwise they must be pointers or null pointer constants, at least one a
+pointer, whose composite type it is, as for the second and third operands
+of `?:` (6.5.15p6: compatible pointees give their composite type, `void`
+and an object type `void`; the qualifiers are those of both). -/
+partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Syntax.Expr) :
+    ElabM AExpr := do
+  let n := d.name
+  if args.size != d.params.size then
+    fail pos "expr.builtin-args" s!"{n} takes {d.params.size} argument{if d.params.size == 1 then "" else "s"}"
+  let mut xs : Array AExpr := #[]
+  for h : i in [0:args.size] do
+    let x ← elabRValue args[i]
+    match d.params[i]! with
+    | .typed t =>
+      if t matches .void then
+        fail x.loc "expr.builtin-args" s!"parameter {i + 1} of {n} has type void"
+      xs := xs.push (← convertAssign x t.toQualType s!"argument {i + 1} of {n}")
+    | .scalar => requireScalar x s!"argument {i + 1} of {n}"; xs := xs.push x
+    | .common => xs := xs.push x
+  let commonIdx := (List.range d.params.size).filter (d.params[·]! matches .common)
+  let common := commonIdx.map (xs[·]!)
+  -- The common type, and the arguments converted to it.
+  let mut cty : Option QualType := none
+  if !common.isEmpty then
+    let s ← get
+    if common.all (·.ty.ty.isArithmetic) then
+      let mut t := (← promote common.head!).ty.ty
+      for x in common.tail do t ← commonType t (← promote x).ty.ty pos
+      for i in commonIdx do xs := xs.set! i (convTo .usualArith (← promote xs[i]!) t)
+      cty := some (.ofType t)
+    else
+      let mut pt : Option QualType := none
+      for x in common do
+        if let .pointer q := x.ty.ty then
+          pt := match pt with
+            | none => some q
+            | some p =>
+              if compatibleType s p.ty q.ty then
+                some (qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals))
+              else if voidAndObject p q then some (qualify (.ofType .void) (p.quals.union q.quals))
+              else none
+          if pt.isNone then
+            fail pos "expr.builtin-args" s!"the pointer arguments of {n} have no composite type"
+        else if !(← isNullPointerConstant x) then
+          fail x.loc "expr.builtin-args" s!"the arguments of {n} with the common type are neither all arithmetic nor pointers or null pointer constants"
+      let some p := pt | fail pos "expr.builtin-args" s!"the arguments of {n} with the common type include no pointer"
+      let t : QualType := .ofType (.pointer p)
+      for i in commonIdx do
+        let x := xs[i]!
+        xs := xs.set! i (if x.ty.ty.isPointer then convTo .pointerToPointer x t.ty else conv .nullToPointer x t)
+      cty := some t
+  let res ← match d.result, cty with
+    | .typed t, _ => pure t.toQualType
+    | .common, some t => pure t
+    | .common, none => fail pos "expr.builtin-args" s!"{n} has a common result type but no common parameter"
+  return mkE (.builtin .embedder xs n) res .rvalue pos
+
 /-- The builtins of PLAN.md, *Accepted language*, other than those with
 their own syntax. Returns `none` for a name that is not a builtin. -/
 partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
@@ -1004,7 +1067,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   let nargs (k : Nat) : ElabM Unit := do
     if args.size != k then fail pos "expr.builtin-args" s!"{n} takes {k} argument{if k == 1 then "" else "s"}"
   let voidT : QualType := .ofType .void
-  let mk (b : Ast.Builtin) (xs : Array AExpr) (ty : QualType) : AExpr := mkE (.builtin b xs) ty .rvalue pos
+  let mk (b : Ast.Builtin) (xs : Array AExpr) (ty : QualType) : AExpr := mkE (.builtin b xs n) ty .rvalue pos
   let argAs (i : Nat) (ty : QualType) : ElabM AExpr := do
     convertAssign (← elabRValue args[i]!) ty s!"argument {i + 1} of {n}"
   let bitOp (b : Nat → Ast.Builtin) (k : IntKind) (res : Option QualType) : ElabM (Option AExpr) := do

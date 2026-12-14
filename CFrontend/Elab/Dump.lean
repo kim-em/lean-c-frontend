@@ -95,7 +95,7 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     exprAtomics (exprAtomics (exprAtomics acc c) a) b
   | .call f args _ => args.foldl exprAtomics (exprAtomics acc f)
-  | .builtin _ args => args.foldl exprAtomics acc
+  | .builtin _ args _ => args.foldl exprAtomics acc
   | .compoundLit _ steps => steps.foldl stepAtomics acc
   | .stmtExpr _ body v =>
     let acc := body.foldl stmtAtomics acc

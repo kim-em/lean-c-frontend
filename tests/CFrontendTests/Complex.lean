@@ -722,7 +722,7 @@ def interpTests : List TestCase :=
      (.ok (.int 1)),
    checkEq "nan i != nan i" (ev (e (.cmp .ne .complexDouble (cc 0 nan) (cc 0 nan)) intT)) (.ok (.int 1)),
    checkEq "__imag__ __builtin_complex(1.0, 2.0)"
-     (ev (e (.complexPart true (e (.builtin .complex #[fc (d 1), fc (d 2)]) dzT)) dT)) (.ok (.float (d 2))),
+     (ev (e (.complexPart true (e (.builtin .complex #[fc (d 1), fc (d 2)] "__builtin_complex") dzT)) dT)) (.ok (.float (d 2))),
    checkEq "g = 1 + 2i; __imag__ g = 5; g"
      (ev (e (.comma (e (.assign gVar (cc (d 1) (d 2))) dzT)
        (e (.comma (e (.assign (e (.complexPart true gVar) dT .lvalue) (fc (d 5))) dT) (rd gVar)) dzT)) dzT))

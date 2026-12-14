@@ -777,8 +777,8 @@ def complexTests : List TestCase :=
        (ty (.float .float)) .usualArith .assign) dT), retZ] #[var "w" fzT]),
    reject "x *= z converted back by a cast"
      (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dT .usualArith .cast) dT)),
-   pass "__builtin_complex(x, x)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, xR]) dzT))]),
-   reject "__builtin_complex(x, 1)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, ic 1]) dzT))]),
+   pass "__builtin_complex(x, x)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, xR] "__builtin_complex") dzT))]),
+   reject "__builtin_complex(x, 1)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, ic 1] "__builtin_complex") dzT))]),
    reject "a long double _Complex value"
      (cplxFn #[.expr (e (.conv .cast zR) (ty (.complex .longDouble))), retZ])]
 

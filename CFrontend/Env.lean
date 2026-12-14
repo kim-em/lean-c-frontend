@@ -7,6 +7,7 @@ import CFrontend.Preprocess.Predefined
 import CFrontend.Preprocess.Headers
 import CFrontend.Preprocess.Internal.Engine
 import CFrontend.Util.Json
+import CFrontend.Ast.Json
 
 /-!
 # The elaboration environment
@@ -97,6 +98,12 @@ structure Env where
   noWarnings : Bool := false
   /-- The largest preprocessed text accepted (`cpp.output-limit`). -/
   maxPreprocessedBytes : Nat := defaultMaxPreprocessedBytes
+  /-- Builtins of the embedder, with their signatures (`Ast.BuiltinDecl`):
+  a call that names one, `name(args)`, is an `Ast.ExprNode.builtin
+  .embedder` node whatever else the name denotes, and the program records
+  them (`Program.builtins`). A frontend builtin of the same name is
+  replaced. -/
+  builtins : Array Ast.BuiltinDecl := #[]
   deriving Inhabited
 
 namespace Env
@@ -133,7 +140,7 @@ def ofOptions (opts : Options) : Env :=
   { forTarget opts.target #[] opts.includeDirs with
     dialect := opts.dialect, profile := opts.profile, macros := opts.macros,
     preIncludes := opts.preIncludes, permissive := opts.permissive, noWarnings := opts.noWarnings,
-    maxPreprocessedBytes := opts.maxPreprocessedBytes }
+    maxPreprocessedBytes := opts.maxPreprocessedBytes, builtins := opts.builtins }
 
 /-- Add (or replace) the file `path`. -/
 def addFile (env : Env) (path : String) (contents : ByteArray) : Env :=
@@ -148,7 +155,7 @@ fields that the preprocessors and the elaborator read are set; `cpp`,
 def toOptions (env : Env) : Options :=
   { target := env.target, dialect := env.dialect, profile := env.profile, macros := env.macros,
     preIncludes := env.preIncludes, permissive := env.permissive, noWarnings := env.noWarnings,
-    maxPreprocessedBytes := env.maxPreprocessedBytes }
+    maxPreprocessedBytes := env.maxPreprocessedBytes, builtins := env.builtins }
 
 /-- The predefined macros, standard ones first (as both preprocessors
 define them). -/
@@ -245,7 +252,7 @@ def toJson (env : Env) : Except String Json := do
     ("date", str env.date), ("time", str env.time),
     ("permissive", .bool env.permissive), ("noWarnings", .bool env.noWarnings),
     ("maxPreprocessedBytes", .num env.maxPreprocessedBytes),
-    ("files", .arr files)]
+    ("files", .arr files), ("builtins", .arr (env.builtins.map Ast.JsonCodec.builtinToJson))]
 
 /-- The members of the object `j` are among `known`. -/
 private def onlyMembers (what : String) (known : List String) (j : Json) : Except String Unit := do
@@ -258,7 +265,7 @@ newer form is not misread. -/
 def ofJson (j : Json) : Except String Env := do
   onlyMembers "an environment" ["format", "version", "target", "dialect", "reject", "macros",
     "preIncludes", "searchDirs", "frontendIncludeDir", "date", "time", "permissive", "noWarnings",
-    "maxPreprocessedBytes", "files"] j
+    "maxPreprocessedBytes", "files", "builtins"] j
   let get (k : String) : Except String Json := match j.get? k with
     | some v => pure v
     | none => throw s!"missing member '{k}' in an environment"
@@ -326,7 +333,12 @@ def ofJson (j : Json) : Except String Env := do
       | some _ => throw s!"member '{k}' of a file must be a string"
     if files.contains path then throw s!"the file '{path}' is given twice"
     files := files.insert path { contents, readable, realPath := ← opt "realPath", timestamp := ← opt "timestamp" }
-  return { target, dialect, profile := Profile.ofList rejected.toList, macros,
+  -- Absent in the documents written before embedder builtins.
+  let builtins ← match j.get? "builtins" with
+    | none => pure #[]
+    | some (.arr bs) => bs.mapM Ast.JsonCodec.builtinOfJson
+    | some _ => throw "member 'builtins' must be an array"
+  return { target, dialect, profile := Profile.ofList rejected.toList, macros, builtins,
            preIncludes := ← strs "preIncludes", searchDirs,
            frontendIncludeDir := ← getStr j "frontendIncludeDir", files,
            date := ← getStr j "date", time := ← getStr j "time",

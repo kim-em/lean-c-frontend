@@ -426,6 +426,21 @@ requirement `x86float`).
   size expression of a VLA `sizeof`, needs the new cases; one that folds
   should take `value`, and one that evaluates `vlaSizeof` its `size`.
   JSON stays at version 1.
+- Embedder builtins and builtin spellings (#46): `ExprNode.builtin` has a
+  third field, `name`, the callee as written (`__builtin_clzl` or
+  `__builtin_clzll`, both `clz 64` on LP64; JSON `name`, always written,
+  optional on reading); a `match` needs the extra pattern. `Env` and
+  `Options` have a new field `builtins : Array Ast.BuiltinDecl` (default
+  none): builtins the embedder declares, with `typed`, `scalar` or
+  `common` parameters and a `typed` or `common` result, the common type
+  being the usual arithmetic conversions or the composite pointer type of
+  the `common` arguments (`docs/INTERFACE.md`, *Embedder builtins*). A call
+  of one is `builtin .embedder args name` (new `Builtin.embedder`), and
+  `Program.builtins` records the declarations (JSON `builtins`, optional,
+  omitted when empty); the environment's JSON has an optional `builtins`
+  member, always written. The interpreter does not run them
+  (`embedder-builtin`); the linker merges them by name. JSON stays at
+  version 1.
 - `Quals` has a new field, `align : Nat` (default 0; #45): the alignment
   of an aligned typedef or pointer declarator (`docs/AST.md`, *Types*:
   aligned types). It takes part in `Quals` equality and `QualType.same`

@@ -35,7 +35,7 @@ partial def exprs (x : Expr) : List Expr :=
     | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => [a, b]
     | .cond a b c | .atomicCompareExchange a b c .. => [a, b, c]
     | .call f args _ => f :: args.toList
-    | .builtin _ args => args.toList
+    | .builtin _ args _ => args.toList
     | .stmtExpr _ body v => body.toList.flatMap stmtExprs ++ v.toList
     | _ => []
   x :: kids.flatMap exprs

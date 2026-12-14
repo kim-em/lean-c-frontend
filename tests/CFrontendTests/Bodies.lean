@@ -38,7 +38,7 @@ partial def exprNodes (e : Expr) : Array Expr :=
   | .ptrCompoundAssign a b _ _ => exprNodes a ++ exprNodes b
   | .cond c a b => exprNodes c ++ exprNodes a ++ exprNodes b
   | .call f args _ => exprNodes f ++ args.flatMap exprNodes
-  | .builtin _ args => args.flatMap exprNodes
+  | .builtin _ args _ => args.flatMap exprNodes
   | .compoundLit _ steps => steps.flatMap stepNodes
   | .stmtExpr _ body v => body.flatMap stmtNodes ++ (v.map exprNodes).getD #[]
   | _ => #[]
@@ -192,7 +192,7 @@ def vaListTests : List TestCase :=
   let (pc, dc) := elabC (pre a64 ++ "void f(va_list ap) { __builtin_va_copy(ap, get()); }") "gnu17" a64
   -- Every va_list operand (of va_copy here) is the address of an lvalue.
   let operands := (nodesOf pc "f").filterMap fun e => match e.node with
-    | .builtin .vaCopy args => some args
+    | .builtin .vaCopy args _ => some args
     | _ => none
   let addrOfLvalue (x : Expr) := match x.node with
     | .addrOf y => y.cat == .lvalue
@@ -382,6 +382,72 @@ where
       | s => s
     { q with functions := q.functions.map fun f => { f with body := f.body.map fun b => { b with body := go b.body } } }
 
+/-- Embedder builtins (`Options.builtins`) and builtin spellings (#46). -/
+def builtinTests : List TestCase :=
+  let ui : BuiltinType := .int .uint
+  let sel : BuiltinDecl := { name := "__builtin_sel", params := #[.scalar, .common, .common], result := .common }
+  let pop : BuiltinDecl := { name := "my_pop", params := #[.typed (.int .ulong)], result := .typed (.int .int) }
+  let st : BuiltinDecl := { name := "my_store", params := #[.typed (.pointer ui), .typed ui], result := .typed .void }
+  let bs := #[sel, pop, st]
+  let elabB (src : String) : Program × Array Diagnostic :=
+    let opts : Options := { builtins := bs }
+    let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+    let (p, ds2) := Elab.elaborate opts sys tu
+    (p, ds ++ ds2)
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let embedded (p : Program) (fn : String) : Array (String × CType × List CType) :=
+    (nodesOf p fn).filterMap fun e => match e.node with
+      | .builtin .embedder args n => some (n, e.ty.ty, args.toList.map (·.ty.ty))
+      | _ => none
+  let (a, da) := elabB "long f(int c, short x, long y) { return __builtin_sel(c, x, y); }
+    double g(double *p, float x) { return __builtin_sel(p, x, 1); }"
+  let (b, db) := elabB "const int *f(int c, int *x, const int *y) { return __builtin_sel(c, x, y); }
+    int *g(int c, int *x) { return __builtin_sel(c, 0, x); }
+    void *h(int c, int *x, void *y) { return __builtin_sel(c, x, y); }"
+  let (c, dc) := elabB "int f(char x) { return my_pop(x); } void g(unsigned *p) { my_store(p, 3); }"
+  let (n, dn) := elabC "int f(unsigned long x) { return __builtin_clzl(x) + __builtin_clzll(x) + __builtin_ctz(1u); }"
+  let names := (nodesOf n "f").filterMap fun e => match e.node with
+    | .builtin b _ nm => some (b, nm)
+    | _ => none
+  let cip : CType := .pointer (.mk (.int .int) { const := true } none)
+  [checkEq "arithmetic common arguments: no errors" (errorIds da) [],
+   checkEq "the usual arithmetic conversions"
+     ((embedded a "f").map (·.2.1)) #[.int .long],
+   check "the common arguments are converted"
+     ((embedded a "f").all (·.2.2 == [.int .int, .int .long, .int .long])),
+   checkEq "with a pointer as the scalar" ((embedded a "g").map (·.2.1)) #[.float .float],
+   check "the checker accepts them" (ok a),
+   check "the program records the builtins" (a.builtins == bs),
+   check "the JSON round trip" ((JsonCodec.roundTrip a).toOption.isSome),
+   checkEq "pointer common arguments: no errors" (errorIds db) [],
+   checkEq "the composite pointer type"
+     (((embedded b "f").map (·.2.1)) ++ (embedded b "g").map (·.2.1) ++ (embedded b "h").map (·.2.1))
+     #[cip, .pointer (.ofType (.int .int)), .pointer (.ofType .void)],
+   check "the checker accepts those" (ok b),
+   checkEq "typed parameters: no errors" (errorIds dc) [],
+   checkEq "typed arguments are converted" ((embedded c "f").map (·.2.2)) #[[.int .ulong]],
+   check "the checker accepts typed ones" (ok c),
+   check "a wrong result type is rejected"
+     (!ok { a with builtins := #[{ sel with result := .typed (.int .int) }] }),
+   check "an undeclared embedder builtin is rejected" (!ok { a with builtins := #[] }),
+   checkEq "too few arguments" (errorIds (elabB "int f(int c) { return __builtin_sel(c, 1); }").2)
+     ["expr.builtin-args"],
+   checkEq "no common type" (errorIds (elabB "int f(int c, int *p) { return __builtin_sel(c, p, 1.0); }").2)
+     ["expr.builtin-args"],
+   checkEq "no composite pointer type"
+     (errorIds (elabB "int f(int c, int *p, long *q) { return *__builtin_sel(c, p, q); }").2)
+     ["expr.builtin-args"],
+   checkEq "a scalar argument that is not" (errorIds (elabB "struct S { int a; } s; int f(void) { return __builtin_sel(s, 1, 2); }").2)
+     ["expr.type"],
+   checkEq "builtin spellings: no errors" (errorIds dn) [],
+   checkEq "the spellings are kept"
+     names #[(.clz 64, "__builtin_clzl"), (.clz 64, "__builtin_clzll"), (.ctz 32, "__builtin_ctz")],
+   check "and round-trip" ((JsonCodec.roundTrip n).toOption.isSome),
+   check "--emit=c prints the spellings and the embedder's calls"
+     (let out (q : Program) := Emit.emitC Target.x86_64_linux Dialect.default q
+      let has (q : Program) (t : String) := ((out q).splitOn t).length > 1
+      has n "__builtin_clzl(" && has n "__builtin_clzll(" && has a "__builtin_sel(" && has c "my_store(")]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -390,6 +456,6 @@ def suites : List (String × List TestCase) :=
    ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
-   ("type queries and identity casts", typeQueryTests)]
+   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests)]
 
 end CFrontendTests.BodyTests

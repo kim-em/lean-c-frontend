@@ -77,7 +77,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .incDec pre inc e k ct => .incDec pre inc (expr f e) k ct
   | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
   | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
-  | .builtin b args => .builtin b (args.map (expr f))
+  | .builtin b args n => .builtin b (args.map (expr f)) n
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n steps => .compoundLit n (steps.map (step f))
   | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))

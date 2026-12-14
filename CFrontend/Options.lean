@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import CFrontend.Target
 import CFrontend.Dialect
 import CFrontend.Profile
+import CFrontend.Ast.Expr
 
 /-!
 # Options
@@ -68,6 +69,8 @@ structure Options where
   with `profile.*` diagnostics, whose predefined macros both preprocessors
   see. -/
   profile : Profile := {}
+  /-- Builtins the embedder declares (`Env.builtins`). -/
+  builtins : Array Ast.BuiltinDecl := #[]
 
 instance : Inhabited Options := ⟨{}⟩
 

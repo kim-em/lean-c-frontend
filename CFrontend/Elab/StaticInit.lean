@@ -393,7 +393,7 @@ partial def evalArith (s : State) (e : AExpr) : CEval CVal := do
   if let some f ← cfmtOf e.ty.ty then
     match e.node with
     | .complexConst re im => return .cpx re im
-    | .builtin .complex #[x, y] =>
+    | .builtin .complex #[x, y] _ =>
       let (re, _) := (← evalArith s x).toCpx f
       let (im, _) := (← evalArith s y).toCpx f
       return .cpx re im

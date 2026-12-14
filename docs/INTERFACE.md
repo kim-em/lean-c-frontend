@@ -98,6 +98,7 @@ determines the result:
 | `date`, `time` | `__DATE__` and `__TIME__`, quotes included (default `"Jan  1 1970"` and `"00:00:00"`) |
 | `permissive`, `noWarnings` | `-fpermissive` and `-w` |
 | `maxPreprocessedBytes` | the largest preprocessed text (`cpp.output-limit`) |
+| `builtins` | the embedder's builtins (*Embedder builtins* below) |
 
 The predefined macros follow from the target, the dialect and the profile
 (`Env.predefined`: the standard macros, then `predefinedMacros`), as for
@@ -113,6 +114,29 @@ nothing else exists. The frontend's headers wrap the compiler's and the C
 library's (`#include_next`), so the compiler's own header directory (with
 `stddef.h`, `stdarg.h`, `float.h`, `limits.h`, `stdatomic.h`) belongs on
 the list.
+
+**Embedder builtins.** An embedder declares its own builtins in
+`Env.builtins` (and `Options.builtins`), each an `Ast.BuiltinDecl`: a
+`name`, its parameters and its result. A parameter is `typed t` (the
+argument is converted to `t` as by assignment), `scalar` (any scalar
+argument, unconverted) or `common`; the result is `typed t` or `common`.
+The arguments of the `common` parameters are converted to their common
+type: their usual arithmetic conversions (C11 6.3.1.8) when they are all
+arithmetic, and otherwise their composite pointer type, as for the second
+and third operands of `?:` (6.5.15p6; null pointer constants allowed, at
+least one pointer needed). A `common` result has that type. The types `t`
+are `Ast.BuiltinType`s: `void`, the integer, real floating and complex
+types, and pointers to them with qualified pointees. For example, a
+select builtin `__builtin_sel(c, a, b)`, whose value is that of `c ? a :
+b` but which evaluates all three operands, is `{ name := "__builtin_sel",
+params := #[.scalar, .common, .common], result := .common }`. A call
+`name(args)` of a declared name is a `builtin .embedder args name` node
+(`docs/AST.md`, *Builtins*), whatever else the name denotes, and the
+program records the declarations (`Program.builtins`); the checker checks
+the call against the declaration. Wrong arguments are `expr.builtin-args`
+(`expr.type` for a `scalar` one that is not). The interpreter does not run
+them (`embedder-builtin`), and `--emit=c` prints them as calls, so a
+compiler for the output needs to know them too.
 
 **Building an environment without a host compiler.** `Env.x86_64LinuxGlibc
 dirs` (and `Env.aarch64LinuxGlibc`, `Env.forTarget`) gives the search list
@@ -156,8 +180,13 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 "preIncludes":[S...],"searchDirs":[{"path":S,"system":B}...],
 "frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
 "maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S|"readable":false),
-"realPath":S?,"timestamp":S?}...]}`. Every member is required except the
-optional `realPath` and `timestamp` of a file; unknown members (of the
+"realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R}...]}`,
+where a builtin's parameter `P` is `"scalar"`, `"common"` or `{"type":S}`,
+and its result `R` `"common"` or `{"type":S}`, `S` the type's C spelling
+(`const char * const *`: qualifiers and a base type, then `*`s each
+followed by the qualifiers of the pointer it forms). Every member is
+required except the optional `realPath` and `timestamp` of a file and
+`builtins` (absent, none; it is always written); unknown members (of the
 environment, of a search directory and of a file), an unknown target,
 dialect or feature class, and another `version` are refused. A file that
 cannot be read has `"readable":false` and no contents. The target is

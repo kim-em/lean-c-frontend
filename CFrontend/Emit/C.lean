@@ -518,7 +518,7 @@ def assignTo (tgt v : Expr) : Expr :=
 def memcpyTo (tgt src : Expr) (n : Nat) : Expr :=
   let dst := mkE (.conv .pointerToPointer (mkE (.addrOf tgt) (ptrTo tgt.ty))) voidPtr
   let src := mkE (.conv .pointerToPointer src) constVoidPtr
-  mkE (.builtin .memcpy #[dst, src, mkE (.intConst n) (.ofType (.int .ulong))]) voidPtr
+  mkE (.builtin .memcpy #[dst, src, mkE (.intConst n) (.ofType (.int .ulong))] "__builtin_memcpy") voidPtr
 
 def isAggregate (t : CType) : Bool :=
   match t with
@@ -670,7 +670,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
-  | .builtin _ args => args.foldl r acc
+  | .builtin _ args _ => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
   | .stmtExpr _ body v =>
     let acc := body.foldl (foldS f g) acc
@@ -1191,7 +1191,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
       | .conv .functionDecay g => pe g
       | _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
-  | .builtin b args => builtin b args
+  | .builtin b args n => builtin b args n
   | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
   | .compoundLit name steps =>
     if c.declAtInit.contains name then
@@ -1406,7 +1406,11 @@ partial def vaOperand (ap : Expr) : M String := do
     | .addrOf x => return (← pe x).1
     | _ => return "(*" ++ (← pe ap).1 ++ ")"
 
-partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
+/-- The builtin `b` is printed with its recorded spelling `n` when that is
+one of the spellings that elaborate to `b` (`__builtin_clzl` and
+`__builtin_clzll` are both `clz 64` on LP64), and otherwise with one chosen
+from its operand. An embedder's builtin is printed as `n(args)`. -/
+partial def builtin (b : Builtin) (args : Array Expr) (n : String) : M (String × Bool) := do
   let c ← read
   -- Printing is stateful (it creates objects), so each operand is printed
   -- once: the `va_*` operands by `vaOperand`, the others here.
@@ -1420,7 +1424,15 @@ partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
     match args[0]? with
     | some a => if a.ty.ty == .int .ullong then "ll" else "l"
     | none => "l"
+  -- `base`, `basel` and `basell` for a builtin on `unsigned int`, `long`
+  -- or `long long` of width `w`: the recorded spelling if it is one of
+  -- these, of that width.
+  let sized (base : String) (w : Nat) : String :=
+    let ok := [("", IntKind.uint), ("l", .ulong), ("ll", .ullong)].any fun (s, k) =>
+      n == base ++ s && c.t.intWidth k == w
+    if ok then n else base ++ sfx w
   match b with
+  | .embedder => call n as
   -- Without a named parameter (C23 `f(...)`), `0`, as in `<stdarg.h>`.
   | .vaStart => call "__builtin_va_start" [← vaOperand args[0]!, if c.lastParam.isEmpty then "0" else c.lastParam]
   | .vaEnd => call "__builtin_va_end" [← vaOperand args[0]!]
@@ -1428,9 +1440,9 @@ partial def builtin (b : Builtin) (args : Array Expr) : M (String × Bool) := do
   | .unreachable => call "__builtin_unreachable" []
   | .trap => call "__builtin_trap" []
   | .bswap w => call s!"__builtin_bswap{w}" as
-  | .clz w => call ("__builtin_clz" ++ sfx w) as
-  | .ctz w => call ("__builtin_ctz" ++ sfx w) as
-  | .popcount w => call ("__builtin_popcount" ++ sfx w) as
+  | .clz w => call (sized "__builtin_clz" w) as
+  | .ctz w => call (sized "__builtin_ctz" w) as
+  | .popcount w => call (sized "__builtin_popcount" w) as
   | .fabs => call "__builtin_fabs" as
   | .sqrt => call "__builtin_sqrt" as
   | .complex => call "__builtin_complex" as
@@ -2493,7 +2505,7 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
     constStringsE (constStringsE (constStringsE acc x) a) b
   | .call f args _ => args.foldl constStringsE (constStringsE acc f)
-  | .builtin _ args => args.foldl constStringsE acc
+  | .builtin _ args _ => args.foldl constStringsE acc
   | .compoundLit _ steps => steps.foldl constStringsI acc
   | .stmtExpr _ body v =>
     let acc := body.foldl constStringsS acc

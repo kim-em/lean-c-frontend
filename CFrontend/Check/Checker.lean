@@ -480,7 +480,7 @@ instance : Decidable (IncDecOK Γ l k ct T cat) := by
   unfold IncDecOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
-instance : Decidable (BuiltinOK Γ b args T cat) := by
+instance : Decidable (BuiltinOK Γ b args name T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
 instance : Decidable (VaArgOK Γ ap T cat) := by unfold VaArgOK; infer_instance
 instance : Decidable (AtomicObjOK Γ x) := by
@@ -1212,10 +1212,10 @@ def checkExpr (C : Ctx) : Expr → Check
       (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
     checkExpr C fn
     checkExprs C args
-  | .mk (.builtin b ⟨args⟩) T cat loc => do
+  | .mk (.builtin b ⟨args⟩ name) T cat loc => do
     common C T cat loc
-    req (decide (BuiltinOK C.env b ⟨args⟩ T cat)) loc
-      (C.fnMsg s!"builtin {repr b}: wrong operands or result type")
+    req (decide (BuiltinOK C.env b ⟨args⟩ name T cat)) loc
+      (C.fnMsg s!"builtin {name}: wrong operands or result type")
     checkExprs C args
   | .mk (.vaArg ap) T cat loc => do
     common C T cat loc

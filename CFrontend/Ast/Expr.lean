@@ -182,7 +182,141 @@ inductive Builtin where
   rvalues of one real floating type `R` (`float` or `double`); the value,
   of type `R _Complex`, has them as its real and imaginary parts. -/
   | complex
+  /-- A builtin the embedder declared (`Env.builtins`, `Program.builtins`):
+  the declaration of the node's name gives its operands and result
+  (`BuiltinDecl`). The frontend does not know what it computes. -/
+  | embedder
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The spelling the JSON decoder gives a builtin node that has none: the
+GCC name of its operation (`__builtin_clz` for every width; a node keeps
+the callee's own spelling, such as `__builtin_clzll`). An `embedder`
+builtin has no spelling of its own. -/
+def Builtin.defaultName : Builtin → String
+  | .vaStart => "__builtin_va_start" | .vaEnd => "__builtin_va_end"
+  | .vaCopy => "__builtin_va_copy" | .unreachable => "__builtin_unreachable"
+  | .trap => "__builtin_trap" | .bswap w => s!"__builtin_bswap{w}"
+  | .clz _ => "__builtin_clz" | .ctz _ => "__builtin_ctz" | .popcount _ => "__builtin_popcount"
+  | .fabs => "__builtin_fabs" | .sqrt => "__builtin_sqrt" | .memcpy => "__builtin_memcpy"
+  | .overflow .add => "__builtin_add_overflow" | .overflow .sub => "__builtin_sub_overflow"
+  | .overflow .mul => "__builtin_mul_overflow" | .complex => "__builtin_complex"
+  | .embedder => ""
+
+/-- A type in the signature of an embedder builtin (`BuiltinDecl`): `void`,
+an arithmetic type, or a pointer to one of these types with the qualifiers
+`quals` (of the type pointed to). It names no structure, union, enumeration
+or typedef, so that it means the same in every program. -/
+inductive BuiltinType where
+  | void
+  | int (k : IntKind)
+  | float (k : FloatKind)
+  | complex (k : FloatKind)
+  | pointer (pointee : BuiltinType) (quals : Quals := {})
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- How an argument of an embedder builtin is passed (`BuiltinDecl`). -/
+inductive BuiltinParam where
+  /-- Converted to the type, as if by assignment (C11 6.5.16.1), as an
+  argument to a parameter of a prototype is (6.5.2.2p7). -/
+  | typed (t : BuiltinType)
+  /-- A value of scalar type, not converted (after lvalue conversion and
+  decay), such as a condition compared with 0. -/
+  | scalar
+  /-- A value of the common type of all the `common` arguments, which are
+  converted to it: the usual arithmetic conversions (6.3.1.8) when they all
+  have arithmetic type, else, when they are pointers or null pointer
+  constants with at least one pointer, the type of a conditional
+  expression with them as its operands (6.5.15p6: the composite type of
+  compatible pointed-to types with the qualifiers of both, or a qualified
+  `void *`; a null pointer constant takes the other operand's type). -/
+  | common
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The type of the value of an embedder builtin (`BuiltinDecl`). -/
+inductive BuiltinResult where
+  /-- The type (`void` for none). -/
+  | typed (t : BuiltinType)
+  /-- The common type of the `common` arguments (`BuiltinParam.common`),
+  of which there must be at least one. -/
+  | common
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- An embedder builtin (`Env.builtins`): a call `name(args)` is an
+`ExprNode.builtin .embedder args name`, with one argument per parameter,
+each passed as the parameter says, and a result of the type `result`
+gives. For `__builtin_sel(c, a, b)`, the common type of `a` and `b`,
+`#[.scalar, .common, .common]` and `.common`; for `size_t __builtin_len(const
+char *)` on x86-64, `#[.typed (.pointer (.int .char) { const := true })]` and
+`.typed (.int .ulong)`. -/
+structure BuiltinDecl where
+  /-- The identifier a call names. -/
+  name : String
+  params : Array BuiltinParam
+  result : BuiltinResult
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+namespace BuiltinType
+
+/-- The type as an AST type. -/
+def toQualType : BuiltinType → QualType
+  | .void => .ofType .void
+  | .int k => .ofType (.int k)
+  | .float k => .ofType (.float k)
+  | .complex k => .ofType (.complex k)
+  | .pointer p q => .ofType (.pointer (.mk p.toQualType.ty q none))
+
+/-- The base types, by their C spelling. -/
+def baseNames : List (String × BuiltinType) :=
+  [("void", .void), ("_Bool", .int .bool), ("char", .int .char), ("signed char", .int .schar),
+   ("unsigned char", .int .uchar), ("short", .int .short), ("unsigned short", .int .ushort),
+   ("int", .int .int), ("unsigned int", .int .uint), ("long", .int .long),
+   ("unsigned long", .int .ulong), ("long long", .int .llong),
+   ("unsigned long long", .int .ullong), ("__int128", .int .int128),
+   ("unsigned __int128", .int .uint128), ("float", .float .float), ("double", .float .double),
+   ("long double", .float .longDouble), ("float _Complex", .complex .float),
+   ("double _Complex", .complex .double), ("long double _Complex", .complex .longDouble)]
+
+private def qualWords (q : Quals) : List String :=
+  (if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
+    (if q.restrict then ["restrict"] else [])
+
+/-- The C spelling, with qualifiers before the base type and after each
+`*`: `const char *`, `int * const *`. The alignment of an aligned type has
+no spelling. -/
+def spelling (t : BuiltinType) : String :=
+  go t {}
+where
+  go : BuiltinType → Quals → String
+    | .pointer p qp, q => " ".intercalate ([go p qp, "*"] ++ qualWords q)
+    | b, q => " ".intercalate (qualWords q ++ [(baseNames.find? (·.2 == b)).map (·.1) |>.getD "?"])
+
+/-- Read a spelling (`spelling`): qualifiers and one of the base type
+names (`baseNames`, exactly so spelled), then `*`s, each followed by the
+qualifiers of the pointer it forms (the outermost pointer, the type
+itself, has none). -/
+def parse? (s : String) : Option BuiltinType := do
+  let words := (s.replace "*" " * ").splitOn " " |>.filter (· ≠ "")
+  let isQual (w : String) := w == "const" || w == "volatile" || w == "restrict"
+  let addQual (q : Quals) (w : String) : Quals :=
+    if w == "const" then { q with const := true } else if w == "volatile" then { q with volatile := true }
+    else { q with restrict := true }
+  let (head, rest) := words.span (· ≠ "*")
+  let q0 := (head.filter isQual).foldl addQual {}
+  let base ← (baseNames.find? (·.1 == " ".intercalate (head.filter (!isQual ·)))).map (·.2)
+  let mut t := base
+  let mut q := q0
+  let mut rest := rest
+  while !rest.isEmpty do
+    -- `rest` starts with `*`.
+    let (qs, more) := (rest.drop 1).span (· ≠ "*")
+    unless qs.all isQual do none
+    t := .pointer t q
+    q := qs.foldl addQual {}
+    rest := more
+  if q != {} then none
+  return t
+
+end BuiltinType
 
 /-- A memory order (C11 7.17.3), as the `<stdatomic.h>` generic functions
 and the GCC `__atomic_*` builtins name it (`__ATOMIC_RELAXED` = 0 …
@@ -427,8 +561,10 @@ inductive ExprNode where
   converted to the parameter types, and arguments from position
   `fnType.params.length` on are variadic, already default-promoted. -/
   | call (fn : Expr) (args : Array Expr) (fnType : FunType)
-  /-- A builtin, applied to its arguments. -/
-  | builtin (b : Builtin) (args : Array Expr)
+  /-- A builtin, applied to its arguments. `name` is the callee as
+  written (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on
+  LP64 targets); for an `embedder` builtin, the name of its declaration. -/
+  | builtin (b : Builtin) (args : Array Expr) (name : String)
   /-- `__builtin_va_arg(ap, T)`: `ap` is a pointer to the `va_list`
   structure, as for `Builtin.vaStart`; the node's type is `T`. -/
   | vaArg (ap : Expr)

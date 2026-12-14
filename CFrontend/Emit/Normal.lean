@@ -570,7 +570,7 @@ partial def px (e : Expr) : B String := do
       | .conv .functionDecay g => g
       | _ => f
     return s!"(call {← px f'}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
-  | .builtin .memcpy #[dst, src, n] =>
+  | .builtin .memcpy #[dst, src, n] _ =>
     -- The output's zeroing and string copies: of the whole destination,
     -- from a zero object (all zero, and as large) or from the string's
     -- `__lcf_init` object (of the destination's size).
@@ -589,7 +589,8 @@ partial def px (e : Expr) : B String := do
         if let some (_, us) := c.strs.map[g]? then return s!"(string {← px d} {(trimZeros us).toList})"
       plain
     | _, _, _ => plain
-  | .builtin b args => return s!"(builtin {reprStr b}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
+  | .builtin b args n =>
+    return s!"(builtin {reprStr b} {n}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
   | .vaArg ap => return s!"(va_arg {← tyB e.ty} {← px ap})"
   | .compoundLit name steps =>
     let root : Expr := .mk (.var (.local name)) e.ty .lvalue default

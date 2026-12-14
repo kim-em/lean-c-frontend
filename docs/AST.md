@@ -31,7 +31,9 @@ A `Program` (`Ast/Program.lean`) has:
   that of the positions' offsets (`loc.offset`, the byte offset in the
   preprocessed translation unit): a defined function's `loc` is its
   definition's, and where GCC outputs an object or function among them is
-  `outputLoc`, when present, else `loc` (*Objects*, *Functions*).
+  `outputLoc`, when present, else `loc` (*Objects*, *Functions*);
+- `builtins`: the embedder's builtins the program was elaborated with
+  (`Env.builtins`), which its `embedder` builtin nodes name (*Builtins*).
 
 A program elaborated under an elaboration profile (`docs/INTERFACE.md`,
 *Elaboration profiles*) contains none of the types and nodes of the
@@ -1279,6 +1281,16 @@ which keep their operand type with the value. String literals are
 | `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
+| `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
+
+A `builtin b args name` node keeps the callee's spelling, `name`
+(`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on LP64, with
+the names telling them apart). An `embedder` builtin is one of
+`Program.builtins` (`docs/INTERFACE.md`, *Embedder builtins*), the first
+with that name: its arguments are converted as its parameters say (to a
+`typed` parameter's type, or to the common type of the `common` ones, the
+usual arithmetic conversions or the composite pointer type), and its type
+is its result's.
 
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
 pointer to the `va_list` structure. The source operand has the target's
@@ -1648,7 +1660,9 @@ the layouts are those of the original.
   it as `const`, as for `__func__`), except in an inline definition and
   in a program with file-scope `asm`, where they are literals (below).
   Every non-printable character, `"`, `\` and `?` is an octal escape.
-- Builtins are printed back as `__builtin_*` calls; `__builtin_va_start`
+- Builtins are printed back as calls, with their recorded spelling when it
+  is one of the builtin's (`__builtin_clzl`, `__builtin_clzll`), and an
+  embedder's under its name; `__builtin_va_start`
   gets the function's last named parameter as its second argument, or `0`
   when it has none (C23 `f(...)`, as in `<stdarg.h>`). Each operand is
   printed once.
@@ -2083,6 +2097,7 @@ language should do the same.
 | `strings` | array of `StringData` |
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
 | `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
+| `builtins` | array of `{"name":S,"params":[P...],"result":R}`, the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -2177,7 +2192,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
-| `builtin` | `b`: builtin; `args`: [E...] |
+| `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`) |
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
 | `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
@@ -2205,7 +2220,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "toCompute":C,"fromCompute":C}` or `{"kind":"ptrAdd","elemSize":N,
   "subtract":B}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
-  `trap`, `fabs`, `sqrt`, `memcpy` and `complex`; `{"kind":K,"width":N}` for `bswap`,
+  `trap`, `fabs`, `sqrt`, `memcpy`, `complex` and `embedder`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`.
 

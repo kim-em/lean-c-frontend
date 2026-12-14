@@ -228,6 +228,9 @@ structure Program where
   in the output; their position relative to functions and objects is not
   fixed). -/
   fileAsms : Array FileAsm := #[]
+  /-- The embedder builtins the program was elaborated with (`Env.builtins`),
+  which its `ExprNode.builtin .embedder` nodes name. -/
+  builtins : Array BuiltinDecl := #[]
   deriving Repr, Inhabited, BEq
 
 end CFrontend.Ast

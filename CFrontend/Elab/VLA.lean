@@ -71,7 +71,7 @@ where
     | .incDec pre inc e k ct => return .incDec pre inc (← exprM g e) k ct
     | .ptrIncDec pre inc e sz => return .ptrIncDec pre inc (← exprM g e) sz
     | .call fn args ft => return .call (← exprM g fn) (← args.mapM (exprM g)) ft
-    | .builtin b args => return .builtin b (← args.mapM (exprM g))
+    | .builtin b args n => return .builtin b (← args.mapM (exprM g)) n
     | .vaArg e => return .vaArg (← exprM g e)
     | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g))
     | .stmtExpr ls body v =>

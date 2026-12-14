@@ -126,7 +126,7 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
       | some s => !pure.contains s
       | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .stmtExpr .. => true
-  | .builtin b args => b == .memcpy || args.attach.any fun ⟨x, _⟩ => mayCall pure x
+  | .builtin b args _ => b == .memcpy || b == .embedder || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
   | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
@@ -183,7 +183,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => pure.contains s
       | none => false) && args.all (exprPure pure)
-  | .builtin b args =>
+  | .builtin b args _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all (exprPure pure)
@@ -252,7 +252,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   | .ptrCompoundAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
-  | .builtin _ args => args.foldl (fun acc x => exprsOfExpr x acc) acc
+  | .builtin _ args _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
   | .stmtExpr _ body v =>
     let acc := body.foldl (fun acc s => exprsOfStmt s acc) acc
@@ -352,7 +352,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => !ro.contains s
       | none => true) || args.any (hasEffect ro)
-  | .builtin b args =>
+  | .builtin b args _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
       | _ => true) || args.any (hasEffect ro)
@@ -399,7 +399,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => ro.contains s
       | none => false) && args.all ex
-  | .builtin b args =>
+  | .builtin b args _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all ex
@@ -1438,7 +1438,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let fp ← asPtr vs[0]! loc
     let argVals := (args.map (·.ty)).zip (vs.extract 1 vs.size)
     callPtr dn fp fnType argVals loc
-  | .builtin b args => builtin dn b args loc
+  | .builtin b args n => builtin dn b args n loc
   | .vaArg ap =>
     let q ← asPtr (← evalRV dn ap) loc
     let h ← vaHandle q true loc
@@ -1543,11 +1543,13 @@ def lvalueConv (dn : Nat) (x : Expr) : M Value := do
   return v
 termination_by structural dn
 
-def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (loc : SrcPos) : M Value := do
+def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (loc : SrcPos) : M Value := do
   let dn + 1 := dn | outOfDepth
   let (vs, _, _) ← evalOperands dn loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
+  -- What an embedder's builtin does is the embedder's.
+  | .embedder => unsupported "embedder-builtin" loc s!"the embedder's builtin '{n}'"
   | .complex => return .complex (← asFloat vs[0]! loc) (← asFloat vs[1]! loc)
   | .vaStart =>
     let ap ← asPtr vs[0]! loc
