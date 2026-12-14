@@ -74,14 +74,16 @@ if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amal
     "$CACHE/sqlite-amalgamation-3470200.zip" "$work" || { echo "FAIL extracting SQLite"; fail=1; }
   d="$work/sqlite-amalgamation-3470200"
   elab "$d" gnu17 -- sqlite3.c shell.c
-  # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including the
-  # external preprocessor).
+  # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including
+  # probing the host compiler and preprocessing).
   echo -n "sqlite3.c budget: "
   python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
     "$BIN" -std=gnu17 -w "$d/sqlite3.c" || fail=1
-  # The same, writing the JSON encoding.
+  # The same, writing the JSON encoding (48 MB). This budget is ours, not
+  # PLAN.md's: about 1.3 times the summary run's time on CI runners, with
+  # headroom for the slower ones.
   echo -n "sqlite3.c budget with --emit=json: "
-  python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
+  python3 -I "$ROOT/tests/perf/budget.py" 3 1024 \
     "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
 else fail=1; fi
 

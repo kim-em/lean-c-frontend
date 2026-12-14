@@ -164,11 +164,102 @@ def hashQ : Nat → QualType → UInt64
       | .atomic b s a => mixHash 43 (mixHash (hashQ d (.ofType b)) (mixHash (hash s) (hash a)))
     mixHash ht (mixHash (hash q) (hash w))
 
+/-! ### `typeEq` is equality
+
+Besides being reflexive, `typeEq` holds only of equal types, so that a hash
+set of `TypeKey`s is a set of types (`TypeKey`'s `LawfulBEq`). -/
+
+theorem listEq_eq {f : QualType → QualType → Bool} (hf : ∀ a b, f a b = true → a = b) :
+    ∀ {l l' : List QualType}, listEq f l l' = true → l = l'
+  | [], [], _ => rfl
+  | a :: as, b :: bs, h => by
+    simp only [listEq, Bool.and_eq_true] at h
+    rw [hf a b h.1, listEq_eq hf h.2]
+  | [], _ :: _, h | _ :: _, [], h => by simp [listEq] at h
+
+theorem shallowQ_eq {f : QualType → QualType → Bool} (hf : ∀ a b, f a b = true → a = b)
+    {a b : QualType} (h : shallowQ f a b = true) : a = b := by
+  obtain ⟨t, q, w⟩ := a
+  obtain ⟨t', q', w'⟩ := b
+  simp only [shallowQ, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨h, rfl⟩, rfl⟩ := h
+  congr 1
+  cases t <;> cases t' <;> simp only [shallowC, Bool.and_eq_true, decide_eq_true_eq,
+    reduceCtorEq] at h ⊢ <;> try simp_all
+  case pointer.pointer => exact hf _ _ h
+  case array.array => exact hf _ _ h.1
+  case function.function f g =>
+    obtain ⟨r, ps, v, pr⟩ := f
+    obtain ⟨r', ps', v', pr'⟩ := g
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨h1, h2⟩, rfl⟩, rfl⟩ := h
+    rw [hf _ _ h1, listEq_eq hf h2]
+  case atomic.atomic =>
+    obtain ⟨⟨h1, rfl⟩, rfl⟩ := h
+    have := hf _ _ h1
+    simp only [QualType.ofType, QualType.mk.injEq] at this
+    rw [this.1]
+
+mutual
+theorem eqC_eq : ∀ (a b : CType), eqC a b = true → a = b
+  | .void, b, h | .nullptr, b, h => by cases b <;> simp_all [eqC]
+  | .int _, b, h | .enum _, b, h | .float _, b, h | .complex _, b, h | .composite _, b, h => by
+    cases b <;> simp_all [eqC]
+  | .pointer x, b, h => by
+    cases b <;> simp only [eqC, reduceCtorEq] at h ⊢
+    rw [eqQ_eq _ _ h]
+  | .array x _, b, h => by
+    cases b <;> simp only [eqC, reduceCtorEq, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+    rw [eqQ_eq _ _ h.1, h.2]
+  | .function f, b, h => by
+    cases b <;> simp only [eqC, reduceCtorEq] at h ⊢
+    rw [eqF_eq _ _ h]
+  | .atomic x _ _, b, h => by
+    cases b <;> simp only [eqC, reduceCtorEq, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+    rw [eqC_eq _ _ h.1.1, h.1.2, h.2]
+termination_by structural a => a
+theorem eqQ_eq : ∀ (a b : QualType), eqQ a b = true → a = b
+  | .mk t q w, .mk t' q' w', h => by
+    simp only [eqQ, Bool.and_eq_true, decide_eq_true_eq] at h
+    rw [eqC_eq _ _ h.1.1, h.1.2, h.2]
+termination_by structural a => a
+theorem eqF_eq : ∀ (a b : FunType), eqF a b = true → a = b
+  | .mk r ps v p, .mk r' ps' v' p', h => by
+    simp only [eqF, Bool.and_eq_true, decide_eq_true_eq] at h
+    rw [eqQ_eq _ _ h.1.1.1, eqL_eq _ _ h.1.1.2, h.1.2, h.2]
+termination_by structural a => a
+theorem eqL_eq : ∀ (a b : List QualType), eqL a b = true → a = b
+  | [], [], _ => rfl
+  | x :: xs, y :: ys, h => by
+    simp only [eqL, Bool.and_eq_true] at h
+    rw [eqQ_eq _ _ h.1, eqL_eq _ _ h.2]
+  | [], _ :: _, h | _ :: _, [], h => by simp [eqL] at h
+termination_by structural a => a
+end
+
+theorem eqPtr_eq : ∀ (n : Nat) (a b : QualType), (eqPtr n).1 a b = true → a = b
+  | 0, a, b, h => eqQ_eq a b h
+  | n + 1, a, b, h => by
+    simp only [eqPtr, ptrStep, withPtrEq] at h
+    exact shallowQ_eq (eqPtr_eq n) h
+
+theorem typeEq_eq {a b : QualType} (h : typeEq a b = true) : a = b :=
+  eqPtr_eq ptrDepth a b h
+
+theorem typeEq_iff {a b : QualType} : typeEq a b = true ↔ a = b :=
+  ⟨typeEq_eq, fun h => h ▸ typeEq_refl a⟩
+
 /-- A type as a hash map key: `typeEq` and `hashQ 3`. -/
 structure TypeKey where
   q : QualType
 
 instance : BEq TypeKey := ⟨fun a b => typeEq a.q b.q⟩
 instance : Hashable TypeKey := ⟨fun a => hashQ 3 a.q⟩
+
+instance : LawfulBEq TypeKey where
+  eq_of_beq {a b} h := by
+    obtain ⟨a⟩ := a; obtain ⟨b⟩ := b
+    exact congrArg TypeKey.mk (typeEq_eq h)
+  rfl {a} := typeEq_refl a.q
 
 end CFrontend.Ast.TypeIntern

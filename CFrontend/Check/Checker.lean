@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Check.WellTyped
+import CFrontend.Ast.TypeIntern
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeSet
@@ -195,6 +196,197 @@ theorem intConstOK_iff {Γ : Env} {v : Int} {T : QualType} {cat : ValueCat} :
   simp only [QualType.ty]
   cases ty <;> simp [intConstB, intKindOf]
   case enum id => cases Γ.prog.enums[id]? <;> simp
+
+/-! ## `tyOK` on shared types
+
+The elaborator shares the components of types (a typedef used twice in the
+type it names is the same value twice), so a type can be exponentially
+larger as a tree than in memory: `typedef T0 (*T1)(T0); typedef T1
+(*T2)(T1); ...` (issue #19). `tyOK` walks the tree. The compiled checker
+uses `tyOKFast` instead (`@[csimp]`, proved equal), which walks it once per
+distinct component: it remembers the function types it has found well
+formed (`TyCache`, indexed by a hash of their first levels), and does not
+walk them again. (Only a function type has more
+than one component, so only through function types does the tree grow
+faster than the type in memory; the other types are walked as by `tyOK`.) Components are
+compared with `TypeIntern.typeEq`, which takes a pointer-equality shortcut,
+so a shared component is recognised in constant time. -/
+
+/-- A set of types, indexed by a hash of their first levels: each hash
+keeps at most `TyCache.cap` types, so that a lookup compares a bounded
+number of them (with `TypeIntern.typeEq`) even when many types agree in
+their first levels (`int (****)[N]` for many `N`, or many function types
+`void (struct sN *)`); the types beyond the bound are not added, and are
+walked again when met again. -/
+structure TyCache where
+  m : Std.HashMap UInt64 (List QualType) := {}
+
+def TyCache.cap : Nat := 8
+
+/-- Whether `q`, of hash `h`, is in the set. -/
+def TyCache.has (c : TyCache) (h : UInt64) (q : QualType) : Bool :=
+  (c.m.getD h []).any fun e => TypeIntern.typeEq e q
+
+/-- Add `q`, of hash `h`, unless its hash already has `cap` types. -/
+def TyCache.add (c : TyCache) (h : UInt64) (q : QualType) : TyCache :=
+  let l := c.m.getD h []
+  if l.length < TyCache.cap then ⟨c.m.insert h (q :: l)⟩ else c
+
+/-- Every type of the set satisfies `P`. -/
+def TyCache.All (P : QualType → Prop) (c : TyCache) : Prop := ∀ h, ∀ e ∈ c.m.getD h [], P e
+
+theorem TyCache.empty_all (P : QualType → Prop) : TyCache.All P {} := by
+  intro h e he; simp at he
+
+theorem TyCache.has_ok {P : QualType → Prop} {c : TyCache} (hc : c.All P) {h : UInt64}
+    {q : QualType} (hq : c.has h q = true) : P q := by
+  simp only [TyCache.has, List.any_eq_true] at hq
+  obtain ⟨e, he, heq⟩ := hq
+  rw [← TypeIntern.typeEq_eq heq]
+  exact hc h e he
+
+theorem TyCache.add_all {P : QualType → Prop} {c : TyCache} (hc : c.All P) (h : UInt64)
+    {q : QualType} (hq : P q) : (c.add h q).All P := by
+  simp only [TyCache.add]
+  split
+  · intro k e he
+    simp only [Std.HashMap.getD_insert] at he
+    split at he
+    next hk =>
+      rcases List.mem_cons.1 he with rfl | he
+      · exact hq
+      · rw [eq_of_beq hk] at he; exact hc k e he
+    next => exact hc k e he
+  · exact hc
+
+/-- The function types found well formed so far (`TypeIntern.hashQ 2`). -/
+abbrev TyMemo := TyCache
+
+section
+variable (t : Target) (p : Program)
+
+mutual
+/-- `tyOK`, skipping the components of the memo, and adding to it those it
+finds well formed. -/
+def tyOKM (M : TyMemo) : CType → Bool × TyMemo
+  | .enum id => (decide (id < p.enums.size), M)
+  | .composite id => (decide (id < p.composites.size), M)
+  | .pointer q => qtyOKM M q
+  | .array q _ => qtyOKM M q
+  | .function f => funTyOKM M f
+  | .atomic b sz al =>
+    let r := tyOKM M b
+    (r.1 && (sizeOfTy t p (.atomic b sz al)).isSome, r.2)
+  | _ => (true, M)
+def qtyOKM (M : TyMemo) : QualType → Bool × TyMemo
+  | .mk ty qs w =>
+    match ty with
+    | .function _ =>
+      let h := TypeIntern.hashQ 2 (.mk ty qs w)
+      if M.has h (.mk ty qs w) then (true, M)
+      else
+        let r := tyOKM M ty
+        (r.1, if r.1 then r.2.add h (.mk ty qs w) else r.2)
+    | _ => tyOKM M ty
+def funTyOKM (M : TyMemo) : FunType → Bool × TyMemo
+  | .mk r ps _ _ =>
+    let x := qtyOKM M r
+    if x.1 then qtysOKM x.2 ps else (false, x.2)
+def qtysOKM (M : TyMemo) : List QualType → Bool × TyMemo
+  | [] => (true, M)
+  | q :: qs =>
+    let x := qtyOKM M q
+    if x.1 then qtysOKM x.2 qs else (false, x.2)
+end
+
+/-- Every component of the memo is well formed. -/
+def TyMemo.Inv (M : TyMemo) : Prop := M.All (qtyOK t p · = true)
+
+mutual
+theorem tyOKM_spec : ∀ (M : TyMemo) (ty : CType), M.Inv t p →
+    (tyOKM t p M ty).1 = tyOK t p ty ∧ (tyOKM t p M ty).2.Inv t p
+  | M, .pointer q, hM => by simp only [tyOKM, tyOK]; exact qtyOKM_spec M q hM
+  | M, .array q _, hM => by simp only [tyOKM, tyOK]; exact qtyOKM_spec M q hM
+  | M, .function f, hM => by simp only [tyOKM, tyOK]; exact funTyOKM_spec M f hM
+  | M, .atomic b sz al, hM => by
+    have ih := tyOKM_spec M b hM
+    simp only [tyOKM, tyOK]
+    exact ⟨by rw [ih.1], ih.2⟩
+  | M, .void, hM | M, .int _, hM | M, .enum _, hM | M, .float _, hM | M, .complex _, hM
+  | M, .composite _, hM | M, .nullptr, hM => ⟨by simp [tyOKM, tyOK], hM⟩
+theorem qtyOKM_spec : ∀ (M : TyMemo) (q : QualType), M.Inv t p →
+    (qtyOKM t p M q).1 = qtyOK t p q ∧ (qtyOKM t p M q).2.Inv t p
+  | M, .mk ty qs w, hM => by
+    have ih := tyOKM_spec M ty hM
+    have key : ∀ (h : UInt64), (if M.has h (.mk ty qs w) then (true, M)
+        else ((tyOKM t p M ty).1, if (tyOKM t p M ty).1 then (tyOKM t p M ty).2.add h (QualType.mk ty qs w)
+          else (tyOKM t p M ty).2)).1 = qtyOK t p (.mk ty qs w) ∧
+        (if M.has h (.mk ty qs w) then (true, M)
+        else ((tyOKM t p M ty).1, if (tyOKM t p M ty).1 then (tyOKM t p M ty).2.add h (QualType.mk ty qs w)
+          else (tyOKM t p M ty).2)).2.Inv t p := by
+      intro h
+      split
+      next hh => exact ⟨(TyCache.has_ok hM hh).symm, hM⟩
+      next =>
+        refine ⟨by simp only [qtyOK]; exact ih.1, ?_⟩
+        split
+        next hok =>
+          exact TyCache.add_all ih.2 h (by simp only [qtyOK]; rw [← ih.1]; exact hok)
+        next => exact ih.2
+    cases ty <;> first
+      | exact key _
+      | (simp only [qtyOKM, qtyOK]; exact ih)
+theorem funTyOKM_spec : ∀ (M : TyMemo) (f : FunType), M.Inv t p →
+    (funTyOKM t p M f).1 = funTyOK t p f ∧ (funTyOKM t p M f).2.Inv t p
+  | M, .mk r ps _ _, hM => by
+    have ih := qtyOKM_spec M r hM
+    simp only [funTyOKM, funTyOK]
+    split
+    next h1 =>
+      have ih2 := qtysOKM_spec _ ps ih.2
+      rw [← ih.1, h1]; exact ⟨by simpa using ih2.1, ih2.2⟩
+    next h1 =>
+      rw [← ih.1]; exact ⟨by simp [h1], ih.2⟩
+theorem qtysOKM_spec : ∀ (M : TyMemo) (l : List QualType), M.Inv t p →
+    (qtysOKM t p M l).1 = qtysOK t p l ∧ (qtysOKM t p M l).2.Inv t p
+  | M, [], hM => ⟨by simp [qtysOKM, qtysOK], hM⟩
+  | M, q :: qs, hM => by
+    have ih := qtyOKM_spec M q hM
+    simp only [qtysOKM, qtysOK]
+    split
+    next h1 =>
+      have ih2 := qtysOKM_spec _ qs ih.2
+      rw [← ih.1, h1]; exact ⟨by simpa using ih2.1, ih2.2⟩
+    next h1 =>
+      rw [← ih.1]; exact ⟨by simp [h1], ih.2⟩
+end
+
+end
+
+/-- `tyOK`, through the memo (which starts empty) from the outermost
+function type on; above it, as `tyOK` does, without building the memo's
+pairs. -/
+def tyOKFast (t : Target) (p : Program) : CType → Bool
+  | .enum id => decide (id < p.enums.size)
+  | .composite id => decide (id < p.composites.size)
+  | .pointer (.mk ty _ _) => tyOKFast t p ty
+  | .array (.mk ty _ _) _ => tyOKFast t p ty
+  | .function f => (funTyOKM t p {} f).1
+  | .atomic b sz al => tyOKFast t p b && (sizeOfTy t p (.atomic b sz al)).isSome
+  | _ => true
+
+theorem tyOKFast_eq (t : Target) (p : Program) : ∀ ty, tyOKFast t p ty = tyOK t p ty
+  | .pointer (.mk ty _ _) => by simp only [tyOKFast, tyOK, qtyOK]; exact tyOKFast_eq t p ty
+  | .array (.mk ty _ _) _ => by simp only [tyOKFast, tyOK, qtyOK]; exact tyOKFast_eq t p ty
+  | .function f => by
+    simp only [tyOKFast, tyOK]; exact (funTyOKM_spec t p {} f (TyCache.empty_all _)).1
+  | .atomic b _ _ => by simp only [tyOKFast, tyOK]; rw [tyOKFast_eq t p b]
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    simp [tyOKFast, tyOK]
+
+@[csimp] theorem tyOK_eq_tyOKFast : @tyOK = @tyOKFast := by
+  funext t p ty
+  exact (tyOKFast_eq t p ty).symm
 
 /-- The bit-field part of `MemberWF`, for the member's integer kind. -/
 def bitFieldWFB (t : Target) (C : Composite) (m : Member) (bf : BitFieldLayout)
@@ -775,6 +967,17 @@ structure Ctx where
   /-- `constTable` of the program. -/
   consts : Array Bool := #[]
 
+/-- The context after statement `s` of a body (`Env.after`). Only the
+statements that begin a variably modified declaration's scope change it;
+for the others the context is returned as it is, rather than rebuilt. -/
+def Ctx.after (C : Ctx) (s : Stmt) : Ctx :=
+  match s with
+  | .vlaBound .. | .vlaAlloc .. | .vmDecl _ => { C with env := C.env.after s }
+  | _ => C
+
+theorem Ctx.after_eq (C : Ctx) (s : Stmt) : C.after s = { C with env := C.env.after s } := by
+  cases s <;> rfl
+
 def Ctx.fnMsg (C : Ctx) (m : String) : String :=
   if C.fnName.isEmpty then m else s!"in function '{C.fnName}': {m}"
 
@@ -1220,7 +1423,7 @@ def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
             (C.fnMsg s!"variably modified declaration of '{x}': not an object in scope of such a type (6.7.6)")
         | none => failAt loc (C.fnMsg s!"declaration of an unknown object '{x}'")
       | s => checkStmt C loc s) fun _ =>
-      checkStmts { C with env := C.env.after s } loc ss
+      checkStmts (C.after s) loc ss
 
 end
 
@@ -1248,10 +1451,39 @@ def addrOK (tls : List String) : DataItem → Bool
   | .addr s _ => !(tls.contains s)
   | _ => true
 
-def checkGlobal (C : Ctx) (tls : List String) (g : GlobalVar) : Check := do
+/-- One step of `globalTypes`. -/
+def globalTypesStep (t : Target) (p : Program) (S : TyCache) (g : GlobalVar) : TyCache :=
+  let h := TypeIntern.hashQ 3 g.type
+  if S.has h g.type then S else if tyOK t p g.type.ty then S.add h g.type else S
+
+/-- The well-formed types of the objects, each found well formed once when
+it is in the cache: many objects may share one type, which may be large
+(`tyOKFast`). -/
+def globalTypes (t : Target) (p : Program) : TyCache :=
+  p.globals.foldl (globalTypesStep t p) {}
+
+theorem globalTypesStep_ok {t : Target} {p : Program} :
+    ∀ (l : List GlobalVar) (S : TyCache), S.All (fun q => tyOK t p q.ty = true) →
+    (l.foldl (globalTypesStep t p) S).All (fun q => tyOK t p q.ty = true)
+  | [], _, hS => hS
+  | g :: gs, S, hS => by
+    refine globalTypesStep_ok gs _ ?_
+    simp only [globalTypesStep]
+    split
+    · exact hS
+    · split
+      next hty => exact TyCache.add_all hS _ hty
+      · exact hS
+
+theorem globalTypes_ok {t : Target} {p : Program} :
+    (globalTypes t p).All (fun q => tyOK t p q.ty = true) := by
+  rw [globalTypes, ← Array.foldl_toList]
+  exact globalTypesStep_ok _ _ (TyCache.empty_all _)
+
+def checkGlobal (C : Ctx) (tls : List String) (tys : TyCache) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
-  req (tyOK t p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
+  req (tys.has (TypeIntern.hashQ 3 g.type) g.type || tyOK t p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!g.init.isSome || decide (g.status = .definition)) g.loc
     s!"object '{g.name}': an initialiser on a non-definition"
   req (decide (g.status = .declaration) || isCompleteObj t p g.type.ty) g.loc
@@ -1287,9 +1519,10 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
-    req (insertFresh {} (bodyBinders b.body).1).isSome f.loc
+    let bb := bodyBinders b.body
+    req (insertFresh {} bb.1).isSome f.loc
       s!"function '{f.name}': a local bound by two blocks or statement expressions"
-    req (insertFresh {} (bodyBinders b.body).2).isSome f.loc
+    req (insertFresh {} bb.2).isSome f.loc
       s!"function '{f.name}': duplicate label (6.8.1p3)"
     match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
@@ -1333,7 +1566,7 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
     s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
   let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
   let tls := threadLocalSymbols p
-  forAllA (checkGlobal C0 tls) p.globals 0
+  forAllA (checkGlobal C0 tls (globalTypes t p)) p.globals 0
   forAllA (checkFunction C0) p.functions 0
   forAllA (fun td => req (tyOK t p td.2.ty) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
