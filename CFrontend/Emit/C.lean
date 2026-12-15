@@ -96,6 +96,9 @@ structure Names where
   fnLocals : Array (Std.HashMap String String)
   /-- The typedef for the structure behind `__builtin_va_list`. -/
   vaTag : String
+  /-- The tag of the structure whose bit-fields spell GCC's integer types
+  of their widths (`bitsTypeName`). -/
+  bitsTag : String := "__lcf_bits"
   /-- Every ordinary identifier the output declares. -/
   used : Std.HashSet String
   deriving Inhabited
@@ -198,8 +201,27 @@ multiple of its alignment. It is printed as a typedef. -/
 def typedefAligned (comp : Composite) : Bool :=
   comp.complete && comp.tag.isNone && comp.align > 0 && comp.size % comp.align != 0
 
+/-- The member of the structure `Names.bitsTag` whose value has GCC's
+integer type of `w` bits (`IntKind.bits`). -/
+def bitsMember (signed : Bool) (w : Nat) : String := s!"__{if signed then "s" else "u"}{w}"
+
+/-- GCC's integer type of a width (`IntKind.bits`), which C does not name:
+the type of the value of a bit-field of that width, through a comma
+expression (which keeps it, as in GCC, and is not a bit-field itself). The
+output defines the structure with the members it uses (`bitsStructDef`). -/
+def bitsTypeName (tag : String) (signed : Bool) (w : Nat) : String :=
+  s!"__typeof__((0, ((struct {tag} *)0)->{bitsMember signed w}))"
+
+/-- The definition of the structure `bitsTypeName` refers to, with a
+member for each of `ws` (signedness and width), declared with its carrier
+type (`IntKind.carrier`). -/
+def bitsStructDef (tag : String) (ws : List (Bool × Nat)) : String :=
+  let ms := ws.map fun (sg, w) => s!" {Elab.intKindSpelling (IntKind.bits sg w).carrier} {bitsMember sg w} : {w};"
+  s!"struct {tag} \{{String.join ms} };"
+
 def baseName (c : Ctx) : CType → String
   | .void => "void"
+  | .int (.bits sg w) => bitsTypeName c.n.bitsTag sg w
   | .int k => intKindName k
   | .enum id => "enum " ++ c.n.enumTag[id]!
   | .float .float => "float"
@@ -341,7 +363,7 @@ def lit128 (ty : String) (a : Nat) : String :=
   let hi := a / 2 ^ 64
   let lo := a % 2 ^ 64
   if hi == 0 then s!"(({ty}){lo}ULL)"
-  else s!"(({ty})((((unsigned __int128){hi}ULL) << 64) | {lo}ULL))"
+  else s!"(({ty})((((unsigned __int128){hi}ULL) << 64) | ((unsigned __int128){lo}ULL)))"
 
 /-- An integer constant of a kind of rank at least that of `int`. A negative
 value is a negation, and the most negative value `(-M) - 1`. A 128-bit
@@ -364,7 +386,21 @@ def intLit (t : Target) (k : IntKind) (v : Int) : String × Bool :=
 def intConstStr (c : Ctx) (ty : CType) (v : Int) : String × Bool :=
   match ty with
   | .int k =>
-    if k.rank ≥ IntKind.int.rank then intLit c.t k v
+    -- A 128-bit constant in the range of `long long` is a cast of one, as
+    -- the elaboration of the output prints it (there are no 128-bit
+    -- integer constants).
+    if (k == .int128 || k == .uint128) && v < 2 ^ 63 && v > -(2 ^ 63) then
+      (s!"(({intKindName k}){(intLit c.t (if c.t.intMin .int ≤ v && v ≤ c.t.intMax .int then .int else .llong) v).1})", true)
+    -- A constant of GCC's type of a width (`IntKind.bits`) is a cast of one
+    -- of its carrier type.
+    else if k.isBits then
+      let lk : IntKind :=
+        if c.t.intMin .int ≤ v && v ≤ c.t.intMax .int then .int
+        else if c.t.intMin .long ≤ v && v ≤ c.t.intMax .long then .long
+        else if 0 ≤ v && v ≤ c.t.intMax .ulong then .ulong
+        else if v < 0 then .int128 else .uint128
+      (s!"(({baseName c ty}){(intLit c.t lk v).1})", true)
+    else if k.rank ≥ IntKind.int.rank then intLit c.t k v
     else (s!"(({intKindName k}){(intLit c.t .int v).1})", true)
   | .enum id =>
     let k := (c.p.enums[id]?.map (·.compatible)).getD .int
@@ -1166,7 +1202,13 @@ partial def pe (e : Expr) : M (String × Bool) := do
       -- In a static initialiser, such a conversion is a cast to a variably
       -- modified type whose bounds are not evaluated: printed through
       -- `void *`, which converts to it implicitly.
-      if Elab.hasUnspecifiedBound e.ty.ty then
+      -- The promotion of a bit-field's value to GCC's type of its width
+      -- (`IntKind.bits`) is implicit in the output, as in the source; and
+      -- so is a default argument promotion from such a type.
+      if (k == .intPromotion && e.ty.ty matches .int (.bits ..)) ||
+          (k == .defaultArgPromotion && x.ty.ty matches .int (.bits ..)) then
+        pe x
+      else if Elab.hasUnspecifiedBound e.ty.ty then
         if c.inStaticInit && x.ty.ty.isPointer && !Elab.hasUnspecifiedBound x.ty.ty && !isVoidPtr x.ty.ty then
           return ← wrap ("(void *)" ++ (← pe x).1)
         -- (from an integer, `(void *)16`.)
@@ -1646,7 +1688,8 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
     let bl ← withReader (fun c => { c with switchKind := k }) (subBlock ind b)
     return attach head bl
   | .case lo hi s =>
-    let k := c.switchKind
+    -- A `bits` type's values are printed as constants of its carrier.
+    let k := c.switchKind.carrier
     let l := "case " ++ (intLit c.t k lo).1 ++ (if lo == hi then "" else " ... " ++ (intLit c.t k hi).1) ++ ": "
     return attach (l ++ declGuard c s) (← stmtLines ind s)
   | .default s => return attach ("default: " ++ declGuard c s) (← stmtLines ind s)
@@ -2527,9 +2570,15 @@ def computeNames (p : Program) : Names := Id.run do
       if m.name.isNone && m.bitField.isNone then
         if let .composite d := m.type.ty then
           if (p.composites[d]?.bind (·.tag)).isNone then inlineComp := inlineComp.set! d true
+  -- The structure an earlier `--emit=c` output defined to spell GCC's
+  -- types of widths (`bitsTypeName`), which only `typeof` operands name, is
+  -- not printed: this output defines its own under the same tag.
+  for h : i in [0:p.composites.size] do
+    if (p.composites[i].tag.any (·.startsWith "__lcf_bits")) then inlineComp := inlineComp.set! i true
   let mut origTags : Std.HashSet String := {}
   for comp in p.composites do
-    if let some t := comp.tag then origTags := origTags.insert t
+    if let some t := comp.tag then
+      if !t.startsWith "__lcf_bits" then origTags := origTags.insert t
   for e in p.enums do
     if let some t := e.tag then origTags := origTags.insert t
   -- An untagged file-scope composite or enum is tagged after a hash of its
@@ -2597,7 +2646,8 @@ def computeNames (p : Program) : Names := Id.run do
             m := m.insert s!"{q.var.name}#in" n
       for n in taken do all := all.insert n
     fnLocals := fnLocals.push m
-  return { compTag, compTypedef, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag, used := all }
+  let bitsTag := pick [origTags, assigned] "__lcf_bits"
+  return { compTag, compTypedef, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag, bitsTag, used := all }
 
 /-! ## The program -/
 
@@ -2991,12 +3041,27 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   out := out.push (match t.vaList with
     | .sysvX86_64 => s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
     | .aapcs64 => s!"typedef __builtin_va_list {names.vaTag};")
+  let afterVa := out.size
   out := out ++ enumDefs ctx
   for h : i in [1:p.composites.size] do
     if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
   out := out ++ compositeDefs ctx
   out := out ++ fdecls ++ decls
+  -- The members of the structure that spells GCC's types of widths
+  -- (`bitsTypeName`) that the output uses.
+  let marker := s!"((struct {names.bitsTag} *)0)->__"
+  let used : List (Bool × Nat) := Id.run do
+    let mut seen : Std.HashSet (Bool × Nat) := {}
+    let mut acc := #[]
+    for l in out do
+      for piece in (l.splitOn marker).drop 1 do
+        let sg := piece.startsWith "s"
+        let w := (String.ofList ((piece.toList.drop 1).takeWhile Char.isDigit)).toNat!
+        if !seen.contains (sg, w) then seen := seen.insert (sg, w); acc := acc.push (sg, w)
+    return acc.toList
+  if !used.isEmpty then
+    out := (out.extract 0 afterVa).push (bitsStructDef names.bitsTag used) ++ out.extract afterVa out.size
   let body := unKeywordText ("\n".intercalate (out.toList.drop 1))
   let pre := outputPrelude body
   return "\n".intercalate (out[0]! :: pre.toList) ++ "\n" ++ body ++ "\n"

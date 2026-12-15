@@ -79,6 +79,12 @@ instance : JsonEnum IntKind where
     | .short => "short" | .ushort => "ushort" | .int => "int" | .uint => "uint"
     | .long => "long" | .ulong => "ulong" | .llong => "llong" | .ullong => "ullong"
     | .int128 => "int128" | .uint128 => "uint128"
+    -- A `bits` type is written as the kind of its carrier, with a `width`
+    -- (`cType`).
+    | k@(.bits ..) => match k.carrier with
+      | .schar => "schar" | .uchar => "uchar" | .short => "short" | .ushort => "ushort"
+      | .int => "int" | .uint => "uint" | .long => "long" | .ulong => "ulong"
+      | .int128 => "int128" | _ => "uint128"
 
 instance : JsonEnum FloatKind where
   all := [.float, .double, .longDouble]
@@ -625,7 +631,10 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
     let ps ← f.params.toArray.mapM typeIdx
     intern q none do kindObj "function"; key "f"; wFunTypeIdx f r ps
   | q@(.mk .void _ _), _ => intern q none (kindObj "void")
-  | q@(.mk (.int k) _ _), _ => intern q none do kindObj "int"; key "k"; wEnum k
+  | q@(.mk (.int k) _ _), _ => intern q none do
+    kindObj "int"; key "k"; wEnum k
+    -- GCC's type of a bit-field width: its carrier's kind and the width.
+    if let .bits _ w := k then key "width"; wNat w
   | q@(.mk (.enum id) _ _), _ => intern q (packedKey 5 q id 0) do kindObj "enum"; key "id"; wNat id
   | q@(.mk (.float k) _ _), _ => intern q none do kindObj "float"; key "k"; wEnum k
   | q@(.mk (.complex k) _ _), _ => intern q none do kindObj "complex"; key "k"; wEnum k
@@ -1273,7 +1282,18 @@ def decTypeEntry (j : Json) : DecM QualType := do
   let ks (extra : Array String) := #["kind"] ++ extra ++ #["quals", "written"]
   let (fs, ty) ← match k with
     | "void" => do let fs ← fields j "a type" (ks #[]); pure (fs, CType.void)
-    | "int" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .int (← fld fs "k" (decEnum "integer kind")))
+    | "int" => do
+      let fs ← fieldsOpt j "a type" (ks #["k"]) #["width"]
+      let k : IntKind ← fld fs "k" (decEnum "integer kind")
+      -- GCC's type of a bit-field's width (`IntKind.bits`): the kind of its
+      -- carrier, and the width.
+      match ← fldD fs "width" none (fun v => some <$> decNat v) with
+      | none => pure (fs, .int k)
+      | some w =>
+        let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) w
+        unless IntKind.bitsWidthOK w && b.carrier == k do
+          within ".width" (fail s!"no {w}-bit integer type is carried by \"{JsonEnum.name k}\"")
+        pure (fs, .int b)
     | "enum" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .enum (← fld fs "id" decNat))
     | "float" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .float (← fld fs "k" (decEnum "floating kind")))
     | "complex" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .complex (← fld fs "k" (decEnum "floating kind")))

@@ -9,10 +9,9 @@ int main(void) {
   struct bf s = { 5, -2, 31, 0xffffffffffUL, E3, 0x1ffffffffULL, 1 };
   printf("%d %d %ld\n", s.u3 - 6 < 0, s.s3 - 6, (long)(s.ul5 - 32));
   printf("%d %d\n", (int)sizeof(s.u3 + 0), (int)sizeof(s.ul40 + 0));
-  /* Not checked: GCC does arithmetic on a bit-field wider than int in a type
-     of the field's width (s.ul40 + 1 wraps to 0); the elaborator uses the
-     declared type. */
-  printf("%lu\n", (unsigned long)s.ul40);
+  /* Arithmetic on a bit-field wider than int is done in a type of the
+     field's width (tests/emitc/progs/bitfield_wide.c). */
+  printf("%lu %lu\n", (unsigned long)s.ul40, (unsigned long)(s.ul40 + 1));
   int r = (s.u3 = 9);
   int t = (s.s3 = 5);
   int q = ++s.u3;

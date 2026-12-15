@@ -346,8 +346,9 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       if trivialSizeofOperand x then return sz
       let v := mkE (.conv .toVoid (← lvalueConv x) false) (.ofType .void) .rvalue l.pos
       return mkE (.comma v sz) sz.ty .rvalue l.pos
-    let n ← sizeOfType x.ty l.pos "sizeof"
-    return ← sizeConstE .sizeofType x.ty n l.pos
+    let xt ← operandType x
+    let n ← sizeOfType xt l.pos "sizeof"
+    return ← sizeConstE .sizeofType xt n l.pos
   | .sizeofType l tn =>
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- The size expressions of a variable length array type name are
@@ -383,7 +384,9 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     | some a =>
       if qualAlign? st x.ty == some a then return ← sizeConstE .alignofType x.ty a l.pos
       return intConstE a (← target).sizeT l.pos
-    | none => return ← sizeConstE .alignofType x.ty (← alignOfType x.ty l.pos) l.pos
+    | none =>
+      let xt ← operandType x
+      return ← sizeConstE .alignofType xt (← alignOfType xt l.pos) l.pos
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
   | .cond l c a b => conditional l.pos c a b
@@ -486,9 +489,14 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
 partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericAssoc) :
     ElabM AExpr := do
   -- The controlling expression is not evaluated; its type after lvalue
-  -- conversion selects the association (C17 6.5.1.1p2).
-  let c ← elabRValue ctrl
-  let ct := c.ty.unqual
+  -- conversion selects the association (C17 6.5.1.1p2). The value of a
+  -- bit-field has GCC's type of the field (`bitFieldOwnType`).
+  let raw ← elabRaw ctrl
+  let c ← lvalueConv raw
+  let s0 ← get
+  let ct : QualType := match (bitFieldValue? s0 raw).bind (bitFieldOwnType s0) with
+    | some t => QualType.ofType t
+    | none => c.ty.unqual
   let mut chosen : Option Nat := none
   let mut dflt : Option Nat := none
   let mut seen : Array QualType := #[]
@@ -1862,11 +1870,17 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
           stmts := stmts.push (.vlaFree vlas)
           let locals ← popBlockKeeping (vmBounds v.ty.ty)
           return mkE (.stmtExpr locals stmts value) v.ty.unqual cat pos
+        -- The value of a bit-field is kept with GCC's type of the field
+        -- (`bitFieldOwnType`), which promotes as the field's value does.
+        let s ← get
+        let (v, vt) ← match (bitFieldValue? s v).bind (bitFieldOwnType s) with
+          | some ot => pure (if v.ty.ty == ot then v else conv .assign v (.ofType ot), QualType.ofType ot)
+          | none => pure (v, v.ty.unqual)
         let tmpName ← freshName "__stmt_expr_value"
         modifyFn fun c => { c with usedNames := c.usedNames.insert tmpName }
-        let al := (typeAlign? (← get) v.ty.ty).getD 1
-        addLocal { name := tmpName, type := v.ty.unqual, align := al, loc := pos }
-        let tmp := mkE (.var (.local tmpName)) v.ty.unqual .lvalue pos
+        let al := (typeAlign? (← get) vt.ty).getD 1
+        addLocal { name := tmpName, type := vt, align := al, loc := pos }
+        let tmp := mkE (.var (.local tmpName)) vt .lvalue pos
         stmts := stmts.push (.init tmpName #[.store #[] v])
         value := some (readLvalue tmp)
       stmts := stmts.push (.vlaFree vlas)
@@ -2415,7 +2429,7 @@ partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Op
   let x ← elabRaw e
   if isBitField x then fail pos "decl.auto-type" "'__auto_type' used with a bit-field initializer"
   let v ← lvalueConv x
-  let t := v.ty
+  let t ← operandType v
   if t.ty.isVoid then fail pos "decl.void-object" "variable declared void"
   let base := t.unqual.withWritten t.written
   let base ← match s.autoAtomic with
