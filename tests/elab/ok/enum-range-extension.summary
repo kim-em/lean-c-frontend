@@ -1,0 +1,8 @@
+enum #0 E: compatible type unsigned long
+  A = 4294967296
+  B = 8589934592
+enum #1 <anonymous>: compatible type long
+  C = -4294967296
+  D = 2147483648
+object e: enum E, external linkage, definition, align 8
+  data: int8 8589934592

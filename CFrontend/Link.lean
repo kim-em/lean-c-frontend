@@ -36,7 +36,11 @@ compiler core links objects itself.
   entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
   both untagged), and the same members, of the same types, at the same
   offsets; a composite contained by value is compared with its members,
-  one reached through a pointer by its tag. Enumerations likewise, by tag,
+  one reached through a pointer by its tag. Whether a union is transparent
+  (GCC's `transparent_union`) does not take part: it changes how arguments
+  convert in the units that declare it so, not the type (GCC links such
+  units, with `-flto -Werror=lto-type-mismatch` too), and the linked union is
+  transparent when any unit's is. Enumerations likewise, by tag,
   type and enumerators. A forward declaration (an incomplete tagged
   structure or union, `enum E;` or C23 `enum E : T;`) is bound to the
   definition of its tag, when there is one; when several units define the
@@ -462,9 +466,16 @@ def link (units : Array Program) : Except String Program := do
     compositeLayouts units[u]!.composites i
   let remap (u : Nat) : Remap :=
     { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join }
-  let comps : Array Composite := csrc.map fun (u, i) =>
+  -- A union is transparent when it is in any unit.
+  let mut transparent : Std.HashSet Nat := {}
+  for h : u in [0:units.size] do
+    for h : i in [0:units[u].composites.size] do
+      if units[u].composites[i].transparentUnion then
+        if let some g := cmaps[u]![i]? then transparent := transparent.insert g
+  let comps : Array Composite := (csrc.zipIdx).map fun ((u, i), g) =>
     let c := units[u]!.composites[i]!
-    { c with members := c.members.map fun m => { m with type := mapQT (remap u) m.type } }
+    { c with members := c.members.map (fun m => { m with type := mapQT (remap u) m.type }),
+             transparentUnion := c.transparentUnion || transparent.contains g }
   let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
   let mut globals : Array (Nat × GlobalVar) := #[]
   let mut functions : Array (Nat × FunctionDecl) := #[]

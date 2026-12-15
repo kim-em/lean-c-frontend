@@ -141,7 +141,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: incomplete\n"
       continue
     out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: size {c.size}, align {c.align}" ++
-      (if c.packed then ", packed" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
+      (if c.packed then ", packed" else "") ++ (if c.transparentUnion then ", transparent" else "") ++
+        (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
     for m in c.members do
       let n := m.name.getD "<anonymous>"
       match m.bitField with
@@ -276,7 +277,7 @@ def layout (opts : Options) (p : Program) : String := Id.run do
   for (i, ty, al) in comps do
     let c := p.composites[i]!
     let alias := if al == 0 then "" else s!" alias {al}"
-    out := out ++ s!"composite {ty} size {c.size} align {c.align}{alias}\n"
+    out := out ++ s!"composite {ty} size {c.size} align {c.align}{alias}{if c.transparentUnion then " transparent" else ""}\n"
     for (path, fact) in memberPaths st p i "" 0 do
       match fact with
       | .ordinary off sz =>

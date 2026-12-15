@@ -97,14 +97,14 @@ instance : JsonEnum ValueCat where
 instance : JsonEnum ConvKind where
   all := [.intPromotion, .usualArith, .lvalue, .arrayDecay, .functionDecay, .toBool,
     .nullToPointer, .pointerToInt, .intToPointer, .pointerToPointer, .defaultArgPromotion,
-    .assign, .cast, .toVoid]
+    .assign, .cast, .toVoid, .toTransparentUnion]
   name
     | .intPromotion => "intPromotion" | .usualArith => "usualArith" | .lvalue => "lvalue"
     | .arrayDecay => "arrayDecay" | .functionDecay => "functionDecay" | .toBool => "toBool"
     | .nullToPointer => "nullToPointer" | .pointerToInt => "pointerToInt"
     | .intToPointer => "intToPointer" | .pointerToPointer => "pointerToPointer"
     | .defaultArgPromotion => "defaultArgPromotion" | .assign => "assign"
-    | .cast => "cast" | .toVoid => "toVoid"
+    | .cast => "cast" | .toVoid => "toVoid" | .toTransparentUnion => "toTransparentUnion"
 
 instance : JsonEnum ArithOp where
   all := [.add, .sub, .mul, .div, .rem, .shl, .shr, .bitAnd, .bitXor, .bitOr]
@@ -920,6 +920,7 @@ def wComposite (c : Composite) : EncM Unit := do
   key "inFunction"; wBool c.inFunction
   -- Optional, omitted when absent.
   if let some r := c.defRange then key "defRange"; wRange r
+  if c.transparentUnion then key "transparentUnion"; wBool true
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
@@ -1711,7 +1712,7 @@ def decMember (j : Json) : DecM Member := do
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange"]
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion"]
   return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
@@ -1719,7 +1720,8 @@ def decComposite (j : Json) : DecM Composite := do
            packed := ← fld fs "packed" decBool,
            fileScope := ← fld fs "fileScope" decBool,
            inFunction := ← fld fs "inFunction" decBool,
-           defRange := ← fldD fs "defRange" none (some <$> decRange ·) }
+           defRange := ← fldD fs "defRange" none (some <$> decRange ·),
+           transparentUnion := ← fldD fs "transparentUnion" false decBool }
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]

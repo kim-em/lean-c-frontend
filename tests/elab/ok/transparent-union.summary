@@ -1,0 +1,46 @@
+composite #1 struct sockaddr_x: size 2, align 2
+  family: unsigned short at byte 0
+composite #2 union <anonymous>: size 8, align 8, transparent
+  x: struct sockaddr_x * at byte 0
+  v: void * at byte 0
+composite #3 union <anonymous>: size 8, align 8, transparent
+  x: const struct sockaddr_x * at byte 0
+  v: const void * at byte 0
+composite #4 union num: size 8, align 8, transparent
+  l: long at byte 0
+  i: int at byte 0
+  c: unsigned char at byte 0
+  b: _Bool at byte 0
+composite #5 union en: size 4, align 4, transparent
+  x: enum e at byte 0
+  u: unsigned int at byte 0
+composite #6 union cq: size 8, align 8, transparent
+  x: const long at byte 0
+  y: long at byte 0
+composite #7 union <anonymous>: size 8, align 8, transparent
+  p: int * at byte 0
+  v: const void * at byte 0
+composite #8 union bf: size 8, align 8, transparent
+  n: long at byte 0
+  x: unsigned int : 8 at byte 0 (unit 0+4, bit 0)
+  y: unsigned int : 3 at byte 0 (unit 0+4, bit 0)
+  a: _Atomic(int) at byte 0
+composite #9 union <anonymous>: size 8, align 8, transparent
+  p: int * at byte 0
+  v: void * at byte 0
+composite #10 union <anonymous>: size 8, align 8, transparent
+  q: long * at byte 0
+  w: const void * at byte 0
+enum #0 e: compatible type unsigned int
+  E0 = 0
+  E1 = 1
+function take: int (ARG), external linkage, no definition
+function ctake: int (CARG), external linkage, no definition
+function val: long (union num), external linkage, no definition
+function colour: unsigned int (union en), external linkage, external definition
+function pass: int (ARG, CARG, union num), external linkage, external definition
+function cu: int (CU), external linkage, no definition
+function bfn: int (union bf), external linkage, no definition
+function atomic_param: int (_Atomic(union bf)), external linkage, no definition
+function aa: int (AA), external linkage, no definition
+function zz: int (ZZ), external linkage, no definition
