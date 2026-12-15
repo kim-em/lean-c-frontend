@@ -2032,7 +2032,9 @@ def atomicTypedefs (c : Ctx) (text : Array String) : Array String := Id.run do
       let n := atomicTypedefName names[i] a b
       if used.contains n then
         let qs := " ".intercalate (qualWords { const := a, volatile := b })
-        out := out.push s!"typedef {if qs.isEmpty then "" else qs ++ " "}_Atomic({compKeyword c i} {c.n.compTag[i]!}) {n};"
+        -- The qualifier form, which (unlike `_Atomic(T)`) forms only the
+        -- type with all the qualifiers, as GCC keeps them.
+        out := out.push s!"typedef {if qs.isEmpty then "" else qs ++ " "}_Atomic {compKeyword c i} {c.n.compTag[i]!} {n};"
   return out
 
 /-- Whether `needle` occurs in `hay`. -/

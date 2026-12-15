@@ -210,7 +210,8 @@ int a, b; }`, `_Atomic struct S` formed before the completion has
 alignment 4, and formed after it 8). GCC keeps one such type per set of
 `const` and `volatile` qualifiers and typedef name (that of the type the
 qualifiers or `_Atomic` are applied to: `volatile A`, for a typedef `A`,
-is another type than `volatile _Atomic struct S`), laid out when it is
+is another type than `volatile _Atomic struct S`, and `_Atomic(T)` forms
+the unqualified one before its qualifiers are added), laid out when it is
 first formed, and the frontend does the same: so `volatile _Atomic struct
 S` formed after the completion is 8-aligned even when `_Atomic struct S`
 was formed before. Two such types with the same qualifiers and different
@@ -2066,8 +2067,9 @@ the layouts are those of the original.
   atomic alignment is larger (one formed while the composite was
   incomplete, *Atomic types*) is printed as a typedef with its `const`
   and `volatile` qualifiers, `__lcf_atomic_TAG` (`_c`, `_v`, `_c_v`
-  for the qualified ones), declared `typedef volatile _Atomic(struct TAG)
-  __lcf_atomic_TAG_v;` after the forward declarations and before the
+  for the qualified ones), declared `typedef volatile _Atomic struct TAG
+  __lcf_atomic_TAG_v;` (the qualifier form: `_Atomic(T)` also forms the
+  unqualified type, in GCC as in the frontend) after the forward declarations and before the
   composites' definitions, so that it is formed while the composite is
   incomplete again, with its qualifiers (qualifying the typedef name would
   form another type). The atomic nodes are printed as what

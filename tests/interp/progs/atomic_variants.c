@@ -14,8 +14,12 @@ typedef volatile _Atomic struct S AV;
 typedef const _Atomic struct S AC0;
 struct Ω;
 typedef _Atomic struct Ω AΩ;
+/* `_Atomic(T)` forms the unqualified type too, before its qualifiers. */
+struct S2;
+typedef volatile _Atomic(struct S2) V2;
 struct S { int a, b; };
 struct Ω { int a, b; };
+struct S2 { int a, b; };
 struct V { char c; volatile _Atomic struct S v; };
 struct W { char c; const volatile A0 v; };
 struct X { char c; AV v; };
@@ -30,6 +34,7 @@ int main(void) {
   printf("%zu %zu | %zu %zu %zu %zu %zu %zu %zu %zu\n", sizeof(A0), _Alignof(A0), sizeof(struct V),
     sizeof(struct W), sizeof(struct X), sizeof(struct Y), sizeof(struct Z), sizeof(struct Z2),
     sizeof(struct Q), sizeof(struct R));
+  printf("%zu %zu\n", _Alignof(V2), _Alignof(_Atomic struct S2));
   struct S s = gv;
   g0 = s;
   struct S t = g0;
