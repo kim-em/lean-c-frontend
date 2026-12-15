@@ -1767,6 +1767,10 @@
             },
             "fromCast": {
               "type": "boolean"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [
@@ -1869,6 +1873,10 @@
             },
             "rhs": {
               "$ref": "#/$defs/expr"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [
@@ -1909,6 +1917,10 @@
             },
             "rhs": {
               "$ref": "#/$defs/expr"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [
@@ -2406,6 +2418,10 @@
             },
             "fromCompute": {
               "$ref": "#/$defs/convKind"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [
@@ -2532,6 +2548,10 @@
             },
             "computeType": {
               "$ref": "#/$defs/typeRef"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [
@@ -2653,6 +2673,10 @@
             "name": {
               "description": "The callee's spelling (__builtin_clzl, or the embedder builtin's name); optional, written always, and read as the builtin's usual spelling when absent.",
               "type": "string"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [
@@ -4055,6 +4079,10 @@
               },
               "incoming": {
                 "$ref": "#/$defs/typeRef"
+              },
+              "fenvAccess": {
+                "type": "boolean",
+                "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
               }
             },
             "required": [
@@ -4236,6 +4264,10 @@
             },
             "fromCompute": {
               "$ref": "#/$defs/convKind"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [

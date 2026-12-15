@@ -88,16 +88,16 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .atomicFence _
   | .atomicSignalFence _ | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _ | .bitField x _ _
-  | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _ | .bitField x _ _
+  | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     exprAtomics (exprAtomics acc a) b
   | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     exprAtomics (exprAtomics (exprAtomics acc c) a) b
   | .call f args _ => args.foldl exprAtomics (exprAtomics acc f)
-  | .builtin _ args _ => args.foldl exprAtomics acc
+  | .builtin _ args _ _ => args.foldl exprAtomics acc
   | .compoundLit _ steps => steps.foldl stepAtomics acc
   | .stmtExpr _ body v =>
     let acc := body.foldl stmtAtomics acc

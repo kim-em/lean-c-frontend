@@ -542,6 +542,86 @@ def wcsLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
     i := i + 4
   return (i - o) / 4
 
+/-! ## The floating-point environment (C11 7.6)
+
+`fesetround`, `fegetround`, `feclearexcept`, `feraiseexcept` and
+`fetestexcept`, on the run's `FenvState`, with glibc's values of the
+`FE_*` macros on each target. As in glibc, the bits of an argument outside
+`FE_ALL_EXCEPT` are ignored, and `fesetround` of a value that is no
+rounding mode returns 1 and changes nothing. `fetestexcept` of a flag that
+is unknown (`FenvState.unknown`) and not raised is unsupported: its value
+depends on what the translator did with the operations outside the scope
+of `#pragma STDC FENV_ACCESS ON`, or on what C leaves unspecified.
+`feraiseexcept` raises the exceptions given, and on AArch64 inexact with
+overflow or underflow, as glibc does there. -/
+
+/-- The `FE_*` value of each exception of `Float.Fenv.Exc` (glibc's). -/
+def feExcBits (a64 : Bool) : List (Float.Fenv.Exc × Nat) :=
+  if a64 then [(1, 0x01), (2, 0x02), (4, 0x04), (8, 0x08), (16, 0x10)]
+  else [(1, 0x01), (2, 0x04), (4, 0x08), (8, 0x10), (16, 0x20)]
+
+def toFE (a64 : Bool) (e : Float.Fenv.Exc) : Nat :=
+  (feExcBits a64).foldl (fun acc (i, m) => if e &&& i != 0 then acc ||| m else acc) 0
+
+def ofFE (a64 : Bool) (m : Nat) : Float.Fenv.Exc :=
+  (feExcBits a64).foldl (fun acc (i, fm) => if m &&& fm != 0 then acc ||| i else acc) 0
+
+/-- The `FE_*` value of each rounding mode (glibc's). -/
+def feRoundings (a64 : Bool) : List (IEEEFloat.RoundingMode × Int) :=
+  if a64 then [(.nearestEven, 0), (.up, 0x400000), (.down, 0x800000), (.towardZero, 0xc00000)]
+  else [(.nearestEven, 0), (.down, 0x400), (.up, 0x800), (.towardZero, 0xc00)]
+
+/-- The names of the exceptions of a set, for a message. -/
+def excNames (e : Float.Fenv.Exc) : String :=
+  let names := [(1, "FE_INVALID"), (2, "FE_DIVBYZERO"), (4, "FE_OVERFLOW"), (8, "FE_UNDERFLOW"),
+    (16, "FE_INEXACT")].filterMap fun (i, n) => if e &&& i != 0 then some n else none
+  ", ".intercalate names
+
+def fenvCall (name : String) (args : Array (QualType × Value)) (loc : SrcPos) : M Value := do
+  let a64 := (← get).ctx.target.isAArch64
+  let argInt : M Int := do
+    match args[0]? with
+    | some (_, v) => forceInt v none loc
+    | none => ub "incompatible-call" loc s!"{name} called with too few arguments"
+  let argExc : M Float.Fenv.Exc := do return ofFE a64 (toBits 32 (← argInt))
+  let setFenv (f : FenvState → FenvState) : M Unit := modify fun s => { s with fenv := f s.fenv }
+  match name with
+  | "fegetround" =>
+    let m := (← get).fenv.mode
+    return .int (((feRoundings a64).find? (·.1 == m)).map (·.2) |>.getD 0)
+  | "fesetround" =>
+    let r ← argInt
+    match (feRoundings a64).find? (·.2 == r) with
+    | some (m, _) => setFenv ({ · with mode := m }); return .int 0
+    | none => return .int 1
+  | "feclearexcept" =>
+    let e ← argExc
+    setFenv fun f => { f with raised := f.raised &&& (Float.Fenv.all ^^^ e), unknown := f.unknown &&& (Float.Fenv.all ^^^ e) }
+    return .int 0
+  | "feraiseexcept" =>
+    let e ← argExc
+    -- glibc on AArch64 raises overflow and underflow with inexact, as the
+    -- operations it performs to raise them do (a black-box observation).
+    let e := if a64 && e &&& (Float.Fenv.overflow ||| Float.Fenv.underflow) != 0 then e ||| Float.Fenv.inexact else e
+    setFenv fun f => { f with raised := f.raised ||| e }
+    return .int 0
+  | _ =>
+    let e ← argExc
+    let f := (← get).fenv
+    let open_ := f.unknown &&& e &&& (Float.Fenv.all ^^^ f.raised)
+    if open_ != 0 then
+      unsupported "fenv-flags" loc s!"fetestexcept: whether {excNames open_} is raised depends on \
+        floating-point operations outside the scope of #pragma STDC FENV_ACCESS ON, or that C leaves \
+        unspecified"
+    return .int (toFE a64 (f.raised &&& e))
+
+/-- Floating output (`printf`'s conversions) rounds in the dynamic mode, as
+glibc's does; only the default one is modelled. -/
+def floatOutputMode (vs : Array (QualType × Value)) (loc : SrcPos) : M Unit := do
+  if (← get).fenv.mode != .nearestEven && vs.any (fun (_, v) => v matches .float _ | .complex _ _) then
+    unsupported "fenv-printf" loc "formatted output of a floating value in a rounding mode other than \
+      to nearest"
+
 /-! ## Dispatch -/
 
 /-- Call the libc function `name`, or report it unsupported. `args` are the
@@ -554,12 +634,16 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   let argInt (i : Nat) : M Int := do forceInt (← arg i) none loc
   let argSize (i : Nat) : M Nat := do return toBits 64 (← argInt i)
   match name with
+  | "fesetround" | "fegetround" | "feclearexcept" | "feraiseexcept" | "fetestexcept" =>
+    fenvCall name args loc
   | "printf" =>
+    floatOutputMode args loc
     let fmt ← cString (← argPtr 0) loc "printf"
     let (bs, _) ← printfBytes fmt (args.extract 1 args.size) loc
     emit bs
     return .int bs.size
   | "fprintf" =>
+    floatOutputMode args loc
     let f ← argPtr 0
     let fmt ← cString (← argPtr 1) loc "fprintf"
     let (bs, _) ← printfBytes fmt (args.extract 2 args.size) loc
@@ -574,6 +658,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
       | .agg bs => vaHandleOf bs loc
       | _ => vaHandle (← argPtr (k + 1)) true loc
     let st := (← get).vaLists[h]!
+    floatOutputMode (st.args.extract st.pos st.args.size) loc
     let (bs, used) ← printfBytes fmt (st.args.extract st.pos st.args.size) loc
     -- Like glibc, the va_list has consumed the arguments (C11 7.21.6.8p2
     -- makes its value indeterminate).

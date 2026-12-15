@@ -470,7 +470,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       simp only [req_ok, decide_eq_true_eq] at h
       exact .stringLit hc h.1 (hC.syms s _ hsd).1 h.2.1 h.2.2
     · simp at h
-  | C, hC, .mk (.conv k x fc) T cat loc, h => by
+  | C, hC, .mk (.conv k x fc _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .conv h.1 h.2.1.1 h.2.1.2 h.2.2.1 (checkExpr_sound C hC x h.2.2.2)
   | C, hC, .mk (.unary op k x) T cat loc, h => by
@@ -479,10 +479,10 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
   | C, hC, .mk (.logNot x) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .logNot h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
-  | C, hC, .mk (.arith op k l r) T cat loc, h => by
+  | C, hC, .mk (.arith op k l r _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .arith h.1 h.2.1 (checkExpr_sound C hC l h.2.2.1) (checkExpr_sound C hC r h.2.2.2)
-  | C, hC, .mk (.cmp op k l r) T cat loc, h => by
+  | C, hC, .mk (.cmp op k l r _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .cmp h.1 h.2.1 (checkExpr_sound C hC l h.2.2.1) (checkExpr_sound C hC r h.2.2.2)
   | C, hC, .mk (.ptrAdd ptr idx sz sub) T cat loc, h => by
@@ -543,7 +543,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨hok, hcw⟩, hl, hr⟩ := h
     exact .assign hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl) (checkExpr_sound C hC r hr)
-  | C, hC, .mk (.compoundAssign op k l r ct toC fromC) T cat loc, h => by
+  | C, hC, .mk (.compoundAssign op k l r ct toC fromC _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨hok, hcw⟩, hl, hr⟩ := h
@@ -561,7 +561,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     obtain ⟨hc, ⟨hok, hcw⟩, hl, hr⟩ := h
     exact .intPtrAddAssign hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl)
       (checkExpr_sound C hC q hr)
-  | C, hC, .mk (.incDec pre inc l k ct) T cat loc, h => by
+  | C, hC, .mk (.incDec pre inc l k ct _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
     obtain ⟨hc, ⟨hok, hcw⟩, hl⟩ := h
@@ -574,7 +574,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
   | C, hC, .mk (.call fn ⟨args⟩ ft) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .call h.1 h.2.1 (checkExpr_sound C hC fn h.2.2.1) (checkArgs_sound C hC args h.2.2.2)
-  | C, hC, .mk (.builtin b ⟨args⟩ name) T cat loc, h => by
+  | C, hC, .mk (.builtin b ⟨args⟩ name _) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .builtin h.1 h.2.1 (checkExprs_sound C hC args h.2.2)
   | C, hC, .mk (.vaArg ap) T cat loc, h => by
@@ -660,7 +660,7 @@ theorem checkArgs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), check
   | C, hC, .mk n T cat loc :: es, h => by
     intro a ha
     cases n
-    case conv k x fc =>
+    case conv k x fc fe =>
       by_cases hk : k = .toTransparentUnion
       · subst hk
         simp only [checkArgs, ite_true, bind_ok] at h
@@ -669,7 +669,7 @@ theorem checkArgs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), check
         · exact checkArgs_sound C hC es h.2 a ha
       · simp only [checkArgs, hk, ite_false, bind_ok] at h
         rcases List.mem_cons.1 ha with rfl | ha
-        · have : (Expr.mk (.conv k x fc) T cat loc).argOperand = .mk (.conv k x fc) T cat loc := by
+        · have : (Expr.mk (.conv k x fc fe) T cat loc).argOperand = .mk (.conv k x fc fe) T cat loc := by
             cases k <;> simp_all [Expr.argOperand]
           rw [this]; exact checkExpr_sound C hC _ h.1
         · exact checkArgs_sound C hC es h.2 a ha

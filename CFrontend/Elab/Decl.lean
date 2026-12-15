@@ -33,7 +33,7 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
       let (template, bytes) ← asmTemplate l.pos tmpl
       modify fun st => { st with fileAsms := st.fileAsms.push { template, bytes, loc := l.pos } }) (pure ())
   | .pragma l text =>
-    pragma l text
+    elabPragma l.pos text .file
     modify fun st => { st with pragmas := st.pragmas.push { text, loc := l.pos } }
   | .empty _ => pure ()
 

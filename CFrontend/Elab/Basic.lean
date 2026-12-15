@@ -275,6 +275,14 @@ structure State where
   systemFiles : Std.HashSet String := {}
   /-- The function definition being elaborated, if any. -/
   fn : Option FnCtx := none
+  /-- Whether `#pragma STDC FENV_ACCESS ON` is in effect here (C11 7.6.1):
+  the state the last such pragma of the file, or of the enclosing compound
+  statements, set (`docs/AST.md`, *The floating-point environment*). -/
+  fenvOn : Bool := false
+  /-- Whether C23's `#pragma STDC FENV_ROUND FE_TONEAREST` is in effect
+  here (C23 7.6.2), which `FENV_ACCESS ON` may not accompany (a constant
+  rounding mode is not supported). -/
+  fenvRoundNearest : Bool := false
   /-- The values of the `constexpr` objects with static storage, by
   reference key (`linkKey`) (C23 6.7.1); they are named constants in
   constant expressions (6.6). -/

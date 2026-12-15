@@ -4,6 +4,8 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
 import CFrontend.Float.CView
+import CFrontend.Float.Fenv
+import CFrontend.Ast.Fenv
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -220,6 +222,26 @@ structure Ctx where
   `typeKey`), and the name of each such tag. -/
   ptrTags : Std.HashMap String UInt8 := {}
   ptrTagNames : Std.HashMap UInt8 String := {}
+  /-- Whether the program can observe the floating-point environment: it
+  declares one of the `<fenv.h>` functions, or has an operation in the
+  scope of `#pragma STDC FENV_ACCESS ON` (`docs/INTERP.md`, *The
+  floating-point environment*). Only then are the exceptions of the
+  operations outside that scope tracked (`FenvState.unknown`). -/
+  fenvUsed : Bool := false
+  deriving Inhabited
+
+/-- The floating-point environment of a run (C11 7.6): the dynamic rounding
+mode and the status flags, as `Float.Fenv.Exc` sets. A flag is `raised`
+when an operation in the scope of `#pragma STDC FENV_ACCESS ON`, or
+`feraiseexcept`, raised it since it was last cleared; it is `unknown` when
+an operation outside that scope may have raised it since then (whether it
+does is not fixed: the operation may be evaluated at translation time, or
+not at all, C11 7.6.1p2), or an operation for which C leaves it unspecified
+(the inexact exception of a conversion to an integer type, F.4). -/
+structure FenvState where
+  mode : IEEEFloat.RoundingMode := .nearestEven
+  raised : Float.Fenv.Exc := 0
+  unknown : Float.Fenv.Exc := 0
   deriving Inhabited
 
 structure IState where
@@ -248,6 +270,8 @@ structure IState where
   folding of static initialisers (`GlobalInit.freeFloat`); `none` if it has
   executed none, so that every floating result so far was forced. -/
   freeFloat : Option SrcPos := none
+  /-- The floating-point environment. -/
+  fenv : FenvState := {}
   deriving Inhabited
 
 abbrev M := EStateM Stop IState

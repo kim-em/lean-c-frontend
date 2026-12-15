@@ -665,7 +665,7 @@ def inf : FloatBits := FloatBits.inf .binary64 false
 `double`. -/
 def gVar : Expr := e (.var (.global "g")) dzT .lvalue
 def yVar : Expr := e (.var (.global "y")) dT .lvalue
-def rd (x : Expr) : Expr := e (.conv .lvalue x false) x.ty.unqual
+def rd (x : Expr) : Expr := e (.conv .lvalue x false false) x.ty.unqual
 
 def state (t : Target) : IState :=
   { ctx := mkCtx default t, cfg := {}, fuel := 10000 }
@@ -686,43 +686,43 @@ def ev (x : Expr) (t : Target := Target.x86_64_linux) : Except String Value := r
 /-- `(a + bi) / (c + di)` from the vectors where the targets differ. -/
 def ddivDiff : Expr :=
   e (.arith .div .complexDouble (cc 0x947365c0a33443c4 0x8d756a87c90c422c)
-    (cc 0xbbda926e00283560 0xc2812d1d206f01d9)) dzT
+    (cc 0xbbda926e00283560 0xc2812d1d206f01d9) false) dzT
 
 def interpTests : List TestCase :=
   [checkEq "complex constant" (ev (cc (d 1) (d 2))) (.ok (.complex (d 1) (d 2))),
-   checkEq "(1+2i)*(3+4i)" (ev (e (.arith .mul .complexDouble (cc (d 1) (d 2)) (cc (d 3) (d 4))) dzT))
+   checkEq "(1+2i)*(3+4i)" (ev (e (.arith .mul .complexDouble (cc (d 1) (d 2)) (cc (d 3) (d 4)) false) dzT))
      (.ok (.complex (d (-5)) (d 10))),
    checkEq "double _Complex division on x86-64" (ev ddivDiff)
      (.ok (.complex 0x0b3c93a6ca26bd7f 0x91e211b2caf54ae2)),
    checkEq "double _Complex division on AArch64" (ev ddivDiff Target.aarch64_linux)
      (.ok (.complex 0x0b3c93a6ca26bd80 0x91e211b2caf54ae2)),
-   checkEq "1 - (3+4i)" (ev (e (.arith .sub .complexDouble (fc (d 1)) (cc (d 3) (d 4))) dzT))
+   checkEq "1 - (3+4i)" (ev (e (.arith .sub .complexDouble (fc (d 1)) (cc (d 3) (d 4)) false) dzT))
      (.ok (.complex (d (-2)) (d (-4)))),
-   checkEq "(3+4i) * 2" (ev (e (.arith .mul .complexDouble (cc (d 3) (d 4)) (fc (d 2))) dzT))
+   checkEq "(3+4i) * 2" (ev (e (.arith .mul .complexDouble (cc (d 3) (d 4)) (fc (d 2)) false) dzT))
      (.ok (.complex (d 6) (d 8))),
-   checkEq "1 / i" (ev (e (.arith .div .complexDouble (fc (d 1)) (cc 0 (d 1))) dzT))
+   checkEq "1 / i" (ev (e (.arith .div .complexDouble (fc (d 1)) (cc 0 (d 1)) false) dzT))
      (.ok (.complex 0 (d (-1)))),
    checkEq "(inf + nan i) * (1 + 1i), recovered"
-     (ev (e (.arith .mul .complexDouble (cc inf nan) (cc (d 1) (d 1))) dzT))
+     (ev (e (.arith .mul .complexDouble (cc inf nan) (cc (d 1) (d 1)) false) dzT))
      (.ok (.complex inf inf)),
    checkEq "-(1 - 0i)" (ev (e (.unary .neg .complexDouble (cc (d 1) negZero)) dzT))
      (.ok (.complex (d (-1)) 0)),
-   checkEq "(_Bool)(0 + nan i)" (ev (e (.conv .toBool (cc 0 nan) false) boolT)) (.ok (.int 1)),
-   checkEq "(_Bool)(-0 + 0i)" (ev (e (.conv .toBool (cc negZero 0) false) boolT)) (.ok (.int 0)),
+   checkEq "(_Bool)(0 + nan i)" (ev (e (.conv .toBool (cc 0 nan) false false) boolT)) (.ok (.int 1)),
+   checkEq "(_Bool)(-0 + 0i)" (ev (e (.conv .toBool (cc negZero 0) false false) boolT)) (.ok (.int 0)),
    checkEq "!(0 + 1i)" (ev (e (.logNot (cc 0 (d 1))) intT)) (.ok (.int 0)),
-   checkEq "(int)(-2.5 + 7i)" (ev (e (.conv .cast (cc 0xc004000000000000 (d 7)) false) intT)) (.ok (.int (-2))),
+   checkEq "(int)(-2.5 + 7i)" (ev (e (.conv .cast (cc 0xc004000000000000 (d 7)) false false) intT)) (.ok (.int (-2))),
    check "(int)(1e300 + 0i) overflows"
-     (match ev (e (.conv .cast (cc 0x7e37e43c8800759c 0) false) intT) with
+     (match ev (e (.conv .cast (cc 0x7e37e43c8800759c 0) false false) intT) with
       | .error m => m.startsWith "ub float-to-int-overflow" | _ => false),
-   checkEq "(double _Complex)3" (ev (e (.conv .cast (e (.intConst 3) intT) false) dzT)) (.ok (.complex (d 3) 0)),
-   checkEq "(double)(2 + 3i)" (ev (e (.conv .cast (cc (d 2) (d 3)) false) dT)) (.ok (.float (d 2))),
-   checkEq "(float _Complex)(1 + 2i)" (ev (e (.conv .cast (cc (d 1) (d 2)) false) fzT))
+   checkEq "(double _Complex)3" (ev (e (.conv .cast (e (.intConst 3) intT) false false) dzT)) (.ok (.complex (d 3) 0)),
+   checkEq "(double)(2 + 3i)" (ev (e (.conv .cast (cc (d 2) (d 3)) false false) dT)) (.ok (.float (d 2))),
+   checkEq "(float _Complex)(1 + 2i)" (ev (e (.conv .cast (cc (d 1) (d 2)) false false) fzT))
      (.ok (.complex (FloatBits.ofInt .binary32 1) (FloatBits.ofInt .binary32 2))),
-   checkEq "-0 + 0i == 0 - 0i" (ev (e (.cmp .eq .complexDouble (cc negZero 0) (cc 0 negZero)) intT))
+   checkEq "-0 + 0i == 0 - 0i" (ev (e (.cmp .eq .complexDouble (cc negZero 0) (cc 0 negZero) false) intT))
      (.ok (.int 1)),
-   checkEq "nan i != nan i" (ev (e (.cmp .ne .complexDouble (cc 0 nan) (cc 0 nan)) intT)) (.ok (.int 1)),
+   checkEq "nan i != nan i" (ev (e (.cmp .ne .complexDouble (cc 0 nan) (cc 0 nan) false) intT)) (.ok (.int 1)),
    checkEq "__imag__ __builtin_complex(1.0, 2.0)"
-     (ev (e (.complexPart true (e (.builtin .complex #[fc (d 1), fc (d 2)] "__builtin_complex") dzT)) dT)) (.ok (.float (d 2))),
+     (ev (e (.complexPart true (e (.builtin .complex #[fc (d 1), fc (d 2)] "__builtin_complex" false) dzT)) dT)) (.ok (.float (d 2))),
    checkEq "g = 1 + 2i; __imag__ g = 5; g"
      (ev (e (.comma (e (.assign gVar (cc (d 1) (d 2))) dzT)
        (e (.comma (e (.assign (e (.complexPart true gVar) dT .lvalue) (fc (d 5))) dT) (rd gVar)) dzT)) dzT))
@@ -753,11 +753,11 @@ def interpTests : List TestCase :=
       | .error m => m.startsWith "unsupported nan-payload" | _ => false),
    checkEq "y = 2; y *= 3 + 4i"
      (ev (e (.comma (e (.assign yVar (fc (d 2))) dT)
-       (e (.compoundAssign .mul .complexDouble yVar (cc (d 3) (d 4)) dT .usualArith .assign) dT)) dT))
+       (e (.compoundAssign .mul .complexDouble yVar (cc (d 3) (d 4)) dT .usualArith .assign false) dT)) dT))
      (.ok (.float (d 6))),
    checkEq "g = 1 + 2i; g += 1.0"
      (ev (e (.comma (e (.assign gVar (cc (d 1) (d 2))) dzT)
-       (e (.compoundAssign .add .complexDouble gVar (fc (d 1)) dzT .usualArith .assign) dzT)) dzT))
+       (e (.compoundAssign .add .complexDouble gVar (fc (d 1)) dzT .usualArith .assign false) dzT)) dzT))
      (.ok (.complex (d 2) (d 2)))]
 
 def suites : List (String × List TestCase) :=
