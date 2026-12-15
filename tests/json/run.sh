@@ -132,6 +132,23 @@ d["types"][t["base"]]["quals"]["const"] = True
 json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-atomics-gnu17.json" "$WORK/atomicq.json" &&
   refuse "a qualified atomic base" json.decode "$WORK/atomicq.json"
 grep -qF "the base of an atomic type must be an unqualified type" "$WORK/err" || bad "qualified atomic base: unclear message"
+# `_Alignof` of an atomic structure that is never completed (size and
+# alignment 0): the checker refuses it.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+def walk(x):
+    if isinstance(x, dict):
+        if x.get("kind") == "alignofType": yield x
+        for v in x.values(): yield from walk(v)
+    elif isinstance(x, list):
+        for v in x: yield from walk(v)
+never = next(i for i, t in enumerate(d["types"]) if t["kind"] == "atomic" and t["size"] == 0)
+ns = list(walk(d["functions"]))
+assert ns
+for n in ns: n["operand"] = never; n["value"] = 0
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-atomics-gnu17.json" "$WORK/alignof-never.json" &&
+  refuse "_Alignof of an incomplete atomic structure" json.check "$WORK/alignof-never.json"
 # Explicit register variables (tests/json/regvars.c): the decoder refuses an
 # `asmRegister` that is not a string, and the checker each rule alone: a
 # register the target does not allow for the variable, a volatile or const
