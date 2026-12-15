@@ -161,6 +161,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
       (if g.readOnly then ", read-only" else "") ++
       (if g.threadLocal then ", thread-local" else "") ++
+      (if g.common then ", common" else "") ++
       (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++ "\n"
     if let some gi := g.init then
       out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
@@ -372,19 +373,21 @@ where
 for an explicitly initialised object, `defined MASK` (`definedMask`, in
 hexadecimal); and each string literal as `string SYMBOL ELEMSIZE` with its
 code units. A tentative definition is zero (`zero`, with no items, when it
-is writable). -/
+is writable); a common symbol is `common`, followed by its alignment. -/
 def staticData (opts : Options) (p : Program) : String := Id.run do
   let s := tablesState opts p
   let mut out := ""
   for g in p.globals do
     let size := ((typeLayout s g.type.ty).map (·.size)).getD 0
     let kind := if g.status == .declaration then "undefined"
+      else if g.common then "common"
       else if g.threadLocal then (if g.init.isNone then "tls-zero" else "tls-data")
       else if g.readOnly then "rodata" else if g.init.isNone then "zero" else "data"
     -- A `const` object with a `volatile` part is kept in writable data,
     -- which GCC 15 (unlike GCC 11) does not do; the cross-check needs to know.
     let cv := (kind == "data" || kind == "zero") && isConstObject g.type && hasVolatilePart s g.type
-    out := out ++ s!"object {g.symbol} {size} {kind}{if cv then " const-volatile" else ""}\n"
+    out := out ++ s!"object {g.symbol} {size} {kind}{if cv then " const-volatile" else ""}" ++
+      (if g.common then s!" {g.align}" else "") ++ "\n"
     if let some gi := g.init then
       for it in gi.flat do
         out := out ++ (match it with

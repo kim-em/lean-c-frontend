@@ -1,0 +1,21 @@
+object c_int: int, external linkage, tentative definition, align 4, common
+object c_arr: long [3], external linkage, tentative definition, align 16, common
+object c_aligned: char [5], external linkage, tentative definition, align 64, common
+object c_first: int, external linkage, tentative definition, align 4, common
+object c_second: int, external linkage, tentative definition, align 4, common
+object c_late: int, external linkage, tentative definition, align 4, common
+object c_extern_after: int, external linkage, tentative definition, align 4, common
+object c_spelled: int, external linkage, tentative definition, align 4, common
+object c_reset: int, external linkage, tentative definition, align 4
+object plain: int, external linkage, tentative definition, align 4
+object not_common: int, external linkage, tentative definition, align 4
+object c_init: int, external linkage, definition, align 4
+  data: int4 3
+object c_static: int, internal linkage, tentative definition, align 4
+object c_weak: int, external linkage, tentative definition, align 4
+object c_section: int, external linkage, tentative definition, align 4
+object c_declared: int, external linkage, declaration, align 4
+object block_static: int, none linkage, definition, align 4, symbol block_static.0
+  data: zeros 4
+object c_block_extern: int, external linkage, declaration, align 4
+function use: int (void), external linkage, external definition

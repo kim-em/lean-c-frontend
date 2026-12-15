@@ -1433,9 +1433,9 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     GlobalWT C.env.target C.env.prog g := by
   simp only [checkGlobal, tyOKQ_eq, isVMTyQ_eq, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
-  obtain ⟨h1, h2, h3, h5, hvm, h4⟩ := h
+  obtain ⟨h1, h2, h3, h5, hc, hvm, h4⟩ := h
   refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_,
-    fun gi hgi => ?_, fun hs => ?_,
+    fun gi hgi => ?_, fun hs => ?_, fun hs => ?_,
     by simpa [Bool.and_eq_true, List.isEmpty_iff, and_assoc] using hvm⟩
   · rcases h2 with h2 | h2
     · simp [h2] at hs
@@ -1455,6 +1455,9 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
   · rcases h5 with h5 | h5
     · simp [h5] at hs
     · exact h5
+  · rcases hc with hc | hc
+    · simp [hc] at hs
+    · simpa [Bool.and_eq_true, Option.isNone_iff_eq_none, and_assoc] using hc
 
 theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
     (h : checkFunction C f = .ok ()) : FunctionWT C.env.target C.env.prog f := by

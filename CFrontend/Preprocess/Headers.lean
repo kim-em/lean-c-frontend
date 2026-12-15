@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Version
 import CFrontend.Target
+import CFrontend.Ast.LibcBuiltins
 
 /-!
 # The frontend's own headers
@@ -532,14 +533,16 @@ __lean_cfront_ldcmp (islessgreater, __x != __y)
 "##
 
 /-- The builtins that the frontend accepts (docs/PREPROCESSING.md, *Builtins
-in header macros*): those of PLAN.md, *Accepted language*, and the `float`
-and `double` constants that the standard headers' macros expand to. -/
+in header macros*): those of PLAN.md, *Accepted language* (with the libc
+string and memory builtins, `Ast.libcBuiltinNames`), and the `float` and
+`double` constants that the standard headers' macros expand to. -/
 def acceptedBuiltins : List String :=
   ["va_list", "va_start", "va_arg", "va_end", "va_copy", "offsetof", "expect", "unreachable",
    "trap", "constant_p", "bswap16", "bswap32", "bswap64", "clz", "clzl", "clzll", "ctz", "ctzl",
    "ctzll", "popcount", "popcountl", "popcountll", "fabs", "sqrt", "memcpy", "add_overflow",
    "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
-   "nanf", "complex"].map ("__builtin_" ++ ·)
+   "nanf", "complex"].map ("__builtin_" ++ ·) ++
+  Ast.libcBuiltinNames.map ("__builtin_" ++ ·)
 
 /-- The `long double` constants, which the frontend accepts only on a target
 whose `long double` values it has (`Target.longDoubleValues`: binary64 or

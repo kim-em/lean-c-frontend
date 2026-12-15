@@ -51,7 +51,13 @@ their objects:
   alias denotes the definition of its own unit, even when that definition
   is weak and another unit's overrides it (it is kept, renamed
   `NAME@N`, for the alias). A tentative definition is an ordinary
-  definition, never a common symbol (GCC's `-fno-common`). An inline
+  definition (GCC's `-fno-common`), unless it is a common symbol (GCC's
+  `common` attribute, `GlobalVar.common`): the common symbols of one name
+  are one object, the first of the largest size, with the largest
+  alignment among them, unless a strong definition prevails over them; they
+  prevail over weak definitions, as with the ELF linker. In one unit, a
+  common symbol is a zero-initialised object like any tentative
+  definition. An inline
   definition (`inlineOnly`) is dropped when another unit has an external
   definition, so calls use the external one (C11 6.7.4p7 allows either);
 - a complete structure, union or enumeration of a later unit that is
@@ -228,7 +234,11 @@ the interpreter.
   arithmetic and accesses through it must stay within it: `a[0][2]` and
   `(&a[0][0])[2]` are reported. Converting the pointer to a pointer to a
   character type or `void` removes the limit (it may reach every byte of
-  the object); so does converting the pointer to an integer and back.
+  the object), unless it already pointed to a character type or was a
+  `void *`: the row of a character array keeps its limit through a
+  qualification conversion (`char *` to `const char *`, as when it is
+  passed to `strlen`), and the string functions read and write within it.
+  Converting the pointer to an integer and back also removes the limit.
 - **Objects and lifetimes.** A block's objects are created on every entry
   to it (including by a jump into it) and die on every exit. Parameters
   live for the call. A block-scope compound literal is an object of its
@@ -514,11 +524,30 @@ documented (or observable) choices where C leaves one:
 - `malloc`, `calloc` (never fail below 2^40 bytes; `malloc(0)` returns a
   unique pointer to zero bytes), `free` (`ub invalid-free` for a pointer
   that is not the start of a `malloc`ed block, `ub double-free`).
-- `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`.
-  `memcmp` and `strcmp` return the difference of the first differing
-  bytes (as `unsigned char`). A string is scanned with the checks of an
-  ordinary load (so an external object is `unsupported external-object`),
-  and a byte whose value is zero, including a pointer fragment, ends it.
+- `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`,
+  and the other functions of the libc string and memory builtins
+  (`__builtin_strncpy` and so on are calls of them; `docs/AST.md`,
+  *Builtins*), from C11 7.24 and POSIX: `memchr` (which reads the bytes in
+  order and stops at the first match), `mempcpy`, `bzero`, `bcopy`
+  (overlap allowed), `bcmp`, `strnlen`, `strncmp`, `strcasecmp` and
+  `strncasecmp` (the "C" locale's case), `strncpy` and `stpncpy` (which pad
+  with null characters up to `n`), `stpcpy`, `strcat`, `strncat`,
+  `strchr`, `strrchr`, `index`, `rindex` (the terminator is part of the
+  string), `strstr`, `strpbrk`, `strspn`, `strcspn`, `strdup` and
+  `strndup` (`malloc`ed copies). Copies between overlapping objects, other
+  than `memmove` and `bcopy`, are `ub memcpy-overlap`. `memcmp`, `bcmp`,
+  `strcmp` and `strncmp` return the difference of the first differing
+  bytes (as `unsigned char`), and the case-insensitive ones that of the
+  bytes in lower case; the comparisons read both strings in order and stop
+  at the first difference, terminator or count, reading no further. A
+  string is scanned with the checks of an ordinary load (so an external
+  object is `unsupported external-object`, and a row of a character array
+  is not left), and a byte whose value is zero, including a pointer
+  fragment, ends it. A terminator that a bounded function reads (`strncat`
+  and `strncpy` when the string is shorter than the count) counts for the
+  overlap check. With a count of zero no byte is accessed, but each pointer
+  argument must still be valid (C11 7.24.1p2): a null pointer, an address
+  without provenance or a pointer to a dead object is reported.
   `printf`'s `%.Ns` reads at most N bytes; an array without a null
   character before them must have them (`ub out-of-bounds` otherwise).
 - `<ctype.h>`: `isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`,

@@ -311,6 +311,14 @@ structure State where
   /-- The objects (by index into `globals`) that some declaration gave an
   assembler name, even one equal to the C name. -/
   asmLabeledGlobals : Std.HashSet Nat := {}
+  /-- The prototypes of the libc builtins called so far, by C name: a
+  declaration of the name must be compatible with it (`externCall`). -/
+  builtinProtos : Std.HashMap String Ast.FunType := {}
+  /-- The objects (by index into `globals`) that some declaration gave the
+  `common` attribute, and those it gave `nocommon`, each when it was not
+  ignored for conflicting with the other (`declCommon`). -/
+  commonSeen : Std.HashSet Nat := {}
+  nocommonSeen : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   /-- The size expressions of the variable length array declarators

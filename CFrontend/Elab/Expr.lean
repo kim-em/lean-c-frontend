@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import CFrontend.Elab.Types
 import CFrontend.Elab.Symbols
 import CFrontend.Float.Literal
+import CFrontend.Ast.LibcBuiltins
 
 /-!
 # Elaboration of expressions
@@ -113,31 +114,68 @@ def libatomicType (s : State) (name : String) : Option FunType :=
   | "__atomic_is_lock_free" => some (.mk b [sz, vp] false true)
   | _ => none
 
-/-- A call of a generic `libatomic` function, declared as an external
-function on first use (it is not visible as a name to the program). The
+/-- A call of the external function `name` of type `ft`, which the
+frontend calls on the program's behalf (a generic `libatomic` function, or
+the libc function of a string or memory builtin, described as `what`).
+With `byName` (the libc builtins, as GCC does), the program's own
+declaration of the C name `name`, if it has one, is the callee, under its
+assembler name; it must give a compatible type. Otherwise (and when there is
+no such declaration) the callee is the program's function of the symbol
+`name`, or, when there is none, a declaration made on first use, without
+making `name` visible to the program; a symbol of an object is an error
+(`inUseId`). The prototype is recorded (`State.builtinProtos`), so that a
+later declaration of `name` is checked against it. The call has the type
+`ft`, even when the program declares the function without a prototype. The
 arguments are already of the parameter types. -/
-def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
+    (inUseId : String := "decl.asm-label") (byName : Bool := false) : ElabM AExpr := do
   let st ← get
-  let some ft := libatomicType st name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
-  let idx ← match st.symbols[name]? with
+  let conflict {α} : ElabM α :=
+    fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than {what}'s"
+  -- The program's declaration of the C name, found as `priorLinked` finds
+  -- it (a block-scope `static` object has no linkage).
+  let byC : Option OrdBinding ← if !byName then pure none else
+    match ← lookupOrdinary name with
+    | some b@(.global idx) =>
+      if (st.globals[idx]?.map (·.linkage)) == some .none then pure st.linked[name]? else pure (some b)
+    | some b@(.function _) => pure (some b)
+    | some _ => pure none
+    | none => pure st.linked[name]?
+  let idx ← match byC with
     | some (.function idx) =>
-      if !compatibleFun st st.functions[idx]!.type ft then
-        fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than libatomic's"
+      if !compatibleFun st st.functions[idx]!.type ft then conflict
       pure idx
-    | some _ => fail pos "decl.asm-label" s!"the libatomic name '{name}' is already in use"
+    | some _ => fail pos inUseId s!"the {what} name '{name}' is declared as an object"
     | none =>
-      let idx := st.functions.size
-      let fd : Ast.FunctionDecl :=
-        { name, symbol := name, type := ft, linkage := .external, definition := .none,
-          isInline := false, noreturn := false, loc := pos }
-      modify fun s => { s with functions := s.functions.push fd }
-      addSymbol name (.function idx)
-      pure idx
+      match st.symbols[name]? with
+      | some (.function idx) =>
+        if !compatibleFun st st.functions[idx]!.type ft then conflict
+        pure idx
+      | some _ => fail pos inUseId s!"the {what} name '{name}' is already in use"
+      | none =>
+        let idx := st.functions.size
+        let fd : Ast.FunctionDecl :=
+          { name, symbol := name, type := ft, linkage := .external, definition := .none,
+            isInline := false, noreturn := false, loc := pos }
+        modify fun s => { s with functions := s.functions.push fd }
+        addSymbol name (.function idx)
+        pure idx
+  if byName then modify fun s => { s with builtinProtos := s.builtinProtos.insert name ft }
   let f := (← get).functions[idx]!
   let fty : QualType := .ofType (.function f.type)
   let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false false)
     (.ofType (.pointer fty)) .rvalue pos
-  return mkE (.call fe args f.type) f.type.ret .rvalue pos
+  -- Through a pointer to the prototype when the declaration has none, so
+  -- that the arguments are passed as the prototype's parameters.
+  let fe := if f.type.prototyped then fe else
+    mkE (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function ft)))) .rvalue pos
+  let rt := if f.type.prototyped then f.type else ft
+  return mkE (.call fe args rt) rt.ret .rvalue pos
+
+/-- A call of a generic `libatomic` function (`externCall`). -/
+def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let some ft := libatomicType (← get) name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
+  externCall name "libatomic" ft args pos
 
 /-- A fresh automatic object of type `t`, uninitialised, for the value a
 generic `libatomic` function reads or writes; the current function must

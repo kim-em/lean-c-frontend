@@ -4009,6 +4009,10 @@
         "explicitAlign": {
           "description": "The alignment its declarations give the object explicitly (_Alignas or aligned, the largest), even when it is the alignment it would have anyway (docs/AST.md, Objects); optional, absent without one.",
           "$ref": "#/$defs/nat"
+        },
+        "common": {
+          "description": "Whether the object is a common symbol (GCC's common attribute on its last tentative definition; docs/AST.md, Objects): only on an external tentative definition that is not thread-local; optional, absent when false.",
+          "const": true
         }
       },
       "required": [
