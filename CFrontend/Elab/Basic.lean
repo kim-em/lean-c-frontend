@@ -420,6 +420,25 @@ def failUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : Elab
     throw ()
   fail pos id msg
 
+/-- Whether `pos` is in a system header. -/
+def inSystemHeader (pos : SrcPos) : ElabM Bool := return (← get).systemFiles.contains pos.file
+
+/-- Reject an assembler name (asm label) written at `pos` on a declaration
+if the profile rejects `asm-label` (`ProfileFeature.asmLabel`), unless the
+declaration is in a system header (glibc's `__REDIRECT`). -/
+def asmLabelCheck (pos : SrcPos) (what : String := "") : ElabM Unit := do
+  unless ← inSystemHeader pos do profileCheck pos .asmLabel what
+
+/-- An assembler name that is not supported at all (on a block-scope object
+not declared `register`, on a `constexpr` object): `profile.asm-label` when
+the profile rejects the class (outside system headers), and otherwise
+`id`. -/
+def failAsmLabel (pos : SrcPos) (id msg : String) : ElabM α := do
+  if (← rejects .asmLabel) && !(← inSystemHeader pos) then
+    profileError pos .asmLabel
+    throw ()
+  fail pos id msg
+
 /-- As `failUnsupported`, but only reporting the error. -/
 def errorUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : ElabM Unit := do
   if (← rejects f) then profileError pos f else error pos id msg

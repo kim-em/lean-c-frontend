@@ -179,8 +179,7 @@ where
     let some (text, prov?) := r? | return ({ diagnostics := diags, tu := none }, none)
     let (toks, lexDiags, origins) := lexPreprocessed opts.dialect (displayName file) text prov?
     let ds := lexDiags.map (lexDiagnostic opts)
-    let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
-      if t.sysHeader then acc.insert t.pos.file else acc) {}
+    let sys := Syntax.systemFiles toks
     let (tu, pds) := Syntax.parse opts.dialect toks
     return ({ diagnostics := diags ++ TokenOrigins.annotate origins (ds ++ pds), tu := some tu,
               systemFiles := sys }, origins)

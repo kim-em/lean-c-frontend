@@ -1,3 +1,4 @@
+/* emitc-allow: const.float-overflow */
 /* Found by musl (tests/realcode/musl.sh, behind its long double
    exclusions: nanf.c, csinhf.c). `return NAN;` was printed
    `return _builtin_nanf("";`: the quiet NaN, a call, was marked as

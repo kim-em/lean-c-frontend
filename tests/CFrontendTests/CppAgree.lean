@@ -86,7 +86,7 @@ def showTok (t : Syntax.Token) : String :=
 
 def same (a b : Syntax.Token) : Bool :=
   a.kind == b.kind && a.pos.file == b.pos.file && a.pos.line == b.pos.line &&
-    a.sysHeader == b.sysHeader
+    a.sysHeader == b.sysHeader && a.sysFile == b.sysFile
 
 /-- Whether a preprocessing token kind fits a lexed token's kind. -/
 def sameKind (a : InternalCpp.TK) (k : Syntax.TokKind) : Bool :=
@@ -123,8 +123,7 @@ diagnostics, each as its identifier and line. -/
 def elaborateText (opts : Options) (name text : String) :
     Option String × List (String × String × Nat) :=
   let (toks, lexDiags) := Syntax.lex opts.dialect name text
-  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
-    if t.sysHeader then acc.insert t.pos.file else acc) {}
+  let sys := Syntax.systemFiles toks
   let (tu, parseDiags) := Syntax.parse opts.dialect toks
   let key (ds : List Diagnostic) := ds.map fun d =>
     (d.id, (d.range.map (·.start.file)).getD "", (d.range.map (·.start.line)).getD 0)

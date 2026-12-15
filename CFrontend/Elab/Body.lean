@@ -366,6 +366,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   | .sizeofExpr l x =>
     let x ← elabRaw x
     if isBitField x then fail l.pos "expr.sizeof-bitfield" "sizeof applied to a bit-field"
+    bitFieldTypeCheck l.pos x "the operand of sizeof"
     -- The operand of variable length array type is evaluated (6.5.3.4p2):
     -- its value is not needed, but its evaluation may have side effects or
     -- be undefined (`sizeof a[3]`). Evaluating a named array does nothing;
@@ -395,6 +396,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
   | .alignofExpr l x =>
     let x ← elabRaw x
     if isBitField x then fail l.pos "expr.alignof-bitfield" "__alignof__ applied to a bit-field"
+    bitFieldTypeCheck l.pos x "the operand of _Alignof"
     -- GNU `__alignof__` of a declared object or a member is the alignment
     -- it was declared with (`aligned`, `_Alignas`, `packed`); of any other
     -- expression, its type's alignment.
@@ -528,6 +530,7 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
   -- conversion selects the association (C17 6.5.1.1p2). The value of a
   -- bit-field has GCC's type of the field (`bitFieldOwnType`).
   let raw ← elabRaw ctrl
+  bitFieldTypeCheck pos raw "the controlling expression of _Generic"
   let c ← lvalueConv raw
   let s0 ← get
   let ct : QualType := match (bitFieldValue? s0 raw).bind (bitFieldOwnType s0) with
@@ -1014,7 +1017,14 @@ partial def castConv (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool)
   if tt.isVoid then return conv .toVoid e res
   let same : AExpr := if explicit then conv .cast e res else e
   if !tt.isScalar then
+    -- A cast to a structure or union type: of one to its own type (GCC
+    -- accepts it), or to a union type of a member's (GCC's extension,
+    -- not supported). With the profile rejecting the class, only its
+    -- error is reported.
+    let rejected ← if explicit && tt matches .composite _ then rejects .nonscalarCast else pure false
+    if rejected then profileError pos .nonscalarCast
     if tt.same et then return same
+    if rejected then throw ()
     fail pos "expr.cast" s!"conversion to non-scalar type '{← showType t}' requested"
   if !et.isScalar then
     fail pos "expr.cast" s!"cannot convert '{← showType e.ty}' to a scalar type"
@@ -2637,6 +2647,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if (← isVMM d.type.ty) then vmLinkage
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
+    if asmLabel.isSome then asmLabelCheck pos
     let _ ← declareFunction name pos ft s a (asmName asmLabel) false
     return #[]
   | _ =>
@@ -2646,9 +2657,10 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     return ← constexprObject s d.type a name pos (asmName asmLabel) init pre
   let file ← atFileScope
   if file && s.storage == some .register && asmLabel.isSome then
-    fail pos "unsupported.global-register" s!"the global register variable '{name}' is not supported (GCC manual, Global Register Variables)"
+    failUnsupported pos .registerVariable "unsupported.global-register" s!"the global register variable '{name}' is not supported (GCC manual, Global Register Variables)"
   if file || s.storage == some .extern then
     if (← isVMM d.type.ty) then vmLinkage
+    if asmLabel.isSome then asmLabelCheck pos
     let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
     if let some i := init then
       if file then
@@ -2664,9 +2676,16 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     | none => pure none
     | some lit =>
       if s.storage != some .register then
-        fail pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}', which is not declared 'register' (an explicit register variable)"
-      let label ← asmText pos "the register name of an explicit register variable" lit
-      pure (some (← regVarRegister s a name pos d.type label))
+        failAsmLabel pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}', which is not declared 'register' (an explicit register variable)"
+      -- Rejected by the profile, it is elaborated as a plain `register`
+      -- object, without its register (whose checks would only add
+      -- errors).
+      if ← rejects .registerVariable then
+        profileError pos .registerVariable
+        pure none
+      else
+        let label ← asmText pos "the register name of an explicit register variable" lit
+        pure (some (← regVarRegister s a name pos d.type label))
   if s.threadLocal && s.storage != some .static then
     fail pos "decl.thread-local-block" s!"'_Thread_local' on the block-scope object '{name}', which is neither static nor extern"
   let a ← tlsModelCheck s a pos
@@ -2793,6 +2812,7 @@ partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Op
   let x ← elabRaw e
   if isBitField x then fail pos "decl.auto-type" "'__auto_type' used with a bit-field initializer"
   let v ← lvalueConv x
+  bitFieldTypeCheck pos v "the initializer of __auto_type"
   let t ← operandType v
   if t.ty.isVoid then fail pos "decl.void-object" "variable declared void"
   let base := t.unqual.withWritten t.written
@@ -2813,7 +2833,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     (pre : Option AExpr := none) : ElabM (Array Ast.Stmt) := do
   let H := hooks ()
   if asmLabel.isSome then
-    fail pos "unsupported.asm-label" s!"assembler name on the constexpr object '{name}'"
+    failAsmLabel pos "unsupported.asm-label" s!"assembler name on the constexpr object '{name}'"
   let some i := init
     | fail pos "decl.constexpr-uninitialized" s!"constexpr object '{name}' is not initialized"
   -- An underspecified declaration may not redeclare (C23 6.7.1p12).

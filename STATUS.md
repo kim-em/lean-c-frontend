@@ -426,6 +426,23 @@ Not yet complete, and what remains for each:
   preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
+- Profile classes for GNU extensions (#102), all in `--reject=all`:
+  `asm-label` (assembler names on the program's declarations; not those of
+  system headers, so glibc's `__REDIRECT` declarations stay),
+  `register-variable` (explicit register variables, local and global),
+  `nonscalar-cast` (casts to a structure or union type: the cast of one to
+  its own type, and the cast to a union, which is never supported) and
+  `bit-field-type` (GCC's types of bit-field widths as `sizeof`,
+  `_Alignof`, `typeof`, `__auto_type` and `_Generic` see them, so also the
+  declarations and casts of such a type through `typeof`; reading and
+  computing with a bit-field's value stay accepted), each with a
+  `profile.CLASS` error. The dialect option #102 also suggests, giving
+  bit-field values their declared type, is not provided. Documented in
+  `docs/INTERFACE.md`, *Elaboration profiles*; tests in
+  `tests/profile/fail/{asm-label,register-variable,nonscalar-cast,bit-field-type}*.c`,
+  `tests/profile/ok`, and `tests/CFrontendTests/Api.lean`. The profile
+  suite checks every header of the header smoke test under `--reject=all`
+  on `x86_64-linux`, `x86_64-linux-ldbl64` and `aarch64-linux`.
 - Access to the floating-point environment (ledger 26; #49): `#pragma
   STDC FENV_ACCESS ON`, `OFF` and `DEFAULT` at file scope and at the start
   of a compound statement or statement expression, with their scopes (C11
@@ -665,6 +682,26 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- Four new profile classes (#102), in `--reject=all`: `asm-label`,
+  `register-variable`, `nonscalar-cast` and `bit-field-type`
+  (`ProfileFeature.asmLabel`, `registerVariable`, `nonscalarCast`,
+  `bitFieldType`; `docs/INTERFACE.md`, *Elaboration profiles*). A program
+  that elaborated under `--reject=all` and uses one of these extensions is
+  now rejected, with `profile.CLASS`; under `register-variable` and
+  `nonscalar-cast` the never-supported global register variables and casts
+  to a union are reported as `profile.register-variable` and
+  `profile.nonscalar-cast` rather than `unsupported.global-register` and
+  `expr.cast`. A `match` on `ProfileFeature` needs the new cases.
+- A system header is now a file whose include context is one: the line
+  marker that entered it (or returned to it) has flag 3, wherever the
+  macros its tokens come from are defined (`Token.sysFile`). Before, a
+  program's own file that expanded a system header's macro (`NULL`,
+  `EOF`) counted as one, so in it warnings were not reported, GNU extensions were accepted in the ISO dialects, the
+  `long double` of declarations was not rejected by `--reject=long-double`,
+  and only the first use of each rejected class was reported
+  (`Syntax.systemFiles`). `#pragma GCC system_header` in a header found
+  outside the system directories no longer makes it a system header for
+  these purposes (GCC treats the rest of the file as one).
 - `#pragma STDC FENV_ACCESS` (ledger 26; `docs/AST.md`, *The
   floating-point environment*): `ExprNode.conv`, `arith`, `cmp`,
   `compoundAssign`, `incDec` and `builtin` have a new last argument
