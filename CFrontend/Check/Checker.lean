@@ -1294,8 +1294,8 @@ def checkExpr (C : Ctx) : Expr → Check
     checkExpr C x
   | .mk (.addrOf x) T cat loc => do
     common C T cat loc
-    req (decide (AddrOfOK x T cat)) loc
-      (C.fnMsg "'&' needs a non-bit-field lvalue, gives a pointer to its type (6.5.3.2)")
+    req (decide (AddrOfOK x T cat) && !isRegVarExpr C.env x) loc
+      (C.fnMsg "'&' needs a non-bit-field lvalue that is not a register variable, gives a pointer to its type (6.5.3.2)")
     checkExpr C x
   | .mk (.member x c i) T cat loc => do
     common C T cat loc
@@ -1674,6 +1674,8 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
       s!"function '{f.name}': two automatic objects with the same name"
     req (Γ.vars.all fun v => tyOK t p v.type.ty && (isCompleteObj t p v.type.ty || isVLATy v.type.ty)) f.loc
       s!"function '{f.name}': an automatic object of incomplete type or with a dangling type reference"
+    req (b.params.toList.all (·.var.asmRegister.isNone) && b.locals.toList.all (regVarOKB t p)) f.loc
+      s!"function '{f.name}': a parameter with an asm register, or an explicit register variable of a type or register the target does not allow"
     req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"

@@ -142,6 +142,9 @@ structure FnCtx where
   usedNames : Std.HashSet String := {}
   /-- Objects declared `register`, whose address may not be taken. -/
   registers : Std.HashSet String := {}
+  /-- The explicit register variables (`LocalVar.asmRegister`), with their
+  registers. -/
+  asmRegs : Std.HashMap String String := {}
   /-- Labels defined so far. -/
   labels : Std.HashMap String SrcPos := {}
   /-- `goto` targets, checked at the end of the body. -/

@@ -2281,6 +2281,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if s.constexpr then
     return ← constexprObject s d.type a name pos (asmName asmLabel) init pre
   let file ← atFileScope
+  if file && s.storage == some .register && asmLabel.isSome then
+    fail pos "unsupported.global-register" s!"the global register variable '{name}' is not supported (GCC manual, Global Register Variables)"
   if file || s.storage == some .extern then
     if d.type.ty.isVM then vmLinkage
     let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
@@ -2291,8 +2293,16 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         let ro := isReadOnlyObject (← get) g.type
         modify fun st => { st with globals := st.globals.modify idx ({ · with init := some gi, readOnly := ro }) }
     return #[]
-  if asmLabel.isSome then
-    fail pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}'"
+  -- A local explicit register variable (GCC manual, *Local Register
+  -- Variables*). GCC ignores the label, with a warning, on an automatic
+  -- object not declared `register`, and makes it the symbol of a static one.
+  let asmReg ← match asmLabel with
+    | none => pure none
+    | some lit =>
+      if s.storage != some .register then
+        fail pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}', which is not declared 'register' (an explicit register variable)"
+      let label ← asmText pos "the register name of an explicit register variable" lit
+      pure (some (← regVarRegister s a name pos d.type label))
   if s.threadLocal && s.storage != some .static then
     fail pos "decl.thread-local-block" s!"'_Thread_local' on the block-scope object '{name}', which is neither static nor extern"
   let a ← tlsModelCheck s a pos
@@ -2355,9 +2365,12 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- An automatic object. Its scope begins at the end of its declarator, so
   -- the initialiser can refer to it (6.2.1p7).
   let un ← uniqueLocal name
-  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
+  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
+             asmRegister := asmReg }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
+  if let some r := asmReg then
+    modifyFn fun c => { c with asmRegs := c.asmRegs.insert un r }
   bindOrdinary name (.local un t)
   -- The scope of a variably modified object begins here, for the jump
   -- rules (6.8.6.1p1), whether or not its declarator set bounds.
@@ -2712,6 +2725,40 @@ partial def asmRegType (t : CType) : ElabM Bool := do
   | some l => return l.size ≤ (← target).asm.regOperandSize
   | none => return false
 
+/-- The register of a GCC local explicit register variable `name` of type
+`t`, declared `register` with the `asm` label `label` (GCC manual, *Local
+Register Variables*): a register of one of the target's classes, by its
+canonical name (`AsmTarget.regVarName`), a general register for an integer or
+pointer type and an SSE (or SIMD and floating-point) register for `float` and
+`double` (`AsmTarget.regVarOK`); the type an integer (not wider than a
+register, `asmRegType`), pointer, `float` or `double` type (so not atomic),
+not `volatile` (GCC warns that its accesses may be removed), and without an
+alignment of its own. -/
+partial def regVarRegister (s : Specs) (a : AttrInfo) (name : String) (pos : SrcPos) (t : QualType)
+    (label : String) : ElabM String := do
+  let tg ← target
+  let r ← match tg.asm.regVarName label with
+    | .reg r => pure r
+    | .unsupported =>
+      fail pos "unsupported.asm-register" s!"the register '{label}' of the register variable '{name}' is not supported (for {tg.name})"
+    | .invalid => fail pos "asm.register-name" s!"invalid register name '{label}' for the register variable '{name}' (for {tg.name})"
+  let ty := t.ty
+  let kindOK := match ty with
+    | .int _ | .enum _ | .pointer _ | .float .float | .float .double => true
+    | _ => false
+  if !kindOK || !(← asmRegType ty) then
+    fail pos "unsupported.asm-register" s!"the register variable '{name}' has type '{← showType t}': only an integer, pointer, float or double of at most {tg.asm.regOperandSize} bytes is supported"
+  if t.quals.volatile then
+    fail pos "unsupported.asm-register" s!"the register variable '{name}' is volatile (GCC: optimization may eliminate its reads and writes)"
+  if t.quals.const then
+    fail pos "unsupported.asm-register" s!"the register variable '{name}' is const (GCC may use its value, not the register, for an asm operand)"
+  if (explicitAlignOf s a).isSome || t.quals.align != 0 then
+    fail pos "unsupported.asm-register" s!"an alignment on the register variable '{name}' is not supported"
+  let float := ty matches .float _
+  if !tg.asm.regVarOK float r then
+    fail pos "unsupported.asm-register" s!"the register variable '{name}' of type '{← showType t}' in '{label}' is not supported: {if float then "a floating variable must be in a floating-point register" else "an integer or pointer variable must be in a general register"}"
+  return r
+
 /-- Whether an operand of type `t` with constraint `c` is in memory although
 `c` allows a register: `c` allows memory, and `t` is an aggregate (a
 structure, union or array) of a known size other than 1, 2, 4, 8 and 16
@@ -2751,6 +2798,29 @@ partial def asmInRegister (x : AExpr) : ElabM Bool := do
     | some c => return c.registers.contains n
     | none => return false
   | _ => return false
+
+/-- The explicit register variable (`LocalVar.asmRegister`), with its
+register, that an `asm` operand is: an output that is the variable, or an
+input that is its value (`AsmPinOperand.var`). -/
+partial def asmRegVarOf (x : AExpr) : ElabM (Option (String × String)) := do
+  let n? := match x.node with
+    | .var (.local n) => some n
+    | .conv .lvalue y _ =>
+      match y.node with
+      | .var (.local n) => some n
+      | _ => none
+    | _ => none
+  match n?, ← getFn with
+  | some n, some c => return (c.asmRegs[n]?).map (n, ·)
+  | _, _ => return none
+
+/-- Whether an `asm` operand names an explicit register variable without
+being one (`AsmPinOperand.mentions`). -/
+partial def asmMentionsRegVar (x : AExpr) : ElabM Bool := do
+  if (← asmRegVarOf x).isSome then return false
+  match ← getFn with
+  | some c => return x.namesLocal (c.asmRegs.contains ·)
+  | none => return false
 
 /-- Whether some part of an object type is `const` (an element of an
 array, or a member). -/
@@ -2943,6 +3013,33 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
   let info : Ast.AsmInfo :=
     { template, bytes, volatile := quals.contains .volatile || outInfo.isEmpty, outputs := outInfo,
       inputs := inInfo, clobbers, loc := pos }
+  -- Explicit register variables among the operands (`AsmTarget.pinProblem`).
+  let mut outPins : Array (AsmOutputMode × AsmPinOperand) := #[]
+  for (o, x) in outInfo.zip outEs do
+    outPins := outPins.push
+      (o.mode, { constraint := o.constraint, var := ← asmRegVarOf x, mentions := ← asmMentionsRegVar x })
+  let mut inPins : Array AsmPinOperand := #[]
+  for (i, x) in inInfo.zip inEs do
+    inPins := inPins.push
+      { constraint := i.constraint, var := ← asmRegVarOf x, mentions := ← asmMentionsRegVar x }
+  let fn ← getFn
+  let opName (k : Nat) : String :=
+    let v := if k < outPins.size then outPins[k]!.2.var else (inPins[k - outPins.size]?).bind (·.var)
+    match v with
+    | some (n, _) => s!"asm operand {k} ('{(fn.bind fun c => (c.locals.find? (·.name == n)).map (·.source)).getD n}')"
+    | none => s!"asm operand {k}"
+  match t.asm.pinProblem outPins.toList inPins.toList clobbers.toList with
+  | none => pure ()
+  | some (.mentions k) =>
+    fail pos "unsupported.asm-register-operand" s!"{opName k} is an expression that uses a register variable: only the variable itself is supported as an operand (GCC treats some such expressions as the variable, in its register)"
+  | some (.clobbered k r) =>
+    fail pos "asm.register-clobber" s!"the register variable of {opName k} is in '{r}', which the asm clobbers"
+  | some (.notAllowed k r) =>
+    fail pos "unsupported.asm-register-operand" s!"{opName k} is a register variable in '{r}', which its constraint does not allow, or a matching input whose output need not be in '{r}' (GCC then uses another register)"
+  | some (.conflict k l r) =>
+    fail pos "asm.register-conflict" s!"{opName k} and {opName l} are both in '{r}', which GCC rejects (invalid hard register usage, or impossible constraints)"
+  | some (.shared k l r) =>
+    fail pos "unsupported.asm-register-operand" s!"{opName k} and {opName l} would share '{r}', with different values or as outputs"
   for h : k in [0:info.constraints.length] do
     let c := info.constraints[k]
     if t.asm.regsClobbered clobbers.toList c then
@@ -3055,7 +3152,9 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
         if s.isInline || s.noreturn || s.alignas.isSome then
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
         for idecl in inits do
-          let .mk il _ decl _ _ init := idecl
+          let .mk il _ decl lbl _ init := idecl
+          if lbl.isSome then
+            fail il.pos "unsupported.asm-label" "assembler name on a parameter declaration"
           let (dd, db) ← withBounds (declarator H s.type decl .decl)
           bounds := bounds ++ db
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
