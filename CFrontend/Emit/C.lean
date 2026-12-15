@@ -2135,7 +2135,11 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
       | none => zeroInit
     let storage := if needsExt && ext.isEmpty then "__extension__ " ++ storage else storage
     return (fwd, some (storage ++ core ++ alias ++ init ++ ";"))
-  | .tentative => return (fwd, some (storage ++ core ++ alias ++ ";"))
+  | .tentative =>
+    -- A common symbol has the attribute on its tentative definition, the
+    -- last declaration of it the output has (GCC decides by that one).
+    let alias := if g.common then attrList (attrs ++ aliasAttr g.attrs ++ ["common"]) else alias
+    return (fwd, some (storage ++ core ++ alias ++ ";"))
   | .declaration =>
     if g.attrs.aliasOf.isSome then return (fwd, some (ext ++ "extern " ++ core ++ alias ++ ";"))
     return (fwd, none)

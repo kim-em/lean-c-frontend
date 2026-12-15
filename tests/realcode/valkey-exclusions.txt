@@ -22,19 +22,6 @@ reason long-double unsupported.long-double ^(unit/(\.\./)?)?[a-z_]+\.c$
 #   rejected (PLAN.md, Accepted language; docs/AST.md, Attributes). Every
 #   file that includes it has it.
 reason vector-size unsupported.attribute ^(unit/\.\./)?crccombine\.h$ ^attribute\s'vector_size'\sis\snot\ssupported$
-# common: rdma.c and tls.c are the RDMA and TLS connection types, built in
-#   only with USE_RDMA and BUILD_TLS (neither is set here), whose module
-#   form includes valkeymodule.h with VALKEYMODULE_CORE_MODULE: it declares
-#   the module API's function pointers with __attribute__((__common__)),
-#   which is rejected (docs/AST.md, Attributes); ValkeyModule_Init then
-#   calls them undeclared.
-reason common unsupported.attribute ^valkeymodule\.h$ ^attribute\s'common'\sis\snot\ssupported$
-reason common decl.implicit-function ^valkeymodule\.h$ ^implicit\sdeclaration\sof\sfunction\s'ValkeyModule_[A-Za-z]+'$
-reason common expr.undeclared ^valkeymodule\.h$ ^'ValkeyModule_[A-Za-z]+'\sundeclared$
-# builtin-memset: glibc's CPU_ZERO (<bits/cpu-set.h>, for GCC 2.91 and
-#   later) is `__builtin_memset`, which is not among the accepted builtins
-#   (docs/PREPROCESSING.md, Builtins in header macros).
-reason builtin-memset unsupported.builtin ^setcpuaffinity\.c$ ^the\sbuiltin\s'__builtin_memset'\sis\snot\ssupported$
 
 crccombine.c vector-size
 crcspeed.c vector-size
@@ -44,12 +31,9 @@ hyperloglog.c long-double
 module.c long-double
 networking.c long-double
 object.c long-double
-rdma.c common
-setcpuaffinity.c builtin-memset
 t_hash.c long-double
 t_string.c long-double
 timeout.c long-double
-tls.c common
 unit/test_crc64combine.c vector-size
 unit/test_networking.c long-double
 unit/test_object.c long-double

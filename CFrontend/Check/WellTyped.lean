@@ -3122,7 +3122,9 @@ has an initialiser only as a definition; a definition (or tentative
 definition) has a complete type (6.7p7, 6.9.2p3); its initialiser's two
 forms agree, and its scalar expressions are well typed with no automatic
 objects in scope; no address in its initialiser is that of a thread-local
-object (6.6p9); and only a thread-local object has a TLS model. -/
+object (6.6p9); only a thread-local object has a TLS model; and only an
+external tentative definition that is not thread-local, weak or in a named
+section is a common symbol. -/
 structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
   type : tyOK t p g.type.ty = true
   initIsDef : g.init.isSome → g.status = .definition
@@ -3131,6 +3133,10 @@ structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
     InitAgrees t p g.type gi ∧ ∀ e ∈ scalarExprs [] gi.typed, ExprWT (Env.global t p) e
   noThreadLocalAddr : ∀ gi, g.init = some gi → ∀ it ∈ gi.flat.toList, addrNotThreadLocal p it
   tlsModel : g.tlsModel.isSome → g.threadLocal = true
+  /-- A common symbol is an external tentative definition, neither
+  thread-local nor weak, and not in a named section. -/
+  common : g.common = true → g.status = .tentative ∧ g.linkage = .external ∧
+    g.threadLocal = false ∧ g.attrs.weak = false ∧ g.attrs.sectionName = none
   /-- No object with static storage duration or linkage has a variably
   modified type (6.7.6.2p2), except a lifted block-scope `static` object
   (of no linkage), whose type may have variable length arrays of

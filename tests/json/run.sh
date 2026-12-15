@@ -207,6 +207,28 @@ for v in f["body"]["locals"]:
 vlamut scope '
 for t in d["types"]:
     if t["kind"] == "array" and t["len"]["kind"] == "variable": t["len"]["bound"] = "__nope"'
+# Common symbols (tests/staticdata/common.c): the decoder refuses `common`
+# when false, or on an object that is not an external tentative definition
+# or is thread-local, and the checker on one that is weak or in a section.
+commut() {  # commut NAME ID MESSAGE PYTHON
+  if python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+g = {o["name"]: o for o in d["globals"]}
+'"$4"'
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/staticdata-common-gnu17.json" "$WORK/common-$1.json"; then
+    refuse "common: $1" "$2" "$WORK/common-$1.json"
+    grep -qF "$3" "$WORK/err" || bad "common: $1: expected the message '$3':"
+  else
+    bad "common: $1: the mutation failed"
+  fi
+}
+commut false json.decode "'common' is present only when true" 'g["c_int"]["common"] = False'
+commut definition json.decode "a common object is an external tentative definition" 'g["c_init"]["common"] = True'
+commut internal json.decode "a common object is an external tentative definition" 'g["c_static"]["common"] = True'
+commut thread-local json.decode "a common object is an external tentative definition" 'g["c_int"]["threadLocal"] = True'
+commut weak json.check "a common symbol that is not an external tentative definition" 'g["c_weak"]["common"] = True'
+commut section json.check "a common symbol that is not an external tentative definition" 'g["c_section"]["common"] = True'
 # A file that is not in the canonical form still decodes, with a note.
 python3 -I -c "import json,sys; json.dump(json.load(open(sys.argv[1])), open(sys.argv[2],'w'), indent=1)" \
   "$WORK/sample.json" "$WORK/pretty.json"

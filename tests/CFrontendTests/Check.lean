@@ -787,6 +787,21 @@ def complexTests : List TestCase :=
    reject "a long double _Complex value"
      (cplxFn #[.expr (e (.conv .cast zR false) (ty (.complex .longDouble))), retZ])]
 
+/-! ## Common symbols (`GlobalVar.common`) -/
+
+def commonG : GlobalVar := { gvar "c" intT none with common := true }
+
+def commonTests : List TestCase :=
+  [pass "a common symbol" (withGlobals #[commonG]),
+   reject "a common definition with an initialiser"
+     (withGlobals #[{ gvar "c" intT (some (gi (.scalar (ic 1)) #[.int 4 1])) with common := true }]),
+   reject "a common declaration" (withGlobals #[{ commonG with status := .declaration }]),
+   reject "a common object of internal linkage" (withGlobals #[{ commonG with linkage := .internal }]),
+   reject "a thread-local common symbol" (withGlobals #[{ commonG with threadLocal := true }]),
+   reject "a weak common symbol" (withGlobals #[{ commonG with attrs := { weak := true } }]),
+   reject "a common symbol in a section"
+     (withGlobals #[{ commonG with attrs := { sectionName := some ".data.c" } }])]
+
 /-! ## Transparent unions -/
 
 /-- `union { int *p; void *v; }`, transparent when `tr`, with the given
@@ -868,7 +883,7 @@ def transparentTests : List TestCase :=
                                      { name := some "i", type := intT, offset := 0, align := 4 }]])]
 
 def suites : List (String × List TestCase) :=
-  [("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
+  [("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),

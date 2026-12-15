@@ -207,6 +207,14 @@ structure GlobalVar where
   unselected `_Generic` associations count. A block-scope `static` object
   (no linkage) has its one declaration. -/
   declLocs : Array DeclLoc := #[]
+  /-- Whether the object is a common symbol (GCC's `common` attribute; GCC
+  manual, *Common Variable Attributes*): an external tentative definition
+  (`status = .tentative`), not thread-local, weak or in a named section,
+  whose last tentative definition has the attribute. The linker merges
+  the common symbols of one name with each other, keeping the largest
+  size and alignment, and with a definition of it, which prevails. A
+  tentative definition without the attribute is an ordinary definition. -/
+  common : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- A parameter of a function definition. -/

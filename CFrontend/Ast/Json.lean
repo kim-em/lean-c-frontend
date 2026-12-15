@@ -990,6 +990,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   if let some l := g.outputLoc then key "outputLoc"; wPos l
   if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
   if let some n := g.explicitAlign then key "explicitAlign"; wNat n
+  if g.common then key "common"; wBool true
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -1863,7 +1864,7 @@ def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
 
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign"]
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common"]
   let g : GlobalVar :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -1875,9 +1876,14 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       loc := ← fld fs "loc" decPos,
       outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
       declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
-      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign }
+      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign,
+      common := ← fldD fs "common" false fun v => do
+        unless ← decBool v do fail "'common' is present only when true"
+        pure true }
   checkExplicitAlign g.explicitAlign g.align
   within ".declLocs" (checkObjectDecls g.declLocs)
+  if g.common && !(g.status == .tentative && g.linkage == .external && !g.threadLocal) then
+    fail "a common object is an external tentative definition that is not thread-local"
   return g
 
 def decLocal (j : Json) : DecM LocalVar := do
