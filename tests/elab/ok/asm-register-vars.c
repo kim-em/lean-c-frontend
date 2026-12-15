@@ -1,10 +1,13 @@
 /* GCC local explicit register variables (GCC manual, Local Register
-   Variables) on x86-64: the register is recorded (LocalVar.asmRegister, by
+   Variables), on x86-64 (on AArch64, musl's syscall wrapper): the register is recorded (LocalVar.asmRegister, by
    its canonical name) and the object is otherwise an ordinary automatic
    object. As operands of extended asm: the syscall wrappers of musl 1.2.5's
    arch/x86_64/syscall_arch.h, outputs, read-write operands, matching inputs,
    the same variable twice, and an output and an input in one register. Not
-   run (tests/emitc/progs/asm_regvars_x86.c runs them). */
+   run (tests/emitc/progs/asm_regvars_x86.c and
+   tests/asm/aarch64-linux/regvars.c run them). */
+
+#if defined(__x86_64__)
 
 static __inline long __syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6)
 {
@@ -72,3 +75,21 @@ long ordinary(long a) {
   }
   return s + r;
 }
+#elif defined(__aarch64__)
+static inline long __syscall2(long n, long a, long b)
+{
+	register long x8 __asm__("x8") = n;
+	register long x0 __asm__("x0") = a;
+	register long x1 __asm__("w1") = b;
+	__asm__ __volatile__ ("svc 0" : "=r"(x0) : "r"(x8), "0"(x0), "r"(x1) : "memory", "cc");
+	return x0;
+}
+
+long two(long a) { return __syscall2(172, a, 0); }
+
+double fp(double d) {
+  register double x __asm__("d3") = d;
+  __asm__("// %0" : "+x"(x));
+  return x;
+}
+#endif
