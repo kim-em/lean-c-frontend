@@ -51,6 +51,24 @@ inductive ProfileFeature where
   | bitInt
   /-- `__builtin_memcpy` whose size is not an integer constant expression. -/
   | memcpyNonConstant
+  /-- Assembler names (GCC's asm labels, `int f(void) __asm__("g");`) on the
+  declarations written in the program; those of system headers (glibc's
+  `__REDIRECT`) are not rejected. -/
+  | asmLabel
+  /-- GCC's explicit register variables, local
+  (`register long r __asm__("r10");`, `LocalVar.asmRegister`) and global
+  (always rejected, with `unsupported.global-register`). -/
+  | registerVariable
+  /-- A cast to a type that is neither scalar nor `void` (C11 6.5.4p2): the
+  cast of a structure or union to its own type, which GCC accepts, and the
+  cast to a union type (GCC's extension, never supported: `expr.cast`
+  without the profile). -/
+  | nonscalarCast
+  /-- GCC's types of bit-field widths as `sizeof`, `_Alignof`, `typeof`,
+  `__auto_type` and `_Generic` see them: an operand whose type is an
+  `IntKind.bits` kind, or which is a bit-field value whose type (GCC's type
+  of the field) is not the field's declared type. -/
+  | bitFieldType
   /-- The claim of Annex F (IEC 60559) conformance, `__STDC_IEC_559__`. No
   construct of the program is rejected: the class only changes the
   predefined macros (no `__STDC_IEC_559__`, and `__GCC_IEC_559` and
@@ -66,7 +84,8 @@ namespace ProfileFeature
 /-- Every feature class, in the order of `docs/INTERFACE.md`. -/
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
-    .bitInt, .memcpyNonConstant, .annexF]
+    .bitInt, .memcpyNonConstant, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
+    .annexF]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -81,6 +100,10 @@ def name : ProfileFeature → String
   | .longDouble => "long-double"
   | .bitInt => "bitint"
   | .memcpyNonConstant => "memcpy"
+  | .asmLabel => "asm-label"
+  | .registerVariable => "register-variable"
+  | .nonscalarCast => "nonscalar-cast"
+  | .bitFieldType => "bit-field-type"
   | .annexF => "annex-f"
 
 instance : ToString ProfileFeature := ⟨name⟩
@@ -102,6 +125,10 @@ def description : ProfileFeature → String
   | .longDouble => "long double"
   | .bitInt => "_BitInt"
   | .memcpyNonConstant => "__builtin_memcpy with a size that is not an integer constant expression"
+  | .asmLabel => "assembler names on declarations"
+  | .registerVariable => "explicit register variables"
+  | .nonscalarCast => "casts to a type that is neither scalar nor void"
+  | .bitFieldType => "GCC's types of bit-field widths"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
 
 end ProfileFeature

@@ -282,6 +282,24 @@ def profileCases : List TestCase :=
       ({ envWith [("/sys/h.h", "long double ldf(long double);\nstruct L { long double x; };\n")]
          with profile := Profile.ofList [.longDouble] })
       "#include <h.h>\nint x;\n",
+    -- System headers by include context (`Syntax.systemFiles`), whatever
+    -- macro the last tokens of a file come from.
+    elabFails "an asm label in a program's file that ends in a system header's macro"
+      ({ envWith [("/sys/m.h", "#define LCF_DECL extern int lcf_decl;\n")]
+         with profile := Profile.ofList [.asmLabel] })
+      "#include <m.h>\nextern int x __asm__(\"y\");\nLCF_DECL\n" "profile.asm-label",
+    elabFails "long double in a program's file that ends in a system header's macro"
+      ({ envWith [("/sys/m.h", "#define LCF_DECL extern int lcf_decl;\n")]
+         with profile := Profile.ofList [.longDouble] })
+      "#include <m.h>\nextern long double x;\nLCF_DECL\n" "profile.long-double",
+    elabOk "asm labels and long double in a system header that ends in the program's macro"
+      ({ envWith [("/sys/h.h", "extern int z __asm__(\"lcf_z\");\nlong double ldf(long double);\nLCF_USER\n")]
+         with profile := Profile.ofList [.asmLabel, .longDouble] })
+      "#define LCF_USER extern int lcf_user;\n#include <h.h>\nint main(void) { return z + lcf_user; }\n",
+    rejected .asmLabel "extern int x __asm__(\"y\");",
+    rejected .registerVariable "long f(long x) { register long r __asm__(\"r10\") = x; return r; }",
+    rejected .nonscalarCast "struct S { int a; } s;\nstruct S f(void) { return (struct S)s; }",
+    rejected .bitFieldType "struct S { unsigned f : 3; } s;\nunsigned long n = sizeof ((0, s.f));",
     rejected .bitInt "_BitInt(4) x;",
     rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
     elabFails "a statement expression in the type of a compound literal used as a list"
@@ -357,6 +375,18 @@ partial def funF (f : FunType) : List ProfileFeature :=
   typeF f.ret.ty ++ f.params.flatMap (typeF ·.ty)
 end
 
+/-- GCC's types of bit-field widths (`IntKind.bits`) in a type that is
+declared (of an object, member, typedef or function), which only `typeof`
+and `__auto_type` give (the type of an expression may be one: the
+promotion of a bit-field's value, which the profile does not reject). -/
+partial def bitsF : CType → List ProfileFeature
+  | .int (.bits ..) => [.bitFieldType]
+  | .atomic b _ _ => bitsF b
+  | .pointer p => bitsF p.ty
+  | .array e _ => bitsF e.ty
+  | .function f => bitsF f.ret.ty ++ f.params.flatMap (bitsF ·.ty)
+  | _ => []
+
 /-- A `stmtExpr` that only sets the bounds of a variably modified type name
 and evaluates the operands of its `typeof`s (`(({ bounds }), x)`,
 `Elab/Body.lean`, `afterBounds` and `boundStmts`) is part of the lowering
@@ -384,6 +414,7 @@ mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
   typeF x.ty.ty ++ match x.node with
     | .complexConst .. => [.complex]
+    | .conv .cast a true _ => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
     | .stmtExpr _ body v =>
       (if boundsOnly body v then [] else if casLoopOnly body then [.atomics] else [.stmtExpr]) ++
         body.toList.flatMap stmtF ++ v.toList.flatMap exprF
@@ -447,19 +478,57 @@ partial def hasCase : Stmt → Bool
   | _ => false
 end
 
-/-- The feature classes that occur in a program. -/
+/-! Assembler names are found in the syntax tree, at the declaration that
+writes them (the program keeps only the merged entity's symbol): an
+`asm-label` use is a label on a declaration that is not `register` (whose
+label names a register: `register-variable`), outside the system headers
+(by the include context of the declaration's first token,
+`Syntax.systemFiles`). -/
+
+mutual
+partial def labelsInDecl (sys : Std.HashSet String) : Syntax.Declaration → Bool
+  | .mk _ specs inits =>
+    !(specs.any fun | .storage _ .register => true | _ => false) &&
+      inits.any fun (.mk l _ _ lbl _ _) => lbl.isSome && !sys.contains l.pos.file
+  | .staticAssert .. => false
+
+partial def labelsInStmt (sys : Std.HashSet String) : Syntax.Stmt → Bool
+  | .compound _ items => items.any fun
+    | .decl d => labelsInDecl sys d
+    | .stmt s => labelsInStmt sys s
+  | .labeled _ _ _ s | .case _ _ s | .caseRange _ _ _ s | .default _ s | .switch _ _ s
+  | .while _ _ s | .doWhile _ s _ | .withPragma _ _ s => labelsInStmt sys s
+  | .if _ _ t e => labelsInStmt sys t || e.any (labelsInStmt sys)
+  | .for _ i _ _ b => (match i with | .decl d => labelsInDecl sys d | _ => false) || labelsInStmt sys b
+  | _ => false
+end
+
+/-- Whether a translation unit has an assembler name that `asm-label`
+rejects. -/
+def asmLabelsIn (tu : Syntax.TranslationUnit) (sys : Std.HashSet String) : Bool :=
+  tu.decls.any fun
+    | .decl d => labelsInDecl sys d
+    | .func f => labelsInStmt sys f.body
+    | _ => false
+
+/-- The feature classes that occur in a program, except `asm-label`
+(`asmLabelsIn`). -/
 def featuresIn (p : Program) : List ProfileFeature :=
-  let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (typeF ·.type.ty)) ++
+  let declT (t : CType) := typeF t ++ bitsF t
+  let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (declT ·.type.ty)) ++
     -- An enum's compatible type, which is also its constants' type when
     -- they have the enum's type.
     p.enums.toList.flatMap (fun e => typeF (.int e.compatible)) ++
-    p.typedefs.toList.flatMap (typeF ·.2.ty) ++
+    p.typedefs.toList.flatMap (declT ·.2.ty) ++
     p.globals.toList.flatMap (fun g =>
-      (if g.threadLocal then [.threadLocal] else []) ++ typeF g.type.ty) ++
+      (if g.threadLocal then [.threadLocal] else []) ++ declT g.type.ty) ++
     p.functions.toList.flatMap fun f =>
-      funF f.type ++ match f.body with
-        | some b => b.params.toList.flatMap (fun q => typeF q.var.type.ty ++ typeF q.incoming.ty) ++
-            b.locals.toList.flatMap (typeF ·.type.ty) ++ stmtF b.body
+      funF f.type ++ bitsF (.function f.type) ++
+      match f.body with
+        | some b => b.params.toList.flatMap (fun q => declT q.var.type.ty ++ declT q.incoming.ty) ++
+            b.locals.toList.flatMap (fun v =>
+              declT v.type.ty ++ if v.asmRegister.isSome then [.registerVariable] else []) ++
+            stmtF b.body
         | none => []
   ProfileFeature.all.toList.filter fs.contains
 
@@ -499,7 +568,11 @@ def completeness : TestCase :=
         let some env := envs.get? d.name | continue
         let (r, env') ← elaborateIO env src f.toString
         let .ok e := r | continue
-        let fs := featuresIn e.program
+        -- The syntax tree, through the built-in preprocessor on the files
+        -- elaborateIO read, for the assembler names.
+        let pre := InternalCpp.runPure env' f.toString src.toUTF8
+        let (tu, _, sys) := Syntax.parseTextFull env'.dialect f.toString pre.text
+        let fs := featuresIn e.program ++ (if asmLabelsIn tu sys then [.asmLabel] else [])
         found := found ++ fs
         for c in fs do
           match elaborate { env' with profile := Profile.ofList [c] } src f.toString with
@@ -508,7 +581,8 @@ def completeness : TestCase :=
             if !ds.any (·.id == c.diagId) then
               problems := problems.push s!"{f}: {c} fails without [{c.diagId}]: {ds.toList.take 2 |>.map (·.render)}"
       let missing := [ProfileFeature.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal,
-        .complex, .int128].filter (!found.contains ·)
+        .complex, .int128, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType].filter
+        (!found.contains ·)
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
       return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }
 

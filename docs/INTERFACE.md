@@ -238,7 +238,20 @@ has no construct to reject: it changes only the macros); nothing else changes
 not cause errors at later uses). In a system header only the first use of
 each class is reported, so `#include <stdatomic.h>` gives one diagnostic
 (also when the elaborator tries a construct and rolls its state back,
-keeping the diagnostics).
+keeping the diagnostics). Two classes do not reject declarations in system
+headers at all: `long-double` and `asm-label`, which glibc's headers use in
+declarations of functions that a program may still call; every other class
+rejects its uses in system headers too. Whether a declaration is in a
+system header is decided by where it is written, not by where its tokens'
+macros are defined: by the include context of its presumed file, a system
+header when the line marker that entered it (or returned to it) has flag
+3. So a program's file that expands a system header's macros (`NULL`,
+`EOF`, `__REDIRECT`) is not one, even where such an expansion is its last
+declaration, and a system header that expands predefined macros
+(`__SIZE_TYPE__`) or the program's is one. `#pragma GCC system_header` in
+a header that is not found as a system header does not make it one here
+(GCC treats the rest of that file as one); the preprocessors pass it on
+only as the flag of the tokens after it.
 
 | class | rejects | macros |
 |---|---|---|
@@ -252,6 +265,10 @@ keeping the diagnostics).
 | `long-double` | `long double` (and `long double _Complex`) in every type position written in the program, on every target (`x86_64-linux-ldbl64` included): declarations, typedefs, prototypes, members, casts, `sizeof` and `_Alignof` operands, compound literals, `_Generic` associations and `typeof` operands, so also the folded constants whose value depends on its layout (`char a[sizeof(long double)];`, a case label or static initialiser using `sizeof(long double)`), at the first specifier of each `long double` written (a typedef of it is rejected where it is defined, not at each use). Also every `long double` value (constants, conversions, arithmetic, objects, calls), wherever its type was written: values are supported on `aarch64-linux` (binary128) and `x86_64-linux-ldbl64` (binary64); on `x86_64-linux` (x87 extended, until `lean-hardware-float`'s model is available), without the profile, they are `unsupported.long-double`. The type written in a system header's declarations (glibc's `strtold` and the `l` functions of `<math.h>`, `max_align_t`) is not rejected, so the standard headers elaborate, but a value of it used in the program is (a call of `strtold`). A type that only contains a `long double` member declared in a system header (`max_align_t`) is not rejected, and neither is `<math.h>`, whose `long double` functions are then declared only (on `aarch64-linux` it otherwise defines them in C) | `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` 1 (the frontend's own; for its `<math.h>`) |
 | `bitint` | `_BitInt(N)` and its constants (never supported yet: `unsupported.bitint` without the profile) | |
 | `memcpy` | `__builtin_memcpy` whose size is not an integer constant expression, or is one whose evaluation overflows | |
+| `asm-label` | assembler names (GCC's asm labels: `extern int x __asm__("y");`, `int f(void) __asm__("g");`) on the declarations written in the program: of objects at file scope (declarations and definitions, `static` included), of block-scope `extern` objects and of functions, at the declared name; also those on a block-scope object that is neither `register` nor `extern` and on a `constexpr` object, which are never supported (`unsupported.asm-label` without the profile). A declaration in a system header is not rejected (glibc's `__REDIRECT` declarations of `__isoc99_scanf`, `__isoc23_strtol` and the like), and neither are the program's uses of what it declares, so the standard headers elaborate and their functions can be called; a declaration in the program written with a system header's macro (`__REDIRECT` itself) is rejected. The label of an explicit register variable is that variable's (`register-variable`), not this class's | |
+| `register-variable` | GCC's explicit register variables: a block-scope `register` object with an assembler name (`register long r __asm__("r10");`, `LocalVar.asmRegister`), at its name, and a file-scope one (a global register variable, never supported: `unsupported.global-register` without the profile). Under the profile a local one is elaborated as a plain `register` object, so its uses as `asm` operands give no further errors. Also in system headers (where the first one is reported) | |
+| `nonscalar-cast` | a cast to a type that is neither scalar nor `void` (C11 6.5.4p2): to a structure or union type. The frontend accepts, as GCC does, only the cast of a structure or union to its own type (`(struct S)s`, also through a qualified type or a typedef); GCC's cast to a union type from the type of a member (`(union U)1`) is never supported (`expr.cast` without the profile; only `profile.nonscalar-cast` with it). A cast to an array or function type stays `expr.cast`. Also in system headers (where the first one is reported) | |
+| `bit-field-type` | GCC's types of bit-field widths (docs/AST.md, *The composite table*), where the program sees them: the operand of `sizeof` or `_Alignof`/`__alignof__` (of an expression), of `typeof` (and `typeof_unqual`, `__typeof__`), the initialiser of an object declared `__auto_type`, and the controlling expression of `_Generic`, when its type as those operators see it is an `IntKind.bits` kind (`sizeof (s.x + 1)` for an `unsigned long x : 40`, done in GCC's 40-bit type) or it is a bit-field value whose type, GCC's type of the field, is not the field's declared type: a `bits` kind (`sizeof ((0, s.f))` for an `unsigned f : 3`, 1 in GCC rather than `sizeof (unsigned int)`; `_Generic (s.f, int: 1, default: 0)` for an `int f : 5`, 0 in GCC) or a narrower standard type (`(0, s.f)` for an `unsigned f : 8` is an `unsigned char`). Declarations, casts, compound literals and `sizeof`/`_Alignof` of a type written with such a `typeof` are rejected at the `typeof`, so under the profile no object, member, typedef, parameter or function has a `bits` type. Reading a bit-field's value is not rejected, nor is arithmetic on it in GCC's type of its width (`s.x + 1`, `s.f * 2`, assignments, comparisons, arguments), nor any of these operators where the type is the declared one (`sizeof ((0, s.w))` for an `int w : 32`) or the promoted `int` (`sizeof (s.f + 0)` for an `int f : 5`). Not covered: the value of a C23 `constexpr` object's bit-field member is its constant, of GCC's type of the field, so when that type is a narrower standard type it is not recognised once the constant is in a comma or statement expression (`sizeof ((0, c.f))`; a `bits` kind is). A dialect option that would give these values their declared type instead (issue #102) is not provided: it would change the meaning of programs that GCC accepts. Also in system headers (where the first one is reported) | |
 | `annex-f` | nothing in the program: the class withdraws the claim of Annex F (IEC 60559) conformance, for a consumer whose floating-point semantics differ from Annex F (for example, one for which an out-of-range conversion from a floating type to an integer type is undefined, C11 6.3.1.4p1, where F.4 makes the value unspecified and raises `FE_INVALID`). `float` and `double` keep their IEC 60559 formats, so the C23 `<float.h>` macros `FLT_IS_IEC_60559` and `DBL_IS_IEC_60559` (`__FLT_IS_IEC_60559__`, `__DBL_IS_IEC_60559__`) stay 1 | `__STDC_IEC_559__` not defined, and `__GCC_IEC_559` and `__GCC_IEC_559_COMPLEX` 0 (2 otherwise), so that glibc's `stdc-predef.h`, if a program includes it, defines neither `__STDC_IEC_559__` nor `__STDC_IEC_559_COMPLEX__` (nor C23's `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__`, which newer versions of it define on the same conditions, and which the frontend never predefines) |
 
 The macros reach both preprocessors: the built-in one defines them among
@@ -265,7 +282,17 @@ after them. The headers stay consistent with the macros: glibc's
 `<complex.h>` (and so `<tgmath.h>`) and GCC's `<stdatomic.h>` do not test
 them, and are rejected through the profile's diagnostic at their first
 complex or atomic declaration; every other standard header elaborates
-under `--reject=all` (`tests/profile/ok/headers.c`).
+under `--reject=all` (`tests/profile/ok/headers.c`, and
+`tests/profile/run.sh`, which checks every header of the header smoke
+test, `tests/headers/run.sh`, that the host compiler provides, in every
+dialect, on `x86_64-linux`, `x86_64-linux-ldbl64` and, with the cross
+compiler, `aarch64-linux`; and that `<complex.h>`, `<tgmath.h>` and
+`<stdatomic.h>` are rejected only through their class and elaborate when
+every other class is rejected). One more header cannot elaborate under
+`--reject=all`: on `aarch64-linux`, in the GNU dialects, glibc's
+`<signal.h>` includes `<sys/ucontext.h>` and `<sys/user.h>`, whose register
+state (the kernel's `struct fpsimd_context`) has `__uint128_t` members; it
+is rejected only through `int128`.
 
 `__STDC_NO_THREADS__` is not defined by `thread-local`: C11 6.10.8.3
 defines it to say that the implementation does not support `<threads.h>`,
@@ -283,7 +310,13 @@ or `unspecified`, no `vlaBound`, `vlaAlloc`, `vlaFree`, `vlaExit`,
 `stmt-expr`, no `stmtExpr` node except the one that sets the bounds of a
 variably modified type name (so none with `vla` as well); with `switch`, no
 `case` or `default` statement outside the top-level statements (and their
-label chains) of a `switch` body. A unit test
+label chains) of a `switch` body; with `asm-label`, no object or function
+with linkage whose `symbol` differs from its `name`, except those declared
+in system headers; with `register-variable`, no `LocalVar.asmRegister`;
+with `nonscalar-cast`, no `conv cast` marked as a cast expression whose
+type is a structure or union; with `bit-field-type`, no `IntKind.bits` in
+the type of an object, member, typedef, parameter or function (the type of
+an expression may still be one: the promotion of a bit-field's value). A unit test
 (`tests/CFrontendTests/Api.lean`, *completeness*) checks this on the test
 corpus with a scan of the AST independent of the elaborator's checks.
 `tests/profile/run.sh` has a must-fail program for each class and checks

@@ -137,6 +137,13 @@ def lexerTests : List TestCase :=
    checkEq "line marker positions"
      (((lex Dialect.default "t.c" "# 7 \"f.h\" 1 3\n  x\n").1[0]?).map fun t => (t.pos, t.sysHeader))
      (some (⟨"f.h", 7, 3, 16⟩, true)),
+   -- The program's file uses a system header's macro (its tokens marked
+   -- system); the header expands a predefined macro (its tokens not).
+   checkEq "system files"
+     (let text := "# 1 \"m.c\"\n# 1 \"s.h\" 1 3\nint\n# 2 \"s.h\"\nlong\n# 2 \"s.h\" 3\nx;\n" ++
+        "# 2 \"m.c\" 2\nvoid *p =\n# 3 \"m.c\" 3\n((void *)0)\n# 3 \"m.c\"\n;\n"
+      (Syntax.systemFiles (lex Dialect.default "m.c" text).1).toList)
+     ["s.h"],
    checkEq "line 0 clamped"
      (((lex Dialect.default "t.c" "# 0 \"f.h\"\nx").1[0]?).map (·.pos.line)) (some 1),
    checkEq "line marker without a number"

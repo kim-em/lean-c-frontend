@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Diagnostic
+import Std.Data.HashSet
 
 /-!
 # Tokens
@@ -226,6 +227,12 @@ structure Token where
   pos : SrcPos
   /-- The token is in a system header (line-marker flag 3). -/
   sysHeader : Bool := false
+  /-- The token's presumed file is a system header by its include context
+  (the line marker that entered it had flag 3), whatever the token's own
+  flag: a token of a system header's macro expanded in a program's file is
+  `sysHeader` but not `sysFile`, and one of a predefined or program's macro
+  expanded in a system header is `sysFile` but not `sysHeader`. -/
+  sysFile : Bool := false
   /-- A GNU spelling outside the GNU dialects (a binary constant before
   C23, the `\e` escape), or a C11 keyword in `c99` (which GCC accepts as an
   extension there): the diagnostic ID and message to report unless
@@ -233,5 +240,16 @@ structure Token where
   or in a system header. The lexer cannot tell, so the parser reports it. -/
   gnuOnly : Option (String × String) := none
   deriving Repr, Inhabited, BEq
+
+/-- The system headers of a lexed translation unit: the presumed files of
+its tokens that are system headers by their include context
+(`Token.sysFile`). Where the tokens of a file come from macros does not
+matter: a program's file that expands a system header's macros (`NULL`,
+`EOF`, glibc's `__REDIRECT`), even as its last tokens, is not one, and a
+system header that expands predefined macros (`__SIZE_TYPE__`) or the
+program's, even as its last tokens, still is. (`#pragma GCC system_header`
+in a header that is not one marks only the tokens after it, `sysHeader`.) -/
+def systemFiles (toks : Array Token) : Std.HashSet String :=
+  toks.foldl (fun acc t => if t.sysFile then acc.insert t.pos.file else acc) {}
 
 end CFrontend.Syntax
