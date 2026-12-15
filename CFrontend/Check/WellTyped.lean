@@ -38,11 +38,13 @@ Conventions. Types are compared with `QualType.erase`/`CType.erase`, which
 forget the typedef names types were written with (they are for diagnostics
 only). "Rvalue" is the AST's value category `.rvalue`; function designators
 are recorded with category `.lvalue`. `long double` values are supported
-only on a target whose `long double` is binary64 (`Target.longDouble64`,
-GCC's `-mlong-double-64`), where they compute as `double` does (the
-arithmetic and comparison kinds `double`); elsewhere `long double` is not an
-arithmetic type of values here, and no rvalue has it. No rvalue has type
-`long double _Complex`.
+on a target whose `long double` format the frontend has values of
+(`Target.floatSupported`, `Target.longDoubleValues`): binary64 (GCC's
+`-mlong-double-64`), where they compute as `double` does (the arithmetic and
+comparison kinds `double`), binary128 (AArch64) and, once its model is
+available, x87 extended (x86-64), which compute with the kinds
+`longDouble`; elsewhere `long double` is not an arithmetic type of values
+here, and no rvalue has it. No rvalue has type `long double _Complex`.
 Complex types (`float _Complex`, `double _Complex`) are arithmetic and
 scalar but not real types (6.2.5p17, p18, p21): `isRealTy` excludes them,
 `isArithTy` and `isScalarTy` include them, and the complex rules
@@ -216,12 +218,36 @@ def intKindOf : CType → Option IntKind
 /-- Integer types (6.2.5p17): the standard kinds and enumerated types. -/
 def isIntegerTy (ty : CType) : Bool := (intKindOf p ty).isSome
 
+/-- GCC's type of a bit-field member's values: its declared type when the
+field is as wide; otherwise the standard integer type of exactly its width
+and signedness (`signed char`, `short`, `int`, `long` and their unsigned
+versions), if there is one; otherwise GCC's type of that width
+(`IntKind.bits`). `none` when the declared type is not an integer type.
+(`Elab.bitFieldOwnType` computes it in the elaborator.) -/
+def bitFieldOwnTy (m : Member) : Option CType := do
+  let bf ← m.bitField
+  let k ← intKindOf p m.type.ty
+  if bf.width = t.intWidth k then return m.type.ty
+  let std := [IntKind.schar, .uchar, .short, .ushort, .int, .uint, .long, .ulong]
+  match std.find? fun k => t.intWidth k == bf.width && t.isSigned k == bf.signed with
+  | some k => return .int k
+  | none => return .int (.bits bf.signed bf.width)
+
+/-- The type of the values a member of a transparent union receives as an
+argument (docs/AST.md, *Transparent unions*): for an ordinary member, its
+non-atomic type; for a bit-field, GCC's type of its values
+(`bitFieldOwnTy`). -/
+def transparentMemberTy (m : Member) : Option CType :=
+  match m.bitField with
+  | none => some m.type.ty.nonAtomic
+  | some _ => bitFieldOwnTy t p m
+
 /-- Real types of values (6.2.5p17): integer types, `float` and `double`,
-and `long double` when it is binary64 (`Target.longDouble64`; its values
-are unsupported otherwise). -/
+and `long double` when the frontend has values of its format on the target
+(`Target.longDoubleValues`; they are unsupported otherwise). -/
 def isRealTy (ty : CType) : Bool :=
   isIntegerTy p ty || ty = .float .float || ty = .float .double ||
-    (t.longDouble64 && ty = .float .longDouble)
+    (t.longDoubleValues && ty = .float .longDouble)
 
 /-- Complex types of values (6.2.5p11): `float _Complex` and `double
 _Complex` (not `long double _Complex`, whose values are unsupported). -/
@@ -399,12 +425,14 @@ end
 
 /-- The arithmetic an operator on operands of a (promoted) type is performed
 in: two's-complement or modular arithmetic at the type's width, or
-binary32/binary64 (a binary64 `long double` computes as `double`). -/
+binary32/binary64, or the target's `long double` format (a binary64 `long
+double` computes as `double`, another with the kind `longDouble`). -/
 def arithKindOf (ty : CType) : Option ArithKind :=
   match ty with
   | .float .float => some .float
   | .float .double => some .double
-  | .float .longDouble => if t.longDouble64 then some .double else none
+  | .float .longDouble =>
+    if t.longDouble64 then some .double else if t.longDoubleValues then some .longDouble else none
   | _ =>
     (intKindOf p ty).map fun k =>
       if t.isSigned k then .signed (t.intWidth k) else .unsigned (t.intWidth k)
@@ -414,7 +442,7 @@ promotions: `float`, `double`, or a standard integer type that promotes to
 itself. -/
 def isPromotedArith : CType → Bool
   | .float .float | .float .double => true
-  | .float .longDouble => t.longDouble64
+  | .float .longDouble => t.longDoubleValues
   | .int k => decide (promoteKind t k = k)
   | _ => false
 
@@ -672,7 +700,7 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     bindersE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
@@ -729,7 +757,7 @@ def vmStaticsN (acc : List String) : ExprNode → List String
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     vmStaticsE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     vmStaticsE (vmStaticsE acc a) b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
@@ -1087,6 +1115,7 @@ def arithTruth : Expr → Option Bool
       if fk = .longDouble then none else some (!re.isZero || !im.isZero)
     | _ => none
   | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
+  | .mk (.unary .neg .longDouble x) _ _ _
   | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
     arithTruth x
   | c => (iceVal t p c).map (· ≠ 0)
@@ -1186,7 +1215,7 @@ atomic type (the value of an atomic object has the non-atomic type,
 6.3.2.1p2); and the hidden bounds its type reads are objects in scope. -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
   tyOK Γ.target Γ.prog T.ty = true ∧
-    (cat = .rvalue → (T.ty = .float .longDouble → Γ.target.longDouble64 = true) ∧
+    (cat = .rvalue → (T.ty = .float .longDouble → Γ.target.longDoubleValues = true) ∧
       T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) ∧
     ∀ b ∈ typeBounds T.ty, b ∈ Γ.scope
 
@@ -1201,14 +1230,17 @@ def IntConstOK (v : Int) (T : QualType) (cat : ValueCat) : Prop :=
     | some k => Representable Γ.target k v
     | none => False
 
-/-- A floating constant (6.4.4.2): a `float` or `double` rvalue whose bit
-pattern is in the type's format (binary32 or binary64). -/
+/-- A floating constant (6.4.4.2): a `float`, `double` or `long double`
+rvalue whose bit pattern is in the type's format on the target (binary32,
+binary64, or the target's `long double` format, `Target.floatFormat`, when
+the frontend has its values, `Target.longDoubleValues`). -/
 def FloatConstOK (v : FloatBits) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧
   match T.ty, v with
   | .float .float, .binary32 _ => True
   | .float .double, .binary64 _ => True
-  | .float .longDouble, .binary64 _ => Γ.target.longDouble64 = true
+  | .float .longDouble, v =>
+    Γ.target.longDoubleValues = true ∧ v.format = Γ.target.floatFormat .longDouble
   | _, _ => False
 
 /-- A complex constant (docs/AST.md, *Complex arithmetic*): a `float
@@ -1359,7 +1391,10 @@ target type `T`, which is unqualified):
   `pointerToPointer` (6.3.2.3p1, p2, p7): between the named type classes;
 * `defaultArgPromotion` (6.5.2.2p6): `float` to `double`, or an integer
   type to its integer promotion, as for `intPromotion`;
-* `toVoid` (6.3.2.2): to `void`.
+* `toVoid` (6.3.2.2): to `void`;
+* `toTransparentUnion` (GCC's `transparent_union`): never a conversion
+  node of its own; it is only an argument of a call (`CallOK`,
+  `TransparentArgOK`).
 Every kind but the first three takes an rvalue. -/
 def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   T.quals = {} ∧
@@ -1392,6 +1427,7 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
        | .int (.bits sg w) => T.ty = .int (IntKind.bits sg w).carrier
        | _ => False))
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
+  | .toTransparentUnion => False
 
 /-- The cast flag of a conversion node `conv k x fromCast : T`
 (`ExprNode.conv`): the conversion of a cast expression (6.5.4) has a kind
@@ -1497,6 +1533,7 @@ def cmpKindOf : ArithKind → CmpKind
   | .unsigned w => .unsigned w
   | .float => .float
   | .double => .double
+  | .longDouble => .longDouble
   | .complexFloat => .complexFloat
   | .complexDouble => .complexDouble
 
@@ -1705,6 +1742,22 @@ def PtrCompoundAssignOK (l idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
+/-- The conversion of a pointer sum back to the integer type `A` of `x += p`
+(`intPtrAddAssign`, `AtomicRMWOp.intPtrAdd`): `toBool` to `_Bool`,
+otherwise `pointerToInt` (6.3.2.3p6). -/
+def IntPtrFromOK (fromC : ConvKind) (A : CType) : Prop :=
+  (fromC = .toBool ∧ A.erase = .int .bool) ∨ (fromC = .pointerToInt ∧ A.erase ≠ .int .bool)
+
+/-- `x += p` on an integer lvalue and a pointer (a GNU extension, which C11
+6.5.16.2p1 does not allow; `intPtrAddAssign`): an integer lvalue, a pointer
+rvalue whose element size is `sz`, the index being the lvalue's value, and
+the sum converted back to the lvalue's type. -/
+def IntPtrAddAssignOK (l q : Expr) (sz : Nat) (fromC : ConvKind) (T : QualType) (cat : ValueCat) :
+    Prop :=
+  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isIntegerTy Γ.prog l.ty.ty ∧ q.cat = .rvalue ∧
+    ptrElemSize Γ.target Γ.prog q.ty.ty = some sz ∧ IntPtrFromOK fromC l.ty.ty ∧
+    T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
+
 /-- `++`/`--` on a real lvalue (6.5.2.4, 6.5.3.1; not a complex one, which
 GCC accepts as an extension): computed as `+= 1`,
 in the common type of the operand and `int` (for a bit-field with a
@@ -1722,6 +1775,28 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
+/-- An argument for a parameter of type `P` that is converted into a
+transparent union (`ConvKind.toTransparentUnion`, GCC's
+`transparent_union`; docs/AST.md, *Transparent unions*), which only a
+fixed argument of a prototyped call is: the parameter's (non-atomic) type
+is a complete transparent union, the node is an rvalue of its unqualified
+type and not a cast, and the operand is an rvalue of the type of one of
+the union's members (`transparentMemberTy`). Any other argument
+satisfies it. -/
+def TransparentArgOK (a : Expr) (P : QualType) : Prop :=
+  match a.node with
+  | .conv .toTransparentUnion x fc =>
+    fc = false ∧ Common Γ a.ty a.cat ∧ a.cat = .rvalue ∧ a.ty.quals = {} ∧ x.cat = .rvalue ∧
+    a.ty.ty.erase = P.ty.nonAtomic.erase ∧
+    match a.ty.ty with
+    | .composite c =>
+      match Γ.prog.composites[c]? with
+      | some C => C.transparentUnion = true ∧ C.complete = true ∧
+          ∃ m ∈ C.members.toList, (transparentMemberTy Γ.target Γ.prog m).map CType.erase = some x.ty.ty.erase
+      | none => False
+    | _ => False
+  | _ => True
+
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
 complete non-array object type, and its non-atomic version is the
@@ -1729,10 +1804,11 @@ complete non-array object type, and its non-atomic version is the
 non-array object type (6.5.2.2p4: it passes a value, so not `void`); for a
 prototyped callee, there are as many arguments as parameters (at least as
 many when variadic) and each corresponding argument has the parameter's
-(non-atomic) type (6.5.2.2p2, p7); every other argument
+(non-atomic) type (6.5.2.2p2, p7), and may be converted into it as a
+transparent union (`TransparentArgOK`); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
-promotions leave unchanged, and is not a bit-field read they would change
-(6.5.2.2p6, p7). -/
+promotions leave unchanged, is not a bit-field read they would change
+(6.5.2.2p6, p7), and is not converted into a transparent union. -/
 def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ fn.cat = .rvalue ∧
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
@@ -1743,9 +1819,10 @@ def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : 
     (ft.prototyped →
       args.size = ft.params.length ∨ (ft.variadic ∧ args.size > ft.params.length)) ∧
     (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),
-      ap.1.ty.ty.erase = ap.2.ty.nonAtomic.erase) ∧
+      ap.1.ty.ty.erase = ap.2.ty.nonAtomic.erase ∧ TransparentArgOK Γ ap.1 ap.2) ∧
     (∀ a ∈ args.toList.drop (if ft.prototyped then ft.params.length else 0),
-      isDefaultPromoted Γ.target Γ.prog a.ty.ty ∧ NoPendingPromotion Γ a)
+      isDefaultPromoted Γ.target Γ.prog a.ty.ty ∧ NoPendingPromotion Γ a ∧
+        a.isTransparentArg = false)
 
 /-- An rvalue of type pointer to the `va_list` structure, entry 0 of the
 composite table (docs/AST.md): the decayed `__builtin_va_list`, or a
@@ -1956,7 +2033,8 @@ def AtomicExchangeOK (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 non-atomic type `A` with operand `v`, as compound assignment on `A`
 (6.5.16.2, see `CompoundAssignOK`; a shift is computed in the promoted
 type of `A`, 6.5.7p3), as GCC's nand on integers, or as pointer
-arithmetic on a pointer, scaled by the pointee's size or by 1. -/
+arithmetic on a pointer, scaled by the pointee's size or by 1, or as
+`x += p` on an integer and a pointer (`IntPtrAddAssignOK`). -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
   | .arith o k ct toC fromC =>
@@ -1974,6 +2052,8 @@ def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   | .ptrAdd sz _ =>
     (ptrElemSize Γ.target Γ.prog A = some sz ∨ (isPointerTy A ∧ sz = 1)) ∧
       isIntegerTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target v.ty.ty
+  | .intPtrAdd sz fromC =>
+    isIntegerTy Γ.prog A ∧ ptrElemSize Γ.target Γ.prog v.ty.ty = some sz ∧ IntPtrFromOK fromC A
 
 /-- An atomic read-modify-write: any order; an rvalue operand; the result
 (old or new value) has the object's non-atomic type. -/
@@ -2342,12 +2422,17 @@ inductive ExprWT : Env → Expr → Prop
   | ptrCompoundAssign : Common Γ T cat → PtrCompoundAssignOK Γ l idx sz T cat →
       ¬ ConstWithin Γ.prog l.ty → ExprWT Γ l → ExprWT Γ idx →
       ExprWT Γ (.mk (.ptrCompoundAssign l idx sz sub) T cat loc)
+  | intPtrAddAssign : Common Γ T cat → IntPtrAddAssignOK Γ l q sz fromC T cat →
+      ¬ ConstWithin Γ.prog l.ty → ExprWT Γ l → ExprWT Γ q →
+      ExprWT Γ (.mk (.intPtrAddAssign l q sz fromC) T cat loc)
   | incDec : Common Γ T cat → IncDecOK Γ l k ct T cat → ¬ ConstWithin Γ.prog l.ty →
       ExprWT Γ l → ExprWT Γ (.mk (.incDec pre inc l k ct) T cat loc)
   | ptrIncDec : Common Γ T cat → PtrIncDecOK Γ l sz T cat → ¬ ConstWithin Γ.prog l.ty →
       ExprWT Γ l → ExprWT Γ (.mk (.ptrIncDec pre inc l sz) T cat loc)
+  /-- The arguments are well typed, but for one converted into a
+  transparent union, whose conversion `CallOK` checks, its operand. -/
   | call : Common Γ T cat → CallOK Γ fn args ft T cat → ExprWT Γ fn →
-      (∀ a ∈ args.toList, ExprWT Γ a) → ExprWT Γ (.mk (.call fn args ft) T cat loc)
+      (∀ a ∈ args.toList, ExprWT Γ a.argOperand) → ExprWT Γ (.mk (.call fn args ft) T cat loc)
   | builtin : Common Γ T cat → BuiltinOK Γ b args name T cat → (∀ a ∈ args.toList, ExprWT Γ a) →
       ExprWT Γ (.mk (.builtin b args name) T cat loc)
   | vaArg : Common Γ T cat → VaArgOK Γ ap T cat → ExprWT Γ ap → ExprWT Γ (.mk (.vaArg ap) T cat loc)
@@ -2553,6 +2638,8 @@ def itemSize : DataItem → Nat
   | .int w _ => w
   | .float32 _ => 4
   | .float64 _ => 8
+  | .float80 _ => 16
+  | .float128 _ => 16
   | .addr _ _ => 8
 
 /-- The writes an item denotes at `pos`, onto `acc`. -/
@@ -2561,14 +2648,22 @@ def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
   | .int w v => bytesAt pos (leBytes w v) acc
   | .float32 b => bytesAt pos (leBytes 4 b.toNat) acc
   | .float64 b => bytesAt pos (leBytes 8 b.toNat) acc
+  -- The 10 bytes of the x87 pattern, then 6 zero bytes of padding.
+  | .float80 b => bytesAt pos (leBytes 16 b.toNat) acc
+  | .float128 b => bytesAt pos (leBytes 16 b.toNat) acc
   | .addr s o => relocAt pos s o ++ acc
 
-/-- An item is well formed: nonempty zero runs, integers of width 1, 2, 4 or
-8 with a value below 2^(8 width). -/
-def itemWF : DataItem → Bool
+/-- An item is well formed on target `t`: nonempty zero runs, integers of
+width 1, 2, 4 or 8 with a value below 2^(8 width), and `float80` and
+`float128` items only where they are the format of `long double` values
+(`Target.longDoubleValues`), so that the tag is the target's even though
+both are 16 bytes. -/
+def itemWF (t : Target) : DataItem → Bool
   | .zeros n => decide (n > 0)
   | .int w v => decide ((w = 1 ∨ w = 2 ∨ w = 4 ∨ w = 8) ∧ v < 2 ^ (8 * w))
   | .float32 _ | .float64 _ => true
+  | .float80 _ => t.longDoubleValues && t.floatFormat .longDouble == .x87Extended
+  | .float128 _ => t.longDoubleValues && t.floatFormat .longDouble == .binary128
   | .addr _ _ => true
 
 def itemIsZeros : DataItem → Bool
@@ -2614,9 +2709,14 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
     | _ => none
   | .float .longDouble =>
+    -- The pattern in the target's format, filling the object: 8 bytes of
+    -- binary64, 16 of binary128, or the x87 pattern's 10 and 6 zero bytes
+    -- of padding.
     match e.node with
-    | .floatConst (.binary64 b) =>
-      if t.longDouble64 then some (bytesAt pos (leBytes 8 b.toNat) []) else none
+    | .floatConst v =>
+      if t.longDoubleValues && v.format = t.floatFormat .longDouble then
+        some (bytesAt pos (leBytes (t.floatLayout .longDouble).size v.toNat) [])
+      else none
     | _ => none
   | .complex .float =>
     match e.node with
@@ -2753,7 +2853,7 @@ def flatContents (items : List DataItem) : Option (List (Nat × Cell)) :=
 runs merged; they cover the object exactly (their total size is `sizeof T`);
 the typed form follows `T`; and both denote the same contents. -/
 def InitAgrees (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Prop :=
-  gi.flat.toList.all itemWF = true ∧ zerosMerged gi.flat.toList = true ∧
+  gi.flat.toList.all (itemWF t) = true ∧ zerosMerged gi.flat.toList = true ∧
     some (flatSize gi.flat.toList) = sizeOfTy t p T.ty ∧
     (typedContents t p T.ty gi.typed).isSome ∧
     typedContents t p T.ty gi.typed = flatContents gi.flat.toList
@@ -2819,10 +2919,32 @@ def CompositesAcyclic (p : Program) : Prop :=
   ∃ rank : Nat → Nat, ∀ c C, p.composites[c]? = some C → ∀ m ∈ C.members.toList,
     ∀ d, valueComposite? m.type.ty = some d → rank d < rank c
 
-/-- An entry of the composite table: its member types resolve, and when
-complete every member agrees with it. -/
+/-- Whether a type is of scalar class for a member of a transparent union:
+not a structure, union or array, nor an atomic structure or union. -/
+def transparentMemberClassOK (ty : CType) : Bool :=
+  !(ty.nonAtomic matches .composite _ | .array ..)
+
+/-- A transparent union (GCC's `transparent_union`, as the frontend accepts
+it; docs/AST.md, *Transparent unions*): a complete union whose first member
+is an ordinary member of integer or pointer type, of the union's size, and
+none of whose members is of structure, union or array type. -/
+def TransparentWF (t : Target) (p : Program) (C : Composite) : Prop :=
+  C.transparentUnion = true → C.isUnion = true ∧ C.complete = true ∧
+    (∀ m ∈ C.members.toList, transparentMemberClassOK m.type.ty = true) ∧
+    match C.members[0]? with
+    | some m => m.bitField = none ∧ (isIntegerTy p m.type.ty = true ∨ isPointerTy m.type.ty = true) ∧
+        sizeOfTy t p m.type.ty = some C.size
+    | none => False
+
+instance : Decidable (TransparentWF t p C) := by
+  unfold TransparentWF; split <;> infer_instance
+
+/-- An entry of the composite table: its member types resolve, when
+complete every member agrees with it, and a transparent union is one
+(`TransparentWF`). -/
 def CompositeWF (t : Target) (p : Program) (C : Composite) : Prop :=
-  ∀ m ∈ C.members.toList, tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)
+  (∀ m ∈ C.members.toList, tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)) ∧
+    TransparentWF t p C
 
 /-- An entry of the enum table: every enumerator value is representable in
 the compatible type (6.7.2.2p2, p4). -/

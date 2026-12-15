@@ -84,12 +84,13 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
     if hasRuntimeComplex l || hasRuntimeComplex r then e else
     match floatSupported s.target fk, (evalArithF s l).run false, (evalArithF s r).run false with
     | true, .ok ((vl, none), false), .ok ((vr, none), false) =>
-      let (a, b) := vl.toCpx fk
-      let (c, d) := vr.toCpx fk
+      let fmt := s.target.floatFormat fk
+      let (a, b) := vl.toCpx fmt
+      let (c, d) := vr.toCpx fmt
       if ![a, b, c, d].all (·.isFinite) then e else
-      match cpxMulDiv fk (op == .div) a b c d with
+      match cpxMulDiv fmt (op == .div) a b c d with
       | some (re, im) =>
-        if re.isFinite && im.isFinite && cpxMulDivExact fk (op == .div) a b c d then ok re im
+        if re.isFinite && im.isFinite && cpxMulDivExact fmt (op == .div) a b c d then ok re im
         else e
       | none => e
     | _, _, _ => e
@@ -441,7 +442,8 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     if !imag then return e
     requireLongDouble pos t
     let v ← lvalueConv e
-    let zero := mkE (match t with | .float fk => .floatConst (.zero fk) | _ => .intConst 0)
+    let tg ← target
+    let zero := mkE (match t with | .float fk => .floatConst (.zero (tg.floatFormat fk)) | _ => .intConst 0)
       v.ty.unqual .rvalue pos
     if !hasSideEffects v then return zero
     return mkE (.comma (conv .toVoid v (.ofType .void)) zero) v.ty.unqual .rvalue pos
@@ -592,7 +594,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   for h : i in [0:args.size] do
     let a ← elabRValue args[i]
     if ft.prototyped && i < params.size then
-      out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
+      out := out.push (← convertArgument a params[i]! s!"argument {i + 1}")
     else
       -- A variadic or unprototyped argument passes a value (6.5.2.2p4).
       if a.ty.ty.isVoid then
@@ -924,6 +926,21 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
       let sz ← pointeeSize lt pos
       if atomic then return ← atomicRMWOn pos lhs (.ptrAdd sz (o == .sub)) (← promote rhs) false
       return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
+    -- An integer plus a pointer (#91): with `-fpermissive` a warning, as
+    -- in GCC 14 and later (GCC 13 and earlier warn by default); `x -= p` is
+    -- an error, as in GCC.
+    -- It is one read-modify-write, `intPtrAddAssign` (or `atomicRMW` with
+    -- `intPtrAdd`): the pointer plus the integer, converted back.
+    if o == .add && lt.isInteger && rhs.ty.ty.isPointer then
+      permissiveError pos "conv.pointer-to-int" "compound assignment makes an integer from a pointer without a cast"
+      if let .pointer q := rhs.ty.ty then
+        if q.ty.isVLA then
+          fail pos "unsupported.int-plus-vla-pointer"
+            "adding a pointer to a variable length array to an integer object is not supported"
+      let sz ← pointeeSize rhs.ty.ty pos
+      let fromC : ConvKind := if lt == .int .bool then .toBool else .pointerToInt
+      if atomic then return ← atomicRMWOn pos lhs (.intPtrAdd sz fromC) rhs false
+      return mkE (.intPtrAddAssign lhs rhs sz fromC) lhs.ty.unqual .rvalue pos
     if !lt.isArithmetic || !rhs.ty.ty.isArithmetic then
       fail pos "expr.type" "invalid operands to compound assignment"
     let needInt := o == .rem || o == .bitAnd || o == .bitOr || o == .bitXor || o == .shl || o == .shr
@@ -1149,7 +1166,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       else if n == "__builtin_huge_vall" || n == "__builtin_infl" then .longDouble else .double
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
-    return some (mkE (.floatConst (FloatBits.inf fk false)) (.ofType (.float fk)) .rvalue pos)
+    return some (mkE (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
   | "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
@@ -1161,7 +1178,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
-      return some (mkE (.floatConst (FloatBits.qNaN fk false)) (.ofType (.float fk)) .rvalue pos)
+      return some (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)
@@ -2210,6 +2227,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if let some ns := d.krNames then
     if !ns.isEmpty then
       error pos "decl.identifier-list" "parameter names (without types) in a function declaration"
+  if let some tp := a.transparentUnion then
+    if s.storage != some .typedef then
+      fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   if s.storage == some .typedef then
     if init.isSome then fail pos "decl.typedef-init" s!"typedef '{name}' is initialized"
     if s.isInline || s.noreturn then
@@ -2239,6 +2259,23 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         | _ => pure false
       if !legacy then
         d := { d with type := d.type.withAlign (if al == natural then 0 else al) }
+    if let some tp := a.transparentUnion then
+      -- GCC makes the typedef's type a copy of the union that is
+      -- transparent. For an untagged union that the declaration defines
+      -- and that only this declarator names (glibc's `__SOCKADDR_ARG`),
+      -- that is the union itself, which is made transparent; any other
+      -- union keeps its type, which the copy is incompatible with, and is
+      -- not supported.
+      match d.type.ty with
+      | .composite id =>
+        let c ← getComposite id
+        if shared || c.tag.isSome || !c.complete then
+          fail tp "unsupported.attribute"
+            "attribute 'transparent_union' on a typedef is only supported for an untagged union that the declaration defines, with no other declarator"
+        if !c.isUnion then
+          fail tp "unsupported.attribute" "attribute 'transparent_union' on a structure (GCC ignores it there)"
+        makeTransparent id tp
+      | _ => fail tp "unsupported.attribute" "attribute 'transparent_union' on a typedef of a type that is not a union"
     if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
@@ -3199,6 +3236,8 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if !f.krDecls.isEmpty && d.krNames.isNone then
     error pos "decl.kr-declarations" "old-style parameter declarations in a prototyped definition"
   let a ← processAttrs H .decl #[] (s.attrs.merge d.attrs)
+  if let some tp := a.transparentUnion then
+    fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos ft s a none true
   let body ← withScope .block do
     let (ords, tags) := d.paramScope

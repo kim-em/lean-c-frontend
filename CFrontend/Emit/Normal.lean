@@ -215,6 +215,8 @@ def dataItem (ext : Std.HashMap String String) (strs : Strings) : DataItem → S
   | .int w v => s!"int {w} {v}"
   | .float32 b => s!"float32 {b.toNat}"
   | .float64 b => s!"float64 {b.toNat}"
+  | .float80 b => s!"float80 {b.toNat}"
+  | .float128 b => s!"float128 {b.toNat}"
   | .addr s o => s!"addr {target ext strs s} {o}"
 
 def tlsName : TlsModel → String
@@ -271,7 +273,7 @@ def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String
 
 def compLines (c : Composite) : N (Array String) := do
   let kw := if c.isUnion then "union" else "struct"
-  let mut out := #[s!"{kw} size {c.size} align {c.align}{if c.packed then " packed" else ""}{if c.complete then "" else " incomplete"}"]
+  let mut out := #[s!"{kw} size {c.size} align {c.align}{if c.packed then " packed" else ""}{if c.transparentUnion then " transparent" else ""}{if c.complete then "" else " incomplete"}"]
   for m in c.members do
     let bf := match m.bitField with
       | some b => s!" bit-field unit {b.unitOffset} {b.unitSize} bit {b.bitPos} width {b.width} signed {b.signed}"
@@ -288,7 +290,7 @@ def enumLines (e : EnumInfo) : Array String :=
 contents, with the composites they refer to left unnamed. -/
 def shallowKey (c : Composite) : String :=
   let shallow (q : QualType) : String := (((ty q).run {}).1)
-  s!"{c.isUnion} {c.size} {c.align} {c.packed} " ++
+  s!"{c.isUnion} {c.size} {c.align} {c.packed} {c.transparentUnion} " ++
     " ".intercalate (c.members.toList.map fun m => s!"{m.name} {m.offset} {m.bitField.map (·.bitPos)} {shallow m.type}")
 
 /-! ## Function bodies
@@ -478,7 +480,7 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     let x := simp c x
     match x.node, ty.ty with
     | .intConst v, .int kk => .mk (.intConst (Elab.wrapTo c.t kk (-v))) ty .rvalue loc
-    | .floatConst b, .float .float | .floatConst b, .float .double => .mk (.floatConst b.neg) ty .rvalue loc
+    | .floatConst b, .float _ => .mk (.floatConst b.neg) ty .rvalue loc
     | _, _ => .mk (.unary .neg kind x) ty cat loc
   -- The infinities `--emit=c` prints as `1.0 / 0.0`.
   | .mk (.arith .div kind a b) ty cat loc =>
@@ -487,8 +489,9 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     match a.node, b.node, ty.ty with
     | .floatConst x, .floatConst y, .float fk =>
       -- Bit patterns compared exactly: `+1.0 / +0.0` in the type's format.
-      if (fk == .float || fk == .double) && x == FloatBits.ofInt fk 1 && y == FloatBits.zero fk then
-        .mk (.floatConst (FloatBits.inf fk false)) ty .rvalue loc
+      if (fk == .float || fk == .double || fk == .longDouble) && x == FloatBits.ofInt x.format 1 &&
+          y == FloatBits.zero x.format then
+        .mk (.floatConst (FloatBits.inf x.format false)) ty .rvalue loc
       else .mk (.arith .div kind a b) ty cat loc
     | _, _, _ => .mk (.arith .div kind a b) ty cat loc
   -- The 128-bit constants `--emit=c` builds from two halves
@@ -519,11 +522,11 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
 
 def arithKindStr : ArithKind → String
   | .signed w => s!"s{w}" | .unsigned w => s!"u{w}" | .float => "f" | .double => "d"
-  | .complexFloat => "cf" | .complexDouble => "cd"
+  | .longDouble => "ld" | .complexFloat => "cf" | .complexDouble => "cd"
 
 def cmpKindStr : CmpKind → String
   | .signed w => s!"s{w}" | .unsigned w => s!"u{w}" | .float => "f" | .double => "d"
-  | .complexFloat => "cf" | .complexDouble => "cd" | .pointer => "p"
+  | .longDouble => "ld" | .complexFloat => "cf" | .complexDouble => "cd" | .pointer => "p"
 
 def arithOpName : ArithOp → String
   | .add => "+" | .sub => "-" | .mul => "*" | .div => "/" | .rem => "%" | .shl => "<<"
@@ -583,6 +586,7 @@ partial def px (e : Expr) : B String := do
   | .complexConst re im => return s!"c{re.toNat},{im.toNat}:{← tyB e.ty}"
   | .stringLit s => return "@" ++ target c.ext c.strs s
   | .conv .lvalue x _ | .conv .arrayDecay x _ | .conv .functionDecay x _ => px x
+  | .conv .toTransparentUnion x _ => return s!"((transparent {← tyB e.ty}) {← px x})"
   | .conv _ x _ => return s!"(({← tyB e.ty}) {← px x})"
   | .unary op k x => return s!"({if op == .neg then "neg" else "~"}.{arithKindStr k} {← px x})"
   | .logNot x => return s!"(! {← px x})"
@@ -605,6 +609,7 @@ partial def px (e : Expr) : B String := do
   | .compoundAssign op k l r ct _ _ =>
     return s!"({arithOpName op}=.{arithKindStr k} {← tyB ct} {← px l} {← px r})"
   | .ptrCompoundAssign l i _ sub => return s!"(ptr{if sub then "-=" else "+="} {← px l} {← px i})"
+  | .intPtrAddAssign l q _ _ => return s!"(int+=ptr {← px l} {← px q})"
   | .incDec pre inc l k ct => return s!"({if pre then "pre" else "post"}{if inc then "++" else "--"}.{arithKindStr k} {← tyB ct} {← px l})"
   | .ptrIncDec pre inc l _ => return s!"(ptr{if pre then "pre" else "post"}{if inc then "++" else "--"} {← px l})"
   | .call f args ft =>
@@ -662,6 +667,7 @@ partial def px (e : Expr) : B String := do
       | .arith a k ct _ _ => pure s!"{arithOpName a}.{arithKindStr k} {← tyB ct}"
       | .nand k ct _ _ => pure s!"nand.{arithKindStr k} {← tyB ct}"
       | .ptrAdd n sub => pure s!"ptr{if sub then "-" else "+"}.{n}"
+      | .intPtrAdd n _ => pure s!"int+ptr.{n}"
     return s!"(atomic-rmw {ops}{if old then " fetch-old" else ""}.{o.name} {← px x} {← px v})"
   | .atomicCompareExchange x ex d w s f =>
     return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name} {← px x} {← px ex} {← px d})"
@@ -678,7 +684,7 @@ partial def stepStrs (root : Expr) (st : InitStep) : B (Array String) := do
     let t := pathType c.p root.ty path
     if isScalarTy t.ty || (lv.node matches .bitField ..) then
       let z : Expr := match t.ty with
-        | .float fk => .mk (.floatConst (FloatBits.zero fk)) t.unqual .rvalue default
+        | .float fk => .mk (.floatConst (FloatBits.zero (c.t.floatFormat fk))) t.unqual .rvalue default
         | .pointer _ => .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue default) false) t.unqual .rvalue default
         | _ => .mk (.intConst 0) t.unqual .rvalue default
       return #[s!"(= {← px lv} {← px z})"]

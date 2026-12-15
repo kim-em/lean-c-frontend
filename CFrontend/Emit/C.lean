@@ -170,6 +170,10 @@ structure EState where
   /-- The lifted statics printed in a function that is not an inline
   definition (with file-scope asm), by symbol. -/
   inFunction : Std.HashSet String := {}
+  /-- Whether an integer `+=` a pointer was printed (`intPtrAddAssign`,
+  `AtomicRMWOp.intPtrAdd`), which GCC 14 and later reject without
+  `-fpermissive` unless `-Wint-conversion` is disabled. -/
+  intPtrAdd : Bool := false
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -285,6 +289,23 @@ partial def stripAlign : CType → CType
 
 /-- The layout of `t` as the output spells it (`stripAlign`). -/
 def layoutOf (c : Ctx) (t : CType) : Option ScalarLayout := Elab.typeLayout c.st (stripAlign t)
+
+/-- Whether an argument `y`, for a parameter of the transparent union type
+`u`, makes GCC choose (`Elab.transparentChoice`, without a diagnostic) a
+member that receives the value of `y` converted to `xTy` (the type of the
+operand of the program's `toTransparentUnion` conversion): a pointer
+member, for a pointer `xTy`, or a member of a type compatible with `xTy`.
+`null`: `y` is a null pointer constant. -/
+def transparentStripsTo (c : Ctx) (u xTy : CType) (y : Expr) (null : Bool) : Bool :=
+  match u with
+  | .composite id =>
+    match c.st.composites[id]? with
+    | some comp =>
+      match Elab.transparentChoice c.st comp (Elab.transparentArgType c.st y) null with
+      | some (_, mt, false) => (mt.isPointer && xTy.isPointer) || Elab.compatibleType c.st mt xTy
+      | _ => false
+    | none => false
+  | _ => false
 
 /-- The alignment a declaration of type `t` has without attributes. -/
 partial def naturalAlign (c : Ctx) (t : CType) : Nat :=
@@ -422,16 +443,24 @@ def hexFraction (n w : Nat) : String := Id.run do
   return String.ofList rev
 
 /-- A floating constant as an exact hexadecimal floating constant of type
-`ty`: `float`, `double`, or `long double` with a binary64 bit pattern
-(suffix `L`, which is exact there: `Target.longDouble64`). -/
+`ty`: `float` (suffix `F`), `double`, or `long double` (suffix `L`) in the
+target's format: binary64, binary128, or x87 extended, whose explicit
+integer bit is the leading digit. -/
 def floatStr (v : FloatBits) (ty : FloatKind := v.kind) : String × Bool :=
-  let fk := v.kind
   let bits := v.toNat
-  let (mb, eb, bias) : Nat × Nat × Nat := if fk == .float then (23, 8, 127) else (52, 11, 1023)
-  let sfx := if fk == .float then "F" else if ty == .longDouble then "L" else ""
-  let sign := bits / 2 ^ (mb + eb) % 2 == 1
-  let e := bits / 2 ^ mb % 2 ^ eb
+  -- Fraction bits, exponent bits, bias, and whether the integer bit is
+  -- explicit (the x87 format's bit 63).
+  let (mb, eb, bias, explicit) : Nat × Nat × Nat × Bool := match v with
+    | .binary32 _ => (23, 8, 127, false)
+    | .binary64 _ => (52, 11, 1023, false)
+    | .binary128 _ => (112, 15, 16383, false)
+    | .x87Extended _ => (63, 15, 16383, true)
+  let ib := if explicit then 1 else 0
+  let sfx := if v.format == .binary32 then "F" else if ty == .longDouble then "L" else ""
+  let sign := bits / 2 ^ (mb + ib + eb) % 2 == 1
+  let e := bits / 2 ^ (mb + ib) % 2 ^ eb
   let m := bits % 2 ^ mb
+  let lead := if explicit then bits / 2 ^ mb % 2 else (if e == 0 then 0 else 1)
   let digits := (mb + 3) / 4
   let frac := hexFraction (m * 2 ^ (4 * digits - mb)) digits
   let frac := if frac.isEmpty then "" else "." ++ frac
@@ -444,14 +473,14 @@ def floatStr (v : FloatBits) (ty : FloatKind := v.kind) : String × Bool :=
       -- last characters.)
       if m == 0 then (s!"(0x1p+0{sfx} / 0x0p+0{sfx})", true)
       else if m == 2 ^ (mb - 1) then
-        (if fk == .float then "__builtin_nanf(\"\")"
+        (if v.format == .binary32 then "__builtin_nanf(\"\")"
          else if ty == .longDouble then "__builtin_nanl(\"\")" else "__builtin_nan(\"\")", false)
       else (s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
     else if e == 0 then
-      (if m == 0 then s!"0x0p+0{sfx}" else s!"0x0{frac}p-{bias - 1}{sfx}", false)
+      (if m == 0 && lead == 0 then s!"0x0p+0{sfx}" else s!"0x{lead}{frac}p-{bias - 1}{sfx}", false)
     else
       let ex : Int := (e : Int) - bias
-      (s!"0x1{frac}p{if ex ≥ 0 then "+" else "-"}{ex.natAbs}{sfx}", false)
+      (s!"0x{lead}{frac}p{if ex ≥ 0 then "+" else "-"}{ex.natAbs}{sfx}", false)
   if sign then (s!"(-{body})", true) else (body, wrapped)
 
 def octal3 (u : Nat) : String :=
@@ -528,11 +557,11 @@ def isBitFieldE (e : Expr) : Bool :=
   | .bitField .. => true
   | _ => false
 
-/-- The zero value of a scalar type. -/
-def zeroOf (t : QualType) : Expr :=
+/-- The zero value of a scalar type, on the target `tg`. -/
+def zeroOf (tg : Target) (t : QualType) : Expr :=
   let u := t.unqual
   match t.ty with
-  | .float fk => mkE (.floatConst (.zero fk)) u
+  | .float fk => mkE (.floatConst (.zero (tg.floatFormat fk))) u
   | .pointer _ => mkE (.conv .nullToPointer (mkE (.intConst 0) (.ofType (.int .int))) false) u
   | _ => mkE (.intConst 0) u
 
@@ -735,7 +764,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
@@ -1181,6 +1210,24 @@ partial def pe (e : Expr) : M (String × Bool) := do
       if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
       pe x
     | .lvalue => pe x
+    -- GCC chooses the member again from the argument's type. The operand
+    -- has the type of the values of the member the program records, which
+    -- GCC takes for that type, or another member whose conversion from it
+    -- keeps the value (a pointer member, or a member of a compatible type:
+    -- `union { int *p; void *v; }` takes a `void *` argument as `p`). The
+    -- operand converts the argument as written when the elaborator chose
+    -- the member from that (an assignment or pointer conversion, or a
+    -- null pointer constant's): that is printed instead, so that the
+    -- output elaborates to the same conversion, when GCC chooses, for it,
+    -- a member that receives the operand's value
+    -- (`transparentStripsTo`). A conversion the argument itself has (a
+    -- builtin's lowering) is kept.
+    | .toTransparentUnion =>
+      match x.node with
+      | .conv k y false =>
+        if (k == .assign || k == .nullToPointer || k == .pointerToPointer) &&
+            transparentStripsTo c e.ty.ty x.ty.ty y (k == .nullToPointer) then pe y else pe x
+      | _ => pe x
     | .toVoid =>
       -- The generic `__atomic_load` and `__atomic_exchange` into a buffer
       -- (of a type the `_n` forms do not take).
@@ -1271,6 +1318,10 @@ partial def pe (e : Expr) : M (String × Bool) := do
     wrap ((← pe l).1 ++ " " ++ arithOpStr op ++ "= " ++ (← pe r).1)
   | .ptrCompoundAssign l i _ sub =>
     wrap ((← pe l).1 ++ (if sub then " -= " else " += ") ++ (← pe i).1)
+  -- As written: `x += p` is its own operation, with one evaluation of `x`.
+  | .intPtrAddAssign l q _ _ =>
+    modify fun s => { s with intPtrAdd := true }
+    wrap ((← pe l).1 ++ " += " ++ (← pe q).1)
   | .incDec pre inc l _ _ | .ptrIncDec pre inc l _ =>
     let op := if inc then "++" else "--"
     let l := (← pe l).1
@@ -1467,6 +1518,10 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
       | _ => v
     return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
   let name (n : String) := if fetchOld then s!"__atomic_fetch_{n}" else s!"__atomic_{n}_fetch"
+  -- `x += p` on an atomic integer: only compound assignment makes it.
+  if let .intPtrAdd .. := op then
+    modify fun s => { s with intPtrAdd := true }
+    return ← wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
   match op, rmwBuiltinOp op with
   | .ptrAdd sz sub, _ =>
     -- The builtins add bytes; a scaled operand (Clang's `__c11_atomic`
@@ -1477,6 +1532,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
   | _, some n => atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
   | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
   | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)
+  | .intPtrAdd .., none => wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
 
 /-- An expression with its outermost parentheses removed. -/
 partial def top (e : Expr) : M String := do
@@ -1549,7 +1605,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
   | .store path v => return #[assignTo (pathExpr c root path) v]
   | .zero path =>
     let tgt := pathExpr c root path
-    if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf tgt.ty)]
+    if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf (← read).t tgt.ty)]
     let size := ((layoutOf c tgt.ty.ty).map (·.size)).getD 0
     let z ← if c.inlineOnly || c.literalStrings then do
         let z ← freshGlobal "__lcf_zeros"
@@ -1888,7 +1944,7 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
       if isAggregate t.ty then
         return (" = {}", !(c.dialect.gnu || c.dialect.std == .c23))
       match t.ty with
-      | .int _ | .float _ | .pointer _ => return (" = " ++ (← top (zeroOf t)), false)
+      | .int _ | .float _ | .pointer _ => return (" = " ++ (← top (zeroOf (← read).t t)), false)
       | _ => return (" = " ++ (← withReader ({ · with inStaticInit := true }) (initStr g.type .zero)), false)
     let (init, needsExt) ← match g.init with
       | some { typed := .zero, .. } => zeroInit
@@ -2371,7 +2427,8 @@ def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
   let (attrs, ca) := inferAlignments c comp
   -- The alignment of a typedef-aligned composite goes on the typedef.
   let ca := if typedefAligned comp then 1 else ca
-  let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else [])
+  let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else []) ++
+    (if comp.transparentUnion then ["transparent_union"] else [])
   (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
 
 /-- The lines of the body of a composite: `{`, members, `}`. -/
@@ -2669,7 +2726,7 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
     constStringsE (constStringsE acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
     constStringsE (constStringsE (constStringsE acc x) a) b
@@ -3036,6 +3093,9 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         (p.fileAsms.map fileAsmLine)
   let flags := if t.ccFlags.isEmpty then "" else s!" (compile with {" ".intercalate t.ccFlags})"
   let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name}{flags} */"]
+  -- An integer `+=` a pointer (GCC's extension, `-fpermissive`): printed as
+  -- written, with GCC's `-Wint-conversion` (an error from GCC 14 on) off.
+  if s1.intPtrAdd then out := out.push "#pragma GCC diagnostic ignored \"-Wint-conversion\""
   -- A binary64 `long double` (`Target.longDouble64`) needs GCC's
   -- `-mlong-double-64`; the output says so, and refuses to compile without.
   if t.longDouble64 then

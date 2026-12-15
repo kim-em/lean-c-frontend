@@ -97,14 +97,14 @@ instance : JsonEnum ValueCat where
 instance : JsonEnum ConvKind where
   all := [.intPromotion, .usualArith, .lvalue, .arrayDecay, .functionDecay, .toBool,
     .nullToPointer, .pointerToInt, .intToPointer, .pointerToPointer, .defaultArgPromotion,
-    .assign, .cast, .toVoid]
+    .assign, .cast, .toVoid, .toTransparentUnion]
   name
     | .intPromotion => "intPromotion" | .usualArith => "usualArith" | .lvalue => "lvalue"
     | .arrayDecay => "arrayDecay" | .functionDecay => "functionDecay" | .toBool => "toBool"
     | .nullToPointer => "nullToPointer" | .pointerToInt => "pointerToInt"
     | .intToPointer => "intToPointer" | .pointerToPointer => "pointerToPointer"
     | .defaultArgPromotion => "defaultArgPromotion" | .assign => "assign"
-    | .cast => "cast" | .toVoid => "toVoid"
+    | .cast => "cast" | .toVoid => "toVoid" | .toTransparentUnion => "toTransparentUnion"
 
 instance : JsonEnum ArithOp where
   all := [.add, .sub, .mul, .div, .rem, .shl, .shr, .bitAnd, .bitXor, .bitOr]
@@ -377,6 +377,9 @@ structure EncState where
   /-- The first floating constant met whose format is not its type's,
   which the decoder would read back in the type's format. -/
   badFloat : Option String := none
+  /-- The `long double` format of the program's target (`ldFormatOf`),
+  in which the decoder reads a `long double` constant. -/
+  ldFormat : FloatFormat := .binary64
   /-- How many arrays and objects are open where the text is written, in
   the document (the top-level object is open; a type table entry is
   written inside the `types` array), and the most so far: every bracket is
@@ -665,6 +668,7 @@ def wArithKind : ArithKind → EncM Unit
   | .unsigned w => wWidthKind "unsigned" w
   | .float => kindOnly "float"
   | .double => kindOnly "double"
+  | .longDouble => kindOnly "longDouble"
   | .complexFloat => kindOnly "complexFloat"
   | .complexDouble => kindOnly "complexDouble"
 
@@ -673,6 +677,7 @@ def wCmpKind : CmpKind → EncM Unit
   | .unsigned w => wWidthKind "unsigned" w
   | .float => kindOnly "float"
   | .double => kindOnly "double"
+  | .longDouble => kindOnly "longDouble"
   | .complexFloat => kindOnly "complexFloat"
   | .complexDouble => kindOnly "complexDouble"
   | .pointer => kindOnly "pointer"
@@ -712,6 +717,7 @@ def wRMWOp : AtomicRMWOp → EncM Unit
     kindObj "nand"; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
     key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
   | .ptrAdd sz sub => do kindObj "ptrAdd"; key "elemSize"; wNat sz; key "subtract"; wBool sub; close
+  | .intPtrAdd sz fc => do kindObj "intPtrAdd"; key "elemSize"; wNat sz; key "fromCompute"; wEnum fc; close
 
 def wUnits (us : Array Nat) : EncM Unit := wArr us wNat
 def wStrs (ss : Array String) : EncM Unit := wArr ss wStr
@@ -750,7 +756,7 @@ def wAsmInfo (a : AsmInfo) : EncM Unit := do
   close
 
 /-- A floating bit pattern: 8 hexadecimal digits for binary32, 16 for
-binary64. -/
+binary64, 20 for x87 extended and 32 for binary128. -/
 def wFloatBits (v : FloatBits) : EncM Unit := wHex (2 * v.size) v.toNat
 
 /-- The constructor name of a node. -/
@@ -763,7 +769,8 @@ def nodeKind : ExprNode → String
   | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
   | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
   | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
-  | .ptrCompoundAssign .. => "ptrCompoundAssign" | .incDec .. => "incDec"
+  | .ptrCompoundAssign .. => "ptrCompoundAssign" | .intPtrAddAssign .. => "intPtrAddAssign"
+  | .incDec .. => "incDec"
   | .ptrIncDec .. => "ptrIncDec" | .call .. => "call" | .builtin .. => "builtin"
   | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
   | .atomicLoad .. => "atomicLoad" | .atomicStore .. => "atomicStore"
@@ -771,20 +778,31 @@ def nodeKind : ExprNode → String
   | .atomicCompareExchange .. => "atomicCompareExchange" | .atomicFence .. => "atomicFence"
   | .atomicSignalFence .. => "atomicSignalFence"
 
+/-- The `long double` format of the target named `name`, in which the
+decoder reads `long double` constants: `Target.floatFormat .longDouble`
+(x87 extended on `x86_64-linux`, binary128 on `aarch64-linux`, binary64 on
+`x86_64-linux-ldbl64`), binary64 for a target the frontend does not know
+(whose programs the checker refuses). -/
+def ldFormatOf (name : String) : FloatFormat :=
+  match Target.byName? name with
+  | some t => t.floatFormat .longDouble
+  | none => .binary64
+
 /-- Whether a floating constant's bit pattern `v` has the format the
-decoder reads for type `ty` (`decFloatBits`). -/
-def floatTagOK (ty : QualType) (v : FloatBits) : Bool :=
+decoder reads for type `ty` (`decFloatBits`), where `long double` has the
+format `ld`. -/
+def floatTagOK (ld : FloatFormat) (ty : QualType) (v : FloatBits) : Bool :=
   match ty.ty, v with
   | .float .float, .binary32 _ | .complex .float, .binary32 _ => true
   | .float .double, .binary64 _ | .complex .double, .binary64 _ => true
-  -- A binary64 `long double` (`Target.longDouble64`; the checker checks
-  -- that the program's target has one).
-  | .float .longDouble, .binary64 _ => true
+  -- A `long double` (whose values the checker accepts only where the
+  -- frontend supports them, `Target.floatSupported`).
+  | .float .longDouble, v => v.format == ld
   | _, _ => false
 
 /-- Record a floating constant of the wrong format (`EncState.badFloat`). -/
 def noteFloat (ty : QualType) (vs : List FloatBits) (loc : SrcPos) : EncM Unit := do
-  if vs.all (floatTagOK ty) then return
+  if vs.all (floatTagOK (← get).ldFormat ty) then return
   modify fun st => if st.badFloat.isSome then st else
     { st with badFloat := some s!"a floating constant at {loc.file}:{loc.line}:{loc.col} whose format is not that of its type" }
 
@@ -830,6 +848,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
     key "computeType"; typeRef ct; key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc
   | .ptrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; nat "elemSize" sz; bool "subtract" sub
+  | .intPtrAddAssign a p sz fc => do e "lhs" a; e "ptr" p; nat "elemSize" sz; key "fromCompute"; wEnum fc
   | .incDec pre inc a k ct => do
     bool "pre" pre; bool "inc" inc; e "lhs" a; key "arithKind"; wArithKind k
     key "computeType"; typeRef ct
@@ -901,6 +920,7 @@ def wComposite (c : Composite) : EncM Unit := do
   key "inFunction"; wBool c.inFunction
   -- Optional, omitted when absent.
   if let some r := c.defRange then key "defRange"; wRange r
+  if c.transparentUnion then key "transparentUnion"; wBool true
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
@@ -930,6 +950,8 @@ def wDataItem : DataItem → EncM Unit
   | .int w v => do kindObj "int"; key "width"; wNat w; key "value"; wNat v; close
   | .float32 b => do kindObj "float32"; key "bits"; wHex 8 b.toNat; close
   | .float64 b => do kindObj "float64"; key "bits"; wHex 16 b.toNat; close
+  | .float80 b => do kindObj "float80"; key "bits"; wHex 20 b.toNat; close
+  | .float128 b => do kindObj "float128"; key "bits"; wHex 32 b.toNat; close
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
 
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
@@ -1004,7 +1026,7 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     if !p.builtins.isEmpty then
       key "builtins"; wArr p.builtins fun d => raw (Json.render (builtinToJson d))
     close
-  let ((), st) := body.run {}
+  let ((), st) := body.run { ldFormat := ldFormatOf p.target }
   let head := Json.renderString
     ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
     p.target
@@ -1083,6 +1105,8 @@ instance : ToString DecError where
 structure DecCtx where
   types : Array QualType
   files : Array String
+  /-- The `long double` format of the program's target (`ldFormatOf`). -/
+  ldFormat : FloatFormat := .binary64
 
 abbrev DecM := ReaderT DecCtx (Except DecError)
 
@@ -1159,14 +1183,20 @@ def decBits (w : Nat) (j : Json) : DecM (BitVec w) := do
   fail s!"the bit pattern {Json.render j} does not fit in {w} bits"
 
 /-- The bit pattern of a floating constant, or of a part of a complex
-constant, of type `ty`: in the format of `float` (binary32), or of
-`double` or a binary64 `long double` (binary64; whether the program's
-target has a binary64 `long double`, `Target.longDouble64`, is the
-checker's to check). -/
+constant, of type `ty`: in the format of `float` (binary32), of `double`
+(binary64), or of the program's target's `long double` (`DecCtx.ldFormat`:
+x87 extended, 80 bits, binary128, or binary64; whether the target has
+`long double` values is the checker's to check). -/
 def decFloatBits (ty : QualType) (j : Json) : DecM FloatBits := do
   match ty.ty with
   | .float .float | .complex .float => return .binary32 (← decBits 32 j)
-  | .float .double | .complex .double | .float .longDouble => return .binary64 (← decBits 64 j)
+  | .float .double | .complex .double => return .binary64 (← decBits 64 j)
+  | .float .longDouble =>
+    match (← read).ldFormat with
+    | .x87Extended => return .x87Extended (← decBits 80 j)
+    | .binary128 => return .binary128 (← decBits 128 j)
+    | .binary32 => return .binary32 (← decBits 32 j)
+    | .binary64 => return .binary64 (← decBits 64 j)
   | _ => fail "a floating constant whose type is not float, double, long double or the complex types of the first two"
 
 def decEnum [JsonEnum α] (what : String) (j : Json) : DecM α := do
@@ -1318,7 +1348,7 @@ def decWidthKind (j : Json) (what : String) (allowPointer : Bool) :
   match ← kindOf j what with
   | "signed" => let fs ← fields j what #["kind", "width"]; return .inl (true, ← fld fs "width" decNat)
   | "unsigned" => let fs ← fields j what #["kind", "width"]; return .inl (false, ← fld fs "width" decNat)
-  | k@"float" | k@"double" | k@"complexFloat" | k@"complexDouble" =>
+  | k@"float" | k@"double" | k@"longDouble" | k@"complexFloat" | k@"complexDouble" =>
     let _ ← fields j what #["kind"]; return .inr k
   | "pointer" =>
     if allowPointer then let _ ← fields j what #["kind"]; return .inr "pointer"
@@ -1330,6 +1360,7 @@ def decArithKind (j : Json) : DecM ArithKind := do
   | .inl (true, w) => return .signed w
   | .inl (false, w) => return .unsigned w
   | .inr "float" => return .float
+  | .inr "longDouble" => return .longDouble
   | .inr "complexFloat" => return .complexFloat
   | .inr "complexDouble" => return .complexDouble
   | .inr _ => return .double
@@ -1340,6 +1371,7 @@ def decCmpKind (j : Json) : DecM CmpKind := do
   | .inl (false, w) => return .unsigned w
   | .inr "float" => return .float
   | .inr "double" => return .double
+  | .inr "longDouble" => return .longDouble
   | .inr "complexFloat" => return .complexFloat
   | .inr "complexDouble" => return .complexDouble
   | .inr _ => return .pointer
@@ -1397,6 +1429,9 @@ def decRMWOp (j : Json) : DecM AtomicRMWOp := do
   | "ptrAdd" =>
     let fs ← fields j what #["kind", "elemSize", "subtract"]
     return .ptrAdd (← fld fs "elemSize" decNat) (← fld fs "subtract" decBool)
+  | "intPtrAdd" =>
+    let fs ← fields j what #["kind", "elemSize", "fromCompute"]
+    return .intPtrAdd (← fld fs "elemSize" decNat) (← conv fs "fromCompute")
   | k => within ".kind" (fail s!"unknown atomic read-modify-write operation \"{k}\"")
 
 def decAsmPlace (j : Json) : DecM AsmPlace := do
@@ -1477,6 +1512,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "compoundAssign" =>
       fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs", "computeType", "toCompute", "fromCompute"])
     | "ptrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
+    | "intPtrAddAssign" => fields j "an expression" (ks #["lhs", "ptr", "elemSize", "fromCompute"])
     | "incDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"])
     | "ptrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
@@ -1557,6 +1593,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     return .compoundAssign op k lhs rhs ct (← conv "toCompute") (← conv "fromCompute")
   | "ptrCompoundAssign" =>
     return .ptrCompoundAssign (← e "lhs") (← e "idx") (← nat "elemSize") (← bool "subtract")
+  | "intPtrAddAssign" =>
+    return .intPtrAddAssign (← e "lhs") (← e "ptr") (← nat "elemSize") (← conv "fromCompute")
   | "incDec" =>
     let pre ← bool "pre"
     let inc ← bool "inc"
@@ -1674,7 +1712,7 @@ def decMember (j : Json) : DecM Member := do
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange"]
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion"]
   return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
@@ -1682,7 +1720,8 @@ def decComposite (j : Json) : DecM Composite := do
            packed := ← fld fs "packed" decBool,
            fileScope := ← fld fs "fileScope" decBool,
            inFunction := ← fld fs "inFunction" decBool,
-           defRange := ← fldD fs "defRange" none (some <$> decRange ·) }
+           defRange := ← fldD fs "defRange" none (some <$> decRange ·),
+           transparentUnion := ← fldD fs "transparentUnion" false decBool }
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]
@@ -1728,6 +1767,8 @@ def decDataItem (j : Json) : DecM DataItem := do
   | "int" => let fs ← fields j w #["kind", "width", "value"]; return .int (← fld fs "width" decNat) (← fld fs "value" decNat)
   | "float32" => let fs ← fields j w #["kind", "bits"]; return .float32 (← fld fs "bits" (decBits 32))
   | "float64" => let fs ← fields j w #["kind", "bits"]; return .float64 (← fld fs "bits" (decBits 64))
+  | "float80" => let fs ← fields j w #["kind", "bits"]; return .float80 (← fld fs "bits" (decBits 80))
+  | "float128" => let fs ← fields j w #["kind", "bits"]; return .float128 (← fld fs "bits" (decBits 128))
   | "addr" => let fs ← fields j w #["kind", "symbol", "offset"]; return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 
@@ -1873,9 +1914,9 @@ def decode (j : Json) : Except DecError Program := do
     -- Each entry may refer only to the entries before it.
     let mut types : Array QualType := Array.mkEmpty entries.size
     for h : i in [0:entries.size] do
-      let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files }
+      let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files, ldFormat := ldFormatOf target }
       types := types.push q
-    withReader (fun _ => { types, files }) do
+    withReader (fun _ => { types, files, ldFormat := ldFormatOf target }) do
       let composites ← fld fs "composites" (decArrayOf decComposite)
       let enums ← fld fs "enums" (decArrayOf decEnumInfo)
       -- Every composite and enum a type entry names exists, whether or

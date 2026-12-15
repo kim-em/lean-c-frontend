@@ -294,13 +294,6 @@ def cppTests : List TestCase :=
      (let a := ExternalCpp.cppArgs
         { env with cIncludePathDirs := #["/cip"], frontendIncludeDir := "/own" } {} "f.c"
       adjacent a "-isystem" "/own" && idxIn a "/cip" < idxIn a "/own" && idxIn a "/own" < idxIn a "/b"),
-   check "the wrapper directory just before the frontend headers"
-     (let a := ExternalCpp.cppArgs
-        { env with frontendIncludeDir := "/own", frontendWrapperDir := "/own/host" } {} "f.c"
-      adjacent a "-isystem" "/own/host" && idxIn a "/own/host" + 2 == idxIn a "/own"),
-   check "no wrapper directory when the host has no sys/socket.h"
-     (let a := ExternalCpp.cppArgs { env with frontendIncludeDir := "/own" } {} "f.c"
-      !a.any (·.endsWith "/host")),
    check "no frontend header dir when there is none"
      (!(ExternalCpp.cppArgs env {} "f.c").contains ""),
    check "operands starting with - are paths"

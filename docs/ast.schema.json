@@ -161,6 +161,16 @@
       "type": "string",
       "pattern": "^0x[0-9a-f]{16}$"
     },
+    "bits80": {
+      "description": "An x87 80-bit extended bit pattern.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{20}$"
+    },
+    "bits128": {
+      "description": "A binary128 bit pattern.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{32}$"
+    },
     "typeRef": {
       "description": "An index into the types table.",
       "type": "integer",
@@ -768,6 +778,10 @@
         "defRange": {
           "description": "The definition, from the keyword to the closing brace, where the type is completed; optional, absent when there is none.",
           "$ref": "#/$defs/range"
+        },
+        "transparentUnion": {
+          "description": "GCC's transparent_union: a union whose first member is of integer or pointer type and of the union's size (docs/AST.md, Transparent unions); optional, absent when false.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -865,7 +879,8 @@
         "defaultArgPromotion",
         "assign",
         "cast",
-        "toVoid"
+        "toVoid",
+        "toTransparentUnion"
       ]
     },
     "arithOp": {
@@ -961,6 +976,18 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "longDouble"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "complexFloat"
             }
           },
@@ -1035,6 +1062,18 @@
           "properties": {
             "kind": {
               "const": "double"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "longDouble"
             }
           },
           "required": [
@@ -1443,7 +1482,7 @@
             },
             "bits": {
               "type": "string",
-              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16})$"
+              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{20}|[0-9a-f]{32})$"
             }
           },
           "required": [
@@ -2357,6 +2396,46 @@
             "idx",
             "elemSize",
             "subtract"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "intPtrAddAssign"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "lhs": {
+              "$ref": "#/$defs/expr"
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/nat"
+            },
+            "fromCompute": {
+              "$ref": "#/$defs/convKind"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "lhs",
+            "ptr",
+            "elemSize",
+            "fromCompute"
           ],
           "additionalProperties": false
         },
@@ -3676,6 +3755,38 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "float80"
+            },
+            "bits": {
+              "$ref": "#/$defs/bits80"
+            }
+          },
+          "required": [
+            "kind",
+            "bits"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "float128"
+            },
+            "bits": {
+              "$ref": "#/$defs/bits128"
+            }
+          },
+          "required": [
+            "kind",
+            "bits"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "addr"
             },
             "symbol": {
@@ -4090,6 +4201,26 @@
             "kind",
             "elemSize",
             "subtract"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "intPtrAdd"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/nat"
+            },
+            "fromCompute": {
+              "$ref": "#/$defs/convKind"
+            }
+          },
+          "required": [
+            "kind",
+            "elemSize",
+            "fromCompute"
           ],
           "additionalProperties": false
         }

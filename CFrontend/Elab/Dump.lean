@@ -57,6 +57,7 @@ def atomicOpName : ExprNode → Option String
       | .arith a .. => arithOpName a
       | .nand .. => "nand"
       | .ptrAdd sz sub => s!"{if sub then "ptr-sub" else "ptr-add"} {sz}"
+      | .intPtrAdd sz _ => s!"int-ptr-add {sz}"
     some s!"{if old then "fetch-" else ""}{n} {o.name}"
   | .atomicCompareExchange _ _ _ w s f =>
     some s!"compare-exchange{if w then "-weak" else ""} {s.name} {f.name}"
@@ -90,7 +91,7 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _ | .bitField x _ _
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
+  | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     exprAtomics (exprAtomics acc a) b
   | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
@@ -140,7 +141,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: incomplete\n"
       continue
     out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: size {c.size}, align {c.align}" ++
-      (if c.packed then ", packed" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
+      (if c.packed then ", packed" else "") ++ (if c.transparentUnion then ", transparent" else "") ++
+        (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
     for m in c.members do
       let n := m.name.getD "<anonymous>"
       match m.bitField with
@@ -165,6 +167,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         | .int w v => s!" int{w} {v}"
         | .float32 b => s!" f32 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+        | .float80 b => s!" f80 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+        | .float128 b => s!" f128 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}") ++ "\n"
   for st in p.strings do
     out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}\n"
@@ -273,7 +277,7 @@ def layout (opts : Options) (p : Program) : String := Id.run do
   for (i, ty, al) in comps do
     let c := p.composites[i]!
     let alias := if al == 0 then "" else s!" alias {al}"
-    out := out ++ s!"composite {ty} size {c.size} align {c.align}{alias}\n"
+    out := out ++ s!"composite {ty} size {c.size} align {c.align}{alias}{if c.transparentUnion then " transparent" else ""}\n"
     for (path, fact) in memberPaths st p i "" 0 do
       match fact with
       | .ordinary off sz =>
@@ -384,6 +388,8 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
           | .int w v => s!"  int {w} {v}"
           | .float32 b => s!"  f32 {b.toNat}"
           | .float64 b => s!"  f64 {b.toNat}"
+          | .float80 b => s!"  f80 {b.toNat}"
+          | .float128 b => s!"  f128 {b.toNat}"
           | .addr sym o => s!"  addr {sym} {o}") ++ "\n"
       let hex (b : Nat) : String :=
         let d (k : Nat) := "0123456789abcdef".get ⟨k⟩

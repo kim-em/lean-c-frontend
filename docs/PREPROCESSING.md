@@ -357,7 +357,9 @@ it is taken from the host compiler. Groups:
   `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (1), and
   sets `__GCC_IEC_559_COMPLEX` to 0 when it rejects complex types, and
   one that rejects `__int128` leaves `__SIZEOF_INT128__` undefined, for both
-  preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*).
+  preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*). One that
+  rejects `long double` defines the frontend's own
+  `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` (1), for its `<math.h>` (below).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
   as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
@@ -368,9 +370,9 @@ it is taken from the host compiler. Groups:
   operations this frontend supports, and evaluation is always in the
   default floating-point environment (no `FENV_ACCESS ON`, *The
   frontend's headers*, `<float.h>`); `long double` values are rejected
-  with a diagnostic (PLAN.md, *Accepted language*), except on
-  `x86_64-linux-ldbl64`, where `long double` is binary64 and follows them
-  too. The C23 macros
+  with a diagnostic on `x86_64-linux` (PLAN.md, *Accepted language*; the
+  x87 format waits for `lean-hardware-float`'s model), and follow them on
+  `aarch64-linux` (binary128) and `x86_64-linux-ldbl64` (binary64). The C23 macros
   `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__` are not
   predefined. Under an elaboration profile (`docs/INTERFACE.md`,
   *Elaboration profiles*):
@@ -504,10 +506,11 @@ overflow-checking builtins), and the `float` and `double` constants
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
 and in GCC's `<float.h>` in C23 (`INFINITY` is `(__builtin_inff ())`).
 Their `long double` forms `__builtin_infl`, `__builtin_huge_vall` and
-`__builtin_nanl` are accepted only on `x86_64-linux-ldbl64`, like any
-other `long double` value, and `__has_builtin` is 1 for them exactly
-there, with both preprocessors (`Headers.acceptedBuiltinsFor`; the
-features header tests `__LDBL_MANT_DIG__ == 53`). The elaborator implements them with constant evaluation
+`__builtin_nanl` are accepted only where `long double` values are
+(`aarch64-linux` and `x86_64-linux-ldbl64`), like any other `long double`
+value, and `__has_builtin` is 1 for them exactly there, with both
+preprocessors (`Headers.acceptedBuiltinsFor`; the features header tests
+`__LDBL_MANT_DIG__` for 53 or 113). The elaborator implements them with constant evaluation
 (milestone 4). Where a header macro expands to any other builtin, the
 frontend supplies its own header (as for `FLT_ROUNDS`, above, and for
 GCC 15's `__builtin_c23_va_start`, which the frontend's `<stdarg.h>`
@@ -598,8 +601,7 @@ compiler `CC` (default `cc`) on both sides: the frontend runs with
 
 The frontend supplies its own version of a header where the host's cannot be
 preprocessed for it. These headers are part of the frontend
-(`CFrontend/Preprocess/Headers.lean`), written from the C standard (and,
-for `<sys/socket.h>`, from glibc's own alternative declarations), and
+(`CFrontend/Preprocess/Headers.lean`), written from the C standard, and
 are written at probe time into
 `$XDG_CACHE_HOME/cfrontend/include-VERSION-HASH` (or
 `$HOME/.cache/...`), where `HASH` identifies their text; an existing file
@@ -700,7 +702,16 @@ search list (as a compiler's builtin headers are), and is shown as
   `long double` value appears unless the argument is one, which the
   frontend rejects anyway. On `x86_64-linux-ldbl64` (`__LDBL_MANT_DIG__`
   53) the `long double` association instead selects the `double`
-  functions, since glibc's `long double` functions take an x87 value. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
+  functions, since glibc's `long double` functions take an x87 value; on
+  `aarch64-linux` (`__LDBL_MANT_DIG__` 113) it selects `static inline`
+  functions for `long double` written in C like those for `double`
+  (against `__builtin_infl()` and `__LDBL_MIN__`, the sign bit from the
+  value's top byte through a union, which holds only the sign and exponent
+  bits, so a NaN's payload is not read), unless the profile rejects `long
+  double` (`__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`): their bodies use `long
+  double` values, so then the `long double` association names functions
+  that are declared only, as on `x86_64-linux`, and including the header
+  is not a use of `long double`. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
   as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
   detected with `!=`, which does not raise the invalid exception, before
   any relational operator, which would. The macros that C23 adds (`iscanonical`,
@@ -783,45 +794,6 @@ search list (as a compiler's builtin headers are), and is shown as
   second argument of `pow` and fivefold in the third of `fma`), and that
   seventeen nested `sin` calls stop at a lower size limit with
   `cpp.output-limit`.
-- `<sys/socket.h>`, not a C standard header. This is glibc's, through
-  `#include_next`, with the socket address parameters declared as plain
-  pointers. With `_GNU_SOURCE` (`__USE_GNU`) and a GNU compiler, glibc
-  declares the address parameters of `accept`, `accept4`, `bind`,
-  `connect`, `getpeername`, `getsockname`, `recvfrom` and `sendto` as
-  `__SOCKADDR_ARG` and `__CONST_SOCKADDR_ARG`, unions of pointers to every
-  `struct sockaddr_*` with `__attribute__ ((__transparent_union__))`,
-  which PLAN.md rejects (*Accepted language*), so every program that
-  defines `_GNU_SOURCE` and includes `<sys/socket.h>` (Valkey, curl, and
-  most network programs on Linux) would be rejected. For C++, without
-  `__USE_GNU`, or for a compiler older than GCC 2.7, glibc declares them
-  as `struct sockaddr *__restrict` and `const struct sockaddr *` instead,
-  and the frontend's header selects those declarations: it includes
-  glibc's with `__GNUC_PREREQ (2, 7)` false (`#pragma push_macro`, a
-  definition that is glibc's except for those arguments, and `#pragma
-  pop_macro`), after `<features.h>` and `<sys/types.h>` (which glibc's
-  includes, and which also tests `__GNUC_PREREQ (2, 7)`, for the `mode`
-  attribute of `register_t`), so every other test, and every other header,
-  is as glibc has it, and the declarations that `__USE_GNU` adds
-  (`accept4`, `recvmmsg`, `sendmmsg`, `struct mmsghdr`, `struct ucred`)
-  are kept. The ABI is the same: GCC passes a transparent union argument
-  as its first member, `struct sockaddr *`. The difference is in type
-  checking: a program that passes a pointer to another `struct sockaddr_*`
-  without a cast, which GCC accepts only through the transparent union, is
-  rejected, as GCC rejects it without `_GNU_SOURCE`; portable programs
-  cast to `struct sockaddr *`. Without glibc (no `__GLIBC__` or
-  `__GNUC_PREREQ` after `<features.h>`, which is included only if
-  `__has_include` finds it), or once glibc's header has been included,
-  this is the host's header. Since a host need not have the header at
-  all, it is in a subdirectory of its own (`host/`, `Headers.hostWrapperDir`),
-  which the search list holds, just before the frontend's directory, only
-  when the probe finds `sys/socket.h` in the host's system directories
-  (`--print-cpp-env` prints it as `frontend-wrapper-dir`), so that
-  `__has_include(<sys/socket.h>)` is the host's answer. An `Env` built
-  without a host compiler (`Env.forTarget`) does not search it, so there
-  `<sys/socket.h>` is the one among its files, if any.
-  `tests/emitc/progs/sys_socket_gnu.c` uses the socket functions on a
-  socket pair with `_GNU_SOURCE`, and Valkey (`tests/realcode/valkey.sh`)
-  depends on this header.
 
 ## The built-in preprocessor
 

@@ -249,8 +249,9 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some n
           | some .zero =>
             match ty with
-            | .float fk => some (.floatConst (.zero fk))
-            | .complex fk => some (.complexConst (.zero fk) (.zero fk))
+            | .float fk => some (.floatConst (.zero (s.target.floatFormat fk)))
+            | .complex fk =>
+              some (.complexConst (.zero (s.target.floatFormat fk)) (.zero (s.target.floatFormat fk)))
             | _ => some (.intConst 0)
           | _ => none
         if let some n := n? then
@@ -282,10 +283,11 @@ def arithKind (t : CType) (pos : SrcPos) : ElabM ArithKind := do
   match t with
   | .float .float => return .float
   | .float .double => return .double
-  -- A binary64 `long double` computes as `double` does (`Target.longDouble64`).
+  -- A binary64 `long double` computes as `double` does (`Target.longDouble64`);
+  -- another `long double` format with the kind `longDouble`.
   | .float .longDouble =>
     requireLongDouble pos t "long double arithmetic is not supported"
-    return .double
+    return if s.target.longDouble64 then .double else .longDouble
   | .complex .float => return .complexFloat
   | .complex .double => return .complexDouble
   | .complex .longDouble =>
@@ -300,6 +302,7 @@ def cmpKindOf : ArithKind → CmpKind
   | .unsigned w => .unsigned w
   | .float => .float
   | .double => .double
+  | .longDouble => .longDouble
   | .complexFloat => .complexFloat
   | .complexDouble => .complexDouble
 
@@ -462,6 +465,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     let okPointee := compatibleType s p.ty q.ty || gnuFn ||
       (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
     if !okPointee then
+      if transparentParamsDiffer s p.ty q.ty then
+        fail pos "unsupported.transparent-union"
+          s!"{what} converts between function types that differ in a parameter of a transparent union type and one of a member's type (GCC treats them as compatible; not supported)"
       permissiveError pos "conv.incompatible-pointer"
         s!"incompatible pointer types in {what}: '{← showType e.ty}' to '{← showType target}'"
     else if !p.quals.includes q.quals then
@@ -485,6 +491,73 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     if tt.same et then return e
     fail pos "conv.incompatible"
       s!"incompatible types in {what}: '{← showType e.ty}' to '{← showType target}'"
+
+/-- The type of the values a member of a transparent union receives as an
+argument, as GCC types it (the main variant of the member's type): its
+non-atomic type, or for a bit-field GCC's type of its values
+(`bitFieldOwnType`: `unsigned x : 8` takes `unsigned char` values, `unsigned
+y : 3` those of the 3-bit type). `Check.transparentMemberTy` is the
+checker's. -/
+def transparentMemberType (s : State) (m : Member) : Option CType :=
+  if m.bitField.isSome then bitFieldOwnType s m else some m.type.ty.nonAtomic
+
+/-- The type of an argument as GCC types it, for choosing the member of a
+transparent union: for a bit-field's value, GCC's type of the field
+(`bitFieldOwnType`). -/
+def transparentArgType (s : State) (e : AExpr) : CType :=
+  ((bitFieldValue? s e).bind (bitFieldOwnType s)).getD e.ty.ty
+
+/-- The member of a transparent union that an argument of type `argTy`
+(`transparentArgType`) converts to, as GCC chooses it (black-box tests of
+GCC 13 and 15, and GCC's manual), with the type of the values it receives
+(`transparentMemberType`): the first member whose type is compatible with
+the argument's; or a pointer member, for a pointer argument, when either
+pointee is `void` or the pointees are compatible, and the member's pointee
+has all the qualifiers of the argument's; or the first pointer member, for
+a null pointer constant (`null`). A pointer member that would need its
+qualifiers dropped is taken only if no member fits better, and is then
+marked marginal (`true`; `convertAssign` reports it, as GCC warns). -/
+def transparentChoice (s : State) (c : Composite) (argTy : CType) (null : Bool) :
+    Option (Member × CType × Bool) := Id.run do
+  let mut marginal : Option (Member × CType × Bool) := none
+  for m in c.members do
+    let some mt := transparentMemberType s m | continue
+    if compatibleType s mt argTy then return some (m, mt, false)
+    let .pointer l := mt | continue
+    if let .pointer r := argTy then
+      if l.ty.isVoid || r.ty.isVoid || compatibleType s l.ty r.ty then
+        if l.quals.includes r.quals then return some (m, mt, false)
+        if marginal.isNone then marginal := some (m, mt, true)
+    if null then return some (m, mt, false)
+  return marginal
+
+/-- Convert an argument for a parameter of type `target` (C11 6.5.2.2p7):
+as if by assignment, or, for a parameter of a transparent union type (or
+an atomic one) and an argument of another type, to the type of the values
+of the member `transparentChoice` chooses and then into the union
+(`ConvKind.toTransparentUnion`). `what` names the argument. -/
+def convertArgument (e : AExpr) (target : QualType) (what : String) : ElabM AExpr := do
+  if let .composite id := target.ty.nonAtomic then
+    let c ← getComposite id
+    let same := match e.ty.ty with
+      | .composite d => d == id
+      | _ => false
+    if c.transparentUnion && !same then
+      let s ← get
+      match transparentChoice s c (transparentArgType s e) (← isNullPointerConstant e) with
+      | some (m, mt, _) =>
+        if let .int (.bits ..) := mt then
+          -- An argument of GCC's type of a bit-field's width, for a member
+          -- of that type: not representable as a value of a standard type.
+          fail e.loc "unsupported.transparent-union"
+            s!"an argument for the bit-field member '{m.name.getD ""}' of a transparent union, of GCC's type of its width, is not supported"
+        let mty := if m.bitField.isNone && !m.type.ty.isAtomic then m.type.unqual else .ofType mt
+        let x ← convertAssign e mty what
+        return conv .toTransparentUnion x target.valueType
+      | none =>
+        fail e.loc "conv.incompatible"
+          s!"incompatible type for {what}: '{← showType e.ty}' is not the type of a member of the transparent union '{← showType target}'"
+  convertAssign e target what
 
 /-- Default argument promotions (C11 6.5.2.2p6). -/
 def defaultArgPromote (e : AExpr) : ElabM AExpr := do
@@ -557,8 +630,9 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
 def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
   -- The type and bits are `Float.literalConst`'s (`Float.literalConst_f`:
   -- an `f` literal rounds directly to binary32).
-  -- A `long double` constant needs a binary64 `long double`.
-  let (fk, v, flags) := Float.literalConst lit
+  -- A `long double` constant needs `long double` values on the target, and
+  -- is rounded directly to its format (`Float.literalConst_l_binary128`).
+  let (fk, v, flags) := Float.literalConst ((← target).floatFormat .longDouble) lit
   requireLongDouble pos (.float fk) "long double constants are not supported"
   if !floatSupported (← target) fk then
     fail pos "unsupported.float-format" "unsupported floating format"
@@ -567,7 +641,7 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
     warn pos "const.float-underflow" "floating constant truncated to zero"
   if lit.imaginary then
     profileCheck pos .complex "an imaginary constant"
-    return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
+    return mkE (.complexConst (.zero v.format) v) (.ofType (.complex fk)) .rvalue pos
   return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do

@@ -165,13 +165,9 @@ Not yet complete, and what remains for each:
   the protocol, authentication and ACLs: 2613 tests) pass with the
   `--emit=c` build, its servers on 127.0.0.1 (CI installs tcl; locally
   without `tclsh` they are skipped with a note). About 125 s with 8 jobs,
-  64 s of it the Tcl tests. Valkey needed the frontend's own
-  `<sys/socket.h>` (docs/PREPROCESSING.md, *The frontend's headers*):
-  with `_GNU_SOURCE`, glibc declares the socket address parameters as
-  transparent unions, which PLAN.md rejects, and the frontend now selects
-  glibc's plain `struct sockaddr *` declarations, of the same ABI (it is
-  searched only when the host has `<sys/socket.h>`, so that
-  `__has_include` is the host's answer). `--emit=decls` now numbers
+  64 s of it the Tcl tests. Valkey uses glibc's `<sys/socket.h>` with
+  `_GNU_SOURCE`, whose socket address parameters are transparent unions
+  (`docs/AST.md`, *Transparent unions*). `--emit=decls` now numbers
   composites by their first reference, the bodies included, rather than
   by the table, which the output reorders for anonymous members
   (`tests/emitc/progs/anon_member_order.c`).
@@ -510,6 +506,30 @@ Not yet complete, and what remains for each:
     `asm-escape-out-of-range.c`, `tests/interp/progs/pointer_to_int128.c`
     and `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors,
     the external one GCC, and the `--emit=c` round trip against GCC).
+  - Under `-fpermissive` (#91), an integer `+=` a pointer (`long x; int *p;
+    x += p;`) is the `conv.pointer-to-int` warning too, as in GCC 13 and
+    earlier and in GCC 14 and later with `-fpermissive`, and is computed as
+    GCC does: `p + x`, the pointer arithmetic with `x` scaled by the
+    element size, converted to `x`'s type by `pointerToInt` (`toBool` for
+    `_Bool`), in one read-modify-write of `x`, the new expression node
+    `intPtrAddAssign lhs ptr elemSize fromCompute` (`docs/AST.md`): the left
+    operand is evaluated once, unsequenced with the right one, as for
+    `compoundAssign`, in the checker (`IntPtrAddAssignOK`), the interpreter
+    and the normal form. On a lock-free atomic integer it is an `atomicRMW`
+    with the new operation `intPtrAdd elemSize fromCompute` (GCC emits a
+    compare-exchange loop); on one that is not lock-free,
+    `unsupported.atomic-rmw`. `--emit=c` prints `x += p` and disables GCC's
+    `-Wint-conversion` for the file (`#pragma GCC diagnostic`), so its
+    output compiles without `-fpermissive`; re-elaborating it needs
+    `-fpermissive`. A pointer to a variable length array is not supported
+    (`unsupported.int-plus-vla-pointer`). Without the flag it is an error
+    (`conv.pointer-to-int`, it was `expr.type`); `x -= p` stays an error
+    (`expr.type`) with it too, as in GCC. Tests in
+    `tests/elab/warn/compound-pointer-to-*-permissive.c`,
+    `tests/elab/fail/compound-*.c`, `tests/json/permissive/int_ptr_add.c`
+    and `tests/cli/run.sh` (`permissive2`: single evaluation, packed and
+    bit-field members, atomics, both evaluation orders and the
+    unsequenced access, against GCC and through `--emit=c`).
   - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
     `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
     `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
@@ -535,6 +555,31 @@ Not yet complete, and what remains for each:
   `_Static_assert`). x86-64 only (GCC has no such AArch64 option).
   Documented in `docs/AST.md`, *Targets*, and `docs/INTERFACE.md`; tests
   in `tests/ldbl64/run.sh`.
+- `long double` values (milestone 15, incomplete: x87 extended values on
+  `x86_64-linux` wait on kim-em/lean-hardware-float#57): on `aarch64-linux`,
+  where `long double` is IEEE binary128, its values are supported:
+  literals (rounded directly to binary128, and checked against `strtold`),
+  the usual arithmetic conversions, conversions to and from every
+  arithmetic type (those with `__int128` and `unsigned __int128` exact,
+  never through `double`), arithmetic and comparisons (the AST's kind
+  `longDouble`), constant folding and static initialisers (`float128`
+  items), `__builtin_infl`, `__builtin_huge_vall`, `__builtin_nanl`, calls,
+  `va_arg`, the `<math.h>` classification and comparison macros, the
+  interpreter (with `printf`'s `L` conversions), `--emit=c` and JSON;
+  `WellTyped`, the checker and its proof cover them. Every binary128
+  operation is `lean-hardware-float`'s generic IEEE reference operation
+  (`IEEEFloat.Ref`) at the policy of GCC's binary128 arithmetic
+  (`FloatBits.softFloat128Policy`). Tests in `tests/ldbl128/run.sh`,
+  against `aarch64-linux-gnu-gcc` under qemu (`scripts/test.sh` runs it):
+  the interpreter, the `--emit=c` round trip and idempotence, JSON (round
+  trip, schema, `--decode-json`), the layout and static data
+  cross-checks, literals against `strtold`, `--reject=long-double`.
+  On `x86_64-linux` the x87 extended values stay rejected
+  (`unsupported.long-double`) until `lean-hardware-float`'s x87 model
+  (kim-em/lean-hardware-float#57) plugs in behind the interface
+  `CFrontend/Float/X87.lean` (`Target.x87Values`); the AST shape for them
+  (`FloatBits.x87Extended`, `DataItem.float80`) is in place.
+  `long double _Complex` values stay rejected on every target.
 - Free floating results (#51): `--run` reports on a second line,
   `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
   executed a floating operation whose result C does not determine (a NaN
@@ -555,7 +600,15 @@ Not yet complete, and what remains for each:
 
 ## Waiting on
 
-Nothing: no milestone of this repository waits for another repository
+- Milestone 15 (`long double` values) on `x86_64-linux`: the x87
+  extended model (classification, arithmetic, conversions, literal
+  rounding, with its proofs) of `lean-hardware-float`,
+  kim-em/lean-hardware-float#57. Until then x87 values are rejected
+  (`unsupported.long-double`), and `CFrontend/Float/X87.lean`'s placeholder,
+  which nothing reaches, carries no claims: the theorems about the formats'
+  operations exclude x87 or hold by the frontend's own definitions.
+
+No other milestone of this repository waits for another repository
 (PLAN.md, *Integration with the compiler core*).
 
 For information, what `lean-verified-c-compiler` will run under its own
@@ -582,6 +635,52 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Transparent unions (GCC's `transparent_union`, which glibc's
+  `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
+  unions*; ledger 25) are accepted. `Composite.transparentUnion` marks
+  one, whose first member has integer or pointer type and the union's
+  size, and none of whose members is a structure, union or array; and
+  `ConvKind.toTransparentUnion` is the conversion of a fixed argument of a
+  prototyped call into it, which occurs nowhere else (`WellTyped` checks
+  it as part of the call): its operand has the type of the values of a
+  member (for a bit-field, GCC's type of them; for an atomic member, its
+  non-atomic type; the first such member is the one set), the union's
+  other bytes are indeterminate, and the argument is passed with the ABI
+  of the first member. In JSON, the composite's optional
+  `"transparentUnion":true` and the conversion kind
+  `"toTransparentUnion"`; JSON stays at version 1. `--emit=c` prints the
+  argument as written and the attribute on the definition. Linking does
+  not compare transparency. GCC's compatibility of a function type with a
+  transparent union parameter with one taking a member's type is not
+  supported (`unsupported.transparent-union`).
+- `long double` values (milestone 15), the AST and JSON shape (additive;
+  format version 1): `FloatBits` has two new constructors, `x87Extended
+  (bits : BitVec 80)` (the x87 80-bit extended format of `long double` on
+  `x86_64-linux`) and `binary128 (bits : BitVec 128)` (`aarch64-linux`), and
+  a `long double` constant is in the target's `long double` format (JSON:
+  20 and 32 hexadecimal digits; the decoder takes the format from the
+  program's `target`). `ArithKind` and `CmpKind` have a new constructor
+  `longDouble` (JSON `{"kind":"longDouble"}`), arithmetic and comparison
+  in that format. `DataItem` has `float80 bits` (16 bytes: the 10 of the x87
+  pattern, little-endian, then 6 zero bytes of padding, which are part of
+  the item) and `float128 bits` (16 bytes). On `x86_64-linux-ldbl64`
+  nothing changes (binary64 patterns, `float64` items, the kind `double`).
+  `FloatBits.ofNat`, `zero`, `signedZero`, `inf`, `qNaN`, `ofInt` and
+  `convert` now take a `FloatFormat` instead of a `FloatKind` (the target's
+  format for the kind: `Target.floatFormat`), and `FloatBits.format` gives
+  a pattern's. See `docs/AST.md`, *Floating constants*.
+- `long double` values on `aarch64-linux` (milestone 15): programs that
+  compute with `long double` there, rejected before
+  (`unsupported.long-double`), now elaborate, with the shapes above
+  (`binary128` constants, `float128` items, the kinds `longDouble`); a core
+  for AArch64 must implement binary128 arithmetic as GCC's run-time library
+  does. `Target.floatSupported .longDouble` is true there
+  (`Target.longDoubleValues`), `__has_builtin(__builtin_infl)` (and
+  `huge_vall`, `nanl`) is 1, and `<math.h>`'s classification and comparison
+  macros on a `long double` call functions of the frontend's header
+  instead of glibc's `__fpclassifyl` and the like. `printf`'s `L` is
+  interpreted there. `x86_64-linux` and `x86_64-linux-ldbl64` are
+  unchanged.
 - Bit-field values have GCC's types (`docs/AST.md`, *Types* and *The
   composite table*). A new integer kind `IntKind.bits (signed : Bool)
   (width : Nat)`, for widths below 128 other than 8, 16, 32 and 64, is
@@ -776,6 +875,12 @@ requirement `x86float`).
   static integer initialiser `(int)(void *)0` (an integer-valued pointer
   constant converted to an integer narrower than a pointer), which used
   to be rejected, is now its integer constant.
+- AST additions (#91), for `x += p` on an integer and a pointer under
+  `-fpermissive`: the expression node `intPtrAddAssign lhs ptr elemSize
+  fromCompute` (JSON `intPtrAddAssign` with `lhs`, `ptr`, `elemSize` and
+  `fromCompute`) and the read-modify-write operation `AtomicRMWOp.intPtrAdd
+  elemSize fromCompute` (JSON `intPtrAdd`). A `match` on `ExprNode` or
+  `AtomicRMWOp` needs the new case; JSON stays at version 1.
 - A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
   whose floating-point semantics are not Annex F's (an out-of-range
   floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it

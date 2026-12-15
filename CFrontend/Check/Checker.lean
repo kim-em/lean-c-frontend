@@ -552,9 +552,14 @@ instance : Decidable (CompoundAssignOK Γ op k l r ct a b T cat) := by
   unfold CompoundAssignOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrCompoundAssignOK Γ l i sz T cat) := by
   unfold PtrCompoundAssignOK; infer_instance
+instance : Decidable (IntPtrFromOK fromC A) := by unfold IntPtrFromOK; infer_instance
+instance : Decidable (IntPtrAddAssignOK Γ l q sz fromC T cat) := by
+  unfold IntPtrAddAssignOK; infer_instance
 instance : Decidable (IncDecOK Γ l k ct T cat) := by
   unfold IncDecOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
+instance : Decidable (TransparentArgOK Γ a P) := by
+  unfold TransparentArgOK; repeat' (first | infer_instance | split)
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
 instance : Decidable (BuiltinOK Γ b args name T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
@@ -831,8 +836,10 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | _ => none
   | .float .longDouble =>
     match e.node with
-    | .floatConst (.binary64 b) =>
-      if t.longDouble64 then some (bytesAt pos (leBytes 8 b.toNat) []) else none
+    | .floatConst v =>
+      if t.longDoubleValues && v.format = t.floatFormat .longDouble then
+        some (bytesAt pos (leBytes (t.floatLayout .longDouble).size v.toNat) [])
+      else none
     | _ => none
   | .complex .float =>
     match e.node with
@@ -1035,7 +1042,7 @@ without sorting or building them; otherwise as `InitAgrees` states it. Each
 list of writes is used only by `runsAsc`, which can then reuse its cells. -/
 def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
   let flat := gi.flat.toList
-  flat.all itemWF && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
+  flat.all (itemWF t) && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
   (chunkedOK t p T gi || wholeOK t p T gi)
 
 /-! ## Variably modified types -/
@@ -1327,6 +1334,13 @@ def checkExpr (C : Ctx) : Expr → Check
       loc (C.fnMsg "pointer compound assignment: operands or element size wrong (6.5.16.2)")
     checkExpr C l
     checkExpr C idx
+  | .mk (.intPtrAddAssign l q sz fromC) T cat loc => do
+    common C T cat loc
+    req (decide (IntPtrAddAssignOK C.env l q sz fromC T cat) &&
+        !constTyB C.consts l.ty)
+      loc (C.fnMsg "integer += pointer: operands, element size or conversion wrong")
+    checkExpr C l
+    checkExpr C q
   | .mk (.incDec _ _ l k ct) T cat loc => do
     common C T cat loc
     req (decide (IncDecOK C.env l k ct T cat) &&
@@ -1344,7 +1358,7 @@ def checkExpr (C : Ctx) : Expr → Check
     req (decide (CallOK C.env fn ⟨args⟩ ft T cat)) loc
       (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
     checkExpr C fn
-    checkExprs C args
+    checkArgs C args
   | .mk (.builtin b ⟨args⟩ name) T cat loc => do
     common C T cat loc
     req (decide (BuiltinOK C.env b ⟨args⟩ name T cat)) loc
@@ -1418,6 +1432,15 @@ def checkExpr (C : Ctx) : Expr → Check
 def checkExprs (C : Ctx) : List Expr → Check
   | [] => .ok ()
   | e :: es => do checkExpr C e; checkExprs C es
+
+/-- A call's arguments: for one converted into a transparent union, whose
+conversion `CallOK` checks, its operand (`Expr.argOperand`). -/
+def checkArgs (C : Ctx) : List Expr → Check
+  | [] => .ok ()
+  | .mk (.conv k x fc) T cat loc :: es => do
+    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc) T cat loc)
+    checkArgs C es
+  | e :: es => do checkExpr C e; checkArgs C es
 
 def checkOptExpr (C : Ctx) : Option Expr → Check
   | none => .ok ()
@@ -1699,7 +1722,8 @@ termination_by xs.size - i
 
 /-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
 def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
-  C.members.all fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
+  C.members.all (fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))) &&
+    decide (TransparentWF t p C)
 
 /-- Decide `EnumWF` over the enumerators in place. -/
 def enumWFB (t : Target) (e : EnumInfo) : Bool :=

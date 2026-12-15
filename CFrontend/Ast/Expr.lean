@@ -68,6 +68,15 @@ inductive ConvKind where
   | cast
   /-- A cast to `void`: the value is discarded (6.3.2.2). -/
   | toVoid
+  /-- A fixed argument of a prototyped call for a parameter of a
+  transparent union type (GCC's `transparent_union`; docs/AST.md,
+  *Transparent unions*), and nothing else: the union whose member is the
+  operand's value. The operand has the type of the values of a member
+  (`Check.transparentMemberTy`: for a bit-field, GCC's type of them; for
+  an atomic member, its non-atomic type), and the member is the first one
+  whose values have that type (the one GCC chooses); the other bytes of
+  the union are indeterminate. -/
+  | toTransparentUnion
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- The kinds of the conversion of a cast expression (`ExprNode.conv` with
@@ -87,6 +96,12 @@ inductive ArithKind where
   | unsigned (width : Nat)
   | float
   | double
+  /-- `long double` arithmetic in the target's `long double` format when it
+  is not binary64: x87 80-bit extended (64-bit significand, rounded as under
+  Linux's default precision control) on `x86_64-linux`, IEEE binary128 on
+  `aarch64-linux`. A binary64 `long double` (`x86_64-linux-ldbl64`)
+  computes with the kind `double`. -/
+  | longDouble
   /-- Complex arithmetic on `float _Complex` values (C11 6.3.1.8, Annex G as
   GCC applies it); an operand may also be of the corresponding real type,
   `float`, and takes part as a real value (see `docs/AST.md`). -/
@@ -101,6 +116,9 @@ inductive CmpKind where
   | unsigned (width : Nat)
   | float
   | double
+  /-- A comparison of `long double` values in the target's `long double`
+  format when it is not binary64 (as `ArithKind.longDouble`). -/
+  | longDouble
   /-- Equality of `float _Complex` values: both parts equal. -/
   | complexFloat
   /-- Equality of `double _Complex` values. -/
@@ -420,6 +438,10 @@ inductive AtomicRMWOp where
   pointer (C11 6.5.16.2p3), and 1 for the GCC fetch builtins, which do not
   scale (GCC manual, *__atomic Builtins*). -/
   | ptrAdd (elemSize : Nat) (subtract : Bool)
+  /-- `x += p` on an atomic integer object and a pointer operand (as
+  `intPtrAddAssign`): `operand + old * elemSize`, converted back to `A`
+  with `fromCompute` (`pointerToInt`, or `toBool`). -/
+  | intPtrAdd (elemSize : Nat) (fromCompute : ConvKind)
   deriving Repr, BEq
 
 /-- An output operand of an `asm` statement, apart from its lvalue: its
@@ -605,6 +627,14 @@ inductive ExprNode where
     (computeType : QualType) (toCompute fromCompute : ConvKind)
   /-- `lhs op= n` on a pointer, scaling by `elemSize`. -/
   | ptrCompoundAssign (lhs idx : Expr) (elemSize : Nat) (subtract : Bool)
+  /-- `lhs += ptr` on an integer lvalue and a pointer, which C11
+  6.5.16.2p1 does not allow and GCC accepts (with `-fpermissive` here):
+  `ptr` plus the value of `lhs` as the index, scaled by `elemSize` (pointer
+  arithmetic, 6.5.6p8), converted back to the type of `lhs` with
+  `fromCompute` (`pointerToInt`, or `toBool` for `_Bool`). The value is the
+  stored value; `lhs` is evaluated once, and the operands are unsequenced,
+  as in `compoundAssign`. -/
+  | intPtrAddAssign (lhs ptr : Expr) (elemSize : Nat) (fromCompute : ConvKind)
   /-- `++`/`--`, prefix or postfix, on an arithmetic lvalue: computed in
   `kind` on the promoted value, and converted back. -/
   | incDec (pre inc : Bool) (lhs : Expr) (kind : ArithKind) (computeType : QualType)
@@ -770,6 +800,19 @@ def loc : Expr → SrcPos | .mk _ _ _ l => l
 theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
   cases e; simp only [node, Expr.mk.sizeOf_spec]; omega
 
+/-- Whether a call argument is converted into a transparent union
+(`ConvKind.toTransparentUnion`). -/
+def isTransparentArg : Expr → Bool
+  | .mk (.conv .toTransparentUnion _ _) _ _ _ => true
+  | _ => false
+
+/-- What a call argument passes: for one converted into a transparent union
+(`ConvKind.toTransparentUnion`), the operand of the conversion, which is
+part of the call; otherwise the argument. -/
+def argOperand : Expr → Expr
+  | .mk (.conv .toTransparentUnion x _) _ _ _ => x
+  | a => a
+
 /-- Whether a pointer constant is an address without pointer arithmetic:
 reached through conversions, `&`, `*`, members and conditionals only. GCC
 treats such an operand as an immediate even at `-O0` when its constraint
@@ -797,6 +840,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
     Expr.namesLocal P e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     Expr.namesLocal P a || Expr.namesLocal P b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>

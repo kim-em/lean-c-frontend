@@ -230,9 +230,10 @@ byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
 128-bit kinds are 16, aligned to 16; `float` is 4; `double` is 8; `long
 double` is 16 (x87 extended precision on x86-64, IEEE binary128 on
 AArch64, aligned to 16 on both; binary64, 8 bytes aligned to 8, on
-`x86_64-linux-ldbl64`). Values of type `long double` are rejected, except
-on `x86_64-linux-ldbl64`, but declarations and `sizeof` of `long double`
-are accepted.
+`x86_64-linux-ldbl64`). Values of type `long double` are supported on
+`aarch64-linux` and `x86_64-linux-ldbl64`; on `x86_64-linux` they are
+rejected until the x87 model is available (*Floating constants*), but
+declarations and `sizeof` of `long double` are accepted.
 
 **`__int128`.** GCC's `__int128` (also `signed __int128` and the type name
 `__int128_t`) is the kind `int128`, and `unsigned __int128` (the type name
@@ -286,7 +287,9 @@ Each entry (`Composite`) has:
   keyword to the closing brace, whose position (`defRange.stop`) is where
   the type is completed, so that a nested definition comes before the one
   around it; none while incomplete (and for entry 0). After linking it is
-  that of the unit whose entry was kept.
+  that of the unit whose entry was kept;
+- `transparentUnion` (default false): GCC's `transparent_union`
+  (*Transparent unions*, below).
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
@@ -1129,25 +1132,63 @@ Every `Expr` carries its node, its type (`QualType`), its value category
 
 ### Floating constants
 
-`floatConst v`, of type `float` or `double` (or `long double`, below), holds the constant's IEEE 754
-bit pattern `v : FloatBits`: `binary32 b` with `b : BitVec 32` for
-`float`, and `binary64 b` with `b : BitVec 64` for `double`, on both
-targets. The constructor matches the node's type (`WellTyped` checks it),
+`floatConst v`, of type `float`, `double` or `long double`, holds the
+constant's bit pattern `v : FloatBits`, tagged with its format: `binary32 b`
+with `b : BitVec 32` for `float`, and `binary64 b` with `b : BitVec 64` for
+`double`, on every target; for `long double`, a pattern in the target's
+`long double` format (`Target.floatFormat .longDouble`):
+
+| target | `long double` format | `FloatBits` | object |
+|---|---|---|---|
+| `x86_64-linux` | x87 80-bit extended | `x87Extended b`, `b : BitVec 80` | 16 bytes: the pattern's 10, little-endian, then 6 of padding |
+| `aarch64-linux` | IEEE binary128 | `binary128 b`, `b : BitVec 128` | 16 bytes, little-endian |
+| `x86_64-linux-ldbl64` | IEEE binary64 | `binary64 b` | 8 bytes, as `double` |
+
+An x87 pattern has bit 79 the sign, bits 78–64 the biased exponent (bias
+16383), bit 63 the explicit integer bit and bits 62–0 the fraction. The
+constructor matches the node's type and the target (`WellTyped` checks it),
 and the pattern is exact: NaN payloads and the sign of zero are kept. The
 parts of a `complexConst re im` are `FloatBits` in the format of the
-corresponding real type, and the static data items `float32` and `float64`
-hold a `BitVec 32` and a `BitVec 64`. Values of type `long double` are
-supported only on `x86_64-linux-ldbl64`, where `long double` is binary64:
-a `floatConst` of type `long double` there is a `binary64` pattern, a
-`long double` object's static data is a `float64` item, and the
-arithmetic, comparison and conversion nodes on `long double` operands use
-the kind `double` (`ArithKind.double`, `CmpKind.double`), since their
-semantics is `double`'s; the type stays `long double` (it is not
-compatible with `double`, and `_Generic` tells them apart). Elsewhere
-`FloatBits` has no constructor for `long double`; when it is supported
-there, an x87 extended value (x86-64) will be a `BitVec 80`, stored in 16
-bytes with 6 bytes of padding, and a binary128 value (AArch64) a
-`BitVec 128`.
+corresponding real type. The static data items are `float32` (a `BitVec
+32`, 4 bytes), `float64` (a `BitVec 64`, 8 bytes), `float80` (a `BitVec 80`:
+16 bytes, the pattern's 10 bytes little-endian followed by 6 zero bytes,
+the padding of the 16-byte slot, which belong to the item) and `float128` (a
+`BitVec 128`, 16 bytes); a `long double` object's static data is a `float80`
+item on `x86_64-linux`, a `float128` item on `aarch64-linux`, and a `float64`
+item on `x86_64-linux-ldbl64`. The checker (`Check.itemWF`) accepts a
+`float80` or `float128` item only on a target whose `long double` values it
+has in that format (so a `float128` item only on `aarch64-linux`, for now),
+although both are 16 bytes.
+
+The arithmetic, comparison and conversion nodes on `long double` operands
+use the kind `longDouble` (`ArithKind.longDouble`, `CmpKind.longDouble`):
+arithmetic in the target's `long double` format, x87 extended with a 64-bit
+significand (as under Linux's default precision control, round to nearest
+even) on `x86_64-linux` and binary128 on `aarch64-linux`. On
+`x86_64-linux-ldbl64` they use the kind `double` (`ArithKind.double`,
+`CmpKind.double`), since their semantics is `double`'s. Either way the type
+stays `long double` (it is not compatible with `double`, and `_Generic`
+tells them apart). Conversions are `conv` nodes as for the other real
+types: their source and target types, and the target's formats for them,
+determine the operation; a conversion between `long double` and an integer
+type, `__int128` and `unsigned __int128` included, is correctly rounded
+(exact when representable), never through `double`.
+
+Values of type `long double` are supported where the frontend has values
+of the target's format (`Target.floatSupported`, `Target.longDoubleValues`):
+binary128 on `aarch64-linux`, computed with `lean-hardware-float`'s generic
+IEEE operations at the policy of GCC's binary128 arithmetic there (whose
+invalid operations give the NaN `0x7fffffffffffffffffffffffffffffff`; the
+constant folding gives GCC's folded NaNs, as for `double`), and binary64 on
+`x86_64-linux-ldbl64`. On `x86_64-linux` the x87 values wait for
+`lean-hardware-float`'s x87 model (its issue #57), which plugs in behind
+`CFrontend/Float/X87.lean` (`Target.x87Values`): until then they are
+rejected (`unsupported.long-double`), and the checker refuses the
+`x87Extended` constants and the `longDouble` kinds there. A `long double`
+literal is rounded directly to the target's format (on `aarch64-linux`
+`Float.literalConst_l_binary128`: the pattern the library's rounding
+specification gives its exact value, which `tests/ldbl128` compares with
+`strtold`).
 
 A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
 or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,
@@ -1172,7 +1213,9 @@ conversion: the value of the object, of the unqualified type), `arrayDecay`,
 including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an arithmetic conversion with the
-semantics of a cast, or an identity cast, below) and `toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
+semantics of a cast, or an identity cast, below), `toVoid` and
+`toTransparentUnion` (an argument for a parameter of a transparent union
+type: *Transparent unions*, below). The value of a C23 named constant of arithmetic or `nullptr_t`
 type (a `constexpr` object, or a member of one) is
 not an lvalue conversion but the constant it holds (`intConst`,
 `floatConst` or `complexConst`, of the object's unqualified type), so that
@@ -1218,17 +1261,125 @@ pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
 never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
 
+### Transparent unions
+
+GCC's `transparent_union` attribute (PLAN.md, *Accepted language*; GCC's
+manual, "Common Type Attributes") makes a union a transparent union
+(`Composite.transparentUnion`). It is accepted on a union's definition
+(`union __attribute__((transparent_union)) U { ... }`, or after the closing
+brace) and on a typedef of an untagged union that the declaration defines,
+when no other declarator names it (glibc's `__SOCKADDR_ARG` and
+`__CONST_SOCKADDR_ARG` with `_GNU_SOURCE`: `typedef union { ... }
+__SOCKADDR_ARG __attribute__ ((__transparent_union__));`), qualified or
+not (`typedef const union { ... } U ...`), where GCC's copy of the type is
+the only one used. `__has_attribute(transparent_union)` is 1 with both
+preprocessors. These are rejected:
+
+- where GCC ignores the attribute with the warning "union cannot be made
+  transparent" (`attr.transparent-union`): a union with no members, whose
+  first member is a bit-field or of a floating or complex type, or whose
+  first member is smaller than the union (as with `union { char c; int i;
+  }`, or an `aligned` union);
+- a first member of another type (a structure or array of the union's
+  size, which GCC accepts when its machine mode is the union's;
+  `unsupported.transparent-union`). So the first member has integer type
+  (an enumerated type, `_Bool` and `__int128` included) or pointer type,
+  and the union's size;
+- a member of structure, union or array type (or an atomic structure or
+  union), anywhere (`unsupported.transparent-union`). GCC makes a union
+  transparent only when its machine mode is its first member's, and a
+  member whose own mode is `BLKmode` gives the union `BLKmode`; whether an
+  aggregate has `BLKmode` depends on its size, packing and members (GCC 13
+  and 15 accept `union { long n; struct { int a, b; } s; }` and `union {
+  long n; char a[8]; }`, but ignore the attribute when the structure is a
+  packed eight-byte one, or for `char a[3]`), which the frontend does not
+  model. Scalar members never have `BLKmode`, and on the supported targets,
+  which do not require strict alignment, a scalar member of any size or
+  alignment leaves the mode of a union whose first member is an integer or
+  pointer of the union's size that member's (black-box tests of `float`,
+  `double`, `_Complex float`, `long double`, `_Atomic` and over-aligned
+  members);
+- on a structure, an enumeration, a union that is not defined there, an
+  object, function or parameter, where GCC ignores it, and on a typedef of
+  any other type, for which GCC makes a distinct copy of the union type,
+  incompatible with it (`unsupported.attribute`).
+
+An argument for a fixed parameter of a transparent union type (or an
+atomic one, `_Atomic(U)`), in a call through a prototype, whose type is not
+that union, is converted as GCC converts it (black-box tests of GCC 13 and
+15). GCC compares the argument with each member's type without qualifiers
+(its main variant): for an ordinary member, its non-atomic, unqualified
+type, and for a bit-field, GCC's type of the field's values (the declared
+type when the field is as wide, else the standard type of its width and
+signedness, `unsigned char` for `unsigned x : 8`, else GCC's type of that
+width; `Elab.bitFieldOwnType`, `Check.transparentMemberTy`). The argument's
+type is GCC's too: for the value of a bit-field, GCC's type of it (so `s.b`
+for `unsigned b : 8` is an `unsigned char` argument, and for `unsigned b :
+3` one of the 3-bit type, which no member of a standard type takes). The
+argument converts to the first member whose type is compatible with the
+argument's; otherwise, for a pointer argument, to the first pointer member
+whose pointee or the argument's is `void`, or whose pointee is compatible
+with the argument's, and whose pointee has all the qualifiers of the
+argument's (or, if none has them all, to the first such member, which
+`conv.discards-qualifiers` then reports, as GCC warns); a null pointer
+constant converts to the first pointer member (after any member whose type
+is compatible with it: `int` for `0`). Each is the conversion as if by
+assignment to that type (`assign`, `nullToPointer`, `pointerToPointer`, or
+none), and then `conv toTransparentUnion` to the union (its unqualified,
+non-atomic type): so the operand has the type of the values of a member,
+and the member is the first one whose values have that type (the one GCC
+chooses for the argument; a member can be found from the operand's type
+alone). An argument of no member's type is `conv.incompatible`. An
+argument of GCC's type of a bit-field's width that is not a standard
+type's, for a bit-field member of that type, is
+`unsupported.transparent-union` (that type is not a value type of the
+AST). Only arguments convert so (GCC rejects `U u = p;` and `return p;`,
+and a variadic argument or one for an unprototyped callee is passed as it
+is), and a cast to the union is not this conversion.
+
+In `WellTyped`, `toTransparentUnion` is not a conversion node of its own
+(`ConvOK` is false for it), but part of the call it is an argument of:
+`CallOK` (`TransparentArgOK`) allows it, and only it, as a fixed argument
+of a prototyped call, not from a cast, as an rvalue of the parameter's
+unqualified, non-atomic type, a complete transparent union, whose operand
+is an rvalue of the type of the values of one of its members
+(`transparentMemberTy`); `ExprWT.call` requires the operand to be well
+typed (`Expr.argOperand`). `CompositeWF` (`TransparentWF`) requires a
+transparent union to be a complete union whose first member is an
+ordinary member of integer or pointer type, of the union's size, and none
+of whose members is of structure, union or array type.
+
+The value is the union whose bytes are the member's representation of
+the operand's value (for a bit-field of a standard width, at the start of
+the union on the little-endian targets, which is the standard type's
+representation), the others (after a shorter member) indeterminate; the
+argument is passed with the ABI of the first member (GCC's manual: the
+members have the same representation). A consumer that compiles to
+machine code passes the union's bytes as the first member's type.
+
+Transparency is not part of the type for linking: units that declare the
+same tagged union, transparent in one and not in another, link (as with
+GCC, LTO type checking included), and the linked union is transparent.
+GCC also treats a function type with a parameter of a transparent union
+type as compatible with one whose parameter has a member's type, so that
+`int f(U); int f(int *p) { ... }` declares one function (whose composite
+type has the member's type), and a pointer to one converts to a pointer to
+the other without a diagnostic. The frontend does not: such a declaration,
+and such a conversion without a cast, are `unsupported.transparent-union`
+(an explicit exception to GCC's semantics, PLAN.md, *Accepted language*).
+
 ### Operators
 
 - `arith op kind a b`: `kind` is `signed w` (overflow undefined),
-  `unsigned w` (modulo 2^w), `float`, `double`, `complexFloat` or
-  `complexDouble`; both operands already have the common type. For shifts,
+  `unsigned w` (modulo 2^w), `float`, `double`, `longDouble` (*Floating
+  constants*), `complexFloat` or `complexDouble`; both operands already
+  have the common type. For shifts,
   the left operand has its promoted type and the right operand its own.
   Complex arithmetic is described below.
 - `unary neg|bitNot kind e`, `logNot e` (type `int`).
 - `cmp op kind a b`, with `kind` `signed w`, `unsigned w`, `float`,
-  `double`, `complexFloat`, `complexDouble` (`==` and `!=` only) or
-  `pointer`; type `int`.
+  `double`, `longDouble`, `complexFloat`, `complexDouble` (`==` and `!=`
+  only) or `pointer`; type `int`.
 - `ptrAdd p i elemSize subtract` (pointer plus or minus an integer,
   scaled), `ptrDiff a b elemSize` (type `ptrdiff_t`).
 - `logAnd`, `logOr`, `cond`, `comma` keep their structure.
@@ -1240,6 +1391,15 @@ never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
   value is the stored value), `compoundAssign op kind lhs rhs computeType
   toCompute fromCompute`, `ptrCompoundAssign`, `incDec pre inc lhs kind
   computeType`, `ptrIncDec`.
+- `intPtrAddAssign lhs ptr elemSize fromCompute`: `x += p` for an integer
+  lvalue `x` and a pointer `p`, which C11 6.5.16.2p1 does not allow and
+  GCC accepts (here with `-fpermissive`, #91). One read-modify-write of
+  `lhs`, like `compoundAssign` (`lhs` evaluated once, its operands
+  unsequenced): `ptr` plus the value of `lhs` as the index, scaled by
+  `elemSize` (pointer arithmetic, 6.5.6p8), converted back to the type of
+  `lhs` by `fromCompute`, `pointerToInt` (or `toBool` for `_Bool`). The
+  value is the stored value. `--emit=c` prints `x += p`, with GCC's
+  `-Wint-conversion` disabled for the file.
 - `call fn args fnType`: arguments are converted to the parameter types;
   arguments from position `params.length` on are variadic and already
   default-promoted.
@@ -1398,8 +1558,11 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `x` is converted to `computeType` by `toCompute`, combined with `val`,
   which already has `computeType` or, for shifts, its promoted type, and
   converted back by `fromCompute`), `nand kind computeType toCompute
-  fromCompute` (`~(x & val)`), or `ptrAdd elemSize subtract` (pointer
-  arithmetic by `val` times `elemSize`, `val` a promoted integer).
+  fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract` (pointer
+  arithmetic by `val` times `elemSize`, `val` a promoted integer), or
+  `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
+  `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
+  `fromCompute`).
 - `atomicCompareExchange obj expected desired weak success failure`:
   `expected` is an lvalue of the non-atomic type. If the object holds the
   value of `expected` (compared as bytes), `desired` is stored, with order
@@ -1413,7 +1576,8 @@ other operands are rvalues of the object's non-atomic type unless stated.
 **Plain operators on atomic objects** are sequentially consistent atomic
 operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,
 `x = v` is a valued `atomicStore`, `x op= v` an `atomicRMW` with the
-operation's `arith` (or `ptrAdd` for `+=`/`-=` on a pointer) giving the new
+operation's `arith` (or `ptrAdd` for `+=`/`-=` on a pointer, `intPtrAdd`
+for `+=` of a pointer to an integer) giving the new
 value, and `++`/`--` an `atomicRMW` adding or subtracting 1 (old value for
 the postfix forms). Member access in an atomic structure or union is
 undefined (6.5.2.3p5) and rejected (`unsupported.atomic-member`).
@@ -1640,7 +1804,9 @@ agree:
   as GCC allows;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
-  bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol
+  bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`
+  (an x87 `long double`: 16 bytes, the 10 of the pattern then 6 zero bytes
+  of padding), `float128 bits` (a binary128 `long double`) and `addr symbol
   offset` (pointer-sized). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
   byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
@@ -1702,11 +1868,13 @@ These attributes are honoured:
   `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
   Every other mode is rejected (with `unsupported.attribute`), including
   the floating, complex and vector modes: this is the policy, and those
-  modes would need types PLAN.md does not support.
+  modes would need types PLAN.md does not support;
+- `transparent_union`, on a union's definition or glibc's typedef of an
+  untagged union (*Transparent unions*).
 
 Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
-`transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
+`ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
 list). `aligned` on a typedef or at a pointer declarator gives the type
 an alignment (*Types*: aligned types). On a typedef of an untagged
@@ -1730,7 +1898,7 @@ A line-oriented dump of the tables, which the cross-checks read
 (`tests/layout/crosscheck.py`). It has one line per fact:
 
 ```
-composite DESIG size N align N [alias N]
+composite DESIG size N align N [alias N] [transparent]
 member DESIG PATH offset N size N|flexible
 bitfield DESIG PATH bit N width N signed 0|1 unit OFFSET SIZE inunion 0|1
 enum TAG size N compatible TYPE
@@ -1750,6 +1918,10 @@ scoped enumerator NAME
   N that GCC's type `T` then has (GCC keeps an aligned typedef's
   alignment in the type of the comma, and no expression drops it), so
   `_Alignof (T)` is the larger of N and the composite's own.
+  `transparent` marks a transparent union (*Transparent unions*): GCC's
+  debugging information describes one that a typedef makes transparent
+  (glibc's `__SOCKADDR_ARG`) without its members, which the inventory
+  check allows.
 - Only complete enums declared at file scope get `enum` and `enumerator`
   lines.
 - The `scoped` lines list the complete composites, enums and enumerators
@@ -1897,7 +2069,22 @@ the layouts are those of the original.
 
 - Every conversion node is a cast to the node's type, except lvalue
   conversion and array and function decay, which C cannot spell and which
-  happen implicitly; `toVoid` is `(void)`.
+  happen implicitly; `toVoid` is `(void)`; and `toTransparentUnion`,
+  which is not printed: GCC chooses the member again from the argument's
+  type. Its operand is printed, as a cast to the type of the member's
+  values when it is a conversion; but when the operand is an assignment,
+  pointer or null pointer conversion (`assign`, `pointerToPointer`,
+  `nullToPointer`) of an argument for which GCC chooses, without a
+  diagnostic, a member that receives the operand's value (a pointer
+  member, for a pointer operand, or one of a type compatible with the
+  operand's), the argument is printed without it, as it was written, so
+  that the output elaborates to the same conversion (the operand's type
+  need not lead to the member the argument does: a `char *` argument
+  converts to the `void *` member of `union { int *p; void *v; }`, a
+  `void *` one to the `int *` member). A conversion that the argument has
+  itself (`__atomic_test_and_set`'s to `_Bool`) is kept. The definition
+  of a transparent union has `__attribute__((transparent_union))` after
+  the keyword.
 - Every operator is parenthesised: `(a + b)`, `(*p)`, `(s.m)`, `(f(x))`,
   except that the left operand of a binary operator of the same
   precedence (C's binary operators associate to the left) is not: `(a + b +
@@ -2371,22 +2558,25 @@ language should do the same.
   integer; a string must be canonical (`-?(0|[1-9][0-9]*)`, at most 1000
   digits, no `-0`).
 - **Floating-point bit patterns** (`floatConst`, the parts of
-  `complexConst`, `float32`, `float64`) are strings: `0x` and lowercase
-  hexadecimal digits, zero-padded to 8 digits for binary32 and 16 for
-  binary64. For example `1.5f` is `"0x3fc00000"` and `-2.25` is
-  `"0xc002000000000000"`. The pattern is exact: NaN payloads and the sign
-  of zero are kept. The decoder takes the format of a `floatConst` or
-  `complexConst` from the node's type (binary32 for `float` and `float
-  _Complex`, binary64 for `double` and `double _Complex`, and for `long
-  double`, which the checker accepts on `x86_64-linux-ldbl64` only) and
-  refuses a
-  constant of another type, or a pattern that does not fit the format;
-  it accepts fewer digits than the padding. Since the format is not
-  written, `--emit=json` and `JsonCodec.encodeChecked` refuse a program
-  (built through the library, or by an elaborator bug, since the checker
-  rejects one) with a floating constant whose pattern is not in its type's
-  format (`internal.json-float`), which would otherwise decode as another
-  program.
+  `complexConst`, `float32`, `float64`, `float80`, `float128`) are strings:
+  `0x` and lowercase hexadecimal digits, zero-padded to 8 digits for
+  binary32, 16 for binary64, 20 for x87 extended and 32 for binary128. For
+  example `1.5f` is `"0x3fc00000"`, `-2.25` is `"0xc002000000000000"`,
+  `1.0L` is `"0x3fff8000000000000000"` on `x86_64-linux` and
+  `"0x3fff0000000000000000000000000000"` on `aarch64-linux`. The pattern is
+  exact: NaN payloads and the sign of zero are kept. The decoder takes the
+  format of a `floatConst` or `complexConst` from the node's type and the
+  program's `target`: binary32 for `float` and `float _Complex`, binary64
+  for `double` and `double _Complex`, and for `long double` the target's
+  `long double` format (x87 extended on `x86_64-linux`, binary128 on
+  `aarch64-linux`, binary64 on `x86_64-linux-ldbl64`; binary64 for a target
+  name it does not know, which the checker refuses). It refuses a constant
+  of another type, or a pattern that does not fit the format; it accepts
+  fewer digits than the padding. Since the format is not written,
+  `--emit=json` and `JsonCodec.encodeChecked` refuse a program (built
+  through the library, or by an elaborator bug, since the checker rejects
+  one) with a floating constant whose pattern is not in its type's format
+  (`internal.json-float`), which would otherwise decode as another program.
 - **Types are interned.** Every `QualType` that occurs in the program is
   listed once in the top-level `types` table, and every type is written as
   its index in the table (a *type reference*, a JSON number). An entry
@@ -2470,7 +2660,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
   `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
-  `inFunction`, and the optional `"defRange":[P,P]` (absent means none).
+  `inFunction`, the optional `"defRange":[P,P]` (absent means none) and
+  the optional `"transparentUnion":true` (absent means false).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`.
@@ -2527,6 +2718,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `complexPart` | `imag`: B; `e` |
 | `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
 | `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
+| `intPtrAddAssign` | `lhs`; `ptr`; `elemSize`; `fromCompute`: conversion kind |
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
@@ -2543,20 +2735,22 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 - Conversion kinds: `"intPromotion"`, `"usualArith"`, `"lvalue"`,
   `"arrayDecay"`, `"functionDecay"`, `"toBool"`, `"nullToPointer"`,
   `"pointerToInt"`, `"intToPointer"`, `"pointerToPointer"`,
-  `"defaultArgPromotion"`, `"assign"`, `"cast"`, `"toVoid"`.
+  `"defaultArgPromotion"`, `"assign"`, `"cast"`, `"toVoid"`,
+  `"toTransparentUnion"`.
 - Arithmetic operators: `"add"`, `"sub"`, `"mul"`, `"div"`, `"rem"`,
   `"shl"`, `"shr"`, `"bitAnd"`, `"bitXor"`, `"bitOr"`. Comparison
   operators: `"lt"`, `"gt"`, `"le"`, `"ge"`, `"eq"`, `"ne"`.
 - `arithKind`: `{"kind":"signed","width":N}`, `{"kind":"unsigned",
   "width":N}`, `{"kind":"float"}`, `{"kind":"double"}`,
-  `{"kind":"complexFloat"}` or `{"kind":"complexDouble"}`. `cmpKind`: the
+  `{"kind":"longDouble"}`, `{"kind":"complexFloat"}` or
+  `{"kind":"complexDouble"}`. `cmpKind`: the
   same, or `{"kind":"pointer"}`.
 - Memory orders: `"relaxed"`, `"consume"`, `"acquire"`, `"release"`,
   `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
   `{"kind":"arith","op":O,"arithKind":A,"computeType":T,"toCompute":C,
   "fromCompute":C}`, `{"kind":"nand","arithKind":A,"computeType":T,
-  "toCompute":C,"fromCompute":C}` or `{"kind":"ptrAdd","elemSize":N,
-  "subtract":B}`.
+  "toCompute":C,"fromCompute":C}`, `{"kind":"ptrAdd","elemSize":N,
+  "subtract":B}` or `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
   `trap`, `fabs`, `sqrt`, `memcpy`, `complex` and `embedder`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
@@ -2639,8 +2833,11 @@ accepts either case).
   "init":...}` and `{"kind":"zero"}`.
 - Data items (`DataItem`): `{"kind":"zeros","n":N}`, `{"kind":"int",
   "width":N,"value":N}`, `{"kind":"float32","bits":"0x........"}`,
-  `{"kind":"float64","bits":"0x................"}` and `{"kind":"addr",
-  "symbol":S,"offset":I}`.
+  `{"kind":"float64","bits":"0x................"}`,
+  `{"kind":"float80","bits":"0x...................."}` (20 digits: the x87
+  pattern, whose item covers 16 bytes),
+  `{"kind":"float128","bits":"0x................................"}` and
+  `{"kind":"addr","symbol":S,"offset":I}`.
 - `FunctionDecl`: `name`, `symbol`, `type` (a function type, not a
   reference), `linkage`, `definition` (`"none"`, `"external"`,
   `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,

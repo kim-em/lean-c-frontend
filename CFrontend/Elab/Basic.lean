@@ -870,29 +870,31 @@ def _root_.CFrontend.Ast.CType.isArray : CType → Bool
   | _ => false
 
 /-- `long double` and `long double _Complex`, whose values are supported
-only when the target's `long double` is binary64 (`Target.longDouble64`,
-`requireLongDouble`). -/
+only when the frontend has values of the target's `long double` format
+(`Target.longDoubleValues`, `requireLongDouble`). -/
 def _root_.CFrontend.Ast.CType.isLongDouble : CType → Bool
   | .float .longDouble | .complex .longDouble => true
   | _ => false
 
 /-- Whether values of type `ty` are unsupported because it is `long
-double` on a target whose `long double` is not binary64 (x87 extended,
-binary128), or `long double _Complex` (whose values are never supported). -/
+double` on a target whose `long double` format the frontend has no values
+of (x87 extended, until its model is available: `Target.longDoubleValues`),
+or `long double _Complex` (whose values are never supported). -/
 def unsupportedLongDouble (ty : CType) : ElabM Bool :=
-  return ty == .complex .longDouble || (ty == .float .longDouble && !(← target).longDouble64)
+  return ty == .complex .longDouble || (ty == .float .longDouble && !(← target).longDoubleValues)
 
 /-- A value of type `ty` is used at `pos`. A `long double _Complex` value
 is rejected (`unsupported.long-double`); so is a `long double` value
-(with `msg`) unless the target's `long double` is binary64
-(`Target.longDouble64`), where it is accepted, and reported as
+(with `msg`) unless the frontend has values of the target's `long double`
+format (`Target.longDoubleValues`: binary64 or binary128), where it is
+accepted, and reported as
 `profile.long-double` when the profile rejects the class. -/
 def requireLongDouble (pos : SrcPos) (ty : CType)
     (msg : String := "long double values are not supported") : ElabM Unit := do
   if ty == .complex .longDouble then
     failUnsupported pos .longDouble "unsupported.long-double" "long double _Complex values are not supported"
   if ty == .float .longDouble then
-    if (← target).longDouble64 then profileCheck pos .longDouble
+    if (← target).longDoubleValues then profileCheck pos .longDouble
     else failUnsupported pos .longDouble "unsupported.long-double" msg
 
 def intType (k : IntKind) : QualType := .ofType (.int k)
@@ -1082,6 +1084,32 @@ end
 def compatibleType (s : State) (a b : CType) : Bool := (compatCP s a b).1
 def compatibleQual (s : State) (a b : QualType) : Bool := (compatQP s a b).1
 def compatibleFun (s : State) (f g : FunType) : Bool := (compatFP s f g).1
+
+/-- Whether two (incompatible) types differ where GCC treats a parameter of
+a transparent union type as compatible with one of a member's type (GCC's
+`type_lists_compatible_p`: `int f(U); int f(int *p) { ... }` for `U` with
+an `int *` member). The frontend does not: such declarations and
+conversions are `unsupported.transparent-union` (docs/AST.md, *Transparent
+unions*). -/
+partial def transparentParamsDiffer (s : State) (a b : CType) : Bool :=
+  match a, b with
+  | .pointer p, .pointer q => transparentParamsDiffer s p.ty q.ty
+  | .array p _, .array q _ => transparentParamsDiffer s p.ty q.ty
+  | .function f, .function g =>
+    f.params.length == g.params.length &&
+      ((f.params.zip g.params).any fun (x, y) =>
+        memberOf x.ty y.ty || memberOf y.ty x.ty || transparentParamsDiffer s x.ty y.ty)
+  | _, _ => false
+where
+  memberOf (u t : CType) : Bool :=
+    match u.nonAtomic with
+    | .composite id =>
+      match s.composites[id]? with
+      | some c =>
+        c.transparentUnion && t.nonAtomic != .composite id &&
+          c.members.any fun m => compatibleType s m.type.ty.nonAtomic t.nonAtomic
+      | none => false
+    | _ => false
 
 open TypeIntern in
 mutual

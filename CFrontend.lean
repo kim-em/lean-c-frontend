@@ -42,6 +42,7 @@ import CFrontend.Float.Exact
 import CFrontend.Float.Free
 import CFrontend.Float.Literal
 import CFrontend.Float.Complex
+import CFrontend.Float.X87
 import CFrontend.Interp.Printf
 import CFrontend.Interp.Run
 import CFrontend.Interp.FlatInit

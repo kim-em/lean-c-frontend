@@ -33,12 +33,6 @@ compiler's own search list (as a compiler's builtin headers are).
 * `<complex.h>`: glibc's (`#include_next`), with C11's `CMPLX`, `CMPLXF`
   and `CMPLXL` (7.3.9.3), which glibc defines only for GCC 4.7 and later
   (the frontend presents itself as GCC 4.2.1), as `__builtin_complex`.
-* `<sys/socket.h>`: glibc's, with the address parameters declared as
-  `struct sockaddr *` rather than as glibc's transparent unions (which
-  glibc uses with `_GNU_SOURCE`, and which PLAN.md rejects): the same ABI.
-  It is in a subdirectory of its own (`hostWrapperDir`), which the search
-  list holds only when the host's search list has a `<sys/socket.h>`, so
-  that `__has_include(<sys/socket.h>)` is the host's answer.
 -/
 
 namespace CFrontend.Headers
@@ -74,7 +68,8 @@ def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reser
    long long for long double. These are integer constants, so the dispatch
    never involves a value of a floating type, and in particular no long
    double value when no argument is long double (the frontend rejects long
-   double values; docs/PREPROCESSING.md). The usual arithmetic conversions
+   double values on a target whose long double format it does not have;
+   docs/PREPROCESSING.md). The usual arithmetic conversions
    on these constants give the constant for several arguments (the one of
    the highest rank: long long if any argument is long double, otherwise
    long if any is double or of an integer type, otherwise int), so each
@@ -367,7 +362,8 @@ def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserve
    __signbitl), or, for the comparisons, the functions declared below,
    which are never defined. A long double argument is a long double value,
    which the frontend rejects anyway, unless long double is binary64: then
-   it is classified and compared as double (below). An unselected association names a
+   it is classified and compared as double (below), or binary128: then by
+   functions written in C below, from its value and its bits. An unselected association names a
    function and has no value, so no long double value appears unless the
    argument is one. Each argument is evaluated once. The comparisons use
    double for float arguments too, which compares the same values.
@@ -456,6 +452,49 @@ extern int __lean_cfront_isunorderedl (long double, long double);
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
 #define __lean_cfront_cmp(F, X, Y) __lean_cfront_##F ((X), (Y))
+#elif __LDBL_MANT_DIG__ == 113 && !defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+/* A binary128 long double (aarch64-linux): classified and compared by the
+   functions below, written in C as the ones for double are; the sign is
+   read from the byte that holds it and the exponent's high bits, which a
+   NaN's payload does not reach. A profile that rejects long double
+   (__LEAN_C_FRONTEND_NO_LONG_DOUBLE__) leaves them out, since their bodies
+   use long double values: a long double argument is then rejected anyway,
+   and the declarations below suffice. */
+static inline int __lean_cfront_fpclassifyl (long double __x) {
+  return __x != __x ? FP_NAN
+    : __x == __builtin_infl () || __x == -__builtin_infl () ? FP_INFINITE
+    : __x == 0 ? FP_ZERO
+    : (__x < 0 ? -__x : __x) < __LDBL_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
+}
+static inline int __lean_cfront_isfinitel (long double __x) {
+  return __x == __x && __x != __builtin_infl () && __x != -__builtin_infl ();
+}
+static inline int __lean_cfront_isinfl (long double __x) {
+  return __x == __builtin_infl () ? 1 : __x == -__builtin_infl () ? -1 : 0;
+}
+static inline int __lean_cfront_isnanl (long double __x) { return __x != __x; }
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[16]; } __v = { __x };
+  return __v.__c[15] >> 7;
+}
+static inline int __lean_cfront_isunorderedl2 (long double __x, long double __y) {
+  return __x != __x || __y != __y;
+}
+#define __lean_cfront_ldcmp(N, E) \
+  static inline int __lean_cfront_##N##l2 (long double __x, long double __y) { \
+    return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : (E); \
+  }
+__lean_cfront_ldcmp (isgreater, __x > __y)
+__lean_cfront_ldcmp (isgreaterequal, __x >= __y)
+__lean_cfront_ldcmp (isless, __x < __y)
+__lean_cfront_ldcmp (islessequal, __x <= __y)
+__lean_cfront_ldcmp (islessgreater, __x != __y)
+#undef __lean_cfront_ldcmp
+#define __lean_cfront_class(F, L, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, long double: __lean_cfront_##F##l, \
+    default: __lean_cfront_##F) ((X))
+#define __lean_cfront_cmp(F, X, Y) \
+  _Generic ((X) + (Y), long double: __lean_cfront_##F##l2, default: __lean_cfront_##F) ((X), (Y))
 #else
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, long double: L, default: __lean_cfront_##F) ((X))
@@ -491,59 +530,6 @@ extern int __lean_cfront_isunorderedl (long double, long double);
 #endif
 "##
 
-/-- The text of `<sys/socket.h>`: glibc's, with the declarations it makes
-when the transparent unions `__SOCKADDR_ARG` and `__CONST_SOCKADDR_ARG` are
-not available. -/
-def sysSocket : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
-   Released under the Apache License 2.0, see the file LICENSE. */
-
-/* <sys/socket.h> for CFrontend: glibc's <sys/socket.h>, with the socket
-   address parameters declared as plain pointers.
-
-   With _GNU_SOURCE (__USE_GNU) and a GNU compiler, glibc declares the
-   address parameters of accept, bind, connect, getpeername, getsockname,
-   recvfrom, sendto and accept4 as __SOCKADDR_ARG and __CONST_SOCKADDR_ARG,
-   unions of pointers to every struct sockaddr_* with
-   __attribute__ ((__transparent_union__)), which this frontend rejects
-   (PLAN.md, Accepted language), so that every program that defines
-   _GNU_SOURCE and includes <sys/socket.h> would be rejected. Without
-   __USE_GNU, for C++, or for a compiler older than GCC 2.7, glibc declares
-   them instead as struct sockaddr *__restrict and const struct sockaddr *,
-   and that is what this header selects: it includes glibc's header with
-   __GNUC_PREREQ (2, 7) false, and every other __GNUC_PREREQ test as
-   glibc's. The two declarations have the same ABI: GCC passes a transparent
-   union argument as its first member, here struct sockaddr *. A program
-   that passes a pointer to another struct sockaddr_* without a cast, which
-   GCC accepts only with the transparent unions, is rejected here as it is
-   by GCC without _GNU_SOURCE, with an error; every declaration that
-   __USE_GNU adds (accept4, recvmmsg, sendmmsg, struct mmsghdr and the
-   rest) is kept.
-
-   <sys/types.h>, which glibc's header includes (through <bits/socket.h>),
-   and which also tests __GNUC_PREREQ (2, 7), is included first, so that it
-   is glibc's as always. Without glibc (no __GLIBC__, or no __GNUC_PREREQ),
-   or once glibc's header has been included, this is the host's header. No
-   include guard is needed: glibc's header has its own. */
-
-#if defined __has_include
-#if __has_include(<features.h>)
-#include <features.h>
-#endif
-#endif
-
-#if defined __GLIBC__ && defined __GNUC_PREREQ && !defined _SYS_SOCKET_H
-#include <sys/types.h>
-#pragma push_macro("__GNUC_PREREQ")
-#undef __GNUC_PREREQ
-#define __GNUC_PREREQ(maj, min) \
-  (((maj) << 16) + (min) != 0x20007 && (__GNUC__ << 16) + __GNUC_MINOR__ >= ((maj) << 16) + (min))
-#include_next <sys/socket.h>
-#pragma pop_macro("__GNUC_PREREQ")
-#else
-#include_next <sys/socket.h>
-#endif
-"##
-
 /-- The builtins that the frontend accepts (docs/PREPROCESSING.md, *Builtins
 in header macros*): those of PLAN.md, *Accepted language*, and the `float`
 and `double` constants that the standard headers' macros expand to. -/
@@ -555,15 +541,15 @@ def acceptedBuiltins : List String :=
    "nanf", "complex"].map ("__builtin_" ++ ·)
 
 /-- The `long double` constants, which the frontend accepts only on a target
-whose `long double` is binary64 (`Target.longDouble64`): `__has_builtin` is
-1 for them there, and 0 elsewhere (the features header tests
-`__LDBL_MANT_DIG__`). -/
+whose `long double` values it has (`Target.longDoubleValues`: binary64 or
+binary128): `__has_builtin` is 1 for them there, and 0 elsewhere (the
+features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
   ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
 
 /-- The builtins that the frontend accepts for target `t`. -/
 def acceptedBuiltinsFor (t : Target) : List String :=
-  if t.longDouble64 then acceptedBuiltins ++ longDoubleBuiltins else acceptedBuiltins
+  if t.longDoubleValues then acceptedBuiltins ++ longDoubleBuiltins else acceptedBuiltins
 
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
@@ -600,25 +586,16 @@ def features : String :=
 #define __has_feature(X) 0
 " ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "/* The long double constants, accepted where long double is binary64
-   (x86_64-linux-ldbl64). */
-#if __LDBL_MANT_DIG__ == 53
+   (x86_64-linux-ldbl64) or binary128 (aarch64-linux). */
+#if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 113
 " ++ String.join (longDoubleBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "#endif
 "
 
-/-- The subdirectory of the frontend's headers that holds the wrappers of
-host headers that a host need not have (`<sys/socket.h>`). The search list
-holds it, before the frontend's directory, only when the host's system
-directories have `sys/socket.h` (`ExternalCpp.CppEnv.frontendWrapperDir`),
-so that `__has_include(<sys/socket.h>)` is true exactly when the host has
-the header. -/
-def hostWrapperDir : String := "host"
-
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
   [("complex.h", complex), ("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
-   ("stddef.h", stddef), (hostWrapperDir ++ "/sys/socket.h", sysSocket), ("tgmath.h", tgmath),
-   (featuresName, features)]
+   ("stddef.h", stddef), ("tgmath.h", tgmath), (featuresName, features)]
 
 /-- The name of the cache subdirectory for this version and these headers:
 a different text gives a different directory. -/
@@ -657,7 +634,6 @@ def materialiseIn (dir : System.FilePath) : IO (Except String String) := do
     IO.FS.createDirAll dir
     for (name, text) in headers do
       let path := dir / name
-      if let some parent := path.parent then IO.FS.createDirAll parent
       let current ← try some <$> IO.FS.readFile path catch _ => pure none
       if current != some text then
         let tmp := dir / s!"{name}.tmp-{← uniqueSuffix}"

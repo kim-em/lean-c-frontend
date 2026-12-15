@@ -292,14 +292,7 @@ theorem floatToInt_range (t : Target) (fk : FloatKind) (k : IntKind) (b : FloatB
   · subst hb; rw [floatToInt_bool _ _ hfk] at h; simp at h; subst h
     simp [Check.Representable, Check.minVal, Check.maxVal]; split <;> simp
   · simp only [Check.floatToInt, hfk, hb, Bool.true_eq_false, ↓reduceIte] at h
-    simp only [CFrontend.Ast.FloatBits.toInt?_eq_spec] at h
-    split at h <;>
-    · simp only [IEEEFloat.Spec.toInt?] at h
-      split at h
-      · split at h
-        · rename_i hr; simp at h; subst h; exact hr
-        · simp at h
-      · simp at h
+    exact CFrontend.Ast.FloatBits.toInt?_range h
 
 /-- Every integer type of the target has at least one byte. -/
 def WidthsOK (t : Target) : Prop := ∀ k, k ≠ .bool → 0 < (t.intLayout k).size
@@ -1000,7 +993,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.ty, Expr.loc]
         have hcomb : ∀ wx (s : IState),
             combine (.mk (.conv k x fc) T cat loc) #[wx] s = convert x.ty.ty T.ty wx loc s := by
-          intro wx s; rfl
+          intro wx s; rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
         split at h
         · rename_i kt hkt
           have key : ∃ wx, Evals Γ x wx ∧ PlanOK Γ x wx ∧ ∀ s : IState, s.ctx.prog = Γ.prog →

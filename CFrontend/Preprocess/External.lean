@@ -89,11 +89,6 @@ structure CppEnv where
   /-- The directory of the frontend's own headers (`Headers.materialise`);
   empty for none. -/
   frontendIncludeDir : String := ""
-  /-- The subdirectory of `frontendIncludeDir` with the wrappers of host
-  headers that a host need not have (`Headers.hostWrapperDir`), searched
-  just before it; empty when the host's system directories have no
-  `sys/socket.h`, so that the wrapper is not found either. -/
-  frontendWrapperDir : String := ""
   deriving Repr, Inhabited, BEq
 
 /-- Changes to the environment of every host-compiler process: a fixed
@@ -363,14 +358,11 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
     let cpath := splitSearchPath ((← IO.getEnv "CPATH").getD "")
     let cip := splitSearchPath ((← IO.getEnv "C_INCLUDE_PATH").getD "")
     let own ← ExceptT.mk Headers.materialise
-    let hostSocket ← (dirs.anyM fun d =>
-      (System.FilePath.mk d / "sys" / "socket.h").pathExists : IO Bool)
     return { compiler := cc, version, family, majorVersion, triple, sysroot,
              builtinIncludeDir := builtin, systemIncludeDirs := dirs, nativeMacros := native,
              dialect := opts.dialect, stdFlag, undefKept := kept, hostOnlyMacros := hostOnly,
              cpathDirs := cpath, cIncludePathDirs := cip,
-             frontendIncludeDir := own,
-             frontendWrapperDir := if hostSocket then own ++ "/" ++ Headers.hostWrapperDir else "" }
+             frontendIncludeDir := own }
   go.run
 
 /-- The host macros that must agree with the target for the host's headers
@@ -490,8 +482,6 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
     opts.target.ccFlags.toArray ++ #["-E", "-x", "c", env.stdFlag, "-undef", "-nostdinc", caret]
   for d in env.cIncludePathDirs do
     args := args ++ #["-isystem", protectAt d]
-  if !env.frontendWrapperDir.isEmpty then
-    args := args ++ #["-isystem", protectAt env.frontendWrapperDir]
   if !env.frontendIncludeDir.isEmpty then
     args := args ++ #["-isystem", protectAt env.frontendIncludeDir]
   for d in env.systemIncludeDirs do
@@ -569,7 +559,6 @@ def CppEnv.describe (env : CppEnv) : String :=
     sysroot: {sysroot}\nbuiltin-include-dir: {env.builtinIncludeDir}\n" ++
   lines "system-include-dir" env.systemIncludeDirs ++
   s!"frontend-include-dir: {env.frontendIncludeDir}\n" ++
-  (if env.frontendWrapperDir.isEmpty then "" else s!"frontend-wrapper-dir: {env.frontendWrapperDir}\n") ++
   s!"dialect: {env.dialect}\nstd-flag: {env.stdFlag}\n" ++
   lines "host-only-macro" env.hostOnlyMacros ++
   lines "cpath-dir" env.cpathDirs ++ lines "c-include-path-dir" env.cIncludePathDirs

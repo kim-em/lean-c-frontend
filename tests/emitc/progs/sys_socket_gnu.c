@@ -1,9 +1,7 @@
 /* <sys/socket.h> with _GNU_SOURCE: glibc then declares the address
-   parameters as transparent unions, which the frontend rejects; its own
-   <sys/socket.h> selects glibc's plain declarations (struct sockaddr *),
-   which have the same ABI, and keeps the declarations of __USE_GNU
-   (accept4, struct mmsghdr). A socket pair, so that nothing touches the
-   network. */
+   parameters as transparent unions (docs/AST.md, Transparent unions), and
+   the declarations of __USE_GNU (accept4, struct mmsghdr). A socket pair,
+   so that nothing touches the network. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>

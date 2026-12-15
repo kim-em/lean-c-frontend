@@ -166,12 +166,6 @@ def dwarf_inventory(gcc, std, path, tmp):
         if d["depth"] != 1:
             continue
         if d["tag"] in ("DW_TAG_typedef", "DW_TAG_variable"):
-            if d["tag"] == "DW_TAG_typedef" and \
-                    d["attrs"].get("DW_AT_name") in ("__SOCKADDR_ARG", "__CONST_SOCKADDR_ARG"):
-                # glibc's transparent unions of <sys/socket.h> with
-                # _GNU_SOURCE, which the frontend's own <sys/socket.h> does
-                # not declare (docs/PREPROCESSING.md, The frontend's headers).
-                continue
             t = ref(d["attrs"].get("DW_AT_type"))
             for _ in range(16):
                 t = strip(t)
@@ -241,8 +235,28 @@ def check_inventory(lines, inv):
     for key in comp_paths:
         if key[0] in ("struct", "union") and key not in tagged:
             errs.append("the frontend lists %s %s, which GCC does not see" % key)
-    listed = sorted((sorted(ps) for k, ps in comp_paths.items() if k[0] == "type"))
-    expected = sorted(sorted(ps) for ps in untagged_roots)
+    # GCC describes the copy of an untagged union that a typedef makes
+    # transparent (glibc's __SOCKADDR_ARG, docs/AST.md, Transparent unions)
+    # without its members: a transparent union of the frontend's that no
+    # entry of GCC's matches exactly matches one of GCC's without members.
+    transparent = {(f[1], f[2]) for f in lines if f[0] == "composite" and f[-1] == "transparent"}
+    expected = [sorted(ps) for ps in untagged_roots]
+    unmatched = []
+    for k, ps in sorted(comp_paths.items()):
+        if k[0] != "type":
+            continue
+        if sorted(ps) in expected:
+            expected.remove(sorted(ps))
+        else:
+            unmatched.append((k, ps))
+    listed = []
+    for k, ps in unmatched:
+        if k in transparent and [] in expected and ps:
+            expected.remove([])
+            continue
+        listed.append(sorted(ps))
+    listed.sort()
+    expected.sort()
     if listed != expected:
         errs.append("untagged composites reached from typedefs and objects: GCC's member paths %s, "
                     "the frontend's %s" % (expected, listed))

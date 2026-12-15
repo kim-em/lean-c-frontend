@@ -17,50 +17,79 @@ table, enumerated types to the enum table.
 
 namespace CFrontend.Ast
 
-/-- The value of a real floating constant: an IEEE 754 bit pattern, tagged
-with its format. `float` values are binary32 and `double` values binary64
-on both targets. `long double` values are not supported (they are rejected
-with `unsupported.long-double`), so there is no constructor for them; when
-they are, the x87 80-bit extended format (x86-64) will be a `BitVec 80` and
-binary128 (AArch64) a `BitVec 128`. -/
+/-- The value of a real floating constant: a bit pattern, tagged with its
+format (`Target.FloatFormat`). `float` values are binary32 and `double`
+values binary64 on both targets. A `long double` value is in the target's
+`long double` format (`Target.floatFormat .longDouble`): binary64 on
+`x86_64-linux-ldbl64`, the x87 80-bit extended format on `x86_64-linux`
+(80 bits: sign, 15-bit exponent, explicit integer bit, 63 fraction bits),
+and IEEE binary128 on `aarch64-linux`. -/
 inductive FloatBits where
   /-- A binary32 (`float`) bit pattern. -/
   | binary32 (bits : BitVec 32)
   /-- A binary64 (`double`) bit pattern. -/
   | binary64 (bits : BitVec 64)
+  /-- An x87 80-bit extended (`long double` on x86-64) bit pattern: bit 79
+  is the sign, bits 78–64 the biased exponent, bit 63 the explicit integer
+  bit and bits 62–0 the fraction. In memory it takes the first 10 bytes of
+  the type's 16 (little-endian); the other 6 are padding. -/
+  | x87Extended (bits : BitVec 80)
+  /-- An IEEE 754 binary128 (`long double` on AArch64) bit pattern. -/
+  | binary128 (bits : BitVec 128)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace FloatBits
 
-/-- The real floating type whose values have this format. -/
+/-- The real floating type whose values have this format (a binary64
+pattern is a `double`'s; on `x86_64-linux-ldbl64` it is also a `long
+double`'s). -/
 def kind : FloatBits → FloatKind
   | binary32 _ => .float
   | binary64 _ => .double
+  | x87Extended _ | binary128 _ => .longDouble
+
+/-- The format of the pattern. -/
+def format : FloatBits → FloatFormat
+  | binary32 _ => .binary32
+  | binary64 _ => .binary64
+  | x87Extended _ => .x87Extended
+  | binary128 _ => .binary128
 
 /-- The bit pattern as a natural number. -/
 def toNat : FloatBits → Nat
   | binary32 b => b.toNat
   | binary64 b => b.toNat
+  | x87Extended b => b.toNat
+  | binary128 b => b.toNat
 
-/-- The size of the encoding in bytes. -/
+/-- The size of the encoding in bytes (10 for the x87 format, whose
+objects are 16 bytes, the last 6 padding). -/
 def size : FloatBits → Nat
   | binary32 _ => 4
   | binary64 _ => 8
+  | x87Extended _ => 10
+  | binary128 _ => 16
 
-/-- The bit pattern `n` (reduced modulo the width) in the format of `fk`:
-binary32 for `float`, binary64 otherwise. -/
-def ofNat (fk : FloatKind) (n : Nat) : FloatBits :=
-  match fk with
-  | .float => binary32 (BitVec.ofNat 32 n)
-  | _ => binary64 (BitVec.ofNat 64 n)
+/-- The bit pattern `n` (reduced modulo the width) in the format `fmt`. -/
+def ofNat (fmt : FloatFormat) (n : Nat) : FloatBits :=
+  match fmt with
+  | .binary32 => binary32 (BitVec.ofNat 32 n)
+  | .binary64 => binary64 (BitVec.ofNat 64 n)
+  | .x87Extended => x87Extended (BitVec.ofNat 80 n)
+  | .binary128 => binary128 (BitVec.ofNat 128 n)
 
-/-- `+0` in the format of `fk`. -/
-def zero (fk : FloatKind) : FloatBits := ofNat fk 0
+/-- `+0` in the format `fmt`. -/
+def zero (fmt : FloatFormat) : FloatBits := ofNat fmt 0
+
+@[simp] theorem format_ofNat (fmt : FloatFormat) (n : Nat) : (ofNat fmt n).format = fmt := by
+  cases fmt <;> rfl
 
 @[simp] theorem toNat_lt (v : FloatBits) : v.toNat < 2 ^ (8 * v.size) := by
   cases v with
   | binary32 b => simpa [toNat, size] using b.isLt
   | binary64 b => simpa [toNat, size] using b.isLt
+  | x87Extended b => simpa [toNat, size] using b.isLt
+  | binary128 b => simpa [toNat, size] using b.isLt
 
 end FloatBits
 
@@ -407,6 +436,12 @@ structure Composite where
   /-- Its definition, from the `struct` or `union` keyword to the closing
   brace, where the type is completed; `none` while incomplete. -/
   defRange : Option SrcRange := none
+  /-- GCC's `transparent_union` (docs/AST.md, *Transparent unions*): a
+  union whose first member is of integer or pointer type and of the
+  union's size. An argument for a parameter of this type may have a
+  member's type (`ConvKind.toTransparentUnion`), and is passed as the
+  first member. -/
+  transparentUnion : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/
