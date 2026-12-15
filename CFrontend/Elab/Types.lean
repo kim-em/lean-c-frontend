@@ -187,6 +187,14 @@ def staticAssert (H : Hooks) (loc : Syntax.Loc) (cond : Syntax.Expr) (msg : Opti
 
 /-! ## Attributes -/
 
+/-- A machine mode of the `mode` attribute that the frontend supports: an
+integer mode, with the size in bytes it selects, or `SF` or `DF`, the
+`float` and `double` modes. -/
+inductive MachineMode where
+  | int (bytes : Nat)
+  | float (k : FloatKind)
+  deriving Inhabited, BEq
+
 /-- The attributes this frontend honours, gathered from an attribute list. -/
 structure AttrInfo where
   aligned : Option Nat := none
@@ -204,8 +212,11 @@ structure AttrInfo where
   noinline : Bool := false
   gnuInline : Bool := false
   tlsModel : Option TlsModel := none
-  /-- `mode`, for an integer mode: the width in bytes it selects. -/
-  mode : Option (Nat × SrcPos) := none
+  /-- `mode`: the machine mode, as written (`TI`, `SF`, ...), and where. -/
+  mode : Option (MachineMode × String × SrcPos) := none
+  /-- `common` (`some true`) or `nocommon` (`some false`), whichever came
+  first: GCC ignores the other, with a warning. -/
+  common : Option Bool := none
   deriving Inhabited
 
 def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
@@ -225,6 +236,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   gnuInline := a.gnuInline || b.gnuInline
   tlsModel := b.tlsModel <|> a.tlsModel
   mode := b.mode <|> a.mode
+  common := a.common <|> b.common
 
 /-- Where an attribute list appears. -/
 inductive AttrSite where
@@ -251,7 +263,7 @@ def rejectedAttrs : List String :=
   ["ms_abi", "sysv_abi", "regparm", "vector_size", "transparent_union", "hardbool", "strub",
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
-   "destructor", "weakref", "common", "copy", "target", "target_clones", "ext_vector_type",
+   "destructor", "weakref", "copy", "target", "target_clones", "ext_vector_type",
    "sseregparm", "force_align_arg_pointer", "no_caller_saved_registers",
    "no_callee_saved_registers", "symver",
    "musttail", "nocf_check", "indirect_branch", "function_return", "patchable_function_entry"]
@@ -336,15 +348,32 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | .exprs #[.ident _ m] => pure (normAttrName m)
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
     let t ← target
-    let bytes ← match m with
-      | "QI" | "byte" => pure 1
-      | "HI" => pure 2
-      | "SI" => pure 4
-      | "DI" => pure 8
-      | "TI" => pure 16
-      | "word" | "pointer" => pure t.pointer.size
+    let mm ← match m with
+      | "QI" | "byte" => pure (MachineMode.int 1)
+      | "HI" => pure (.int 2)
+      | "SI" => pure (.int 4)
+      | "DI" => pure (.int 8)
+      | "TI" => pure (.int 16)
+      | "word" | "pointer" => pure (.int t.pointer.size)
+      | "SF" => pure (.float .float)
+      | "DF" => pure (.float .double)
       | _ => fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
-    return { info with mode := some (bytes, pos) }
+    return { info with mode := some (mm, m, pos) }
+  | "common" | "nocommon" =>
+    -- On objects (GCC manual, *Common Variable Attributes*); see
+    -- `declareObject`.
+    if !(args matches .none | .exprs #[]) then
+      fail pos "attr.bad-argument" s!"wrong number of arguments specified for '{n}' attribute"
+    let c := n == "common"
+    if site != .decl then
+      warn pos "attr.ignored" s!"'{n}' attribute ignored"
+      return info
+    match info.common with
+    | some c' =>
+      if c' != c then
+        warn pos "attr.ignored" s!"ignoring attribute '{n}' because it conflicts with attribute '{if c' then "common" else "nocommon"}'"
+      return info
+    | none => return { info with common := some c }
   | "always_inline" => return { info with alwaysInline := true }
   | "noinline" => return { info with noinline := true }
   | "gnu_inline" => return { info with gnuInline := true }
@@ -364,12 +393,24 @@ def processAttrs (H : Hooks) (site : AttrSite) (attrs : Array Syntax.Attribute)
     (info : AttrInfo := {}) : ElabM AttrInfo :=
   attrs.foldlM (processAttr H site) info
 
-/-- Apply an integer `mode` attribute: the integer type of that width with
-the same signedness, as GCC chooses it (signed char, short, int, long,
-`__int128`, and their unsigned versions). -/
+/-- Apply a `mode` attribute (GCC manual, *Common Variable Attributes*,
+probed with `_Generic` against GCC 11, 13 and 15). An integer mode gives
+the integer type of that width with the same signedness, as GCC chooses it
+(signed char, short, int, long, `__int128`, and their unsigned versions;
+plain `char` has the target's signedness); `SF` and `DF` give `float` and
+`double`, from any real floating type. GCC rejects a floating mode on any
+other type, and an integer mode on a floating type (`attr.mode-type`). -/
 def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
-  let some (bytes, pos) := a.mode | return t
+  let some (mm, name, pos) := a.mode | return t
   let tg ← target
+  let inappropriate : ElabM QualType :=
+    fail pos "attr.mode-type" s!"mode '{name}' applied to inappropriate type"
+  match mm with
+  | .float k =>
+    match t.ty with
+    | .float _ => return .mk (.float k) t.quals none
+    | _ => inappropriate
+  | .int bytes =>
   match t.ty with
   | .int k =>
     if k == .bool then fail pos "unsupported.attribute" "attribute 'mode' on _Bool is not supported"
@@ -380,6 +421,7 @@ def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
       if c == .int128 || c == .uint128 then profileCheck pos .int128 "attribute 'mode'"
       return .mk (.int c) t.quals none
     | none => fail pos "unsupported.attribute" "no integer type has the size 'mode' asks for"
+  | .float _ | .complex _ => inappropriate
   | _ => fail pos "unsupported.attribute" "attribute 'mode' on a non-integer type is not supported"
 
 /-! ## Qualifiers -/

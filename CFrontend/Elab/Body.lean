@@ -1250,6 +1250,17 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     if n.startsWith "__c11_atomic_" then
       profileCheck pos .atomics n
       return some (← c11Builtin pos n args)
+    -- The libc string and memory builtins: a call of the libc function.
+    if let some ft := Ast.libcBuiltinType t.sizeT (n.drop "__builtin_".length).toString then
+      if n.startsWith "__builtin_" then
+        let .mk _ ps _ _ := ft
+        nargs ps.length
+        let mut xs : Array AExpr := #[]
+        for h : i in [0:ps.length] do
+          xs := xs.push (← argAs i ps[i])
+        -- GCC calls an object of that symbol; not supported.
+        return some (← externCall (n.drop "__builtin_".length).toString "libc" ft xs pos
+          "unsupported.builtin")
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
       fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
     return none
@@ -2223,6 +2234,11 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let d := { d with type := ← applyMode d.type a }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
+  -- `common` and `nocommon` apply to objects only (GCC warns, and ignores
+  -- them, on a typedef or a function).
+  if let some c := a.common then
+    if s.storage == some .typedef || d.type.ty matches .function _ then
+      warn pos "attr.ignored" s!"'{if c then "common" else "nocommon"}' attribute ignored"
   -- C11 6.7.6.3p3: an identifier list only in a function definition.
   if let some ns := d.krNames then
     if !ns.isEmpty then
@@ -2804,6 +2820,40 @@ partial def asmConstraintError {α} (pos : SrcPos) (what text : String) : AsmCon
   | .unsupported why =>
     fail pos "unsupported.asm-constraint" s!"the asm {what} constraint \"{text}\" is outside the supported subset: {why}"
 
+/-- Resolve x86-64's `N` constraint (`AsmTarget.byteImm`), an unsigned
+8-bit immediate, in the constraint `text` of an output (`none`) or of input
+`n` with operand `e`: it becomes `n` (`AsmConstraint.resolveByteImm`) for
+an output, where an immediate is dropped or rejected as for `n`, and for an
+input whose operand is an integer constant expression that `N` accepts
+(`AsmConstraint.byteImmFits`); otherwise it is dropped, and an input with
+no other place is rejected, as GCC rejects it ("impossible constraint"). The
+operand is elaborated to find its value, and elaborated again by the
+caller. -/
+partial def asmByteImm (pos : SrcPos) (text : String) (input : Option (Nat × Syntax.Expr)) :
+    ElabM String := do
+  let t ← target
+  if !t.asm.byteImm then
+    fail pos "unsupported.asm-constraint" s!"the asm constraint \"{text}\" is outside the supported subset: the constraint letter 'N' (on {t.name})"
+  let some (n, e) := input | return AsmConstraint.resolveByteImm text true
+  let s0 ← get
+  let x ← elabRValue e
+  let s1 ← get
+  set s0
+  let fits := x.ty.ty.isInteger && match (evalIntConstExpr s1 x).run false with
+    | .ok (v, false) =>
+      let w := match x.ty.ty with
+        | .int k => 8 * (t.intLayout k).size
+        | .enum id => match s1.enums[id]? with
+          | some ei => 8 * (t.intLayout ei.compatible).size
+          | none => 0
+        | _ => 0
+      w > 0 && AsmConstraint.byteImmFits w v
+    | _ => false
+  let r := AsmConstraint.resolveByteImm text fits
+  if r.isEmpty then
+    fail pos "asm.immediate" s!"asm operand {n} has the constraint \"{text}\", an unsigned 8-bit immediate, but is not an integer constant from 0 to 255 (as a signed value of its type)"
+  return r
+
 /-- Whether an lvalue designates (part of) an object declared `register`,
 whose address cannot be taken. -/
 partial def asmInRegister (x : AExpr) : ElabM Bool := do
@@ -2938,9 +2988,12 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     let .mk ol name ctext e := outs[k]
     let opos := ol.pos
     let text ← asmText opos "an asm constraint" ctext
+    -- `N` is an immediate, which an output never is (`asmByteImm`).
+    let written := text
+    let text ← if text.toList.contains 'N' then asmByteImm opos text none else pure text
     let (mode, c) ← match AsmConstraint.parseOutput text with
       | .ok r => pure r
-      | .error e => asmConstraintError opos "output" text e
+      | .error e => asmConstraintError opos "output" written e
     asmPlacesOnTarget opos text c
     let x ← elabRaw e
     -- A write-only aggregate that no register can hold (`asmMemAggregate`)
@@ -2974,9 +3027,11 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     let ipos := il.pos
     let n := outs.size + k
     let text ← asmText ipos "an asm constraint" ctext
+    let written := text
+    let text ← if text.toList.contains 'N' then asmByteImm ipos text (some (n, e)) else pure text
     let c ← match AsmConstraint.parseInput text with
       | .ok r => pure r
-      | .error e => asmConstraintError ipos "input" text e
+      | .error e => asmConstraintError ipos "input" written e
     let x ← match c.matching? with
       | some m =>
         match outInfo[m]? with

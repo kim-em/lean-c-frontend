@@ -599,6 +599,26 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Decision 26 (four features no longer rejected; JSON stays at version 1):
+  - `GlobalVar` has a new field `common : Bool := false` (JSON: the
+    optional member `"common":true`, after `explicitAlign`, absent when
+    false): the object is a common symbol (GCC's `common` attribute on its
+    last tentative definition; `docs/AST.md`, *Objects*). Only an
+    external, tentative, non-thread-local, non-weak object outside a named
+    section is one (`GlobalWT.common`, checked). A core emits it as a
+    common symbol and links common symbols as the ELF linker does
+    (`docs/INTERFACE.md`, *Tentative definitions*); every other tentative
+    definition stays an ordinary definition. `nocommon` is the default.
+  - `__builtin_memset`, `__builtin_strlen` and the other libc string and
+    memory builtins (`Ast.libcBuiltinNames`) are plain `call` nodes of the
+    libc functions, with GCC's prototypes: no new `Builtin` constructor.
+  - x86-64's asm constraint `N` (an unsigned 8-bit immediate) is resolved
+    by the elaborator to `n` or dropped, so `AsmPlace` is unchanged; it is
+    `unsupported.asm-constraint` on AArch64.
+  - `mode(SF)` and `mode(DF)` (and `__SF__`, `__DF__`) give `float` and
+    `double`; `mode(TI)` was already supported. A floating mode on another
+    type, or an integer mode on a floating type, is the new error
+    `attr.mode-type`.
 - `long double` values (milestone 15), the AST and JSON shape (additive;
   format version 1): `FloatBits` has two new constructors, `x87Extended
   (bits : BitVec 80)` (the x87 80-bit extended format of `long double` on

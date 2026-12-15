@@ -6,7 +6,8 @@
 For every object the frontend defines in a test file, compile the original
 with GCC and compare, per symbol:
   - the symbol's extent (size) and kind of section, read-only or writable,
-    from the ELF section's flags (SHF_WRITE), not its name;
+    from the ELF section's flags (SHF_WRITE), not its name; or, for a
+    common symbol (SHN_COMMON), its size and alignment;
   - its defined bits: every bit outside a relocation, unless the frontend
     marks it unspecified (a `defined` mask);
   - its relocations: their kind and width (an 8-byte absolute pointer is
@@ -69,6 +70,9 @@ def frontend_data(binary, std, path):
         if line.startswith("object "):
             cur = {"name": w[1], "size": int(w[2]), "kind": w[3],
                    "const_volatile": w[4:] == ["const-volatile"], "items": []}
+            if w[3] == "common":
+                # A common symbol: its alignment follows.
+                cur["align"] = int(w[4])
             objects[w[1]] = cur
         elif line.startswith("string "):
             es = int(w[2])
@@ -101,6 +105,18 @@ def frontend_data(binary, std, path):
         for it in items:
             if it[0] == "addr" and it[1] in strings:
                 it[2] = "999"
+    elif mutate == "common-align":
+        o = next(o for o in objects.values() if o["kind"] == "common")
+        o["align"] *= 2
+    elif mutate == "common-kind":
+        # A common symbol taken for an ordinary zero definition.
+        o = next(o for o in objects.values() if o["kind"] == "common")
+        o["kind"] = "zero"
+    elif mutate == "not-common":
+        # An ordinary tentative definition taken for a common symbol.
+        o = next(o for o in objects.values() if o["kind"] == "zero" and not o["items"])
+        o["kind"] = "common"
+        o["align"] = 4
     elif mutate == "string-end":
         # One past the end of a string literal (a valid address) instead of
         # its start.
@@ -249,6 +265,23 @@ def check_file(binary, std, path):
             if o["kind"] == "undefined":
                 if g is not None and g["section"]:
                     errors.append(f"{name}: declared only, but GCC defines it")
+                continue
+            # A common symbol (SHN_COMMON, `COM`) has no section: its value
+            # is its alignment.
+            com = [s for s in symbols if s["ndx"] == "COM" and s["name"] == name]
+            if o["kind"] == "common":
+                if g is not None or len(com) != 1:
+                    errors.append(f"{name}: a common symbol, but GCC does not make it one")
+                elif com[0]["size"] != o["size"] or com[0]["value"] % o["align"] != 0:
+                    # The frontend's alignment is the ABI's minimum (or the
+                    # explicit one), which GCC may exceed for speed (a
+                    # 16-byte structure is 16-aligned on x86-64), as for
+                    # other objects (align.sh).
+                    errors.append(f"{name}: common, size {o['size']} and alignment {o['align']}, "
+                                  f"GCC size {com[0]['size']} and alignment {com[0]['value']}")
+                continue
+            if com:
+                errors.append(f"{name}: {o['kind']}, but GCC makes it a common symbol")
                 continue
             if g is None:
                 errors.append(f"{name}: GCC has no unique definition of this object")

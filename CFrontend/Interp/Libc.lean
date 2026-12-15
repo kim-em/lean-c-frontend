@@ -10,8 +10,10 @@ import CFrontend.Interp.Printf
 
 The functions PLAN.md lists: `printf`, `puts`, `putchar`, `malloc`,
 `calloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`,
-`strcmp`, `strcpy`, `abort` and `exit`; and the ones the test corpus
-needs besides: `fprintf`, `vprintf`, `vfprintf`, `fputs`, `fputc`, `putc`,
+`strcmp`, `strcpy`, `abort` and `exit`; the other functions of the libc
+string and memory builtins (`Ast.libcBuiltinNames`: `memchr`, `mempcpy`,
+`strncpy`, `strcat`, `strchr`, ...; C11 7.24 and POSIX); and the ones the
+test corpus needs besides: `fprintf`, `vprintf`, `vfprintf`, `fputs`, `fputc`, `putc`,
 `fwrite` and `fflush` on the standard streams, the `<ctype.h>` functions
 and glibc's tables behind its macros, `wcslen`, and (in `Eval`, since they
 call back into the program) `qsort` and `bsearch`. They are written from
@@ -85,6 +87,68 @@ def overlap (a b : Ptr) (n : Nat) : Bool :=
   match a, b with
   | .addr x o .., .addr y p .. => x == y && o < p + n && p < o + n
   | _, _ => false
+
+/-- Whether `[a, a + m)` and `[b, b + n)` overlap. -/
+def overlap2 (a : Ptr) (m : Nat) (b : Ptr) (n : Nat) : Bool :=
+  match a, b with
+  | .addr x o .., .addr y p .. => x == y && m > 0 && n > 0 && o < p + n && p < o + m
+  | _, _ => false
+
+/-- `p + k`, for a pointer into an object that the caller has checked. -/
+def ptrPlus (p : Ptr) (k : Nat) : Ptr :=
+  match p with
+  | .addr id o b => .addr id (o + k) b
+  | .int n => .int (n + k)
+  | .null => .null
+
+/-- The length of the string at `p`, or `max` when its first `max`
+characters are not null: only those are read (C11 7.24, and POSIX
+`strnlen`). -/
+def strNLen (p : Ptr) (max : Nat) (loc : SrcPos) (what : String) : M Nat := do
+  if max == 0 then return 0
+  let (id, o) ← checkAccess p 1 1 false loc
+  let a ← getAlloc id
+  let mut i := o
+  repeat
+    if i - o ≥ max then break
+    if i ≥ a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null character"
+    match ← byteValue a.bytes[i]! loc with
+    | some 0 => break
+    | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
+    | _ => i := i + 1
+  return i - o
+
+/-- Store `n` bytes of value `c` at `d` (`memset`). -/
+def fillBytes (d : Ptr) (c : Nat) (n : Nat) (loc : SrcPos) (what : String) : M Unit := do
+  if n > 0 then
+    let (id, o) ← checkAccess d n 1 true loc
+    let a ← getAlloc id
+    if a.readOnly then ub "modify-const" loc s!"{what} of the read-only object '{a.name}'"
+    let declared := a.declared
+    writeBytes id o (Array.replicate n (.lit (UInt8.ofNat c)))
+    if !declared then setTags id o n Tag.none
+
+/-- The ASCII lower case of a byte, as `tolower` in the "C" locale. -/
+def lowerByte (b : Nat) : Nat := if 65 ≤ b && b ≤ 90 then b + 32 else b
+
+/-- The comparison of `strcmp` and `strncmp` (and of `strcasecmp` with
+`fold`): the difference of the first differing characters, as `unsigned
+char`, or 0. `a` and `b` are the strings without their terminators. -/
+def strCompare (a b : ByteArray) (fold : Bool) : Int := Id.run do
+  let f := fun (x : Nat) => if fold then lowerByte x else x
+  for k in [0:max a.size b.size + 1] do
+    let x := f (a[k]?.getD 0).toNat
+    let y := f (b[k]?.getD 0).toNat
+    if x != y then return (x : Int) - y
+    if x == 0 then return 0
+  return 0
+
+/-- The first offset at which `needle` occurs in `hay`. -/
+def findBytes (hay needle : ByteArray) : Option Nat := Id.run do
+  if needle.size > hay.size then return none
+  for i in [0:hay.size - needle.size + 1] do
+    if (List.range needle.size).all fun k => hay[i + k]! == needle[k]! then return some i
+  return none
 
 /-- The handle stored in the bytes of a `va_list` object. -/
 def vaHandleOf (bs : Array MByte) (loc : SrcPos) : M Nat := do
@@ -556,20 +620,42 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     return .ptr d
   | "memset" =>
     let d ← argPtr 0
+    fillBytes d (toBits 8 (← argInt 1)) (← argSize 2) loc "memset"
+    return .ptr d
+  | "bzero" =>
+    fillBytes (← argPtr 0) 0 (← argSize 1) loc "bzero"
+    return .void
+  | "mempcpy" =>
+    let d ← argPtr 0
+    let s ← argPtr 1
+    let n ← argSize 2
+    if overlap d s n then ub "memcpy-overlap" loc "mempcpy between overlapping objects"
+    if n == 0 then
+      if d == .null || s == .null then ub "null-dereference" loc "mempcpy with a null pointer"
+    copyBytes d s n loc
+    return .ptr (ptrPlus d n)
+  | "bcopy" =>
+    let s ← argPtr 0
+    let d ← argPtr 1
+    let n ← argSize 2
+    if n == 0 then
+      if d == .null || s == .null then ub "null-dereference" loc "bcopy with a null pointer"
+    copyBytes d s n loc
+    return .void
+  | "memchr" =>
+    -- C11 7.24.5.1: as if read in order, stopping at the first match.
+    let p ← argPtr 0
     let c := toBits 8 (← argInt 1)
     let n ← argSize 2
-    if n > 0 then
-      let (id, o) ← checkAccess d n 1 true loc
-      let a ← getAlloc id
-      if a.readOnly then ub "modify-const" loc s!"memset of the read-only object '{a.name}'"
-      let declared := a.declared
-      writeBytes id o (Array.replicate n (.lit (UInt8.ofNat c)))
-      if !declared then setTags id o n Tag.none
-    return .ptr d
-  | "memcmp" =>
+    for k in [0:n] do
+      let bs ← readNumBytes (ptrPlus p k) 1 loc "memchr"
+      if bs[0]!.toNat == c then return .ptr (ptrPlus p k)
+    if n == 0 && p == .null then ub "null-dereference" loc "memchr with a null pointer"
+    return .ptr .null
+  | "memcmp" | "bcmp" =>
     let n ← argSize 2
-    let a ← readNumBytes (← argPtr 0) n loc "memcmp"
-    let b ← readNumBytes (← argPtr 1) n loc "memcmp"
+    let a ← readNumBytes (← argPtr 0) n loc name
+    let b ← readNumBytes (← argPtr 1) n loc name
     let mut r : Int := 0
     for k in [0:n] do
       if a[k]! != b[k]! then
@@ -577,23 +663,80 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
         break
     return .int r
   | "strlen" => return .int (← strLen (← argPtr 0) loc "strlen")
-  | "strcmp" =>
-    let a ← cString (← argPtr 0) loc "strcmp"
-    let b ← cString (← argPtr 1) loc "strcmp"
-    let mut r : Int := 0
-    for k in [0:max a.size b.size + 1] do
-      let x := (a[k]?.getD 0).toNat
-      let y := (b[k]?.getD 0).toNat
-      if x != y then r := (x : Int) - y; break
-      if x == 0 then break
-    return .int r
-  | "strcpy" =>
+  | "strcmp" | "strcasecmp" =>
+    let a ← cString (← argPtr 0) loc name
+    let b ← cString (← argPtr 1) loc name
+    return .int (strCompare a b (name == "strcasecmp"))
+  | "strncmp" | "strncasecmp" =>
+    let n ← argSize 2
+    let pa ← argPtr 0
+    let pb ← argPtr 1
+    let a ← readNumBytes pa (← strNLen pa n loc name) loc name
+    let b ← readNumBytes pb (← strNLen pb n loc name) loc name
+    return .int (strCompare a b (name == "strncasecmp"))
+  | "strnlen" => return .int (← strNLen (← argPtr 0) (← argSize 1) loc "strnlen")
+  | "strcpy" | "stpcpy" =>
     let d ← argPtr 0
     let s ← argPtr 1
-    let n := (← strLen s loc "strcpy") + 1
-    if overlap d s n then ub "memcpy-overlap" loc "strcpy between overlapping objects"
-    copyBytes d s n loc
+    let len ← strLen s loc name
+    if overlap d s (len + 1) then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
+    copyBytes d s (len + 1) loc
+    return .ptr (if name == "stpcpy" then ptrPlus d len else d)
+  | "strncpy" | "stpncpy" =>
+    -- C11 7.24.2.4: at most `n` characters, then null characters up to `n`.
+    let d ← argPtr 0
+    let s ← argPtr 1
+    let n ← argSize 2
+    let len ← strNLen s n loc name
+    let copied := if len < n then len + 1 else n
+    if overlap2 d n s copied then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
+    copyBytes d s copied loc
+    fillBytes (ptrPlus d copied) 0 (n - copied) loc name
+    return .ptr (if name == "stpncpy" then ptrPlus d len else d)
+  | "strcat" | "strncat" =>
+    -- C11 7.24.3.1, 7.24.3.2: the characters (at most `n` of them for
+    -- `strncat`), then a null character, after the end of `d`'s string.
+    let d ← argPtr 0
+    let s ← argPtr 1
+    let dlen ← strLen d loc name
+    let slen ← if name == "strcat" then strLen s loc name else strNLen s (← argSize 2) loc name
+    let read := if name == "strcat" then slen + 1 else slen
+    if overlap2 d (dlen + slen + 1) s read then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
+    let e := ptrPlus d dlen
+    copyBytes e s slen loc
+    fillBytes (ptrPlus e slen) 0 1 loc name
     return .ptr d
+  | "strchr" | "index" | "strrchr" | "rindex" =>
+    -- C11 7.24.5.2, 7.24.5.5: the terminating null character is part of
+    -- the string.
+    let p ← argPtr 0
+    let c := toBits 8 (← argInt 1)
+    let bs := (← cString p loc name).push 0
+    let found := if name == "strchr" || name == "index" then
+        (List.range bs.size).find? (bs[·]!.toNat == c)
+      else (List.range bs.size).reverse.find? (bs[·]!.toNat == c)
+    return .ptr (match found with | some k => ptrPlus p k | none => .null)
+  | "strstr" =>
+    let p ← argPtr 0
+    let hay ← cString p loc name
+    let needle ← cString (← argPtr 1) loc name
+    return .ptr (match findBytes hay needle with | some k => ptrPlus p k | none => .null)
+  | "strpbrk" | "strspn" | "strcspn" =>
+    let p ← argPtr 0
+    let str ← cString p loc name
+    let set ← cString (← argPtr 1) loc name
+    let inSet (b : UInt8) : Bool := set.toList.contains b
+    -- The length of the initial segment of characters in the set (`strspn`)
+    -- or not in it (`strcspn`, `strpbrk`).
+    let span := ((List.range str.size).find? fun k => inSet str[k]! != (name == "strspn")).getD str.size
+    if name == "strpbrk" then return .ptr (if span < str.size then ptrPlus p span else .null)
+    return .int span
+  | "strdup" | "strndup" =>
+    let s ← argPtr 0
+    let len ← if name == "strdup" then strLen s loc name else strNLen s (← argSize 1) loc name
+    let id ← newAlloc name .heap (len + 1) 16 (Array.replicate (len + 1) (.lit 0)) none
+    copyBytes (.addr id 0) s len loc
+    return .ptr (.addr id 0)
   -- The generic `libatomic` functions, which the elaborator calls for an
   -- object that is not lock-free: one thread runs, so each is an
   -- indivisible copy of bytes.

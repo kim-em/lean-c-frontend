@@ -515,6 +515,28 @@ Each `GlobalVar` records:
   A tentative definition is a definition with a zero initialiser at the end
   of the translation unit (6.9.2). A tentative definition of an array of
   unknown size gets one element, with a warning;
+- `common`, optional (absent means false): whether the object is a common
+  symbol, as GCC's `common` attribute makes it (GCC manual, *Common
+  Variable Attributes*; GCC 11, 13 and 15 as a black box). It is true when
+  the status is `tentative`, the linkage `external`, the object is neither
+  weak nor in a named section, and its *last* tentative definition has the
+  attribute: `int x; int x __attribute__((common));` is a common symbol,
+  `int x __attribute__((common)); int x;` is not, and `extern`
+  declarations do not count. A common symbol has no section: the linker
+  merges the common symbols of one name into one object of the largest
+  size and alignment, a strong definition of the name prevails over them,
+  and they prevail over weak definitions (`Link.link` does the same). With
+  an initialiser, `static`, at block scope, or with `weak` or `section`,
+  the attribute has no effect, as in GCC; on a thread-local object (which
+  GCC makes a TLS common symbol) it is `unsupported.attribute`. `readOnly`
+  is still the type's (`const int x __attribute__((common));`), but a
+  common symbol is never in a read-only section. `nocommon` is the default
+  and has no other effect: `common` after `nocommon` on the same object, in
+  one attribute list or an earlier declaration, is ignored with a warning,
+  and so is `nocommon` after `common` (`attr.ignored`, as GCC); both are
+  ignored with a warning on a function or a typedef. Every other tentative
+  definition is an ordinary zero-initialised definition, never a common
+  symbol;
 - whether it is thread-local (`_Thread_local`, `thread_local`, `__thread`;
   only at file scope, or at block scope with `static` or `extern`, C11
   6.7.1p3), and its TLS model when `tls_model` gave one (`none` means the
@@ -1027,6 +1049,22 @@ same place as output `n`). The register classes mean, on x86-64: `r` and
 the GCC manual: an output is `=` or `+`, an optional `&`, then the places;
 an input is the places, or one digit. `AsmConstraint.renderOutput` and
 `renderInput` print it back (`--emit=c`, `--emit=summary`).
+
+**x86-64's `N`** (`AsmTarget.byteImm`), an unsigned 8-bit immediate (the
+port number of `in` and `out`; musl's `<bits/io.h>` uses `"Nd"`), is
+resolved by the elaborator and has no place of its own. As GCC 11, 13 and
+15 do, it accepts an integer constant expression whose value, as a signed
+integer of the operand's width, is from 0 to 255 (`(unsigned short)255`
+is one; `(unsigned char)200`, -56 in that width, and 256 are not). For
+an input whose operand is such a constant, `N` becomes `n` (unless the
+constraint has `n` already); otherwise it is dropped, so the operand is in
+the constraint's other places (`"Nd"(port)` is `"d"(port)`, `"Nd"(1000)`
+is `"d"(1000)`, `"Nd"(0x80)` is `"nd"(0x80)`, as GCC chooses), and an
+input with no other place is `asm.immediate` (GCC: "impossible constraint
+in 'asm'"). In an output, `N` is an immediate as `n` is (dropped, or
+`asm.constraint` when it is the only place). The AST records the resolved
+constraint. On AArch64, where GCC's `N` is another constraint (an
+immediate of a 64-bit `mov`), it is `unsupported.asm-constraint`.
 
 Anything else is outside the subset and rejected: other constraint letters
 (`g`, `X`, `o`, `p`, the machine-specific ones), the modifiers `%`, `#`,
@@ -1573,6 +1611,45 @@ which keep their operand type with the value. String literals are
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
 | `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
 
+**The libc string and memory builtins** are not `Builtin` nodes:
+`__builtin_F(args)` is a `call` of the external function `F`, as GCC emits
+when it does not expand the builtin inline, with GCC's prototype for `F`
+(`Ast.libcBuiltinType`; GCC 11, 13 and 15 accept the same set, as a black
+box) and the arguments converted as for that prototype. `F` is declared
+on first use (a `FunctionDecl` with no definition), without becoming a
+name the program can use, and is the same entity as the program's own
+declarations of `F`, which must give it a compatible type
+(`decl.conflicting-types`; GCC only warns); a symbol `F` of an object is
+`unsupported.builtin`. The functions and prototypes, with `size_t` the
+target's:
+
+| `F` | prototype |
+|---|---|
+| `memchr` | `void *(const void *, int, size_t)` |
+| `memcmp`, `bcmp` | `int (const void *, const void *, size_t)` |
+| `memmove`, `mempcpy` | `void *(void *, const void *, size_t)` |
+| `memset` | `void *(void *, int, size_t)` |
+| `bzero` | `void (void *, size_t)` |
+| `bcopy` | `void (const void *, void *, size_t)` |
+| `strlen` | `size_t (const char *)` |
+| `strnlen` | `size_t (const char *, size_t)` |
+| `strcmp`, `strcasecmp` | `int (const char *, const char *)` |
+| `strncmp`, `strncasecmp` | `int (const char *, const char *, size_t)` |
+| `strcpy`, `strcat`, `stpcpy` | `char *(char *, const char *)` |
+| `strncpy`, `strncat`, `stpncpy` | `char *(char *, const char *, size_t)` |
+| `strchr`, `strrchr`, `index`, `rindex` | `char *(const char *, int)` |
+| `strstr`, `strpbrk` | `char *(const char *, const char *)` |
+| `strspn`, `strcspn` | `size_t (const char *, const char *)` |
+| `strdup` | `char *(const char *)` |
+| `strndup` | `char *(const char *, size_t)` |
+
+GCC folds some of these calls with constant arguments (`__builtin_strlen("abc")`
+is an integer constant expression for GCC, and `__builtin_constant_p` of
+it is 1). The frontend does not: such a call is not a constant expression
+(an error where one is required) and `__builtin_constant_p` of it is 0, as
+for a plain call of `strlen`, which GCC also folds. The `_chk` variants
+(`__builtin___memcpy_chk`, ...) are not supported.
+
 A `builtin b args name` node keeps the callee's spelling, `name`
 (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on LP64, with
 the names telling them apart). An `embedder` builtin is one of
@@ -1747,13 +1824,24 @@ These attributes are honoured:
   `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
-- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `TI`,
-  `word` and `pointer` select the integer type of that size with the
+- `mode`, for the integer modes and the `float` and `double` modes, also
+  spelt `__TI__` and so on (GCC 11, 13 and 15 agree, checked with
+  `_Generic`). `QI`/`byte`, `HI`, `SI`, `DI`, `TI`, `word` and `pointer`
+  on an integer type select the integer type of that size with the
   declared type's signedness: `signed char`, `short`, `int`, `long` or
-  `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
-  Every other mode is rejected (with `unsupported.attribute`), including
-  the floating, complex and vector modes: this is the policy, and those
-  modes would need types PLAN.md does not support.
+  `__int128`, or their unsigned versions (plain `char` has the target's
+  signedness, so `char` with `mode(TI)` is `unsigned __int128` on AArch64).
+  glibc uses `mode(__word__)` in `<sys/types.h>`. `SF` and `DF` on a real
+  floating type (`float`, `double`, `long double`) select `float` and
+  `double`, as libgcc-style code spells them (`typedef float SFtype
+  __attribute__((mode(SF)))`); the qualifiers stay. GCC rejects a floating
+  mode on any other type, and an integer mode on a floating or complex type
+  (`attr.mode-type`). An integer mode on `_Bool`, an enumeration or a
+  pointer, and every other mode, including the other floating modes (`HF`,
+  `XF`, `TF`, ...), the complex modes (`SC`, `DC`) and the vector modes, is
+  rejected (`unsupported.attribute`): those would need types PLAN.md does
+  not support.
+- `common` and `nocommon`, on objects (*Objects*, `GlobalVar.common`).
 
 Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
@@ -2199,7 +2287,10 @@ the layouts are those of the original.
   is only declared.
 - The attributes `section`, `weak`, `visibility`, `used`, `aligned` and
   `tls_model` are printed on every declaration, `alias` on the defining
-  one; `noreturn`, `noinline` and `always_inline` on functions. With
+  one, and `common` on the tentative definition of a common symbol
+  (`GlobalVar.common`), which is the last declaration of it the output
+  has, so GCC makes it a common symbol again; `noreturn`, `noinline` and
+  `always_inline` on functions. With
   file-scope `asm`, the first declaration of an object or function defined
   with a `section` is printed without it (above).
 - Static data is printed from the typed initialiser (`StaticInit`):
@@ -2535,8 +2626,10 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
 `"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
-a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`): absent
-means none, and the encoder omits them then. A `DeclLoc` D is
+a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`) and
+`"common":true`: absent means none (or false), and the encoder omits them
+then. The decoder rejects `"common":false`, and `common` on an object that
+is not an external tentative definition or is thread-local. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent
 means false). The decoder rejects an implicit declaration that is not a
@@ -2681,7 +2774,8 @@ accepts either case).
   `"internal"` or `"none"`), `status` (`"definition"`, `"declaration"` or
   `"tentative"`), `threadLocal`, `tlsModel` (null, `"globalDynamic"`,
   `"localDynamic"`, `"initialExec"` or `"localExec"`), `align`, `attrs`,
-  `init` (null or a `GlobalInit`), `readOnly`, `loc`.
+  `init` (null or a `GlobalInit`), `readOnly`, `loc`, then the optional
+  members above (`outputLoc`, `declLocs`, `explicitAlign`, `common`).
 - `SymbolAttrs` (`attrs`): `sectionName`, `aliasOf` (strings or null),
   `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
   `"internalVis"`), `used`.

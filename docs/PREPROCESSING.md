@@ -499,8 +499,10 @@ The macros of the standard headers may expand to these builtins, which the
 frontend accepts: those listed in PLAN.md (*Accepted language*: the
 varargs builtins, `__builtin_offsetof`, `__builtin_expect`,
 `__builtin_unreachable`, `__builtin_trap`, `__builtin_constant_p`, the bit
-operations, `__builtin_fabs`, `__builtin_sqrt`, `__builtin_memcpy` and the
-overflow-checking builtins), and the `float` and `double` constants
+operations, `__builtin_fabs`, `__builtin_sqrt`, `__builtin_memcpy`, the
+overflow-checking builtins, and the libc string and memory builtins such
+as `__builtin_memset` and `__builtin_strlen`, `Ast.libcBuiltinNames`, which
+glibc's `CPU_ZERO` uses), and the `float` and `double` constants
 `__builtin_inf`, `__builtin_inff`, `__builtin_huge_val`,
 `__builtin_huge_valf`, `__builtin_nan` and `__builtin_nanf`. The constants
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,

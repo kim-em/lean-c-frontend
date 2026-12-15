@@ -325,6 +325,38 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     bindOrdinary name (.function idx)
     return idx
 
+/-- Whether a declaration of the object `idx` gives it the `common`
+attribute: GCC ignores `common` (`nocommon`) after a declaration of the
+object that has `nocommon` (`common`), with a warning. -/
+def declCommon (idx : Nat) (a : AttrInfo) (pos : SrcPos) : ElabM Bool := do
+  let st ← get
+  match a.common with
+  | some true =>
+    if st.nocommonSeen.contains idx then
+      warn pos "attr.ignored" "ignoring attribute 'common' because it conflicts with attribute 'nocommon'"
+      return false
+    modify fun st => { st with commonSeen := st.commonSeen.insert idx }
+    return true
+  | some false =>
+    if st.commonSeen.contains idx then
+      warn pos "attr.ignored" "ignoring attribute 'nocommon' because it conflicts with attribute 'common'"
+    else modify fun st => { st with nocommonSeen := st.nocommonSeen.insert idx }
+    return false
+  | none => return false
+
+/-- `GlobalVar.common` after a declaration (GCC 11, 13 and 15, as a black
+box): the last tentative definition decides (`thisCommon` for this one,
+`prior` from the earlier ones); the object is a common symbol when it is
+an external tentative definition without `weak` or `section`. GCC accepts a
+thread-local common symbol, which the frontend does not support. -/
+def commonAfter (name : String) (pos : SrcPos) (status thisStatus : DefStatus) (thisCommon prior : Bool)
+    (linkage : Linkage) (threadLocal : Bool) (attrs : SymbolAttrs) : ElabM Bool := do
+  let c := if thisStatus == .tentative then thisCommon else prior
+  let c := c && status == .tentative && linkage == .external && !attrs.weak && attrs.sectionName.isNone
+  if c && threadLocal then
+    fail pos "unsupported.attribute" s!"attribute 'common' on the thread-local object '{name}' is not supported"
+  return c
+
 /-- Declare or redeclare an object with linkage: at file scope, or `extern`
 at block scope. Returns its index in the globals. -/
 def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s : Specs) (a : AttrInfo)
@@ -408,7 +440,6 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       | none => pure g.symbol
     renameSymbol (.global idx) g.symbol symbol
     linkName name (.global idx)
-    let st ← get
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
     let status' := match g.status, status with
@@ -422,14 +453,17 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         some (g.outputLoc.getD g.loc)
       else if status != .declaration || (symbolAttrs a).sectionName.isSome then some pos
       else none
+    let attrs ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a)
+    let common ← commonAfter name pos status' status (← declCommon idx a pos) g.common g.linkage
+      g.threadLocal attrs
+    let st ← get
     let g' : GlobalVar :=
      { g with
       symbol,
       type := compositeQual st g.type t, status := status', align := max g.align align,
       explicitAlign := maxAlign g.explicitAlign (explicitAlignOf s a),
       tlsModel := a.tlsModel <|> g.tlsModel,
-      attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
-      loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl }
+      attrs, loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl, common }
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
@@ -450,11 +484,13 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       | none => none
     let outputLoc := if (s.threadLocal || (symbolAttrs a).sectionName.isSome) && !file then fnLoc
       else none
+    let idx := st.globals.size
+    let common ← commonAfter name pos status status (← declCommon idx a pos) false linkage
+      s.threadLocal (symbolAttrs a)
     let g : GlobalVar :=
       { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
         tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a, attrs := symbolAttrs a,
-        loc := pos, outputLoc, declLocs := #[dl] }
-    let idx := st.globals.size
+        loc := pos, outputLoc, declLocs := #[dl], common }
     modify fun st =>
       { st with
         globals := st.globals.push g,

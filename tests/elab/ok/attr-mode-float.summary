@@ -1,0 +1,5 @@
+composite #1 struct s: size 4, align 4
+  m: float at byte 0
+object cf: const float, external linkage, definition, align 4, read-only
+  data: f32 0x3fc00000
+function add: SFtype (SFtype, DFtype), external linkage, external definition

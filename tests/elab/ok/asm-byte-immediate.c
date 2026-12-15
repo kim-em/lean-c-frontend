@@ -1,0 +1,23 @@
+/* x86-64's `N` constraint, an unsigned 8-bit immediate (musl's <bits/io.h>
+   uses "Nd" for port numbers): an integer constant from 0 to 255 (as a
+   signed value of its type) becomes `n`, and otherwise `N` is dropped, so
+   the operand is in the constraint's other places. */
+static inline void outb(unsigned char val, unsigned short port) {
+  __asm__ volatile("outb %0,%1" : : "a"(val), "Nd"(port));
+}
+static inline unsigned char inb(unsigned short port) {
+  unsigned char val;
+  __asm__ volatile("inb %1,%0" : "=a"(val) : "Nd"(port));
+  return val;
+}
+void ports(void) {
+  outb(inb(0x60), 0x80);
+  __asm__ volatile("outb %0,%1" : : "a"((unsigned char)1), "Nd"(0x80));
+  __asm__ volatile("outb %0,%1" : : "a"((unsigned char)1), "Nd"(0x3f8));
+  __asm__ volatile("# %0 %1 %2" : : "N"((unsigned short)255), "Ni"(1000), "nN"(7));
+}
+int out(void) {
+  int r;
+  __asm__("movl $1, %0" : "=rN"(r));
+  return r;
+}

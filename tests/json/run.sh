@@ -190,6 +190,24 @@ for v in f["body"]["locals"]:
 vlamut scope '
 for t in d["types"]:
     if t["kind"] == "array" and t["len"]["kind"] == "variable": t["len"]["bound"] = "__nope"'
+# Common symbols (tests/staticdata/common.c): the decoder refuses `common`
+# when false, or on an object that is not an external tentative definition
+# or is thread-local, and the checker on one that is weak or in a section.
+commut() {  # commut NAME ID PYTHON
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+g = {o["name"]: o for o in d["globals"]}
+'"$3"'
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/staticdata-common-gnu17.json" "$WORK/common-$1.json" &&
+    refuse "common: $1" "$2" "$WORK/common-$1.json"
+}
+commut false json.decode 'g["c_int"]["common"] = False'
+commut definition json.decode 'g["c_init"]["common"] = True'
+commut internal json.decode 'g["c_static"]["common"] = True'
+commut thread-local json.decode 'g["c_int"]["threadLocal"] = True'
+commut weak json.check 'g["c_weak"]["common"] = True'
+commut section json.check 'g["c_section"]["common"] = True'
 # A file that is not in the canonical form still decodes, with a note.
 python3 -I -c "import json,sys; json.dump(json.load(open(sys.argv[1])), open(sys.argv[2],'w'), indent=1)" \
   "$WORK/sample.json" "$WORK/pretty.json"

@@ -27,6 +27,11 @@ for m in int addr size string string-addend string-end; do
     echo "FAIL mutation '$m' was not detected"; fail=1
   else echo "ok mutation '$m' detected"; fi
 done
+for m in common-align common-kind not-common; do
+  if CFRONTEND_MUTATE=$m python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/common.c" > /dev/null; then
+    echo "FAIL mutation '$m' was not detected"; fail=1
+  else echo "ok mutation '$m' detected"; fi
+done
 # Padding, unnamed bit-fields and inactive union bytes are not compared:
 # changing them must not be detected, and the fixture must have some, on
 # the target and with the compiler that the mutation uses.

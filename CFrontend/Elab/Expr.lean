@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import CFrontend.Elab.Types
 import CFrontend.Elab.Symbols
 import CFrontend.Float.Literal
+import CFrontend.Ast.LibcBuiltins
 
 /-!
 # Elaboration of expressions
@@ -113,18 +114,22 @@ def libatomicType (s : State) (name : String) : Option FunType :=
   | "__atomic_is_lock_free" => some (.mk b [sz, vp] false true)
   | _ => none
 
-/-- A call of a generic `libatomic` function, declared as an external
-function on first use (it is not visible as a name to the program). The
-arguments are already of the parameter types. -/
-def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+/-- A call of the external function `name` of type `ft`, which the
+frontend calls on the program's behalf (a generic `libatomic` function, or
+the libc function of a string or memory builtin, described as `what`): the
+function is declared on first use, without making `name` visible to the
+program, and shares its symbol with the program's own declarations of it,
+which must give it a compatible type; a symbol of an object is an error
+(`inUseId`). The arguments are already of the parameter types. -/
+def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
+    (inUseId : String := "decl.asm-label") : ElabM AExpr := do
   let st ← get
-  let some ft := libatomicType st name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
   let idx ← match st.symbols[name]? with
     | some (.function idx) =>
       if !compatibleFun st st.functions[idx]!.type ft then
-        fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than libatomic's"
+        fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than {what}'s"
       pure idx
-    | some _ => fail pos "decl.asm-label" s!"the libatomic name '{name}' is already in use"
+    | some _ => fail pos inUseId s!"the {what} name '{name}' is already in use"
     | none =>
       let idx := st.functions.size
       let fd : Ast.FunctionDecl :=
@@ -138,6 +143,11 @@ def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AE
   let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false)
     (.ofType (.pointer fty)) .rvalue pos
   return mkE (.call fe args f.type) f.type.ret .rvalue pos
+
+/-- A call of a generic `libatomic` function (`externCall`). -/
+def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let some ft := libatomicType (← get) name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
+  externCall name "libatomic" ft args pos
 
 /-- A fresh automatic object of type `t`, uninitialised, for the value a
 generic `libatomic` function reads or writes; the current function must
