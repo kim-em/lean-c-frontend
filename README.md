@@ -52,7 +52,8 @@ lean-cfront --decode-json f.json         # read it back and check its round trip
 ```
 
 Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
-`--target=x86_64-linux|aarch64-linux`, `--cpp=internal|external` (default internal), `--cc=CC`,
+`--target=x86_64-linux|aarch64-linux|x86_64-linux-ldbl64`, `-mlong-double-64` (GCC's option:
+`long double` is binary64, the target `x86_64-linux-ldbl64`), `--cpp=internal|external` (default internal), `--cc=CC`,
 `--max-preprocessed-size=BYTES`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
 `--no-check`, `-w` and `--reject=CLASS,...` (an elaboration profile:
@@ -90,6 +91,10 @@ under `qemu-aarch64` (`tests/aarch64/roundtrip.sh`). It needs `gcc-aarch64-linux
 they are missing, except in CI. With Docker, an Ubuntu 26.04 image with
 those packages and `python3` can run it on the host-built tree:
 `docker run --rm -v $PWD:$PWD -w $PWD IMAGE tests/aarch64/run.sh`.
+
+`tests/ldbl64/run.sh` checks the target `x86_64-linux-ldbl64` against
+`gcc -mlong-double-64` (predefined macros, `<float.h>`, layout, static
+data, the interpreter, the `--emit=c` round trip and JSON).
 
 Third-party tools and test inputs are fetched at test time, never committed;
 see `tests/THIRD_PARTY.md`.

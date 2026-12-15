@@ -3753,6 +3753,10 @@
                   "items": {
                     "$ref": "#/$defs/dataItem"
                   }
+                },
+                "freeFloat": {
+                  "description": "The first floating operation of the typed initialiser whose result C does not determine (docs/INTERP.md, Free floating results); optional, absent when there is none.",
+                  "$ref": "#/$defs/pos"
                 }
               },
               "required": [

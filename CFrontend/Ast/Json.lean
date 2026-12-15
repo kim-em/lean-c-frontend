@@ -526,6 +526,9 @@ def floatTagOK (ty : QualType) (v : FloatBits) : Bool :=
   match ty.ty, v with
   | .float .float, .binary32 _ | .complex .float, .binary32 _ => true
   | .float .double, .binary64 _ | .complex .double, .binary64 _ => true
+  -- A binary64 `long double` (`Target.longDouble64`; the checker checks
+  -- that the program's target has one).
+  | .float .longDouble, .binary64 _ => true
   | _, _ => false
 
 /-- Record a floating constant of the wrong format (`EncState.badFloat`). -/
@@ -679,7 +682,10 @@ def wDataItem : DataItem → EncM Unit
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
 
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
-  openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem; close
+  openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem
+  -- Optional, omitted when absent.
+  if let some l := g.freeFloat then key "freeFloat"; wPos l
+  close
 
 def wDeclLoc (d : DeclLoc) : EncM Unit := do
   openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
@@ -901,13 +907,15 @@ def decBits (w : Nat) (j : Json) : DecM (BitVec w) := do
   fail s!"the bit pattern {Json.render j} does not fit in {w} bits"
 
 /-- The bit pattern of a floating constant, or of a part of a complex
-constant, of type `ty`: in the format of `float` (binary32) or `double`
-(binary64). -/
+constant, of type `ty`: in the format of `float` (binary32), or of
+`double` or a binary64 `long double` (binary64; whether the program's
+target has a binary64 `long double`, `Target.longDouble64`, is the
+checker's to check). -/
 def decFloatBits (ty : QualType) (j : Json) : DecM FloatBits := do
   match ty.ty with
   | .float .float | .complex .float => return .binary32 (← decBits 32 j)
-  | .float .double | .complex .double => return .binary64 (← decBits 64 j)
-  | _ => fail "a floating constant whose type is not float, double or their complex types"
+  | .float .double | .complex .double | .float .longDouble => return .binary64 (← decBits 64 j)
+  | _ => fail "a floating constant whose type is not float, double, long double or the complex types of the first two"
 
 def decEnum [JsonEnum α] (what : String) (j : Json) : DecM α := do
   let s ← decStr j
@@ -1461,8 +1469,9 @@ def decDataItem (j : Json) : DecM DataItem := do
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 
 def decGlobalInit (j : Json) : DecM GlobalInit := do
-  let fs ← fields j "an initialiser" #["typed", "flat"]
-  return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem) }
+  let fs ← fieldsOpt j "an initialiser" #["typed", "flat"] #["freeFloat"]
+  return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem),
+           freeFloat := ← fldD fs "freeFloat" none (some <$> decPos ·) }
 
 def decDeclLoc (j : Json) : DecM DeclLoc := do
   let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"] #["implicit"]

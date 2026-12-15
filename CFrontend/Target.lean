@@ -229,6 +229,11 @@ structure Target where
   gnuOnlyMacros : List (String × String)
   /-- The inline-assembly facts: register classes and clobber names. -/
   asm : AsmTarget
+  /-- The options a host compiler for `arch` needs to compile for this
+  target (`-mlong-double-64` for `x86_64_linux_ldbl64`): the external
+  preprocessor's probe and command line pass them, and so must a compiler
+  of the `--emit=c` output. -/
+  ccFlags : List String
 
 namespace Target
 
@@ -265,13 +270,14 @@ def sameFacts (a b : Target) : Bool :=
   | ⟨name, arch, intLayout, pointer, floatLayout, floatFormat, complexLayout, charSigned, sizeT, ptrdiffT,
       intptrT, uintptrT, intmaxT, uintmaxT, wcharT, wintT, char16T, char32T, sigAtomicT, intN,
       uintN, intFastN, uintFastN, vaList, compositeLayout, enumRule, lockFreeSizes, atomicAlignSizes,
-      syncCasSizes, biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros, asm⟩,
+      syncCasSizes, biggestAlignment, arrayObjectAlign, byteOrder, archMacros, gnuOnlyMacros, asm,
+      ccFlags⟩,
     ⟨name', arch', intLayout', pointer', floatLayout', floatFormat', complexLayout', charSigned', sizeT',
       ptrdiffT', intptrT', uintptrT', intmaxT', uintmaxT', wcharT', wintT', char16T', char32T',
       sigAtomicT', intN', uintN', intFastN', uintFastN', vaList', compositeLayout', enumRule',
       lockFreeSizes', atomicAlignSizes', syncCasSizes', biggestAlignment', arrayObjectAlign',
       byteOrder', archMacros',
-      gnuOnlyMacros', asm'⟩ =>
+      gnuOnlyMacros', asm', ccFlags'⟩ =>
     let widths := [8, 16, 32, 64]
     name == name' && arch == arch' &&
       IntKind.all.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
@@ -288,7 +294,8 @@ def sameFacts (a b : Target) : Bool :=
       syncCasSizes == syncCasSizes' &&
       biggestAlignment == biggestAlignment' && arrayObjectAlign == arrayObjectAlign' &&
       byteOrder == byteOrder' &&
-      archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros' && asm == asm'
+      archMacros == archMacros' && gnuOnlyMacros == gnuOnlyMacros' && asm == asm' &&
+      ccFlags == ccFlags'
 
 /-- Whether objects of `size` bytes are lock-free. -/
 def isLockFree (t : Target) (size : Nat) : Bool := t.lockFreeSizes.contains size
@@ -380,6 +387,7 @@ def x86_64_linux : Target where
     ("__unix", "1"), ("__unix__", "1"), ("__ELF__", "1")]
   gnuOnlyMacros := [("linux", "1"), ("unix", "1")]
   asm := .x86_64
+  ccFlags := []
 
 /-- AArch64 Linux (the AArch64 procedure call standard, AAPCS64, with the
 LP64 data model, and glibc). It differs from x86-64 Linux in that plain
@@ -473,11 +481,48 @@ def aarch64_linux : Target where
     ("__unix", "1"), ("__unix__", "1"), ("__ELF__", "1")]
   gnuOnlyMacros := [("linux", "1"), ("unix", "1")]
   asm := .aarch64
+  ccFlags := []
+
+/-- Whether `long double` has the representation of `double` (binary64,
+with `double`'s size and alignment), as with GCC's `-mlong-double-64`. -/
+def longDouble64 (t : Target) : Bool := t.floatFormat .longDouble == .binary64
+
+/-- Whether the frontend has values of the floating kind `fk` on this
+target: its format must be that of the frontend's floating values
+(`Ast.FloatBits`), binary32 for `float` and binary64 for `double` and
+`long double`. `long double` values are therefore supported only when
+`long double` is binary64 (`longDouble64`); the x87 extended format and
+binary128 are not. -/
+def floatSupported (t : Target) (fk : FloatKind) : Bool :=
+  match fk, t.floatFormat fk with
+  | .float, .binary32 | .double, .binary64 | .longDouble, .binary64 => true
+  | _, _ => false
+
+/-- The target `t` with GCC's `-mlong-double-64`: `long double` is
+binary64, 8 bytes with 8-byte alignment, like `double` (C11 6.2.5p10 only
+requires its values to include those of `double`), and `long double
+_Complex` is 16 bytes with 8-byte alignment. It remains a type of its own,
+distinct from `double` for compatibility and `_Generic`. GCC defines
+`__LONG_DOUBLE_64__` and needs `-mlong-double-64` (`ccFlags`); the
+target's name gets the suffix `-ldbl64`. -/
+def withLongDouble64 (t : Target) : Target :=
+  { t with
+    name := t.name ++ "-ldbl64"
+    floatLayout := fun k => if k == .longDouble then ⟨8, 8⟩ else t.floatLayout k
+    floatFormat := fun k => if k == .longDouble then .binary64 else t.floatFormat k
+    complexLayout := fun k => if k == .longDouble then ⟨16, 8⟩ else t.complexLayout k
+    archMacros := t.archMacros ++ [("__LONG_DOUBLE_64__", "1")]
+    ccFlags := t.ccFlags ++ ["-mlong-double-64"] }
+
+/-- x86-64 Linux with GCC's `-mlong-double-64` (`withLongDouble64`).
+AArch64 has no such variant: GCC for AArch64 does not accept
+`-mlong-double-64`. -/
+def x86_64_linux_ldbl64 : Target := x86_64_linux.withLongDouble64
 
 instance : Inhabited Target := ⟨x86_64_linux⟩
 
 /-- The targets known to `--target`. -/
-def all : List Target := [x86_64_linux, aarch64_linux]
+def all : List Target := [x86_64_linux, aarch64_linux, x86_64_linux_ldbl64]
 
 def byName? (n : String) : Option Target := all.find? (·.name == n)
 

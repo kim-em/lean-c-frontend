@@ -271,6 +271,17 @@ def profileCases : List TestCase :=
     rejected .complex "float _Complex z;",
     rejected .int128 "__int128 x;",
     rejected .longDouble "long double x = 1;",
+    elabFails "long double in a declaration that has no value (#79)" (env [.longDouble])
+      "extern long double x;" "profile.long-double",
+    elabFails "long double _Complex in a sizeof operand" (env [.longDouble])
+      "unsigned long n = sizeof(long double _Complex);" "profile.long-double",
+    elabFails "long double on the 64-bit long double target"
+      ({ env [.longDouble] with target := Target.x86_64_linux_ldbl64 })
+      "char a[sizeof(long double)];" "profile.long-double",
+    elabOk "long double in a system header's declarations"
+      ({ envWith [("/sys/h.h", "long double ldf(long double);\nstruct L { long double x; };\n")]
+         with profile := Profile.ofList [.longDouble] })
+      "#include <h.h>\nint x;\n",
     rejected .bitInt "_BitInt(4) x;",
     rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
     elabFails "a statement expression in the type of a compound literal used as a list"

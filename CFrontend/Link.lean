@@ -177,7 +177,7 @@ def mapLocal (r : Remap) (v : LocalVar) : LocalVar := { v with type := mapQT r v
 
 def mapGlobal (r : Remap) (g : GlobalVar) : GlobalVar :=
   { g with symbol := r.sym g.symbol, type := mapQT r g.type, attrs := mapAttrs r g.attrs,
-           init := g.init.map fun gi => { typed := mapSI r gi.typed, flat := gi.flat.map (mapItem r) } }
+           init := g.init.map fun gi => { gi with typed := mapSI r gi.typed, flat := gi.flat.map (mapItem r) } }
 
 def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
   { f with symbol := r.sym f.symbol, type := mapFT r f.type, attrs := mapAttrs r f.attrs,

@@ -123,11 +123,15 @@ def ptr : UInt8 := 10
 def int128 : UInt8 := 11
 def complex32 : UInt8 := 12
 def complex64 : UInt8 := 13
+/-- `long double` (when it is binary64, `Target.longDouble64`): a type of
+its own, distinct from `double`. -/
+def longDouble : UInt8 := 14
 def name (t : UInt8) : String :=
   match t.toNat with
   | 2 => "a character type" | 3 => "_Bool" | 4 => "short" | 5 => "int" | 6 => "long"
   | 7 => "long long" | 8 => "float" | 9 => "double" | 10 => "a pointer type"
-  | 11 => "__int128" | 12 => "float _Complex" | 13 => "double _Complex" | _ => "no type"
+  | 11 => "__int128" | 12 => "float _Complex" | 13 => "double _Complex" | 14 => "long double"
+  | _ => "no type"
 /-- The real part type's tag of a complex tag. -/
 def partOf (t : UInt8) : UInt8 :=
   if t == complex32 then float32 else if t == complex64 then float64 else t
@@ -237,6 +241,11 @@ structure IState where
   /-- Objects of the libc model, created when first needed: the ctype
   tables and the standard streams. -/
   libcObjs : Std.HashMap String AllocId := {}
+  /-- Where the run first executed a floating operation with a free result
+  (`FloatBits.isFree`: more than one result permitted), counting the
+  folding of static initialisers (`GlobalInit.freeFloat`); `none` if it has
+  executed none, so that every floating result so far was forced. -/
+  freeFloat : Option SrcPos := none
   deriving Inhabited
 
 abbrev M := EStateM Stop IState
@@ -253,6 +262,36 @@ def tick : M Unit := do
   let s ← get
   if s.fuel == 0 then throw (.outOfFuel s!"step budget of {s.cfg.fuel} exhausted")
   set { s with fuel := s.fuel - 1 }
+
+/-- Record that the run executed, at `loc`, a floating operation whose
+result is free (`IState.freeFloat`); the first location is kept. -/
+def noteFree (loc : SrcPos) : M Unit :=
+  modify fun s => if s.freeFloat.isSome then s else { s with freeFloat := some loc }
+
+/-- A floating operation at `loc` on the parts `operands` gave the parts
+`results`: record it if its result is free (`FloatBits.isFree`; `exact`
+for the sign operations and same-format conversions). -/
+def noteFloat (loc : SrcPos) (exact : Bool) (operands results : List FloatBits) : M Unit :=
+  if FloatBits.isFree exact operands results then noteFree loc else pure ()
+
+/-- `noteFloat` sets `IState.freeFloat` to `loc` if it was unset and the
+operation's result is free, and changes nothing else. -/
+theorem noteFloat_ok (loc : SrcPos) (exact : Bool) (ops rs : List FloatBits) (s : IState) :
+    noteFloat loc exact ops rs s =
+      .ok () { s with freeFloat := s.freeFloat <|> (if FloatBits.isFree exact ops rs then some loc else none) } := by
+  unfold noteFloat noteFree
+  cases hf : FloatBits.isFree exact ops rs <;> cases h : s.freeFloat <;>
+    simp [h, modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet, pure, EStateM.pure] <;>
+    cases s <;> simp_all
+
+/-- The reporting invariant of one operation: after `noteFloat`,
+`IState.freeFloat` is unset exactly when it was before and the operation's
+result is not free, so is forced (`CFrontend/Float/Free.lean`). -/
+theorem noteFloat_none (loc : SrcPos) (exact : Bool) (ops rs : List FloatBits) (s : IState) :
+    ∃ s', noteFloat loc exact ops rs s = .ok () s' ∧
+      (s'.freeFloat = none ↔ s.freeFloat = none ∧ FloatBits.isFree exact ops rs = false) := by
+  refine ⟨_, noteFloat_ok loc exact ops rs s, ?_⟩
+  cases s.freeFloat <;> cases FloatBits.isFree exact ops rs <;> simp
 
 def tgt : M Target := return (← get).ctx.target
 def prog : M Program := return (← get).ctx.prog
@@ -339,6 +378,7 @@ array of two real elements, which only has the same representation (C11
 6.2.5p13). -/
 def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .float .float => Tag.float32
+  | .float .longDouble => Tag.longDouble
   | .float _ => Tag.float64
   | .complex .float => Tag.complex32
   | .complex _ => Tag.complex64

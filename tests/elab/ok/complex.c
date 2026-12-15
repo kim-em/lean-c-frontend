@@ -13,7 +13,7 @@ static double _Complex quot = 1.0 / (1.0 + 1.0 * I);
 static const double re = __real__ (2.0 + 3.0 * I);
 _Static_assert(sizeof(float _Complex) == 8 && _Alignof(float _Complex) == 4, "");
 _Static_assert(sizeof(double _Complex) == 16 && _Alignof(double _Complex) == 8, "");
-_Static_assert(sizeof(long double _Complex) == 32, "");
+_Static_assert(sizeof(long double _Complex) == 2 * sizeof(long double), "");
 double _Complex take(double _Complex a, float _Complex b, double c);
 double _Complex take(double _Complex a, float _Complex b, double c) {
   double _Complex r = a * b + c;

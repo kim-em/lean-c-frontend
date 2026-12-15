@@ -31,6 +31,11 @@ def parse(data):
     if lines_end < 0 or not data.startswith(b"run: "):
         raise ValueError("missing 'run:' header")
     pos = lines_end + 1
+    # The line `floating: forced` or `floating: free LOC` (docs/INTERP.md).
+    end = data.find(b"\n", pos)
+    if end < 0 or not data[pos:end].startswith(b"floating: "):
+        raise ValueError("missing 'floating:' line")
+    pos = end + 1
     obs = []
     while pos < len(data):
         end = data.find(b"\n", pos)
