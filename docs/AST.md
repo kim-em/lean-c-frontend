@@ -33,7 +33,73 @@ A `Program` (`Ast/Program.lean`) has:
   definition's, and where GCC outputs an object or function among them is
   `outputLoc`, when present, else `loc` (*Objects*, *Functions*);
 - `builtins`: the embedder's builtins the program was elaborated with
-  (`Env.builtins`), which its `embedder` builtin nodes name (*Builtins*).
+  (`Env.builtins`), which its `embedder` builtin nodes name (*Builtins*);
+- `pragmas`: the pragmas outside function bodies (*Pragmas* below), in
+  source order. Their positions place them among the declarations as for
+  `fileAsms`: by `loc.offset` against the positions of the objects,
+  functions (`loc`, `declLocs`) and composites (`defRange`).
+
+### Pragmas
+
+Every `#pragma` directive (C11 6.10.6), and every `_Pragma` operator
+(6.10.9), which the preprocessor turns into one, that reaches the
+elaborated program is a `Pragma`: its `text`, the tokens after `pragma` as
+the preprocessor spells them (single spaces where there was white space,
+none at the ends: `GCC diagnostic ignored "-Wformat"`), and its position
+`loc`. The frontend does not tell the two spellings apart, since an
+external preprocessor writes a `_Pragma` as a directive too. The pragmas
+the preprocessor carries out (`once`, `push_macro`, `pop_macro`, `GCC
+poison`, `GCC system_header`, `GCC dependency`, `GCC warning`, `GCC
+error`) do not reach it, as with GCC's `-E`; every other pragma does,
+whether the frontend gives it a meaning or not:
+
+- the pragmas it rejects, those that would change the meaning of the
+  program in a way it does not model (`pack`, `scalar_storage_order`,
+  `weak`, `redefine_extname`, `GCC visibility`, and `STDC` pragmas that
+  would need the floating-point environment: `unsupported.pragma`), leave
+  no program;
+- those it accepts silently (`GCC diagnostic`, `GCC optimize`,
+  `push_options` and `pop_options`, the loop pragmas `GCC unroll`, `GCC
+  ivdep` and `GCC novector`, the `STDC` pragmas it supports, and its own
+  `lean_cfront inert` pragmas, below) are kept, with whatever effect they
+  have on the elaboration already in the program (`GCC diagnostic` only
+  changes diagnostics, the optimisation pragmas none, and the accepted
+  `STDC` pragmas keep the default floating-point environment);
+- those it does not know, and the other GCC pragmas, are kept too, after a
+  warning (`pragma.ignored`), so that an embedder can give its own pragmas
+  a meaning.
+
+A pragma among the statements of a function body (a block item, or before
+a sub-statement, `if (c) #pragma GCC unroll 4 for (...)`, where the pragma
+and the statement become a `block` without objects holding both) is a
+`Stmt.pragma` at its place; one among the members of a structure defined
+in a body (in a declaration, or in a type name in an expression, as in
+`sizeof (struct S { ... })`) is a `pragma` statement before the
+statements of the block item (or of the statement expression's value)
+that holds it. Every other pragma, between external
+declarations or inside one (among the members of a structure at file
+scope), is in `Program.pragmas`. A pragma that GCC ignores wherever it is
+(`Syntax.positionalPragma` says which are not) is kept at the first
+boundary between items after it (a member, a block item, an external
+declaration), as the parser places it.
+
+`--emit=c` (*The C output*, below) prints as written only the pragmas
+whose effect the frontend models, or that are harmless where it prints
+them (`Pragma.emitKind`): the `STDC` pragmas (which GCC ignores), its own
+`lean_cfront` pragmas, and a loop pragma directly before the loop it
+applies to. Every other pragma, which the output's reordering could move
+out of its scope (`GCC diagnostic`), or whose effect the frontend does not
+model (an unknown pragma, `GCC optimize`), is printed inert, as `#pragma
+lean_cfront inert T` for the pragma with text `T`: GCC ignores it, and the
+frontend accepts it silently and keeps it, as a pragma with that text, so
+that the output's own output is the same.
+
+(Design note, AST version 1, decision 22: the pragmas in bodies are a new
+statement, added before version 1 is declared stable, rather than an
+optional member, because their place among the statements is the fact to
+record, and statements have no positions that a list of pragmas beside
+them could be placed by. At file scope the declarations have positions,
+so an optional list placed by them, as `fileAsms` is, suffices.)
 
 A program elaborated under an elaboration profile (`docs/INTERFACE.md`,
 *Elaboration profiles*) contains none of the types and nodes of the
@@ -544,6 +610,35 @@ Each `GlobalVar` records:
   A tentative definition is a definition with a zero initialiser at the end
   of the translation unit (6.9.2). A tentative definition of an array of
   unknown size gets one element, with a warning;
+- `common`, optional (absent means false): whether the object is a common
+  symbol, as GCC's `common` attribute makes it (GCC manual, *Common
+  Variable Attributes*; GCC 11, 13 and 15 as a black box). It is true when
+  the status is `tentative`, the linkage `external`, the object is neither
+  weak nor in a named section, and its *last* tentative definition has the
+  attribute: `int x; int x __attribute__((common));` is a common symbol,
+  `int x __attribute__((common)); int x;` is not, and `extern`
+  declarations do not count. A common symbol has no section: the linker
+  merges the common symbols of one name into one object of the largest
+  size and alignment, a strong definition of the name prevails over them,
+  and they prevail over weak definitions (`Link.link` does the same). With
+  an initialiser, `static`, at block scope, or with `weak` or `section`,
+  the attribute has no effect, as in GCC; on a thread-local object (which
+  GCC makes a TLS common symbol) it is `unsupported.attribute`. `readOnly`
+  is still the type's (`const int x __attribute__((common));`), but a
+  common symbol is never in a read-only section. `nocommon` is the default
+  and has no other effect: `common` after `nocommon` on the same object, in
+  one attribute list or an earlier declaration, is ignored with a warning,
+  and so is `nocommon` after `common` (`attr.ignored`, as GCC); both are
+  ignored with a warning on a function or a typedef. Within one
+  declaration, "after" is GCC's order: the declarator's attributes and
+  those after it, then those before the declarator, then the specifiers'
+  (`__attribute__((nocommon)) int x __attribute__((common));` is a common
+  symbol). A GNU alias of a common symbol is an error (`decl.alias-common`;
+  GCC's assembler rejects it), and a common symbol that shares its symbol
+  with another definition, tentative or not, through assembler names is
+  `unsupported.common-symbol` (GCC's result depends on their order). Every
+  other tentative definition is an ordinary zero-initialised definition,
+  never a common symbol;
 - whether it is thread-local (`_Thread_local`, `thread_local`, `__thread`;
   only at file scope, or at block scope with `static` or `extern`, C11
   6.7.1p3), and its TLS model when `tls_model` gave one (`none` means the
@@ -713,17 +808,57 @@ A defined function's `FunctionBody` has:
   object's value is then indeterminate; the frontend warns
   (`stmt.jump-past-init`);
 - `ite c t e` (a missing `else` is `null`), `while c body`,
-  `doWhile body c`, `for cond step body` (a `for` with an initialisation
-  clause is a `block` holding the initialisation and then the loop);
+  `doWhile body c`, `for cond step body init` (below);
 - `switch e body`, where `e` is the promoted controlling expression, with
   `case lo hi s` (`lo = hi` except for GNU ranges; the values are
   converted to the promoted type) and `default s` anywhere inside `body`
   outside nested `switch`es;
 - `label name s`, `goto name`, `break`, `continue`, `ret e`, with `e`
   converted to the return type;
-- `asm info outputs inputs`: a GNU `asm` statement (below).
+- `asm info outputs inputs`: a GNU `asm` statement (below);
+- `pragma directive`: a `#pragma` in the body, at its place (*Pragmas*); it
+  does nothing.
 
 Conditions are scalar rvalues, compared with 0.
+
+A `for` statement is a block (6.8.5p5) whose first clause (6.8.5.3) is
+evaluated, or declares, before the loop. The `for` node holds the loop
+(`for (; cond; step) body`); its first clause, when it has one, is in the
+loop's own block, and `init` (`ForInit`) says what it is:
+
+- `none`: there is none, `for (; cond; step)`. The `for` is a statement
+  like any other (in a `block` only when the loop bounds objects, such as
+  compound literals in `cond`);
+- `expr`: an expression. The `for` is the last statement of a `block`
+  whose other statement is the expression's, `expr e`, just before it;
+- `decl objects`: a declaration, of the automatic objects `objects` (their
+  unique names, in order: each is a local of the block, or a variable
+  length array its `vlaAlloc` allocates). The `for` is the last statement
+  of a `block`, or the last before its final `vlaFree`, and the
+  statements before it are the declaration's: initialisations,
+  allocations and variably modified declarations of the declared objects,
+  bounds of variably modified types (and pragmas among the members of a
+  structure it defines). It declares at least one object (C11 6.8.5p3; a
+  declaration of only a tag is rejected, `stmt.for-decl`). The block's `locals` are the declared objects and
+  the compound literals of the clause, the condition and the step.
+
+So `for (int i = 0, j; i < n; i++) s` is `block [i, j] [init i ..., for
+(i < n) (i++) s (decl [i, j])]`, and `for (i = 0; i < n; i++) s` is `block
+[] [expr (i = 0), for (i < n) (i++) s expr]`. `init` does not change what
+the statement does: a backend can ignore it, and run the block as any
+other. The checker checks the placement (a `for` with a first clause
+nowhere else, not even as the body of a statement expression), the single
+expression statement of `expr`, and that the `decl` objects are distinct
+objects of the block.
+
+(Design note, AST version 1, decision 22: the clause is recorded by a
+field of `for` that the other statements' shape does not depend on, rather
+than by moving the clause into the `for` node or by a new statement, so
+that every statement keeps its meaning, the scopes and lifetimes of the
+declared objects stay their block's, and the rules for jumps into the
+scope of variably modified declarations, which read the block's
+statements in order, see the clause's statements as before. In JSON the
+field is an optional member.)
 
 ### Variably modified types
 
@@ -907,7 +1042,11 @@ apart from its operand expressions:
   *Extended Asm*); `name` is the `[name]` an operand may have;
 - `clobbers`: `memory`, `cc`, and register names of the target, as written
   without a leading `%`;
-- `loc`: the position of the `asm` keyword.
+- `loc`: the position of the `asm` keyword;
+- `percentClobbers`: the indices into `clobbers`, increasing, of the
+  clobbers written with the leading `%` that GCC accepts (`"%rax"`): with
+  it, each clobber's spelling is `"%" ++ clobbers[i]` for a listed `i`,
+  and `clobbers[i]` for the others. Empty when none had one.
 
 `outputs[i]` is the lvalue of output `info.outputs[i]`, not `const` (in
 any part) and not atomic: a modifiable lvalue when the constraint allows a
@@ -1056,6 +1195,24 @@ same place as output `n`). The register classes mean, on x86-64: `r` and
 the GCC manual: an output is `=` or `+`, an optional `&`, then the places;
 an input is the places, or one digit. `AsmConstraint.renderOutput` and
 `renderInput` print it back (`--emit=c`, `--emit=summary`).
+
+**x86-64's `N`** (`AsmTarget.byteImm`), an unsigned 8-bit immediate (the
+port number of `in` and `out`; musl's `<bits/io.h>` uses `"Nd"`), is
+resolved by the elaborator and has no place of its own. As GCC 11, 13 and
+15 do, it accepts an integer constant expression whose value, as a signed
+integer of the operand's width, is from 0 to 255 (`(unsigned short)255`
+is one; `(unsigned char)200`, -56 in that width, and 256 are not). For
+an input whose operand is such a constant, `N` becomes `n` (unless the
+constraint has `n` already); otherwise it is dropped, so the operand is in
+the constraint's other places (`"Nd"(port)` is `"d"(port)`, `"Nd"(1000)`
+is `"d"(1000)`, `"Nd"(0x80)` is `"nd"(0x80)`, as GCC chooses), and an
+input with no other place is `asm.immediate` (GCC: "impossible constraint
+in 'asm'"). Deciding this does not read the operand: an lvalue is never
+such a constant, so `"Nm"(x)` of an object `x` of any type, `long double`
+or incomplete included, is `"m"(x)`. In an output, `N` is an immediate as `n` is (dropped, or
+`asm.constraint` when it is the only place). The AST records the resolved
+constraint. On AArch64, where GCC's `N` is another constraint (an
+immediate of a 64-bit `mov`), it is `unsupported.asm-constraint`.
 
 Anything else is outside the subset and rejected: other constraint letters
 (`g`, `X`, `o`, `p`, the machine-specific ones), the modifiers `%`, `#`,
@@ -1406,7 +1563,15 @@ and such a conversion without a cast, are `unsupported.transparent-union`
 - `ptrAdd p i elemSize subtract` (pointer plus or minus an integer,
   scaled), `ptrDiff a b elemSize` (type `ptrdiff_t`).
 - `logAnd`, `logOr`, `cond`, `comma` keep their structure.
-- `deref`, `addrOf`, `member e composite index` (not a bit-field),
+- `deref e subscript`, `addrOf`, `member e composite index` (not a
+  bit-field). A subscript `E1[E2]` (6.5.2.1) is `deref` of the `ptrAdd`
+  (or `vmPtrAdd`) of the pointer and the index, whichever operand is
+  which (`i[p]` too, as `ptrAdd p i`), with `subscript` true; every other
+  `deref` (an explicit `*`, `->`, and the ones the frontend makes) has it
+  false, and means the same. A subscript's pointer is not a pointer to
+  function: GNU C's arithmetic on function pointers does not extend to
+  subscripts, which GCC rejects, and so does the frontend
+  (`expr.subscript`; `&*(p + 1)` is accepted).
   `bitField e composite index` (reads and writes go through the composite
   table's `BitFieldLayout`; a volatile access reads and writes exactly
   `unitSize` bytes at `unitOffset`).
@@ -1752,7 +1917,11 @@ selected expression; `sizeof` and `_Alignof` are the nodes of *Operators*,
 which keep their operand type with the value. String literals are
 `stringLit symbol`, lvalues of array type referring to an entry of
 `strings`, except where they initialise a character array.
-`__func__` is a string literal holding the function's name.
+`__func__` (6.4.2.2), and GCC's `__FUNCTION__` and
+`__PRETTY_FUNCTION__`, which are the same in C, is a string literal
+holding the function's name: one `strings` entry per function that uses
+it, with `func` true (`StringData.func`, false for every string literal),
+so that each `stringLit` of its symbol is a use of `__func__`.
 
 ### Builtins
 
@@ -1769,6 +1938,53 @@ which keep their operand type with the value. String literals are
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
 | `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
+
+**The libc string and memory builtins** are not `Builtin` nodes:
+`__builtin_F(args)` is a `call` of the external function `F`, as GCC emits
+when it does not expand the builtin inline, with GCC's prototype for `F`
+(`Ast.libcBuiltinType`; GCC 11, 13 and 15 accept the same set, as a black
+box) and the arguments converted as for that prototype. As in GCC, the
+callee is the program's declaration of the C name `F` when it has one in
+scope, under its assembler name (`size_t strlen(const char *)
+__asm__("my_len");` makes `__builtin_strlen` call `my_len`); otherwise the
+function of the symbol `F`, declared on first use when there is none (a
+`FunctionDecl` with no definition), without becoming a name the program
+can use. Every declaration of `F`, before the call or after it, must give
+it a type compatible with the prototype (`decl.conflicting-types`; GCC
+only warns), and an object named `F` with linkage, before or after, is an
+error (`unsupported.builtin` before it, `decl.conflicting-types` after);
+so is a symbol `F` of an object. When the program declares `F` without a
+prototype (`size_t strlen();`), the call is through the callee converted
+to a pointer to the prototype (`pointerToPointer`), so that its arguments
+are passed as the prototype's parameters. The functions and prototypes,
+with `size_t` the target's:
+
+| `F` | prototype |
+|---|---|
+| `memchr` | `void *(const void *, int, size_t)` |
+| `memcmp`, `bcmp` | `int (const void *, const void *, size_t)` |
+| `memmove`, `mempcpy` | `void *(void *, const void *, size_t)` |
+| `memset` | `void *(void *, int, size_t)` |
+| `bzero` | `void (void *, size_t)` |
+| `bcopy` | `void (const void *, void *, size_t)` |
+| `strlen` | `size_t (const char *)` |
+| `strnlen` | `size_t (const char *, size_t)` |
+| `strcmp`, `strcasecmp` | `int (const char *, const char *)` |
+| `strncmp`, `strncasecmp` | `int (const char *, const char *, size_t)` |
+| `strcpy`, `strcat`, `stpcpy` | `char *(char *, const char *)` |
+| `strncpy`, `strncat`, `stpncpy` | `char *(char *, const char *, size_t)` |
+| `strchr`, `strrchr`, `index`, `rindex` | `char *(const char *, int)` |
+| `strstr`, `strpbrk` | `char *(const char *, const char *)` |
+| `strspn`, `strcspn` | `size_t (const char *, const char *)` |
+| `strdup` | `char *(const char *)` |
+| `strndup` | `char *(const char *, size_t)` |
+
+GCC folds some of these calls with constant arguments (`__builtin_strlen("abc")`
+is an integer constant expression for GCC, and `__builtin_constant_p` of
+it is 1). The frontend does not: such a call is not a constant expression
+(an error where one is required) and `__builtin_constant_p` of it is 0, as
+for a plain call of `strlen`, which GCC also folds. The `_chk` variants
+(`__builtin___memcpy_chk`, ...) are not supported.
 
 A `builtin b args name` node keeps the callee's spelling, `name`
 (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on LP64, with
@@ -1949,13 +2165,27 @@ These attributes are honoured:
   `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
-- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `TI`,
-  `word` and `pointer` select the integer type of that size with the
+- `mode`, for the integer modes and the `float` and `double` modes, also
+  spelt `__TI__` and so on (GCC 11, 13 and 15 agree, checked with
+  `_Generic`). `QI`/`byte`, `HI`, `SI`, `DI`, `TI`, `word` and `pointer`
+  on an integer type select the integer type of that size with the
   declared type's signedness: `signed char`, `short`, `int`, `long` or
-  `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
-  Every other mode is rejected (with `unsupported.attribute`), including
-  the floating, complex and vector modes: this is the policy, and those
-  modes would need types PLAN.md does not support;
+  `__int128`, or their unsigned versions (plain `char` has the target's
+  signedness, so `char` with `mode(TI)` is `unsigned __int128` on AArch64).
+  glibc uses `mode(__word__)` in `<sys/types.h>`. `SF` and `DF` on a real
+  floating type (`float`, `double`, `long double`) select `float` and
+  `double`, as libgcc-style code spells them (`typedef float SFtype
+  __attribute__((mode(SF)))`); the qualifiers stay. On a parameter the mode
+  gives the declared type, before its adjustment, so it changes the
+  prototype (`double __attribute__((mode(SF))) x` is a `float`
+  parameter); on a function, declared or defined, it applies to the
+  function. GCC rejects a floating mode on any other type, and an integer
+  mode on a floating or complex type (`attr.mode-type`). An integer mode on `_Bool`, an enumeration or a
+  pointer, and every other mode, including the other floating modes (`HF`,
+  `XF`, `TF`, ...), the complex modes (`SC`, `DC`) and the vector modes, is
+  rejected (`unsupported.attribute`): those would need types PLAN.md does
+  not support;
+- `common` and `nocommon`, on objects (*Objects*, `GlobalVar.common`);
 - `transparent_union`, on a union's definition or glibc's typedef of an
   untagged union (*Transparent unions*).
 
@@ -2076,6 +2306,19 @@ written with the suffix `L` (`__builtin_nanl("")` for a NaN).
    (below), and the globals of the program.
 6. The function definitions.
 
+The program's file-scope pragmas (`Program.pragmas`) are printed as
+`#pragma` lines among the function definitions: each before the first
+definition (in the order of item 6) whose position follows it, those before
+the first definition after the prelude (before the enums), and those after
+the last at the end. Their places relative to the types and objects are not
+kept, which is why only those whose effect that cannot change are printed
+as written (*Pragmas* above: the `STDC` pragmas, which only matter to the
+function bodies after them), the others inert, `#pragma lean_cfront inert
+...`. With file-scope `asm` they are placed by position as the `asm` are
+(*Statements and automatic initialisers*, below). So a program's `GCC
+diagnostic` pragmas do not apply to the output (not to the output's own
+`GCC diagnostic ignored "-Wint-conversion"`, below, either).
+
 Typedefs are expanded: every type is printed from its structure. The
 typedef name a type was written with is not used.
 
@@ -2172,6 +2415,8 @@ the layouts are those of the original.
   itself (`__atomic_test_and_set`'s to `_Bool`) is kept. The definition
   of a transparent union has `__attribute__((transparent_union))` after
   the keyword.
+- A subscript (`deref` with `subscript`) is printed as one, `(p[i])`
+  (`i[p]` as `(p[i])` too), and every other `deref` with `*`.
 - Every operator is parenthesised: `(a + b)`, `(*p)`, `(s.m)`, `(f(x))`,
   except that the left operand of a binary operator of the same
   precedence (C's binary operators associate to the left) is not: `(a + b +
@@ -2334,6 +2579,27 @@ the layouts are those of the original.
 - Every sub-statement of `if`, `while`, `do`, `for` and `switch` is printed
   as a block. `case` values are printed in the promoted type of the
   controlling expression; ranges as `case lo ... hi:`.
+- A `for` statement with a first clause (`ForInit`) is printed with the
+  clause in its header when the header can hold it: an expression,
+  `for (i = 0; ...)`, when the block's other objects are compound literals
+  printed in place; a declaration of one object whose type is not variably
+  modified (and that is not an explicit register variable), `for (int i =
+  0; ...)`, with its initialiser when its initialisation is one store of
+  the whole object or it is declared at its initialisation (below). Such a
+  block that is a sub-statement is printed in braces around the `for`.
+  Otherwise the block is printed as any other, its declarations at its
+  start and the loop as `for (; ...)`, which elaborates to a `for` without
+  a first clause (`for (int i = 0, j = 1; ...)` becomes `{ int i; int j; i
+  = 0; j = 1; for (; ...) }`).
+- A `pragma` statement is a `#pragma` line, in a statement expression
+  (printed on one line) a `_Pragma("...")` operator, whose string escapes
+  only `\` and `"` (which is what `_Pragma` undoes); as written or inert
+  as *Pragmas* above says. A loop pragma is printed as written when the
+  statement after it is printed as a loop. A loop pragma before the block
+  of a `for` statement whose header cannot hold its first clause is
+  printed in that block, after the clause's statements and directly before
+  the loop. A label whose statement is a pragma is followed by a null
+  statement, `L: ;`, and the pragma goes on the next line.
 - The `return 0` the elaborator adds at the end of `main` is not printed
   (the next elaboration adds it again).
 - Variably modified types (*Variably modified types* above): a hidden
@@ -2384,8 +2650,9 @@ the layouts are those of the original.
   elsewhere) only arises this way.
 - An `asm` statement is printed as `__asm__ __volatile__ ("template" :
   outputs : inputs : clobbers);` (without `__volatile__` when it is not
-  volatile), its constraints from the structured form and its operands as
-  expressions; a basic `asm` as `__asm__ ("template");`. A template whose
+  volatile), its constraints from the structured form, its operands as
+  expressions and its clobbers as written (with the `%` of those in
+  `percentClobbers`); a basic `asm` as `__asm__ ("template");`. A template whose
   bytes are not UTF-8 is printed from its bytes, each byte that is not
   ASCII as an octal escape (`\377`). An operand named
   like one of the keywords the output renames (`asm`, `typeof`, in strict
@@ -2432,7 +2699,10 @@ the layouts are those of the original.
   is only declared.
 - The attributes `section`, `weak`, `visibility`, `used`, `aligned` and
   `tls_model` are printed on every declaration, `alias` on the defining
-  one; `noreturn`, `noinline` and `always_inline` on functions. With
+  one, and `common` on the tentative definition of a common symbol
+  (`GlobalVar.common`), which is the last declaration of it the output
+  has, so GCC makes it a common symbol again; `noreturn`, `noinline` and
+  `always_inline` on functions. With
   file-scope `asm`, the first declaration of an object or function defined
   with a `section` is printed without it (above).
 - Static data is printed from the typed initialiser (`StaticInit`):
@@ -2496,6 +2766,15 @@ normalisation:
   infinities become casts, negations and divisions;
 - sub-statements become blocks; a statement expression without a value
   gets a final null statement;
+- a `for` statement whose first clause the output does not write in its
+  header (*Statements and automatic initialisers* above) has none
+  (`ForInit.none`), the clause's statements staying in its block; a label
+  whose statement is a pragma labels a null statement before it;
+- file-scope pragmas move among the definitions (*Layout of the output*),
+  and the positions of every pragma change; a pragma printed inert has the
+  text `lean_cfront inert T`; a loop pragma before the block of a `for`
+  statement whose header could not hold the first clause moves into the
+  block, before the loop;
 - initialisers lose their zero members, and a character array initialised
   from a wide string a braced list; an object of internal or no linkage
   with all-zero static data has no initialiser (a tentative definition at
@@ -2578,6 +2857,12 @@ static data, and every function body, under the normalisation above:
   side-effect-free expression twice. Any other local initialised from a
   parameter (`int (*q)[(++hits, n)] = p`, or `int (*q)[n] = p`) is listed
   as written;
+- a subscript is listed as `*` of its operand (`(* (ptr+ a i))`), and a
+  `for` without its first clause, whose statements are listed in the
+  block before it; a `pragma` statement as `pragma "text"`, where it is,
+  with the text an inert pragma keeps (`lean_cfront inert T` as `T`), and a
+  loop pragma before the block of a `for` statement in the block, before
+  the loop; file-scope pragmas are not listed;
 - an `asm` statement is listed with its structured form, an operand name
   `__lcf_kw_asm` being `asm`, both where the operand is declared and in
   the template's references to it (`%[__lcf_kw_asm]`, with modifiers
@@ -2709,6 +2994,7 @@ language should do the same.
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
 | `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
 | `builtins` | array of `{"name":S,"params":[P...],"result":R}` (then `"variadic":true` for a variadic one), the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
+| `pragmas` | array of `{"text":S,"loc":P}`, the pragmas outside function bodies (*Pragmas*); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -2770,8 +3056,10 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
 `"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
-a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`): absent
-means none, and the encoder omits them then. A `DeclLoc` D is
+a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`) and
+`"common":true`: absent means none (or false), and the encoder omits them
+then. The decoder rejects `"common":false`, and `common` on an object that
+is not an external tentative definition or is thread-local. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent
 means false). The decoder rejects an implicit declaration that is not a
@@ -2810,7 +3098,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `vmPtrDiff` | `lhs`; `rhs`; `elemSize`: E |
 | `logAnd`, `logOr`, `comma`, `assign` | `lhs`; `rhs` |
 | `cond` | `c`; `t`; `e` |
-| `deref`, `addrOf` | `e` |
+| `deref` | `e`; `subscript`: B, written only when true (a missing member is false) |
+| `addrOf` | `e` |
 | `member`, `bitField` | `e`; `composite`: N; `index`: N |
 | `complexPart` | `imag`: B; `e` |
 | `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
@@ -2882,7 +3171,7 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 | `ite` | `c`: E; `t`, `e`: statements |
 | `while` | `c`; `body` |
 | `doWhile` | `body`; `c` |
-| `for` | `cond`: E or null; `step`: E or null; `body` |
+| `for` | `cond`: E or null; `step`: E or null; `body`; `init`: `{"kind":"expr"}` or `{"kind":"decl","objects":[S...]}`, optional: absent means `none`, and the encoder omits it then |
 | `switch` | `e`; `body` |
 | `case` | `lo`: I; `hi`: I; `s`: statement |
 | `default` | `s` |
@@ -2897,6 +3186,7 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 | `vlaFree` | `names`: [S...] |
 | `vlaExit` | `names`: [S...]; `jump`: statement |
 | `asm` | `info`: an `AsmInfo`; `outputs`: [E...]; `inputs`: [E...] |
+| `pragma` | `directive`: `{"text":S,"loc":P}` |
 
 An `AsmInfo` is `{"template":S,"basic":B,"volatile":B,"outputs":[...],
 "inputs":[...],"clobbers":[S...],"loc":P}`, an output
@@ -2909,7 +3199,9 @@ An `AsmInfo` is `{"template":S,"basic":B,"volatile":B,"outputs":[...],
 file-scope `asm`, has the optional member `"templateHex":S` when its
 template's bytes are not UTF-8 (`bytes`): the bytes as lowercase
 hexadecimal digits, two per byte; it is absent otherwise (a decoder
-accepts either case).
+accepts either case). An `AsmInfo` has the optional member
+`"percentClobbers":[N...]` last, absent when empty (the decoder checks
+that the indices increase and are indices of `clobbers`).
 
 ### Objects, functions and strings
 
@@ -2917,7 +3209,8 @@ accepts either case).
   `"internal"` or `"none"`), `status` (`"definition"`, `"declaration"` or
   `"tentative"`), `threadLocal`, `tlsModel` (null, `"globalDynamic"`,
   `"localDynamic"`, `"initialExec"` or `"localExec"`), `align`, `attrs`,
-  `init` (null or a `GlobalInit`), `readOnly`, `loc`.
+  `init` (null or a `GlobalInit`), `readOnly`, `loc`, then the optional
+  members above (`outputLoc`, `declLocs`, `explicitAlign`, `common`).
 - `SymbolAttrs` (`attrs`): `sectionName`, `aliasOf` (strings or null),
   `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
   `"internalVis"`), `used`.
@@ -2946,7 +3239,9 @@ accepts either case).
   the optional `"explicitAlign":N` (absent means none; a power of 2, at
   most `align`) and the optional `asmRegister` (S, the register of an
   explicit register variable; absent when none).
-- `StringData`: `symbol`, `elem` (integer kind), `units` (array of N).
+- `StringData`: `symbol`, `elem` (integer kind), `units` (array of N),
+  then the optional `"func":true` for a function's `__func__` (absent
+  means false).
 
 `StorageDuration` is not part of a `Program` and has no encoding.
 

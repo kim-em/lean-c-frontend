@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
+import CFrontend.Check.WellTyped
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -22,11 +23,14 @@ compiler core links objects itself.
   `main@N` too, so that the program starts at the external `main`.
 - External symbols are shared, objects and functions in one namespace. A
   symbol defined in one unit (by a definition or a tentative definition,
-  which is an ordinary definition, never a common symbol) and declared in
-  others is one entity; its declarations elsewhere are dropped. Two strong
+  which is an ordinary definition unless it is a common symbol) and
+  declared in others is one entity; its declarations elsewhere are dropped. Two strong
   definitions of the same symbol (two objects, two functions or one of
   each) are an error; otherwise the strong definition prevails, or the
-  first weak one. A GNU alias denotes the definition of its own unit: a
+  first weak one. Common symbols (`GlobalVar.common`) are merged as the ELF
+  linker merges them: a strong definition prevails over them, and they
+  prevail over weak definitions; several of them are one object, the first
+  of the largest size, with the largest alignment. A GNU alias denotes the definition of its own unit: a
   weak definition that another unit's overrides is kept, as an internal
   `SYMBOL@N`, when an alias of its unit targets it. An inline definition
   (`inlineOnly`) is dropped when another unit has an external definition,
@@ -123,7 +127,7 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .logOr a b => .logOr (e a) (e b)
   | .cond x a b => .cond (e x) (e a) (e b)
   | .comma a b => .comma (e a) (e b)
-  | .deref x => .deref (e x)
+  | .deref x sb => .deref (e x) sb
   | .addrOf x => .addrOf (e x)
   | .member x c i => .member (e x) (r.comp[c]?.getD c) i
   | .bitField x c i => .bitField (e x) (r.comp[c]?.getD c) i
@@ -161,7 +165,7 @@ partial def mapS (r : Remap) (s : Stmt) : Stmt :=
   | .ite c t el => .ite (e c) (st t) (st el)
   | .while c b => .while (e c) (st b)
   | .doWhile b c => .doWhile (st b) (e c)
-  | .for c step b => .for (c.map e) (step.map e) (st b)
+  | .for c step b i => .for (c.map e) (step.map e) (st b) i
   | .switch x b => .switch (e x) (st b)
   | .case lo hi b => .case lo hi (st b)
   | .default b => .default (st b)
@@ -482,6 +486,7 @@ def link (units : Array Program) : Except String Program := do
   let mut strings : Array StringData := #[]
   let mut typedefs : Array (String × QualType) := #[]
   let mut fileAsms : Array FileAsm := #[]
+  let mut pragmas : Array Pragma := #[]
   -- The embedder builtins of every unit, each once; a name the units
   -- declare differently is an error.
   let mut builtins : Array BuiltinDecl := #[]
@@ -501,11 +506,12 @@ def link (units : Array Program) : Except String Program := do
     strings := strings ++ p.strings.map fun sd => { sd with symbol := r.sym sd.symbol }
     typedefs := typedefs ++ p.typedefs.map fun (n, q) => (n, mapQT r q)
     fileAsms := fileAsms ++ p.fileAsms
+    pragmas := pragmas ++ p.pragmas
   -- The definitions of each external symbol, objects and functions alike
   -- (one namespace): one strong definition, or weak ones only.
   let mut defs : Std.HashMap String (Array Def) := {}
   for (u, g) in globals do
-    if g.linkage == .external && g.status != .declaration then
+    if g.linkage == .external && g.status != .declaration && !g.common then
       defs := defs.insert g.symbol (((defs[g.symbol]?).getD #[]).push { unit := u, weak := g.attrs.weak })
   for (u, f) in functions do
     if strongFunction f then
@@ -517,6 +523,33 @@ def link (units : Array Program) : Except String Program := do
     match strong[0]? <|> ds[0]? with
     | some d => winner := winner.insert sym d.unit
     | none => pure ()
+  -- Common symbols (`GlobalVar.common`), as the ELF linker treats them: a
+  -- strong definition prevails over them; otherwise they prevail over weak
+  -- definitions, and are one object, the first of the largest size, with
+  -- the largest alignment of them all.
+  let some tgt := Target.byName? first.target | throw s!"unknown target {first.target}"
+  let mut commons : Std.HashMap String (Array (Nat × GlobalVar)) := {}
+  let mut commonOrder : Array String := #[]
+  for (u, g) in globals do
+    if g.linkage == .external && g.common then
+      if !commons.contains g.symbol then commonOrder := commonOrder.push g.symbol
+      commons := commons.insert g.symbol (((commons[g.symbol]?).getD #[]).push (u, g))
+  let mut merged : Std.HashMap String GlobalVar := {}
+  for sym in commonOrder do
+    let cs := (commons[sym]?).getD #[]
+    if ((defs[sym]?).getD #[]).any (!·.weak) then continue
+    -- `globals` has the linked program's composite and enum numbers.
+    let size (ug : Nat × GlobalVar) : Nat :=
+      (Check.sizeOfTy tgt { first with composites := comps, enums := enums } ug.2.type.ty).getD 0
+    let some first := cs[0]? | continue
+    let best := cs.foldl (fun b c => if size c > size b then c else b) first
+    let align := cs.foldl (fun a c => max a c.2.align) 0
+    let explicitAlign := cs.foldl (fun a c => match a, c.2.explicitAlign with
+      | some x, some y => some (max x y)
+      | x, y => x <|> y) none
+    winner := winner.insert sym best.1
+    defs := defs.insert sym (((defs[sym]?).getD #[]).push { unit := best.1, weak := false })
+    merged := merged.insert sym { best.2 with align, explicitAlign }
   -- A GNU alias denotes the definition of its own unit: a weak definition
   -- that another unit's overrides is kept, under its unit's name, for the
   -- aliases of its unit.
@@ -535,6 +568,10 @@ def link (units : Array Program) : Except String Program := do
   for (u, g) in globals do
     let g := { g with attrs := retarget u g.attrs }
     if g.linkage != .external then gs := gs.push g; continue
+    if g.common then
+      if winner[g.symbol]? == some u then
+        if let some m := merged[g.symbol]? then gs := gs.push m
+      continue
     if g.status == .declaration then
       if !defs.contains g.symbol && !declared.contains g.symbol then
         declared := declared.insert g.symbol; gs := gs.push g
@@ -562,6 +599,6 @@ def link (units : Array Program) : Except String Program := do
     else if !fdeclared.contains f.symbol then
       fdeclared := fdeclared.insert f.symbol; fs := fs.push f
   return { target := first.target, composites := comps, enums, globals := gs, functions := fs,
-           strings, typedefs, fileAsms, builtins }
+           strings, typedefs, fileAsms, builtins, pragmas }
 
 end CFrontend.Link

@@ -144,7 +144,7 @@ def addrG : Expr := e (.addrOf (lv (.var (.global "g")) intT)) (ptr intT)
 def addrA2 : Expr :=
   let a := lv (.var (.global "a")) (ty (.array intT (.fixed 4)))
   let dec := e (.conv .arrayDecay a false) (ptr intT)
-  e (.addrOf (lv (.deref (e (.ptrAdd dec (ic 2) 4 false) (ptr intT))) intT)) (ptr intT)
+  e (.addrOf (lv (.deref (e (.ptrAdd dec (ic 2) 4 false) (ptr intT)) false) intT)) (ptr intT)
 
 def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) (el : QualType := charT) : Program :=
   withGlobals #[gvar "s" (ty (.array el (.fixed n))) (some (gi (.string units) flat))]
@@ -262,7 +262,7 @@ def gS (flat : Array DataItem) (cs : Array Composite := #[bitS]) : Program :=
 def getB (acc : Expr → Expr) (cs : Array Composite := #[bitS]) (retT : QualType := uintT) : Program :=
   let p := rd (local_ "p" (ptr sT))
   prog #[fn "get" (.mk retT [ptr sT] false true) #[param "p" (ptr sT)] #[]
-    (some (.block #[] #[.ret (some (rd (acc (lv (.deref p) sT))))]))] #[] cs
+    (some (.block #[] #[.ret (some (rd (acc (lv (.deref p false) sT))))]))] #[] cs
 
 def bitTests : List TestCase :=
   [pass "struct S s = {1, 5, 7};" (gS #[.int 1 41, .zeros 3, .int 4 7]),
@@ -290,7 +290,7 @@ def bitTests : List TestCase :=
    reject "address of a bit-field"
      (let p := rd (local_ "p" (ptr sT))
       prog #[fn "get" (.mk (ptr uintT) [ptr sT] false true) #[param "p" (ptr sT)] #[]
-        (some (.block #[] #[.ret (some (e (.addrOf (lv (.bitField (lv (.deref p) sT) 0 1) uintT)) (ptr uintT)))]))]
+        (some (.block #[] #[.ret (some (e (.addrOf (lv (.bitField (lv (.deref p false) sT) 0 1) uintT)) (ptr uintT)))]))]
         #[] #[bitS])]
 
 /-! ## Calls -/
@@ -343,7 +343,7 @@ def bitB : Composite :=
 
 def bT := ty (.composite 0)
 def bAt (i : Nat) (q : QualType) : Expr :=
-  lv (.bitField (lv (.deref (rd (local_ "p" (ptr bT)))) bT) 0 i) q
+  lv (.bitField (lv (.deref (rd (local_ "p" (ptr bT))) false) bT) 0 i) q
 def bA := bAt 0 uintT
 def bW := bAt 1 ulongT
 def bX := bAt 2 ullT
@@ -558,7 +558,7 @@ def gFp (typed : Expr) (flat : Array DataItem) : Program :=
 def addrAIdx (i : Expr) : Expr :=
   let a := lv (.var (.global "a")) (ty (.array intT (.fixed 4)))
   let dec := e (.conv .arrayDecay a false) (ptr intT)
-  e (.addrOf (lv (.deref (e (.ptrAdd dec i 4 false) (ptr intT))) intT)) (ptr intT)
+  e (.addrOf (lv (.deref (e (.ptrAdd dec i 4 false) (ptr intT)) false) intT)) (ptr intT)
 def onePlusOne : Expr := e (.arith .add (.signed 32) (ic 1) (ic 1)) intT
 def oneOrTwo : Expr := e (.arith .bitOr (.signed 32) (ic 1) (ic 2)) intT
 
@@ -787,6 +787,21 @@ def complexTests : List TestCase :=
    reject "a long double _Complex value"
      (cplxFn #[.expr (e (.conv .cast zR false) (ty (.complex .longDouble))), retZ])]
 
+/-! ## Common symbols (`GlobalVar.common`) -/
+
+def commonG : GlobalVar := { gvar "c" intT none with common := true }
+
+def commonTests : List TestCase :=
+  [pass "a common symbol" (withGlobals #[commonG]),
+   reject "a common definition with an initialiser"
+     (withGlobals #[{ gvar "c" intT (some (gi (.scalar (ic 1)) #[.int 4 1])) with common := true }]),
+   reject "a common declaration" (withGlobals #[{ commonG with status := .declaration }]),
+   reject "a common object of internal linkage" (withGlobals #[{ commonG with linkage := .internal }]),
+   reject "a thread-local common symbol" (withGlobals #[{ commonG with threadLocal := true }]),
+   reject "a weak common symbol" (withGlobals #[{ commonG with attrs := { weak := true } }]),
+   reject "a common symbol in a section"
+     (withGlobals #[{ commonG with attrs := { sectionName := some ".data.c" } }])]
+
 /-! ## Transparent unions -/
 
 /-- `union { int *p; void *v; }`, transparent when `tr`, with the given
@@ -868,7 +883,7 @@ def transparentTests : List TestCase :=
                                      { name := some "i", type := intT, offset := 0, align := 4 }]])]
 
 def suites : List (String × List TestCase) :=
-  [("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
+  [("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),

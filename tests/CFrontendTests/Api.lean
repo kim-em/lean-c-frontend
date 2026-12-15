@@ -424,7 +424,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .atomicFence _ | .atomicSignalFence _ => [.atomics]
     | .vmPtrAdd a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrDiff a b c => .vla :: exprF a ++ exprF b ++ exprF c
-    | .conv _ a _ | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
+    | .conv _ a _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
     | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ => exprF a
     | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
@@ -446,7 +446,7 @@ partial def stmtF : Stmt → List ProfileFeature
   | .ite c a b => exprF c ++ stmtF a ++ stmtF b
   | .while c b | .doWhile b c => exprF c ++ stmtF b
   | .switch c b => exprF c ++ (if structuredSwitch b then [] else [.unstructuredSwitch]) ++ stmtF b
-  | .for c s b => c.toList.flatMap exprF ++ s.toList.flatMap exprF ++ stmtF b
+  | .for c s b _ => c.toList.flatMap exprF ++ s.toList.flatMap exprF ++ stmtF b
   | .case _ _ s | .default s | .label _ s => stmtF s
   | .vlaBound _ e | .vlaAlloc _ e _ => .vla :: exprF e
   | .vlaFree _ | .vmDecl _ | .vmStatic .. => [.vla]
@@ -473,7 +473,7 @@ partial def hasCase : Stmt → Bool
   | .label _ s => hasCase s
   | .block _ b => b.any hasCase
   | .ite _ a b => hasCase a || hasCase b
-  | .while _ b | .doWhile b _ | .for _ _ b => hasCase b
+  | .while _ b | .doWhile b _ | .for _ _ b _ => hasCase b
   | .vlaExit _ j => hasCase j
   | _ => false
 end

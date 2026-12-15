@@ -201,7 +201,7 @@ def deepProgram (n : Nat) : Program := Id.run do
   let pos : SrcPos := { file := "d.c", line := 1, col := 1 }
   let mut e : Expr := .mk (.var (.global "p")) ty .lvalue pos
   for _ in [0:n] do
-    e := .mk (.deref e) ty .lvalue pos
+    e := .mk (.deref e false) ty .lvalue pos
   let body : FunctionBody := { params := #[], locals := #[], body := .block #[] #[.expr e] }
   let f : FunctionDecl := {
     name := "f", symbol := "f", type := .mk (.ofType .void) [] false true,
@@ -473,6 +473,18 @@ def ast : List TestCase :=
      (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 12)) "json.decode" "power of 2",
    errorIs "an explicit alignment above the object's"
      (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 16)) "json.decode" "exceeds",
+   check "a common symbol has the optional member `common`, absent otherwise"
+     (let q := elabC "int c __attribute__((common)); int d; int e __attribute__((nocommon));"
+      let s := JsonCodec.encodeString q
+      (q.globals.map fun g => (g.name, g.common)) == #[("c", true), ("d", false), ("e", false)] &&
+        encodeDecode q == some q && (s.splitOn "\"common\":true").length == 2 &&
+        (s.splitOn "\"common\"").length == 2),
+   errorIs "`common` present but false"
+     (setGlobalMember (elabC "int x __attribute__((common));") "common" (.bool false)) "json.decode" "only when true",
+   errorIs "`common` on a definition"
+     (setGlobalMember (elabC "int x = 1;") "common" (.bool true)) "json.decode" "external tentative definition",
+   errorIs "`common` on an object of internal linkage"
+     (setGlobalMember (elabC "static int x;") "common" (.bool true)) "json.decode" "external tentative definition",
    check "an implicit declaration at file scope has file scope (review of #86)"
      (let (tu, _) := Syntax.parseText Dialect.default "t.c" "__typeof__(foo()) x;"
       let q := (Elab.elaborate { permissive := true } {} tu).1

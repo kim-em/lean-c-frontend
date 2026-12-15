@@ -149,22 +149,26 @@ def unsupportedStdcPragma? : List String → Option String
   | _ => none
 
 /-- A `#pragma` line: those that would change the meaning of the program
-(`pack`, `weak`, `redefine_extname`, `GCC visibility`, and `STDC
-FENV_ACCESS ON` and `STDC FENV_ROUND` other than to nearest or dynamic,
-`unsupportedStdcPragma?`) are rejected; the GCC pragmas that only affect
-diagnostics or the preprocessor, and the other `STDC` pragmas, are accepted
-silently; any other is ignored with a warning. -/
+(`pack`, `scalar_storage_order`, `weak`, `redefine_extname`, `GCC
+visibility`, and `STDC FENV_ACCESS ON` and `STDC FENV_ROUND` other than to
+nearest or dynamic, `unsupportedStdcPragma?`) are rejected; the GCC pragmas
+that only affect diagnostics, optimisation (loop pragmas included) or the
+preprocessor, the other `STDC` pragmas, and the frontend's own `lean_cfront
+inert` pragmas are accepted silently; any other is ignored with a warning.
+-/
 def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
-  let words := ((CFrontend.Str.trim text).map fun c => if c == '(' || c.isWhitespace then ' ' else c).splitOn " "
-    |>.filter (· != "")
-  match words with
+  match Ast.Pragma.words text with
   | "pack" :: _ => error pos "unsupported.pragma-pack" "#pragma pack is not supported"
+  | "scalar_storage_order" :: _ =>
+    error pos "unsupported.pragma" "#pragma scalar_storage_order is not supported"
+  -- The frontend's own: inert (`Pragma.inertPrefix`, the output of `--emit=c`).
+  | "lean_cfront" :: "inert" :: _ => pure ()
   | "weak" :: _ => error pos "unsupported.pragma" "#pragma weak is not supported"
   | "redefine_extname" :: _ => error pos "unsupported.pragma" "#pragma redefine_extname is not supported"
   | "GCC" :: "visibility" :: _ => error pos "unsupported.pragma" "#pragma GCC visibility is not supported"
   | "GCC" :: w :: _ =>
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
-        "pop_options", "optimize"].contains w then pure ()
+        "pop_options", "optimize", "unroll", "ivdep", "novector"].contains w then pure ()
     else warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
   | "STDC" :: rest =>
     if let some msg := unsupportedStdcPragma? rest then error pos "unsupported.pragma" msg
@@ -209,6 +213,14 @@ def staticAssert (H : Hooks) (loc : Syntax.Loc) (cond : Syntax.Expr) (msg : Opti
 
 /-! ## Attributes -/
 
+/-- A machine mode of the `mode` attribute that the frontend supports: an
+integer mode, with the size in bytes it selects, or `SF` or `DF`, the
+`float` and `double` modes. -/
+inductive MachineMode where
+  | int (bytes : Nat)
+  | float (k : FloatKind)
+  deriving Inhabited, BEq
+
 /-- The attributes this frontend honours, gathered from an attribute list. -/
 structure AttrInfo where
   aligned : Option Nat := none
@@ -226,8 +238,11 @@ structure AttrInfo where
   noinline : Bool := false
   gnuInline : Bool := false
   tlsModel : Option TlsModel := none
-  /-- `mode`, for an integer mode: the width in bytes it selects. -/
-  mode : Option (Nat × SrcPos) := none
+  /-- `mode`: the machine mode, as written (`TI`, `SF`, ...), and where. -/
+  mode : Option (MachineMode × String × SrcPos) := none
+  /-- `common` (`some true`) or `nocommon` (`some false`), whichever came
+  first: GCC ignores the other, with a warning. -/
+  common : Option Bool := none
   /-- `transparent_union`, where it was written. -/
   transparentUnion : Option SrcPos := none
   deriving Inhabited
@@ -249,6 +264,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   gnuInline := a.gnuInline || b.gnuInline
   tlsModel := b.tlsModel <|> a.tlsModel
   mode := b.mode <|> a.mode
+  common := a.common <|> b.common
   transparentUnion := a.transparentUnion <|> b.transparentUnion
 
 /-- Where an attribute list appears. -/
@@ -276,7 +292,7 @@ def rejectedAttrs : List String :=
   ["ms_abi", "sysv_abi", "regparm", "vector_size", "hardbool", "strub",
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
-   "destructor", "weakref", "common", "copy", "target", "target_clones", "ext_vector_type",
+   "destructor", "weakref", "copy", "target", "target_clones", "ext_vector_type",
    "sseregparm", "force_align_arg_pointer", "no_caller_saved_registers",
    "no_callee_saved_registers", "symver",
    "musttail", "nocf_check", "indirect_branch", "function_return", "patchable_function_entry"]
@@ -355,21 +371,38 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
   | "mode" =>
     -- Honoured exactly for the integer modes (see docs/AST.md); any other
     -- mode changes the type in a way this frontend does not support.
-    if site != .decl && site != .member then
+    if site != .decl && site != .member && site != .param then
       fail pos "unsupported.attribute" "attribute 'mode' is not supported here"
     let m ← match args with
       | .exprs #[.ident _ m] => pure (normAttrName m)
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
     let t ← target
-    let bytes ← match m with
-      | "QI" | "byte" => pure 1
-      | "HI" => pure 2
-      | "SI" => pure 4
-      | "DI" => pure 8
-      | "TI" => pure 16
-      | "word" | "pointer" => pure t.pointer.size
+    let mm ← match m with
+      | "QI" | "byte" => pure (MachineMode.int 1)
+      | "HI" => pure (.int 2)
+      | "SI" => pure (.int 4)
+      | "DI" => pure (.int 8)
+      | "TI" => pure (.int 16)
+      | "word" | "pointer" => pure (.int t.pointer.size)
+      | "SF" => pure (.float .float)
+      | "DF" => pure (.float .double)
       | _ => fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
-    return { info with mode := some (bytes, pos) }
+    return { info with mode := some (mm, m, pos) }
+  | "common" | "nocommon" =>
+    -- On objects (GCC manual, *Common Variable Attributes*); see
+    -- `declareObject`.
+    if !(args matches .none | .exprs #[]) then
+      fail pos "attr.bad-argument" s!"wrong number of arguments specified for '{n}' attribute"
+    let c := n == "common"
+    if site != .decl then
+      warn pos "attr.ignored" s!"'{n}' attribute ignored"
+      return info
+    match info.common with
+    | some c' =>
+      if c' != c then
+        warn pos "attr.ignored" s!"ignoring attribute '{n}' because it conflicts with attribute '{if c' then "common" else "nocommon"}'"
+      return info
+    | none => return { info with common := some c }
   | "transparent_union" =>
     if !(args matches .none | .exprs #[]) then
       fail pos "attr.bad-argument" "wrong number of arguments specified for 'transparent_union' attribute"
@@ -398,12 +431,24 @@ def processAttrs (H : Hooks) (site : AttrSite) (attrs : Array Syntax.Attribute)
     (info : AttrInfo := {}) : ElabM AttrInfo :=
   attrs.foldlM (processAttr H site) info
 
-/-- Apply an integer `mode` attribute: the integer type of that width with
-the same signedness, as GCC chooses it (signed char, short, int, long,
-`__int128`, and their unsigned versions). -/
+/-- Apply a `mode` attribute (GCC manual, *Common Variable Attributes*,
+probed with `_Generic` against GCC 11, 13 and 15). An integer mode gives
+the integer type of that width with the same signedness, as GCC chooses it
+(signed char, short, int, long, `__int128`, and their unsigned versions;
+plain `char` has the target's signedness); `SF` and `DF` give `float` and
+`double`, from any real floating type. GCC rejects a floating mode on any
+other type, and an integer mode on a floating type (`attr.mode-type`). -/
 def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
-  let some (bytes, pos) := a.mode | return t
+  let some (mm, name, pos) := a.mode | return t
   let tg ← target
+  let inappropriate : ElabM QualType :=
+    fail pos "attr.mode-type" s!"mode '{name}' applied to inappropriate type"
+  match mm with
+  | .float k =>
+    match t.ty with
+    | .float _ => return .mk (.float k) t.quals none
+    | _ => inappropriate
+  | .int bytes =>
   match t.ty with
   | .int k =>
     if k == .bool then fail pos "unsupported.attribute" "attribute 'mode' on _Bool is not supported"
@@ -414,6 +459,7 @@ def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
       if c == .int128 || c == .uint128 then profileCheck pos .int128 "attribute 'mode'"
       return .mk (.int c) t.quals none
     | none => fail pos "unsupported.attribute" "no integer type has the size 'mode' asks for"
+  | .float _ | .complex _ => inappropriate
   | _ => fail pos "unsupported.attribute" "attribute 'mode' on a non-integer type is not supported"
 
 /-! ## Qualifiers -/
@@ -869,7 +915,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- An operand of variably modified type is evaluated (C23 6.7.2.5p2),
     -- with the bounds of the declaration: a pending bound without a name
     -- (`boundStmts`).
-    if x.ty.ty.isVM && !(x.node matches .var _) then
+    if (← isVMM x.ty.ty) && !(x.node matches .var _) then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
     let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
@@ -1005,7 +1051,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
   for m in ms do
     match m with
     | .staticAssert l c msg => staticAssert H l c msg
-    | .pragma l text => elabPragma l.pos text
+    | .pragma l text =>
+      elabPragma l.pos text
+      modify fun st => { st with pragmas := st.pragmas.push { text, loc := l.pos } }
     | .field l sp decls =>
       if let some p := flexPos then flexNotLast p
       let s ← elabSpecs H sp l.pos decls.isEmpty .member
@@ -1045,7 +1093,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
         let explicitAlign := max (s.alignas.getD 1) (ai.aligned.getD 1)
         let mpos := (d.name.map (·.2)).getD dl.pos
         -- C11 6.7.2.1p9: a member has no variably modified type.
-        if d.type.ty.isVM then
+        if (← isVMM d.type.ty) then
           fail mpos "decl.vm-member" s!"member '{(d.name.map (·.1)).getD ""}' has a variably modified type"
         if let some (n, p) := d.name then
           if names.contains n then error p "decl.duplicate-member" s!"duplicate member '{n}'"
@@ -1481,6 +1529,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         if let some ns := d.krNames then
           if !ns.isEmpty then
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
+        -- `mode` gives the parameter its type before the adjustment, as in
+        -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
+        let d := { d with type := ← applyMode d.type (s.attrs.merge d.attrs) }
         let adj := adjustParam d.type d.arrayQuals
         -- `_Atomic` in the brackets makes the adjusted pointer atomic.
         let adj ← match d.arrayAtomic with
@@ -1499,9 +1550,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       -- Any other parameter's type is kept as it is, shared with the
       -- type it was written with (`eraseBounds` would copy it along its
       -- pointers and return types; issue #19).
-      let ft : FunType := .mk ret (infos.toList.map fun i =>
+      let ps ← infos.toList.mapM fun i => do
         let q := i.adjusted.unqual.withWritten i.adjusted.written
-        if q.ty.isVM then eraseBounds q else q) variadic true
+        return if (← isVMM q.ty) then eraseBounds q else q
+      let ft : FunType := .mk ret ps variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true
       return (ft, infos, none, (ords, tags))

@@ -1,0 +1,16 @@
+composite #1 struct incomplete: incomplete
+object ld: long double, external linkage, declaration, align 16
+object obj: struct incomplete, external linkage, declaration, align 1
+function outb: void (unsigned char, unsigned short), internal linkage, internal definition, inline
+  asm volatile "outb %0,%1"; outputs none; inputs a d; clobbers none
+function inb: unsigned char (unsigned short), internal linkage, internal definition, inline
+  asm volatile "inb %1,%0"; outputs =a; inputs d; clobbers none
+function ports: void (void), external linkage, external definition
+  asm volatile "outb %0,%1"; outputs none; inputs a nd; clobbers none
+  asm volatile "outb %0,%1"; outputs none; inputs a d; clobbers none
+  asm volatile "# %0 %1 %2"; outputs none; inputs n i n; clobbers none
+function memory_operands: void (void), external linkage, external definition
+  asm volatile "# %0"; outputs none; inputs m; clobbers none
+  asm volatile "# %0"; outputs none; inputs m; clobbers none
+function out: int (void), external linkage, external definition
+  asm "movl $1, %0"; outputs =r; inputs none; clobbers none

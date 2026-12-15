@@ -128,21 +128,21 @@ Not yet complete, and what remains for each:
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 1028 (and `crt/crt1.c`) go through the same checks
+  its Makefile selects, 1030 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
   and generated headers), among them the 524 that used to be excluded only
   for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
   (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`); the
-  other 287 are
+  other 285 are
   excluded, each listed with its reasons in
   `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
   1 and exactly the errors its reasons account for. The 48 generic C files
   that x86_64 files replace are elaborated too, as an inventory outside
   libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
-  all of the 287 libc exclusions include `<math.h>` (all of libm and
+  all of the 285 libc exclusions include `<math.h>` (all of libm and
   complex, and a few others), whose classification macros and comparison
   functions compute on long double even for float and double (a non-goal). The rest:
-  `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
+  `#pragma STDC FENV_ACCESS ON`, x87 asm constraints, and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
   excluded files and the 30 assembly files assembled unchanged, and
@@ -161,16 +161,16 @@ Not yet complete, and what remains for each:
   Valkey 8.1.13 (BSD-3-Clause; `tests/realcode/valkey.sh`), the larger
   application: of the 135 C files of src/ that its Makefile compiles for
   valkey-server, valkey-cli, valkey-benchmark and the unit tests (with
-  `MALLOC=libc`, no TLS, RDMA or systemd), 116 go through the same checks
+  `MALLOC=libc`, no TLS, RDMA or systemd), 119 go through the same checks
   with its flags (`-std=gnu11`), and so do all 48 files of its bundled
   hiredis, linenoise, Lua 5.1 (with cjson, cmsgpack, struct and bit),
-  hdr_histogram and fpconv; the other 19 are excluded, each listed with its
+  hdr_histogram and fpconv; the other 16 are excluded, each listed with its
   reason in `tests/realcode/valkey-exclusions.txt` and failing with exactly
   those errors: 13 compute on long double (INCRBYFLOAT, string2ld, the
   module API, geo, HyperLogLog, timeouts), 3 include `crccombine.h`'s
-  `vector_size` type, 2 (the RDMA and TLS connection types, not built in
-  here) declare the module API with `__attribute__((common))`, and
-  `setcpuaffinity.c` uses glibc's `CPU_ZERO`, `__builtin_memset`. One
+  `vector_size` type (`rdma.c` and `tls.c`, which declare the module API
+  with `__attribute__((common))`, and `setcpuaffinity.c`, whose glibc
+  `CPU_ZERO` is `__builtin_memset`, go through since decision 26). One
   symbol is defined only by GCC's build (`popcountAVX2`, which Valkey
   compiles for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
   Linked from the `--emit=c` objects (and the excluded files' GCC
@@ -194,16 +194,19 @@ Not yet complete, and what remains for each:
   composites by their first reference, the bodies included, rather than
   by the table, which the output reorders for anonymous members
   (`tests/emitc/progs/anon_member_order.c`).
-  What remains: the 287 excluded musl files (long double is a non-goal;
-  the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
-  and GNU extensions outside `-std=c99`), and the 19 excluded Valkey files;
+  What remains: the 285 excluded musl files (long double is a non-goal;
+  the others are `#pragma STDC FENV_ACCESS`, x87 asm constraints
+  and GNU extensions outside `-std=c99`), and the 16 excluded Valkey files;
   and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
   baseline comparison now uses a baseline per runner type, but
   the doubling check failed now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, on one run; the JSON encoder on
-  `pointer-arrays`, 2.68 and 2.74, before issue #81's fix).
+  `pointer-arrays`, 2.68 and 2.74, before issue #81's fix), and main's CI
+  failed the baseline comparison on every run from #81 to #96, on shapes
+  nobody changed (the measurement method and the baselines since, below:
+  *The performance gate's noise*).
 
 ## Available
 
@@ -661,14 +664,83 @@ requirement `hardwarefloat`).
   `expr.cast`. A `match` on `ProfileFeature` needs the new cases.
 - A system header is now a file whose include context is one: the line
   marker that entered it (or returned to it) has flag 3, wherever the
-  macros its tokens come from are defined (`Token.sysFile`). Before, a program's own file that expanded a
-  system header's macro (`NULL`, `EOF`) counted as one, so in it warnings
+  macros its tokens come from are defined (`Token.sysFile`). Before, a
+  program's own file that expanded a system header's macro (`NULL`, `EOF`) counted as one, so in it warnings
   were not reported, GNU extensions were accepted in the ISO dialects, the
   `long double` of declarations was not rejected by `--reject=long-double`,
   and only the first use of each rejected class was reported
   (`Syntax.systemFiles`). `#pragma GCC system_header` in a header found
   outside the system directories no longer makes it a system header for
   these purposes (GCC treats the rest of the file as one).
+- Decision 26 (four features no longer rejected; JSON stays at version 1):
+  - `GlobalVar` has a new field `common : Bool := false` (JSON: the
+    optional member `"common":true`, after `explicitAlign`, absent when
+    false): the object is a common symbol (GCC's `common` attribute on its
+    last tentative definition; `docs/AST.md`, *Objects*). Only an
+    external, tentative, non-thread-local, non-weak object outside a named
+    section is one (`GlobalWT.common`, checked). A core emits it as a
+    common symbol and links common symbols as the ELF linker does
+    (`docs/INTERFACE.md`, *Tentative definitions*); every other tentative
+    definition stays an ordinary definition. `nocommon` is the default.
+  - `__builtin_memset`, `__builtin_strlen` and the other libc string and
+    memory builtins (`Ast.libcBuiltinNames`) are plain `call` nodes of the
+    libc functions, with GCC's prototypes: no new `Builtin` constructor.
+    The callee is the program's declaration of the function's name, if it
+    has one (under its assembler name), and a call through an old-style
+    declaration goes through a pointer to the prototype.
+  - x86-64's asm constraint `N` (an unsigned 8-bit immediate) is resolved
+    by the elaborator to `n` or dropped, so `AsmPlace` is unchanged; it is
+    `unsupported.asm-constraint` on AArch64.
+  - `mode(SF)` and `mode(DF)` (and `__SF__`, `__DF__`) give `float` and
+    `double`; `mode(TI)` was already supported. A floating mode on another
+    type, or an integer mode on a floating type, is the new error
+    `attr.mode-type`.
+- Source facts (#70, #101), additive within version 1 of the AST and its
+  JSON, each omitted from the JSON at its default:
+  - **Clobber spelling.** `AsmInfo.percentClobbers : Array Nat` (default
+    empty; JSON `percentClobbers`, last, optional): the indices into
+    `clobbers` of the clobbers written with a leading `%` (`"%rax"`),
+    which `clobbers` lists without it. `--emit=c` prints them with it.
+  - **Subscripts.** `ExprNode.deref` has a second field, `subscript :
+    Bool` (JSON `subscript`, written only when true): true for `E1[E2]`
+    (whose operand is the `ptrAdd` or `vmPtrAdd` of the pointer and the
+    index, `i[p]` too), false for an explicit `*`, `->` and the frontend's
+    own. The checker checks the operand of a subscript (`DerefOK`). A
+    subscript of a pointer to function, which GCC rejects, is now rejected
+    (`expr.subscript`). `--emit=c` prints subscripts as `p[i]`.
+  - **`for` first clauses.** `Stmt.for` has a fourth field, `init :
+    ForInit` (`none`, `expr`, or `decl objects`; JSON `init`, omitted for
+    `none`), which says what the first clause of the loop is. The clause
+    stays where it was, in the loop's own block before the loop, so the
+    statement means what it did: a backend can ignore the field. A `for`
+    with an expression clause, which used to be a block only when the
+    clause made objects, is now always one, `block [] [expr e, for ...]`.
+    The checker checks the placement and the clause's statements
+    (`forInitsS`). A `for` declaration of only a tag, which GCC rejects,
+    is now rejected (`stmt.for-decl`). `--emit=c` prints the clause in the
+    header when it can (`for (int i = 0; ...)`).
+  - **`__func__`.** `StringData.func : Bool` (default false; JSON `func`,
+    written only when true) marks the array of a function's `__func__`
+    (and `__FUNCTION__`, `__PRETTY_FUNCTION__`); every `stringLit` of its
+    symbol is a use.
+  - **Pragmas.** `Ast.Pragma` (`text`, the tokens after `pragma`, and
+    `loc`). Pragmas outside function bodies, unknown ones included, are
+    in `Program.pragmas` (JSON `pragmas`, optional), placed among the
+    declarations by position; those inside bodies are a new statement,
+    `Stmt.pragma directive` (JSON `{"kind":"pragma","directive":...}`),
+    which does nothing; a pragma before a sub-statement and the statement
+    become a `block` without objects. Rejected pragmas still leave no
+    program, and the accepted ones that the frontend interprets keep
+    their effect (`docs/AST.md`, *Pragmas*). `#pragma
+    scalar_storage_order` is now rejected (`unsupported.pragma`), and the
+    loop pragmas (`GCC unroll`, `ivdep`, `novector`) are accepted without
+    a warning. `--emit=c` prints them in place in bodies and among the
+    function definitions at file scope, as written only the `STDC`
+    pragmas and loop pragmas directly before their loops; every other
+    one is inert, `#pragma lean_cfront inert T`, which GCC ignores and the
+    frontend accepts silently (`docs/INTERFACE.md`, *Who supplies
+    what*).
+
 - Transparent unions (GCC's `transparent_union`, which glibc's
   `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
   unions*; ledger 25) are accepted. `Composite.transparentUnion` marks
@@ -1352,8 +1424,7 @@ requirement `hardwarefloat`).
   types again, `typedef-exprs` fails the scaling check (checking 3.8 to
   4.0 times per doubling). The two shapes' baselines (the same for every
   processor model) were measured on a development host (AMD EPYC 9R14),
-  until CI's measurement replaces them (`scaling.py --from-logs
-  --shape=typedef-exprs --shape=composite-chains`).
+  until CI's measurement replaced them (PR #93, below).
 - The JSON encoder's type table (issue #81, closed). A type
   occurrence was looked up in a cache indexed by a hash of the type's
   first three levels, keeping the first 8 types per hash; a type not found
@@ -1393,15 +1464,111 @@ requirement `hardwarefloat`).
   pointer to the one before, an object of each), `deep-typedef` (one
   typedef n deep, n objects of it) and `array-lengths` (arrays whose
   length is 16 times their element's index, which collided in the hash
-  map's buckets). The elaborator and the checker take time quadratic in
-  n on the first two (each use of a typedef walks its chain; 8 and 31 s
-  at 32000 on `typedef-pointers`), which is why those are [json] only and
-  small; not yet fixed.
+  map's buckets). The elaborator and the checker took time quadratic in
+  n on the first two (fixed since, issue #88, below).
   `composite-chains` has a [json] variant again. Its baseline and those of
   the three new shapes were measured on a development host (AMD EPYC
-  9R14) until CI's replace them (`scaling.py --from-logs
-  --shape=composite-chains --shape=typedef-pointers --shape=deep-typedef
-  --shape=array-lengths`).
+  9R14) until CI's replaced them (PR #93, below).
+- Chains of typedefs (issue #88, closed): on `typedef-pointers` (each
+  typedef a pointer to the one before, an object of each) and
+  `deep-typedef` (one typedef n deep, n objects of it) the elaborator and
+  the checker took time quadratic in n (at 32000: elaboration 8 and 15 s,
+  checking 31 s), because each declaration asked whether its type is
+  variably modified (`CType.isVM` in the elaborator, `isVMTy` in the
+  checker), which walks the type down its pointers, and the checker's
+  `tyOK` of each typedef and of each object of a new type walked its
+  pointers too. Now a property of types decided node by node
+  (`TypeMemo.DagProp`) is decided through a memo of the nodes decided so
+  far, keyed by their address in memory (`withPtrAddr`), so that every node
+  of a program's types is decided once, and nodes are never compared
+  structurally (`TypeMemo.query`, proved equal to the property whatever the
+  memo holds: `query_eq`); the walk is iterative, with an explicit stack.
+  The elaborator decides `isVM` directly for types of at most 16 levels,
+  and otherwise through such a memo (`isVMM`, `State.nonVM`); the checker
+  builds two once per program, over the types of the typedefs and objects
+  (`globalTypes`, for `tyOK`) and of the objects (`nonVMTypes`, for
+  `isVMTy`), which `checkGlobal`, `vmStaticsOK` and the typedef check
+  consult (`tyOKQ`, `isVMTyQ`). A first version (PR #93, as reviewed)
+  memoised types by a hash of their first levels and compared them with
+  `TypeIntern.typeEq`, which is exponential on equal types built
+  separately (sibling blocks each building the same chain of function
+  pointer typedefs: now the scaling shapes `block-chains`, for the
+  elaborator, and `block-statics`, for the checker), let distinct types
+  fill a hash's bucket (`callback-globals`), and used a native stack frame
+  per level of a chain met first at its deepest typedef (now a
+  robustness input, `typedef-chain-stack-32000`, with a 1 MB stack).
+  Measured at 32000 on a loaded development host (ms; elaboration and
+  checking): `typedef-pointers` 8000 and 31000 before, about 300 and 250
+  now; `deep-typedef` 15000 and 31000 before, about 130 and 120 now; the
+  32000-typedef chain met at its deepest typedef, checked in 7600 ms on
+  main, in 26 now. A type of at most 16 nodes is decided directly, without
+  the memo (`TypeMemo.ask`), so that many small distinct types cost no more
+  than on main (`pointer-arrays`). The scaling shapes `typedef-pointers` and
+  `deep-typedef` measure every phase, `typedef-pointers` at 32000 and
+  64000 as `declarations` is, `deep-typedef` at 128000, 256000 and 512000
+  and `callback-globals` at 64000, 128000 and 256000. Below those sizes
+  their elaboration (`deep-typedef`) and checking (`callback-globals`)
+  grow by 2.5 to 2.85 per doubling on AMD EPYC CI runners (9V74 and
+  9V45), for exactly twice the user-space instructions at every doubling
+  from 16000 or 32000 to 512000 (`perf stat`): the step of the program
+  outgrowing the caches, which measuring again does not clear. The memo
+  is keyed by the node's address divided by 8 (`TypeMemo.key`), so that
+  nodes allocated together fall in neighbouring buckets of its hash map:
+  checking `callback-globals` at 256000 misses the caches 21 million
+  times instead of 36 million (1.7 s instead of 2.9 on a loaded host).
+  The phases each shape is for must be
+  measurable at two sizes at least (`COVERED` in `scaling.py`, so that a
+  phase too short to measure is not silently left unchecked). On a loaded
+  development host, elaboration and checking there still grow by 2.2 to
+  3.4 per doubling for exactly twice the user-space instructions and
+  cache misses (other shapes, `declarations` and `pointer-arrays [json]`
+  among them, fail there too); the old code grows by 4 to 5.5 per
+  doubling. `block-chains` and `block-statics` have no [json] variant: the
+  JSON encoder's type table compares the types of different blocks
+  structurally too, in time exponential in the depth of the chain (as on
+  main; open). Output is byte for byte the same (every program of the
+  corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c` executes 0.13% more
+  user-space instructions, its phase times within noise (the best of 10
+  runs on a loaded host).
+- The performance gate's noise (PR #93). Main's CI failed the baseline
+  comparison on every run from #81 to #96 (10 runs), on shapes nobody
+  changed: `typedef-exprs` on every runner type, by 1.25 to 1.42 in every
+  phase, preprocessing and parsing too; `array-lengths [json]` by 1.26 to
+  1.47; `functions` and `emit-c-functions` by 1.27 to 1.33 on AMD EPYC
+  7763 runners. These were not noise but baselines that did not fit:
+  those of `typedef-exprs`, `composite-chains`, `float-chains` and
+  `array-lengths [json]` were the same for every processor model
+  (measured on a development host), and the 7763 and Intel Xeon Platinum
+  8573C runners had no baseline and were compared with the largest value
+  over the other models (`default`), which the 7763 is slower than. The
+  thresholds are unchanged (PLAN.md, Testing 11); now:
+  - `tests/perf/baseline.json` is CI's measurements on five runner types
+    (AMD EPYC 9V74, 9V45 and 7763, Intel Xeon 6975P-C and Platinum
+    8573C), the largest value of each phase over main's CI runs from #81
+    to #96 and PR #93's runs (`scaling.py --from-logs`, every shape but
+    PR #93's, from all 14 logs; `typedef-pointers`, `block-chains` and
+    `block-statics` from PR #93's 4). `deep-typedef` and
+    `callback-globals` moved to larger sizes, and their baselines are
+    those CI measured at their previous largest sizes times 2.3 per
+    doubling (their phases grow by 2.1 to 2.4 per doubling there), on
+    the 9V74, 9V45 and 6975P-C runners, until CI's next run replaces
+    them.
+  - A shape not in the runner type's own baseline (a new runner type, or
+    a new shape not yet measured on it) is compared with `default` and
+    its slowdowns are reported, not enforced; a shape with no baseline at
+    all still fails.
+  - A failing shape is measured again up to 3 times (`REMEASURE`), the
+    largest size only, with the calibration, for the baseline, and every
+    size for the scaling check, keeping the faster time of each phase,
+    and fails only if it still fails (it was measured again once).
+  - The calibration is measured alternately with the runs of each
+    shape's largest size, as before (its minimum varies by up to 6% over
+    one run of the suite on a CI runner).
+  The method is documented at the top of `tests/perf/scaling.py`. A
+  runner type not yet seen prints its `machine:` line, and its baseline
+  is added from the CI log the same way. The larger `deep-typedef` and
+  `callback-globals` should add about a minute to CI's performance group
+  (5 to 6 minutes before), and measuring a shape again its own time.
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

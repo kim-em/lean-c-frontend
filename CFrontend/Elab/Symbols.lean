@@ -66,7 +66,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .logOr a b => .logOr (expr f a) (expr f b)
   | .cond c a b => .cond (expr f c) (expr f a) (expr f b)
   | .comma a b => .comma (expr f a) (expr f b)
-  | .deref e => .deref (expr f e)
+  | .deref e sb => .deref (expr f e) sb
   | .addrOf e => .addrOf (expr f e)
   | .member e c i => .member (expr f e) c i
   | .bitField e c i => .bitField (expr f e) c i
@@ -101,7 +101,7 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | .ite c t e => .ite (expr f c) (stmt f t) (stmt f e)
   | .while c b => .while (expr f c) (stmt f b)
   | .doWhile b c => .doWhile (stmt f b) (expr f c)
-  | .for c s b => .for (c.map (expr f)) (s.map (expr f)) (stmt f b)
+  | .for c s b i => .for (c.map (expr f)) (s.map (expr f)) (stmt f b) i
   | .switch e b => .switch (expr f e) (stmt f b)
   | .case lo hi s => .case lo hi (stmt f s)
   | .default s => .default (stmt f s)
@@ -143,7 +143,7 @@ def retargetRef (isFunction : Bool) (sym : String) (own T : QualType) (loc : Src
   let addr : Expr :=
     if isFunction then .mk (.conv .functionDecay x false) (.ofType (.pointer own)) .rvalue loc
     else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
-  .mk (.deref (.mk (.conv .pointerToPointer addr false) (.ofType (.pointer T)) .rvalue loc)) T .lvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
 
 /-- Replace every `linkKey` by the final symbol, after renaming each
 generated symbol that an assembler name also uses.
@@ -218,6 +218,16 @@ def resolveSymbols : ElabM Unit := do
     let defs := grp.members.filter fun i =>
       if isF then (functions[i]?.map fun fd => fd.definition != .none).getD false
       else (globals[i]?.map (·.status != .declaration)).getD false
+    -- A common symbol and another definition (tentative or not) of its
+    -- symbol: GCC's result depends on their order (the assembler keeps a
+    -- definition after `.comm`, and rejects one before it), and so does
+    -- the size of several common symbols. Not supported.
+    if !isF && defs.size > 1 then
+      if let some i := defs.find? fun i => (globals[i]?.map (·.common)).getD false then
+        let g := globals[i]!
+        error g.loc "unsupported.common-symbol"
+          s!"the common symbol '{g.name}' shares its symbol '{sym}' with another definition (assembler names make them one symbol); not supported"
+        continue
     -- An inline definition emits no symbol: one that does is preferred.
     let emitting := if isF then defs.filter fun i => (functions[i]?.map emits).getD false else defs
     if emitting.size > 1 then
