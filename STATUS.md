@@ -631,7 +631,7 @@ here:
 
 `lean-hardware-float`'s literal conversion and C view, requested in
 kim-em/lean-hardware-float#3, are adopted (a pinned Lake dependency,
-requirement `x86float`).
+requirement `hardwarefloat`).
 
 ## Notes for consumers
 
@@ -986,7 +986,7 @@ requirement `x86float`).
   whose pattern does not fit the format. `long double` values remain
   unsupported (`docs/AST.md`, *Floating constants*, for the planned
   representation). `lean-c-frontend` now depends on `lean-hardware-float`
-  (Lake requirement `x86float`, pinned to a commit of its `main`), which
+  (Lake requirement `hardwarefloat`, pinned to a commit of its `main`), which
   every floating computation goes through. The constant-folding theorem
   `constFold` no longer has the hypothesis `StdFloat` (`float` and `double`
   are binary32 and binary64).

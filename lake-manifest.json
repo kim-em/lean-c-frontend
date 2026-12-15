@@ -6,7 +6,7 @@
    "subDir": null,
    "scope": "",
    "rev": "e6f0ab99a438758f0e82b3ef44a623175ff3796f",
-   "name": "x86float",
+   "name": "hardwarefloat",
    "manifestFile": "lake-manifest.json",
    "inputRev": "e6f0ab99a438758f0e82b3ef44a623175ff3796f",
    "inherited": false,
