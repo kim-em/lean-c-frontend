@@ -1178,34 +1178,52 @@ requirement `x86float`).
   variably modified (`CType.isVM` in the elaborator, `isVMTy` in the
   checker), which walks the type down its pointers, and the checker's
   `tyOK` of each typedef and of each object of a new type walked its
-  pointers too. Now the elaborator decides `isVM` directly for types of
-  at most 16 levels, and otherwise through a memo of the types it has
-  found not variably modified (`isVMM`, `State.nonVM`): the type asked
-  about and its components written with a typedef name, where shared
-  types meet, looked up with `TypeIntern.typeEq` (constant time on a
-  shared type), at most 8 per hash (`TypeIntern.hashQ 3`). The checker
-  builds two caches (`TyCache`, `TypeIntern.hashQ 2`) once per program
-  over the typedefs and the objects: `globalTypes`, the well-formed types
-  and their function types and components written with a typedef name
-  (`tyOKM` with `named`), which the typedef check now consults too; and
-  `nonVMTypes`, those not variably modified (`isVMTyM`), which
-  `checkGlobal` and `vmStaticsOK` consult (`isVMTyC`, proved equal to
-  `isVMTy` given the cache's invariant). Measured at 32000 (ms; elaboration
-  and checking): `typedef-pointers` 8000 and 31000 before, about 270 and
-  120 now; `deep-typedef` 15000 and 31000 before, about 100 and 30 now.
-  Both shapes now measure every phase, at 32000 and 64000, as
-  `declarations` is (below that, elaboration and checking grow by up to
-  3.7 per doubling on a loaded development host for exactly twice the
-  user-space instructions and cache misses: 1.32 and 5.02 billion
-  instructions on `typedef-pointers` at 8000 and 32000; other shapes,
-  `declarations` and `pointer-arrays [json]` among them, fail there too);
-  the old code grows by 4 to 5.5 per doubling. Output is byte for byte the same (every program of the
-  corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c`
-  executes 0.14% more user-space instructions (elaboration 0.13%,
-  checking 0.02%), its phase times within noise. The baselines of the two
-  shapes and of their [json] variants (now at larger sizes) were measured
-  on a development host (AMD EPYC 9R14) until CI's replace them
-  (`scaling.py --from-logs --shape=typedef-pointers --shape=deep-typedef`).
+  pointers too. Now a property of types decided node by node
+  (`TypeMemo.DagProp`) is decided through a memo of the nodes decided so
+  far, keyed by their address in memory (`withPtrAddr`), so that every node
+  of a program's types is decided once, and nodes are never compared
+  structurally (`TypeMemo.query`, proved equal to the property whatever the
+  memo holds: `query_eq`); the walk is iterative, with an explicit stack.
+  The elaborator decides `isVM` directly for types of at most 16 levels,
+  and otherwise through such a memo (`isVMM`, `State.nonVM`); the checker
+  builds two once per program, over the types of the typedefs and objects
+  (`globalTypes`, for `tyOK`) and of the objects (`nonVMTypes`, for
+  `isVMTy`), which `checkGlobal`, `vmStaticsOK` and the typedef check
+  consult (`tyOKQ`, `isVMTyQ`). A first version (PR #93, as reviewed)
+  memoised types by a hash of their first levels and compared them with
+  `TypeIntern.typeEq`, which is exponential on equal types built
+  separately (sibling blocks each building the same chain of function
+  pointer typedefs: now the scaling shapes `block-chains`, for the
+  elaborator, and `block-statics`, for the checker), let distinct types
+  fill a hash's bucket (`callback-globals`), and used a native stack frame
+  per level of a chain met first at its deepest typedef (now a
+  robustness input, `typedef-chain-stack-32000`, with a 1 MB stack).
+  Measured at 32000 on a loaded development host (ms; elaboration and
+  checking): `typedef-pointers` 8000 and 31000 before, about 260 and 105
+  now; `deep-typedef` 15000 and 31000 before, about 140 and 60 now; the
+  32000-typedef chain met at its deepest typedef, checked in 7600 ms on
+  main, in 26 now. The scaling shapes `typedef-pointers` and
+  `deep-typedef` measure every phase, at 32000 and 64000 (and 128000 for
+  `deep-typedef`, whose checking is under the floor at 32000 on a fast
+  machine), as `declarations` is, and the phases each shape is for must be
+  measurable at two sizes at least (`COVERED` in `scaling.py`, so that a
+  phase too short to measure is not silently left unchecked). On a loaded
+  development host, elaboration and checking there still grow by 2.2 to
+  3.4 per doubling for exactly twice the user-space instructions and
+  cache misses (other shapes, `declarations` and `pointer-arrays [json]`
+  among them, fail there too); the old code grows by 4 to 5.5 per
+  doubling. `block-chains` and `block-statics` have no [json] variant: the
+  JSON encoder's type table compares the types of different blocks
+  structurally too, in time exponential in the depth of the chain (as on
+  main; open). Output is byte for byte the same (every program of the
+  corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c` executes 0.14% more
+  user-space instructions, its phase times within noise (elaboration 2%,
+  checking 1%, the best of 10 runs on a loaded host). The
+  baselines of the five shapes (and of the [json] variants of the first
+  two and of `callback-globals`) were measured on a development host (AMD
+  EPYC 9R14) until CI's replace them (`scaling.py --from-logs
+  --shape=typedef-pointers --shape=deep-typedef --shape=block-chains
+  --shape=block-statics --shape=callback-globals`).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

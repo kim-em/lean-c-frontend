@@ -263,6 +263,51 @@ def gen_deep_typedef(n):
     return f"typedef int {'*' * n}T;\n" + "".join(f"T g{i};\n" for i in range(n))
 
 
+def block_chain(d):
+    """The lines of a block-scope chain of d typedefs, each a pointer to a
+    function taking and returning the one before (`typedef-chain`)."""
+    return ["  typedef int T0;"] + [f"  typedef T{i - 1} (*T{i})(T{i - 1});" for i in range(1, d + 1)]
+
+
+def gen_block_chains(n):
+    """n functions, each building the same chain of 24 typedefs of function
+    pointer types (`block_chain`) and declaring an object of the last: the
+    types of different blocks are equal but built separately, so the
+    elaborator's memo of the types it has decided variably modified or not
+    must not compare them structurally (exponential in the depth of the
+    chain: the review of PR #93)."""
+    out = []
+    for k in range(n):
+        out += [f"void f{k}(void) {{", *block_chain(24), "  T24 x; (void)x;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_block_statics(n):
+    """n functions, each building the chain of `block-chains` and declaring
+    static objects of pointers to its last type: the checker's memos of the
+    types of the objects (which include the lifted static ones) must not
+    compare the types of different blocks structurally either (the review
+    of PR #93)."""
+    out = []
+    for k in range(n):
+        out += [f"void f{k}(void) {{", *block_chain(24),
+                "  static T24 *a; static T24 **b; (void)a; (void)b;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_callback_globals(n):
+    """Eight objects of pointers to distinct unary function types, then n
+    objects of pointers to functions taking one type n deep, each object's
+    function type built separately: the checker's memo of the types of the
+    objects must find the deep parameter type decided once, however many
+    types agree with the objects' in their first levels (the review of PR
+    #93)."""
+    out = [f"struct s{i};" for i in range(8)] + [f"void (*u{i})(struct s{i} *);" for i in range(8)]
+    out.append(f"typedef int {'*' * n}P;")
+    out += [f"void (*o{i})(P);" for i in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def gen_array_lengths(n):
     """n arrays of distinct pointer types, each of length 16 times its
     element type's index in the JSON type table (4 + 3i, after the three
@@ -399,12 +444,32 @@ SHAPES = [
     # development host for exactly twice the instructions and cache misses
     # (the step of the program outgrowing the caches; other shapes there
     # too).
+    # deep-typedef has three sizes, as its checker phase is under MIN_MS at
+    # 32000 on a fast machine (COVERED).
     ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
-    ("deep-typedef", gen_deep_typedef, [32000, 64000]),
+    ("deep-typedef", gen_deep_typedef, [32000, 64000, 128000]),
+    ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
+    ("block-statics", gen_block_statics, [500, 1000, 2000, 4000]),
+    ("callback-globals", gen_callback_globals, [8000, 16000, 32000, 64000]),
     ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths"}
+# Shapes without a [json] variant: the JSON encoder's type table compares
+# the separately built types of different blocks structurally, which takes
+# time exponential in the depth of their chains (as on main; not yet
+# fixed).
+NO_JSON = {"block-chains", "block-statics"}
+# The phases each of these shapes is for, which must be long enough to
+# measure (MIN_MS) at two sizes at least, so that their scaling is checked
+# and not skipped as too short (`scaling_failures`).
+COVERED = {
+    "typedef-pointers": {"elaborate", "check"},
+    "deep-typedef": {"elaborate", "check"},
+    "block-chains": {"elaborate"},
+    "block-statics": {"check"},
+    "callback-globals": {"check"},
+}
 
 
 def parse_phases(stderr, expected):
@@ -464,8 +529,8 @@ def measure(exe, tmp, only=None):
     calibration workload (see `measure_largest`). Each shape is measured
     twice: as NAME with the output EMIT gives it (the default otherwise),
     and as NAME [json] with --emit=json, keeping phase serialise (the JSON
-    encoder) only; the shapes of EMIT have no [json] variant, and those of
-    JSON_ONLY have only that one. `only`
+    encoder) only; the shapes of EMIT and NO_JSON have no [json] variant,
+    and those of JSON_ONLY have only that one. `only`
     restricts the measurement to the shapes it names."""
     results, cals = {}, {}
     for name, gen, sizes in SHAPES:
@@ -475,7 +540,8 @@ def measure(exe, tmp, only=None):
                 f.write(gen(n))
         for shape, extra in ((name, EMIT.get(name, [])), (json_name, ["--emit=json"])):
             is_json = shape == json_name
-            if (is_json and name in EMIT) or (not is_json and name in JSON_ONLY):
+            if (is_json and (name in EMIT or name in NO_JSON)) or \
+                    (not is_json and name in JSON_ONLY):
                 continue
             if only is not None and shape not in only:
                 continue
@@ -505,9 +571,18 @@ def scaling_failures(results):
     working set outgrows a level of the processor's caches. A superlinear
     phase stays above the limit over two doublings (n log n is not caught
     at these sizes; n^1.5 and a phase that becomes quadratic are). A noisy
-    measurement is dealt with by measuring again (`main`)."""
+    measurement is dealt with by measuring again (`main`).
+
+    A phase a shape is for (COVERED) fails when it is long enough to
+    measure at fewer than two sizes."""
     fails = []
     for name, rows in results.items():
+        for phase in sorted(COVERED.get(name, set())):
+            k = sum(1 for _, ps in rows if ps.get(phase, 0.0) >= MIN_MS)
+            if k < 2:
+                times = ", ".join(f"{ps.get(phase, 0.0):.1f}" for _, ps in rows)
+                fails.append(f"{name}: phase {phase} takes {MIN_MS:.0f} ms or more at {k} "
+                             f"size(s) only, so its scaling is not checked ({times} ms)")
         for phase in rows[-1][1]:
             pts = [(n, ps[phase]) for n, ps in rows if ps[phase] >= MIN_MS]
             windows = [pts[i:i + 3] for i in range(len(pts) - 2)] if len(pts) >= 3 else [pts]
@@ -608,6 +683,13 @@ def self_test():
         "a noisy measurement, measured again, failed a linear phase"
     short = {"s": [(100, {"parse": 1.0}), (200, {"parse": 20.0})]}
     assert not scaling_failures(short), "a phase too short to measure was compared"
+    # A phase a shape is for must be measured at two sizes at least.
+    name = next(iter(COVERED))
+    phase = sorted(COVERED[name])[0]
+    one = {name: [(n, {phase: t}) for n, t in ((100, 30.0), (200, 101.0))]}
+    assert scaling_failures(one), "a covered phase measurable at one size only passed"
+    both = {name: [(n, {p: t for p in COVERED[name]}) for n, t in ((100, 50.0), (200, 100.0))]}
+    assert not scaling_failures(both), "a covered phase measured at two sizes failed"
     full = "".join(f"phase {p} 1.000 ms\n" for p in PHASES)
     assert set(parse_phases(full, PHASES)) == set(PHASES) - UNMEASURED
     for bad in (full.replace("phase elaborate 1.000 ms\n", ""),

@@ -7,6 +7,7 @@ import Std.Data.HashSet
 import Std.Data.TreeMap
 import CFrontend.Ast.Program
 import CFrontend.Ast.TypeIntern
+import CFrontend.Ast.TypeMemo
 import CFrontend.Options
 import CFrontend.Syntax.Cst
 
@@ -216,22 +217,6 @@ structure FunAux where
   asmLabeled : Bool := false
   deriving Inhabited
 
-/-- A set of types, by a hash of their first levels (`TypeIntern.hashQ 3`),
-each hash keeping at most `NonVMMemo.cap` of them, so that a lookup
-compares a bounded number of types. -/
-structure NonVMMemo where
-  m : Std.HashMap UInt64 (List QualType) := {}
-  deriving Inhabited
-
-def NonVMMemo.cap : Nat := 8
-
-def NonVMMemo.has (c : NonVMMemo) (h : UInt64) (q : QualType) : Bool :=
-  (c.m.getD h []).any fun e => TypeIntern.typeEq e q
-
-def NonVMMemo.add (c : NonVMMemo) (h : UInt64) (q : QualType) : NonVMMemo :=
-  let l := c.m.getD h []
-  if l.length < NonVMMemo.cap then ⟨c.m.insert h (q :: l)⟩ else c
-
 structure State where
   target : Target
   dialect : Dialect
@@ -327,8 +312,8 @@ structure State where
   reported (`profileCheck`), so that including `<stdatomic.h>` gives one
   diagnostic rather than one per declaration. -/
   profileReported : Std.HashSet (String × String) := {}
-  /-- Types found not variably modified (`isVMM`). -/
-  nonVM : NonVMMemo := {}
+  /-- The nodes of types decided variably modified or not (`isVMM`). -/
+  nonVM : TypeMemo.Cache TypeMemo.vmDag := TypeMemo.Cache.empty _
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -699,34 +684,10 @@ A typedef's type is shared by the types written with it, so a chain of
 typedefs, each adding a level (`typedef T1 *T2; ...`), or one typedef of
 a deep type used many times, makes the types much larger than the
 declarations: `isVM` walks the whole type at each use (issue #88).
-`isVMM` remembers the types it has found not variably modified
-(`State.nonVM`): the type it is asked about, and the components written
-with a typedef name, where shared types meet. It looks them up
-with `TypeIntern.typeEq`, whose pointer-equality shortcut recognises a
-shared type in constant time. -/
-
-/-- `q` through the memo: looked up, and otherwise walked and added when it
-is not variably modified. -/
-@[inline] def NonVMMemo.memo (walk : NonVMMemo → CType → Bool × NonVMMemo) (M : NonVMMemo)
-    (q : QualType) : Bool × NonVMMemo :=
-  let h := TypeIntern.hashQ 3 q
-  if M.has h q then (false, M)
-  else
-    let (r, M) := walk M q.ty
-    (r, if r then M else M.add h q)
-
-mutual
-/-- `CType.isVM`, through the memo at the components written with a
-typedef name. -/
-partial def isVMWalk (M : NonVMMemo) : CType → Bool × NonVMMemo
-  | .array e n => if n.isVariable then (true, M) else isVMWalkQ M e
-  | .pointer q => isVMWalkQ M q
-  | .function f => isVMWalkQ M f.ret
-  | .atomic b _ _ => isVMWalk M b
-  | _ => (false, M)
-partial def isVMWalkQ (M : NonVMMemo) (q : QualType) : Bool × NonVMMemo :=
-  if q.written.isSome then M.memo isVMWalk q else isVMWalk M q.ty
-end
+`isVMM` decides a deep type through a memo of the nodes it has decided
+(`State.nonVM`, `TypeMemo.query` of `TypeMemo.vmDag`, which is `isVM`
+negated), keyed by their address: each node of the program's types is
+walked once, iteratively, and nodes are never compared structurally. -/
 
 /-- `t.isVM` when it is decided within the first `n` levels of `t`. -/
 def isVMShallow : Nat → CType → Option Bool
@@ -745,9 +706,9 @@ def isVMM (t : CType) : ElabM Bool :=
   | some r => pure r
   | none => modifyGet fun s =>
     let M := s.nonVM
-    let s := { s with nonVM := {} }
-    let (r, M) := M.memo isVMWalk (.ofType t)
-    (r, { s with nonVM := M })
+    let s := { s with nonVM := TypeMemo.Cache.empty _ }
+    let r := TypeMemo.query TypeMemo.vmDag M t
+    (!r.1.1, { s with nonVM := r.1.2 })
 
 /-- The type of the global object lifted from a block-scope static object
 of variably modified type `t`: the variable length array pointees made

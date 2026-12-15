@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Check.WellTyped
 import CFrontend.Ast.TypeIntern
+import CFrontend.Ast.TypeMemo
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeSet
@@ -269,12 +270,7 @@ distinct component: it remembers the function types it has found well
 formed (`TyCache`, indexed by a hash of their first levels), and does not
 walk them again. (Only a function type has more
 than one component, so only through function types does the tree grow
-faster than the type in memory.) With `named` (`memoAt`), it also
-remembers the components written with a typedef name, where the types of
-a program meet: across the types
-of the typedefs and objects of a program (`globalTypes`), a chain of
-typedefs, each a pointer to the one before, is walked once and not once
-per typedef (issue #88). Components are
+faster than the type in memory; the other types are walked as by `tyOK`.) Components are
 compared with `TypeIntern.typeEq`, which takes a pointer-equality shortcut,
 so a shared component is recognised in constant time. -/
 
@@ -325,18 +321,11 @@ theorem TyCache.add_all {P : QualType → Prop} {c : TyCache} (hc : c.All P) (h 
     next => exact hc k e he
   · exact hc
 
-/-- The function types (and with `named`, the components written with a
-typedef name) found well formed so far (`TypeIntern.hashQ 2`). -/
+/-- The function types found well formed so far (`TypeIntern.hashQ 2`). -/
 abbrev TyMemo := TyCache
 
-/-- Whether `qtyOKM` memoizes a component: a function type, and with
-`named`, one written with a typedef name. -/
-def memoAt (named : Bool) : CType → Option String → Bool
-  | .function _, _ => true
-  | _, w => named && w.isSome
-
 section
-variable (t : Target) (p : Program) (named : Bool)
+variable (t : Target) (p : Program)
 
 mutual
 /-- `tyOK`, skipping the components of the memo, and adding to it those it
@@ -354,13 +343,14 @@ def tyOKM (M : TyMemo) : CType → Bool × TyMemo
   | _ => (true, M)
 def qtyOKM (M : TyMemo) : QualType → Bool × TyMemo
   | .mk ty qs w =>
-    if memoAt named ty w then
+    match ty with
+    | .function _ =>
       let h := TypeIntern.hashQ 2 (.mk ty qs w)
       if M.has h (.mk ty qs w) then (true, M)
       else
         let r := tyOKM M ty
         (r.1, if r.1 then r.2.add h (.mk ty qs w) else r.2)
-    else tyOKM M ty
+    | _ => tyOKM M ty
 def funTyOKM (M : TyMemo) : FunType → Bool × TyMemo
   | .mk r ps _ _ =>
     let x := qtyOKM M r
@@ -377,7 +367,7 @@ def TyMemo.Inv (M : TyMemo) : Prop := M.All (qtyOK t p · = true)
 
 mutual
 theorem tyOKM_spec : ∀ (M : TyMemo) (ty : CType), M.Inv t p →
-    (tyOKM t p named M ty).1 = tyOK t p ty ∧ (tyOKM t p named M ty).2.Inv t p
+    (tyOKM t p M ty).1 = tyOK t p ty ∧ (tyOKM t p M ty).2.Inv t p
   | M, .pointer q, hM => by simp only [tyOKM, tyOK]; exact qtyOKM_spec M q hM
   | M, .array q _, hM => by simp only [tyOKM, tyOK]; exact qtyOKM_spec M q hM
   | M, .function f, hM => by simp only [tyOKM, tyOK]; exact funTyOKM_spec M f hM
@@ -388,15 +378,15 @@ theorem tyOKM_spec : ∀ (M : TyMemo) (ty : CType), M.Inv t p →
   | M, .void, hM | M, .int _, hM | M, .enum _, hM | M, .float _, hM | M, .complex _, hM
   | M, .composite _, hM | M, .nullptr, hM => ⟨by simp [tyOKM, tyOK], hM⟩
 theorem qtyOKM_spec : ∀ (M : TyMemo) (q : QualType), M.Inv t p →
-    (qtyOKM t p named M q).1 = qtyOK t p q ∧ (qtyOKM t p named M q).2.Inv t p
+    (qtyOKM t p M q).1 = qtyOK t p q ∧ (qtyOKM t p M q).2.Inv t p
   | M, .mk ty qs w, hM => by
     have ih := tyOKM_spec M ty hM
     have key : ∀ (h : UInt64), (if M.has h (.mk ty qs w) then (true, M)
-        else ((tyOKM t p named M ty).1, if (tyOKM t p named M ty).1 then (tyOKM t p named M ty).2.add h (QualType.mk ty qs w)
-          else (tyOKM t p named M ty).2)).1 = qtyOK t p (.mk ty qs w) ∧
+        else ((tyOKM t p M ty).1, if (tyOKM t p M ty).1 then (tyOKM t p M ty).2.add h (QualType.mk ty qs w)
+          else (tyOKM t p M ty).2)).1 = qtyOK t p (.mk ty qs w) ∧
         (if M.has h (.mk ty qs w) then (true, M)
-        else ((tyOKM t p named M ty).1, if (tyOKM t p named M ty).1 then (tyOKM t p named M ty).2.add h (QualType.mk ty qs w)
-          else (tyOKM t p named M ty).2)).2.Inv t p := by
+        else ((tyOKM t p M ty).1, if (tyOKM t p M ty).1 then (tyOKM t p M ty).2.add h (QualType.mk ty qs w)
+          else (tyOKM t p M ty).2)).2.Inv t p := by
       intro h
       split
       next hh => exact ⟨(TyCache.has_ok hM hh).symm, hM⟩
@@ -406,11 +396,11 @@ theorem qtyOKM_spec : ∀ (M : TyMemo) (q : QualType), M.Inv t p →
         next hok =>
           exact TyCache.add_all ih.2 h (by simp only [qtyOK]; rw [← ih.1]; exact hok)
         next => exact ih.2
-    by_cases hc : memoAt named ty w = true
-    · simp only [qtyOKM, hc, ↓reduceIte]; exact key _
-    · simp only [qtyOKM, hc, Bool.false_eq_true, ↓reduceIte, qtyOK]; exact ih
+    cases ty <;> first
+      | exact key _
+      | (simp only [qtyOKM, qtyOK]; exact ih)
 theorem funTyOKM_spec : ∀ (M : TyMemo) (f : FunType), M.Inv t p →
-    (funTyOKM t p named M f).1 = funTyOK t p f ∧ (funTyOKM t p named M f).2.Inv t p
+    (funTyOKM t p M f).1 = funTyOK t p f ∧ (funTyOKM t p M f).2.Inv t p
   | M, .mk r ps _ _, hM => by
     have ih := qtyOKM_spec M r hM
     simp only [funTyOKM, funTyOK]
@@ -421,7 +411,7 @@ theorem funTyOKM_spec : ∀ (M : TyMemo) (f : FunType), M.Inv t p →
     next h1 =>
       rw [← ih.1]; exact ⟨by simp [h1], ih.2⟩
 theorem qtysOKM_spec : ∀ (M : TyMemo) (l : List QualType), M.Inv t p →
-    (qtysOKM t p named M l).1 = qtysOK t p l ∧ (qtysOKM t p named M l).2.Inv t p
+    (qtysOKM t p M l).1 = qtysOK t p l ∧ (qtysOKM t p M l).2.Inv t p
   | M, [], hM => ⟨by simp [qtysOKM, qtysOK], hM⟩
   | M, q :: qs, hM => by
     have ih := qtyOKM_spec M q hM
@@ -445,7 +435,7 @@ def tyOKFast (t : Target) (p : Program) : CType → Bool
   | .composite id => decide (id < p.composites.size)
   | .pointer (.mk ty _ _) => tyOKFast t p ty
   | .array (.mk ty _ _) _ => tyOKFast t p ty
-  | .function f => (funTyOKM t p false {} f).1
+  | .function f => (funTyOKM t p {} f).1
   | .atomic b sz al => tyOKFast t p b && (sizeOfTy t p (.atomic b sz al)).isSome
   | _ => true
 
@@ -453,7 +443,7 @@ theorem tyOKFast_eq (t : Target) (p : Program) : ∀ ty, tyOKFast t p ty = tyOK 
   | .pointer (.mk ty _ _) => by simp only [tyOKFast, tyOK, qtyOK]; exact tyOKFast_eq t p ty
   | .array (.mk ty _ _) _ => by simp only [tyOKFast, tyOK, qtyOK]; exact tyOKFast_eq t p ty
   | .function f => by
-    simp only [tyOKFast, tyOK]; exact (funTyOKM_spec t p false {} f (TyCache.empty_all _)).1
+    simp only [tyOKFast, tyOK]; exact (funTyOKM_spec t p {} f (TyCache.empty_all _)).1
   | .atomic b _ _ => by simp only [tyOKFast, tyOK]; rw [tyOKFast_eq t p b]
   | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
     simp [tyOKFast, tyOK]
@@ -1619,184 +1609,135 @@ def addrOK (tls : List String) : DataItem → Bool
   | .addr s _ => !(tls.contains s)
   | _ => true
 
-/-- One step of `globalTypes`: `q`, and the components `tyOKM` memoizes,
-added when well formed. -/
-def globalTypesStep (t : Target) (p : Program) (S : TyCache) (q : QualType) : TyCache :=
-  let h := TypeIntern.hashQ 2 q
-  if S.has h q then S
-  else
-    let r := tyOKM t p true S q.ty
-    if r.1 then r.2.add h q else r.2
+/-! ### Properties of the types of a program, on shared types
 
-/-- The well-formed types of the typedefs and of the objects, and their
-well-formed function types and components written with a typedef name
-(`qtyOKM`), each found well formed once when it is in the cache: many
-objects may share one type, which may be large (`tyOKFast`), and a chain of
-typedefs, each adding a level to the one before (`typedef T1 *T2; ...`),
-has types as deep as the chain (issue #88). -/
-def globalTypes (t : Target) (p : Program) : TyCache :=
-  p.globals.foldl (fun S g => globalTypesStep t p S g.type)
-    (p.typedefs.foldl (fun S td => globalTypesStep t p S td.2) {})
+The types of the typedefs and objects of a program share their components
+(`TypeMemo`): a chain of typedefs, each adding a level to the one before
+(`typedef T1 *T2; ...`), makes each type as deep as the chain, and many
+objects may share one large type, so deciding `tyOK` and `isVMTy` by walking
+each type takes time quadratic in the chain (issue #88). `globalTypes` and
+`nonVMTypes` decide them once per node of these types (`TypeMemo.query`,
+keyed by address, iterative), and `checkGlobal`, `vmStaticsOK` and the
+typedef check look the types up there (`tyOKQ`, `isVMTyQ`), which is the
+property itself whatever the memo holds (`tyOKQ_eq`, `isVMTyQ_eq`). -/
 
-theorem globalTypesStep_ok {t : Target} {p : Program} {S : TyCache}
-    (hS : S.All (fun q => tyOK t p q.ty = true)) (q : QualType) :
-    (globalTypesStep t p S q).All (fun q => tyOK t p q.ty = true) := by
-  have hM : TyMemo.Inv t p S := fun h e he => by
-    obtain ⟨ty, _, _⟩ := e; simpa [qtyOK, QualType.ty] using hS h _ he
-  have ih := tyOKM_spec t p true S q.ty hM
-  have back : ∀ {M : TyMemo}, M.Inv t p → M.All (fun q => tyOK t p q.ty = true) :=
-    fun hM h e he => by obtain ⟨ty, _, _⟩ := e; simpa [qtyOK, QualType.ty] using hM h _ he
-  simp only [globalTypesStep]
-  split
-  · exact hS
-  · split
-    next hty => exact TyCache.add_all (back ih.2) _ (by rw [← ih.1]; exact hty)
-    next => exact back ih.2
+/-- `tyOK` at a node, without its components. -/
+def tyHere (t : Target) (p : Program) : CType → Bool
+  | .int k => k.wf
+  | .enum id => decide (id < p.enums.size)
+  | .composite id => decide (id < p.composites.size)
+  | .atomic b sz al => (sizeOfTy t p (.atomic b sz al)).isSome
+  | _ => true
 
-theorem foldl_globalTypesStep_ok {t : Target} {p : Program} {α : Type} (f : α → QualType) :
-    ∀ (l : List α) (S : TyCache), S.All (fun q => tyOK t p q.ty = true) →
-    (l.foldl (fun S x => globalTypesStep t p S (f x)) S).All (fun q => tyOK t p q.ty = true)
-  | [], _, hS => hS
-  | x :: xs, _, hS => foldl_globalTypesStep_ok f xs _ (globalTypesStep_ok hS (f x))
+/-- The components `tyOK` walks. -/
+def tyChildren : CType → List CType
+  | .array q _ | .pointer q => [q.ty]
+  | .function (.mk r ps _ _) => r.ty :: ps.map QualType.ty
+  | .atomic b _ _ => [b]
+  | _ => []
 
-theorem globalTypes_ok {t : Target} {p : Program} :
-    (globalTypes t p).All (fun q => tyOK t p q.ty = true) := by
-  rw [globalTypes, ← Array.foldl_toList, ← Array.foldl_toList]
-  exact foldl_globalTypesStep_ok _ _ _ (foldl_globalTypesStep_ok _ _ _ (TyCache.empty_all _))
+open TypeMemo in
+/-- `tyOK`, node by node. -/
+def tyDag (t : Target) (p : Program) : DagProp where
+  here := tyHere t p
+  children := tyChildren
+  children_lt c := by
+    have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
+      intro ps
+      induction ps with
+      | nil => simp [sizeSum]
+      | cons q qs ih =>
+        obtain ⟨t, _, _⟩ := q
+        simp only [List.map_cons, sizeSum, QualType.ty, List.cons.sizeOf_spec,
+          QualType.mk.sizeOf_spec]
+        omega
+    rcases c with _ | _ | _ | _ | _ | ⟨⟨t, _, _⟩⟩ | ⟨⟨t, _, _⟩, _⟩ | ⟨⟨⟨t, _, _⟩, ps, _, _⟩⟩ | _ | _ | _
+    all_goals simp only [tyChildren, sizeSum, QualType.ty, CType.pointer.sizeOf_spec, CType.array.sizeOf_spec,
+      CType.function.sizeOf_spec, CType.atomic.sizeOf_spec, FunType.mk.sizeOf_spec,
+      QualType.mk.sizeOf_spec]
+    all_goals first | omega | (have := hl ps; omega) | (simp; omega) | simp
 
-/-! ### `isVMTy` on shared types
-
-`isVMTy` walks the type down its pointers, arrays and return types, which
-on the types of a chain of typedefs takes time quadratic in the length of
-the chain (issue #88). `nonVMTypes` is a cache of the types of the objects,
-and of their components written with a typedef name, that are not variably
-modified, built walking each component once. -/
-
-section
-variable (p : Program)
+theorem tyDag_here (t : Target) (p : Program) : (tyDag t p).here = tyHere t p := rfl
+theorem tyDag_children (t : Target) (p : Program) : (tyDag t p).children = tyChildren := rfl
 
 mutual
-/-- `isVMTy`, skipping the components of the cache, and adding to it those
-written with a typedef name that it finds not variably modified. -/
-def isVMTyM (M : TyCache) : CType → Bool × TyCache
-  | .array q n => if n.nonConst then (true, M) else isVMQTyM M q
-  | .pointer q => isVMQTyM M q
-  | .function f => isVMFunTyM M f
-  | .atomic b _ _ => isVMTyM M b
-  | _ => (false, M)
-def isVMQTyM (M : TyCache) : QualType → Bool × TyCache
-  | .mk ty qs w =>
-    if w.isSome then
-      let h := TypeIntern.hashQ 2 (.mk ty qs w)
-      if M.has h (.mk ty qs w) then (false, M)
-      else
-        let r := isVMTyM M ty
-        (r.1, if r.1 then r.2 else r.2.add h (.mk ty qs w))
-    else isVMTyM M ty
-def isVMFunTyM (M : TyCache) : FunType → Bool × TyCache
-  | .mk r _ _ _ => isVMQTyM M r
+theorem tyDag_holds (t : Target) (p : Program) : ∀ c, (tyDag t p).holds c = tyOK t p c
+  | .pointer (.mk c _ _) | .array (.mk c _ _) _ => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, qtyOK, QualType.ty, tyDag_holds t p c]
+  | .function (.mk (.mk r _ _) ps _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, funTyOK, qtyOK, QualType.ty, List.all_cons, tyDag_holds t p r,
+      tyDag_params t p ps, Bool.true_and]
+  | .atomic b sz al => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, List.all_cons, List.all_nil, tyDag_holds t p b, Bool.and_true]
+    rw [Bool.and_comm]
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    rw [TypeMemo.DagProp.holds_eq]; simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK]
+theorem tyDag_params (t : Target) (p : Program) :
+    ∀ ps, (ps.map QualType.ty).all (tyDag t p).holds = qtysOK t p ps
+  | [] => by simp [qtysOK]
+  | .mk c _ _ :: ps => by
+    simp only [List.map_cons, List.all_cons, qtysOK, qtyOK, QualType.ty, tyDag_holds t p c,
+      tyDag_params t p ps]
 end
 
-/-- The types of the cache are not variably modified. -/
-def NonVM (M : TyCache) : Prop := M.All (fun q => isVMTy q.ty = false)
+theorem vmDag_holds : ∀ c, TypeMemo.vmDag.holds c = !isVMTy c
+  | .pointer (.mk c _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, vmDag_holds c]
+  | .array (.mk c _ _) n => by
+    rw [TypeMemo.DagProp.holds_eq]
+    cases n <;> simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, ArrayLen.nonConst, vmDag_holds c]
+  | .function (.mk (.mk r _ _) _ _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, FunType.ret, vmDag_holds r]
+  | .atomic b _ _ => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, vmDag_holds b]
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    rw [TypeMemo.DagProp.holds_eq]; simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy]
 
-mutual
-theorem isVMTyM_spec : ∀ (M : TyCache) (ty : CType), NonVM M →
-    (isVMTyM M ty).1 = isVMTy ty ∧ NonVM (isVMTyM M ty).2
-  | M, .array (.mk e qs w) n, hM => by
-    simp only [isVMTyM, isVMTy]
-    split
-    next hn => exact ⟨by simp [hn], hM⟩
-    next hn =>
-      have ih := isVMQTyM_spec M (.mk e qs w) hM
-      exact ⟨by simp only [hn, Bool.false_or]; exact ih.1, ih.2⟩
-  | M, .pointer q, hM => by
-    obtain ⟨e, qs, w⟩ := q
-    simp only [isVMTyM, isVMTy]; exact isVMQTyM_spec M _ hM
-  | M, .function f, hM => by
-    obtain ⟨⟨r, rq, rw⟩, _, _, _⟩ := f
-    simp only [isVMTyM, isVMTy]; exact isVMFunTyM_spec M _ hM
-  | M, .atomic b _ _, hM => by simp only [isVMTyM, isVMTy]; exact isVMTyM_spec M b hM
-  | M, .void, hM | M, .int _, hM | M, .enum _, hM | M, .float _, hM | M, .complex _, hM
-  | M, .composite _, hM | M, .nullptr, hM => ⟨by simp [isVMTyM, isVMTy], hM⟩
-theorem isVMQTyM_spec : ∀ (M : TyCache) (q : QualType), NonVM M →
-    (isVMQTyM M q).1 = isVMTy q.ty ∧ NonVM (isVMQTyM M q).2
-  | M, .mk ty qs w, hM => by
-    have ih := isVMTyM_spec M ty hM
-    simp only [isVMQTyM, QualType.ty]
-    split
-    · split
-      next hh => exact ⟨(TyCache.has_ok hM hh).symm, hM⟩
-      next =>
-        refine ⟨ih.1, ?_⟩
-        split
-        · exact ih.2
-        next hv => exact TyCache.add_all ih.2 _ (by simpa [QualType.ty, ih.1] using hv)
-    · exact ih
-theorem isVMFunTyM_spec : ∀ (M : TyCache) (f : FunType), NonVM M →
-    (isVMFunTyM M f).1 = isVMTy (.function f) ∧ NonVM (isVMFunTyM M f).2
-  | M, .mk ⟨r, rq, rw⟩ _ _ _, hM => by
-    simp only [isVMFunTyM, isVMTy]; exact isVMQTyM_spec M _ hM
-end
+/-- The nodes of the types of the typedefs and objects, decided well formed
+or not. -/
+def globalTypes (t : Target) (p : Program) : TypeMemo.Cache (tyDag t p) :=
+  p.globals.foldl (fun S g => (TypeMemo.query _ S g.type.ty).1.2)
+    (p.typedefs.foldl (fun S td => (TypeMemo.query _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
 
-/-- One step of `nonVMTypes`: `q` and the components `isVMTyM` caches,
-added when not variably modified. -/
-def nonVMStep (M : TyCache) (q : QualType) : TyCache :=
-  let h := TypeIntern.hashQ 2 q
-  if M.has h q then M
-  else
-    let r := isVMTyM M q.ty
-    if r.1 then r.2 else r.2.add h q
+/-- The nodes of the types of the objects, decided variably modified or
+not. -/
+def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
+  p.globals.foldl (fun S g => (TypeMemo.query _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
 
-/-- The types of the objects that are not variably modified, and their
-components written with a typedef name that are not. -/
-def nonVMTypes : TyCache := p.globals.foldl (fun M g => nonVMStep M g.type) {}
+/-- `tyOK t p q.ty`, through the memo. -/
+def tyOKQ {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  (TypeMemo.query _ S q.ty).1.1
 
-theorem nonVMStep_ok {M : TyCache} (hM : NonVM M) (q : QualType) : NonVM (nonVMStep M q) := by
-  have ih := isVMTyM_spec M q.ty hM
-  simp only [nonVMStep]
-  split
-  · exact hM
-  · split
-    · exact ih.2
-    next hv => exact TyCache.add_all ih.2 _ (by simpa [ih.1] using hv)
+theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
+    tyOKQ S q = tyOK t p q.ty := by
+  rw [tyOKQ, TypeMemo.query_eq, tyDag_holds]
 
-theorem nonVMTypes_ok : NonVM (nonVMTypes p) := by
-  rw [nonVMTypes, ← Array.foldl_toList]
-  suffices ∀ (l : List GlobalVar) (M : TyCache), NonVM M →
-      NonVM (l.foldl (fun M g => nonVMStep M g.type) M) from
-    this _ _ (TyCache.empty_all _)
-  intro l
-  induction l with
-  | nil => exact fun _ h => h
-  | cons g gs ih => exact fun M hM => ih _ (nonVMStep_ok hM g.type)
+/-- `isVMTy q.ty`, through the memo. -/
+def isVMTyQ (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  !(TypeMemo.query _ S q.ty).1.1
 
-end
+theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
+    isVMTyQ S q = isVMTy q.ty := by
+  rw [isVMTyQ, TypeMemo.query_eq, vmDag_holds, Bool.not_not]
 
-/-- `isVMTy q.ty`, false without walking `q` when it is in `M`, a cache of
-types that are not variably modified (`nonVMTypes`), looked up by `h`
-(`TypeIntern.hashQ 2 q`, computed by the caller). -/
-def isVMTyC (M : TyCache) (h : UInt64) (q : QualType) : Bool := !M.has h q && isVMTy q.ty
-
-theorem isVMTyC_eq {M : TyCache} (hM : NonVM M) (h : UInt64) (q : QualType) :
-    isVMTyC M h q = isVMTy q.ty := by
-  simp only [isVMTyC]
-  cases hh : M.has h q
-  · simp
-  · simp [TyCache.has_ok hM hh]
-
-def checkGlobal (C : Ctx) (tls : List String) (tys vms : TyCache) (g : GlobalVar) : Check := do
+def checkGlobal (C : Ctx) (tls : List String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
-  let h := TypeIntern.hashQ 2 g.type
-  req (tys.has h g.type || tyOK t p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
+  req (tyOKQ tys g.type) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!g.init.isSome || decide (g.status = .definition)) g.loc
     s!"object '{g.name}': an initialiser on a non-definition"
   req (decide (g.status = .declaration) || isCompleteObj t p g.type.ty) g.loc
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
   req (!g.tlsModel.isSome || g.threadLocal) g.loc
     s!"object '{g.name}': a TLS model on an object that is not thread-local"
-  req (!isVMTyC vms h g.type || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
+  req (!isVMTyQ vms g.type || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
       (typeBounds g.type.ty).isEmpty)) g.loc
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
@@ -1862,10 +1803,10 @@ def stringWFB (t : Target) (s : StringData) : Bool :=
 
 /-- Decide `WellTyped.vmStatics`, collecting the `vmStatic` statements only
 when there is an object of variably modified type. -/
-def vmStaticsOK (p : Program) (vms : TyCache) : Bool :=
-  !p.globals.any (fun g => isVMTyC vms (TypeIntern.hashQ 2 g.type) g.type) ||
+def vmStaticsOK (p : Program) (vms : TypeMemo.Cache TypeMemo.vmDag) : Bool :=
+  !p.globals.any (fun g => isVMTyQ vms g.type) ||
   let vs := programVMStatics p
-  p.globals.all fun g => !isVMTyC vms (TypeIntern.hashQ 2 g.type) g.type || vs.count g.symbol == 1
+  p.globals.all fun g => !isVMTyQ vms g.type || vs.count g.symbol == 1
 
 /-- Decide `WellTyped t p`. -/
 def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
@@ -1886,7 +1827,7 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
   let vms := nonVMTypes p
   forAllA (checkGlobal C0 tls tys vms) p.globals 0
   forAllA (checkFunction C0) p.functions 0
-  forAllA (fun td => req (tys.has (TypeIntern.hashQ 2 td.2) td.2 || tyOK t p td.2.ty) none
+  forAllA (fun td => req (tyOKQ tys td.2) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
   req (vmStaticsOK p vms) none
     "an object of variably modified type is not declared by exactly one vmStatic statement"
