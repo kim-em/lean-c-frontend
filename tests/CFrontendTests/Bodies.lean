@@ -713,6 +713,36 @@ def castFlagTests : List TestCase :=
    check "an unflagged pointer conversion is accepted"
      (ok (mapAssignConv (fun k _ => if k == .pointerToPointer then some false else none) p))]
 
+/-- The operand types of the arguments converted into transparent unions:
+each is the type of the values of the member GCC chooses. -/
+def transparentTests : List TestCase :=
+  let (p, d) := elabC ("typedef union { int *ip; void *v; } __attribute__((transparent_union)) IV;\n" ++
+    "int iv(IV u);\n" ++
+    "union bf { long n; unsigned x : 8; _Atomic(int) a; } __attribute__((transparent_union));\n" ++
+    "int bx(union bf u);\n" ++
+    "struct S { unsigned u8 : 8; } s;\n" ++
+    "union lb { long l; _Bool b; } __attribute__((transparent_union));\n" ++
+    "int tb(union lb u);\n" ++
+    "unsigned char flag;\n" ++
+    "void f(int k, char *cp) { iv((void *)&k); iv(&k); iv(cp); iv(0); bx((unsigned char)1); bx(s.u8);" ++
+    " bx(3); tb(__atomic_test_and_set(&flag, 5)); }")
+  let ops := (nodesOf p "f").filterMap fun e => match e.node with
+    | .conv .toTransparentUnion x _ => some x
+    | _ => none
+  let intP : CType := .pointer (.ofType (.int .int))
+  let voidP : CType := .pointer (.ofType .void)
+  [checkEq "transparent unions: no errors" (errorIds d) [],
+   -- `(void *)&k` takes the first pointer member that takes a `void *`,
+   -- `ip`, not the `void *` member; a `char *` takes `v`; a null pointer
+   -- constant the first pointer member; a bit-field of width 8 and an
+   -- `unsigned char` the bit-field `x` (as `unsigned char`); an `int` the
+   -- atomic member (as `int`); the builtin's `_Bool` the `_Bool` member.
+   checkEq "transparent unions: the members chosen" (ops.map (·.ty.ty.erase))
+     (#[intP, intP, voidP, intP, .int .uchar, .int .uchar, .int .int, .int .bool].map CType.erase),
+   -- The builtin's own conversion to `_Bool` is its operand, unchanged.
+   check "transparent unions: a builtin's conversion is kept"
+     (ops[7]?.any fun x => x.node matches .conv .toBool ..)]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -723,6 +753,7 @@ def suites : List (String × List TestCase) :=
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
-   ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests)]
+   ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
+   ("transparent unions", transparentTests)]
 
 end CFrontendTests.BodyTests

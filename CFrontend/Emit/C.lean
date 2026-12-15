@@ -85,6 +85,13 @@ structure Names where
   /-- Per composite: the typedef it is printed as, when its alignment comes
   from an `aligned` typedef (`typedefAligned`); empty otherwise. -/
   compTypedef : Array String := #[]
+  /-- Per composite: the base of the names of the typedefs its atomic
+  types are printed as when they have the composite's own alignment where
+  the usual atomic one is larger (atomic types formed while the composite
+  was incomplete, `docs/AST.md`, *Atomic types*), one per `const` and
+  `volatile` qualifiers (`atomicTypedefName`); empty for a composite whose
+  atomic alignment is its own. -/
+  compAtomic : Array String := #[]
   /-- Per composite: whether it is the type of an anonymous member. -/
   inlineComp : Array Bool
   enumTag : Array String
@@ -223,6 +230,12 @@ def bitsStructDef (tag : String) (ws : List (Bool × Nat)) : String :=
   let ms := ws.map fun (sg, w) => s!" {Elab.intKindSpelling (IntKind.bits sg w).carrier} {bitsMember sg w} : {w};"
   s!"struct {tag} \{{String.join ms} };"
 
+/-- The typedef of the atomic type with the qualifiers `const` and
+`volatile` of a composite whose typedefs have the names `base`
+(`Names.compAtomic`). -/
+def atomicTypedefName (base : String) (const volatile : Bool) : String :=
+  base ++ (if const then "_c" else "") ++ (if volatile then "_v" else "")
+
 def baseName (c : Ctx) : CType → String
   | .void => "void"
   | .int (.bits sg w) => bitsTypeName c.n.bitsTag sg w
@@ -270,8 +283,22 @@ where
         else ", ".intercalate (f.params.map (go · "" false) ++ (if f.variadic then ["..."] else []))
       go f.ret (i ++ "(" ++ ps ++ ")") false
     -- `_Atomic(T)`: the specifier form, which also covers atomic pointers.
-    | .atomic b _ _ =>
-      let b := (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ go (.ofType b) "" false ++ ")"
+    | .atomic b _ al =>
+      -- One formed while the composite was incomplete: its typedef, which
+      -- has its `const` and `volatile` qualifiers (as GCC lays out such a
+      -- type per qualifier set, qualifying the typedef would form another).
+      let early := match b with
+        | .composite id =>
+          let n := (c.n.compAtomic[id]?).getD ""
+          if !n.isEmpty && (c.p.composites[id]?).any (fun (x : Composite) => x.align == al) then
+            some (atomicTypedefName n q.quals.const q.quals.volatile)
+          else none
+        | _ => none
+      let b := match early with
+        | some n =>
+          let rs := " ".intercalate (qualWords { q.quals with const := false, volatile := false })
+          (if rs.isEmpty then "" else rs ++ " ") ++ n
+        | none => (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ go (.ofType b) "" false ++ ")"
       if inner.isEmpty then b else b ++ " " ++ inner
     | t =>
       let b := (if qs.isEmpty then "" else qs ++ " ") ++ baseName c t
@@ -289,6 +316,23 @@ partial def stripAlign : CType → CType
 
 /-- The layout of `t` as the output spells it (`stripAlign`). -/
 def layoutOf (c : Ctx) (t : CType) : Option ScalarLayout := Elab.typeLayout c.st (stripAlign t)
+
+/-- Whether an argument `y`, for a parameter of the transparent union type
+`u`, makes GCC choose (`Elab.transparentChoice`, without a diagnostic) a
+member that receives the value of `y` converted to `xTy` (the type of the
+operand of the program's `toTransparentUnion` conversion): a pointer
+member, for a pointer `xTy`, or a member of a type compatible with `xTy`.
+`null`: `y` is a null pointer constant. -/
+def transparentStripsTo (c : Ctx) (u xTy : CType) (y : Expr) (null : Bool) : Bool :=
+  match u with
+  | .composite id =>
+    match c.st.composites[id]? with
+    | some comp =>
+      match Elab.transparentChoice c.st comp (Elab.transparentArgType c.st y) null with
+      | some (_, mt, false) => (mt.isPointer && xTy.isPointer) || Elab.compatibleType c.st mt xTy
+      | _ => false
+    | none => false
+  | _ => false
 
 /-- The alignment a declaration of type `t` has without attributes. -/
 partial def naturalAlign (c : Ctx) (t : CType) : Nat :=
@@ -1193,6 +1237,24 @@ partial def pe (e : Expr) : M (String × Bool) := do
       if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
       pe x
     | .lvalue => pe x
+    -- GCC chooses the member again from the argument's type. The operand
+    -- has the type of the values of the member the program records, which
+    -- GCC takes for that type, or another member whose conversion from it
+    -- keeps the value (a pointer member, or a member of a compatible type:
+    -- `union { int *p; void *v; }` takes a `void *` argument as `p`). The
+    -- operand converts the argument as written when the elaborator chose
+    -- the member from that (an assignment or pointer conversion, or a
+    -- null pointer constant's): that is printed instead, so that the
+    -- output elaborates to the same conversion, when GCC chooses, for it,
+    -- a member that receives the operand's value
+    -- (`transparentStripsTo`). A conversion the argument itself has (a
+    -- builtin's lowering) is kept.
+    | .toTransparentUnion =>
+      match x.node with
+      | .conv k y false =>
+        if (k == .assign || k == .nullToPointer || k == .pointerToPointer) &&
+            transparentStripsTo c e.ty.ty x.ty.ty y (k == .nullToPointer) then pe y else pe x
+      | _ => pe x
     | .toVoid =>
       -- The generic `__atomic_load` and `__atomic_exchange` into a buffer
       -- (of a type the `_n` forms do not take).
@@ -1972,6 +2034,52 @@ def outputPrelude (text : String) : Array String := Id.run do
     if found.contains w then out := out.push s!"#define {w} __lcf_kw_{w}"
   return out
 
+/-- The typedefs of the atomic types of composites that have the
+composite's own alignment (`Names.compAtomic`) that the lines `text` use:
+`typedef _Atomic(struct S) __lcf_atomic_S;`, after the forward declaration
+of `struct S` and before its definition, so that the atomic type is formed
+while `S` is incomplete and gets its layout (`docs/AST.md`, *Atomic
+types*). -/
+def atomicTypedefs (c : Ctx) (text : Array String) : Array String := Id.run do
+  let names := c.n.compAtomic
+  if names.all (·.isEmpty) then return #[]
+  let mut want : Std.HashSet String := {}
+  for n in names do
+    if !n.isEmpty then
+      for (a, b) in [(false, false), (true, false), (false, true), (true, true)] do
+        want := want.insert (atomicTypedefName n a b)
+  let needle := "__lcf_atomic_".toUTF8
+  -- Identifier bytes: letters, digits, `_` and those of UTF-8 sequences
+  -- (identifiers may have other characters).
+  let idByte (x : UInt8) : Bool := (Char.ofNat x.toNat).isAlphanum || x == 95 || x ≥ 128
+  let mut used : Std.HashSet String := {}
+  for line in text do
+    let b := line.toUTF8
+    if b.size < needle.size then continue
+    let mut i := 0
+    while i + needle.size ≤ b.size do
+      let mut ok := true
+      for j in [0:needle.size] do
+        if b.get! (i + j) != needle.get! j then ok := false; break
+      if ok && (i == 0 || !idByte (b.get! (i - 1))) then
+        let mut k := i + needle.size
+        while k < b.size && idByte (b.get! k) do k := k + 1
+        if let some w := String.fromUTF8? (b.extract i k) then
+          if want.contains w then used := used.insert w
+        i := k
+      else i := i + 1
+  let mut out := #[]
+  for h : i in [0:names.size] do
+    if names[i].isEmpty then continue
+    for (a, b) in [(false, false), (true, false), (false, true), (true, true)] do
+      let n := atomicTypedefName names[i] a b
+      if used.contains n then
+        let qs := " ".intercalate (qualWords { const := a, volatile := b })
+        -- The qualifier form, which (unlike `_Atomic(T)`) forms only the
+        -- type with all the qualifiers, as GCC keeps them.
+        out := out.push s!"typedef {if qs.isEmpty then "" else qs ++ " "}_Atomic {compKeyword c i} {c.n.compTag[i]!} {n};"
+  return out
+
 /-- Whether `needle` occurs in `hay`. -/
 def bytesContain (hay needle : ByteArray) : Bool := Id.run do
   if needle.size == 0 then return true
@@ -2392,7 +2500,8 @@ def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
   let (attrs, ca) := inferAlignments c comp
   -- The alignment of a typedef-aligned composite goes on the typedef.
   let ca := if typedefAligned comp then 1 else ca
-  let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else [])
+  let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else []) ++
+    (if comp.transparentUnion then ["transparent_union"] else [])
   (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
 
 /-- The lines of the body of a composite: `{`, members, `}`. -/
@@ -2527,7 +2636,12 @@ def enumDefs (c : Ctx) : Array String := Id.run do
     -- A packed enum (GNU) has a compatible type narrower than `int`.
     let packed := !e.fixedUnderlying && (c.t.intLayout e.compatible).size < (c.t.intLayout .int).size
     let pk := if packed then "__attribute__((packed)) " else ""
-    out := out.push s!"enum {pk}{tag}{fixed} \{ {", ".intercalate items} };"
+    -- Constants outside `int` (without a fixed type) are a GNU extension
+    -- before C23 (C11 6.7.2.2p2): after `__extension__`, in every dialect,
+    -- so that the output elaborates without the diagnostic that the
+    -- original, in a system header, did not have.
+    let ext := if !e.fixedUnderlying && e.constantsHaveEnumType then "__extension__ " else ""
+    out := out.push s!"{ext}enum {pk}{tag}{fixed} \{ {", ".intercalate items} };"
     let size := (c.t.intLayout e.compatible).size
     let sg := if c.t.isSigned e.compatible then 1 else 0
     out := out.push s!"{c11Ext c}_Static_assert(sizeof(enum {tag}) == {size}, \"size of enum {tag}\");"
@@ -2536,7 +2650,7 @@ def enumDefs (c : Ctx) : Array String := Id.run do
 
 /-! ## Names -/
 
-def computeNames (p : Program) : Names := Id.run do
+def computeNames (t : Target) (p : Program) : Names := Id.run do
   let mut file : Std.HashSet String := {}
   for g in p.globals do
     if g.linkage != .none then file := file.insert g.name
@@ -2638,6 +2752,25 @@ def computeNames (p : Program) : Names := Id.run do
       all := all.insert t; file := file.insert t
       compTypedef := compTypedef.push t
     else compTypedef := compTypedef.push ""
+  -- The typedefs of atomic types with the composite's own alignment, which
+  -- the output forms before the composite's definition, as the original
+  -- did (`atomicTypedefs`).
+  let mut compAtomic : Array String := #[]
+  for h : i in [0:p.composites.size] do
+    let comp := p.composites[i]
+    if i == 0 || inlineComp[i]! || !compTypedef[i]!.isEmpty || !comp.complete ||
+        t.atomicAlign comp.size comp.align == comp.align then
+      compAtomic := compAtomic.push ""
+    else
+      -- A base whose four typedef names (`atomicTypedefName`) are free.
+      let mut n := pick [all] ("__lcf_atomic_" ++ compTag[i]!)
+      for _ in [0:all.size + 1] do
+        if [(true, false), (false, true), (true, true)].all (fun (a, b) => !all.contains (atomicTypedefName n a b)) then
+          break
+        n := pick [all] (n ++ "_")
+      for (a, b) in [(false, false), (true, false), (false, true), (true, true)] do
+        all := all.insert (atomicTypedefName n a b); file := file.insert (atomicTypedefName n a b)
+      compAtomic := compAtomic.push n
   -- Locals: a local keeps its name unless it is not an identifier or a
   -- file-scope name would be hidden by it.
   let mut fnLocals : Array (Std.HashMap String String) := #[]
@@ -2668,7 +2801,8 @@ def computeNames (p : Program) : Names := Id.run do
       for n in taken do all := all.insert n
     fnLocals := fnLocals.push m
   let bitsTag := pick [origTags, assigned] "__lcf_bits"
-  return { compTag, compTypedef, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag, bitsTag, used := all }
+  return { compTag, compTypedef, compAtomic, inlineComp, enumTag, enumerators, sym, fnLocals, vaTag,
+           bitsTag, used := all }
 
 /-! ## The program -/
 
@@ -2958,7 +3092,7 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   let p := renameLibatomic p
-  let names := computeNames p
+  let names := computeNames t p
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=
     { target := t, dialect := d, opts := opts, composites := p.composites, enums := p.enums }
@@ -3070,8 +3204,9 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   for h : i in [1:p.composites.size] do
     if !names.inlineComp[i]! && (names.compTypedef[i]?.getD "").isEmpty then
       out := out.push s!"{compKeyword ctx i} {names.compTag[i]!};"
-  out := out ++ compositeDefs ctx
-  out := out ++ fdecls ++ decls
+  let rest := compositeDefs ctx ++ fdecls ++ decls
+  out := out ++ atomicTypedefs ctx rest
+  out := out ++ rest
   -- The members of the structure that spells GCC's types of widths
   -- (`bitsTypeName`) that the output uses.
   let marker := s!"((struct {names.bitsTag} *)0)->__"

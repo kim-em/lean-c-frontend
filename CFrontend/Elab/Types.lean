@@ -206,6 +206,8 @@ structure AttrInfo where
   tlsModel : Option TlsModel := none
   /-- `mode`, for an integer mode: the width in bytes it selects. -/
   mode : Option (Nat × SrcPos) := none
+  /-- `transparent_union`, where it was written. -/
+  transparentUnion : Option SrcPos := none
   deriving Inhabited
 
 def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
@@ -225,6 +227,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   gnuInline := a.gnuInline || b.gnuInline
   tlsModel := b.tlsModel <|> a.tlsModel
   mode := b.mode <|> a.mode
+  transparentUnion := a.transparentUnion <|> b.transparentUnion
 
 /-- Where an attribute list appears. -/
 inductive AttrSite where
@@ -248,7 +251,7 @@ def normAttrName (n : String) : String :=
 /-- Attributes that change the ABI, the type system or the program's
 behaviour, so that ignoring them would silently miscompile. -/
 def rejectedAttrs : List String :=
-  ["ms_abi", "sysv_abi", "regparm", "vector_size", "transparent_union", "hardbool", "strub",
+  ["ms_abi", "sysv_abi", "regparm", "vector_size", "hardbool", "strub",
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
    "destructor", "weakref", "common", "copy", "target", "target_clones", "ext_vector_type",
@@ -345,6 +348,15 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | "word" | "pointer" => pure t.pointer.size
       | _ => fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
     return { info with mode := some (bytes, pos) }
+  | "transparent_union" =>
+    if !(args matches .none | .exprs #[]) then
+      fail pos "attr.bad-argument" "wrong number of arguments specified for 'transparent_union' attribute"
+    -- On a union's definition (`composite`), or on a typedef's declarator
+    -- (`decl`, checked by `declOne`); GCC ignores it elsewhere, with a
+    -- warning, and so changes nothing that it would not reject.
+    if site != .composite && site != .decl then
+      fail pos "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef"
+    return { info with transparentUnion := some pos }
   | "always_inline" => return { info with alwaysInline := true }
   | "noinline" => return { info with noinline := true }
   | "gnu_inline" => return { info with gnuInline := true }
@@ -404,18 +416,58 @@ partial def qualify (t : QualType) (q : Quals) : QualType :=
     | .array e n => .mk (.array (qualify e q) n) { align := t.quals.align } t.written
     | _ => t.addQuals q
 
+/-- The layout of an atomic structure or union type `t`, as GCC lays it
+out: GCC keeps one variant of the type per qualifier set and typedef name
+(that of the type the qualifiers or `_Atomic` were applied to), laid out
+when first formed: with the base's own size and alignment while the base
+is incomplete, recorded as 0 until the end of the translation unit
+(`Link.fixAtomics`), and with the usual atomic layout once it is complete
+(docs/AST.md, *Atomic types*). `record` notes the variant as formed (the
+type of declaration specifiers); otherwise it is only looked up. Two
+variants with the same qualifiers and different layouts (one formed
+through a typedef name after the base was completed, another without
+before) are not supported. -/
+def atomicVariant (t : QualType) (record : Bool) (pos : SrcPos) : ElabM QualType := do
+  let .atomic b@(.composite id) _ _ := t.ty | return t
+  let cv := (id, t.quals.const, t.quals.volatile)
+  let key := (id, t.quals.const, t.quals.volatile, t.written.getD "")
+  let st ← get
+  let early ← match st.atomicVariants[key]? with
+    | some e => pure e
+    | none => do
+      let e := !(← isComplete b)
+      if record then
+        if let some e' := st.atomicVariantsCV[cv]? then
+          if e' != e then
+            fail pos "unsupported.atomic-variant"
+              "atomic versions of a structure or union with the same qualifiers and different alignments are not supported"
+        modify fun s => { s with
+          atomicVariants := s.atomicVariants.insert key e
+          atomicVariantsCV := if s.atomicVariantsCV.contains cv then s.atomicVariantsCV else s.atomicVariantsCV.insert cv e
+          earlyAtomics := if e then s.earlyAtomics.insert id else s.earlyAtomics }
+      pure e
+  if early then return .mk (.atomic b 0 0) t.quals t.written
+  match atomicOf? (← get) b with
+  | some a => return .mk a t.quals t.written
+  | none => return .mk (.atomic b 0 0) t.quals t.written
+
 /-- The atomic version of a type (C11 6.7.2.4, 6.7.3p3): not of an array or
 function type, and, on this target, only of a complete type, whose size
 and alignment the atomic type records. The qualifiers of `t` stay outside.
 An atomic type stays as it is (the `_Atomic` qualifier may be repeated). -/
-def makeAtomic (t : QualType) (pos : SrcPos) : ElabM QualType := do
+def makeAtomic (t : QualType) (pos : SrcPos) (record : Bool := false) : ElabM QualType := do
   profileCheck pos .atomics "_Atomic"
   match t.ty with
   | .atomic .. => return t
   | .array .. => fail pos "decl.atomic-array" "'_Atomic' applied to an array type"
   | .function _ => fail pos "decl.atomic-function" "'_Atomic' applied to a function type"
-  | .complex _ => fail pos "unsupported.complex" "'_Atomic' complex types are not supported"
   | ty =>
+    -- A structure or union: laid out as the variant GCC keeps for its
+    -- qualifiers and typedef name (`atomicVariant`, which the declaration
+    -- specifiers apply again with their qualifiers; `_Atomic(T)` forms the
+    -- unqualified one, `record`, as GCC does).
+    if let .composite _ := ty then
+      return ← atomicVariant (.mk (.atomic ty 0 0) t.quals t.written) record pos
     match atomicOf? (← get) ty with
     | some a => return .mk a t.quals none
     | none => fail pos "unsupported.atomic-incomplete" "'_Atomic' of an incomplete type is not supported"
@@ -535,6 +587,47 @@ def hasAnonymousComposite (specs : Array DeclSpec) : Bool :=
 /-- The integer kind of an integer type. -/
 def intKindOfType (t : CType) : ElabM (Option IntKind) := return intKindOf? (← get) t
 
+/-- Make the complete composite `id` a transparent union (GCC's
+`transparent_union`; docs/AST.md, *Transparent unions*). GCC makes a union
+transparent when its machine mode is its first member's, and otherwise
+ignores the attribute with a warning ("union cannot be made transparent"):
+for a union without members, whose first member is a bit-field or of a
+floating type, or whose first member is smaller than the union. Those are
+`attr.transparent-union` errors here. Of the others, only a first member of
+integer or pointer type (of the union's size) is supported.
+
+A member of aggregate type can also change the union's mode: GCC gives the
+union `BLKmode`, and so ignores the attribute, when a member's own mode is
+`BLKmode`, which depends on the aggregate's size, packing and members (GCC 13
+and 15 ignore it for `union { long n; struct P s; }` with a packed eight-byte
+`P`, but honour it with an unpacked one). That rule is not modelled: a
+transparent union any of whose members is a structure, union or array (or an
+atomic one) is `unsupported.transparent-union`. Members of scalar type never
+have `BLKmode`, and on the supported targets (which do not require strict
+alignment) neither their alignment nor their size changes the mode of a
+union whose first member is an integer or pointer of the union's size. -/
+def makeTransparent (id : CompositeId) (pos : SrcPos) : ElabM Unit := do
+  let c ← getComposite id
+  if !c.isUnion then
+    fail pos "unsupported.attribute" "attribute 'transparent_union' on a structure (GCC ignores it there)"
+  let cannot := "union cannot be made transparent"
+  let some m := c.members[0]? | fail pos "attr.transparent-union" s!"{cannot}: it has no members"
+  if m.bitField.isSome then fail pos "attr.transparent-union" s!"{cannot}: its first member is a bit-field"
+  let ty := m.type.ty
+  if ty matches .float _ | .complex _ then
+    fail pos "attr.transparent-union" s!"{cannot}: its first member has a floating type"
+  let size := ((← layoutOf? ty).map (·.size)).getD 0
+  if size != c.size then
+    fail pos "attr.transparent-union" s!"{cannot}: its first member is smaller than the union"
+  if (intKindOf? (← get) ty).isNone && !ty.isPointer then
+    fail pos "unsupported.transparent-union"
+      "a transparent union whose first member is not of integer or pointer type is not supported"
+  for m in c.members do
+    if m.type.ty.nonAtomic matches .composite _ | .array .. then
+      fail pos "unsupported.transparent-union"
+        "a transparent union with a member of structure, union or array type is not supported"
+  setComposite id { c with transparentUnion := true }
+
 mutual
 
 /-- Elaborate declaration specifiers. `declOnly` is set when the
@@ -648,6 +741,9 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | some p => makeAtomic base p
     | none => pure base
   let ty := qualify base q
+  -- An atomic structure or union formed here (not a typedef name or
+  -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
+  let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
   checkRestrict ty pos
   return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos }
 
@@ -761,7 +857,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     let t ← elabTypeName H tn
     if !t.quals.isNone || t.ty.isAtomic then
       fail l.pos "decl.atomic-qualified" "'_Atomic(T)' applied to a qualified type"
-    makeAtomic t.unqual l.pos
+    makeAtomic t.unqual l.pos (record := true)
 
 -- ### Structures and unions
 
@@ -782,6 +878,8 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       fail pos "decl.tag-kind" s!"'{tag.getD ""}' defined as the wrong kind of tag"
   match members with
   | none =>
+    if let some p := ai.transparentUnion then
+      fail p "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition"
     let some n := tag | fail pos "decl.invalid-type-spec" s!"{kw} without a tag or members"
     let found ← if declOnly then lookupTagHere n else lookupTag n
     match found with
@@ -865,6 +963,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
                       defRange := some ⟨pos, close.pos⟩ }
     noteFlexContaining id
     noteAtomicContaining id
+    if let some p := ai.transparentUnion then makeTransparent id p
     return .composite id
 
 
@@ -1121,7 +1220,14 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
           if fitsIn t .int v then pure (intType .int)
           else
             if !c23 then
-              if ← gnuOk l.pos then
+              -- After `__extension__` (and in a system header) it is accepted
+              -- silently, as GCC's -pedantic does; elsewhere in GNU dialects
+              -- with a warning.
+              let st ← get
+              let quiet := st.systemFiles.contains l.pos.file ||
+                st.extRegions.any fun (a, b) => l.pos.within a b
+              if quiet then pure ()
+              else if st.dialect.gnu then
                 warn l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"
               else
                 error l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"

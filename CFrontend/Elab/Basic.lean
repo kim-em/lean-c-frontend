@@ -239,6 +239,21 @@ structure State where
   /-- Every identifier with external or internal linkage declared so far,
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
+  /-- The structures and unions that `_Atomic` was applied to while they
+  were incomplete (`atomicVariant`): those atomic types have the base's
+  layout, recorded as size and alignment 0 until the end of the
+  translation unit (`Link.fixAtomics`). -/
+  earlyAtomics : Std.HashSet Nat := {}
+  /-- The atomic structure and union types formed so far, as GCC keeps
+  them: one per composite, `const` and `volatile` qualifiers, and typedef
+  name the qualifiers or `_Atomic` were applied to (`""` for none), laid
+  out once, when first formed; `true` for one formed while the composite
+  was incomplete (`atomicVariant`). -/
+  atomicVariants : Std.HashMap (Nat × Bool × Bool × String) Bool := {}
+  /-- Per composite and `const` and `volatile` qualifiers, whether the
+  first atomic variant with them was formed while the composite was
+  incomplete (`atomicVariant`). -/
+  atomicVariantsCV : Std.HashMap (Nat × Bool × Bool) Bool := {}
   /-- The first entity of each symbol in `globals`, `functions` and
   `strings`. Several C names may share a symbol through assembler names;
   `resolveSymbols` makes them one entity at the end. -/
@@ -653,6 +668,9 @@ partial def typeLayout (s : State) : CType → Option ScalarLayout
     match s.composites[id]? with
     | some c => if c.complete then some ⟨c.size, c.align⟩ else none
     | none => none
+  -- An atomic type formed while its base was incomplete has the base's
+  -- layout (`makeAtomic`).
+  | .atomic b 0 0 => typeLayout s b
   | .atomic _ size align => some ⟨size, align⟩
 
 /-! ## Variably modified types -/
@@ -1119,6 +1137,32 @@ end
 def compatibleType (s : State) (a b : CType) : Bool := (compatCP s a b).1
 def compatibleQual (s : State) (a b : QualType) : Bool := (compatQP s a b).1
 def compatibleFun (s : State) (f g : FunType) : Bool := (compatFP s f g).1
+
+/-- Whether two (incompatible) types differ where GCC treats a parameter of
+a transparent union type as compatible with one of a member's type (GCC's
+`type_lists_compatible_p`: `int f(U); int f(int *p) { ... }` for `U` with
+an `int *` member). The frontend does not: such declarations and
+conversions are `unsupported.transparent-union` (docs/AST.md, *Transparent
+unions*). -/
+partial def transparentParamsDiffer (s : State) (a b : CType) : Bool :=
+  match a, b with
+  | .pointer p, .pointer q => transparentParamsDiffer s p.ty q.ty
+  | .array p _, .array q _ => transparentParamsDiffer s p.ty q.ty
+  | .function f, .function g =>
+    f.params.length == g.params.length &&
+      ((f.params.zip g.params).any fun (x, y) =>
+        memberOf x.ty y.ty || memberOf y.ty x.ty || transparentParamsDiffer s x.ty y.ty)
+  | _, _ => false
+where
+  memberOf (u t : CType) : Bool :=
+    match u.nonAtomic with
+    | .composite id =>
+      match s.composites[id]? with
+      | some c =>
+        c.transparentUnion && t.nonAtomic != .composite id &&
+          c.members.any fun m => compatibleType s m.type.ty.nonAtomic t.nonAtomic
+      | none => false
+    | _ => false
 
 open TypeIntern in
 mutual

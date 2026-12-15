@@ -339,7 +339,7 @@ def tyOKM (M : TyMemo) : CType → Bool × TyMemo
   | .function f => funTyOKM M f
   | .atomic b sz al =>
     let r := tyOKM M b
-    (r.1 && (sizeOfTy t p (.atomic b sz al)).isSome, r.2)
+    (r.1 && atomicTyOK t p b sz al, r.2)
   | _ => (true, M)
 def qtyOKM (M : TyMemo) : QualType → Bool × TyMemo
   | .mk ty qs w =>
@@ -436,7 +436,7 @@ def tyOKFast (t : Target) (p : Program) : CType → Bool
   | .pointer (.mk ty _ _) => tyOKFast t p ty
   | .array (.mk ty _ _) _ => tyOKFast t p ty
   | .function f => (funTyOKM t p {} f).1
-  | .atomic b sz al => tyOKFast t p b && (sizeOfTy t p (.atomic b sz al)).isSome
+  | .atomic b sz al => tyOKFast t p b && atomicTyOK t p b sz al
   | _ => true
 
 theorem tyOKFast_eq (t : Target) (p : Program) : ∀ ty, tyOKFast t p ty = tyOK t p ty
@@ -559,6 +559,8 @@ instance : Decidable (IntPtrAddAssignOK Γ l q sz fromC T cat) := by
 instance : Decidable (IncDecOK Γ l k ct T cat) := by
   unfold IncDecOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
+instance : Decidable (TransparentArgOK Γ a P) := by
+  unfold TransparentArgOK; repeat' (first | infer_instance | split)
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
 instance : Decidable (BuiltinOK Γ b args name T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
@@ -1357,7 +1359,7 @@ def checkExpr (C : Ctx) : Expr → Check
     req (decide (CallOK C.env fn ⟨args⟩ ft T cat)) loc
       (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
     checkExpr C fn
-    checkExprs C args
+    checkArgs C args
   | .mk (.builtin b ⟨args⟩ name) T cat loc => do
     common C T cat loc
     req (decide (BuiltinOK C.env b ⟨args⟩ name T cat)) loc
@@ -1431,6 +1433,15 @@ def checkExpr (C : Ctx) : Expr → Check
 def checkExprs (C : Ctx) : List Expr → Check
   | [] => .ok ()
   | e :: es => do checkExpr C e; checkExprs C es
+
+/-- A call's arguments: for one converted into a transparent union, whose
+conversion `CallOK` checks, its operand (`Expr.argOperand`). -/
+def checkArgs (C : Ctx) : List Expr → Check
+  | [] => .ok ()
+  | .mk (.conv k x fc) T cat loc :: es => do
+    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc) T cat loc)
+    checkArgs C es
+  | e :: es => do checkExpr C e; checkArgs C es
 
 def checkOptExpr (C : Ctx) : Option Expr → Check
   | none => .ok ()
@@ -1802,7 +1813,8 @@ termination_by xs.size - i
 
 /-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
 def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
-  C.members.all fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
+  C.members.all (fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))) &&
+    decide (TransparentWF t p C)
 
 /-- Decide `EnumWF` over the enumerators in place. -/
 def enumWFB (t : Target) (e : EnumInfo) : Bool :=

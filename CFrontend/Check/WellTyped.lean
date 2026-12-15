@@ -218,6 +218,30 @@ def intKindOf : CType → Option IntKind
 /-- Integer types (6.2.5p17): the standard kinds and enumerated types. -/
 def isIntegerTy (ty : CType) : Bool := (intKindOf p ty).isSome
 
+/-- GCC's type of a bit-field member's values: its declared type when the
+field is as wide; otherwise the standard integer type of exactly its width
+and signedness (`signed char`, `short`, `int`, `long` and their unsigned
+versions), if there is one; otherwise GCC's type of that width
+(`IntKind.bits`). `none` when the declared type is not an integer type.
+(`Elab.bitFieldOwnType` computes it in the elaborator.) -/
+def bitFieldOwnTy (m : Member) : Option CType := do
+  let bf ← m.bitField
+  let k ← intKindOf p m.type.ty
+  if bf.width = t.intWidth k then return m.type.ty
+  let std := [IntKind.schar, .uchar, .short, .ushort, .int, .uint, .long, .ulong]
+  match std.find? fun k => t.intWidth k == bf.width && t.isSigned k == bf.signed with
+  | some k => return .int k
+  | none => return .int (.bits bf.signed bf.width)
+
+/-- The type of the values a member of a transparent union receives as an
+argument (docs/AST.md, *Transparent unions*): for an ordinary member, its
+non-atomic type; for a bit-field, GCC's type of its values
+(`bitFieldOwnTy`). -/
+def transparentMemberTy (m : Member) : Option CType :=
+  match m.bitField with
+  | none => some m.type.ty.nonAtomic
+  | some _ => bitFieldOwnTy t p m
+
 /-- Real types of values (6.2.5p17): integer types, `float` and `double`,
 and `long double` when the frontend has values of its format on the target
 (`Target.longDoubleValues`; they are unsupported otherwise). -/
@@ -257,7 +281,8 @@ def isCompositeTy : CType → Bool
 
 /-- The alignment in bytes of a complete object type (6.2.8), `none` for
 `void`, function types and incomplete types. For an atomic type it is the
-recorded alignment, which `sizeOfTy` validates. -/
+recorded alignment, which `sizeOfTy` validates; `none` for the 0 one of
+an atomic structure or union that is incomplete (`atomicTyOK`). -/
 def alignOfTy : CType → Option Nat
   | .void | .function _ => none
   | .int k => some (t.intLayout k).align
@@ -275,15 +300,12 @@ def alignOfTy : CType → Option Nat
     match p.composites[id]? with
     | some c => if c.complete then some c.align else none
     | none => none
-  | .atomic _ _ al => some al
+  | .atomic _ _ al => if al = 0 then none else some al
 
 /-- The types that may be made atomic (6.7.2.4p3, 6.7.3p3): not an array,
-a function, `void` or an atomic type; and not a complex type, which the
-frontend does not support atomic. -/
+a function, `void` or an atomic type. -/
 def isAtomicBase : CType → Bool
   | .array .. | .function _ | .void | .atomic .. => false
-  -- `_Atomic` complex types are not supported (docs/AST.md, *Complex types*).
-  | .complex _ => false
   | _ => true
 
 /-- The size in bytes of a complete object type, `none` for `void`,
@@ -291,7 +313,9 @@ function types and incomplete types (6.2.5p1, 6.5.3.4). An atomic type
 (6.2.5p27) is complete when its base type is, and its recorded size and
 alignment are the ones the target gives the atomic version of the base:
 the base's size, and `Target.atomicAlign` of the base's size and
-alignment. -/
+alignment; or, for a structure or union, the base's own alignment (that of
+an atomic type formed while the base was incomplete, as GCC lays it out:
+docs/AST.md, *Atomic types*). -/
 def sizeOfTy : CType → Option Nat
   | .void | .function _ => none
   | .int k => some (t.intLayout k).size
@@ -311,8 +335,17 @@ def sizeOfTy : CType → Option Nat
   | .atomic b sz al =>
     match sizeOfTy b, alignOfTy t p b with
     | some s, some a =>
-      if isAtomicBase b && decide (s = sz) && decide (al = t.atomicAlign s a) then some sz else none
+      if isAtomicBase b && decide (s = sz) &&
+          (decide (al = t.atomicAlign s a) || (isCompositeTy b && decide (al = a))) then some sz
+      else none
     | _, _ => none
+
+/-- An atomic type `.atomic b sz al` is well formed: complete (`sizeOfTy`),
+or of an incomplete structure or union, with the size and alignment 0 it
+records then. -/
+def atomicTyOK (b : CType) (sz al : Nat) : Bool :=
+  (sizeOfTy t p (.atomic b sz al)).isSome ||
+    (isCompositeTy b && (sizeOfTy t p b).isNone && sz == 0 && al == 0)
 
 /-- A complete object type (6.2.5p1). -/
 def isCompleteObj (ty : CType) : Bool := (sizeOfTy t p ty).isSome
@@ -380,7 +413,8 @@ mutual
 width no standard type has), every composite and enum reference in it is in
 range of its table, and every atomic type in it, also under pointers, is well formed: its base
 is a complete object type that is neither an array, a function nor atomic,
-and its recorded size and alignment are the target's (`sizeOfTy`). -/
+and its recorded size and alignment are the target's (`sizeOfTy`), or its
+base is an incomplete structure or union (`atomicTyOK`). -/
 def tyOK : CType → Bool
   | .int k => k.wf
   | .enum id => decide (id < p.enums.size)
@@ -388,7 +422,7 @@ def tyOK : CType → Bool
   | .pointer q => qtyOK q
   | .array q _ => qtyOK q
   | .function f => funTyOK f
-  | .atomic b sz al => tyOK b && (sizeOfTy t p (.atomic b sz al)).isSome
+  | .atomic b sz al => tyOK b && atomicTyOK t p b sz al
   | _ => true
 def qtyOK : QualType → Bool
   | .mk ty _ _ => tyOK ty
@@ -1367,7 +1401,10 @@ target type `T`, which is unqualified):
   `pointerToPointer` (6.3.2.3p1, p2, p7): between the named type classes;
 * `defaultArgPromotion` (6.5.2.2p6): `float` to `double`, or an integer
   type to its integer promotion, as for `intPromotion`;
-* `toVoid` (6.3.2.2): to `void`.
+* `toVoid` (6.3.2.2): to `void`;
+* `toTransparentUnion` (GCC's `transparent_union`): never a conversion
+  node of its own; it is only an argument of a call (`CallOK`,
+  `TransparentArgOK`).
 Every kind but the first three takes an rvalue. -/
 def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   T.quals = {} ∧
@@ -1400,6 +1437,7 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
        | .int (.bits sg w) => T.ty = .int (IntKind.bits sg w).carrier
        | _ => False))
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
+  | .toTransparentUnion => False
 
 /-- The cast flag of a conversion node `conv k x fromCast : T`
 (`ExprNode.conv`): the conversion of a cast expression (6.5.4) has a kind
@@ -1747,6 +1785,28 @@ def PtrIncDecOK (l : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
+/-- An argument for a parameter of type `P` that is converted into a
+transparent union (`ConvKind.toTransparentUnion`, GCC's
+`transparent_union`; docs/AST.md, *Transparent unions*), which only a
+fixed argument of a prototyped call is: the parameter's (non-atomic) type
+is a complete transparent union, the node is an rvalue of its unqualified
+type and not a cast, and the operand is an rvalue of the type of one of
+the union's members (`transparentMemberTy`). Any other argument
+satisfies it. -/
+def TransparentArgOK (a : Expr) (P : QualType) : Prop :=
+  match a.node with
+  | .conv .toTransparentUnion x fc =>
+    fc = false ∧ Common Γ a.ty a.cat ∧ a.cat = .rvalue ∧ a.ty.quals = {} ∧ x.cat = .rvalue ∧
+    a.ty.ty.erase = P.ty.nonAtomic.erase ∧
+    match a.ty.ty with
+    | .composite c =>
+      match Γ.prog.composites[c]? with
+      | some C => C.transparentUnion = true ∧ C.complete = true ∧
+          ∃ m ∈ C.members.toList, (transparentMemberTy Γ.target Γ.prog m).map CType.erase = some x.ty.ty.erase
+      | none => False
+    | _ => False
+  | _ => True
+
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
 complete non-array object type, and its non-atomic version is the
@@ -1754,10 +1814,11 @@ complete non-array object type, and its non-atomic version is the
 non-array object type (6.5.2.2p4: it passes a value, so not `void`); for a
 prototyped callee, there are as many arguments as parameters (at least as
 many when variadic) and each corresponding argument has the parameter's
-(non-atomic) type (6.5.2.2p2, p7); every other argument
+(non-atomic) type (6.5.2.2p2, p7), and may be converted into it as a
+transparent union (`TransparentArgOK`); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
-promotions leave unchanged, and is not a bit-field read they would change
-(6.5.2.2p6, p7). -/
+promotions leave unchanged, is not a bit-field read they would change
+(6.5.2.2p6, p7), and is not converted into a transparent union. -/
 def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ fn.cat = .rvalue ∧
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
@@ -1768,9 +1829,10 @@ def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : 
     (ft.prototyped →
       args.size = ft.params.length ∨ (ft.variadic ∧ args.size > ft.params.length)) ∧
     (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),
-      ap.1.ty.ty.erase = ap.2.ty.nonAtomic.erase) ∧
+      ap.1.ty.ty.erase = ap.2.ty.nonAtomic.erase ∧ TransparentArgOK Γ ap.1 ap.2) ∧
     (∀ a ∈ args.toList.drop (if ft.prototyped then ft.params.length else 0),
-      isDefaultPromoted Γ.target Γ.prog a.ty.ty ∧ NoPendingPromotion Γ a)
+      isDefaultPromoted Γ.target Γ.prog a.ty.ty ∧ NoPendingPromotion Γ a ∧
+        a.isTransparentArg = false)
 
 /-- An rvalue of type pointer to the `va_list` structure, entry 0 of the
 composite table (docs/AST.md): the decayed `__builtin_va_list`, or a
@@ -1980,12 +2042,23 @@ def AtomicExchangeOK (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 /-- The operation of an atomic read-modify-write on an object of
 non-atomic type `A` with operand `v`, as compound assignment on `A`
 (6.5.16.2, see `CompoundAssignOK`; a shift is computed in the promoted
-type of `A`, 6.5.7p3), as GCC's nand on integers, or as pointer
+type of `A`, 6.5.7p3; complex arithmetic as a complex compound
+assignment computes it), as GCC's nand on integers, or as pointer
 arithmetic on a pointer, scaled by the pointee's size or by 1, or as
 `x += p` on an integer and a pointer (`IntPtrAddAssignOK`). -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
   | .arith o k ct toC fromC =>
+    match k.complexOf? with
+    | some fk =>
+      -- Complex arithmetic, as in `CompoundAssignOK`: the result, complex,
+      -- converts back to `A`.
+      o.isComplexOp = true ∧ isArithTy Γ.target Γ.prog A = true ∧ isComplexTy ct.ty = isComplexTy A ∧
+        isComplexOperand fk ct.ty = true ∧ isComplexOperand fk v.ty.ty = true ∧
+        (ct.ty = .complex fk ∨ v.ty.ty = .complex fk) ∧ isRealToComplexUsual v = false ∧
+        toC = .usualArith ∧ ConvPairOK Γ toC A ct.ty ∧
+        (fromC = .assign ∨ fromC = .toBool) ∧ ConvPairOK Γ fromC (.complex fk) A
+    | none =>
     isRealTy Γ.target Γ.prog A ∧ isRealTy Γ.target Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
       (if o.isShift then isPromotedArith Γ.target v.ty.ty ∧ isIntegerTy Γ.prog v.ty.ty ∧
@@ -2377,8 +2450,10 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ l → ExprWT Γ (.mk (.incDec pre inc l k ct) T cat loc)
   | ptrIncDec : Common Γ T cat → PtrIncDecOK Γ l sz T cat → ¬ ConstWithin Γ.prog l.ty →
       ExprWT Γ l → ExprWT Γ (.mk (.ptrIncDec pre inc l sz) T cat loc)
+  /-- The arguments are well typed, but for one converted into a
+  transparent union, whose conversion `CallOK` checks, its operand. -/
   | call : Common Γ T cat → CallOK Γ fn args ft T cat → ExprWT Γ fn →
-      (∀ a ∈ args.toList, ExprWT Γ a) → ExprWT Γ (.mk (.call fn args ft) T cat loc)
+      (∀ a ∈ args.toList, ExprWT Γ a.argOperand) → ExprWT Γ (.mk (.call fn args ft) T cat loc)
   | builtin : Common Γ T cat → BuiltinOK Γ b args name T cat → (∀ a ∈ args.toList, ExprWT Γ a) →
       ExprWT Γ (.mk (.builtin b args name) T cat loc)
   | vaArg : Common Γ T cat → VaArgOK Γ ap T cat → ExprWT Γ ap → ExprWT Γ (.mk (.vaArg ap) T cat loc)
@@ -2865,10 +2940,32 @@ def CompositesAcyclic (p : Program) : Prop :=
   ∃ rank : Nat → Nat, ∀ c C, p.composites[c]? = some C → ∀ m ∈ C.members.toList,
     ∀ d, valueComposite? m.type.ty = some d → rank d < rank c
 
-/-- An entry of the composite table: its member types resolve, and when
-complete every member agrees with it. -/
+/-- Whether a type is of scalar class for a member of a transparent union:
+not a structure, union or array, nor an atomic structure or union. -/
+def transparentMemberClassOK (ty : CType) : Bool :=
+  !(ty.nonAtomic matches .composite _ | .array ..)
+
+/-- A transparent union (GCC's `transparent_union`, as the frontend accepts
+it; docs/AST.md, *Transparent unions*): a complete union whose first member
+is an ordinary member of integer or pointer type, of the union's size, and
+none of whose members is of structure, union or array type. -/
+def TransparentWF (t : Target) (p : Program) (C : Composite) : Prop :=
+  C.transparentUnion = true → C.isUnion = true ∧ C.complete = true ∧
+    (∀ m ∈ C.members.toList, transparentMemberClassOK m.type.ty = true) ∧
+    match C.members[0]? with
+    | some m => m.bitField = none ∧ (isIntegerTy p m.type.ty = true ∨ isPointerTy m.type.ty = true) ∧
+        sizeOfTy t p m.type.ty = some C.size
+    | none => False
+
+instance : Decidable (TransparentWF t p C) := by
+  unfold TransparentWF; split <;> infer_instance
+
+/-- An entry of the composite table: its member types resolve, when
+complete every member agrees with it, and a transparent union is one
+(`TransparentWF`). -/
 def CompositeWF (t : Target) (p : Program) (C : Composite) : Prop :=
-  ∀ m ∈ C.members.toList, tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)
+  (∀ m ∈ C.members.toList, tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)) ∧
+    TransparentWF t p C
 
 /-- An entry of the enum table: every enumerator value is representable in
 the compatible type (6.7.2.2p2, p4). -/

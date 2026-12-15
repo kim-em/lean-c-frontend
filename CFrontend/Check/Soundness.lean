@@ -573,7 +573,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     exact .ptrIncDec hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl)
   | C, hC, .mk (.call fn ⟨args⟩ ft) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
-    exact .call h.1 h.2.1 (checkExpr_sound C hC fn h.2.2.1) (checkExprs_sound C hC args h.2.2.2)
+    exact .call h.1 h.2.1 (checkExpr_sound C hC fn h.2.2.1) (checkArgs_sound C hC args h.2.2.2)
   | C, hC, .mk (.builtin b ⟨args⟩ name) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .builtin h.1 h.2.1 (checkExprs_sound C hC args h.2.2)
@@ -653,6 +653,31 @@ theorem checkExprs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), chec
     rcases List.mem_cons.1 hx with rfl | hx
     · exact h1
     · exact h2 x hx
+
+theorem checkArgs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), checkArgs C es = .ok () →
+    ∀ e ∈ es, ExprWT C.env e.argOperand
+  | _, _, [], _ => by simp
+  | C, hC, .mk n T cat loc :: es, h => by
+    intro a ha
+    cases n
+    case conv k x fc =>
+      by_cases hk : k = .toTransparentUnion
+      · subst hk
+        simp only [checkArgs, ite_true, bind_ok] at h
+        rcases List.mem_cons.1 ha with rfl | ha
+        · exact checkExpr_sound C hC x h.1
+        · exact checkArgs_sound C hC es h.2 a ha
+      · simp only [checkArgs, hk, ite_false, bind_ok] at h
+        rcases List.mem_cons.1 ha with rfl | ha
+        · have : (Expr.mk (.conv k x fc) T cat loc).argOperand = .mk (.conv k x fc) T cat loc := by
+            cases k <;> simp_all [Expr.argOperand]
+          rw [this]; exact checkExpr_sound C hC _ h.1
+        · exact checkArgs_sound C hC es h.2 a ha
+    all_goals
+      simp only [checkArgs, bind_ok] at h
+      rcases List.mem_cons.1 ha with rfl | ha
+      · exact checkExpr_sound C hC _ h.1
+      · exact checkArgs_sound C hC es h.2 a ha
 
 theorem checkOptExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (o : Option Expr), checkOptExpr C o = .ok () →
     ∀ e, o = some e → ExprWT C.env e
@@ -1494,8 +1519,10 @@ theorem forAllA_mem {f : α → Check} {xs : Array α} (h : forAllA f xs 0 = .ok
 
 theorem compositeWFB_sound {t : Target} {p : Program} {C : Composite}
     (h : compositeWFB t p C = true) : CompositeWF t p C := by
-  intro m hm
-  have := Array.all_eq_true_iff_forall_mem.1 h m (by simpa using hm)
+  unfold compositeWFB at h
+  rw [Bool.and_eq_true] at h
+  refine ⟨fun m hm => ?_, of_decide_eq_true h.2⟩
+  have := Array.all_eq_true_iff_forall_mem.1 h.1 m (by simpa using hm)
   exact of_decide_eq_true this
 
 theorem enumWFB_sound {t : Target} {e : EnumInfo} (h : enumWFB t e = true) : EnumWF t e := by

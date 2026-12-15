@@ -36,7 +36,11 @@ compiler core links objects itself.
   entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
   both untagged), and the same members, of the same types, at the same
   offsets; a composite contained by value is compared with its members,
-  one reached through a pointer by its tag. Enumerations likewise, by tag,
+  one reached through a pointer by its tag. Whether a union is transparent
+  (GCC's `transparent_union`) does not take part: it changes how arguments
+  convert in the units that declare it so, not the type (GCC links such
+  units, with `-flto -Werror=lto-type-mismatch` too), and the linked union is
+  transparent when any unit's is. Enumerations likewise, by tag,
   type and enumerators. A forward declaration (an incomplete tagged
   structure or union, `enum E;` or C23 `enum E : T;`) is bound to the
   definition of its tag, when there is one; when several units define the
@@ -56,6 +60,10 @@ structure Remap where
   comp : Array Nat
   enum : Array Nat
   sym : String → String
+  /-- The size and alignment of each complete composite (by its new
+  number): those of an atomic type of it formed while it was incomplete,
+  which records 0 for both until then (`Elab.makeAtomic`). -/
+  atomicLayout : Nat → Option (Nat × Nat) := fun _ => none
 
 mutual
 partial def mapCT (r : Remap) : CType → CType
@@ -64,7 +72,14 @@ partial def mapCT (r : Remap) : CType → CType
   | .function f => .function (mapFT r f)
   | .composite id => .composite (r.comp[id]?.getD id)
   | .enum id => .enum (r.enum[id]?.getD id)
-  | .atomic b sz al => .atomic (mapCT r b) sz al
+  | .atomic b sz al =>
+    let b := mapCT r b
+    match b, sz, al with
+    | .composite id, 0, 0 =>
+      match r.atomicLayout id with
+      | some (s, a) => .atomic b s a
+      | none => .atomic b 0 0
+    | _, _, _ => .atomic b sz al
   | t => t
 
 partial def mapQT (r : Remap) : QualType → QualType
@@ -185,6 +200,26 @@ def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
            body := f.body.map fun b =>
              { b with params := b.params.map fun p => { var := mapLocal r p.var, incoming := mapQT r p.incoming },
                       locals := b.locals.map (mapLocal r), body := mapS r b.body } }
+
+/-- The layouts of the complete composites of a table, for
+`Remap.atomicLayout`. -/
+def compositeLayouts (cs : Array Composite) (id : Nat) : Option (Nat × Nat) :=
+  match cs[id]? with
+  | some c => if c.complete then some (c.size, c.align) else none
+  | none => none
+
+/-- Every atomic type of a program formed while its base, a structure or
+union, was incomplete (recorded with size and alignment 0) gets the
+layout GCC gives it: the base's own, once the base is complete
+(`docs/AST.md`, *Atomic types*). Such a type of a base that the program
+never completes keeps 0. -/
+def fixAtomics (p : Program) : Program :=
+  let r : Remap := { comp := #[], enum := #[], sym := id, atomicLayout := compositeLayouts p.composites }
+  { p with
+    composites := p.composites.map fun c => { c with members := c.members.map fun m => { m with type := mapQT r m.type } }
+    globals := p.globals.map (mapGlobal r)
+    functions := p.functions.map (mapFunction r)
+    typedefs := p.typedefs.map fun (n, q) => (n, mapQT r q) }
 
 def qualKey (q : QualType) : String := s!"{q.quals.const}{q.quals.volatile}{q.quals.restrict}"
 
@@ -425,10 +460,22 @@ def link (units : Array Program) : Except String Program := do
         ((p.functions.filter (·.linkage == .internal)).foldl (fun s f => s.insert f.symbol)
           (p.strings.foldl (fun s sd => s.insert sd.symbol) {}))
     fun s => if units.size > 1 && own.contains s then s!"{s}@{u}" else s
-  let remap (u : Nat) : Remap := { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]! }
-  let comps : Array Composite := csrc.map fun (u, i) =>
+  -- An atomic type of a composite one unit leaves incomplete gets its
+  -- layout from the unit that completes it.
+  let layouts : Array (Option (Nat × Nat)) := csrc.map fun (u, i) =>
+    compositeLayouts units[u]!.composites i
+  let remap (u : Nat) : Remap :=
+    { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join }
+  -- A union is transparent when it is in any unit.
+  let mut transparent : Std.HashSet Nat := {}
+  for h : u in [0:units.size] do
+    for h : i in [0:units[u].composites.size] do
+      if units[u].composites[i].transparentUnion then
+        if let some g := cmaps[u]![i]? then transparent := transparent.insert g
+  let comps : Array Composite := (csrc.zipIdx).map fun ((u, i), g) =>
     let c := units[u]!.composites[i]!
-    { c with members := c.members.map fun m => { m with type := mapQT (remap u) m.type } }
+    { c with members := c.members.map (fun m => { m with type := mapQT (remap u) m.type }),
+             transparentUnion := c.transparentUnion || transparent.contains g }
   let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
   let mut globals : Array (Nat × GlobalVar) := #[]
   let mut functions : Array (Nat × FunctionDecl) := #[]

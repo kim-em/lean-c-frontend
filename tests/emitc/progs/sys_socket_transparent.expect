@@ -1,0 +1,2 @@
+exit 0
+"unix family 1, length 2\npeer family 1\naccept 1\ninet family 2, address 127.0.0.1, length 16\nreceived ping from 127.0.0.1\n"

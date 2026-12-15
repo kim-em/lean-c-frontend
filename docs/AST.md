@@ -197,14 +197,34 @@ Qualifiers on an array type are kept on its element type (C11 6.7.3p9).
 `_Atomic(T)` and the `_Atomic` qualifier give `atomic base size align`,
 where `base` is the unqualified non-atomic type, and the other qualifiers
 stay outside (`const _Atomic int` is `atomic (int int) 4 4` with `const`).
-`base` is a complete object type, not an array, function, `void` or atomic
-type (6.7.2.4p3, 6.7.3p3); `_Atomic` of an incomplete structure is
-rejected (`unsupported.atomic-incomplete`). The size is that of `base`;
-the alignment is the target's (`Target.atomicAlign`): on x86-64, as in GCC,
-an atomic type of size 1, 2, 4, 8 or 16 is aligned to its size (so
-`_Atomic struct { char c[8]; }` has alignment 8), and any other keeps the
-alignment of `base`. An object of atomic type is *lock-free* when its size
-is one of the target's lock-free sizes (1, 2, 4 and 8 on x86-64) and its
+`base` is an object type, not an array, function, `void` or atomic type
+(6.7.2.4p3, 6.7.3p3). The size is that of `base`; the alignment is the
+target's (`Target.atomicAlign`): on x86-64, as in GCC, an atomic type of
+size 1, 2, 4, 8 or 16 is aligned to its size (so `_Atomic struct { char
+c[8]; }` has alignment 8, and `_Atomic double _Complex` 16), and any other
+keeps the alignment of `base`. `base` may be a structure or union that is
+still incomplete where `_Atomic` is applied (`struct S; _Atomic struct S
+*p;`): GCC then gives the atomic type, once `S` is completed, the size
+and alignment of `S` itself, not the atomic alignment (so with `struct S {
+int a, b; }`, `_Atomic struct S` formed before the completion has
+alignment 4, and formed after it 8). GCC keeps one such type per set of
+`const` and `volatile` qualifiers and typedef name (that of the type the
+qualifiers or `_Atomic` are applied to: `volatile A`, for a typedef `A`,
+is another type than `volatile _Atomic struct S`, and `_Atomic(T)` forms
+the unqualified one before its qualifiers are added), laid out when it is
+first formed, and the frontend does the same: so `volatile _Atomic struct
+S` formed after the completion is 8-aligned even when `_Atomic struct S`
+was formed before. Two such types with the same qualifiers and different
+alignments (one through a typedef name, formed after the completion,
+another before) are not supported (`unsupported.atomic-variant`). Atomic
+types of one base with different alignments are not compatible in the
+AST (GCC treats them as compatible). While `S` is incomplete such a type records size and
+alignment 0; at the end of the translation unit (and, for a structure
+another unit completes, when the units are linked) they become those of
+`S`. A type whose base is never completed keeps 0 (it is incomplete, as
+its base is). `_Atomic` of an incomplete enumeration (a GNU forward
+declaration) is rejected (`unsupported.atomic-incomplete`). An object of
+atomic type is *lock-free* when its size is one of the target's lock-free sizes (1, 2, 4 and 8 on x86-64) and its
 alignment is at least its size (`Target.isLockFreeObj`). `CType.nonAtomic`
 gives `base`, and `QualType.valueType` the type of an atomic object's value:
 `base`, unqualified. Atomic types are compatible only with atomic types of
@@ -269,8 +289,11 @@ Values of type `long double _Complex` are rejected, as for `long double`
 (also on `x86_64-linux-ldbl64`), but declarations and `sizeof` are
 accepted. Not supported: `_Imaginary`
 (Annex G imaginary types, which GCC does not implement), GCC's integer
-complex types (`_Complex int`), and `_Atomic` complex types
-(`unsupported.complex`).
+complex types (`_Complex int`), and `__real__` and `__imag__` of an atomic
+complex object, which GCC accesses as a plain object
+(`unsupported.complex`). Atomic complex types are supported: `_Atomic
+float _Complex` is 8 bytes aligned to 8 (lock-free), `_Atomic double
+_Complex` 16 aligned to 16 (accessed through `libatomic`).
 
 ## The composite table
 
@@ -287,7 +310,9 @@ Each entry (`Composite`) has:
   keyword to the closing brace, whose position (`defRange.stop`) is where
   the type is completed, so that a nested definition comes before the one
   around it; none while incomplete (and for entry 0). After linking it is
-  that of the unit whose entry was kept.
+  that of the unit whose entry was kept;
+- `transparentUnion` (default false): GCC's `transparent_union`
+  (*Transparent unions*, below).
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
@@ -444,7 +469,11 @@ dialect.
   do; if none does, it is an error (`enum.overflow`).
 - In C11 and C17, a value outside `int` is a constraint violation
   (`enum.value-out-of-range`). In GNU dialects it is accepted with a
-  warning, and in C23 it is accepted.
+  warning (GCC's with `-pedantic`), and in C23 it is accepted. In a system
+  header and after `__extension__` it is accepted without a diagnostic, in
+  every dialect; `--emit=c` prints the definition of such an enum after
+  `__extension__`, so that the output of glibc's `enum EPOLL_EVENTS`
+  (`EPOLLET` is `1u << 31`) elaborates again without one.
 - After the definition, if every value fits `int`, the constants have type
   `int`. The compatible type is then `unsigned int` if no value is
   negative, and `int` otherwise.
@@ -1207,7 +1236,9 @@ conversion: the value of the object, of the unqualified type), `arrayDecay`,
 including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an arithmetic conversion with the
-semantics of a cast, or an identity cast, below) and `toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
+semantics of a cast, or an identity cast, below), `toVoid` and
+`toTransparentUnion` (an argument for a parameter of a transparent union
+type: *Transparent unions*, below). The value of a C23 named constant of arithmetic or `nullptr_t`
 type (a `constexpr` object, or a member of one) is
 not an lvalue conversion but the constant it holds (`intConst`,
 `floatConst` or `complexConst`, of the object's unqualified type), so that
@@ -1252,6 +1283,113 @@ of a cast (6.6p6): of a `cast` or `toBool` conversion with `fromCast`
 pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
 never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
+
+### Transparent unions
+
+GCC's `transparent_union` attribute (PLAN.md, *Accepted language*; GCC's
+manual, "Common Type Attributes") makes a union a transparent union
+(`Composite.transparentUnion`). It is accepted on a union's definition
+(`union __attribute__((transparent_union)) U { ... }`, or after the closing
+brace) and on a typedef of an untagged union that the declaration defines,
+when no other declarator names it (glibc's `__SOCKADDR_ARG` and
+`__CONST_SOCKADDR_ARG` with `_GNU_SOURCE`: `typedef union { ... }
+__SOCKADDR_ARG __attribute__ ((__transparent_union__));`), qualified or
+not (`typedef const union { ... } U ...`), where GCC's copy of the type is
+the only one used. `__has_attribute(transparent_union)` is 1 with both
+preprocessors. These are rejected:
+
+- where GCC ignores the attribute with the warning "union cannot be made
+  transparent" (`attr.transparent-union`): a union with no members, whose
+  first member is a bit-field or of a floating or complex type, or whose
+  first member is smaller than the union (as with `union { char c; int i;
+  }`, or an `aligned` union);
+- a first member of another type (a structure or array of the union's
+  size, which GCC accepts when its machine mode is the union's;
+  `unsupported.transparent-union`). So the first member has integer type
+  (an enumerated type, `_Bool` and `__int128` included) or pointer type,
+  and the union's size;
+- a member of structure, union or array type (or an atomic structure or
+  union), anywhere (`unsupported.transparent-union`). GCC makes a union
+  transparent only when its machine mode is its first member's, and a
+  member whose own mode is `BLKmode` gives the union `BLKmode`; whether an
+  aggregate has `BLKmode` depends on its size, packing and members (GCC 13
+  and 15 accept `union { long n; struct { int a, b; } s; }` and `union {
+  long n; char a[8]; }`, but ignore the attribute when the structure is a
+  packed eight-byte one, or for `char a[3]`), which the frontend does not
+  model. Scalar members never have `BLKmode`, and on the supported targets,
+  which do not require strict alignment, a scalar member of any size or
+  alignment leaves the mode of a union whose first member is an integer or
+  pointer of the union's size that member's (black-box tests of `float`,
+  `double`, `_Complex float`, `long double`, `_Atomic` and over-aligned
+  members);
+- on a structure, an enumeration, a union that is not defined there, an
+  object, function or parameter, where GCC ignores it, and on a typedef of
+  any other type, for which GCC makes a distinct copy of the union type,
+  incompatible with it (`unsupported.attribute`).
+
+An argument for a fixed parameter of a transparent union type (or an
+atomic one, `_Atomic(U)`), in a call through a prototype, whose type is not
+that union, is converted as GCC converts it (black-box tests of GCC 13 and
+15). GCC compares the argument with each member's type without qualifiers
+(its main variant): for an ordinary member, its non-atomic, unqualified
+type, and for a bit-field, GCC's type of the field's values (the declared
+type when the field is as wide, else the standard type of its width and
+signedness, `unsigned char` for `unsigned x : 8`, else GCC's type of that
+width; `Elab.bitFieldOwnType`, `Check.transparentMemberTy`). The argument's
+type is GCC's too: for the value of a bit-field, GCC's type of it (so `s.b`
+for `unsigned b : 8` is an `unsigned char` argument, and for `unsigned b :
+3` one of the 3-bit type, which no member of a standard type takes). The
+argument converts to the first member whose type is compatible with the
+argument's; otherwise, for a pointer argument, to the first pointer member
+whose pointee or the argument's is `void`, or whose pointee is compatible
+with the argument's, and whose pointee has all the qualifiers of the
+argument's (or, if none has them all, to the first such member, which
+`conv.discards-qualifiers` then reports, as GCC warns); a null pointer
+constant converts to the first pointer member (after any member whose type
+is compatible with it: `int` for `0`). Each is the conversion as if by
+assignment to that type (`assign`, `nullToPointer`, `pointerToPointer`, or
+none), and then `conv toTransparentUnion` to the union (its unqualified,
+non-atomic type): so the operand has the type of the values of a member,
+and the member is the first one whose values have that type (the one GCC
+chooses for the argument; a member can be found from the operand's type
+alone). An argument of no member's type is `conv.incompatible`. An
+argument of GCC's type of a bit-field's width that is not a standard
+type's, for a bit-field member of that type, is
+`unsupported.transparent-union` (that type is not a value type of the
+AST). Only arguments convert so (GCC rejects `U u = p;` and `return p;`,
+and a variadic argument or one for an unprototyped callee is passed as it
+is), and a cast to the union is not this conversion.
+
+In `WellTyped`, `toTransparentUnion` is not a conversion node of its own
+(`ConvOK` is false for it), but part of the call it is an argument of:
+`CallOK` (`TransparentArgOK`) allows it, and only it, as a fixed argument
+of a prototyped call, not from a cast, as an rvalue of the parameter's
+unqualified, non-atomic type, a complete transparent union, whose operand
+is an rvalue of the type of the values of one of its members
+(`transparentMemberTy`); `ExprWT.call` requires the operand to be well
+typed (`Expr.argOperand`). `CompositeWF` (`TransparentWF`) requires a
+transparent union to be a complete union whose first member is an
+ordinary member of integer or pointer type, of the union's size, and none
+of whose members is of structure, union or array type.
+
+The value is the union whose bytes are the member's representation of
+the operand's value (for a bit-field of a standard width, at the start of
+the union on the little-endian targets, which is the standard type's
+representation), the others (after a shorter member) indeterminate; the
+argument is passed with the ABI of the first member (GCC's manual: the
+members have the same representation). A consumer that compiles to
+machine code passes the union's bytes as the first member's type.
+
+Transparency is not part of the type for linking: units that declare the
+same tagged union, transparent in one and not in another, link (as with
+GCC, LTO type checking included), and the linked union is transparent.
+GCC also treats a function type with a parameter of a transparent union
+type as compatible with one whose parameter has a member's type, so that
+`int f(U); int f(int *p) { ... }` declares one function (whose composite
+type has the member's type), and a pointer to one converts to a pointer to
+the other without a diagnostic. The frontend does not: such a declaration,
+and such a conversion without a cast, are `unsupported.transparent-union`
+(an explicit exception to GCC's semantics, PLAN.md, *Accepted language*).
 
 ### Operators
 
@@ -1373,9 +1511,9 @@ when `lhs` has a complex type and `R` when it has a real or integer type;
 `rhs` has type `T` or `R`; at least one of them has type `T`; the result,
 of type `T`, converts back to the type of `lhs` with `fromCompute`
 (`assign`, or `toBool` for `_Bool`). So `y *= z` with `double y` computes
-`y * z` as a mixed product and stores its real part. A compound
-assignment to an atomic complex lvalue cannot occur: atomic complex types
-are rejected.
+`y * z` as a mixed product and stores its real part. On an atomic `lhs`,
+complex or real, the same operation is an `atomicRMW` with `arith op kind
+computeType toCompute fromCompute` (*Atomic operations*).
 
 The conditions of `if`, `while`, `do`, `for`, `?:`, `!`, `&&` and `||` may
 be complex rvalues: they are true when either part is nonzero. The second
@@ -1464,7 +1602,10 @@ operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,
 operation's `arith` (or `ptrAdd` for `+=`/`-=` on a pointer, `intPtrAdd`
 for `+=` of a pointer to an integer) giving the new
 value, and `++`/`--` an `atomicRMW` adding or subtracting 1 (old value for
-the postfix forms). Member access in an atomic structure or union is
+the postfix forms). The `arith` of a complex compound assignment has a
+complex `kind`, as `compoundAssign`'s (*Complex arithmetic*), whether the
+object is complex (`_Atomic double _Complex z; z *= w;`) or real
+(`_Atomic double x; x += 2.0i;`, which stores the real part). Member access in an atomic structure or union is
 undefined (6.5.2.3p5) and rejected (`unsupported.atomic-member`).
 
 **Objects that are not lock-free** are accessed by calls of the generic
@@ -1486,8 +1627,40 @@ object of the non-atomic type (named `__atomic_tmp.N`, a local of the
 function, with no `init`), and `x = v` is
 `(__atomic_store(n, &x, &lit, 5), lit)`, where `lit` is a compound literal
 (`__atomic_val.N`) initialised with `v`, so that `&x` and `v` are evaluated
-unsequenced, as call arguments. Compound assignment and `++`/`--` on such
-objects are not supported (`unsupported.atomic-rmw`). On both targets the
+unsequenced, as call arguments. A read-modify-write of such an object
+(compound assignment, `++` and `--`, and the fetch builtins below) with
+order `o` is a compare-exchange loop in a statement expression, with
+temporaries `p`, `val`, `old` and `new` (`__atomic_tmp.N`):
+
+```c
+({ __atomic_load(n, (void *)(p = &x), &old, ((void)(val = v), o'));
+   do { new = old; new op= val; }
+   while (!__atomic_compare_exchange(n, (void *)p, &old, &new, o, o'));
+   old_or_new; })
+```
+
+where `o'` is `o` without its release part (`relaxed` for `release`,
+`acquire` for `acqRel`). An order known only at run time (of the fetch
+builtins) is passed on: it is computed once, into a temporary `ord` set
+in the first call's order argument (`((void)(val = v), (void)(ord =
+order), ord == 3 ? 0 : ord == 4 ? 2 : ord)`), the compare-exchange's
+success order is `ord`, and `o'` is that conditional. The address and the operand are each evaluated
+once, unsequenced with each other as the operands of the operation are;
+`p` is `&x` itself when `x` is a named object, and `val` is `v` itself
+when it is a constant. The result is `old` (the value replaced) for the
+postfix forms and the fetch-then-operate builtins, `new` otherwise. The
+update is the non-atomic node of the operation on `new`:
+`compoundAssign` with the `atomicRMW`'s `arith` fields, `new = fromCompute
+(~(toCompute new & val))` for nand, `intPtrAddAssign` for `intPtrAdd`,
+and `ptrCompoundAssign` on a pointer, or, for the GCC builtins, which add
+to the address, `new = (T)((size_t)new ± (size_t)val)` (no pointer
+arithmetic, so no undefined behaviour from it: from a null pointer too).
+GCC calls `libatomic`'s sized functions here (`__atomic_fetch_add_16`, or
+loops through `__atomic_load_16` and `__atomic_compare_exchange_16`); the
+loop through the generic functions is the same operation. (For the
+`__sync` builtins on a 16-byte object GCC 13 and 15 call
+`__sync_fetch_and_add_16` and the like, which `libatomic` does not define,
+so such a program does not link with them; GCC 11 inlines `cmpxchg16b`.) On both targets the
 lock-free sizes are 1, 2, 4 and 8, so `__int128` and structures of other
 sizes are not lock-free; neither is an object reached through a member of
 a packed structure, which may be less aligned than its type.
@@ -1511,11 +1684,11 @@ become these nodes:
 | `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo` |
 | `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo` |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
-| `__atomic_always_lock_free(n, p)` | a `_Bool` constant |
-| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free, else a call of `__atomic_is_lock_free` |
+| `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
+| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
-| `__sync_bool_compare_and_swap(p, o, n)` | `(tmp = o, atomicCompareExchange (*p) tmp n false seqCst seqCst)` |
-| `__sync_val_compare_and_swap(p, o, n)` | the same, then `tmp` |
+| `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
+| `__sync_val_compare_and_swap(p, o, n)` | the same, then `lit`'s object |
 | `__sync_lock_test_and_set(p, v)` | `atomicExchange (*p) v acquire` |
 | `__sync_lock_release(p)` | `atomicStore (*p) 0 release` |
 | `__sync_synchronize()` | `atomicFence seqCst` |
@@ -1535,19 +1708,43 @@ complete object type and pointers to buffers of the same size. They are
 the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not
 `volatile`); otherwise they are calls of the `libatomic` function of the
-same name, which copies the buffers' bytes. A constant memory order must
+same name, which copies the buffers' bytes. The `_n` and `__sync`
+compare-exchange, exchange and store forms on an object that is not
+lock-free are calls of the generic functions too, and the
+read-modify-write builtins the loop above. A constant memory order must
 be from 0 to 5; one that is invalid for the operation is an error
 (`atomic.invalid-order`; GCC warns with `-Winvalid-memory-model`), and the
 x86 HLE bits are not supported. A load, store, exchange or compare-exchange
 (of any form) whose order is known only at run time, or whose object is
 not lock-free, is a call of the generic `libatomic` function, with the
 order as its argument and values passed in temporaries as above (a weak
-compare-exchange is done as a strong one). For the read-modify-write,
-flag and fence operations, which have no generic `libatomic` form, a
-non-constant order is taken as `seqCst` (as GCC does at run time) when it
-has no side effects, and otherwise not supported; and an object that is
-not lock-free is not supported (`unsupported.atomic-object`). A
-non-constant `weak` argument without side effects is taken as strong.
+compare-exchange is done as a strong one). For the read-modify-write and
+flag operations on a lock-free object, and the fences, a non-constant
+order is taken as `seqCst`, as GCC does at run time; the loop of a
+read-modify-write of an object that is not lock-free passes it to
+`libatomic` (above). A non-constant `weak` argument is taken as strong.
+An order or `weak` argument with side effects is still evaluated,
+unsequenced with the other operands, as a call's arguments are (C11
+6.5.2.2p10): the operands are stored in temporaries (`__atomic_tmp.N`),
+in a sum whose operands are unsequenced, and the operation reads them:
+
+```c
+((void)((((void)(t1 = p), 0) + ((void)(t2 = v), 0)) + ((void)(t3 = order), 0)),
+ op(*t1, t2, t3))
+```
+
+(a `weak` argument, which no operation takes, is a leaf `((void)weak,
+0)`; constants are not stored). GCC evaluates a builtin's operands from
+the last to the first on x86-64 and from the first to the last on
+AArch64; the leaves are in that order for the target, as GCC evaluates
+the sum from left to right, so that the `--emit=c` output keeps GCC's
+order. A fence has only its order, evaluated before it: `((void)order,
+fence)`. GCC does not evaluate the `weak` argument of
+`__atomic_compare_exchange` on an object whose size is not 1, 2, 4, 8 or
+16 (it calls the generic function), and neither does the frontend.
+`va_arg` counts as a side effect (it advances its `va_list`). A constant
+order other than 0 to 5 on a fence is not supported
+(`unsupported.atomic-order`).
 
 `offsetof`, enumeration constants, `__builtin_types_compatible_p`,
 `__builtin_constant_p` and `_Generic` are resolved to constants or to the
@@ -1735,9 +1932,14 @@ on extended reals, exactly (`0 × ∞` and `∞ - ∞` are NaNs, a finite part
 rounded as above), and then, when both parts are NaNs, C11 G.5.1's
 recovery of infinities (Examples 1 and 2, as at run time, but exactly). A
 NaN part is the positive quiet NaN with an empty payload. When a part adds
-infinities of opposite signs and the other part is not a NaN, GCC's result
-is not established (it is sometimes the first infinity), and the
-initialiser is rejected (`unsupported.complex-constant`).
+infinities of opposite signs and the other part is not a NaN, that part is,
+for a product, `ad` in the imaginary part `ad + bc` when `a` and `c` are
+infinite and `b` finite, and otherwise a NaN; for a quotient, computed from
+the boxed numerator of G.5.1 (`box(v)` is `copysign(isinf(v) ? 1 : 0, v)`):
+`∞ × (box(a)c + box(b)d)` for the real part and `∞ × (box(b)c - box(a)d)`
+for the imaginary part, a NaN when that is zero (black-box tests on about
+4700 such operations, GCC 11, 13 and 15 agreeing;
+`tests/staticdata/complex-opposed-inf.c`).
 
 ## Attributes
 
@@ -1753,11 +1955,13 @@ These attributes are honoured:
   `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
   Every other mode is rejected (with `unsupported.attribute`), including
   the floating, complex and vector modes: this is the policy, and those
-  modes would need types PLAN.md does not support.
+  modes would need types PLAN.md does not support;
+- `transparent_union`, on a union's definition or glibc's typedef of an
+  untagged union (*Transparent unions*).
 
 Attributes that change the ABI, the type system or the program's behaviour
 are rejected with `unsupported.attribute`. This includes `vector_size`,
-`transparent_union`, `ms_abi`, `regparm`, `cleanup`, `constructor`,
+`ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
 list). `aligned` on a typedef or at a pointer declarator gives the type
 an alignment (*Types*: aligned types). On a typedef of an untagged
@@ -1781,7 +1985,7 @@ A line-oriented dump of the tables, which the cross-checks read
 (`tests/layout/crosscheck.py`). It has one line per fact:
 
 ```
-composite DESIG size N align N [alias N]
+composite DESIG size N align N [alias N] [transparent]
 member DESIG PATH offset N size N|flexible
 bitfield DESIG PATH bit N width N signed 0|1 unit OFFSET SIZE inunion 0|1
 enum TAG size N compatible TYPE
@@ -1801,6 +2005,10 @@ scoped enumerator NAME
   N that GCC's type `T` then has (GCC keeps an aligned typedef's
   alignment in the type of the comma, and no expression drops it), so
   `_Alignof (T)` is the larger of N and the composite's own.
+  `transparent` marks a transparent union (*Transparent unions*): GCC's
+  debugging information describes one that a typedef makes transparent
+  (glibc's `__SOCKADDR_ARG`) without its members, which the inventory
+  check allows.
 - Only complete enums declared at file scope get `enum` and `enumerator`
   lines.
 - The `scoped` lines list the complete composites, enums and enumerators
@@ -1948,7 +2156,22 @@ the layouts are those of the original.
 
 - Every conversion node is a cast to the node's type, except lvalue
   conversion and array and function decay, which C cannot spell and which
-  happen implicitly; `toVoid` is `(void)`.
+  happen implicitly; `toVoid` is `(void)`; and `toTransparentUnion`,
+  which is not printed: GCC chooses the member again from the argument's
+  type. Its operand is printed, as a cast to the type of the member's
+  values when it is a conversion; but when the operand is an assignment,
+  pointer or null pointer conversion (`assign`, `pointerToPointer`,
+  `nullToPointer`) of an argument for which GCC chooses, without a
+  diagnostic, a member that receives the operand's value (a pointer
+  member, for a pointer operand, or one of a type compatible with the
+  operand's), the argument is printed without it, as it was written, so
+  that the output elaborates to the same conversion (the operand's type
+  need not lead to the member the argument does: a `char *` argument
+  converts to the `void *` member of `union { int *p; void *v; }`, a
+  `void *` one to the `int *` member). A conversion that the argument has
+  itself (`__atomic_test_and_set`'s to `_Bool`) is kept. The definition
+  of a transparent union has `__attribute__((transparent_union))` after
+  the keyword.
 - Every operator is parenthesised: `(a + b)`, `(*p)`, `(s.m)`, `(f(x))`,
   except that the left operand of a binary operator of the same
   precedence (C's binary operators associate to the left) is not: `(a + b +
@@ -2017,7 +2240,17 @@ the layouts are those of the original.
   its structure is what an array operand decays to), and `*ap` on targets
   whose `va_list` is not an array (`x` when the pointer is `&x`, which is
   what elaborating `x` gives).
-- An atomic type is `_Atomic(T)`. The atomic nodes are printed as what
+- An atomic type is `_Atomic(T)`, except that an atomic type of a
+  structure or union with the composite's own alignment where the usual
+  atomic alignment is larger (one formed while the composite was
+  incomplete, *Atomic types*) is printed as a typedef with its `const`
+  and `volatile` qualifiers, `__lcf_atomic_TAG` (`_c`, `_v`, `_c_v`
+  for the qualified ones), declared `typedef volatile _Atomic struct TAG
+  __lcf_atomic_TAG_v;` (the qualifier form: `_Atomic(T)` also forms the
+  unqualified type, in GCC as in the frontend) after the forward declarations and before the
+  composites' definitions, so that it is formed while the composite is
+  incomplete again, with its qualifiers (qualifying the typedef name would
+  form another type). The atomic nodes are printed as what
   elaborates to them again: the lvalue conversion of an `_Atomic` object
   (a sequentially consistent `atomicLoad`) is the object; assignment to
   one (an `atomicStore` with a value) is `x = v`; an `atomicRMW` of an
@@ -2285,8 +2518,9 @@ alignment and attributes, the composite and enum tables, the flattened
 static data, and every function body, under the normalisation above:
 
 - objects and functions by name, with generated names mangled; composites
-  and enums numbered in the order the listing reaches them, without tags or
-  enumerator names; string literals and the generated objects not listed,
+  and enums numbered in the order the listing reaches them, the bodies
+  last (those that nothing reaches sorted by their contents, and those with
+  the same contents in their order in the table), without tags or enumerator names; string literals and the generated objects not listed,
   an address of a string literal printed as its contents; a function with a
   body listed with the prototype of its body; tentative definitions as
   definitions, all-zero static data (without union selections) as none, no linkage as internal; objects of internal or no linkage
@@ -2497,7 +2731,7 @@ the typedef name or `null`.
 | `function` | `f`: a function type |
 | `composite` | `id`: index into `composites` |
 | `nullptr` | |
-| `atomic` | `base`: type reference to the unqualified base type (no qualifiers, no typedef name); `size`: N; `align`: N |
+| `atomic` | `base`: type reference to the unqualified base type (no qualifiers, no typedef name); `size`: N; `align`: N (both 0 when `base` is an incomplete structure or union, *Atomic types*) |
 
 For example `const char *` is two entries:
 
@@ -2523,7 +2757,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 
 - `Composite`: `tag` (string or null), `isUnion`, `members`, `size`,
   `align`, `complete`, `hasFlexibleArray`, `packed`, `fileScope`,
-  `inFunction`, and the optional `"defRange":[P,P]` (absent means none).
+  `inFunction`, the optional `"defRange":[P,P]` (absent means none) and
+  the optional `"transparentUnion":true` (absent means false).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`.
@@ -2597,7 +2832,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 - Conversion kinds: `"intPromotion"`, `"usualArith"`, `"lvalue"`,
   `"arrayDecay"`, `"functionDecay"`, `"toBool"`, `"nullToPointer"`,
   `"pointerToInt"`, `"intToPointer"`, `"pointerToPointer"`,
-  `"defaultArgPromotion"`, `"assign"`, `"cast"`, `"toVoid"`.
+  `"defaultArgPromotion"`, `"assign"`, `"cast"`, `"toVoid"`,
+  `"toTransparentUnion"`.
 - Arithmetic operators: `"add"`, `"sub"`, `"mul"`, `"div"`, `"rem"`,
   `"shl"`, `"shr"`, `"bitAnd"`, `"bitXor"`, `"bitOr"`. Comparison
   operators: `"lt"`, `"gt"`, `"le"`, `"ge"`, `"eq"`, `"ne"`.

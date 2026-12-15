@@ -71,7 +71,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/cfrontend/realcode
-          key: realcode-${{ hashFiles('tests/realcode/run.sh', 'tests/realcode/musl.sh') }}
+          key: realcode-${{ hashFiles('tests/realcode/run.sh', 'tests/realcode/musl.sh', 'tests/realcode/valkey.sh') }}
 
       - name: Build test tools (Csmith, YARPGen)
         run: scripts/install-tools.sh
