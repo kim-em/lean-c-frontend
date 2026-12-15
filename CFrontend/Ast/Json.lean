@@ -952,6 +952,7 @@ def wLocal (v : LocalVar) : EncM Unit := do
   key "align"; wNat v.align; key "loc"; wPos v.loc
   -- Optional, omitted when absent.
   if let some n := v.explicitAlign then key "explicitAlign"; wNat n
+  if let some r := v.asmRegister then key "asmRegister"; wStr r
   close
 
 def wBody (b : FunctionBody) : EncM Unit := do
@@ -1776,12 +1777,14 @@ def decGlobal (j : Json) : DecM GlobalVar := do
   return g
 
 def decLocal (j : Json) : DecM LocalVar := do
-  let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"] #["explicitAlign"]
+  let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"]
+    #["explicitAlign", "asmRegister"]
   let v : LocalVar :=
     { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
       type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
       loc := ← fld fs "loc" decPos,
-      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign }
+      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign,
+      asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·) }
   checkExplicitAlign v.explicitAlign v.align
   return v
 

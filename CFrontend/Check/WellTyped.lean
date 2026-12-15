@@ -2063,6 +2063,41 @@ def AsmRegTyOK (ty : CType) : Prop :=
 
 instance : Decidable (AsmRegTyOK Γ ty) := by unfold AsmRegTyOK; infer_instance
 
+/-- The explicit register variable (`LocalVar.asmRegister`), with its
+register, that an `asm` operand is: an output that is the variable, or an
+input that is its value (`AsmPinOperand.var`). -/
+def asmPinOf (x : Expr) : Option (String × String) :=
+  let n? := match x.node with
+    | .var (.local n) => some n
+    | .conv .lvalue y _ =>
+      match y.node with
+      | .var (.local n) => some n
+      | _ => none
+    | _ => none
+  n?.bind fun n => (Γ.vars.find? (·.name == n)).bind fun v => v.asmRegister.map (n, ·)
+
+/-- Whether a local is an explicit register variable (`LocalVar.asmRegister`). -/
+def isRegVar (n : String) : Bool := (Γ.vars.find? (·.name == n)).any (·.asmRegister.isSome)
+
+/-- Whether an expression is an explicit register variable. -/
+def isRegVarExpr : Expr → Bool
+  | .mk (.var (.local n)) _ _ _ => isRegVar Γ n
+  | _ => false
+
+/-- Whether an `asm` operand names an explicit register variable without
+being it (`AsmPinOperand.mentions`). -/
+def asmMentionsOf (x : Expr) : Bool :=
+  (asmPinOf Γ x).isNone && x.namesLocal (isRegVar Γ)
+
+/-- The operands of an `asm` statement as `AsmTarget.pinProblem` takes them. -/
+def asmPinOutputs (a : AsmInfo) (outs : Array Expr) : List (AsmOutputMode × AsmPinOperand) :=
+  (a.outputs.toList.zip outs.toList).map fun ox =>
+    (ox.1.mode, { constraint := ox.1.constraint, var := asmPinOf Γ ox.2, mentions := asmMentionsOf Γ ox.2 })
+
+def asmPinInputs (a : AsmInfo) (ins : Array Expr) : List AsmPinOperand :=
+  (a.inputs.toList.zip ins.toList).map fun ix =>
+    { constraint := ix.1.constraint, var := asmPinOf Γ ix.2, mentions := asmMentionsOf Γ ix.2 }
+
 /-- An operand in memory: an lvalue designating an object (of any object
 type, an array or incomplete one included: GNU `m` names the storage), not
 a bit-field (it has no address) and not atomic. -/
@@ -2173,7 +2208,8 @@ matching the same output, and an output an input matches of a register
 type; the clobbers as above, leaving every output that may be in a register
 some register, and every input too, unless it may be an immediate and is
 an integer constant, or may be an `i` immediate and is a symbolic one, a
-pointer without pointer arithmetic (`Expr.plainAddress`). -/
+pointer without pointer arithmetic (`Expr.plainAddress`); and the explicit
+register variables among the operands as `AsmTarget.pinProblem` says. -/
 def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
   asmBytesOK a.template a.bytes = true ∧
   outs.size = a.outputs.size ∧ ins.size = a.inputs.size ∧
@@ -2187,6 +2223,7 @@ def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
     a.matchedOutputs.Nodup ∧
     (∀ m ∈ a.matchedOutputs, ∀ x ∈ outs[m]?, AsmRegTyOK Γ x.ty.ty) ∧
     (∀ c ∈ a.clobbers.toList, asmClobberOK Γ c = true) ∧
+    Γ.target.asm.pinProblem (asmPinOutputs Γ a outs) (asmPinInputs Γ a ins) a.clobbers.toList = none ∧
     (∀ o ∈ a.outputs.toList, Γ.target.asm.regsClobbered a.clobbers.toList o.constraint = false) ∧
     ∀ ix ∈ a.inputs.toList.zip ins.toList, Γ.target.asm.regsClobbered a.clobbers.toList ix.1.constraint = true →
       (ix.1.constraint.hasImm = true ∧ isIntegerTy Γ.prog ix.2.ty.ty = true ∧ ix.2.isIntConstB = true) ∨
@@ -2267,8 +2304,10 @@ inductive ExprWT : Env → Expr → Prop
   | comma : Common Γ T cat → CommaOK r T cat → ExprWT Γ l → ExprWT Γ r →
       ExprWT Γ (.mk (.comma l r) T cat loc)
   | deref : Common Γ T cat → DerefOK x T cat → ExprWT Γ x → ExprWT Γ (.mk (.deref x) T cat loc)
-  | addrOf : Common Γ T cat → AddrOfOK x T cat → ExprWT Γ x →
-      ExprWT Γ (.mk (.addrOf x) T cat loc)
+  /-- The operand is not an explicit register variable (6.5.3.2p1: not
+  declared `register`; the AST records only these). -/
+  | addrOf : Common Γ T cat → AddrOfOK x T cat → isRegVarExpr Γ x = false →
+      ExprWT Γ x → ExprWT Γ (.mk (.addrOf x) T cat loc)
   | member : Common Γ T cat → MemberOK Γ false x c i T cat → ExprWT Γ x →
       ExprWT Γ (.mk (.member x c i) T cat loc)
   | bitField : Common Γ T cat → MemberOK Γ true x c i T cat → ExprWT Γ x →
@@ -2838,6 +2877,26 @@ def isBlockStmt : Stmt → Bool
   | .block .. => true
   | _ => false
 
+/-- An explicit register variable (`LocalVar.asmRegister`): of an integer,
+pointer, `float` or `double` type of at most the register size, neither
+`volatile` nor `const`, of its type's own alignment and without an explicit
+one (`LocalVar.explicitAlign`), in a register of the target its type allows
+(`AsmTarget.regVarOK`: a general register, or a floating-point one for
+`float` and `double`). Every other local qualifies. -/
+def regVarOKB (t : Target) (p : Program) (v : LocalVar) : Bool :=
+  match v.asmRegister with
+  | none => true
+  | some r =>
+    let float : Option Bool := match v.type.ty with
+      | .float .float | .float .double => some true
+      | .int _ | .enum _ | .pointer _ => some false
+      | _ => none
+    match float with
+    | some fl => !v.type.quals.volatile && !v.type.quals.const && v.type.quals.align == 0 &&
+        v.explicitAlign.isNone && alignOfTy t p v.type.ty == some v.align &&
+        (sizeOfTy t p v.type.ty).any (· ≤ t.asm.regOperandSize) && t.asm.regVarOK fl r
+    | none => false
+
 /-- A function body: unique names for its automatic objects (PLAN.md,
 *Names*), each of a complete object type (6.7p7, 6.9.1p7) or a variable
 length array type (allocated by `vlaAlloc`); parameters that
@@ -2848,6 +2907,10 @@ structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : Func
   namesUnique : ((Env.ofFunction t p f b).vars.map (·.name)).Nodup
   varTypes : ∀ v ∈ (Env.ofFunction t p f b).vars,
     tyOK t p v.type.ty = true ∧ (isCompleteObj t p v.type.ty = true ∨ isVLATy v.type.ty = true)
+  /-- No parameter is an explicit register variable, and each local that is
+  one is as `regVarOKB` says. -/
+  regVars : (∀ pa ∈ b.params.toList, pa.var.asmRegister.isNone = true) ∧
+    ∀ v ∈ b.locals.toList, regVarOKB t p v = true
   params : ParamsOK t p f b
   labelsUnique : ((Env.ofFunction t p f b).labels.map Prod.fst).Nodup
   /-- Each local is bound by one block or statement expression of the body,

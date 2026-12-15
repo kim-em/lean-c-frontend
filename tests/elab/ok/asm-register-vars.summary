@@ -1,0 +1,24 @@
+function __syscall6: long (long, long, long, long, long, long, long), internal linkage, internal definition, inline
+  register variables: r10: long in r10, r8: long in r8, r9: long in r9
+  asm volatile "syscall"; outputs =a; inputs a D S d r r r; clobbers rcx r11 memory
+function six: long (long), external linkage, external definition
+function names: int (int), external linkage, external definition
+  register variables: e: int in rax, c: unsigned char in r11, l: long in rax
+  asm "# %0 %1 %2"; outputs =r; inputs r q; clobbers none
+function fp: double (double), external linkage, external definition
+  register variables: x: double in xmm3, f: float in xmm15
+  asm "# %0 %1"; outputs +x; inputs x; clobbers none
+function ptr: void *(void *), external linkage, external definition
+  register variables: q: void * in r12
+  asm "# %0"; outputs +r; inputs none; clobbers none
+function matching: long (long), external linkage, external definition
+  register variables: x0: long in rdi
+  asm "# %0 %1"; outputs =r; inputs 0; clobbers none
+function same_var_twice: long (long), external linkage, external definition
+  register variables: v: long in r13
+  asm "# %0 %1 %2"; outputs =r; inputs r rm; clobbers none
+function in_and_out: long (long), external linkage, external definition
+  register variables: i: long in r14, o: long in r14
+  asm "# %0 %1"; outputs =r; inputs r; clobbers none
+function ordinary: long (long), external linkage, external definition
+  register variables: r: long in r15, i: long in rbx, r.0: long in rcx
