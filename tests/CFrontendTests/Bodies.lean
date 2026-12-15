@@ -31,7 +31,7 @@ mutual
 /-- Every expression node in an expression, outermost first. -/
 partial def exprNodes (e : Expr) : Array Expr :=
   #[e] ++ match e.node with
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
@@ -54,7 +54,7 @@ partial def stmtNodes : Stmt → Array Expr
   | .block _ body => body.flatMap stmtNodes
   | .ite c t e => exprNodes c ++ stmtNodes t ++ stmtNodes e
   | .while c b | .doWhile b c => exprNodes c ++ stmtNodes b
-  | .for c s b => (c.map exprNodes).getD #[] ++ (s.map exprNodes).getD #[] ++ stmtNodes b
+  | .for c s b _ => (c.map exprNodes).getD #[] ++ (s.map exprNodes).getD #[] ++ stmtNodes b
   | .switch e b => exprNodes e ++ stmtNodes b
   | .case _ _ s | .default s | .label _ s => stmtNodes s
   | .ret e => (e.map exprNodes).getD #[]
@@ -66,7 +66,7 @@ partial def stmts (s : Stmt) : Array Stmt :=
   #[s] ++ match s with
   | .block _ body => body.flatMap stmts
   | .ite _ t e => stmts t ++ stmts e
-  | .while _ b | .doWhile b _ | .for _ _ b | .switch _ b | .case _ _ b | .default b | .label _ b => stmts b
+  | .while _ b | .doWhile b _ | .for _ _ b _ | .switch _ b | .case _ _ b | .default b | .label _ b => stmts b
   | _ => #[]
 
 def nodesOf (p : Program) (fn : String) : Array Expr :=
@@ -713,6 +713,250 @@ def castFlagTests : List TestCase :=
    check "an unflagged pointer conversion is accepted"
      (ok (mapAssignConv (fun k _ => if k == .pointerToPointer then some false else none) p))]
 
+/-- The `for` statements of a body, with their first clauses. -/
+def forInits (p : Program) (fn : String) : Array ForInit :=
+  ((body? p fn).map stmts).getD #[] |>.filterMap fun
+    | .for _ _ _ i => some i
+    | _ => none
+
+/-- The subscript flags of the `deref` nodes of a body, in order. -/
+def subscriptFlags (p : Program) (fn : String) : Array Bool :=
+  (nodesOf p fn).filterMap fun e => match e.node with
+    | .deref _ sb => some sb
+    | _ => none
+
+/-- The texts of the `pragma` statements of a body, in order. -/
+def pragmaStmts (p : Program) (fn : String) : Array String :=
+  ((body? p fn).map stmts).getD #[] |>.filterMap fun
+    | .pragma d => some d.text
+    | _ => none
+
+/-- The `asm` statements' infos of a body. -/
+def asmInfos (p : Program) (fn : String) : Array AsmInfo :=
+  ((body? p fn).map stmts).getD #[] |>.filterMap fun
+    | .asm a _ _ => some a
+    | _ => none
+
+/-- Source facts (#70, #101): subscripts, clobbers written with `%`, the
+first clauses of `for` statements, `__func__`, and pragmas. Each through
+the elaborator, the JSON round trip, `--emit=c` and its elaboration, and
+the checker. -/
+def sourceFactTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
+  let emit (q : Program) : String := Emit.emitC Target.x86_64_linux Dialect.default q
+  let occurrences (hay needle : String) : Nat := (hay.splitOn needle).length - 1
+  -- Subscripts.
+  let (ps, dss) := elabC "struct S { int a[2]; }; int f(int *p, int i, int a[3], struct S *s) {
+      return p[i] + *p + i[p] + a[1] + s->a[0] + (*s).a[1]; }"
+  let ps2 := (elabC (emit ps)).1
+  let unflagDerefs (q : Program) (flag : Bool) : Program := mapBodies q fun
+    | .ret (some e) =>
+      let rec go (e : Expr) : Expr := match e with
+        | .mk (.deref x _) t c l => .mk (.deref (go x) flag) t c l
+        | .mk (.arith op k a b fe) t c l => .mk (.arith op k (go a) (go b) fe) t c l
+        | .mk (.conv k x f fe) t c l => .mk (.conv k (go x) f fe) t c l
+        | .mk (.member x i j) t c l => .mk (.member (go x) i j) t c l
+        | e => e
+      #[.ret (some (go e))]
+    | s => #[s]
+  -- Clobbers.
+  let (pa, dsa) := elabC "void f(void) { __asm__ volatile (\"\" ::: \"%rax\", \"memory\", \"rbx\", \"%rcx\"); }"
+  let withPercent (q : Program) (ix : Array Nat) : Program := mapBodies q fun
+    | .asm a o i => #[.asm { a with percentClobbers := ix } o i]
+    | s => #[s]
+  -- First clauses of `for` statements.
+  let forSrc := "int g(int);
+    int f(int n) {
+      int s = 0, k;
+      for (int i = 0; i < n; i++) s += i;
+      for (k = 0; k < n; k++) s += k;
+      for (int a = 1, b = 2; a < b; a++) s += a;
+      for (;;) break;
+      for (; s < (int){ 3 };) s++;
+      for (int m; ; ) { m = 1; s += m; break; }
+      for (int v[n]; s < 9; s++) v[0] = s;
+      for ((void)g(1); k > 0; k--) s += ({ for (int z = 0; z < 1; z++) s++; 1; });
+      return s; }"
+  let (pf, dsf) := elabC forSrc
+  let pf2 := (elabC (emit pf)).1
+  -- `__func__`.
+  let (pn, dsn) := elabC "const char *f(void) { return __func__; } const char *g(void) { return __FUNCTION__ == __func__ ? \"g\" : 0; }"
+  -- Pragmas: each with its own text.
+  let pragmaSrc := "#pragma GCC diagnostic push
+struct S {
+#pragma GCC diagnostic ignored \"-Wpadded\"
+  int a; };
+int f(void) {
+#pragma STDC FP_CONTRACT OFF
+  struct T {
+#pragma GCC diagnostic warning \"-Wpadded\"
+    int b; } t = { 1 };
+  if (t.b)
+#pragma GCC diagnostic push
+    return ({ int u = 1;
+#pragma message \"tab	here\"
+      u; }) + (int)sizeof(struct U {
+#pragma GCC diagnostic ignored \"-Wformat\"
+        int c; });
+#pragma GCC unroll 4
+  for (int i = 0, j = 1; i < j; i++)
+    ;
+  return 0;
+}
+#pragma frobnicate here
+int x;
+"
+  let (pp, dsp) := elabC pragmaSrc
+  -- `_Pragma` needs the preprocessor; `pp0` has no pragmas.
+  let pp0 := (elabC "int x;").1
+  let pp2 := ((CFrontend.elaborateOpts {} (emit pp)).toOption).getD pp0
+  let inert (t : String) : String := Pragma.inertPrefix ++ t
+  let bodyPragmas := #["STDC FP_CONTRACT OFF", "GCC diagnostic warning \"-Wpadded\"",
+    "GCC diagnostic ignored \"-Wformat\"", "GCC diagnostic push", "GCC unroll 4"]
+  let filePragmas := #["GCC diagnostic push", "GCC diagnostic ignored \"-Wpadded\"", "frobnicate here"]
+  -- The pragmas of the bodies of the statement expressions of `f`.
+  let stmtExprPragmas (q : Program) : Array String := (nodesOf q "f").flatMap fun e => match e.node with
+    | .stmtExpr _ body _ => body.filterMap fun | .pragma d => some d.text | _ => none
+    | _ => #[]
+  [checkEq "subscripts: no errors" (errorIds dss) [],
+   checkEq "subscripts: p[i], *p, i[p], a[1], s->a[0] and (*s).a[1]" (subscriptFlags ps "f")
+     #[true, false, true, true, true, false, true, false],
+   check "subscripts: the checker accepts them" (ok ps),
+   check "subscripts: the JSON round trip keeps them" (rt ps),
+   checkEq "subscripts: written only when true" (occurrences (JsonCodec.encodeString ps) "\"subscript\":true",
+     occurrences (JsonCodec.encodeString ps) "\"subscript\":false") (5, 0),
+   check "subscripts: --emit=c prints them as written, and they elaborate back"
+     (subscriptFlags ps2 "f" == subscriptFlags ps "f" && (emit ps).contains "(p[i])") (emit ps),
+   check "subscripts: a subscript of a pointer that is not a sum is rejected (must fail)"
+     (!ok (unflagDerefs ps true)),
+   check "subscripts: no subscript flag is accepted" (ok (unflagDerefs ps false)),
+   checkEq "subscripts: of a pointer to function, which GCC rejects, are rejected"
+     (errorIds (elabC "void g(void); void (*f(void (*p)(void)))(void) { return &p[1]; }").2) ["expr.subscript"],
+   check "subscripts: the checker rejects one of a pointer to function (must fail)"
+     (let q := (elabC "void g(void); void (*f(void (*p)(void)))(void) { return &*(p + 1); }").1
+      ok q && !ok (mapBodies q fun
+        | .ret (some (.mk (.addrOf (.mk (.deref x _) t c l)) t' c' l')) =>
+          #[.ret (some (.mk (.addrOf (.mk (.deref x true) t c l)) t' c' l'))]
+        | s => #[s])),
+   checkEq "clobbers: no errors" (errorIds dsa) [],
+   checkEq "clobbers: without '%', with the indices of those written with it"
+     ((asmInfos pa "f").map fun a => (a.clobbers, a.percentClobbers))
+     #[(#["rax", "memory", "rbx", "rcx"], #[0, 3])],
+   check "clobbers: the checker accepts them, and the JSON round trip keeps them" (ok pa && rt pa),
+   check "clobbers: --emit=c prints them as written"
+     ((emit pa).contains "\"%rax\", \"memory\", \"rbx\", \"%rcx\"" &&
+       (asmInfos (elabC (emit pa)).1 "f").map (·.percentClobbers) == #[#[0, 3]]) (emit pa),
+   check "clobbers: indices out of order or out of range are rejected (must fail)"
+     (!ok (withPercent pa #[3, 0]) && !ok (withPercent pa #[4]) && !ok (withPercent pa #[1, 1])),
+   check "clobbers: the decoder rejects indices out of range (must fail)"
+     ((JsonCodec.decodeString ((JsonCodec.encodeString pa).replace "\"percentClobbers\":[0,3]"
+       "\"percentClobbers\":[0,7]")).toOption.isNone),
+   checkEq "for: no errors" (errorIds dsf) [],
+   checkEq "for: the first clauses"
+     (forInits pf "f").toList
+     [.decl #["i"], .expr, .decl #["a", "b"], .none, .none, .decl #["m"], .decl #["v"], .expr],
+   check "for: the clause and the loop are a block"
+     (((body? pf "f").map stmts).getD #[] |>.any fun
+       | .block #["i"] #[.init "i" _, .for _ _ _ (.decl #["i"])] => true
+       | _ => false),
+   check "for: the checker accepts them" (ok pf),
+   check "for: the JSON round trip keeps them" (rt pf &&
+     occurrences (JsonCodec.encodeString pf) "\"init\":{\"kind\":\"decl\",\"objects\":[\"a\",\"b\"]}" == 1 &&
+     occurrences (JsonCodec.encodeString pf) "\"init\":{\"kind\":\"expr\"}" == 2),
+   check "for: --emit=c prints a clause the header can hold, which elaborates back"
+     ((emit pf).contains "for (int i = 0; i < n; i++)" && (emit pf).contains "for (k = 0; k < n; k++)" &&
+       (emit pf).contains "for (int m;;)" &&
+       ((forInits pf2 "f").filter (· != .none)).size == 4) s!"{emit pf}\n{repr (forInits pf2 "f")}",
+   check "for: a first clause in a loop that does not end its block is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[st, .for c s b i] => #[.block ls #[st, .for c s b i, .null]]
+       | s => #[s])),
+   check "for: a first clause of a loop outside its block is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block _ #[.expr e, .for c s b i] => #[.expr e, .for c s b i]
+       | s => #[s])),
+   check "for: an expression clause without its statement is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[.expr _, .for c s b .expr] => #[.block ls #[.null, .for c s b .expr]]
+       | s => #[s])),
+   check "for: a declaration of an object of another block is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[st, .for c s b (.decl _)] => #[.block ls #[st, .for c s b (.decl #["s"])]]
+       | s => #[s])),
+   check "for: a declaration of an object twice is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[st, .for c s b (.decl #["i"])] => #[.block ls #[st, .for c s b (.decl #["i", "i"])]]
+       | s => #[s])),
+   check "for: a declaration of no object is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[st, .for c s b (.decl _)] => #[.block ls #[st, .for c s b (.decl #[])]]
+       | s => #[s])),
+   check "for: a declaration whose statements are not its own is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[.init "i" st, .for c s b (.decl #["i"])] => #[.block ls #[.init "s" st, .for c s b (.decl #["i"])]]
+       | s => #[s]) &&
+      !ok (mapBodies pf fun
+       | .block ls #[.init "i" _, .for c s b (.decl #["i"])] => #[.block ls #[.null, .for c s b (.decl #["i"])]]
+       | s => #[s])),
+   checkEq "for: a declaration of only a tag is rejected"
+     (errorIds (elabC "int f(void) { for (struct S { int a; };;) break; return 0; }").2) ["stmt.for-decl"],
+   check "for: without first clauses, the checker accepts it"
+     (ok (mapBodies pf fun
+       | .block ls body => #[.block ls (body.map fun | .for c s b _ => .for c s b .none | x => x)]
+       | s => #[s])),
+   checkEq "__func__: no errors" (errorIds dsn) [],
+   checkEq "__func__: one array per function, marked" (pn.strings.map fun sd => (sd.units.size, sd.func))
+     #[(2, true), (2, true), (2, false)],
+   check "__func__: the JSON round trip keeps the mark, written only when true"
+     (rt pn && occurrences (JsonCodec.encodeString pn) "\"func\":true" == 2 &&
+       occurrences (JsonCodec.encodeString pn) "\"func\":false" == 0),
+   checkEq "pragmas: only the unknown ones are warned about" (warningIds dsp) ["pragma.ignored", "pragma.ignored"],
+   checkEq "pragmas: no errors" (errorIds dsp) [],
+   checkEq "pragmas: outside function bodies, in order" (pp.pragmas.map (·.text)) filePragmas,
+   checkEq "pragmas: in the body, in order, those of a type name before its statement"
+     (pragmaStmts pp "f") bodyPragmas,
+   checkEq "pragmas: in a statement expression, as its statement" (stmtExprPragmas pp)
+     #["message \"tab\there\""],
+   check "pragmas: positions" ((pp.pragmas.map (·.loc.line)) == #[1, 3, 22]),
+   check "pragmas: the checker accepts them, and the JSON round trip keeps them" (ok pp && rt pp),
+   check "pragmas: --emit=c prints as written only those it can, the others inert"
+     (let out := emit pp
+      out.contains "#pragma lean_cfront inert GCC diagnostic ignored \"-Wpadded\"" &&
+      out.contains "#pragma lean_cfront inert frobnicate here" &&
+      out.contains "  #pragma STDC FP_CONTRACT OFF" &&
+      out.contains "_Pragma(\"lean_cfront inert message \\\"tab\there\\\"\")" &&
+      !out.contains "#pragma GCC diagnostic")
+     (emit pp),
+   check "pragmas: --emit=c prints a loop pragma directly before its loop, in the clause's block"
+     ((emit pp).contains "    #pragma GCC unroll 4\n    for (; i < j; i++)") (emit pp),
+   check "pragmas: they elaborate back, as printed, and --emit=c is a fixed point"
+     (pp2.pragmas.map (·.text) == filePragmas.map inert &&
+      pragmaStmts pp2 "f" == #["STDC FP_CONTRACT OFF", inert "GCC diagnostic warning \"-Wpadded\"",
+        inert "GCC diagnostic ignored \"-Wformat\"", inert "GCC diagnostic push", "GCC unroll 4"] &&
+      stmtExprPragmas pp2 == #[inert "message \"tab\there\""] &&
+      emit pp2 == emit pp)
+     s!"{emit pp2}\n{repr (pp2.pragmas.map (·.text))}\n{repr (pragmaStmts pp2 "f")}\n{repr (stmtExprPragmas pp2)}",
+   check "pragmas: a loop pragma no loop follows is printed inert"
+     ((emit (mapBodies pp fun
+       | .ret e => #[.pragma { text := "GCC unroll 8", loc := default }, .ret e]
+       | s => #[s])).contains "#pragma lean_cfront inert GCC unroll 8"),
+   check "pragmas: a labelled pragma is printed after a null statement"
+     ((emit (mapBodies pp fun
+       | .pragma d => #[.label "L" (.pragma d)]
+       | s => #[s])).contains "L: ;\n  #pragma STDC FP_CONTRACT OFF"),
+   check "pragmas: a program's diagnostic pragmas do not apply to the output, whose order differs"
+     (let q := (elabC "#pragma GCC diagnostic push\n#pragma GCC diagnostic error \"-Wpadded\"\nint k(void) { return 0; }\n#pragma GCC diagnostic pop\nstruct Q { char c; int x; } q;").1
+      !(emit q).contains "#pragma GCC diagnostic" &&
+      (emit q).contains "#pragma lean_cfront inert GCC diagnostic error \"-Wpadded\"") ,
+   checkEq "pragmas: scalar_storage_order, which the frontend does not model, is rejected"
+     (errorIds (elabC "#pragma scalar_storage_order big-endian\nstruct S { unsigned a; } s = { 1 };").2)
+     ["unsupported.pragma"],
+   checkEq "pragmas: the frontend's inert pragmas are accepted silently"
+     ((elabC "#pragma lean_cfront inert GCC diagnostic error \"-Wpadded\"\nint x;").2.toList.map (·.id)) [],
+   check "pragmas: the linker keeps them"
+     ((Link.link #[pp]).toOption.any fun q => q.pragmas.size == 3)]
+
 /-- The operand types of the arguments converted into transparent unions:
 each is the type of the values of the member GCC chooses. -/
 def transparentTests : List TestCase :=
@@ -786,7 +1030,27 @@ def fenvTests : List TestCase :=
    checkEq "FENV_ACCESS: a K&R float parameter" kps (some #[true, false]),
    -- A static initialiser is evaluated at translation time, to nearest.
    checkEq "FENV_ACCESS: a static initialiser is folded"
-     ((s.bind (·.init)).map (·.flat)) (some #[.float64 0x3fd5555555555555])]
+     ((s.bind (·.init)).map (·.flat)) (some #[.float64 0x3fd5555555555555]),
+   -- The pragmas are kept, as any other (`Program.pragmas`, `Stmt.pragma`).
+   checkEq "FENV_ACCESS: the file-scope pragmas are kept"
+     (p.pragmas.map (·.text)).toList
+     ["STDC FENV_ACCESS ON", "STDC FENV_ACCESS DEFAULT", "STDC FENV_ACCESS ON"],
+   check "FENV_ACCESS: a body's pragma is a statement at its start"
+     ((((p.functions.find? (·.name == "d")).bind (·.body)).map (·.body)).any fun
+       | .block _ ss => (ss[0]?.any fun st => st matches Stmt.pragma ⟨"STDC FENV_ACCESS ON", _⟩)
+       | _ => false)] ++
+  -- `--emit=c` prints the pragmas from the flags, not also where they were
+  -- written: once for each definition (not again for the pragma in the
+  -- body of `c`), and its output is a fixed point.
+  let emit (q : Program) : String := Emit.emitC Target.x86_64_linux Dialect.default q
+  let occurrences (hay needle : String) : Nat := (hay.splitOn needle).length - 1
+  let one := "#pragma STDC FENV_ACCESS ON\ndouble b(double x) { return x / 3.0; }\n" ++
+    "double c(double x) {\n#pragma STDC FENV_ACCESS ON\nreturn x * 3.0; }\n"
+  let o1 := emit (elabC one).1
+  let o2 := emit (elabC o1).1
+  -- (Each definition between its own ON and OFF.)
+  [checkEq "FENV_ACCESS: printed once" (occurrences o1 "FENV_ACCESS ON", occurrences o1 "FENV_ACCESS OFF") (2, 2),
+   check "FENV_ACCESS: the output is a fixed point" (o1 == o2)]
 
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
@@ -799,6 +1063,7 @@ def suites : List (String × List TestCase) :=
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
-   ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests)]
+   ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
+   ("source facts", sourceFactTests)]
 
 end CFrontendTests.BodyTests

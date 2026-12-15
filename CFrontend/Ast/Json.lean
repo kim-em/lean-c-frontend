@@ -755,7 +755,13 @@ def wAsmInfo (a : AsmInfo) : EncM Unit := do
     openObj "name"; wStrOpt i.name; key "constraint"; wAsmConstraint i.constraint; close
   key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc
   wTemplateHex a.bytes
+  -- Optional, omitted when empty.
+  if !a.percentClobbers.isEmpty then key "percentClobbers"; wArr a.percentClobbers wNat
   close
+
+/-- A pragma: `{"text":S,"loc":P}`. -/
+def wPragma (p : Pragma) : EncM Unit := do
+  openObj "text"; wStr p.text; key "loc"; wPos p.loc; close
 
 /-- A floating bit pattern: 8 hexadecimal digits for binary32, 16 for
 binary64, 20 for x87 extended and 32 for binary128. -/
@@ -849,7 +855,8 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vmPtrDiff a b sz => do e "lhs" a; e "rhs" b; e "elemSize" sz
   | .logAnd a b | .logOr a b | .comma a b | .assign a b => do e "lhs" a; e "rhs" b
   | .cond c t f => do e "c" c; e "t" t; e "e" f
-  | .deref x | .addrOf x => e "e" x
+  | .deref x sb => do e "e" x; if sb then bool "subscript" true
+  | .addrOf x => e "e" x
   | .member x c i | .bitField x c i => do e "e" x; nat "composite" c; nat "index" i
   | .compoundAssign op k a b ct tc fc fe => do
     key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
@@ -888,8 +895,14 @@ partial def wStmt : Stmt → EncM Unit
   | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
   | .while c b => do kindObj "while"; key "c"; wExpr c; key "body"; wStmt b; close
   | .doWhile b c => do kindObj "doWhile"; key "body"; wStmt b; key "c"; wExpr c; close
-  | .for c s b => do
-    kindObj "for"; key "cond"; wOpt wExpr c; key "step"; wOpt wExpr s; key "body"; wStmt b; close
+  | .for c s b i => do
+    kindObj "for"; key "cond"; wOpt wExpr c; key "step"; wOpt wExpr s; key "body"; wStmt b
+    -- Optional, omitted when there is no first clause.
+    match i with
+    | .none => pure ()
+    | .expr => do key "init"; kindOnly "expr"
+    | .decl objs => do key "init"; kindObj "decl"; key "objects"; wStrs objs; close
+    close
   | .switch e b => do kindObj "switch"; key "e"; wExpr e; key "body"; wStmt b; close
   | .case lo hi s => do kindObj "case"; key "lo"; wInt lo; key "hi"; wInt hi; key "s"; wStmt s; close
   | .default s => do kindObj "default"; key "s"; wStmt s; close
@@ -909,6 +922,7 @@ partial def wStmt : Stmt → EncM Unit
   | .asm a outs ins => do
     kindObj "asm"; key "info"; wAsmInfo a; key "outputs"; wArr outs wExpr; key "inputs"; wArr ins wExpr
     close
+  | .pragma p => do kindObj "pragma"; key "directive"; wPragma p; close
 end
 
 def wBitField (b : BitFieldLayout) : EncM Unit := do
@@ -1014,7 +1028,10 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   close
 
 def wStringData (s : StringData) : EncM Unit := do
-  openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units; close
+  openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units
+  -- Optional, written only when true.
+  if s.func then key "func"; wBool true
+  close
 
 /-- The encoding of a program as text (compact, with a final newline), its
 `textDepth`, and the first floating constant whose format is not its type's
@@ -1035,6 +1052,8 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
     -- Optional too, omitted when empty.
     if !p.builtins.isEmpty then
       key "builtins"; wArr p.builtins fun d => raw (Json.render (builtinToJson d))
+    -- Optional too, omitted when empty.
+    if !p.pragmas.isEmpty then key "pragmas"; wArr p.pragmas wPragma
     close
   let ((), st) := body.run { ldFormat := ldFormatOf p.target }
   let head := Json.renderString
@@ -1478,7 +1497,7 @@ def decHexBytes (j : Json) : DecM (Array UInt8) := do
 
 def decAsmInfo (j : Json) : DecM AsmInfo := do
   let fs ← fieldsOpt j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
-    #["templateHex"]
+    #["templateHex", "percentClobbers"]
   let out (j : Json) : DecM AsmOutput := do
     let fs ← fields j "an asm output" #["name", "mode", "constraint"]
     return { name := ← fld fs "name" (decOpt decStr), mode := ← fld fs "mode" (decEnum "an asm output mode"),
@@ -1486,10 +1505,22 @@ def decAsmInfo (j : Json) : DecM AsmInfo := do
   let inp (j : Json) : DecM AsmInput := do
     let fs ← fields j "an asm input" #["name", "constraint"]
     return { name := ← fld fs "name" (decOpt decStr), constraint := ← fld fs "constraint" decAsmConstraint }
-  return { template := ← fld fs "template" decStr, basic := ← fld fs "basic" decBool,
-           volatile := ← fld fs "volatile" decBool, outputs := ← fld fs "outputs" (decArrayOf out),
-           inputs := ← fld fs "inputs" (decArrayOf inp), clobbers := ← fld fs "clobbers" (decArrayOf decStr),
-           loc := ← fld fs "loc" decPos, bytes := ← fldD fs "templateHex" none (some <$> decHexBytes ·) }
+  let a : AsmInfo := { template := ← fld fs "template" decStr, basic := ← fld fs "basic" decBool,
+                        volatile := ← fld fs "volatile" decBool, outputs := ← fld fs "outputs" (decArrayOf out),
+                        inputs := ← fld fs "inputs" (decArrayOf inp), clobbers := ← fld fs "clobbers" (decArrayOf decStr),
+                        loc := ← fld fs "loc" decPos, bytes := ← fldD fs "templateHex" none (fun x => some <$> decHexBytes x),
+                        percentClobbers := ← fldD fs "percentClobbers" #[] (decArrayOf decNat) }
+  -- Indices of clobbers, increasing.
+  let mut prev : Option Nat := none
+  for i in a.percentClobbers do
+    if i ≥ a.clobbers.size || prev.any (i ≤ ·) then
+      within ".percentClobbers" (fail "the indices of the clobbers written with '%' are not increasing indices of clobbers")
+    prev := some i
+  return a
+
+def decPragma (j : Json) : DecM Pragma := do
+  let fs ← fields j "a pragma" #["text", "loc"]
+  return { text := ← fld fs "text" decStr, loc := ← fld fs "loc" decPos }
 
 def decFileAsm (j : Json) : DecM FileAsm := do
   let fs ← fieldsOpt j "a file-scope asm" #["template", "loc"] #["templateHex"]
@@ -1511,7 +1542,8 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
     | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
-    | "logNot" | "deref" | "addrOf" => fields j "an expression" (ks #["e"])
+    | "deref" => fieldsOpt j "an expression" (ks #["e"]) #["subscript"]
+    | "logNot" | "addrOf" => fields j "an expression" (ks #["e"])
     | "arith" => fieldsOpt j "an expression" (ks #["op", "arithKind", "lhs", "rhs"]) #["fenvAccess"]
     | "cmp" => fieldsOpt j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"]) #["fenvAccess"]
     | "ptrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
@@ -1593,7 +1625,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "logOr" => return .logOr (← e "lhs") (← e "rhs")
   | "cond" => return .cond (← e "c") (← e "t") (← e "e")
   | "comma" => return .comma (← e "lhs") (← e "rhs")
-  | "deref" => return .deref (← e "e")
+  | "deref" => return .deref (← e "e") (← fldD fs "subscript" false decBool)
   | "addrOf" => return .addrOf (← e "e")
   | "member" => return .member (← e "e") (← nat "composite") (← nat "index")
   | "bitField" => return .bitField (← e "e") (← nat "composite") (← nat "index")
@@ -1677,8 +1709,16 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "while" => let fs ← fields j w #["kind", "c", "body"]; return .while (← e fs "c") (← s fs "body")
   | "doWhile" => let fs ← fields j w #["kind", "body", "c"]; return .doWhile (← s fs "body") (← e fs "c")
   | "for" =>
-    let fs ← fields j w #["kind", "cond", "step", "body"]
+    let fs ← fieldsOpt j w #["kind", "cond", "step", "body"] #["init"]
+    let init (j : Json) : DecM ForInit := do
+      match ← kindOf j "a for statement's first clause" with
+      | "expr" => let _ ← fields j "a for statement's first clause" #["kind"]; return .expr
+      | "decl" =>
+        let fs ← fields j "a for statement's first clause" #["kind", "objects"]
+        return .decl (← fld fs "objects" (decArrayOf decStr))
+      | k => within ".kind" (fail s!"unknown first clause kind \"{k}\"")
     return .for (← fld fs "cond" (decOpt decExpr)) (← fld fs "step" (decOpt decExpr)) (← s fs "body")
+      (← fldD fs "init" .none init)
   | "switch" => let fs ← fields j w #["kind", "e", "body"]; return .switch (← e fs "e") (← s fs "body")
   | "case" =>
     let fs ← fields j w #["kind", "lo", "hi", "s"]
@@ -1709,6 +1749,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
     let fs ← fields j w #["kind", "info", "outputs", "inputs"]
     return .asm (← fld fs "info" decAsmInfo) (← fld fs "outputs" (decArrayOf decExpr))
       (← fld fs "inputs" (decArrayOf decExpr))
+  | "pragma" =>
+    let fs ← fields j w #["kind", "directive"]
+    return .pragma (← fld fs "directive" decPragma)
   | k => within ".kind" (fail s!"unknown statement kind \"{k}\"")
 end
 
@@ -1896,9 +1939,9 @@ def decTypedef (j : Json) : DecM (String × QualType) := do
   return (← fld fs "name" decStr, ← fld fs "type" decTypeRef)
 
 def decStringData (j : Json) : DecM StringData := do
-  let fs ← fields j "a string literal object" #["symbol", "elem", "units"]
+  let fs ← fieldsOpt j "a string literal object" #["symbol", "elem", "units"] #["func"]
   return { symbol := ← fld fs "symbol" decStr, elem := ← fld fs "elem" (decEnum "integer kind"),
-           units := ← fld fs "units" (decArrayOf decNat) }
+           units := ← fld fs "units" (decArrayOf decNat), func := ← fldD fs "func" false decBool }
 
 /-- Decode a program. The format and version are checked first, so a
 document of another version is refused with that reason. -/
@@ -1922,7 +1965,7 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas"]
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
     let entries ← fld fs "types" decArr
@@ -1952,7 +1995,8 @@ def decode (j : Json) : Except DecError Program := do
                typedefs := ← fld fs "typedefs" (decArrayOf decTypedef),
                fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm),
                builtins := ← fldD fs "builtins" #[] (decArrayOf fun v =>
-                 match builtinOfJson v with | .ok d => pure d | .error e => fail e) }
+                 match builtinOfJson v with | .ok d => pure d | .error e => fail e),
+               pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma) }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -1974,7 +2018,8 @@ def firstDifference (p q : Program) : Option String :=
   else arr "composites" p.composites q.composites <|> arr "enums" p.enums q.enums <|>
     arr "globals" p.globals q.globals <|> arr "functions" p.functions q.functions <|>
     arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs <|>
-    arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins
+    arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins <|>
+    arr "pragmas" p.pragmas q.pragmas
 
 /-- Encode `p`, decode the text, and check that the result is `p`. Returns
 the text. -/

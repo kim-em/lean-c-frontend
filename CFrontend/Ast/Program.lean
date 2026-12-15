@@ -278,6 +278,11 @@ structure StringData where
   elem : IntKind
   /-- The code units, including the terminating null. -/
   units : Array Nat
+  /-- The array is a function's predefined identifier `__func__` (C11
+  6.4.2.2p1; GCC's `__FUNCTION__` and `__PRETTY_FUNCTION__` name it too):
+  `static const char __func__[] = "name";`, one per function that uses
+  it. Every `stringLit` of this symbol is a use of `__func__`. -/
+  func : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- A file-scope basic `asm` (GNU extension): assembler text emitted at
@@ -310,6 +315,12 @@ structure Program where
   /-- The embedder builtins the program was elaborated with (`Env.builtins`),
   which its `ExprNode.builtin .embedder` nodes name. -/
   builtins : Array BuiltinDecl := #[]
+  /-- The pragmas outside function bodies (between external declarations,
+  or inside one, such as among the members of a structure), in source
+  order. Their positions place them among the declarations, as for
+  `fileAsms`. The pragmas inside function bodies are `Stmt.pragma`
+  statements. -/
+  pragmas : Array Pragma := #[]
   deriving Repr, Inhabited, BEq
 
 end CFrontend.Ast

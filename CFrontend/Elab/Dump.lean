@@ -88,7 +88,7 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .atomicFence _
   | .atomicSignalFence _ | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _ | .bitField x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _ | .bitField x _ _
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
@@ -116,7 +116,7 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | .ite c t e => stmtAtomics (stmtAtomics (exprAtomics acc c) t) e
   | .while c b => stmtAtomics (exprAtomics acc c) b
   | .doWhile b c => exprAtomics (stmtAtomics acc b) c
-  | .for c st b =>
+  | .for c st b _ =>
     let acc := match c with | some x => exprAtomics acc x | none => acc
     let acc := match st with | some x => exprAtomics acc x | none => acc
     stmtAtomics acc b
@@ -126,6 +126,7 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
   | .vlaBound _ e | .vlaAlloc _ e _ => exprAtomics acc e
   | .vlaExit _ j => stmtAtomics acc j
   | .asm a outs ins => ins.foldl exprAtomics (outs.foldl exprAtomics (acc.push (asmSummary a)))
+  | .pragma p => acc.push s!"pragma {String.quote p.text}"
   | _ => acc
 end
 
@@ -171,7 +172,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         | .float128 b => s!" f128 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}") ++ "\n"
   for st in p.strings do
-    out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}\n"
+    out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}" ++
+      (if st.func then " (__func__)" else "") ++ "\n"
   for f in p.functions do
     out := out ++ s!"function {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
@@ -179,7 +181,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (match f.align with | some a => s!", align {a}" | none => "") ++ "\n"
     if let some b := f.body then
       let all := stmtAtomics #[] b.body
-      let ops := all.filter (!·.startsWith "asm")
+      let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
       if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
       let vmps := b.params.filter (·.var.type.ty.isVM)
       if !vmps.isEmpty then
@@ -193,8 +195,10 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       if !regs.isEmpty then
         out := out ++ "  register variables: " ++
           ", ".intercalate (regs.toList.map fun (v, r) => s!"{v.name}: {ty v.type} in {r}") ++ "\n"
-      for a in all.filter (·.startsWith "asm") do out := out ++ "  " ++ a ++ "\n"
+      for a in all.filter fun a => a.startsWith "asm" || a.startsWith "pragma " do
+        out := out ++ "  " ++ a ++ "\n"
   for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
+  for pr in p.pragmas do out := out ++ s!"file-scope pragma {String.quote pr.text}\n"
   return out
 
 /-- A member path of a composite, for `offsetof`. -/

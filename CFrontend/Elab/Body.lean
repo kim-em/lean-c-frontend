@@ -136,7 +136,7 @@ pointer. -/
 partial def trivialSizeofOperand (e : AExpr) : Bool :=
   match e.node with
   | .var _ => true
-  | .deref p => trivialSizeofPointer p
+  | .deref p _ => trivialSizeofPointer p
   | _ => false
 partial def trivialSizeofPointer (p : AExpr) : Bool :=
   match p.node with
@@ -220,6 +220,16 @@ def leavesTo (target : List (String × Bool)) : ElabM (Option (Array String)) :=
 /-- A jump that leaves the variable length arrays `frees`. -/
 def jumpFreeing (frees : Array String) (j : Ast.Stmt) : Ast.Stmt :=
   if frees.isEmpty then j else .vlaExit frees j
+
+/-- The name a declarator declares, if any. -/
+partial def declaratorName : Syntax.Declarator → Option String
+  | .mk _ d => go d
+where
+  go : Syntax.DirectDecl → Option String
+    | .name _ n _ => some n
+    | .abstract => none
+    | .paren _ d => declaratorName d
+    | .array _ d _ _ _ _ | .func _ d _ _ => go d
 
 /-- A statement without the labels (and `#pragma` lines) in front of it. -/
 partial def afterLabels : Syntax.Stmt → Syntax.Stmt
@@ -320,8 +330,12 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     if !p.ty.ty.isPointer || !n.ty.ty.isInteger then
       fail l.pos "expr.subscript" "subscripted value is neither array nor pointer"
     let .pointer pt := p.ty.ty | unreachable!
+    -- GCC's pointer arithmetic on function pointers does not extend to
+    -- subscripts: GCC rejects them.
+    if pt.ty matches .function _ then
+      fail l.pos "expr.subscript" "subscripted value is a pointer to function"
     let sum ← ptrAddE p n false l.pos
-    return mkE (.deref sum) pt .lvalue l.pos
+    return mkE (.deref sum true) pt .lvalue l.pos
   | .call l fn args => call l.pos fn args
   | .member l obj field =>
     let o ← elabRaw obj
@@ -344,7 +358,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "expr.incomplete" "member access in an incomplete type"
     let some path ← findMember id field
       | fail l.pos "expr.member" s!"no member named '{field}'"
-    memberAccess (mkE (.deref p) pt .lvalue l.pos) path l.pos
+    memberAccess (mkE (.deref p false) pt .lvalue l.pos) path l.pos
   | .postInc l x => incDec l.pos false true x
   | .postDec l x => incDec l.pos false false x
   | .compoundLit l tn items => compoundLiteral l tn items
@@ -429,7 +443,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     requireLongDouble l.pos t.ty
     -- The bounds of a pointer to a variable length array are evaluated
     -- with the `va_arg`, as with a cast.
-    let pre ← if t.ty.isVM then boundStmts bs l.pos else pure #[]
+    let pre ← if (← isVMM t.ty) then boundStmts bs l.pos else pure #[]
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -479,7 +493,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
     if let some vt := (← getFn).bind (·.staticViews[idx]?) then
       if (← get).inStaticInit then return g
       let a := mkE (.addrOf g) (.ofType (.pointer ty)) .rvalue pos
-      return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt)))) vt .lvalue pos
+      return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt))) false) vt .lvalue pos
     return g
   | some (.function idx) => functionDesignator idx pos
   | some (.typedef _) => fail pos "expr.typedef" s!"unexpected type name '{n}'"
@@ -493,7 +507,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
           | some sym => pure sym
           | none =>
             let sym ← freshName ".str"
-            modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units } }
+            modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units, func := true } }
             addSymbol sym .string
             modifyFn fun c => { c with funcName := some sym }
             pure sym
@@ -530,7 +544,7 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       dflt := some i
     | some tn =>
       let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
-      if t.ty.isVM then
+      if (← isVMM t.ty) then
         error l.pos "expr.generic-type" "association type must not be variably modified"
       else if t.ty.isFunction || (!(← isComplete t.ty)) then
         error l.pos "expr.generic-type" "association type must be a complete object type"
@@ -678,7 +692,7 @@ partial def vmPtrUpdate (pos : SrcPos) (lhs n : AExpr) (sub post : Bool) : ElabM
     let addr := mkE (.addrOf lhs) (.ofType (.pointer lhs.ty)) .rvalue pos
     let (lit, ref) ← valueTemp addr pos
     pure (some (mkE (.conv .toVoid (readLvalue lit) false false) (.ofType .void) .rvalue pos),
-      mkE (.deref (readLvalue ref)) lhs.ty .lvalue pos)
+      mkE (.deref (readLvalue ref) false) lhs.ty .lvalue pos)
   let new ← ptrAddE (readLvalue lv) n sub pos
   let asg := mkE (.assign lv new) lhs.ty.unqual .rvalue pos
   let r ← if post then ptrAddE asg (intConstE 1 .int pos) (!sub) pos else pure asg
@@ -778,7 +792,7 @@ partial def withPre (pre : Option AExpr) (e : AExpr) : AExpr :=
 /-- The pointer to an object operand `obj` of an atomic builtin, `*p`. -/
 partial def objPointer (obj : AExpr) : AExpr :=
   match obj.node with
-  | .deref q => q
+  | .deref q _ => q
   | _ => mkE (.addrOf obj) (.ofType (.pointer obj.ty)) .rvalue obj.loc
 
 /-- An atomic read-modify-write `op` of the object `obj` with the operand
@@ -940,7 +954,7 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
   | .deref =>
     let e ← elabRValue x
     let .pointer pt := e.ty.ty | fail pos "expr.deref" "invalid type argument of unary '*'"
-    return mkE (.deref e) pt .lvalue pos
+    return mkE (.deref e false) pt .lvalue pos
   | .plus =>
     let e ← elabRValue x
     if !e.ty.ty.isArithmetic then fail pos "expr.type" "wrong type argument to unary plus"
@@ -968,14 +982,14 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   -- (`staticVMType?`) and has the same pointer value.
   let inStatic := (← get).inStaticInit
   let (t, bs) ← withBounds ((if inStatic then vmTypeName else id) (elabTypeName (hooks ()) tn))
-  if t.ty.isVM && inStatic then
+  if (← isVMM t.ty) && inStatic then
     match staticVMType? t.ty with
     | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x) true
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
     | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
-  let pre ← if t.ty.isVM then boundStmts bs pos else pure #[]
+  let pre ← if (← isVMM t.ty) then boundStmts bs pos else pure #[]
   return afterBounds pre (← castTo pos t (← elabRValue x) true) pos
 
 /-- Convert an rvalue as a cast to `t` does (C11 6.5.4). With `explicit`
@@ -1539,7 +1553,7 @@ partial def unseqCas (pos : SrcPos) (pre : Option AExpr) (p obj e d : AExpr) (s 
     | .runtime _, .runtime _ => .runtime refs[4]!
     | _, .runtime _ => .runtime refs[3]!
     | _, o => o
-  let obj' := mkE (.deref refs[0]!) obj.ty .lvalue obj.loc
+  let obj' := mkE (.deref refs[0]! false) obj.ty .lvalue obj.loc
   return (some pre, refs[0]!, obj', refs[1]!, refs[2]!, s', f')
 
 /-- The object argument (a pointer) of an atomic builtin, with the object
@@ -1560,7 +1574,7 @@ partial def atomicObjArg (n : String) (args : Array Syntax.Expr) (i kind : Nat) 
   if kind > 1 && vt.ty == .int .bool then bad
   if write && pt.quals.const then
     fail p.loc "atomic.const-object" s!"argument {i + 1} of '{n}' discards the 'const' qualifier"
-  let obj := mkE (.deref p) pt .lvalue p.loc
+  let obj := mkE (.deref p false) pt .lvalue p.loc
   -- The object's alignment counts, not only its type's: a member of a
   -- packed structure may straddle the units an instruction accesses
   -- atomically.
@@ -1644,11 +1658,11 @@ partial def atomicBufArg (n : String) (args : Array Syntax.Expr) (i size : Nat) 
 partial def derefAs (p : AExpr) (vt : QualType) : AExpr :=
   match p.ty.ty with
   | .pointer q =>
-    if q.ty.same vt.ty then mkE (.deref p) q .lvalue p.loc
+    if q.ty.same vt.ty then mkE (.deref p false) q .lvalue p.loc
     else
       let vp : QualType := .ofType (.pointer vt)
-      mkE (.deref (conv .pointerToPointer p vp)) vt .lvalue p.loc
-  | _ => mkE (.deref p) vt .lvalue p.loc
+      mkE (.deref (conv .pointerToPointer p vp) false) vt .lvalue p.loc
+  | _ => mkE (.deref p false) vt .lvalue p.loc
 
 /-- The value argument of a `_n` builtin, converted to the object's type as
 by a cast (GCC accepts an integer for a pointer, and the reverse). -/
@@ -1677,7 +1691,7 @@ partial def unseqRMW (pos : SrcPos) (obj v : AExpr) (o : OrderArg) :
   let .runtime e := o | return (none, obj, v, o)
   if !hasSideEffects e || (← getFn).isNone then return (none, obj, v, o)
   let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (v, true), (e, true)]
-  return (some pre, mkE (.deref refs[0]!) obj.ty .lvalue obj.loc, refs[1]!, .runtime refs[2]!)
+  return (some pre, mkE (.deref refs[0]! false) obj.ty .lvalue obj.loc, refs[1]!, .runtime refs[2]!)
 
 /-- `atomicFetchOp` on the elaborated operand `v`; `lf` tells whether the
 object is lock-free. -/
@@ -1969,7 +1983,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     let size := lay.size
     if write && pt.quals.const then
       fail p.loc "atomic.const-object" s!"argument 1 of '{n}' discards the 'const' qualifier"
-    let obj := mkE (.deref p) pt .lvalue p.loc
+    let obj := mkE (.deref p false) pt .lvalue p.loc
     return (p, obj, pt.valueType, size, lockFreeObj (← get) obj)
   let value (i : Nat) (vt : QualType) : ElabM AExpr := do
     convertAssign (← elabRValue args[i]!) vt s!"argument {i + 1} of '{n}'"
@@ -2064,9 +2078,9 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     fail pos "expr.compound-literal-vla" "compound literal has variable size"
   -- The bounds of a variably modified type (a pointer to a variable
   -- length array) are evaluated with the literal, as with a cast.
-  if !bs.isEmpty && !t0.ty.isVM then
+  if !bs.isEmpty && !(← isVMM t0.ty) then
     fail pos "unsupported.vla" "a compound literal whose type name has variable length arrays is not supported"
-  let pre ← if t0.ty.isVM then boundStmts bs pos else pure #[]
+  let pre ← if (← isVMM t0.ty) then boundStmts bs pos else pure #[]
   let init : Initializer := .list l items
   let t ← completeFromInit (hooks ()) t0 (some init) pos
   if t.ty.isFunction || t.ty.isVoid then
@@ -2085,7 +2099,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     -- `*(({ pre }), &lit)`.
     let pt : QualType := .ofType (.pointer t)
     let addr := mkE (.addrOf lit) pt .rvalue pos
-    return mkE (.deref (afterBounds pre addr pos)) t .lvalue pos
+    return mkE (.deref (afterBounds pre addr pos) false) t .lvalue pos
   | none =>
     let gi ← elabStaticInit t init
     let sym ← freshName "__compound_literal"
@@ -2127,6 +2141,7 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
     -- lvalue not of array or function type stays an lvalue.
     let alone := init.all fun | .stmt (.expr _ _ none) => true | _ => false
     let mut cat : ValueCat := .rvalue
+    let n := (← get).pragmas.size
     match last with
     | some (.stmt (.expr _ _ (some e))) =>
       let raw ← elabRaw e
@@ -2140,6 +2155,8 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
     | some it =>
       stmts := stmts ++ (← blockItems #[it] (init.all fun | .stmt (.pragma ..) => true | _ => false))
     | none => pure ()
+    -- The pragmas in the value's type names are statements before it.
+    stmts := stmts ++ (← takePragmasSince n).map .pragma
     -- The variable length arrays of the body are freed at its end, after
     -- the value is computed: into a temporary of the statement
     -- expression, when there is one.
@@ -2566,7 +2583,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
           s!"ISO C99 does not allow the redefinition of typedef '{name}' (it requires -std=c11, a GNU dialect or '__extension__')"
       -- C11 6.7p3: only a typedef name of a type that is not variably
       -- modified may be redefined.
-      if old.ty.isVM then
+      if (← isVMM old.ty) then
         fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
@@ -2579,7 +2596,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     fail pos "decl.vm-linkage" s!"'{name}' has a variably modified type and linkage"
   match d.type.ty with
   | .function ft =>
-    if d.type.ty.isVM then vmLinkage
+    if (← isVMM d.type.ty) then vmLinkage
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     let _ ← declareFunction name pos ft s a (asmName asmLabel) false
@@ -2593,7 +2610,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if file && s.storage == some .register && asmLabel.isSome then
     fail pos "unsupported.global-register" s!"the global register variable '{name}' is not supported (GCC manual, Global Register Variables)"
   if file || s.storage == some .extern then
-    if d.type.ty.isVM then vmLinkage
+    if (← isVMM d.type.ty) then vmLinkage
     let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
     if let some i := init then
       if file then
@@ -2617,7 +2634,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let a ← tlsModelCheck s a pos
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.redeclared" s!"redefinition of '{name}'"
-  if d.type.ty.isVM && s.storage == some .static then
+  if (← isVMM d.type.ty) && s.storage == some .static then
     if d.type.ty.isVLA then
       fail pos "decl.vla-static" s!"storage size of '{name}' isn't constant"
     -- A static object of variably modified type, such as a pointer to a
@@ -2683,7 +2700,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   bindOrdinary name (.local un t)
   -- The scope of a variably modified object begins here, for the jump
   -- rules (6.8.6.1p1), whether or not its declarator set bounds.
-  let bstmts ← if t.ty.isVM then do pushLive un false; pure (bstmts.push (.vmDecl un))
+  let bstmts ← if (← isVMM t.ty) then do pushLive un false; pure (bstmts.push (.vmDecl un))
     else pure bstmts
   match init with
   | none => return bstmts
@@ -2852,19 +2869,22 @@ partial def blockItems (items : Array BlockItem) (leading : Bool := true) : Elab
   let mut out := #[]
   let mut leading := leading
   for it in items do
+    -- The pragmas inside an item (among the members of a structure it
+    -- defines, in a declaration or a type name) that no block inside it
+    -- took are statements before it.
+    let n := (← get).pragmas.size
     match it with
     | .stmt (.pragma l text) =>
       elabPragma l.pos text (if leading then .blockStart else .other)
-      -- `FENV_ACCESS` leaves no statement: `--emit=c` writes it again
-      -- from the flags (`Emit.fenvPragma`), so that its output is a fixed
-      -- point.
-      if !Fenv.accessPragma text then out := out.push .null
+      out := out.push (.pragma { text, loc := l.pos })
     | .stmt s =>
       leading := false
-      out := out.push (← elabStmt s)
+      let st ← elabStmt s
+      out := (out ++ (← takePragmasSince n).map Ast.Stmt.pragma).push st
     | .decl d =>
       leading := false
-      out := out ++ (← recovering (elabDeclaration d) (pure #[]))
+      let ss ← recovering (elabDeclaration d) (pure #[])
+      out := out ++ (← takePragmasSince n).map .pragma ++ ss
   return out
 
 /-- Run `x`, the elaboration of a compound statement's items, restoring
@@ -3010,25 +3030,44 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     withScope .block do
       pushBlock
       let r ← tryCatch (do
-          let initStmts ← match init with
-            | .none => pure #[]
-            | .expr e => pure #[Ast.Stmt.expr (← elabRValue e)]
+          let (initStmts, kind) ← match init with
+            | .none => pure (#[], Ast.ForInit.none)
+            | .expr e => pure (#[Ast.Stmt.expr (← elabRValue e)], .expr)
             | .decl d =>
               if let .mk _ specs _ := d then
                 if specs.any (fun | .storage _ sc => sc != .auto && sc != .register | _ => false) then
                   error l.pos "stmt.for-decl" "declaration of a non-automatic object in a 'for' loop initial declaration"
-              recovering (elabDeclaration d) (pure #[])
+              let n := (← get).pragmas.size
+              let ss ← recovering (elabDeclaration d) (pure #[])
+              -- Pragmas among the members of a structure the declaration
+              -- defines are statements before its own.
+              let ss := (← takePragmasSince n).map .pragma ++ ss
+              -- The objects it declares, by their unique names.
+              let mut objs : Array String := #[]
+              if let .mk _ _ inits := d then
+                for .mk _ _ decl _ _ _ in inits do
+                  if let some nm := declaratorName decl then
+                    if let some (.local u _) ← lookupOrdinary nm then
+                      if !objs.contains u then objs := objs.push u
+              -- C11 6.8.5p3: it declares objects (GCC rejects one that
+              -- declares only a tag).
+              if objs.isEmpty then
+                error l.pos "stmt.for-decl" "the 'for' loop initial declaration declares no object"
+                pure (ss, .none)
+              else pure (ss, .decl objs)
           let cnd ← cnd.mapM condition
           let step ← step.mapM elabRValue
           let b ← loopBody body
-          pure (initStmts, Ast.Stmt.for cnd step b))
+          pure (initStmts, Ast.Stmt.for cnd step b kind))
         fun e => do let _ ← popBlock; throw e
       let locals ← popBlock
       let (initStmts, loop) := r
       let vlas ← vlasSince live
       modifyFn fun c => { c with vmLive := live }
-      if initStmts.isEmpty && locals.isEmpty then return loop
+      -- A loop with a first clause has its block, which holds the clause
+      -- (`Ast.ForInit`).
       let body := initStmts.push loop
+      if initStmts.isEmpty && locals.isEmpty && init matches .none then return loop
       return .block locals (if vlas.isEmpty then body else body.push (.vlaFree vlas))
   | .goto l name =>
     modifyFn fun c => { c with gotos := c.gotos.push (name, l.pos), gotoStmtExprs := c.gotoStmtExprs.push c.stmtExprs,
@@ -3057,11 +3096,13 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
   | .asm a => asmStatement a
   | .pragma l text =>
     pragma l text
-    return .null
+    return .pragma { text, loc := l.pos }
   | .withPragma l text s =>
-    -- The pragma applies to the statement; it is diagnosed like any other.
+    -- The pragma applies to the statement; it is diagnosed like any other,
+    -- and kept before it.
     pragma l text
-    stmt s
+    let s ← stmt s
+    return .block #[] #[.pragma { text, loc := l.pos }, s]
 
 /-- An operand of an `asm` statement in a register: a scalar of at most the
 target's register size (not `long double`, whose values are unsupported). -/
@@ -3348,9 +3389,11 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     inEs := inEs.push x
   -- Clobbers.
   let mut clobbers : Array String := #[]
+  let mut percentClobbers : Array Nat := #[]
   for cl in clobs do
     let raw ← asmText pos "an asm clobber" cl
     let nm := asmClobberName raw
+    if nm != raw then percentClobbers := percentClobbers.push clobbers.size
     if nm != "memory" && nm != "cc" && (t.asm.clobberRegs.lookup nm).isNone then
       if t.asm.unsupportedClobbers.contains nm then
         fail pos "unsupported.asm-clobber" s!"the register '{raw}' is not supported in asm clobbers (for {t.name})"
@@ -3358,7 +3401,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     clobbers := clobbers.push nm
   let info : Ast.AsmInfo :=
     { template, bytes, volatile := quals.contains .volatile || outInfo.isEmpty, outputs := outInfo,
-      inputs := inInfo, clobbers, loc := pos }
+      inputs := inInfo, clobbers, loc := pos, percentClobbers }
   -- Explicit register variables among the operands (`AsmTarget.pinProblem`).
   let mut outPins : Array (AsmOutputMode × AsmPinOperand) := #[]
   for (o, x) in outInfo.zip outEs do
@@ -3750,7 +3793,7 @@ where
         | none => j
       go s rpath j
     | .ite _ t e => let (_, j) := go t rpath j; go e rpath j
-    | .while _ s | .doWhile s _ | .for _ _ s => go s rpath j
+    | .while _ s | .doWhile s _ | .for _ _ s _ => go s rpath j
     | _ => ((), j)
 
 /-- The initialised objects of a block whose item index is in `lo..hi`
@@ -3798,6 +3841,14 @@ partial def skippedInits (j : Jumps) (src dst : List (Nat × Nat)) : Array Strin
 /-- `#pragma` inside or outside functions. -/
 partial def pragma (l : Syntax.Loc) (text : String) : ElabM Unit :=
   elabPragma l.pos text
+
+/-- The pragmas recorded (`State.pragmas`) after the first `n`, which are
+taken out. -/
+partial def takePragmasSince (n : Nat) : ElabM (Array Ast.Pragma) := do
+  let ps := (← get).pragmas
+  if ps.size ≤ n then return #[]
+  modify fun s => { s with pragmas := ps.extract 0 n }
+  return ps.extract n ps.size
 
 end
 

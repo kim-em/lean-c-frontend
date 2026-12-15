@@ -549,10 +549,10 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     | some v => .mk (.intConst v) ty.unqual .rvalue loc
     | none => .mk (.arith op kind a b fa) ty cat loc
   -- `*&x` is `x`.
-  | .mk (.deref x) ty cat loc =>
+  | .mk (.deref x sb) ty cat loc =>
     match (simp c x).node with
     | .addrOf y => y
-    | _ => .mk (.deref x) ty cat loc
+    | _ => .mk (.deref x sb) ty cat loc
   | e => e
 
 def arithKindStr : ArithKind → String
@@ -585,7 +585,7 @@ def pathLv (p : Program) (root : Expr) (path : Array SubobjectStep) : Expr := Id
         | _ => default
       let ptr := Expr.mk (.conv .arrayDecay e false false) (.ofType (.pointer el)) .rvalue default
       e := .mk (.deref (.mk (.ptrAdd ptr (.mk (.intConst i) (.ofType (.int .int)) .rvalue default) 0 false)
-        (.ofType (.pointer el)) .rvalue default)) el .lvalue default
+        (.ofType (.pointer el)) .rvalue default) false) el .lvalue default
   return e
 
 /-- The object a pointer designates, through conversions: `&x` or the
@@ -641,7 +641,9 @@ partial def px (e : Expr) : B String := do
   | .logOr a b => return s!"(|| {← px a} {← px b})"
   | .cond x a b => return s!"(? {← px x} {← px a} {← px b})"
   | .comma a b => return s!"(, {← px a} {← px b})"
-  | .deref x => return s!"(* {← px x})"
+  -- A subscript is listed as `*`: the output's subscripts are not all the
+  -- program's.
+  | .deref x _ => return s!"(* {← px x})"
   | .addrOf x => return s!"(& {← px x})"
   | .member x cid i => return s!"(. {← px x} {← liftN (compRef cid)}#{i})"
   | .bitField x cid i => return s!"(.bf {← px x} {← liftN (compRef cid)}#{i})"
@@ -748,8 +750,24 @@ partial def localsLine (locals : Array String) : B (Array String) := do
 
 /-- The lines of a sequence of statements. -/
 partial def seqLines (ss : Array Stmt) : B (Array String) := do
+  -- A loop pragma before the block of a `for` statement is listed in the
+  -- block, before the loop, where `--emit=c` may print it.
+  let mut ss' : Array Stmt := #[]
+  let mut i := 0
+  while h : i < ss.size do
+    match ss[i], ss[i + 1]? with
+    | .pragma p, some (.block ls inner) =>
+      if Pragma.emitKind p.text == .loop && inner.back? matches some (.for ..) then
+        ss' := ss'.push (.block ls ((inner.pop.push (.pragma p)).push inner.back!))
+        i := i + 2
+      else
+        ss' := ss'.push ss[i]
+        i := i + 1
+    | s, _ =>
+      ss' := ss'.push s
+      i := i + 1
   let mut out := #[]
-  for s in ss do out := out ++ (← stmtLines s)
+  for s in ss' do out := out ++ (← stmtLines s)
   return out
 
 partial def subLines (s : Stmt) : B (Array String) := do
@@ -776,7 +794,9 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .doWhile b x =>
     let bl ← subLines b
     return #["do"] ++ bl ++ #[s!"while {← px x}"]
-  | .for x st b =>
+  -- The first clause is in the enclosing block (`ForInit`), as the
+  -- statements before the loop.
+  | .for x st b _ =>
     let xs ← match x with
       | some x => px x
       | none => pure "-"
@@ -794,6 +814,14 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .ret none => return #["return"]
   | .ret (some e) => return #[s!"return {← px e}"]
   | .null => return #[]
+  | .pragma p =>
+    -- `FENV_ACCESS` is listed by the flags it gives (`fenvStr`), not where
+    -- it was written, as `--emit=c` prints it.
+    if Pragma.emitKind p.text == .fromFlags then return #[]
+    -- An inert pragma (`--emit=c`'s) is listed as the pragma it keeps.
+    let t := if p.text.startsWith Pragma.inertPrefix then
+      String.ofList (p.text.toList.drop Pragma.inertPrefix.length) else p.text
+    return #[s!"pragma {String.quote t}"]
   | .vlaBound b x => return #[s!"vla-bound {← localName b} {← px x}"]
   | .vlaAlloc n x al => return #[s!"vla-alloc {← localName n} {← px x} align {al}"]
   | .vlaFree ns => return #[s!"vla-free {← ns.toList.mapM localName}"]

@@ -106,6 +106,13 @@
       "items": {
         "$ref": "#/$defs/builtinDecl"
       }
+    },
+    "pragmas": {
+      "description": "The pragmas outside function bodies (Program.pragmas), in source order; optional, absent when there are none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/pragma"
+      }
     }
   },
   "required": [
@@ -238,6 +245,59 @@
       "minItems": 4,
       "maxItems": 4,
       "items": false
+    },
+    "pragma": {
+      "description": "Pragma: a #pragma directive or _Pragma operator, its tokens after 'pragma' as the preprocessor spells them, and its position.",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "loc": {
+          "$ref": "#/$defs/pos"
+        }
+      },
+      "required": [
+        "text",
+        "loc"
+      ],
+      "additionalProperties": false
+    },
+    "forInit": {
+      "description": "ForInit, other than none: the first clause of a for statement, an expression or a declaration of the objects listed.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "expr"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "decl"
+            },
+            "objects": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "objects"
+          ],
+          "additionalProperties": false
+        }
+      ]
     },
     "range": {
       "description": "A source range: [start, stop], two positions.",
@@ -2176,6 +2236,10 @@
             },
             "e": {
               "$ref": "#/$defs/expr"
+            },
+            "subscript": {
+              "description": "A subscript E1[E2] (ExprNode.deref's subscript); optional, written only when true.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -3228,6 +3292,10 @@
             },
             "body": {
               "$ref": "#/$defs/stmt"
+            },
+            "init": {
+              "description": "The loop's first clause (ForInit), in its block before it; optional, absent when it has none.",
+              "$ref": "#/$defs/forInit"
             }
           },
           "required": [
@@ -3542,6 +3610,22 @@
             "info",
             "outputs",
             "inputs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "pragma"
+            },
+            "directive": {
+              "$ref": "#/$defs/pragma"
+            }
+          },
+          "required": [
+            "kind",
+            "directive"
           ],
           "additionalProperties": false
         }
@@ -4129,6 +4213,10 @@
           "items": {
             "$ref": "#/$defs/nat"
           }
+        },
+        "func": {
+          "description": "The array is a function's __func__ (StringData.func); optional, written only when true.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4436,6 +4524,13 @@
         },
         "loc": {
           "$ref": "#/$defs/pos"
+        },
+        "percentClobbers": {
+          "description": "The increasing indices into clobbers of the clobbers written with a leading '%' (AsmInfo.percentClobbers); optional, absent when there are none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nat"
+          }
         }
       },
       "required": [

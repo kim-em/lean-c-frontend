@@ -28,7 +28,7 @@ mutual
 /-- Every expression in an expression, in pre-order. -/
 partial def exprs (x : Expr) : List Expr :=
   let kids : List Expr := match x.node with
-    | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
+    | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
     | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ => [a]
     | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
@@ -47,7 +47,7 @@ partial def stmtExprs : Stmt → List Expr
   | .ite c a b => exprs c ++ stmtExprs a ++ stmtExprs b
   | .while c b | .switch c b => exprs c ++ stmtExprs b
   | .doWhile b c => stmtExprs b ++ exprs c
-  | .for c s b => c.toList.flatMap exprs ++ s.toList.flatMap exprs ++ stmtExprs b
+  | .for c s b _ => c.toList.flatMap exprs ++ s.toList.flatMap exprs ++ stmtExprs b
   | .case _ _ s | .default s | .label _ s => stmtExprs s
   | _ => []
 end

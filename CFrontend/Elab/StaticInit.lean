@@ -70,7 +70,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vlaSizeof _ x => hasSideEffects x
   -- `va_arg` advances its `va_list`.
   | .vaArg _ => true
@@ -615,7 +615,7 @@ partial def lvalueAddrP (s : State) (e : AExpr) : PEval (String × Int) :=
   | .member x c i => do
     let (sym, o) ← lvalueAddrP s x
     return (sym, o + memberOffset s c i)
-  | .deref p => do
+  | .deref p _ => do
     match ← ptrConstP s p with
     | .addr sym o => return (sym, o)
     | _ => failure
@@ -627,7 +627,7 @@ partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   match e.node with
   -- `&*q` is `q`, not dereferenced (C11 6.5.3.2p3), also when it is an
   -- integer value (`&*(int *)0`).
-  | .addrOf (.mk (.deref q) _ _ _) => ptrConstP s q
+  | .addrOf (.mk (.deref q _) _ _ _) => ptrConstP s q
   | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ | .addrOf x => do
     let (sym, o) ← lvalueAddrP s x
     return .addr sym o
@@ -751,7 +751,7 @@ where
     let re (n : ExprNode) : AExpr := .mk n x.ty x.cat x.loc
     match x.node with
     | .member y c i => re (.member (foldLvalue y) c i)
-    | .deref p => re (.deref (foldPtrConds s p))
+    | .deref p sb => re (.deref (foldPtrConds s p) sb)
     | _ => x
 
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object

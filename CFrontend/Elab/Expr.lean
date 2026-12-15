@@ -71,7 +71,7 @@ partial def underAligned (s : State) : Nat → AExpr → Bool
        | some l => decide (m.align < l.align)
        | none => true
      | none => true) || underAligned s n x
-  | n + 1, .mk (.deref q) _ _ _ => ptrUnderAligned s n q
+  | n + 1, .mk (.deref q _) _ _ _ => ptrUnderAligned s n q
   | n + 1, .mk (.complexPart _ x) _ _ _ => underAligned s n x
   | _ + 1, _ => false
 partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
@@ -700,7 +700,7 @@ bounds of a variably modified operand are not evaluated, nor need they be in
 scope, so they are recorded as `[*]`. -/
 def sizeConstE (mk : QualType → Nat → ExprNode) (t : QualType) (n : Nat) (pos : SrcPos) :
     ElabM AExpr := do
-  let t := if t.ty.isVM then eraseBounds t else t
+  let t := if (← isVMM t.ty) then eraseBounds t else t
   return mkE (mk t n) (intType (← target).sizeT) .rvalue pos
 
 def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do

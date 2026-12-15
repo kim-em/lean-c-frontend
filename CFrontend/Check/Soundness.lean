@@ -525,7 +525,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
   | C, hC, .mk (.comma l r) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .comma h.1 h.2.1 (checkExpr_sound C hC l h.2.2.1) (checkExpr_sound C hC r h.2.2.2)
-  | C, hC, .mk (.deref x) T cat loc, h => by
+  | C, hC, .mk (.deref x sub) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .deref h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
   | C, hC, .mk (.addrOf x) T cat loc, h => by
@@ -752,7 +752,7 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
   | C, hC, loc, .doWhile s c, h => by
     simp only [checkStmt, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .doWhile h.1 (checkExpr_sound C hC c h.2.1) (checkStmt_sound _ hC.enterLoop _ s h.2.2)
-  | C, hC, loc, .for cnd step s, h => by
+  | C, hC, loc, .for cnd step s init, h => by
     simp only [checkStmt, bind_ok] at h
     obtain ⟨hcnd, hstep, hs⟩ := h
     have := checkOptCond_sound C hC cnd hcnd
@@ -806,6 +806,7 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
     exact .asm hok (checkExprs_sound C hC outs ho) (fun x hx => not_constWithin hC.consts (hcw x hx))
       (checkExprs_sound C hC ins hi)
   | C, hC, loc, .null, _ => .null
+  | C, hC, loc, .pragma _, _ => .pragma
   | C, hC, loc, .vlaBound .., h => by simp [checkStmt] at h
   | C, hC, loc, .vlaAlloc .., h => by simp [checkStmt] at h
   | C, hC, loc, .vmDecl _, h => by simp [checkStmt] at h
@@ -1427,13 +1428,13 @@ theorem addrOK_sound {p : Program} {it : DataItem} (h : addrOK (threadLocalSymbo
   cases it <;> simp_all [addrOK, addrNotThreadLocal]
 
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
-    {tys : TyCache} (htys : tys.All (fun q => tyOK C.env.target C.env.prog q.ty = true))
-    (g : GlobalVar) (h : checkGlobal C (threadLocalSymbols C.env.prog) tys g = .ok ()) :
+    {tys : TypeMemo.Cache (tyDag C.env.target C.env.prog)} {vms : TypeMemo.Cache TypeMemo.vmDag}
+    (g : GlobalVar) (h : checkGlobal C (threadLocalSymbols C.env.prog) tys vms g = .ok ()) :
     GlobalWT C.env.target C.env.prog g := by
-  simp only [checkGlobal, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
+  simp only [checkGlobal, tyOKQ_eq, isVMTyQ_eq, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
   obtain ⟨h1, h2, h3, h5, hvm, h4⟩ := h
-  refine ⟨h1.elim (TyCache.has_ok htys) id, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_,
+  refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_,
     fun gi hgi => ?_, fun hs => ?_,
     by simpa [Bool.and_eq_true, List.isEmpty_iff, and_assoc] using hvm⟩
   · rcases h2 with h2 | h2
@@ -1467,7 +1468,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
   · rw [hb] at h3
     simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true, Bool.and_eq_true,
       Bool.or_eq_true] at h3
-    obtain ⟨hn, hv, hr, hp, hbl, hb1, hb2, h3⟩ := h3
+    obtain ⟨hn, hv, hr, hp, hbl, hfi, hb1, hb2, h3⟩ := h3
     split at h3
     next sc ls hsc hls =>
       obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
@@ -1487,7 +1488,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
       obtain ⟨_, hb1'⟩ := Option.isSome_iff_exists.1 hb1
       obtain ⟨_, hb2'⟩ := Option.isSome_iff_exists.1 hb2
       exact ⟨hn', hv, hr, paramsOKB_sound _ _ _ _ hp, hln,
-        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl,
+        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl, hfi,
         checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3
@@ -1548,10 +1549,11 @@ theorem acyclicB_sound {p : Program} {rank : Nat → Nat} (h : acyclicB p rank =
   rw [hd] at this
   simpa using this
 
-theorem vmStaticsOK_sound {p : Program} (h : vmStaticsOK p = true) :
+theorem vmStaticsOK_sound {p : Program} {vms : TypeMemo.Cache TypeMemo.vmDag}
+    (h : vmStaticsOK p vms = true) :
     ∀ g ∈ p.globals.toList, isVMTy g.type.ty = true → (programVMStatics p).count g.symbol = 1 := by
   intro g hm hvm
-  simp only [vmStaticsOK, Bool.or_eq_true, Bool.not_eq_true'] at h
+  simp only [vmStaticsOK, isVMTyQ_eq, Bool.or_eq_true, Bool.not_eq_true'] at h
   rcases h with h | h
   · have : p.globals.any (fun g => isVMTy g.type.ty) = true :=
       Array.any_eq_true'.2 ⟨g, by simpa using hm, hvm⟩
@@ -1571,9 +1573,9 @@ theorem checkWellTyped_sound {t : Target} {p : Program} (h : checkWellTyped t p 
   · exact compositeWFB_sound (by simpa using forAllA_mem hc C hm)
   · exact enumWFB_sound (by simpa using forAllA_mem he e hm)
   · exact stringWFB_sound (by simpa using forAllA_mem hstr s hm)
-  · exact checkGlobal_sound hV rfl globalTypes_ok g (forAllA_mem hg g hm)
+  · exact checkGlobal_sound hV rfl g (forAllA_mem hg g hm)
   · exact checkFunction_sound hV f (forAllA_mem hf f hm)
-  · simpa using forAllA_mem htd td hm
+  · simpa [tyOKQ_eq] using forAllA_mem htd td hm
   · simpa using forAllA_mem hfa a hm
 
 end CFrontend.Check

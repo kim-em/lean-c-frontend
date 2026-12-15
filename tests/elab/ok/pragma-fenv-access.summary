@@ -5,4 +5,13 @@ object big: const float, none linkage, definition, align 4, symbol big.0, read-o
 function fesetround: int (int), external linkage, no definition
 function f: double (double), external linkage, external definition
 function g: double (double, int), external linkage, external definition
+  pragma "STDC FP_CONTRACT OFF"
+  pragma "STDC FENV_ACCESS ON"
+  pragma "STDC FENV_ACCESS DEFAULT"
+  pragma "STDC FENV_ACCESS OFF"
+  pragma "STDC FENV_ACCESS OFF"
 function h: int (double, int, int), external linkage, external definition
+  pragma "STDC FENV_ACCESS ON"
+file-scope pragma "STDC FENV_ACCESS ON"
+file-scope pragma "STDC FENV_ACCESS OFF"
+file-scope pragma "STDC FENV_ACCESS DEFAULT"

@@ -76,7 +76,7 @@ partial def markN : ExprNode → ExprNode
   | .logOr a b => .logOr (markE a) (markE b)
   | .cond c a b => .cond (markE c) (markE a) (markE b)
   | .comma a b => .comma (markE a) (markE b)
-  | .deref e => .deref (markE e)
+  | .deref e s => .deref (markE e) s
   | .addrOf e => .addrOf (markE e)
   | .member e c i => .member (markE e) c i
   | .bitField e c i => .bitField (markE e) c i
@@ -114,7 +114,7 @@ partial def markS : Stmt → Stmt
   | .ite c t e => .ite (markE c) (markS t) (markS e)
   | .while c b => .while (markE c) (markS b)
   | .doWhile b c => .doWhile (markS b) (markE c)
-  | .for c st b => .for (c.map markE) (st.map markE) (markS b)
+  | .for c st b i => .for (c.map markE) (st.map markE) (markS b) i
   | .switch e b => .switch (markE e) (markS b)
   | .case lo hi s => .case lo hi (markS s)
   | .default s => .default (markS s)
@@ -130,11 +130,6 @@ end
 /-- Set the flags in the statements of a compound statement (or function
 body, or statement expression) whose state is on. -/
 def mark (ss : Array Stmt) : Array Stmt := ss.map markS
-
-/-- Whether a pragma is `STDC FENV_ACCESS` (as `Syntax.P.fenvAccessPragma`). -/
-def accessPragma (text : String) : Bool :=
-  let words := (text.map fun c => if c.isWhitespace then ' ' else c).splitOn " " |>.filter (!·.isEmpty)
-  words.take 2 == ["STDC", "FENV_ACCESS"]
 
 /-- Whether a node carries the `fenvAccess` flag. -/
 def flagged : ExprNode → Bool
@@ -206,7 +201,7 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
   | .atomicFence _ | .atomicSignalFence _ => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _
   | .atomicLoad x _ => evE deep x acc
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -242,7 +237,7 @@ partial def evS (deep : Bool) (s : Stmt) (acc : Evidence) : Evidence :=
   | .block _ body => if deep then body.foldl (fun acc s => evS deep s acc) acc else acc
   | .ite c a b => sub b (sub a (evE deep c acc))
   | .while c b | .doWhile b c => sub b (evE deep c acc)
-  | .for c st b =>
+  | .for c st b _ =>
     let acc := match c with | some c => evE deep c acc | none => acc
     let acc := match st with | some x => evE deep x acc | none => acc
     sub b acc

@@ -166,5 +166,23 @@ check_elab "shared-unions-40" "$WORK/shared-unions.c" 10
 import sys
 sys.stdout.write(' '.join('unsigned f%d : 1;' % i for i in range(128000)))"; printf '};\n'; } > "$WORK/bitfields.c"
 check_elab "bitfields-128000" "$WORK/bitfields.c" 15
+# A chain of 32,000 typedefs, each a pointer to the one before, named so
+# that the deepest sorts first (the checker walks the typedefs in name
+# order, so it meets the whole chain with nothing decided yet), elaborated
+# and checked (--emit=summary) with a 1 MB stack for Lean's threads:
+# deciding the types of the chain must not take a native stack frame per
+# level (the review of PR #93).
+python3 -c "
+n = 32000
+print('typedef int *Z%06d;' % (n - 1))
+for i in range(n - 2, -1, -1): print('typedef Z%06d *Z%06d;' % (i + 1, i))
+print('Z000000 g;')" > "$WORK/typedef-chain-stack.c"
+t0=$(date +%s)
+LEAN_STACK_SIZE_KB=1024 timeout 30 "$BIN" --emit=summary "$WORK/typedef-chain-stack.c" > "$WORK/out" 2> "$WORK/err"
+code=$? t1=$(date +%s)
+if [ $code -ne 0 ]; then
+  echo "FAIL typedef-chain-stack-32000: exit $code (a crash, an error, or a timeout after $((t1-t0))s)"
+  head -3 "$WORK/err"; fail=1
+else pass=$((pass+1)); echo "ok typedef-chain-stack-32000 ($((t1-t0))s)"; fi
 echo "$pass adversarial inputs passed"
 exit $fail
