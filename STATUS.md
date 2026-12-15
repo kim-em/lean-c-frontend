@@ -105,21 +105,21 @@ Not yet complete, and what remains for each:
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 1028 (and `crt/crt1.c`) go through the same checks
+  its Makefile selects, 1030 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
   and generated headers), among them the 524 that used to be excluded only
   for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
   (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`); the
-  other 287 are
+  other 285 are
   excluded, each listed with its reasons in
   `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
   1 and exactly the errors its reasons account for. The 48 generic C files
   that x86_64 files replace are elaborated too, as an inventory outside
   libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
-  all of the 287 libc exclusions include `<math.h>` (all of libm and
+  all of the 285 libc exclusions include `<math.h>` (all of libm and
   complex, and a few others), whose classification macros and comparison
   functions compute on long double even for float and double (a non-goal). The rest:
-  `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
+  `#pragma STDC FENV_ACCESS ON`, x87 asm constraints, and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
   excluded files and the 30 assembly files assembled unchanged, and
@@ -135,10 +135,46 @@ Not yet complete, and what remains for each:
   and the API test exactly its two listed errors. The run takes about 85 s
   with 8 jobs (about 60 s in CI's container image on the same host). musl's
   C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
-  What remains: the 287 excluded musl files (long double is a non-goal;
-  the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
-  and GNU extensions outside `-std=c99`), and Valkey (or Redis 7.2.x, or curl) is not in
-  `tests/realcode`; and the performance targets do not yet pass in CI
+  Valkey 8.1.13 (BSD-3-Clause; `tests/realcode/valkey.sh`), the larger
+  application: of the 135 C files of src/ that its Makefile compiles for
+  valkey-server, valkey-cli, valkey-benchmark and the unit tests (with
+  `MALLOC=libc`, no TLS, RDMA or systemd), 119 go through the same checks
+  with its flags (`-std=gnu11`), and so do all 48 files of its bundled
+  hiredis, linenoise, Lua 5.1 (with cjson, cmsgpack, struct and bit),
+  hdr_histogram and fpconv; the other 16 are excluded, each listed with its
+  reason in `tests/realcode/valkey-exclusions.txt` and failing with exactly
+  those errors: 13 compute on long double (INCRBYFLOAT, string2ld, the
+  module API, geo, HyperLogLog, timeouts), 3 include `crccombine.h`'s
+  `vector_size` type (`rdma.c` and `tls.c`, which declare the module API
+  with `__attribute__((common))`, and `setcpuaffinity.c`, whose glibc
+  `CPU_ZERO` is `__builtin_memset`, go through since decision 26). One
+  symbol is defined only by GCC's build (`popcountAVX2`, which Valkey
+  compiles for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
+  Linked from the `--emit=c` objects (and the excluded files' GCC
+  objects), the four programs define the same symbols as GCC's build of
+  the original, Valkey's unit tests pass (256 tests in 23 files, the same
+  results as the reference), and a server listening only on a Unix domain
+  socket (`port 0`) runs `tests/realcode/valkey-smoke.txt` through its
+  valkey-cli (strings, lists, hashes, sets, sorted sets, streams,
+  HyperLogLog, geo, Lua scripts and functions, transactions, DEBUG RELOAD,
+  SAVE) with the same 334 lines of replies as the reference and no error
+  reply; valkey-check-rdb accepts each build's RDB file, and
+  valkey-benchmark runs. 28 units of Valkey's own Tcl test suite (the
+  data types, expiry, keyspace, bit operations, HyperLogLog, geo,
+  transactions, scripting, functions, sorting, DUMP and MIGRATE, pub/sub,
+  the protocol, authentication and ACLs: 2613 tests) pass with the
+  `--emit=c` build, its servers on 127.0.0.1 (CI installs tcl; locally
+  without `tclsh` they are skipped with a note). About 125 s with 8 jobs,
+  64 s of it the Tcl tests. Valkey uses glibc's `<sys/socket.h>` with
+  `_GNU_SOURCE`, whose socket address parameters are transparent unions
+  (`docs/AST.md`, *Transparent unions*). `--emit=decls` now numbers
+  composites by their first reference, the bodies included, rather than
+  by the table, which the output reorders for anonymous members
+  (`tests/emitc/progs/anon_member_order.c`).
+  What remains: the 285 excluded musl files (long double is a non-goal;
+  the others are `#pragma STDC FENV_ACCESS`, x87 asm constraints
+  and GNU extensions outside `-std=c99`), and the 16 excluded Valkey files;
+  and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
   baseline comparison now uses a baseline per runner type, but
@@ -619,6 +655,24 @@ requirement `x86float`).
     `double`; `mode(TI)` was already supported. A floating mode on another
     type, or an integer mode on a floating type, is the new error
     `attr.mode-type`.
+- Transparent unions (GCC's `transparent_union`, which glibc's
+  `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
+  unions*; ledger 25) are accepted. `Composite.transparentUnion` marks
+  one, whose first member has integer or pointer type and the union's
+  size, and none of whose members is a structure, union or array; and
+  `ConvKind.toTransparentUnion` is the conversion of a fixed argument of a
+  prototyped call into it, which occurs nowhere else (`WellTyped` checks
+  it as part of the call): its operand has the type of the values of a
+  member (for a bit-field, GCC's type of them; for an atomic member, its
+  non-atomic type; the first such member is the one set), the union's
+  other bytes are indeterminate, and the argument is passed with the ABI
+  of the first member. In JSON, the composite's optional
+  `"transparentUnion":true` and the conversion kind
+  `"toTransparentUnion"`; JSON stays at version 1. `--emit=c` prints the
+  argument as written and the attribute on the definition. Linking does
+  not compare transparency. GCC's compatibility of a function type with a
+  transparent union parameter with one taking a member's type is not
+  supported (`unsupported.transparent-union`).
 - `long double` values (milestone 15), the AST and JSON shape (additive;
   format version 1): `FloatBits` has two new constructors, `x87Extended
   (bits : BitVec 80)` (the x87 80-bit extended format of `long double` on

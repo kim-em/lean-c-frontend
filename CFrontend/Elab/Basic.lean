@@ -1090,6 +1090,32 @@ def compatibleType (s : State) (a b : CType) : Bool := (compatCP s a b).1
 def compatibleQual (s : State) (a b : QualType) : Bool := (compatQP s a b).1
 def compatibleFun (s : State) (f g : FunType) : Bool := (compatFP s f g).1
 
+/-- Whether two (incompatible) types differ where GCC treats a parameter of
+a transparent union type as compatible with one of a member's type (GCC's
+`type_lists_compatible_p`: `int f(U); int f(int *p) { ... }` for `U` with
+an `int *` member). The frontend does not: such declarations and
+conversions are `unsupported.transparent-union` (docs/AST.md, *Transparent
+unions*). -/
+partial def transparentParamsDiffer (s : State) (a b : CType) : Bool :=
+  match a, b with
+  | .pointer p, .pointer q => transparentParamsDiffer s p.ty q.ty
+  | .array p _, .array q _ => transparentParamsDiffer s p.ty q.ty
+  | .function f, .function g =>
+    f.params.length == g.params.length &&
+      ((f.params.zip g.params).any fun (x, y) =>
+        memberOf x.ty y.ty || memberOf y.ty x.ty || transparentParamsDiffer s x.ty y.ty)
+  | _, _ => false
+where
+  memberOf (u t : CType) : Bool :=
+    match u.nonAtomic with
+    | .composite id =>
+      match s.composites[id]? with
+      | some c =>
+        c.transparentUnion && t.nonAtomic != .composite id &&
+          c.members.any fun m => compatibleType s m.type.ty.nonAtomic t.nonAtomic
+      | none => false
+    | _ => false
+
 open TypeIntern in
 mutual
 /-- The composite type of two compatible types (C11 6.2.7p3), and whether

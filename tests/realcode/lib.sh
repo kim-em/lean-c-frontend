@@ -11,7 +11,13 @@
 #   UNIT_KEEP_DIRS  when 1, a file's outputs keep its directories (OUT/a/b.c
 #                   for a/b.c), for projects whose file names repeat across
 #                   directories; otherwise they are named by the file's
-#                   base name.
+#                   base name;
+#   UNIT_REF_ONLY   a file of `FILE SYMBOL REASON...` lines (and # comments):
+#                   external symbols that GCC's object of FILE defines and
+#                   the --emit=c object does not, for code that the
+#                   project compiles only for a GCC version later than the
+#                   one the frontend presents itself as (4.2.1). Each must
+#                   be defined by the one and not by the other.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -94,6 +100,15 @@ unit() {
     "$NM" -g --defined-only "$e.o" > "$e.nm1" 2>> "$e.err" ||
     { bad "the symbol inventory failed ($NM)" "$e.err"; return 1; }
   s1=$(awk 'NF { print $(NF-1), $NF }' "$e.nm0"); s2=$(awk 'NF { print $(NF-1), $NF }' "$e.nm1")
+  if [ -n "${UNIT_REF_ONLY:-}" ]; then
+    local only x
+    only=$(awk -v f="$f" '!/^#/ && $1 == f { print $2 }' "$UNIT_REF_ONLY")
+    for x in $only; do
+      awk -v x="$x" '$2 == x { y = 1 } END { exit !y }' <<< "$s1" && ! awk -v x="$x" '$2 == x { y = 1 } END { exit !y }' <<< "$s2" ||
+        { bad "$x is listed as defined by GCC's object only, and is not"; return 1; }
+      s1=$(awk -v x="$x" '$2 != x' <<< "$s1")
+    done
+  fi
   [ "$s1" = "$s2" ] || { diff <(echo "$s1") <(echo "$s2") > "$e.err"; bad "the defined external symbols differ" "$e.err"; return 1; }
   if [ "$kind" = prog ]; then
     # c-testsuite's runner: stdout and stderr together are the expected

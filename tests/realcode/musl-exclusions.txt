@@ -1,7 +1,7 @@
 # musl 1.2.5 (x86_64) sources that tests/realcode/musl.sh does not put
 # through the --emit=c round trip; their objects in the --emit=c libc.a are
 # GCC's, from the original. Each must fail to elaborate with exactly the
-# errors its reasons account for (musl-excluded.py).
+# errors its reasons account for (excluded.py).
 #
 # `reason NAME ID REGEX [MESSAGE]`: the reason NAME accounts for the errors
 # with the diagnostic identifier ID at a location whose file matches REGEX
@@ -32,9 +32,6 @@ reason fenv-access unsupported.pragma ^src/math/
 #   constraint, and "X"): outside the documented constraint subset
 #   (PLAN.md, The elaborated AST: Inline assembly).
 reason x87-asm unsupported.asm-constraint ^src/math/x86_64/
-# io-port-asm: the "N" constraint (an 8-bit port number) of
-#   arch/x86_64/bits/io.h, outside the documented constraint subset.
-reason io-port-asm unsupported.asm-constraint ^arch/x86_64/bits/io\.h$
 # c99-pedantic: in -std=c99 the frontend rejects GNU extensions as GCC's
 #   -pedantic-errors does (docs/DIALECTS.md), and musl's build does not use
 #   -pedantic: an extra `;` at file scope (mallocng/malloc.c), an anonymous
@@ -113,8 +110,6 @@ src/complex/ctanhl.c math-h-long-double,libm-h-long-double,long-double
 src/complex/ctanl.c math-h-long-double,libm-h-long-double,long-double
 src/ctype/towctrans.c c99-pedantic
 src/internal/floatscan.c math-h-long-double,long-double
-src/linux/ioperm.c io-port-asm
-src/linux/iopl.c io-port-asm
 src/linux/ptrace.c c99-pedantic
 src/locale/strtod_l.c long-double
 src/malloc/mallocng/malloc.c c99-pedantic

@@ -217,6 +217,8 @@ structure AttrInfo where
   /-- `common` (`some true`) or `nocommon` (`some false`), whichever came
   first: GCC ignores the other, with a warning. -/
   common : Option Bool := none
+  /-- `transparent_union`, where it was written. -/
+  transparentUnion : Option SrcPos := none
   deriving Inhabited
 
 def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
@@ -237,6 +239,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   tlsModel := b.tlsModel <|> a.tlsModel
   mode := b.mode <|> a.mode
   common := a.common <|> b.common
+  transparentUnion := a.transparentUnion <|> b.transparentUnion
 
 /-- Where an attribute list appears. -/
 inductive AttrSite where
@@ -260,7 +263,7 @@ def normAttrName (n : String) : String :=
 /-- Attributes that change the ABI, the type system or the program's
 behaviour, so that ignoring them would silently miscompile. -/
 def rejectedAttrs : List String :=
-  ["ms_abi", "sysv_abi", "regparm", "vector_size", "transparent_union", "hardbool", "strub",
+  ["ms_abi", "sysv_abi", "regparm", "vector_size", "hardbool", "strub",
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
    "destructor", "weakref", "copy", "target", "target_clones", "ext_vector_type",
@@ -374,6 +377,15 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
         warn pos "attr.ignored" s!"ignoring attribute '{n}' because it conflicts with attribute '{if c' then "common" else "nocommon"}'"
       return info
     | none => return { info with common := some c }
+  | "transparent_union" =>
+    if !(args matches .none | .exprs #[]) then
+      fail pos "attr.bad-argument" "wrong number of arguments specified for 'transparent_union' attribute"
+    -- On a union's definition (`composite`), or on a typedef's declarator
+    -- (`decl`, checked by `declOne`); GCC ignores it elsewhere, with a
+    -- warning, and so changes nothing that it would not reject.
+    if site != .composite && site != .decl then
+      fail pos "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef"
+    return { info with transparentUnion := some pos }
   | "always_inline" => return { info with alwaysInline := true }
   | "noinline" => return { info with noinline := true }
   | "gnu_inline" => return { info with gnuInline := true }
@@ -576,6 +588,47 @@ def hasAnonymousComposite (specs : Array DeclSpec) : Bool :=
 
 /-- The integer kind of an integer type. -/
 def intKindOfType (t : CType) : ElabM (Option IntKind) := return intKindOf? (← get) t
+
+/-- Make the complete composite `id` a transparent union (GCC's
+`transparent_union`; docs/AST.md, *Transparent unions*). GCC makes a union
+transparent when its machine mode is its first member's, and otherwise
+ignores the attribute with a warning ("union cannot be made transparent"):
+for a union without members, whose first member is a bit-field or of a
+floating type, or whose first member is smaller than the union. Those are
+`attr.transparent-union` errors here. Of the others, only a first member of
+integer or pointer type (of the union's size) is supported.
+
+A member of aggregate type can also change the union's mode: GCC gives the
+union `BLKmode`, and so ignores the attribute, when a member's own mode is
+`BLKmode`, which depends on the aggregate's size, packing and members (GCC 13
+and 15 ignore it for `union { long n; struct P s; }` with a packed eight-byte
+`P`, but honour it with an unpacked one). That rule is not modelled: a
+transparent union any of whose members is a structure, union or array (or an
+atomic one) is `unsupported.transparent-union`. Members of scalar type never
+have `BLKmode`, and on the supported targets (which do not require strict
+alignment) neither their alignment nor their size changes the mode of a
+union whose first member is an integer or pointer of the union's size. -/
+def makeTransparent (id : CompositeId) (pos : SrcPos) : ElabM Unit := do
+  let c ← getComposite id
+  if !c.isUnion then
+    fail pos "unsupported.attribute" "attribute 'transparent_union' on a structure (GCC ignores it there)"
+  let cannot := "union cannot be made transparent"
+  let some m := c.members[0]? | fail pos "attr.transparent-union" s!"{cannot}: it has no members"
+  if m.bitField.isSome then fail pos "attr.transparent-union" s!"{cannot}: its first member is a bit-field"
+  let ty := m.type.ty
+  if ty matches .float _ | .complex _ then
+    fail pos "attr.transparent-union" s!"{cannot}: its first member has a floating type"
+  let size := ((← layoutOf? ty).map (·.size)).getD 0
+  if size != c.size then
+    fail pos "attr.transparent-union" s!"{cannot}: its first member is smaller than the union"
+  if (intKindOf? (← get) ty).isNone && !ty.isPointer then
+    fail pos "unsupported.transparent-union"
+      "a transparent union whose first member is not of integer or pointer type is not supported"
+  for m in c.members do
+    if m.type.ty.nonAtomic matches .composite _ | .array .. then
+      fail pos "unsupported.transparent-union"
+        "a transparent union with a member of structure, union or array type is not supported"
+  setComposite id { c with transparentUnion := true }
 
 mutual
 
@@ -824,6 +877,8 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       fail pos "decl.tag-kind" s!"'{tag.getD ""}' defined as the wrong kind of tag"
   match members with
   | none =>
+    if let some p := ai.transparentUnion then
+      fail p "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition"
     let some n := tag | fail pos "decl.invalid-type-spec" s!"{kw} without a tag or members"
     let found ← if declOnly then lookupTagHere n else lookupTag n
     match found with
@@ -907,6 +962,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
                       defRange := some ⟨pos, close.pos⟩ }
     noteFlexContaining id
     noteAtomicContaining id
+    if let some p := ai.transparentUnion then makeTransparent id p
     return .composite id
 
 
@@ -1163,7 +1219,14 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
           if fitsIn t .int v then pure (intType .int)
           else
             if !c23 then
-              if ← gnuOk l.pos then
+              -- After `__extension__` (and in a system header) it is accepted
+              -- silently, as GCC's -pedantic does; elsewhere in GNU dialects
+              -- with a warning.
+              let st ← get
+              let quiet := st.systemFiles.contains l.pos.file ||
+                st.extRegions.any fun (a, b) => l.pos.within a b
+              if quiet then pure ()
+              else if st.dialect.gnu then
                 warn l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"
               else
                 error l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"
