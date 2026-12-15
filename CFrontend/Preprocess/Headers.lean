@@ -68,7 +68,8 @@ def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reser
    long long for long double. These are integer constants, so the dispatch
    never involves a value of a floating type, and in particular no long
    double value when no argument is long double (the frontend rejects long
-   double values; docs/PREPROCESSING.md). The usual arithmetic conversions
+   double values on a target whose long double format it does not have;
+   docs/PREPROCESSING.md). The usual arithmetic conversions
    on these constants give the constant for several arguments (the one of
    the highest rank: long long if any argument is long double, otherwise
    long if any is double or of an integer type, otherwise int), so each
@@ -361,7 +362,8 @@ def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserve
    __signbitl), or, for the comparisons, the functions declared below,
    which are never defined. A long double argument is a long double value,
    which the frontend rejects anyway, unless long double is binary64: then
-   it is classified and compared as double (below). An unselected association names a
+   it is classified and compared as double (below), or binary128: then by
+   functions written in C below, from its value and its bits. An unselected association names a
    function and has no value, so no long double value appears unless the
    argument is one. Each argument is evaluated once. The comparisons use
    double for float arguments too, which compares the same values.
@@ -450,6 +452,49 @@ extern int __lean_cfront_isunorderedl (long double, long double);
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
 #define __lean_cfront_cmp(F, X, Y) __lean_cfront_##F ((X), (Y))
+#elif __LDBL_MANT_DIG__ == 113 && !defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+/* A binary128 long double (aarch64-linux): classified and compared by the
+   functions below, written in C as the ones for double are; the sign is
+   read from the byte that holds it and the exponent's high bits, which a
+   NaN's payload does not reach. A profile that rejects long double
+   (__LEAN_C_FRONTEND_NO_LONG_DOUBLE__) leaves them out, since their bodies
+   use long double values: a long double argument is then rejected anyway,
+   and the declarations below suffice. */
+static inline int __lean_cfront_fpclassifyl (long double __x) {
+  return __x != __x ? FP_NAN
+    : __x == __builtin_infl () || __x == -__builtin_infl () ? FP_INFINITE
+    : __x == 0 ? FP_ZERO
+    : (__x < 0 ? -__x : __x) < __LDBL_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
+}
+static inline int __lean_cfront_isfinitel (long double __x) {
+  return __x == __x && __x != __builtin_infl () && __x != -__builtin_infl ();
+}
+static inline int __lean_cfront_isinfl (long double __x) {
+  return __x == __builtin_infl () ? 1 : __x == -__builtin_infl () ? -1 : 0;
+}
+static inline int __lean_cfront_isnanl (long double __x) { return __x != __x; }
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[16]; } __v = { __x };
+  return __v.__c[15] >> 7;
+}
+static inline int __lean_cfront_isunorderedl2 (long double __x, long double __y) {
+  return __x != __x || __y != __y;
+}
+#define __lean_cfront_ldcmp(N, E) \
+  static inline int __lean_cfront_##N##l2 (long double __x, long double __y) { \
+    return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : (E); \
+  }
+__lean_cfront_ldcmp (isgreater, __x > __y)
+__lean_cfront_ldcmp (isgreaterequal, __x >= __y)
+__lean_cfront_ldcmp (isless, __x < __y)
+__lean_cfront_ldcmp (islessequal, __x <= __y)
+__lean_cfront_ldcmp (islessgreater, __x != __y)
+#undef __lean_cfront_ldcmp
+#define __lean_cfront_class(F, L, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, long double: __lean_cfront_##F##l, \
+    default: __lean_cfront_##F) ((X))
+#define __lean_cfront_cmp(F, X, Y) \
+  _Generic ((X) + (Y), long double: __lean_cfront_##F##l2, default: __lean_cfront_##F) ((X), (Y))
 #else
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, long double: L, default: __lean_cfront_##F) ((X))
@@ -496,15 +541,15 @@ def acceptedBuiltins : List String :=
    "nanf", "complex"].map ("__builtin_" ++ ·)
 
 /-- The `long double` constants, which the frontend accepts only on a target
-whose `long double` is binary64 (`Target.longDouble64`): `__has_builtin` is
-1 for them there, and 0 elsewhere (the features header tests
-`__LDBL_MANT_DIG__`). -/
+whose `long double` values it has (`Target.longDoubleValues`: binary64 or
+binary128): `__has_builtin` is 1 for them there, and 0 elsewhere (the
+features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
   ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
 
 /-- The builtins that the frontend accepts for target `t`. -/
 def acceptedBuiltinsFor (t : Target) : List String :=
-  if t.longDouble64 then acceptedBuiltins ++ longDoubleBuiltins else acceptedBuiltins
+  if t.longDoubleValues then acceptedBuiltins ++ longDoubleBuiltins else acceptedBuiltins
 
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
@@ -541,8 +586,8 @@ def features : String :=
 #define __has_feature(X) 0
 " ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "/* The long double constants, accepted where long double is binary64
-   (x86_64-linux-ldbl64). */
-#if __LDBL_MANT_DIG__ == 53
+   (x86_64-linux-ldbl64) or binary128 (aarch64-linux). */
+#if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 113
 " ++ String.join (longDoubleBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "#endif
 "

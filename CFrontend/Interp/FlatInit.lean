@@ -35,6 +35,8 @@ def itemBytes (addr : String → Int → List MByte) : DataItem → List MByte
   | .int w v => leBytesL v w
   | .float32 b => leBytesL b.toNat 4
   | .float64 b => leBytesL b.toNat 8
+  | .float80 b => leBytesL b.toNat 16
+  | .float128 b => leBytesL b.toNat 16
   | .addr sym off => addr sym off
 
 /-- The bytes a flattened initialiser denotes. -/
@@ -47,6 +49,8 @@ def itemSize : DataItem → Nat
   | .int w _ => w
   | .float32 _ => 4
   | .float64 _ => 8
+  | .float80 _ => 16
+  | .float128 _ => 16
   | .addr .. => 8
 
 /-- The total size of a flattened initialiser. -/

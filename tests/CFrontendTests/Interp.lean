@@ -28,7 +28,7 @@ def intT := QualType.ofType (.int .int)
 def longT := QualType.ofType (.int .long)
 def uintT := QualType.ofType (.int .uint)
 def dblT := QualType.ofType (.float .double)
-def dbl (x : Int) : Value := .float (FloatBits.ofInt .double x)
+def dbl (x : Int) : Value := .float (FloatBits.ofInt .binary64 x)
 /-- Bit patterns written as numbers are binary64 ones. -/
 local instance : OfNat FloatBits n := ⟨.binary64 (BitVec.ofNat 64 n)⟩
 

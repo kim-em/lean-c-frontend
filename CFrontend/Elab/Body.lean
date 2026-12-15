@@ -84,12 +84,13 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
     if hasRuntimeComplex l || hasRuntimeComplex r then e else
     match floatSupported s.target fk, (evalArithF s l).run false, (evalArithF s r).run false with
     | true, .ok ((vl, none), false), .ok ((vr, none), false) =>
-      let (a, b) := vl.toCpx fk
-      let (c, d) := vr.toCpx fk
+      let fmt := s.target.floatFormat fk
+      let (a, b) := vl.toCpx fmt
+      let (c, d) := vr.toCpx fmt
       if ![a, b, c, d].all (·.isFinite) then e else
-      match cpxMulDiv fk (op == .div) a b c d with
+      match cpxMulDiv fmt (op == .div) a b c d with
       | some (re, im) =>
-        if re.isFinite && im.isFinite && cpxMulDivExact fk (op == .div) a b c d then ok re im
+        if re.isFinite && im.isFinite && cpxMulDivExact fmt (op == .div) a b c d then ok re im
         else e
       | none => e
     | _, _, _ => e
@@ -441,7 +442,8 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     if !imag then return e
     requireLongDouble pos t
     let v ← lvalueConv e
-    let zero := mkE (match t with | .float fk => .floatConst (.zero fk) | _ => .intConst 0)
+    let tg ← target
+    let zero := mkE (match t with | .float fk => .floatConst (.zero (tg.floatFormat fk)) | _ => .intConst 0)
       v.ty.unqual .rvalue pos
     if !hasSideEffects v then return zero
     return mkE (.comma (conv .toVoid v (.ofType .void)) zero) v.ty.unqual .rvalue pos
@@ -1164,7 +1166,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       else if n == "__builtin_huge_vall" || n == "__builtin_infl" then .longDouble else .double
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
-    return some (mkE (.floatConst (FloatBits.inf fk false)) (.ofType (.float fk)) .rvalue pos)
+    return some (mkE (.floatConst (FloatBits.inf (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
   | "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
@@ -1176,7 +1178,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       let (units, _) ← stringUnits pos lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
-      return some (mkE (.floatConst (FloatBits.qNaN fk false)) (.ofType (.float fk)) .rvalue pos)
+      return some (mkE (.floatConst (FloatBits.qNaN (t.floatFormat fk) false)) (.ofType (.float fk)) .rvalue pos)
     | _ => fail pos "expr.builtin-args" s!"the argument of {n} must be a string literal"
   | "__builtin_unreachable" => nargs 0; return some (mk .unreachable #[] voidT)
   | "__builtin_trap" => nargs 0; return some (mk .trap #[] voidT)

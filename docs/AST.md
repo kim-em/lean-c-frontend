@@ -230,9 +230,10 @@ byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
 128-bit kinds are 16, aligned to 16; `float` is 4; `double` is 8; `long
 double` is 16 (x87 extended precision on x86-64, IEEE binary128 on
 AArch64, aligned to 16 on both; binary64, 8 bytes aligned to 8, on
-`x86_64-linux-ldbl64`). Values of type `long double` are rejected, except
-on `x86_64-linux-ldbl64`, but declarations and `sizeof` of `long double`
-are accepted.
+`x86_64-linux-ldbl64`). Values of type `long double` are supported on
+`aarch64-linux` and `x86_64-linux-ldbl64`; on `x86_64-linux` they are
+rejected until the x87 model is available (*Floating constants*), but
+declarations and `sizeof` of `long double` are accepted.
 
 **`__int128`.** GCC's `__int128` (also `signed __int128` and the type name
 `__int128_t`) is the kind `int128`, and `unsigned __int128` (the type name
@@ -1125,25 +1126,63 @@ Every `Expr` carries its node, its type (`QualType`), its value category
 
 ### Floating constants
 
-`floatConst v`, of type `float` or `double` (or `long double`, below), holds the constant's IEEE 754
-bit pattern `v : FloatBits`: `binary32 b` with `b : BitVec 32` for
-`float`, and `binary64 b` with `b : BitVec 64` for `double`, on both
-targets. The constructor matches the node's type (`WellTyped` checks it),
+`floatConst v`, of type `float`, `double` or `long double`, holds the
+constant's bit pattern `v : FloatBits`, tagged with its format: `binary32 b`
+with `b : BitVec 32` for `float`, and `binary64 b` with `b : BitVec 64` for
+`double`, on every target; for `long double`, a pattern in the target's
+`long double` format (`Target.floatFormat .longDouble`):
+
+| target | `long double` format | `FloatBits` | object |
+|---|---|---|---|
+| `x86_64-linux` | x87 80-bit extended | `x87Extended b`, `b : BitVec 80` | 16 bytes: the pattern's 10, little-endian, then 6 of padding |
+| `aarch64-linux` | IEEE binary128 | `binary128 b`, `b : BitVec 128` | 16 bytes, little-endian |
+| `x86_64-linux-ldbl64` | IEEE binary64 | `binary64 b` | 8 bytes, as `double` |
+
+An x87 pattern has bit 79 the sign, bits 78–64 the biased exponent (bias
+16383), bit 63 the explicit integer bit and bits 62–0 the fraction. The
+constructor matches the node's type and the target (`WellTyped` checks it),
 and the pattern is exact: NaN payloads and the sign of zero are kept. The
 parts of a `complexConst re im` are `FloatBits` in the format of the
-corresponding real type, and the static data items `float32` and `float64`
-hold a `BitVec 32` and a `BitVec 64`. Values of type `long double` are
-supported only on `x86_64-linux-ldbl64`, where `long double` is binary64:
-a `floatConst` of type `long double` there is a `binary64` pattern, a
-`long double` object's static data is a `float64` item, and the
-arithmetic, comparison and conversion nodes on `long double` operands use
-the kind `double` (`ArithKind.double`, `CmpKind.double`), since their
-semantics is `double`'s; the type stays `long double` (it is not
-compatible with `double`, and `_Generic` tells them apart). Elsewhere
-`FloatBits` has no constructor for `long double`; when it is supported
-there, an x87 extended value (x86-64) will be a `BitVec 80`, stored in 16
-bytes with 6 bytes of padding, and a binary128 value (AArch64) a
-`BitVec 128`.
+corresponding real type. The static data items are `float32` (a `BitVec
+32`, 4 bytes), `float64` (a `BitVec 64`, 8 bytes), `float80` (a `BitVec 80`:
+16 bytes, the pattern's 10 bytes little-endian followed by 6 zero bytes,
+the padding of the 16-byte slot, which belong to the item) and `float128` (a
+`BitVec 128`, 16 bytes); a `long double` object's static data is a `float80`
+item on `x86_64-linux`, a `float128` item on `aarch64-linux`, and a `float64`
+item on `x86_64-linux-ldbl64`. The checker (`Check.itemWF`) accepts a
+`float80` or `float128` item only on a target whose `long double` values it
+has in that format (so a `float128` item only on `aarch64-linux`, for now),
+although both are 16 bytes.
+
+The arithmetic, comparison and conversion nodes on `long double` operands
+use the kind `longDouble` (`ArithKind.longDouble`, `CmpKind.longDouble`):
+arithmetic in the target's `long double` format, x87 extended with a 64-bit
+significand (as under Linux's default precision control, round to nearest
+even) on `x86_64-linux` and binary128 on `aarch64-linux`. On
+`x86_64-linux-ldbl64` they use the kind `double` (`ArithKind.double`,
+`CmpKind.double`), since their semantics is `double`'s. Either way the type
+stays `long double` (it is not compatible with `double`, and `_Generic`
+tells them apart). Conversions are `conv` nodes as for the other real
+types: their source and target types, and the target's formats for them,
+determine the operation; a conversion between `long double` and an integer
+type, `__int128` and `unsigned __int128` included, is correctly rounded
+(exact when representable), never through `double`.
+
+Values of type `long double` are supported where the frontend has values
+of the target's format (`Target.floatSupported`, `Target.longDoubleValues`):
+binary128 on `aarch64-linux`, computed with `lean-hardware-float`'s generic
+IEEE operations at the policy of GCC's binary128 arithmetic there (whose
+invalid operations give the NaN `0x7fffffffffffffffffffffffffffffff`; the
+constant folding gives GCC's folded NaNs, as for `double`), and binary64 on
+`x86_64-linux-ldbl64`. On `x86_64-linux` the x87 values wait for
+`lean-hardware-float`'s x87 model (its issue #57), which plugs in behind
+`CFrontend/Float/X87.lean` (`Target.x87Values`): until then they are
+rejected (`unsupported.long-double`), and the checker refuses the
+`x87Extended` constants and the `longDouble` kinds there. A `long double`
+literal is rounded directly to the target's format (on `aarch64-linux`
+`Float.literalConst_l_binary128`: the pattern the library's rounding
+specification gives its exact value, which `tests/ldbl128` compares with
+`strtold`).
 
 A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
 or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,
@@ -1217,14 +1256,15 @@ never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
 ### Operators
 
 - `arith op kind a b`: `kind` is `signed w` (overflow undefined),
-  `unsigned w` (modulo 2^w), `float`, `double`, `complexFloat` or
-  `complexDouble`; both operands already have the common type. For shifts,
+  `unsigned w` (modulo 2^w), `float`, `double`, `longDouble` (*Floating
+  constants*), `complexFloat` or `complexDouble`; both operands already
+  have the common type. For shifts,
   the left operand has its promoted type and the right operand its own.
   Complex arithmetic is described below.
 - `unary neg|bitNot kind e`, `logNot e` (type `int`).
 - `cmp op kind a b`, with `kind` `signed w`, `unsigned w`, `float`,
-  `double`, `complexFloat`, `complexDouble` (`==` and `!=` only) or
-  `pointer`; type `int`.
+  `double`, `longDouble`, `complexFloat`, `complexDouble` (`==` and `!=`
+  only) or `pointer`; type `int`.
 - `ptrAdd p i elemSize subtract` (pointer plus or minus an integer,
   scaled), `ptrDiff a b elemSize` (type `ptrdiff_t`).
 - `logAnd`, `logOr`, `cond`, `comma` keep their structure.
@@ -1649,7 +1689,9 @@ agree:
   as GCC allows;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
-  bytes, little-endian), `float32 bits`, `float64 bits` and `addr symbol
+  bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`
+  (an x87 `long double`: 16 bytes, the 10 of the pattern then 6 zero bytes
+  of padding), `float128 bits` (a binary128 `long double`) and `addr symbol
   offset` (pointer-sized). Padding is zero, zero values are zero runs,
   adjacent zero runs are merged, and bit-field storage is given byte by
   byte. A 16-byte integer (`__int128`) is two 8-byte items, the less
@@ -2379,22 +2421,25 @@ language should do the same.
   integer; a string must be canonical (`-?(0|[1-9][0-9]*)`, at most 1000
   digits, no `-0`).
 - **Floating-point bit patterns** (`floatConst`, the parts of
-  `complexConst`, `float32`, `float64`) are strings: `0x` and lowercase
-  hexadecimal digits, zero-padded to 8 digits for binary32 and 16 for
-  binary64. For example `1.5f` is `"0x3fc00000"` and `-2.25` is
-  `"0xc002000000000000"`. The pattern is exact: NaN payloads and the sign
-  of zero are kept. The decoder takes the format of a `floatConst` or
-  `complexConst` from the node's type (binary32 for `float` and `float
-  _Complex`, binary64 for `double` and `double _Complex`, and for `long
-  double`, which the checker accepts on `x86_64-linux-ldbl64` only) and
-  refuses a
-  constant of another type, or a pattern that does not fit the format;
-  it accepts fewer digits than the padding. Since the format is not
-  written, `--emit=json` and `JsonCodec.encodeChecked` refuse a program
-  (built through the library, or by an elaborator bug, since the checker
-  rejects one) with a floating constant whose pattern is not in its type's
-  format (`internal.json-float`), which would otherwise decode as another
-  program.
+  `complexConst`, `float32`, `float64`, `float80`, `float128`) are strings:
+  `0x` and lowercase hexadecimal digits, zero-padded to 8 digits for
+  binary32, 16 for binary64, 20 for x87 extended and 32 for binary128. For
+  example `1.5f` is `"0x3fc00000"`, `-2.25` is `"0xc002000000000000"`,
+  `1.0L` is `"0x3fff8000000000000000"` on `x86_64-linux` and
+  `"0x3fff0000000000000000000000000000"` on `aarch64-linux`. The pattern is
+  exact: NaN payloads and the sign of zero are kept. The decoder takes the
+  format of a `floatConst` or `complexConst` from the node's type and the
+  program's `target`: binary32 for `float` and `float _Complex`, binary64
+  for `double` and `double _Complex`, and for `long double` the target's
+  `long double` format (x87 extended on `x86_64-linux`, binary128 on
+  `aarch64-linux`, binary64 on `x86_64-linux-ldbl64`; binary64 for a target
+  name it does not know, which the checker refuses). It refuses a constant
+  of another type, or a pattern that does not fit the format; it accepts
+  fewer digits than the padding. Since the format is not written,
+  `--emit=json` and `JsonCodec.encodeChecked` refuse a program (built
+  through the library, or by an elaborator bug, since the checker rejects
+  one) with a floating constant whose pattern is not in its type's format
+  (`internal.json-float`), which would otherwise decode as another program.
 - **Types are interned.** Every `QualType` that occurs in the program is
   listed once in the top-level `types` table, and every type is written as
   its index in the table (a *type reference*, a JSON number). An entry
@@ -2558,7 +2603,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   operators: `"lt"`, `"gt"`, `"le"`, `"ge"`, `"eq"`, `"ne"`.
 - `arithKind`: `{"kind":"signed","width":N}`, `{"kind":"unsigned",
   "width":N}`, `{"kind":"float"}`, `{"kind":"double"}`,
-  `{"kind":"complexFloat"}` or `{"kind":"complexDouble"}`. `cmpKind`: the
+  `{"kind":"longDouble"}`, `{"kind":"complexFloat"}` or
+  `{"kind":"complexDouble"}`. `cmpKind`: the
   same, or `{"kind":"pointer"}`.
 - Memory orders: `"relaxed"`, `"consume"`, `"acquire"`, `"release"`,
   `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
@@ -2648,8 +2694,11 @@ accepts either case).
   "init":...}` and `{"kind":"zero"}`.
 - Data items (`DataItem`): `{"kind":"zeros","n":N}`, `{"kind":"int",
   "width":N,"value":N}`, `{"kind":"float32","bits":"0x........"}`,
-  `{"kind":"float64","bits":"0x................"}` and `{"kind":"addr",
-  "symbol":S,"offset":I}`.
+  `{"kind":"float64","bits":"0x................"}`,
+  `{"kind":"float80","bits":"0x...................."}` (20 digits: the x87
+  pattern, whose item covers 16 bytes),
+  `{"kind":"float128","bits":"0x................................"}` and
+  `{"kind":"addr","symbol":S,"offset":I}`.
 - `FunctionDecl`: `name`, `symbol`, `type` (a function type, not a
   reference), `linkage`, `definition` (`"none"`, `"external"`,
   `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,

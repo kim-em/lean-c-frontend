@@ -835,8 +835,10 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | _ => none
   | .float .longDouble =>
     match e.node with
-    | .floatConst (.binary64 b) =>
-      if t.longDouble64 then some (bytesAt pos (leBytes 8 b.toNat) []) else none
+    | .floatConst v =>
+      if t.longDoubleValues && v.format = t.floatFormat .longDouble then
+        some (bytesAt pos (leBytes (t.floatLayout .longDouble).size v.toNat) [])
+      else none
     | _ => none
   | .complex .float =>
     match e.node with
@@ -1039,7 +1041,7 @@ without sorting or building them; otherwise as `InitAgrees` states it. Each
 list of writes is used only by `runsAsc`, which can then reuse its cells. -/
 def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
   let flat := gi.flat.toList
-  flat.all itemWF && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
+  flat.all (itemWF t) && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
   (chunkedOK t p T gi || wholeOK t p T gi)
 
 /-! ## Variably modified types -/

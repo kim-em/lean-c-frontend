@@ -60,11 +60,13 @@ def exactOf (v : FloatBits) : Option Exact :=
     if s then mag.neg else mag
 
 /-- The precision (significand bits, the implicit one included) of the
-format of `fk`. -/
-def precisionOf (fk : FloatKind) : Nat :=
+format `fk`. -/
+def precisionOf (fk : FloatFormat) : Nat :=
   match fk with
-  | .float => 24
-  | _ => 53
+  | .binary32 => 24
+  | .binary64 => 53
+  | .x87Extended => 64
+  | .binary128 => 113
 
 /-- A format with the precision of `fk`'s and a 32-bit exponent field:
 its normal values run from about `2^-(2^31)` to `2^(2^31)`, so every exact
@@ -72,13 +74,13 @@ value the folding of a complex product or quotient produces (of finite
 parts, between `2^-1074` and `2^1024`, so within about `2^±4300`) is in its
 normal range, where rounding to it is rounding to the precision alone. The
 library's rounding never forms `2^bias`, so the wide field costs nothing. -/
-def widePrecisionFormat (fk : FloatKind) : IEEEFloat.Format := ⟨32, precisionOf fk⟩
+def widePrecisionFormat (fk : FloatFormat) : IEEEFloat.Format := ⟨32, precisionOf fk⟩
 
 /-- `x` rounded to the precision of `fk` (24 or 53 significant bits), to
 nearest with ties to even, with no exponent limit for the values it is
 used on (`widePrecisionFormat`): `lean-hardware-float`'s rounding
 (`IEEEFloat.LitConv.roundQ`) in the wide format. -/
-def roundToPrecision (fk : FloatKind) (x : Exact) : Exact :=
+def roundToPrecision (fk : FloatFormat) (x : Exact) : Exact :=
   if x.num == 0 then x else
   let f := widePrecisionFormat fk
   let (v, _) := IEEEFloat.LitConv.roundQ f .nearestEven (x.num < 0) x.num.natAbs x.den 0
@@ -93,12 +95,15 @@ def roundToPrecision (fk : FloatKind) (x : Exact) : Exact :=
 /-- An exact value rounded to the format of `fk`, to nearest, ties to even
 (overflowing to an infinity); a zero result is `-0` when the value is
 negative, or zero and `negZero` is set. -/
-def ofExact (fk : FloatKind) (x : Exact) (negZero : Bool := false) : FloatBits :=
+def ofExact (fk : FloatFormat) (x : Exact) (negZero : Bool := false) : FloatBits :=
   let r := match fk with
-    | .float => FloatBits.binary32
+    | .binary32 => FloatBits.binary32
         (IEEEFloat.LitConv.roundQBits IEEEFloat.Format.binary32 .nearestEven false x.num.natAbs x.den 0).1
-    | _ => FloatBits.binary64
+    | .binary64 => FloatBits.binary64
         (IEEEFloat.LitConv.roundQBits IEEEFloat.Format.binary64 .nearestEven false x.num.natAbs x.den 0).1
+    | .binary128 => FloatBits.binary128
+        (IEEEFloat.LitConv.roundQBits IEEEFloat.Format.binary128 .nearestEven false x.num.natAbs x.den 0).1
+    | .x87Extended => FloatBits.x87Extended (x87.ofRatio x.num.natAbs x.den)
   if x.num < 0 || (x.num == 0 && negZero) then r.neg else r
 
 end CFrontend.Float
