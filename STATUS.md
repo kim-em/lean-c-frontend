@@ -566,6 +566,22 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- `long double` values (milestone 15), the AST and JSON shape (additive;
+  format version 1): `FloatBits` has two new constructors, `x87Extended
+  (bits : BitVec 80)` (the x87 80-bit extended format of `long double` on
+  `x86_64-linux`) and `binary128 (bits : BitVec 128)` (`aarch64-linux`), and
+  a `long double` constant is in the target's `long double` format (JSON:
+  20 and 32 hexadecimal digits; the decoder takes the format from the
+  program's `target`). `ArithKind` and `CmpKind` have a new constructor
+  `longDouble` (JSON `{"kind":"longDouble"}`), arithmetic and comparison
+  in that format. `DataItem` has `float80 bits` (16 bytes: the 10 of the x87
+  pattern, little-endian, then 6 zero bytes of padding, which are part of
+  the item) and `float128 bits` (16 bytes). On `x86_64-linux-ldbl64`
+  nothing changes (binary64 patterns, `float64` items, the kind `double`).
+  `FloatBits.ofNat`, `zero`, `signedZero`, `inf`, `qNaN`, `ofInt` and
+  `convert` now take a `FloatFormat` instead of a `FloatKind` (the target's
+  format for the kind: `Target.floatFormat`), and `FloatBits.format` gives
+  a pattern's. See `docs/AST.md`, *Floating constants*.
 - Bit-field values have GCC's types (`docs/AST.md`, *Types* and *The
   composite table*). A new integer kind `IntKind.bits (signed : Bool)
   (width : Nat)`, for widths below 128 other than 8, 16, 32 and 64, is

@@ -677,8 +677,12 @@ def floatBytes (v : FloatBits) (n : Nat) : Array MByte :=
   let bs := leBytes v.toNat n
   if v.isNaN then bs.map fun | .lit b => .nan b | b => b else bs
 
-/-- Decode bytes as a floating value of kind `k`. -/
+/-- Decode bytes as a floating value of kind `k`, in the target's format
+for it (an x87 extended value is the first 10 bytes of its 16; the rest
+are padding). -/
 def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits := do
+  let fmt := (← get).ctx.target.floatFormat k
+  let bs := if fmt == .x87Extended then bs.extract 0 10 else bs
   let mut v := 0
   let mut nan := 0
   for h : i in [0:bs.size] do
@@ -689,7 +693,7 @@ def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits 
       | some b => v := v + b * 2 ^ (8 * i)
       | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
   -- Bytes of a NaN combined with others could spell a value of their own.
-  let x := FloatBits.ofNat k v
+  let x := FloatBits.ofNat fmt v
   if nan > 0 && (nan < bs.size || !x.isNaN) then
     unsupported "nan-payload" loc "a floating object holds part of the representation of a NaN"
   return x

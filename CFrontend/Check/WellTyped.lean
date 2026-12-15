@@ -1497,6 +1497,7 @@ def cmpKindOf : ArithKind → CmpKind
   | .unsigned w => .unsigned w
   | .float => .float
   | .double => .double
+  | .longDouble => .longDouble
   | .complexFloat => .complexFloat
   | .complexDouble => .complexDouble
 
@@ -2575,6 +2576,8 @@ def itemSize : DataItem → Nat
   | .int w _ => w
   | .float32 _ => 4
   | .float64 _ => 8
+  | .float80 _ => 16
+  | .float128 _ => 16
   | .addr _ _ => 8
 
 /-- The writes an item denotes at `pos`, onto `acc`. -/
@@ -2583,6 +2586,9 @@ def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
   | .int w v => bytesAt pos (leBytes w v) acc
   | .float32 b => bytesAt pos (leBytes 4 b.toNat) acc
   | .float64 b => bytesAt pos (leBytes 8 b.toNat) acc
+  -- The 10 bytes of the x87 pattern, then 6 zero bytes of padding.
+  | .float80 b => bytesAt pos (leBytes 16 b.toNat) acc
+  | .float128 b => bytesAt pos (leBytes 16 b.toNat) acc
   | .addr s o => relocAt pos s o ++ acc
 
 /-- An item is well formed: nonempty zero runs, integers of width 1, 2, 4 or
@@ -2590,7 +2596,7 @@ def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
 def itemWF : DataItem → Bool
   | .zeros n => decide (n > 0)
   | .int w v => decide ((w = 1 ∨ w = 2 ∨ w = 4 ∨ w = 8) ∧ v < 2 ^ (8 * w))
-  | .float32 _ | .float64 _ => true
+  | .float32 _ | .float64 _ | .float80 _ | .float128 _ => true
   | .addr _ _ => true
 
 def itemIsZeros : DataItem → Bool

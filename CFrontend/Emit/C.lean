@@ -532,11 +532,11 @@ def isBitFieldE (e : Expr) : Bool :=
   | .bitField .. => true
   | _ => false
 
-/-- The zero value of a scalar type. -/
-def zeroOf (t : QualType) : Expr :=
+/-- The zero value of a scalar type, on the target `tg`. -/
+def zeroOf (tg : Target) (t : QualType) : Expr :=
   let u := t.unqual
   match t.ty with
-  | .float fk => mkE (.floatConst (.zero fk)) u
+  | .float fk => mkE (.floatConst (.zero (tg.floatFormat fk))) u
   | .pointer _ => mkE (.conv .nullToPointer (mkE (.intConst 0) (.ofType (.int .int))) false) u
   | _ => mkE (.intConst 0) u
 
@@ -1562,7 +1562,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
   | .store path v => return #[assignTo (pathExpr c root path) v]
   | .zero path =>
     let tgt := pathExpr c root path
-    if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf tgt.ty)]
+    if isBitFieldE tgt || !isAggregate tgt.ty.ty then return #[assignTo tgt (zeroOf (← read).t tgt.ty)]
     let size := ((layoutOf c tgt.ty.ty).map (·.size)).getD 0
     let z ← if c.inlineOnly || c.literalStrings then do
         let z ← freshGlobal "__lcf_zeros"
@@ -1901,7 +1901,7 @@ partial def globalLines (g : GlobalVar) (ty? : Option QualType := none) : M (Str
       if isAggregate t.ty then
         return (" = {}", !(c.dialect.gnu || c.dialect.std == .c23))
       match t.ty with
-      | .int _ | .float _ | .pointer _ => return (" = " ++ (← top (zeroOf t)), false)
+      | .int _ | .float _ | .pointer _ => return (" = " ++ (← top (zeroOf (← read).t t)), false)
       | _ => return (" = " ++ (← withReader ({ · with inStaticInit := true }) (initStr g.type .zero)), false)
     let (init, needsExt) ← match g.init with
       | some { typed := .zero, .. } => zeroInit

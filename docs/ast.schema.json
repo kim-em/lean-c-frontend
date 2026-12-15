@@ -161,6 +161,16 @@
       "type": "string",
       "pattern": "^0x[0-9a-f]{16}$"
     },
+    "bits80": {
+      "description": "An x87 80-bit extended bit pattern.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{20}$"
+    },
+    "bits128": {
+      "description": "A binary128 bit pattern.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{32}$"
+    },
     "typeRef": {
       "description": "An index into the types table.",
       "type": "integer",
@@ -961,6 +971,18 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "longDouble"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "complexFloat"
             }
           },
@@ -1035,6 +1057,18 @@
           "properties": {
             "kind": {
               "const": "double"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "longDouble"
             }
           },
           "required": [
@@ -1443,7 +1477,7 @@
             },
             "bits": {
               "type": "string",
-              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16})$"
+              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{20}|[0-9a-f]{32})$"
             }
           },
           "required": [
@@ -1472,11 +1506,11 @@
             },
             "re": {
               "type": "string",
-              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16})$"
+              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{20}|[0-9a-f]{32})$"
             },
             "im": {
               "type": "string",
-              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16})$"
+              "pattern": "^0x([0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{20}|[0-9a-f]{32})$"
             }
           },
           "required": [
@@ -3704,6 +3738,38 @@
             },
             "bits": {
               "$ref": "#/$defs/bits64"
+            }
+          },
+          "required": [
+            "kind",
+            "bits"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "float80"
+            },
+            "bits": {
+              "$ref": "#/$defs/bits80"
+            }
+          },
+          "required": [
+            "kind",
+            "bits"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "float128"
+            },
+            "bits": {
+              "$ref": "#/$defs/bits128"
             }
           },
           "required": [

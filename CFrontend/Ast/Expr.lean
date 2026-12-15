@@ -87,6 +87,12 @@ inductive ArithKind where
   | unsigned (width : Nat)
   | float
   | double
+  /-- `long double` arithmetic in the target's `long double` format when it
+  is not binary64: x87 80-bit extended (64-bit significand, rounded as under
+  Linux's default precision control) on `x86_64-linux`, IEEE binary128 on
+  `aarch64-linux`. A binary64 `long double` (`x86_64-linux-ldbl64`)
+  computes with the kind `double`. -/
+  | longDouble
   /-- Complex arithmetic on `float _Complex` values (C11 6.3.1.8, Annex G as
   GCC applies it); an operand may also be of the corresponding real type,
   `float`, and takes part as a real value (see `docs/AST.md`). -/
@@ -101,6 +107,9 @@ inductive CmpKind where
   | unsigned (width : Nat)
   | float
   | double
+  /-- A comparison of `long double` values in the target's `long double`
+  format when it is not binary64 (as `ArithKind.longDouble`). -/
+  | longDouble
   /-- Equality of `float _Complex` values: both parts equal. -/
   | complexFloat
   /-- Equality of `double _Complex` values. -/

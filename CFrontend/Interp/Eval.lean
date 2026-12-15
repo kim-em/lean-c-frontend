@@ -662,27 +662,29 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   | .float k =>
     let a64 := t.isAArch64
     -- A conversion to the operand's own format is exact (`noteFloat`).
+    let fmt := t.floatFormat k
     let cv (b : FloatBits) : M FloatBits := do
-      let r := b.convert a64 k
-      noteFloat loc (r.kind == b.kind) [b] [r]
+      let r := b.convert a64 fmt
+      noteFloat loc (r.format == b.format) [b] [r]
       return r
     match v, src with
     | .float b, .float _ => return .float (← cv b)
     -- A complex value: its real part (C11 6.3.1.7p2).
     | .complex re _, .complex _ => return .float (← cv re)
-    | _, _ => return .float (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc))
+    | _, _ => return .float (FloatBits.ofInt fmt (← forceInt v (intKindOf? p src) loc))
   | .complex k =>
     -- Part by part from a complex value; a real or integer value becomes
     -- the real part, with a `+0` imaginary part (C11 6.3.1.6, 6.3.1.7p1).
     let a64 := t.isAArch64
+    let fmt := t.floatFormat k
     let cv (b : FloatBits) : M FloatBits := do
-      let r := b.convert a64 k
-      noteFloat loc (r.kind == b.kind) [b] [r]
+      let r := b.convert a64 fmt
+      noteFloat loc (r.format == b.format) [b] [r]
       return r
     match v, src with
     | .complex re im, .complex _ => return .complex (← cv re) (← cv im)
-    | .float b, .float _ => return .complex (← cv b) (.zero k)
-    | _, _ => return .complex (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc)) (.zero k)
+    | .float b, .float _ => return .complex (← cv b) (.zero fmt)
+    | _, _ => return .complex (FloatBits.ofInt fmt (← forceInt v (intKindOf? p src) loc)) (.zero fmt)
   | .composite _ | .array .. | .function _ => return v
   | _ =>
     let some k := intKindOf? p dst | internal loc "conversion to a non-scalar type"
@@ -752,7 +754,7 @@ def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Va
     | .add => return .complex (← bin add x u) w
     | .sub => return .complex (← bin sub x u) (← neg w)
     | .mul => return .complex (← bin mul x u) (← bin mul x w)
-    | .div => whole [x, u, w] (cdiv x (.zero x.kind) u w)
+    | .div => whole [x, u, w] (cdiv x (.zero x.format) u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .complex x y, .float u =>
     match op with
@@ -769,7 +771,7 @@ def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Va
 def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value := do
   match kind with
   | .complexFloat | .complexDouble => complexArith op (kind == .complexDouble) a b loc
-  | .float | .double =>
+  | .float | .double | .longDouble =>
     let a64 := (← tgt).isAArch64
     let x ← asFloat a loc
     let y ← asFloat b loc
@@ -859,7 +861,7 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
     let x ← forceInt a none loc
     let y ← forceInt b none loc
     return cmpResult op (Ord.compare x y)
-  | .float | .double =>
+  | .float | .double | .longDouble =>
     let x ← asFloat a loc
     let y ← asFloat b loc
     match x.compare? y with
@@ -1459,9 +1461,11 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let old ← readLV lv loc
     let b := (← get).log.size
     let x ← convert lhs.ty.ty cty.ty old loc
+    let ldFmt := (← tgt).floatFormat .longDouble
     let one : Value := match kind with
-      | .float => .float (FloatBits.ofInt .float 1)
-      | .double => .float (FloatBits.ofInt .double 1)
+      | .float => .float (FloatBits.ofInt .binary32 1)
+      | .double => .float (FloatBits.ofInt .binary64 1)
+      | .longDouble => .float (FloatBits.ofInt ldFmt 1)
       | _ => .int 1
     let r ← arith (if inc then .add else .sub) kind x one loc
     let new ← store lv (← convert cty.ty lhs.ty.ty r loc) (a, b) loc

@@ -113,7 +113,7 @@ def fltArith (op : ArithOp) (a b : FloatBits) : Option FloatBits := do
     | .div => some (a.div false b)
     | _ => none
   if r.isNaN then
-    return FloatBits.qNaN a.kind (if op == .add || op == .sub then false else a.signbit != b.signbit)
+    return FloatBits.qNaN a.format (if op == .add || op == .sub then false else a.signbit != b.signbit)
   return r
 
 /-- Whether a value is zero, for `!`, `&&`, `||`, `?:` and `_Bool`. -/
@@ -122,23 +122,23 @@ def CVal.isZero : CVal → Bool
   | .flt v => v.isZero
   | .cpx re im => re.isZero && im.isZero
 
-/-- A floating value converted to the format of `fk` (C11 6.3.1.5): exact
+/-- A floating value converted to the format `fk` (C11 6.3.1.5): exact
 or rounded to nearest; infinities kept, a NaN keeping its sign and the
 leading bits of its payload, quietened (the same on both targets). -/
-def fltConvert (fk : FloatKind) (v : FloatBits) : FloatBits := v.convert false fk
+def fltConvert (fk : FloatFormat) (v : FloatBits) : FloatBits := v.convert false fk
 
 /-- A part of a folded complex product or quotient: GCC rounds the exact
 value to the format's precision with an unbounded exponent range, and
 then to the format, so a subnormal part is rounded twice (black-box
 tests). -/
-def roundPart (fk : FloatKind) (x : Exact) (negZero : Bool) (twice : Bool := true) : FloatBits :=
+def roundPart (fk : FloatFormat) (x : Exact) (negZero : Bool) (twice : Bool := true) : FloatBits :=
   ofExact fk (if twice then Float.roundToPrecision fk x else x) negZero
 
 /-- An exact sum `p + q` of two exact values that are the products
 `p` (sign `sp` when zero) and `q` (sign `sq`), rounded once to `fk`; the
 sign of an exact zero is IEEE's for round to nearest: negative only when
 both are negative zeros. -/
-def roundSum (fk : FloatKind) (p q : Exact) (sp sq : Bool) (twice : Bool := true) : FloatBits :=
+def roundSum (fk : FloatFormat) (p q : Exact) (sp sq : Bool) (twice : Bool := true) : FloatBits :=
   let negZero := p.isZero && q.isZero && sp && sq
   roundPart fk (p.add q) negZero twice
 
@@ -151,7 +151,7 @@ folded exactly as GCC folds them (`docs/AST.md`, *Static and thread
 storage*): each part rounded once, overflowing to an infinity, the sign of a
 zero part as IEEE arithmetic on the exact products gives it. `none` for a
 division by zero. -/
-def cpxMulDiv (fk : FloatKind) (div : Bool) (a b c d : FloatBits) (twice : Bool := true) :
+def cpxMulDiv (fk : FloatFormat) (div : Bool) (a b c d : FloatBits) (twice : Bool := true) :
     Option (FloatBits × FloatBits) := do
   let ea ← exactOf a
   let eb ← exactOf b
@@ -188,7 +188,7 @@ unbounded exponent range, is representable in the format: then rounding it
 again to the format changes nothing. GCC folds such an operation in a
 function body, and leaves any other to run time, including a part that
 underflows to zero (black-box tests, `docs/AST.md`). -/
-def cpxMulDivExact (fk : FloatKind) (div : Bool) (a b c d : FloatBits) : Bool := Id.run do
+def cpxMulDivExact (fk : FloatFormat) (div : Bool) (a b c d : FloatBits) : Bool := Id.run do
   let some ea := exactOf a | return false
   let some eb := exactOf b | return false
   let some ec := exactOf c | return false
@@ -276,7 +276,7 @@ def zeroNaN (v : XReal) : XReal := if v.isNaN then .fin ⟨0, 1⟩ false else v
 
 /-- Rounded to the format of `fk` as a folded complex part (`roundPart`);
 a NaN is GCC's positive quiet NaN. -/
-def round (fk : FloatKind) : XReal → FloatBits
+def round (fk : FloatFormat) : XReal → FloatBits
   | .nan => FloatBits.qNaN fk false
   | .inf n => FloatBits.inf fk n
   | .fin x n => roundPart fk x n
@@ -292,7 +292,7 @@ and `0 × ∞` are NaNs), then, when both parts are NaNs, C11 G.5.1's
 recovery of infinities in exact arithmetic. `none` when a part adds
 infinities of opposite signs and the other part is not a NaN: GCC's folding
 of those is not established. -/
-def cpxMulDivSpecial (fk : FloatKind) (div : Bool) (a0 b0 c0 d0 : FloatBits) :
+def cpxMulDivSpecial (fk : FloatFormat) (div : Bool) (a0 b0 c0 d0 : FloatBits) :
     Option (FloatBits × FloatBits) := do
   let (a, b, c, d) := (XReal.ofBits a0, XReal.ofBits b0, XReal.ofBits c0, XReal.ofBits d0)
   let pInf := XReal.inf false
@@ -337,7 +337,7 @@ def cpxMulDivSpecial (fk : FloatKind) (div : Bool) (a0 b0 c0 d0 : FloatBits) :
 
 /-- The complex value of a constant, real or complex, in the format of
 `fk`. -/
-def CVal.toCpx (fk : FloatKind) : CVal → FloatBits × FloatBits
+def CVal.toCpx (fk : FloatFormat) : CVal → FloatBits × FloatBits
   | .int i => (FloatBits.ofInt fk i, .zero fk)
   | .flt v => (fltConvert fk v, .zero fk)
   | .cpx re im => (fltConvert fk re, fltConvert fk im)
@@ -391,16 +391,16 @@ def noteFree (loc : SrcPos) (exact : Bool) (ops rs : List FloatBits) : AEval Uni
 
 /-- `CVal.toCpx`, recording the conversions of floating parts (exact when
 the format does not change). -/
-def toCpxNote (loc : SrcPos) (fk : FloatKind) (v : CVal) : AEval (FloatBits × FloatBits) := do
+def toCpxNote (loc : SrcPos) (fk : FloatFormat) (v : CVal) : AEval (FloatBits × FloatBits) := do
   match v with
   | .int i => return (FloatBits.ofInt fk i, .zero fk)
   | .flt x =>
     let r := fltConvert fk x
-    noteFree loc (r.kind == x.kind) [x] [r]
+    noteFree loc (r.format == x.format) [x] [r]
     return (r, .zero fk)
   | .cpx a b =>
     let (ra, rb) := (fltConvert fk a, fltConvert fk b)
-    noteFree loc (ra.kind == a.kind) [a, b] [ra, rb]
+    noteFree loc (ra.format == a.format) [a, b] [ra, rb]
     return (ra, rb)
 
 mutual
@@ -413,11 +413,11 @@ operands evaluated. -/
 partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
   let t := s.target
   let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
-  let fmtOf (ty : CType) : CEval (Option FloatKind) :=
+  let fmtOf (ty : CType) : CEval (Option FloatFormat) :=
     match ty with
-    | .float fk => if floatSupported t fk then pure (some fk) else notC "a long double value"
+    | .float fk => if floatSupported t fk then pure (some (t.floatFormat fk)) else notC "a long double value"
     | _ => pure none
-  let cfmtOf (ty : CType) : CEval (Option FloatKind) :=
+  let cfmtOf (ty : CType) : CEval (Option FloatFormat) :=
     match ty with
     | .complex .longDouble => notC "a long double _Complex value"
     | .complex fk => fmtOf (.float fk)
@@ -546,7 +546,7 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
       | .int i => return .flt (FloatBits.ofInt f i)
       | .flt v =>
         let r := fltConvert f v
-        noteFree e.loc (r.kind == v.kind) [v] [r]
+        noteFree e.loc (r.format == v.format) [v] [r]
         return .flt r
       | .cpx .. => notC "a complex value"
     | none, none => notC "a conversion to a non-arithmetic type"

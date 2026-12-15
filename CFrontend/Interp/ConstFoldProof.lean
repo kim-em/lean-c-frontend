@@ -294,7 +294,9 @@ theorem floatToInt_range (t : Target) (fk : FloatKind) (k : IntKind) (b : FloatB
   · simp only [Check.floatToInt, hfk, hb, Bool.true_eq_false, ↓reduceIte] at h
     simp only [CFrontend.Ast.FloatBits.toInt?_eq_spec] at h
     split at h <;>
-    · simp only [IEEEFloat.Spec.toInt?] at h
+    first
+    | exact CFrontend.Float.x87.toInt?_range _ _ _ _ h
+    | simp only [IEEEFloat.Spec.toInt?] at h
       split at h
       · split at h
         · rename_i hr; simp at h; subst h; exact hr
