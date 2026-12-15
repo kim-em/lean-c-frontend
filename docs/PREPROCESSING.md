@@ -908,7 +908,12 @@ looked at beyond its directive name.
   `defined X` and `defined(X)`, identifiers that remain 0 (C23: `true` is 1
   and `false` 0), character constants with the frontend's own
   interpretation (`Elab/Literals.lean`: plain `char` is signed on x86-64,
-  multi-character constants as GCC, with `cpp.multichar`), integer
+  multi-character constants as GCC, with `cpp.multichar`; an escape out of
+  range for the code unit keeps its low bits, as GCC, with the warning
+  `cpp.if-escape` in every mode, where the elaborator's
+  `const.escape-out-of-range` is an error without `-fpermissive`; with
+  `--cpp=external`, a GCC host warns alike, `cpp.warning`, while a Clang
+  host rejects the escape, `cpp.error`), integer
   constants with their suffixes (one too large for `intmax_t` is unsigned,
   with `cpp.if-unsigned`, or an error if it does not fit `uintmax_t`),
   short-circuit evaluation (division by zero is an error only in an
@@ -1109,7 +1114,7 @@ token concerned (spelling location, with the expansion chain as notes):
 `cpp.unterminated-arguments`, `cpp.invalid-paste`,
 `cpp.invalid-stringify`, `cpp.expansion-limit`, `cpp.expansion-depth`,
 `cpp.output-limit`, `cpp.if-syntax`, `cpp.if-number`, `cpp.if-char`,
-`cpp.if-overflow`, `cpp.if-unsigned`, `cpp.if-division-by-zero`,
+`cpp.if-overflow`, `cpp.if-unsigned`, `cpp.if-escape`, `cpp.if-division-by-zero`,
 `cpp.if-depth`, `cpp.multichar`, `cpp.defined`, `cpp.has-operator`,
 `cpp.elif-without-if`, `cpp.elif-after-else`, `cpp.else-without-if`,
 `cpp.else-after-else`, `cpp.endif-without-if`,
