@@ -85,11 +85,12 @@ structure Names where
   /-- Per composite: the typedef it is printed as, when its alignment comes
   from an `aligned` typedef (`typedefAligned`); empty otherwise. -/
   compTypedef : Array String := #[]
-  /-- Per composite: the typedef its atomic type is printed as when that
-  type has the composite's own alignment where the usual atomic one is
-  larger (an atomic type formed while the composite was incomplete,
-  `docs/AST.md`, *Atomic types*); empty for a composite whose atomic
-  alignment is its own. -/
+  /-- Per composite: the base of the names of the typedefs its atomic
+  types are printed as when they have the composite's own alignment where
+  the usual atomic one is larger (atomic types formed while the composite
+  was incomplete, `docs/AST.md`, *Atomic types*), one per `const` and
+  `volatile` qualifiers (`atomicTypedefName`); empty for a composite whose
+  atomic alignment is its own. -/
   compAtomic : Array String := #[]
   /-- Per composite: whether it is the type of an anonymous member. -/
   inlineComp : Array Bool
@@ -229,6 +230,12 @@ def bitsStructDef (tag : String) (ws : List (Bool × Nat)) : String :=
   let ms := ws.map fun (sg, w) => s!" {Elab.intKindSpelling (IntKind.bits sg w).carrier} {bitsMember sg w} : {w};"
   s!"struct {tag} \{{String.join ms} };"
 
+/-- The typedef of the atomic type with the qualifiers `const` and
+`volatile` of a composite whose typedefs have the names `base`
+(`Names.compAtomic`). -/
+def atomicTypedefName (base : String) (const volatile : Bool) : String :=
+  base ++ (if const then "_c" else "") ++ (if volatile then "_v" else "")
+
 def baseName (c : Ctx) : CType → String
   | .void => "void"
   | .int (.bits sg w) => bitsTypeName c.n.bitsTag sg w
@@ -277,13 +284,21 @@ where
       go f.ret (i ++ "(" ++ ps ++ ")") false
     -- `_Atomic(T)`: the specifier form, which also covers atomic pointers.
     | .atomic b _ al =>
+      -- One formed while the composite was incomplete: its typedef, which
+      -- has its `const` and `volatile` qualifiers (as GCC lays out such a
+      -- type per qualifier set, qualifying the typedef would form another).
       let early := match b with
         | .composite id =>
           let n := (c.n.compAtomic[id]?).getD ""
-          if !n.isEmpty && (c.p.composites[id]?).any (fun (x : Composite) => x.align == al) then some n else none
+          if !n.isEmpty && (c.p.composites[id]?).any (fun (x : Composite) => x.align == al) then
+            some (atomicTypedefName n q.quals.const q.quals.volatile)
+          else none
         | _ => none
-      let b := (if qs.isEmpty then "" else qs ++ " ") ++
-        (early.getD ("_Atomic(" ++ go (.ofType b) "" false ++ ")"))
+      let b := match early with
+        | some n =>
+          let rs := " ".intercalate (qualWords { q.quals with const := false, volatile := false })
+          (if rs.isEmpty then "" else rs ++ " ") ++ n
+        | none => (if qs.isEmpty then "" else qs ++ " ") ++ "_Atomic(" ++ go (.ofType b) "" false ++ ")"
       if inner.isEmpty then b else b ++ " " ++ inner
     | t =>
       let b := (if qs.isEmpty then "" else qs ++ " ") ++ baseName c t
@@ -1986,8 +2001,14 @@ def atomicTypedefs (c : Ctx) (text : Array String) : Array String := Id.run do
   let names := c.n.compAtomic
   if names.all (·.isEmpty) then return #[]
   let mut want : Std.HashSet String := {}
-  for n in names do if !n.isEmpty then want := want.insert n
+  for n in names do
+    if !n.isEmpty then
+      for (a, b) in [(false, false), (true, false), (false, true), (true, true)] do
+        want := want.insert (atomicTypedefName n a b)
   let needle := "__lcf_atomic_".toUTF8
+  -- Identifier bytes: letters, digits, `_` and those of UTF-8 sequences
+  -- (identifiers may have other characters).
+  let idByte (x : UInt8) : Bool := (Char.ofNat x.toNat).isAlphanum || x == 95 || x ≥ 128
   let mut used : Std.HashSet String := {}
   for line in text do
     let b := line.toUTF8
@@ -1997,17 +2018,21 @@ def atomicTypedefs (c : Ctx) (text : Array String) : Array String := Id.run do
       let mut ok := true
       for j in [0:needle.size] do
         if b.get! (i + j) != needle.get! j then ok := false; break
-      if ok && (i == 0 || !(Char.ofNat (b.get! (i - 1)).toNat).isAlphanum && b.get! (i - 1) != 95) then
+      if ok && (i == 0 || !idByte (b.get! (i - 1))) then
         let mut k := i + needle.size
-        while k < b.size && ((Char.ofNat (b.get! k).toNat).isAlphanum || b.get! k == 95) do k := k + 1
+        while k < b.size && idByte (b.get! k) do k := k + 1
         if let some w := String.fromUTF8? (b.extract i k) then
           if want.contains w then used := used.insert w
         i := k
       else i := i + 1
   let mut out := #[]
   for h : i in [0:names.size] do
-    if used.contains names[i] then
-      out := out.push s!"typedef _Atomic({compKeyword c i} {c.n.compTag[i]!}) {names[i]};"
+    if names[i].isEmpty then continue
+    for (a, b) in [(false, false), (true, false), (false, true), (true, true)] do
+      let n := atomicTypedefName names[i] a b
+      if used.contains n then
+        let qs := " ".intercalate (qualWords { const := a, volatile := b })
+        out := out.push s!"typedef {if qs.isEmpty then "" else qs ++ " "}_Atomic({compKeyword c i} {c.n.compTag[i]!}) {n};"
   return out
 
 /-- Whether `needle` occurs in `hay`. -/
@@ -2686,8 +2711,14 @@ def computeNames (t : Target) (p : Program) : Names := Id.run do
         t.atomicAlign comp.size comp.align == comp.align then
       compAtomic := compAtomic.push ""
     else
-      let n := pick [all] ("__lcf_atomic_" ++ compTag[i]!)
-      all := all.insert n; file := file.insert n
+      -- A base whose four typedef names (`atomicTypedefName`) are free.
+      let mut n := pick [all] ("__lcf_atomic_" ++ compTag[i]!)
+      for _ in [0:all.size + 1] do
+        if [(true, false), (false, true), (true, true)].all (fun (a, b) => !all.contains (atomicTypedefName n a b)) then
+          break
+        n := pick [all] (n ++ "_")
+      for (a, b) in [(false, false), (true, false), (false, true), (true, true)] do
+        all := all.insert (atomicTypedefName n a b); file := file.insert (atomicTypedefName n a b)
       compAtomic := compAtomic.push n
   -- Locals: a local keeps its name unless it is not an identifier or a
   -- file-scope name would be hidden by it.

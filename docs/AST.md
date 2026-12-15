@@ -207,13 +207,17 @@ still incomplete where `_Atomic` is applied (`struct S; _Atomic struct S
 *p;`): GCC then gives the atomic type, once `S` is completed, the size
 and alignment of `S` itself, not the atomic alignment (so with `struct S {
 int a, b; }`, `_Atomic struct S` formed before the completion has
-alignment 4, and formed after it 8). The frontend does the same, for every
-atomic type of `S` once one was formed while `S` was incomplete; GCC
-gives an atomic type of `S` formed after the completion with other
-qualifiers than the early one (`const _Atomic struct S`, where the early
-one was unqualified) the usual atomic alignment, which the frontend does
-not (the AST's atomic types of one base have one layout, so that they stay
-compatible). While `S` is incomplete such a type records size and
+alignment 4, and formed after it 8). GCC keeps one such type per set of
+`const` and `volatile` qualifiers and typedef name (that of the type the
+qualifiers or `_Atomic` are applied to: `volatile A`, for a typedef `A`,
+is another type than `volatile _Atomic struct S`), laid out when it is
+first formed, and the frontend does the same: so `volatile _Atomic struct
+S` formed after the completion is 8-aligned even when `_Atomic struct S`
+was formed before. Two such types with the same qualifiers and different
+alignments (one through a typedef name, formed after the completion,
+another before) are not supported (`unsupported.atomic-variant`). Atomic
+types of one base with different alignments are not compatible in the
+AST (GCC treats them as compatible). While `S` is incomplete such a type records size and
 alignment 0; at the end of the translation unit (and, for a structure
 another unit completes, when the units are linked) they become those of
 `S`. A type whose base is never completed keeps 0 (it is incomplete, as
@@ -1480,15 +1484,21 @@ temporaries `p`, `val`, `old` and `new` (`__atomic_tmp.N`):
 ```
 
 where `o'` is `o` without its release part (`relaxed` for `release`,
-`acquire` for `acqRel`). The address and the operand are each evaluated
+`acquire` for `acqRel`). An order known only at run time (of the fetch
+builtins) is passed on: it is computed once, into a temporary `ord` set
+in the first call's order argument (`((void)(val = v), (void)(ord =
+order), ord == 3 ? 0 : ord == 4 ? 2 : ord)`), the compare-exchange's
+success order is `ord`, and `o'` is that conditional. The address and the operand are each evaluated
 once, unsequenced with each other as the operands of the operation are;
 `p` is `&x` itself when `x` is a named object, and `val` is `v` itself
 when it is a constant. The result is `old` (the value replaced) for the
 postfix forms and the fetch-then-operate builtins, `new` otherwise. The
 update is the non-atomic node of the operation on `new`:
 `compoundAssign` with the `atomicRMW`'s `arith` fields, `new = fromCompute
-(~(toCompute new & val))` for nand, and `ptrCompoundAssign` (or, for the
-builtins' byte arithmetic, `new = (T)((char *)new ± val)`) on a pointer.
+(~(toCompute new & val))` for nand, `intPtrAddAssign` for `intPtrAdd`,
+and `ptrCompoundAssign` on a pointer, or, for the GCC builtins, which add
+to the address, `new = (T)((size_t)new ± (size_t)val)` (no pointer
+arithmetic, so no undefined behaviour from it: from a null pointer too).
 GCC calls `libatomic`'s sized functions here (`__atomic_fetch_add_16`, or
 loops through `__atomic_load_16` and `__atomic_compare_exchange_16`); the
 loop through the generic functions is the same operation. (For the
@@ -1521,8 +1531,8 @@ become these nodes:
 | `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
 | `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
-| `__sync_bool_compare_and_swap(p, o, n)` | `(tmp = o, atomicCompareExchange (*p) tmp n false seqCst seqCst)` |
-| `__sync_val_compare_and_swap(p, o, n)` | the same, then `tmp` |
+| `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
+| `__sync_val_compare_and_swap(p, o, n)` | the same, then `lit`'s object |
 | `__sync_lock_test_and_set(p, v)` | `atomicExchange (*p) v acquire` |
 | `__sync_lock_release(p)` | `atomicStore (*p) 0 release` |
 | `__sync_synchronize()` | `atomicFence seqCst` |
@@ -1552,17 +1562,33 @@ x86 HLE bits are not supported. A load, store, exchange or compare-exchange
 (of any form) whose order is known only at run time, or whose object is
 not lock-free, is a call of the generic `libatomic` function, with the
 order as its argument and values passed in temporaries as above (a weak
-compare-exchange is done as a strong one). For the read-modify-write,
-flag and fence operations, which have no generic `libatomic` form, a
-non-constant order is taken as `seqCst`, as GCC does at run time. An
-order with side effects is still evaluated, before the operation:
-`((void)order, op)`, where `op` is the operation with `seqCst`. The
-operands of a builtin are evaluated in an unspecified order, as a call's
-arguments: GCC evaluates the order first on x86-64 and last on AArch64,
-and the AST fixes it first. A non-constant `weak`
-argument is taken as strong, and evaluated in the same way when it has
-side effects. A constant order other than 0 to 5 on a fence is not
-supported (`unsupported.atomic-order`).
+compare-exchange is done as a strong one). For the read-modify-write and
+flag operations on a lock-free object, and the fences, a non-constant
+order is taken as `seqCst`, as GCC does at run time; the loop of a
+read-modify-write of an object that is not lock-free passes it to
+`libatomic` (above). A non-constant `weak` argument is taken as strong.
+An order or `weak` argument with side effects is still evaluated,
+unsequenced with the other operands, as a call's arguments are (C11
+6.5.2.2p10): the operands are stored in temporaries (`__atomic_tmp.N`),
+in a sum whose operands are unsequenced, and the operation reads them:
+
+```c
+((void)((((void)(t1 = p), 0) + ((void)(t2 = v), 0)) + ((void)(t3 = order), 0)),
+ op(*t1, t2, t3))
+```
+
+(a `weak` argument, which no operation takes, is a leaf `((void)weak,
+0)`; constants are not stored). GCC evaluates a builtin's operands from
+the last to the first on x86-64 and from the first to the last on
+AArch64; the leaves are in that order for the target, as GCC evaluates
+the sum from left to right, so that the `--emit=c` output keeps GCC's
+order. A fence has only its order, evaluated before it: `((void)order,
+fence)`. GCC does not evaluate the `weak` argument of
+`__atomic_compare_exchange` on an object whose size is not 1, 2, 4, 8 or
+16 (it calls the generic function), and neither does the frontend.
+`va_arg` counts as a side effect (it advances its `va_list`). A constant
+order other than 0 to 5 on a fence is not supported
+(`unsupported.atomic-order`).
 
 `offsetof`, enumeration constants, `__builtin_types_compatible_p`,
 `__builtin_constant_p` and `_Generic` are resolved to constants or to the
@@ -2038,10 +2064,13 @@ the layouts are those of the original.
 - An atomic type is `_Atomic(T)`, except that an atomic type of a
   structure or union with the composite's own alignment where the usual
   atomic alignment is larger (one formed while the composite was
-  incomplete, *Atomic types*) is printed as `__lcf_atomic_TAG`, declared
-  `typedef _Atomic(struct TAG) __lcf_atomic_TAG;` after the forward
-  declarations and before the composites' definitions, so that it is
-  formed while the composite is incomplete again. The atomic nodes are printed as what
+  incomplete, *Atomic types*) is printed as a typedef with its `const`
+  and `volatile` qualifiers, `__lcf_atomic_TAG` (`_c`, `_v`, `_c_v`
+  for the qualified ones), declared `typedef volatile _Atomic(struct TAG)
+  __lcf_atomic_TAG_v;` after the forward declarations and before the
+  composites' definitions, so that it is formed while the composite is
+  incomplete again, with its qualifiers (qualifying the typedef name would
+  form another type). The atomic nodes are printed as what
   elaborates to them again: the lvalue conversion of an `_Atomic` object
   (a sequentially consistent `atomicLoad`) is the object; assignment to
   one (an `atomicStore` with a value) is `x = v`; an `atomicRMW` of an

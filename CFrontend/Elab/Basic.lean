@@ -239,10 +239,20 @@ structure State where
   including at block scope (C11 6.2.2p4 refers to these). -/
   linked : Std.HashMap String OrdBinding := {}
   /-- The structures and unions that `_Atomic` was applied to while they
-  were incomplete (`makeAtomic`): their atomic types have the base's
+  were incomplete (`atomicVariant`): those atomic types have the base's
   layout, recorded as size and alignment 0 until the end of the
   translation unit (`Link.fixAtomics`). -/
   earlyAtomics : Std.HashSet Nat := {}
+  /-- The atomic structure and union types formed so far, as GCC keeps
+  them: one per composite, `const` and `volatile` qualifiers, and typedef
+  name the qualifiers or `_Atomic` were applied to (`""` for none), laid
+  out once, when first formed; `true` for one formed while the composite
+  was incomplete (`atomicVariant`). -/
+  atomicVariants : Std.HashMap (Nat × Bool × Bool × String) Bool := {}
+  /-- Per composite and `const` and `volatile` qualifiers, whether the
+  first atomic variant with them was formed while the composite was
+  incomplete (`atomicVariant`). -/
+  atomicVariantsCV : Std.HashMap (Nat × Bool × Bool) Bool := {}
   /-- The first entity of each symbol in `globals`, `functions` and
   `strings`. Several C names may share a symbol through assembler names;
   `resolveSymbols` makes them one entity at the end. -/

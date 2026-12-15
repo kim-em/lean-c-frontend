@@ -63,14 +63,17 @@ end ITree
 /-! ## Side effects -/
 
 /-- Whether evaluating an expression may have a side effect: an
-assignment, increment, call, volatile access or statement expression. -/
+assignment, increment, call, `va_arg`, volatile access or statement
+expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .vlaSizeof _ x => hasSideEffects x
+  | .bitField x _ _ | .complexPart _ x | .vlaSizeof _ x => hasSideEffects x
+  -- `va_arg` advances its `va_list`.
+  | .vaArg _ => true
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>

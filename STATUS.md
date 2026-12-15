@@ -45,10 +45,11 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   `<stdatomic.h>`, and the atomic builtins, on every object: read-modify-
   writes of objects that are not lock-free (`_Atomic unsigned __int128`,
   packed members) are compare-exchange loops through the generic
-  `libatomic` functions, memory orders with side effects are evaluated
-  before the operation, which is then sequentially consistent, and
-  `_Atomic` of a structure or union that is still incomplete gets GCC's
-  layout once the base is completed (docs/AST.md, *Atomic types*, *Atomic
+  `libatomic` functions (which get run-time orders), memory orders and
+  `weak` arguments with side effects are evaluated unsequenced with the
+  other operands, and `_Atomic` of a structure or union that is still
+  incomplete gets GCC's layout, per qualifier set, once the base is
+  completed (docs/AST.md, *Atomic types*, *Atomic
   operations*); `_Atomic` of an incomplete enumeration, a constant order
   outside 0 to 5 on a fence, and `__real__`/`__imag__` of an atomic complex
   object stay rejected. The two-thread test programs, with their expected
@@ -950,15 +951,29 @@ requirement `x86float`).
     *Atomic operations*: the exact shape); the `__sync` compare-and-swap,
     lock-test-and-set and lock-release builtins on such objects call
     `__atomic_compare_exchange`, `__atomic_exchange` and `__atomic_store`.
-    So `atomicRMW` still only applies to lock-free objects.
+    So `atomicRMW` still only applies to lock-free objects. A run-time
+    order of the fetch builtins is passed to `libatomic` in the loop (the
+    loads and failures without its release part, computed once). The GCC
+    builtins on a pointer add to its address, `(T)((size_t)p + n)`, not
+    by pointer arithmetic. The expected value of the `__sync`
+    compare-and-swap builtins is a compound literal (`__atomic_val.N`),
+    an operand like the others.
     `unsupported.atomic-rmw` and `unsupported.atomic-object` are gone.
   - A memory order (or a compare-exchange's `weak` argument) with side
-    effects, on a read-modify-write, flag or fence operation, is evaluated
-    before the operation: `comma (conv toVoid order) op`, with `op`
-    sequentially consistent (strong). (The operands' order of evaluation
-    is unspecified, as for a call's arguments; GCC evaluates the order
-    first on x86-64 and last on AArch64.) `unsupported.atomic-order` remains
-    only for a constant order outside 0 to 5 on a fence.
+    effects, on a read-modify-write, flag or compare-exchange operation,
+    is evaluated unsequenced with the other operands, as a call's
+    arguments are: they are stored in `__atomic_tmp.N` temporaries in a
+    sum (whose operands are unsequenced), `comma (conv toVoid (L1 + ...
+    + Ln)) op`, and the operation, sequentially consistent (strong) on a
+    lock-free object, reads them (docs/AST.md, *Atomic operations*). The
+    leaves are in GCC's order of evaluation of a builtin's operands on the
+    target (from the last on x86-64, from the first on AArch64), so that
+    the `--emit=c` output keeps it. A fence's order is evaluated before
+    it. GCC does not evaluate the `weak` argument of
+    `__atomic_compare_exchange` on an object of a size other than 1, 2,
+    4, 8 and 16, and neither does the frontend. `va_arg` counts as a side
+    effect. `unsupported.atomic-order` remains only for a constant order
+    outside 0 to 5 on a fence.
     `__atomic_always_lock_free` and a constant `__atomic_is_lock_free` no
     longer reject a pointer operand with side effects: as in GCC, it is not
     evaluated.
@@ -966,15 +981,25 @@ requirement `x86float`).
     accepted. Such a type is `atomic base 0 0` while the base is
     incomplete; at the end of the translation unit (in `Link.fixAtomics`,
     and in `Link.link` across units) it gets the base's own size and
-    alignment, which GCC gives it, and so does every atomic type of that
-    base formed later in the unit (docs/AST.md, *Atomic types*). So the
+    alignment, which GCC gives it. As GCC, the frontend keeps one atomic
+    type of a structure or union per set of `const` and `volatile`
+    qualifiers and typedef name, laid out when first formed (so `volatile
+    _Atomic struct S` formed after the completion has the atomic
+    alignment even when `_Atomic struct S` was formed before); two with
+    the same qualifiers and different layouts are
+    `unsupported.atomic-variant`, and atomic types of one base with
+    different layouts are not compatible (GCC treats them as compatible)
+    (docs/AST.md, *Atomic types*). So the
     recorded alignment of an atomic structure or union may now be the
     base's even where `Target.atomicAlign` is larger, and an atomic type
     whose base is never completed records size and alignment 0;
     `WellTyped`'s `sizeOfTy` and `tyOK` (through the new `atomicTyOK`)
-    accept both. `--emit=c` prints such a type, when its alignment differs
-    from the usual atomic one, as a typedef `__lcf_atomic_TAG` declared
-    before the composite's definition. `_Atomic` of an incomplete
+    accept both, and `alignOfTy` has no alignment for the 0 one, so the
+    checker rejects `_Alignof` of such a type. `--emit=c` prints such a
+    type, when its alignment differs from the usual atomic one, as a
+    typedef with its `const` and `volatile` qualifiers
+    (`__lcf_atomic_TAG`, `_c`, `_v`, `_c_v`) declared before the
+    composite's definition. `_Atomic` of an incomplete
     enumeration stays `unsupported.atomic-incomplete`.
   - Atomic complex types (`_Atomic float _Complex`, 8 bytes and 8-aligned,
     lock-free; `_Atomic double _Complex`, 16 and 16, through `libatomic`)

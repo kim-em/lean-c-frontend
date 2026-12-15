@@ -255,7 +255,8 @@ def isCompositeTy : CType → Bool
 
 /-- The alignment in bytes of a complete object type (6.2.8), `none` for
 `void`, function types and incomplete types. For an atomic type it is the
-recorded alignment, which `sizeOfTy` validates. -/
+recorded alignment, which `sizeOfTy` validates; `none` for the 0 one of
+an atomic structure or union that is incomplete (`atomicTyOK`). -/
 def alignOfTy : CType → Option Nat
   | .void | .function _ => none
   | .int k => some (t.intLayout k).align
@@ -273,7 +274,7 @@ def alignOfTy : CType → Option Nat
     match p.composites[id]? with
     | some c => if c.complete then some c.align else none
     | none => none
-  | .atomic _ _ al => some al
+  | .atomic _ _ al => if al = 0 then none else some al
 
 /-- The types that may be made atomic (6.7.2.4p3, 6.7.3p3): not an array,
 a function, `void` or an atomic type. -/

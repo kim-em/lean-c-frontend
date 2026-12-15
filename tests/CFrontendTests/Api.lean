@@ -369,8 +369,16 @@ of an atomic object that is not lock-free (a `libatomic` call, then
 `do ... while (!call)`, `Elab/Body.lean`, `casLoop`) is part of the
 lowering of atomics, not a statement expression of the source. -/
 def casLoopOnly (body : Array Stmt) : Bool :=
-  body.size == 2 && body[0]! matches .expr (.mk (.call ..) _ _ _) &&
-    body[1]! matches .doWhile _ (.mk (.logNot (.mk (.call ..) _ _ _)) _ _ _)
+  let callOf (g : String) (x : Expr) : Bool := match x.node with
+    | .call (.mk (.conv .functionDecay (.mk (.var (.global f)) _ _ _) _) _ _ _) _ _ => f == g
+    | _ => false
+  body.size == 2 &&
+    (match body[0]! with
+     | .expr x => callOf "__atomic_load" x
+     | _ => false) &&
+    (match body[1]! with
+     | .doWhile _ (.mk (.logNot x) _ _ _) => callOf "__atomic_compare_exchange" x
+     | _ => false)
 
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
@@ -575,7 +583,15 @@ def ioCases : List TestCase := [
       | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
                          else some "the programs differ"
       | r, _ => return some s!"pure elaboration failed: {ids r}" },
-  completeness
+  completeness,
+  { name := "a source statement expression shaped like a compare-exchange loop is a statement expression",
+    run := do
+      let src := "int f(void); int g(void);\nvoid h(void) { ({ f(); do {} while (!g()); }); }\n"
+      let (tu, _, sys) := Syntax.parseTextFull Dialect.default "t.c" src
+      let (p, ds) := Elab.elaborate {} sys tu
+      if !ds.isEmpty then return some s!"diagnostics: {ds.toList.map (·.message)}"
+      let fs := featuresIn p
+      return if fs.contains .stmtExpr && !fs.contains .atomics then none else some s!"features {fs}" }
 ]
 
 def suites : List (String × List TestCase) :=
