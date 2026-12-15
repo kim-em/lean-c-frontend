@@ -314,7 +314,8 @@ The following are included explicitly:
   none of them is constant-folded or reordered; static initialisers are
   still evaluated at translation time, rounding to nearest. C23's
   `#pragma STDC FENV_ROUND` stays limited to `FE_TONEAREST` and
-  `FE_DYNAMIC`.
+  `FE_DYNAMIC`, and `FENV_ROUND FE_TONEAREST` within the scope of
+  `FENV_ACCESS ON` is rejected (`unsupported.pragma`).
 
 GNU extensions required for glibc and common code:
 - `__attribute__((...))`. Honour `aligned`, `packed`, `noreturn`,
