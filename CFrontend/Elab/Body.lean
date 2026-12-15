@@ -3667,11 +3667,16 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
         if s.isInline || s.noreturn || s.alignas.isSome then
           error l.pos "decl.param-specifier" "invalid specifier for a parameter"
         for idecl in inits do
-          let .mk il _ decl lbl _ init := idecl
+          let .mk il lead decl lbl attrs init := idecl
           if lbl.isSome then
             fail il.pos "unsupported.asm-label" "assembler name on a parameter declaration"
           let (dd, db) ← withBounds (declarator H s.type decl .decl)
           bounds := bounds ++ db
+          -- The attributes before and after the declarator, as on a
+          -- prototype's parameter: `mode` gives the declared type, before
+          -- the adjustment (`int x __attribute__((mode(DI)));` is a `long`).
+          let a ← processAttrs H .param (lead ++ attrs) (s.attrs.merge dd.attrs)
+          let dd := { dd with type := ← applyMode dd.type a }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
           if !names.any (·.1 == n) then

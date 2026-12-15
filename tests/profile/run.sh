@@ -308,6 +308,15 @@ for cpp in internal external; do
   got=$(grep -v '^#' "$WORK/macros.i" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
   [ "$got" = "" ] && ok || bad "-U__STDC_NO_VLA__ after --reject=vla [--cpp=$cpp]: got '$got'"
 done
+# __has_builtin follows the libc-builtin class, not its macro, which the
+# user may undefine: 0 for the libc builtins with both preprocessors.
+printf '#if __has_builtin(__builtin_strlen)\nhas_strlen\n#endif\n' > "$WORK/hb.c"
+for cpp in internal external; do
+  got=$("$BIN" --cpp=$cpp --reject=libc-builtin -U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+  [ "$got" = "" ] && ok || bad "-U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ after --reject=libc-builtin [--cpp=$cpp]: got '$got'"
+  got=$("$BIN" --cpp=$cpp -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+  [ "$got" = "has_strlen" ] && ok || bad "__has_builtin(__builtin_strlen) without a profile [--cpp=$cpp]: got '$got'"
+done
 # An unknown class is a usage error.
 if "$BIN" --reject=vla,bogus "$WORK/macros.c" > /dev/null 2>&1; then bad "--reject=bogus accepted"; else ok; fi
 

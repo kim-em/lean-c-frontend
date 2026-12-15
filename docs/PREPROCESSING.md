@@ -361,7 +361,8 @@ it is taken from the host compiler. Groups:
   rejects `long double` defines the frontend's own
   `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` (1), for its `<math.h>` (below), and
   one that rejects the libc builtins (`libc-builtin`) defines
-  `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` (1), for its features header
+  `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` (1), for programs to test; whether
+  `__has_builtin` answers for those builtins follows the profile itself
   (*Feature queries*).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
@@ -569,10 +570,13 @@ redefines them, as a system header so that the host does not warn:
   macros*; `Headers.acceptedBuiltins` in
   `CFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
   any other name; the libc string and memory builtins
-  (`Headers.libcBuiltins`) are defined only when
-  `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` is not (`--reject=libc-builtin`,
-  under which they are unknown builtins; the built-in preprocessor answers
-  from the profile, `InternalCpp.Config.noLibcBuiltins`, the same way);
+  (`Headers.libcBuiltins`) are defined only when the profile does not
+  reject them (`--reject=libc-builtin`, under which they are unknown
+  builtins): the frontend then passes `-D__lean_cfront_no_libc_builtins`
+  after the user's `-D` and `-U` options, and the header tests and
+  undefines it, so the profile decides, whatever the user does with
+  `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, as in the built-in preprocessor,
+  which answers from the profile (`InternalCpp.Config.noLibcBuiltins`);
 - `__has_extension(X)` is `__lean_cfront_has_extension_##X`, defined as 1
   only for `c_atomic` (milestone 9: `_Atomic` and the `__c11_atomic`
   builtins), so it is 0 for any other name;

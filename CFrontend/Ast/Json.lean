@@ -1510,23 +1510,30 @@ def decHexBytes (j : Json) : DecM (Array UInt8) := do
 def decAsmInfo (j : Json) : DecM AsmInfo := do
   let fs ← fieldsOpt j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
     #["templateHex", "percentClobbers"]
-  -- `written` is present only when it differs from the rendering.
-  let written (fs : Array (String × Json)) (rendered : String) : DecM (Option String) :=
+  -- `written` is present only when it differs from the rendering, and
+  -- resolves to the constraint (`resolves`: x86-64's `N` resolved, as for
+  -- an operand that it accepts or not, then parsed).
+  let written (fs : Array (String × Json)) (rendered : String) (resolves : String → Bool) :
+      DecM (Option String) :=
     fldD fs "written" none fun v => do
       let w ← decStr v
       if w == rendered then
         fail "'written' is present only when it is not the constraint's rendering"
+      unless [true, false].any fun fits => resolves (AsmConstraint.resolveByteImm w fits) do
+        fail s!"'written' \"{w}\" does not resolve to the constraint \"{rendered}\""
       pure (some w)
   let out (j : Json) : DecM AsmOutput := do
     let fs ← fieldsOpt j "an asm output" #["name", "mode", "constraint"] #["written"]
     let o : AsmOutput := { name := ← fld fs "name" (decOpt decStr),
                            mode := ← fld fs "mode" (decEnum "an asm output mode"),
                            constraint := ← fld fs "constraint" decAsmConstraint }
-    return { o with written := ← written fs (o.constraint.renderOutput o.mode) }
+    return { o with written := ← written fs (o.constraint.renderOutput o.mode) fun r =>
+      (AsmConstraint.parseOutput r).toOption == some (o.mode, o.constraint) }
   let inp (j : Json) : DecM AsmInput := do
     let fs ← fieldsOpt j "an asm input" #["name", "constraint"] #["written"]
     let i : AsmInput := { name := ← fld fs "name" (decOpt decStr), constraint := ← fld fs "constraint" decAsmConstraint }
-    return { i with written := ← written fs i.constraint.renderInput }
+    return { i with written := ← written fs i.constraint.renderInput fun r =>
+      (AsmConstraint.parseInput r).toOption == some i.constraint }
   let a : AsmInfo := { template := ← fld fs "template" decStr, basic := ← fld fs "basic" decBool,
                         volatile := ← fld fs "volatile" decBool, outputs := ← fld fs "outputs" (decArrayOf out),
                         inputs := ← fld fs "inputs" (decArrayOf inp), clobbers := ← fld fs "clobbers" (decArrayOf decStr),

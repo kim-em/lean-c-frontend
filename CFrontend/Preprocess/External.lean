@@ -520,6 +520,12 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
     | .define a => args := args ++ joined "-D" a
     | .undef n => args := args ++ joined "-U" n
   -- The frontend's feature queries, before the user's `-include` files.
+  -- Whether they include the libc builtins follows the profile alone,
+  -- through a macro after the user's `-D` and `-U`, which the features
+  -- header removes (`Headers.features`), as the built-in preprocessor
+  -- answers from the profile (`InternalCpp.Config.noLibcBuiltins`).
+  if !env.frontendIncludeDir.isEmpty && opts.profile.rejects .libcBuiltin then
+    args := args.push ("-D" ++ Headers.noLibcBuiltinsMacro)
   if !env.frontendIncludeDir.isEmpty then
     args := args ++ #["-include", protectAt (env.frontendIncludeDir ++ "/" ++ Headers.featuresName)]
   for f in opts.preIncludes do

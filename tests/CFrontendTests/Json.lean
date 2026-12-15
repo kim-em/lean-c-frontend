@@ -594,6 +594,15 @@ def ast : List TestCase :=
       ws == [([], [some "Nd", some "Nd", none]), ([some "=ri"], [none])] && encodeDecode q == some q &&
         ((JsonCodec.encodeString q).splitOn "\"written\":\"Nd\"").length == 3 &&
         ((JsonCodec.encodeString q).splitOn "\"written\":\"=ri\"").length == 2),
+   check "a 'written' that does not resolve to the constraint is refused (#114 review)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "void f(int r) { __asm__ (\"\" : \"=ri\"(r)); }")).replace
+        "\"written\":\"=ri\"" "\"written\":\"+a\"") with
+      | .error e => ((toString e).splitOn "does not resolve").length > 1
+      | .ok _ => false),
+   check "a function's alignment from an unselected _Generic association is kept (#111 review)"
+     (let q := elabC "void f(void);\nint g(void) { return _Generic(0, long: ({ extern void f(void) __attribute__((aligned(32))); 1; }), default: 0); }\nvoid f(void) {}"
+      ((q.functions.find? (·.name == "f")).map fun f => (f.align, f.declLocs.toList.map (·.gnuAligned))) ==
+        some (some 32, [none, some 32, none])),
    check "an asm constraint written as rendered is refused as 'written' (#114)"
      (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "void f(int r) { __asm__ (\"\" : \"=ri\"(r)); }")).replace
         "\"written\":\"=ri\"" "\"written\":\"=r\"") with

@@ -321,6 +321,14 @@ def profileCases : List TestCase :=
       ({ envWith [("/sys/m.h", "#define LCF_DI __attribute__ ((__mode__ (__DI__)))\n")]
          with profile := Profile.ofList [.modeAttr] })
       "#include <m.h>\nint x LCF_DI;\n" "profile.mode",
+    elabOk "a K&R parameter's mode gives its declared type (#114 review)" (env [])
+      "int f(x) int x __attribute__((mode(DI))); { return sizeof x; }\nint g(y) double y __attribute__((__mode__(__SF__))); { return sizeof y; }"
+      (fun e =>
+        let pt (n : String) : Option CType :=
+          ((e.program.functions.find? (·.name == n)).bind (·.body)).bind fun (b : FunctionBody) =>
+            b.params[0]?.map (·.var.type.ty)
+        pt "f" == some (.int .long) && pt "g" == some (.float .float)),
+    rejected .modeAttr "int f(x) int x __attribute__((mode(DI))); { return sizeof x; }",
     elabOk "a mode that gives the type it applies to" (env [.modeAttr])
       "int x __attribute__((mode(SI))); long y __attribute__((mode(DI)));\nfloat f __attribute__((mode(SF)));\nunsigned char c __attribute__((mode(QI)));",
     rejected .machineConstraint "void f(unsigned short p) { __asm__ volatile (\"inb %w0, %%al\" : : \"Nd\"(p) : \"eax\"); }",
@@ -343,6 +351,13 @@ def profileCases : List TestCase :=
     elabOk "__has_builtin is 0 for the libc builtins under the profile" (env [.libcBuiltin])
       ("#if __has_builtin(__builtin_strlen) || __has_builtin(__builtin_memset) || " ++
        "!__has_builtin(__builtin_memcpy) || !defined(__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__)\n#error wrong\n#endif\n"),
+    elabOk "a libc builtin guarded by __has_builtin, with a fallback" (env [.libcBuiltin])
+      ("unsigned long len(const char *s) {\n#if __has_builtin(__builtin_strlen)\n" ++
+       "  return __builtin_strlen(s);\n#else\n  unsigned long n = 0; while (s[n]) n++; return n;\n" ++
+       "#endif\n}\n"),
+    elabOk "__has_builtin follows the profile, not the macro the user may undefine"
+      { env [.libcBuiltin] with macros := #[.undef "__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__"] }
+      "#if __has_builtin(__builtin_strlen) || defined(__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__)\n#error wrong\n#endif\n",
     elabOk "__has_builtin is 1 for them otherwise" (env [])
       ("#if !__has_builtin(__builtin_strlen) || defined(__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__)\n" ++
        "#error wrong\n#endif\n"),
@@ -639,8 +654,13 @@ def completeness : TestCase :=
         -- elaborateIO read, for the assembler names.
         let pre := InternalCpp.runPure env' f.toString src.toUTF8
         let (tu, _, sys) := Syntax.parseTextFull env'.dialect f.toString pre.text
+        -- A libc builtin counts when its call survives preprocessing under
+        -- the profile, where `__has_builtin` is 0 for it (a program may
+        -- guard it with a fallback).
+        let preL := InternalCpp.runPure { env' with profile := Profile.ofList [.libcBuiltin] }
+          f.toString src.toUTF8
         let fs := featuresIn e.program ++ (if asmLabelsIn tu sys then [.asmLabel] else []) ++
-          (if libcBuiltinsIn pre.text then [.libcBuiltin] else [])
+          (if preL.ok && libcBuiltinsIn preL.text then [.libcBuiltin] else [])
         found := found ++ fs
         for c in fs do
           match elaborate { env' with profile := Profile.ofList [c] } src f.toString with
