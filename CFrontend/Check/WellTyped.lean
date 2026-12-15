@@ -2059,12 +2059,27 @@ def asmPinOf (x : Expr) : Option (String × String) :=
     | _ => none
   n?.bind fun n => (Γ.vars.find? (·.name == n)).bind fun v => v.asmRegister.map (n, ·)
 
+/-- Whether a local is an explicit register variable (`LocalVar.asmRegister`). -/
+def isRegVar (n : String) : Bool := (Γ.vars.find? (·.name == n)).any (·.asmRegister.isSome)
+
+/-- Whether an expression is an explicit register variable. -/
+def isRegVarExpr : Expr → Bool
+  | .mk (.var (.local n)) _ _ _ => isRegVar Γ n
+  | _ => false
+
+/-- Whether an `asm` operand names an explicit register variable without
+being it (`AsmPinOperand.mentions`). -/
+def asmMentionsOf (x : Expr) : Bool :=
+  (asmPinOf Γ x).isNone && x.namesLocal (isRegVar Γ)
+
 /-- The operands of an `asm` statement as `AsmTarget.pinProblem` takes them. -/
 def asmPinOutputs (a : AsmInfo) (outs : Array Expr) : List (AsmOutputMode × AsmPinOperand) :=
-  (a.outputs.toList.zip outs.toList).map fun ox => (ox.1.mode, { constraint := ox.1.constraint, var := asmPinOf Γ ox.2 })
+  (a.outputs.toList.zip outs.toList).map fun ox =>
+    (ox.1.mode, { constraint := ox.1.constraint, var := asmPinOf Γ ox.2, mentions := asmMentionsOf Γ ox.2 })
 
 def asmPinInputs (a : AsmInfo) (ins : Array Expr) : List AsmPinOperand :=
-  (a.inputs.toList.zip ins.toList).map fun ix => { constraint := ix.1.constraint, var := asmPinOf Γ ix.2 }
+  (a.inputs.toList.zip ins.toList).map fun ix =>
+    { constraint := ix.1.constraint, var := asmPinOf Γ ix.2, mentions := asmMentionsOf Γ ix.2 }
 
 /-- An operand in memory: an lvalue designating an object (of any object
 type, an array or incomplete one included: GNU `m` names the storage), not
@@ -2272,8 +2287,10 @@ inductive ExprWT : Env → Expr → Prop
   | comma : Common Γ T cat → CommaOK r T cat → ExprWT Γ l → ExprWT Γ r →
       ExprWT Γ (.mk (.comma l r) T cat loc)
   | deref : Common Γ T cat → DerefOK x T cat → ExprWT Γ x → ExprWT Γ (.mk (.deref x) T cat loc)
-  | addrOf : Common Γ T cat → AddrOfOK x T cat → ExprWT Γ x →
-      ExprWT Γ (.mk (.addrOf x) T cat loc)
+  /-- The operand is not an explicit register variable (6.5.3.2p1: not
+  declared `register`; the AST records only these). -/
+  | addrOf : Common Γ T cat → AddrOfOK x T cat → isRegVarExpr Γ x = false →
+      ExprWT Γ x → ExprWT Γ (.mk (.addrOf x) T cat loc)
   | member : Common Γ T cat → MemberOK Γ false x c i T cat → ExprWT Γ x →
       ExprWT Γ (.mk (.member x c i) T cat loc)
   | bitField : Common Γ T cat → MemberOK Γ true x c i T cat → ExprWT Γ x →
@@ -2844,8 +2861,8 @@ def isBlockStmt : Stmt → Bool
   | _ => false
 
 /-- An explicit register variable (`LocalVar.asmRegister`): of an integer,
-pointer, `float` or `double` type of at most the register size, not
-`volatile`, in a register of the target its type allows
+pointer, `float` or `double` type of at most the register size, neither
+`volatile` nor `const`, of its type's own alignment, in a register of the target its type allows
 (`AsmTarget.regVarOK`: a general register, or a floating-point one for
 `float` and `double`). Every other local qualifies. -/
 def regVarOKB (t : Target) (p : Program) (v : LocalVar) : Bool :=
@@ -2857,8 +2874,9 @@ def regVarOKB (t : Target) (p : Program) (v : LocalVar) : Bool :=
       | .int _ | .enum _ | .pointer _ => some false
       | _ => none
     match float with
-    | some fl => !v.type.quals.volatile && (sizeOfTy t p v.type.ty).any (· ≤ t.asm.regOperandSize) &&
-        t.asm.regVarOK fl r
+    | some fl => !v.type.quals.volatile && !v.type.quals.const && v.type.quals.align == 0 &&
+        alignOfTy t p v.type.ty == some v.align &&
+        (sizeOfTy t p v.type.ty).any (· ≤ t.asm.regOperandSize) && t.asm.regVarOK fl r
     | none => false
 
 /-- A function body: unique names for its automatic objects (PLAN.md,

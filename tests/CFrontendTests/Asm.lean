@@ -227,6 +227,19 @@ def srcSys1A64 : String :=
   "long f(long n, long a) { register long x8 __asm__(\"x8\") = n; register long x0 __asm__(\"x0\") = a; " ++
   "__asm__ __volatile__(\"svc 0\" : \"=r\"(x0) : \"r\"(x8), \"0\"(x0) : \"memory\", \"cc\"); return x0; }"
 
+/-- Locals each checker rule below can break alone: `u` is in no asm and has
+no initializer, `w` is an ordinary local whose address is taken, `m` an
+ordinary local in an asm operand that is an expression. -/
+def srcLocals : String :=
+  "long f(long a) { register long u __asm__(\"r12\"); register long v __asm__(\"rdi\") = a; " ++
+  "long w = 2, m = 3; long *p = &w; long r, s; " ++
+  "__asm__(\"lea 1(%1), %0\" : \"=r\"(r) : \"r\"(v)); __asm__(\"lea 1(%1), %0\" : \"=r\"(s) : \"r\"(m + 1)); " ++
+  "return r + s + *p; }"
+
+/-- Apply `f` to the local written `src`. -/
+def mapLocal (p : Program) (src : String) (f : LocalVar → LocalVar) : Program :=
+  mapLocals p fun v => if v.source == src then f v else v
+
 def pin (c : String) (v : Option (String × String) := none) : AsmPinOperand :=
   { constraint := (AsmConstraint.parseInput c).toOption.getD default, var := v }
 def pinOut (c : String) (v : Option (String × String) := none) : AsmOutputMode × AsmPinOperand :=
@@ -238,6 +251,7 @@ def regVars : List TestCase :=
   let a := AsmTarget.aarch64
   let p := elabC srcSys4
   let pa := elabC srcSys1A64 Target.aarch64_linux
+  let pl := elabC srcLocals
   let setReg (r : String) : LocalVar → LocalVar := fun v =>
     if v.asmRegister.isSome then { v with asmRegister := some r } else v
   [checkEq "eax is rax" (x.regVarName "eax") (.reg "rax"),
@@ -271,9 +285,19 @@ def regVars : List TestCase :=
      (some (.conflict 0 1 "r10")),
    checkEq "a single-register output and a register variable output"
      (x.pinProblem [pinOut "=a", pinOut "=r" (some ("b", "rax"))] [] []) (some (.conflict 0 1 "rax")),
+   checkEq "a matching input whose output may be in another register"
+     (x.pinProblem [pinOut "=r"] [pin "0" (some ("a", "r13"))] []) (some (.notAllowed 1 "r13")),
+   checkEq "a matching input whose output is in its register"
+     (x.pinProblem [pinOut "=a"] [pin "0" (some ("a", "rax"))] []) none,
    checkEq "an output in the register of a matching input"
      (x.pinProblem [pinOut "=r", pinOut "=r" (some ("b", "rdi"))] [pin "0" (some ("a", "rdi"))] [])
-     (some (.shared 0 1 "rdi")),
+     (some (.notAllowed 2 "rdi")),
+   checkEq "a matching input forced into a register variable's register"
+     (x.pinProblem [pinOut "=a"] [pin "0", pin "r" (some ("z", "rax"))] []) (some (.shared 1 2 "rax")),
+   checkEq "an immediate-or-register input with the register of a register variable"
+     (x.pinProblem [pinOut "=r"] [pin "ai", pin "r" (some ("z", "rax"))] []) (some (.shared 1 2 "rax")),
+   checkEq "an expression of a register variable"
+     (x.pinProblem [pinOut "=r"] [{ pin "r" with mentions := true }] []) (some (.mentions 1)),
    checkEq "a matching input in another register"
      (x.pinProblem [pinOut "=r" (some ("b", "rsi"))] [pin "0" (some ("a", "rdi"))] [])
      (some (.conflict 0 1 "rdi")),
@@ -284,7 +308,7 @@ def regVars : List TestCase :=
      (x.pinProblem [] [pin "r" (some ("a", "r10")), pin "rm" (some ("a", "r10"))] []) none,
    checkEq "a '+' output and an input in its register"
      (x.pinProblem [pinOut "+r" (some ("a", "r10"))] [pin "r" (some ("b", "r10"))] [])
-     (some (.shared 1 0 "r10")),
+     (some (.shared 0 1 "r10")),
    checkEq "a single-register input and a register variable input"
      (x.pinProblem [pinOut "=r"] [pin "a", pin "r" (some ("a", "rax"))] []) (some (.conflict 1 2 "rax")),
    checkEq "an output and an input in one register" 
@@ -306,13 +330,23 @@ def regVars : List TestCase :=
    fails "an SSE register for a long" (mapLocals p (setReg "xmm1")),
    fails "an unknown register" (mapLocals p (setReg "foo")),
    fails "an aarch64 register on x86-64" (mapLocals p (setReg "x0")),
+   passes "the locals" pl,
+   passes "an unused register variable in another register" (mapLocal pl "u" ({ · with asmRegister := some "rbx" })),
    fails "a volatile register variable"
-     (mapLocals p fun v => if v.asmRegister.isSome then { v with type := .mk v.type.ty { volatile := true } none } else v),
+     (mapLocal pl "u" fun v => { v with type := .mk v.type.ty { volatile := true } none }),
+   fails "a const register variable"
+     (mapLocal pl "u" fun v => { v with type := .mk v.type.ty { const := true } none }),
+   fails "an over-aligned register variable" (mapLocal pl "u" ({ · with align := 16 })),
+   fails "an aligned type" (mapLocal pl "u" fun v => { v with type := .mk v.type.ty { align := 16 } none }),
    fails "an aggregate register variable"
-     (mapLocals p fun v => if v.asmRegister.isSome then { v with type := .ofType (.array v.type (.fixed 2)) } else v),
+     (mapLocal pl "u" fun v => { v with type := .ofType (.array v.type (.fixed 2)), align := 8 }),
+   fails "the address of a register variable" (mapLocal pl "w" ({ · with asmRegister := some "rbx" })),
+   fails "an asm operand that is an expression of a register variable"
+     (mapLocal pl "m" ({ · with asmRegister := some "rbx" })),
    fails "a parameter with a register"
      { p with functions := p.functions.map fun fd => { fd with body := fd.body.map fun b =>
-         { b with params := b.params.map fun q => { q with var := { q.var with asmRegister := some "rdx" } } } } },
+         { b with params := b.params.map fun q =>
+             if q.var.source == "n" then { q with var := { q.var with asmRegister := some "rax" } } else q } } },
    fails "its register clobbered"
      (mutate p fun a o i => .asm { a with clobbers := a.clobbers.push "r10" } o i),
    fails "a constraint without its register"

@@ -115,23 +115,40 @@ d["types"][t["base"]]["quals"]["const"] = True
 json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-atomics-gnu17.json" "$WORK/atomicq.json" &&
   refuse "a qualified atomic base" json.decode "$WORK/atomicq.json"
 grep -qF "the base of an atomic type must be an unqualified type" "$WORK/err" || bad "qualified atomic base: unclear message"
-# Explicit register variables (tests/elab/ok/asm-register-vars.c): the
-# decoder refuses an `asmRegister` that is not a string, and the checker one
-# the target does not allow for the variable, and one on a parameter.
-regmut() {  # regmut NAME ID PYTHON
-  python3 -I -c '
+# Explicit register variables (tests/json/regvars.c): the decoder refuses an
+# `asmRegister` that is not a string, and the checker each rule alone: a
+# register the target does not allow for the variable, a volatile or const
+# one, one with another alignment or an aligned type, one on a parameter, the address of one,
+# and an asm operand that is an expression of one.
+regmut() {  # regmut NAME ID MESSAGE PYTHON
+  if python3 -I -c '
 import json, sys
 d = json.load(open(sys.argv[1]))
 b = next(f for f in d["functions"] if f.get("body"))["body"]
-v = next(l for l in b["locals"] if "asmRegister" in l)
-'"$3"'
-json.dump(d, open(sys.argv[2], "w"))' "$WORK/ok-asm-register-vars-gnu17.json" "$WORK/reg-$1.json" &&
+loc = {l["source"]: l for l in b["locals"]}
+def qual(l, **q):
+    t = json.loads(json.dumps(d["types"][l["type"]]))
+    t["quals"].update(q)
+    d["types"].append(t)
+    l["type"] = len(d["types"]) - 1
+'"$4"'
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-regvars-gnu17.json" "$WORK/reg-$1.json"; then
     refuse "register variable: $1" "$2" "$WORK/reg-$1.json"
+    [ -z "$3" ] || grep -qF "$3" "$WORK/err" || bad "register variable: $1: expected the message '$3':"
+  else
+    bad "register variable: $1: the mutation failed"
+  fi
 }
-regmut number json.decode 'v["asmRegister"] = 10'
-regmut stack-pointer json.check 'v["asmRegister"] = "rsp"'
-regmut sse json.check 'v["asmRegister"] = "xmm0"'
-regmut parameter json.check 'b["params"][0]["var"]["asmRegister"] = "rdi"'
+regmut number json.decode "" 'loc["u"]["asmRegister"] = 10'
+regmut stack-pointer json.check "explicit register variable" 'loc["u"]["asmRegister"] = "rsp"'
+regmut sse json.check "explicit register variable" 'loc["u"]["asmRegister"] = "xmm0"'
+regmut volatile json.check "explicit register variable" 'qual(loc["u"], volatile=True)'
+regmut const json.check "explicit register variable" 'qual(loc["u"], const=True)'
+regmut align json.check "explicit register variable" 'loc["u"]["align"] = 16'
+regmut aligned-type json.check "explicit register variable" 'qual(loc["u"], align=16); loc["u"]["align"] = 16'
+regmut parameter json.check "explicit register variable" 'b["params"][0]["var"]["asmRegister"] = "rsi"'
+regmut address json.check "lvalue that is not a register variable" 'loc["w"]["asmRegister"] = "rbx"'
+regmut expression json.check "asm: an operand" 'loc["m"]["asmRegister"] = "rbx"'
 # Variably modified declarations (tests/json/vla.c): the checker refuses a
 # removed bound, an allocation under a label, an allocation aligned below its
 # element type, and a type bound by a name that is not in scope.

@@ -2262,11 +2262,12 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- A local explicit register variable (GCC manual, *Local Register
   -- Variables*). GCC ignores the label, with a warning, on an automatic
   -- object not declared `register`, and makes it the symbol of a static one.
-  let asmReg ← match asmName asmLabel with
+  let asmReg ← match asmLabel with
     | none => pure none
-    | some label =>
+    | some lit =>
       if s.storage != some .register then
         fail pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}', which is not declared 'register' (an explicit register variable)"
+      let label ← asmText pos "the register name of an explicit register variable" lit
       pure (some (← regVarRegister s a name pos d.type label))
   if s.threadLocal && s.storage != some .static then
     fail pos "decl.thread-local-block" s!"'_Thread_local' on the block-scope object '{name}', which is neither static nor extern"
@@ -2707,6 +2708,8 @@ partial def regVarRegister (s : Specs) (a : AttrInfo) (name : String) (pos : Src
     fail pos "unsupported.asm-register" s!"the register variable '{name}' has type '{← showType t}': only an integer, pointer, float or double of at most {tg.asm.regOperandSize} bytes is supported"
   if t.quals.volatile then
     fail pos "unsupported.asm-register" s!"the register variable '{name}' is volatile (GCC: optimization may eliminate its reads and writes)"
+  if t.quals.const then
+    fail pos "unsupported.asm-register" s!"the register variable '{name}' is const (GCC may use its value, not the register, for an asm operand)"
   if explicitAlign s a || t.quals.align != 0 then
     fail pos "unsupported.asm-register" s!"an alignment on the register variable '{name}' is not supported"
   let float := ty matches .float _
@@ -2768,6 +2771,14 @@ partial def asmRegVarOf (x : AExpr) : ElabM (Option (String × String)) := do
   match n?, ← getFn with
   | some n, some c => return (c.asmRegs[n]?).map (n, ·)
   | _, _ => return none
+
+/-- Whether an `asm` operand names an explicit register variable without
+being one (`AsmPinOperand.mentions`). -/
+partial def asmMentionsRegVar (x : AExpr) : ElabM Bool := do
+  if (← asmRegVarOf x).isSome then return false
+  match ← getFn with
+  | some c => return x.namesLocal (c.asmRegs.contains ·)
+  | none => return false
 
 /-- Whether some part of an object type is `const` (an element of an
 array, or a member). -/
@@ -2963,10 +2974,12 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
   -- Explicit register variables among the operands (`AsmTarget.pinProblem`).
   let mut outPins : Array (AsmOutputMode × AsmPinOperand) := #[]
   for (o, x) in outInfo.zip outEs do
-    outPins := outPins.push (o.mode, { constraint := o.constraint, var := ← asmRegVarOf x })
+    outPins := outPins.push
+      (o.mode, { constraint := o.constraint, var := ← asmRegVarOf x, mentions := ← asmMentionsRegVar x })
   let mut inPins : Array AsmPinOperand := #[]
   for (i, x) in inInfo.zip inEs do
-    inPins := inPins.push { constraint := i.constraint, var := ← asmRegVarOf x }
+    inPins := inPins.push
+      { constraint := i.constraint, var := ← asmRegVarOf x, mentions := ← asmMentionsRegVar x }
   let fn ← getFn
   let opName (k : Nat) : String :=
     let v := if k < outPins.size then outPins[k]!.2.var else (inPins[k - outPins.size]?).bind (·.var)
@@ -2975,10 +2988,12 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     | none => s!"asm operand {k}"
   match t.asm.pinProblem outPins.toList inPins.toList clobbers.toList with
   | none => pure ()
+  | some (.mentions k) =>
+    fail pos "unsupported.asm-register-operand" s!"{opName k} is an expression that uses a register variable: only the variable itself is supported as an operand (GCC treats some such expressions as the variable, in its register)"
   | some (.clobbered k r) =>
     fail pos "asm.register-clobber" s!"the register variable of {opName k} is in '{r}', which the asm clobbers"
   | some (.notAllowed k r) =>
-    fail pos "unsupported.asm-register-operand" s!"{opName k} is a register variable in '{r}', which its constraint does not allow (GCC then uses another register)"
+    fail pos "unsupported.asm-register-operand" s!"{opName k} is a register variable in '{r}', which its constraint does not allow, or a matching input whose output need not be in '{r}' (GCC then uses another register)"
   | some (.conflict k l r) =>
     fail pos "asm.register-conflict" s!"{opName k} and {opName l} are both in '{r}', which GCC rejects (invalid hard register usage, or impossible constraints)"
   | some (.shared k l r) =>

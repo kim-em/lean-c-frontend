@@ -33,7 +33,7 @@ int names(int x) {
 
 double fp(double d) {
   register double x __asm__("xmm3") = d;
-  register const float f __asm__("xmm15") = 1.0f;
+  register float f __asm__("xmm15") = 1.0f;
   __asm__("# %0 %1" : "+x"(x) : "x"(f));
   return x;
 }

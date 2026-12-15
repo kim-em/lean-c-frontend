@@ -32,6 +32,35 @@ static __inline long sys6(long n, long a1, long a2, long a3, long a4, long a5, l
   return ret;
 }
 
+/* The asm reads r10, r8 and r9 directly, as the kernel does for the fourth
+   to sixth arguments of a system call. */
+static long sum3(long a, long b, long c) {
+  register long r10 __asm__("r10") = a;
+  register long r8 __asm__("r8") = b;
+  register long r9 __asm__("r9") = c;
+  long s;
+  __asm__("leaq (%%r10,%%r8), %0\n\taddq %%r9, %0" : "=&r"(s) : "r"(r10), "r"(r8), "r"(r9));
+  return s;
+}
+
+/* System calls whose results depend on the arguments in r10, r8 and r9:
+   pread64 with an offset (r10), and mmap with its flags (r10), file
+   descriptor (r8) and offset (r9), compared with pread64 at that offset. */
+static void file_calls(void) {
+  long fd = sys3(2, (long)"/proc/self/exe", 0, 0); /* open, O_RDONLY */
+  char head[4] = {0}, at[16], *map;
+  long got = sys4(17, fd, (long)head, 3, 1); /* pread64 at offset 1: "ELF" */
+  long got2 = sys4(17, fd, (long)at, sizeof at, 4096);
+  map = (char *)sys6(9, 0, 4096, 1, 2, fd, 4096); /* PROT_READ, MAP_PRIVATE */
+  int same = got2 == (long)sizeof at && (unsigned long)map < -4096UL;
+  for (int i = 0; same && i < (int)sizeof at; i++)
+    same = map[i] == at[i];
+  printf("pread %ld %s, mmap agrees: %d\n", got, head, same);
+  if ((unsigned long)map < -4096UL)
+    sys3(11, (long)map, 4096, 0); /* munmap */
+  sys3(3, fd, 0, 0); /* close */
+}
+
 /* Other names of a register (`eax` is `rax`), and narrower types. */
 static long names(void) {
   register long a __asm__("r12") = 1;
@@ -107,5 +136,7 @@ int main(void) {
   printf("r13 %ld, twice %ld, rsi %ld, ptr %d\n", read_r13(), twice_plus_one(20), via_rsi(7),
          ptr_r14(buf) == (void *)buf);
   printf("sse %g, loop %ld, names %ld\n", sse(1.25), loop(), names());
+  printf("sum %ld\n", sum3(1, 20, 300));
+  file_calls();
   return 0;
 }

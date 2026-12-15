@@ -859,7 +859,8 @@ object, whose `LocalVar.asmRegister` is the register, by its canonical name
 (`AsmTarget.regVarName`; the names a clobber may list, a leading `%`
 dropped: `"eax"` and `"al"` are `rax`, `"w0"` is `x0`, `"d0"` is `v0`). The
 object is declared `register`, so its address is never taken
-(`expr.register-address`), and it is never a memory operand. Its one extra
+(`expr.register-address`; the checker's `ExprWT.addrOf` requires it), and
+it is never a memory operand. Its one extra
 meaning is for an extended `asm` of which it is itself an operand (an
 output that is the variable, or an input that is its value, its lvalue
 conversion; `AsmPinOperand`): there the operand is in that register. The
@@ -896,8 +897,12 @@ of type `float` or `double` in an SSE or SIMD and floating-point register
   `long double`, complex and atomic types, `nullptr_t`), a `float` or `double`
   in a general register or an integer in an SSE register (which GCC
   accepts), a `volatile` variable (GCC warns that optimisation may remove
-  its reads and writes) and an alignment of its own (`aligned`, or an
-  aligned typedef's);
+  its reads and writes), a `const` one (GCC may use its constant value, not
+  the register, for an operand) and an alignment of its own (`aligned`, or
+  an aligned typedef's: `LocalVar.align` is the type's, and the type has no
+  `Quals.align`); the label is an ordinary string literal (`asm.string`
+  for `L"r10"` and the other prefixes, as for constraints; GCC: "a wide
+  string is invalid in this context");
 - among the operands of an `asm` (`AsmTarget.pinProblem`; operands numbered
   as in the template): a register variable whose register the clobbers name
   (by any of its names) is `asm.register-clobber` (GCC: "'asm' specifier
@@ -905,16 +910,29 @@ of type `float` or `double` in an SSE or SIMD and floating-point register
   register, an early-clobbered output in the register of an input, a
   matching input that is a register variable in another register than the
   output it matches (when that is a register variable too), and an operand
-  whose constraint allows exactly one register (`"a"`, `"=a"`) where a
-  register variable of the same kind (input or output) is, are
-  `asm.register-conflict` (GCC: "invalid hard register usage",
-  "impossible constraints"); a register variable whose constraint (for a
-  matching input, the matched output's) does not allow its register
-  (`"a"(r10)`: GCC copies the value to `rax`), two inputs with different
-  values in one register (two register variables, or a `+` output's
-  implicit input and another variable), and an output that a matching input
-  puts in the register of another output, which GCC all accept, are
-  `unsupported.asm-register-operand`.
+  whose constraint allows registers only, exactly one of them (`"a"`,
+  `"=a"`), where a register variable of the same kind (input or output)
+  is, are `asm.register-conflict` (GCC: "invalid hard register usage",
+  "impossible constraints"); the following, some of which GCC accepts and
+  some of which it rejects depending on its register allocation, are
+  `unsupported.asm-register-operand`:
+  - an operand that is an expression naming a register variable without
+    being it (`"r"((long)r10)`, `"r"(r10 + 0)`, `"r"(!r10)`, which GCC
+    treats as the variable, in its register, and `"r"(r10 + 1)`, which it
+    does not);
+  - a register variable whose constraint does not allow its register
+    (`"a"(r10)`: GCC copies the value to `rax`), and a matching input that
+    is a register variable whose output is not a register variable in the
+    same register and does not have that register as its only one
+    (`"=r"(out) : "0"(in13)`: GCC may put both in another register);
+  - two inputs with different values in one register (two register
+    variables, or a `+` output's implicit input and another variable), and
+    an input (or output) that may be only in the register of an input (or
+    output) register variable without being required there by a
+    register-only constraint: a matching input whose output's constraint
+    allows only that register (`"=a"(o) : "0"(y), "r"(rax_var)`), or a
+    constraint that allows that register and an immediate or memory
+    (`"ai"(x + 1)`).
 
 **Constraints** (`CFrontend/Asm.lean`) are parsed into `AsmConstraint`:
 `places`, the places the operand may be in, in the order written, and

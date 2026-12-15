@@ -529,8 +529,9 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .deref h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
   | C, hC, .mk (.addrOf x) T cat loc, h => by
-    simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
-    exact .addrOf h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    exact .addrOf h.1 h.2.1.1 h.2.1.2 (checkExpr_sound C hC x h.2.2)
   | C, hC, .mk (.member x c i) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .member h.1 h.2.1 (checkExpr_sound C hC x h.2.2)

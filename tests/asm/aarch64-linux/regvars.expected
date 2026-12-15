@@ -3,3 +3,5 @@ hello from a raw write syscall
 write: 31 1
 getpid agrees: 1
 direct 42, ptr 1, fp 3, out 77
+sum 321
+pread 3 ELF, mmap agrees: 1

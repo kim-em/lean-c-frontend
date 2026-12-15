@@ -351,14 +351,18 @@ Not yet complete, and what remains for each:
   explicit diagnostics: global register variables
   (`unsupported.global-register`), `asm` labels on other block-scope
   objects and on K&R parameter declarations (`unsupported.asm-label`), and
-  the registers, types and operand uses GCC accepts outside the subset
-  (`unsupported.asm-register`, `unsupported.asm-register-operand`). Tests:
+  the registers, types, qualifiers (`volatile`, `const`) and operand uses
+  outside the subset, many of which GCC accepts (`unsupported.asm-register`,
+  `unsupported.asm-register-operand`; an operand that is an expression of a
+  register variable, such as `(long)r10`, is among them). Tests:
   `tests/elab/ok/asm-register-vars.c`, `tests/elab/fail/asm-register-*.c`,
-  `tests/emitc/progs/asm_regvars_x86.c` (raw `write` and `getpid` system
-  calls, original against round trip), `tests/emitc/progs/regvars_plain_x86.c`
+  `tests/emitc/progs/asm_regvars_x86.c` (raw system calls, `pread64` and
+  `mmap` among them so that the results depend on `r10`, `r8` and `r9`,
+  original against round trip), `tests/emitc/progs/regvars_plain_x86.c`
   (register variables without `asm`, which the interpreter runs),
   `tests/asm/aarch64-linux/regvars.c` (the same under qemu),
-  `tests/asm/*/fail/regvar-*.c` and `tests/CFrontendTests/Asm.lean`.
+  `tests/asm/*/fail/regvar-*.c`, `tests/json/regvars.c` (the checker's
+  rules, one corrupted encoding each) and `tests/CFrontendTests/Asm.lean`.
 
 - The Lean API (#38): `CFrontend.elaborate env source`, a pure function
   from a source text and an explicit environment (`CFrontend.Env`: target,
@@ -543,7 +547,9 @@ requirement `x86float`).
   none; version 1), the canonical register (`r10`, `rax` for `"eax"`, `x0`
   for `"w0"`, `v0` for `"d0"`) of a local declared `register T x
   __asm__("reg")`. Such a local is an ordinary automatic object, never a
-  parameter and never address-taken; when it is itself an operand of an
+  parameter, never address-taken, never `volatile` or `const`, and of its
+  type's own alignment; an `asm` operand is never an expression of one
+  other than the variable itself; when it is itself an operand of an
   extended `asm` (an output that is the variable, or an input that is its
   lvalue conversion) and the constraint allows its register, a backend must
   put the operand in that register (`docs/AST.md`, *Explicit register

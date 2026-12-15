@@ -6,7 +6,7 @@ function names: int (int), external linkage, external definition
   register variables: e: int in rax, c: unsigned char in r11, l: long in rax
   asm "# %0 %1 %2"; outputs =r; inputs r q; clobbers none
 function fp: double (double), external linkage, external definition
-  register variables: x: double in xmm3, f: const float in xmm15
+  register variables: x: double in xmm3, f: float in xmm15
   asm "# %0 %1"; outputs +x; inputs x; clobbers none
 function ptr: void *(void *), external linkage, external definition
   register variables: q: void * in r12

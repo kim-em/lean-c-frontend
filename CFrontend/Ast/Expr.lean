@@ -751,4 +751,56 @@ def plainAddress : Expr → Bool
   | _ => true
 end Expr
 
+mutual
+/-- Whether an expression names a local `n` with `P n` anywhere in it
+(statement expressions and compound literals included). -/
+def Expr.namesLocal (P : String → Bool) : Expr → Bool
+  | .mk n _ _ _ => ExprNode.namesLocal P n
+def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
+  | .var (.local n) => P n
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
+  | .vlaSizeof _ e | .conv _ e | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+    Expr.namesLocal P e
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+    Expr.namesLocal P a || Expr.namesLocal P b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
+  | .atomicFence _ | .atomicSignalFence _ => false
+  | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
+  | .builtin _ ⟨args⟩ _ => Expr.namesLocalL P args
+  | .compoundLit _ ⟨steps⟩ => InitStep.namesLocalL P steps
+  | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
+def Expr.namesLocalO (P : String → Bool) : Option Expr → Bool
+  | none => false
+  | some e => Expr.namesLocal P e
+def Expr.namesLocalL (P : String → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => Expr.namesLocal P e || Expr.namesLocalL P es
+def InitStep.namesLocalL (P : String → Bool) : List InitStep → Bool
+  | [] => false
+  | .store _ v :: ss => Expr.namesLocal P v || InitStep.namesLocalL P ss
+  | _ :: ss => InitStep.namesLocalL P ss
+def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
+  | .expr e => Expr.namesLocal P e
+  | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
+  | .block _ ⟨body⟩ => Stmt.namesLocalL P body
+  | .ite c a b => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
+  | .while c s | .switch c s => Expr.namesLocal P c || Stmt.namesLocal P s
+  | .doWhile s c => Stmt.namesLocal P s || Expr.namesLocal P c
+  | .for c st s => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
+  | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
+  | .ret e => Expr.namesLocalO P e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. => false
+  | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesLocal P e
+  | .vlaExit _ j => Stmt.namesLocal P j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesLocalL P outs || Expr.namesLocalL P ins
+def Stmt.namesLocalL (P : String → Bool) : List Stmt → Bool
+  | [] => false
+  | s :: ss => Stmt.namesLocal P s || Stmt.namesLocalL P ss
+end
+
 end CFrontend.Ast

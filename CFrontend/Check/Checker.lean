@@ -1286,8 +1286,8 @@ def checkExpr (C : Ctx) : Expr → Check
     checkExpr C x
   | .mk (.addrOf x) T cat loc => do
     common C T cat loc
-    req (decide (AddrOfOK x T cat)) loc
-      (C.fnMsg "'&' needs a non-bit-field lvalue, gives a pointer to its type (6.5.3.2)")
+    req (decide (AddrOfOK x T cat) && !isRegVarExpr C.env x) loc
+      (C.fnMsg "'&' needs a non-bit-field lvalue that is not a register variable, gives a pointer to its type (6.5.3.2)")
     checkExpr C x
   | .mk (.member x c i) T cat loc => do
     common C T cat loc
