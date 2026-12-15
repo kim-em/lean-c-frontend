@@ -462,7 +462,8 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   - argument default promotions.
 - Operators are resolved to typed forms:
   - signed or unsigned integer arithmetic at a stated width, and float or
-    double arithmetic;
+    double arithmetic (and, from milestone 15, `long double` arithmetic in
+    the target's format);
   - pointer plus integer, carrying the element size. For variably
     modified element types, the element size is a runtime expression;
   - pointer minus pointer, carrying the element size;
@@ -545,7 +546,9 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
     member is initialised;
   - a **flattened** list of data items, each one of: a run of zero bytes;
     an integer of width 1, 2, 4 or 8 with its value; a float or double bit
-    pattern; or a symbol address plus a byte offset. Together the items
+    pattern; from milestone 15, a `long double` bit pattern in the target's
+    format (on x86-64, the 10 bytes of the x87 value, followed by 6 bytes
+    of zeros, which are its padding in the 16-byte slot); or a symbol address plus a byte offset. Together the items
     cover the object exactly, with padding included. Runs of zeros are
     always merged into a single item.
 
@@ -1133,10 +1136,17 @@ work in other repositories, so they take priority within its plan.
     literals, the usual arithmetic conversions, conversions to and from
     every arithmetic type, arithmetic, comparisons, constant evaluation
     and static initialisers, `WellTyped`, the checker and its proof, the
-    interpreter, `--emit=c` and JSON. Each is differentially tested against
-    GCC on both targets, and literals against `strtold`.
-    `--reject=long-double` keeps rejecting them for consumers that cannot
-    compile them. `long double _Complex` stays rejected.
+    interpreter, `--emit=c` and JSON. Conversions to and from
+    `__int128` and `unsigned __int128` are exact (correctly rounded), from
+    `lean-hardware-float` primitives, never through `double`. The AST tags
+    the new arithmetic and data items explicitly (`docs/AST.md` gives
+    their JSON), and the checker verifies them as for `float` and
+    `double`. Each is differentially tested against GCC on both targets,
+    and literals against `strtold`. `--reject=long-double` keeps its whole
+    contract: it rejects `long double` written anywhere in the program,
+    including uses that produce no value (`char a[sizeof(long double)];`),
+    for consumers that cannot compile them. `long double _Complex` stays
+    rejected.
 
 ## Definition of done
 
