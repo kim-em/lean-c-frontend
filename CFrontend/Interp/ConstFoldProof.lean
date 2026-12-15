@@ -41,7 +41,9 @@ evaluates `e` to `v` in any environment and memory state.
 excludes `INT_MIN % -1`, which the elaborator reports as an overflow, as
 GCC does (`foldIntArith_rem_min_neg_one`). Reads of `constexpr` objects do
 not occur: the elaborator replaces each with the object's value (C23 6.6p7),
-and `iceVal` gives no value to an object's.
+bit-field members' included (of GCC's types of the fields, `IntKind.bits`
+for one narrower than its declared type), and `iceVal` gives no value to an
+object's.
 -/
 
 namespace CFrontend.Interp.ConstFold
@@ -307,7 +309,7 @@ theorem width_pos (t : Target) (ht : WidthsOK t) (k : IntKind) : 0 < t.intWidth 
   · subst hb; rw [intWidth_bool]; decide
   · have := ht k hb
     simp only [Target.intWidth, show (k == IntKind.bool) = false by cases k <;> simp_all <;> rfl]
-    simp; omega
+    cases k <;> simp <;> omega
 
 theorem width_int (t : Target) (ht : WidthsOK t) : 2 ≤ t.intWidth .int := by
   have := ht .int (by decide)

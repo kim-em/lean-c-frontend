@@ -33,7 +33,9 @@ The normalisation:
   order the listing first reaches them (`C1`, `E1`): from the objects and
   functions, the composites reached, then the bodies; the others follow,
   sorted by their contents (those with the same contents in their order in
-  the table). Tags and enumerator names are not printed;
+  the table). Tags and enumerator names are not printed. The structure
+  `--emit=c` defines to spell GCC's integer types of bit-field widths
+  (`__lcf_bits`, `Emit.bitsTypeName`) is not listed;
 - a function with a body has the prototype its body gives (for a K&R or
   `()` definition, of the incoming parameter types);
 - a member name `__lcf_kw_x` is `x` (`--emit=c` renames the strict-C
@@ -317,9 +319,13 @@ The bodies of the functions a program defines, under the normalisation of
   expression;
 - conversions are printed as casts to their type, without their kind, and
   a conversion to the operand's own type (ignoring qualifiers, alignments
-  of aligned types and whether a function type has a prototype) is dropped; an integer conversion or
-  negation of an integer constant, and a negation of a floating constant,
-  is folded;
+  of aligned types and whether a function type has a prototype) is dropped,
+  and so is the promotion of a bit-field's value to GCC's type of its width
+  (`IntKind.bits`) under a conversion to another type; an integer conversion or
+  negation of an integer constant, a negation of a floating constant, and a
+  shift, `|` or `-` of integer constants whose result is in the range of
+  its type (the 128-bit constants `--emit=c` builds from halves, and the
+  most negative ones it prints as `(-M) - 1`), are folded;
 - a K&R parameter whose type changes is an incoming parameter of the
   promoted type and a local initialised from it on entry, and a call
   without a prototype to a function the output declares with one converts
@@ -450,6 +456,12 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
   | .mk (.vlaSizeof _ sz) _ _ _ => simp c sz
   | .mk (.conv k x fc) ty cat loc =>
     let x := simp c x
+    -- A bit-field's value promoted to GCC's type of its width
+    -- (`IntKind.bits`), then converted to another type: `--emit=c` prints
+    -- the promotion implicitly, so the cast applies to the value itself.
+    let x := match x.node, x.ty.ty, ty.ty with
+      | .conv .intPromotion y _, .int (.bits ..), t => if sameLoose x.ty.ty t then x else y
+      | _, _, _ => x
     if k != .toVoid && sameLoose x.ty.ty ty.ty then x
     else match x.node, ty.ty, x.ty.ty with
       | .intConst v, .int kk, .int _ | .intConst v, .int kk, .enum _ =>
@@ -479,6 +491,25 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
         .mk (.floatConst (FloatBits.inf fk false)) ty .rvalue loc
       else .mk (.arith .div kind a b) ty cat loc
     | _, _, _ => .mk (.arith .div kind a b) ty cat loc
+  -- The 128-bit constants `--emit=c` builds from two halves
+  -- (`Emit.lit128`), and the most negative constants it prints as
+  -- `(-M) - 1`: shifts, `|` and `-` of integer constants are folded when
+  -- the result is in the range of the type.
+  | .mk (.arith op kind a b) ty cat loc =>
+    let a := simp c a
+    let b := simp c b
+    let folded : Option Int := match a.node, b.node, ty.ty with
+      | .intConst x, .intConst y, .int kk =>
+        let v? : Option Int := match op with
+          | .shl => if 0 ≤ x && 0 ≤ y && y < 128 then some (x * 2 ^ y.toNat) else none
+          | .bitOr => if 0 ≤ x && 0 ≤ y then some (Int.ofNat (x.toNat ||| y.toNat)) else none
+          | .sub => some (x - y)
+          | _ => none
+        v?.filter fun v => c.t.intMin kk ≤ v && v ≤ c.t.intMax kk
+      | _, _, _ => none
+    match folded with
+    | some v => .mk (.intConst v) ty.unqual .rvalue loc
+    | none => .mk (.arith op kind a b) ty cat loc
   -- `*&x` is `x`.
   | .mk (.deref x) ty cat loc =>
     match (simp c x).node with
@@ -872,9 +903,12 @@ def decls (t : Target) (p : Program) : String := Id.run do
     -- referenced, by their contents. Numbering by the order of the table
     -- would differ between a program and its output, which defines an
     -- anonymous member's type inside its enclosing definition, after the
-    -- forward declarations of the standalone ones.
+    -- forward declarations of the standalone ones. (Not the structure
+    -- `--emit=c` defines to spell GCC's types of widths,
+    -- `Emit.bitsTypeName`, which only `typeof` operands name.)
     let rest := (List.range p.composites.size).filter fun i =>
-      i != 0 && (p.composites[i]?.map (·.complete)).getD false
+      i != 0 && (p.composites[i]?.map (·.complete)).getD false &&
+        !((p.composites[i]?.bind (·.tag)).any (·.startsWith "__lcf_bits"))
     -- Largest first, so that a composite reached only from another one is
     -- numbered from it, not by its own contents. Composites with the same
     -- contents that nothing references keep their order in the table:

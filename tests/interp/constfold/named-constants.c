@@ -1,11 +1,11 @@
 /* lean-cfront: -std=gnu23 */
-/* constfold-min: 20 11 */
+/* constfold-min: 19 11 */
 /* Reads of named constants of every arithmetic type, which the elaborator
    replaces by their values (C23 6.6p7): a floating constexpr object cast
    to an integer type is an integer constant expression (6.6p8), as are a
-   bit-field member (still read, not replaced: its type is the field's) and
-   a zero-initialised member, of a structure or the active member of a
-   union. A comma operator may appear in an operand that is not evaluated
+   bit-field member (replaced by its value, of the type it promotes to:
+   bitfield-constants.c) and a zero-initialised member, of a structure or
+   the active member of a union. A comma operator may appear in an operand that is not evaluated
    (C11 6.6p3). */
 struct S { unsigned a : 3; int b; double d; long z; };
 constexpr struct S cs = {5, 7, 2.5};

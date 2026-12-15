@@ -142,7 +142,9 @@ function as an object, or a call through a pointer to an object),
 `no-return-value` (use of the value of a non-void function that returned
 without one, C11 6.9.1p12), `memcpy-overlap` (`memcpy`, `strcpy`),
 `invalid-bool` (a `_Bool` object holding neither 0 nor 1, a trap
-representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0),
+representation), `invalid-bits` (an object of GCC's integer type of a
+bit-field width, `IntKind.bits`, whose bytes hold a value outside its
+range, a trap representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0),
 `ctype-domain` (a `<ctype.h>` function called with a value that is neither
 `EOF` nor representable as `unsigned char`, C11 7.4p1), `vla-size` (a
 variable length array bound that is not positive, C11 6.7.6.2p5, or one
@@ -305,7 +307,10 @@ and slightly stricter than C:
    indeterminate byte they read. `memcpy`, `memmove` and `memset` copy and
    overwrite bytes without looking at them.
 6. A `_Bool` object holding a value other than 0 or 1 is a trap
-   representation: reading it is `ub invalid-bool`.
+   representation: reading it is `ub invalid-bool`. So is an object of a
+   `bits` type (`docs/AST.md`, *Types*) whose bytes, read as its carrier
+   type, hold a value outside its range (its padding bits do not extend the
+   value, as GCC assumes they do): reading it is `ub invalid-bits`.
 
 ### Effective types (C11 6.5p6–7), basic form
 
@@ -844,8 +849,8 @@ Two properties of the elaborator make the statement hold as written:
   reach the evaluators as reads: the elaborator replaces every read of the
   value of one of arithmetic or `nullptr_t` type by its value
   (`docs/AST.md`, *Conversions*), so the expression does not depend on
-  memory. The exception is a bit-field member, whose read stays a read
-  (no constant can have its type). A read has no value in `Check.iceVal`,
-  so the theorem does not cover an expression with one: `evalIntConst`
-  folds `s.a + 1` for a `constexpr` bit-field `s.a`, and
-  `--emit=constfold-check` checks it, but the proof does not.
+  memory. A bit-field member's read is replaced by its value, of GCC's
+  type of the field (an `IntKind.bits` type for one narrower than its
+  declared type), which promotes by the field's width, so `s.a + 1` for a
+  `constexpr` bit-field `s.a` is covered, and wraps at the field's width
+  where GCC computes there.
