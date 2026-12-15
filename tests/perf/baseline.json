@@ -14,6 +14,33 @@
     "array-lengths [json]": {
       "serialise": 0.497
     },
+    "block-chains": {
+      "check": 0.776,
+      "elaborate": 3.294,
+      "lex": 1.794,
+      "parse": 2.662,
+      "preprocess": 2.689,
+      "serialise": 0.04
+    },
+    "block-statics": {
+      "check": 9.924,
+      "elaborate": 9.076,
+      "lex": 3.438,
+      "parse": 5.093,
+      "preprocess": 5.252,
+      "serialise": 0.304
+    },
+    "callback-globals": {
+      "check": 1.069,
+      "elaborate": 1.752,
+      "lex": 0.559,
+      "parse": 1.063,
+      "preprocess": 0.889,
+      "serialise": 0.183
+    },
+    "callback-globals [json]": {
+      "serialise": 1.088
+    },
     "callback-params": {
       "check": 0.0270746064554664,
       "elaborate": 0.18818619784503424,
@@ -70,15 +97,15 @@
       "serialise": 12.232478580727195
     },
     "deep-typedef": {
-      "check": 0.388,
-      "elaborate": 1.319,
-      "lex": 0.237,
-      "parse": 0.441,
-      "preprocess": 0.425,
-      "serialise": 0.066
+      "check": 3.117,
+      "elaborate": 4.805,
+      "lex": 0.592,
+      "parse": 1.328,
+      "preprocess": 1.091,
+      "serialise": 0.172
     },
     "deep-typedef [json]": {
-      "serialise": 0.932
+      "serialise": 2.512
     },
     "emit-c-functions": {
       "check": 1.6365228595011374,
@@ -251,15 +278,15 @@
       "serialise": 1.2487468103571104
     },
     "typedef-pointers": {
-      "check": 2.041,
-      "elaborate": 4.348,
-      "lex": 1.112,
-      "parse": 1.622,
-      "preprocess": 1.666,
-      "serialise": 0.132
+      "check": 2.074,
+      "elaborate": 3.264,
+      "lex": 0.662,
+      "parse": 1.024,
+      "preprocess": 1.04,
+      "serialise": 0.147
     },
     "typedef-pointers [json]": {
-      "serialise": 1.979
+      "serialise": 1.883
     },
     "typedef-shadowing": {
       "check": 0.8080658569719581,
@@ -288,6 +315,33 @@
       },
       "array-lengths [json]": {
         "serialise": 0.497
+      },
+      "block-chains": {
+        "check": 0.776,
+        "elaborate": 3.294,
+        "lex": 1.794,
+        "parse": 2.662,
+        "preprocess": 2.689,
+        "serialise": 0.04
+      },
+      "block-statics": {
+        "check": 9.924,
+        "elaborate": 9.076,
+        "lex": 3.438,
+        "parse": 5.093,
+        "preprocess": 5.252,
+        "serialise": 0.304
+      },
+      "callback-globals": {
+        "check": 1.069,
+        "elaborate": 1.752,
+        "lex": 0.559,
+        "parse": 1.063,
+        "preprocess": 0.889,
+        "serialise": 0.183
+      },
+      "callback-globals [json]": {
+        "serialise": 1.088
       },
       "callback-params": {
         "check": 0.025912175691911378,
@@ -345,15 +399,15 @@
         "serialise": 12.232478580727195
       },
       "deep-typedef": {
-        "check": 0.388,
-        "elaborate": 1.319,
-        "lex": 0.237,
-        "parse": 0.441,
-        "preprocess": 0.425,
-        "serialise": 0.066
+        "check": 3.117,
+        "elaborate": 4.805,
+        "lex": 0.592,
+        "parse": 1.328,
+        "preprocess": 1.091,
+        "serialise": 0.172
       },
       "deep-typedef [json]": {
-        "serialise": 0.932
+        "serialise": 2.512
       },
       "emit-c-functions": {
         "check": 1.6365228595011374,
@@ -526,15 +580,15 @@
         "serialise": 1.2487468103571104
       },
       "typedef-pointers": {
-        "check": 2.041,
-        "elaborate": 4.348,
-        "lex": 1.112,
-        "parse": 1.622,
-        "preprocess": 1.666,
-        "serialise": 0.132
+        "check": 2.074,
+        "elaborate": 3.264,
+        "lex": 0.662,
+        "parse": 1.024,
+        "preprocess": 1.04,
+        "serialise": 0.147
       },
       "typedef-pointers [json]": {
-        "serialise": 1.979
+        "serialise": 1.883
       },
       "typedef-shadowing": {
         "check": 0.8080658569719581,
@@ -562,6 +616,33 @@
       },
       "array-lengths [json]": {
         "serialise": 0.497
+      },
+      "block-chains": {
+        "check": 0.776,
+        "elaborate": 3.294,
+        "lex": 1.794,
+        "parse": 2.662,
+        "preprocess": 2.689,
+        "serialise": 0.04
+      },
+      "block-statics": {
+        "check": 9.924,
+        "elaborate": 9.076,
+        "lex": 3.438,
+        "parse": 5.093,
+        "preprocess": 5.252,
+        "serialise": 0.304
+      },
+      "callback-globals": {
+        "check": 1.069,
+        "elaborate": 1.752,
+        "lex": 0.559,
+        "parse": 1.063,
+        "preprocess": 0.889,
+        "serialise": 0.183
+      },
+      "callback-globals [json]": {
+        "serialise": 1.088
       },
       "callback-params": {
         "check": 0.0270746064554664,
@@ -619,15 +700,15 @@
         "serialise": 10.816496881745266
       },
       "deep-typedef": {
-        "check": 0.388,
-        "elaborate": 1.319,
-        "lex": 0.237,
-        "parse": 0.441,
-        "preprocess": 0.425,
-        "serialise": 0.066
+        "check": 3.117,
+        "elaborate": 4.805,
+        "lex": 0.592,
+        "parse": 1.328,
+        "preprocess": 1.091,
+        "serialise": 0.172
       },
       "deep-typedef [json]": {
-        "serialise": 0.932
+        "serialise": 2.512
       },
       "emit-c-functions": {
         "check": 1.5487716076742861,
@@ -800,15 +881,15 @@
         "serialise": 1.2487468103571104
       },
       "typedef-pointers": {
-        "check": 2.041,
-        "elaborate": 4.348,
-        "lex": 1.112,
-        "parse": 1.622,
-        "preprocess": 1.666,
-        "serialise": 0.132
+        "check": 2.074,
+        "elaborate": 3.264,
+        "lex": 0.662,
+        "parse": 1.024,
+        "preprocess": 1.04,
+        "serialise": 0.147
       },
       "typedef-pointers [json]": {
-        "serialise": 1.979
+        "serialise": 1.883
       },
       "typedef-shadowing": {
         "check": 0.7342246627671004,
@@ -836,6 +917,33 @@
       },
       "array-lengths [json]": {
         "serialise": 0.497
+      },
+      "block-chains": {
+        "check": 0.776,
+        "elaborate": 3.294,
+        "lex": 1.794,
+        "parse": 2.662,
+        "preprocess": 2.689,
+        "serialise": 0.04
+      },
+      "block-statics": {
+        "check": 9.924,
+        "elaborate": 9.076,
+        "lex": 3.438,
+        "parse": 5.093,
+        "preprocess": 5.252,
+        "serialise": 0.304
+      },
+      "callback-globals": {
+        "check": 1.069,
+        "elaborate": 1.752,
+        "lex": 0.559,
+        "parse": 1.063,
+        "preprocess": 0.889,
+        "serialise": 0.183
+      },
+      "callback-globals [json]": {
+        "serialise": 1.088
       },
       "callback-params": {
         "check": 0.02690746250154952,
@@ -893,15 +1001,15 @@
         "serialise": 8.395338620915503
       },
       "deep-typedef": {
-        "check": 0.388,
-        "elaborate": 1.319,
-        "lex": 0.237,
-        "parse": 0.441,
-        "preprocess": 0.425,
-        "serialise": 0.066
+        "check": 3.117,
+        "elaborate": 4.805,
+        "lex": 0.592,
+        "parse": 1.328,
+        "preprocess": 1.091,
+        "serialise": 0.172
       },
       "deep-typedef [json]": {
-        "serialise": 0.932
+        "serialise": 2.512
       },
       "emit-c-functions": {
         "check": 1.182117549971037,
@@ -1074,15 +1182,15 @@
         "serialise": 1.2487468103571104
       },
       "typedef-pointers": {
-        "check": 2.041,
-        "elaborate": 4.348,
-        "lex": 1.112,
-        "parse": 1.622,
-        "preprocess": 1.666,
-        "serialise": 0.132
+        "check": 2.074,
+        "elaborate": 3.264,
+        "lex": 0.662,
+        "parse": 1.024,
+        "preprocess": 1.04,
+        "serialise": 0.147
       },
       "typedef-pointers [json]": {
-        "serialise": 1.979
+        "serialise": 1.883
       },
       "typedef-shadowing": {
         "check": 0.6031345514076943,

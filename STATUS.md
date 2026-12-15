@@ -1229,10 +1229,12 @@ requirement `x86float`).
   per level of a chain met first at its deepest typedef (now a
   robustness input, `typedef-chain-stack-32000`, with a 1 MB stack).
   Measured at 32000 on a loaded development host (ms; elaboration and
-  checking): `typedef-pointers` 8000 and 31000 before, about 260 and 105
-  now; `deep-typedef` 15000 and 31000 before, about 140 and 60 now; the
+  checking): `typedef-pointers` 8000 and 31000 before, about 300 and 250
+  now; `deep-typedef` 15000 and 31000 before, about 130 and 120 now; the
   32000-typedef chain met at its deepest typedef, checked in 7600 ms on
-  main, in 26 now. The scaling shapes `typedef-pointers` and
+  main, in 26 now. A type of at most 16 nodes is decided directly, without
+  the memo (`TypeMemo.ask`), so that many small distinct types cost no more
+  than on main (`pointer-arrays`). The scaling shapes `typedef-pointers` and
   `deep-typedef` measure every phase, at 32000 and 64000 (and 128000 for
   `deep-typedef`, whose checking is under the floor at 32000 on a fast
   machine), as `declarations` is, and the phases each shape is for must be
@@ -1246,9 +1248,9 @@ requirement `x86float`).
   JSON encoder's type table compares the types of different blocks
   structurally too, in time exponential in the depth of the chain (as on
   main; open). Output is byte for byte the same (every program of the
-  corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c` executes 0.14% more
-  user-space instructions, its phase times within noise (elaboration and
-  checking 1% slower, the best of 10 runs on a loaded host). The
+  corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c` executes 0.13% more
+  user-space instructions, its phase times within noise (the best of 10
+  runs on a loaded host). The
   baselines of the five shapes (and of the [json] variants of the first
   two and of `callback-globals`) were measured on a development host (AMD
   EPYC 9R14) until CI's replace them (`scaling.py --from-logs
