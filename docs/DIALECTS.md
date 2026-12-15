@@ -14,7 +14,8 @@ selects the same dialect plus the GNU extensions. The default is `gnu17`.
 | `-std=gnu17` | `201710L` | yes |
 | `-std=gnu23` | `202311L` | yes |
 
-In the ISO dialects, a GNU extension is an error, except:
+In the ISO dialects, a GNU extension (empty initialiser braces before C23,
+for example) is an error, except:
 - after `__extension__`;
 - in a system header (a file that the preprocessor's line markers flag
   with 3).

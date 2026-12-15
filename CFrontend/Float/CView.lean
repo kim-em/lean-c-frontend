@@ -40,6 +40,12 @@ def isNaN : FloatBits → Bool
   | binary32 b => X86Float.F32.isNaN b
   | binary64 b => X86Float.F64.isNaN b
 
+/-- Whether `v` is a signalling NaN (a NaN whose quiet bit, the most
+significant bit of the trailing significand, is clear). -/
+def isSNaN : FloatBits → Bool
+  | binary32 b => X86Float.F32.isSNaN b
+  | binary64 b => X86Float.F64.isSNaN b
+
 /-- Whether `v` is an infinity. -/
 def isInf : FloatBits → Bool
   | binary32 b => X86Float.F32.isInf b
@@ -80,6 +86,25 @@ def copysign : FloatBits → FloatBits → FloatBits
 def quiet : FloatBits → FloatBits
   | binary32 b => binary32 (IEEEFloat.Bits.quiet (f := Format.binary32) b)
   | binary64 b => binary64 (IEEEFloat.Bits.quiet (f := Format.binary64) b)
+
+/-! ## Free results
+
+`lean-hardware-float`'s C view states which results C permits for each
+operation (`IEEEFloat.C.BinOp.Permitted` and the rest,
+`IEEEFloat/C/Permitted.lean`). An operation has more than one permitted
+result exactly when an operand is a signalling NaN (every result is
+permitted, C11 F.2.1), or when it is not one of the exact operations (the
+sign operations `-x`, `fabs`, `copysign`, and a conversion to the
+operand's own format) and its result is a NaN (any quiet NaN is
+permitted); otherwise its result is forced (`isFree_false`). The
+interpreter reports a run that executes such an operation
+(`docs/INTERP.md`, *Free floating results*). -/
+
+/-- Whether an operation on `operands` with the result parts `results` has
+a free result: an operand is a signalling NaN, or the operation is not
+`exact` and a result part is a NaN. -/
+def isFree (exact : Bool) (operands results : List FloatBits) : Bool :=
+  operands.any (·.isSNaN) || (!exact && results.any (·.isNaN))
 
 /-! ## Constants -/
 
@@ -170,14 +195,15 @@ where
 
 /-! ## Conversions -/
 
-/-- `v` converted to the format of `fk` (C11 6.3.1.5): exact when
-widening, rounded when narrowing; a NaN keeps its sign and the leading bits
+/-- `v` converted to the format of `fk` (C11 6.3.1.5; binary64 for
+`double` and `long double`, the only `long double` format with values):
+exact when widening, rounded when narrowing; a NaN keeps its sign and the leading bits
 of its payload, quietened. -/
 def convert (a64 : Bool) (fk : FloatKind) (v : FloatBits) : FloatBits :=
   match fk, v with
   | .float, binary64 b =>
     binary32 (if a64 then AArch64Float.C.Double.toFloat b else X86Float.C.Double.toFloat b)
-  | .double, binary32 b =>
+  | .double, binary32 b | .longDouble, binary32 b =>
     binary64 (if a64 then AArch64Float.C.Single.toDouble b else X86Float.C.Single.toDouble b)
   | _, v => v
 

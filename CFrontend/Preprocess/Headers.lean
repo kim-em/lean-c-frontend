@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Version
+import CFrontend.Target
 
 /-!
 # The frontend's own headers
@@ -359,7 +360,8 @@ def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserve
    double glibc's own (__fpclassifyl, __finitel, __isinfl, __isnanl,
    __signbitl), or, for the comparisons, the functions declared below,
    which are never defined. A long double argument is a long double value,
-   which the frontend rejects anyway. An unselected association names a
+   which the frontend rejects anyway, unless long double is binary64: then
+   it is classified and compared as double (below). An unselected association names a
    function and has no value, so no long double value appears unless the
    argument is one. Each argument is evaluated once. The comparisons use
    double for float arguments too, which compares the same values.
@@ -440,10 +442,20 @@ extern int __lean_cfront_islessequall (long double, long double);
 extern int __lean_cfront_islessgreaterl (long double, long double);
 extern int __lean_cfront_isunorderedl (long double, long double);
 
+#if __LDBL_MANT_DIG__ == 53
+/* A binary64 long double (GCC's -mlong-double-64, the target
+   x86_64-linux-ldbl64) has double's format, so its values convert to
+   double exactly and are classified and compared as double: glibc's long
+   double functions take the x87 format. */
+#define __lean_cfront_class(F, L, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
+#define __lean_cfront_cmp(F, X, Y) __lean_cfront_##F ((X), (Y))
+#else
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, long double: L, default: __lean_cfront_##F) ((X))
 #define __lean_cfront_cmp(F, X, Y) \
   _Generic ((X) + (Y), long double: __lean_cfront_##F##l, default: __lean_cfront_##F) ((X), (Y))
+#endif
 
 #undef fpclassify
 #undef isfinite
@@ -483,6 +495,17 @@ def acceptedBuiltins : List String :=
    "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
    "nanf", "complex"].map ("__builtin_" ++ ·)
 
+/-- The `long double` constants, which the frontend accepts only on a target
+whose `long double` is binary64 (`Target.longDouble64`): `__has_builtin` is
+1 for them there, and 0 elsewhere (the features header tests
+`__LDBL_MANT_DIG__`). -/
+def longDoubleBuiltins : List String :=
+  ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
+
+/-- The builtins that the frontend accepts for target `t`. -/
+def acceptedBuiltinsFor (t : Target) : List String :=
+  if t.longDouble64 then acceptedBuiltins ++ longDoubleBuiltins else acceptedBuiltins
+
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
 def featuresName : String := "__lean_cfront_features.h"
@@ -516,7 +539,13 @@ def features : String :=
 #define __lean_cfront_has_extension_c_atomic 1
 #undef __has_feature
 #define __has_feature(X) 0
-" ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n")
+" ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "/* The long double constants, accepted where long double is binary64
+   (x86_64-linux-ldbl64). */
+#if __LDBL_MANT_DIG__ == 53
+" ++ String.join (longDoubleBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "#endif
+"
 
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=

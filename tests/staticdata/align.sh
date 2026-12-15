@@ -30,7 +30,7 @@ trap 'rm -rf "$WORK"' EXIT
 # in expected.txt with the alignment the frontend must give it: its type's
 # (or its explicit one), raised on x86-64 to 16 for an array of 16 bytes or
 # more without an explicit alignment (_Alignas(0) is none).
-x86=0; [ "$TARGET" = x86_64-linux ] && x86=1
+x86=0; [ "${TARGET%-ldbl64}" = x86_64-linux ] && x86=1
 : > "$WORK/expected.txt"
 obj() {  # obj <declaration> <name> <size> <type alignment> <explicit alignment or 0>
   echo "$1" >> "$WORK/a.c"

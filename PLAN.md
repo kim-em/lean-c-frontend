@@ -269,7 +269,9 @@ diagnostic, not a crash:
 - `long double` *values*. Declarations whose types mention `long double`
   (for example glibc prototypes of `strtold`) are accepted, as long as
   nothing calls them, or reads or writes such an object. `sizeof` and
-  `_Alignof` of `long double` give the target's ABI values;
+  `_Alignof` of `long double` give the target's ABI values. On the target
+  option for GCC's `-mlong-double-64` (x86-64, issue #48), where `long
+  double` is binary64, its values are accepted;
 - inline assembly statements before milestone 13. The diagnostic names
   the enclosing function, so users can move it to a separate file. After
   milestone 13, only `asm goto` and constraints outside the documented
@@ -1137,7 +1139,8 @@ work in other repositories, so they take priority within its plan.
 ## Non-goals
 
 - `long double` values, which would need x87 support in the assembler.
-  Their size and alignment are still correct.
+  Their size and alignment are still correct. (With `-mlong-double-64`,
+  where `long double` is binary64, they are supported.)
 - `_Imaginary`, GNU integer complex types, and `long double _Complex`
   values (`float _Complex` and `double _Complex` arrive in milestone 14).
 - `_BitInt`, decimal floating point, and the C23 features not listed under

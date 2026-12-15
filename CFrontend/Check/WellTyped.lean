@@ -37,9 +37,12 @@ How to read it:
 Conventions. Types are compared with `QualType.erase`/`CType.erase`, which
 forget the typedef names types were written with (they are for diagnostics
 only). "Rvalue" is the AST's value category `.rvalue`; function designators
-are recorded with category `.lvalue`. `long double` values are not supported
-(PLAN.md, *Accepted language*), so `long double` and `long double _Complex`
-are not arithmetic types of values here, and no rvalue has either type.
+are recorded with category `.lvalue`. `long double` values are supported
+only on a target whose `long double` is binary64 (`Target.longDouble64`,
+GCC's `-mlong-double-64`), where they compute as `double` does (the
+arithmetic and comparison kinds `double`); elsewhere `long double` is not an
+arithmetic type of values here, and no rvalue has it. No rvalue has type
+`long double _Complex`.
 Complex types (`float _Complex`, `double _Complex`) are arithmetic and
 scalar but not real types (6.2.5p17, p18, p21): `isRealTy` excludes them,
 `isArithTy` and `isScalarTy` include them, and the complex rules
@@ -212,10 +215,12 @@ def intKindOf : CType → Option IntKind
 /-- Integer types (6.2.5p17): the standard kinds and enumerated types. -/
 def isIntegerTy (ty : CType) : Bool := (intKindOf p ty).isSome
 
-/-- Real types of values (6.2.5p17): integer types, `float` and `double`
-(not `long double`, whose values are unsupported). -/
+/-- Real types of values (6.2.5p17): integer types, `float` and `double`,
+and `long double` when it is binary64 (`Target.longDouble64`; its values
+are unsupported otherwise). -/
 def isRealTy (ty : CType) : Bool :=
-  isIntegerTy p ty || ty = .float .float || ty = .float .double
+  isIntegerTy p ty || ty = .float .float || ty = .float .double ||
+    (t.longDouble64 && ty = .float .longDouble)
 
 /-- Complex types of values (6.2.5p11): `float _Complex` and `double
 _Complex` (not `long double _Complex`, whose values are unsupported). -/
@@ -225,11 +230,11 @@ def isComplexTy : CType → Bool
 
 /-- Arithmetic types of values (6.2.5p18): the real and the complex
 types. -/
-def isArithTy (ty : CType) : Bool := isRealTy p ty || isComplexTy ty
+def isArithTy (ty : CType) : Bool := isRealTy t p ty || isComplexTy ty
 
 /-- Scalar types (6.2.5p21), plus C23 `nullptr_t`. -/
 def isScalarTy (ty : CType) : Bool :=
-  isArithTy p ty || (match ty with | .pointer _ | .nullptr => true | _ => false)
+  isArithTy t p ty || (match ty with | .pointer _ | .nullptr => true | _ => false)
 
 def isPointerTy : CType → Bool
   | .pointer _ => true
@@ -391,11 +396,12 @@ end
 
 /-- The arithmetic an operator on operands of a (promoted) type is performed
 in: two's-complement or modular arithmetic at the type's width, or
-binary32/binary64. -/
+binary32/binary64 (a binary64 `long double` computes as `double`). -/
 def arithKindOf (ty : CType) : Option ArithKind :=
   match ty with
   | .float .float => some .float
   | .float .double => some .double
+  | .float .longDouble => if t.longDouble64 then some .double else none
   | _ =>
     (intKindOf p ty).map fun k =>
       if t.isSigned k then .signed (t.intWidth k) else .unsigned (t.intWidth k)
@@ -405,6 +411,7 @@ promotions: `float`, `double`, or a standard integer type that promotes to
 itself. -/
 def isPromotedArith : CType → Bool
   | .float .float | .float .double => true
+  | .float .longDouble => t.longDouble64
   | .int k => decide (promoteKind t k = k)
   | _ => false
 
@@ -917,7 +924,7 @@ where the conversion is undefined). The truncation is
 `lean-hardware-float`'s (`FloatBits.toInt?`, whose specification is
 `IEEEFloat.Spec.toInt?`: `FloatBits.toInt?_eq_spec`). -/
 def floatToInt (fk : FloatKind) (k : IntKind) (v : FloatBits) : Option Int :=
-  if fk = .longDouble then none
+  if t.floatSupported fk = false then none
   else if k = .bool then some (if v.isZero then 0 else 1)
   else v.toInt? (minVal t k) (maxVal t k)
 
@@ -940,7 +947,8 @@ def iceForm : Expr → Bool
     iceConvKind k && isIntegerTy p T.ty &&
       match x with
       | .mk (.floatConst _) X _ _ =>
-        (k = .cast || k = .toBool) && (X.ty = .float .float || X.ty = .float .double)
+        (k = .cast || k = .toBool) &&
+          (X.ty = .float .float || X.ty = .float .double || X.ty = .float .longDouble)
       | _ => isIntegerTy p x.ty.ty && iceForm x
   | .mk (.unary _ _ x) _ _ _ | .mk (.logNot x) _ _ _ => iceForm x
   | .mk (.arith _ _ a b) _ _ _ | .mk (.logAnd a b) _ _ _ | .mk (.logOr a b) _ _ _ =>
@@ -1065,7 +1073,7 @@ possibly negated. -/
 def arithTruth : Expr → Option Bool
   | .mk (.floatConst b) C _ _ =>
     match C.ty with
-    | .float fk => if fk = .longDouble then none else some !b.isZero
+    | .float fk => if t.floatSupported fk = false then none else some !b.isZero
     | _ => none
   | .mk (.complexConst re im) C _ _ =>
     match C.ty with
@@ -1172,7 +1180,8 @@ atomic type (the value of an atomic object has the non-atomic type,
 6.3.2.1p2); and the hidden bounds its type reads are objects in scope. -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
   tyOK Γ.target Γ.prog T.ty = true ∧
-    (cat = .rvalue → T.ty ≠ .float .longDouble ∧ T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) ∧
+    (cat = .rvalue → (T.ty = .float .longDouble → Γ.target.longDouble64 = true) ∧
+      T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) ∧
     ∀ b ∈ typeBounds T.ty, b ∈ Γ.scope
 
 /-- An integer constant (6.4.4.1, 6.4.4.3, 6.4.4.4): an rvalue whose value is
@@ -1193,6 +1202,7 @@ def FloatConstOK (v : FloatBits) (T : QualType) (cat : ValueCat) : Prop :=
   match T.ty, v with
   | .float .float, .binary32 _ => True
   | .float .double, .binary64 _ => True
+  | .float .longDouble, .binary64 _ => Γ.target.longDouble64 = true
   | _, _ => False
 
 /-- A complex constant (docs/AST.md, *Complex arithmetic*): a `float
@@ -1247,13 +1257,13 @@ def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
     | some s => dst = .int (promoteKind Γ.target s)
     | none => False
   | .usualArith =>
-    isArithTy Γ.prog src ∧ isArithTy Γ.prog dst ∧ (isComplexTy src = true → isComplexTy dst = true) ∧
+    isArithTy Γ.target Γ.prog src ∧ isArithTy Γ.target Γ.prog dst ∧ (isComplexTy src = true → isComplexTy dst = true) ∧
       commonReal Γ.target Γ.prog (corrReal src) (corrReal dst) = some (corrReal dst)
-  | .assign => isArithTy Γ.prog src ∧ isArithTy Γ.prog dst
+  | .assign => isArithTy Γ.target Γ.prog src ∧ isArithTy Γ.target Γ.prog dst
   | .cast =>
-    (isArithTy Γ.prog src ∧ isArithTy Γ.prog dst) ∨
+    (isArithTy Γ.target Γ.prog src ∧ isArithTy Γ.target Γ.prog dst) ∨
       (src.erase = dst.erase ∧ (isPointerTy src = true ∨ isCompositeTy src = true))
-  | .toBool => isScalarTy Γ.prog src ∧ dst = .int .bool
+  | .toBool => isScalarTy Γ.target Γ.prog src ∧ dst = .int .bool
   | _ => False
 
 /-- The width and signedness of the bit-field an rvalue reads, when it is the
@@ -1404,7 +1414,7 @@ def UnaryOK (op : UnaryArith) (k : ArithKind) (x : Expr) (T : QualType) (cat : V
 
 /-- `!x` (6.5.3.3p5): a scalar rvalue; the result is an `int` rvalue. -/
 def LogNotOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ x.cat = .rvalue ∧ isScalarTy Γ.prog x.ty.ty ∧ T.ty = .int .int
+  cat = .rvalue ∧ x.cat = .rvalue ∧ isScalarTy Γ.target Γ.prog x.ty.ty ∧ T.ty = .int .int
 
 def _root_.CFrontend.Ast.ArithOp.isShift : ArithOp → Bool
   | .shl | .shr => true
@@ -1532,16 +1542,16 @@ def PtrDiffOK (l r : Expr) (sz : Nat) (T : QualType) (cat : ValueCat) : Prop :=
 
 /-- `&&` and `||` (6.5.13, 6.5.14): scalar rvalues, an `int` result. -/
 def LogicOK (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ isScalarTy Γ.prog l.ty.ty ∧
-    isScalarTy Γ.prog r.ty.ty ∧ T.ty = .int .int
+  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ isScalarTy Γ.target Γ.prog l.ty.ty ∧
+    isScalarTy Γ.target Γ.prog r.ty.ty ∧ T.ty = .int .int
 
 /-- `c ? a : b` (6.5.15): a scalar condition; both arms are rvalues already
 converted to the (unqualified) result type, which is `void`, a scalar type
 or a structure or union type (6.5.15p3, p5, p6). -/
 def CondOK (c a b : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ c.cat = .rvalue ∧ isScalarTy Γ.prog c.ty.ty ∧ a.cat = .rvalue ∧
+  cat = .rvalue ∧ c.cat = .rvalue ∧ isScalarTy Γ.target Γ.prog c.ty.ty ∧ a.cat = .rvalue ∧
     b.cat = .rvalue ∧ T.quals = {} ∧ a.ty.ty.erase = T.ty.erase ∧ b.ty.ty.erase = T.ty.erase ∧
-    (T.ty = .void ∨ isScalarTy Γ.prog T.ty ∨ isCompositeTy T.ty)
+    (T.ty = .void ∨ isScalarTy Γ.target Γ.prog T.ty ∨ isCompositeTy T.ty)
 
 /-- The comma operator (6.5.17): the result is the right operand's value. -/
 def CommaOK (r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
@@ -1639,14 +1649,14 @@ def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ r.cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase ∧
   match k.complexOf? with
   | some fk =>
-    op.isComplexOp = true ∧ isArithTy Γ.prog l.ty.ty = true ∧
+    op.isComplexOp = true ∧ isArithTy Γ.target Γ.prog l.ty.ty = true ∧
       isComplexTy ct.ty = isComplexTy l.ty.ty ∧
       isComplexOperand fk ct.ty = true ∧ isComplexOperand fk r.ty.ty = true ∧
       (ct.ty = .complex fk ∨ r.ty.ty = .complex fk) ∧ isRealToComplexUsual r = false ∧
       toC = .usualArith ∧ ConvPairOK Γ toC l.ty.ty ct.ty ∧
       (fromC = .assign ∨ fromC = .toBool) ∧ ConvPairOK Γ fromC (.complex fk) l.ty.ty
   | none =>
-    isRealTy Γ.prog l.ty.ty ∧ isRealTy Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
+    isRealTy Γ.target Γ.prog l.ty.ty ∧ isRealTy Γ.target Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
       (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty ∧
          NoPendingPromotion Γ r ∧ promotedLvalueTy? Γ l = some ct.ty
@@ -1670,7 +1680,7 @@ GCC accepts as an extension): computed as `+= 1`,
 in the common type of the operand and `int` (for a bit-field, the operand
 may take part with its promoted type, `bitFieldOperandTy?`). -/
 def IncDecOK (l : Expr) (k : ArithKind) (ct : QualType) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isRealTy Γ.prog l.ty.ty ∧
+  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isRealTy Γ.target Γ.prog l.ty.ty ∧
     (commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty ∨
       match bitFieldOperandTy? Γ l with
       | some bt => commonReal Γ.target Γ.prog bt (.int .int) = some ct.ty
@@ -1734,7 +1744,7 @@ def builtinCommonArgs (d : BuiltinDecl) (args : Array Expr) : List Expr :=
 type they leave unchanged, or a complex type; or a pointer type (the
 composite pointer type, 6.5.15p6). -/
 def isCommonTy (ty : CType) : Bool :=
-  isComplexTy ty || isPointerTy ty || (isRealTy Γ.prog ty && commonReal Γ.target Γ.prog ty ty == some ty)
+  isComplexTy ty || isPointerTy ty || (isRealTy Γ.target Γ.prog ty && commonReal Γ.target Γ.prog ty ty == some ty)
 
 /-- A call of the embedder builtin `d` (`Env.builtins`): one argument for
 each parameter, each of a complete non-array object type; the argument of a
@@ -1750,7 +1760,7 @@ def embedderOK (d : BuiltinDecl) (args : Array Expr) (T : QualType) : Bool :=
   (d.params.toList.zip args.toList).all (fun pa =>
     match pa.1 with
     | .typed t => decide (pa.2.ty.ty.erase = t.toQualType.ty.erase)
-    | .scalar => isScalarTy Γ.prog pa.2.ty.ty
+    | .scalar => isScalarTy Γ.target Γ.prog pa.2.ty.ty
     | .common => true) &&
   (match common with
    | [] => true
@@ -1915,7 +1925,7 @@ arithmetic on a pointer, scaled by the pointee's size or by 1. -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
   | .arith o k ct toC fromC =>
-    isRealTy Γ.prog A ∧ isRealTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
+    isRealTy Γ.target Γ.prog A ∧ isRealTy Γ.target Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
       (if o.isShift then isPromotedArith Γ.target v.ty.ty ∧ isIntegerTy Γ.prog v.ty.ty ∧
          (intKindOf Γ.prog A).map (fun k => CType.int (promoteKind Γ.target k)) = some ct.ty
@@ -2009,7 +2019,7 @@ def StringStepOK (O : CType) (path : Array SubobjectStep) (units : Array Nat) (c
 
 /-- The condition of `if`, `while`, `do`, `for` (6.8.4.1p1, 6.8.5p2): a
 scalar rvalue. -/
-def CondExprOK (c : Expr) : Prop := c.cat = .rvalue ∧ isScalarTy Γ.prog c.ty.ty
+def CondExprOK (c : Expr) : Prop := c.cat = .rvalue ∧ isScalarTy Γ.target Γ.prog c.ty.ty
 
 /-- The controlling expression of a `switch` (6.8.4.2p1, p5) has a promoted
 integer type; this is its kind. -/
@@ -2032,7 +2042,7 @@ def asmPlaceOn (pl : AsmPlace) : Bool :=
 /-- The type of an operand in a register: a scalar of at most the target's
 register size. -/
 def AsmRegTyOK (ty : CType) : Prop :=
-  isScalarTy Γ.prog ty = true ∧ (sizeOfTy Γ.target Γ.prog ty).any (· ≤ Γ.target.asm.regOperandSize) = true
+  isScalarTy Γ.target Γ.prog ty = true ∧ (sizeOfTy Γ.target Γ.prog ty).any (· ≤ Γ.target.asm.regOperandSize) = true
 
 instance : Decidable (AsmRegTyOK Γ ty) := by unfold AsmRegTyOK; infer_instance
 
@@ -2205,7 +2215,7 @@ inductive ExprWT : Env → Expr → Prop
   /-- `sizeof` of a variable length array type (6.5.3.4p2). -/
   | vlaSizeof : Common Γ T cat → VlaSizeofOK Γ A sz T cat → ExprWT Γ sz →
       ExprWT Γ (.mk (.vlaSizeof A sz) T cat loc)
-  | floatConst : Common Γ T cat → FloatConstOK bits T cat →
+  | floatConst : Common Γ T cat → FloatConstOK Γ bits T cat →
       ExprWT Γ (.mk (.floatConst bits) T cat loc)
   | complexConst : Common Γ T cat → ComplexConstOK re im T cat →
       ExprWT Γ (.mk (.complexConst re im) T cat loc)
@@ -2528,6 +2538,11 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   | .float .double =>
     match e.node with
     | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
+    | _ => none
+  | .float .longDouble =>
+    match e.node with
+    | .floatConst (.binary64 b) =>
+      if t.longDouble64 then some (bytesAt pos (leBytes 8 b.toNat) []) else none
     | _ => none
   | .complex .float =>
     match e.node with

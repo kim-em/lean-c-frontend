@@ -496,6 +496,18 @@ def builtinTests : List TestCase :=
       let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" "void f(void) { ld(); } void g(void) { ldc(); }"
       errorIds (ds ++ (Elab.elaborate opts sys tu).2))
      ["unsupported.long-double", "unsupported.long-double"],
+   checkEq "on the 64-bit long double target a long double result and argument are accepted"
+     (let ld : BuiltinDecl := { name := "ld", params := #[.typed (.float .longDouble)], result := .typed (.float .longDouble) }
+      let ldc : BuiltinDecl := { name := "ldc", params := #[], result := .typed (.complex .longDouble) }
+      let opts : Options := { builtins := #[ld, ldc], target := Target.x86_64_linux_ldbl64 }
+      let src := "long double f(double x) { return ld(x); } void g(void) { ldc(); }"
+      let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+      let (q, ds2) := Elab.elaborate opts sys tu
+      let (tu', _, sys') := Syntax.parseTextFull opts.dialect "t.c" "long double f(double x) { return ld(x); }"
+      let (q', _) := Elab.elaborate opts sys' tu'
+      (errorIds (ds ++ ds2), (Check.checkWellTyped Target.x86_64_linux_ldbl64 q').isOk,
+        (embedded q "f").map (·.2)))
+     (["unsupported.long-double"], true, #[(.float .longDouble, [.float .longDouble])]),
    check "every builtin type's C spelling reads back as it"
      (let bases : List BuiltinType := BuiltinType.baseNames.map (·.2)
       let qs : List BuiltinQuals := [{}, { const := true }, { volatile := true, restrict := true },

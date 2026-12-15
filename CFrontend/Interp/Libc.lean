@@ -620,6 +620,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     | .complex re im =>
       if name.startsWith "creal" then return .float re
       if name.startsWith "cimag" then return .float im
+      noteFloat loc true [im] [im.neg]
       return .complex re im.neg
     | _ => internal loc s!"{name} of a value that is not complex"
   | "abort" => throw (.abort "abort() called")

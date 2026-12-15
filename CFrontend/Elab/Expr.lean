@@ -207,8 +207,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
   | .atomic base size _ =>
     if e.cat != .lvalue then return e
-    if base.isLongDouble then
-      failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble e.loc base
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
@@ -219,8 +218,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc
   | ty =>
     if e.cat == .lvalue then
-      if ty.isLongDouble then
-        failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+      requireLongDouble e.loc ty
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
       -- The value of a named constant of arithmetic or `nullptr_t` type (a
@@ -272,7 +270,10 @@ def arithKind (t : CType) (pos : SrcPos) : ElabM ArithKind := do
   match t with
   | .float .float => return .float
   | .float .double => return .double
-  | .float .longDouble => failUnsupported pos .longDouble "unsupported.long-double" "long double arithmetic is not supported"
+  -- A binary64 `long double` computes as `double` does (`Target.longDouble64`).
+  | .float .longDouble =>
+    requireLongDouble pos t "long double arithmetic is not supported"
+    return .double
   | .complex .float => return .complexFloat
   | .complex .double => return .complexDouble
   | .complex .longDouble =>
@@ -380,6 +381,10 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
   let a ← promote a
   let b ← promote b
   let t ← commonType a.ty.ty b.ty.ty pos
+  -- `long double _Complex` (and, unless it is binary64, `long double`)
+  -- values are unsupported, also when only the conversions produce them
+  -- (`c ? 1.0L : 1.0i`).
+  requireLongDouble pos t
   if split then
     let dom (x : AExpr) : CType := if x.ty.ty.isComplex then t else t.realPart
     return (convTo .usualArith a (dom a), convTo .usualArith b (dom b), t)
@@ -434,8 +439,8 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   let pos := e.loc
   let t := target.unqual.withWritten target.written
   if tt.isArithmetic && et.isArithmetic then
-    if tt.isLongDouble || et.isLongDouble then
-      failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos tt
+    requireLongDouble pos et
     if et.same tt then return e
     if tt == .int .bool then return conv .toBool e t
     return conv .assign e t
@@ -487,7 +492,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
 def defaultArgPromote (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .float .float => return conv .defaultArgPromotion e (.ofType (.float .double))
-  | .float .longDouble => failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+  | .float .longDouble =>
+    requireLongDouble e.loc e.ty.ty
+    return e
   | _ =>
     let s ← get
     match promotedKind? s e with
@@ -549,18 +556,18 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
 def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
   -- The type and bits are `Float.literalConst`'s (`Float.literalConst_f`:
   -- an `f` literal rounds directly to binary32).
-  match Float.literalConst lit with
-  | none => failUnsupported pos .longDouble "unsupported.long-double" "long double constants are not supported"
-  | some (fk, v, flags) =>
-    if !floatSupported (← target) fk then
-      fail pos "unsupported.float-format" "unsupported floating format"
-    if flags.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
-    else if lit.mantissa != 0 && v.isZero then
-      warn pos "const.float-underflow" "floating constant truncated to zero"
-    if lit.imaginary then
-      profileCheck pos .complex "an imaginary constant"
-      return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
-    return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
+  -- A `long double` constant needs a binary64 `long double`.
+  let (fk, v, flags) := Float.literalConst lit
+  requireLongDouble pos (.float fk) "long double constants are not supported"
+  if !floatSupported (← target) fk then
+    fail pos "unsupported.float-format" "unsupported floating format"
+  if flags.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
+  else if lit.mantissa != 0 && v.isZero then
+    warn pos "const.float-underflow" "floating constant truncated to zero"
+  if lit.imaginary then
+    profileCheck pos .complex "an imaginary constant"
+    return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
+  return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit
@@ -789,6 +796,6 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
 
 def requireScalar (e : AExpr) (what : String) : ElabM Unit := do
   if !e.ty.ty.isScalar then fail e.loc "expr.type" s!"{what} must have scalar type"
-  if e.ty.ty.isLongDouble then failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+  requireLongDouble e.loc e.ty.ty
 
 end CFrontend.Elab

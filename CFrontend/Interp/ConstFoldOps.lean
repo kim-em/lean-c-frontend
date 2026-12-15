@@ -345,18 +345,18 @@ theorem intBounds_eq (t : Target) (k : IntKind) (hb : k ≠ .bool) :
   · simp only [hs, ↓reduceIte]; rw [Int.ofNat_sub hp]; simp
   · simp only [hs, Bool.false_eq_true, ↓reduceIte]; rw [Int.ofNat_sub hq]; simp
 
-theorem floatToInt_ne_longDouble {t : Target} {fk : FloatKind} {k : IntKind} {v : FloatBits}
-    {r : Int} (h : Check.floatToInt t fk k v = some r) : fk ≠ .longDouble := by
-  rintro rfl; simp [Check.floatToInt] at h
+theorem floatToInt_supported {t : Target} {fk : FloatKind} {k : IntKind} {v : FloatBits}
+    {r : Int} (h : Check.floatToInt t fk k v = some r) : t.floatSupported fk = true := by
+  cases hs : t.floatSupported fk <;> simp_all [Check.floatToInt]
 
 /-- A floating constant converted to `_Bool`: 0 for a zero, else 1. -/
-theorem floatToInt_bool (t : Target) (fk : FloatKind) (hfk : fk ≠ .longDouble) (v : FloatBits) :
+theorem floatToInt_bool (t : Target) (fk : FloatKind) (hfk : t.floatSupported fk = true) (v : FloatBits) :
     Check.floatToInt t fk .bool v = some (if v.isZero then 0 else 1) := by
   simp [Check.floatToInt, hfk]
 
 /-- A floating constant converted to an integer kind other than `_Bool`:
 the truncation, in the kind's range. -/
-theorem floatToInt_int (t : Target) (fk : FloatKind) (hfk : fk ≠ .longDouble) (k : IntKind)
+theorem floatToInt_int (t : Target) (fk : FloatKind) (hfk : t.floatSupported fk = true) (k : IntKind)
     (hk : k ≠ .bool) (v : FloatBits) :
     Check.floatToInt t fk k v = v.toInt? (t.intMin k) (t.intMax k) := by
   obtain ⟨h1, h2⟩ := intBounds_eq t k hk
@@ -368,7 +368,7 @@ theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : FloatBit
     convert (.float fk) dst (.float b) loc s = .ok (.int r) s := by
   have hk' := intKindOf_eq _ _ _ hk
   have hm : (Value.float b == Value.missing) = false := rfl
-  have hfk := floatToInt_ne_longDouble h
+  have hfk := floatToInt_supported h
   cases dst <;> simp [Check.intKindOf] at hk
   all_goals
     simp only [convert, bind_apply, get_apply, hm, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hk']

@@ -807,5 +807,33 @@ for ord in "a_other b_main c_impl" "c_impl b_main a_other" "b_main a_other c_imp
   expect "run-linked-opaque-$ord" 15 "" "observation 1: exit 15" -- --run "${files[@]}"
 done
 
+# Zero-initialised external definitions stay strong definitions in the
+# --emit=c output (an initialiser, not a tentative definition, which is a
+# common symbol under -fcommon, and which an alias cannot target there),
+# in every dialect; internal ones may be printed without an initialiser.
+cat > zero-defs.c <<'ZEOF'
+int wide[2] = L"";
+extern int wide_alias[2] __attribute__((alias("wide")));
+unsigned u = 0;
+double d = 0;
+long *p = 0;
+struct zs { int a; } z = {0};
+static unsigned su;
+unsigned *zf(void) { static unsigned k; return &k + su; }
+ZEOF
+for std in gnu17 c99 c11; do
+  ok=0
+  if "$BIN" -std=$std -w --emit=c zero-defs.c -o zero-defs-$std.c 2> err.txt &&
+      "$BIN" -std=$std --emit=c zero-defs-$std.c -o zero-defs-$std.2.c 2>> err.txt && [ ! -s err.txt ] &&
+      cmp -s zero-defs-$std.c zero-defs-$std.2.c &&
+      "${GCC:-gcc}" -std=gnu17 -fcommon -c zero-defs-$std.c -o zero-defs.o 2>> err.txt; then
+    syms=$("${NM:-nm}" zero-defs.o | awk '$3 ~ /^(wide|wide_alias|u|d|p|z)$/ { print $2 }' | sort | tr -d '\n')
+    # Six strong definitions, none common (C).
+    [ ${#syms} = 6 ] && [ "${syms//[BD]/}" = "" ] && ok=1
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL zero-initialised external definitions ($std): not strong definitions under -fcommon"; cat err.txt; fi
+done
+
 echo "$pass CLI checks passed"
 exit $fail
