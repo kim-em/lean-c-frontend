@@ -16,6 +16,19 @@
 #            without errors with no profile (values are supported there).
 #  ok/*.c    elaborate without diagnostics under --reject=all, with both
 #            preprocessors and in every dialect, and on x86_64-linux-ldbl64.
+#  The standard headers: every header that tests/headers/run.sh covers (its
+#            HEADERS list) and that the host compiler has, in every dialect,
+#            on x86_64-linux and x86_64-linux-ldbl64 with CC (default cc)
+#            and on aarch64-linux with the cross compiler AARCH64_CC
+#            (default aarch64-linux-gnu-gcc; skipped when it is not
+#            installed, except in CI, CI=true, where that is a failure):
+#            together they elaborate without diagnostics under --reject=all,
+#            except <complex.h> and <tgmath.h> (complex types) and
+#            <stdatomic.h> (atomic types), each of which, on its own, fails
+#            under --reject=all with only [profile.complex] or
+#            [profile.atomics] errors, and elaborates without diagnostics
+#            under a profile rejecting every other class. The dialect gnu17
+#            runs with both preprocessors, the others with the built-in one.
 #  The predefined macros of each class reach both preprocessors:
 #            __STDC_NO_VLA__, __STDC_NO_ATOMICS__ and __STDC_NO_COMPLEX__ are
 #            defined, and __SIZEOF_INT128__ is not, exactly when the profile
@@ -39,7 +52,8 @@ trap 'rm -rf "$WORK"' EXIT
 fail=0; pass=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
-ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy annex-f"
+ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy asm-label
+register-variable nonscalar-cast bit-field-type annex-f"
 
 nd=0
 for f in "$DIR"/fail/*.c; do
@@ -131,6 +145,63 @@ for f in "$DIR"/ok/*.c; do
   done
 done
 
+# The standard headers under --reject=all, on every target.
+HEADERS=$(sed -n '/^HEADERS="/,/"$/p' "$ROOT/tests/headers/run.sh" | tr -d '"' | sed 's/^HEADERS=//')
+[ -n "$HEADERS" ] || bad "no HEADERS list in tests/headers/run.sh"
+profile_headers() {  # profile_headers TARGET CC
+  local target=$1 cc=$2 std hoststd h avail rest code out cls others n cpps cpp
+  for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
+    hoststd=$std
+    case $std in
+      *23) "$cc" -std=$std -E -x c /dev/null -o /dev/null 2> /dev/null || hoststd=${std%23}2x;;
+    esac
+    avail=""
+    for h in $HEADERS; do
+      if printf '#include <%s>\n' "$h" | env -u CPATH -u C_INCLUDE_PATH \
+          "$cc" -std=$hoststd -E -x c - -o /dev/null 2> /dev/null; then avail="$avail $h"; fi
+    done
+    if [ -z "$avail" ]; then bad "headers [$target -std=$std]: the compiler $cc finds no standard header"; continue; fi
+    cpps=internal; [ $std = gnu17 ] && cpps="internal external"
+    rest=""
+    for h in $avail; do
+      case $h in complex.h|tgmath.h|stdatomic.h) ;; *) rest="$rest $h";; esac
+    done
+    for h in $rest; do printf '#include <%s>\n' "$h"; done > "$WORK/headers.c"
+    for cpp in $cpps; do
+      out=$("$BIN" --target=$target --cc="$cc" --cpp=$cpp -std=$std --reject=all "$WORK/headers.c" 2>&1 >/dev/null); code=$?
+      if [ $code != 0 ] || [ -n "$out" ]; then
+        bad "headers [$target -std=$std --cpp=$cpp --reject=all]:$rest: exit $code:"; echo "$out" | head -5
+      else ok; fi
+    done
+    for h in $avail; do
+      case $h in complex.h|tgmath.h) cls=complex;; stdatomic.h) cls=atomics;; *) continue;; esac
+      printf '#include <%s>\n' "$h" > "$WORK/header.c"
+      others=$(for c in $ALL; do [ "$c" = "$cls" ] || printf '%s,' "$c"; done); others=${others%,}
+      for cpp in $cpps; do
+        out=$("$BIN" --target=$target --cc="$cc" --cpp=$cpp -std=$std --reject=all "$WORK/header.c" 2>&1 >/dev/null); code=$?
+        n=$(echo "$out" | grep ': error: ' | grep -vcF "[profile.$cls]")
+        if [ $code != 1 ] || ! echo "$out" | grep -qF "[profile.$cls]" || [ "$n" != 0 ]; then
+          bad "<$h> [$target -std=$std --cpp=$cpp --reject=all]: exit $code, expected only [profile.$cls]:"; echo "$out" | head -5
+        else ok; fi
+        out=$("$BIN" --target=$target --cc="$cc" --cpp=$cpp -std=$std --reject=$others "$WORK/header.c" 2>&1 >/dev/null); code=$?
+        if [ $code != 0 ] || [ -n "$out" ]; then
+          bad "<$h> [$target -std=$std --cpp=$cpp] with every class but $cls rejected: exit $code:"; echo "$out" | head -5
+        else ok; fi
+      done
+    done
+  done
+}
+profile_headers x86_64-linux "${CC:-cc}"
+profile_headers x86_64-linux-ldbl64 "${CC:-cc}"
+CROSS="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+if command -v "$CROSS" > /dev/null 2>&1; then
+  profile_headers aarch64-linux "$CROSS"
+elif [ "${CI:-}" = true ]; then
+  bad "$CROSS is not installed: the headers are not checked on aarch64-linux"
+else
+  echo "skipped: the headers on aarch64-linux ($CROSS is not installed)"
+fi
+
 # The predefined macros.
 cat > "$WORK/macros.c" <<'EOF'
 #ifdef __STDC_NO_VLA__
@@ -183,7 +254,7 @@ expect_macros atomics "no_atomics 1"
 expect_macros complex "no_complex 1 iec_559_complex 0"
 expect_macros int128 "no_int128"
 expect_macros thread-local ""
-expect_macros stmt-expr,switch,bitint,memcpy ""
+expect_macros stmt-expr,switch,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type ""
 expect_macros long-double "no_long_double 1"
 expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0"
 expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 no_long_double 1 iec_559_complex 0 no_iec_559 gcc_iec_559 0"

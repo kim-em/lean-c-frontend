@@ -93,6 +93,28 @@ def operandType (e : Ast.Expr) : ElabM QualType := do
   | some t => return QualType.ofType t
   | none => return e.ty
 
+/-- Whether the operand `e` of `sizeof`, `_Alignof`, `typeof`,
+`__auto_type` or `_Generic` has, as those operators see it (`operandType`),
+one of GCC's types of bit-field widths (`ProfileFeature.bitFieldType`): its
+type is an `IntKind.bits` kind (the value of `s.x + 1` for an `unsigned
+long x : 40`), or it is a bit-field value (`bitFieldValue?`) whose type,
+GCC's type of the field (`bitFieldOwnType`), is not the field's declared
+type (`(0, s.f)` for an `unsigned f : 8`, which is an `unsigned char`). -/
+def bitFieldTypeOperand (s : State) (e : Ast.Expr) : Bool :=
+  let own := match bitFieldValue? s e with
+    | some m => match bitFieldOwnType s m with
+      | some t => t != m.type.ty
+      | none => false
+    | none => false
+  own || e.ty.ty matches .int (.bits ..)
+
+/-- Reject, at `pos`, an operand of `sizeof`, `_Alignof`, `typeof`,
+`__auto_type` or `_Generic` of one of GCC's types of bit-field widths
+(`bitFieldTypeOperand`) if the profile rejects `bit-field-type`. -/
+def bitFieldTypeCheck (pos : SrcPos) (e : Ast.Expr) (what : String) : ElabM Unit := do
+  if ← rejects .bitFieldType then
+    if bitFieldTypeOperand (← get) e then profileError pos .bitFieldType what
+
 /-- The expression elaborator, as seen from type elaboration. -/
 structure Hooks where
   /-- An expression without lvalue conversion or decay (for `typeof`). -/
@@ -800,6 +822,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     let x ← H.raw e
     -- C23 6.7.2.5p2; GCC rejects it in every dialect.
     if x.node matches .bitField .. then fail x.loc "expr.typeof-bitfield" "typeof applied to a bit-field"
+    bitFieldTypeCheck l.pos x "the operand of typeof"
     -- An operand of variably modified type is evaluated (C23 6.7.2.5p2),
     -- with the bounds of the declaration: a pending bound without a name
     -- (`boundStmts`).

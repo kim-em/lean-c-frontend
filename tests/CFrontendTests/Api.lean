@@ -357,6 +357,18 @@ partial def funF (f : FunType) : List ProfileFeature :=
   typeF f.ret.ty ++ f.params.flatMap (typeF ·.ty)
 end
 
+/-- GCC's types of bit-field widths (`IntKind.bits`) in a type that is
+declared (of an object, member, typedef or function), which only `typeof`
+and `__auto_type` give (the type of an expression may be one: the
+promotion of a bit-field's value, which the profile does not reject). -/
+partial def bitsF : CType → List ProfileFeature
+  | .int (.bits ..) => [.bitFieldType]
+  | .atomic b _ _ => bitsF b
+  | .pointer p => bitsF p.ty
+  | .array e _ => bitsF e.ty
+  | .function f => bitsF f.ret.ty ++ f.params.flatMap (bitsF ·.ty)
+  | _ => []
+
 /-- A `stmtExpr` that only sets the bounds of a variably modified type name
 and evaluates the operands of its `typeof`s (`(({ bounds }), x)`,
 `Elab/Body.lean`, `afterBounds` and `boundStmts`) is part of the lowering
@@ -368,6 +380,7 @@ mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
   typeF x.ty.ty ++ match x.node with
     | .complexConst .. => [.complex]
+    | .conv .cast a true => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
     | .stmtExpr _ body v =>
       (if boundsOnly body v then [] else [.stmtExpr]) ++ body.toList.flatMap stmtF ++ v.toList.flatMap exprF
     | .atomicLoad a _ => .atomics :: exprF a
@@ -431,18 +444,28 @@ partial def hasCase : Stmt → Bool
 end
 
 /-- The feature classes that occur in a program. -/
-def featuresIn (p : Program) : List ProfileFeature :=
-  let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (typeF ·.type.ty)) ++
+def featuresIn (p : Program) (main : String) : List ProfileFeature :=
+  -- An assembler name of the program's own (not of a system header's
+  -- declaration, which the profile does not reject): a symbol other than
+  -- the name of an entity with linkage declared in the main file.
+  let label (name symbol : String) (linkage : Linkage) (loc : SrcPos) : List ProfileFeature :=
+    if linkage != .none && symbol != name && loc.file == main then [.asmLabel] else []
+  let declT (t : CType) := typeF t ++ bitsF t
+  let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (declT ·.type.ty)) ++
     -- An enum's compatible type, which is also its constants' type when
     -- they have the enum's type.
     p.enums.toList.flatMap (fun e => typeF (.int e.compatible)) ++
-    p.typedefs.toList.flatMap (typeF ·.2.ty) ++
+    p.typedefs.toList.flatMap (declT ·.2.ty) ++
     p.globals.toList.flatMap (fun g =>
-      (if g.threadLocal then [.threadLocal] else []) ++ typeF g.type.ty) ++
+      (if g.threadLocal then [.threadLocal] else []) ++ declT g.type.ty ++
+        label g.name g.symbol g.linkage g.loc) ++
     p.functions.toList.flatMap fun f =>
-      funF f.type ++ match f.body with
-        | some b => b.params.toList.flatMap (fun q => typeF q.var.type.ty ++ typeF q.incoming.ty) ++
-            b.locals.toList.flatMap (typeF ·.type.ty) ++ stmtF b.body
+      funF f.type ++ bitsF (.function f.type) ++ label f.name f.symbol f.linkage f.loc ++
+      match f.body with
+        | some b => b.params.toList.flatMap (fun q => declT q.var.type.ty ++ declT q.incoming.ty) ++
+            b.locals.toList.flatMap (fun v =>
+              declT v.type.ty ++ if v.asmRegister.isSome then [.registerVariable] else []) ++
+            stmtF b.body
         | none => []
   ProfileFeature.all.toList.filter fs.contains
 
@@ -482,7 +505,7 @@ def completeness : TestCase :=
         let some env := envs.get? d.name | continue
         let (r, env') ← elaborateIO env src f.toString
         let .ok e := r | continue
-        let fs := featuresIn e.program
+        let fs := featuresIn e.program f.toString
         found := found ++ fs
         for c in fs do
           match elaborate { env' with profile := Profile.ofList [c] } src f.toString with
@@ -491,7 +514,8 @@ def completeness : TestCase :=
             if !ds.any (·.id == c.diagId) then
               problems := problems.push s!"{f}: {c} fails without [{c.diagId}]: {ds.toList.take 2 |>.map (·.render)}"
       let missing := [ProfileFeature.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal,
-        .complex, .int128].filter (!found.contains ·)
+        .complex, .int128, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType].filter
+        (!found.contains ·)
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
       return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }
 
