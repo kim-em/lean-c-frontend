@@ -749,6 +749,7 @@ partial def rmwUpdate (pos : SrcPos) (op : Ast.AtomicRMWOp) (new v : AExpr) : El
     let x := conv .pointerToPointer (readLvalue new) cp
     let y := conv .pointerToPointer (mkE (.ptrAdd x v 1 sub) cp .rvalue pos) vt
     return mkE (.assign new y) vt .rvalue pos
+  | .intPtrAdd sz fromC => return mkE (.intPtrAddAssign new v sz fromC) vt .rvalue pos
 
 /-- A read-modify-write of an object that is not lock-free, as a
 compare-exchange loop through the generic `libatomic` functions, with the
@@ -1016,6 +1017,21 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
       let sz ← pointeeSize lt pos
       if atomic then return ← atomicRMWOn pos lhs (.ptrAdd sz (o == .sub)) (← promote rhs) false
       return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
+    -- An integer plus a pointer (#91): with `-fpermissive` a warning, as
+    -- in GCC 14 and later (GCC 13 and earlier warn by default); `x -= p` is
+    -- an error, as in GCC.
+    -- It is one read-modify-write, `intPtrAddAssign` (or `atomicRMW` with
+    -- `intPtrAdd`): the pointer plus the integer, converted back.
+    if o == .add && lt.isInteger && rhs.ty.ty.isPointer then
+      permissiveError pos "conv.pointer-to-int" "compound assignment makes an integer from a pointer without a cast"
+      if let .pointer q := rhs.ty.ty then
+        if q.ty.isVLA then
+          fail pos "unsupported.int-plus-vla-pointer"
+            "adding a pointer to a variable length array to an integer object is not supported"
+      let sz ← pointeeSize rhs.ty.ty pos
+      let fromC : ConvKind := if lt == .int .bool then .toBool else .pointerToInt
+      if atomic then return ← atomicRMWOn pos lhs (.intPtrAdd sz fromC) rhs false
+      return mkE (.intPtrAddAssign lhs rhs sz fromC) lhs.ty.unqual .rvalue pos
     if !lt.isArithmetic || !rhs.ty.ty.isArithmetic then
       fail pos "expr.type" "invalid operands to compound assignment"
     let needInt := o == .rem || o == .bitAnd || o == .bitOr || o == .bitXor || o == .shl || o == .shr

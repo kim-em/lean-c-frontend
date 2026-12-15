@@ -74,6 +74,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .assign a b => .assign (expr f a) (expr f b)
   | .compoundAssign op k a b ct ck bk => .compoundAssign op k (expr f a) (expr f b) ct ck bk
   | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (expr f a) (expr f i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (expr f a) (expr f p) sz fc
   | .incDec pre inc e k ct => .incDec pre inc (expr f e) k ct
   | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
   | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft

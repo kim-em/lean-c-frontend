@@ -35,7 +35,7 @@ partial def exprNodes (e : Expr) : Array Expr :=
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
-  | .ptrCompoundAssign a b _ _ => exprNodes a ++ exprNodes b
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprNodes a ++ exprNodes b
   | .cond c a b => exprNodes c ++ exprNodes a ++ exprNodes b
   | .call f args _ => exprNodes f ++ args.flatMap exprNodes
   | .builtin _ args _ => args.flatMap exprNodes

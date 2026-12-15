@@ -127,6 +127,7 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .assign a b => .assign (e a) (e b)
   | .compoundAssign op k a b ct tc fc => .compoundAssign op k (e a) (e b) (mapQT r ct) tc fc
   | .ptrCompoundAssign a i n s => .ptrCompoundAssign (e a) (e i) n s
+  | .intPtrAddAssign a p n c => .intPtrAddAssign (e a) (e p) n c
   | .incDec pre inc a k ct => .incDec pre inc (e a) k (mapQT r ct)
   | .ptrIncDec pre inc a n => .ptrIncDec pre inc (e a) n
   | .call f args ft => .call (e f) (args.map e) (mapFT r ft)

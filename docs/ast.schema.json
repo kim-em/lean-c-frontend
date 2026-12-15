@@ -2364,6 +2364,46 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "intPtrAddAssign"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "lhs": {
+              "$ref": "#/$defs/expr"
+            },
+            "ptr": {
+              "$ref": "#/$defs/expr"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/nat"
+            },
+            "fromCompute": {
+              "$ref": "#/$defs/convKind"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "lhs",
+            "ptr",
+            "elemSize",
+            "fromCompute"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "incDec"
             },
             "type": {
@@ -4090,6 +4130,26 @@
             "kind",
             "elemSize",
             "subtract"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "intPtrAdd"
+            },
+            "elemSize": {
+              "$ref": "#/$defs/nat"
+            },
+            "fromCompute": {
+              "$ref": "#/$defs/convKind"
+            }
+          },
+          "required": [
+            "kind",
+            "elemSize",
+            "fromCompute"
           ],
           "additionalProperties": false
         }

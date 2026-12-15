@@ -749,6 +749,18 @@ char s[] = "\x1234\777";
 char16_t s16[] = u"\x12345";
 char32_t s32[] = U"\x123456789";
 wchar_t sw[] = L"\x1ffffffff";
+int arr[10];
+long xs[3] = {1, 2, 3};
+int k;
+struct S { long b : 40; unsigned c : 3; } ss[2];
+struct __attribute__((packed)) P { char c; long x; } pk[2] = {{0, 1}, {0, 2}};
+_Bool flag;
+unsigned char uc = 3;
+_Atomic long at = 1;
+long ys[3] = {0, 2, 3};
+long *qp = &ys[2];
+static int idx(void) { return k++; }
+static int *pick(void) { qp = &ys[1]; return arr; }
 #if '\x1234' == 0x34 && '\x180' < 0 && u'\x12345' == 0x2345 && L'\x1ffffffff' == -1
 int ifs = 1;
 #else
@@ -766,17 +778,91 @@ int main(void) {
          (unsigned)wa, (unsigned)wb, (unsigned)ua, Ua);
   printf("%x %x %d %x %x %x %x\n", (unsigned char)s[0], (unsigned char)s[1], (int)sizeof s,
          (unsigned)s16[0], (unsigned)s16[1], (unsigned)s32[0], (unsigned)sw[0]);
+  /* An integer += a pointer (#91): the pointer plus the integer, scaled,
+     converted to the integer's type, in one read-modify-write: the left
+     operand is evaluated once (idx() is called once each, and *qp is read
+     and written through the same qp, whichever value pick() leaves), a
+     packed member keeps its alignment, and an atomic one is atomic. */
+  long x = 2;
+  x += arr;
+  long y = 1;
+  y += (char *)arr;
+  xs[idx()] += arr;
+  ss[idx()].c += arr + 1;
+  ss[0].b = 5;
+  ss[0].b += arr;
+  flag += arr;
+  uc += arr;
+  at += arr;
+  int i = 0;
+  pk[i++].x += arr;
+  long z = 4;
+  long v = (z += arr);
+  *qp += pick();
+  printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %ld\n", k, x == (long)(arr + 2), y == (long)arr + 1,
+         xs[0] == (long)(arr + 1), ss[1].c == ((unsigned long)(arr + 1) & 7),
+         ss[0].b == (long)((unsigned long)(arr + 5) << 24) >> 24, flag,
+         uc == (unsigned char)(unsigned long)(arr + 3), at == (long)(arr + 1),
+         pk[0].x == (long)(arr + 1), i, v == (long)(arr + 4) && z == v,
+         (ys[2] == (long)(arr + 3)) + (ys[1] == (long)(arr + 2)), xs[1]);
   return 5;
 }
 EOF
 want2='0 0 1 0 1 0 1 1 0 1 0 1
 34 ffffffff ffffff80 6162 23456789 ffffffff 2345 ffffffff
-34 ff 3 2345 0 23456789 ffffffff'
+34 ff 3 2345 0 23456789 ffffffff
+2 1 1 1 1 1 1 1 1 1 1 1 1 2'
 expect permissive2-off 1 "[conv.pointer-to-int]" - -- permissive2.c
 expect permissive2-escape-off 1 "[const.escape-out-of-range]" - -- permissive2.c
 expect permissive2-if-escape 1 "warning: escape sequence out of range for the character constant's type [cpp.if-escape]" - -- permissive2.c
 expect permissive2-ptr 0 "warning: initialization makes an integer from a pointer without a cast [conv.pointer-to-int]" - -- -fpermissive permissive2.c
 expect permissive2-escape 0 "warning: escape sequence out of range for the character constant's type (truncated) [const.escape-out-of-range]" - -- -fpermissive permissive2.c
+# The severity and identifier of `x += p`, not the wording.
+printf 'long f(int *p) { long x = 1; x += p; return x; }\n' > compound-off.c
+expect permissive2-compound-off 1 "[conv.pointer-to-int]" - -- compound-off.c
+grep -qE '^compound-off\.c:1:32: error: .*\[conv\.pointer-to-int\]$' err.txt \
+  || { fail=1; echo "FAIL permissive2-compound-off: not an error [conv.pointer-to-int] at 1:32"; cat err.txt; }
+expect permissive2-compound-on 0 "[conv.pointer-to-int]" - -- -fpermissive compound-off.c
+grep -qE '^compound-off\.c:1:32: warning: .*\[conv\.pointer-to-int\]$' err.txt \
+  || { fail=1; echo "FAIL permissive2-compound-on: not a warning [conv.pointer-to-int] at 1:32"; cat err.txt; }
+# `xs[i++] += g()`: the operands are unsequenced, so g() may see i before
+# or after the increment (two observations); `xs[i++] += arr + i` reads i
+# unsequenced with its modification, which is undefined.
+cat > compound-order.c <<'EOF'
+extern int printf(const char *, ...);
+int arr[10];
+long xs[3];
+int i;
+static int *g(void) { return arr + i; }
+int main(void) {
+  xs[i++] += g();
+  printf("%d\n", xs[0] == (long)arr);
+  return 0;
+}
+EOF
+# A left operand whose type is that of a wide bit-field (IntKind.bits),
+# and such a bit-field: the conversion back is at that width.
+cat > compound-bits.c <<'EOF'
+extern int printf(const char *, ...);
+int arr[10];
+struct S { long b : 40; unsigned long u : 50; } s = {3, 2};
+int main(void) {
+  __typeof__(s.b + 0) v = 1;
+  v += arr;
+  __typeof__(s.u + 0) w = s.u;
+  w += arr;
+  s.u += arr;
+  printf("%d %d %d %d\n", (int)sizeof v, v == (__typeof__(v))(long)(arr + 1), w == (__typeof__(w))(unsigned long)(arr + 2),
+         s.u == (__typeof__(s.u + 0))(unsigned long)(arr + 2));
+  return 0;
+}
+EOF
+expect permissive2-compound-bits 0 - "8 1 1 1" -- -fpermissive -w --run compound-bits.c
+if "${GCC:-gcc}" -w -fpermissive compound-bits.c -o compound-bits 2> /dev/null && [ "$(./compound-bits)" = "8 1 1 1" ]; then
+  pass=$((pass+1)); else fail=1; echo "FAIL permissive2-compound-bits: GCC's result differs"; fi
+expect permissive2-compound-orders 121 - "run: 2 observations" -- -fpermissive -w --run compound-order.c
+printf 'int arr[10];\nlong xs[3];\nint main(void) { int i = 0; xs[i++] += arr + i; return 0; }\n' > compound-unseq.c
+expect permissive2-compound-unseq 122 - "ub unsequenced" -- -fpermissive -w --run compound-unseq.c
 expect permissive2-string 0 "warning: escape sequence out of range for the string's element type (truncated) [const.escape-out-of-range]" - -- -fpermissive permissive2.c
 # The whole of the program's stdout, with each preprocessor; the external
 # one is GCC (Clang's preprocessor rejects the out-of-range escapes in #if).
@@ -787,7 +873,12 @@ for c in internal external; do
   else fail=1; echo "FAIL permissive2-stdout-$c:"; sed 's/^/  stdout: /' out.txt; fi
 done
 expect permissive2-emit 0 - - -- -fpermissive -w --emit=c -o permissive2-out.c permissive2.c
-expect permissive2-reelab 0 "" - -- permissive2-out.c
+# The output prints `x += p` as written (with GCC's -Wint-conversion
+# disabled), so it elaborates again with -fpermissive, and its only
+# diagnostics are those warnings.
+expect permissive2-reelab 0 "[conv.pointer-to-int]" - -- -fpermissive permissive2-out.c
+grep -v '\[conv\.pointer-to-int\]$' err.txt | grep -q . \
+  && { fail=1; echo "FAIL permissive2-reelab: other diagnostics"; cat err.txt; }
 if command -v "${GCC:-gcc}" > /dev/null; then
   ok=0
   if "${GCC:-gcc}" -w -fpermissive permissive2.c -o permissive2-orig 2> /dev/null \

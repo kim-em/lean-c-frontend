@@ -388,7 +388,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .conv _ a _ | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
     | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ => exprF a
     | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-    | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ =>
+    | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
       exprF a ++ exprF b
     | .cond a b c => exprF a ++ exprF b ++ exprF c
     | .call f args ft => exprF f ++ args.toList.flatMap exprF ++ funF ft

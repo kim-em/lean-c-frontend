@@ -555,6 +555,12 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
     obtain ⟨hc, ⟨hok, hcw⟩, hl, hr⟩ := h
     exact .ptrCompoundAssign hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl)
       (checkExpr_sound C hC idx hr)
+  | C, hC, .mk (.intPtrAddAssign l q sz fromC) T cat loc, h => by
+    simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    obtain ⟨hc, ⟨hok, hcw⟩, hl, hr⟩ := h
+    exact .intPtrAddAssign hc hok (not_constWithin hC.consts hcw) (checkExpr_sound C hC l hl)
+      (checkExpr_sound C hC q hr)
   | C, hC, .mk (.incDec pre inc l k ct) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq,
       Bool.not_eq_true'] at h
