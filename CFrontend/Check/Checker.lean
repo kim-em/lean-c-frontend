@@ -728,7 +728,7 @@ def compatB (t : Target) (p : Program) : CType → CType → Bool
     | .array (.mk x xq _) n, .array (.mk y yq _) m =>
       decide (xq.cvr = yq.cvr) && compatB t p x y &&
         decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
-    | .atomic x xs xa, .atomic y ys ya => decide (xs = ys ∧ xa = ya) && compatB t p x y
+    | .atomic x xs _, .atomic y ys _ => decide (xs = ys) && compatB t p x y
     | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
       decide (rq.cvr = rq'.cvr) && compatB t p r r' &&
       match pr, pr' with

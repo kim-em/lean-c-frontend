@@ -1028,8 +1028,8 @@ def rmwOperand (v : Expr) (t : CType) : Expr :=
 
 /-- The suffix of the fetch builtin of a read-modify-write, if it has one. -/
 def rmwBuiltinOp : AtomicRMWOp → Option String
-  | .arith .add .. | .ptrAdd 1 false => some "add"
-  | .arith .sub .. | .ptrAdd 1 true => some "sub"
+  | .arith .add .. | .ptrAdd 1 false _ => some "add"
+  | .arith .sub .. | .ptrAdd 1 true _ => some "sub"
   | .arith .bitAnd .. => some "and"
   | .arith .bitOr .. => some "or"
   | .arith .bitXor .. => some "xor"
@@ -1803,34 +1803,55 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
   let opForm := obj.ty.ty.isAtomic && o == .seqCst &&
     match op with
     | .arith _ _ _ .usualArith _ _ => !fetchOld || isOne
-    | .ptrAdd sz _ => elemSize == some sz && (!fetchOld || isOne)
+    -- Pointer arithmetic only: the builtins' address arithmetic is
+    -- printed as a builtin, which elaborates to it again.
+    | .ptrAdd sz _ false => elemSize == some sz && (!fetchOld || isOne)
     | _ => false
   let inc := match op with
-    | .arith .add .. | .ptrAdd _ false => true
+    | .arith .add .. | .ptrAdd _ false _ => true
     | _ => false
   if opForm then
     let l := (← pe obj).1
     if fetchOld then return ← wrap (l ++ (if inc then "++" else "--"))
     let (opStr, ct) := match op with
       | .arith a _ ct _ _ _ => (arithOpStr a, ct.ty)
-      | .ptrAdd _ sub => (if sub then "-" else "+", v.ty.ty)
+      | .ptrAdd _ sub _ => (if sub then "-" else "+", v.ty.ty)
       | _ => ("+", v.ty.ty)
     let r := match v.node with
       | .conv _ x false _ => if v.ty.ty.same ct then x else v
       | _ => v
     return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
+  -- Pointer arithmetic on an atomic pointer to a variable length array
+  -- (`p += n`, `p++`): its operand is the byte offset `n * sizeof *p`,
+  -- converted to the pointer type and to `ptrdiff_t` (`vmAtomicPtrAdd`);
+  -- printed as the operator on `n`, which elaborates to it again (a
+  -- builtin would be address arithmetic).
+  if let .ptrAdd 1 sub false := op then
+    if let .pointer q := vt then
+      if q.ty.isVLA && obj.ty.ty.isAtomic && o == .seqCst then
+        if let .conv _ (.mk (.conv _ (.mk (.arith .mul _ n _ _) ..) _ _) ..) _ _ := v.node then
+          let n := match n.node with
+            | .conv _ x false _ => x
+            | _ => n
+          let isOneN := n.node matches .intConst 1
+          let l := (← pe obj).1
+          if fetchOld && isOneN then return ← wrap (l ++ (if sub then "--" else "++"))
+          if !fetchOld then
+            return ← wrap (l ++ (if sub then " -= " else " += ") ++ (← pe n).1)
   let name (n : String) := if fetchOld then s!"__atomic_fetch_{n}" else s!"__atomic_{n}_fetch"
   -- `x += p` on an atomic integer: only compound assignment makes it.
   if let .intPtrAdd .. := op then
     modify fun s => { s with intPtrAdd := true }
     return ← wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
   match op, rmwBuiltinOp op with
-  | .ptrAdd sz sub, _ =>
+  | .ptrAdd sz sub _, _ =>
     -- The builtins add bytes; a scaled operand (Clang's `__c11_atomic`
-    -- forms) is multiplied out.
+    -- forms) is multiplied out, in `size_t`, where it wraps as the
+    -- address arithmetic does.
     let n := if sub then "sub" else "add"
     if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
-    atomicCall (name n) [← addrE obj, (← pe v).1 ++ s!" * {sz}", orderMacro o]
+    let st := typeName c (.ofType (.int c.t.sizeT))
+    atomicCall (name n) [← addrE obj, s!"({st})" ++ (← pe v).1 ++ s!" * {sz}", orderMacro o]
   | _, some n => atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
   | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
   | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)

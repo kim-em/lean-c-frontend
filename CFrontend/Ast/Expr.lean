@@ -439,11 +439,16 @@ inductive AtomicRMWOp where
   /-- GCC's nand, `~(old & operand)`: computed as `arith .bitAnd`, then `~`
   in `kind`, then converted back. -/
   | nand (kind : ArithKind) (computeType : QualType) (toCompute fromCompute : ConvKind)
-  /-- Pointer arithmetic on a pointer object, `old ± operand * elemSize`.
-  `elemSize` is the pointee's size for `p += n` and `p++` on an atomic
-  pointer (C11 6.5.16.2p3), and 1 for the GCC fetch builtins, which do not
-  scale (GCC manual, *__atomic Builtins*). -/
-  | ptrAdd (elemSize : Nat) (subtract : Bool)
+  /-- On a pointer object, `old ± operand * elemSize`. Without `address`
+  (`p += n`, `p++` and the like on an atomic pointer, C11 6.5.16.2p3), it
+  is pointer arithmetic, as `ptrCompoundAssign`: undefined out of the
+  object (or subarray). With `address` (the fetch builtins: GCC's
+  `__atomic` and `__sync` ones, which do not scale, `elemSize` 1, GCC
+  manual, *__atomic Builtins*; Clang's `__c11_atomic` ones, which do; C11
+  7.17.7.5p3 gives them no undefined behaviour), it is computed on the
+  address, `(T)((uintptr_t)old ± (uintptr_t)operand * elemSize)`, never
+  undefined (docs/AST.md, *Atomic operations*). -/
+  | ptrAdd (elemSize : Nat) (subtract : Bool) (address : Bool := false)
   /-- `x += p` on an atomic integer object and a pointer operand (as
   `intPtrAddAssign`): `operand + old * elemSize`, converted back to `A`
   with `fromCompute` (`pointerToInt`, or `toBool`). -/

@@ -140,6 +140,104 @@ def linkedAtomicLayout : TestCase :=
             | .error err => some s!"checker: {err}"
             | .ok () => none }
 
+/-- Atomic versions of one structure laid out before and after its
+completion (alignments 4 and 8) are compatible, as in GCC: assignments,
+calls, comparisons and `?:` between them elaborate and pass the checker,
+and the checker's `compatB` ignores the alignment, not the size. -/
+def atomicVariantsCompatible : TestCase :=
+  { name := "atomic versions of a structure with different alignments are compatible",
+    run := pure <|
+      let src := "struct S; _Atomic struct S *pe; struct S { int a, b; };\n" ++
+        "volatile _Atomic struct S *pl; void f(volatile _Atomic struct S *p) { (void)p; }\n" ++
+        "int g(void) { pl = pe; pe = (_Atomic struct S *)pl; f(pe); __typeof__(1 ? pe : pl) q = pl;\n" ++
+        "  return (pe == pl) + (q == pe) + (int)__alignof__(*q); }\n"
+      let (p, ds) := elabSrc src
+      let a4 : CType := .atomic (.composite 0) 8 4
+      let a8 : CType := .atomic (.composite 0) 8 8
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else if !compatB Target.x86_64_linux p a4 a8 then some "compatB rejects alignments 4 and 8"
+      else if compatB Target.x86_64_linux p a4 (.atomic (.composite 0) 4 4) then
+        some "compatB accepts atomic types of different sizes"
+      else match checkWellTyped Target.x86_64_linux p with
+        | .error err => some s!"checker: {err}"
+        | .ok () => none }
+
+/-- Run a linked program in the interpreter: its single observation. -/
+def runLinked (units : Array String) : Option String × String :=
+  let us := units.map elabSrc
+  let ds := us.toList.flatMap (·.2.toList)
+  if !ds.isEmpty then (some s!"diagnostics: {ds.map (·.message)}", "")
+  else match Link.link (us.map (·.1)) with
+    | .error e => (some s!"link: {e}", "")
+    | .ok p => match checkWellTyped Target.x86_64_linux p with
+      | .error err => (some s!"checker: {err}", "")
+      | .ok () =>
+        let r := Interp.run p Target.x86_64_linux {}
+        match r.observations.toList with
+        | [o] => (none, o.outcome.render)
+        | os => (some s!"observations {os.map (·.outcome.render)}", "")
+
+/-- Clang's scaled `__c11_atomic_fetch_add` on a pointer that is not
+lock-free (through a packed member, aligned here) is the compare-exchange
+loop, whose update computes on the address as the builtin's node does:
+out of the array and back, from null too. GCC has no such builtin, so
+this is not a GCC-compared program. -/
+def scaledAddressLoop : TestCase :=
+  { name := "the scaled compare-exchange loop of __c11_atomic_fetch_add computes on the address",
+    run := pure <|
+      let src := "struct __attribute__((packed)) pk { long pad; int *p; }; int a[4];\n" ++
+        "_Alignas(8) struct pk k;\n" ++
+        "int main(void) { _Atomic(int *) *pp = 0; (void)pp;\n" ++
+        "  __c11_atomic_fetch_add((_Atomic(int *) *)&k.p, 3, 5);\n" ++
+        "  int fromNull = (int)(unsigned long)k.p / 4;\n" ++
+        "  k.p = a; __c11_atomic_fetch_add((_Atomic(int *) *)&k.p, 1000, 5);\n" ++
+        "  __c11_atomic_fetch_sub((_Atomic(int *) *)&k.p, 998, 0); *k.p = 7;\n" ++
+        "  return a[2] + 10 * (int)(k.p - a) + 30 * fromNull; }\n"
+      let (p, _) := elabSrc src
+      let loops := (bodyExprs p "main").any fun x => x.node matches .call ..
+      let rmws := (bodyExprs p "main").any fun x => x.node matches .atomicRMW ..
+      if !loops || rmws then some "the operations are not compare-exchange loops"
+      else match runLinked #[src] with
+        | (some err, _) => some err
+        | (none, "exit 117") => none
+        | (none, o) => some s!"observation {o}, expected exit 117" }
+
+/-- A call across units between an `_Atomic struct S *` parameter declared
+before `S` is completed (4-aligned) and one defined after (8-aligned):
+compatible, so not an incompatible call (`Interp.compatT`). -/
+def crossUnitAtomicCall : TestCase :=
+  { name := "a call across units between atomic variants of different alignments is compatible",
+    run := pure <|
+      match runLinked #["struct S; void f(_Atomic struct S *p); struct S { int a, b; };\n" ++
+          "int main(void) { f(0); return 3; }\n",
+          "struct S { int a, b; }; void f(_Atomic struct S *p) { (void)p; }\n"] with
+      | (some err, _) => some err
+      | (none, "exit 3") => none
+      | (none, o) => some s!"observation {o}, expected exit 3" }
+
+/-- A scaled fetch (Clang's `__c11_atomic_fetch_add`) printed by
+`--emit=c` multiplies its operand out in `size_t`, so it wraps as the
+address arithmetic does: `4611686018427387905 * 4` is 4 modulo 2^64, one
+element, in the original and in the re-elaborated output (where a signed
+`long` product would overflow). -/
+def scaledFetchEmit : TestCase :=
+  { name := "--emit=c prints a scaled fetch with an unsigned product",
+    run := pure <|
+      let src := "_Atomic(int *) ap; int a[4];\n" ++
+        "int main(void) { ap = a; __c11_atomic_fetch_add(&ap, 4611686018427387905L, 0); return (int)(ap - a); }\n"
+      let (p, ds) := elabSrc src
+      let out := Emit.emitC Target.x86_64_linux Dialect.default p
+      -- (`elabSrc` does not preprocess: the order macro by hand.)
+      let (q, qds) := elabSrc (out.replace "__ATOMIC_RELAXED" "0")
+      let run (p : Program) : String :=
+        match (Interp.run p Target.x86_64_linux {}).observations.toList with
+        | [o] => o.outcome.render
+        | os => s!"{os.map (·.outcome.render)}"
+      if !ds.isEmpty || !qds.isEmpty then some s!"diagnostics: {(ds ++ qds).toList.map (·.message)}"
+      else if run p != "exit 1" then some s!"the original gives {run p}"
+      else if run q != "exit 1" then some s!"the --emit=c output gives {run q}:\n{out}"
+      else none }
+
 def elabTests : List TestCase :=
   [shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
@@ -150,9 +248,13 @@ def elabTests : List TestCase :=
      "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
      (· matches .vaArg _) (fun _ => true),
    linkedAtomicLayout,
+   atomicVariantsCompatible,
+   scaledAddressLoop,
+   crossUnitAtomicCall,
+   scaledFetchEmit,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
-     isRMW (·.node matches .atomicRMW (.ptrAdd 4 false) _ _ true .seqCst),
+     isRMW (·.node matches .atomicRMW (.ptrAdd 4 false true) _ _ true .seqCst),
    shape "__c11_atomic_init is a relaxed store"
      "_Atomic int x; void f(void) { __c11_atomic_init(&x, 1); }" "f" isStore
      (·.node matches .atomicStore _ _ .relaxed),
@@ -214,7 +316,7 @@ def elabTests : List TestCase :=
        x.node matches .atomicRMW (.arith .add ..) _ _ true .seqCst,
    shape "--p on an atomic pointer subtracts the element size"
      "int *_Atomic p; int *f(void) { return --p; }" "f" isRMW fun x =>
-       x.node matches .atomicRMW (.ptrAdd 4 true) _ _ false .seqCst,
+       x.node matches .atomicRMW (.ptrAdd 4 true false) _ _ false .seqCst,
    shape "a 3-byte atomic structure is read through __atomic_load"
      "struct S { char c[3]; }; _Atomic struct S s; struct S f(void) { return s; }" "f" isCall fun x =>
        match x.node with
@@ -230,7 +332,7 @@ def elabTests : List TestCase :=
        | _ => false,
    shape "__atomic_add_fetch on a pointer adds bytes"
      "int *p; int *f(void) { return __atomic_add_fetch(&p, 4, 5); }" "f" isRMW fun x =>
-       x.node matches .atomicRMW (.ptrAdd 1 false) _ _ false .seqCst,
+       x.node matches .atomicRMW (.ptrAdd 1 false true) _ _ false .seqCst,
    shape "__sync_lock_test_and_set is an acquire exchange"
      "int i; int f(void) { return __sync_lock_test_and_set(&i, 1); }" "f" isXchg fun x =>
        x.node matches .atomicExchange _ _ .acquire,

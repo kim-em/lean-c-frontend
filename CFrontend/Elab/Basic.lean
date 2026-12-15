@@ -1087,7 +1087,10 @@ def compatSpecC (s : State) : CType → CType → Bool
   | .function f, .function g => compatSpecF s f g
   | .composite x, .composite y => x == y
   | .nullptr, .nullptr => true
-  | .atomic x xs xa, .atomic y ys ya => xs == ys && xa == ya && compatSpecC s x y
+  -- Of any layouts: the atomic versions of a structure or union GCC lays
+  -- out before and after its completion (`atomic base 0 0` while it is
+  -- elaborated) are compatible, as in GCC (docs/AST.md, *Atomic types*).
+  | .atomic x _ _, .atomic y _ _ => compatSpecC s x y
   | _, _ => false
 termination_by structural a => a
 def compatSpecQ (s : State) : QualType → QualType → Bool
@@ -1143,8 +1146,8 @@ def compatCP (s : State) (a b : CType) : { r : Bool // r = compatSpecC s a b } :
       ⟨(compatQP s e f).1 && lenCompat n m, by simp [compatSpecC, (compatQP s e f).2]⟩
     | .function f, .function g =>
       ⟨(compatFP s f g).1, by simp [compatSpecC, (compatFP s f g).2]⟩
-    | .atomic x xs xa, .atomic y ys ya =>
-      ⟨xs == ys && xa == ya && (compatCP s x y).1, by simp [compatSpecC, (compatCP s x y).2]⟩
+    | .atomic x _ _, .atomic y _ _ =>
+      ⟨(compatCP s x y).1, by simp [compatSpecC, (compatCP s x y).2]⟩
     | a, b => ⟨compatSpecC s a b, rfl⟩
 termination_by structural a
 def compatQP (s : State) (a b : QualType) : { r : Bool // r = compatSpecQ s a b } :=

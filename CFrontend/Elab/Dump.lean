@@ -56,7 +56,7 @@ def atomicOpName : ExprNode → Option String
     let n := match op with
       | .arith a .. => arithOpName a
       | .nand .. => "nand"
-      | .ptrAdd sz sub => s!"{if sub then "ptr-sub" else "ptr-add"} {sz}"
+      | .ptrAdd sz sub addr => s!"{if sub then "ptr-sub" else "ptr-add"} {sz}{if addr then " address" else ""}"
       | .intPtrAdd sz _ => s!"int-ptr-add {sz}"
     some s!"{if old then "fetch-" else ""}{n} {o.name}"
   | .atomicCompareExchange _ _ _ w s f =>
