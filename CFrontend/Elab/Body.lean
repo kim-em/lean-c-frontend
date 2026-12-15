@@ -771,10 +771,9 @@ run-time order taken as `seq_cst`, as GCC does), and otherwise a
 compare-exchange loop through the generic `libatomic` functions
 (`casLoop`), which take the order at run time. Outside a function, where
 the operation is never evaluated (`sizeof`, `typeof`) or is not constant,
-it stays the node. `bytes`: the operation is GCC's builtin on a pointer,
-which adds bytes to the address (`rmwUpdate`). -/
+it stays the node. -/
 partial def atomicRMWOrLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetchOld : Bool)
-    (o : OrderArg) (bytes : Bool := false) (lf? : Option Bool := none) : ElabM AExpr := do
+    (o : OrderArg) (lf? : Option Bool := none) : ElabM AExpr := do
   let inFn := (← getFn).isSome
   -- (Whether the object is lock-free depends on how it is designated: a
   -- member of a packed structure may not be; `lf?` is the answer for the
@@ -785,14 +784,13 @@ partial def atomicRMWOrLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr
       | .const o => o
       | .runtime _ => .seqCst
     return mkE (.atomicRMW op obj v fetchOld o) obj.ty.valueType .rvalue pos
-  casLoop pos op obj v fetchOld o bytes
+  casLoop pos op obj v fetchOld o
 
 /-- The update of a read-modify-write on the non-atomic lvalue `new`, a
 temporary of the object's value type `T`, with the operand `v`: the
 operation `op` as the non-atomic node that computes it (`docs/AST.md`,
 *Atomic operations*). -/
-partial def rmwUpdate (pos : SrcPos) (op : Ast.AtomicRMWOp) (new v : AExpr) (bytes : Bool := false) :
-    ElabM AExpr := do
+partial def rmwUpdate (pos : SrcPos) (op : Ast.AtomicRMWOp) (new v : AExpr) : ElabM AExpr := do
   let vt := new.ty
   match op with
   | .arith a k ct toC fromC => return mkE (.compoundAssign a k new v ct toC fromC) vt .rvalue pos
@@ -802,31 +800,16 @@ partial def rmwUpdate (pos : SrcPos) (op : Ast.AtomicRMWOp) (new v : AExpr) (byt
     let notE := mkE (.unary .bitNot k andE) ct .rvalue pos
     return mkE (.assign new (convTo fromC notE vt.ty)) vt .rvalue pos
   | .ptrAdd sz sub =>
-    if bytes then
-      -- GCC's builtins compute on the address, not as pointer
-      -- arithmetic: `(T)((uintptr_t)new + (uintptr_t)v * sz)`.
-      let tg ← target
-      let ut := intType tg.sizeT
-      let k ← arithKind (.int tg.sizeT) pos
-      let x := conv .pointerToInt (readLvalue new) ut
-      let d := convTo .assign v (.int tg.sizeT)
-      let d := if sz == 1 then d else mkE (.arith .mul k d (intConstE sz tg.sizeT pos)) ut .rvalue pos
-      let r := mkE (.arith (if sub then .sub else .add) k x d) ut .rvalue pos
-      return mkE (.assign new (conv .intToPointer r vt)) vt .rvalue pos
-    let elem ← match vt.ty with
-      | .pointer q =>
-        if q.ty.isVLA then pure none else match q.ty with
-          | .void | .function _ => pure (some 1)
-          | t => do pure ((← layoutOf? t).map (·.size))
-      | _ => pure none
-    if elem == some sz then
-      return mkE (.ptrCompoundAssign new v sz sub) vt .rvalue pos
-    -- Bytes (the GCC builtins, and pointers to variable length arrays):
-    -- through `char *`.
-    let cp : QualType := .ofType (.pointer (intType .char))
-    let x := conv .pointerToPointer (readLvalue new) cp
-    let y := conv .pointerToPointer (mkE (.ptrAdd x v 1 sub) cp .rvalue pos) vt
-    return mkE (.assign new y) vt .rvalue pos
+    -- On the address, as GCC computes it, not as pointer arithmetic:
+    -- `(T)((size_t)new ± (size_t)v * sz)`.
+    let tg ← target
+    let ut := intType tg.sizeT
+    let k ← arithKind (.int tg.sizeT) pos
+    let x := conv .pointerToInt (readLvalue new) ut
+    let d := convTo .assign v (.int tg.sizeT)
+    let d := if sz == 1 then d else mkE (.arith .mul k d (intConstE sz tg.sizeT pos)) ut .rvalue pos
+    let r := mkE (.arith (if sub then .sub else .add) k x d) ut .rvalue pos
+    return mkE (.assign new (conv .intToPointer r vt)) vt .rvalue pos
   | .intPtrAdd sz fromC => return mkE (.intPtrAddAssign new v sz fromC) vt .rvalue pos
 
 /-- A read-modify-write of an object that is not lock-free, as a
@@ -849,7 +832,7 @@ into a temporary set in the first call's order argument, and passed on.
 The result is `old` (the value replaced) when `fetchOld`, otherwise
 `new`. -/
 partial def casLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetchOld : Bool)
-    (o : OrderArg) (bytes : Bool := false) : ElabM AExpr := do
+    (o : OrderArg) : ElabM AExpr := do
   let vt := obj.ty.valueType
   let some lay ← layoutOf? obj.ty.ty | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
   let n ← sizeArg lay.size pos
@@ -887,7 +870,7 @@ partial def casLoop (pos : SrcPos) (op : Ast.AtomicRMWOp) (obj v : AExpr) (fetch
   let old ← atomicTemp vt pos
   let new ← atomicTemp vt pos
   let load ← libatomicCall "__atomic_load" #[n, addr0, voidAddr old, ord0] pos
-  let upd ← rmwUpdate pos op new val bytes
+  let upd ← rmwUpdate pos op new val
   let copy := mkE (.assign new (readLvalue old)) vt .rvalue pos
   let cas ← libatomicCall "__atomic_compare_exchange"
     #[n, addr, voidAddr old, voidAddr new, so, fo] pos
@@ -1062,7 +1045,13 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
     fail pos "expr.cond" "type mismatch in conditional expression"
   | .pointer p, .pointer q =>
     if compatibleType s p.ty q.ty then
-      let pt := qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals)
+      -- An atomic structure or union so qualified is the variant GCC keeps
+      -- for the qualifiers (`atomicVariant`): `1 ? pe : pv`, with `pv` a
+      -- `volatile _Atomic struct S *` formed after `S` was completed and
+      -- `pe` an `_Atomic struct S *` formed before, points to the
+      -- 8-aligned `volatile` one.
+      let pt ← atomicVariant (qualify (compositeQual s (p.withQuals {}) (q.withQuals {}))
+        (p.quals.union q.quals)) true pos
       let t := QualType.ofType (.pointer pt)
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
     if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
@@ -1667,8 +1656,8 @@ partial def unseqRMW (pos : SrcPos) (obj v : AExpr) (o : OrderArg) :
 object is lock-free. -/
 partial def atomicFetchOpOn (pos : SrcPos) (n op : String) (obj : AExpr) (vt : QualType) (v : AExpr)
     (fetchOld : Bool) (o : OrderArg) (scaled : Bool) (lf : Bool) : ElabM AExpr := do
-  let mk (rop : Ast.AtomicRMWOp) (v : AExpr) (bytes : Bool := false) : ElabM AExpr :=
-    atomicRMWOrLoop pos rop obj v fetchOld o bytes (some lf)
+  let mk (rop : Ast.AtomicRMWOp) (v : AExpr) : ElabM AExpr :=
+    atomicRMWOrLoop pos rop obj v fetchOld o (some lf)
   match vt.ty with
   | .pointer _ =>
     if op != "add" && op != "sub" then
@@ -1687,7 +1676,7 @@ partial def atomicFetchOpOn (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Q
       return ← mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub")) v
     let v ← castTo v.loc vt v
     let v ← castTo v.loc (intType (← target).ptrdiffT) v
-    return ← mk (.ptrAdd 1 (op == "sub")) v (bytes := true)
+    return ← mk (.ptrAdd 1 (op == "sub")) v
   | t =>
     let st ← get
     let some k := intKindOf? st t | fail pos "atomic.operand-type" s!"operand of '{n}' is not an integer"

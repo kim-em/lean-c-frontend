@@ -217,8 +217,15 @@ S` formed after the completion is 8-aligned even when `_Atomic struct S`
 was formed before. Two such types with the same qualifiers and different
 alignments (one through a typedef name, formed after the completion,
 another before) are not supported (`unsupported.atomic-variant`). Atomic
-types of one base with different alignments are not compatible in the
-AST (GCC treats them as compatible). While `S` is incomplete such a type records size and
+types of one base with different alignments are compatible, as in GCC
+(`Check.Compatible`: atomic versions of compatible types of the same
+size), and are different types (`CType.same` compares the size and
+alignment), so a pointer to one converts to a pointer to the other by
+`pointerToPointer`. The composite type of `?:` on pointers to two such
+types is the variant for the union of the qualifiers (`1 ? pe : pv`, with
+`pe` an `_Atomic struct S *` formed before the completion and `pv` a
+`volatile _Atomic struct S *` formed after it, points to the 8-aligned
+`volatile` one, as in GCC). While `S` is incomplete such a type records size and
 alignment 0; at the end of the translation unit (and, for a structure
 another unit completes, when the units are linked) they become those of
 `S`. A type whose base is never completed keeps 0 (it is incomplete, as
@@ -228,7 +235,7 @@ atomic type is *lock-free* when its size is one of the target's lock-free sizes 
 alignment is at least its size (`Target.isLockFreeObj`). `CType.nonAtomic`
 gives `base`, and `QualType.valueType` the type of an atomic object's value:
 `base`, unqualified. Atomic types are compatible only with atomic types of
-compatible bases (6.2.7). A function type keeps an atomic parameter or
+compatible bases (6.2.7), whatever their alignments. A function type keeps an atomic parameter or
 return type (as GCC does: `void f(_Atomic int)` and `void f(int)`
 conflict), but the value of a call has the non-atomic type. GCC lays out
 arrays of an atomic type more aligned than its base with the base's
@@ -1581,8 +1588,15 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `x` is converted to `computeType` by `toCompute`, combined with `val`,
   which already has `computeType` or, for shifts, its promoted type, and
   converted back by `fromCompute`), `nand kind computeType toCompute
-  fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract` (pointer
-  arithmetic by `val` times `elemSize`, `val` a promoted integer), or
+  fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract` (on a pointer
+  object, `val` a promoted integer: the address plus or minus `val` times
+  `elemSize`, as GCC computes it, `(T)((uintptr_t)x ± (uintptr_t)val *
+  elemSize)`, wrapping, and not pointer arithmetic: it is never undefined,
+  from a null pointer or out of the object's array too, and the result is
+  the integer address converted to `T`, which designates an object if the
+  address lies in one, as for `intToPointer`; GCC computes so for the
+  fetch builtins, which do not scale (`elemSize` 1), and for `+=`, `-=`,
+  `++` and `--` on an `_Atomic` pointer, which do), or
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
   `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
   `fromCompute`).
@@ -1652,9 +1666,10 @@ postfix forms and the fetch-then-operate builtins, `new` otherwise. The
 update is the non-atomic node of the operation on `new`:
 `compoundAssign` with the `atomicRMW`'s `arith` fields, `new = fromCompute
 (~(toCompute new & val))` for nand, `intPtrAddAssign` for `intPtrAdd`,
-and `ptrCompoundAssign` on a pointer, or, for the GCC builtins, which add
-to the address, `new = (T)((size_t)new ± (size_t)val)` (no pointer
-arithmetic, so no undefined behaviour from it: from a null pointer too).
+and, on a pointer, as the `ptrAdd` node computes, on the address: `new =
+(T)((size_t)new ± (size_t)val * elemSize)` (`pointerToInt`, `arith` in
+`size_t` and `intToPointer`; no pointer arithmetic, so no undefined
+behaviour from it: from a null pointer too).
 GCC calls `libatomic`'s sized functions here (`__atomic_fetch_add_16`, or
 loops through `__atomic_load_16` and `__atomic_compare_exchange_16`); the
 loop through the generic functions is the same operation. (For the

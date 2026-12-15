@@ -309,7 +309,7 @@ theorem compatB_sound_aux (t : Target) (p : Program) : ∀ (n : Nat),
           · obtain ⟨rfl, h⟩ := h
             exact .funProto hq hr (ih.2 ps qs (by simp at hn; omega) h)
         · rename_i x xs xa y ys ya
-          obtain ⟨⟨rfl, rfl⟩, h⟩ := h
+          obtain ⟨rfl, h⟩ := h
           exact .atomic (ih.1 x y (by simp at hn; omega) h)
     · match ps, qs, h with
       | [], [], _ => exact .nil

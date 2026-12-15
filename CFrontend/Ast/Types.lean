@@ -256,8 +256,10 @@ def prototyped : FunType → Bool | .mk _ _ _ p => p
 end FunType
 
 mutual
-/-- Type identity, ignoring the typedef names types were written with.
-Total, by structural recursion on the first type (#9). -/
+/-- Type identity, ignoring the typedef names types were written with (the
+size and alignment of an atomic type included: those of two atomic
+versions of a structure or union may differ, docs/AST.md, *Atomic
+types*). Total, by structural recursion on the first type (#9). -/
 def CType.same : CType → CType → Bool
   | .void, .void => true
   | .int a, .int b => a == b
@@ -269,7 +271,7 @@ def CType.same : CType → CType → Bool
   | .function f, .function g => FunType.same f g
   | .composite a, .composite b => a == b
   | .nullptr, .nullptr => true
-  | .atomic a _ _, .atomic b _ _ => CType.same a b
+  | .atomic a s x, .atomic b s' y => CType.same a b && s == s' && x == y
   | _, _ => false
 termination_by structural t => t
 
@@ -354,7 +356,8 @@ def CType.sameP (a b : CType) : { r : Bool // r = CType.same a b } :=
     | .array x n, .array y m =>
       ⟨(QualType.sameP x y).1 && n == m, by simp [CType.same, (QualType.sameP x y).2]⟩
     | .function f, .function g => ⟨(FunType.sameP f g).1, by simp [CType.same, (FunType.sameP f g).2]⟩
-    | .atomic x _ _, .atomic y _ _ => ⟨(CType.sameP x y).1, by simp [CType.same, (CType.sameP x y).2]⟩
+    | .atomic x s a, .atomic y s' a' =>
+      ⟨(CType.sameP x y).1 && s == s' && a == a', by simp [CType.same, (CType.sameP x y).2]⟩
     | a, b => ⟨CType.same a b, rfl⟩
 termination_by structural a
 def QualType.sameP (a b : QualType) : { r : Bool // r = QualType.same a b } :=

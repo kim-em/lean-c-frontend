@@ -1570,9 +1570,14 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         let r ← arith .bitAnd kind (← convert vt cty.ty old loc) rs[1]!.v loc
         convert cty.ty vt (← unaryOp .bitNot kind r loc) loc
       | .ptrAdd sz sub =>
+        -- On the address, as GCC computes it (`docs/AST.md`, *Atomic
+        -- operations*): never undefined, and the result regains
+        -- provenance as an integer converted to a pointer does.
         let q ← asPtr old loc
         let i ← forceInt rs[1]!.v none loc
-        pure (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc))
+        let w := 8 * (← tgt).pointer.size
+        let addr := toBits w ((← ptrAddress q : Int) + (if sub then -i else i) * sz)
+        pure (.ptr (← intToPtr addr))
       | .intPtrAdd sz _ =>
         let i ← forceInt old (intKindOf? p vt) loc
         let q ← asPtr rs[1]!.v loc

@@ -596,9 +596,11 @@ inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
   | funOldProto : r.quals.cvr = r'.quals.cvr → Compatible t p r.ty r'.ty →
       (∀ q ∈ qs, SelfPromoting t p q.ty) →
       Compatible t p (.function (.mk r ps v false)) (.function (.mk r' qs false true))
-  /-- Atomic versions of compatible types (6.2.7p1, 6.7.3p10), with the same
-  layout. -/
-  | atomic : Compatible t p a b → Compatible t p (.atomic a sz al) (.atomic b sz al)
+  /-- Atomic versions of compatible types (6.2.7p1, 6.7.3p10), of the same
+  size: their alignments may differ, as those of the atomic versions of a
+  structure or union GCC lays out before and after its completion do,
+  which GCC treats as compatible (docs/AST.md, *Atomic types*). -/
+  | atomic : Compatible t p a b → Compatible t p (.atomic a sz al) (.atomic b sz al')
 
 /-- Parameter lists of equal length whose types are pairwise compatible,
 qualifiers aside (6.7.6.3p15). -/

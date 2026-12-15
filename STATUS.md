@@ -1102,8 +1102,8 @@ requirement `hardwarefloat`).
     _Atomic struct S` formed after the completion has the atomic
     alignment even when `_Atomic struct S` was formed before); two with
     the same qualifiers and different layouts are
-    `unsupported.atomic-variant`, and atomic types of one base with
-    different layouts are not compatible (GCC treats them as compatible)
+    `unsupported.atomic-variant`; atomic types of one base with
+    different alignments are compatible, as in GCC (see the next entry)
     (docs/AST.md, *Atomic types*). So the
     recorded alignment of an atomic structure or union may now be the
     base's even where `Target.atomicAlign` is larger, and an atomic type
@@ -1131,6 +1131,31 @@ requirement `hardwarefloat`).
     (`(-∞ + 3i)(∞ + i)`, which GCC folds to `-∞ - ∞i`) folds as GCC folds
     it (docs/AST.md, *Static and thread storage*), and
     `unsupported.complex-constant` is gone.
+- Two changes of meaning before AST v1 freezes (JSON still version 1; no
+  new node, type or field):
+  - `atomicRMW` with `ptrAdd elemSize subtract` now computes on the
+    address, as GCC does: `(T)((uintptr_t)x ± (uintptr_t)val * elemSize)`,
+    wrapping, never undefined (from a null pointer, or out of the
+    object's array), the result designating an object when the address
+    lies in one, as an integer converted to a pointer does. This is the
+    meaning for the fetch builtins on a pointer (`elemSize` 1: GCC does not
+    scale them, nor `atomic_fetch_add` of its `<stdatomic.h>`) and for
+    `+=`, `-=`, `++` and `--` on an `_Atomic` pointer (scaled: GCC
+    computes these on the address too, so `_Atomic(int *) p = 0; p += 3;`
+    gives the address 12). Before, it was pointer arithmetic, undefined
+    out of the object. The compare-exchange loop for an object that is
+    not lock-free computes the same way in every case (it used
+    `ptrCompoundAssign` for the scaled forms).
+  - `Check.Compatible` (and `compatB`, and the elaborator's
+    compatibility) no longer compares the alignments of atomic types:
+    atomic versions of compatible types of the same size are compatible,
+    so the atomic versions of a structure laid out before and after its
+    completion (alignments 4 and 8 for `struct S { int a, b; }`) are, as in
+    GCC. `CType.same` now compares the size and alignment of atomic types,
+    so a pointer to one such version converts to a pointer to the other by
+    `pointerToPointer`; the composite type of `?:` on two such pointers
+    points to GCC's variant for the union of the qualifiers (docs/AST.md,
+    *Atomic types*).
 - The built-in preprocessor is the default (milestone 11). With it,
   `__has_attribute` and `__has_c_attribute` describe this frontend, not the
   host compiler (with `--cpp=external` they describe the host), so code

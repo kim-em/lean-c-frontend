@@ -140,6 +140,28 @@ def linkedAtomicLayout : TestCase :=
             | .error err => some s!"checker: {err}"
             | .ok () => none }
 
+/-- Atomic versions of one structure laid out before and after its
+completion (alignments 4 and 8) are compatible, as in GCC: assignments,
+calls, comparisons and `?:` between them elaborate and pass the checker,
+and the checker's `compatB` ignores the alignment, not the size. -/
+def atomicVariantsCompatible : TestCase :=
+  { name := "atomic versions of a structure with different alignments are compatible",
+    run := pure <|
+      let src := "struct S; _Atomic struct S *pe; struct S { int a, b; };\n" ++
+        "volatile _Atomic struct S *pl; void f(volatile _Atomic struct S *p) { (void)p; }\n" ++
+        "int g(void) { pl = pe; pe = (_Atomic struct S *)pl; f(pe); __typeof__(1 ? pe : pl) q = pl;\n" ++
+        "  return (pe == pl) + (q == pe) + (int)__alignof__(*q); }\n"
+      let (p, ds) := elabSrc src
+      let a4 : CType := .atomic (.composite 0) 8 4
+      let a8 : CType := .atomic (.composite 0) 8 8
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else if !compatB Target.x86_64_linux p a4 a8 then some "compatB rejects alignments 4 and 8"
+      else if compatB Target.x86_64_linux p a4 (.atomic (.composite 0) 4 4) then
+        some "compatB accepts atomic types of different sizes"
+      else match checkWellTyped Target.x86_64_linux p with
+        | .error err => some s!"checker: {err}"
+        | .ok () => none }
+
 def elabTests : List TestCase :=
   [shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
@@ -150,6 +172,7 @@ def elabTests : List TestCase :=
      "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
      (· matches .vaArg _) (fun _ => true),
    linkedAtomicLayout,
+   atomicVariantsCompatible,
    shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
      isRMW (·.node matches .atomicRMW (.ptrAdd 4 false) _ _ true .seqCst),
