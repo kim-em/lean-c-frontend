@@ -703,7 +703,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
         if b.isFinite then
           ub "float-to-int-overflow" loc s!"conversion of a floating value to an integer type that cannot represent it"
         else ub "float-to-int-overflow" loc "conversion of an infinite or NaN value to an integer type"
-    | .ptr q => return .int (wrapKind t k (← ptrAddress q))
+    -- The address, sign-extended to a wider integer type, as GCC converts
+    -- on both targets (`(__int128)(void *)-1` is -1).
+    | .ptr q => return .int (wrapKind t k (ofBitsSigned (8 * t.pointer.size) (← ptrAddress q)))
     | _ => internal loc s!"conversion of {repr v} to an integer type"
 
 def opName : ArithOp → String

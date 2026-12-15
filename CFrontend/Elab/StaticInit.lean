@@ -618,6 +618,9 @@ partial def lvalueAddrP (s : State) (e : AExpr) : PEval (String × Int) :=
 (`PEval`, as `lvalueAddrP`). -/
 partial def ptrConstP (s : State) (e : AExpr) : PEval PtrConst :=
   match e.node with
+  -- `&*q` is `q`, not dereferenced (C11 6.5.3.2p3), also when it is an
+  -- integer value (`&*(int *)0`).
+  | .addrOf (.mk (.deref q) _ _ _) => ptrConstP s q
   | .conv .arrayDecay x _ | .conv .functionDecay x _ | .addrOf x => do
     let (sym, o) ← lvalueAddrP s x
     return .addr sym o
@@ -765,6 +768,16 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
       if let .conv .pointerToInt a _ := e.node then
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
           if (ptrConst s a).isSome then return e
+        -- An integer-valued pointer constant (`(int)(void *)0`, or the
+        -- implicit conversion `-fpermissive` allows): its bits, converted
+        -- to the integer type as GCC does, sign-extended to a wider one
+        -- (`(__int128)(void *)-1` is -1) on both targets.
+        if let some (.int v, free) := ptrConstF s a then
+          if let some k := intKindOf? s ty.ty then
+            noteStaticFree free
+            let w := 8 * s.target.pointer.size
+            let sv : Int := if v ≥ 2 ^ (w - 1) then v - (2 ^ w : Nat) else v
+            return mk (.intConst (wrapTo s.target k sv))
       throw (p, "init.not-constant", s!"initializer element is not constant: {why}")
     | .error (.divByZero p) => throw (p, "init.not-constant", "division by zero in a constant expression")
   else if t.ty.nonAtomic.isPointer || t.ty.nonAtomic matches .nullptr then
