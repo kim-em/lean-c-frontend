@@ -331,10 +331,14 @@ GNU extensions required for glibc and common code:
   transparent": a union without members, whose first member is a
   bit-field or of floating type, or of another size than the union; or
   on a structure), the frontend rejects it, and it accepts only a first
-  member of integer or pointer type of the union's size (GCC also
-  accepts some others of the same machine mode). A typedef of another
-  union, for which GCC makes a distinct copy of the union type, is
-  rejected too;
+  member of integer or pointer type of the union's size, and only
+  members of scalar types (GCC also accepts some others, when the
+  union's machine mode is still the first member's). A typedef of
+  another union, for which GCC makes a distinct copy of the union type,
+  is rejected too. GCC also treats a function type with a parameter of a
+  transparent union type as compatible with one whose parameter has a
+  member's type (`int f(U); int f(int *p) { ... }`); the frontend rejects
+  such redeclarations and conversions as unsupported;
 - `__extension__`, `__inline`/`__inline__`, `__restrict`/`__restrict__`,
   `__const`, `__signed__`, `__volatile__`, `__alignof__` and
   `typeof`/`__typeof__`;
