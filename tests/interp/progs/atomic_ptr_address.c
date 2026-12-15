@@ -1,10 +1,14 @@
-/* An atomic read-modify-write of a pointer object (`atomicRMW` with
-   `ptrAdd`) computes on the address, as GCC does, not as pointer
+/* The fetch builtins on a pointer object (`atomicRMW` with `ptrAdd ...
+   address`) compute on the address, as GCC does, not as pointer
    arithmetic (docs/AST.md, Atomic operations): from a null pointer or out
-   of its object it is not undefined, and the result regains provenance
-   as an integer converted to a pointer does. The GCC builtins add bytes;
-   `+=` and `++` on an `_Atomic` pointer add elements. (The compare-exchange loop,
-   for a pointer that is not lock-free, is atomic_ptr_address_packed.c.) */
+   of its object they are not undefined, and the result regains provenance
+   as an integer converted to a pointer does. They add bytes, `<stdatomic.h>`'s
+   `atomic_fetch_add` included (GCC's maps to `__atomic_fetch_add`). `+=`
+   and `++` on an `_Atomic` pointer are pointer arithmetic, by elements
+   (undefined out of the object: tests/interp/ub/atomic_ptr_*.c). (The
+   compare-exchange loop, for a pointer that is not lock-free, is
+   atomic_ptr_address_packed.c.) */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdint.h>
 
@@ -21,13 +25,10 @@ int main(void) {
   __sync_fetch_and_add(&b, 7);
   printf("%lu\n", (unsigned long)(uintptr_t)b);
 
-  _Atomic(int *) ap = 0;
-  ap += 3;
-  printf("%lu\n", (unsigned long)(uintptr_t)ap);
-  ap++;
-  --ap;
-  ap -= 1;
-  printf("%lu\n", (unsigned long)(uintptr_t)ap);
+  _Atomic(int *) sp = 0;
+  atomic_fetch_add(&sp, 5);
+  atomic_fetch_sub_explicit(&sp, 1, memory_order_relaxed);
+  printf("%lu\n", (unsigned long)(uintptr_t)sp);
 
   /* Out of the array and back: the address lies in `a` again, so the
      pointer designates it. */
@@ -37,10 +38,16 @@ int main(void) {
   __atomic_fetch_sub(&q, 999 * sizeof(int), __ATOMIC_SEQ_CST);
   *q = 5;
   _Atomic(int *) aq = a;
-  aq += 1000;
-  aq -= 998;
+  atomic_fetch_add(&aq, 4000);
+  atomic_fetch_sub(&aq, 3992);
   *aq = 7;
-  printf("%d %d %d\n", a[1], a[2], (int)(q - a));
 
+  /* Pointer arithmetic, in the array. */
+  _Atomic(int *) ip = a;
+  ip += 3;
+  ip--;
+  --ip;
+  *ip += 1;
+  printf("%d %d %d %d\n", a[1], a[2], (int)(q - a), (int)(ip - a));
   return 0;
 }

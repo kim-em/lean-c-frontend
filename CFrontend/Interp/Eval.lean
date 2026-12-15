@@ -1341,6 +1341,10 @@ partial def compatT (p : Program) : CType → CType → Bool
     let notConst (l : ArrayLen) := l matches .incomplete | .variable _ | .unspecified
     compatQ p a b && (n == m || notConst n || notConst m)
   | .function f, .function g => compatFn p f g
+  -- Atomic versions of compatible types of the same size, whatever their
+  -- alignments (`Check.Compatible`): those of a structure formed before
+  -- and after its completion are compatible, as in GCC.
+  | .atomic a sz _, .atomic b sz' _ => sz == sz' && compatT p a b
   | a, b => a.same b
 
 /-- Function type compatibility (C11 6.7.6.3p15). When only one type has a
@@ -1974,9 +1978,14 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       | .nand kind cty _ _ =>
         let r ← arith .bitAnd kind (← convert vt cty.ty old loc) rs[1]!.v loc
         convert cty.ty vt (← unaryOp .bitNot kind r loc) loc
-      | .ptrAdd sz sub =>
-        -- On the address, as GCC computes it (`docs/AST.md`, *Atomic
-        -- operations*): never undefined, and the result regains
+      | .ptrAdd sz sub false =>
+        -- Pointer arithmetic (`p += n` on an atomic pointer).
+        let q ← asPtr old loc
+        let i ← forceInt rs[1]!.v none loc
+        pure (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc))
+      | .ptrAdd sz sub true =>
+        -- On the address, as GCC's fetch builtins compute it (`docs/AST.md`,
+        -- *Atomic operations*): never undefined, and the result regains
         -- provenance as an integer converted to a pointer does.
         let q ← asPtr old loc
         let i ← forceInt rs[1]!.v none loc

@@ -2191,7 +2191,7 @@ def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
     isIntegerTy Γ.prog A ∧ isIntegerTy Γ.prog ct.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧ v.ty.ty.erase = ct.ty.erase ∧
       ConvPairOK Γ toC A ct.ty ∧ ConvPairOK Γ fromC ct.ty A
-  | .ptrAdd sz _ =>
+  | .ptrAdd sz _ _ =>
     (ptrElemSize Γ.target Γ.prog A = some sz ∨ (isPointerTy A ∧ sz = 1)) ∧
       isIntegerTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target v.ty.ty
   | .intPtrAdd sz fromC =>

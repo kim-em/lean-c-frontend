@@ -1028,8 +1028,8 @@ def rmwOperand (v : Expr) (t : CType) : Expr :=
 
 /-- The suffix of the fetch builtin of a read-modify-write, if it has one. -/
 def rmwBuiltinOp : AtomicRMWOp → Option String
-  | .arith .add .. | .ptrAdd 1 false => some "add"
-  | .arith .sub .. | .ptrAdd 1 true => some "sub"
+  | .arith .add .. | .ptrAdd 1 false _ => some "add"
+  | .arith .sub .. | .ptrAdd 1 true _ => some "sub"
   | .arith .bitAnd .. => some "and"
   | .arith .bitOr .. => some "or"
   | .arith .bitXor .. => some "xor"
@@ -1803,17 +1803,19 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
   let opForm := obj.ty.ty.isAtomic && o == .seqCst &&
     match op with
     | .arith _ _ _ .usualArith _ _ => !fetchOld || isOne
-    | .ptrAdd sz _ => elemSize == some sz && (!fetchOld || isOne)
+    -- Pointer arithmetic only: the builtins' address arithmetic is
+    -- printed as a builtin, which elaborates to it again.
+    | .ptrAdd sz _ false => elemSize == some sz && (!fetchOld || isOne)
     | _ => false
   let inc := match op with
-    | .arith .add .. | .ptrAdd _ false => true
+    | .arith .add .. | .ptrAdd _ false _ => true
     | _ => false
   if opForm then
     let l := (← pe obj).1
     if fetchOld then return ← wrap (l ++ (if inc then "++" else "--"))
     let (opStr, ct) := match op with
       | .arith a _ ct _ _ _ => (arithOpStr a, ct.ty)
-      | .ptrAdd _ sub => (if sub then "-" else "+", v.ty.ty)
+      | .ptrAdd _ sub _ => (if sub then "-" else "+", v.ty.ty)
       | _ => ("+", v.ty.ty)
     let r := match v.node with
       | .conv _ x false _ => if v.ty.ty.same ct then x else v
@@ -1825,12 +1827,14 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
     modify fun s => { s with intPtrAdd := true }
     return ← wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
   match op, rmwBuiltinOp op with
-  | .ptrAdd sz sub, _ =>
+  | .ptrAdd sz sub _, _ =>
     -- The builtins add bytes; a scaled operand (Clang's `__c11_atomic`
-    -- forms) is multiplied out.
+    -- forms) is multiplied out, in `size_t`, where it wraps as the
+    -- address arithmetic does.
     let n := if sub then "sub" else "add"
     if sz == 1 then return ← atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
-    atomicCall (name n) [← addrE obj, (← pe v).1 ++ s!" * {sz}", orderMacro o]
+    let st := typeName c (.ofType (.int c.t.sizeT))
+    atomicCall (name n) [← addrE obj, s!"({st})" ++ (← pe v).1 ++ s!" * {sz}", orderMacro o]
   | _, some n => atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
   | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
   | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)

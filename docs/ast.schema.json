@@ -4319,6 +4319,10 @@
             },
             "subtract": {
               "type": "boolean"
+            },
+            "address": {
+              "type": "boolean",
+              "description": "Computed on the address, as GCC's fetch builtins compute (docs/AST.md, Atomic operations); otherwise pointer arithmetic. Written only when true."
             }
           },
           "required": [

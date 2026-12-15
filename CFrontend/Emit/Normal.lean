@@ -709,7 +709,7 @@ partial def px (e : Expr) : B String := do
     let ops ← match op with
       | .arith a k ct _ _ fe => pure s!"{arithOpName a}.{arithKindStr k}{fenvStr fe} {← tyB ct}"
       | .nand k ct _ _ => pure s!"nand.{arithKindStr k} {← tyB ct}"
-      | .ptrAdd n sub => pure s!"ptr{if sub then "-" else "+"}.{n}"
+      | .ptrAdd n sub addr => pure s!"ptr{if sub then "-" else "+"}.{n}{if addr then ".address" else ""}"
       | .intPtrAdd n _ => pure s!"int+ptr.{n}"
     return s!"(atomic-rmw {ops}{if old then " fetch-old" else ""}.{o.name} {← px x} {← px v})"
   | .atomicCompareExchange x ex d w s f =>

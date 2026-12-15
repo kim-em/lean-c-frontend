@@ -718,7 +718,10 @@ def wRMWOp : AtomicRMWOp → EncM Unit
   | .nand k ct tc fc => do
     kindObj "nand"; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
     key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
-  | .ptrAdd sz sub => do kindObj "ptrAdd"; key "elemSize"; wNat sz; key "subtract"; wBool sub; close
+  | .ptrAdd sz sub addr => do
+    kindObj "ptrAdd"; key "elemSize"; wNat sz; key "subtract"; wBool sub
+    if addr then key "address"; wBool true
+    close
   | .intPtrAdd sz fc => do kindObj "intPtrAdd"; key "elemSize"; wNat sz; key "fromCompute"; wEnum fc; close
 
 def wUnits (us : Array Nat) : EncM Unit := wArr us wNat
@@ -1459,8 +1462,9 @@ def decRMWOp (j : Json) : DecM AtomicRMWOp := do
     return .nand (← fld fs "arithKind" decArithKind) (← fld fs "computeType" decTypeRef)
       (← conv fs "toCompute") (← conv fs "fromCompute")
   | "ptrAdd" =>
-    let fs ← fields j what #["kind", "elemSize", "subtract"]
+    let fs ← fieldsOpt j what #["kind", "elemSize", "subtract"] #["address"]
     return .ptrAdd (← fld fs "elemSize" decNat) (← fld fs "subtract" decBool)
+      (← fldD fs "address" false decBool)
   | "intPtrAdd" =>
     let fs ← fields j what #["kind", "elemSize", "fromCompute"]
     return .intPtrAdd (← fld fs "elemSize" decNat) (← conv fs "fromCompute")

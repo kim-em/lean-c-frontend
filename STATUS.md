@@ -1248,21 +1248,22 @@ requirement `hardwarefloat`).
     (`(-∞ + 3i)(∞ + i)`, which GCC folds to `-∞ - ∞i`) folds as GCC folds
     it (docs/AST.md, *Static and thread storage*), and
     `unsupported.complex-constant` is gone.
-- Two changes of meaning before AST v1 freezes (JSON still version 1; no
-  new node, type or field):
-  - `atomicRMW` with `ptrAdd elemSize subtract` now computes on the
-    address, as GCC does: `(T)((uintptr_t)x ± (uintptr_t)val * elemSize)`,
-    wrapping, never undefined (from a null pointer, or out of the
-    object's array), the result designating an object when the address
-    lies in one, as an integer converted to a pointer does. This is the
-    meaning for the fetch builtins on a pointer (`elemSize` 1: GCC does not
-    scale them, nor `atomic_fetch_add` of its `<stdatomic.h>`) and for
-    `+=`, `-=`, `++` and `--` on an `_Atomic` pointer (scaled: GCC
-    computes these on the address too, so `_Atomic(int *) p = 0; p += 3;`
-    gives the address 12). Before, it was pointer arithmetic, undefined
-    out of the object. The compare-exchange loop for an object that is
-    not lock-free computes the same way in every case (it used
-    `ptrCompoundAssign` for the scaled forms).
+- Before AST v1 freezes (JSON still version 1; no new node or type):
+  - `AtomicRMWOp.ptrAdd` has a new optional field, `address` (JSON key
+    `"address"`, written only when true; absent, false). With it, the
+    fetch builtins on a pointer (GCC's `__atomic` and `__sync` ones,
+    `elemSize` 1, which `atomic_fetch_add` and the like of GCC's
+    `<stdatomic.h>` are; Clang's scaled `__c11_atomic_fetch_add` and
+    `_sub`) compute on the address, as GCC does: `(T)((uintptr_t)x ±
+    (uintptr_t)val * elemSize)`, wrapping, never undefined (from a null
+    pointer, or out of the object's array), the result designating an
+    object when the address lies in one, as an integer converted to a
+    pointer does; so does their compare-exchange loop for an object that
+    is not lock-free. Without it (`+=`, `-=`, `++` and `--` on an
+    `_Atomic` pointer, C11 6.5.16.2p3) it stays pointer arithmetic,
+    undefined out of the object or subarray, in the node and in the loop.
+    Before, every `ptrAdd` was pointer arithmetic. `--emit=c` prints a
+    scaled builtin's operand multiplied out in `size_t`.
   - `Check.Compatible` (and `compatB`, and the elaborator's
     compatibility) no longer compares the alignments of atomic types:
     atomic versions of compatible types of the same size are compatible,
@@ -1271,8 +1272,10 @@ requirement `hardwarefloat`).
     GCC. `CType.same` now compares the size and alignment of atomic types,
     so a pointer to one such version converts to a pointer to the other by
     `pointerToPointer`; the composite type of `?:` on two such pointers
-    points to GCC's variant for the union of the qualifiers (docs/AST.md,
-    *Atomic types*).
+    points to GCC's variant for the union of the qualifiers, without a
+    typedef name, an existing one reused (docs/AST.md, *Atomic types*).
+    The interpreter's compatibility of calls (`Interp.compatT`) has the
+    same atomic rule.
 - The built-in preprocessor is the default (milestone 11). With it,
   `__has_attribute` and `__has_c_attribute` describe this frontend, not the
   host compiler (with `--cpp=external` they describe the host), so code

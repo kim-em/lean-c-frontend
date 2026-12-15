@@ -291,7 +291,8 @@ types of one base with different alignments are compatible, as in GCC
 size), and are different types (`CType.same` compares the size and
 alignment), so a pointer to one converts to a pointer to the other by
 `pointerToPointer`. The composite type of `?:` on pointers to two such
-types is the variant for the union of the qualifiers (`1 ? pe : pv`, with
+types is the variant for the union of the qualifiers, without a typedef
+name (an existing one reused, as GCC does) (`1 ? pe : pv`, with
 `pe` an `_Atomic struct S *` formed before the completion and `pv` a
 `volatile _Atomic struct S *` formed after it, points to the 8-aligned
 `volatile` one, as in GCC). While `S` is incomplete such a type records size and
@@ -936,10 +937,13 @@ left:
   `vmPtrAdd`s; for an lvalue other than a named object, through a
   pointer to it evaluated once into a compound literal,
   `((void)(T **){&lv}, *t = *t + n)`. On an atomic pointer they are an
-  `atomicRMW` with `ptrAdd 1 subtract` of the byte offset `n * elemSize`
-  computed at run time and converted to `ptrdiff_t` (so is
-  `__atomic_fetch_add` and friends on a pointer to a variable length
-  array, which GCC does not scale).
+  `atomicRMW` with `ptrAdd 1 subtract` (pointer arithmetic) of the byte
+  offset `n * elemSize` computed at run time and converted to
+  `ptrdiff_t`; `__atomic_fetch_add` and friends on a pointer to a
+  variable length array, which GCC does not scale, are `ptrAdd 1
+  subtract address` of their operand. (`--emit=c` prints the former as
+  the builtin, which elaborates to the latter: the same operation in
+  GCC, but on the address.)
 - A block-scope `static` object of variably modified type (a pointer to a
   variable length array, a pointer to a function returning one, an array
   of such pointers, or an atomic one of these) is a global of linkage none
@@ -1883,15 +1887,21 @@ other operands are rvalues of the object's non-atomic type unless stated.
   combined with `val`, which already has `computeType` or, for shifts, its
   promoted type, and converted back by `fromCompute`; `fenvAccess` is the
   flag of *The floating-point environment*), `nand kind computeType toCompute
-  fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract` (on a pointer
-  object, `val` a promoted integer: the address plus or minus `val` times
-  `elemSize`, as GCC computes it, `(T)((uintptr_t)x ± (uintptr_t)val *
-  elemSize)`, wrapping, and not pointer arithmetic: it is never undefined,
-  from a null pointer or out of the object's array too, and the result is
-  the integer address converted to `T`, which designates an object if the
-  address lies in one, as for `intToPointer`; GCC computes so for the
-  fetch builtins, which do not scale (`elemSize` 1), and for `+=`, `-=`,
-  `++` and `--` on an `_Atomic` pointer, which do), or
+  fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract address` (on a
+  pointer object, `val` a promoted integer; `address` is optional, false
+  when absent: without it, `+=`, `-=`, `++` and `--` on an `_Atomic`
+  pointer, pointer arithmetic by `val` times `elemSize`, as
+  `ptrCompoundAssign`: undefined out of the object or subarray (C11
+  6.5.16.2p3, 6.5.6p8); with it, the fetch builtins, on the address:
+  `(T)((uintptr_t)x ± (uintptr_t)val * elemSize)`, wrapping, never
+  undefined, from a null pointer or out of the object's array too, the
+  result being the integer address converted to `T`, which designates an
+  object if the address lies in one, as for `intToPointer`. GCC computes
+  its `__atomic` and `__sync` fetch builtins so (`elemSize` 1: they do not
+  scale; `atomic_fetch_add` and the like of GCC's `<stdatomic.h>` are
+  them), and C11 7.17.7.5p3 gives the `atomic_fetch` operations on
+  pointers no undefined behaviour; Clang's `__c11_atomic_fetch_add` and
+  `_sub` scale), or
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
   `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
   `fromCompute`).
@@ -1961,10 +1971,13 @@ postfix forms and the fetch-then-operate builtins, `new` otherwise. The
 update is the non-atomic node of the operation on `new`:
 `compoundAssign` with the `atomicRMW`'s `arith` fields, `new = fromCompute
 (~(toCompute new & val))` for nand, `intPtrAddAssign` for `intPtrAdd`,
-and, on a pointer, as the `ptrAdd` node computes, on the address: `new =
-(T)((size_t)new ± (size_t)val * elemSize)` (`pointerToInt`, `arith` in
-`size_t` and `intToPointer`; no pointer arithmetic, so no undefined
-behaviour from it: from a null pointer too).
+and, on a pointer, as the `ptrAdd` node computes: with `address`, on the
+address, `new = (T)((size_t)new ± (size_t)val * elemSize)`
+(`pointerToInt`, `arith` in `size_t` and `intToPointer`; no pointer
+arithmetic, so no undefined behaviour from it: from a null pointer too),
+and without it `ptrCompoundAssign` (or, for a pointer to a variable
+length array, `ptrAdd` of `char *` by the byte offset), pointer
+arithmetic.
 GCC calls `libatomic`'s sized functions here (`__atomic_fetch_add_16`, or
 loops through `__atomic_load_16` and `__atomic_compare_exchange_16`); the
 loop through the generic functions is the same operation. (For the
@@ -3296,7 +3309,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "fromCompute":C}` (then `"fenvAccess":true` when the flag is set; a
   missing member is false), `{"kind":"nand","arithKind":A,"computeType":T,
   "toCompute":C,"fromCompute":C}`, `{"kind":"ptrAdd","elemSize":N,
-  "subtract":B}` or `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
+  "subtract":B}` (with `"address":true` when set) or
+  `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
   `trap`, `fabs`, `sqrt`, `memcpy`, `complex` and `embedder`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of

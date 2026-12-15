@@ -829,9 +829,9 @@ partial def rmwUpdate (pos : SrcPos) (op : Ast.AtomicRMWOp) (new v : AExpr) : El
     let andE := mkE (.arith .bitAnd k x v false) ct .rvalue pos
     let notE := mkE (.unary .bitNot k andE) ct .rvalue pos
     return mkE (.assign new (convTo fromC notE vt.ty)) vt .rvalue pos
-  | .ptrAdd sz sub =>
-    -- On the address, as GCC computes it, not as pointer arithmetic:
-    -- `(T)((size_t)new ± (size_t)v * sz)`.
+  | .ptrAdd sz sub true =>
+    -- On the address, as GCC's builtins compute it, not as pointer
+    -- arithmetic: `(T)((size_t)new ± (size_t)v * sz)`, in `size_t`.
     let tg ← target
     let ut := intType tg.sizeT
     let k ← arithKind (.int tg.sizeT) pos
@@ -840,6 +840,22 @@ partial def rmwUpdate (pos : SrcPos) (op : Ast.AtomicRMWOp) (new v : AExpr) : El
     let d := if sz == 1 then d else mkE (.arith .mul k d (intConstE sz tg.sizeT pos) false) ut .rvalue pos
     let r := mkE (.arith (if sub then .sub else .add) k x d false) ut .rvalue pos
     return mkE (.assign new (conv .intToPointer r vt)) vt .rvalue pos
+  | .ptrAdd sz sub false =>
+    -- Pointer arithmetic (`p += n` on an atomic pointer): by elements, or,
+    -- for a pointer to a variable length array (whose `sz` is 1 and `v`
+    -- the run-time byte offset), by bytes through `char *`.
+    let elem ← match vt.ty with
+      | .pointer q =>
+        if q.ty.isVLA then pure none else match q.ty with
+          | .void | .function _ => pure (some 1)
+          | t => do pure ((← layoutOf? t).map (·.size))
+      | _ => pure none
+    if elem == some sz then
+      return mkE (.ptrCompoundAssign new v sz sub) vt .rvalue pos
+    let cp : QualType := .ofType (.pointer (intType .char))
+    let x := conv .pointerToPointer (readLvalue new) cp
+    let y := conv .pointerToPointer (mkE (.ptrAdd x v 1 sub) cp .rvalue pos) vt
+    return mkE (.assign new y) vt .rvalue pos
   | .intPtrAdd sz fromC => return mkE (.intPtrAddAssign new v sz fromC) vt .rvalue pos
 
 /-- A read-modify-write of an object that is not lock-free, as a
@@ -1076,12 +1092,15 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
   | .pointer p, .pointer q =>
     if compatibleType s p.ty q.ty then
       -- An atomic structure or union so qualified is the variant GCC keeps
-      -- for the qualifiers (`atomicVariant`): `1 ? pe : pv`, with `pv` a
-      -- `volatile _Atomic struct S *` formed after `S` was completed and
-      -- `pe` an `_Atomic struct S *` formed before, points to the
-      -- 8-aligned `volatile` one.
-      let pt ← atomicVariant (qualify (compositeQual s (p.withQuals {}) (q.withQuals {}))
-        (p.quals.union q.quals)) true pos
+      -- for the qualifiers, without a typedef name (`atomicVariant`; an
+      -- existing one is reused): `1 ? pe : pv`, with `pv` a `volatile
+      -- _Atomic struct S *` formed after `S` was completed and `pe` an
+      -- `_Atomic struct S *` formed before, points to the 8-aligned
+      -- `volatile` one.
+      let pt := qualify (compositeQual s (p.withQuals {}) (q.withQuals {})) (p.quals.union q.quals)
+      let pt ← if pt.ty matches .atomic (.composite _) .. then
+          atomicVariant (pt.withWritten none) true pos
+        else pure pt
       let t := QualType.ofType (.pointer pt)
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
     if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
@@ -1712,12 +1731,13 @@ partial def atomicFetchOpOn (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Q
       if let .pointer q := vt.ty then
         if let some sz ← vmSizeOf? q pos then
           let v ← castTo v.loc vt (← arithmetic .mul v sz pos)
-          return ← mk (.ptrAdd 1 (op == "sub")) (← castTo v.loc (intType (← target).ptrdiffT) v)
+          return ← mk (.ptrAdd 1 (op == "sub") true) (← castTo v.loc (intType (← target).ptrdiffT) v)
       let v ← castTo v.loc (intType (← target).ptrdiffT) v
-      return ← mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub")) v
+      return ← mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub") true) v
+    -- GCC's builtins add bytes to the address (`address`).
     let v ← castTo v.loc vt v
     let v ← castTo v.loc (intType (← target).ptrdiffT) v
-    return ← mk (.ptrAdd 1 (op == "sub")) v
+    return ← mk (.ptrAdd 1 (op == "sub") true) v
   | t =>
     let st ← get
     let some k := intKindOf? st t | fail pos "atomic.operand-type" s!"operand of '{n}' is not an integer"
