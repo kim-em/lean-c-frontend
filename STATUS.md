@@ -476,8 +476,9 @@ Not yet complete, and what remains for each:
     `compoundAssign`, in the checker (`IntPtrAddAssignOK`), the interpreter
     and the normal form. On a lock-free atomic integer it is an `atomicRMW`
     with the new operation `intPtrAdd elemSize fromCompute` (GCC emits a
-    compare-exchange loop); on one that is not lock-free,
-    `unsupported.atomic-rmw`. `--emit=c` prints `x += p` and disables GCC's
+    compare-exchange loop); on one that is not lock-free, the
+    compare-exchange loop through `libatomic` of the milestone-9
+    follow-ups (`intPtrAddAssign` on the temporary). `--emit=c` prints `x += p` and disables GCC's
     `-Wint-conversion` for the file (`#pragma GCC diagnostic`), so its
     output compiles without `-fpermissive`; re-elaborating it needs
     `-fpermissive`. A pointer to a variable length array is not supported
