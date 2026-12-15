@@ -236,6 +236,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     if s.storage == some .static && f.linkage == .external then
       error pos "decl.linkage-conflict" s!"static declaration of '{name}' follows non-static declaration"
     if !compatibleFun st f.type ft then
+      if transparentParamsDiffer st (.function f.type) (.function ft) then
+        fail pos "unsupported.transparent-union"
+          s!"'{name}' is declared with a parameter of a member's type where another declaration has the transparent union, or the reverse (GCC accepts it; not supported)"
       fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
     -- A prototype after a K&R definition must agree with its parameters.
     if let some promoted := st.krDefs[idx]? then
@@ -391,6 +394,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         (if linkage == .internal then s!"static declaration of '{name}' follows non-static declaration"
          else s!"non-static declaration of '{name}' follows static declaration")
     if !compatibleQual st g.type t then
+      if transparentParamsDiffer st g.type.ty t.ty then
+        fail pos "unsupported.transparent-union"
+          s!"'{name}' is declared with a parameter of a member's type where another declaration has the transparent union, or the reverse (GCC accepts it; not supported)"
       fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
     if g.threadLocal != s.threadLocal then
       fail pos "decl.thread-local-mismatch"

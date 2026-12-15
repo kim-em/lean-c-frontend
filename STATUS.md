@@ -599,6 +599,24 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Transparent unions (GCC's `transparent_union`, which glibc's
+  `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
+  unions*; ledger 25) are accepted. `Composite.transparentUnion` marks
+  one, whose first member has integer or pointer type and the union's
+  size, and none of whose members is a structure, union or array; and
+  `ConvKind.toTransparentUnion` is the conversion of a fixed argument of a
+  prototyped call into it, which occurs nowhere else (`WellTyped` checks
+  it as part of the call): its operand has the type of the values of a
+  member (for a bit-field, GCC's type of them; for an atomic member, its
+  non-atomic type; the first such member is the one set), the union's
+  other bytes are indeterminate, and the argument is passed with the ABI
+  of the first member. In JSON, the composite's optional
+  `"transparentUnion":true` and the conversion kind
+  `"toTransparentUnion"`; JSON stays at version 1. `--emit=c` prints the
+  argument as written and the attribute on the definition. Linking does
+  not compare transparency. GCC's compatibility of a function type with a
+  transparent union parameter with one taking a member's type is not
+  supported (`unsupported.transparent-union`).
 - `long double` values (milestone 15), the AST and JSON shape (additive;
   format version 1): `FloatBits` has two new constructors, `x87Extended
   (bits : BitVec 80)` (the x87 80-bit extended format of `long double` on

@@ -436,6 +436,12 @@ structure Composite where
   /-- Its definition, from the `struct` or `union` keyword to the closing
   brace, where the type is completed; `none` while incomplete. -/
   defRange : Option SrcRange := none
+  /-- GCC's `transparent_union` (docs/AST.md, *Transparent unions*): a
+  union whose first member is of integer or pointer type and of the
+  union's size. An argument for a parameter of this type may have a
+  member's type (`ConvKind.toTransparentUnion`), and is passed as the
+  first member. -/
+  transparentUnion : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/

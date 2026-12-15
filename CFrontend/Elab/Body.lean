@@ -594,7 +594,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   for h : i in [0:args.size] do
     let a ← elabRValue args[i]
     if ft.prototyped && i < params.size then
-      out := out.push (← convertAssign a params[i]! s!"argument {i + 1}")
+      out := out.push (← convertArgument a params[i]! s!"argument {i + 1}")
     else
       -- A variadic or unprototyped argument passes a value (6.5.2.2p4).
       if a.ty.ty.isVoid then
@@ -2227,6 +2227,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if let some ns := d.krNames then
     if !ns.isEmpty then
       error pos "decl.identifier-list" "parameter names (without types) in a function declaration"
+  if let some tp := a.transparentUnion then
+    if s.storage != some .typedef then
+      fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   if s.storage == some .typedef then
     if init.isSome then fail pos "decl.typedef-init" s!"typedef '{name}' is initialized"
     if s.isInline || s.noreturn then
@@ -2256,6 +2259,23 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         | _ => pure false
       if !legacy then
         d := { d with type := d.type.withAlign (if al == natural then 0 else al) }
+    if let some tp := a.transparentUnion then
+      -- GCC makes the typedef's type a copy of the union that is
+      -- transparent. For an untagged union that the declaration defines
+      -- and that only this declarator names (glibc's `__SOCKADDR_ARG`),
+      -- that is the union itself, which is made transparent; any other
+      -- union keeps its type, which the copy is incompatible with, and is
+      -- not supported.
+      match d.type.ty with
+      | .composite id =>
+        let c ← getComposite id
+        if shared || c.tag.isSome || !c.complete then
+          fail tp "unsupported.attribute"
+            "attribute 'transparent_union' on a typedef is only supported for an untagged union that the declaration defines, with no other declarator"
+        if !c.isUnion then
+          fail tp "unsupported.attribute" "attribute 'transparent_union' on a structure (GCC ignores it there)"
+        makeTransparent id tp
+      | _ => fail tp "unsupported.attribute" "attribute 'transparent_union' on a typedef of a type that is not a union"
     if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
     match ← lookupOrdinaryHere name with
     | some (.typedef old) =>
@@ -3216,6 +3236,8 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if !f.krDecls.isEmpty && d.krNames.isNone then
     error pos "decl.kr-declarations" "old-style parameter declarations in a prototyped definition"
   let a ← processAttrs H .decl #[] (s.attrs.merge d.attrs)
+  if let some tp := a.transparentUnion then
+    fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos ft s a none true
   let body ← withScope .block do
     let (ords, tags) := d.paramScope

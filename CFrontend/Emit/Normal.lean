@@ -271,7 +271,7 @@ def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String
 
 def compLines (c : Composite) : N (Array String) := do
   let kw := if c.isUnion then "union" else "struct"
-  let mut out := #[s!"{kw} size {c.size} align {c.align}{if c.packed then " packed" else ""}{if c.complete then "" else " incomplete"}"]
+  let mut out := #[s!"{kw} size {c.size} align {c.align}{if c.packed then " packed" else ""}{if c.transparentUnion then " transparent" else ""}{if c.complete then "" else " incomplete"}"]
   for m in c.members do
     let bf := match m.bitField with
       | some b => s!" bit-field unit {b.unitOffset} {b.unitSize} bit {b.bitPos} width {b.width} signed {b.signed}"
@@ -288,7 +288,7 @@ def enumLines (e : EnumInfo) : Array String :=
 contents, with the composites they refer to left unnamed. -/
 def shallowKey (c : Composite) : String :=
   let shallow (q : QualType) : String := (((ty q).run {}).1)
-  s!"{c.isUnion} {c.size} {c.align} {c.packed} " ++
+  s!"{c.isUnion} {c.size} {c.align} {c.packed} {c.transparentUnion} " ++
     " ".intercalate (c.members.toList.map fun m => s!"{m.name} {m.offset} {m.bitField.map (·.bitPos)} {shallow m.type}")
 
 /-! ## Function bodies
@@ -584,6 +584,7 @@ partial def px (e : Expr) : B String := do
   | .complexConst re im => return s!"c{re.toNat},{im.toNat}:{← tyB e.ty}"
   | .stringLit s => return "@" ++ target c.ext c.strs s
   | .conv .lvalue x _ | .conv .arrayDecay x _ | .conv .functionDecay x _ => px x
+  | .conv .toTransparentUnion x _ => return s!"((transparent {← tyB e.ty}) {← px x})"
   | .conv _ x _ => return s!"(({← tyB e.ty}) {← px x})"
   | .unary op k x => return s!"({if op == .neg then "neg" else "~"}.{arithKindStr k} {← px x})"
   | .logNot x => return s!"(! {← px x})"

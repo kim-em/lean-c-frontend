@@ -285,7 +285,7 @@ diagnostic, not a crash:
   `ms_abi`, `sysv_abi`, `regparm`, `vector_size`, `mode` (apart from
   the integer modes `QI`, `HI`, `SI`, `DI`, `byte`, `word` and `pointer`,
   which glibc uses and which are honoured exactly as GCC does),
-  `transparent_union`, `scalar_storage_order` and similar. These must be
+  `scalar_storage_order` and similar. These must be
   rejected, never ignored, because ignoring them would silently
   miscompile.
 
@@ -312,6 +312,33 @@ GNU extensions required for glibc and common code:
   `always_inline`, `noinline` and `tls_model`. Pass `always_inline` and
   `noinline` through as hints. Parse and ignore any other attribute that
   doesn't change the ABI, with a warning;
+- the `transparent_union` attribute, which glibc's `<sys/socket.h>` uses
+  with `_GNU_SOURCE` (`__SOCKADDR_ARG`), with GCC's semantics as its
+  manual documents them and as black-box tests of GCC establish: an
+  argument for a parameter of a transparent union type, in a call
+  through a prototype, may have the type of any member, or anything that
+  converts to a pointer member as GCC allows (the first member whose type
+  is the argument's, or, for a pointer member, whose pointee or the
+  argument's is `void` or whose pointee is compatible with the
+  argument's, and whose qualifiers include the argument's; a null
+  pointer constant goes to the first pointer member), and it is passed
+  with the ABI of the first member. Only arguments convert so; an
+  initialiser, assignment or `return` does not. The attribute is accepted
+  on a union definition and on a typedef of an untagged union that the
+  declaration defines (glibc's form). The AST records it on the union,
+  and an argument's conversion into the union as an explicit conversion.
+  Where GCC ignores the attribute with a warning ("union cannot be made
+  transparent": a union without members, whose first member is a
+  bit-field or of floating type, or of another size than the union; or
+  on a structure), the frontend rejects it, and it accepts only a first
+  member of integer or pointer type of the union's size, and only
+  members of scalar types (GCC also accepts some others, when the
+  union's machine mode is still the first member's). A typedef of
+  another union, for which GCC makes a distinct copy of the union type,
+  is rejected too. GCC also treats a function type with a parameter of a
+  transparent union type as compatible with one whose parameter has a
+  member's type (`int f(U); int f(int *p) { ... }`); the frontend rejects
+  such redeclarations and conversions as unsupported;
 - `__extension__`, `__inline`/`__inline__`, `__restrict`/`__restrict__`,
   `__const`, `__signed__`, `__volatile__`, `__alignof__` and
   `typeof`/`__typeof__`;
