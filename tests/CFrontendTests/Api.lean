@@ -414,7 +414,7 @@ mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
   typeF x.ty.ty ++ match x.node with
     | .complexConst .. => [.complex]
-    | .conv .cast a true => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
+    | .conv .cast a true _ => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
     | .stmtExpr _ body v =>
       (if boundsOnly body v then [] else if casLoopOnly body then [.atomics] else [.stmtExpr]) ++
         body.toList.flatMap stmtF ++ v.toList.flatMap exprF
