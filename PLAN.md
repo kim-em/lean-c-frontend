@@ -266,12 +266,15 @@ diagnostic, not a crash:
 - `_Complex` before milestone 14; after it, `_Imaginary`, GNU integer
   complex types (`_Complex int`) and `long double _Complex` *values*
   (declarations mentioning it are accepted, as for `long double`);
-- `long double` *values*. Declarations whose types mention `long double`
-  (for example glibc prototypes of `strtold`) are accepted, as long as
-  nothing calls them, or reads or writes such an object. `sizeof` and
-  `_Alignof` of `long double` give the target's ABI values. On the target
-  option for GCC's `-mlong-double-64` (x86-64, issue #48), where `long
-  double` is binary64, its values are accepted;
+- `long double` *values* before milestone 15. Before it, declarations
+  whose types mention `long double` (for example glibc prototypes of
+  `strtold`) are accepted, as long as nothing calls them, or reads or
+  writes such an object. `sizeof` and `_Alignof` of `long double` give
+  the target's ABI values. On the target option for GCC's
+  `-mlong-double-64` (x86-64, issue #48), where `long double` is
+  binary64, its values are accepted. From milestone 15 all `long double`
+  values are accepted; `--reject=long-double` still rejects them for
+  consumers that cannot compile them;
 - inline assembly statements before milestone 13. The diagnostic names
   the enclosing function, so users can move it to a separate file. After
   milestone 13, only `asm goto` and constraints outside the documented
@@ -523,7 +526,8 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
 - Integer constants get the type that C11 6.4.4.1 dictates. In C23 mode,
   that includes binary literals and digit separators.
 - Floating constants (decimal and hexadecimal) are converted to the
-  correctly rounded binary32/binary64 bit pattern using `lean-hardware-float`.
+  correctly rounded binary32/binary64 bit pattern (and, from milestone 15,
+  the target's `long double` format) using `lean-hardware-float`.
   Store the bits, not a host float. An `f` suffix rounds directly to
   binary32, never through binary64.
 - Character constants and the UTF-8, `u`, `U` and `L` string prefixes are
@@ -1122,6 +1126,17 @@ work in other repositories, so they take priority within its plan.
     calls and returns of complex values, which `lean-verified-c-compiler`'s
     complex slice
     (the SysV and AArch64 conventions for complex values) runs.
+15. **`long double`:** values of the target's `long double` format, x87
+    80-bit extended on x86-64 (64-bit significand, under Linux's default
+    precision control) and IEEE binary128 on AArch64, using the models
+    `lean-hardware-float` provides for them (its issue #57). This covers
+    literals, the usual arithmetic conversions, conversions to and from
+    every arithmetic type, arithmetic, comparisons, constant evaluation
+    and static initialisers, `WellTyped`, the checker and its proof, the
+    interpreter, `--emit=c` and JSON. Each is differentially tested against
+    GCC on both targets, and literals against `strtold`.
+    `--reject=long-double` keeps rejecting them for consumers that cannot
+    compile them. `long double _Complex` stays rejected.
 
 ## Definition of done
 
@@ -1138,9 +1153,6 @@ work in other repositories, so they take priority within its plan.
 
 ## Non-goals
 
-- `long double` values, which would need x87 support in the assembler.
-  Their size and alignment are still correct. (With `-mlong-double-64`,
-  where `long double` is binary64, they are supported.)
 - `_Imaginary`, GNU integer complex types, and `long double _Complex`
   values (`float _Complex` and `double _Complex` arrive in milestone 14).
 - `_BitInt`, decimal floating point, and the C23 features not listed under
