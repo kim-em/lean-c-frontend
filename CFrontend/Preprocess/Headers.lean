@@ -36,6 +36,9 @@ compiler's own search list (as a compiler's builtin headers are).
 * `<sys/socket.h>`: glibc's, with the address parameters declared as
   `struct sockaddr *` rather than as glibc's transparent unions (which
   glibc uses with `_GNU_SOURCE`, and which PLAN.md rejects): the same ABI.
+  It is in a subdirectory of its own (`hostWrapperDir`), which the search
+  list holds only when the host's search list has a `<sys/socket.h>`, so
+  that `__has_include(<sys/socket.h>)` is the host's answer.
 -/
 
 namespace CFrontend.Headers
@@ -603,10 +606,19 @@ def features : String :=
   "#endif
 "
 
+/-- The subdirectory of the frontend's headers that holds the wrappers of
+host headers that a host need not have (`<sys/socket.h>`). The search list
+holds it, before the frontend's directory, only when the host's system
+directories have `sys/socket.h` (`ExternalCpp.CppEnv.frontendWrapperDir`),
+so that `__has_include(<sys/socket.h>)` is true exactly when the host has
+the header. -/
+def hostWrapperDir : String := "host"
+
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
   [("complex.h", complex), ("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
-   ("stddef.h", stddef), ("sys/socket.h", sysSocket), ("tgmath.h", tgmath), (featuresName, features)]
+   ("stddef.h", stddef), (hostWrapperDir ++ "/sys/socket.h", sysSocket), ("tgmath.h", tgmath),
+   (featuresName, features)]
 
 /-- The name of the cache subdirectory for this version and these headers:
 a different text gives a different directory. -/

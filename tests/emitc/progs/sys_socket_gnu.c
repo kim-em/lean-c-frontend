@@ -19,9 +19,17 @@ int main(void) {
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return 1;
   const char msg[] = "through a socket pair";
   if (send(sv[0], msg, sizeof msg, 0) != (ssize_t)sizeof msg) return 2;
+  /* A stream may deliver the message in parts. */
   char buf[64];
-  ssize_t n = recv(sv[1], buf, sizeof buf, 0);
-  printf("%zd %s\n", n, buf);
+  size_t got = 0;
+  while (got < sizeof msg) {
+    ssize_t k = recv(sv[1], buf + got, sizeof msg - got, 0);
+    if (k <= 0) return 6;
+    got += (size_t)k;
+  }
+  if (buf[sizeof msg - 1] != 0) return 7;
+  printf("%zu %s\n", got, buf);
+  ssize_t n;
   /* The address arguments: struct sockaddr *, as glibc's plain declarations
      take them, from a struct sockaddr_un. */
   struct sockaddr_un sun;
@@ -36,6 +44,7 @@ int main(void) {
   if (sendto(sv[1], "x", 1, 0, NULL, 0) != 1) return 5;
   len = sizeof sun;
   n = recvfrom(sv[0], buf, sizeof buf, 0, (struct sockaddr *)&sun, &len);
+  if (n != 1) return 8;
   printf("recvfrom %zd %c\n", n, buf[0]);
   /* The __USE_GNU declarations are there. */
   /* accept4 on a socket that is not listening fails. */

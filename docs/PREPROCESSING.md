@@ -811,9 +811,17 @@ search list (as a compiler's builtin headers are), and is shown as
   cast to `struct sockaddr *`. Without glibc (no `__GLIBC__` or
   `__GNUC_PREREQ` after `<features.h>`, which is included only if
   `__has_include` finds it), or once glibc's header has been included,
-  this is the host's header. `tests/emitc/progs/sys_socket_gnu.c` uses the
-  socket functions on a socket pair with `_GNU_SOURCE`, and Valkey
-  (`tests/realcode/valkey.sh`) depends on this header.
+  this is the host's header. Since a host need not have the header at
+  all, it is in a subdirectory of its own (`host/`, `Headers.hostWrapperDir`),
+  which the search list holds, just before the frontend's directory, only
+  when the probe finds `sys/socket.h` in the host's system directories
+  (`--print-cpp-env` prints it as `frontend-wrapper-dir`), so that
+  `__has_include(<sys/socket.h>)` is the host's answer. An `Env` built
+  without a host compiler (`Env.forTarget`) does not search it, so there
+  `<sys/socket.h>` is the one among its files, if any.
+  `tests/emitc/progs/sys_socket_gnu.c` uses the socket functions on a
+  socket pair with `_GNU_SOURCE`, and Valkey (`tests/realcode/valkey.sh`)
+  depends on this header.
 
 ## The built-in preprocessor
 

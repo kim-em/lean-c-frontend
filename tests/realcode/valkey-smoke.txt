@@ -23,7 +23,7 @@ MGET a b c nosuchkey
 SETNX a 100
 GET a
 SET counter 0 EX 1000
-TTL counter
+EVAL "local t = redis.call('TTL', KEYS[1]) if t > 900 and t <= 1000 then return 'ttl in range' end return t" 1 counter
 PERSIST counter
 TTL counter
 GETSET counter 7

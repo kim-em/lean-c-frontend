@@ -157,14 +157,24 @@ Not yet complete, and what remains for each:
   socket (`port 0`) runs `tests/realcode/valkey-smoke.txt` through its
   valkey-cli (strings, lists, hashes, sets, sorted sets, streams,
   HyperLogLog, geo, Lua scripts and functions, transactions, DEBUG RELOAD,
-  SAVE) with the same 334 lines of replies as the reference;
-  valkey-check-rdb accepts each build's RDB file, and valkey-benchmark
-  runs. About 60 s with 8 jobs. Valkey's Tcl suite is not run (no
-  `tclsh` in CI's image). Valkey needed the frontend's own
+  SAVE) with the same 334 lines of replies as the reference and no error
+  reply; valkey-check-rdb accepts each build's RDB file, and
+  valkey-benchmark runs. 28 units of Valkey's own Tcl test suite (the
+  data types, expiry, keyspace, bit operations, HyperLogLog, geo,
+  transactions, scripting, functions, sorting, DUMP and MIGRATE, pub/sub,
+  the protocol, authentication and ACLs: 2613 tests) pass with the
+  `--emit=c` build, its servers on 127.0.0.1 (CI installs tcl; locally
+  without `tclsh` they are skipped with a note). About 125 s with 8 jobs,
+  64 s of it the Tcl tests. Valkey needed the frontend's own
   `<sys/socket.h>` (docs/PREPROCESSING.md, *The frontend's headers*):
   with `_GNU_SOURCE`, glibc declares the socket address parameters as
   transparent unions, which PLAN.md rejects, and the frontend now selects
-  glibc's plain `struct sockaddr *` declarations, of the same ABI.
+  glibc's plain `struct sockaddr *` declarations, of the same ABI (it is
+  searched only when the host has `<sys/socket.h>`, so that
+  `__has_include` is the host's answer). `--emit=decls` now numbers
+  composites by their first reference, the bodies included, rather than
+  by the table, which the output reorders for anonymous members
+  (`tests/emitc/progs/anon_member_order.c`).
   What remains: the 287 excluded musl files (long double is a non-goal;
   the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
   and GNU extensions outside `-std=c99`), and the 19 excluded Valkey files;

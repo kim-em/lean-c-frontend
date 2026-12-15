@@ -45,12 +45,14 @@
 #    strings, bit operations, lists, hashes, sets, sorted sets, streams,
 #    HyperLogLog, geo, Lua scripts (with cjson, cmsgpack, struct and bit)
 #    and functions, transactions, DEBUG RELOAD (an RDB saved and loaded
-#    again) and SAVE. The two outputs must be the same, and the expected
-#    number of lines. Each build's valkey-check-rdb then checks the RDB file
+#    again) and SAVE. The two outputs (--no-raw) must be the same, with no
+#    error reply, and the expected number of lines (the script prints
+#    nothing that depends on the time). Every valkey-cli call has a
+#    deadline. Each build's valkey-check-rdb then checks the RDB file
 #    of the other build's server, and valkey-benchmark runs a short load
 #    against its server. Nothing listens on a network interface.
-# Valkey's own Tcl test suite is not run (it needs tclsh, which CI's image
-# does not have).
+# 6. Valkey's own test suite (tests/, in Tcl), a subset of its units, with
+#    the --emit=c build's programs; see below. It needs tclsh.
 #
 # CFRONTEND_REALCODE_JOBS jobs run at a time (lib.sh).
 . "$(dirname "$0")/lib.sh"
@@ -231,7 +233,7 @@ serve() {
   echo $! > "$r/pid"
   local i
   for i in $(seq 1 100); do
-    [ -S "$r/sock" ] && "$o/bin-$w/valkey-cli" -s "$r/sock" PING 2> /dev/null | grep -q PONG && return 0
+    [ -S "$r/sock" ] && timeout -k 2 5 "$o/bin-$w/valkey-cli" -s "$r/sock" PING 2> /dev/null | grep -q PONG && return 0
     kill -0 "$(cat "$r/pid")" 2> /dev/null || break
     sleep 0.1
   done
@@ -240,16 +242,18 @@ serve() {
 stop() { # BUILD
   local r="$o/smoke-$1" p
   p=$(cat "$r/pid" 2> /dev/null) || return 0
-  "$o/bin-$1/valkey-cli" -s "$r/sock" SHUTDOWN NOSAVE > /dev/null 2>&1
+  timeout -k 2 10 "$o/bin-$1/valkey-cli" -s "$r/sock" SHUTDOWN NOSAVE > /dev/null 2>&1
   timeout 20 tail --pid="$p" -f /dev/null 2> /dev/null || kill -9 "$p" 2> /dev/null
   rm -f "$r/pid"
 }
+# The number of lines that valkey-smoke.txt prints (--no-raw).
+SMOKE_LINES=334
 trap 'stop emit; stop ref; [ "${CFRONTEND_REALCODE_KEEP:-0}" = 1 ] || rm -rf "$work"' EXIT
 sok=1
 for w in emit ref; do
   r="$o/smoke-$w"
   serve $w || { fail=1; sok=0; continue; }
-  timeout -k 10 300 "$o/bin-$w/valkey-cli" -s "$r/sock" < "$HERE/valkey-smoke.txt" > "$r/smoke.out" 2>&1 ||
+  timeout -k 10 300 "$o/bin-$w/valkey-cli" --no-raw -s "$r/sock" < "$HERE/valkey-smoke.txt" > "$r/smoke.out" 2>&1 ||
     { echo "FAIL Valkey: the smoke script with the $w build exits with $?"; tail -5 "$r/smoke.out" | sed 's/^/  /'; fail=1; sok=0; }
   timeout -k 10 300 "$o/bin-$w/valkey-benchmark" -s "$r/sock" -n 2000 -c 4 -q \
       -t ping,set,get,incr,lpush,rpush,lpop,rpop,sadd,hset,spop,zadd,lrange_100,mset > "$r/bench.out" 2>&1 ||
@@ -262,9 +266,16 @@ for w in emit ref; do
 done
 if [ $sok = 1 ]; then
   same "Valkey smoke script" "$o/smoke-emit/smoke.out" "$o/smoke-ref/smoke.out" || sok=0
+  # Every command succeeds: valkey-cli exits with 0 after an error reply
+  # in this mode, so the replies are checked, and their number.
+  for w in emit ref; do
+    if grep -q '^(error)' "$o/smoke-$w/smoke.out"; then
+      echo "FAIL Valkey: the smoke script has error replies with the $w build:"
+      grep -n '^(error)' "$o/smoke-$w/smoke.out" | head -5 | sed 's/^/  /'; fail=1; sok=0
+    fi
+  done
   nl=$(wc -l < "$o/smoke-emit/smoke.out")
-  [ "$nl" = 0 ] && { echo "FAIL Valkey: the smoke script printed nothing"; fail=1; sok=0; }
-  grep -n 'ERR\|WRONGTYPE\|NOSCRIPT' "$o/smoke-emit/smoke.out" | head -5 | sed 's/^/  error reply: /'
+  [ "$nl" = $SMOKE_LINES ] || { echo "FAIL Valkey: the smoke script printed $nl lines, expected $SMOKE_LINES"; fail=1; sok=0; }
   # Each build's valkey-check-rdb on the other's RDB file.
   for w in emit ref; do
     x=ref; [ $w = ref ] && x=emit
@@ -273,6 +284,73 @@ if [ $sok = 1 ]; then
       { echo "FAIL Valkey: valkey-check-rdb of the $w build on the $x build's dump.rdb:"; tail -5 "$o/smoke-$w/check-rdb.out" | sed 's/^/  /'; fail=1; sok=0; }
   done
   [ $sok = 1 ] && echo "ok valkey: the smoke script ($nl lines of replies) agrees with the reference; valkey-check-rdb accepts each build's RDB file; valkey-benchmark runs 16 tests ($((SECONDS - t1)) s)"
+fi
+
+# Valkey's own test suite (tests/, in Tcl), a subset of its units, with the
+# programs of the --emit=c build in place of src/'s: the data types, and
+# expiry, keyspace, bit operations, HyperLogLog, geo, transactions,
+# scripting and functions, sorting, DUMP and MIGRATE, pub/sub, the
+# protocol, authentication and ACLs. Its servers listen on 127.0.0.1
+# (tests/assets/default.conf) and on a Unix domain socket, and its clients
+# connect to 127.0.0.1. Its find_available_port probes a port with a
+# listening socket on every interface (`socket -server 127.0.0.1 PORT`,
+# whose 127.0.0.1 is the callback, not the address), so the extracted copy
+# is changed to listen on 127.0.0.1; the units that listen elsewhere
+# themselves (networking, introspection, the helpers' fake servers) are
+# not run, and none of these mentions `bind` or `socket -server`. Where an
+# unprivileged network namespace is available (unshare -rn), the suite
+# runs in one, with only its loopback interface. Locally without tclsh the
+# suite is skipped with a note; CI installs tcl (scripts/ci-toolchain.sh),
+# and fails without it.
+TCL_UNITS=(type/string type/incr type/list type/list-2 type/list-3 type/hash type/set type/zset
+  type/stream type/stream-cgroups expire keyspace bitops bitfield hyperloglog geo multi scripting
+  functions sort dump info-command pubsub protocol quit auth acl scan)
+tclsh=$(command -v tclsh8.6 || command -v tclsh9.0 || command -v tclsh || true)
+if [ -z "$tclsh" ]; then
+  if [ -n "${CI:-}" ]; then
+    echo "FAIL Valkey: no tclsh, so Valkey's Tcl tests cannot run (CI installs tcl)"; fail=1
+  else
+    echo "NOTE ********************************************************************"
+    echo "NOTE valkey: no tclsh here, so Valkey's own Tcl tests (${#TCL_UNITS[@]} units) were NOT run;"
+    echo "NOTE install tcl to run them (CI does)."
+    echo "NOTE ********************************************************************"
+  fi
+else
+  t1=$SECONDS
+  tok=1
+  for p in valkey-server valkey-cli valkey-benchmark; do cp "$o/bin-emit/$p" "$S/$p"; done
+  for p in valkey-check-aof valkey-check-rdb valkey-sentinel; do cp "$o/bin-emit/valkey-server" "$S/$p"; done
+  sed -i 's/socket -server 127\.0\.0\.1 /socket -server list -myaddr 127.0.0.1 /' "$V/tests/support/util.tcl"
+  [ "$(grep -c 'socket -server list -myaddr 127\.0\.0\.1 ' "$V/tests/support/util.tcl")" = 2 ] &&
+    [ "$(grep -c 'socket -server' "$V/tests/support/util.tcl")" = 2 ] &&
+    grep -q '^bind 127\.0\.0\.1$' "$V/tests/assets/default.conf" ||
+    { echo "FAIL Valkey: tests/support/util.tcl or tests/assets/default.conf is not as expected"; tok=0; }
+  targs=()
+  for u in "${TCL_UNITS[@]}"; do
+    targs+=(--single "unit/$u")
+    if grep -qE 'bind|socket -server|-myaddr' "$V/tests/unit/$u.tcl"; then
+      echo "FAIL Valkey: tests/unit/$u.tcl may listen on another address"; tok=0
+    fi
+  done
+  ns=()
+  if unshare -rn sh -c 'ip link set lo up' 2> /dev/null; then ns=(unshare -rn sh -c 'ip link set lo up && exec "$@"' sh); fi
+  if [ $tok = 1 ]; then
+    (cd "$V" && timeout -k 10 1200 "${ns[@]}" "$tclsh" tests/test_helper.tcl --clients "$JOBS" --timeout 600 \
+        "${targs[@]}" > "$o/tcl.out" 2>&1)
+    rc=$?
+    nok=$(grep -c '^\[ok\]' "$o/tcl.out"); nerr=$(grep -cE '^\[(err|exception)\]' "$o/tcl.out")
+    if [ $rc != 0 ] || [ "$nerr" != 0 ] || ! grep -q 'All tests passed without errors' "$o/tcl.out"; then
+      echo "FAIL Valkey: Valkey's Tcl tests with the --emit=c build (exit $rc, $nerr errors):"
+      grep -E '^\[(err|exception)\]|^\*\*\*' "$o/tcl.out" | head -10 | sed 's/^/  /'; tail -5 "$o/tcl.out" | sed 's/^/  /'
+      tok=0
+    fi
+  fi
+  if [ $tok = 1 ]; then
+    where="in a network namespace"; [ ${#ns[@]} = 0 ] && where="on 127.0.0.1"
+    echo "ok valkey: Valkey's Tcl tests pass with the --emit=c build ($nok tests in ${#TCL_UNITS[@]} units, $where, $((SECONDS - t1)) s)"
+  else
+    fail=1
+  fi
 fi
 
 [ $fail = 0 ] && echo "ok Valkey: all checks pass ($((SECONDS - t0)) s)"

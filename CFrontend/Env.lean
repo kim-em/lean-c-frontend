@@ -109,7 +109,9 @@ structure Env where
 namespace Env
 
 /-- An environment for the target `t` with the system header directories
-`systemIncludeDirs` (searched in order, after the frontend's own headers),
+`systemIncludeDirs` (searched in order, after the frontend's own headers,
+without the wrappers of `Headers.hostWrapperDir`, since whether the host
+has those headers is not known: `<sys/socket.h>` is the one in `files`),
 and the user directories `includeDirs` (`-I`, searched first). For glibc on
 x86-64 the system directories are typically the compiler's own
 (`/usr/lib/gcc/x86_64-linux-gnu/13/include`), then `/usr/local/include`,

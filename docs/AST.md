@@ -2171,9 +2171,9 @@ alignment and attributes, the composite and enum tables, the flattened
 static data, and every function body, under the normalisation above:
 
 - objects and functions by name, with generated names mangled; composites
-  and enums numbered in the order the listing reaches them (those that only
-  bodies reach sorted by their contents, and those with the same contents
-  in their order in the table), without tags or enumerator names; string literals and the generated objects not listed,
+  and enums numbered in the order the listing reaches them, the bodies
+  last (those that nothing reaches sorted by their contents, and those with
+  the same contents in their order in the table), without tags or enumerator names; string literals and the generated objects not listed,
   an address of a string literal printed as its contents; a function with a
   body listed with the prototype of its body; tentative definitions as
   definitions, all-zero static data (without union selections) as none, no linkage as internal; objects of internal or no linkage
