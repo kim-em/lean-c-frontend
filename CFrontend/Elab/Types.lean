@@ -345,7 +345,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
   | "mode" =>
     -- Honoured exactly for the integer modes (see docs/AST.md); any other
     -- mode changes the type in a way this frontend does not support.
-    if site != .decl && site != .member then
+    if site != .decl && site != .member && site != .param then
       fail pos "unsupported.attribute" "attribute 'mode' is not supported here"
     let m ← match args with
       | .exprs #[.ident _ m] => pure (normAttrName m)
@@ -1500,6 +1500,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         if let some ns := d.krNames then
           if !ns.isEmpty then
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
+        -- `mode` gives the parameter its type before the adjustment, as in
+        -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
+        let d := { d with type := ← applyMode d.type (s.attrs.merge d.attrs) }
         let adj := adjustParam d.type d.arrayQuals
         -- `_Atomic` in the brackets makes the adjusted pointer atomic.
         let adj ← match d.arrayAtomic with

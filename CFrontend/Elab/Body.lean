@@ -1445,7 +1445,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
           xs := xs.push (← argAs i ps[i])
         -- GCC calls an object of that symbol; not supported.
         return some (← externCall (n.drop "__builtin_".length).toString "libc" ft xs pos
-          "unsupported.builtin")
+          "unsupported.builtin" (byName := true))
     if n.startsWith "__builtin_" && (← lookupOrdinary n).isNone then
       fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
     return none
@@ -2478,7 +2478,20 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let la ← processAttrs H .decl lead
   let (d, db) ← withBounds (declarator H s.type decl .decl)
   let (d, pre) ← if s.autoType then autoTypeOf s decl d init l.pos else pure (d, none)
-  let a ← processAttrs H .decl attrs0 ((s.attrs.merge la).merge d.attrs)
+  -- `common` and `nocommon`: GCC takes the declarator's and those after
+  -- it first, then those before the declarator, then the specifiers'; the
+  -- first wins, and a later conflicting one is ignored with a warning.
+  let a0 ← processAttrs H .decl attrs0 { ((s.attrs.merge la).merge d.attrs) with common := d.attrs.common }
+  let mut common := a0.common
+  for c in [la.common, s.attrs.common] do
+    match common, c with
+    | some x, some y =>
+      if x != y then
+        let nm (b : Bool) := if b then "common" else "nocommon"
+        warn l.pos "attr.ignored" s!"ignoring attribute '{nm y}' because it conflicts with attribute '{nm x}'"
+    | none, some y => common := some y
+    | _, _ => pure ()
+  let a := { a0 with common }
   -- The alignment of a typedef: GCC applies the declarator's attributes and
   -- those after it in order, then those before the declarator (`lead`),
   -- then the specifiers' (so the first of these with an `aligned` wins).
@@ -3108,11 +3121,15 @@ partial def asmByteImm (pos : SrcPos) (text : String) (input : Option (Nat × Sy
   if !t.asm.byteImm then
     fail pos "unsupported.asm-constraint" s!"the asm constraint \"{text}\" is outside the supported subset: the constraint letter 'N' (on {t.name})"
   let some (n, e) := input | return AsmConstraint.resolveByteImm text true
+  -- Only probed: the operand is elaborated again with its constraint, as
+  -- memory without reading it when `N` is dropped. An integer constant is
+  -- never an lvalue, and an expression that does not elaborate is not one.
   let s0 ← get
-  let x ← elabRValue e
+  let x? ← tryCatch (some <$> elabRaw e) fun _ => pure none
   let s1 ← get
   set s0
-  let fits := x.ty.ty.isInteger && match (evalIntConstExpr s1 x).run false with
+  let fitsOf (x : AExpr) : Bool :=
+    x.cat != .lvalue && x.ty.ty.isInteger && match (evalIntConstExpr s1 x).run false with
     | .ok (v, false) =>
       let w := match x.ty.ty with
         | .int k => 8 * (t.intLayout k).size
@@ -3122,6 +3139,7 @@ partial def asmByteImm (pos : SrcPos) (text : String) (input : Option (Nat × Sy
         | _ => 0
       w > 0 && AsmConstraint.byteImmFits w v
     | _ => false
+  let fits := (x?.map fitsOf).getD false
   let r := AsmConstraint.resolveByteImm text fits
   if r.isEmpty then
     fail pos "asm.immediate" s!"asm operand {n} has the constraint \"{text}\", an unsigned 8-bit immediate, but is not an integer constant from 0 to 255 (as a signed value of its type)"
@@ -3544,6 +3562,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if !f.krDecls.isEmpty && d.krNames.isNone then
     error pos "decl.kr-declarations" "old-style parameter declarations in a prototyped definition"
   let a ← processAttrs H .decl #[] (s.attrs.merge d.attrs)
+  -- `mode` applies to the function, as on its declarations (GCC rejects a
+  -- floating mode there).
+  let _ ← applyMode (.ofType (.function ft)) a
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos ft s a none true

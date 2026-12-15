@@ -563,9 +563,16 @@ Each `GlobalVar` records:
   and has no other effect: `common` after `nocommon` on the same object, in
   one attribute list or an earlier declaration, is ignored with a warning,
   and so is `nocommon` after `common` (`attr.ignored`, as GCC); both are
-  ignored with a warning on a function or a typedef. Every other tentative
-  definition is an ordinary zero-initialised definition, never a common
-  symbol;
+  ignored with a warning on a function or a typedef. Within one
+  declaration, "after" is GCC's order: the declarator's attributes and
+  those after it, then those before the declarator, then the specifiers'
+  (`__attribute__((nocommon)) int x __attribute__((common));` is a common
+  symbol). A GNU alias of a common symbol is an error (`decl.alias-common`;
+  GCC's assembler rejects it), and a common symbol that shares its symbol
+  with another definition, tentative or not, through assembler names is
+  `unsupported.common-symbol` (GCC's result depends on their order). Every
+  other tentative definition is an ordinary zero-initialised definition,
+  never a common symbol;
 - whether it is thread-local (`_Thread_local`, `thread_local`, `__thread`;
   only at file scope, or at block scope with `static` or `extern`, C11
   6.7.1p3), and its TLS model when `tls_model` gave one (`none` means the
@@ -1090,7 +1097,9 @@ constraint has `n` already); otherwise it is dropped, so the operand is in
 the constraint's other places (`"Nd"(port)` is `"d"(port)`, `"Nd"(1000)`
 is `"d"(1000)`, `"Nd"(0x80)` is `"nd"(0x80)`, as GCC chooses), and an
 input with no other place is `asm.immediate` (GCC: "impossible constraint
-in 'asm'"). In an output, `N` is an immediate as `n` is (dropped, or
+in 'asm'"). Deciding this does not read the operand: an lvalue is never
+such a constant, so `"Nm"(x)` of an object `x` of any type, `long double`
+or incomplete included, is `"m"(x)`. In an output, `N` is an immediate as `n` is (dropped, or
 `asm.constraint` when it is the only place). The AST records the resolved
 constraint. On AArch64, where GCC's `N` is another constraint (an
 immediate of a 64-bit `mov`), it is `unsupported.asm-constraint`.
@@ -1812,13 +1821,21 @@ which keep their operand type with the value. String literals are
 `__builtin_F(args)` is a `call` of the external function `F`, as GCC emits
 when it does not expand the builtin inline, with GCC's prototype for `F`
 (`Ast.libcBuiltinType`; GCC 11, 13 and 15 accept the same set, as a black
-box) and the arguments converted as for that prototype. `F` is declared
-on first use (a `FunctionDecl` with no definition), without becoming a
-name the program can use, and is the same entity as the program's own
-declarations of `F`, which must give it a compatible type
-(`decl.conflicting-types`; GCC only warns); a symbol `F` of an object is
-`unsupported.builtin`. The functions and prototypes, with `size_t` the
-target's:
+box) and the arguments converted as for that prototype. As in GCC, the
+callee is the program's declaration of the C name `F` when it has one in
+scope, under its assembler name (`size_t strlen(const char *)
+__asm__("my_len");` makes `__builtin_strlen` call `my_len`); otherwise the
+function of the symbol `F`, declared on first use when there is none (a
+`FunctionDecl` with no definition), without becoming a name the program
+can use. Every declaration of `F`, before the call or after it, must give
+it a type compatible with the prototype (`decl.conflicting-types`; GCC
+only warns), and an object named `F` with linkage, before or after, is an
+error (`unsupported.builtin` before it, `decl.conflicting-types` after);
+so is a symbol `F` of an object. When the program declares `F` without a
+prototype (`size_t strlen();`), the call is through the callee converted
+to a pointer to the prototype (`pointerToPointer`), so that its arguments
+are passed as the prototype's parameters. The functions and prototypes,
+with `size_t` the target's:
 
 | `F` | prototype |
 |---|---|
@@ -2036,9 +2053,12 @@ These attributes are honoured:
   glibc uses `mode(__word__)` in `<sys/types.h>`. `SF` and `DF` on a real
   floating type (`float`, `double`, `long double`) select `float` and
   `double`, as libgcc-style code spells them (`typedef float SFtype
-  __attribute__((mode(SF)))`); the qualifiers stay. GCC rejects a floating
-  mode on any other type, and an integer mode on a floating or complex type
-  (`attr.mode-type`). An integer mode on `_Bool`, an enumeration or a
+  __attribute__((mode(SF)))`); the qualifiers stay. On a parameter the mode
+  gives the declared type, before its adjustment, so it changes the
+  prototype (`double __attribute__((mode(SF))) x` is a `float`
+  parameter); on a function, declared or defined, it applies to the
+  function. GCC rejects a floating mode on any other type, and an integer
+  mode on a floating or complex type (`attr.mode-type`). An integer mode on `_Bool`, an enumeration or a
   pointer, and every other mode, including the other floating modes (`HF`,
   `XF`, `TF`, ...), the complex modes (`SC`, `DC`) and the vector modes, is
   rejected (`unsupported.attribute`): those would need types PLAN.md does

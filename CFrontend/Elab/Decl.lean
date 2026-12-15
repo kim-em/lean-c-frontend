@@ -124,6 +124,10 @@ def finish : ElabM Unit := do
     | .ok e =>
       if !definesSymbol globals functions e then
         error loc "decl.alias-undefined" s!"'{name}' is an alias of '{t}', which is not defined here"
+      -- A common symbol has no place in this unit to equate the alias to
+      -- (GCC's assembler rejects it).
+      else if globals.any (fun g => g.symbol == e && g.common) then
+        error loc "decl.alias-common" s!"'{name}' is an alias of '{t}', which is a common symbol"
   for f in functions do
     if f.attrs.weak && f.linkage == .internal then
       error f.loc "decl.weak-internal" s!"weak declaration of '{f.name}' must be public"

@@ -50,15 +50,24 @@ def readNumBytes (p : Ptr) (n : Nat) (loc : SrcPos) (what : String) : M ByteArra
     | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte"
   return out
 
+/-- The end of the bytes a string function may read from `p`: its
+object's end, or its subarray's (`Ptr.addr`'s bounds) when it has one. -/
+def scanEnd (p : Ptr) (a : Alloc) : Nat :=
+  match p with
+  | .addr _ _ (some (_, hi)) => min a.size hi.toNat
+  | _ => a.size
+
 /-- The length of the string at `p`, checking that it is terminated inside
-its object. The bytes are checked as ordinary loads are, and a byte is a
-terminator when its value is zero (a pointer fragment can be one). -/
+its object (or its subarray). The bytes are checked as ordinary loads are,
+and a byte is a terminator when its value is zero (a pointer fragment can
+be one). -/
 def strLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
   let (id, o) ← checkAccess p 1 1 false loc
   let a ← getAlloc id
+  let e := scanEnd p a
   let mut i := o
   repeat
-    if i ≥ a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null character"
+    if i ≥ e then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' (or of its subarray) without finding a null character"
     match ← byteValue a.bytes[i]! loc with
     | some 0 => break
     | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
@@ -101,22 +110,64 @@ def ptrPlus (p : Ptr) (k : Nat) : Ptr :=
   | .int n => .int (n + k)
   | .null => .null
 
+/-- Check that `p` is a valid pointer argument of a library function
+that accesses no bytes through it (a length of zero): C11 7.24.1p2 still
+requires a pointer to an object, or one past its end, alive. -/
+def validPtr (p : Ptr) (loc : SrcPos) (what : String) : M Unit := do
+  match p with
+  | .null => ub "null-dereference" loc s!"{what} with a null pointer"
+  | .int n => ub "invalid-pointer" loc s!"{what} with the address 0x{String.ofList (Nat.toDigits 16 n)}, which has no provenance"
+  | .addr id o _ =>
+    let a ← getAlloc id
+    if let .function _ := a.kind then ub "invalid-pointer" loc s!"{what} with a pointer to a function"
+    if !a.live then
+      if a.kind == .heap then ub "use-after-free" loc s!"{what} with a pointer to freed memory"
+      else ub "dead-object" loc s!"{what} with a pointer to '{a.name}' after the end of its lifetime"
+    if o < 0 || o > a.size then
+      ub "out-of-bounds" loc s!"{what} with a pointer to offset {o} of '{a.name}' ({a.size} bytes)"
+
 /-- The length of the string at `p`, or `max` when its first `max`
 characters are not null: only those are read (C11 7.24, and POSIX
-`strnlen`). -/
+`strnlen`), inside the object or its subarray. -/
 def strNLen (p : Ptr) (max : Nat) (loc : SrcPos) (what : String) : M Nat := do
-  if max == 0 then return 0
+  if max == 0 then
+    validPtr p loc what
+    return 0
   let (id, o) ← checkAccess p 1 1 false loc
   let a ← getAlloc id
+  let e := scanEnd p a
   let mut i := o
   repeat
     if i - o ≥ max then break
-    if i ≥ a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null character"
+    if i ≥ e then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' (or of its subarray) without finding a null character"
     match ← byteValue a.bytes[i]! loc with
     | some 0 => break
     | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
     | _ => i := i + 1
   return i - o
+
+/-- The ASCII lower case of a byte, as `tolower` in the "C" locale. -/
+def lowerByte (b : Nat) : Nat := if 65 ≤ b && b ≤ 90 then b + 32 else b
+
+/-- `strcmp`, `strncmp` (at most `n` characters) and their case-folding
+versions: the characters are read in order, from both strings, up to the
+first difference or terminator, as `unsigned char`, and no further (C11
+7.24.4.2, 7.24.4.4). -/
+def strCompareAt (pa pb : Ptr) (n : Option Nat) (fold : Bool) (loc : SrcPos) (what : String) : M Int := do
+  if n == some 0 then
+    validPtr pa loc what
+    validPtr pb loc what
+    return 0
+  let f := fun (x : Nat) => if fold then lowerByte x else x
+  let mut k := 0
+  repeat
+    if let some m := n then if k ≥ m then return 0
+    let x := (← readNumBytes (ptrPlus pa k) 1 loc what)[0]!.toNat
+    let y := (← readNumBytes (ptrPlus pb k) 1 loc what)[0]!.toNat
+    if f x != f y then return (f x : Int) - f y
+    if x == 0 then return 0
+    k := k + 1
+  return 0
 
 /-- Store `n` bytes of value `c` at `d` (`memset`). -/
 def fillBytes (d : Ptr) (c : Nat) (n : Nat) (loc : SrcPos) (what : String) : M Unit := do
@@ -127,21 +178,6 @@ def fillBytes (d : Ptr) (c : Nat) (n : Nat) (loc : SrcPos) (what : String) : M U
     let declared := a.declared
     writeBytes id o (Array.replicate n (.lit (UInt8.ofNat c)))
     if !declared then setTags id o n Tag.none
-
-/-- The ASCII lower case of a byte, as `tolower` in the "C" locale. -/
-def lowerByte (b : Nat) : Nat := if 65 ≤ b && b ≤ 90 then b + 32 else b
-
-/-- The comparison of `strcmp` and `strncmp` (and of `strcasecmp` with
-`fold`): the difference of the first differing characters, as `unsigned
-char`, or 0. `a` and `b` are the strings without their terminators. -/
-def strCompare (a b : ByteArray) (fold : Bool) : Int := Id.run do
-  let f := fun (x : Nat) => if fold then lowerByte x else x
-  for k in [0:max a.size b.size + 1] do
-    let x := f (a[k]?.getD 0).toNat
-    let y := f (b[k]?.getD 0).toNat
-    if x != y then return (x : Int) - y
-    if x == 0 then return 0
-  return 0
 
 /-- The first offset at which `needle` occurs in `hay`. -/
 def findBytes (hay needle : ByteArray) : Option Nat := Id.run do
@@ -650,10 +686,13 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     for k in [0:n] do
       let bs ← readNumBytes (ptrPlus p k) 1 loc "memchr"
       if bs[0]!.toNat == c then return .ptr (ptrPlus p k)
-    if n == 0 && p == .null then ub "null-dereference" loc "memchr with a null pointer"
+    if n == 0 then validPtr p loc "memchr"
     return .ptr .null
   | "memcmp" | "bcmp" =>
     let n ← argSize 2
+    if n == 0 && name == "memcmp" then
+      validPtr (← argPtr 0) loc name
+      validPtr (← argPtr 1) loc name
     let a ← readNumBytes (← argPtr 0) n loc name
     let b ← readNumBytes (← argPtr 1) n loc name
     let mut r : Int := 0
@@ -664,16 +703,10 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     return .int r
   | "strlen" => return .int (← strLen (← argPtr 0) loc "strlen")
   | "strcmp" | "strcasecmp" =>
-    let a ← cString (← argPtr 0) loc name
-    let b ← cString (← argPtr 1) loc name
-    return .int (strCompare a b (name == "strcasecmp"))
+    return .int (← strCompareAt (← argPtr 0) (← argPtr 1) none (name == "strcasecmp") loc name)
   | "strncmp" | "strncasecmp" =>
     let n ← argSize 2
-    let pa ← argPtr 0
-    let pb ← argPtr 1
-    let a ← readNumBytes pa (← strNLen pa n loc name) loc name
-    let b ← readNumBytes pb (← strNLen pb n loc name) loc name
-    return .int (strCompare a b (name == "strncasecmp"))
+    return .int (← strCompareAt (← argPtr 0) (← argPtr 1) (some n) (name == "strncasecmp") loc name)
   | "strnlen" => return .int (← strNLen (← argPtr 0) (← argSize 1) loc "strnlen")
   | "strcpy" | "stpcpy" =>
     let d ← argPtr 0
@@ -687,6 +720,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     let d ← argPtr 0
     let s ← argPtr 1
     let n ← argSize 2
+    if n == 0 then validPtr d loc name
     let len ← strNLen s n loc name
     let copied := if len < n then len + 1 else n
     if overlap2 d n s copied then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
@@ -699,8 +733,14 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     let d ← argPtr 0
     let s ← argPtr 1
     let dlen ← strLen d loc name
-    let slen ← if name == "strcat" then strLen s loc name else strNLen s (← argSize 2) loc name
-    let read := if name == "strcat" then slen + 1 else slen
+    let n ← if name == "strcat" then pure none else some <$> argSize 2
+    let slen ← match n with
+      | none => strLen s loc name
+      | some n => strNLen s n loc name
+    -- The source's terminator is read when it comes before the count.
+    let read := match n with
+      | some n => if slen < n then slen + 1 else slen
+      | none => slen + 1
     if overlap2 d (dlen + slen + 1) s read then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
     let e := ptrPlus d dlen
     copyBytes e s slen loc

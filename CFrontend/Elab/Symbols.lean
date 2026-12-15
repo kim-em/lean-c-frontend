@@ -218,6 +218,16 @@ def resolveSymbols : ElabM Unit := do
     let defs := grp.members.filter fun i =>
       if isF then (functions[i]?.map fun fd => fd.definition != .none).getD false
       else (globals[i]?.map (·.status != .declaration)).getD false
+    -- A common symbol and another definition (tentative or not) of its
+    -- symbol: GCC's result depends on their order (the assembler keeps a
+    -- definition after `.comm`, and rejects one before it), and so does
+    -- the size of several common symbols. Not supported.
+    if !isF && defs.size > 1 then
+      if let some i := defs.find? fun i => (globals[i]?.map (·.common)).getD false then
+        let g := globals[i]!
+        error g.loc "unsupported.common-symbol"
+          s!"the common symbol '{g.name}' shares its symbol '{sym}' with another definition (assembler names make them one symbol); not supported"
+        continue
     -- An inline definition emits no symbol: one that does is preferred.
     let emitting := if isF then defs.filter fun i => (functions[i]?.map emits).getD false else defs
     if emitting.size > 1 then

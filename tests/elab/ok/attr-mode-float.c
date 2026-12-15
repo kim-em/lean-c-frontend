@@ -15,3 +15,6 @@ _Static_assert(TY(cf) == 1 && _Generic(&cf, const float *: 1, default: 0), "qual
 struct s { double m __attribute__((mode(SF))); };
 _Static_assert(sizeof(struct s) == 4, "member");
 SFtype add(SFtype a, DFtype b) { return a + (SFtype)b; }
+/* On a parameter, before its adjustment: the prototype has a `float`. */
+float pf(double __attribute__((mode(SF))) x);
+_Static_assert(_Generic(&pf, float (*)(float): 1, default: 0), "parameter");

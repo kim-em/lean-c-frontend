@@ -298,6 +298,9 @@ structure State where
   /-- The objects (by index into `globals`) that some declaration gave an
   assembler name, even one equal to the C name. -/
   asmLabeledGlobals : Std.HashSet Nat := {}
+  /-- The prototypes of the libc builtins called so far, by C name: a
+  declaration of the name must be compatible with it (`externCall`). -/
+  builtinProtos : Std.HashMap String Ast.FunType := {}
   /-- The objects (by index into `globals`) that some declaration gave the
   `common` attribute, and those it gave `nocommon`, each when it was not
   ignored for conflicting with the other (`declCommon`). -/

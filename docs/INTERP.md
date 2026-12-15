@@ -230,7 +230,11 @@ the interpreter.
   arithmetic and accesses through it must stay within it: `a[0][2]` and
   `(&a[0][0])[2]` are reported. Converting the pointer to a pointer to a
   character type or `void` removes the limit (it may reach every byte of
-  the object); so does converting the pointer to an integer and back.
+  the object), unless it already pointed to a character type or was a
+  `void *`: the row of a character array keeps its limit through a
+  qualification conversion (`char *` to `const char *`, as when it is
+  passed to `strlen`), and the string functions read and write within it.
+  Converting the pointer to an integer and back also removes the limit.
 - **Objects and lifetimes.** A block's objects are created on every entry
   to it (including by a jump into it) and die on every exit. Parameters
   live for the call. A block-scope compound literal is an object of its
@@ -530,9 +534,16 @@ documented (or observable) choices where C leaves one:
   than `memmove` and `bcopy`, are `ub memcpy-overlap`. `memcmp`, `bcmp`,
   `strcmp` and `strncmp` return the difference of the first differing
   bytes (as `unsigned char`), and the case-insensitive ones that of the
-  bytes in lower case. A string is scanned with the checks of an
-  ordinary load (so an external object is `unsupported external-object`),
-  and a byte whose value is zero, including a pointer fragment, ends it.
+  bytes in lower case; the comparisons read both strings in order and stop
+  at the first difference, terminator or count, reading no further. A
+  string is scanned with the checks of an ordinary load (so an external
+  object is `unsupported external-object`, and a row of a character array
+  is not left), and a byte whose value is zero, including a pointer
+  fragment, ends it. A terminator that a bounded function reads (`strncat`
+  and `strncpy` when the string is shorter than the count) counts for the
+  overlap check. With a count of zero no byte is accessed, but each pointer
+  argument must still be valid (C11 7.24.1p2): a null pointer, an address
+  without provenance or a pointer to a dead object is reported.
   `printf`'s `%.Ns` reads at most N bytes; an array without a null
   character before them must have them (`ub out-of-bounds` otherwise).
 - `<ctype.h>`: `isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`,

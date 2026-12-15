@@ -221,6 +221,11 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   -- (`resolveSymbols`).
   let prior ← priorLinked name
   let st ← get
+  -- A libc builtin called earlier gave `name` its prototype
+  -- (`externCall`), with which GCC checks every declaration of it.
+  if let some bp := st.builtinProtos[name]? then
+    if !compatibleFun st bp ft then
+      fail pos "decl.conflicting-types" s!"conflicting types for '{name}', whose builtin '__builtin_{name}' has another type"
   let noreturn := s.noreturn || a.noreturn
   -- With `gnu_inline`, `extern inline` gives an inline definition only and
   -- plain `inline` an external definition (GCC manual, "Common Function
@@ -412,6 +417,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
   let a ← tlsModelCheck s a pos
   let dl : Ast.DeclLoc :=
     { loc := pos, scope := if file then .file else .block, status, storage := declStorage s }
+  -- A libc builtin called earlier made `name` a function (`externCall`).
+  if (file || s.storage == some .extern) && (← get).builtinProtos.contains name then
+    fail pos "decl.conflicting-types" s!"'{name}' is declared as an object, but its builtin '__builtin_{name}' was called as a function"
   let prior ← priorLinked name
   let st ← get
   match prior with

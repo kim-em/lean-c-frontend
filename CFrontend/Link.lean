@@ -536,8 +536,9 @@ def link (units : Array Program) : Except String Program := do
   for sym in commonOrder do
     let cs := (commons[sym]?).getD #[]
     if ((defs[sym]?).getD #[]).any (!·.weak) then continue
+    -- `globals` has the linked program's composite and enum numbers.
     let size (ug : Nat × GlobalVar) : Nat :=
-      ((units[ug.1]?.bind fun p => Check.sizeOfTy tgt p ug.2.type.ty)).getD 0
+      (Check.sizeOfTy tgt { first with composites := comps, enums := enums } ug.2.type.ty).getD 0
     let some first := cs[0]? | continue
     let best := cs.foldl (fun b c => if size c > size b then c else b) first
     let align := cs.foldl (fun a c => max a c.2.align) 0

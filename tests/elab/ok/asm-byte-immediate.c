@@ -18,6 +18,16 @@ void ports(void) {
   __asm__ volatile("outb %0,%1" : : "a"((unsigned char)1), "Nd"((unsigned short)0x3f8));
   __asm__ volatile("# %0 %1 %2" : : "N"((unsigned short)255), "Ni"(1000), "nN"(7));
 }
+/* An operand that is not an immediate keeps its other places without
+   being read: a memory operand of type `long double`, or of incomplete
+   type. */
+extern long double ld;
+struct incomplete;
+extern struct incomplete obj;
+void memory_operands(void) {
+  __asm__ volatile("# %0" : : "Nm"(ld));
+  __asm__ volatile("# %0" : : "Nm"(obj));
+}
 int out(void) {
   int r;
   __asm__("movl $1, %0" : "=rN"(r));

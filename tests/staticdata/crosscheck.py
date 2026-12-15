@@ -88,6 +88,24 @@ def frontend_data(binary, std, path):
     # comparison must then reject.
     mutate = os.environ.get("CFRONTEND_MUTATE")
     items = [it for o in objects.values() for it in o["items"]]
+    try:
+        mutate_data(mutate, objects, strings, items)
+    except StopIteration:
+        raise MutationImpossible(f"mutation '{mutate}': the file has nothing it applies to")
+    return objects, strings
+
+
+class MutationImpossible(Exception):
+    pass
+
+
+def mutated(name):
+    """Report the object a mutation changed, which run.sh then expects the
+    comparison to name."""
+    print(f"mutated {name}")
+
+
+def mutate_data(mutate, objects, strings, items):
     if mutate == "int":
         it = next(it for it in items if it[0] == "int")
         it[2] = str(int(it[2]) ^ 1)
@@ -106,23 +124,41 @@ def frontend_data(binary, std, path):
             if it[0] == "addr" and it[1] in strings:
                 it[2] = "999"
     elif mutate == "common-align":
+        # An alignment GCC's does not satisfy: twice GCC's would do, but
+        # ours is at most GCC's, so 128 times ours is beyond it.
         o = next(o for o in objects.values() if o["kind"] == "common")
-        o["align"] *= 2
+        o["align"] *= 128
+        mutated(o["name"])
+    elif mutate == "common-size":
+        o = next(o for o in objects.values() if o["kind"] == "common")
+        o["size"] += 1
+        mutated(o["name"])
     elif mutate == "common-kind":
         # A common symbol taken for an ordinary zero definition.
         o = next(o for o in objects.values() if o["kind"] == "common")
         o["kind"] = "zero"
+        mutated(o["name"])
+    elif mutate == "common-undefined":
+        # A common symbol taken for a declaration only.
+        o = next(o for o in objects.values() if o["kind"] == "common")
+        o["kind"] = "undefined"
+        mutated(o["name"])
+    elif mutate == "common-missing":
+        # A common symbol left out.
+        o = next(o for o in objects.values() if o["kind"] == "common")
+        del objects[o["name"]]
+        mutated(o["name"])
     elif mutate == "not-common":
         # An ordinary tentative definition taken for a common symbol.
         o = next(o for o in objects.values() if o["kind"] == "zero" and not o["items"])
         o["kind"] = "common"
         o["align"] = 4
+        mutated(o["name"])
     elif mutate == "string-end":
         # One past the end of a string literal (a valid address) instead of
         # its start.
         it = next(it for it in items if it[0] == "addr" and it[1] in strings and it[2] == "0")
         it[2] = str(len(strings[it[1]]))
-    return objects, strings
 
 
 # The relocations an initialiser may need, with the width of the field
@@ -250,8 +286,27 @@ def check_file(binary, std, path):
             return ("section", sec, addr)
 
         corpus = bool(os.environ.get("CFRONTEND_CORPUS"))
+        # GCC's common symbols (SHN_COMMON, `COM`) have no section, so they
+        # are not among `defined`: their value is their alignment.
+        gcc_common = {s["name"]: s for s in symbols if s["ndx"] == "COM"}
         for name, o in objects.items():
             g = gcc_symbol(name)
+            # Common symbols first: no exemption applies to them.
+            com = gcc_common.get(name)
+            if o["kind"] == "common":
+                if g is not None or com is None:
+                    errors.append(f"{name}: a common symbol, but GCC does not make it one")
+                elif com["size"] != o["size"] or com["value"] % o["align"] != 0:
+                    # The frontend's alignment is the ABI's minimum (or the
+                    # explicit one), which GCC may exceed for speed (a
+                    # 16-byte structure is 16-aligned on x86-64), as for
+                    # other objects (align.sh).
+                    errors.append(f"{name}: common, size {o['size']} and alignment {o['align']}, "
+                                  f"GCC size {com['size']} and alignment {com['value']}")
+                continue
+            if com is not None:
+                errors.append(f"{name}: {o['kind']}, but GCC makes it a common symbol")
+                continue
             if corpus and g is None and "." in name:
                 continue
             if corpus and g is None and o["kind"] == "zero" and not o["items"] \
@@ -265,23 +320,6 @@ def check_file(binary, std, path):
             if o["kind"] == "undefined":
                 if g is not None and g["section"]:
                     errors.append(f"{name}: declared only, but GCC defines it")
-                continue
-            # A common symbol (SHN_COMMON, `COM`) has no section: its value
-            # is its alignment.
-            com = [s for s in symbols if s["ndx"] == "COM" and s["name"] == name]
-            if o["kind"] == "common":
-                if g is not None or len(com) != 1:
-                    errors.append(f"{name}: a common symbol, but GCC does not make it one")
-                elif com[0]["size"] != o["size"] or com[0]["value"] % o["align"] != 0:
-                    # The frontend's alignment is the ABI's minimum (or the
-                    # explicit one), which GCC may exceed for speed (a
-                    # 16-byte structure is 16-aligned on x86-64), as for
-                    # other objects (align.sh).
-                    errors.append(f"{name}: common, size {o['size']} and alignment {o['align']}, "
-                                  f"GCC size {com[0]['size']} and alignment {com[0]['value']}")
-                continue
-            if com:
-                errors.append(f"{name}: {o['kind']}, but GCC makes it a common symbol")
                 continue
             if g is None:
                 errors.append(f"{name}: GCC has no unique definition of this object")
@@ -403,6 +441,9 @@ def check_file(binary, std, path):
         # ($d, $x) are not objects, although on AArch64 the assembler types
         # those in TLS sections as TLS.
         ours_names = {base_name(n) for n in objects}
+        for n in gcc_common:
+            if n not in objects:
+                errors.append(f"GCC makes {n} a common symbol, the frontend has no such object")
         for s in defined:
             if s["type"] in ("OBJECT", "TLS") and base_name(s["name"]) not in ours_names \
                     and not s["name"].startswith("$") \
@@ -420,6 +461,9 @@ def main():
             errs = check_file(binary, std, f)
         except RuntimeError as e:
             errs = [str(e)]
+        except MutationImpossible as e:
+            print(f"FAIL {os.path.basename(f)} [{std}]: {e}")
+            sys.exit(3)
         if errs:
             fail = 1
             print(f"FAIL {os.path.basename(f)} [{std}]:")

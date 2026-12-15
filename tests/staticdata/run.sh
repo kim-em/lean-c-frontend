@@ -27,10 +27,28 @@ for m in int addr size string string-addend string-end; do
     echo "FAIL mutation '$m' was not detected"; fail=1
   else echo "ok mutation '$m' detected"; fi
 done
-for m in common-align common-kind not-common; do
-  if CFRONTEND_MUTATE=$m python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/common.c" > /dev/null; then
-    echo "FAIL mutation '$m' was not detected"; fail=1
-  else echo "ok mutation '$m' detected"; fi
+# Each common-symbol mutation must be detected as the mismatch it makes,
+# for the object it changed (crosscheck.py prints `mutated NAME`), with
+# the corpus exemptions too.
+for corpus in "" 1; do
+  for m in common-align common-size common-kind common-undefined common-missing not-common; do
+    out=$(CFRONTEND_CORPUS=$corpus CFRONTEND_MUTATE=$m python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/common.c")
+    rc=$?
+    n=$(printf '%s\n' "$out" | sed -n 's/^mutated //p' | head -1)
+    case $m in
+      common-align|common-size) want="$n: common, size" ;;
+      common-kind) want="$n: zero, but GCC makes it a common symbol" ;;
+      common-undefined) want="$n: undefined, but GCC makes it a common symbol" ;;
+      common-missing) want="GCC makes $n a common symbol, the frontend has no such object" ;;
+      not-common) want="$n: a common symbol, but GCC does not make it one" ;;
+    esac
+    if [ $rc = 1 ] && [ -n "$n" ] && printf '%s\n' "$out" | grep -qF "$want"; then
+      echo "ok mutation '$m'${corpus:+ (corpus)} detected"
+    else
+      echo "FAIL mutation '$m'${corpus:+ (corpus)} was not detected as expected (exit $rc):"
+      printf '%s\n' "$out" | head -5 | sed 's/^/  /'; fail=1
+    fi
+  done
 done
 # Padding, unnamed bit-fields and inactive union bytes are not compared:
 # changing them must not be detected, and the fixture must have some, on

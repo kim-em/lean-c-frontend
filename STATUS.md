@@ -645,6 +645,9 @@ requirement `hardwarefloat`).
   - `__builtin_memset`, `__builtin_strlen` and the other libc string and
     memory builtins (`Ast.libcBuiltinNames`) are plain `call` nodes of the
     libc functions, with GCC's prototypes: no new `Builtin` constructor.
+    The callee is the program's declaration of the function's name, if it
+    has one (under its assembler name), and a call through an old-style
+    declaration goes through a pointer to the prototype.
   - x86-64's asm constraint `N` (an unsigned 8-bit immediate) is resolved
     by the elaborator to `n` or dropped, so `AsmPlace` is unchanged; it is
     `unsupported.asm-constraint` on AArch64.

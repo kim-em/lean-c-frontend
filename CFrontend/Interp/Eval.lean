@@ -658,13 +658,21 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
     match v with
     | .ptr q =>
       -- A pointer to a character type or `void` may reach every byte of
-      -- the object (C11 6.3.2.3p7): it is not limited to a subarray.
+      -- the object (C11 6.3.2.3p7): converted to one, a pointer is not
+      -- limited to a subarray, unless it already pointed to characters
+      -- (or was a `void *`) limited to one: a qualification conversion
+      -- (`char *` to `const char *`, a string function's parameter) keeps
+      -- the bound of a character subarray.
+      let charOrVoid (t : CType) : Bool := t == .void || (intKindOf? p t).any isCharKind
       match q with
       | .addr a o (some _) =>
         -- A conversion to the pointer's own type (an identity cast, kept in
         -- the AST) changes nothing, its subarray bound included.
         if src.same dst then return .ptr q
-        if pt.ty == .void || (intKindOf? p pt.ty).any isCharKind then return .ptr (.addr a o none)
+        let fromChars := match src with
+          | .pointer spt => charOrVoid spt.ty
+          | _ => false
+        if charOrVoid pt.ty && !fromChars then return .ptr (.addr a o none)
         else return .ptr q
       | _ => return .ptr q
     | _ => return .ptr (← intToPtr (toBits 64 (← forceInt v (intKindOf? p src) loc)))
