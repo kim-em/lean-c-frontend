@@ -166,6 +166,12 @@ def dwarf_inventory(gcc, std, path, tmp):
         if d["depth"] != 1:
             continue
         if d["tag"] in ("DW_TAG_typedef", "DW_TAG_variable"):
+            if d["tag"] == "DW_TAG_typedef" and \
+                    d["attrs"].get("DW_AT_name") in ("__SOCKADDR_ARG", "__CONST_SOCKADDR_ARG"):
+                # glibc's transparent unions of <sys/socket.h> with
+                # _GNU_SOURCE, which the frontend's own <sys/socket.h> does
+                # not declare (docs/PREPROCESSING.md, The frontend's headers).
+                continue
             t = ref(d["attrs"].get("DW_AT_type"))
             for _ in range(16):
                 t = strip(t)

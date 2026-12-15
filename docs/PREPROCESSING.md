@@ -598,7 +598,8 @@ compiler `CC` (default `cc`) on both sides: the frontend runs with
 
 The frontend supplies its own version of a header where the host's cannot be
 preprocessed for it. These headers are part of the frontend
-(`CFrontend/Preprocess/Headers.lean`), written from the C standard, and
+(`CFrontend/Preprocess/Headers.lean`), written from the C standard (and,
+for `<sys/socket.h>`, from glibc's own alternative declarations), and
 are written at probe time into
 `$XDG_CACHE_HOME/cfrontend/include-VERSION-HASH` (or
 `$HOME/.cache/...`), where `HASH` identifies their text; an existing file
@@ -782,6 +783,37 @@ search list (as a compiler's builtin headers are), and is shown as
   second argument of `pow` and fivefold in the third of `fma`), and that
   seventeen nested `sin` calls stop at a lower size limit with
   `cpp.output-limit`.
+- `<sys/socket.h>`, not a C standard header. This is glibc's, through
+  `#include_next`, with the socket address parameters declared as plain
+  pointers. With `_GNU_SOURCE` (`__USE_GNU`) and a GNU compiler, glibc
+  declares the address parameters of `accept`, `accept4`, `bind`,
+  `connect`, `getpeername`, `getsockname`, `recvfrom` and `sendto` as
+  `__SOCKADDR_ARG` and `__CONST_SOCKADDR_ARG`, unions of pointers to every
+  `struct sockaddr_*` with `__attribute__ ((__transparent_union__))`,
+  which PLAN.md rejects (*Accepted language*), so every program that
+  defines `_GNU_SOURCE` and includes `<sys/socket.h>` (Valkey, curl, and
+  most network programs on Linux) would be rejected. For C++, without
+  `__USE_GNU`, or for a compiler older than GCC 2.7, glibc declares them
+  as `struct sockaddr *__restrict` and `const struct sockaddr *` instead,
+  and the frontend's header selects those declarations: it includes
+  glibc's with `__GNUC_PREREQ (2, 7)` false (`#pragma push_macro`, a
+  definition that is glibc's except for those arguments, and `#pragma
+  pop_macro`), after `<features.h>` and `<sys/types.h>` (which glibc's
+  includes, and which also tests `__GNUC_PREREQ (2, 7)`, for the `mode`
+  attribute of `register_t`), so every other test, and every other header,
+  is as glibc has it, and the declarations that `__USE_GNU` adds
+  (`accept4`, `recvmmsg`, `sendmmsg`, `struct mmsghdr`, `struct ucred`)
+  are kept. The ABI is the same: GCC passes a transparent union argument
+  as its first member, `struct sockaddr *`. The difference is in type
+  checking: a program that passes a pointer to another `struct sockaddr_*`
+  without a cast, which GCC accepts only through the transparent union, is
+  rejected, as GCC rejects it without `_GNU_SOURCE`; portable programs
+  cast to `struct sockaddr *`. Without glibc (no `__GLIBC__` or
+  `__GNUC_PREREQ` after `<features.h>`, which is included only if
+  `__has_include` finds it), or once glibc's header has been included,
+  this is the host's header. `tests/emitc/progs/sys_socket_gnu.c` uses the
+  socket functions on a socket pair with `_GNU_SOURCE`, and Valkey
+  (`tests/realcode/valkey.sh`) depends on this header.
 
 ## The built-in preprocessor
 

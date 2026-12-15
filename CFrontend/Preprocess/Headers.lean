@@ -33,6 +33,9 @@ compiler's own search list (as a compiler's builtin headers are).
 * `<complex.h>`: glibc's (`#include_next`), with C11's `CMPLX`, `CMPLXF`
   and `CMPLXL` (7.3.9.3), which glibc defines only for GCC 4.7 and later
   (the frontend presents itself as GCC 4.2.1), as `__builtin_complex`.
+* `<sys/socket.h>`: glibc's, with the address parameters declared as
+  `struct sockaddr *` rather than as glibc's transparent unions (which
+  glibc uses with `_GNU_SOURCE`, and which PLAN.md rejects): the same ABI.
 -/
 
 namespace CFrontend.Headers
@@ -485,6 +488,59 @@ extern int __lean_cfront_isunorderedl (long double, long double);
 #endif
 "##
 
+/-- The text of `<sys/socket.h>`: glibc's, with the declarations it makes
+when the transparent unions `__SOCKADDR_ARG` and `__CONST_SOCKADDR_ARG` are
+not available. -/
+def sysSocket : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* <sys/socket.h> for CFrontend: glibc's <sys/socket.h>, with the socket
+   address parameters declared as plain pointers.
+
+   With _GNU_SOURCE (__USE_GNU) and a GNU compiler, glibc declares the
+   address parameters of accept, bind, connect, getpeername, getsockname,
+   recvfrom, sendto and accept4 as __SOCKADDR_ARG and __CONST_SOCKADDR_ARG,
+   unions of pointers to every struct sockaddr_* with
+   __attribute__ ((__transparent_union__)), which this frontend rejects
+   (PLAN.md, Accepted language), so that every program that defines
+   _GNU_SOURCE and includes <sys/socket.h> would be rejected. Without
+   __USE_GNU, for C++, or for a compiler older than GCC 2.7, glibc declares
+   them instead as struct sockaddr *__restrict and const struct sockaddr *,
+   and that is what this header selects: it includes glibc's header with
+   __GNUC_PREREQ (2, 7) false, and every other __GNUC_PREREQ test as
+   glibc's. The two declarations have the same ABI: GCC passes a transparent
+   union argument as its first member, here struct sockaddr *. A program
+   that passes a pointer to another struct sockaddr_* without a cast, which
+   GCC accepts only with the transparent unions, is rejected here as it is
+   by GCC without _GNU_SOURCE, with an error; every declaration that
+   __USE_GNU adds (accept4, recvmmsg, sendmmsg, struct mmsghdr and the
+   rest) is kept.
+
+   <sys/types.h>, which glibc's header includes (through <bits/socket.h>),
+   and which also tests __GNUC_PREREQ (2, 7), is included first, so that it
+   is glibc's as always. Without glibc (no __GLIBC__, or no __GNUC_PREREQ),
+   or once glibc's header has been included, this is the host's header. No
+   include guard is needed: glibc's header has its own. */
+
+#if defined __has_include
+#if __has_include(<features.h>)
+#include <features.h>
+#endif
+#endif
+
+#if defined __GLIBC__ && defined __GNUC_PREREQ && !defined _SYS_SOCKET_H
+#include <sys/types.h>
+#pragma push_macro("__GNUC_PREREQ")
+#undef __GNUC_PREREQ
+#define __GNUC_PREREQ(maj, min) \
+  (((maj) << 16) + (min) != 0x20007 && (__GNUC__ << 16) + __GNUC_MINOR__ >= ((maj) << 16) + (min))
+#include_next <sys/socket.h>
+#pragma pop_macro("__GNUC_PREREQ")
+#else
+#include_next <sys/socket.h>
+#endif
+"##
+
 /-- The builtins that the frontend accepts (docs/PREPROCESSING.md, *Builtins
 in header macros*): those of PLAN.md, *Accepted language*, and the `float`
 and `double` constants that the standard headers' macros expand to. -/
@@ -550,7 +606,7 @@ def features : String :=
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
   [("complex.h", complex), ("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
-   ("stddef.h", stddef), ("tgmath.h", tgmath), (featuresName, features)]
+   ("stddef.h", stddef), ("sys/socket.h", sysSocket), ("tgmath.h", tgmath), (featuresName, features)]
 
 /-- The name of the cache subdirectory for this version and these headers:
 a different text gives a different directory. -/
@@ -589,6 +645,7 @@ def materialiseIn (dir : System.FilePath) : IO (Except String String) := do
     IO.FS.createDirAll dir
     for (name, text) in headers do
       let path := dir / name
+      if let some parent := path.parent then IO.FS.createDirAll parent
       let current ← try some <$> IO.FS.readFile path catch _ => pure none
       if current != some text then
         let tmp := dir / s!"{name}.tmp-{← uniqueSuffix}"
