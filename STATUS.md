@@ -1235,9 +1235,13 @@ requirement `x86float`).
   main, in 26 now. A type of at most 16 nodes is decided directly, without
   the memo (`TypeMemo.ask`), so that many small distinct types cost no more
   than on main (`pointer-arrays`). The scaling shapes `typedef-pointers` and
-  `deep-typedef` measure every phase, at 32000 and 64000 (and 128000 for
-  `deep-typedef`, whose checking is under the floor at 32000 on a fast
-  machine), as `declarations` is, and the phases each shape is for must be
+  `deep-typedef` measure every phase, `typedef-pointers` at 32000 and
+  64000 as `declarations` is, `deep-typedef` at 64000, 128000 and 256000
+  (its checking is under the floor at 32000 on a fast machine, and its
+  elaboration grows by 2.6 from 32000 to 64000 on one CI runner type for
+  exactly twice the user-space instructions: the step of the program
+  outgrowing the caches, its cache misses growing by 2.34 there and by
+  2.1 above), and the phases each shape is for must be
   measurable at two sizes at least (`COVERED` in `scaling.py`, so that a
   phase too short to measure is not silently left unchecked). On a loaded
   development host, elaboration and checking there still grow by 2.2 to
@@ -1252,10 +1256,13 @@ requirement `x86float`).
   user-space instructions, its phase times within noise (the best of 10
   runs on a loaded host). The
   baselines of the five shapes (and of the [json] variants of the first
-  two and of `callback-globals`) were measured on a development host (AMD
-  EPYC 9R14) until CI's replace them (`scaling.py --from-logs
-  --shape=typedef-pointers --shape=deep-typedef --shape=block-chains
-  --shape=block-statics --shape=callback-globals`).
+  two and of `callback-globals`) are from the CI runs of PR #93
+  (`scaling.py --from-logs --shape=typedef-pointers --shape=deep-typedef
+  --shape=block-chains --shape=block-statics --shape=callback-globals`),
+  the larger of the two runner types' values for every machine; those of
+  `deep-typedef` were measured at 128000, before it moved to 256000, and
+  are 2.2 times those (its phases grow by 1.7 to 1.9 from 128000 to
+  256000 on a development host), until CI's next run replaces them.
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

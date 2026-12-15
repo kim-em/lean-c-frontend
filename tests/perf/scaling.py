@@ -445,9 +445,12 @@ SHAPES = [
     # (the step of the program outgrowing the caches; other shapes there
     # too).
     # deep-typedef has three sizes, as its checker phase is under MIN_MS at
-    # 32000 on a fast machine (COVERED).
+    # 32000 on a fast machine (COVERED), and starts at 64000: from 32000 to
+    # 64000 its elaboration grows by 2.6 on one CI runner type (AMD EPYC
+    # 9V74) for exactly twice the user-space instructions (0.70 and 1.40
+    # billion), its cache misses by 2.34 (2.12 and 2.07 per doubling above).
     ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
-    ("deep-typedef", gen_deep_typedef, [32000, 64000, 128000]),
+    ("deep-typedef", gen_deep_typedef, [64000, 128000, 256000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
     # block-statics from 2000: below that its checker phase is under the
     # step of the program outgrowing the caches (2.9 per doubling from 1000
@@ -755,8 +758,9 @@ def self_test():
 
 def update_baseline(old, merged, names):
     """`merged` (from `merge_measured`) for the shapes `names` and their
-    [json] variants, `old` for every other shape."""
-    pick = set(names) | {n + " [json]" for n in names}
+    [json] variants (those that have one: not EMIT or NO_JSON), `old` for
+    every other shape."""
+    pick = set(names) | {n + " [json]" for n in names if n not in EMIT and n not in NO_JSON}
     missing = sorted(pick - set(merged))
     if missing:
         raise ValueError("not in the logs: " + ", ".join(missing))
