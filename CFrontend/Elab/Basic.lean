@@ -275,6 +275,14 @@ structure State where
   systemFiles : Std.HashSet String := {}
   /-- The function definition being elaborated, if any. -/
   fn : Option FnCtx := none
+  /-- Whether `#pragma STDC FENV_ACCESS ON` is in effect here (C11 7.6.1):
+  the state the last such pragma of the file, or of the enclosing compound
+  statements, set (`docs/AST.md`, *The floating-point environment*). -/
+  fenvOn : Bool := false
+  /-- Whether C23's `#pragma STDC FENV_ROUND FE_TONEAREST` is in effect
+  here (C23 7.6.2), which `FENV_ACCESS ON` may not accompany (a constant
+  rounding mode is not supported). -/
+  fenvRoundNearest : Bool := false
   /-- The values of the `constexpr` objects with static storage, by
   reference key (`linkKey`) (C23 6.7.1); they are named constants in
   constant expressions (6.6). -/
@@ -303,6 +311,14 @@ structure State where
   /-- The objects (by index into `globals`) that some declaration gave an
   assembler name, even one equal to the C name. -/
   asmLabeledGlobals : Std.HashSet Nat := {}
+  /-- The prototypes of the libc builtins called so far, by C name: a
+  declaration of the name must be compatible with it (`externCall`). -/
+  builtinProtos : Std.HashMap String Ast.FunType := {}
+  /-- The objects (by index into `globals`) that some declaration gave the
+  `common` attribute, and those it gave `nocommon`, each when it was not
+  ignored for conflicting with the other (`declCommon`). -/
+  commonSeen : Std.HashSet Nat := {}
+  nocommonSeen : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   /-- The size expressions of the variable length array declarators

@@ -33,7 +33,7 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
       let (template, bytes) ← asmTemplate l.pos tmpl
       modify fun st => { st with fileAsms := st.fileAsms.push { template, bytes, loc := l.pos } }) (pure ())
   | .pragma l text =>
-    pragma l text
+    elabPragma l.pos text .file
     modify fun st => { st with pragmas := st.pragmas.push { text, loc := l.pos } }
   | .empty _ => pure ()
 
@@ -126,6 +126,10 @@ def finish : ElabM Unit := do
     | .ok e =>
       if !definesSymbol globals functions e then
         error loc "decl.alias-undefined" s!"'{name}' is an alias of '{t}', which is not defined here"
+      -- A common symbol has no place in this unit to equate the alias to
+      -- (GCC's assembler rejects it).
+      else if globals.any (fun g => g.symbol == e && g.common) then
+        error loc "decl.alias-common" s!"'{name}' is an alias of '{t}', which is a common symbol"
   for f in functions do
     if f.attrs.weak && f.linkage == .internal then
       error f.loc "decl.weak-internal" s!"weak declaration of '{f.name}' must be public"

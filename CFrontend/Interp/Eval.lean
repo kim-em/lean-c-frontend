@@ -111,7 +111,7 @@ def getMember (c : CompositeId) (i : Nat) (loc : SrcPos) : M (Composite × Membe
 /-- The callee symbol of a direct call. -/
 def directCallee? (fn : Expr) : Option String :=
   match fn.node with
-  | .conv .functionDecay x _ => match x.node with
+  | .conv .functionDecay x _ _ => match x.node with
     | .var (.global s) => some s
     | _ => none
   | _ => none
@@ -126,13 +126,13 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
       | some s => !pure.contains s
       | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .stmtExpr .. => true
-  | .builtin b args _ => b == .memcpy || b == .embedder || args.attach.any fun ⟨x, _⟩ => mayCall pure x
+  | .builtin b args _ _ => b == .memcpy || b == .embedder || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     mayCall pure x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
-  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
+  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
   | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => mayCall pure a || mayCall pure b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     mayCall pure c || mayCall pure a || mayCall pure b
@@ -161,7 +161,7 @@ mutual
 function (or of a subobject of one). -/
 partial def localAddr (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
-  | .conv .arrayDecay x _ | .addrOf x => localPath pure x
+  | .conv .arrayDecay x _ _ | .addrOf x => localPath pure x
   | .ptrAdd p i _ _ => localAddr pure p && exprPure pure i
   | _ => false
 
@@ -183,15 +183,15 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => pure.contains s
       | none => false) && args.all (exprPure pure)
-  | .builtin b args _ =>
+  | .builtin b args _ _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprPure pure x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
-  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprPure pure x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
+  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
   | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprPure pure a && exprPure pure b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     exprPure pure c && exprPure pure a && exprPure pure b
@@ -221,11 +221,13 @@ partial def stmtPure (pure : Std.HashSet String) (st : Stmt) : Bool :=
 end
 
 /-- The pure functions of a program: the greatest set of defined functions
-whose bodies are pure assuming the functions in the set are. -/
-def pureFunctions (p : Program) : Std.HashSet String := Id.run do
+whose bodies are pure assuming the functions in the set are, leaving out
+those in `exclude` (which compute on the floating-point environment,
+`floatingFunctions`). -/
+def pureFunctions (p : Program) (exclude : Std.HashSet String := {}) : Std.HashSet String := Id.run do
   let mut set : Std.HashSet String := {}
   for fd in p.functions do
-    if fd.body.isSome && !fd.type.variadic then set := set.insert fd.symbol
+    if fd.body.isSome && !fd.type.variadic && !exclude.contains fd.symbol then set := set.insert fd.symbol
   let mut changed := true
   while changed do
     changed := false
@@ -244,15 +246,15 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     exprsOfExpr x acc
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
-  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
+  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
   | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
-  | .builtin _ args _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
+  | .builtin _ args _ _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => exprsOfStep s acc) acc
   | .stmtExpr _ body v =>
     let acc := body.foldl (fun acc s => exprsOfStmt s acc) acc
@@ -304,7 +306,7 @@ def addressTaken (body : Stmt) : Std.HashSet String := Id.run do
   let mut set : Std.HashSet String := {}
   for e in exprsOfStmt body #[] do
     match e.node with
-    | .addrOf x | .conv .arrayDecay x _ =>
+    | .addrOf x | .conv .arrayDecay x _ _ =>
       if let some n := localBase? x then set := set.insert n
     | _ => pure ()
   return set
@@ -317,14 +319,16 @@ in an evaluation order does not matter. -/
 def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   match _h : e.node with
   | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
-  | .conv .lvalue x _ =>
+  | .conv .lvalue x _ _ =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
     -- reported whatever the order.
     (match localBase? x with
       | some n => private_.contains n
       | none => false) && trivialExpr private_ x
-  | .conv k x _ => (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
+  -- Not a floating conversion with the `fenvAccess` flag, which reads the
+  -- rounding mode and sets flags.
+  | .conv k x _ fe => !fe && (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
       k == .intPromotion || k == .cast || k == .usualArith || k == .assign ||
       k == .defaultArgPromotion || k == .pointerToPointer) && trivialExpr private_ x
   | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x _ => trivialExpr private_ x
@@ -352,14 +356,14 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => !ro.contains s
       | none => true) || args.any (hasEffect ro)
-  | .builtin b args _ =>
+  | .builtin b args _ _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => hasEffect ro c || hasEffect ro a || hasEffect ro b
   | .compoundLit _ steps => steps.any fun
@@ -391,22 +395,22 @@ partial def stmtReadOnly (pure ro : Std.HashSet String) (st : Stmt) : Bool :=
 partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   let ex := exprReadOnly pure ro
   match e.node with
-  | .assign l r | .compoundAssign _ _ l r _ _ _ | .ptrCompoundAssign l r _ _ | .intPtrAddAssign l r _ _ =>
+  | .assign l r | .compoundAssign _ _ l r _ _ _ _ | .ptrCompoundAssign l r _ _ | .intPtrAddAssign l r _ _ =>
     localPath pure l && ex r
-  | .incDec _ _ l _ _ | .ptrIncDec _ _ l _ => localPath pure l
+  | .incDec _ _ l _ _ _ | .ptrIncDec _ _ l _ => localPath pure l
   | .vaArg _ => false
   | .call fn args _ =>
     (match directCallee? fn with
       | some s => ro.contains s
       | none => false) && args.all ex
-  | .builtin b args _ =>
+  | .builtin b args _ _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => ex x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => ex c && ex a && ex b
   | .compoundLit _ steps => steps.all fun
@@ -421,10 +425,11 @@ end
 /-- The functions whose calls write no memory that outlives them, produce
 no output and allocate nothing (they may read anything): the greatest such
 set of defined functions, with the read-only libc functions. -/
-def readOnlyFunctions (p : Program) (pure : Std.HashSet String) : Std.HashSet String := Id.run do
+def readOnlyFunctions (p : Program) (pure : Std.HashSet String) (exclude : Std.HashSet String := {}) :
+    Std.HashSet String := Id.run do
   let mut set : Std.HashSet String := readOnlyLibc.foldl (·.insert ·) pure
   for fd in p.functions do
-    if fd.body.isSome && !fd.type.variadic then set := set.insert fd.symbol
+    if fd.body.isSome && !fd.type.variadic && !exclude.contains fd.symbol then set := set.insert fd.symbol
   let mut changed := true
   while changed do
     changed := false
@@ -434,6 +439,52 @@ def readOnlyFunctions (p : Program) (pure : Std.HashSet String) : Std.HashSet St
           set := set.erase fd.symbol
           changed := true
   return set
+
+/-- Whether the value conversion of the operand `x` to `dst` is a
+floating-point operation at run time: from or to a floating type, but not
+a floating constant converted to an integer type, which is converted at
+translation time (`Ast.Fenv.floatingConv`). -/
+def runtimeFloatConv (x : Expr) (dst : CType) : Bool :=
+  (Ast.Fenv.floatingTy x.ty.ty || Ast.Fenv.floatingTy dst) &&
+    !((x.node matches .floatConst _) && !Ast.Fenv.floatingTy dst)
+
+/-- Whether an expression node is a floating-point operation: one that
+can raise an exception, or reads the rounding mode. -/
+def floatOpNode (e : Expr) : Bool :=
+  match e.node with
+  | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _ => Ast.Fenv.floatingArith k
+  | .cmp _ k _ _ _ => Ast.Fenv.floatingCmp k
+  | .conv k x _ _ => !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && runtimeFloatConv x e.ty.ty
+  | .builtin b _ _ _ => b == .sqrt
+  | .atomicRMW (.arith _ k ..) .. => Ast.Fenv.floatingArith k
+  | _ => false
+
+/-- The defined functions with floating-point operations. In a program that
+can observe the floating-point environment (`Ctx.fenvUsed`) their calls
+change it, so they are neither pure nor read-only. -/
+def floatingFunctions (p : Program) : Std.HashSet String := Id.run do
+  let mut set : Std.HashSet String := {}
+  for fd in p.functions do
+    if let some b := fd.body then
+      if (exprsOfStmt b.body #[]).any floatOpNode then set := set.insert fd.symbol
+  return set
+
+/-- The `<fenv.h>` functions (C11 7.6). -/
+def fenvFunctions : List String :=
+  ["feclearexcept", "fegetexceptflag", "feraiseexcept", "fesetexceptflag", "fetestexcept",
+   "fegetround", "fesetround", "fegetenv", "feholdexcept", "fesetenv", "feupdateenv"]
+
+/-- Whether a program can observe the floating-point environment
+(`Ctx.fenvUsed`): it declares a `<fenv.h>` function, or has a node with the
+`fenvAccess` flag. -/
+def usesFenv (p : Program) : Bool :=
+  p.functions.any (fenvFunctions.contains ·.symbol) ||
+  p.functions.any fun fd => match fd.body with
+    | some b => (exprsOfStmt b.body #[]).any fun e => match e.node with
+      | .conv _ _ _ true | .arith _ _ _ _ true | .cmp _ _ _ _ true | .compoundAssign _ _ _ _ _ _ _ true
+      | .incDec _ _ _ _ _ true | .builtin _ _ _ true => true
+      | _ => false
+    | none => false
 
 /-- An evaluation order for the operands `es` (of which `nontrivial` are
 not trivial). The order is a choice only when it can matter: some
@@ -658,13 +709,21 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
     match v with
     | .ptr q =>
       -- A pointer to a character type or `void` may reach every byte of
-      -- the object (C11 6.3.2.3p7): it is not limited to a subarray.
+      -- the object (C11 6.3.2.3p7): converted to one, a pointer is not
+      -- limited to a subarray, unless it already pointed to characters
+      -- (or was a `void *`) limited to one: a qualification conversion
+      -- (`char *` to `const char *`, a string function's parameter) keeps
+      -- the bound of a character subarray.
+      let charOrVoid (t : CType) : Bool := t == .void || (intKindOf? p t).any isCharKind
       match q with
       | .addr a o (some _) =>
         -- A conversion to the pointer's own type (an identity cast, kept in
         -- the AST) changes nothing, its subarray bound included.
         if src.same dst then return .ptr q
-        if pt.ty == .void || (intKindOf? p pt.ty).any isCharKind then return .ptr (.addr a o none)
+        let fromChars := match src with
+          | .pointer spt => charOrVoid spt.ty
+          | _ => false
+        if charOrVoid pt.ty && !fromChars then return .ptr (.addr a o none)
         else return .ptr q
       | _ => return .ptr q
     | _ => return .ptr (← intToPtr (toBits 64 (← forceInt v (intKindOf? p src) loc)))
@@ -891,6 +950,258 @@ def compare (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool 
       ub "pointer-compare" loc "relational comparison of pointers to different objects"
     | _, _ => return cmpResult op (Ord.compare (← ptrAddress p) (← ptrAddress q))
 
+/-! ## The floating-point environment
+
+`docs/INTERP.md`, *The floating-point environment*. An operation that
+carries the `fenvAccess` flag (in the scope of `#pragma STDC FENV_ACCESS
+ON`) rounds in the dynamic rounding mode and raises its exceptions
+(`FenvState.raised`), by `Float.Fenv`. One that does not computes as
+above, which is right in the default mode only: one that can round,
+executed in another mode, is undefined (C11 7.6.1p2: the translator may
+have evaluated it in the default mode, or moved it), and the exceptions it
+raises are `unknown`. Binary128 `long double` operations (AArch64), which
+GCC computes by calls of its run-time library, are covered as the others
+(`Float.Fenv`). -/
+
+open Float.Fenv (Exc) in
+/-- Record the exceptions `e` of an operation: raised, for one with the
+`fenvAccess` flag (`flagged`); otherwise unknown, when the program can
+observe them (`Ctx.fenvUsed`). -/
+def raiseExc (flagged : Bool) (e : Exc) : M Unit := do
+  if e == 0 then return
+  let s ← get
+  if flagged then set { s with fenv := { s.fenv with raised := s.fenv.raised ||| e } }
+  else if s.ctx.fenvUsed then set { s with fenv := { s.fenv with unknown := s.fenv.unknown ||| e } }
+
+/-- An operation without the `fenvAccess` flag that can round: undefined
+in a rounding mode other than the default one (C11 7.6.1p2). -/
+def offScope (loc : SrcPos) : M Unit := do
+  if (← get).fenv.mode != .nearestEven then
+    ub "fenv-access-off" loc "a floating-point operation translated with FENV_ACCESS off, executed \
+      in a rounding mode other than to nearest (C11 7.6.1p2)"
+
+def fenvUnsupported (loc : SrcPos) (what : String) : M α :=
+  unsupported "fenv-access" loc s!"{what} in the scope of #pragma STDC FENV_ACCESS ON"
+
+/-- The `Float.Fenv` operation of a floating operator. -/
+def fenvOp? : ArithOp → Option Float.Fenv.Op
+  | .add => some .add | .sub => some .sub | .mul => some .mul | .div => some .div
+  | _ => none
+
+/-- `x op y` for the operator `op` of real floating values: with the flag
+(`fe`), in the dynamic mode, raising its exceptions. -/
+def fenvBin (fe : Bool) (op : ArithOp) (x y : FloatBits) (loc : SrcPos) : M FloatBits := do
+  let a64 := (← tgt).isAArch64
+  let some o := fenvOp? op | internal loc "a floating operator that is not + - * /"
+  if fe then
+    match Float.Fenv.binop a64 (← get).fenv.mode o x y with
+    | some (r, ex) =>
+      raiseExc true ex
+      noteFloat loc false [x, y] [r]
+      return r
+    | none => fenvUnsupported loc "x87 long double arithmetic"
+  offScope loc
+  let r := match o with
+    | .add => x.add a64 y
+    | .sub => x.sub a64 y
+    | .mul => x.mul a64 y
+    | .div => x.div a64 y
+  noteFloat loc false [x, y] [r]
+  if (← get).ctx.fenvUsed then
+    raiseExc false ((Float.Fenv.binop a64 .nearestEven o x y).elim Float.Fenv.all (·.2))
+  return r
+
+/-- The operations of `CFrontend.Float.Complex` rounded in the mode `rm`,
+with their exceptions (`Float.Fenv`); a format they do not cover (none of
+those of complex values) gives the C view's value and every exception. -/
+def fenvComplexOps (a64 : Bool) (rm : IEEEFloat.RoundingMode) : Float.Complex.Ops :=
+  let d := Float.Complex.Ops.default a64
+  let bin (o : Float.Fenv.Op) (f : FloatBits → FloatBits → FloatBits × Nat) (x y : FloatBits) :=
+    (Float.Fenv.binop a64 rm o x y).getD ((f x y).1, Float.Fenv.all)
+  { add := bin .add d.add, sub := bin .sub d.sub, mul := bin .mul d.mul, div := bin .div d.div
+    fma := fun x y z => (Float.Fenv.fma a64 rm x y z).getD ((d.fma x y z).1, Float.Fenv.all)
+    convert := fun f x => (Float.Fenv.convert a64 rm f x).getD ((d.convert f x).1, Float.Fenv.all) }
+
+/-- Complex arithmetic (`complexArith`), with the flag `fe`: the parts
+computed by one operation each by `fenvBin`; the products and quotients of
+two complex values, and a real value divided by a complex one, which GCC
+computes by calls of its run-time library, by the algorithms of
+`CFrontend.Float.Complex` on the operations of the dynamic mode, raising
+their exceptions (`docs/INTERP.md`, *The floating-point environment*): for
+operands that are not all finite, whose results the algorithms' recovery
+computes, the exceptions are unknown. Without the flag, those make every
+exception unknown. -/
+def complexArithE (fe : Bool) (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
+  let bin (o : ArithOp) (x y : FloatBits) : M FloatBits := fenvBin fe o x y loc
+  let neg (x : FloatBits) : M FloatBits := do
+    noteFloat loc true [x] [x.neg]
+    return x.neg
+  let whole : M Value := do
+    if fe then
+      let a64 := (← tgt).isAArch64
+      let o := fenvComplexOps a64 (← get).fenv.mode
+      let (ops, r) : List FloatBits × CFrontend.Float.Complex.CM (FloatBits × FloatBits) :=
+        match a, b, op with
+        | .complex x y, .complex u w, .mul => ([x, y, u, w], CFrontend.Float.Complex.mulM o x y u w)
+        | .complex x y, .complex u w, _ =>
+          ([x, y, u, w], if dbl then CFrontend.Float.Complex.divDoubleM a64 o x y u w
+            else CFrontend.Float.Complex.divFloatM o x y u w)
+        | .float x, .complex u w, _ =>
+          let z := FloatBits.zero x.format
+          ([x, u, w], if dbl then CFrontend.Float.Complex.divDoubleM a64 o x z u w
+            else CFrontend.Float.Complex.divFloatM o x z u w)
+        | _, _, _ => ([], pure (.zero .binary64, .zero .binary64))
+      let ((re, im), ex) := r.run 0
+      raiseExc true ex
+      if !ops.all (·.isFinite) then raiseExc false Float.Fenv.all
+      noteFloat loc false ops [re, im]
+      return .complex re im
+    offScope loc
+    let r ← complexArith op dbl a b loc
+    raiseExc false Float.Fenv.all
+    return r
+  match a, b, op with
+  | .complex x y, .complex u w, .add => return .complex (← bin .add x u) (← bin .add y w)
+  | .complex x y, .complex u w, .sub => return .complex (← bin .sub x u) (← bin .sub y w)
+  | .complex _ _, .complex _ _, .mul | .complex _ _, .complex _ _, .div => whole
+  | .float x, .complex u w, .add => return .complex (← bin .add x u) w
+  | .float x, .complex u w, .sub => return .complex (← bin .sub x u) (← neg w)
+  | .float x, .complex u w, .mul => return .complex (← bin .mul x u) (← bin .mul x w)
+  | .float _, .complex _ _, .div => whole
+  | .complex x y, .float u, .add => return .complex (← bin .add x u) y
+  | .complex x y, .float u, .sub => return .complex (← bin .sub x u) y
+  | .complex x y, .float u, .mul => return .complex (← bin .mul x u) (← bin .mul y u)
+  | .complex x y, .float u, .div => return .complex (← bin .div x u) (← bin .div y u)
+  | _, _, _ => complexArith op dbl a b loc
+
+/-- Arithmetic of a floating kind, with the flag `fe`. -/
+def arithE (fe : Bool) (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value := do
+  match kind with
+  | .float | .double | .longDouble => return .float (← fenvBin fe op (← asFloat a loc) (← asFloat b loc) loc)
+  | .complexFloat | .complexDouble => complexArithE fe op (kind == .complexDouble) a b loc
+  | _ => arith op kind a b loc
+
+/-- `arith`, or `arithE` for a floating kind. -/
+def arithF (fe : Bool) (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Value :=
+  if Ast.Fenv.floatingArith kind then arithE fe op kind a b loc else arith op kind a b loc
+
+/-- A comparison of a floating kind, with the flag `fe`: the relational
+operators raise invalid for a NaN operand, `==` and `!=` for a signalling
+one (C11 F.3, F.9.3). Those of complex values, which GCC makes of two
+comparisons, the second only when the first is equal, give unknown
+exceptions. -/
+def compareE (fe : Bool) (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool := do
+  -- Without the flag, any floating-point operation executed in another
+  -- mode than the default one is undefined (C11 7.6.1p2).
+  if !fe then offScope loc
+  let r ← compare op kind a b loc
+  match kind with
+  | .float | .double | .longDouble =>
+    let x ← asFloat a loc
+    let y ← asFloat b loc
+    let sig := op == .lt || op == .gt || op == .le || op == .ge
+    if !Float.Fenv.covered x then
+      if fe then fenvUnsupported loc "an x87 long double comparison"
+      raiseExc false Float.Fenv.all
+    else raiseExc fe (Float.Fenv.cmpExc sig x y)
+  | _ =>
+    let (x, y) ← asComplex a loc
+    let (u, w) ← asComplex b loc
+    if fe && !Float.Fenv.covered x then fenvUnsupported loc "an x87 long double comparison"
+    raiseExc false (if Float.Fenv.covered x then Float.Fenv.cmpExc false x u ||| Float.Fenv.cmpExc false y w
+      else Float.Fenv.all)
+  return r
+
+/-- `compare`, or `compareE` for a floating kind. -/
+def compareF (fe : Bool) (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool :=
+  if Ast.Fenv.floatingCmp kind then compareE fe op kind a b loc else compare op kind a b loc
+
+/-- A conversion from or to a floating type (C11 6.3.1.4, 6.3.1.5,
+6.3.1.6, 6.3.1.7), with the flag `fe`: to a floating type, rounded in the
+dynamic mode, raising its exceptions (invalid for a signalling NaN, even
+widening); to `_Bool`, a comparison with zero; to another integer type,
+truncated, raising inexact or not for a value that is not integral (C11
+F.4 leaves it unspecified: an unknown exception, with the flag or without
+it; an infinity, a NaN or a value out of range is undefined, 6.3.1.4p1).
+Without the flag, the value is `convert`'s, and the conversion (but to the
+operand's own type, which is no operation) is undefined in another mode
+than the default one, as every floating-point operation without the flag. -/
+def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
+  let s ← get
+  let t := s.ctx.target
+  let p := s.ctx.prog
+  let a64 := t.isAArch64
+  let mode := if fe then s.fenv.mode else .nearestEven
+  -- One part: the value converted to `fmt` and the exceptions, if covered.
+  let part (b : FloatBits) (fmt : FloatFormat) : Option (FloatBits × Float.Fenv.Exc) :=
+    if b.format == fmt then some (b, 0) else Float.Fenv.convert a64 mode fmt b
+  -- To the floating format `fmt`, from the scalar `v` of type `src`, or
+  -- its real part.
+  let toFloat (fmt : FloatFormat) : M (Option (FloatBits × Float.Fenv.Exc)) := do
+    match v, src with
+    | .float b, .float _ | .complex b _, .complex _ => return part b fmt
+    | _, _ =>
+      let n ← forceInt v (intKindOf? p src) loc
+      return Float.Fenv.ofInt a64 mode fmt n
+  match dst with
+  | .float k | .complex k =>
+    let fmt := t.floatFormat k
+    let r ← toFloat fmt
+    -- The imaginary part of a complex value converted to a complex type.
+    let im : Option (FloatBits × Float.Fenv.Exc) := match v, src, dst with
+      | .complex _ b, .complex _, .complex _ => part b fmt
+      | _, _, _ => some (.zero fmt, 0)
+    if fe then
+      match r, im with
+      | some (re, e1), some (imv, e2) =>
+        raiseExc true (e1 ||| e2)
+        -- Each part converted, as `convert` records it.
+        match v, src with
+        | .float b, .float _ => noteFloat loc (re.format == b.format) [b] [re]
+        | .complex x y, .complex _ =>
+          noteFloat loc (re.format == x.format) [x] [re]
+          if dst matches .complex _ then noteFloat loc (imv.format == y.format) [y] [imv]
+        | _, _ => pure ()
+        match dst with
+        | .complex _ => return .complex re imv
+        | _ => return .float re
+      | _, _ => fenvUnsupported loc "a conversion from or to x87 long double"
+    if !src.same dst then offScope loc
+    let out ← convert src dst v loc
+    match r, im with
+    | some (_, e1), some (_, e2) => raiseExc false (e1 ||| e2)
+    | _, _ => raiseExc false Float.Fenv.all
+    return out
+  | _ =>
+    if !fe then offScope loc
+    let out ← convert src dst v loc
+    match v with
+    | .float b | .complex b _ =>
+      let im := match v with | .complex _ i => i | _ => b
+      if intKindOf? p dst == some .bool then
+        if Float.Fenv.covered b then raiseExc fe (Float.Fenv.cmpExc false b im)
+        else if fe then fenvUnsupported loc "a conversion of an x87 long double value"
+        else raiseExc false Float.Fenv.all
+      else if (b.toRat?.map fun q => q.den != 1).getD false then raiseExc false Float.Fenv.inexact
+    | _ => pure ()
+    return out
+
+/-- `convert`, or `convertE` for a conversion from or to a floating type. -/
+def convertF (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value :=
+  if Ast.Fenv.floatingTy src || Ast.Fenv.floatingTy dst then convertE fe src dst v loc
+  else convert src dst v loc
+
+/-- The truth value of a scalar (`truthOf`), compared with zero: for a
+signalling NaN, the invalid exception is unknown (the comparison carries
+no flag). -/
+def truthOfE (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
+  match v with
+  | .float b | .complex b _ =>
+    let im := match v with | .complex _ i => i | _ => b
+    raiseExc false (if Float.Fenv.covered b then Float.Fenv.cmpExc false b im else Float.Fenv.all)
+  | _ => pure ()
+  truthOf ty v loc
+
 /-- Pointer plus an integer number of bytes (C11 6.5.6p8). -/
 def ptrAddBytes (p : Ptr) (d : Int) (loc : SrcPos) : M Ptr := do
   match p with
@@ -945,10 +1256,11 @@ inductive Plan where
 memory itself. -/
 def combinerKids? (e : Expr) : Option (Array Expr) :=
   match e.node with
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
+  | .arith _ _ a b _ | .cmp _ _ a b _ => some #[a, b]
+  | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
-  | .conv k x _ =>
+  | .conv k x _ _ =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
     | _ => some #[x]
@@ -962,7 +1274,8 @@ theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
   cases nd <;> simp at h
   all_goals first
     | (subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
-    | (rename_i ck _ _; cases ck <;> simp at h <;> (subst h; simp at hk; simp at hn; subst hk; omega))
+    | (rename_i ck _ _ _; cases ck <;> simp at h <;>
+        (subst h; simp at hk; simp at hn; subst hk; omega))
 
 /-- Flatten `e`, appending its leaves to `leaves`. -/
 def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
@@ -975,6 +1288,42 @@ def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
   | none => (.leaf leaves.size, leaves.push e)
 termination_by e
 decreasing_by exact sizeOf_lt_of_combinerKids _h (by assumption)
+
+/-- Whether combining at the node `e` acts on the floating-point
+environment: a floating-point operation (`floatOpNode`) with the
+`fenvAccess` flag, which reads the dynamic rounding mode and raises its
+exceptions, or any one in a program that observes the environment
+(`Ctx.fenvUsed`: its exceptions are unknown there, and it is undefined in
+another mode than the default one). Its place among the calls of its
+siblings' leaves, which may change the mode or test the flags, is a
+choice (`evalInterleaved`). -/
+def envEvent (used : Bool) (e : Expr) : Bool :=
+  floatOpNode e && (used || match e.node with
+    | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .conv _ _ _ fe => fe
+    | _ => false)
+
+/-- Whether a plan has a node that is an `envEvent`. -/
+partial def Plan.hasEvent (used : Bool) : Plan → Bool
+  | .leaf _ => false
+  | .node e kids => envEvent used e || kids.any (Plan.hasEvent used)
+
+/-- The leaves (by index) of a plan, appended to `acc`. -/
+partial def Plan.leaves : Plan → Array Nat → Array Nat
+  | .leaf i, acc => acc.push i
+  | .node _ kids, acc => kids.foldl (fun acc k => k.leaves acc) acc
+
+/-- The `envEvent` nodes of a plan, appended to `evs` innermost first,
+each replaced by the leaf `base + k` (`k` its index in `evs`), in the plan
+returned and in the events that contain it. -/
+partial def Plan.extractEvents (used : Bool) (base : Nat) (pl : Plan) (evs : Array Plan) :
+    Plan × Array Plan :=
+  match pl with
+  | .leaf i => (.leaf i, evs)
+  | .node e kids =>
+    let (kids, evs) := kids.foldl (init := (#[], evs)) fun (ks, evs) k =>
+      let (k, evs) := k.extractEvents used base evs
+      (ks.push k, evs)
+    if envEvent used e then (.leaf (base + evs.size), evs.push (.node e kids)) else (.node e kids, evs)
 
 /-! ## Functions -/
 
@@ -1114,9 +1463,9 @@ array `a` in a packed structure). -/
 partial def derefAlign (p : Expr) (ty : CType) : M Nat := do
   let natural ← typeAlign ty
   let arr? : Option Expr := match p.node with
-    | .conv .arrayDecay y _ => some y
+    | .conv .arrayDecay y _ _ => some y
     | .ptrAdd q _ _ _ => match q.node with
-      | .conv .arrayDecay y _ => some y
+      | .conv .arrayDecay y _ _ => some y
       | _ => none
     | _ => none
   match arr? with
@@ -1136,8 +1485,8 @@ def markReadOnly (p : Ptr) : M Unit := do
 def combine (e : Expr) (vs : Array Value) : M Value := do
   let loc := e.loc
   match e.node with
-  | .arith op kind _ _ => arith op kind vs[0]! vs[1]! loc
-  | .cmp op kind _ _ => return .int (if (← compare op kind vs[0]! vs[1]! loc) then 1 else 0)
+  | .arith op kind _ _ fe => arithF fe op kind vs[0]! vs[1]! loc
+  | .cmp op kind _ _ fe => return .int (if (← compareF fe op kind vs[0]! vs[1]! loc) then 1 else 0)
   | .ptrAdd _ _ sz sub =>
     let q ← asPtr vs[0]! loc
     let i ← forceInt vs[1]! none loc
@@ -1152,9 +1501,11 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
     let sz ← forceInt vs[2]! none loc
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .unary op kind _ => unaryOp op kind vs[0]! loc
-  | .logNot x => return .int (if (← truthOf x.ty.ty vs[0]! loc) then 0 else 1)
-  | .conv .toTransparentUnion x _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
-  | .conv _ x _ => convert x.ty.ty e.ty.ty vs[0]! loc
+  | .logNot x => return .int (if (← truthOfE x.ty.ty vs[0]! loc) then 0 else 1)
+  | .conv .toTransparentUnion x _ _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
+  | .conv _ x _ fe =>
+    if runtimeFloatConv x e.ty.ty then convertE fe x.ty.ty e.ty.ty vs[0]! loc
+    else convert x.ty.ty e.ty.ty vs[0]! loc
   | _ => internal loc "combining the operands of a node that is not a value combinator"
 
 
@@ -1323,15 +1674,65 @@ def materialize (dn : Nat) (e : Expr) : M LVal := do
 termination_by structural dn
 
 /-- Evaluate unsequenced operands, flattened (see `Plan`): the leaves of all
-of them in a chosen order, then the nodes that combine their values. -/
+of them in a chosen order, then the nodes that combine their values; with
+calls among the leaves and nodes that act on the floating-point
+environment, by `evalInterleaved`. -/
 def evalOperands (dn : Nat) (loc : SrcPos) (es : Array Expr) : M (Array Value × Nat × Nat) := do
   let dn + 1 := dn | outOfDepth
   let (plans, leaves) := es.foldl (init := (#[], #[])) fun (ps, ls) e =>
     let (p, ls) := mkPlan e ls
     (ps.push p, ls)
+  let s ← get
+  if leaves.any (mayCall s.ctx.pureFns) && plans.any (Plan.hasEvent s.ctx.fenvUsed) then
+    evalInterleaved dn loc plans leaves
+  else
   let (rs, a, b) ← unseq loc leaves (leaves.map fun x => do return { v := ← evalRV dn x })
   let vals := rs.map (·.v)
   return (← plans.mapM (runPlan dn vals), a, b)
+termination_by structural dn
+
+/-- `evalOperands` for leaves with calls and nodes that act on the
+floating-point environment (`envEvent`), each of which is evaluated once
+the leaves it combines are, and before or after each later call (a choice;
+two such nodes, or one and a leaf without a call, commute): the leaves in
+a chosen order (as `unseq`), and before each call, every node then ready
+or not. -/
+def evalInterleaved (dn : Nat) (loc : SrcPos) (plans : Array Plan) (leaves : Array Expr) :
+    M (Array Value × Nat × Nat) := do
+  let dn + 1 := dn | outOfDepth
+  let s ← get
+  let n := leaves.size
+  let (plans, evs) := plans.foldl (init := (#[], #[])) fun (ps, evs) p =>
+    let (p, evs) := p.extractEvents s.ctx.fenvUsed n evs
+    (ps.push p, evs)
+  let deps := evs.map (·.leaves #[])
+  let priv := s.ctx.privateLocals[s.frame.fn]?.getD {}
+  let order ← chooseOrder leaves (leaves.map (!trivialExpr priv ·))
+  let start := (← get).log.size
+  let mut vals : Array Value := Array.replicate (n + evs.size) default
+  let mut done : Array Bool := Array.replicate (n + evs.size) false
+  let mut ranges : Array (Nat × Nat) := Array.replicate n (0, 0)
+  for i in order do
+    if mayCall s.ctx.pureFns leaves[i]! then
+      for h : k in [0:evs.size] do
+        if !done[n + k]! && deps[k]!.all (done[·]!) then
+          if (← choose 2) == 0 then
+            vals := vals.set! (n + k) (← runPlan dn vals evs[k])
+            done := done.set! (n + k) true
+    let a := (← get).log.size
+    let v ← evalRV dn leaves[i]!
+    let b := (← get).log.size
+    vals := vals.set! i v
+    done := done.set! i true
+    ranges := ranges.set! i (a, b)
+  for h : k in [0:evs.size] do
+    if !done[n + k]! then
+      vals := vals.set! (n + k) (← runPlan dn vals evs[k])
+      done := done.set! (n + k) true
+  for i in [0:ranges.size] do
+    for j in [i + 1:ranges.size] do
+      checkUnseq loc ranges[i]! ranges[j]!
+  return (← plans.mapM (runPlan dn vals), start, (← get).log.size)
 termination_by structural dn
 
 /-- The value of a flattened operand, from the values of its leaves. -/
@@ -1365,7 +1766,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       return .float (if imag then im else re)
   | .var _ | .stringLit _ | .deref .. | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv dn e
-  | .conv k x _ =>
+  | .conv k x _ fe =>
     match k with
     | .lvalue => lvalueConv dn x
     | .arrayDecay | .functionDecay =>
@@ -1376,15 +1777,18 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     | .toVoid => let _ ← evalRV dn x; return .void
     | .nullToPointer => let _ ← evalRV dn x; return .ptr .null
     | .toTransparentUnion => toTransparent x.ty.ty e.ty.ty (← evalRV dn x) loc
-    | _ => convert x.ty.ty e.ty.ty (← evalRV dn x) loc
+    | _ =>
+      let v ← evalRV dn x
+      if runtimeFloatConv x e.ty.ty then convertE fe x.ty.ty e.ty.ty v loc
+      else convert x.ty.ty e.ty.ty v loc
   | .unary op kind x => unaryOp op kind (← evalRV dn x) loc
-  | .logNot x => return .int (if (← truthOf x.ty.ty (← evalRV dn x) loc) then 0 else 1)
-  | .arith op kind a b =>
+  | .logNot x => return .int (if (← truthOfE x.ty.ty (← evalRV dn x) loc) then 0 else 1)
+  | .arith op kind a b fe =>
     let (vs, _, _) ← evalOperands dn loc #[a, b]
-    arith op kind vs[0]! vs[1]! loc
-  | .cmp op kind a b =>
+    arithF fe op kind vs[0]! vs[1]! loc
+  | .cmp op kind a b fe =>
     let (vs, _, _) ← evalOperands dn loc #[a, b]
-    return .int (if (← compare op kind vs[0]! vs[1]! loc) then 1 else 0)
+    return .int (if (← compareF fe op kind vs[0]! vs[1]! loc) then 1 else 0)
   | .ptrAdd pe ie sz sub =>
     let (vs, _, _) ← evalOperands dn loc #[pe, ie]
     let q ← asPtr vs[0]! loc
@@ -1405,19 +1809,19 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .logAnd a b =>
     let st := (← get).log.size
-    let x ← truthOf a.ty.ty (← evalRV dn a) loc
+    let x ← truthOfE a.ty.ty (← evalRV dn a) loc
     settle st
     if !x then return .int 0
-    return .int (if (← truthOf b.ty.ty (← evalRV dn b) loc) then 1 else 0)
+    return .int (if (← truthOfE b.ty.ty (← evalRV dn b) loc) then 1 else 0)
   | .logOr a b =>
     let st := (← get).log.size
-    let x ← truthOf a.ty.ty (← evalRV dn a) loc
+    let x ← truthOfE a.ty.ty (← evalRV dn a) loc
     settle st
     if x then return .int 1
-    return .int (if (← truthOf b.ty.ty (← evalRV dn b) loc) then 1 else 0)
+    return .int (if (← truthOfE b.ty.ty (← evalRV dn b) loc) then 1 else 0)
   | .cond c a b =>
     let st := (← get).log.size
-    let x ← truthOf c.ty.ty (← evalRV dn c) loc
+    let x ← truthOfE c.ty.ty (← evalRV dn c) loc
     settle st
     if x then evalRV dn a else evalRV dn b
   | .comma a b =>
@@ -1433,20 +1837,20 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let (rs, a, b) ← unseq loc #[lhs, rhs] #[do return { lv := ← evalLV dn lhs }, do return { v := ← evalRV dn rhs }]
     let some lv := rs[0]!.lv | internal loc "assignment"
     store lv rs[1]!.v (a, b) loc
-  | .compoundAssign op kind lhs rhs cty _ _ =>
+  | .compoundAssign op kind lhs rhs cty _ _ fe =>
     let (rs, a, b) ← unseq loc #[lhs, rhs] #[do
         let lv ← evalLV dn lhs
         return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn rhs }] (readsFirst := true)
     let some lv := rs[0]!.lv | internal loc "compound assignment"
-    let old ← convert lhs.ty.ty cty.ty rs[0]!.v loc
-    let r ← arith op kind old rs[1]!.v loc
+    let old ← convertF fe lhs.ty.ty cty.ty rs[0]!.v loc
+    let r ← arithF fe op kind old rs[1]!.v loc
     -- A complex operation's result has the complex type, whether the
     -- computation type is it or its real type.
     let rty : CType := match kind with
       | .complexFloat => .complex .float
       | .complexDouble => .complex .double
       | _ => cty.ty
-    store lv (← convert rty lhs.ty.ty r loc) (a, b) loc
+    store lv (← convertF fe rty lhs.ty.ty r loc) (a, b) loc
   | .ptrCompoundAssign lhs ie sz sub =>
     let (rs, a, b) ← unseq loc #[lhs, ie] #[do
         let lv ← evalLV dn lhs
@@ -1466,20 +1870,20 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let q ← asPtr rs[1]!.v loc
     let sum : Value := .ptr (← ptrAddBytes q (i * sz) loc)
     store lv (← convert pe.ty.ty lhs.ty.ty sum loc) (a, b) loc
-  | .incDec pre inc lhs kind cty =>
+  | .incDec pre inc lhs kind cty fe =>
     let a := (← get).log.size
     let lv ← evalLV dn lhs
     let old ← readLV lv loc
     let b := (← get).log.size
-    let x ← convert lhs.ty.ty cty.ty old loc
+    let x ← convertF fe lhs.ty.ty cty.ty old loc
     let ldFmt := (← tgt).floatFormat .longDouble
     let one : Value := match kind with
       | .float => .float (FloatBits.ofInt .binary32 1)
       | .double => .float (FloatBits.ofInt .binary64 1)
       | .longDouble => .float (FloatBits.ofInt ldFmt 1)
       | _ => .int 1
-    let r ← arith (if inc then .add else .sub) kind x one loc
-    let new ← store lv (← convert cty.ty lhs.ty.ty r loc) (a, b) loc
+    let r ← arithF fe (if inc then .add else .sub) kind x one loc
+    let new ← store lv (← convertF fe cty.ty lhs.ty.ty r loc) (a, b) loc
     return if pre then new else old
   | .ptrIncDec pre inc lhs sz =>
     let a := (← get).log.size
@@ -1496,7 +1900,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let fp ← asPtr vs[0]! loc
     let argVals := (args.map (·.ty)).zip (vs.extract 1 vs.size)
     callPtr dn fp fnType argVals loc
-  | .builtin b args n => builtin dn b args n loc
+  | .builtin b args n fe => builtin dn b args n fe loc
   | .vaArg ap =>
     let q ← asPtr (← evalRV dn ap) loc
     let h ← vaHandle q true loc
@@ -1557,15 +1961,16 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let vt := e.ty.ty
     let old := rs[0]!.v
     let new ← match op with
-      | .arith aop kind cty _ _ =>
-        let r ← arith aop kind (← convert vt cty.ty old loc) rs[1]!.v loc
+      | .arith aop kind cty _ _ fe =>
+        -- With the flag, as a compound assignment with it.
+        let r ← arithF fe aop kind (← convertF fe vt cty.ty old loc) rs[1]!.v loc
         -- A complex operation's result has the complex type, as in
         -- compound assignment.
         let rty : CType := match kind with
           | .complexFloat => .complex .float
           | .complexDouble => .complex .double
           | _ => cty.ty
-        convert rty vt r loc
+        convertF fe rty vt r loc
       | .nand kind cty _ _ =>
         let r ← arith .bitAnd kind (← convert vt cty.ty old loc) rs[1]!.v loc
         convert cty.ty vt (← unaryOp .bitNot kind r loc) loc
@@ -1622,7 +2027,8 @@ def lvalueConv (dn : Nat) (x : Expr) : M Value := do
   return v
 termination_by structural dn
 
-def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (loc : SrcPos) : M Value := do
+def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool) (loc : SrcPos) :
+    M Value := do
   let dn + 1 := dn | outOfDepth
   let (vs, _, _) ← evalOperands dn loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
@@ -1674,8 +2080,19 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (loc : Src
     return .float x.fabs
   | .sqrt =>
     let x ← asFloat vs[0]! loc
-    let r := x.sqrt (← tgt).isAArch64
+    let a64 := (← tgt).isAArch64
+    if fe then
+      match Float.Fenv.sqrt a64 (← get).fenv.mode x with
+      | some (r, ex) =>
+        raiseExc true ex
+        noteFloat loc false [x] [r]
+        return .float r
+      | none => fenvUnsupported loc "x87 long double sqrt"
+    offScope loc
+    let r := x.sqrt a64
     noteFloat loc false [x] [r]
+    if (← get).ctx.fenvUsed then
+      raiseExc false ((Float.Fenv.sqrt a64 .nearestEven x).elim Float.Fenv.all (·.2))
     return .float r
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
@@ -1767,7 +2184,8 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
       for h : i in [0:body.params.size] do
         let prm := body.params[i]
         let v := (args[i]?.map (·.2)).getD .missing
-        let v ← if body.knr then convert prm.incoming.ty prm.var.type.ty v loc else pure v
+        -- (A K&R parameter's conversion: with its `fenvAccess` flag.)
+        let v ← if body.knr then convertF prm.fenvAccess prm.incoming.ty prm.var.type.ty v loc else pure v
         let ids ← enterLocals' prm.var loc
         let lv : LVal := { ptr := .addr ids 0, ty := prm.var.type, align := ← typeAlign prm.var.type.ty }
         let _ ← writeLV lv v prm.var.loc (init := true)
@@ -1867,7 +2285,7 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
       | _ => acc
     | _ => acc
   let rangeRead (v : Expr) : Bool := match v.node with
-    | .conv .lvalue x _ => match x.node with
+    | .conv .lvalue x _ _ => match x.node with
       | .var (.local n) => assigned.contains n
       | _ => false
     | _ => false
@@ -1926,7 +2344,7 @@ termination_by structural dn
 
 def condition (dn : Nat) (e : Expr) : M Bool := do
   let dn + 1 := dn | outOfDepth
-  truthOf e.ty.ty (← fullExpr dn e) e.loc
+  truthOfE e.ty.ty (← fullExpr dn e) e.loc
 termination_by structural dn
 
 def execSeq (dn : Nat) (body : Array Stmt) (start : Nat) : M Flow := do

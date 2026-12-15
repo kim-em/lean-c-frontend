@@ -128,21 +128,22 @@ Not yet complete, and what remains for each:
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 1028 (and `crt/crt1.c`) go through the same checks
+  its Makefile selects, 1030 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
   and generated headers), among them the 524 that used to be excluded only
   for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
   (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`); the
-  other 287 are
+  other 285 are
   excluded, each listed with its reasons in
   `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
   1 and exactly the errors its reasons account for. The 48 generic C files
   that x86_64 files replace are elaborated too, as an inventory outside
   libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
-  all of the 287 libc exclusions include `<math.h>` (all of libm and
+  all of the 285 libc exclusions include `<math.h>` (all of libm and
   complex, and a few others), whose classification macros and comparison
-  functions compute on long double even for float and double (a non-goal). The rest:
-  `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
+  functions compute on long double even for float and double (a non-goal);
+  the 13 that use `#pragma STDC FENV_ACCESS ON` are among them, and that
+  pragma is no longer a reason. The rest: x87 asm constraints, and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
   excluded files and the 30 assembly files assembled unchanged, and
@@ -161,16 +162,16 @@ Not yet complete, and what remains for each:
   Valkey 8.1.13 (BSD-3-Clause; `tests/realcode/valkey.sh`), the larger
   application: of the 135 C files of src/ that its Makefile compiles for
   valkey-server, valkey-cli, valkey-benchmark and the unit tests (with
-  `MALLOC=libc`, no TLS, RDMA or systemd), 116 go through the same checks
+  `MALLOC=libc`, no TLS, RDMA or systemd), 119 go through the same checks
   with its flags (`-std=gnu11`), and so do all 48 files of its bundled
   hiredis, linenoise, Lua 5.1 (with cjson, cmsgpack, struct and bit),
-  hdr_histogram and fpconv; the other 19 are excluded, each listed with its
+  hdr_histogram and fpconv; the other 16 are excluded, each listed with its
   reason in `tests/realcode/valkey-exclusions.txt` and failing with exactly
   those errors: 13 compute on long double (INCRBYFLOAT, string2ld, the
   module API, geo, HyperLogLog, timeouts), 3 include `crccombine.h`'s
-  `vector_size` type, 2 (the RDMA and TLS connection types, not built in
-  here) declare the module API with `__attribute__((common))`, and
-  `setcpuaffinity.c` uses glibc's `CPU_ZERO`, `__builtin_memset`. One
+  `vector_size` type (`rdma.c` and `tls.c`, which declare the module API
+  with `__attribute__((common))`, and `setcpuaffinity.c`, whose glibc
+  `CPU_ZERO` is `__builtin_memset`, go through since decision 26). One
   symbol is defined only by GCC's build (`popcountAVX2`, which Valkey
   compiles for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
   Linked from the `--emit=c` objects (and the excluded files' GCC
@@ -194,9 +195,9 @@ Not yet complete, and what remains for each:
   composites by their first reference, the bodies included, rather than
   by the table, which the output reorders for anonymous members
   (`tests/emitc/progs/anon_member_order.c`).
-  What remains: the 287 excluded musl files (long double is a non-goal;
-  the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
-  and GNU extensions outside `-std=c99`), and the 19 excluded Valkey files;
+  What remains: the 285 excluded musl files (long double is a non-goal;
+  the others are x87 asm constraints
+  and GNU extensions outside `-std=c99`), and the 16 excluded Valkey files;
   and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
@@ -425,14 +426,43 @@ Not yet complete, and what remains for each:
   preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
-- No access to the floating-point environment (#49): `#pragma STDC
-  FENV_ACCESS ON` (any on-off switch other than `OFF` or `DEFAULT`) and
-  C23's `#pragma STDC FENV_ROUND` with a direction other than
-  `FE_TONEAREST` or `FE_DYNAMIC` are `unsupported.pragma` errors, in every
-  dialect and position and with both preprocessors, so every accepted
-  program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
-  in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
-  `tests/cli/run.sh` (both preprocessors).
+- Access to the floating-point environment (ledger 26; #49): `#pragma
+  STDC FENV_ACCESS ON`, `OFF` and `DEFAULT` at file scope and at the start
+  of a compound statement or statement expression, with their scopes (C11
+  7.6.1); elsewhere `pragma.fenv-access-placement`, and an on-off switch
+  other than those `pragma.stdc-malformed`. The floating-point operations
+  in the scope of `ON` carry the AST's `fenvAccess` flag and are never
+  folded; static initialisers and integer constant expressions are still
+  evaluated rounding to nearest. `--emit=c` writes the pragmas again from
+  the flags, compiles each definition with flagged operations with
+  `#pragma GCC optimize ("O0", "rounding-math")`, reads constant
+  operands (constant expressions included) from `static const volatile`
+  objects and stores operations whose values are discarded or may be
+  folded away to `volatile` objects, so that GCC (which ignores the
+  pragma) computes what the program does. The interpreter models the
+  dynamic rounding mode and the five exception flags for `float`,
+  `double` and binary128 `long double`, conversions from `__int128`
+  included (`fesetround`, `fegetround`, `feclearexcept`, `feraiseexcept`,
+  `fetestexcept`), and complex `*` and `/` as GCC's run-time library
+  computes them in the mode; it explores the places of flagged operations
+  among sibling calls, reports a floating-point operation without the
+  flag run in another mode as `ub fenv-access-off`, and reports as
+  unsupported what it does not model (`fenv-flags`: a flag that depends on
+  operations outside the scope; `fenv-printf`; `fenv-access`: x87 `long
+  double`). Atomic floating compound assignments and the conversions of
+  K&R `float` parameters carry the flag too (on the atomic operation and
+  on the parameter). Not supported in the scope: C23's `FENV_ROUND
+  FE_TONEAREST` (`unsupported.pragma`); `FENV_ROUND` with another direction than
+  `FE_TONEAREST` or `FE_DYNAMIC` stays `unsupported.pragma` everywhere.
+  `docs/AST.md`, *The floating-point environment*; `docs/INTERP.md`, *The
+  floating-point environment*. Tests in `tests/elab/fail/pragma-fenv-*.c`,
+  `pragma-stdc-malformed.c` and `pragma-fenv-access-round.c`,
+  `tests/elab/ok/pragma-fenv-access.c`, `tests/CFrontendTests/Bodies.lean`
+  (which operations get the flag), `tests/interp/progs/fenv_*.c` and
+  `tests/ldbl128/progs/fenv.c` (against GCC `-frounding-math` builds, on
+  x86-64 and AArch64), `tests/interp/ub`
+  and `unsupported/fenv_*.c`, and `tests/cli/run.sh` (both preprocessors,
+  and the `--emit=c` output at `-O2`).
 - `long double` in every type position under a profile (#79):
   `--reject=long-double` (also in `--reject=all`) rejects `long double`
   written anywhere in the program, also where it is not a value
@@ -635,6 +665,44 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- `#pragma STDC FENV_ACCESS` (ledger 26; `docs/AST.md`, *The
+  floating-point environment*): `ExprNode.conv`, `arith`, `cmp`,
+  `compoundAssign`, `incDec` and `builtin` have a new last argument
+  `fenvAccess : Bool` (a `match` on them needs one more `_`): true on the
+  floating-point operations in the scope of `#pragma STDC FENV_ACCESS ON`,
+  which round in the dynamic rounding mode, raise their exception flags,
+  and must not be folded or moved across one another or across calls. A
+  program without the pragma has no flag set. In JSON, an optional member
+  `"fenvAccess":true` on those six kinds, written only when true; JSON
+  stays at version 1. `ON` used to be rejected (`unsupported.pragma`); a
+  misplaced or malformed `FENV_ACCESS` pragma is now
+  `pragma.fenv-access-placement` or `pragma.stdc-malformed`. The pragma
+  itself is kept as any other (`Stmt.pragma`, `Program.pragmas`); `--emit=c`
+  prints it from the flags rather than where it was written
+  (`Pragma.EmitKind.fromFlags`).
+- Decision 26 (four features no longer rejected; JSON stays at version 1):
+  - `GlobalVar` has a new field `common : Bool := false` (JSON: the
+    optional member `"common":true`, after `explicitAlign`, absent when
+    false): the object is a common symbol (GCC's `common` attribute on its
+    last tentative definition; `docs/AST.md`, *Objects*). Only an
+    external, tentative, non-thread-local, non-weak object outside a named
+    section is one (`GlobalWT.common`, checked). A core emits it as a
+    common symbol and links common symbols as the ELF linker does
+    (`docs/INTERFACE.md`, *Tentative definitions*); every other tentative
+    definition stays an ordinary definition. `nocommon` is the default.
+  - `__builtin_memset`, `__builtin_strlen` and the other libc string and
+    memory builtins (`Ast.libcBuiltinNames`) are plain `call` nodes of the
+    libc functions, with GCC's prototypes: no new `Builtin` constructor.
+    The callee is the program's declaration of the function's name, if it
+    has one (under its assembler name), and a call through an old-style
+    declaration goes through a pointer to the prototype.
+  - x86-64's asm constraint `N` (an unsigned 8-bit immediate) is resolved
+    by the elaborator to `n` or dropped, so `AsmPlace` is unchanged; it is
+    `unsupported.asm-constraint` on AArch64.
+  - `mode(SF)` and `mode(DF)` (and `__SF__`, `__DF__`) give `float` and
+    `double`; `mode(TI)` was already supported. A floating mode on another
+    type, or an integer mode on a floating type, is the new error
+    `attr.mode-type`.
 - Source facts (#70, #101), additive within version 1 of the AST and its
   JSON, each omitted from the JSON at its default:
   - **Clobber spelling.** `AsmInfo.percentClobbers : Array Nat` (default
@@ -934,10 +1002,10 @@ requirement `hardwarefloat`).
   with no `profile.*` diagnostic, and `--reject=all` now includes it, so
   under `all` `__STDC_IEC_559__` is no longer defined. A `match` on
   `ProfileFeature` needs the new case.
-- `#pragma STDC FENV_ACCESS ON`, and `#pragma STDC FENV_ROUND` other than
-  `FE_TONEAREST` or `FE_DYNAMIC`, are now errors (`unsupported.pragma`;
-  #49), where they used to be ignored: a program that elaborates relies on
-  neither the status flags nor a rounding mode other than to nearest.
+- `#pragma STDC FENV_ROUND` other than `FE_TONEAREST` or `FE_DYNAMIC` is
+  now an error (`unsupported.pragma`; #49), where it used to be ignored.
+  (`#pragma STDC FENV_ACCESS ON`, rejected for a while, is now supported:
+  see the first note.)
 - The library entry point is `CFrontend.elaborate : Env → String →
   (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
   (#38; PLAN.md, *Outputs*, since #43), replacing the earlier

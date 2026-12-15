@@ -183,6 +183,27 @@ def parseInput (s : String) : Except ParseError AsmConstraint := do
   if cs.contains '=' || cs.contains '+' then throw (.invalid "'=' or '+' in an input constraint")
   if cs.contains '&' then throw (.invalid "'&' in an input constraint")
   return { places := ← parsePlaces cs }
+/-- x86-64's `N` (`AsmTarget.byteImm`) in a constraint resolved for an
+operand: `n` when the operand is an integer constant that `N` accepts
+(`fits`) and `n` is not already among the places, and otherwise nothing.
+The other characters are kept. -/
+def resolveByteImm (text : String) (fits : Bool) : String := Id.run do
+  let mut out : List Char := []
+  let mut haveN := text.toList.contains 'n'
+  for ch in text.toList do
+    if ch == 'N' then
+      if fits && !haveN then out := out ++ ['n']; haveN := true
+    else out := out ++ [ch]
+  return String.ofList out
+
+/-- The values `N` accepts: an integer of `width` bits whose value as a
+signed integer of that width is from 0 to 255 (GCC compares the constant
+in the operand's mode, so `(unsigned char)200` is not one). -/
+def byteImmFits (width : Nat) (v : Int) : Bool :=
+  let m : Int := 2 ^ width
+  let r := v % m
+  let s := if width > 0 && r ≥ m / 2 then r - m else r
+  0 ≤ s && s ≤ 255
 end AsmConstraint
 
 /-- The inline-assembly facts of a target. Registers are named by a
@@ -214,6 +235,13 @@ structure AsmTarget where
   string literal, `g + 4`): GCC accepts them on x86-64, and rejects them
   on AArch64 ("impossible constraint"). -/
   symbolicImm : Bool := false
+  /-- Whether the target has GCC's `N` constraint, an unsigned 8-bit
+  immediate (x86-64, for the port numbers of `in` and `out`): an integer
+  constant whose value, as a signed integer of the operand's width, is
+  from 0 to 255. The elaborator resolves it (`docs/AST.md`, *Inline
+  assembly*), so it is not an `AsmPlace`. AArch64's `N` means something
+  else, which is not supported. -/
+  byteImm : Bool := false
   deriving Inhabited, BEq, DecidableEq
 
 namespace AsmTarget
@@ -261,6 +289,7 @@ def x86_64 : AsmTarget where
   punctuation := ['*', '+', ';', '~', '^', '!']
   unsupportedPunctuation := ['&']
   symbolicImm := true
+  byteImm := true
 
 /-- AArch64: the classes `r` (`x0`–`x28` and `x30`, not the frame pointer
 `x29` or the stack pointer) and `x` (`v0`–`v15`), and the registers

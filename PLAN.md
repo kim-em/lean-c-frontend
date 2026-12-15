@@ -283,8 +283,10 @@ diagnostic, not a crash:
   listed above;
 - attributes not listed below that change the ABI or the type system:
   `ms_abi`, `sysv_abi`, `regparm`, `vector_size`, `mode` (apart from
-  the integer modes `QI`, `HI`, `SI`, `DI`, `byte`, `word` and `pointer`,
-  which glibc uses and which are honoured exactly as GCC does),
+  the integer modes `QI`, `HI`, `SI`, `DI`, `TI`, `byte`, `word` and
+  `pointer`, which glibc uses, and the floating modes `SF` and `DF`,
+  which give `float` and `double`; these are honoured exactly as GCC
+  does, in either spelling, `SF` or `__SF__`),
   `scalar_storage_order` and similar. These must be
   rejected, never ignored, because ignoring them would silently
   miscompile.
@@ -305,13 +307,24 @@ The following are included explicitly:
 - `__int128` and `unsigned __int128` (with the `__int128_t` and
   `__uint128_t` names), as GCC defines them on both targets: 16 bytes,
   16-aligned, with integer conversion rank above `long long`.
+- `#pragma STDC FENV_ACCESS` with `ON`, `OFF` or `DEFAULT` (C11 7.6.1,
+  F.8), at file scope or at the start of a compound statement; anywhere
+  else it is an error. Within its scope, floating-point operations use
+  the dynamic rounding mode and their exception flags are observable, so
+  none of them is constant-folded or reordered; static initialisers are
+  still evaluated at translation time, rounding to nearest. C23's
+  `#pragma STDC FENV_ROUND` stays limited to `FE_TONEAREST` and
+  `FE_DYNAMIC`.
 
 GNU extensions required for glibc and common code:
 - `__attribute__((...))`. Honour `aligned`, `packed`, `noreturn`,
   `section`, `weak`, `alias`, `visibility`, `used`, `unused`,
-  `always_inline`, `noinline` and `tls_model`. Pass `always_inline` and
-  `noinline` through as hints. Parse and ignore any other attribute that
-  doesn't change the ABI, with a warning;
+  `always_inline`, `noinline`, `tls_model`, `common` and `nocommon`.
+  Pass `always_inline` and `noinline` through as hints. `common` makes an
+  external tentative definition a common symbol (the `common` flag of its
+  object), merged at link time as the ELF linker merges common symbols;
+  `nocommon` is the default, as with GCC's `-fno-common`. Parse and
+  ignore any other attribute that doesn't change the ABI, with a warning;
 - the `transparent_union` attribute, which glibc's `<sys/socket.h>` uses
   with `_GNU_SOURCE` (`__SOCKADDR_ARG`), with GCC's semantics as its
   manual documents them and as black-box tests of GCC establish: an
@@ -354,6 +367,15 @@ GNU extensions required for glibc and common code:
   - bit operations: `__builtin_bswap{16,32,64}`, and
     `__builtin_clz/ctz/popcount` with their `l`/`ll` variants;
   - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`;
+  - the libc string and memory builtins that GCC provides (decision 26):
+    `__builtin_` followed by `memchr`, `memcmp`, `memmove`, `mempcpy`,
+    `memset`, `strcat`, `strchr`, `strcmp`, `strcpy`, `strcspn`,
+    `strdup`, `strndup`, `strlen`, `strnlen`, `strncat`, `strncmp`,
+    `strncpy`, `strpbrk`, `strrchr`, `strspn`, `strstr`, `strcasecmp`,
+    `strncasecmp`, `stpcpy`, `stpncpy`, `bzero`, `bcmp`, `bcopy`, `index`
+    or `rindex`. Each is a call of the libc function, with GCC's
+    prototype, and is never constant-folded. The `_chk` variants are
+    rejected;
   - the overflow-checking builtins `__builtin_add_overflow`,
     `__builtin_sub_overflow` and `__builtin_mul_overflow`, for every
     integer type combination;
@@ -495,6 +517,10 @@ the Lean code. The meaning of every node is defined by the interpreter (see
     modified element types, the element size is a runtime expression;
   - pointer minus pointer, carrying the element size;
   - comparisons tagged integer, unsigned, float or pointer.
+- Every floating-point arithmetic, comparison and conversion node in the
+  scope of `FENV_ACCESS ON` says so, with an optional flag, so that a
+  backend neither folds nor moves it and computes it in the dynamic
+  rounding mode.
 - `sizeof`, `_Alignof`, `offsetof`, enum constants and `_Generic` are
   resolved to constants or to the selected expression. `sizeof` of a
   variably modified type is a runtime expression over the saved bounds,
@@ -632,7 +658,11 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
   Constraints are parsed into a structured form. The documented subset is
   registers (`r`, `q`, `a`, `b`, `c`, `d`, `S`, `D` and `x`), memory
   (`m`), immediates (`i`, `n`), matching constraints (`0`–`9`) and early
-  clobber (`&`). Anything else is rejected with a diagnostic. Basic
+  clobber (`&`), plus, on x86-64 only, `N` (an unsigned 8-bit immediate,
+  0 to 255, as GCC defines it; the elaborator resolves it to `n`, or
+  drops it when the operand is not such a constant and another
+  alternative remains). Anything else, including `N` on AArch64, where
+  GCC gives it a different meaning, is rejected with a diagnostic. Basic
   (operand-less) `asm` at file scope is a top-level `Asm` item. The
   interpreter reports `unsupported` for any program that executes an `Asm`
   node.
@@ -659,11 +689,17 @@ AST. It defines what each node means, and it is a test oracle.
   C view, which leaves NaN payloads unspecified. Where a program's output
   depends on a NaN payload, every permitted payload is a permitted
   observation.
+  Operations in `FENV_ACCESS ON` scope use the dynamic rounding mode and
+  raise the exception flags, through `lean-hardware-float`'s operations
+  with a rounding mode and flags; where C leaves a flag unspecified, a test
+  of it is `unsupported`.
 - **libc.** A model of the functions the tests need:
   `printf`/`puts`/`putchar`, `malloc`/`calloc`/`free`,
-  `memcpy`/`memmove`/`memset`/`memcmp`, `strlen`/`strcmp`/`strcpy`,
-  `abort` and `exit`. Any other external call produces `unsupported`,
-  never a guess.
+  `memcpy`/`memmove`/`memset`/`memcmp`, `strlen`/`strcmp`/`strcpy`
+  (and the other string and memory functions behind the libc builtins),
+  `abort` and `exit`, and `fesetround`, `fegetround`, `feclearexcept`,
+  `feraiseexcept` and `fetestexcept`. Any other external call produces
+  `unsupported`, never a guess.
 - **Undefined behaviour** is detected and reported as `ub reason
   location`. The cases:
   - signed overflow, division by zero, and out-of-range shifts;
@@ -675,6 +711,8 @@ AST. It defines what each node means, and it is a test oracle.
     C11 6.5p6–7;
   - calls through an incompatible function type;
   - out-of-range float-to-integer conversions.
+  - floating-point operations outside `FENV_ACCESS ON` scope while the
+    rounding mode is not the default (C11 7.6.1p2).
 - **Unspecified behaviour.** Where the AST leaves an order open, the
   interpreter either explores every order up to a bound or picks one per
   run from a seed. The result of a run is the *set* of permitted
@@ -898,7 +936,11 @@ under `tests/` (Apache-2.0).
      declarations of the object in other files (ISO C makes a tentative
      definition in more than one file undefined, and GCC's default
      `-fno-common` rejects it; tentative definitions become ordinary
-     zero-initialised definitions, never common symbols);
+     zero-initialised definitions, never common symbols, unless the last
+     one has the `common` attribute);
+   - common symbols (`__attribute__((common))`) in several files, and
+     with an ordinary definition in another file, merged as the ELF
+     linker does;
    - compatible redeclarations, and `extern` objects with incomplete and
      complete types;
    - weak symbols and aliases;

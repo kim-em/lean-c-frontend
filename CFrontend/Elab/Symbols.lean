@@ -52,12 +52,12 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .stringLit s => .stringLit (f.sym s)
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
-  | .conv k e c => .conv k (expr f e) c
+  | .conv k e c fa => .conv k (expr f e) c fa
   | .vlaSizeof t e => .vlaSizeof t (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)
-  | .arith op k a b => .arith op k (expr f a) (expr f b)
-  | .cmp op k a b => .cmp op k (expr f a) (expr f b)
+  | .arith op k a b fa => .arith op k (expr f a) (expr f b) fa
+  | .cmp op k a b fa => .cmp op k (expr f a) (expr f b) fa
   | .ptrAdd p i sz sub => .ptrAdd (expr f p) (expr f i) sz sub
   | .ptrDiff a b sz => .ptrDiff (expr f a) (expr f b) sz
   | .vmPtrAdd p i sz sub => .vmPtrAdd (expr f p) (expr f i) (expr f sz) sub
@@ -72,13 +72,13 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .bitField e c i => .bitField (expr f e) c i
   | .complexPart im e => .complexPart im (expr f e)
   | .assign a b => .assign (expr f a) (expr f b)
-  | .compoundAssign op k a b ct ck bk => .compoundAssign op k (expr f a) (expr f b) ct ck bk
+  | .compoundAssign op k a b ct ck bk fa => .compoundAssign op k (expr f a) (expr f b) ct ck bk fa
   | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (expr f a) (expr f i) sz sub
   | .intPtrAddAssign a p sz fc => .intPtrAddAssign (expr f a) (expr f p) sz fc
-  | .incDec pre inc e k ct => .incDec pre inc (expr f e) k ct
+  | .incDec pre inc e k ct fa => .incDec pre inc (expr f e) k ct fa
   | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
   | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
-  | .builtin b args n => .builtin b (args.map (expr f)) n
+  | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n steps => .compoundLit n (steps.map (step f))
   | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
@@ -141,9 +141,9 @@ function designator is decayed rather than having its address taken. -/
 def retargetRef (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
   let x : Expr := .mk (.var (.global sym)) own .lvalue loc
   let addr : Expr :=
-    if isFunction then .mk (.conv .functionDecay x false) (.ofType (.pointer own)) .rvalue loc
+    if isFunction then .mk (.conv .functionDecay x false false) (.ofType (.pointer own)) .rvalue loc
     else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
-  .mk (.deref (.mk (.conv .pointerToPointer addr false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
 
 /-- Replace every `linkKey` by the final symbol, after renaming each
 generated symbol that an assembler name also uses.
@@ -218,6 +218,16 @@ def resolveSymbols : ElabM Unit := do
     let defs := grp.members.filter fun i =>
       if isF then (functions[i]?.map fun fd => fd.definition != .none).getD false
       else (globals[i]?.map (·.status != .declaration)).getD false
+    -- A common symbol and another definition (tentative or not) of its
+    -- symbol: GCC's result depends on their order (the assembler keeps a
+    -- definition after `.comm`, and rejects one before it), and so does
+    -- the size of several common symbols. Not supported.
+    if !isF && defs.size > 1 then
+      if let some i := defs.find? fun i => (globals[i]?.map (·.common)).getD false then
+        let g := globals[i]!
+        error g.loc "unsupported.common-symbol"
+          s!"the common symbol '{g.name}' shares its symbol '{sym}' with another definition (assembler names make them one symbol); not supported"
+        continue
     -- An inline definition emits no symbol: one that does is preferred.
     let emitting := if isF then defs.filter fun i => (functions[i]?.map emits).getD false else defs
     if emitting.size > 1 then

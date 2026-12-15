@@ -207,6 +207,14 @@ structure GlobalVar where
   unselected `_Generic` associations count. A block-scope `static` object
   (no linkage) has its one declaration. -/
   declLocs : Array DeclLoc := #[]
+  /-- Whether the object is a common symbol (GCC's `common` attribute; GCC
+  manual, *Common Variable Attributes*): an external tentative definition
+  (`status = .tentative`), not thread-local, weak or in a named section,
+  whose last tentative definition has the attribute. The linker merges
+  the common symbols of one name with each other, keeping the largest
+  size and alignment, and with a definition of it, which prevails. A
+  tentative definition without the attribute is an ordinary definition. -/
+  common : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- A parameter of a function definition. -/
@@ -217,6 +225,11 @@ structure Param where
   K&R definition, where it is the promoted type (C11 6.5.2.2p6); the value
   is converted, as if by assignment, to the declared type at entry. -/
   incoming : QualType
+  /-- That conversion, a floating-point operation (`double` to `float`), is
+  in the scope of `#pragma STDC FENV_ACCESS ON`: it rounds in the dynamic
+  mode and raises its exceptions (`docs/AST.md`, *The floating-point
+  environment*). -/
+  fenvAccess : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- The body of a function definition. -/

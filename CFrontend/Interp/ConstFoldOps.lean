@@ -318,6 +318,11 @@ theorem truthOf_int (ty : CType) (v : Int) (loc : SrcPos) (s : IState) :
     truthOf ty (.int v) loc s = .ok (v != 0) s := by
   simp [truthOf, truthy, pure_apply]
 
+/-- The truth value of an integer changes nothing else (`truthOfE`). -/
+theorem truthOfE_int (ty : CType) (v : Int) (loc : SrcPos) (s : IState) :
+    truthOfE ty (.int v) loc s = .ok (v != 0) s := by
+  simp [truthOfE, truthOf, truthy, bind_apply, pure_apply]
+
 theorem convert_int (src dst : CType) (k : IntKind) (v : Int) (loc : SrcPos) (s : IState)
     (hk : Check.intKindOf s.ctx.prog dst = some k) (hw : 0 < s.ctx.target.intWidth k) :
     convert src dst (.int v) loc s = .ok (.int (Check.convertInt s.ctx.target k v)) s := by

@@ -40,7 +40,7 @@ partial def bitFieldValue? (s : State) (e : Ast.Expr) : Option Member :=
     | .bitField _ c i => member c i
     | _ => none
   match e.node with
-  | .conv .lvalue x _ => ofLvalue x
+  | .conv .lvalue x _ _ => ofLvalue x
   | .bitField _ c i => member c i
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
   | .comma _ r => bitFieldValue? s r
@@ -107,34 +107,67 @@ structure Hooks where
 
 instance : Inhabited Hooks := ⟨{ raw := fun _ => throw (), rvalue := fun _ => throw () }⟩
 
-/-- A `#pragma STDC` line that this frontend does not support: one that
-lets the program use the floating-point environment. `FENV_ACCESS` (C11
-7.6.1) is accepted only as `OFF` or `DEFAULT` (whose state is off here),
-and C23's `FENV_ROUND` (C23 7.6.2) only with `FE_TONEAREST` or
-`FE_DYNAMIC` (the dynamic mode, which stays round-to-nearest without
-`FENV_ACCESS ON`), so every accepted program evaluates with the default
-environment: round to nearest, status flags not read. `FP_CONTRACT`,
-`CX_LIMITED_RANGE` and any other `STDC` pragma are accepted (contraction
-is never done here, and the complex operations are computed in full).
-Rejected in every dialect and every position. -/
-def unsupportedStdcPragma? : List String → Option String
-  | ["FENV_ACCESS", "OFF"] | ["FENV_ACCESS", "DEFAULT"] => none
-  | "FENV_ACCESS" :: _ => some "#pragma STDC FENV_ACCESS ON is not supported: the floating-point \
-      environment is not accessible"
-  | ["FENV_ROUND", "FE_TONEAREST"] | ["FENV_ROUND", "FE_DYNAMIC"] => none
-  | "FENV_ROUND" :: _ => some "#pragma STDC FENV_ROUND is supported only with FE_TONEAREST or \
-      FE_DYNAMIC: floating-point operations round to nearest"
-  | _ => none
+/-- Where a pragma appears, for the `STDC` pragmas whose position C
+restricts (C11 7.6.1p2): outside external declarations, at the start of a
+compound statement (before all its explicit declarations and statements),
+or elsewhere. -/
+inductive PragmaPlace where
+  | file
+  | blockStart
+  | other
+  deriving BEq, Inhabited
+
+/-- `#pragma STDC FENV_ACCESS` (C11 7.6.1) and C23's `#pragma STDC
+FENV_ROUND` (C23 7.6.2). `FENV_ACCESS ON`, `OFF` and `DEFAULT` (whose state
+is off here, as GCC's is) set the state from the pragma to the end of the
+translation unit or of the compound statement it starts
+(`State.fenvOn`); the elaborator saves and restores the state around each
+compound statement. The pragma is an error elsewhere (in a member list,
+after a declaration or statement of the block, or inside an external
+declaration or a statement: `Syntax.Parser.takeLifted` reports those), as
+is a switch other than `ON`, `OFF` or `DEFAULT` (C11 6.10.6p2 leaves its
+behaviour undefined).
+
+`FENV_ROUND` is accepted only with `FE_DYNAMIC` and with `FE_TONEAREST`,
+and the latter not together with `FENV_ACCESS ON`: a constant rounding mode
+other than the default one is not supported. `FP_CONTRACT`,
+`CX_LIMITED_RANGE` and any other `STDC` pragma are accepted (contraction is
+never done here, and the complex operations are computed in full). -/
+def stdcPragma (pos : SrcPos) (place : PragmaPlace) : List String → ElabM Unit
+  | "FENV_ACCESS" :: rest => do
+    let some on := (match rest with
+      | ["ON"] => some true | ["OFF"] | ["DEFAULT"] => some false | _ => none)
+      | error pos "pragma.stdc-malformed" "#pragma STDC FENV_ACCESS takes one of ON, OFF and DEFAULT \
+          (C11 6.10.6p2, 7.6.1)"
+    if place == .other then
+      error pos "pragma.fenv-access-placement" "#pragma STDC FENV_ACCESS must appear outside external \
+        declarations or at the start of a compound statement, before its declarations and statements \
+        (C11 7.6.1p2)"
+    else if on && (← get).fenvRoundNearest then
+      error pos "unsupported.pragma" "#pragma STDC FENV_ACCESS ON is not supported in the scope of \
+        #pragma STDC FENV_ROUND FE_TONEAREST (a constant rounding mode)"
+    else modify fun s => { s with fenvOn := on }
+  | ["FENV_ROUND", "FE_DYNAMIC"] => modify fun s => { s with fenvRoundNearest := false }
+  | ["FENV_ROUND", "FE_TONEAREST"] => do
+    if (← get).fenvOn then
+      error pos "unsupported.pragma" "#pragma STDC FENV_ROUND FE_TONEAREST is not supported in the \
+        scope of #pragma STDC FENV_ACCESS ON (a constant rounding mode)"
+    else modify fun s => { s with fenvRoundNearest := true }
+  | "FENV_ROUND" :: _ =>
+    error pos "unsupported.pragma" "#pragma STDC FENV_ROUND is supported only with FE_TONEAREST or \
+      FE_DYNAMIC: a constant rounding mode other than to nearest is not supported"
+  | _ => pure ()
 
 /-- A `#pragma` line: those that would change the meaning of the program
 (`pack`, `scalar_storage_order`, `weak`, `redefine_extname`, `GCC
-visibility`, and `STDC FENV_ACCESS ON` and `STDC FENV_ROUND` other than to
-nearest or dynamic, `unsupportedStdcPragma?`) are rejected; the GCC pragmas
-that only affect diagnostics, optimisation (loop pragmas included) or the
+visibility`, and `STDC FENV_ROUND` other than to nearest or dynamic,
+`stdcPragma`) are rejected; `STDC FENV_ACCESS` sets the state of the
+floating-point environment's access (`stdcPragma`); the GCC pragmas that
+only affect diagnostics, optimisation (loop pragmas included) or the
 preprocessor, the other `STDC` pragmas, and the frontend's own `lean_cfront
 inert` pragmas are accepted silently; any other is ignored with a warning.
 -/
-def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
+def elabPragma (pos : SrcPos) (text : String) (place : PragmaPlace := .other) : ElabM Unit := do
   match Ast.Pragma.words text with
   | "pack" :: _ => error pos "unsupported.pragma-pack" "#pragma pack is not supported"
   | "scalar_storage_order" :: _ =>
@@ -148,8 +181,7 @@ def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
         "pop_options", "optimize", "unroll", "ivdep", "novector"].contains w then pure ()
     else warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
-  | "STDC" :: rest =>
-    if let some msg := unsupportedStdcPragma? rest then error pos "unsupported.pragma" msg
+  | "STDC" :: rest => stdcPragma pos place rest
   | _ => warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
 
 /-! ## Constant expressions -/
@@ -191,6 +223,14 @@ def staticAssert (H : Hooks) (loc : Syntax.Loc) (cond : Syntax.Expr) (msg : Opti
 
 /-! ## Attributes -/
 
+/-- A machine mode of the `mode` attribute that the frontend supports: an
+integer mode, with the size in bytes it selects, or `SF` or `DF`, the
+`float` and `double` modes. -/
+inductive MachineMode where
+  | int (bytes : Nat)
+  | float (k : FloatKind)
+  deriving Inhabited, BEq
+
 /-- The attributes this frontend honours, gathered from an attribute list. -/
 structure AttrInfo where
   aligned : Option Nat := none
@@ -208,8 +248,11 @@ structure AttrInfo where
   noinline : Bool := false
   gnuInline : Bool := false
   tlsModel : Option TlsModel := none
-  /-- `mode`, for an integer mode: the width in bytes it selects. -/
-  mode : Option (Nat × SrcPos) := none
+  /-- `mode`: the machine mode, as written (`TI`, `SF`, ...), and where. -/
+  mode : Option (MachineMode × String × SrcPos) := none
+  /-- `common` (`some true`) or `nocommon` (`some false`), whichever came
+  first: GCC ignores the other, with a warning. -/
+  common : Option Bool := none
   /-- `transparent_union`, where it was written. -/
   transparentUnion : Option SrcPos := none
   deriving Inhabited
@@ -231,6 +274,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   gnuInline := a.gnuInline || b.gnuInline
   tlsModel := b.tlsModel <|> a.tlsModel
   mode := b.mode <|> a.mode
+  common := a.common <|> b.common
   transparentUnion := a.transparentUnion <|> b.transparentUnion
 
 /-- Where an attribute list appears. -/
@@ -258,7 +302,7 @@ def rejectedAttrs : List String :=
   ["ms_abi", "sysv_abi", "regparm", "vector_size", "hardbool", "strub",
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
-   "destructor", "weakref", "common", "copy", "target", "target_clones", "ext_vector_type",
+   "destructor", "weakref", "copy", "target", "target_clones", "ext_vector_type",
    "sseregparm", "force_align_arg_pointer", "no_caller_saved_registers",
    "no_callee_saved_registers", "symver",
    "musttail", "nocf_check", "indirect_branch", "function_return", "patchable_function_entry"]
@@ -337,21 +381,38 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
   | "mode" =>
     -- Honoured exactly for the integer modes (see docs/AST.md); any other
     -- mode changes the type in a way this frontend does not support.
-    if site != .decl && site != .member then
+    if site != .decl && site != .member && site != .param then
       fail pos "unsupported.attribute" "attribute 'mode' is not supported here"
     let m ← match args with
       | .exprs #[.ident _ m] => pure (normAttrName m)
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
     let t ← target
-    let bytes ← match m with
-      | "QI" | "byte" => pure 1
-      | "HI" => pure 2
-      | "SI" => pure 4
-      | "DI" => pure 8
-      | "TI" => pure 16
-      | "word" | "pointer" => pure t.pointer.size
+    let mm ← match m with
+      | "QI" | "byte" => pure (MachineMode.int 1)
+      | "HI" => pure (.int 2)
+      | "SI" => pure (.int 4)
+      | "DI" => pure (.int 8)
+      | "TI" => pure (.int 16)
+      | "word" | "pointer" => pure (.int t.pointer.size)
+      | "SF" => pure (.float .float)
+      | "DF" => pure (.float .double)
       | _ => fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
-    return { info with mode := some (bytes, pos) }
+    return { info with mode := some (mm, m, pos) }
+  | "common" | "nocommon" =>
+    -- On objects (GCC manual, *Common Variable Attributes*); see
+    -- `declareObject`.
+    if !(args matches .none | .exprs #[]) then
+      fail pos "attr.bad-argument" s!"wrong number of arguments specified for '{n}' attribute"
+    let c := n == "common"
+    if site != .decl then
+      warn pos "attr.ignored" s!"'{n}' attribute ignored"
+      return info
+    match info.common with
+    | some c' =>
+      if c' != c then
+        warn pos "attr.ignored" s!"ignoring attribute '{n}' because it conflicts with attribute '{if c' then "common" else "nocommon"}'"
+      return info
+    | none => return { info with common := some c }
   | "transparent_union" =>
     if !(args matches .none | .exprs #[]) then
       fail pos "attr.bad-argument" "wrong number of arguments specified for 'transparent_union' attribute"
@@ -380,12 +441,24 @@ def processAttrs (H : Hooks) (site : AttrSite) (attrs : Array Syntax.Attribute)
     (info : AttrInfo := {}) : ElabM AttrInfo :=
   attrs.foldlM (processAttr H site) info
 
-/-- Apply an integer `mode` attribute: the integer type of that width with
-the same signedness, as GCC chooses it (signed char, short, int, long,
-`__int128`, and their unsigned versions). -/
+/-- Apply a `mode` attribute (GCC manual, *Common Variable Attributes*,
+probed with `_Generic` against GCC 11, 13 and 15). An integer mode gives
+the integer type of that width with the same signedness, as GCC chooses it
+(signed char, short, int, long, `__int128`, and their unsigned versions;
+plain `char` has the target's signedness); `SF` and `DF` give `float` and
+`double`, from any real floating type. GCC rejects a floating mode on any
+other type, and an integer mode on a floating type (`attr.mode-type`). -/
 def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
-  let some (bytes, pos) := a.mode | return t
+  let some (mm, name, pos) := a.mode | return t
   let tg ← target
+  let inappropriate : ElabM QualType :=
+    fail pos "attr.mode-type" s!"mode '{name}' applied to inappropriate type"
+  match mm with
+  | .float k =>
+    match t.ty with
+    | .float _ => return .mk (.float k) t.quals none
+    | _ => inappropriate
+  | .int bytes =>
   match t.ty with
   | .int k =>
     if k == .bool then fail pos "unsupported.attribute" "attribute 'mode' on _Bool is not supported"
@@ -396,6 +469,7 @@ def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
       if c == .int128 || c == .uint128 then profileCheck pos .int128 "attribute 'mode'"
       return .mk (.int c) t.quals none
     | none => fail pos "unsupported.attribute" "no integer type has the size 'mode' asks for"
+  | .float _ | .complex _ => inappropriate
   | _ => fail pos "unsupported.attribute" "attribute 'mode' on a non-integer type is not supported"
 
 /-! ## Qualifiers -/
@@ -1412,7 +1486,7 @@ partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved
   -- name space, of the --emit=c output) is that bound.
-  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) _ := x.node then
+  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) _ _ := x.node then
     if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
       if (← getFn).isSome then return .variable u
   let b ← freshName "__vla_bound"
@@ -1464,6 +1538,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         if let some ns := d.krNames then
           if !ns.isEmpty then
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
+        -- `mode` gives the parameter its type before the adjustment, as in
+        -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
+        let d := { d with type := ← applyMode d.type (s.attrs.merge d.attrs) }
         let adj := adjustParam d.type d.arrayQuals
         -- `_Atomic` in the brackets makes the adjusted pointer atomic.
         let adj ← match d.arrayAtomic with

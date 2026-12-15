@@ -862,7 +862,7 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | some k, .intConst v =>
       let n := (t.intLayout k).size
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
-    | some k, .conv .pointerToInt a _ =>
+    | some k, .conv .pointerToInt a _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
     | _, _ => none
 
@@ -1230,7 +1230,7 @@ def checkExpr (C : Ctx) : Expr → Check
       req (decide (cat = .lvalue ∧ sd.symbol = s ∧ StringTypeOK sd T)) loc
         (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
     | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
-  | .mk (.conv k x fc) T cat loc => do
+  | .mk (.conv k x fc _) T cat loc => do
     common C T cat loc
     req (decide (cat = .rvalue ∧ ConvOK C.env k x T)) loc
       (C.fnMsg s!"conversion {repr k}: the source and target types are not an allowed pair (6.3)")
@@ -1247,13 +1247,13 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     req (decide (LogNotOK C.env x T cat)) loc (C.fnMsg "'!' needs a scalar rvalue (6.5.3.3)")
     checkExpr C x
-  | .mk (.arith op k l r) T cat loc => do
+  | .mk (.arith op k l r _) T cat loc => do
     common C T cat loc
     req (decide (ArithOK C.env op k l r T cat)) loc
       (C.fnMsg s!"arithmetic {repr op} at {repr k}: operand types do not match (6.5.5-6.5.12)")
     checkExpr C l
     checkExpr C r
-  | .mk (.cmp op k l r) T cat loc => do
+  | .mk (.cmp op k l r _) T cat loc => do
     common C T cat loc
     req (decide (CmpOK C.env op k l r T cat)) loc
       (C.fnMsg s!"comparison at {repr k}: operand types do not match (6.5.8, 6.5.9)")
@@ -1322,7 +1322,7 @@ def checkExpr (C : Ctx) : Expr → Check
       loc (C.fnMsg "assignment: not a modifiable lvalue, or operand types differ (6.5.16.1)")
     checkExpr C l
     checkExpr C r
-  | .mk (.compoundAssign op k l r ct toC fromC) T cat loc => do
+  | .mk (.compoundAssign op k l r ct toC fromC _) T cat loc => do
     common C T cat loc
     req (decide (CompoundAssignOK C.env op k l r ct toC fromC T cat) &&
         !constTyB C.consts l.ty)
@@ -1343,7 +1343,7 @@ def checkExpr (C : Ctx) : Expr → Check
       loc (C.fnMsg "integer += pointer: operands, element size or conversion wrong")
     checkExpr C l
     checkExpr C q
-  | .mk (.incDec _ _ l k ct) T cat loc => do
+  | .mk (.incDec _ _ l k ct _) T cat loc => do
     common C T cat loc
     req (decide (IncDecOK C.env l k ct T cat) &&
         !constTyB C.consts l.ty)
@@ -1361,7 +1361,7 @@ def checkExpr (C : Ctx) : Expr → Check
       (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
     checkExpr C fn
     checkArgs C args
-  | .mk (.builtin b ⟨args⟩ name) T cat loc => do
+  | .mk (.builtin b ⟨args⟩ name _) T cat loc => do
     common C T cat loc
     req (decide (BuiltinOK C.env b ⟨args⟩ name T cat)) loc
       (C.fnMsg s!"builtin {name}: wrong operands or result type")
@@ -1439,8 +1439,8 @@ def checkExprs (C : Ctx) : List Expr → Check
 conversion `CallOK` checks, its operand (`Expr.argOperand`). -/
 def checkArgs (C : Ctx) : List Expr → Check
   | [] => .ok ()
-  | .mk (.conv k x fc) T cat loc :: es => do
-    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc) T cat loc)
+  | .mk (.conv k x fc fa) T cat loc :: es => do
+    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa) T cat loc)
     checkArgs C es
   | e :: es => do checkExpr C e; checkArgs C es
 
@@ -1763,6 +1763,9 @@ def checkGlobal (C : Ctx) (tls : List String) (tys : TypeMemo.Cache (tyDag C.env
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
   req (!g.tlsModel.isSome || g.threadLocal) g.loc
     s!"object '{g.name}': a TLS model on an object that is not thread-local"
+  req (!g.common || (decide (g.status = .tentative) && decide (g.linkage = .external) &&
+      !g.threadLocal && !g.attrs.weak && g.attrs.sectionName.isNone)) g.loc
+    s!"object '{g.name}': a common symbol that is not an external tentative definition, or is thread-local, weak or in a named section"
   req (!isVMTyQ vms g.type || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
       (typeBounds g.type.ty).isEmpty)) g.loc
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"

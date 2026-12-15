@@ -10,8 +10,10 @@ import CFrontend.Interp.Printf
 
 The functions PLAN.md lists: `printf`, `puts`, `putchar`, `malloc`,
 `calloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`,
-`strcmp`, `strcpy`, `abort` and `exit`; and the ones the test corpus
-needs besides: `fprintf`, `vprintf`, `vfprintf`, `fputs`, `fputc`, `putc`,
+`strcmp`, `strcpy`, `abort` and `exit`; the other functions of the libc
+string and memory builtins (`Ast.libcBuiltinNames`: `memchr`, `mempcpy`,
+`strncpy`, `strcat`, `strchr`, ...; C11 7.24 and POSIX); and the ones the
+test corpus needs besides: `fprintf`, `vprintf`, `vfprintf`, `fputs`, `fputc`, `putc`,
 `fwrite` and `fflush` on the standard streams, the `<ctype.h>` functions
 and glibc's tables behind its macros, `wcslen`, and (in `Eval`, since they
 call back into the program) `qsort` and `bsearch`. They are written from
@@ -48,15 +50,24 @@ def readNumBytes (p : Ptr) (n : Nat) (loc : SrcPos) (what : String) : M ByteArra
     | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte"
   return out
 
+/-- The end of the bytes a string function may read from `p`: its
+object's end, or its subarray's (`Ptr.addr`'s bounds) when it has one. -/
+def scanEnd (p : Ptr) (a : Alloc) : Nat :=
+  match p with
+  | .addr _ _ (some (_, hi)) => min a.size hi.toNat
+  | _ => a.size
+
 /-- The length of the string at `p`, checking that it is terminated inside
-its object. The bytes are checked as ordinary loads are, and a byte is a
-terminator when its value is zero (a pointer fragment can be one). -/
+its object (or its subarray). The bytes are checked as ordinary loads are,
+and a byte is a terminator when its value is zero (a pointer fragment can
+be one). -/
 def strLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
   let (id, o) ← checkAccess p 1 1 false loc
   let a ← getAlloc id
+  let e := scanEnd p a
   let mut i := o
   repeat
-    if i ≥ a.size then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' without finding a null character"
+    if i ≥ e then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' (or of its subarray) without finding a null character"
     match ← byteValue a.bytes[i]! loc with
     | some 0 => break
     | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
@@ -85,6 +96,95 @@ def overlap (a b : Ptr) (n : Nat) : Bool :=
   match a, b with
   | .addr x o .., .addr y p .. => x == y && o < p + n && p < o + n
   | _, _ => false
+
+/-- Whether `[a, a + m)` and `[b, b + n)` overlap. -/
+def overlap2 (a : Ptr) (m : Nat) (b : Ptr) (n : Nat) : Bool :=
+  match a, b with
+  | .addr x o .., .addr y p .. => x == y && m > 0 && n > 0 && o < p + n && p < o + m
+  | _, _ => false
+
+/-- `p + k`, for a pointer into an object that the caller has checked. -/
+def ptrPlus (p : Ptr) (k : Nat) : Ptr :=
+  match p with
+  | .addr id o b => .addr id (o + k) b
+  | .int n => .int (n + k)
+  | .null => .null
+
+/-- Check that `p` is a valid pointer argument of a library function
+that accesses no bytes through it (a length of zero): C11 7.24.1p2 still
+requires a pointer to an object, or one past its end, alive. -/
+def validPtr (p : Ptr) (loc : SrcPos) (what : String) : M Unit := do
+  match p with
+  | .null => ub "null-dereference" loc s!"{what} with a null pointer"
+  | .int n => ub "invalid-pointer" loc s!"{what} with the address 0x{String.ofList (Nat.toDigits 16 n)}, which has no provenance"
+  | .addr id o _ =>
+    let a ← getAlloc id
+    if let .function _ := a.kind then ub "invalid-pointer" loc s!"{what} with a pointer to a function"
+    if !a.live then
+      if a.kind == .heap then ub "use-after-free" loc s!"{what} with a pointer to freed memory"
+      else ub "dead-object" loc s!"{what} with a pointer to '{a.name}' after the end of its lifetime"
+    if o < 0 || o > a.size then
+      ub "out-of-bounds" loc s!"{what} with a pointer to offset {o} of '{a.name}' ({a.size} bytes)"
+
+/-- The length of the string at `p`, or `max` when its first `max`
+characters are not null: only those are read (C11 7.24, and POSIX
+`strnlen`), inside the object or its subarray. -/
+def strNLen (p : Ptr) (max : Nat) (loc : SrcPos) (what : String) : M Nat := do
+  if max == 0 then
+    validPtr p loc what
+    return 0
+  let (id, o) ← checkAccess p 1 1 false loc
+  let a ← getAlloc id
+  let e := scanEnd p a
+  let mut i := o
+  repeat
+    if i - o ≥ max then break
+    if i ≥ e then ub "out-of-bounds" loc s!"{what} reads past the end of '{a.name}' (or of its subarray) without finding a null character"
+    match ← byteValue a.bytes[i]! loc with
+    | some 0 => break
+    | none => ub "indeterminate-read" loc s!"{what} reads an indeterminate byte of '{a.name}'"
+    | _ => i := i + 1
+  return i - o
+
+/-- The ASCII lower case of a byte, as `tolower` in the "C" locale. -/
+def lowerByte (b : Nat) : Nat := if 65 ≤ b && b ≤ 90 then b + 32 else b
+
+/-- `strcmp`, `strncmp` (at most `n` characters) and their case-folding
+versions: the characters are read in order, from both strings, up to the
+first difference or terminator, as `unsigned char`, and no further (C11
+7.24.4.2, 7.24.4.4). -/
+def strCompareAt (pa pb : Ptr) (n : Option Nat) (fold : Bool) (loc : SrcPos) (what : String) : M Int := do
+  if n == some 0 then
+    validPtr pa loc what
+    validPtr pb loc what
+    return 0
+  let f := fun (x : Nat) => if fold then lowerByte x else x
+  let mut k := 0
+  repeat
+    if let some m := n then if k ≥ m then return 0
+    let x := (← readNumBytes (ptrPlus pa k) 1 loc what)[0]!.toNat
+    let y := (← readNumBytes (ptrPlus pb k) 1 loc what)[0]!.toNat
+    if f x != f y then return (f x : Int) - f y
+    if x == 0 then return 0
+    k := k + 1
+  return 0
+
+/-- Store `n` bytes of value `c` at `d` (`memset`). -/
+def fillBytes (d : Ptr) (c : Nat) (n : Nat) (loc : SrcPos) (what : String) : M Unit := do
+  if n > 0 then
+    let (id, o) ← checkAccess d n 1 true loc
+    let a ← getAlloc id
+    if a.readOnly then ub "modify-const" loc s!"{what} of the read-only object '{a.name}'"
+    let declared := a.declared
+    writeBytes id o (Array.replicate n (.lit (UInt8.ofNat c)))
+    if !declared then setTags id o n Tag.none
+
+/-- The first offset at which `needle` occurs in `hay`. -/
+def findBytes (hay needle : ByteArray) : Option Nat := Id.run do
+  if needle.size > hay.size then return none
+  for i in [0:hay.size - needle.size + 1] do
+    if (List.range needle.size).all fun k => hay[i + k]! == needle[k]! then return some i
+  return none
 
 /-- The handle stored in the bytes of a `va_list` object. -/
 def vaHandleOf (bs : Array MByte) (loc : SrcPos) : M Nat := do
@@ -442,6 +542,86 @@ def wcsLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
     i := i + 4
   return (i - o) / 4
 
+/-! ## The floating-point environment (C11 7.6)
+
+`fesetround`, `fegetround`, `feclearexcept`, `feraiseexcept` and
+`fetestexcept`, on the run's `FenvState`, with glibc's values of the
+`FE_*` macros on each target. As in glibc, the bits of an argument outside
+`FE_ALL_EXCEPT` are ignored, and `fesetround` of a value that is no
+rounding mode returns 1 and changes nothing. `fetestexcept` of a flag that
+is unknown (`FenvState.unknown`) and not raised is unsupported: its value
+depends on what the translator did with the operations outside the scope
+of `#pragma STDC FENV_ACCESS ON`, or on what C leaves unspecified.
+`feraiseexcept` raises the exceptions given, and on AArch64 inexact with
+overflow or underflow, as glibc does there. -/
+
+/-- The `FE_*` value of each exception of `Float.Fenv.Exc` (glibc's). -/
+def feExcBits (a64 : Bool) : List (Float.Fenv.Exc × Nat) :=
+  if a64 then [(1, 0x01), (2, 0x02), (4, 0x04), (8, 0x08), (16, 0x10)]
+  else [(1, 0x01), (2, 0x04), (4, 0x08), (8, 0x10), (16, 0x20)]
+
+def toFE (a64 : Bool) (e : Float.Fenv.Exc) : Nat :=
+  (feExcBits a64).foldl (fun acc (i, m) => if e &&& i != 0 then acc ||| m else acc) 0
+
+def ofFE (a64 : Bool) (m : Nat) : Float.Fenv.Exc :=
+  (feExcBits a64).foldl (fun acc (i, fm) => if m &&& fm != 0 then acc ||| i else acc) 0
+
+/-- The `FE_*` value of each rounding mode (glibc's). -/
+def feRoundings (a64 : Bool) : List (IEEEFloat.RoundingMode × Int) :=
+  if a64 then [(.nearestEven, 0), (.up, 0x400000), (.down, 0x800000), (.towardZero, 0xc00000)]
+  else [(.nearestEven, 0), (.down, 0x400), (.up, 0x800), (.towardZero, 0xc00)]
+
+/-- The names of the exceptions of a set, for a message. -/
+def excNames (e : Float.Fenv.Exc) : String :=
+  let names := [(1, "FE_INVALID"), (2, "FE_DIVBYZERO"), (4, "FE_OVERFLOW"), (8, "FE_UNDERFLOW"),
+    (16, "FE_INEXACT")].filterMap fun (i, n) => if e &&& i != 0 then some n else none
+  ", ".intercalate names
+
+def fenvCall (name : String) (args : Array (QualType × Value)) (loc : SrcPos) : M Value := do
+  let a64 := (← get).ctx.target.isAArch64
+  let argInt : M Int := do
+    match args[0]? with
+    | some (_, v) => forceInt v none loc
+    | none => ub "incompatible-call" loc s!"{name} called with too few arguments"
+  let argExc : M Float.Fenv.Exc := do return ofFE a64 (toBits 32 (← argInt))
+  let setFenv (f : FenvState → FenvState) : M Unit := modify fun s => { s with fenv := f s.fenv }
+  match name with
+  | "fegetround" =>
+    let m := (← get).fenv.mode
+    return .int (((feRoundings a64).find? (·.1 == m)).map (·.2) |>.getD 0)
+  | "fesetround" =>
+    let r ← argInt
+    match (feRoundings a64).find? (·.2 == r) with
+    | some (m, _) => setFenv ({ · with mode := m }); return .int 0
+    | none => return .int 1
+  | "feclearexcept" =>
+    let e ← argExc
+    setFenv fun f => { f with raised := f.raised &&& (Float.Fenv.all ^^^ e), unknown := f.unknown &&& (Float.Fenv.all ^^^ e) }
+    return .int 0
+  | "feraiseexcept" =>
+    let e ← argExc
+    -- glibc on AArch64 raises overflow and underflow with inexact, as the
+    -- operations it performs to raise them do (a black-box observation).
+    let e := if a64 && e &&& (Float.Fenv.overflow ||| Float.Fenv.underflow) != 0 then e ||| Float.Fenv.inexact else e
+    setFenv fun f => { f with raised := f.raised ||| e }
+    return .int 0
+  | _ =>
+    let e ← argExc
+    let f := (← get).fenv
+    let open_ := f.unknown &&& e &&& (Float.Fenv.all ^^^ f.raised)
+    if open_ != 0 then
+      unsupported "fenv-flags" loc s!"fetestexcept: whether {excNames open_} is raised depends on \
+        floating-point operations outside the scope of #pragma STDC FENV_ACCESS ON, or that C leaves \
+        unspecified"
+    return .int (toFE a64 (f.raised &&& e))
+
+/-- Floating output (`printf`'s conversions) rounds in the dynamic mode, as
+glibc's does; only the default one is modelled. -/
+def floatOutputMode (vs : Array (QualType × Value)) (loc : SrcPos) : M Unit := do
+  if (← get).fenv.mode != .nearestEven && vs.any (fun (_, v) => v matches .float _ | .complex _ _) then
+    unsupported "fenv-printf" loc "formatted output of a floating value in a rounding mode other than \
+      to nearest"
+
 /-! ## Dispatch -/
 
 /-- Call the libc function `name`, or report it unsupported. `args` are the
@@ -454,12 +634,16 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   let argInt (i : Nat) : M Int := do forceInt (← arg i) none loc
   let argSize (i : Nat) : M Nat := do return toBits 64 (← argInt i)
   match name with
+  | "fesetround" | "fegetround" | "feclearexcept" | "feraiseexcept" | "fetestexcept" =>
+    fenvCall name args loc
   | "printf" =>
+    floatOutputMode args loc
     let fmt ← cString (← argPtr 0) loc "printf"
     let (bs, _) ← printfBytes fmt (args.extract 1 args.size) loc
     emit bs
     return .int bs.size
   | "fprintf" =>
+    floatOutputMode args loc
     let f ← argPtr 0
     let fmt ← cString (← argPtr 1) loc "fprintf"
     let (bs, _) ← printfBytes fmt (args.extract 2 args.size) loc
@@ -474,6 +658,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
       | .agg bs => vaHandleOf bs loc
       | _ => vaHandle (← argPtr (k + 1)) true loc
     let st := (← get).vaLists[h]!
+    floatOutputMode (st.args.extract st.pos st.args.size) loc
     let (bs, used) ← printfBytes fmt (st.args.extract st.pos st.args.size) loc
     -- Like glibc, the va_list has consumed the arguments (C11 7.21.6.8p2
     -- makes its value indeterminate).
@@ -556,20 +741,45 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     return .ptr d
   | "memset" =>
     let d ← argPtr 0
+    fillBytes d (toBits 8 (← argInt 1)) (← argSize 2) loc "memset"
+    return .ptr d
+  | "bzero" =>
+    fillBytes (← argPtr 0) 0 (← argSize 1) loc "bzero"
+    return .void
+  | "mempcpy" =>
+    let d ← argPtr 0
+    let s ← argPtr 1
+    let n ← argSize 2
+    if overlap d s n then ub "memcpy-overlap" loc "mempcpy between overlapping objects"
+    if n == 0 then
+      if d == .null || s == .null then ub "null-dereference" loc "mempcpy with a null pointer"
+    copyBytes d s n loc
+    return .ptr (ptrPlus d n)
+  | "bcopy" =>
+    let s ← argPtr 0
+    let d ← argPtr 1
+    let n ← argSize 2
+    if n == 0 then
+      if d == .null || s == .null then ub "null-dereference" loc "bcopy with a null pointer"
+    copyBytes d s n loc
+    return .void
+  | "memchr" =>
+    -- C11 7.24.5.1: as if read in order, stopping at the first match.
+    let p ← argPtr 0
     let c := toBits 8 (← argInt 1)
     let n ← argSize 2
-    if n > 0 then
-      let (id, o) ← checkAccess d n 1 true loc
-      let a ← getAlloc id
-      if a.readOnly then ub "modify-const" loc s!"memset of the read-only object '{a.name}'"
-      let declared := a.declared
-      writeBytes id o (Array.replicate n (.lit (UInt8.ofNat c)))
-      if !declared then setTags id o n Tag.none
-    return .ptr d
-  | "memcmp" =>
+    for k in [0:n] do
+      let bs ← readNumBytes (ptrPlus p k) 1 loc "memchr"
+      if bs[0]!.toNat == c then return .ptr (ptrPlus p k)
+    if n == 0 then validPtr p loc "memchr"
+    return .ptr .null
+  | "memcmp" | "bcmp" =>
     let n ← argSize 2
-    let a ← readNumBytes (← argPtr 0) n loc "memcmp"
-    let b ← readNumBytes (← argPtr 1) n loc "memcmp"
+    if n == 0 && name == "memcmp" then
+      validPtr (← argPtr 0) loc name
+      validPtr (← argPtr 1) loc name
+    let a ← readNumBytes (← argPtr 0) n loc name
+    let b ← readNumBytes (← argPtr 1) n loc name
     let mut r : Int := 0
     for k in [0:n] do
       if a[k]! != b[k]! then
@@ -577,23 +787,81 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
         break
     return .int r
   | "strlen" => return .int (← strLen (← argPtr 0) loc "strlen")
-  | "strcmp" =>
-    let a ← cString (← argPtr 0) loc "strcmp"
-    let b ← cString (← argPtr 1) loc "strcmp"
-    let mut r : Int := 0
-    for k in [0:max a.size b.size + 1] do
-      let x := (a[k]?.getD 0).toNat
-      let y := (b[k]?.getD 0).toNat
-      if x != y then r := (x : Int) - y; break
-      if x == 0 then break
-    return .int r
-  | "strcpy" =>
+  | "strcmp" | "strcasecmp" =>
+    return .int (← strCompareAt (← argPtr 0) (← argPtr 1) none (name == "strcasecmp") loc name)
+  | "strncmp" | "strncasecmp" =>
+    let n ← argSize 2
+    return .int (← strCompareAt (← argPtr 0) (← argPtr 1) (some n) (name == "strncasecmp") loc name)
+  | "strnlen" => return .int (← strNLen (← argPtr 0) (← argSize 1) loc "strnlen")
+  | "strcpy" | "stpcpy" =>
     let d ← argPtr 0
     let s ← argPtr 1
-    let n := (← strLen s loc "strcpy") + 1
-    if overlap d s n then ub "memcpy-overlap" loc "strcpy between overlapping objects"
-    copyBytes d s n loc
+    let len ← strLen s loc name
+    if overlap d s (len + 1) then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
+    copyBytes d s (len + 1) loc
+    return .ptr (if name == "stpcpy" then ptrPlus d len else d)
+  | "strncpy" | "stpncpy" =>
+    -- C11 7.24.2.4: at most `n` characters, then null characters up to `n`.
+    let d ← argPtr 0
+    let s ← argPtr 1
+    let n ← argSize 2
+    if n == 0 then validPtr d loc name
+    let len ← strNLen s n loc name
+    let copied := if len < n then len + 1 else n
+    if overlap2 d n s copied then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
+    copyBytes d s copied loc
+    fillBytes (ptrPlus d copied) 0 (n - copied) loc name
+    return .ptr (if name == "stpncpy" then ptrPlus d len else d)
+  | "strcat" | "strncat" =>
+    -- C11 7.24.3.1, 7.24.3.2: the characters (at most `n` of them for
+    -- `strncat`), then a null character, after the end of `d`'s string.
+    let d ← argPtr 0
+    let s ← argPtr 1
+    let dlen ← strLen d loc name
+    let n ← if name == "strcat" then pure none else some <$> argSize 2
+    let slen ← match n with
+      | none => strLen s loc name
+      | some n => strNLen s n loc name
+    -- The source's terminator is read when it comes before the count.
+    let read := match n with
+      | some n => if slen < n then slen + 1 else slen
+      | none => slen + 1
+    if overlap2 d (dlen + slen + 1) s read then ub "memcpy-overlap" loc s!"{name} between overlapping objects"
+    let e := ptrPlus d dlen
+    copyBytes e s slen loc
+    fillBytes (ptrPlus e slen) 0 1 loc name
     return .ptr d
+  | "strchr" | "index" | "strrchr" | "rindex" =>
+    -- C11 7.24.5.2, 7.24.5.5: the terminating null character is part of
+    -- the string.
+    let p ← argPtr 0
+    let c := toBits 8 (← argInt 1)
+    let bs := (← cString p loc name).push 0
+    let found := if name == "strchr" || name == "index" then
+        (List.range bs.size).find? (bs[·]!.toNat == c)
+      else (List.range bs.size).reverse.find? (bs[·]!.toNat == c)
+    return .ptr (match found with | some k => ptrPlus p k | none => .null)
+  | "strstr" =>
+    let p ← argPtr 0
+    let hay ← cString p loc name
+    let needle ← cString (← argPtr 1) loc name
+    return .ptr (match findBytes hay needle with | some k => ptrPlus p k | none => .null)
+  | "strpbrk" | "strspn" | "strcspn" =>
+    let p ← argPtr 0
+    let str ← cString p loc name
+    let set ← cString (← argPtr 1) loc name
+    let inSet (b : UInt8) : Bool := set.toList.contains b
+    -- The length of the initial segment of characters in the set (`strspn`)
+    -- or not in it (`strcspn`, `strpbrk`).
+    let span := ((List.range str.size).find? fun k => inSet str[k]! != (name == "strspn")).getD str.size
+    if name == "strpbrk" then return .ptr (if span < str.size then ptrPlus p span else .null)
+    return .int span
+  | "strdup" | "strndup" =>
+    let s ← argPtr 0
+    let len ← if name == "strdup" then strLen s loc name else strNLen s (← argSize 1) loc name
+    let id ← newAlloc name .heap (len + 1) 16 (Array.replicate (len + 1) (.lit 0)) none
+    copyBytes (.addr id 0) s len loc
+    return .ptr (.addr id 0)
   -- The generic `libatomic` functions, which the elaborator calls for an
   -- object that is not lock-free: one thread runs, so each is an
   -- indivisible copy of bytes.

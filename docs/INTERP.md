@@ -51,7 +51,13 @@ their objects:
   alias denotes the definition of its own unit, even when that definition
   is weak and another unit's overrides it (it is kept, renamed
   `NAME@N`, for the alias). A tentative definition is an ordinary
-  definition, never a common symbol (GCC's `-fno-common`). An inline
+  definition (GCC's `-fno-common`), unless it is a common symbol (GCC's
+  `common` attribute, `GlobalVar.common`): the common symbols of one name
+  are one object, the first of the largest size, with the largest
+  alignment among them, unless a strong definition prevails over them; they
+  prevail over weak definitions, as with the ELF linker. In one unit, a
+  common symbol is a zero-initialised object like any tentative
+  definition. An inline
   definition (`inlineOnly`) is dropped when another unit has an external
   definition, so calls use the external one (C11 6.7.4p7 allows either);
 - a complete structure, union or enumeration of a later unit that is
@@ -149,7 +155,9 @@ range, a trap representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0),
 `EOF` nor representable as `unsigned char`, C11 7.4p1), `vla-size` (a
 variable length array bound that is not positive, C11 6.7.6.2p5, or one
 greater than `SIZE_MAX`, or a variable length array object larger than
-`PTRDIFF_MAX` bytes).
+`PTRDIFF_MAX` bytes), `fenv-access-off` (a floating-point operation
+translated with `FENV_ACCESS` off executed in a rounding mode other than to
+nearest, C11 7.6.1p2: *The floating-point environment*).
 
 ### Unsupported
 
@@ -161,7 +169,9 @@ standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
 other unmodelled conversions), `vla-large` (a variable length array object
 larger than 2^28 bytes, the interpreter's limit), `nan-payload` (the representation of a NaN
 is inspected: see *Floating point*), `stmt-expr-jump` (`return`, `break`,
-`continue` or `goto` out of a statement expression), `embedder-builtin` (a
+`continue` or `goto` out of a statement expression), `fenv-access`,
+`fenv-flags` and `fenv-printf` (*The floating-point environment*),
+`embedder-builtin` (a
 call of a builtin the embedder declared, `Env.builtins`, whose meaning is
 the embedder's), `asm` (an `asm`
 statement is executed: the interpreter cannot run assembly; one that is
@@ -224,7 +234,11 @@ the interpreter.
   arithmetic and accesses through it must stay within it: `a[0][2]` and
   `(&a[0][0])[2]` are reported. Converting the pointer to a pointer to a
   character type or `void` removes the limit (it may reach every byte of
-  the object); so does converting the pointer to an integer and back.
+  the object), unless it already pointed to a character type or was a
+  `void *`: the row of a character array keeps its limit through a
+  qualification conversion (`char *` to `const char *`, as when it is
+  passed to `strlen`), and the string functions read and write within it.
+  Converting the pointer to an integer and back also removes the limit.
 - **Objects and lifetimes.** A block's objects are created on every entry
   to it (including by a jump into it) and die on every exit. Parameters
   live for the call. A block-scope compound literal is an object of its
@@ -510,11 +524,30 @@ documented (or observable) choices where C leaves one:
 - `malloc`, `calloc` (never fail below 2^40 bytes; `malloc(0)` returns a
   unique pointer to zero bytes), `free` (`ub invalid-free` for a pointer
   that is not the start of a `malloc`ed block, `ub double-free`).
-- `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`.
-  `memcmp` and `strcmp` return the difference of the first differing
-  bytes (as `unsigned char`). A string is scanned with the checks of an
-  ordinary load (so an external object is `unsupported external-object`),
-  and a byte whose value is zero, including a pointer fragment, ends it.
+- `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`,
+  and the other functions of the libc string and memory builtins
+  (`__builtin_strncpy` and so on are calls of them; `docs/AST.md`,
+  *Builtins*), from C11 7.24 and POSIX: `memchr` (which reads the bytes in
+  order and stops at the first match), `mempcpy`, `bzero`, `bcopy`
+  (overlap allowed), `bcmp`, `strnlen`, `strncmp`, `strcasecmp` and
+  `strncasecmp` (the "C" locale's case), `strncpy` and `stpncpy` (which pad
+  with null characters up to `n`), `stpcpy`, `strcat`, `strncat`,
+  `strchr`, `strrchr`, `index`, `rindex` (the terminator is part of the
+  string), `strstr`, `strpbrk`, `strspn`, `strcspn`, `strdup` and
+  `strndup` (`malloc`ed copies). Copies between overlapping objects, other
+  than `memmove` and `bcopy`, are `ub memcpy-overlap`. `memcmp`, `bcmp`,
+  `strcmp` and `strncmp` return the difference of the first differing
+  bytes (as `unsigned char`), and the case-insensitive ones that of the
+  bytes in lower case; the comparisons read both strings in order and stop
+  at the first difference, terminator or count, reading no further. A
+  string is scanned with the checks of an ordinary load (so an external
+  object is `unsupported external-object`, and a row of a character array
+  is not left), and a byte whose value is zero, including a pointer
+  fragment, ends it. A terminator that a bounded function reads (`strncat`
+  and `strncpy` when the string is shorter than the count) counts for the
+  overlap check. With a count of zero no byte is accessed, but each pointer
+  argument must still be valid (C11 7.24.1p2): a null pointer, an address
+  without provenance or a pointer to a dead object is reported.
   `printf`'s `%.Ns` reads at most N bytes; an array without a null
   character before them must have them (`ub out-of-bounds` otherwise).
 - `<ctype.h>`: `isalnum`, `isalpha`, `isblank`, `iscntrl`, `isdigit`,
@@ -617,6 +650,83 @@ tests, `tests/ldbl128`): of NaN operands, the first signalling one,
 quietened, else the first quiet one; an invalid operation gives
 `0x7fffffffffffffffffffffffffffffff` (`FloatBits.softFloat128Policy`). Every
 NaN result of an operation that is not exact is free, as for `double`.
+
+### The floating-point environment
+
+The interpreter models the dynamic rounding mode and the exception flags of
+C11 7.6, for the operations in the scope of `#pragma STDC FENV_ACCESS ON`,
+which carry the `fenvAccess` flag (`docs/AST.md`, *The floating-point
+environment*). A run's state has the mode (initially to nearest), the set
+of raised exceptions (invalid, divide-by-zero, overflow, underflow,
+inexact; initially none) and the set of unknown ones.
+
+- An operation with the flag on `float`, `double` or binary128 `long
+  double` (`aarch64-linux`) values (`+`, `-`, `*`, `/`, `sqrt`, the
+  conversions between them and from the integer types, `__int128`
+  included, the comparisons, the compound assignments and increments, the
+  atomic compound assignments, the conversion of a K&R `float` parameter,
+  and complex addition and subtraction, and multiplication and division by
+  a real value, which are those operations on the parts) rounds in the
+  mode, through `lean-hardware-float`'s operations with a rounding mode
+  (`X86Float.F32/F64.addWith` and the others, and `AArch64Float`'s with the
+  environment's `rmode`; for binary128 and the integers outside the 64-bit
+  range, which GCC converts in its run-time library, the reference
+  operations `IEEEFloat.Ref` at the policy of `long double` arithmetic;
+  `CFrontend/Float/Fenv.lean`), and adds the exceptions IEEE 754 gives it
+  (underflow as the target's hardware detects it) to the raised set (GCC's
+  run-time library rounds in the dynamic mode and raises as the
+  instructions do: black-box tests, `tests/ldbl128/progs/fenv.c`): the relational operators raise
+  invalid for a NaN operand, `==` and `!=` only for a signalling one (F.9.3),
+  a conversion between `float` and `double` raises invalid for a
+  signalling NaN, even widening. A conversion with the flag to an integer
+  type (other than `_Bool`, which is a comparison with zero) truncates as
+  without it; whether it raises inexact for a value that is not integral
+  C leaves unspecified (F.4), so that exception becomes unknown.
+- A complex product or quotient with the flag (of two complex values, or
+  a real value divided by a complex one), which GCC computes by a call of
+  its run-time library, is computed by the algorithms of *Complex
+  multiplication and division* on the operations of the mode, and raises
+  the exceptions of those operations (black-box tests against GCC 13 and
+  15 and the AArch64 cross compiler, tests/interp/progs/fenv_complex.c;
+  in a directed mode, Smith's algorithm computes `b - a·r`, not `(-a)·r +
+  b`). For operands that are not all finite, whose results the
+  algorithms' recovery computes, every exception also becomes unknown.
+- An operation without the flag computes as before, rounding to nearest.
+  If the mode is not to nearest, the run stops with `ub fenv-access-off`
+  (7.6.1p2: the operation may have been evaluated at translation time, or
+  in the default mode), for every floating-point operation: arithmetic,
+  `sqrt`, comparisons and conversions (but to the operand's own type). The exceptions it would raise
+  become unknown when the program can observe them (it declares one of
+  `<fenv.h>`'s functions or has an operation with the flag): C leaves them
+  undefined (the translator may have moved or removed it). So do those of
+  a test of a signalling NaN for zero (`if (x)`, `!x`, which carry no
+  flag), and of complex comparisons (two comparisons in GCC's code).
+- `fesetround` (glibc's `FE_*` values of the target; any other value
+  returns nonzero and changes nothing), `fegetround`, `feclearexcept`
+  (which clears raised and unknown exceptions), `feraiseexcept` (which
+  raises the exceptions given, and on AArch64 inexact with overflow or
+  underflow, as glibc does there) and `fetestexcept`. `fetestexcept` of an exception that is
+  unknown and not raised is `unsupported fenv-flags`: the interpreter does
+  not guess. The other `<fenv.h>` functions (`fegetenv`, `feholdexcept`,
+  ...) are not modelled (`unsupported external-call`).
+- `printf` (and `fprintf`, `vprintf`, `vfprintf`) of a floating argument
+  in a mode other than to nearest is `unsupported fenv-printf`: glibc
+  rounds its conversions in the current mode, which is not modelled.
+- With the flag, operations on x87 extended `long double`
+  (`x86_64-linux`) are `unsupported fenv-access`.
+- Unsequenced operands: an operation with the flag (or, in a program that
+  observes the environment, any floating-point operation) whose operands
+  are flattened (*Unspecified orders*) is evaluated once the values it
+  combines are, and before or after each later call among its siblings'
+  evaluations, a choice that the exploration covers: in `(a() + b()) +
+  c()`, `c()` may come between the two inner calls, and in `(int)x +
+  (fetestexcept(FE_INEXACT) != 0)` the conversion may come before or after
+  the test.
+
+The other functions of the libc model and the builtins compute as before:
+`__builtin_fabs`, `creal`, `cimag` and `conj` are exact and raise
+nothing. Static initialisers are evaluated at translation time, rounding
+to nearest, whatever the scope (F.8.2).
 
 ### Free floating results
 

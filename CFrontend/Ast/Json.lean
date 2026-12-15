@@ -710,9 +710,11 @@ def wBuiltin : Builtin → EncM Unit
   | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
-  | .arith op k ct tc fc => do
+  | .arith op k ct tc fc fe => do
     kindObj "arith"; key "op"; wEnum op; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
-    key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
+    key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc
+    if fe then key "fenvAccess"; wBool true
+    close
   | .nand k ct tc fc => do
     kindObj "nand"; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
     key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
@@ -828,6 +830,8 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x
   let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
   let bool (k : String) (v : Bool) : EncM Unit := do key k; wBool v
+  -- `fenvAccess`, written only when set.
+  let fenv (v : Bool) : EncM Unit := if v then bool "fenvAccess" true else pure ()
   match n with
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
@@ -837,11 +841,14 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .stringLit s => do key "symbol"; wStr s
   | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
-  | .conv k x c => do key "convKind"; wEnum k; e "e" x; if c then bool "fromCast" true
+  | .conv k x c fe => do
+    key "convKind"; wEnum k; e "e" x
+    if c then bool "fromCast" true
+    fenv fe
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
   | .logNot x => e "e" x
-  | .arith op k a b => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
-  | .cmp op k a b => do key "op"; wEnum op; key "cmpKind"; wCmpKind k; e "lhs" a; e "rhs" b
+  | .arith op k a b fe => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b; fenv fe
+  | .cmp op k a b fe => do key "op"; wEnum op; key "cmpKind"; wCmpKind k; e "lhs" a; e "rhs" b; fenv fe
   | .ptrAdd p i sz sub => do e "ptr" p; e "idx" i; nat "elemSize" sz; bool "subtract" sub
   | .ptrDiff a b sz => do e "lhs" a; e "rhs" b; nat "elemSize" sz
   | .vmPtrAdd p i sz sub => do e "ptr" p; e "idx" i; e "elemSize" sz; bool "subtract" sub
@@ -851,17 +858,17 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .deref x sb => do e "e" x; if sb then bool "subscript" true
   | .addrOf x => e "e" x
   | .member x c i | .bitField x c i => do e "e" x; nat "composite" c; nat "index" i
-  | .compoundAssign op k a b ct tc fc => do
+  | .compoundAssign op k a b ct tc fc fe => do
     key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
-    key "computeType"; typeRef ct; key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc
+    key "computeType"; typeRef ct; key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; fenv fe
   | .ptrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; nat "elemSize" sz; bool "subtract" sub
   | .intPtrAddAssign a p sz fc => do e "lhs" a; e "ptr" p; nat "elemSize" sz; key "fromCompute"; wEnum fc
-  | .incDec pre inc a k ct => do
+  | .incDec pre inc a k ct fe => do
     bool "pre" pre; bool "inc" inc; e "lhs" a; key "arithKind"; wArithKind k
-    key "computeType"; typeRef ct
+    key "computeType"; typeRef ct; fenv fe
   | .ptrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; nat "elemSize" sz
   | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
-  | .builtin b args n => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n
+  | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
   | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
   | .stmtExpr locals body v => do
@@ -990,6 +997,7 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   if let some l := g.outputLoc then key "outputLoc"; wPos l
   if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
   if let some n := g.explicitAlign then key "explicitAlign"; wNat n
+  if g.common then key "common"; wBool true
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -1002,7 +1010,10 @@ def wLocal (v : LocalVar) : EncM Unit := do
 
 def wBody (b : FunctionBody) : EncM Unit := do
   openObj "params"
-  wArr b.params fun p => do openObj "var"; wLocal p.var; key "incoming"; typeRef p.incoming; close
+  wArr b.params fun p => do
+    openObj "var"; wLocal p.var; key "incoming"; typeRef p.incoming
+    if p.fenvAccess then key "fenvAccess"; wBool true
+    close
   key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body; close
 
 def wFunction (f : FunctionDecl) : EncM Unit := do
@@ -1438,9 +1449,11 @@ def decRMWOp (j : Json) : DecM AtomicRMWOp := do
   let conv (fs : Array (String × Json)) (key : String) : DecM ConvKind := fld fs key (decEnum "conversion kind")
   match ← kindOf j what with
   | "arith" =>
-    let fs ← fields j what #["kind", "op", "arithKind", "computeType", "toCompute", "fromCompute"]
+    let fs ← fieldsOpt j what #["kind", "op", "arithKind", "computeType", "toCompute", "fromCompute"]
+      #["fenvAccess"]
     return .arith (← fld fs "op" (decEnum "arithmetic operator")) (← fld fs "arithKind" decArithKind)
       (← fld fs "computeType" decTypeRef) (← conv fs "toCompute") (← conv fs "fromCompute")
+      (← fldD fs "fenvAccess" false decBool)
   | "nand" =>
     let fs ← fields j what #["kind", "arithKind", "computeType", "toCompute", "fromCompute"]
     return .nand (← fld fs "arithKind" decArithKind) (← fld fs "computeType" decTypeRef)
@@ -1528,12 +1541,12 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "stringLit" => fields j "an expression" (ks #["symbol"])
     | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
-    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast"]
+    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "deref" => fieldsOpt j "an expression" (ks #["e"]) #["subscript"]
     | "logNot" | "addrOf" => fields j "an expression" (ks #["e"])
-    | "arith" => fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs"])
-    | "cmp" => fields j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"])
+    | "arith" => fieldsOpt j "an expression" (ks #["op", "arithKind", "lhs", "rhs"]) #["fenvAccess"]
+    | "cmp" => fieldsOpt j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"]) #["fenvAccess"]
     | "ptrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
     | "ptrDiff" => fields j "an expression" (ks #["lhs", "rhs", "elemSize"])
     | "vmPtrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
@@ -1542,13 +1555,14 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "cond" => fields j "an expression" (ks #["c", "t", "e"])
     | "member" | "bitField" => fields j "an expression" (ks #["e", "composite", "index"])
     | "compoundAssign" =>
-      fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs", "computeType", "toCompute", "fromCompute"])
+      fieldsOpt j "an expression" (ks #["op", "arithKind", "lhs", "rhs", "computeType", "toCompute", "fromCompute"])
+        #["fenvAccess"]
     | "ptrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
     | "intPtrAddAssign" => fields j "an expression" (ks #["lhs", "ptr", "elemSize", "fromCompute"])
-    | "incDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"])
+    | "incDec" => fieldsOpt j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"]) #["fenvAccess"]
     | "ptrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
-    | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name"]
+    | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
     | "stmtExpr" => fields j "an expression" (ks #["locals", "body", "value"])
@@ -1574,6 +1588,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   let ak : DecM ArithKind := fld fs "arithKind" decArithKind
   let aop : DecM ArithOp := fld fs "op" (decEnum "arithmetic operator")
   let conv (key : String) : DecM ConvKind := fld fs key (decEnum "conversion kind")
+  let fenv : DecM Bool := fldD fs "fenvAccess" false decBool
   let ord (key : String) : DecM MemOrder := fld fs key (decEnum "memory order")
   match k with
   | "var" => return .var (← fld fs "v" decVarRef)
@@ -1587,16 +1602,16 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
-  | "conv" => return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool)
+  | "conv" => return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool) (← fenv)
   | "unary" =>
     let op ← fld fs "op" (decEnum "unary operator")
     return .unary op (← ak) (← e "e")
   | "logNot" => return .logNot (← e "e")
-  | "arith" => return .arith (← aop) (← ak) (← e "lhs") (← e "rhs")
+  | "arith" => return .arith (← aop) (← ak) (← e "lhs") (← e "rhs") (← fenv)
   | "cmp" =>
     let op ← fld fs "op" (decEnum "comparison operator")
     let ck ← fld fs "cmpKind" decCmpKind
-    return .cmp op ck (← e "lhs") (← e "rhs")
+    return .cmp op ck (← e "lhs") (← e "rhs") (← fenv)
   | "ptrAdd" => return .ptrAdd (← e "ptr") (← e "idx") (← nat "elemSize") (← bool "subtract")
   | "ptrDiff" => return .ptrDiff (← e "lhs") (← e "rhs") (← nat "elemSize")
   | "vmPtrAdd" =>
@@ -1622,7 +1637,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let lhs ← e "lhs"
     let rhs ← e "rhs"
     let ct ← fld fs "computeType" decTypeRef
-    return .compoundAssign op k lhs rhs ct (← conv "toCompute") (← conv "fromCompute")
+    return .compoundAssign op k lhs rhs ct (← conv "toCompute") (← conv "fromCompute") (← fenv)
   | "ptrCompoundAssign" =>
     return .ptrCompoundAssign (← e "lhs") (← e "idx") (← nat "elemSize") (← bool "subtract")
   | "intPtrAddAssign" =>
@@ -1631,7 +1646,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     let pre ← bool "pre"
     let inc ← bool "inc"
     let lhs ← e "lhs"
-    return .incDec pre inc lhs (← ak) (← fld fs "computeType" decTypeRef)
+    return .incDec pre inc lhs (← ak) (← fld fs "computeType" decTypeRef) (← fenv)
   | "ptrIncDec" => return .ptrIncDec (← bool "pre") (← bool "inc") (← e "lhs") (← nat "elemSize")
   | "call" =>
     let f ← e "fn"
@@ -1640,7 +1655,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "builtin" =>
     let b ← fld fs "b" decBuiltin
     -- Absent in the documents written before the spelling was kept.
-    return .builtin b (← fld fs "args" (decArrayOf decExpr)) (← fldD fs "name" b.defaultName decStr)
+    return .builtin b (← fld fs "args" (decArrayOf decExpr)) (← fldD fs "name" b.defaultName decStr) (← fenv)
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
     return .compoundLit (← fld fs "name" decStr) (← fld fs "init" (decArrayOf decInitStep))
@@ -1863,7 +1878,7 @@ def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
 
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign"]
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common"]
   let g : GlobalVar :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -1875,9 +1890,14 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       loc := ← fld fs "loc" decPos,
       outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
       declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
-      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign }
+      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign,
+      common := ← fldD fs "common" false fun v => do
+        unless ← decBool v do fail "'common' is present only when true"
+        pure true }
   checkExplicitAlign g.explicitAlign g.align
   within ".declLocs" (checkObjectDecls g.declLocs)
+  if g.common && !(g.status == .tentative && g.linkage == .external && !g.threadLocal) then
+    fail "a common object is an external tentative definition that is not thread-local"
   return g
 
 def decLocal (j : Json) : DecM LocalVar := do
@@ -1893,8 +1913,9 @@ def decLocal (j : Json) : DecM LocalVar := do
   return v
 
 def decParam (j : Json) : DecM Param := do
-  let fs ← fields j "a parameter" #["var", "incoming"]
-  return { var := ← fld fs "var" decLocal, incoming := ← fld fs "incoming" decTypeRef }
+  let fs ← fieldsOpt j "a parameter" #["var", "incoming"] #["fenvAccess"]
+  return { var := ← fld fs "var" decLocal, incoming := ← fld fs "incoming" decTypeRef,
+           fenvAccess := ← fldD fs "fenvAccess" false decBool }
 
 def decBody (j : Json) : DecM FunctionBody := do
   let fs ← fields j "a function body" #["params", "locals", "knr", "body"]

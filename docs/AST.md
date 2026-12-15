@@ -55,16 +55,17 @@ whether the frontend gives it a meaning or not:
 
 - the pragmas it rejects, those that would change the meaning of the
   program in a way it does not model (`pack`, `scalar_storage_order`,
-  `weak`, `redefine_extname`, `GCC visibility`, and `STDC` pragmas that
-  would need the floating-point environment: `unsupported.pragma`), leave
+  `weak`, `redefine_extname`, `GCC visibility`, and `STDC FENV_ROUND`
+  with a constant mode other than to nearest: `unsupported.pragma`), leave
   no program;
 - those it accepts silently (`GCC diagnostic`, `GCC optimize`,
   `push_options` and `pop_options`, the loop pragmas `GCC unroll`, `GCC
   ivdep` and `GCC novector`, the `STDC` pragmas it supports, and its own
   `lean_cfront inert` pragmas, below) are kept, with whatever effect they
   have on the elaboration already in the program (`GCC diagnostic` only
-  changes diagnostics, the optimisation pragmas none, and the accepted
-  `STDC` pragmas keep the default floating-point environment);
+  changes diagnostics, the optimisation pragmas none, and `STDC
+  FENV_ACCESS` gives the operations in its scope their `fenvAccess` flags,
+  *The floating-point environment*);
 - those it does not know, and the other GCC pragmas, are kept too, after a
   warning (`pragma.ignored`), so that an embedder can give its own pragmas
   a meaning.
@@ -85,7 +86,9 @@ declaration), as the parser places it.
 
 `--emit=c` (*The C output*, below) prints as written only the pragmas
 whose effect the frontend models, or that are harmless where it prints
-them (`Pragma.emitKind`): the `STDC` pragmas (which GCC ignores), its own
+them (`Pragma.emitKind`): the `STDC` pragmas (which GCC ignores) other
+than `FENV_ACCESS`, which it prints from the flags instead (*The
+floating-point environment*), its own
 `lean_cfront` pragmas, and a loop pragma directly before the loop it
 applies to. Every other pragma, which the output's reordering could move
 out of its scope (`GCC diagnostic`), or whose effect the frontend does not
@@ -617,6 +620,35 @@ Each `GlobalVar` records:
   A tentative definition is a definition with a zero initialiser at the end
   of the translation unit (6.9.2). A tentative definition of an array of
   unknown size gets one element, with a warning;
+- `common`, optional (absent means false): whether the object is a common
+  symbol, as GCC's `common` attribute makes it (GCC manual, *Common
+  Variable Attributes*; GCC 11, 13 and 15 as a black box). It is true when
+  the status is `tentative`, the linkage `external`, the object is neither
+  weak nor in a named section, and its *last* tentative definition has the
+  attribute: `int x; int x __attribute__((common));` is a common symbol,
+  `int x __attribute__((common)); int x;` is not, and `extern`
+  declarations do not count. A common symbol has no section: the linker
+  merges the common symbols of one name into one object of the largest
+  size and alignment, a strong definition of the name prevails over them,
+  and they prevail over weak definitions (`Link.link` does the same). With
+  an initialiser, `static`, at block scope, or with `weak` or `section`,
+  the attribute has no effect, as in GCC; on a thread-local object (which
+  GCC makes a TLS common symbol) it is `unsupported.attribute`. `readOnly`
+  is still the type's (`const int x __attribute__((common));`), but a
+  common symbol is never in a read-only section. `nocommon` is the default
+  and has no other effect: `common` after `nocommon` on the same object, in
+  one attribute list or an earlier declaration, is ignored with a warning,
+  and so is `nocommon` after `common` (`attr.ignored`, as GCC); both are
+  ignored with a warning on a function or a typedef. Within one
+  declaration, "after" is GCC's order: the declarator's attributes and
+  those after it, then those before the declarator, then the specifiers'
+  (`__attribute__((nocommon)) int x __attribute__((common));` is a common
+  symbol). A GNU alias of a common symbol is an error (`decl.alias-common`;
+  GCC's assembler rejects it), and a common symbol that shares its symbol
+  with another definition, tentative or not, through assembler names is
+  `unsupported.common-symbol` (GCC's result depends on their order). Every
+  other tentative definition is an ordinary zero-initialised definition,
+  never a common symbol;
 - whether it is thread-local (`_Thread_local`, `thread_local`, `__thread`;
   only at file scope, or at block scope with `static` or `extern`, C11
   6.7.1p3), and its TLS model when `tls_model` gave one (`none` means the
@@ -756,7 +788,10 @@ A defined function's `FunctionBody` has:
   type the caller passes (`incoming`). They differ only for a K&R
   definition (`knr`), where `incoming` is the promoted type
   (6.5.2.2p6: `float` becomes `double`, small integers `int`); on entry the
-  incoming value is converted to the declared type as if by assignment;
+  incoming value is converted to the declared type as if by assignment,
+  a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
+  when the parameter's `fenvAccess` is set (*The floating-point
+  environment*);
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
   `x.N`), its type and alignment, `explicitAlign` (optional), the
@@ -1173,6 +1208,24 @@ same place as output `n`). The register classes mean, on x86-64: `r` and
 the GCC manual: an output is `=` or `+`, an optional `&`, then the places;
 an input is the places, or one digit. `AsmConstraint.renderOutput` and
 `renderInput` print it back (`--emit=c`, `--emit=summary`).
+
+**x86-64's `N`** (`AsmTarget.byteImm`), an unsigned 8-bit immediate (the
+port number of `in` and `out`; musl's `<bits/io.h>` uses `"Nd"`), is
+resolved by the elaborator and has no place of its own. As GCC 11, 13 and
+15 do, it accepts an integer constant expression whose value, as a signed
+integer of the operand's width, is from 0 to 255 (`(unsigned short)255`
+is one; `(unsigned char)200`, -56 in that width, and 256 are not). For
+an input whose operand is such a constant, `N` becomes `n` (unless the
+constraint has `n` already); otherwise it is dropped, so the operand is in
+the constraint's other places (`"Nd"(port)` is `"d"(port)`, `"Nd"(1000)`
+is `"d"(1000)`, `"Nd"(0x80)` is `"nd"(0x80)`, as GCC chooses), and an
+input with no other place is `asm.immediate` (GCC: "impossible constraint
+in 'asm'"). Deciding this does not read the operand: an lvalue is never
+such a constant, so `"Nm"(x)` of an object `x` of any type, `long double`
+or incomplete included, is `"m"(x)`. In an output, `N` is an immediate as `n` is (dropped, or
+`asm.constraint` when it is the only place). The AST records the resolved
+constraint. On AArch64, where GCC's `N` is another constraint (an
+immediate of a 64-bit `mov`), it is `unsupported.asm-constraint`.
 
 Anything else is outside the subset and rejected: other constraint letters
 (`g`, `X`, `o`, `p`, the machine-specific ones), the modifiers `%`, `#`,
@@ -1686,6 +1739,129 @@ convert, `expr.type`); the value, of type `R _Complex`, has them as its
 parts, without any arithmetic (so `CMPLX(0.0, INFINITY)` is exact, unlike
 `0.0 + INFINITY * I`).
 
+### The floating-point environment
+
+`#pragma STDC FENV_ACCESS ON` (C11 7.6.1, F.8) tells the implementation
+that the program may test the floating-point exception flags or run under
+a rounding mode other than to nearest. The frontend accepts `ON`, `OFF` and
+`DEFAULT` (which is `OFF`) where C allows the pragma: at file scope,
+outside external declarations, where it lasts to the end of the translation
+unit or to the next `FENV_ACCESS` pragma; and at the start of a compound
+statement (or a GNU statement expression), before its declarations and
+statements (other pragmas may come first), where it lasts to the end of the
+compound statement or to the next `FENV_ACCESS` pragma at its start. A
+function body takes the state of the file's pragmas before the definition;
+its parameters' size expressions are in that scope. Anywhere else the
+behaviour is undefined (7.6.1p2), and the frontend reports
+`pragma.fenv-access-placement` (inside a statement that is not a compound
+statement, the parser reports it and drops the pragma); an on-off switch
+other than `ON`, `OFF` or `DEFAULT` is `pragma.stdc-malformed`. C23's
+`FENV_ROUND FE_TONEAREST` (a constant mode, which `FENV_ACCESS ON` would
+have to combine with the dynamic one) together with `FENV_ACCESS ON` is
+`unsupported.pragma`, in either order. The pragma itself is kept where it
+was written, as any other (*Pragmas*): a `Stmt.pragma` at the start of its
+compound statement, or in `Program.pragmas`; its effect is in the flags.
+
+**The flag.** In the scope of `ON`, every floating-point operation has the
+`fenvAccess` flag; nothing else has it. The floating-point operations are:
+
+- `arith` and `cmp` of a floating kind (`float`, `double`, `longDouble`,
+  `complexFloat`, `complexDouble`), and `compoundAssign` and `incDec` of
+  one (the flag covers the operation and both conversions), and likewise
+  the `arith` operation of an `atomicRMW` (*Atomic operations*: the flag is
+  the operation's `fenvAccess` member);
+- a value conversion (`usualArith`, `defaultArgPromotion`, `assign`, `cast`,
+  `toBool`) between different types at least one of which is real
+  floating or complex, but for a floating constant converted to an integer
+  type, which is converted at translation time like an integer constant
+  expression (6.6p6, F.8.4);
+- `builtin sqrt`;
+- the conversion of a K&R parameter's promoted argument (`double`) to its
+  declared type (`float`) at entry (`FunctionBody.knr`): the flag is the
+  parameter's `fenvAccess` member (`Param.fenvAccess`), set when the
+  definition is in the scope.
+
+Negation (`unary neg`), `complexPart`, and the tests of a floating value
+for zero by `logNot`, `logAnd`, `logOr`, `cond` and the conditions of
+statements are not operations with the flag: negation is exact and raises
+nothing, and a test for zero raises only invalid, for a signalling NaN.
+
+An operation with the flag rounds in the dynamic rounding mode (the one
+`fesetround` sets), raises the exception flags IEEE 754 gives it, and is
+neither constant-folded nor moved across another such operation or a call:
+the elaborator folds nothing in the scope (not even a complex `*` or `/` of
+constants, *Complex arithmetic*), and its integer constant expressions
+(array sizes, `case` labels, enumerators) and static initialisers, which
+C evaluates at translation time, are evaluated rounding to nearest
+(F.8.2, F.8.4), without the flag: a block-scope `static double x = 1.0 /
+3.0;` in the scope holds the value rounded to nearest. An operation without
+the flag may be folded or moved, and runs in the default mode: if it runs
+under another mode, the behaviour is undefined (7.6.1p2), and if a flag
+test depends on it, the result is unspecified.
+
+**`--emit=c`.** GCC ignores `#pragma STDC FENV_ACCESS` (with a warning
+under `-Wunknown-pragmas`); its `-frounding-math` alone is not enough:
+GCC still folds conversions of constants and operations on constants whose
+result is exact (`1.0 - 1.0`, `-0.0` rounding downwards), and its
+optimisers (`-O1` and up) move and remove operations across calls of
+`fesetround` and `fetestexcept`. So the output:
+
+- compiles each function definition with operations with the flag with
+  `-frounding-math` and without optimisation: `#pragma GCC push_options`,
+  `#pragma GCC optimize ("O0", "rounding-math")` before it and `#pragma GCC
+  pop_options` after it;
+- does not print the `FENV_ACCESS` pragmas where they were written
+  (`Pragma.EmitKind.fromFlags`), but writes them again from the flags (so
+  that the output elaborates to the same flags, and is a fixed point, each
+  pragma printed once): a definition whose parameters' size expressions
+  (or K&R parameters' conversions) have the flag, or, without
+  floating-point operations there, whose body's own operations have it, is
+  between `#pragma STDC FENV_ACCESS ON` and `#pragma STDC FENV_ACCESS OFF`
+  at file scope; a body, block or statement expression whose own
+  operations (not those of the blocks, statement expressions and bodies of
+  selection and iteration statements in it, which the output prints as
+  blocks) have the flag, or are floating-point operations without it, when
+  the enclosing scope's are not, begins with `_Pragma("STDC FENV_ACCESS
+  ON")` (or `OFF`); a block with no floating-point operation of its own
+  takes the enclosing state. GCC's `-Wunknown-pragmas` is disabled for the
+  file. Read back, the output has these GCC pragmas among its file-scope
+  pragmas; in a program with flags, a file-scope pragma with the text of
+  one of them is not printed where it was read either (`pragmaFromFlags`),
+  so that the output is a fixed point. (A K&R parameter's conversion is printed as an assignment at the
+  start of the body, in the body's state: of a definition in the scope of
+  `ON` whose body begins with `#pragma STDC FENV_ACCESS OFF`, the output
+  loses that conversion's flag, a known limit.);
+- prints an operand of an operation with the flag that is a constant
+  expression (a floating or complex constant, an integer of magnitude at
+  least 2^24, which a conversion may round, or any other arithmetic
+  constant expression without reads, calls or operations with the flag,
+  such as `-0.1` or `9007199254740992LL + 1`), and a NaN that the printer
+  otherwise writes as a division (*Floating constants*) anywhere in the
+  scope, as a read of an internal `static const volatile` object
+  initialised with its value, `__lcf_fenv`, which GCC does not fold: at
+  file scope, or, in an inline definition (and with file-scope `asm`), in
+  the body (but for those of its parameters' declarators, at file scope);
+- prints an operation with the flag whose value is discarded (an
+  expression statement, the operand of a cast to `void`, the left operand
+  of a comma, the third clause of a `for`) or used by an operation GCC may
+  fold without evaluating it (anything but an operation with the flag, an
+  assignment, a call, a builtin, an atomic operation, a conversion, a
+  negation, an arm of a conditional or the right operand of a comma, which
+  pass the use on), such as `(int)(a / b) * 0` or `a < b || 1`, as `({
+  volatile T __lcf_fenv_rN; __lcf_fenv_rN = x; __lcf_fenv_rN; })`, which GCC
+  evaluates (but in a parameter's declarator, where a statement expression
+  is not allowed).
+
+The output then computes what the program does, in every mode, at every
+optimisation level (tests/interp/progs/fenv_round.c and fenv_flags.c, whose
+originals GCC compiles with `-frounding-math`, run it at `-O0`;
+tests/cli/run.sh, with constant operands, also at `-O2`). The original
+compiled by GCC does not, whatever its options, unless it avoids constant
+operands and optimisation.
+
+**The interpreter** models the dynamic rounding mode and the five
+exception flags (`docs/INTERP.md`, *The floating-point environment*).
+
 ### Atomic operations
 
 Atomic operations are explicit nodes, each with its memory order(s)
@@ -1702,10 +1878,11 @@ other operands are rvalues of the object's non-atomic type unless stated.
 - `atomicExchange obj val order`: stores `val`; the value is the old value.
 - `atomicRMW op obj val fetchOld order`: replaces the value `x` by
   `x op val` and gives the old value (`fetchOld`) or the new one. `op` is
-  `arith o kind computeType toCompute fromCompute` (as `compoundAssign`:
-  `x` is converted to `computeType` by `toCompute`, combined with `val`,
-  which already has `computeType` or, for shifts, its promoted type, and
-  converted back by `fromCompute`), `nand kind computeType toCompute
+  `arith o kind computeType toCompute fromCompute fenvAccess` (as
+  `compoundAssign`: `x` is converted to `computeType` by `toCompute`,
+  combined with `val`, which already has `computeType` or, for shifts, its
+  promoted type, and converted back by `fromCompute`; `fenvAccess` is the
+  flag of *The floating-point environment*), `nand kind computeType toCompute
   fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract` (on a pointer
   object, `val` a promoted integer: the address plus or minus `val` times
   `elemSize`, as GCC computes it, `(T)((uintptr_t)x ± (uintptr_t)val *
@@ -1907,6 +2084,53 @@ so that each `stringLit` of its symbol is a use of `__func__`.
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
 | `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
 
+**The libc string and memory builtins** are not `Builtin` nodes:
+`__builtin_F(args)` is a `call` of the external function `F`, as GCC emits
+when it does not expand the builtin inline, with GCC's prototype for `F`
+(`Ast.libcBuiltinType`; GCC 11, 13 and 15 accept the same set, as a black
+box) and the arguments converted as for that prototype. As in GCC, the
+callee is the program's declaration of the C name `F` when it has one in
+scope, under its assembler name (`size_t strlen(const char *)
+__asm__("my_len");` makes `__builtin_strlen` call `my_len`); otherwise the
+function of the symbol `F`, declared on first use when there is none (a
+`FunctionDecl` with no definition), without becoming a name the program
+can use. Every declaration of `F`, before the call or after it, must give
+it a type compatible with the prototype (`decl.conflicting-types`; GCC
+only warns), and an object named `F` with linkage, before or after, is an
+error (`unsupported.builtin` before it, `decl.conflicting-types` after);
+so is a symbol `F` of an object. When the program declares `F` without a
+prototype (`size_t strlen();`), the call is through the callee converted
+to a pointer to the prototype (`pointerToPointer`), so that its arguments
+are passed as the prototype's parameters. The functions and prototypes,
+with `size_t` the target's:
+
+| `F` | prototype |
+|---|---|
+| `memchr` | `void *(const void *, int, size_t)` |
+| `memcmp`, `bcmp` | `int (const void *, const void *, size_t)` |
+| `memmove`, `mempcpy` | `void *(void *, const void *, size_t)` |
+| `memset` | `void *(void *, int, size_t)` |
+| `bzero` | `void (void *, size_t)` |
+| `bcopy` | `void (const void *, void *, size_t)` |
+| `strlen` | `size_t (const char *)` |
+| `strnlen` | `size_t (const char *, size_t)` |
+| `strcmp`, `strcasecmp` | `int (const char *, const char *)` |
+| `strncmp`, `strncasecmp` | `int (const char *, const char *, size_t)` |
+| `strcpy`, `strcat`, `stpcpy` | `char *(char *, const char *)` |
+| `strncpy`, `strncat`, `stpncpy` | `char *(char *, const char *, size_t)` |
+| `strchr`, `strrchr`, `index`, `rindex` | `char *(const char *, int)` |
+| `strstr`, `strpbrk` | `char *(const char *, const char *)` |
+| `strspn`, `strcspn` | `size_t (const char *, const char *)` |
+| `strdup` | `char *(const char *)` |
+| `strndup` | `char *(const char *, size_t)` |
+
+GCC folds some of these calls with constant arguments (`__builtin_strlen("abc")`
+is an integer constant expression for GCC, and `__builtin_constant_p` of
+it is 1). The frontend does not: such a call is not a constant expression
+(an error where one is required) and `__builtin_constant_p` of it is 0, as
+for a plain call of `strlen`, which GCC also folds. The `_chk` variants
+(`__builtin___memcpy_chk`, ...) are not supported.
+
 A `builtin b args name` node keeps the callee's spelling, `name`
 (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on LP64, with
 the names telling them apart). An `embedder` builtin is one of
@@ -2086,13 +2310,27 @@ These attributes are honoured:
   `noreturn`, `section`,
   `weak`, `alias`, `visibility`, `used`, `unused`, `always_inline`,
   `noinline`, `gnu_inline` and `tls_model`;
-- `mode`, for the integer modes only. `QI`/`byte`, `HI`, `SI`, `DI`, `TI`,
-  `word` and `pointer` select the integer type of that size with the
+- `mode`, for the integer modes and the `float` and `double` modes, also
+  spelt `__TI__` and so on (GCC 11, 13 and 15 agree, checked with
+  `_Generic`). `QI`/`byte`, `HI`, `SI`, `DI`, `TI`, `word` and `pointer`
+  on an integer type select the integer type of that size with the
   declared type's signedness: `signed char`, `short`, `int`, `long` or
-  `__int128`, or their unsigned versions. glibc uses `mode(__word__)` in `<sys/types.h>`.
-  Every other mode is rejected (with `unsupported.attribute`), including
-  the floating, complex and vector modes: this is the policy, and those
-  modes would need types PLAN.md does not support;
+  `__int128`, or their unsigned versions (plain `char` has the target's
+  signedness, so `char` with `mode(TI)` is `unsigned __int128` on AArch64).
+  glibc uses `mode(__word__)` in `<sys/types.h>`. `SF` and `DF` on a real
+  floating type (`float`, `double`, `long double`) select `float` and
+  `double`, as libgcc-style code spells them (`typedef float SFtype
+  __attribute__((mode(SF)))`); the qualifiers stay. On a parameter the mode
+  gives the declared type, before its adjustment, so it changes the
+  prototype (`double __attribute__((mode(SF))) x` is a `float`
+  parameter); on a function, declared or defined, it applies to the
+  function. GCC rejects a floating mode on any other type, and an integer
+  mode on a floating or complex type (`attr.mode-type`). An integer mode on `_Bool`, an enumeration or a
+  pointer, and every other mode, including the other floating modes (`HF`,
+  `XF`, `TF`, ...), the complex modes (`SC`, `DC`) and the vector modes, is
+  rejected (`unsupported.attribute`): those would need types PLAN.md does
+  not support;
+- `common` and `nocommon`, on objects (*Objects*, `GlobalVar.common`);
 - `transparent_union`, on a union's definition or glibc's typedef of an
   untagged union (*Transparent unions*).
 
@@ -2375,7 +2613,8 @@ the layouts are those of the original.
   The normalisation of *Idempotence* (`--emit=decls`) prints neither
   conversion kinds nor the flag.
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
-  `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
+  `0x1p-3F`); a negative one is a negation, an infinity `__builtin_inf()`
+  (`__builtin_inff()`, `__builtin_infl()`).
 - String literals are the arrays that hold them: `static char __str_N[n] =
   "...";` (the element type of the literal, `const` if the AST refers to
   it as `const`, as for `__func__`), except in an inline definition and
@@ -2606,7 +2845,10 @@ the layouts are those of the original.
   is only declared.
 - The attributes `section`, `weak`, `visibility`, `used`, `aligned` and
   `tls_model` are printed on every declaration, `alias` on the defining
-  one; `noreturn`, `noinline` and `always_inline` on functions. With
+  one, and `common` on the tentative definition of a common symbol
+  (`GlobalVar.common`), which is the last declaration of it the output
+  has, so GCC makes it a common symbol again; `noreturn`, `noinline` and
+  `always_inline` on functions. With
   file-scope `asm`, the first declaration of an object or function defined
   with a `section` is printed without it (above).
 - Static data is printed from the typed initialiser (`StaticInit`):
@@ -2651,6 +2893,14 @@ normalisation:
   file-scope `asm`), lifted block
   statics (without file-scope `asm`) and file-scope compound literals become internal-linkage
   globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
+- in the scope of `#pragma STDC FENV_ACCESS ON`, the statement expressions
+  that store an operation to a `__lcf_fenv_r` object are the operation, a
+  constant expression operand of an operation with the flag is its value,
+  and the constants the printer writes as `__lcf_fenv` objects (*The
+  floating-point environment*) become
+  reads of those objects (internal-linkage globals, not listed, each read
+  normalised as its constant); the `fenvAccess` flags are kept (`--emit=decls`
+  prints them as `.fenv`);
 - block-scope compound literals become locals initialised by comma
   expressions; automatic initialisations become assignments (and
   `__builtin_memcpy` calls), and declarations move to the start of their
@@ -2744,7 +2994,7 @@ static data, and every function body, under the normalisation above:
   element type of a string literal's decayed array (`__func__` is `const`;
   a string literal printed as a literal is not). Integer and enum
   conversions and negations of integer constants are folded, negations of
-  floating constants are folded, and `1.0 / 0.0` is the infinity;
+  floating constants are folded, and `1.0 / 0.0` (without the flag) is the infinity;
 - a K&R parameter whose type changes is listed as an incoming parameter of
   the promoted type and a local initialised from it on entry, and a call
   without a prototype to a function the output declares with one gets the
@@ -2810,7 +3060,12 @@ milestones 9, 13 and 14) keep version 1, and each is announced in
 `STATUS.md` (*Notes for consumers*), so a decoder of an earlier version 1
 may meet a kind or field it does not know and reject the document (as this
 decoder does). What changes the version after that point is to be set when
-version 1 is declared stable.
+version 1 is declared stable. The last such addition is the optional
+`fenvAccess` member of `conv`, `arith`, `cmp`, `compoundAssign`, `incDec`
+and `builtin`, of the `arith` read-modify-write operation and of a
+parameter (*The floating-point environment*): a document without it is
+read as before, and a program without `#pragma STDC FENV_ACCESS ON` has
+none.
 `decode` checks `format` and `version` before anything else, and refuses any
 other format (`json.format`) or version (`json.version`, "unsupported
 format version N; this decoder reads version 1 only"). A consumer in another
@@ -2960,8 +3215,10 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
 `"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
-a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`): absent
-means none, and the encoder omits them then. A `DeclLoc` D is
+a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`) and
+`"common":true`: absent means none (or false), and the encoder omits them
+then. The decoder rejects `"common":false`, and `common` on an object that
+is not an external tentative definition or is thread-local. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent
 means false). The decoder rejects an implicit declaration that is not a
@@ -2989,11 +3246,11 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `stringLit` | `symbol`: S |
 | `sizeofType`, `alignofType` | `operand`: T; `value`: N |
 | `vlaSizeof` | `operand`: T; `size`: E |
-| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false) |
+| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false); `fenvAccess`: B, likewise |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |
-| `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs` |
-| `cmp` | `op`: comparison operator; `cmpKind`; `lhs`; `rhs` |
+| `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs`; `fenvAccess` (optional, as for `conv`) |
+| `cmp` | `op`: comparison operator; `cmpKind`; `lhs`; `rhs`; `fenvAccess` |
 | `ptrAdd` | `ptr`; `idx`; `elemSize`: N; `subtract`: B |
 | `ptrDiff` | `lhs`; `rhs`; `elemSize` |
 | `vmPtrAdd` | `ptr`; `idx`; `elemSize`: E; `subtract`: B |
@@ -3004,13 +3261,13 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `addrOf` | `e` |
 | `member`, `bitField` | `e`; `composite`: N; `index`: N |
 | `complexPart` | `imag`: B; `e` |
-| `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
+| `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds; `fenvAccess` |
 | `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
 | `intPtrAddAssign` | `lhs`; `ptr`; `elemSize`; `fromCompute`: conversion kind |
-| `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
+| `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T; `fenvAccess` |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
-| `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`) |
+| `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`); `fenvAccess` |
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
 | `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |
@@ -3036,7 +3293,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 - Memory orders: `"relaxed"`, `"consume"`, `"acquire"`, `"release"`,
   `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
   `{"kind":"arith","op":O,"arithKind":A,"computeType":T,"toCompute":C,
-  "fromCompute":C}`, `{"kind":"nand","arithKind":A,"computeType":T,
+  "fromCompute":C}` (then `"fenvAccess":true` when the flag is set; a
+  missing member is false), `{"kind":"nand","arithKind":A,"computeType":T,
   "toCompute":C,"fromCompute":C}`, `{"kind":"ptrAdd","elemSize":N,
   "subtract":B}` or `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
@@ -3111,7 +3369,8 @@ that the indices increase and are indices of `clobbers`).
   `"internal"` or `"none"`), `status` (`"definition"`, `"declaration"` or
   `"tentative"`), `threadLocal`, `tlsModel` (null, `"globalDynamic"`,
   `"localDynamic"`, `"initialExec"` or `"localExec"`), `align`, `attrs`,
-  `init` (null or a `GlobalInit`), `readOnly`, `loc`.
+  `init` (null or a `GlobalInit`), `readOnly`, `loc`, then the optional
+  members above (`outputLoc`, `declLocs`, `explicitAlign`, `common`).
 - `SymbolAttrs` (`attrs`): `sectionName`, `aliasOf` (strings or null),
   `weak`, `visibility` (null, `"default"`, `"hidden"`, `"protectedVis"` or
   `"internalVis"`), `used`.
@@ -3134,7 +3393,8 @@ that the indices increase and are indices of `clobbers`).
   `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,
   `noinline`, `attrs`, `align` (null or N), `body` (null or a
   `FunctionBody`), `loc`.
-- `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
+- `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`, then
+  `"fenvAccess":true` when the parameter's flag is set), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
   (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
   the optional `"explicitAlign":N` (absent means none; a power of 2, at

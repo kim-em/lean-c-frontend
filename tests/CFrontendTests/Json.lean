@@ -232,8 +232,8 @@ def longDoubleProgram (target : String) (v : FloatBits) (items : Array DataItem)
   let pos : SrcPos := { file := "l.c", line := 1, col := 1 }
   let ld : QualType := .ofType (.float .longDouble)
   let c : Expr := .mk (.floatConst v) ld .rvalue pos
-  let sum : Expr := .mk (.arith .add .longDouble c c) ld .rvalue pos
-  let cmp : Expr := .mk (.cmp .lt .longDouble sum c) (.ofType (.int .int)) .rvalue pos
+  let sum : Expr := .mk (.arith .add .longDouble c c false) ld .rvalue pos
+  let cmp : Expr := .mk (.cmp .lt .longDouble sum c false) (.ofType (.int .int)) .rvalue pos
   let body : FunctionBody := { params := #[], locals := #[], body := .block #[] #[.expr cmp] }
   let f : FunctionDecl := {
     name := "f", symbol := "f", type := .mk (.ofType .void) [] false true,
@@ -254,6 +254,28 @@ def ast : List TestCase :=
   [checkEq "the sample elaborates without errors" (errorsOf sample) [],
    check "the sample has objects and functions" (p.functions.size ≥ 1 && p.globals.size ≥ 10),
    check "decode (encode p) = p on the sample" (encodeDecode p == some p),
+   -- The `fenvAccess` flags: written only when true, on the six kinds, and
+   -- read back; a document without them has none.
+   (let src := "#pragma STDC FENV_ACCESS ON\nint f(double x, float y) {\n" ++
+      "x += y; x++; return x < y * 2 && __builtin_sqrt(x) > 0; }\n" ++
+      "#pragma STDC FENV_ACCESS OFF\ndouble g(double x) { return x / 3; }\n"
+    let fp := elabC src
+    let t := JsonCodec.encodeString fp
+    let n := (t.splitOn "\"fenvAccess\":true").length - 1
+    let kinds := ["conv", "arith", "cmp", "compoundAssign", "incDec", "builtin"].filter fun k =>
+      (t.splitOn s!"\"kind\":\"{k}\"").length > 1
+    checkEq "fenvAccess: written for the flagged nodes of all six kinds, and read back"
+      (errorsOf src, n, kinds.length, encodeDecode fp == some fp, (t.splitOn "\"fenvAccess\":false").length)
+      ([], 10, 6, true, 1)),
+   (let src := "#pragma STDC FENV_ACCESS ON\n_Atomic double a;\n" ++
+      "void f(double y) { a *= y; }\nfloat g(x) float x; { return x; }\n"
+    let fp := elabC src
+    let t := JsonCodec.encodeString fp
+    checkEq "fenvAccess: on an atomic operation and a parameter, and read back"
+      (errorsOf src, (t.splitOn "\"fenvAccess\":true").length - 1, encodeDecode fp == some fp)
+      ([], 2, true)),
+   check "no fenvAccess member without the pragma"
+     ((text.splitOn "fenvAccess").length == 1),
    check "a floating constant whose format is not its type's is not encoded"
      (let refused (p : Program) := match JsonCodec.encodeChecked p with
         | .error e => e.startsWith JsonCodec.badFloatPrefix | .ok _ => false
@@ -473,6 +495,18 @@ def ast : List TestCase :=
      (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 12)) "json.decode" "power of 2",
    errorIs "an explicit alignment above the object's"
      (setGlobalMember (elabC "_Alignas(8) int x;") "explicitAlign" (.num 16)) "json.decode" "exceeds",
+   check "a common symbol has the optional member `common`, absent otherwise"
+     (let q := elabC "int c __attribute__((common)); int d; int e __attribute__((nocommon));"
+      let s := JsonCodec.encodeString q
+      (q.globals.map fun g => (g.name, g.common)) == #[("c", true), ("d", false), ("e", false)] &&
+        encodeDecode q == some q && (s.splitOn "\"common\":true").length == 2 &&
+        (s.splitOn "\"common\"").length == 2),
+   errorIs "`common` present but false"
+     (setGlobalMember (elabC "int x __attribute__((common));") "common" (.bool false)) "json.decode" "only when true",
+   errorIs "`common` on a definition"
+     (setGlobalMember (elabC "int x = 1;") "common" (.bool true)) "json.decode" "external tentative definition",
+   errorIs "`common` on an object of internal linkage"
+     (setGlobalMember (elabC "static int x;") "common" (.bool true)) "json.decode" "external tentative definition",
    check "an implicit declaration at file scope has file scope (review of #86)"
      (let (tu, _) := Syntax.parseText Dialect.default "t.c" "__typeof__(foo()) x;"
       let q := (Elab.elaborate { permissive := true } {} tu).1
