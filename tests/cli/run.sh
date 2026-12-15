@@ -840,7 +840,27 @@ int main(void) {
   return 0;
 }
 EOF
-expect permissive2-compound-orders 0 - "run: 2 observations" -- -fpermissive -w --run compound-order.c
+# A left operand whose type is that of a wide bit-field (IntKind.bits),
+# and such a bit-field: the conversion back is at that width.
+cat > compound-bits.c <<'EOF'
+extern int printf(const char *, ...);
+int arr[10];
+struct S { long b : 40; unsigned long u : 50; } s = {3, 2};
+int main(void) {
+  __typeof__(s.b + 0) v = 1;
+  v += arr;
+  __typeof__(s.u + 0) w = s.u;
+  w += arr;
+  s.u += arr;
+  printf("%d %d %d %d\n", (int)sizeof v, v == (__typeof__(v))(long)(arr + 1), w == (__typeof__(w))(unsigned long)(arr + 2),
+         s.u == (__typeof__(s.u + 0))(unsigned long)(arr + 2));
+  return 0;
+}
+EOF
+expect permissive2-compound-bits 0 - "8 1 1 1" -- -fpermissive -w --run compound-bits.c
+if "${GCC:-gcc}" -w -fpermissive compound-bits.c -o compound-bits 2> /dev/null && [ "$(./compound-bits)" = "8 1 1 1" ]; then
+  pass=$((pass+1)); else fail=1; echo "FAIL permissive2-compound-bits: GCC's result differs"; fi
+expect permissive2-compound-orders 121 - "run: 2 observations" -- -fpermissive -w --run compound-order.c
 printf 'int arr[10];\nlong xs[3];\nint main(void) { int i = 0; xs[i++] += arr + i; return 0; }\n' > compound-unseq.c
 expect permissive2-compound-unseq 122 - "ub unsequenced" -- -fpermissive -w --run compound-unseq.c
 expect permissive2-string 0 "warning: escape sequence out of range for the string's element type (truncated) [const.escape-out-of-range]" - -- -fpermissive permissive2.c
