@@ -1247,8 +1247,8 @@ requirement `x86float`).
   structurally too, in time exponential in the depth of the chain (as on
   main; open). Output is byte for byte the same (every program of the
   corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c` executes 0.14% more
-  user-space instructions, its phase times within noise (elaboration 2%,
-  checking 1%, the best of 10 runs on a loaded host). The
+  user-space instructions, its phase times within noise (elaboration and
+  checking 1% slower, the best of 10 runs on a loaded host). The
   baselines of the five shapes (and of the [json] variants of the first
   two and of `callback-globals`) were measured on a development host (AMD
   EPYC 9R14) until CI's replace them (`scaling.py --from-logs

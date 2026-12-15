@@ -1627,7 +1627,8 @@ The types of the typedefs and objects of a program share their components
 objects may share one large type, so deciding `tyOK` and `isVMTy` by walking
 each type takes time quadratic in the chain (issue #88). `globalTypes` and
 `nonVMTypes` decide them once per node of these types (`TypeMemo.query`,
-keyed by address, iterative), and `checkGlobal`, `vmStaticsOK` and the
+keyed by address, iterative; a type of at most 16 nodes directly,
+`TypeMemo.ask`), and `checkGlobal`, `vmStaticsOK` and the
 typedef check look the types up there (`tyOKQ`, `isVMTyQ`), which is the
 property itself whatever the memo holds (`tyOKQ_eq`, `isVMTyQ_eq`). -/
 
@@ -1712,29 +1713,29 @@ theorem vmDag_holds : ∀ c, TypeMemo.vmDag.holds c = !isVMTy c
 /-- The nodes of the types of the typedefs and objects, decided well formed
 or not. -/
 def globalTypes (t : Target) (p : Program) : TypeMemo.Cache (tyDag t p) :=
-  p.globals.foldl (fun S g => (TypeMemo.query _ S g.type.ty).1.2)
-    (p.typedefs.foldl (fun S td => (TypeMemo.query _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
+  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2)
+    (p.typedefs.foldl (fun S td => (TypeMemo.ask _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
 
 /-- The nodes of the types of the objects, decided variably modified or
 not. -/
 def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
-  p.globals.foldl (fun S g => (TypeMemo.query _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
+  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
 
 /-- `tyOK t p q.ty`, through the memo. -/
 def tyOKQ {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
-  (TypeMemo.query _ S q.ty).1.1
+  (TypeMemo.ask _ S q.ty).1.1
 
 theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
     tyOKQ S q = tyOK t p q.ty := by
-  rw [tyOKQ, TypeMemo.query_eq, tyDag_holds]
+  rw [tyOKQ, TypeMemo.ask_eq, tyDag_holds]
 
 /-- `isVMTy q.ty`, through the memo. -/
 def isVMTyQ (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
-  !(TypeMemo.query _ S q.ty).1.1
+  !(TypeMemo.ask _ S q.ty).1.1
 
 theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
     isVMTyQ S q = isVMTy q.ty := by
-  rw [isVMTyQ, TypeMemo.query_eq, vmDag_holds, Bool.not_not]
+  rw [isVMTyQ, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
 
 def checkGlobal (C : Ctx) (tls : List String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
     (vms : TypeMemo.Cache TypeMemo.vmDag) (g : GlobalVar) : Check := do

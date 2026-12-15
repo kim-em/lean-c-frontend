@@ -449,7 +449,11 @@ SHAPES = [
     ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
     ("deep-typedef", gen_deep_typedef, [32000, 64000, 128000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
-    ("block-statics", gen_block_statics, [500, 1000, 2000, 4000]),
+    # block-statics from 2000: below that its checker phase is under the
+    # step of the program outgrowing the caches (2.9 per doubling from 1000
+    # to 4000 on a loaded development host, for exactly twice the
+    # instructions).
+    ("block-statics", gen_block_statics, [2000, 4000, 8000]),
     ("callback-globals", gen_callback_globals, [8000, 16000, 32000, 64000]),
     ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
 ]

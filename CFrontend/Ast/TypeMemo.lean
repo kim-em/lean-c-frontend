@@ -87,20 +87,24 @@ theorem same_eq {e c : CType} (h : same e c = true) : e = c := by
   simp only [same, withPtrEq] at h
   exact TypeIntern.typeEqC_iff.1 h
 
-/-- Decided nodes and their results, by key (their address). -/
+/-- Decided nodes and their results, by key (their address: one node per
+key). -/
 structure Raw where
-  m : Std.HashMap UInt64 (List (CType × Bool)) := {}
+  m : Std.HashMap UInt64 (CType × Bool) := {}
 
 /-- The result recorded for `c` under key `k`. -/
 def Raw.get (M : Raw) (k : UInt64) (c : CType) : Option Bool :=
-  ((M.m.getD k []).find? fun e => same e.1 c).map (·.2)
+  match M.m[k]? with
+  | some e => if same e.1 c then some e.2 else none
+  | none => none
 
 /-- Record result `b` for `c` under key `k`. -/
 def Raw.set (M : Raw) (k : UInt64) (c : CType) (b : Bool) : Raw :=
-  ⟨M.m.insert k ((c, b) :: M.m.getD k [])⟩
+  ⟨M.m.insert k (c, b)⟩
 
 /-- A memo whose results are correct. -/
-def Memo (D : DagProp) := { M : Raw // ∀ k e, e ∈ M.m.getD k [] → e.2 = D.holds e.1 }
+def Memo (D : DagProp) :=
+  { M : Raw // ∀ (k : UInt64) (e : CType × Bool), M.m[k]? = some e → e.2 = D.holds e.1 }
 
 /-- The memo `query` uses: any two are equal, so that its result does not
 depend on the addresses its keys are. -/
@@ -115,21 +119,24 @@ variable {D : DagProp}
 
 theorem Memo.get_eq (M : Memo D) {k : UInt64} {c : CType} {b : Bool}
     (h : M.1.get k c = some b) : b = D.holds c := by
-  simp only [Raw.get, Option.map_eq_some_iff] at h
-  obtain ⟨e, he, rfl⟩ := h
-  have hm := List.mem_of_find?_eq_some he
-  have hs := List.find?_some he
-  rw [M.2 k e hm, same_eq hs]
+  simp only [Raw.get] at h
+  split at h
+  next e he =>
+    split at h
+    next hs =>
+      simp only [Option.some.injEq] at h
+      rw [← h, M.2 k e he, same_eq hs]
+    next => simp at h
+  next => simp at h
 
 /-- Record a correct result. -/
 def Memo.set (M : Memo D) (k : UInt64) (c : CType) (b : Bool) (h : b = D.holds c) : Memo D :=
   ⟨M.1.set k c b, fun k' e he => by
-    simp only [Raw.set, Std.HashMap.getD_insert] at he
+    simp only [Raw.set, Std.HashMap.getElem?_insert] at he
     split at he
-    next hk =>
-      rcases List.mem_cons.1 he with rfl | he
-      · exact h
-      · rw [eq_of_beq hk] at he; exact M.2 k' e he
+    next =>
+      simp only [Option.some.injEq] at he
+      rw [← he]; exact h
     next => exact M.2 k' e he⟩
 
 /-- `D.holds c`, through the memo where it has `c`. -/
@@ -217,6 +224,36 @@ def query (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
   Squash.lift q fun M => walk D c M [.enter c]
 
 theorem query_eq (q : Cache D) (c : CType) : (query D q c).1.1 = D.holds c := (query D q c).2
+
+/-- `D.holds` of every type of `S`, when decided within `n` nodes (counted
+with repetition), without the memo. -/
+def DagProp.shallow (D : DagProp) : Nat → List CType → Option Bool
+  | _, [] => some true
+  | 0, _ :: _ => none
+  | n + 1, d :: S => if D.here d then D.shallow n (D.children d ++ S) else some false
+
+theorem DagProp.shallow_eq (D : DagProp) :
+    ∀ (n : Nat) (S : List CType) (b : Bool), D.shallow n S = some b → b = S.all D.holds
+  | _, [], b, h => by simp only [shallow, Option.some.injEq] at h; simp [← h]
+  | 0, _ :: _, _, h => by simp [shallow] at h
+  | n + 1, d :: S, b, h => by
+    simp only [shallow] at h
+    rw [List.all_cons, D.holds_eq d]
+    split at h
+    next hd =>
+      rw [D.shallow_eq n _ b h, List.all_append, hd, Bool.true_and]
+    next hd =>
+      simp only [Option.some.injEq] at h
+      simp [← h, hd]
+
+/-- `query`, deciding a type of at most 16 nodes (most types) directly,
+without the memo. -/
+def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
+  match h : D.shallow 16 [c] with
+  | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
+  | none => query D q c
+
+theorem ask_eq (q : Cache D) (c : CType) : (ask D q c).1.1 = D.holds c := (ask D q c).2
 
 /-! ### Variably modified types -/
 
