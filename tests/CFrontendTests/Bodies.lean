@@ -782,7 +782,7 @@ def sourceFactTests : List TestCase :=
   let pf2 := (elabC (emit pf)).1
   -- `__func__`.
   let (pn, dsn) := elabC "const char *f(void) { return __func__; } const char *g(void) { return __FUNCTION__ == __func__ ? \"g\" : 0; }"
-  -- Pragmas.
+  -- Pragmas: each with its own text.
   let pragmaSrc := "#pragma GCC diagnostic push
 struct S {
 #pragma GCC diagnostic ignored \"-Wpadded\"
@@ -790,13 +790,18 @@ struct S {
 int f(void) {
 #pragma STDC FP_CONTRACT OFF
   struct T {
-#pragma GCC diagnostic pop
+#pragma GCC diagnostic warning \"-Wpadded\"
     int b; } t = { 1 };
   if (t.b)
 #pragma GCC diagnostic push
     return ({ int u = 1;
-#pragma GCC diagnostic pop
-      u; });
+#pragma message \"tab	here\"
+      u; }) + (int)sizeof(struct U {
+#pragma GCC diagnostic ignored \"-Wformat\"
+        int c; });
+#pragma GCC unroll 4
+  for (int i = 0, j = 1; i < j; i++)
+    ;
   return 0;
 }
 #pragma frobnicate here
@@ -806,6 +811,14 @@ int x;
   -- `_Pragma` needs the preprocessor; `pp0` has no pragmas.
   let pp0 := (elabC "int x;").1
   let pp2 := ((CFrontend.elaborateOpts {} (emit pp)).toOption).getD pp0
+  let inert (t : String) : String := Pragma.inertPrefix ++ t
+  let bodyPragmas := #["STDC FP_CONTRACT OFF", "GCC diagnostic warning \"-Wpadded\"",
+    "GCC diagnostic ignored \"-Wformat\"", "GCC diagnostic push", "GCC unroll 4"]
+  let filePragmas := #["GCC diagnostic push", "GCC diagnostic ignored \"-Wpadded\"", "frobnicate here"]
+  -- The pragmas of the bodies of the statement expressions of `f`.
+  let stmtExprPragmas (q : Program) : Array String := (nodesOf q "f").flatMap fun e => match e.node with
+    | .stmtExpr _ body _ => body.filterMap fun | .pragma d => some d.text | _ => none
+    | _ => #[]
   [checkEq "subscripts: no errors" (errorIds dss) [],
    checkEq "subscripts: p[i], *p, i[p], a[1], s->a[0] and (*s).a[1]" (subscriptFlags ps "f")
      #[true, false, true, true, true, false, true, false],
@@ -818,6 +831,14 @@ int x;
    check "subscripts: a subscript of a pointer that is not a sum is rejected (must fail)"
      (!ok (unflagDerefs ps true)),
    check "subscripts: no subscript flag is accepted" (ok (unflagDerefs ps false)),
+   checkEq "subscripts: of a pointer to function, which GCC rejects, are rejected"
+     (errorIds (elabC "void g(void); void (*f(void (*p)(void)))(void) { return &p[1]; }").2) ["expr.subscript"],
+   check "subscripts: the checker rejects one of a pointer to function (must fail)"
+     (let q := (elabC "void g(void); void (*f(void (*p)(void)))(void) { return &*(p + 1); }").1
+      ok q && !ok (mapBodies q fun
+        | .ret (some (.mk (.addrOf (.mk (.deref x _) t c l)) t' c' l')) =>
+          #[.ret (some (.mk (.addrOf (.mk (.deref x true) t c l)) t' c' l'))]
+        | s => #[s])),
    checkEq "clobbers: no errors" (errorIds dsa) [],
    checkEq "clobbers: without '%', with the indices of those written with it"
      ((asmInfos pa "f").map fun a => (a.clobbers, a.percentClobbers))
@@ -867,6 +888,19 @@ int x;
      (!ok (mapBodies pf fun
        | .block ls #[st, .for c s b (.decl #["i"])] => #[.block ls #[st, .for c s b (.decl #["i", "i"])]]
        | s => #[s])),
+   check "for: a declaration of no object is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[st, .for c s b (.decl _)] => #[.block ls #[st, .for c s b (.decl #[])]]
+       | s => #[s])),
+   check "for: a declaration whose statements are not its own is rejected (must fail)"
+     (!ok (mapBodies pf fun
+       | .block ls #[.init "i" st, .for c s b (.decl #["i"])] => #[.block ls #[.init "s" st, .for c s b (.decl #["i"])]]
+       | s => #[s]) &&
+      !ok (mapBodies pf fun
+       | .block ls #[.init "i" _, .for c s b (.decl #["i"])] => #[.block ls #[.null, .for c s b (.decl #["i"])]]
+       | s => #[s])),
+   checkEq "for: a declaration of only a tag is rejected"
+     (errorIds (elabC "int f(void) { for (struct S { int a; };;) break; return 0; }").2) ["stmt.for-decl"],
    check "for: without first clauses, the checker accepts it"
      (ok (mapBodies pf fun
        | .block ls body => #[.block ls (body.map fun | .for c s b _ => .for c s b .none | x => x)]
@@ -877,28 +911,49 @@ int x;
    check "__func__: the JSON round trip keeps the mark, written only when true"
      (rt pn && occurrences (JsonCodec.encodeString pn) "\"func\":true" == 2 &&
        occurrences (JsonCodec.encodeString pn) "\"func\":false" == 0),
-   checkEq "pragmas: only the unknown one is warned about" (warningIds dsp) ["pragma.ignored"],
+   checkEq "pragmas: only the unknown ones are warned about" (warningIds dsp) ["pragma.ignored", "pragma.ignored"],
    checkEq "pragmas: no errors" (errorIds dsp) [],
-   checkEq "pragmas: outside function bodies, in order" (pp.pragmas.map (·.text))
-     #["GCC diagnostic push", "GCC diagnostic ignored \"-Wpadded\"", "frobnicate here"],
-   checkEq "pragmas: in the body, in order" (pragmaStmts pp "f")
-     #["STDC FP_CONTRACT OFF", "GCC diagnostic pop", "GCC diagnostic push"],
-   check "pragmas: positions" ((pp.pragmas.map (·.loc.line)) == #[1, 3, 17]),
+   checkEq "pragmas: outside function bodies, in order" (pp.pragmas.map (·.text)) filePragmas,
+   checkEq "pragmas: in the body, in order, those of a type name before its statement"
+     (pragmaStmts pp "f") bodyPragmas,
+   checkEq "pragmas: in a statement expression, as its statement" (stmtExprPragmas pp)
+     #["message \"tab\there\""],
+   check "pragmas: positions" ((pp.pragmas.map (·.loc.line)) == #[1, 3, 22]),
    check "pragmas: the checker accepts them, and the JSON round trip keeps them" (ok pp && rt pp),
-   check "pragmas: in a statement expression, as a statement"
-     ((JsonCodec.encodeString pp).contains "{\"kind\":\"pragma\",\"directive\":{\"text\":\"GCC diagnostic pop\""),
-   check "pragmas: --emit=c prints them in place, and they elaborate back"
+   check "pragmas: --emit=c prints as written only those it can, the others inert"
      (let out := emit pp
-      out.contains "#pragma GCC diagnostic ignored \"-Wpadded\"" && out.contains "#pragma frobnicate here" &&
-      out.contains "_Pragma(\"GCC diagnostic pop\")" && out.contains "  #pragma STDC FP_CONTRACT OFF" &&
-      pp2.pragmas.map (·.text) == pp.pragmas.map (·.text) &&
-      pragmaStmts pp2 "f" == #["STDC FP_CONTRACT OFF", "GCC diagnostic pop", "GCC diagnostic push"] &&
-      (JsonCodec.encodeString pp2).contains "{\"kind\":\"pragma\",\"directive\":{\"text\":\"GCC diagnostic pop\"")
+      out.contains "#pragma lean_cfront inert GCC diagnostic ignored \"-Wpadded\"" &&
+      out.contains "#pragma lean_cfront inert frobnicate here" &&
+      out.contains "  #pragma STDC FP_CONTRACT OFF" &&
+      out.contains "_Pragma(\"lean_cfront inert message \\\"tab\there\\\"\")" &&
+      !out.contains "#pragma GCC diagnostic")
      (emit pp),
+   check "pragmas: --emit=c prints a loop pragma directly before its loop, in the clause's block"
+     ((emit pp).contains "    #pragma GCC unroll 4\n    for (; i < j; i++)") (emit pp),
+   check "pragmas: they elaborate back, as printed, and --emit=c is a fixed point"
+     (pp2.pragmas.map (·.text) == filePragmas.map inert &&
+      pragmaStmts pp2 "f" == #["STDC FP_CONTRACT OFF", inert "GCC diagnostic warning \"-Wpadded\"",
+        inert "GCC diagnostic ignored \"-Wformat\"", inert "GCC diagnostic push", "GCC unroll 4"] &&
+      stmtExprPragmas pp2 == #[inert "message \"tab\there\""] &&
+      emit pp2 == emit pp)
+     s!"{emit pp2}\n{repr (pp2.pragmas.map (·.text))}\n{repr (pragmaStmts pp2 "f")}\n{repr (stmtExprPragmas pp2)}",
+   check "pragmas: a loop pragma no loop follows is printed inert"
+     ((emit (mapBodies pp fun
+       | .ret e => #[.pragma { text := "GCC unroll 8", loc := default }, .ret e]
+       | s => #[s])).contains "#pragma lean_cfront inert GCC unroll 8"),
    check "pragmas: a labelled pragma is printed after a null statement"
      ((emit (mapBodies pp fun
        | .pragma d => #[.label "L" (.pragma d)]
        | s => #[s])).contains "L: ;\n  #pragma STDC FP_CONTRACT OFF"),
+   check "pragmas: a program's diagnostic pragmas do not apply to the output, whose order differs"
+     (let q := (elabC "#pragma GCC diagnostic push\n#pragma GCC diagnostic error \"-Wpadded\"\nint k(void) { return 0; }\n#pragma GCC diagnostic pop\nstruct Q { char c; int x; } q;").1
+      !(emit q).contains "#pragma GCC diagnostic" &&
+      (emit q).contains "#pragma lean_cfront inert GCC diagnostic error \"-Wpadded\"") ,
+   checkEq "pragmas: scalar_storage_order, which the frontend does not model, is rejected"
+     (errorIds (elabC "#pragma scalar_storage_order big-endian\nstruct S { unsigned a; } s = { 1 };").2)
+     ["unsupported.pragma"],
+   checkEq "pragmas: the frontend's inert pragmas are accepted silently"
+     ((elabC "#pragma lean_cfront inert GCC diagnostic error \"-Wpadded\"\nint x;").2.toList.map (·.id)) [],
    check "pragmas: the linker keeps them"
      ((Link.link #[pp]).toOption.any fun q => q.pragmas.size == 3)]
 

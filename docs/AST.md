@@ -53,29 +53,46 @@ poison`, `GCC system_header`, `GCC dependency`, `GCC warning`, `GCC
 error`) do not reach it, as with GCC's `-E`; every other pragma does,
 whether the frontend gives it a meaning or not:
 
-- the pragmas it rejects (`pack`, `weak`, `redefine_extname`, `GCC
-  visibility`, and `STDC` pragmas that would need the floating-point
-  environment: `unsupported.pragma`) leave no program;
-- those it accepts (`GCC diagnostic`, the `STDC` pragmas it supports, the
-  other GCC pragmas) are kept, with whatever effect they have on the
-  elaboration already in the program (`GCC diagnostic` only changes
-  diagnostics, and the accepted `STDC` pragmas keep the default
-  floating-point environment);
-- those it does not know are kept too, after a warning
-  (`pragma.ignored`), so that an embedder can give its own pragmas a
-  meaning.
+- the pragmas it rejects, those that would change the meaning of the
+  program in a way it does not model (`pack`, `scalar_storage_order`,
+  `weak`, `redefine_extname`, `GCC visibility`, and `STDC` pragmas that
+  would need the floating-point environment: `unsupported.pragma`), leave
+  no program;
+- those it accepts silently (`GCC diagnostic`, `GCC optimize`,
+  `push_options` and `pop_options`, the loop pragmas `GCC unroll`, `GCC
+  ivdep` and `GCC novector`, the `STDC` pragmas it supports, and its own
+  `lean_cfront inert` pragmas, below) are kept, with whatever effect they
+  have on the elaboration already in the program (`GCC diagnostic` only
+  changes diagnostics, the optimisation pragmas none, and the accepted
+  `STDC` pragmas keep the default floating-point environment);
+- those it does not know, and the other GCC pragmas, are kept too, after a
+  warning (`pragma.ignored`), so that an embedder can give its own pragmas
+  a meaning.
 
 A pragma among the statements of a function body (a block item, or before
 a sub-statement, `if (c) #pragma GCC unroll 4 for (...)`, where the pragma
 and the statement become a `block` without objects holding both) is a
 `Stmt.pragma` at its place; one among the members of a structure defined
-in a declaration in a body is a `pragma` statement before the
-declaration's statements. Every other pragma, between external
+in a body (in a declaration, or in a type name in an expression, as in
+`sizeof (struct S { ... })`) is a `pragma` statement before the
+statements of the block item (or of the statement expression's value)
+that holds it. Every other pragma, between external
 declarations or inside one (among the members of a structure at file
 scope), is in `Program.pragmas`. A pragma that GCC ignores wherever it is
 (`Syntax.positionalPragma` says which are not) is kept at the first
 boundary between items after it (a member, a block item, an external
 declaration), as the parser places it.
+
+`--emit=c` (*The C output*, below) prints as written only the pragmas
+whose effect the frontend models, or that are harmless where it prints
+them (`Pragma.emitKind`): the `STDC` pragmas (which GCC ignores), its own
+`lean_cfront` pragmas, and a loop pragma directly before the loop it
+applies to. Every other pragma, which the output's reordering could move
+out of its scope (`GCC diagnostic`), or whose effect the frontend does not
+model (an unknown pragma, `GCC optimize`), is printed inert, as `#pragma
+lean_cfront inert T` for the pragma with text `T`: GCC ignores it, and the
+frontend accepts it silently and keeps it, as a pragma with that text, so
+that the output's own output is the same.
 
 (Design note, AST version 1, decision 22: the pragmas in bodies are a new
 statement, added before version 1 is declared stable, rather than an
@@ -789,9 +806,11 @@ loop's own block, and `init` (`ForInit`) says what it is:
   unique names, in order: each is a local of the block, or a variable
   length array its `vlaAlloc` allocates). The `for` is the last statement
   of a `block`, or the last before its final `vlaFree`, and the
-  statements before it are the declaration's: its initialisations and
-  variably modified declarations (and pragmas among the members of a
-  structure it defines). The block's `locals` are the declared objects and
+  statements before it are the declaration's: initialisations,
+  allocations and variably modified declarations of the declared objects,
+  bounds of variably modified types (and pragmas among the members of a
+  structure it defines). It declares at least one object (C11 6.8.5p3; a
+  declaration of only a tag is rejected, `stmt.for-decl`). The block's `locals` are the declared objects and
   the compound literals of the clause, the condition and the step.
 
 So `for (int i = 0, j; i < n; i++) s` is `block [i, j] [init i ..., for
@@ -1502,7 +1521,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   (or `vmPtrAdd`) of the pointer and the index, whichever operand is
   which (`i[p]` too, as `ptrAdd p i`), with `subscript` true; every other
   `deref` (an explicit `*`, `->`, and the ones the frontend makes) has it
-  false, and means the same.
+  false, and means the same. A subscript's pointer is not a pointer to
+  function: GNU C's arithmetic on function pointers does not extend to
+  subscripts, which GCC rejects, and so does the frontend
+  (`expr.subscript`; `&*(p + 1)` is accepted).
   `bitField e composite index` (reads and writes go through the composite
   table's `BitFieldLayout`; a volatile access reads and writes exactly
   `unitSize` bytes at `unitOffset`).
@@ -2181,10 +2203,13 @@ The program's file-scope pragmas (`Program.pragmas`) are printed as
 definition (in the order of item 6) whose position follows it, those before
 the first definition after the prelude (before the enums), and those after
 the last at the end. Their places relative to the types and objects are not
-kept. With file-scope `asm` they are placed by position as the `asm` are
-(*Statements and automatic initialisers*, below). The output's own pragma
-(`GCC diagnostic ignored "-Wint-conversion"`, below) is not printed twice:
-a program pragma with its text is left out when the output begins with it.
+kept, which is why only those whose effect that cannot change are printed
+as written (*Pragmas* above: the `STDC` pragmas, which only matter to the
+function bodies after them), the others inert, `#pragma lean_cfront inert
+...`. With file-scope `asm` they are placed by position as the `asm` are
+(*Statements and automatic initialisers*, below). So a program's `GCC
+diagnostic` pragmas do not apply to the output (not to the output's own
+`GCC diagnostic ignored "-Wint-conversion"`, below, either).
 
 Typedefs are expanded: every type is printed from its structure. The
 typedef name a type was written with is not used.
@@ -2459,9 +2484,14 @@ the layouts are those of the original.
   a first clause (`for (int i = 0, j = 1; ...)` becomes `{ int i; int j; i
   = 0; j = 1; for (; ...) }`).
 - A `pragma` statement is a `#pragma` line, in a statement expression
-  (printed on one line) a `_Pragma("...")` operator. A label whose
-  statement is a pragma is followed by a null statement, `L: ;`, and the
-  pragma goes on the next line.
+  (printed on one line) a `_Pragma("...")` operator, whose string escapes
+  only `\` and `"` (which is what `_Pragma` undoes); as written or inert
+  as *Pragmas* above says. A loop pragma is printed as written when the
+  statement after it is printed as a loop. A loop pragma before the block
+  of a `for` statement whose header cannot hold its first clause is
+  printed in that block, after the clause's statements and directly before
+  the loop. A label whose statement is a pragma is followed by a null
+  statement, `L: ;`, and the pragma goes on the next line.
 - The `return 0` the elaborator adds at the end of `main` is not printed
   (the next elaboration adds it again).
 - Variably modified types (*Variably modified types* above): a hidden
@@ -2630,7 +2660,10 @@ normalisation:
   (`ForInit.none`), the clause's statements staying in its block; a label
   whose statement is a pragma labels a null statement before it;
 - file-scope pragmas move among the definitions (*Layout of the output*),
-  and the positions of every pragma change;
+  and the positions of every pragma change; a pragma printed inert has the
+  text `lean_cfront inert T`; a loop pragma before the block of a `for`
+  statement whose header could not hold the first clause moves into the
+  block, before the loop;
 - initialisers lose their zero members, and a character array initialised
   from a wide string a braced list; an object of internal or no linkage
   with all-zero static data has no initialiser (a tentative definition at
@@ -2715,8 +2748,10 @@ static data, and every function body, under the normalisation above:
   as written;
 - a subscript is listed as `*` of its operand (`(* (ptr+ a i))`), and a
   `for` without its first clause, whose statements are listed in the
-  block before it; a `pragma` statement as `pragma "text"`, where it is;
-  file-scope pragmas are not listed;
+  block before it; a `pragma` statement as `pragma "text"`, where it is,
+  with the text an inert pragma keeps (`lean_cfront inert T` as `T`), and a
+  loop pragma before the block of a `for` statement in the block, before
+  the loop; file-scope pragmas are not listed;
 - an `asm` statement is listed with its structured form, an operand name
   `__lcf_kw_asm` being `asm`, both where the operand is declared and in
   the template's references to it (`%[__lcf_kw_asm]`, with modifiers

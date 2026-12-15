@@ -314,6 +314,10 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     if !p.ty.ty.isPointer || !n.ty.ty.isInteger then
       fail l.pos "expr.subscript" "subscripted value is neither array nor pointer"
     let .pointer pt := p.ty.ty | unreachable!
+    -- GCC's pointer arithmetic on function pointers does not extend to
+    -- subscripts: GCC rejects them.
+    if pt.ty matches .function _ then
+      fail l.pos "expr.subscript" "subscripted value is a pointer to function"
     let sum ← ptrAddE p n false l.pos
     return mkE (.deref sum true) pt .lvalue l.pos
   | .call l fn args => call l.pos fn args
@@ -2118,6 +2122,7 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
     -- lvalue not of array or function type stays an lvalue.
     let alone := init.all fun | .stmt (.expr _ _ none) => true | _ => false
     let mut cat : ValueCat := .rvalue
+    let n := (← get).pragmas.size
     match last with
     | some (.stmt (.expr _ _ (some e))) =>
       let raw ← elabRaw e
@@ -2130,6 +2135,8 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
       else value := some (← lvalueConv raw)
     | some it => stmts := stmts ++ (← blockItems #[it])
     | none => pure ()
+    -- The pragmas in the value's type names are statements before it.
+    stmts := stmts ++ (← takePragmasSince n).map .pragma
     -- The variable length arrays of the body are freed at its end, after
     -- the value is computed: into a temporary of the statement
     -- expression, when there is one.
@@ -2838,13 +2845,16 @@ partial def asBlock (x : ElabM Ast.Stmt) : ElabM Ast.Stmt := do
 partial def blockItems (items : Array BlockItem) : ElabM (Array Ast.Stmt) := do
   let mut out := #[]
   for it in items do
+    -- The pragmas inside an item (among the members of a structure it
+    -- defines, in a declaration or a type name) that no block inside it
+    -- took are statements before it.
+    let n := (← get).pragmas.size
     match it with
-    | .stmt s => out := out.push (← elabStmt s)
+    | .stmt s =>
+      let st ← elabStmt s
+      out := (out ++ (← takePragmasSince n).map Ast.Stmt.pragma).push st
     | .decl d =>
-      let n := (← get).pragmas.size
       let ss ← recovering (elabDeclaration d) (pure #[])
-      -- The pragmas inside the declaration (among the members of a
-      -- structure it defines) are statements before it.
       out := out ++ (← takePragmasSince n).map .pragma ++ ss
   return out
 
@@ -2988,7 +2998,12 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
                   if let some nm := declaratorName decl then
                     if let some (.local u _) ← lookupOrdinary nm then
                       if !objs.contains u then objs := objs.push u
-              pure (ss, .decl objs)
+              -- C11 6.8.5p3: it declares objects (GCC rejects one that
+              -- declares only a tag).
+              if objs.isEmpty then
+                error l.pos "stmt.for-decl" "the 'for' loop initial declaration declares no object"
+                pure (ss, .none)
+              else pure (ss, .decl objs)
           let cnd ← cnd.mapM condition
           let step ← step.mapM elabRValue
           let b ← loopBody body

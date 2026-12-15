@@ -709,8 +709,24 @@ partial def localsLine (locals : Array String) : B (Array String) := do
 
 /-- The lines of a sequence of statements. -/
 partial def seqLines (ss : Array Stmt) : B (Array String) := do
+  -- A loop pragma before the block of a `for` statement is listed in the
+  -- block, before the loop, where `--emit=c` may print it.
+  let mut ss' : Array Stmt := #[]
+  let mut i := 0
+  while h : i < ss.size do
+    match ss[i], ss[i + 1]? with
+    | .pragma p, some (.block ls inner) =>
+      if Pragma.emitKind p.text == .loop && inner.back? matches some (.for ..) then
+        ss' := ss'.push (.block ls ((inner.pop.push (.pragma p)).push inner.back!))
+        i := i + 2
+      else
+        ss' := ss'.push ss[i]
+        i := i + 1
+    | s, _ =>
+      ss' := ss'.push s
+      i := i + 1
   let mut out := #[]
-  for s in ss do out := out ++ (← stmtLines s)
+  for s in ss' do out := out ++ (← stmtLines s)
   return out
 
 partial def subLines (s : Stmt) : B (Array String) := do
@@ -757,7 +773,11 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .ret none => return #["return"]
   | .ret (some e) => return #[s!"return {← px e}"]
   | .null => return #[]
-  | .pragma p => return #[s!"pragma {String.quote p.text}"]
+  | .pragma p =>
+    -- An inert pragma (`--emit=c`'s) is listed as the pragma it keeps.
+    let t := if p.text.startsWith Pragma.inertPrefix then
+      String.ofList (p.text.toList.drop Pragma.inertPrefix.length) else p.text
+    return #[s!"pragma {String.quote t}"]
   | .vlaBound b x => return #[s!"vla-bound {← localName b} {← px x}"]
   | .vlaAlloc n x al => return #[s!"vla-alloc {← localName n} {← px x} align {al}"]
   | .vlaFree ns => return #[s!"vla-free {← ns.toList.mapM localName}"]

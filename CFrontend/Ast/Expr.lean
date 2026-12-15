@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Types
 import CFrontend.Diagnostic
+import CFrontend.Util.Str
 
 /-!
 # Expressions and statements of the elaborated AST
@@ -540,6 +541,40 @@ structure Pragma where
   writes the directive it makes). -/
   loc : SrcPos
   deriving DecidableEq, Repr, Inhabited, BEq
+
+namespace Pragma
+
+/-- The words of a pragma's text, as the elaborator reads them: split at
+white space and `(`. -/
+def words (text : String) : List String :=
+  ((CFrontend.Str.trim text).map fun c => if c == '(' || c.isWhitespace then ' ' else c).splitOn " "
+    |>.filter (· != "")
+
+/-- How `--emit=c` prints a pragma (docs/AST.md, Pragmas). -/
+inductive EmitKind where
+  /-- As written: the `STDC` pragmas, whose effect the frontend models and
+  GCC ignores, and the frontend's own `lean_cfront` pragmas. -/
+  | asWritten
+  /-- A loop pragma (`GCC unroll`, `GCC ivdep`, `GCC novector`): as written
+  when a loop follows it in the output, inert otherwise. -/
+  | loop
+  /-- Every other pragma, whose effect the frontend does not model (or
+  whose scope the output cannot keep, as `GCC diagnostic`'s): inert. -/
+  | inert
+  deriving DecidableEq, Repr
+
+def emitKind (text : String) : EmitKind :=
+  match words text with
+  | "STDC" :: _ | "lean_cfront" :: _ => .asWritten
+  | "GCC" :: w :: _ => if ["unroll", "ivdep", "novector"].contains w then .loop else .inert
+  | _ => .inert
+
+/-- The prefix that makes a pragma inert: `#pragma lean_cfront inert T`,
+which GCC ignores and the frontend accepts silently, keeps the text `T` of
+a pragma that `--emit=c` must not activate. -/
+def inertPrefix : String := "lean_cfront inert "
+
+end Pragma
 
 /-- The first clause of a `for` statement (C11 6.8.5.3), which the loop's
 block holds. -/

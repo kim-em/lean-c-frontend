@@ -642,8 +642,9 @@ requirement `hardwarefloat`).
     Bool` (JSON `subscript`, written only when true): true for `E1[E2]`
     (whose operand is the `ptrAdd` or `vmPtrAdd` of the pointer and the
     index, `i[p]` too), false for an explicit `*`, `->` and the frontend's
-    own. The checker checks the operand of a subscript (`DerefOK`).
-    `--emit=c` prints subscripts as `p[i]`.
+    own. The checker checks the operand of a subscript (`DerefOK`). A
+    subscript of a pointer to function, which GCC rejects, is now rejected
+    (`expr.subscript`). `--emit=c` prints subscripts as `p[i]`.
   - **`for` first clauses.** `Stmt.for` has a fourth field, `init :
     ForInit` (`none`, `expr`, or `decl objects`; JSON `init`, omitted for
     `none`), which says what the first clause of the loop is. The clause
@@ -651,8 +652,10 @@ requirement `hardwarefloat`).
     statement means what it did: a backend can ignore the field. A `for`
     with an expression clause, which used to be a block only when the
     clause made objects, is now always one, `block [] [expr e, for ...]`.
-    The checker checks the placement (`forInitsS`). `--emit=c` prints the
-    clause in the header when it can (`for (int i = 0; ...)`).
+    The checker checks the placement and the clause's statements
+    (`forInitsS`). A `for` declaration of only a tag, which GCC rejects,
+    is now rejected (`stmt.for-decl`). `--emit=c` prints the clause in the
+    header when it can (`for (int i = 0; ...)`).
   - **`__func__`.** `StringData.func : Bool` (default false; JSON `func`,
     written only when true) marks the array of a function's `__func__`
     (and `__FUNCTION__`, `__PRETTY_FUNCTION__`); every `stringLit` of its
@@ -665,8 +668,15 @@ requirement `hardwarefloat`).
     which does nothing; a pragma before a sub-statement and the statement
     become a `block` without objects. Rejected pragmas still leave no
     program, and the accepted ones that the frontend interprets keep
-    their effect (`docs/AST.md`, *Pragmas*). `--emit=c` prints them in
-    place in bodies and among the function definitions at file scope.
+    their effect (`docs/AST.md`, *Pragmas*). `#pragma
+    scalar_storage_order` is now rejected (`unsupported.pragma`), and the
+    loop pragmas (`GCC unroll`, `ivdep`, `novector`) are accepted without
+    a warning. `--emit=c` prints them in place in bodies and among the
+    function definitions at file scope, as written only the `STDC`
+    pragmas and loop pragmas directly before their loops; every other
+    one is inert, `#pragma lean_cfront inert T`, which GCC ignores and the
+    frontend accepts silently (`docs/INTERFACE.md`, *Who supplies
+    what*).
 
 - Transparent unions (GCC's `transparent_union`, which glibc's
   `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent

@@ -1176,10 +1176,96 @@ def sizeofComma (x b : Expr) : Bool :=
       | none => false
   | _ => false
 
+/-- The first clause of a `for` statement that its header can hold
+(`forHead?`): an expression, or the declaration of one object, with its
+initialiser (planned, or a single store) if any. -/
+inductive ForHead where
+  | expr (e : Expr)
+  | decl (v : LocalVar) (init : Option (Array InitItem ⊕ Expr))
+
+/-- A block that is a `for` statement with a first clause (`ForInit`) that
+the loop's header can hold, and the clause: an expression, or the
+declaration of one object of a type that is not variably modified, with
+its initialiser when it is a single store (or the initialiser `declAtInit`
+gives). The block's other objects must be compound literals printed in
+place. Pure, so that whether a block is printed as its `for` statement can
+be asked before printing it. -/
+def forHead? (c : Ctx) (locals : Array String) (body : Array Stmt) : Option ForHead := do
+  let some (.for _ _ _ init) := body.back? | none
+  let pre := body.pop
+  let inPlace (n : String) : Bool := c.declAtInit.contains n || (c.localVars[n]?).isNone
+  match init with
+  | .none => none
+  | .expr =>
+    let #[.expr e] := pre | none
+    if !locals.all inPlace then none
+    return .expr e
+  | .decl objs =>
+    let #[x] := objs | none
+    let some v := c.localVars[x]? | none
+    if v.type.ty.isVM || v.asmRegister.isSome || !(extFor c v.type.ty).isEmpty then none
+    if !locals.contains x || !(locals.all fun n => n == x || inPlace n) then none
+    match pre with
+    | #[] => return .decl v none
+    | #[.init y steps] =>
+      if y != x then none
+      if c.declAtInit.contains x then
+        let items ← initPlan c v.type steps false
+        return .decl v (some (.inl items))
+      match steps with
+      | #[.store path val] => if path.isEmpty then return .decl v (some (.inr val)) else none
+      | _ => none
+    | _ => none
+
+/-- A block that is a `for` statement with a first clause (`ForInit`)
+that the loop's header cannot hold (`forHead?`): printed in braces, the
+clause's statements then the loop. A loop pragma before such a block is
+printed inside it, before the loop (`movePragmas`). -/
+def loopBlock (c : Ctx) (locals : Array String) (body : Array Stmt) : Bool :=
+  (body.back? matches some (.for _ _ _ (.expr)) | some (.for _ _ _ (.decl _))) &&
+    (forHead? c locals body).isNone
+
+/-- A body with its loop pragmas (`Pragma.EmitKind.loop`) before a
+`loopBlock` moved into the block, before its loop: GCC needs the loop
+directly after the pragma. -/
+def movePragmas (c : Ctx) (body : Array Stmt) : Array Stmt := Id.run do
+  let mut out : Array Stmt := #[]
+  let mut i := 0
+  while h : i < body.size do
+    match body[i], body[i + 1]? with
+    | .pragma p, some (.block ls inner) =>
+      if Pragma.emitKind p.text == .loop && loopBlock c ls inner then
+        out := out.push (.block ls (inner.pop.push (.pragma p) |>.push inner.back!))
+        i := i + 2
+      else
+        out := out.push body[i]
+        i := i + 1
+    | s, _ =>
+      out := out.push s
+      i := i + 1
+  return out
+
+/-- Whether lines start with a loop, which a loop pragma before them
+applies to. -/
+def startsLoop (ls : Array String) : Bool :=
+  match ls[0]? with
+  | some l => l.startsWith "for (" || l.startsWith "while (" || l.startsWith "do "
+  | none => false
+
+/-- The operand of `_Pragma` that destringizes (C11 6.10.9) to `t`: only
+`\` and `"` are escaped. -/
+def pragmaString (t : String) : String :=
+  "\"" ++ String.join (t.toList.map fun ch =>
+    if ch == '\\' then "\\\\" else if ch == '"' then "\\\"" else ch.toString) ++ "\""
+
 /-- The line of a pragma: a `#pragma` directive, or in a statement
-expression, which is printed on one line, a `_Pragma` operator. -/
-def pragmaLine (oneLine : Bool) (p : Pragma) : String :=
-  if oneLine then "_Pragma(\"" ++ strEscape p.text ++ "\")" else "#pragma " ++ p.text
+expression, which is printed on one line, a `_Pragma` operator. A pragma
+is printed as written when `Pragma.emitKind` says so, or when `live` (a
+loop pragma before a loop); otherwise inert, after `Pragma.inertPrefix`. -/
+def pragmaLine (oneLine : Bool) (live : Bool) (p : Pragma) : String :=
+  let live := live || Pragma.emitKind p.text == .asWritten
+  let t := if live then p.text else Pragma.inertPrefix ++ p.text
+  if oneLine then "_Pragma(" ++ pragmaString t ++ ")" else "#pragma " ++ t
 
 /-- The block static `x` that the reference `*(T *)&x` (as the elaborator
 refers to a block-scope static of variably modified type) designates. -/
@@ -1428,7 +1514,18 @@ partial def pe (e : Expr) : M (String × Bool) := do
     for n in locals do
       if c.declAtInit.contains n || declared.contains n then continue
       if let some v := c.localVars[n]? then lines := lines.push (localDecl c v)
-    for s in body do lines := lines ++ (← withReader (fun c => { c with oneLine := true }) (stmtLines "" s))
+    let body := movePragmas c body
+    let mut pending : Option Pragma := none
+    for h : i in [0:body.size] do
+      if let .pragma p := body[i] then
+        if Pragma.emitKind p.text == .loop && i + 1 < body.size then
+          pending := some p
+          continue
+      let ls ← withReader (fun c => { c with oneLine := true }) (stmtLines "" body[i])
+      if let some p := pending then
+        lines := lines.push (pragmaLine true (startsLoop ls) p)
+        pending := none
+      lines := lines ++ ls
     match value with
     | some v => lines := lines.push ((← top v) ++ ";")
     | none =>
@@ -1693,6 +1790,7 @@ partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt
     (pre : Array String := #[]) (preStmts : Array String := #[])
     (after : Array (Nat × String) := #[]) : M (Array String) := do
   let c ← read
+  let body := if after.isEmpty then movePragmas c body else body
   let ind2 := ind ++ "  "
   let mut out : Array String := #["{"]
   for l in pre do out := out.push (ind2 ++ l)
@@ -1717,8 +1815,17 @@ partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt
       | some i => later := later.push (i, localDecl c v)
       | none => out := out.push (ind2 ++ localDecl c v)
   for l in preStmts do out := out.push (ind2 ++ l)
+  -- A loop pragma, printed as written when a loop follows it.
+  let mut pending : Option Pragma := none
   for h : i in [0:body.size] do
+    if let .pragma p := body[i] then
+      if Pragma.emitKind p.text == .loop && i + 1 < body.size && !later.any (·.1 == i) then
+        pending := some p
+        continue
     let ls ← stmtLines ind2 body[i]
+    if let some p := pending then
+      out := out.push (ind2 ++ pragmaLine c.oneLine (startsLoop ls) p)
+      pending := none
     if h : 0 < ls.size then
       out := out.push (ind2 ++ ls[0]) ++ ls.extract 1 ls.size
     for (j, l) in later do
@@ -1731,44 +1838,19 @@ partial def subBlock (ind : String) (s : Stmt) : M (Array String) := do
   | .block locals body =>
     -- A `for` statement whose first clause its header holds is printed as
     -- the statement, in braces.
-    if (← forHeader? locals body).isSome then return ← blockLines ind #[] #[s]
+    if (forHead? (← read) locals body).isSome then return ← blockLines ind #[] #[s]
     blockLines ind locals body
   | s => blockLines ind #[] #[s]
 
-/-- A block that is a `for` statement with a first clause (`ForInit`) that
-the loop's header can hold, and the header's first clause, with its `;`: an
-expression, or the declaration of one object of a type that is not
-variably modified, with its initialiser when it is a single store (or the
-initialiser `declAtInit` gives). The block's other objects must be
-compound literals printed in place. -/
-partial def forHeader? (locals : Array String) (body : Array Stmt) : M (Option String) := do
+/-- The header's first clause of a `for` statement with a first clause
+(`forHead?`), with its `;`. -/
+partial def forHeader (h : ForHead) : M String := do
   let c ← read
-  let some (.for _ _ _ init) := body.back? | return none
-  let pre := body.pop
-  let inPlace (n : String) : Bool := c.declAtInit.contains n || (c.localVars[n]?).isNone
-  match init with
-  | .none => return none
-  | .expr =>
-    let #[.expr e] := pre | return none
-    if !locals.all inPlace then return none
-    return some ((← top e) ++ ";")
-  | .decl objs =>
-    let #[x] := objs | return none
-    let some v := c.localVars[x]? | return none
-    if v.type.ty.isVM || v.asmRegister.isSome || !(extFor c v.type.ty).isEmpty then return none
-    if !locals.contains x || !(locals.all fun n => n == x || inPlace n) then return none
-    match pre with
-    | #[] => return some (localDecl c v)
-    | #[.init y steps] =>
-      if y != x then return none
-      if c.declAtInit.contains x then
-        if let some items := initPlan c v.type steps false then
-          return some (localDeclWith c v (← initFromPlan items false))
-        return none
-      match steps with
-      | #[.store path val] => if path.isEmpty then return some (localDeclWith c v (← top val)) else return none
-      | _ => return none
-    | _ => return none
+  match h with
+  | .expr e => return (← top e) ++ ";"
+  | .decl v none => return localDecl c v
+  | .decl v (some (.inl items)) => return localDeclWith c v (← initFromPlan items false)
+  | .decl v (some (.inr val)) => return localDeclWith c v (← top val)
 
 /-- `head` and the statement `s` it labels (`L: `, `case 1: `): a
 statement whose first line is a directive (a pragma) goes on the next line,
@@ -1798,8 +1880,8 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .block locals body =>
     -- A `for` statement with its first clause (`ForInit`), when the header
     -- can hold it.
-    if let some h ← forHeader? locals body then
-      if let some (.for cnd step b _) := body.back? then return ← forLines ind h cnd step b
+    if let some h := forHead? c locals body then
+      if let some (.for cnd step b _) := body.back? then return ← forLines ind (← forHeader h) cnd step b
     -- The block of a selection or iteration statement (C11 6.8.4p3,
     -- 6.8.5p5) whose objects are all compound literals printed in place is
     -- printed as the statement, whose elaboration makes the block again
@@ -1835,7 +1917,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
     labelled ind (l ++ declGuard c s) s
   | .default s => labelled ind ("default: " ++ declGuard c s) s
   | .label n s => labelled ind (n ++ ": " ++ declGuard c s) s
-  | .pragma p => return #[pragmaLine c.oneLine p]
+  | .pragma p => return #[pragmaLine c.oneLine false p]
   | .goto n => return #["goto " ++ n ++ ";"]
   | .break => return #["break;"]
   | .continue => return #["continue;"]
@@ -3255,9 +3337,10 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       return (fdecls, lines, topFwd, fnPlacing) : M _).run ctx |>.run s1
   let gfwd := lines.map (·.1)
   let gdefs := lines.filterMap (·.2)
-  -- The program's file-scope pragmas (but not one the output begins with
-  -- anyway).
-  let pragmas := if s1.intPtrAdd then p.pragmas.filter (·.text != intConversionPragma) else p.pragmas
+  -- The program's file-scope pragmas: as written only those
+  -- `Pragma.emitKind` allows, which the order of the output (composites
+  -- first, then declarations) does not affect; the others inert.
+  let pragmas := p.pragmas
   -- Without file-scope asm, each pragma is printed before the first
   -- function definition after it, or at the end, and those before the first
   -- definition at the start (after the prelude).
@@ -3270,13 +3353,13 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       let off := ((p.functions[i]?).map (·.loc.offset)).getD 0
       while h : j < pragmas.size do
         if pragmas[j].loc.offset < off then
-          if k == 0 then top := top.push (pragmaLine false pragmas[j])
-          else out := out.push (pragmaLine false pragmas[j])
+          if k == 0 then top := top.push (pragmaLine false false pragmas[j])
+          else out := out.push (pragmaLine false false pragmas[j])
           j := j + 1
         else break
       out := out.push "" ++ ls
     for pr in pragmas.extract j pragmas.size do
-      if defs.isEmpty then top := top.push (pragmaLine false pr) else out := out.push (pragmaLine false pr)
+      if defs.isEmpty then top := top.push (pragmaLine false false pr) else out := out.push (pragmaLine false false pr)
     return (top, out)
   let decls : Array String := if !asmMode then gfwd ++ gdefs ++ fnDefs
     else
@@ -3285,7 +3368,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       let fnHoisted := made.map fun (es, z) =>
         (if z then #[strs.size] else #[]) ++ es.map (strs.size + zeros.size + ·)
       fileScopeOrder p strs.size hoisted.size strSyms objects lines topFwd defs fnPlacing fnHoisted
-        (p.fileAsms.map fileAsmLine ++ pragmas.map (pragmaLine false)) pragmas
+        (p.fileAsms.map fileAsmLine ++ pragmas.map (pragmaLine false false)) pragmas
   let flags := if t.ccFlags.isEmpty then "" else s!" (compile with {" ".intercalate t.ccFlags})"
   let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name}{flags} */"]
   -- An integer `+=` a pointer (GCC's extension, `-fpermissive`): printed as

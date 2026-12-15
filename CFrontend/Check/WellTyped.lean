@@ -824,16 +824,27 @@ def forDeclObjectOK (locals : List String) (pre : List Stmt) (x : String) : Bool
     | .vlaAlloc n _ _ => n == x
     | _ => false
 
+/-- A statement of a `for` declaration that declares `objs`: the
+initialisation, allocation or variably modified declaration of one of
+them, a bound of a variably modified type, or a pragma among the members of
+a structure it defines. -/
+def forDeclStmtOK (objs : List String) : Stmt → Bool
+  | .init x _ | .vlaAlloc x _ _ | .vmDecl x => objs.contains x
+  | .vlaBound _ _ | .pragma _ => true
+  | _ => false
+
 /-- The first clause of the `for` statement that ends a block body (`pre`,
 the statements before it; `locals`, the block's): for an expression, the
-one statement `expr e`; for a declaration, objects that are distinct and
-that `forDeclObjectOK` accepts. -/
+one statement `expr e`; for a declaration, at least one object, distinct
+and accepted by `forDeclObjectOK`, and statements that `forDeclStmtOK`
+accepts. -/
 def forClauseOK (locals : List String) (pre : List Stmt) : ForInit → Bool
   | .none => true
   | .expr => match pre with
     | [.expr _] => true
     | _ => false
-  | .decl objs => objs.toList.Nodup && objs.toList.all (forDeclObjectOK locals pre)
+  | .decl objs => !objs.isEmpty && objs.toList.Nodup && objs.toList.all (forDeclObjectOK locals pre) &&
+      pre.all (forDeclStmtOK objs.toList)
 
 /-- Whether a statement is a `for` with a first clause. -/
 def isForWithInit : Stmt → Bool
@@ -1732,11 +1743,14 @@ def CommaOK (r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ r.cat = .rvalue ∧ T.erase = r.ty.erase
 
 /-- An operand a subscript `E1[E2]` (6.5.2.1p2) dereferences: the sum of
-a pointer and an index (`ptrAdd` or `vmPtrAdd`, adding). -/
+a pointer and an index (`ptrAdd` or `vmPtrAdd`, adding), not a pointer to
+function. -/
 def subscriptOperandB (x : Expr) : Bool :=
-  match x.node with
-  | .ptrAdd _ _ _ false | .vmPtrAdd _ _ _ false => true
-  | _ => false
+  (match x.node with
+    | .ptrAdd _ _ _ false | .vmPtrAdd _ _ _ false => true
+    | _ => false) &&
+  -- Not a pointer to function, which GCC does not subscript.
+  !(x.ty.ty matches .pointer (.mk (.function _) _ _))
 
 /-- `*x` (6.5.3.2p2, p4): `x` is a pointer rvalue; the result is an lvalue
 (or function designator) of the pointee type. A subscript (`sub`) has an
