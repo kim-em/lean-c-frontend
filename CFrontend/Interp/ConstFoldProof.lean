@@ -1000,7 +1000,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.ty, Expr.loc]
         have hcomb : ∀ wx (s : IState),
             combine (.mk (.conv k x fc) T cat loc) #[wx] s = convert x.ty.ty T.ty wx loc s := by
-          intro wx s; rfl
+          intro wx s; rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
         split at h
         · rename_i kt hkt
           have key : ∃ wx, Evals Γ x wx ∧ PlanOK Γ x wx ∧ ∀ s : IState, s.ctx.prog = Γ.prog →

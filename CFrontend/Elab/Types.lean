@@ -206,6 +206,8 @@ structure AttrInfo where
   tlsModel : Option TlsModel := none
   /-- `mode`, for an integer mode: the width in bytes it selects. -/
   mode : Option (Nat × SrcPos) := none
+  /-- `transparent_union`, where it was written. -/
+  transparentUnion : Option SrcPos := none
   deriving Inhabited
 
 def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
@@ -225,6 +227,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   gnuInline := a.gnuInline || b.gnuInline
   tlsModel := b.tlsModel <|> a.tlsModel
   mode := b.mode <|> a.mode
+  transparentUnion := a.transparentUnion <|> b.transparentUnion
 
 /-- Where an attribute list appears. -/
 inductive AttrSite where
@@ -248,7 +251,7 @@ def normAttrName (n : String) : String :=
 /-- Attributes that change the ABI, the type system or the program's
 behaviour, so that ignoring them would silently miscompile. -/
 def rejectedAttrs : List String :=
-  ["ms_abi", "sysv_abi", "regparm", "vector_size", "transparent_union", "hardbool", "strub",
+  ["ms_abi", "sysv_abi", "regparm", "vector_size", "hardbool", "strub",
    "scalar_storage_order", "stdcall", "fastcall", "thiscall", "cdecl", "vectorcall",
    "ms_struct", "gcc_struct", "interrupt", "naked", "ifunc", "cleanup", "constructor",
    "destructor", "weakref", "common", "copy", "target", "target_clones", "ext_vector_type",
@@ -345,6 +348,15 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | "word" | "pointer" => pure t.pointer.size
       | _ => fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
     return { info with mode := some (bytes, pos) }
+  | "transparent_union" =>
+    if !(args matches .none | .exprs #[]) then
+      fail pos "attr.bad-argument" "wrong number of arguments specified for 'transparent_union' attribute"
+    -- On a union's definition (`composite`), or on a typedef's declarator
+    -- (`decl`, checked by `declOne`); GCC ignores it elsewhere, with a
+    -- warning, and so changes nothing that it would not reject.
+    if site != .composite && site != .decl then
+      fail pos "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef"
+    return { info with transparentUnion := some pos }
   | "always_inline" => return { info with alwaysInline := true }
   | "noinline" => return { info with noinline := true }
   | "gnu_inline" => return { info with gnuInline := true }
@@ -534,6 +546,32 @@ def hasAnonymousComposite (specs : Array DeclSpec) : Bool :=
 
 /-- The integer kind of an integer type. -/
 def intKindOfType (t : CType) : ElabM (Option IntKind) := return intKindOf? (← get) t
+
+/-- Make the complete composite `id` a transparent union (GCC's
+`transparent_union`; docs/AST.md, *Transparent unions*). GCC makes a union
+transparent when its machine mode is its first member's, and otherwise
+ignores the attribute with a warning ("union cannot be made transparent"):
+for a union without members, whose first member is a bit-field or of a
+floating type, or whose first member is smaller than the union. Those are
+`attr.transparent-union` errors here. Of the others, only a first member of
+integer or pointer type (of the union's size) is supported. -/
+def makeTransparent (id : CompositeId) (pos : SrcPos) : ElabM Unit := do
+  let c ← getComposite id
+  if !c.isUnion then
+    fail pos "unsupported.attribute" "attribute 'transparent_union' on a structure (GCC ignores it there)"
+  let cannot := "union cannot be made transparent"
+  let some m := c.members[0]? | fail pos "attr.transparent-union" s!"{cannot}: it has no members"
+  if m.bitField.isSome then fail pos "attr.transparent-union" s!"{cannot}: its first member is a bit-field"
+  let ty := m.type.ty
+  if ty matches .float _ | .complex _ then
+    fail pos "attr.transparent-union" s!"{cannot}: its first member has a floating type"
+  let size := ((← layoutOf? ty).map (·.size)).getD 0
+  if size != c.size then
+    fail pos "attr.transparent-union" s!"{cannot}: its first member is smaller than the union"
+  if (intKindOf? (← get) ty).isNone && !ty.isPointer then
+    fail pos "unsupported.transparent-union"
+      "a transparent union whose first member is not of integer or pointer type is not supported"
+  setComposite id { c with transparentUnion := true }
 
 mutual
 
@@ -782,6 +820,8 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
       fail pos "decl.tag-kind" s!"'{tag.getD ""}' defined as the wrong kind of tag"
   match members with
   | none =>
+    if let some p := ai.transparentUnion then
+      fail p "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition"
     let some n := tag | fail pos "decl.invalid-type-spec" s!"{kw} without a tag or members"
     let found ← if declOnly then lookupTagHere n else lookupTag n
     match found with
@@ -865,6 +905,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
                       defRange := some ⟨pos, close.pos⟩ }
     noteFlexContaining id
     noteAtomicContaining id
+    if let some p := ai.transparentUnion then makeTransparent id p
     return .composite id
 
 

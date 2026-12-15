@@ -566,6 +566,18 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Transparent unions (GCC's `transparent_union`, which glibc's
+  `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
+  unions*; ledger 25) are accepted. `Composite.transparentUnion` marks
+  one, whose first member has integer or pointer type and the union's
+  size, and `ConvKind.toTransparentUnion` is the conversion of an
+  argument into it: its operand has the type of a member (the first one
+  of that type is the member set), the union's other bytes are
+  indeterminate, and the argument is passed with the ABI of the first
+  member. In JSON, the composite's optional `"transparentUnion":true` and
+  the conversion kind `"toTransparentUnion"`; JSON stays at version 1.
+  `--emit=c` prints the argument as written and the attribute on the
+  definition.
 - Bit-field values have GCC's types (`docs/AST.md`, *Types* and *The
   composite table*). A new integer kind `IntKind.bits (signed : Bool)
   (width : Nat)`, for widths below 128 other than 8, 16, 32 and 64, is

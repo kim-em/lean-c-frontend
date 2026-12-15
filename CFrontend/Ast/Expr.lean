@@ -68,6 +68,12 @@ inductive ConvKind where
   | cast
   /-- A cast to `void`: the value is discarded (6.3.2.2). -/
   | toVoid
+  /-- An argument for a parameter of a transparent union type (GCC's
+  `transparent_union`; docs/AST.md, *Transparent unions*): the union
+  whose member is the operand's value. The operand has the type of a
+  member, and the member is the first one of that type (the one GCC
+  chooses); the other bytes of the union are indeterminate. -/
+  | toTransparentUnion
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- The kinds of the conversion of a cast expression (`ExprNode.conv` with

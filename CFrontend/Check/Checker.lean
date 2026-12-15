@@ -1709,7 +1709,8 @@ termination_by xs.size - i
 
 /-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
 def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
-  C.members.all fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))
+  C.members.all (fun m => decide (tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m))) &&
+    decide (TransparentWF t p C)
 
 /-- Decide `EnumWF` over the enumerators in place. -/
 def enumWFB (t : Target) (e : EnumInfo) : Bool :=

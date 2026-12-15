@@ -634,6 +634,15 @@ def truthOf (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
   | .complex _, .complex re im => return !re.isZero || !im.isZero
   | _, _ => truthy v loc
 
+/-- An argument converted into a transparent union (`ConvKind.toTransparentUnion`):
+the union whose member of type `src` has the value `v`, at offset 0, the
+other bytes indeterminate. -/
+def toTransparent (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
+  let s ← get
+  let bs ← encode src v loc
+  let n := sizeOf s.ctx.prog s.ctx.target dst
+  return .agg (bs ++ Array.replicate (n - bs.size) MByte.undef)
+
 /-- Convert `v` from type `src` to type `dst` (C11 6.3). A floating
 conversion is recorded if its result is free (`noteFloat`). -/
 def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
@@ -1142,6 +1151,7 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .unary op kind _ => unaryOp op kind vs[0]! loc
   | .logNot x => return .int (if (← truthOf x.ty.ty vs[0]! loc) then 0 else 1)
+  | .conv .toTransparentUnion x _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
   | .conv _ x _ => convert x.ty.ty e.ty.ty vs[0]! loc
   | _ => internal loc "combining the operands of a node that is not a value combinator"
 
@@ -1363,6 +1373,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       | p, _ => return .ptr p
     | .toVoid => let _ ← evalRV dn x; return .void
     | .nullToPointer => let _ ← evalRV dn x; return .ptr .null
+    | .toTransparentUnion => toTransparent x.ty.ty e.ty.ty (← evalRV dn x) loc
     | _ => convert x.ty.ty e.ty.ty (← evalRV dn x) loc
   | .unary op kind x => unaryOp op kind (← evalRV dn x) loc
   | .logNot x => return .int (if (← truthOf x.ty.ty (← evalRV dn x) loc) then 0 else 1)

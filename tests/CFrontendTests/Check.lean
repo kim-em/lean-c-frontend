@@ -787,6 +787,46 @@ def complexTests : List TestCase :=
    reject "a long double _Complex value"
      (cplxFn #[.expr (e (.conv .cast zR false) (ty (.complex .longDouble))), retZ])]
 
+/-! ## Transparent unions -/
+
+/-- `union { int *p; void *v; }`, transparent when `tr`, with the given
+members. -/
+def tuU (tr : Bool := true) (isUnion : Bool := true)
+    (members : Array Member := #[{ name := some "p", type := ptr intT, offset := 0, align := 8 },
+                                 { name := some "v", type := ptr voidT, offset := 0, align := 8 }])
+    (size : Nat := 8) : Composite :=
+  { tag := none, isUnion, size, align := 8, complete := true, hasFlexibleArray := false,
+    packed := false, transparentUnion := tr, members }
+def tuT : QualType := ty (.composite 0)
+def gT : FunType := .mk voidT [tuT] false true
+def gFn : Expr :=
+  e (.conv .functionDecay (lv (.var (.global "g")) (ty (.function gT))) false) (ptr (ty (.function gT)))
+/-- `void g(U); void f(T *x) { g(x); }`, the argument `x` converted into the
+union (`toTransparentUnion`). -/
+def tuCall (c : Composite) (argT : QualType := ptr intT) (k : ConvKind := .toTransparentUnion) : Program :=
+  prog #[fn "g" gT,
+         fn "f" (.mk voidT [argT] false true) #[param "x" argT] #[]
+           (some (.block #[] #[.expr (e (.call gFn #[e (.conv k (rd (local_ "x" argT)) false) tuT] gT) voidT),
+             .ret none]))]
+    #[] #[c]
+
+def transparentTests : List TestCase :=
+  [pass "g(x) for a transparent union with an int * member" (tuCall (tuU)),
+   pass "g(x) for its void * member" (tuCall (tuU) (ptr voidT)),
+   reject "g(x) for a union that is not transparent" (tuCall (tuU false)),
+   reject "g(x) of a type that is no member's" (tuCall (tuU) (ptr longT)),
+   reject "toTransparentUnion from a cast" (tuCall (tuU) (ptr intT) .cast),
+   reject "a transparent structure" (tuCall (tuU true false)),
+   reject "a transparent union with no members" (prog #[] #[] #[tuU true true #[]]),
+   reject "a transparent union whose first member is smaller"
+     (prog #[] #[] #[tuU true true #[{ name := some "c", type := charT, offset := 0, align := 1 },
+                                     { name := some "p", type := ptr intT, offset := 0, align := 8 }]]),
+   reject "a transparent union whose first member is a double"
+     (prog #[] #[] #[tuU true true #[{ name := some "d", type := ty (.float .double), offset := 0, align := 8 }]]),
+   pass "a transparent union whose first member is a long"
+     (prog #[] #[] #[tuU true true #[{ name := some "l", type := longT, offset := 0, align := 8 },
+                                     { name := some "i", type := intT, offset := 0, align := 4 }]])]
+
 def suites : List (String × List TestCase) :=
   [("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
@@ -796,6 +836,7 @@ def suites : List (String × List TestCase) :=
    ("checker: nullptr comparisons", nullptrCmpTests), ("checker: pointer subtraction", ptrDiffTests),
    ("checker: typedefs", typedefTests),
    ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
-   ("checker: nested composites", compositeScaleTests), ("checker: complex arithmetic", complexTests)]
+   ("checker: nested composites", compositeScaleTests), ("checker: complex arithmetic", complexTests),
+   ("checker: transparent unions", transparentTests)]
 
 end CFrontendTests.CheckTests

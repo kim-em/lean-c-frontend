@@ -1359,7 +1359,10 @@ target type `T`, which is unqualified):
   `pointerToPointer` (6.3.2.3p1, p2, p7): between the named type classes;
 * `defaultArgPromotion` (6.5.2.2p6): `float` to `double`, or an integer
   type to its integer promotion, as for `intPromotion`;
-* `toVoid` (6.3.2.2): to `void`.
+* `toVoid` (6.3.2.2): to `void`;
+* `toTransparentUnion` (GCC's `transparent_union`): `T` is a complete
+  transparent union, and `x` has the (unqualified) type of one of its
+  ordinary members.
 Every kind but the first three takes an rvalue. -/
 def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   T.quals = {} ∧
@@ -1392,6 +1395,15 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
        | .int (.bits sg w) => T.ty = .int (IntKind.bits sg w).carrier
        | _ => False))
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
+  | .toTransparentUnion =>
+    x.cat = .rvalue ∧
+    match T.ty with
+    | .composite c =>
+      match Γ.prog.composites[c]? with
+      | some C => C.transparentUnion = true ∧ C.complete = true ∧
+          ∃ m ∈ C.members.toList, m.bitField = none ∧ m.type.ty.erase = x.ty.ty.erase
+      | none => False
+    | _ => False
 
 /-- The cast flag of a conversion node `conv k x fromCast : T`
 (`ExprNode.conv`): the conversion of a cast expression (6.5.4) has a kind
@@ -2841,10 +2853,25 @@ def CompositesAcyclic (p : Program) : Prop :=
   ∃ rank : Nat → Nat, ∀ c C, p.composites[c]? = some C → ∀ m ∈ C.members.toList,
     ∀ d, valueComposite? m.type.ty = some d → rank d < rank c
 
-/-- An entry of the composite table: its member types resolve, and when
-complete every member agrees with it. -/
+/-- A transparent union (GCC's `transparent_union`, as the frontend accepts
+it; docs/AST.md, *Transparent unions*): a complete union whose first member
+is an ordinary member of integer or pointer type, of the union's size. -/
+def TransparentWF (t : Target) (p : Program) (C : Composite) : Prop :=
+  C.transparentUnion = true → C.isUnion = true ∧ C.complete = true ∧
+    match C.members[0]? with
+    | some m => m.bitField = none ∧ (isIntegerTy p m.type.ty = true ∨ isPointerTy m.type.ty = true) ∧
+        sizeOfTy t p m.type.ty = some C.size
+    | none => False
+
+instance : Decidable (TransparentWF t p C) := by
+  unfold TransparentWF; split <;> infer_instance
+
+/-- An entry of the composite table: its member types resolve, when
+complete every member agrees with it, and a transparent union is one
+(`TransparentWF`). -/
 def CompositeWF (t : Target) (p : Program) (C : Composite) : Prop :=
-  ∀ m ∈ C.members.toList, tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)
+  (∀ m ∈ C.members.toList, tyOK t p m.type.ty = true ∧ (C.complete = true → MemberWF t p C m)) ∧
+    TransparentWF t p C
 
 /-- An entry of the enum table: every enumerator value is representable in
 the compatible type (6.7.2.2p2, p4). -/

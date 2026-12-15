@@ -35,7 +35,7 @@ compiler core links objects itself.
   structure or union of a later unit is identified with an earlier unit's
   entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
   both untagged), and the same members, of the same types, at the same
-  offsets; a composite contained by value is compared with its members,
+  offsets, and both transparent unions or neither; a composite contained by value is compared with its members,
   one reached through a pointer by its tag. Enumerations likewise, by tag,
   type and enumerators. A forward declaration (an incomplete tagged
   structure or union, `enum E;` or C23 `enum E : T;`) is bound to the
@@ -215,7 +215,7 @@ partial def typeKey (p : Program) (visiting : List Nat) (byValue : Bool) : CType
   | t => reprStr t
 where
   membersKey (p : Program) (visiting : List Nat) (c : Composite) : String :=
-    s!"\{{c.size},{c.align}|" ++ ";".intercalate (c.members.toList.map fun m =>
+    s!"\{{c.size},{c.align}{if c.transparentUnion then ",transparent" else ""}|" ++ ";".intercalate (c.members.toList.map fun m =>
       s!"{m.name.getD ""}:{qualKey m.type}{typeKey p visiting true m.type.ty}:{m.offset}:{m.bitField.map (·.width)}") ++ "}"
 
 /-- The key of a complete composite: its kind, tag and members, those of

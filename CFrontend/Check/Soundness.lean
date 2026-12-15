@@ -1494,8 +1494,10 @@ theorem forAllA_mem {f : α → Check} {xs : Array α} (h : forAllA f xs 0 = .ok
 
 theorem compositeWFB_sound {t : Target} {p : Program} {C : Composite}
     (h : compositeWFB t p C = true) : CompositeWF t p C := by
-  intro m hm
-  have := Array.all_eq_true_iff_forall_mem.1 h m (by simpa using hm)
+  unfold compositeWFB at h
+  rw [Bool.and_eq_true] at h
+  refine ⟨fun m hm => ?_, of_decide_eq_true h.2⟩
+  have := Array.all_eq_true_iff_forall_mem.1 h.1 m (by simpa using hm)
   exact of_decide_eq_true this
 
 theorem enumWFB_sound {t : Target} {e : EnumInfo} (h : enumWFB t e = true) : EnumWF t e := by

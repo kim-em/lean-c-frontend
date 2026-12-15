@@ -768,6 +768,10 @@
         "defRange": {
           "description": "The definition, from the keyword to the closing brace, where the type is completed; optional, absent when there is none.",
           "$ref": "#/$defs/range"
+        },
+        "transparentUnion": {
+          "description": "GCC's transparent_union: a union whose first member is of integer or pointer type and of the union's size (docs/AST.md, Transparent unions); optional, absent when false.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -865,7 +869,8 @@
         "defaultArgPromotion",
         "assign",
         "cast",
-        "toVoid"
+        "toVoid",
+        "toTransparentUnion"
       ]
     },
     "arithOp": {

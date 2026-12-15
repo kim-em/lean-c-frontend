@@ -1185,6 +1185,17 @@ partial def pe (e : Expr) : M (String × Bool) := do
       if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
       pe x
     | .lvalue => pe x
+    -- The argument as written: GCC chooses the member again from its type,
+    -- and the one the program records is the one GCC chooses for it. (The
+    -- member's type need not lead to the same member: a `char *` argument
+    -- converts to the `void *` member of `union { int *p; void *v; }`,
+    -- and a `void *` argument to its `int *` member.)
+    | .toTransparentUnion =>
+      match x.node with
+      | .conv k y false =>
+        if k == .assign || k == .toBool || k == .nullToPointer || k == .pointerToPointer ||
+            k == .intToPointer || k == .pointerToInt then pe y else pe x
+      | _ => pe x
     | .toVoid =>
       -- The generic `__atomic_load` and `__atomic_exchange` into a buffer
       -- (of a type the `_n` forms do not take).
@@ -2384,7 +2395,8 @@ def compAttrs (c : Ctx) (comp : Composite) : String × Array MemberAttrs :=
   let (attrs, ca) := inferAlignments c comp
   -- The alignment of a typedef-aligned composite goes on the typedef.
   let ca := if typedefAligned comp then 1 else ca
-  let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else [])
+  let as := (if comp.packed then ["packed"] else []) ++ (if ca > 1 then [s!"aligned({ca})"] else []) ++
+    (if comp.transparentUnion then ["transparent_union"] else [])
   (if as.isEmpty then "" else "__attribute__((" ++ ", ".intercalate as ++ ")) ", attrs)
 
 /-- The lines of the body of a composite: `{`, members, `}`. -/

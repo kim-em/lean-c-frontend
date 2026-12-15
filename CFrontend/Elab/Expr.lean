@@ -486,6 +486,52 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     fail pos "conv.incompatible"
       s!"incompatible types in {what}: '{← showType e.ty}' to '{← showType target}'"
 
+/-- The member of a transparent union that an argument of type `e.ty`
+converts to, as GCC chooses it (black-box tests, and GCC's manual): the
+first member whose type is compatible with the argument's; or a pointer
+member, for a pointer argument, when either pointee is `void` (and not
+a function's, for the other) or the pointees are compatible, and the
+member's pointee has all the qualifiers of the argument's; or the first
+pointer member, for a null pointer constant. A pointer member that would
+need its qualifiers dropped is taken only if no member fits better
+(`convertAssign` then reports it, as GCC warns). -/
+def transparentMember (c : Composite) (e : AExpr) : ElabM (Option Member) := do
+  let s ← get
+  let null ← isNullPointerConstant e
+  let mut marginal : Option Member := none
+  for m in c.members do
+    if m.bitField.isSome then continue
+    let mt := m.type.ty
+    if compatibleType s mt e.ty.ty then return some m
+    let .pointer l := mt | continue
+    if let .pointer r := e.ty.ty then
+      if l.ty.isVoid || r.ty.isVoid || compatibleType s l.ty r.ty then
+        if l.quals.includes r.quals then return some m
+        if marginal.isNone then marginal := some m
+    if null then return some m
+  return marginal
+
+/-- Convert an argument for a parameter of type `target` (C11 6.5.2.2p7):
+as if by assignment, or, for a parameter of a transparent union type and
+an argument of another type, to the member `transparentMember` chooses and
+then into the union (`ConvKind.toTransparentUnion`). `what` names the
+argument. -/
+def convertArgument (e : AExpr) (target : QualType) (what : String) : ElabM AExpr := do
+  if let .composite id := target.ty then
+    let c ← getComposite id
+    let same := match e.ty.ty with
+      | .composite d => d == id
+      | _ => false
+    if c.transparentUnion && !same then
+      match ← transparentMember c e with
+      | some m =>
+        let x ← convertAssign e m.type.unqual what
+        return conv .toTransparentUnion x (target.unqual.withWritten target.written)
+      | none =>
+        fail e.loc "conv.incompatible"
+          s!"incompatible type for {what}: '{← showType e.ty}' is not the type of a member of the transparent union '{← showType target}'"
+  convertAssign e target what
+
 /-- Default argument promotions (C11 6.5.2.2p6). -/
 def defaultArgPromote (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
