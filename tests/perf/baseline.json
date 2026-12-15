@@ -11,6 +11,9 @@
     "arith-chains [json]": {
       "serialise": 0.0036494609293006392
     },
+    "array-lengths [json]": {
+      "serialise": 0.497
+    },
     "callback-params": {
       "check": 0.0270746064554664,
       "elaborate": 0.18818619784503424,
@@ -41,6 +44,9 @@
       "preprocess": 0.04135164527451631,
       "serialise": 0.010946789875033374
     },
+    "composite-chains [json]": {
+      "serialise": 1.429
+    },
     "const-chain": {
       "check": 0.03596754978158507,
       "elaborate": 0.5539542052659178,
@@ -62,6 +68,9 @@
     },
     "declarations [json]": {
       "serialise": 12.232478580727195
+    },
+    "deep-typedef [json]": {
+      "serialise": 0.121
     },
     "emit-c-functions": {
       "check": 1.6365228595011374,
@@ -233,6 +242,9 @@
     "typedef-exprs [json]": {
       "serialise": 1.2487468103571104
     },
+    "typedef-pointers [json]": {
+      "serialise": 0.18
+    },
     "typedef-shadowing": {
       "check": 0.8080658569719581,
       "elaborate": 1.736123144691774,
@@ -257,6 +269,9 @@
       },
       "arith-chains [json]": {
         "serialise": 0.0032783935871423
+      },
+      "array-lengths [json]": {
+        "serialise": 0.497
       },
       "callback-params": {
         "check": 0.025912175691911378,
@@ -288,6 +303,9 @@
         "preprocess": 0.04135164527451631,
         "serialise": 0.010946789875033374
       },
+      "composite-chains [json]": {
+        "serialise": 1.429
+      },
       "const-chain": {
         "check": 0.034020784337373614,
         "elaborate": 0.5348435479700027,
@@ -309,6 +327,9 @@
       },
       "declarations [json]": {
         "serialise": 12.232478580727195
+      },
+      "deep-typedef [json]": {
+        "serialise": 0.121
       },
       "emit-c-functions": {
         "check": 1.6365228595011374,
@@ -480,6 +501,9 @@
       "typedef-exprs [json]": {
         "serialise": 1.2487468103571104
       },
+      "typedef-pointers [json]": {
+        "serialise": 0.18
+      },
       "typedef-shadowing": {
         "check": 0.8080658569719581,
         "elaborate": 1.720807957775071,
@@ -503,6 +527,9 @@
       },
       "arith-chains [json]": {
         "serialise": 0.0028911578096905274
+      },
+      "array-lengths [json]": {
+        "serialise": 0.497
       },
       "callback-params": {
         "check": 0.0270746064554664,
@@ -534,6 +561,9 @@
         "preprocess": 0.04135164527451631,
         "serialise": 0.010946789875033374
       },
+      "composite-chains [json]": {
+        "serialise": 1.429
+      },
       "const-chain": {
         "check": 0.03400441739627858,
         "elaborate": 0.5539542052659178,
@@ -555,6 +585,9 @@
       },
       "declarations [json]": {
         "serialise": 10.816496881745266
+      },
+      "deep-typedef [json]": {
+        "serialise": 0.121
       },
       "emit-c-functions": {
         "check": 1.5487716076742861,
@@ -726,6 +759,9 @@
       "typedef-exprs [json]": {
         "serialise": 1.2487468103571104
       },
+      "typedef-pointers [json]": {
+        "serialise": 0.18
+      },
       "typedef-shadowing": {
         "check": 0.7342246627671004,
         "elaborate": 1.736123144691774,
@@ -749,6 +785,9 @@
       },
       "arith-chains [json]": {
         "serialise": 0.0036494609293006392
+      },
+      "array-lengths [json]": {
+        "serialise": 0.497
       },
       "callback-params": {
         "check": 0.02690746250154952,
@@ -780,6 +819,9 @@
         "preprocess": 0.04135164527451631,
         "serialise": 0.010946789875033374
       },
+      "composite-chains [json]": {
+        "serialise": 1.429
+      },
       "const-chain": {
         "check": 0.03596754978158507,
         "elaborate": 0.45755200286239367,
@@ -801,6 +843,9 @@
       },
       "declarations [json]": {
         "serialise": 8.395338620915503
+      },
+      "deep-typedef [json]": {
+        "serialise": 0.121
       },
       "emit-c-functions": {
         "check": 1.182117549971037,
@@ -971,6 +1016,9 @@
       },
       "typedef-exprs [json]": {
         "serialise": 1.2487468103571104
+      },
+      "typedef-pointers [json]": {
+        "serialise": 0.18
       },
       "typedef-shadowing": {
         "check": 0.6031345514076943,

@@ -37,6 +37,7 @@ run "second target (aarch64-linux)" tests/aarch64/run.sh
 run "64-bit long double (x86_64-linux-ldbl64)" tests/ldbl64/run.sh
 run "JSON interface" tests/json/run.sh
 run "real code" tests/realcode/run.sh
+run "musl and libc-test" tests/realcode/musl.sh
 run "preprocessor agreement" tests/cpp/agree.sh
 run "performance" tests/perf/run.sh
 run "determinism" tests/determinism/run.sh

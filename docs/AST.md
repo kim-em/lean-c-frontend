@@ -1455,8 +1455,9 @@ An `init` statement (and a `compoundLit`) holds designator-free
   composite index` and `element index` steps from the object); a path
   ending in a bit-field member is a bit-field write;
 - `zero path`: the subobject at `path` is zero-initialised (6.7.9p10). Every
-  member not explicitly initialised gets one (6.7.9p21); a wholly
-  uninitialised aggregate gets a single step for the whole of it;
+  member not explicitly initialised gets one (6.7.9p21), apart from a
+  flexible array member, which has no elements; a wholly uninitialised
+  aggregate gets a single step for the whole of it;
 - `string path units count`: a character array initialised from a string
   literal: the first `count` code units, then zeros to the array's length.
 
@@ -1872,9 +1873,23 @@ the layouts are those of the original.
   string as for static data). A `zero` step is left implicit (C11
   6.7.9p21) unless an earlier element overlaps it. A compound literal of
   such a type is printed as a compound literal, `((const T){ ... })`. In a
-  dialect without empty initialiser braces (C11 and C17 without GNU
+  dialect without empty initialiser braces (C99, C11 and C17 without GNU
   extensions), an all-zero aggregate is `{0}` rather than `{}`, here and in
-  static data.
+  static data; but an object of internal or no linkage whose static data
+  is all zero (`zero`, or an aggregate printed as `{}` or `{0}`) is
+  defined without an initialiser (`static T x;`, zero-initialised: C11
+  6.7.9p10, and 6.9.2p2 at file scope), which elaborates to `zero` again,
+  where `= 0` would elaborate to a conversion of `0` (printed `0U`) and
+  `{0}` to an explicit zero first element (printed `{ [0] = 0 }`). An
+  external one keeps an initialiser, so that it stays a strong definition
+  (a tentative definition is a common symbol under `-fcommon`, which an
+  alias cannot target): a scalar's zero as a conversion prints it (`0U`,
+  `0x0p+0`, `((T *)0)`), and an aggregate's `{}`, after `__extension__` in
+  a dialect without empty braces, where `{}` is a GNU extension.
+- The block a selection or iteration statement has (C11 6.8.4p3, 6.8.5p5),
+  when its only objects are compound literals printed in place, is not
+  printed: the statement alone elaborates to it again (in braces, it would
+  gain a block each time the output was printed again).
 - Every sub-statement of `if`, `while`, `do`, `for` and `switch` is printed
   as a block. `case` values are printed in the promoted type of the
   controlling expression; ranges as `case lo ... hi:`.
@@ -2034,7 +2049,9 @@ normalisation:
 - sub-statements become blocks; a statement expression without a value
   gets a final null statement;
 - initialisers lose their zero members, and a character array initialised
-  from a wide string a braced list;
+  from a wide string a braced list; an object of internal or no linkage
+  with all-zero static data has no initialiser (a tentative definition at
+  file scope);
 - K&R definitions and unprototyped declarations of functions defined with
   `()` become prototyped; calls to them gain the argument conversions of
   the prototype, and a pointer to such a function a conversion to the
@@ -2057,7 +2074,7 @@ static data, and every function body, under the normalisation above:
   enumerator names; string literals and the generated objects not listed,
   an address of a string literal printed as its contents; a function with a
   body listed with the prototype of its body; tentative definitions as
-  definitions, no linkage as internal; objects of internal or no linkage
+  definitions, all-zero static data (without union selections) as none, no linkage as internal; objects of internal or no linkage
   that share a name are numbered in program order (`x#0`, `x#1`), the
   lifted block-scope statics of variably modified type separately (`x#v0`),
   since the output declares those in their functions;
