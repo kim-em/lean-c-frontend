@@ -22,6 +22,7 @@ it and writes the preprocessed text. In order, the words are:
 |---|---|
 | `env -u LANG -u LANGUAGE -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH -u OBJC_INCLUDE_PATH LC_ALL=C` | the environment of every host-compiler process, probes included: the C locale, so that messages are in English with ASCII quotes and can be parsed whatever the user's locale, and none of the include-path variables, whose directories are passed explicitly instead (below) |
 | `CC` | the host compiler (`--cc=CC`, default `cc`). In the printed command, a `CC` that contains `=` is preceded by `sh -c 'exec "$@"' sh`, because `env` would take it for an assignment |
+| `-mlong-double-64` | the target's host-compiler options (`Target.ccFlags`), for `x86_64-linux-ldbl64` only; also given to every probe |
 | `-E -x c` | preprocess only, as C |
 | `-std=c11` … `-std=gnu23` | the selected dialect. For C23 this is `-std=c23`/`-std=gnu23` when the host accepts it (GCC 15 does; GCC 11 and 13 and Clang 15 do not), and otherwise `-std=c2x`/`-std=gnu2x` |
 | `-undef` | the host compiler predefines no system-specific or GCC-specific macros; only the standard ones (`__STDC__`, `__STDC_HOSTED__`, `__STDC_VERSION__`, `__STDC_UTF_16__`, `__STDC_UTF_32__`, `__FILE__`, `__LINE__`, `__DATE__`, `__TIME__` and the like) remain, and Clang also keeps `__FLT_EVAL_METHOD__` |
@@ -126,7 +127,7 @@ frontend refuses to run unless:
   `<stdint.h>`, which agree with the built-in targets but would not follow
   a modified record;
 - the triple starts with the target's architecture (`x86_64` for
-  `--target=x86_64-linux`, `aarch64` for `--target=aarch64-linux`, which
+  `--target=x86_64-linux` and `x86_64-linux-ldbl64`, `aarch64` for `--target=aarch64-linux`, which
   needs a cross compiler such as `--cc=aarch64-linux-gnu-gcc` on an x86-64
   host) and names Linux;
 - the host's own predefined macros (the second probe, without `-undef`)
@@ -136,11 +137,12 @@ frontend refuses to run unless:
   `wchar_t` and `wint_t`, `__SIZE_TYPE__`, `__PTRDIFF_TYPE__`,
   `__WCHAR_TYPE__`, `__BYTE_ORDER__` and `__LDBL_MANT_DIG__` (64: the x87
   extended format of `long double` on x86-64, not only its size; 113,
-  binary128, on AArch64) and `__ARM_SIZEOF_MINIMAL_ENUM` (4 on AArch64,
+  binary128, on AArch64; 53, binary64, on `x86_64-linux-ldbl64`, whose
+  probes run the host compiler with `-mlong-double-64`) and `__ARM_SIZEOF_MINIMAL_ENUM` (4 on AArch64,
   undefined on x86-64) must each be
   defined with the same body as in this frontend's list, or be undefined in
   both. This rejects, for example, a compiler wrapper that adds `-mx32`,
-  `-m32`, `-mlong-double-64`, `-mlong-double-128`, `-funsigned-char` or
+  `-m32`, `-mlong-double-64` (except for `x86_64-linux-ldbl64`), `-mlong-double-128`, `-funsigned-char` or
   (on AArch64) `-fshort-enums`,
   whose headers would describe another ABI.
 
@@ -366,7 +368,9 @@ it is taken from the host compiler. Groups:
   operations this frontend supports, and evaluation is always in the
   default floating-point environment (no `FENV_ACCESS ON`, *The
   frontend's headers*, `<float.h>`); `long double` values are rejected
-  with a diagnostic (PLAN.md, *Accepted language*). The C23 macros
+  with a diagnostic (PLAN.md, *Accepted language*), except on
+  `x86_64-linux-ldbl64`, where `long double` is binary64 and follows them
+  too. The C23 macros
   `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__` are not
   predefined. Under an elaboration profile (`docs/INTERFACE.md`,
   *Elaboration profiles*):
@@ -410,7 +414,10 @@ it is taken from the host compiler. Groups:
   by `<float.h>`, `__FLT_RADIX__`, `__FLT_EVAL_METHOD__` 0 and
   `__DECIMAL_DIG__`. Each constant carries its own type's suffix; in
   particular the `__DBL_*` constants are plain `double` constants, where
-  GCC writes `((double)VALUEL)`.
+  GCC writes `((double)VALUEL)`. On `x86_64-linux-ldbl64` the
+  `__LDBL_*` macros and `__DECIMAL_DIG__` (17) are those of binary64, and
+  `Target.archMacros` adds `__LONG_DOUBLE_64__` 1, as with GCC's
+  `-mlong-double-64`.
 - **Atomics.** `__ATOMIC_RELAXED` … `__ATOMIC_SEQ_CST`,
   `__GCC_ATOMIC_*_LOCK_FREE` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` for the
   target's lock-free sizes, and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` for its
@@ -496,8 +503,11 @@ overflow-checking builtins), and the `float` and `double` constants
 `__builtin_huge_valf`, `__builtin_nan` and `__builtin_nanf`. The constants
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
 and in GCC's `<float.h>` in C23 (`INFINITY` is `(__builtin_inff ())`).
-Their `long double` forms are not accepted, like any other `long double`
-value. The elaborator implements them with constant evaluation
+Their `long double` forms `__builtin_infl`, `__builtin_huge_vall` and
+`__builtin_nanl` are accepted only on `x86_64-linux-ldbl64`, like any
+other `long double` value, and `__has_builtin` is 1 for them exactly
+there, with both preprocessors (`Headers.acceptedBuiltinsFor`; the
+features header tests `__LDBL_MANT_DIG__ == 53`). The elaborator implements them with constant evaluation
 (milestone 4). Where a header macro expands to any other builtin, the
 frontend supplies its own header (as for `FLT_ROUNDS`, above, and for
 GCC 15's `__builtin_c23_va_start`, which the frontend's `<stdarg.h>`
@@ -687,7 +697,9 @@ search list (as a compiler's builtin headers are), and is shown as
   `__signbitl`, or for the comparisons functions that are declared and
   never defined. An unselected association only names a function, so no
   `long double` value appears unless the argument is one, which the
-  frontend rejects anyway. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
+  frontend rejects anyway. On `x86_64-linux-ldbl64` (`__LDBL_MANT_DIG__`
+  53) the `long double` association instead selects the `double`
+  functions, since glibc's `long double` functions take an x87 value. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
   as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
   detected with `!=`, which does not raise the invalid exception, before
   any relational operator, which would. The macros that C23 adds (`iscanonical`,
@@ -896,7 +908,12 @@ looked at beyond its directive name.
   `defined X` and `defined(X)`, identifiers that remain 0 (C23: `true` is 1
   and `false` 0), character constants with the frontend's own
   interpretation (`Elab/Literals.lean`: plain `char` is signed on x86-64,
-  multi-character constants as GCC, with `cpp.multichar`), integer
+  multi-character constants as GCC, with `cpp.multichar`; an escape out of
+  range for the code unit keeps its low bits, as GCC, with the warning
+  `cpp.if-escape` in every mode, where the elaborator's
+  `const.escape-out-of-range` is an error without `-fpermissive`; with
+  `--cpp=external`, a GCC host warns alike, `cpp.warning`, while a Clang
+  host rejects the escape, `cpp.error`), integer
   constants with their suffixes (one too large for `intmax_t` is unsigned,
   with `cpp.if-unsigned`, or an error if it does not fit `uintmax_t`),
   short-circuit evaluation (division by zero is an error only in an
@@ -1097,7 +1114,7 @@ token concerned (spelling location, with the expansion chain as notes):
 `cpp.unterminated-arguments`, `cpp.invalid-paste`,
 `cpp.invalid-stringify`, `cpp.expansion-limit`, `cpp.expansion-depth`,
 `cpp.output-limit`, `cpp.if-syntax`, `cpp.if-number`, `cpp.if-char`,
-`cpp.if-overflow`, `cpp.if-unsigned`, `cpp.if-division-by-zero`,
+`cpp.if-overflow`, `cpp.if-unsigned`, `cpp.if-escape`, `cpp.if-division-by-zero`,
 `cpp.if-depth`, `cpp.multichar`, `cpp.defined`, `cpp.has-operator`,
 `cpp.elif-without-if`, `cpp.elif-after-else`, `cpp.else-without-if`,
 `cpp.else-after-else`, `cpp.endif-without-if`,

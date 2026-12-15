@@ -59,7 +59,7 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
     have ih := mayCall_of_form p P n
     rw [mayCall]
     cases node <;> simp only [Check.iceForm, Bool.false_eq_true] at hf <;> simp only [Expr.node]
-    case conv k x =>
+    case conv k x _ =>
       revert hf
       split
       · intro _; rw [mayCall]; rfl
@@ -85,7 +85,7 @@ theorem iceVal_form (t : Target) (p : Program) :
     case intConst => split at h <;> simp_all
     case sizeofType => split at h <;> simp_all
     case alignofType => split at h <;> simp_all
-    case conv k x =>
+    case conv k x _ =>
       rcases x with ⟨xn, X, xc, xl⟩
       split at h
       · rename_i hk
@@ -102,9 +102,10 @@ theorem iceVal_form (t : Target) (p : Program) :
             all_goals first
               | simp at h
               | (rename_i fk _ _
-                 have key : ∀ fk, Check.floatToInt t fk kt b = some v → fk = .float ∨ fk = .double := by
-                   intro fk; cases fk <;> simp [Check.floatToInt]
-                 rcases key _ h with rfl | rfl <;> simp_all)
+                 have key : ∀ fk, Check.floatToInt t fk kt b = some v →
+                     fk = .float ∨ fk = .double ∨ fk = .longDouble := by
+                   intro fk; cases fk <;> simp
+                 rcases key _ h with rfl | rfl | rfl <;> simp_all)
           all_goals
             simp only at h ⊢
             split at h
@@ -178,6 +179,7 @@ theorem arithKindOf_int (t : Target) (p : Program) (ty : CType) (k : IntKind)
     (h : Check.intKindOf p ty = some k) : Check.arithKindOf t p ty = some (ikind t k) := by
   unfold Check.arithKindOf
   split
+  · simp [Check.intKindOf] at h
   · simp [Check.intKindOf] at h
   · simp [Check.intKindOf] at h
   · rw [h]; rfl
@@ -285,11 +287,11 @@ theorem convertInt_range (t : Target) (k : IntKind) (hw : 0 < t.intWidth k) (v :
 
 theorem floatToInt_range (t : Target) (fk : FloatKind) (k : IntKind) (b : FloatBits) (r : Int)
     (h : Check.floatToInt t fk k b = some r) : Check.Representable t k r := by
-  have hfk := floatToInt_ne_longDouble h
+  have hfk := floatToInt_supported h
   by_cases hb : k = .bool
   · subst hb; rw [floatToInt_bool _ _ hfk] at h; simp at h; subst h
     simp [Check.Representable, Check.minVal, Check.maxVal]; split <;> simp
-  · simp only [Check.floatToInt, hfk, hb, ↓reduceIte] at h
+  · simp only [Check.floatToInt, hfk, hb, Bool.true_eq_false, ↓reduceIte] at h
     simp only [CFrontend.Ast.FloatBits.toInt?_eq_spec] at h
     split at h <;>
     · simp only [IEEEFloat.Spec.toInt?] at h
@@ -360,7 +362,7 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
         · rename_i heq; rw [heq] at hk; simp [Check.intKindOf] at hk
         · rw [hk] at hok; exact hok
       · simp at h
-    case conv T cat k x loc _ _ _ hx =>
+    case conv T cat k x fc loc _ _ _ _ hx =>
       split at h
       · split at h
         · rename_i kt hkt
@@ -981,23 +983,23 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
         exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
       · simp at h
-    case conv T cat k x loc hc hcat hconv hx =>
-      have hsz : sz x + 1 < sz (.mk (.conv k x) T cat loc) := by simp [sz]; omega
+    case conv T cat k x fc loc hc hcat hconv _hflag hx =>
+      have hsz : sz x + 1 < sz (.mk (.conv k x fc) T cat loc) := by simp [sz]; omega
       have hxn : sz x < n := by have := hsz; simp only [sz] at this hs ⊢; omega
       split at h
       · rename_i hk6
-        have hplan : ∀ ls, mkPlan (.mk (.conv k x) T cat loc) ls =
-            (.node (.mk (.conv k x) T cat loc) #[(mkPlan x ls).1], (mkPlan x ls).2) := by
+        have hplan : ∀ ls, mkPlan (.mk (.conv k x fc) T cat loc) ls =
+            (.node (.mk (.conv k x fc) T cat loc) #[(mkPlan x ls).1], (mkPlan x ls).2) := by
           rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> intro ls <;> rw [mkPlan] <;>
             simp only [combinerKids?, Expr.node] <;> rfl
-        have hred : ∀ d (s : IState), s.fuel ≠ 0 → Fuel.evalRV (d + 1) (.mk (.conv k x) T cat loc) s =
+        have hred : ∀ d (s : IState), s.fuel ≠ 0 → Fuel.evalRV (d + 1) (.mk (.conv k x fc) T cat loc) s =
             (Fuel.evalRV d x >>= fun v => convert x.ty.ty T.ty v loc) { s with fuel := s.fuel - 1 } := by
           intro d s hs0
           rw [Fuel.evalRV]
           rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
             simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.ty, Expr.loc]
         have hcomb : ∀ wx (s : IState),
-            combine (.mk (.conv k x) T cat loc) #[wx] s = convert x.ty.ty T.ty wx loc s := by
+            combine (.mk (.conv k x fc) T cat loc) #[wx] s = convert x.ty.ty T.ty wx loc s := by
           intro wx s; rfl
         split at h
         · rename_i kt hkt
@@ -1356,7 +1358,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
       · simp at h
-    case conv T cat k x loc hc hcat hconv hx =>
+    case conv T cat k x fc loc hc hcat hconv _hflag hx =>
       have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
       split at h
       · rename_i hk6
@@ -1370,9 +1372,9 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
             simp only [Expr.mk.injEq] at hxeq; obtain ⟨rfl, rfl, rfl, rfl⟩ := hxeq
             split at h
             · rename_i fk hXty
-              have hfk := floatToInt_ne_longDouble h
-              have hl : (fk == FloatKind.longDouble) = false := by
-                cases fk <;> first | rfl | exact absurd rfl hfk
+              have hfk := floatToInt_supported h
+              have hl : (!Elab.floatSupported s.target fk) = false := by
+                simp [Elab.floatSupported, hs.target, hfk]
               dsimp only at he; simp only [hkt', hXty] at he
               simp only [show (ConvKind.cast != ConvKind.cast) = false from rfl, hl, Bool.false_eq_true,
                 ↓reduceIte] at he
@@ -1388,9 +1390,9 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
                 obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he
                 exact ⟨rfl, rfl⟩
             · rename_i fk hXty
-              have hfk := floatToInt_ne_longDouble h
-              have hl : (fk == FloatKind.longDouble) = false := by
-                cases fk <;> first | rfl | exact absurd rfl hfk
+              have hfk := floatToInt_supported h
+              have hl : (!Elab.floatSupported s.target fk) = false := by
+                simp [Elab.floatSupported, hs.target, hfk]
               dsimp only at he; simp only [hkt', hXty, hl, Bool.false_eq_true, ↓reduceIte] at he
               simp only [Check.ConvOK, Check.ConvPairOK] at hconv
               obtain ⟨-, -, -, hTb⟩ := hconv

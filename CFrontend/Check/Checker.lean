@@ -515,7 +515,7 @@ instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_if
 instance : Decidable (SizeofOK Γ A v T cat) := by unfold SizeofOK; infer_instance
 instance : Decidable (AlignofOK Γ A v T cat) := by unfold AlignofOK; infer_instance
 instance : Decidable (VlaSizeofOK Γ A sz T cat) := by unfold VlaSizeofOK; infer_instance
-instance : Decidable (FloatConstOK bits T cat) := by
+instance : Decidable (FloatConstOK Γ bits T cat) := by
   unfold FloatConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ComplexConstOK re im T cat) := by
   unfold ComplexConstOK; repeat' (first | infer_instance | split)
@@ -527,6 +527,9 @@ instance : Decidable (IntPromotionOK Γ x T) := by
   unfold IntPromotionOK; repeat' (first | infer_instance | split)
 instance : Decidable (ConvOK Γ k x T) := by
   unfold ConvOK; repeat' (first | infer_instance | split)
+
+instance : Decidable (CastFlagOK Γ k fc x T) := by
+  unfold CastFlagOK; repeat' (first | infer_instance | split)
 instance : Decidable (UnaryOK Γ op k x T cat) := by
   unfold UnaryOK; repeat' (first | infer_instance | split)
 instance : Decidable (LogNotOK Γ x T cat) := by unfold LogNotOK; infer_instance
@@ -826,6 +829,11 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     match e.node with
     | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
     | _ => none
+  | .float .longDouble =>
+    match e.node with
+    | .floatConst (.binary64 b) =>
+      if t.longDouble64 then some (bytesAt pos (leBytes 8 b.toNat) []) else none
+    | _ => none
   | .complex .float =>
     match e.node with
     | .complexConst (.binary32 re) (.binary32 im) =>
@@ -846,7 +854,7 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | some k, .intConst v =>
       let n := (t.intLayout k).size
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
-    | some k, .conv .pointerToInt a =>
+    | some k, .conv .pointerToInt a _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
     | _, _ => none
 
@@ -1198,7 +1206,7 @@ def checkExpr (C : Ctx) : Expr → Check
     checkExpr C sz
   | .mk (.floatConst bits) T cat loc => do
     common C T cat loc
-    req (decide (FloatConstOK bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
+    req (decide (FloatConstOK C.env bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
   | .mk (.complexConst re im) T cat loc => do
     common C T cat loc
     req (decide (ComplexConstOK re im T cat)) loc (C.fnMsg "malformed complex constant")
@@ -1214,10 +1222,13 @@ def checkExpr (C : Ctx) : Expr → Check
       req (decide (cat = .lvalue ∧ sd.symbol = s ∧ StringTypeOK sd T)) loc
         (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
     | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
-  | .mk (.conv k x) T cat loc => do
+  | .mk (.conv k x fc) T cat loc => do
     common C T cat loc
     req (decide (cat = .rvalue ∧ ConvOK C.env k x T)) loc
       (C.fnMsg s!"conversion {repr k}: the source and target types are not an allowed pair (6.3)")
+    req (decide (CastFlagOK C.env k fc x T)) loc
+      (C.fnMsg (if fc then s!"conversion {repr k}: not one a cast performs (6.5.4)"
+        else "an identity conversion that is not a cast expression (6.5.4)"))
     checkExpr C x
   | .mk (.unary op k x) T cat loc => do
     common C T cat loc

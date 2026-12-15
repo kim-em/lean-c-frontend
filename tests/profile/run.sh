@@ -11,8 +11,11 @@
 #            profile that rejects every other class, the file elaborates
 #            without errors, or, with plain=ID, fails with ID (a class that
 #            is never supported).
+#  fail/long-double*.c also on x86_64-linux-ldbl64: rejected with
+#            [profile.long-double] under --reject=long-double and all, and
+#            without errors with no profile (values are supported there).
 #  ok/*.c    elaborate without diagnostics under --reject=all, with both
-#            preprocessors and in every dialect.
+#            preprocessors and in every dialect, and on x86_64-linux-ldbl64.
 #  The predefined macros of each class reach both preprocessors:
 #            __STDC_NO_VLA__, __STDC_NO_ATOMICS__ and __STDC_NO_COMPLEX__ are
 #            defined, and __SIZEOF_INT128__ is not, exactly when the profile
@@ -89,6 +92,25 @@ sys.exit(0 if any(d.get("id") == sys.argv[2] and d.get("severity") == "error" fo
 done
 if $SCHEMA --lines "$ROOT/docs/diagnostics.schema.json" "$WORK"/diag-*.jsonl; then ok; else fail=1; fi
 
+# The long-double class applies on every target: also on
+# x86_64-linux-ldbl64, where long double values are supported, so that
+# without the profile each long-double file elaborates without errors.
+for f in "$DIR"/fail/long-double*.c; do
+  name=$(basename "$f")
+  for cpp in internal external; do
+    for rej in long-double all; do
+      out=$("$BIN" --target=x86_64-linux-ldbl64 --cpp=$cpp --reject=$rej "$f" 2>&1 >/dev/null); code=$?
+      if [ $code != 1 ] || ! echo "$out" | grep -qF "[profile.long-double]"; then
+        bad "$name [ldbl64 --cpp=$cpp --reject=$rej]: exit $code, no [profile.long-double]:"; echo "$out" | head -5
+      else ok; fi
+    done
+  done
+  out=$("$BIN" --target=x86_64-linux-ldbl64 "$f" 2>&1 >/dev/null); code=$?
+  if [ $code != 0 ] || echo "$out" | grep -q ': error: '; then
+    bad "$name [ldbl64]: does not elaborate:"; echo "$out" | head -5
+  else ok; fi
+done
+
 for f in "$DIR"/ok/*.c; do
   for std in gnu17 c11 gnu23; do
     for cpp in internal external; do
@@ -99,6 +121,12 @@ for f in "$DIR"/ok/*.c; do
         bad "$(basename "$f") [-std=$std --cpp=$cpp --reject=all]: exit $code:"; echo "$out" | head -5
       else ok; fi
     done
+  done
+  for cpp in internal external; do
+    out=$("$BIN" --target=x86_64-linux-ldbl64 --cpp=$cpp --reject=all "$f" 2>&1 >/dev/null); code=$?
+    if [ $code != 0 ] || [ -n "$out" ]; then
+      bad "$(basename "$f") [ldbl64 --cpp=$cpp --reject=all]: exit $code:"; echo "$out" | head -5
+    else ok; fi
   done
 done
 

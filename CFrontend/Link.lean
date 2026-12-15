@@ -95,7 +95,7 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .sizeofType t v => .sizeofType (mapQT r t) v
   | .alignofType t v => .alignofType (mapQT r t) v
   | .vlaSizeof t x => .vlaSizeof (mapQT r t) (e x)
-  | .conv k x => .conv k (e x)
+  | .conv k x c => .conv k (e x) c
   | .unary op k x => .unary op k (e x)
   | .logNot x => .logNot (e x)
   | .arith op k a b => .arith op k (e a) (e b)
@@ -177,7 +177,7 @@ def mapLocal (r : Remap) (v : LocalVar) : LocalVar := { v with type := mapQT r v
 
 def mapGlobal (r : Remap) (g : GlobalVar) : GlobalVar :=
   { g with symbol := r.sym g.symbol, type := mapQT r g.type, attrs := mapAttrs r g.attrs,
-           init := g.init.map fun gi => { typed := mapSI r gi.typed, flat := gi.flat.map (mapItem r) } }
+           init := g.init.map fun gi => { gi with typed := mapSI r gi.typed, flat := gi.flat.map (mapItem r) } }
 
 def mapFunction (r : Remap) (f : FunctionDecl) : FunctionDecl :=
   { f with symbol := r.sym f.symbol, type := mapFT r f.type, attrs := mapAttrs r f.attrs,

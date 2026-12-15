@@ -31,7 +31,7 @@ mutual
 /-- Every expression node in an expression, outermost first. -/
 partial def exprNodes (e : Expr) : Array Expr :=
   #[e] ++ match e.node with
-  | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
@@ -413,7 +413,7 @@ def typeQueryTests : List TestCase :=
     | _ => none
   let vla := ns.filter (·.node matches .vlaSizeof ..)
   let casts := ns.filter fun e => match e.node with
-    | .conv .cast x => e.ty.ty.same x.ty.ty
+    | .conv .cast x _ => e.ty.ty.same x.ty.ty
     | _ => false
   let (z, _) := elabC "int g(int *p) { return (void *)0 == (void *)(void *)0 && p != (void *)(void *)0; }"
   let (enumC, _) := elabC "enum E { A = sizeof (long), B = _Alignof (int) }; int a[sizeof (short)];"
@@ -479,7 +479,7 @@ where
   the operand of a conversion there, or the right operand of a comma). -/
   mapRet (g : Expr → Expr) (q : Program) : Program :=
     let atV (e : Expr) : Expr := match e.node with
-      | .conv k x => (.mk (.conv k (g x)) e.ty e.cat e.loc)
+      | .conv k x c => (.mk (.conv k (g x) c) e.ty e.cat e.loc)
       | .comma x y => (.mk (.comma x (g y)) e.ty e.cat e.loc)
       | _ => g e
     let rec go : Stmt → Stmt
@@ -559,6 +559,18 @@ def builtinTests : List TestCase :=
       let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" "void f(void) { ld(); } void g(void) { ldc(); }"
       errorIds (ds ++ (Elab.elaborate opts sys tu).2))
      ["unsupported.long-double", "unsupported.long-double"],
+   checkEq "on the 64-bit long double target a long double result and argument are accepted"
+     (let ld : BuiltinDecl := { name := "ld", params := #[.typed (.float .longDouble)], result := .typed (.float .longDouble) }
+      let ldc : BuiltinDecl := { name := "ldc", params := #[], result := .typed (.complex .longDouble) }
+      let opts : Options := { builtins := #[ld, ldc], target := Target.x86_64_linux_ldbl64 }
+      let src := "long double f(double x) { return ld(x); } void g(void) { ldc(); }"
+      let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+      let (q, ds2) := Elab.elaborate opts sys tu
+      let (tu', _, sys') := Syntax.parseTextFull opts.dialect "t.c" "long double f(double x) { return ld(x); }"
+      let (q', _) := Elab.elaborate opts sys' tu'
+      (errorIds (ds ++ ds2), (Check.checkWellTyped Target.x86_64_linux_ldbl64 q').isOk,
+        (embedded q "f").map (·.2)))
+     (["unsupported.long-double"], true, #[(.float .longDouble, [.float .longDouble])]),
    check "every builtin type's C spelling reads back as it"
      (let bases : List BuiltinType := BuiltinType.baseNames.map (·.2)
       let qs : List BuiltinQuals := [{}, { const := true }, { volatile := true, restrict := true },
@@ -575,6 +587,132 @@ def builtinTests : List TestCase :=
       let has (q : Program) (t : String) := ((out q).splitOn t).length > 1
       has n "__builtin_clzl(" && has n "__builtin_clzll(" && has a "__builtin_sel(" && has c "my_store(")]
 
+/-- The conversion of each assignment statement's right operand, rewritten
+by `g` (for the checker's must-fail tests). -/
+def mapAssignConv (g : ConvKind → Bool → Option Bool) (q : Program) : Program :=
+  mapBodies q fun
+    | .expr (.mk (.assign l (.mk (.conv k x c) rt rc rl)) t cat loc) =>
+      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c)) rt rc rl)) t cat loc)]
+    | s => #[s]
+
+/-- Variadic embedder builtins (`BuiltinDecl.variadic`, #77). -/
+def variadicBuiltinTests : List TestCase :=
+  let note : BuiltinDecl :=
+    { name := "__builtin_note", params := #[.typed (.pointer (.int .char) { const := true })],
+      result := .typed .void, variadic := true }
+  let elabB (src : String) : Program × Array Diagnostic :=
+    let opts : Options := { builtins := #[note] }
+    let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" src
+    let (p, ds2) := Elab.elaborate opts sys tu
+    (p, ds ++ ds2)
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let (p, ds) := elabB "struct S { int a; } s; void f(char c, float x, long l, int *q) {
+      __builtin_note(\"a\"); __builtin_note(\"%d %f %ld %p\", c, x, l, q); __builtin_note(\"%d\", s); }"
+  let argTys := (nodesOf p "f").filterMap fun e => match e.node with
+    | .builtin .embedder args _ => some (args.toList.drop 1 |>.map (·.ty.ty))
+    | _ => none
+  -- The builtin with its extra arguments unpromoted (a `char` and a `float`).
+  let unpromote (q : Program) : Program := mapBodies q fun
+    | .expr (.mk (.builtin .embedder args n) t c l) =>
+      #[.expr (.mk (.builtin .embedder (args.map fun a => match a.node with
+        | .conv .defaultArgPromotion x _ => x
+        | _ => a) n) t c l)]
+    | s => #[s]
+  let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   checkEq "the further arguments get the default argument promotions" argTys
+     (#[[], [.int .int, .float .double, .int .long, .pointer (.ofType (.int .int))],
+      [.composite 1]] : Array (List CType)),
+   check "unpromoted further arguments are rejected (must fail)" (!ok (unpromote p)),
+   check "the program's declaration round-trips with variadic"
+     (rt p && p.builtins == #[note] &&
+      ((JsonCodec.encodeString p).splitOn "\"variadic\":true").length == 2),
+   check "a non-variadic declaration is written without it"
+     (((Json.render (JsonCodec.builtinToJson { note with variadic := false })).splitOn "variadic").length == 1),
+   check "and reads back"
+     ((JsonCodec.builtinOfJson (JsonCodec.builtinToJson note)).toOption == some note),
+   checkEq "too few arguments" (errorIds (elabB "void f(void) { __builtin_note(); }").2) ["expr.builtin-args"],
+   checkEq "a void further argument" (errorIds (elabB "void g(void); void f(void) { __builtin_note(\"\", g()); }").2)
+     ["expr.void-argument"],
+   checkEq "the fixed arguments are still converted"
+     (errorIds (elabB "void f(int *p) { __builtin_note(p, 1); }").2) ["conv.incompatible-pointer"],
+   check "--emit=c keeps every argument, with its promoted type (review of #86)"
+     (let (p2, ds2) := elabB (Emit.emitC Target.x86_64_linux Dialect.default p)
+      let argTys2 := (nodesOf p2 "f").filterMap fun e => match e.node with
+        | .builtin .embedder args _ => some (args.toList.drop 1 |>.map (·.ty.ty))
+        | _ => none
+      errorIds ds2 == [] && argTys2 == argTys && ok p2)]
+
+/-- The conversions of cast expressions (`fromCast`, #77). -/
+def castFlagTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let src := "typedef struct S { int a; } S;
+    void *vp; char *q, *r; int i, j, *ip, *z; long l, m, pl; double d; _Bool b; S s, t;
+    void f(void) {
+      q = vp; r = (char *)vp; l = i; m = (long)i; t = (S)s; z = (int *)0;
+      b = (_Bool)d; pl = (long)r; ip = (int *)16; (void)q; m = (long)(char)(short)i;
+      int k = (int)d; j = i;
+    }"
+  let (p, ds) := elabC src
+  let ns := nodesOf p "f"
+  let flagged := ns.filterMap fun e => match e.node with
+    | .conv k _ true => some k
+    | _ => none
+  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false
+  let castKinds (q : Program) : Array ConvKind := (nodesOf q "f").filterMap fun e => match e.node with
+    | .conv k _ true => some k
+    | _ => none
+  let out := Emit.emitC Target.x86_64_linux Dialect.default p
+  let (p2, ds2) := elabC out
+  let json := JsonCodec.encodeString p
+  let (at1, _) := elabC "_Atomic(int *) a; int *p; void f(void) { __atomic_store_n(&a, (int *)p, 0); }"
+  -- (The test elaborates without the predefined macros.)
+  let (at2, _) := elabC ((Emit.emitC Target.x86_64_linux Dialect.default at1).replace "__ATOMIC_RELAXED" "0")
+  -- (`exprNodes` does not reach atomic operations; the encoding does.)
+  let nflag (q : Program) := ((JsonCodec.encodeString q).splitOn "\"fromCast\":true").length - 1
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok p),
+   checkEq "each cast expression is one flagged conversion, of its kind" flagged
+     #[.pointerToPointer, .cast, .cast, .nullToPointer, .toBool, .pointerToInt, .intToPointer,
+       .toVoid, .cast, .cast, .cast, .cast],
+   checkEq "the implicit conversion of q = vp is not flagged" unflaggedPtr 1,
+   check "no implicit conversion is flagged"
+     (ns.all fun e => match e.node with
+       | .conv .lvalue _ c | .conv .arrayDecay _ c | .conv .functionDecay _ c | .conv .assign _ c => !c
+       | _ => true),
+   check "the JSON round trip keeps the flags" ((JsonCodec.roundTrip p).toOption.isSome),
+   check "fromCast is written only when true"
+     ((json.splitOn "\"fromCast\":true").length == flagged.size + 1 &&
+      (json.splitOn "\"fromCast\":false").length == 1) s!"{(json.splitOn "\"fromCast\"").length - 1}",
+   check "a conversion without fromCast reads as not flagged"
+     (match JsonCodec.decodeString (json.replace ",\"fromCast\":true" "") with
+      | .ok q => castKinds q == #[] && ok q == false
+      | .error _ => false),
+   check "--emit=c keeps every cast (it may add more)"
+     (errorIds ds2 == [] && flagged.all fun k => (castKinds p2).contains k) s!"{out}",
+   check "a flagged lvalue conversion is rejected (must fail)"
+     (!ok (mapBodies p fun
+        | .expr (.mk (.assign l (.mk (.conv .lvalue x _) rt rc rl)) t cat loc) =>
+          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true) rt rc rl)) t cat loc)]
+        | s => #[s])),
+   check "a flagged assign conversion is rejected (must fail)"
+     (!ok (mapAssignConv (fun k _ => if k == .assign then some true else none) p)),
+   check "an unflagged identity cast is rejected (must fail)"
+     (!ok (mapAssignConv (fun k _ => if k == .cast then some false else none) p)),
+   check "an atomic builtin's cast operand stays a cast in --emit=c (review of #86)"
+     (nflag at1 == 1 && nflag at2 == 1) s!"{nflag at1} {nflag at2}",
+   check "a floating operand of an integer constant needs a cast (review of #86)"
+     (let (z, dz) := elabC "int *f(void) { return (int)0.5; }"
+      let unflag (q : Program) : Program := mapBodies q fun
+        | .ret (some (.mk (.conv k (.mk (.conv k' x _) t' c' l') c0) t c l)) =>
+          #[.ret (some (.mk (.conv k (.mk (.conv k' x false) t' c' l') c0) t c l))]
+        | s => #[s]
+      errorIds dz == [] && ok z && !ok (unflag z) &&
+        errorIds (elabC "int a[(int)1.5]; _Static_assert((_Bool)0.5, \"\");").2 == []),
+   check "an unflagged pointer conversion is accepted"
+     (ok (mapAssignConv (fun k _ => if k == .pointerToPointer then some false else none) p))]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -584,6 +722,7 @@ def suites : List (String × List TestCase) :=
    ("integer types of widths in the checker", bitsCheckTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
-   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests)]
+   ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
+   ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests)]
 
 end CFrontendTests.BodyTests

@@ -78,6 +78,7 @@ The report goes to standard output (or `-o FILE`), in this format:
 
 ```
 run: K observations from R runs (complete|truncated|seed S)
+floating: forced|free FILE:LINE:COL
 observation 1: OUTCOME
 stdout N
 <exactly N bytes: what the program wrote to stdout>
@@ -90,6 +91,11 @@ distinct pairs (outcome, stdout) found, in the order found. `complete` means
 every evaluation order was explored; `truncated` that `--max-runs` stopped
 the exploration first; `seed S` that one run was made with orders chosen
 from seed S.
+
+The `floating:` line says whether some run executed a floating operation
+whose result C does not determine: `free` with the source location of the
+first such operation found (in the order of the runs), `forced` when there
+was none. See *Free floating results*.
 
 OUTCOME is one of:
 
@@ -162,7 +168,8 @@ statement is executed: the interpreter cannot run assembly; one that is
 never reached does not matter; and a program with file-scope `asm`, which
 may define symbols or run code before `main`, is not run at all), `main-signature`, `no-main`, and
 `internal` (an interpreter error; please report it). Constructs the
-elaborator rejects (`long double` values, `asm goto`) never reach the interpreter.
+elaborator rejects (`long double` values, except on the target
+`x86_64-linux-ldbl64`, and `asm goto`) never reach the interpreter.
 
 ## Memory model
 
@@ -584,6 +591,74 @@ integer, a character, or a part of another floating value) is
 `unsupported nan-payload`, since the interpreter does not enumerate the
 payloads. (Static initialisers are laid out from their constant bit
 patterns.)
+
+On the target `x86_64-linux-ldbl64` (GCC's `-mlong-double-64`,
+`docs/INTERFACE.md`, *Targets*) `long double` is binary64: its values are
+binary64 bit patterns, and its arithmetic, conversions and comparisons are
+those of `double` (the AST's kind `double`), while it stays a type of its
+own. The `printf` length modifier `L` stays `unsupported
+printf-conversion` there: glibc's `printf` reads an x87 value for it,
+which a program built with `-mlong-double-64` does not pass.
+
+### Free floating results
+
+C does not always determine the result of a floating operation: when an
+operand is a signalling NaN any result is permitted (C11 F.2.1), and when
+a result is a NaN, any quiet NaN is (NaN payloads are unspecified). The
+interpreter computes one of the permitted results (the target's hardware
+result), and reports on the `floating:` line of the report whether any
+run executed an operation with such a free result, and where the first
+one was. An operation's result is free when one of its operand parts is a
+signalling NaN, or when it is not exact and one of its result parts is a
+NaN (`FloatBits.isFree`, `CFrontend/Float/CView.lean`). The exact
+operations, whose NaN results are determined, are the sign operations
+(`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
+operations counted are those that compute floating results: `+ - * /` of
+real and complex operands, the conversions between the floating and
+complex types, `-x`, `sqrt`, `fabs` and the modelled library calls
+(`conj`). Of a complex operation only the parts it computes count: a
+complex product or quotient counts every part of its operands and result,
+but in the mixed real and complex operations (Annex G) a part copied from
+the complex operand is not an operation (in `z + 2.0` the imaginary part
+of `z` is copied; in `2.0 - z` it is negated, an exact operation).
+Comparisons are not counted (their result is determined also for NaNs),
+nor are conversions to integer types (undefined for NaNs) or from them
+(never NaNs), nor floating constants, nor `va_arg`, which fetches the
+argument unchanged (its type is compatible with the one asked for). A
+typed static initialiser that evaluates such an operation counts too
+(`static double x = 0.0/0.0;`), at program start, whether or not the
+object is read: the elaborator's folding of the initialiser
+(`Elab.evalArith`, with the address constants' conditions) records the
+first one in the initialiser's `freeFloat` (`docs/AST.md`, *Objects*),
+in the same pass that computes the value, in the same order as the
+interpreter, and only for the operands it evaluates (of `&&`, `||` and
+`?:`, the selected ones). In a function body the elaborator does not fold
+an expression (a complex constructor, product or quotient of constants)
+whose folding would evaluate an operation with a free result: it is left
+for the run, which counts it.
+
+`CFrontend/Float/Free.lean` proves what `forced` means for the operations
+it covers: when `isFree` is false, the result the interpreter computed is
+the only one that `lean-hardware-float`'s permitted-result relation of
+the C view allows (`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`,
+`ConvertPermitted`), on both targets. It covers `+ - * /` and `sqrt` of
+`float` and `double` (`arith32_forced`, `arith64_forced`,
+`sqrt32_forced`, `sqrt64_forced`), `-x` and `fabs` of both
+(`neg32_forced`, `neg64_forced`, `fabs32_forced`, `fabs64_forced`), and the conversions
+from `float` to `double`, from `double` to `float` and to the operand's
+own format (`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`),
+from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`)
+that hold in every format: a permitted result that is not a NaN, of
+operands that are not signalling NaNs, is the only permitted result. It
+does not cover complex multiplication and division, whose parts are
+computed by several operations (`CFrontend.Float.Complex`), or `conj`. The run's report combines these per-operation tests:
+`Interp.noteFloat_ok` and `noteFloat_none` (`CFrontend/Interp/Basic.lean`)
+state that recording an operation leaves `IState.freeFloat` unset exactly
+when it was unset and the operation's `isFree` is false, so a run that
+reports `forced` had `isFree` false for every operation it recorded; that
+the interpreter records every floating operation it performs is
+established by inspection and by the tests in `tests/interp/floating`
+(tests/interp/run.sh), not proved.
 
 ### Complex multiplication and division
 

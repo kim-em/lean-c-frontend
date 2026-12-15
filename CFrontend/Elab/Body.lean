@@ -57,7 +57,7 @@ partial def hasRuntimeComplex (e : AExpr) : Bool :=
   | .arith op _ l r =>
     ((op == .mul || op == .div) && e.ty.ty matches .complex _) ||
       hasRuntimeComplex l || hasRuntimeComplex r
-  | .conv _ x | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
+  | .conv _ x _ | .unary _ _ x | .logNot x | .complexPart _ x => hasRuntimeComplex x
   | .cmp _ _ l r | .logAnd l r | .logOr l r | .comma l r => hasRuntimeComplex l || hasRuntimeComplex r
   | .cond c t f => hasRuntimeComplex c || hasRuntimeComplex t || hasRuntimeComplex f
   | .builtin _ args _ => args.any hasRuntimeComplex
@@ -75,13 +75,15 @@ def foldComplexIn (s : State) (e : AExpr) : AExpr :=
   match e.node, e.ty.ty with
   | .builtin .complex args _, _ =>
     if args.any hasRuntimeComplex then e else
-    match (evalArith s e).run false with
-    | .ok (.cpx re im, false) => ok re im
+    -- Not when a free floating operation would be folded away: the
+    -- interpreter reports it when it evaluates it.
+    match (evalArithF s e).run false with
+    | .ok ((.cpx re im, none), false) => ok re im
     | _ => e
   | .arith op _ l r, .complex fk =>
     if hasRuntimeComplex l || hasRuntimeComplex r then e else
-    match floatSupported s.target fk, (evalArith s l).run false, (evalArith s r).run false with
-    | true, .ok (vl, false), .ok (vr, false) =>
+    match floatSupported s.target fk, (evalArithF s l).run false, (evalArithF s r).run false with
+    | true, .ok ((vl, none), false), .ok ((vr, none), false) =>
       let (a, b) := vl.toCpx fk
       let (c, d) := vr.toCpx fk
       if ![a, b, c, d].all (·.isFinite) then e else
@@ -121,8 +123,8 @@ partial def trivialSizeofOperand (e : AExpr) : Bool :=
   | _ => false
 partial def trivialSizeofPointer (p : AExpr) : Bool :=
   match p.node with
-  | .conv .lvalue x => (x.node matches .var _)
-  | .conv .arrayDecay x => trivialSizeofOperand x
+  | .conv .lvalue x _ => (x.node matches .var _)
+  | .conv .arrayDecay x _ => trivialSizeofOperand x
   | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && trivialSizeofPointer a
   | _ => false
 end
@@ -157,7 +159,7 @@ def boundStmts (bs : Array (String × AExpr × SrcPos)) (pos : SrcPos) : ElabM (
   bs.mapM fun (b, e, p) => do
     -- An operand of `typeof` evaluated for its effects.
     if b.isEmpty then
-      return .expr (mkE (.conv .toVoid (← lvalueConv e)) (.ofType .void) .rvalue p)
+      return .expr (mkE (.conv .toVoid (← lvalueConv e) false) (.ofType .void) .rvalue p)
     if proto then
       modify fun s => { s with protoLocals := s.protoLocals.push { name := b, type := st, align := al, loc := p } }
     else
@@ -342,7 +344,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     if let some sz ← vmSizeOf? x.ty l.pos then
       let sz := mkE (.vlaSizeof x.ty sz) sz.ty .rvalue l.pos
       if trivialSizeofOperand x then return sz
-      let v := mkE (.conv .toVoid (← lvalueConv x)) (.ofType .void) .rvalue l.pos
+      let v := mkE (.conv .toVoid (← lvalueConv x) false) (.ofType .void) .rvalue l.pos
       return mkE (.comma v sz) sz.ty .rvalue l.pos
     let xt ← operandType x
     let n ← sizeOfType xt l.pos "sizeof"
@@ -407,7 +409,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "unsupported.va-arg-array" "va_arg of an array type (C11 7.16.1.1p2: undefined) is not supported"
     if t.ty.isFunction || t.ty.isVoid || !(← isComplete t.ty) then
       fail l.pos "expr.va-arg-type" "second argument to va_arg must be a complete object type"
-    if t.ty.isLongDouble then failUnsupported l.pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble l.pos t.ty
     -- The bounds of a pointer to a variable length array are evaluated
     -- with the `va_arg`, as with a cast.
     let pre ← if t.ty.isVM then boundStmts bs l.pos else pure #[]
@@ -437,7 +439,7 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     -- On a real operand, `__real__ x` is `x`, and `__imag__ x` is a zero
     -- of its type, with `x` still evaluated.
     if !imag then return e
-    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos t
     let v ← lvalueConv e
     let zero := mkE (match t with | .float fk => .floatConst (.zero fk) | _ => .intConst 0)
       v.ty.unqual .rvalue pos
@@ -554,12 +556,12 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         let r := match (evalIntConst s1 a).run false with
           | .ok _ => true
           | .error _ => match a.node with
-            | .conv .arrayDecay (.mk (.stringLit _) _ _ _) => true
+            | .conv .arrayDecay (.mk (.stringLit _) _ _ _) _ => true
             | _ =>
               -- A floating or complex constant expression that GCC folds:
               -- with a finite value, and no complex `*` or `/` left for
               -- run time (black-box tests).
-              !hasRuntimeComplex a && match (evalArith s1 a).run false with
+              !hasRuntimeComplex a && match (evalArithV s1 a).run false with
                 | .ok (.flt b, false) => b.isFinite
                 | .ok (.cpx re im, false) => re.isFinite && im.isFinite
                 | _ => false
@@ -596,8 +598,7 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       if a.ty.ty.isVoid then
         fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
       out := out.push (← defaultArgPromote a)
-  if ret.ty.isLongDouble then
-    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+  requireLongDouble pos ret.ty
   -- The value of a call has the unqualified, non-atomic return type
   -- (6.5.2.2p5, 6.7.6.3p5 as GCC reads it).
   return mkE (.call f out ft) ret.unqualNonAtomic .rvalue pos
@@ -612,9 +613,12 @@ partial def implicitDeclaration (pos : SrcPos) (n : String) : ElabM AExpr := do
   -- A function of another name whose assembler name is `n` shares its
   -- symbol (`resolveSymbols`).
   let idx := (← get).functions.size
+  -- At file scope only in a type (`__typeof__(f()) x;`, with `-fpermissive`).
+  let scope : Ast.DeclScope := if ← atFileScope then .file else .block
   let fd : Ast.FunctionDecl :=
     { name := n, symbol := n, type := ft, linkage := .external, definition := .none,
-      isInline := false, noreturn := false, loc := pos, declLocs := #[pos] }
+      isInline := false, noreturn := false, loc := pos,
+      declLocs := #[{ loc := pos, scope, status := .declaration, storage := .none, implicit := true }] }
   modify fun s => { s with functions := s.functions.push fd }
   addSymbol n (.function idx)
   bindOrdinaryAtFile n (.function idx)
@@ -632,7 +636,7 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
     return mkE (.ptrIncDec pre inc lhs sz) lhs.ty.unqual .rvalue pos
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
-    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos t
     if t.isComplex then
       fail pos "unsupported.complex" "increment or decrement of a complex value is not supported"
     let t := match bitFieldPromotion (← get) lhs with
@@ -651,7 +655,7 @@ partial def vmPtrUpdate (pos : SrcPos) (lhs n : AExpr) (sub post : Bool) : ElabM
   let (pre, lv) ← if lhs.node matches .var _ then pure (none, lhs) else do
     let addr := mkE (.addrOf lhs) (.ofType (.pointer lhs.ty)) .rvalue pos
     let (lit, ref) ← valueTemp addr pos
-    pure (some (mkE (.conv .toVoid (readLvalue lit)) (.ofType .void) .rvalue pos),
+    pure (some (mkE (.conv .toVoid (readLvalue lit) false) (.ofType .void) .rvalue pos),
       mkE (.deref (readLvalue ref)) lhs.ty .lvalue pos)
   let new ← ptrAddE (readLvalue lv) n sub pos
   let asg := mkE (.assign lv new) lhs.ty.unqual .rvalue pos
@@ -673,7 +677,7 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
     atomicRMWOn pos lhs (.ptrAdd sz !inc) one !pre
   | t =>
     if !t.isArithmetic then fail pos "expr.type" "wrong type argument to increment or decrement"
-    if t.isLongDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos t
     let ct ← commonType t (.int .int) pos
     let k ← arithKind ct pos
     atomicRMWOn pos lhs (.arith (if inc then .add else .sub) k (.ofType ct) .usualArith .assign)
@@ -770,10 +774,20 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   return afterBounds pre (← castTo pos t (← elabRValue x) true) pos
 
 /-- Convert an rvalue as a cast to `t` does (C11 6.5.4). With `explicit`
-(a cast expression), a cast that needs no conversion (to the operand's
-own type, as a pointer or a structure) is kept as an identity `conv cast`
-(`docs/AST.md`, *Conversions*); otherwise it is the operand itself. -/
+(a cast expression), the conversion is one node, marked `fromCast`, and a
+cast that needs no conversion (to the operand's own type, as a pointer or
+a structure) is kept as an identity `conv cast` (`docs/AST.md`,
+*Conversions*); otherwise such a cast is the operand itself. -/
 partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool := false) :
+    ElabM AExpr := do
+  let r ← castConv pos t e explicit
+  if !explicit then return r
+  match r with
+  | .mk (.conv k x _) ty cat loc => return .mk (.conv k x true) ty cat loc
+  | _ => fail pos "internal.cast" "a cast expression without its conversion"
+
+/-- `castTo`, without the cast flag. -/
+partial def castConv (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool) :
     ElabM AExpr := do
   let et := e.ty.ty
   -- A cast to an atomic type gives the non-atomic value (6.5.4p5).
@@ -786,8 +800,8 @@ partial def castTo (pos : SrcPos) (t : QualType) (e : AExpr) (explicit : Bool :=
     fail pos "expr.cast" s!"conversion to non-scalar type '{← showType t}' requested"
   if !et.isScalar then
     fail pos "expr.cast" s!"cannot convert '{← showType e.ty}' to a scalar type"
-  if tt.isLongDouble || et.isLongDouble then
-    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+  requireLongDouble pos tt
+  requireLongDouble pos et
   match tt, et with
   | .nullptr, _ =>
     if ← isNullPointerConstant e then return conv .nullToPointer e res
@@ -915,8 +929,8 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
     let needInt := o == .rem || o == .bitAnd || o == .bitOr || o == .bitXor || o == .shl || o == .shr
     if needInt && (!lt.isInteger || !rhs.ty.ty.isInteger) then
       fail pos "expr.type" "operands must have integer type"
-    if lt.isLongDouble || rhs.ty.ty.isLongDouble then
-      failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos lt
+    requireLongDouble pos rhs.ty.ty
     -- A bit-field takes part with its promoted type.
     let lt := match bitFieldPromotion (← get) lhs with
       | some k => CType.int k
@@ -1017,11 +1031,18 @@ and an object type `void`; the qualifiers are those of both). -/
 partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Syntax.Expr) :
     ElabM AExpr := do
   let n := d.name
-  if args.size != d.params.size then
-    fail pos "expr.builtin-args" s!"{n} takes {d.params.size} argument{if d.params.size == 1 then "" else "s"}"
+  if args.size != d.params.size && !(d.variadic && args.size > d.params.size) then
+    fail pos "expr.builtin-args"
+      s!"{n} takes {if d.variadic then "at least " else ""}{d.params.size} argument{if d.params.size == 1 then "" else "s"}"
   let mut xs : Array AExpr := #[]
   for h : i in [0:args.size] do
     let x ← elabRValue args[i]
+    -- A further argument of a variadic builtin, as to `...` (6.5.2.2p7).
+    if i ≥ d.params.size then
+      if x.ty.ty.isVoid then
+        fail x.loc "expr.void-argument" s!"argument {i + 1} of {n}: invalid use of a void expression"
+      xs := xs.push (← defaultArgPromote x)
+      continue
     match d.params[i]! with
     | .typed t =>
       if t matches .void then
@@ -1081,9 +1102,10 @@ partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Synt
     | .typed t, _ => pure t.toQualType
     | .common, some t => pure t
     | .common, none => fail pos "expr.builtin-args" s!"{n} has a common result type but no common parameter"
-  -- As for a call: no value of these types (PLAN.md, *Accepted language*).
-  if res.ty.isLongDouble || xs.any (·.ty.ty.isLongDouble) then
-    failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+  -- As for a call: no value of these types (PLAN.md, *Accepted language*),
+  -- except `long double` on the 64-bit `long double` target.
+  requireLongDouble pos res.ty.nonAtomic
+  for x in xs do requireLongDouble pos x.ty.ty.nonAtomic
   return mkE (.builtin .embedder xs n) res .rvalue pos
 
 /-- The builtins of PLAN.md, *Accepted language*, other than those with
@@ -1118,16 +1140,21 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
   | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]! true] voidT)
   | "__builtin_va_copy" =>
     nargs 2; return some (mk .vaCopy #[← vaListPtr args[0]! true, ← vaListPtr args[1]! false] voidT)
-  | "__builtin_huge_val" | "__builtin_inf" | "__builtin_huge_valf" | "__builtin_inff" =>
-    -- glibc's `HUGE_VAL`, `HUGE_VALF` and `INFINITY`: constants.
+  | "__builtin_huge_val" | "__builtin_inf" | "__builtin_huge_valf" | "__builtin_inff"
+  | "__builtin_huge_vall" | "__builtin_infl" =>
+    -- glibc's `HUGE_VAL`, `HUGE_VALF`, `HUGE_VALL` and `INFINITY`: constants.
     nargs 0
-    let fk : FloatKind := if n == "__builtin_huge_valf" || n == "__builtin_inff" then .float else .double
+    let fk : FloatKind :=
+      if n == "__builtin_huge_valf" || n == "__builtin_inff" then .float
+      else if n == "__builtin_huge_vall" || n == "__builtin_infl" then .longDouble else .double
+    requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
     return some (mkE (.floatConst (FloatBits.inf fk false)) (.ofType (.float fk)) .rvalue pos)
-  | "__builtin_nan" | "__builtin_nanf" =>
+  | "__builtin_nan" | "__builtin_nanf" | "__builtin_nanl" =>
     -- glibc's `NAN` is `__builtin_nanf ("")`: the default quiet NaN.
     nargs 1
-    let fk : FloatKind := if n.endsWith "f" then .float else .double
+    let fk : FloatKind := if n.endsWith "f" then .float else if n.endsWith "l" then .longDouble else .double
+    requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
     match args[0]! with
     | .string _ lit =>
@@ -1159,7 +1186,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | fail pos "expr.type" "__builtin_complex operand not of real binary floating-point type"
     if !b.ty.ty.same (.float k) then
       fail pos "expr.type" "__builtin_complex operands of different types"
-    if k == .longDouble then failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos (.float k)
+    requireLongDouble pos (.complex k)
     profileCheck pos .complex "__builtin_complex"
     let e := mk .complex #[a, b] (.ofType (.complex k))
     return some (foldComplexIn (← get) e)
@@ -1728,7 +1756,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     let e ← elabRValue args[0]!
     if !e.ty.ty.isInteger then fail e.loc "atomic.operand-type" s!"argument 1 of '{n}' must be an integer"
     let e ← castTo e.loc (intType t.sizeT) e
-    let null := mkE (.conv .nullToPointer (intConstE 0 .int pos)) (.ofType (.pointer (.ofType .void))) .rvalue pos
+    let null := mkE (.conv .nullToPointer (intConstE 0 .int pos) false) (.ofType (.pointer (.ofType .void))) .rvalue pos
     match (evalIntConst (← get) e).run false with
     | .ok (sz, _) =>
       -- An object of a lock-free size is lock-free when aligned as its
@@ -1835,7 +1863,7 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
         -- The value of an object other than the arrays is the same after
         -- they are freed.
         let plain := match v.node with
-          | .conv .lvalue (.mk (.var (.local x)) xt _ _) => !vlas.contains x && !xt.quals.volatile
+          | .conv .lvalue (.mk (.var (.local x)) xt _ _) _ => !vlas.contains x && !xt.quals.volatile
           | _ => false
         if plain then
           value := some v
@@ -1937,7 +1965,9 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       return .expr (← convertAssign v t.unqual "initialization") v
   | .list l items =>
     if items.isEmpty then
-      if !(← isC23) && !(← isGnu) then
+      -- (GCC's `-pedantic` accepts them under `__extension__` and in system
+      -- headers too.)
+      if !(← isC23) && !(← gnuOk l.pos) then
         error l.pos "init.empty" "empty initializer braces are a C23 feature"
       return .none
     -- A character array from a string literal in braces (6.7.9p14).
@@ -2020,7 +2050,7 @@ partial def shareRangeValue (v : ITree) : ElabM ITree := do
     let align := ((← layoutOf? ty.ty).map (·.align)).getD 1
     modifyFn fun c => { c with usedNames := c.usedNames.insert name, rangeTemps := c.rangeTemps.insert name e }
     addLocal { name, type := ty, align, loc := e.loc }
-    let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc)) ty .rvalue e.loc
+    let read := mkE (.conv .lvalue (mkE (.var (.local name)) ty .lvalue e.loc) false) ty .rvalue e.loc
     return .expr read read
   | .arr es => return .arr (← es.mapM fun (lo, hi, x) => do return (lo, hi, ← shareRangeValue x))
   | .struct ms => return .struct (← ms.mapM shareRangeValue)
@@ -2042,7 +2072,7 @@ partial def autoSteps (pos : SrcPos) (t : QualType) (tree : ITree) : ElabM (Arra
   let mut out := steps
   for h : i in [0:steps.size] do
     if let .store p v := steps[i] then
-      if let .conv .lvalue x := v.node then
+      if let .conv .lvalue x _ := v.node then
         if let .var (.local n) := x.node then
           if let some e := temps[n]? then
             temps := temps.erase n
@@ -2118,12 +2148,12 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
   let s ← get
   if denseTooLarge s t tree then
     fail (initPos init) "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  match (toStatic s t tree).run #[] with
-  | .ok (si, overflows) =>
+  match (toStatic s t tree).run (#[], none) with
+  | .ok (si, overflows, free) =>
     for p in overflows do
       warn p "const.overflow" "integer overflow in constant expression"
     let size := ((typeLayout s t.ty).map (·.size)).getD 0
-    return { typed := si, flat := flatten s t size si }
+    return { typed := si, flat := flatten s t size si, freeFloat := free }
   | .error (p, id, msg) => fail p id msg
 
 -- Declarations
@@ -2289,7 +2319,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let some size ← vmSizeOf? t pos | fail pos "internal.vla" "no size for a variable length array"
     let align ← objectAlign t s a pos
     let un ← uniqueLocal name
-    modifyFn fun c => { c with locals := c.locals.push { name := un, source := name, type := t, align, loc := pos } }
+    let v : Ast.LocalVar :=
+      { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
+    modifyFn fun c => { c with locals := c.locals.push v }
     if s.storage == some .register then
       modifyFn fun c => { c with registers := c.registers.insert un }
     bindOrdinary name (.local un t)
@@ -2308,8 +2340,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     let idx := (← get).globals.size
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
-        threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
-        declLocs := #[pos] }
+        threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
+        attrs := symbolAttrs a, loc := pos,
+        declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -2322,7 +2355,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- An automatic object. Its scope begins at the end of its declarator, so
   -- the initialiser can refer to it (6.2.1p7).
   let un ← uniqueLocal name
-  addLocal { name := un, source := name, type := t, align, loc := pos }
+  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   bindOrdinary name (.local un t)
@@ -2350,8 +2383,9 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   let idx := (← get).globals.size
   let g : Ast.GlobalVar :=
     { name, symbol := sym, type := gq, linkage := .none, status := .definition,
-      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos,
-        declLocs := #[pos] }
+      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
+        attrs := symbolAttrs a, loc := pos,
+        declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -2420,31 +2454,35 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   let st ← get
   if denseTooLarge st t tree then
     fail pos "unsupported.init-size" s!"an initialized array of more than {maxInitElements} elements is not supported"
-  let si ← match (toStatic st t tree).run #[] with
-    | .ok (si, overflows) =>
+  let (si, free) ← match (toStatic st t tree).run (#[], none) with
+    | .ok (si, overflows, free) =>
       -- The value checks come first: an overflow in an integer member is an
       -- error, not the warning of an ordinary static initialiser.
       if let some (p, msg) := constexprProblem st t none tree then fail p "decl.constexpr-value" msg
       for p in overflows do warn p "const.overflow" "integer overflow in constant expression"
-      pure si
+      pure (si, free)
     | .error (p, id, msg) =>
       fail p (if id == "init.not-constant" then "decl.constexpr-not-constant" else id) msg
   let file ← atFileScope
   if file || s.storage == some .static then
     let sym ← if file then pure name else freshName name
     let idx := (← get).globals.size
-    let gi : Ast.GlobalInit := { typed := si, flat := flatten st t lay.size si }
+    let gi : Ast.GlobalInit :=
+      { typed := si, flat := flatten st t lay.size si, freeFloat := free }
     let g : Ast.GlobalVar :=
       { name, symbol := sym, type := t, linkage := if file then .internal else .none,
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
-        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true, declLocs := #[pos] }
+        explicitAlign := explicitAlignOf s a,
+        attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
+        declLocs := #[{ loc := pos, scope := if file then .file else .block, status := .definition,
+                        storage := declStorage s }] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }
     bindOrdinary name (.global idx)
     return #[]
   let un ← uniqueLocal name
-  addLocal { name := un, source := name, type := t, align, loc := pos }
+  addLocal { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos }
   if s.storage == some .register then
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
@@ -2669,7 +2707,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
 /-- An operand of an `asm` statement in a register: a scalar of at most the
 target's register size (not `long double`, whose values are unsupported). -/
 partial def asmRegType (t : CType) : ElabM Bool := do
-  if !t.isScalar || t.isLongDouble then return false
+  if !t.isScalar || (← unsupportedLongDouble t) then return false
   match typeLayout (← get) t with
   | some l => return l.size ≤ (← target).asm.regOperandSize
   | none => return false
@@ -2740,8 +2778,8 @@ partial def asmMemoryOperand (pos : SrcPos) (what : String) (x : AExpr) : ElabM 
 an address that GCC folds, `(long)&g + 4`). -/
 partial def asmMentionsAddress (e : AExpr) : Bool :=
   match e.node with
-  | .conv .pointerToInt _ => true
-  | .conv _ x | .unary _ _ x | .logNot x => asmMentionsAddress x
+  | .conv .pointerToInt _ _ => true
+  | .conv _ x _ | .unary _ _ x | .logNot x => asmMentionsAddress x
   | .arith _ _ a b | .cmp _ _ a b | .logAnd a b | .logOr a b | .comma a b =>
     asmMentionsAddress a || asmMentionsAddress b
   | .cond c a b => asmMentionsAddress c || asmMentionsAddress a || asmMentionsAddress b
@@ -2751,7 +2789,7 @@ partial def asmMentionsAddress (e : AExpr) : Bool :=
 plus an offset. -/
 partial def asmThreadLocalAddr (s : State) (e : AExpr) : Bool :=
   match e.node with
-  | .addrOf x | .conv .arrayDecay x | .conv .pointerToPointer x | .member x _ _ => asmThreadLocalAddr s x
+  | .addrOf x | .conv .arrayDecay x _ | .conv .pointerToPointer x _ | .member x _ _ => asmThreadLocalAddr s x
   | .ptrAdd p _ _ _ => asmThreadLocalAddr s p
   | .var (.global sym) =>
     let idx := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
@@ -2782,10 +2820,10 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
           fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a thread-local object (which GCC accepts only without PIE or PIC)"
         fail pos "asm.immediate" s!"asm operand {n} has an immediate-only constraint, but is not a constant (an address constant or an integer-valued pointer constant)"
     if x.ty.ty.isInteger then
-      if let .conv .pointerToInt a := x.node then
+      if let .conv .pointerToInt a c := x.node then
         if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
           if (ptrConst s a).isSome then
-            return .mk (.conv .pointerToInt (foldPtrConds s a)) x.ty x.cat x.loc
+            return .mk (.conv .pointerToInt (foldPtrConds s a) c) x.ty x.cat x.loc
   if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
     if let .error (.notConstant ..) := (evalIntConstExpr s x).run false then
       fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is an integer computed from an address other than its conversion to an integer of pointer size"
@@ -3048,8 +3086,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
   if !ft.ret.ty.isVoid && !(← isComplete ft.ret.ty) then
     error pos "decl.incomplete-return" "return type is an incomplete type"
-  if ft.ret.ty.isLongDouble then
+  if ← unsupportedLongDouble ft.ret.ty then
     errorUnsupported pos .longDouble "unsupported.long-double" "functions returning long double are not supported"
+  else if ft.ret.ty.isLongDouble then profileCheck pos .longDouble
   if let some ps := d.params then
     for p in ps do
       if hasUnspecifiedBound p.declared.ty then
@@ -3149,7 +3188,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     for (b, e, bp) in bs do
       if used.contains b || b.isEmpty then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
       else if hasSideEffects e then
-        entry := entry.push (.expr (mkE (.conv .toVoid e) (.ofType .void) .rvalue bp))
+        entry := entry.push (.expr (mkE (.conv .toVoid e false) (.ofType .void) .rvalue bp))
   -- The bounds of type names in the parameters' size expressions that the
   -- entry evaluates (`State.protoLocals`) are locals of the body.
   let nested := VLA.boundsIn entry

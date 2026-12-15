@@ -167,6 +167,45 @@
       "minimum": 0,
       "maximum": 9007199254740991
     },
+    "declLoc": {
+      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call.",
+      "type": "object",
+      "properties": {
+        "loc": {
+          "$ref": "#/$defs/pos"
+        },
+        "scope": {
+          "enum": [
+            "file",
+            "block"
+          ]
+        },
+        "status": {
+          "enum": [
+            "definition",
+            "tentative",
+            "declaration"
+          ]
+        },
+        "storage": {
+          "enum": [
+            "extern",
+            "static",
+            "none"
+          ]
+        },
+        "implicit": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "loc",
+        "scope",
+        "status",
+        "storage"
+      ],
+      "additionalProperties": false
+    },
     "pos": {
       "description": "A source position: [file index, line, column, byte offset of the token in the lexed text (0 for a position that is not a token's)].",
       "type": "array",
@@ -1626,6 +1665,9 @@
             },
             "e": {
               "$ref": "#/$defs/expr"
+            },
+            "fromCast": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -3714,6 +3756,10 @@
                   "items": {
                     "$ref": "#/$defs/dataItem"
                   }
+                },
+                "freeFloat": {
+                  "description": "The first floating operation of the typed initialiser whose result C does not determine (docs/INTERP.md, Free floating results); optional, absent when there is none.",
+                  "$ref": "#/$defs/pos"
                 }
               },
               "required": [
@@ -3735,11 +3781,15 @@
           "$ref": "#/$defs/pos"
         },
         "declLocs": {
-          "description": "The positions of all its declarations, the definition included, in source order; optional, absent when there are none.",
+          "description": "All its declarations, the definition included, in source order, with their positions, scopes, own definition status and storage-class specifiers (docs/AST.md, Objects and Functions); optional, absent when there are none.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/pos"
+            "$ref": "#/$defs/declLoc"
           }
+        },
+        "explicitAlign": {
+          "description": "The alignment its declarations give the object explicitly (_Alignas or aligned, the largest), even when it is the alignment it would have anyway (docs/AST.md, Objects); optional, absent without one.",
+          "$ref": "#/$defs/nat"
         }
       },
       "required": [
@@ -3775,6 +3825,10 @@
         },
         "loc": {
           "$ref": "#/$defs/pos"
+        },
+        "explicitAlign": {
+          "description": "The alignment its declaration gives it explicitly (_Alignas or aligned), even when it is the alignment it would have anyway; optional, absent without one.",
+          "$ref": "#/$defs/nat"
         }
       },
       "required": [
@@ -3895,10 +3949,10 @@
           "$ref": "#/$defs/pos"
         },
         "declLocs": {
-          "description": "The positions of all its declarations, the definition included, in source order; optional, absent when there are none.",
+          "description": "All its declarations, the definition included, in source order, with their positions, scopes, own definition status and storage-class specifiers (docs/AST.md, Objects and Functions); optional, absent when there are none.",
           "type": "array",
           "items": {
-            "$ref": "#/$defs/pos"
+            "$ref": "#/$defs/declLoc"
           }
         }
       },
@@ -4261,6 +4315,10 @@
               }
             ]
           }
+        },
+        "variadic": {
+          "description": "Whether a call may pass further arguments after params, each with the default argument promotions; optional, absent means false.",
+          "type": "boolean"
         },
         "result": {
           "oneOf": [

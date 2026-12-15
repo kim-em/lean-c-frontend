@@ -280,10 +280,6 @@ structure State where
   /-- The objects (by index into `globals`) that some declaration gave an
   assembler name, even one equal to the C name. -/
   asmLabeledGlobals : Std.HashSet Nat := {}
-  /-- The objects (by index into `globals`) that some declaration gave an
-  explicit alignment (`_Alignas` or `aligned`), which replaces the ABI's
-  minimum for an array object (`Target.arrayObjectAlign`), as in GCC. -/
-  alignedGlobals : Std.HashSet Nat := {}
   /-- The source regions written under `__extension__`. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
   /-- The size expressions of the variable length array declarators
@@ -392,7 +388,7 @@ rollback that keeps diagnostics, for code that is checked but not part of
 the program (an unselected `_Generic` association). The record of the
 profile errors reported (`profileReported`) is kept with them, so that a
 system header still gets one error per class, and so are the positions of
-redeclarations (`declLocs`). -/
+redeclarations (`declLocs`) and the alignments they give objects. -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
   let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported }
   -- The positions of the redeclarations of objects and functions declared
@@ -400,7 +396,10 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
   -- an unselected `_Generic` association still declares the entity.
   if s1.redeclarations == s0.redeclarations then s else
   { s with
-    globals := s0.globals.mapIdx fun i g => { g with declLocs := (s1.globals[i]?.map (·.declLocs)).getD g.declLocs },
+    -- So are the alignments they give (GCC applies them).
+    globals := s0.globals.mapIdx fun i g => match s1.globals[i]? with
+      | some g1 => { g with declLocs := g1.declLocs, align := g1.align, explicitAlign := g1.explicitAlign }
+      | none => g,
     functions := s0.functions.mapIdx fun i f =>
       { f with declLocs := (s1.functions[i]?.map (·.declLocs)).getD f.declLocs },
     redeclarations := s1.redeclarations }
@@ -867,11 +866,31 @@ def _root_.CFrontend.Ast.CType.isArray : CType → Bool
   | .array _ _ => true
   | _ => false
 
-/-- `long double` and `long double _Complex`, whose values are not
-supported. -/
+/-- `long double` and `long double _Complex`, whose values are supported
+only when the target's `long double` is binary64 (`Target.longDouble64`,
+`requireLongDouble`). -/
 def _root_.CFrontend.Ast.CType.isLongDouble : CType → Bool
   | .float .longDouble | .complex .longDouble => true
   | _ => false
+
+/-- Whether values of type `ty` are unsupported because it is `long
+double` on a target whose `long double` is not binary64 (x87 extended,
+binary128), or `long double _Complex` (whose values are never supported). -/
+def unsupportedLongDouble (ty : CType) : ElabM Bool :=
+  return ty == .complex .longDouble || (ty == .float .longDouble && !(← target).longDouble64)
+
+/-- A value of type `ty` is used at `pos`. A `long double _Complex` value
+is rejected (`unsupported.long-double`); so is a `long double` value
+(with `msg`) unless the target's `long double` is binary64
+(`Target.longDouble64`), where it is accepted, and reported as
+`profile.long-double` when the profile rejects the class. -/
+def requireLongDouble (pos : SrcPos) (ty : CType)
+    (msg : String := "long double values are not supported") : ElabM Unit := do
+  if ty == .complex .longDouble then
+    failUnsupported pos .longDouble "unsupported.long-double" "long double _Complex values are not supported"
+  if ty == .float .longDouble then
+    if (← target).longDouble64 then profileCheck pos .longDouble
+    else failUnsupported pos .longDouble "unsupported.long-double" msg
 
 def intType (k : IntKind) : QualType := .ofType (.int k)
 def sizeTType : ElabM QualType := return intType (← target).sizeT

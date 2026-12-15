@@ -40,7 +40,7 @@ partial def bitFieldValue? (s : State) (e : Ast.Expr) : Option Member :=
     | .bitField _ c i => member c i
     | _ => none
   match e.node with
-  | .conv .lvalue x => ofLvalue x
+  | .conv .lvalue x _ => ofLvalue x
   | .bitField _ c i => member c i
   | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
   | .comma _ r => bitFieldValue? s r
@@ -707,7 +707,15 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   if simple .float && !sign && nLong == 0 && !hasInt then return .ofType (.float .float)
   if simple .double && !sign && !hasInt then
     if nLong == 0 then return .ofType (.float .double)
-    if nLong == 1 then return .ofType (.float .longDouble)
+    if nLong == 1 then
+      -- The type `long double` written in the program, also where it is
+      -- not a value (#79): at its first specifier. Declarations in system
+      -- headers (`strtold`, the `l` functions of `<math.h>`, GCC's
+      -- `max_align_t`) are not rejected; their uses with values are.
+      let p := ((bases.find? fun (b, _) => b == .long || b == .double).map (·.2)).getD pos
+      unless (← get).systemFiles.contains p.file do
+        profileCheck p .longDouble
+      return .ofType (.float .longDouble)
     bad
   if simple .char && nLong == 0 && !hasInt then
     return intType (if nSigned == 1 then .schar else if nUnsigned == 1 then .uchar else .char)
@@ -1292,7 +1300,7 @@ partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved
   -- name space, of the --emit=c output) is that bound.
-  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) := x.node then
+  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) _ := x.node then
     if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
       if (← getFn).isSome then return .variable u
   let b ← freshName "__vla_bound"

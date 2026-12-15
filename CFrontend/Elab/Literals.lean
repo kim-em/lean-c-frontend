@@ -92,8 +92,15 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
   let unitKind := match lit.pfx with
     | .none | .utf8 => IntKind.char
     | _ => ek
-  if units.any (· ≥ 2 ^ t.intWidth unitKind) then
-    fail pos "const.escape-out-of-range" "escape sequence out of range for the character constant's type"
+  let limit := 2 ^ t.intWidth unitKind
+  -- With `-fpermissive`, a warning, and each unit keeps its low bits, as
+  -- GCC does (#78).
+  let units ← if units.any (· ≥ limit) then do
+      if !(← get).opts.permissive then
+        fail pos "const.escape-out-of-range" "escape sequence out of range for the character constant's type"
+      warn pos "const.escape-out-of-range" "escape sequence out of range for the character constant's type (truncated)"
+      pure (units.map (· % limit))
+    else pure units
   match lit.pfx with
   | .none =>
     if units.size == 1 then
@@ -117,29 +124,40 @@ def charConstant (pos : SrcPos) (lit : CharLit) : ElabM (Int × IntKind) := do
     return (wrapTo t ek (units.back?.getD 0), ek)
 
 /-- The code units of a string literal including the terminating null, and
-its element kind. Each unit must fit its element type. -/
+its element kind. Each unit must fit its element type; with `-fpermissive`
+one that does not keeps its low bits, with a warning. -/
 def stringUnits (pos : SrcPos) (lit : StrLit) : ElabM (Array Nat × IntKind) := do
   let t ← target
   let ek := elemKind t (← isC23) lit.pfx
   let units := encodeElems lit.pfx lit.elems
   let limit := 2 ^ t.intWidth ek
+  -- With `-fpermissive`, a warning, and each unit keeps its low bits, as
+  -- GCC does (#78).
   if units.any (· ≥ limit) then
-    error pos "const.escape-out-of-range" "escape sequence out of range for the string's element type"
+    let note := if (← get).opts.permissive then " (truncated)" else ""
+    permissiveError pos "const.escape-out-of-range" s!"escape sequence out of range for the string's element type{note}"
   return (units.map (· % limit) |>.push 0, ek)
 
 /-- The bytes of a string literal in an `asm` statement (template,
 constraint or clobber): an ordinary string literal, whose bytes
 (characters in UTF-8, and byte escapes) are the text. A null character is
-rejected. -/
+rejected. An escape above 0xff is out of range (C11 6.4.4.4p9), an error,
+or with `-fpermissive` a warning and its low byte, as in other string
+literals (`stringUnits`). -/
 def asmBytes (pos : SrcPos) (what : String) (lit : StrLit) : ElabM ByteArray := do
   if lit.pfx != .none then
     fail pos "asm.string" s!"{what} must be an ordinary string literal, without an encoding prefix"
+  if lit.elems.any (fun | .unit u => u ≥ 0x100 | _ => false) then
+    if !(← get).opts.permissive then
+      fail pos "const.escape-out-of-range" "escape sequence out of range for the string's element type"
+    warn pos "const.escape-out-of-range" "escape sequence out of range for the string's element type (truncated)"
   let mut bs : ByteArray := .empty
   for x in lit.elems do
     match x with
     | .unit u =>
-      if u == 0 || u ≥ 0x100 then
-        fail pos "unsupported.asm-string" s!"{what} contains a null character or an escape above 0xff"
+      let u := u % 0x100
+      if u == 0 then
+        fail pos "unsupported.asm-string" s!"{what} contains a null character"
       bs := bs.push u.toUInt8
     | .codePoint c =>
       if c == 0 then fail pos "unsupported.asm-string" s!"{what} contains a null character"

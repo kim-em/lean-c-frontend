@@ -61,6 +61,9 @@ unsupported = sys.argv[3] if len(sys.argv) > 3 else None
 head, _, rest = rep.partition(b"\n")
 if not head.endswith(b"(complete)"):
     print(f"the exploration is not complete: {head!r}"); sys.exit(1)
+floating, _, rest = rest.partition(b"\n")
+if not floating.startswith(b"floating: "):
+    print(f"no 'floating:' line: {floating!r}"); sys.exit(1)
 obs = []
 while rest:
     m = re.match(rb"observation \d+: ([^\n]*)\nstdout (\d+)\n", rest)

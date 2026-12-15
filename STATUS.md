@@ -104,16 +104,48 @@ Not yet complete, and what remains for each:
   hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
-  What remains: musl (every file of `src/` with its own headers, exclusions
-  listed, the `--emit=c` output built into a static library with GCC and
-  run against `libc-test`) and Valkey (or Redis 7.2.x, or curl) are not in
+  musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
+  its Makefile selects, 504 (and `crt/crt1.c`) go through the same checks
+  with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
+  and generated headers); the other 811 are excluded, each listed with its
+  reasons in `tests/realcode/musl-exclusions.txt`, and each must fail with
+  exit status 1 and exactly the errors its reasons account for (the
+  register variable reason only for `r8`, `r9` and `r10`). The 48 generic
+  C files that x86_64 files replace are elaborated too, as an inventory
+  outside libc.a: 11 go through the checks, 37 are excluded in the same
+  way. Nearly all of the 811 libc exclusions come from
+  two headers: 533 files include `arch/x86_64/syscall_arch.h`, whose
+  `__syscall4` to `__syscall6` use GCC explicit register variables
+  (`register long r10 __asm__("r10")`, `unsupported.asm-label`, rejected
+  by docs/AST.md); and 276 include `<math.h>` (all of libm and complex,
+  and a few others), whose classification macros and comparison functions
+  compute on long double even for float and double (a non-goal). The rest:
+  `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
+  GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
+  static libc.a is built from the `--emit=c` objects, GCC's objects of the
+  excluded files and the 30 assembly files assembled unchanged, and
+  libc-test (a pinned commit) is linked statically against it and against
+  GCC's build of all of musl: the 338 tests agree test by test, with one
+  result each. 333 pass
+  in both on a development host (332 in CI's container, where
+  `regression/pthread_atfork-errno-clobber` fails in both as root); 5 fail
+  in both against musl 1.2.5 itself; these 6, the 4 tests that only exist
+  dynamically linked and the API test's `<unistd.h>` are listed in
+  `tests/realcode/libc-test-exclusions.txt`; a test that fails in both
+  must give the same output in both, with the failure lines listed there,
+  and the API test exactly its two listed errors. The run takes about 85 s
+  with 8 jobs (about 60 s in CI's container image on the same host). musl's
+  C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
+  What remains: the 811 excluded musl files (explicit register variables
+  would need an AST change, coordinated with the core; long double is a
+  non-goal), and Valkey (or Redis 7.2.x, or curl) is not in
   `tests/realcode`; and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
   baseline comparison now uses a baseline per runner type, but
-  the doubling check fails now and then on single shapes (the checker on
-  `declarations`, 2.51 per doubling, and the JSON encoder on
-  `pointer-arrays`, 2.74, each on one run).
+  the doubling check failed now and then on single shapes (the checker on
+  `declarations`, 2.51 per doubling, on one run; the JSON encoder on
+  `pointer-arrays`, 2.68 and 2.74, before issue #81's fix).
 - 9 (threads and atomics): the forms still rejected (*Notes for
   consumers*): `x++` and `x op= v` on an atomic object that is not
   lock-free (`_Atomic unsigned __int128`, `unsupported.atomic-rmw`; PLAN.md,
@@ -324,7 +356,7 @@ Not yet complete, and what remains for each:
 - Elaboration profiles (#40): `lean-cfront --reject=CLASS,...` and
   `Options.profile`/`Env.profile` reject statement expressions,
   unstructured `switch` labels, variably modified types, atomics,
-  thread-local storage, complex types, `__int128`, `long double` values,
+  thread-local storage, complex types, `__int128`, `long double` (#79),
   `_BitInt` and `__builtin_memcpy` with a non-constant size, each with a
   `profile.CLASS` error, and set `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
   `__STDC_NO_COMPLEX__` (with `__GCC_IEC_559_COMPLEX` 0) and (by its absence) `__SIZEOF_INT128__` for both
@@ -339,6 +371,18 @@ Not yet complete, and what remains for each:
   program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
   in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
   `tests/cli/run.sh` (both preprocessors).
+- `long double` in every type position under a profile (#79):
+  `--reject=long-double` (also in `--reject=all`) rejects `long double`
+  written anywhere in the program, also where it is not a value
+  (declarations, casts, `sizeof`/`_Alignof` operands, compound literals,
+  `_Generic` associations, so also folded constants such as `char
+  a[sizeof(long double)];`, case labels and static initialisers), on
+  every target including `x86_64-linux-ldbl64`, with `profile.long-double`;
+  declarations in system headers are not rejected, the values they give
+  are. The other option of #79, a target with a binary64 `long double`,
+  is `x86_64-linux-ldbl64` (#48). Documented in `docs/INTERFACE.md`,
+  *Elaboration profiles*; tests in `tests/profile/fail/long-double*.c`
+  (also on `x86_64-linux-ldbl64`) and `tests/CFrontendTests/Api.lean`.
 - No Annex F claim under a profile (#50): `--reject=annex-f`
   (`ProfileFeature.annexF`, also in `--reject=all`) rejects no construct;
   it leaves `__STDC_IEC_559__` undefined and sets `__GCC_IEC_559` and
@@ -372,6 +416,33 @@ Not yet complete, and what remains for each:
   - Under `-fpermissive`, K&R implicit `int` (`decl.implicit-int`) is a
     warning, as in GCC 13 and earlier (GCC 14 made it an error unless
     `-fpermissive`).
+  - Under `-fpermissive` (#78), an integer from a pointer without a cast
+    (`conv.pointer-to-int`: initialisation, assignment, argument and
+    return, as in `int t[2] = {NULL, NULL};` with `NULL` as `((void *)0)`)
+    is a warning, as in GCC 13 and earlier and in GCC 14 and later with
+    `-fpermissive`; the AST has the explicit `pointerToInt` conversion,
+    which `--emit=c` prints as a cast, so its output compiles without
+    `-fpermissive`. A static initialiser that converts an integer-valued
+    pointer constant to a narrower integer (`(int)(void *)0`, explicitly
+    or so) is that integer constant, as GCC accepts. An escape sequence out
+    of range for its code unit (`const.escape-out-of-range`: `'\x1234'`,
+    `'\777'`, `u'\x12345'`, in character constants and string literals
+    of every prefix) is a warning, and the unit keeps its low bits, as GCC
+    does (a plain or `u8` constant's byte is then read as its `char` or
+    `unsigned char`), also in `asm` strings. In `#if` the built-in
+    preprocessor gives the warning `cpp.if-escape`, with the same
+    truncation, in every mode, as GCC's preprocessor warns: with
+    `--cpp=external` a GCC host gives its warning (`cpp.warning`) and the
+    same value, but a Clang host rejects the escape (`cpp.error`), even
+    with `-fpermissive`. Both are errors otherwise, as before (PLAN.md,
+    *Diagnostics*). A pointer converted to a wider integer (`__int128`) is
+    sign-extended, as GCC does on both targets, at run time and in static
+    initialisers, and `&*q` in a static initialiser is `q` (C11
+    6.5.3.2p3), also for an integer-valued `q` (`&*(int *)0`). Tests in `tests/elab/warn/*-permissive.c`,
+    `cpp-if-escape.c`, `tests/elab/fail/pointer-to-int-*.c` and
+    `asm-escape-out-of-range.c`, `tests/interp/progs/pointer_to_int128.c`
+    and `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors,
+    the external one GCC, and the `--emit=c` round trip against GCC).
   - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
     `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
     `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
@@ -385,6 +456,31 @@ Not yet complete, and what remains for each:
     `u"x"` alike). The
     `--emit=c` output for `c99` puts `__extension__` on the C11 forms.
 
+- The 64-bit `long double` target (#48): `lean-cfront -mlong-double-64`
+  (or `--target=x86_64-linux-ldbl64`; `Target.x86_64_linux_ldbl64` in the
+  library) is x86-64 Linux with GCC's `-mlong-double-64`: `long double` is
+  binary64 (8 bytes, aligned to 8), its values are accepted (constants
+  with `L`, arithmetic, conversions, objects, calls, `va_arg`,
+  `__builtin_infl`, `__builtin_huge_vall`, `__builtin_nanl`) and
+  interpreted, the predefined macros and `<float.h>` match
+  `gcc -mlong-double-64`, and `--emit=c` output says it needs
+  `-mlong-double-64` and refuses to compile without it (a
+  `_Static_assert`). x86-64 only (GCC has no such AArch64 option).
+  Documented in `docs/AST.md`, *Targets*, and `docs/INTERFACE.md`; tests
+  in `tests/ldbl64/run.sh`.
+- Free floating results (#51): `--run` reports on a second line,
+  `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
+  executed a floating operation whose result C does not determine (a NaN
+  result of an operation that is not exact, or a signalling-NaN operand),
+  counting typed static initialisers; `Interp.Result.freeFloat` holds the
+  first such location. `CFrontend/Float/Free.lean` proves that a result
+  not reported free is the only one the C view permits, for `+ - * /`,
+  `sqrt`, `-x` and `fabs` of `float` and `double` and the conversions
+  between them (not complex `*` and `/`), on both targets, and
+  `Interp.noteFloat_ok` that recording leaves the report `forced` only
+  for such results. Documented in
+  `docs/INTERP.md`, *Free floating results*; tests in
+  `tests/interp/floating`.
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
   header; other warnings in system headers are still not reported
@@ -453,6 +549,78 @@ requirement `x86float`).
   interpreter reports an object of a `bits` type holding a value outside
   its range (`ub invalid-bits`).
 
+- Variadic embedder builtins (#77): `Ast.BuiltinDecl` has a new field
+  `variadic : Bool` (default false; JSON `variadic`, optional, written only
+  when true, in the environment's JSON and the AST's `builtins`): a call
+  may pass any number of further arguments after the parameters, each
+  given the default argument promotions as for the `...` of a prototype,
+  so `builtin .embedder args name` can have more arguments than the
+  declaration has parameters. JSON stays at version 1.
+- Explicit object alignment (#77): `GlobalVar` and `LocalVar` have a new
+  field `explicitAlign : Option Nat` (JSON `explicitAlign`, optional,
+  omitted when none), the alignment the declarations give the object with
+  `_Alignas` or an `aligned` attribute on the object (the largest), even
+  when it equals the alignment it has anyway, so `_Alignas(16) char
+  g[16];` (16 is the x86-64 array minimum) is told from `char g[16];`.
+  `_Alignas(0)` and aligned typedefs do not count. With one, the ABI's
+  array minimum does not apply, block-scope statics included (they used to
+  get it: `static _Alignas(4) char a[16];` in a function is now aligned to
+  4, as in GCC); a redeclaration in an unselected `_Generic` association
+  counts. `--emit=c` declares such objects with `aligned(N)` of their
+  alignment, so the output's explicit alignment is the alignment (the same
+  as the original's when the request was the alignment). JSON stays at
+  version 1.
+- Linkage facts of declarations (#77): the entries of `declLocs` (on
+  `GlobalVar` and `FunctionDecl`) are now records, `Array DeclLoc` instead
+  of `Array SrcPos`: each has the position `loc`, the `scope` (`file` or
+  `block`), its own `status` (`definition`, `tentative` (6.9.2) or
+  `declaration`; the entity's `status` combines them) and the
+  storage-class specifier as written, `storage` (`extern`, `static` or
+  `none`), and `implicit` (JSON only when true) for an implicit function
+  declaration (at block scope, or at file scope in a type there). The
+  decoder rejects facts impossible for the entity. In JSON each entry is
+  `{"loc":P,"scope":...,"status":...,"storage":...}` where it was `P`; a
+  consumer of the positions reads `loc`. A record rather than a parallel
+  array keeps each declaration's facts with its position, and leaves room
+  for optional members. JSON stays at version 1.
+- Cast expressions (#77): `ExprNode.conv` has a third field, `fromCast :
+  Bool` (JSON `fromCast`, optional, written only when true), set on the
+  one conversion node of each cast expression (C11 6.5.4) and on no other,
+  so that `(char *)vp` and the implicit conversion of `char *q = vp;`
+  (both `pointerToPointer`) can be told apart. A `match` needs the extra
+  pattern. The identity casts of #44 are `conv cast` nodes with the flag;
+  a `conv cast` without it is a conversion the frontend inserts, between
+  arithmetic types. The checker rejects the flag on a kind a cast does not
+  perform (`ConvKind.castable`: not `lvalue`, the decays, the promotions,
+  `usualArith` or `assign`) and an identity `cast` without it; a floating
+  constant in an integer constant expression must be the operand of a
+  flagged conversion (6.6p6), in the checker and the elaborator. `--emit=c`
+  prints every flagged conversion as a cast, and makes most implicit
+  conversions casts too, so the flag survives the round trip but may be
+  gained (`docs/AST.md`, *Conversions* and *--emit=c*). JSON stays at
+  version 1.
+- `--reject=long-double` (#79) now also rejects `long double` in type
+  positions that are not values (declarations, prototypes, members,
+  casts, `sizeof`/`_Alignof` operands, compound literals, `_Generic`
+  associations), on every target, except in system headers; a program
+  that declares but never computes a `long double` and elaborated under
+  `--reject=all` before is now rejected with `profile.long-double`. The
+  class's message says "rejects long double" (was "long double values").
+- 64-bit `long double` (#48): a new built-in target `x86_64-linux-ldbl64`
+  (`Target.all` has three entries), and `Target` has a new field
+  `ccFlags` (the host compiler's options for the target, compared by
+  `Target.sameFacts`). On that target the AST has values of type `long
+  double`: `floatConst` of type `long double` holds a `binary64` pattern
+  (JSON as for `double`; the decoder accepts it), its static data is a
+  `float64` item, and its `arith`, `cmp`, conversion and other nodes use
+  the kind `double`. On the other targets nothing changes.
+- Free floating results (#51): `GlobalInit` has a new optional field
+  `freeFloat` (JSON `freeFloat`, a position, absent when none; version 1),
+  the first floating operation of the initialiser whose result C does not
+  determine. The `--run` report has a new second line, `floating: forced`
+  or `floating: free FILE:LINE:COL` (`docs/INTERP.md`, *The report*):
+  tools that parse the report must skip it. `Interp.Result` and
+  `Observation` have a new field `freeFloat`.
 - Declaration and definition positions (#47): `GlobalVar` and
   `FunctionDecl` have a new field `declLocs : Array SrcPos` (JSON
   `declLocs`, optional, omitted when empty), the positions of all the
@@ -514,6 +682,13 @@ requirement `x86float`).
   The JSON encoding stays at version 1: `quals` has an optional `align`
   member. `Standard` has a new first constructor, `c99` (a `match` needs
   the case), and `-fpermissive` now also downgrades `init.string-too-long`.
+- `-fpermissive` also downgrades `conv.pointer-to-int` and
+  `const.escape-out-of-range` (#78): a program accepted under it may have
+  a `pointerToInt` conversion where the source has no cast, and character
+  constants and strings whose out-of-range escapes were truncated. A
+  static integer initialiser `(int)(void *)0` (an integer-valued pointer
+  constant converted to an integer narrower than a pointer), which used
+  to be rejected, is now its integer constant.
 - A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
   whose floating-point semantics are not Annex F's (an out-of-range
   floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it
@@ -902,6 +1077,54 @@ requirement `x86float`).
   processor model) were measured on a development host (AMD EPYC 9R14),
   until CI's measurement replaces them (`scaling.py --from-logs
   --shape=typedef-exprs --shape=composite-chains`).
+- The JSON encoder's type table (issue #81, closed). A type
+  occurrence was looked up in a cache indexed by a hash of the type's
+  first three levels, keeping the first 8 types per hash; a type not found
+  had its table entry written out as text and looked up in a hash map of
+  every entry so far, its components first, in the same way. Pointer
+  types deeper than the cache's hash were therefore found again by
+  writing out every level's entry, at each occurrence: `composite-chains`
+  (pointer chains 8000 deep, 200 conditionals) took 16 s to encode. On
+  `pointer-arrays` (distinct `int (****)[N]`), every type was new and
+  kept its 100-byte entry text as a hash map key; the encoder executes
+  linear instructions there, but its time grew by 2.68 and 2.74 per
+  doubling from 8000 to 16000 objects on one CI runner type (the step
+  of the hash map outgrowing the caches). Now (`JsonCodec.lookupIdx`):
+  the cache is indexed by a bounded hash (the first three levels, and the
+  qualifiers and array lengths of the first 12 levels of pointers and
+  arrays) and keeps the 8 most recent types per hash; a type is compared
+  with each first by pointer, then one level of pointer or array with
+  its components by pointer (types that share their components), and
+  only then by the length of its chain of pointer and array types and a
+  hash of the chain's end, computed when first needed and passed down the
+  chain (`QInfo`), before structurally; every level is looked up, but the
+  pointers and arrays below the type asked for are not added (which would
+  push the types asked for out); and the entry of a pointer, enumeration,
+  structure or array type of fixed or no length without alignment or
+  typedef name is found by a scalar key (`packedKey`, its bits mixed for
+  hashing), its text written only when it is new, directly into the
+  table. The output is byte for byte the same (every program of the
+  corpus, both targets, `--emit=json` and `--emit=c`; `sqlite3.c`). The
+  encoder's user-space instructions (the `--emit=json` run's less the
+  `--emit=summary` run's): `pointer-arrays` at 4000 and 16000 objects 237
+  and 958 million before, 169 and 684 million now; `composite-chains` at
+  1000 levels 28.4 billion before, 0.29 billion now (2.0 billion at
+  8000); `sqlite3.c` 1.1% more for the whole `--emit=json` run (its
+  serialise time within 2%). The review of the first version of this
+  change (PR #83) found three cases it made quadratic, now scaling shapes
+  measured with `--emit=json` only: `typedef-pointers` (each typedef a
+  pointer to the one before, an object of each), `deep-typedef` (one
+  typedef n deep, n objects of it) and `array-lengths` (arrays whose
+  length is 16 times their element's index, which collided in the hash
+  map's buckets). The elaborator and the checker take time quadratic in
+  n on the first two (each use of a typedef walks its chain; 8 and 31 s
+  at 32000 on `typedef-pointers`), which is why those are [json] only and
+  small; not yet fixed.
+  `composite-chains` has a [json] variant again. Its baseline and those of
+  the three new shapes were measured on a development host (AMD EPYC
+  9R14) until CI's replace them (`scaling.py --from-logs
+  --shape=composite-chains --shape=typedef-pointers --shape=deep-typedef
+  --shape=array-lengths`).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

@@ -271,6 +271,17 @@ def profileCases : List TestCase :=
     rejected .complex "float _Complex z;",
     rejected .int128 "__int128 x;",
     rejected .longDouble "long double x = 1;",
+    elabFails "long double in a declaration that has no value (#79)" (env [.longDouble])
+      "extern long double x;" "profile.long-double",
+    elabFails "long double _Complex in a sizeof operand" (env [.longDouble])
+      "unsigned long n = sizeof(long double _Complex);" "profile.long-double",
+    elabFails "long double on the 64-bit long double target"
+      ({ env [.longDouble] with target := Target.x86_64_linux_ldbl64 })
+      "char a[sizeof(long double)];" "profile.long-double",
+    elabOk "long double in a system header's declarations"
+      ({ envWith [("/sys/h.h", "long double ldf(long double);\nstruct L { long double x; };\n")]
+         with profile := Profile.ofList [.longDouble] })
+      "#include <h.h>\nint x;\n",
     rejected .bitInt "_BitInt(4) x;",
     rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
     elabFails "a statement expression in the type of a compound literal used as a list"
@@ -351,7 +362,7 @@ and evaluates the operands of its `typeof`s (`(({ bounds }), x)`,
 `Elab/Body.lean`, `afterBounds` and `boundStmts`) is part of the lowering
 of variable length arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
-  v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _) _ _ _)
+  v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _ _) _ _ _)
 
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
@@ -365,7 +376,7 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .atomicFence _ | .atomicSignalFence _ => [.atomics]
     | .vmPtrAdd a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrDiff a b c => .vla :: exprF a ++ exprF b ++ exprF c
-    | .conv _ a | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
+    | .conv _ a _ | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
     | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ => exprF a
     | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ =>

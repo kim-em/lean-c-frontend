@@ -270,9 +270,11 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
   -- The host-compiler runs are independent (but for the dialect flag, see
   -- below), so they are all started at once: run one after the other, they
   -- take a large part of the time of a small translation unit.
+  -- The target's own options (`Target.ccFlags`, `-mlong-double-64`) come
+  -- first in every run, so that the host's predefined macros describe it.
   let start (args : Array String) (input? : Option String := none) :
       IO (Task (Except IO.Error (Except String IO.Process.Output))) :=
-    IO.asTask (prio := .dedicated) (runCapture cc args input?)
+    IO.asTask (prio := .dedicated) (runCapture cc (opts.target.ccFlags.toArray ++ args) input?)
   let await (t : Task (Except IO.Error (Except String IO.Process.Output))) :
       ExceptT String IO IO.Process.Output :=
     match t.get with
@@ -476,7 +478,8 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   let caret := match env.family with
     | .gcc => "-fno-diagnostics-show-caret"
     | .clang => "-fno-caret-diagnostics"
-  let mut args : Array String := #["-E", "-x", "c", env.stdFlag, "-undef", "-nostdinc", caret]
+  let mut args : Array String :=
+    opts.target.ccFlags.toArray ++ #["-E", "-x", "c", env.stdFlag, "-undef", "-nostdinc", caret]
   for d in env.cIncludePathDirs do
     args := args ++ #["-isystem", protectAt d]
   if !env.frontendIncludeDir.isEmpty then
