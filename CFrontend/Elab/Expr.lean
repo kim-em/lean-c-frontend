@@ -622,7 +622,7 @@ bounds of a variably modified operand are not evaluated, nor need they be in
 scope, so they are recorded as `[*]`. -/
 def sizeConstE (mk : QualType → Nat → ExprNode) (t : QualType) (n : Nat) (pos : SrcPos) :
     ElabM AExpr := do
-  let t := if t.ty.isVM then eraseBounds t else t
+  let t := if (← isVMM t.ty) then eraseBounds t else t
   return mkE (mk t n) (intType (← target).sizeT) .rvalue pos
 
 def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do

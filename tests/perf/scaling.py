@@ -247,7 +247,9 @@ def gen_pointer_arrays(n):
 def gen_typedef_pointers(n):
     """n typedefs, each a pointer to the one before, and an object of each:
     the JSON encoder finds each type's pointee, met before, in the cache of
-    types (and does not walk down the n levels of each again)."""
+    types, and the elaborator and the checker find it among the types they
+    know are not variably modified, or well formed (none of them walks down
+    the n levels of each again)."""
     out = ["typedef int *T1;"] + [f"typedef T{i - 1} *T{i};" for i in range(2, n + 1)]
     out += [f"T{i} g{i};" for i in range(1, n + 1)]
     return "\n".join(out) + "\n"
@@ -255,8 +257,9 @@ def gen_typedef_pointers(n):
 
 def gen_deep_typedef(n):
     """One typedef of a pointer type n deep, and n objects of it: the JSON
-    encoder finds the type of each in a bounded number of steps (it does
-    not hash, or compare, the n levels of each)."""
+    encoder, the elaborator and the checker find the type of each in a
+    bounded number of steps (they do not hash, compare or walk the n levels
+    of each)."""
     return f"typedef int {'*' * n}T;\n" + "".join(f"T g{i};\n" for i in range(n))
 
 
@@ -387,17 +390,21 @@ SHAPES = [
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
     ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
-    # The JSON encoder takes under 40 ms at these sizes (so nothing is
-    # compared), and seconds when it walks each type again.
-    ("typedef-pointers", gen_typedef_pointers, [1000, 2000, 4000, 8000]),
-    ("deep-typedef", gen_deep_typedef, [1000, 2000, 4000, 8000]),
+    # The JSON encoder takes seconds on these when it walks each type
+    # again; the elaborator and the checker took time quadratic in n (each
+    # use of a typedef walked its chain: 4 to 5.5 times as long per
+    # doubling from 4000 to 8000, and 8 to 31 s at 32000, issue #88). At
+    # 32000 and 64000, as `declarations`: below that, the elaborator's and
+    # the checker's times grow by up to 3.7 per doubling on a loaded
+    # development host for exactly twice the instructions and cache misses
+    # (the step of the program outgrowing the caches; other shapes there
+    # too).
+    ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
+    ("deep-typedef", gen_deep_typedef, [32000, 64000]),
     ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
 ]
-# Shapes measured with --emit=json only: they test the JSON encoder, and the
-# elaborator and the checker take time quadratic in the depth of the typedef
-# chains of `typedef-pointers` and `deep-typedef` (each use of a typedef
-# walks it).
-JSON_ONLY = {"typedef-pointers", "deep-typedef", "array-lengths"}
+# Shapes measured with --emit=json only: they test the JSON encoder.
+JSON_ONLY = {"array-lengths"}
 
 
 def parse_phases(stderr, expected):

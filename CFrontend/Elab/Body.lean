@@ -409,7 +409,7 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     requireLongDouble l.pos t.ty
     -- The bounds of a pointer to a variable length array are evaluated
     -- with the `va_arg`, as with a cast.
-    let pre ← if t.ty.isVM then boundStmts bs l.pos else pure #[]
+    let pre ← if (← isVMM t.ty) then boundStmts bs l.pos else pure #[]
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -500,7 +500,7 @@ partial def generic (pos : SrcPos) (ctrl : Syntax.Expr) (assocs : Array GenericA
       dflt := some i
     | some tn =>
       let (t, _) ← withBounds (elabTypeName (hooks ()) tn)
-      if t.ty.isVM then
+      if (← isVMM t.ty) then
         error l.pos "expr.generic-type" "association type must not be variably modified"
       else if t.ty.isFunction || (!(← isComplete t.ty)) then
         error l.pos "expr.generic-type" "association type must be a complete object type"
@@ -752,14 +752,14 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   -- (`staticVMType?`) and has the same pointer value.
   let inStatic := (← get).inStaticInit
   let (t, bs) ← withBounds ((if inStatic then vmTypeName else id) (elabTypeName (hooks ()) tn))
-  if t.ty.isVM && inStatic then
+  if (← isVMM t.ty) && inStatic then
     match staticVMType? t.ty with
     | some t' => return ← castTo pos (.mk t' t.quals none) (← elabRValue x) true
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
     | none => return ← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
-  let pre ← if t.ty.isVM then boundStmts bs pos else pure #[]
+  let pre ← if (← isVMM t.ty) then boundStmts bs pos else pure #[]
   return afterBounds pre (← castTo pos t (← elabRValue x) true) pos
 
 /-- Convert an rvalue as a cast to `t` does (C11 6.5.4). With `explicit`
@@ -1751,9 +1751,9 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     fail pos "expr.compound-literal-vla" "compound literal has variable size"
   -- The bounds of a variably modified type (a pointer to a variable
   -- length array) are evaluated with the literal, as with a cast.
-  if !bs.isEmpty && !t0.ty.isVM then
+  if !bs.isEmpty && !(← isVMM t0.ty) then
     fail pos "unsupported.vla" "a compound literal whose type name has variable length arrays is not supported"
-  let pre ← if t0.ty.isVM then boundStmts bs pos else pure #[]
+  let pre ← if (← isVMM t0.ty) then boundStmts bs pos else pure #[]
   let init : Initializer := .list l items
   let t ← completeFromInit (hooks ()) t0 (some init) pos
   if t.ty.isFunction || t.ty.isVoid then
@@ -2221,7 +2221,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
           s!"ISO C99 does not allow the redefinition of typedef '{name}' (it requires -std=c11, a GNU dialect or '__extension__')"
       -- C11 6.7p3: only a typedef name of a type that is not variably
       -- modified may be redefined.
-      if old.ty.isVM then
+      if (← isVMM old.ty) then
         fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
@@ -2234,7 +2234,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     fail pos "decl.vm-linkage" s!"'{name}' has a variably modified type and linkage"
   match d.type.ty with
   | .function ft =>
-    if d.type.ty.isVM then vmLinkage
+    if (← isVMM d.type.ty) then vmLinkage
     if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     let _ ← declareFunction name pos ft s a (asmName asmLabel) false
@@ -2246,7 +2246,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     return ← constexprObject s d.type a name pos (asmName asmLabel) init pre
   let file ← atFileScope
   if file || s.storage == some .extern then
-    if d.type.ty.isVM then vmLinkage
+    if (← isVMM d.type.ty) then vmLinkage
     let idx ← declareObject H name pos d.type s a (asmName asmLabel) init
     if let some i := init then
       if file then
@@ -2262,7 +2262,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let a ← tlsModelCheck s a pos
   if (← lookupOrdinaryHere name).isSome then
     fail pos "decl.redeclared" s!"redefinition of '{name}'"
-  if d.type.ty.isVM && s.storage == some .static then
+  if (← isVMM d.type.ty) && s.storage == some .static then
     if d.type.ty.isVLA then
       fail pos "decl.vla-static" s!"storage size of '{name}' isn't constant"
     -- A static object of variably modified type, such as a pointer to a
@@ -2322,7 +2322,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   bindOrdinary name (.local un t)
   -- The scope of a variably modified object begins here, for the jump
   -- rules (6.8.6.1p1), whether or not its declarator set bounds.
-  let bstmts ← if t.ty.isVM then do pushLive un false; pure (bstmts.push (.vmDecl un))
+  let bstmts ← if (← isVMM t.ty) then do pushLive un false; pure (bstmts.push (.vmDecl un))
     else pure bstmts
   match init with
   | none => return bstmts

@@ -966,15 +966,49 @@ requirement `x86float`).
   pointer to the one before, an object of each), `deep-typedef` (one
   typedef n deep, n objects of it) and `array-lengths` (arrays whose
   length is 16 times their element's index, which collided in the hash
-  map's buckets). The elaborator and the checker take time quadratic in
-  n on the first two (each use of a typedef walks its chain; 8 and 31 s
-  at 32000 on `typedef-pointers`), which is why those are [json] only and
-  small; not yet fixed.
+  map's buckets). The elaborator and the checker took time quadratic in
+  n on the first two (fixed since, issue #88, below).
   `composite-chains` has a [json] variant again. Its baseline and those of
   the three new shapes were measured on a development host (AMD EPYC
   9R14) until CI's replace them (`scaling.py --from-logs
   --shape=composite-chains --shape=typedef-pointers --shape=deep-typedef
   --shape=array-lengths`).
+- Chains of typedefs (issue #88, closed): on `typedef-pointers` (each
+  typedef a pointer to the one before, an object of each) and
+  `deep-typedef` (one typedef n deep, n objects of it) the elaborator and
+  the checker took time quadratic in n (at 32000: elaboration 8 and 15 s,
+  checking 31 s), because each declaration asked whether its type is
+  variably modified (`CType.isVM` in the elaborator, `isVMTy` in the
+  checker), which walks the type down its pointers, and the checker's
+  `tyOK` of each typedef and of each object of a new type walked its
+  pointers too. Now the elaborator decides `isVM` directly for types of
+  at most 16 levels, and otherwise through a memo of the types it has
+  found not variably modified (`isVMM`, `State.nonVM`): the type asked
+  about and its components written with a typedef name, where shared
+  types meet, looked up with `TypeIntern.typeEq` (constant time on a
+  shared type), at most 8 per hash (`TypeIntern.hashQ 3`). The checker
+  builds two caches (`TyCache`, `TypeIntern.hashQ 2`) once per program
+  over the typedefs and the objects: `globalTypes`, the well-formed types
+  and their function types and components written with a typedef name
+  (`tyOKM` with `named`), which the typedef check now consults too; and
+  `nonVMTypes`, those not variably modified (`isVMTyM`), which
+  `checkGlobal` and `vmStaticsOK` consult (`isVMTyC`, proved equal to
+  `isVMTy` given the cache's invariant). Measured at 32000 (ms; elaboration
+  and checking): `typedef-pointers` 8000 and 31000 before, about 270 and
+  120 now; `deep-typedef` 15000 and 31000 before, about 100 and 30 now.
+  Both shapes now measure every phase, at 32000 and 64000, as
+  `declarations` is (below that, elaboration and checking grow by up to
+  3.7 per doubling on a loaded development host for exactly twice the
+  user-space instructions and cache misses: 1.32 and 5.02 billion
+  instructions on `typedef-pointers` at 8000 and 32000; other shapes,
+  `declarations` and `pointer-arrays [json]` among them, fail there too);
+  the old code grows by 4 to 5.5 per doubling. Output is byte for byte the same (every program of the
+  corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c`
+  executes 0.14% more user-space instructions (elaboration 0.13%,
+  checking 0.02%), its phase times within noise. The baselines of the two
+  shapes and of their [json] variants (now at larger sizes) were measured
+  on a development host (AMD EPYC 9R14) until CI's replace them
+  (`scaling.py --from-logs --shape=typedef-pointers --shape=deep-typedef`).
 - Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
   to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
   promotes to its declared type. GCC gives it a type of exactly its width,
