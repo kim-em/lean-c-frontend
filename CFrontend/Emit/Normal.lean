@@ -31,7 +31,8 @@ The normalisation:
 - types are printed structurally, without typedef names, with qualifiers
   of an array on its elements. Composites and enums are numbered in the
   order the listing first reaches them (`C1`, `E1`); the others follow,
-  sorted by their contents. Tags and enumerator names are not printed;
+  sorted by their contents (those with the same contents in their order in
+  the table). Tags and enumerator names are not printed;
 - a function with a body has the prototype its body gives (for a K&R or
   `()` definition, of the incoming parameter types);
 - a member name `__lcf_kw_x` is `x` (`--emit=c` renames the strict-C
@@ -863,11 +864,15 @@ def decls (t : Target) (p : Program) : String := Id.run do
     let rest := (List.range p.composites.size).filter fun i =>
       i != 0 && (p.composites[i]?.map (·.complete)).getD false
     -- Largest first, so that a composite reached only from another one is
-    -- numbered from it, not by its own contents.
+    -- numbered from it, not by its own contents. Composites with the same
+    -- contents (two block-scope `struct { int a; long b; }`) keep their
+    -- order in the table, which is the order of their definitions: `qsort`
+    -- is not stable, and would otherwise order them by their neighbours.
     let keys := p.composites.map shallowKey
-    let rest := (rest.toArray.qsort fun a b => keys[a]! > keys[b]!)
+    let rest := (rest.toArray.qsort fun a b => keys[a]! > keys[b]! || (keys[a]! == keys[b]! && a < b))
+    let ekeys := p.enums.map fun e => toString (e.enumerators.map (·.2)).toList
     let erest := ((List.range p.enums.size).toArray.qsort fun a b =>
-      toString (p.enums[a]!.enumerators.map (·.2)).toList < toString (p.enums[b]!.enumerators.map (·.2)).toList)
+      ekeys[a]! < ekeys[b]! || (ekeys[a]! == ekeys[b]! && a < b))
     -- The queue grows while it is printed; when it runs out, the next
     -- composite not reached joins it.
     let mut k := 0

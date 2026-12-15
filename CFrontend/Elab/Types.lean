@@ -1051,7 +1051,14 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
           if fitsIn t .int v then pure (intType .int)
           else
             if !c23 then
-              if ← gnuOk l.pos then
+              -- After `__extension__` (and in a system header) it is accepted
+              -- silently, as GCC's -pedantic does; elsewhere in GNU dialects
+              -- with a warning.
+              let st ← get
+              let quiet := st.systemFiles.contains l.pos.file ||
+                st.extRegions.any fun (a, b) => l.pos.within a b
+              if quiet then pure ()
+              else if st.dialect.gnu then
                 warn l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"
               else
                 error l.pos "enum.value-out-of-range" s!"enumerator value for '{name}' is outside the range of int"

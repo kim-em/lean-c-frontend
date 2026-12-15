@@ -400,7 +400,11 @@ dialect.
   do; if none does, it is an error (`enum.overflow`).
 - In C11 and C17, a value outside `int` is a constraint violation
   (`enum.value-out-of-range`). In GNU dialects it is accepted with a
-  warning, and in C23 it is accepted.
+  warning (GCC's with `-pedantic`), and in C23 it is accepted. In a system
+  header and after `__extension__` it is accepted without a diagnostic, in
+  every dialect; `--emit=c` prints the definition of such an enum after
+  `__extension__`, so that the output of glibc's `enum EPOLL_EVENTS`
+  (`EPOLLET` is `1u << 31`) elaborates again without one.
 - After the definition, if every value fits `int`, the constants have type
   `int`. The compatible type is then `unsigned int` if no value is
   negative, and `int` otherwise.
@@ -1998,8 +2002,9 @@ alignment and attributes, the composite and enum tables, the flattened
 static data, and every function body, under the normalisation above:
 
 - objects and functions by name, with generated names mangled; composites
-  and enums numbered in the order the listing reaches them, without tags or
-  enumerator names; string literals and the generated objects not listed,
+  and enums numbered in the order the listing reaches them (those that only
+  bodies reach sorted by their contents, and those with the same contents
+  in their order in the table), without tags or enumerator names; string literals and the generated objects not listed,
   an address of a string literal printed as its contents; a function with a
   body listed with the prototype of its body; tentative definitions as
   definitions, all-zero static data (without union selections) as none, no linkage as internal; objects of internal or no linkage
