@@ -1236,6 +1236,15 @@ never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
   value is the stored value), `compoundAssign op kind lhs rhs computeType
   toCompute fromCompute`, `ptrCompoundAssign`, `incDec pre inc lhs kind
   computeType`, `ptrIncDec`.
+- `intPtrAddAssign lhs ptr elemSize fromCompute`: `x += p` for an integer
+  lvalue `x` and a pointer `p`, which C11 6.5.16.2p1 does not allow and
+  GCC accepts (here with `-fpermissive`, #91). One read-modify-write of
+  `lhs`, like `compoundAssign` (`lhs` evaluated once, its operands
+  unsequenced): `ptr` plus the value of `lhs` as the index, scaled by
+  `elemSize` (pointer arithmetic, 6.5.6p8), converted back to the type of
+  `lhs` by `fromCompute`, `pointerToInt` (or `toBool` for `_Bool`). The
+  value is the stored value. `--emit=c` prints `x += p`, with GCC's
+  `-Wint-conversion` disabled for the file.
 - `call fn args fnType`: arguments are converted to the parameter types;
   arguments from position `params.length` on are variadic and already
   default-promoted.
@@ -1394,8 +1403,11 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `x` is converted to `computeType` by `toCompute`, combined with `val`,
   which already has `computeType` or, for shifts, its promoted type, and
   converted back by `fromCompute`), `nand kind computeType toCompute
-  fromCompute` (`~(x & val)`), or `ptrAdd elemSize subtract` (pointer
-  arithmetic by `val` times `elemSize`, `val` a promoted integer).
+  fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract` (pointer
+  arithmetic by `val` times `elemSize`, `val` a promoted integer), or
+  `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
+  `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
+  `fromCompute`).
 - `atomicCompareExchange obj expected desired weak success failure`:
   `expected` is an lvalue of the non-atomic type. If the object holds the
   value of `expected` (compared as bytes), `desired` is stored, with order
@@ -1409,7 +1421,8 @@ other operands are rvalues of the object's non-atomic type unless stated.
 **Plain operators on atomic objects** are sequentially consistent atomic
 operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,
 `x = v` is a valued `atomicStore`, `x op= v` an `atomicRMW` with the
-operation's `arith` (or `ptrAdd` for `+=`/`-=` on a pointer) giving the new
+operation's `arith` (or `ptrAdd` for `+=`/`-=` on a pointer, `intPtrAdd`
+for `+=` of a pointer to an integer) giving the new
 value, and `++`/`--` an `atomicRMW` adding or subtracting 1 (old value for
 the postfix forms). Member access in an atomic structure or union is
 undefined (6.5.2.3p5) and rejected (`unsupported.atomic-member`).
@@ -2522,6 +2535,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `complexPart` | `imag`: B; `e` |
 | `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
 | `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
+| `intPtrAddAssign` | `lhs`; `ptr`; `elemSize`; `fromCompute`: conversion kind |
 | `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
@@ -2550,8 +2564,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
   `{"kind":"arith","op":O,"arithKind":A,"computeType":T,"toCompute":C,
   "fromCompute":C}`, `{"kind":"nand","arithKind":A,"computeType":T,
-  "toCompute":C,"fromCompute":C}` or `{"kind":"ptrAdd","elemSize":N,
-  "subtract":B}`.
+  "toCompute":C,"fromCompute":C}`, `{"kind":"ptrAdd","elemSize":N,
+  "subtract":B}` or `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
   `trap`, `fabs`, `sqrt`, `memcpy`, `complex` and `embedder`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of

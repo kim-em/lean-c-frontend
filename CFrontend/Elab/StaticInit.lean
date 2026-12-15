@@ -75,7 +75,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     hasSideEffects c || hasSideEffects a || hasSideEffects b
-  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .incDec .. | .ptrIncDec ..
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
   | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true

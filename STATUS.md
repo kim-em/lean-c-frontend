@@ -470,6 +470,30 @@ Not yet complete, and what remains for each:
     `asm-escape-out-of-range.c`, `tests/interp/progs/pointer_to_int128.c`
     and `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors,
     the external one GCC, and the `--emit=c` round trip against GCC).
+  - Under `-fpermissive` (#91), an integer `+=` a pointer (`long x; int *p;
+    x += p;`) is the `conv.pointer-to-int` warning too, as in GCC 13 and
+    earlier and in GCC 14 and later with `-fpermissive`, and is computed as
+    GCC does: `p + x`, the pointer arithmetic with `x` scaled by the
+    element size, converted to `x`'s type by `pointerToInt` (`toBool` for
+    `_Bool`), in one read-modify-write of `x`, the new expression node
+    `intPtrAddAssign lhs ptr elemSize fromCompute` (`docs/AST.md`): the left
+    operand is evaluated once, unsequenced with the right one, as for
+    `compoundAssign`, in the checker (`IntPtrAddAssignOK`), the interpreter
+    and the normal form. On a lock-free atomic integer it is an `atomicRMW`
+    with the new operation `intPtrAdd elemSize fromCompute` (GCC emits a
+    compare-exchange loop); on one that is not lock-free,
+    `unsupported.atomic-rmw`. `--emit=c` prints `x += p` and disables GCC's
+    `-Wint-conversion` for the file (`#pragma GCC diagnostic`), so its
+    output compiles without `-fpermissive`; re-elaborating it needs
+    `-fpermissive`. A pointer to a variable length array is not supported
+    (`unsupported.int-plus-vla-pointer`). Without the flag it is an error
+    (`conv.pointer-to-int`, it was `expr.type`); `x -= p` stays an error
+    (`expr.type`) with it too, as in GCC. Tests in
+    `tests/elab/warn/compound-pointer-to-*-permissive.c`,
+    `tests/elab/fail/compound-*.c`, `tests/json/permissive/int_ptr_add.c`
+    and `tests/cli/run.sh` (`permissive2`: single evaluation, packed and
+    bit-field members, atomics, both evaluation orders and the
+    unsequenced access, against GCC and through `--emit=c`).
   - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
     `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
     `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
@@ -736,6 +760,12 @@ requirement `x86float`).
   static integer initialiser `(int)(void *)0` (an integer-valued pointer
   constant converted to an integer narrower than a pointer), which used
   to be rejected, is now its integer constant.
+- AST additions (#91), for `x += p` on an integer and a pointer under
+  `-fpermissive`: the expression node `intPtrAddAssign lhs ptr elemSize
+  fromCompute` (JSON `intPtrAddAssign` with `lhs`, `ptr`, `elemSize` and
+  `fromCompute`) and the read-modify-write operation `AtomicRMWOp.intPtrAdd
+  elemSize fromCompute` (JSON `intPtrAdd`). A `match` on `ExprNode` or
+  `AtomicRMWOp` needs the new case; JSON stays at version 1.
 - A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
   whose floating-point semantics are not Annex F's (an out-of-range
   floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it

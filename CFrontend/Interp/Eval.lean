@@ -133,7 +133,7 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
     mayCall pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
-  | .ptrCompoundAssign a b _ _ => mayCall pure a || mayCall pure b
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => mayCall pure a || mayCall pure b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     mayCall pure c || mayCall pure a || mayCall pure b
   | .compoundLit _ steps => steps.attach.any fun ⟨st, _⟩ => stepMayCall pure st
@@ -192,7 +192,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
-  | .ptrCompoundAssign a b _ _ => exprPure pure a && exprPure pure b
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprPure pure a && exprPure pure b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     exprPure pure c && exprPure pure a && exprPure pure b
   | .compoundLit _ steps => steps.all (stepPure pure)
@@ -249,7 +249,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
     exprsOfExpr x acc
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
-  | .ptrCompoundAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
+  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprsOfExpr b (exprsOfExpr a acc)
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b => exprsOfExpr b (exprsOfExpr a (exprsOfExpr c acc))
   | .call f args _ => args.foldl (fun acc x => exprsOfExpr x acc) (exprsOfExpr f acc)
   | .builtin _ args _ => args.foldl (fun acc x => exprsOfExpr x acc) acc
@@ -346,7 +346,7 @@ an assignment, `++`/`--`, a call of a function not in `ro`, or a builtin
 with an effect. -/
 partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
-  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .incDec .. | .ptrIncDec ..
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
   | .vaArg _ | .stmtExpr .. => true
   | .call fn args _ =>
     (match directCallee? fn with
@@ -391,7 +391,7 @@ partial def stmtReadOnly (pure ro : Std.HashSet String) (st : Stmt) : Bool :=
 partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   let ex := exprReadOnly pure ro
   match e.node with
-  | .assign l r | .compoundAssign _ _ l r _ _ _ | .ptrCompoundAssign l r _ _ =>
+  | .assign l r | .compoundAssign _ _ l r _ _ _ | .ptrCompoundAssign l r _ _ | .intPtrAddAssign l r _ _ =>
     localPath pure l && ex r
   | .incDec _ _ l _ _ | .ptrIncDec _ _ l _ => localPath pure l
   | .vaArg _ => false
@@ -1442,6 +1442,17 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let q ← asPtr rs[0]!.v loc
     let i ← forceInt rs[1]!.v none loc
     store lv (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc)) (a, b) loc
+  | .intPtrAddAssign lhs pe sz _ =>
+    -- One read-modify-write of `lhs`, unsequenced with `pe` (as
+    -- `compoundAssign`): the pointer plus the integer, converted back.
+    let (rs, a, b) ← unseq loc #[lhs, pe] #[do
+        let lv ← evalLV dn lhs
+        return { lv := lv, v := ← readLV lv loc }, do return { v := ← evalRV dn pe }] (readsFirst := true)
+    let some lv := rs[0]!.lv | internal loc "compound assignment"
+    let i ← forceInt rs[0]!.v (intKindOf? p lhs.ty.ty) loc
+    let q ← asPtr rs[1]!.v loc
+    let sum : Value := .ptr (← ptrAddBytes q (i * sz) loc)
+    store lv (← convert pe.ty.ty lhs.ty.ty sum loc) (a, b) loc
   | .incDec pre inc lhs kind cty =>
     let a := (← get).log.size
     let lv ← evalLV dn lhs
@@ -1541,6 +1552,10 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         let q ← asPtr old loc
         let i ← forceInt rs[1]!.v none loc
         pure (.ptr (← ptrAddBytes q ((if sub then -i else i) * sz) loc))
+      | .intPtrAdd sz _ =>
+        let i ← forceInt old (intKindOf? p vt) loc
+        let q ← asPtr rs[1]!.v loc
+        convert v.ty.ty vt (.ptr (← ptrAddBytes q (i * sz) loc)) loc
     let stored ← store lv new (a, b) loc
     return if fetchOld then old else stored
   | .atomicCompareExchange obj ex d _ _ _ =>

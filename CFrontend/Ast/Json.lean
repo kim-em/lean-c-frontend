@@ -712,6 +712,7 @@ def wRMWOp : AtomicRMWOp → EncM Unit
     kindObj "nand"; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
     key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
   | .ptrAdd sz sub => do kindObj "ptrAdd"; key "elemSize"; wNat sz; key "subtract"; wBool sub; close
+  | .intPtrAdd sz fc => do kindObj "intPtrAdd"; key "elemSize"; wNat sz; key "fromCompute"; wEnum fc; close
 
 def wUnits (us : Array Nat) : EncM Unit := wArr us wNat
 def wStrs (ss : Array String) : EncM Unit := wArr ss wStr
@@ -763,7 +764,8 @@ def nodeKind : ExprNode → String
   | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
   | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
   | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
-  | .ptrCompoundAssign .. => "ptrCompoundAssign" | .incDec .. => "incDec"
+  | .ptrCompoundAssign .. => "ptrCompoundAssign" | .intPtrAddAssign .. => "intPtrAddAssign"
+  | .incDec .. => "incDec"
   | .ptrIncDec .. => "ptrIncDec" | .call .. => "call" | .builtin .. => "builtin"
   | .vaArg .. => "vaArg" | .compoundLit .. => "compoundLit" | .stmtExpr .. => "stmtExpr"
   | .atomicLoad .. => "atomicLoad" | .atomicStore .. => "atomicStore"
@@ -830,6 +832,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
     key "computeType"; typeRef ct; key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc
   | .ptrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; nat "elemSize" sz; bool "subtract" sub
+  | .intPtrAddAssign a p sz fc => do e "lhs" a; e "ptr" p; nat "elemSize" sz; key "fromCompute"; wEnum fc
   | .incDec pre inc a k ct => do
     bool "pre" pre; bool "inc" inc; e "lhs" a; key "arithKind"; wArithKind k
     key "computeType"; typeRef ct
@@ -1397,6 +1400,9 @@ def decRMWOp (j : Json) : DecM AtomicRMWOp := do
   | "ptrAdd" =>
     let fs ← fields j what #["kind", "elemSize", "subtract"]
     return .ptrAdd (← fld fs "elemSize" decNat) (← fld fs "subtract" decBool)
+  | "intPtrAdd" =>
+    let fs ← fields j what #["kind", "elemSize", "fromCompute"]
+    return .intPtrAdd (← fld fs "elemSize" decNat) (← conv fs "fromCompute")
   | k => within ".kind" (fail s!"unknown atomic read-modify-write operation \"{k}\"")
 
 def decAsmPlace (j : Json) : DecM AsmPlace := do
@@ -1477,6 +1483,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "compoundAssign" =>
       fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs", "computeType", "toCompute", "fromCompute"])
     | "ptrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
+    | "intPtrAddAssign" => fields j "an expression" (ks #["lhs", "ptr", "elemSize", "fromCompute"])
     | "incDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "arithKind", "computeType"])
     | "ptrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
@@ -1557,6 +1564,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
     return .compoundAssign op k lhs rhs ct (← conv "toCompute") (← conv "fromCompute")
   | "ptrCompoundAssign" =>
     return .ptrCompoundAssign (← e "lhs") (← e "idx") (← nat "elemSize") (← bool "subtract")
+  | "intPtrAddAssign" =>
+    return .intPtrAddAssign (← e "lhs") (← e "ptr") (← nat "elemSize") (← conv "fromCompute")
   | "incDec" =>
     let pre ← bool "pre"
     let inc ← bool "inc"

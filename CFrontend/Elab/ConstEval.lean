@@ -205,7 +205,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
     if (← evalIntConstN fuel s c) != 0 then evalIntConstN fuel s a else evalIntConstN fuel s b
   | .comma .. => notC "a comma operator"
   | .call .. => notC "a function call"
-  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. => notC "an assignment"
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. => notC "an assignment"
   | .incDec .. | .ptrIncDec .. => notC "an increment or decrement"
   | .var _ => notC "a variable"
   | _ => notC "an expression that is not an integer constant"
@@ -263,7 +263,7 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
     checkIntConstForm s a
     checkIntConstForm s b
   | .call .. => notC "a function call"
-  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. => notC "an assignment"
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. => notC "an assignment"
   | .incDec .. | .ptrIncDec .. => notC "an increment or decrement"
   | .var _ => notC "a variable"
   | .floatConst _ => notC "a floating constant that is not the operand of a cast"
