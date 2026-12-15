@@ -3,7 +3,7 @@
    on extended reals, exactly, then C11 G.5.1's recovery of infinities when
    both parts are NaNs (docs/AST.md, Static and thread storage). Random
    operands (seed 11 and 12); the cases that add infinities of opposite signs
-   in a part are left out (tests/elab/fail/complex-static-opposed-inf.c). */
+   in a part are in complex-opposed-inf.c. */
 #define C(x, y) __builtin_complex((double)(x), (double)(y))
 #define CF(x, y) __builtin_complex((float)(x), (float)(y))
 double _Complex v3 = C(-__builtin_nan(""), -2.5) / C(1e308, 1e308);

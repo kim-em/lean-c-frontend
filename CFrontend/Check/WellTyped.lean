@@ -281,7 +281,8 @@ def isCompositeTy : CType → Bool
 
 /-- The alignment in bytes of a complete object type (6.2.8), `none` for
 `void`, function types and incomplete types. For an atomic type it is the
-recorded alignment, which `sizeOfTy` validates. -/
+recorded alignment, which `sizeOfTy` validates; `none` for the 0 one of
+an atomic structure or union that is incomplete (`atomicTyOK`). -/
 def alignOfTy : CType → Option Nat
   | .void | .function _ => none
   | .int k => some (t.intLayout k).align
@@ -299,15 +300,12 @@ def alignOfTy : CType → Option Nat
     match p.composites[id]? with
     | some c => if c.complete then some c.align else none
     | none => none
-  | .atomic _ _ al => some al
+  | .atomic _ _ al => if al = 0 then none else some al
 
 /-- The types that may be made atomic (6.7.2.4p3, 6.7.3p3): not an array,
-a function, `void` or an atomic type; and not a complex type, which the
-frontend does not support atomic. -/
+a function, `void` or an atomic type. -/
 def isAtomicBase : CType → Bool
   | .array .. | .function _ | .void | .atomic .. => false
-  -- `_Atomic` complex types are not supported (docs/AST.md, *Complex types*).
-  | .complex _ => false
   | _ => true
 
 /-- The size in bytes of a complete object type, `none` for `void`,
@@ -315,7 +313,9 @@ function types and incomplete types (6.2.5p1, 6.5.3.4). An atomic type
 (6.2.5p27) is complete when its base type is, and its recorded size and
 alignment are the ones the target gives the atomic version of the base:
 the base's size, and `Target.atomicAlign` of the base's size and
-alignment. -/
+alignment; or, for a structure or union, the base's own alignment (that of
+an atomic type formed while the base was incomplete, as GCC lays it out:
+docs/AST.md, *Atomic types*). -/
 def sizeOfTy : CType → Option Nat
   | .void | .function _ => none
   | .int k => some (t.intLayout k).size
@@ -335,8 +335,17 @@ def sizeOfTy : CType → Option Nat
   | .atomic b sz al =>
     match sizeOfTy b, alignOfTy t p b with
     | some s, some a =>
-      if isAtomicBase b && decide (s = sz) && decide (al = t.atomicAlign s a) then some sz else none
+      if isAtomicBase b && decide (s = sz) &&
+          (decide (al = t.atomicAlign s a) || (isCompositeTy b && decide (al = a))) then some sz
+      else none
     | _, _ => none
+
+/-- An atomic type `.atomic b sz al` is well formed: complete (`sizeOfTy`),
+or of an incomplete structure or union, with the size and alignment 0 it
+records then. -/
+def atomicTyOK (b : CType) (sz al : Nat) : Bool :=
+  (sizeOfTy t p (.atomic b sz al)).isSome ||
+    (isCompositeTy b && (sizeOfTy t p b).isNone && sz == 0 && al == 0)
 
 /-- A complete object type (6.2.5p1). -/
 def isCompleteObj (ty : CType) : Bool := (sizeOfTy t p ty).isSome
@@ -404,7 +413,8 @@ mutual
 width no standard type has), every composite and enum reference in it is in
 range of its table, and every atomic type in it, also under pointers, is well formed: its base
 is a complete object type that is neither an array, a function nor atomic,
-and its recorded size and alignment are the target's (`sizeOfTy`). -/
+and its recorded size and alignment are the target's (`sizeOfTy`), or its
+base is an incomplete structure or union (`atomicTyOK`). -/
 def tyOK : CType → Bool
   | .int k => k.wf
   | .enum id => decide (id < p.enums.size)
@@ -412,7 +422,7 @@ def tyOK : CType → Bool
   | .pointer q => qtyOK q
   | .array q _ => qtyOK q
   | .function f => funTyOK f
-  | .atomic b sz al => tyOK b && (sizeOfTy t p (.atomic b sz al)).isSome
+  | .atomic b sz al => tyOK b && atomicTyOK t p b sz al
   | _ => true
 def qtyOK : QualType → Bool
   | .mk ty _ _ => tyOK ty
@@ -2032,12 +2042,23 @@ def AtomicExchangeOK (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 /-- The operation of an atomic read-modify-write on an object of
 non-atomic type `A` with operand `v`, as compound assignment on `A`
 (6.5.16.2, see `CompoundAssignOK`; a shift is computed in the promoted
-type of `A`, 6.5.7p3), as GCC's nand on integers, or as pointer
+type of `A`, 6.5.7p3; complex arithmetic as a complex compound
+assignment computes it), as GCC's nand on integers, or as pointer
 arithmetic on a pointer, scaled by the pointee's size or by 1, or as
 `x += p` on an integer and a pointer (`IntPtrAddAssignOK`). -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
   | .arith o k ct toC fromC =>
+    match k.complexOf? with
+    | some fk =>
+      -- Complex arithmetic, as in `CompoundAssignOK`: the result, complex,
+      -- converts back to `A`.
+      o.isComplexOp = true ∧ isArithTy Γ.target Γ.prog A = true ∧ isComplexTy ct.ty = isComplexTy A ∧
+        isComplexOperand fk ct.ty = true ∧ isComplexOperand fk v.ty.ty = true ∧
+        (ct.ty = .complex fk ∨ v.ty.ty = .complex fk) ∧ isRealToComplexUsual v = false ∧
+        toC = .usualArith ∧ ConvPairOK Γ toC A ct.ty ∧
+        (fromC = .assign ∨ fromC = .toBool) ∧ ConvPairOK Γ fromC (.complex fk) A
+    | none =>
     isRealTy Γ.target Γ.prog A ∧ isRealTy Γ.target Γ.prog v.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
       (if o.isShift then isPromotedArith Γ.target v.ty.ty ∧ isIntegerTy Γ.prog v.ty.ty ∧

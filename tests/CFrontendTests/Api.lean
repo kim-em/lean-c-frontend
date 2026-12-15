@@ -376,13 +376,30 @@ of variable length arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
   v.isNone && body.all fun s => s matches .vlaBound .. || s matches .expr (.mk (.conv .toVoid _ _) _ _ _)
 
+/-- A `stmtExpr` that is the compare-exchange loop of a read-modify-write
+of an atomic object that is not lock-free (a `libatomic` call, then
+`do ... while (!call)`, `Elab/Body.lean`, `casLoop`) is part of the
+lowering of atomics, not a statement expression of the source. -/
+def casLoopOnly (body : Array Stmt) : Bool :=
+  let callOf (g : String) (x : Expr) : Bool := match x.node with
+    | .call (.mk (.conv .functionDecay (.mk (.var (.global f)) _ _ _) _) _ _ _) _ _ => f == g
+    | _ => false
+  body.size == 2 &&
+    (match body[0]! with
+     | .expr x => callOf "__atomic_load" x
+     | _ => false) &&
+    (match body[1]! with
+     | .doWhile _ (.mk (.logNot x) _ _ _) => callOf "__atomic_compare_exchange" x
+     | _ => false)
+
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
   typeF x.ty.ty ++ match x.node with
     | .complexConst .. => [.complex]
     | .conv .cast a true => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
     | .stmtExpr _ body v =>
-      (if boundsOnly body v then [] else [.stmtExpr]) ++ body.toList.flatMap stmtF ++ v.toList.flatMap exprF
+      (if boundsOnly body v then [] else if casLoopOnly body then [.atomics] else [.stmtExpr]) ++
+        body.toList.flatMap stmtF ++ v.toList.flatMap exprF
     | .atomicLoad a _ => .atomics :: exprF a
     | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => .atomics :: exprF a ++ exprF b
     | .atomicCompareExchange a b c .. => .atomics :: exprF a ++ exprF b ++ exprF c
@@ -590,7 +607,15 @@ def ioCases : List TestCase := [
       | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
                          else some "the programs differ"
       | r, _ => return some s!"pure elaboration failed: {ids r}" },
-  completeness
+  completeness,
+  { name := "a source statement expression shaped like a compare-exchange loop is a statement expression",
+    run := do
+      let src := "int f(void); int g(void);\nvoid h(void) { ({ f(); do {} while (!g()); }); }\n"
+      let (tu, _, sys) := Syntax.parseTextFull Dialect.default "t.c" src
+      let (p, ds) := Elab.elaborate {} sys tu
+      if !ds.isEmpty then return some s!"diagnostics: {ds.toList.map (·.message)}"
+      let fs := featuresIn p
+      return if fs.contains .stmtExpr && !fs.contains .atomics then none else some s!"features {fs}" }
 ]
 
 def suites : List (String × List TestCase) :=

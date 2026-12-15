@@ -207,8 +207,11 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return mkE (.conv .arrayDecay e false) (.ofType (.pointer elem)) .rvalue e.loc
   | .function _ =>
     return mkE (.conv .functionDecay e false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
-  | .atomic base size _ =>
+  | .atomic base _ _ =>
     if e.cat != .lvalue then return e
+    let some lay ← layoutOf? e.ty.ty
+      | fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
+    let size := lay.size
     requireLongDouble e.loc base
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then

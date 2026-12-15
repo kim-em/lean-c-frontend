@@ -438,18 +438,58 @@ partial def qualify (t : QualType) (q : Quals) : QualType :=
     | .array e n => .mk (.array (qualify e q) n) { align := t.quals.align } t.written
     | _ => t.addQuals q
 
+/-- The layout of an atomic structure or union type `t`, as GCC lays it
+out: GCC keeps one variant of the type per qualifier set and typedef name
+(that of the type the qualifiers or `_Atomic` were applied to), laid out
+when first formed: with the base's own size and alignment while the base
+is incomplete, recorded as 0 until the end of the translation unit
+(`Link.fixAtomics`), and with the usual atomic layout once it is complete
+(docs/AST.md, *Atomic types*). `record` notes the variant as formed (the
+type of declaration specifiers); otherwise it is only looked up. Two
+variants with the same qualifiers and different layouts (one formed
+through a typedef name after the base was completed, another without
+before) are not supported. -/
+def atomicVariant (t : QualType) (record : Bool) (pos : SrcPos) : ElabM QualType := do
+  let .atomic b@(.composite id) _ _ := t.ty | return t
+  let cv := (id, t.quals.const, t.quals.volatile)
+  let key := (id, t.quals.const, t.quals.volatile, t.written.getD "")
+  let st ← get
+  let early ← match st.atomicVariants[key]? with
+    | some e => pure e
+    | none => do
+      let e := !(← isComplete b)
+      if record then
+        if let some e' := st.atomicVariantsCV[cv]? then
+          if e' != e then
+            fail pos "unsupported.atomic-variant"
+              "atomic versions of a structure or union with the same qualifiers and different alignments are not supported"
+        modify fun s => { s with
+          atomicVariants := s.atomicVariants.insert key e
+          atomicVariantsCV := if s.atomicVariantsCV.contains cv then s.atomicVariantsCV else s.atomicVariantsCV.insert cv e
+          earlyAtomics := if e then s.earlyAtomics.insert id else s.earlyAtomics }
+      pure e
+  if early then return .mk (.atomic b 0 0) t.quals t.written
+  match atomicOf? (← get) b with
+  | some a => return .mk a t.quals t.written
+  | none => return .mk (.atomic b 0 0) t.quals t.written
+
 /-- The atomic version of a type (C11 6.7.2.4, 6.7.3p3): not of an array or
 function type, and, on this target, only of a complete type, whose size
 and alignment the atomic type records. The qualifiers of `t` stay outside.
 An atomic type stays as it is (the `_Atomic` qualifier may be repeated). -/
-def makeAtomic (t : QualType) (pos : SrcPos) : ElabM QualType := do
+def makeAtomic (t : QualType) (pos : SrcPos) (record : Bool := false) : ElabM QualType := do
   profileCheck pos .atomics "_Atomic"
   match t.ty with
   | .atomic .. => return t
   | .array .. => fail pos "decl.atomic-array" "'_Atomic' applied to an array type"
   | .function _ => fail pos "decl.atomic-function" "'_Atomic' applied to a function type"
-  | .complex _ => fail pos "unsupported.complex" "'_Atomic' complex types are not supported"
   | ty =>
+    -- A structure or union: laid out as the variant GCC keeps for its
+    -- qualifiers and typedef name (`atomicVariant`, which the declaration
+    -- specifiers apply again with their qualifiers; `_Atomic(T)` forms the
+    -- unqualified one, `record`, as GCC does).
+    if let .composite _ := ty then
+      return ← atomicVariant (.mk (.atomic ty 0 0) t.quals t.written) record pos
     match atomicOf? (← get) ty with
     | some a => return .mk a t.quals none
     | none => fail pos "unsupported.atomic-incomplete" "'_Atomic' of an incomplete type is not supported"
@@ -723,6 +763,9 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | some p => makeAtomic base p
     | none => pure base
   let ty := qualify base q
+  -- An atomic structure or union formed here (not a typedef name or
+  -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
+  let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
   checkRestrict ty pos
   return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos }
 
@@ -837,7 +880,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     let t ← elabTypeName H tn
     if !t.quals.isNone || t.ty.isAtomic then
       fail l.pos "decl.atomic-qualified" "'_Atomic(T)' applied to a qualified type"
-    makeAtomic t.unqual l.pos
+    makeAtomic t.unqual l.pos (record := true)
 
 -- ### Structures and unions
 
