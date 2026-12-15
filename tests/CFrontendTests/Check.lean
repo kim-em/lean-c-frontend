@@ -29,7 +29,7 @@ def constCharT : QualType := .mk (.int .char) { const := true } none
 def e (n : ExprNode) (q : QualType) (c : ValueCat := .rvalue) : Expr := .mk n q c pos
 def lv (n : ExprNode) (q : QualType) : Expr := e n q .lvalue
 def local_ (n : String) (q : QualType) : Expr := lv (.var (.local n)) q
-def rd (x : Expr) : Expr := e (.conv .lvalue x) x.ty.unqual
+def rd (x : Expr) : Expr := e (.conv .lvalue x false) x.ty.unqual
 def ic (v : Int) (q : QualType := intT) : Expr := e (.intConst v) q
 /-- A `double` bit pattern. -/
 def fd (b : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 b)
@@ -87,13 +87,13 @@ def addOneTests : List TestCase :=
      (fWith #[.expr (e (.assign (local_ "y" (.mk (.int .int) { const := true } none)) (ic 2)) intT),
               .ret (some (ic 0))] #[var "y" (.mk (.int .int) { const := true } none)]),
    pass "long y = x (assign conversion)"
-     (fWith #[.expr (e (.assign (local_ "y" longT) (e (.conv .assign (rd (local_ "x" intT))) longT)) longT),
+     (fWith #[.expr (e (.assign (local_ "y" longT) (e (.conv .assign (rd (local_ "x" intT)) false) longT)) longT),
               .ret (some (ic 0))] #[var "y" longT]),
    reject "wrong conversion kind pair (integer promotion int to long)"
-     (fWith #[.expr (e (.assign (local_ "y" longT) (e (.conv .intPromotion (rd (local_ "x" intT))) longT)) longT),
+     (fWith #[.expr (e (.assign (local_ "y" longT) (e (.conv .intPromotion (rd (local_ "x" intT)) false) longT)) longT),
               .ret (some (ic 0))] #[var "y" longT]),
    reject "usual arithmetic conversion to a narrower type"
-     (fWith #[.expr (e (.assign (local_ "c" charT) (e (.conv .usualArith (rd (local_ "x" intT))) charT)) charT),
+     (fWith #[.expr (e (.assign (local_ "c" charT) (e (.conv .usualArith (rd (local_ "x" intT)) false) charT)) charT),
               .ret (some (ic 0))] #[var "c" charT]),
    reject "reference to a local not in scope"
      (prog #[fn "f" fType #[param "x" intT] #[var "y" intT]
@@ -143,7 +143,7 @@ def addrG : Expr := e (.addrOf (lv (.var (.global "g")) intT)) (ptr intT)
 /-- `&a[2]` -/
 def addrA2 : Expr :=
   let a := lv (.var (.global "a")) (ty (.array intT (.fixed 4)))
-  let dec := e (.conv .arrayDecay a) (ptr intT)
+  let dec := e (.conv .arrayDecay a false) (ptr intT)
   e (.addrOf (lv (.deref (e (.ptrAdd dec (ic 2) 4 false) (ptr intT))) intT)) (ptr intT)
 
 def strG (units : Array Nat) (n : Nat) (flat : Array DataItem) (el : QualType := charT) : Program :=
@@ -165,7 +165,7 @@ def gNamed (qInit : StaticInit) (qConst : Bool) (flat : Array DataItem) : Progra
     | _ => #[.zeros 8]
   withGlobals #[gvar "g" intT none, gvar "a" (ty (.array intT (.fixed 4))) none,
     gvar "q" qT (some (gi qInit qFlat)),
-    gvar "p" (ptr intT) (some (gi (.scalar (e (.conv .lvalue (lv (.var (.global "q")) qT)) (ptr intT))) flat))]
+    gvar "p" (ptr intT) (some (gi (.scalar (e (.conv .lvalue (lv (.var (.global "q")) qT) false) (ptr intT))) flat))]
 
 def initTests : List TestCase :=
   [pass "int *p = 1 ? &g : &a[2];" (gPtr (condAddr (ic 1)) #[.addr "g" 0]),
@@ -184,14 +184,14 @@ def initTests : List TestCase :=
    reject "named constant that is not const" (gNamed (.scalar addrG) false #[.addr "g" 0]),
    reject "named constant with the wrong value" (gNamed .zero true #[.addr "g" 0]),
    pass "int *p = (void *)((unsigned __int128)1 << 64) ? &g : &a[2]; (a null condition)"
-     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128)))) (ptr voidT))) #[.addr "a" 8]),
+     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128))) false) (ptr voidT))) #[.addr "a" 8]),
    reject "an integer-valued pointer tested before narrowing to pointer width"
-     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128)))) (ptr voidT))) #[.addr "g" 0]),
+     (gPtr (condAddr (e (.conv .intToPointer (ic (2 ^ 64) (ty (.int .uint128))) false) (ptr voidT))) #[.addr "g" 0]),
    pass "typeof(nullptr) y = 1 ? nullptr : nullptr;"
      (withGlobals #[gvar "y" (ty .nullptr) (some (gi (.scalar (e (.cond (ic 1) (ic 0 (ty .nullptr))
        (ic 0 (ty .nullptr))) (ty .nullptr))) #[.zeros 8]))]),
    pass "int *p = (int *)0 + 2;"
-     (gPtr (e (.ptrAdd (e (.conv .nullToPointer (ic 0)) (ptr intT)) (ic 2) 4 false) (ptr intT)) #[.int 8 8]),
+     (gPtr (e (.ptrAdd (e (.conv .nullToPointer (ic 0) false) (ptr intT)) (ic 2) 4 false) (ptr intT)) #[.int 8 8]),
    pass "int g = 0x01020304;" (gInt #[.int 4 0x01020304]),
    pass "int g = 0x01020304; as bytes" (gInt #[.int 1 4, .int 1 3, .int 1 2, .int 1 1]),
    reject "flat initialiser too short" (gInt #[.int 2 0x0304]),
@@ -210,8 +210,8 @@ def initTests : List TestCase :=
    pass "int *p = &a[2];" (gPtr addrA2 #[.addr "a" 8]),
    reject "address with the wrong offset" (gPtr addrA2 #[.addr "a" 2]),
    reject "address of the wrong symbol" (gPtr addrG #[.addr "a" 0]),
-   pass "int *p = 0;" (gPtr (e (.conv .nullToPointer (ic 0)) (ptr intT)) #[.zeros 8]),
-   reject "null pointer from a nonzero constant" (gPtr (e (.conv .nullToPointer (ic 1)) (ptr intT)) #[.zeros 8]),
+   pass "int *p = 0;" (gPtr (e (.conv .nullToPointer (ic 0) false) (ptr intT)) #[.zeros 8]),
+   reject "null pointer from a nonzero constant" (gPtr (e (.conv .nullToPointer (ic 1) false) (ptr intT)) #[.zeros 8]),
    pass "char s[4] = \"ab\";" (strG #[97, 98, 0] 4 #[.int 1 97, .int 1 98, .zeros 2]),
    pass "int s[2] = L\"a\";" (strG #[97, 0] 2 #[.int 4 97, .zeros 4] intT),
    reject "a string initialising a _Bool array" (strG #[97, 0] 2 #[.int 1 97, .zeros 1] (ty (.int .bool))),
@@ -299,9 +299,9 @@ def printfT : FunType := .mk intT [ptr constCharT] true true
 def fmt : StringData := { symbol := ".str0", elem := .char, units := #[37, 100, 0] }
 def fmtArg : Expr :=
   let s := lv (.stringLit ".str0") (ty (.array charT (.fixed 3)))
-  e (.conv .pointerToPointer (e (.conv .arrayDecay s) (ptr charT))) (ptr constCharT)
+  e (.conv .pointerToPointer (e (.conv .arrayDecay s false) (ptr charT)) false) (ptr constCharT)
 def printfFn : Expr :=
-  e (.conv .functionDecay (lv (.var (.global "printf")) (ty (.function printfT)))) (ptr (ty (.function printfT)))
+  e (.conv .functionDecay (lv (.var (.global "printf")) (ty (.function printfT))) false) (ptr (ty (.function printfT)))
 
 /-- `void h(char c) { printf("%d", c); }` with the given arguments. -/
 def callP (args : Array Expr) (ft : FunType := printfT) : Program :=
@@ -310,12 +310,12 @@ def callP (args : Array Expr) (ft : FunType := printfT) : Program :=
            (some (.block #[] #[.expr (e (.call printfFn args ft) intT), .ret none]))]
     #[] #[] #[fmt]
 
-def promotedC : Expr := e (.conv .defaultArgPromotion (rd (local_ "c" charT))) intT
+def promotedC : Expr := e (.conv .defaultArgPromotion (rd (local_ "c" charT)) false) intT
 
 def callTests : List TestCase :=
   [pass "printf(\"%d\", c)" (callP #[fmtArg, promotedC]),
    reject "variadic argument not promoted" (callP #[fmtArg, rd (local_ "c" charT)]),
-   reject "a void variadic argument" (callP #[fmtArg, e (.conv .toVoid (ic 0)) voidT]),
+   reject "a void variadic argument" (callP #[fmtArg, e (.conv .toVoid (ic 0) false) voidT]),
    reject "too few arguments" (callP #[]),
    reject "argument of the wrong type" (callP #[promotedC, promotedC]),
    reject "recorded function type differs from the callee's"
@@ -357,26 +357,26 @@ def onB (ss : Array Stmt) : Program :=
 
 /-- `printf("%d", arg);` -/
 def printArg (arg : Expr) : Stmt := .expr (e (.call printfFn #[fmtArg, arg] printfT) intT)
-def promoteArg (x : Expr) (q : QualType) : Stmt := printArg (e (.conv .defaultArgPromotion (rd x)) q)
+def promoteArg (x : Expr) (q : QualType) : Stmt := printArg (e (.conv .defaultArgPromotion (rd x) false) q)
 def exprS (n : ExprNode) (q : QualType) : Stmt := .expr (e n q)
 
 /-- `int h(void) { return make().a + 1; }` for `struct B make(void);`, with
 the read of the bit-field of the rvalue promoted to `q`. -/
 def rvalueBitField (q : QualType) (k : ArithKind) : Program :=
   let mk : FunType := .mk bT [] false true
-  let call := e (.call (e (.conv .functionDecay (lv (.var (.global "make")) (ty (.function mk))))
+  let call := e (.call (e (.conv .functionDecay (lv (.var (.global "make")) (ty (.function mk))) false)
     (ptr (ty (.function mk)))) #[] mk) bT
   let rd := e (.bitField call 0 0) uintT
   prog #[fn "make" mk,
          fn "h" (.mk q [] false true) #[] #[]
-           (some (.block #[] #[.ret (some (e (.arith .add k (e (.conv .intPromotion rd) q) (ic 1 q)) q))]))]
+           (some (.block #[] #[.ret (some (e (.arith .add k (e (.conv .intPromotion rd false) q) (ic 1 q)) q))]))]
     #[] #[bitB]
 
 def bitPromotionTests : List TestCase :=
   [pass "printf(\"%d\", p->a): unsigned : 3 promotes to int" (onB #[promoteArg bA intT]),
    reject "printf(\"%u\", p->a) without the promotion to int" (onB #[printArg (rd bA)]),
    reject "unsigned : 3 promoted as its declared type"
-     (onB #[exprS (.conv .intPromotion (rd bA)) uintT]),
+     (onB #[exprS (.conv .intPromotion (rd bA) false) uintT]),
    reject "unsigned : 3 promoted to unsigned int as a variadic argument"
      (onB #[promoteArg bA uintT]),
    reject "p->a + 1u without the promotion to int"
@@ -391,10 +391,10 @@ def bitPromotionTests : List TestCase :=
    pass "make().a + 1: a bit-field of an rvalue promotes to int" (rvalueBitField intT (.signed 32)),
    reject "make().a + 1 computed in unsigned int" (rvalueBitField uintT (.unsigned 32)),
    pass "p->a + 1 in int"
-     (onB #[exprS (.arith .add (.signed 32) (e (.conv .intPromotion (rd bA)) intT) (ic 1)) intT]),
-   pass "p->w promotes to unsigned int" (onB #[exprS (.conv .intPromotion (rd bW)) uintT]),
+     (onB #[exprS (.arith .add (.signed 32) (e (.conv .intPromotion (rd bA) false) intT) (ic 1)) intT]),
+   pass "p->w promotes to unsigned int" (onB #[exprS (.conv .intPromotion (rd bW) false) uintT]),
    reject "unsigned long long : 40 promoted to unsigned int"
-     (onB #[exprS (.conv .intPromotion (rd bX)) uintT]),
+     (onB #[exprS (.conv .intPromotion (rd bX) false) uintT]),
    pass "p->a++ computed in int" (onB #[exprS (.incDec false true bA (.signed 32) intT) uintT]),
    pass "p->a++ computed in unsigned int"
      (onB #[exprS (.incDec false true bA (.unsigned 32) uintT) uintT]),
@@ -547,14 +547,14 @@ def scaleTests : List TestCase :=
 
 def fpT : QualType := ptr (ty (.function fType))
 /-- `(void *)v` as the elaborator builds it. -/
-def voidNull (v : Int) : Expr := e (.conv .nullToPointer (ic v)) (ptr voidT)
+def voidNull (v : Int) : Expr := e (.conv .nullToPointer (ic v) false) (ptr voidT)
 def gFp (typed : Expr) (flat : Array DataItem) : Program :=
   withGlobals #[gvar "fp" fpT (some (gi (.scalar typed) flat))]
 
 /-- `&a[i]` for an index expression `i`. -/
 def addrAIdx (i : Expr) : Expr :=
   let a := lv (.var (.global "a")) (ty (.array intT (.fixed 4)))
-  let dec := e (.conv .arrayDecay a) (ptr intT)
+  let dec := e (.conv .arrayDecay a false) (ptr intT)
   e (.addrOf (lv (.deref (e (.ptrAdd dec i 4 false) (ptr intT))) intT)) (ptr intT)
 def onePlusOne : Expr := e (.arith .add (.signed 32) (ic 1) (ic 1)) intT
 def oneOrTwo : Expr := e (.arith .bitOr (.signed 32) (ic 1) (ic 2)) intT
@@ -565,7 +565,7 @@ def funcName (el : QualType) : Program :=
   let s := lv (.stringLit ".str0") (ty (.array el (.fixed 5)))
   prog #[fn "name" (.mk (ptr constCharT) [] false true) #[] #[]
       (some (.block #[] #[.ret (some (e (.conv .pointerToPointer
-        (e (.conv .arrayDecay s) (ptr el))) (ptr constCharT)))]))]
+        (e (.conv .arrayDecay s false) (ptr el)) false) (ptr constCharT)))]))]
     #[] #[] #[{ symbol := ".str0", elem := .char, units := #[110, 97, 109, 101, 0] }]
 
 /-- `int a[3];` (final type) referred to as `int a[]` in
@@ -573,7 +573,7 @@ def funcName (el : QualType) : Program :=
 def lateArray (refElem : QualType) : Program :=
   let a := lv (.var (.global "a")) (ty (.array refElem .incomplete))
   prog #[fn "h" (.mk (ptr refElem) [] false true) #[] #[]
-      (some (.block #[] #[.ret (some (e (.conv .arrayDecay a) (ptr refElem)))]))]
+      (some (.block #[] #[.ret (some (e (.conv .arrayDecay a false) (ptr refElem)))]))]
     #[gvar "a" (ty (.array intT (.fixed 3))) none]
 
 /-- `int f(int);` (final type) referred to as `int f()` in
@@ -582,7 +582,7 @@ def lateFunction (ref : FunType) : Program :=
   let fr := lv (.var (.global "f")) (ty (.function ref))
   prog #[fn "f" fType,
          fn "h" (.mk (ptr (ty (.function ref))) [] false true) #[] #[]
-           (some (.block #[] #[.ret (some (e (.conv .functionDecay fr) (ptr (ty (.function ref)))))]))]
+           (some (.block #[] #[.ret (some (e (.conv .functionDecay fr false) (ptr (ty (.function ref)))))]))]
 
 def dupSymbol : TestCase :=
   { name := "a duplicate symbol is named", run := pure <|
@@ -592,7 +592,7 @@ def dupSymbol : TestCase :=
         else some s!"the message does not name the symbol: {err}" }
 
 /-- `(int)v` for a `double` constant of bits `b`. -/
-def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst (fd b)) (ty (.float .double)))) q
+def castD (b : Nat) (q : QualType := intT) : Expr := e (.conv .cast (e (.floatConst (fd b)) (ty (.float .double))) true) q
 /-- The bits of 0.5, 1.5 and -2.5 as `double`. -/
 def d05 : Nat := 0x3FE0000000000000
 def d15 : Nat := 0x3FF8000000000000
@@ -601,7 +601,7 @@ def dm25 : Nat := 0xC004000000000000
 /-- `int *f(void) { return v; }` with `v` converted as a null pointer constant. -/
 def retNull (v : Expr) : Program :=
   prog #[fn "f" (.mk (ptr intT) [] false true) #[] #[]
-    (some (.block #[] #[.ret (some (e (.conv .nullToPointer v) (ptr intT)))]))]
+    (some (.block #[] #[.ret (some (e (.conv .nullToPointer v false) (ptr intT)))]))]
 
 /-- `retNull v`, with a global `int g`. -/
 def retNullG (v : Expr) : Program := { retNull v with globals := #[gvar "g" intT none] }
@@ -618,8 +618,10 @@ def unevaluatedTests : List TestCase :=
 def floatCastTests : List TestCase :=
   [pass "int *f(void) { return (int)0.5; }" (retNull (castD d05)),
    reject "(int)1.5 is not a null pointer constant" (retNull (castD d15)),
+   reject "a floating operand of an integer constant that is not a cast's (#77)"
+     (retNull (e (.conv .cast (e (.floatConst (fd d05)) (ty (.float .double))) false) intT)),
    reject "a floating constant converted implicitly is not an integer constant expression"
-     (retNull (e (.conv .assign (e (.floatConst (fd d05)) (ty (.float .double)))) intT)),
+     (retNull (e (.conv .assign (e (.floatConst (fd d05)) (ty (.float .double))) false) intT)),
    pass "int *p = &a[(int)1.5];" (gPtr (addrAIdx (castD d15)) #[.addr "a" 4]),
    reject "int *p = &a[(int)1.5]; at the rounded offset" (gPtr (addrAIdx (castD d15)) #[.addr "a" 8]),
    pass "int *p = &a[(int)-2.5 + 3];"
@@ -638,7 +640,7 @@ def ptrDiffArr (qT : QualType) : Program :=
   let pT := ptr (ty (.array intT (.fixed 1)))
   prog #[fn "f" (.mk intT [pT, qT] false true) #[param "p" pT, param "q" qT] #[]
     (some (.block #[] #[.ret (some (e (.conv .assign
-      (e (.ptrDiff (rd (local_ "p" pT)) (rd (local_ "q" qT)) 4) longT)) intT))]))]
+      (e (.ptrDiff (rd (local_ "p" pT)) (rd (local_ "q" qT)) 4) longT) false) intT))]))]
 
 def ptrDiffTests : List TestCase :=
   [pass "int (*p)[1] - int (*q)[1]" (ptrDiffArr (ptr (ty (.array intT (.fixed 1))))),
@@ -655,19 +657,19 @@ def typedefTests : List TestCase :=
      { withGlobals #[] with typedefs := #[("T", ty (.composite 999))] }]
 
 def realCodeTests : List TestCase :=
-  [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0)) fpT) #[.zeros 8]),
+  [pass "int (*fp)(int) = (void *)0;" (gFp (e (.conv .nullToPointer (voidNull 0) false) fpT) #[.zeros 8]),
    pass "int (*fp)(int) = (void *)1;, converted as a pointer"
-     (gFp (e (.conv .pointerToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.int 1 1, .zeros 7]),
+     (gFp (e (.conv .pointerToPointer (e (.conv .intToPointer (ic 1) false) (ptr voidT)) false) fpT) #[.int 1 1, .zeros 7]),
    reject "(void *)1 is not a null pointer constant"
-     (gFp (e (.conv .nullToPointer (e (.conv .intToPointer (ic 1)) (ptr voidT))) fpT) #[.zeros 8]),
+     (gFp (e (.conv .nullToPointer (e (.conv .intToPointer (ic 1) false) (ptr voidT)) false) fpT) #[.zeros 8]),
    reject "(int *)0 is not a null pointer constant"
-     (gFp (e (.conv .nullToPointer (e (.conv .nullToPointer (ic 0)) (ptr intT))) fpT) #[.zeros 8]),
+     (gFp (e (.conv .nullToPointer (e (.conv .nullToPointer (ic 0) false) (ptr intT)) false) fpT) #[.zeros 8]),
    pass "int *p = &a[1 + 1];" (gPtr (addrAIdx onePlusOne) #[.addr "a" 8]),
    reject "int *p = &a[1 + 1]; at the wrong offset" (gPtr (addrAIdx onePlusOne) #[.addr "a" 4]),
    pass "int *p = (int *)(1 | 2);"
-     (gPtr (e (.conv .intToPointer oneOrTwo) (ptr intT)) #[.int 1 3, .zeros 7]),
+     (gPtr (e (.conv .intToPointer oneOrTwo false) (ptr intT)) #[.int 1 3, .zeros 7]),
    reject "int *p = (int *)(1 | 2); with the wrong value"
-     (gPtr (e (.conv .intToPointer oneOrTwo) (ptr intT)) #[.int 1 2, .zeros 7]),
+     (gPtr (e (.conv .intToPointer oneOrTwo false) (ptr intT)) #[.int 1 2, .zeros 7]),
    pass "__func__ (const char elements)" (funcName constCharT),
    pass "a string literal (char elements)" (funcName charT),
    reject "a string literal with volatile elements"
@@ -683,7 +685,7 @@ def realCodeTests : List TestCase :=
      (prog #[fn "f" (.mk intT [charT] false true),
              fn "h" (.mk (ptr (ty (.function (.mk intT [] false false)))) [] false true) #[] #[]
                (some (.block #[] #[.ret (some (e (.conv .functionDecay
-                 (lv (.var (.global "f")) (ty (.function (.mk intT [] false false)))))
+                 (lv (.var (.global "f")) (ty (.function (.mk intT [] false false)))) false)
                  (ptr (ty (.function (.mk intT [] false false))))))]))]),
    dupSymbol]
 
@@ -720,7 +722,7 @@ def complexTests : List TestCase :=
    reject "a float _Complex constant with one binary64 part, as a statement"
      (cplxExpr (e (.complexConst (ff 0) (fd 0)) fzT)),
    reject "a double constant with a binary32 bit pattern"
-     (retNull (e (.conv .cast (e (.floatConst (ff 0)) (ty (.float .double)))) intT)),
+     (retNull (e (.conv .cast (e (.floatConst (ff 0)) (ty (.float .double))) true) intT)),
    pass "return z * x;" (cplxFn #[.ret (some (e (.arith .mul .complexDouble zR xR) dzT))]),
    pass "return x / z;" (cplxFn #[.ret (some (e (.arith .div .complexDouble xR zR) dzT))]),
    reject "complex arithmetic with no complex operand"
@@ -731,15 +733,15 @@ def complexTests : List TestCase :=
    reject "complex arithmetic at a real kind" (cplxFn #[.ret (some (e (.arith .add .double zR zR) dzT))]),
    pass "return -z;" (cplxFn #[.ret (some (e (.unary .neg .complexDouble zR) dzT))]),
    reject "return ~z;" (cplxFn #[.ret (some (e (.unary .bitNot .complexDouble zR) dzT))]),
-   pass "z == x" (cplxExpr (e (.cmp .eq .complexDouble zR (e (.conv .usualArith xR) dzT)) intT)),
-   reject "z < x" (cplxExpr (e (.cmp .lt .complexDouble zR (e (.conv .usualArith xR) dzT)) intT)),
+   pass "z == x" (cplxExpr (e (.cmp .eq .complexDouble zR (e (.conv .usualArith xR false) dzT)) intT)),
+   reject "z < x" (cplxExpr (e (.cmp .lt .complexDouble zR (e (.conv .usualArith xR false) dzT)) intT)),
    reject "a complex conversion to a real type under the usual arithmetic conversions"
-     (cplxExpr (e (.conv .usualArith zR) dT)),
+     (cplxExpr (e (.conv .usualArith zR false) dT)),
    reject "a double _Complex to float _Complex conversion under the usual arithmetic conversions"
-     (cplxExpr (e (.conv .usualArith zR) fzT)),
-   pass "(float _Complex)z" (cplxExpr (e (.conv .cast zR) fzT)),
-   pass "x = z" (cplxExpr (e (.assign (local_ "x" dT) (e (.conv .assign zR) dT)) dT)),
-   pass "(_Bool)z" (cplxExpr (e (.conv .toBool zR) (ty (.int .bool)))),
+     (cplxExpr (e (.conv .usualArith zR false) fzT)),
+   pass "(float _Complex)z" (cplxExpr (e (.conv .cast zR false) fzT)),
+   pass "x = z" (cplxExpr (e (.assign (local_ "x" dT) (e (.conv .assign zR false) dT)) dT)),
+   pass "(_Bool)z" (cplxExpr (e (.conv .toBool zR false) (ty (.int .bool)))),
    pass "if (z)" (cplxFn #[.ite zR .null .null, retZ]),
    pass "__real__ z = 1.0"
      (cplxExpr (e (.assign (lv (.complexPart false (local_ "z" dzT)) dT) (e (.floatConst (fd one)) dT)) dT)),
@@ -747,7 +749,7 @@ def complexTests : List TestCase :=
    reject "__imag__ z as an rvalue of an lvalue operand"
      (cplxExpr (e (.complexPart true (local_ "z" dzT)) dT)),
    reject "__imag__ z without z's qualifiers"
-     (cplxFn #[.expr (e (.conv .lvalue (lv (.complexPart true (local_ "c" (.mk (.complex .double) { const := true } none))) dT)) dT), retZ]
+     (cplxFn #[.expr (e (.conv .lvalue (lv (.complexPart true (local_ "c" (.mk (.complex .double) { const := true } none))) dT) false) dT), retZ]
        #[var "c" (.mk (.complex .double) { const := true } none)]),
    pass "x *= z"
      (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dT .usualArith .assign) dT)),
@@ -759,15 +761,15 @@ def complexTests : List TestCase :=
      (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "x" dT) zR dzT .usualArith .assign) dT)),
    reject "z++" (cplxExpr (e (.incDec false true (local_ "z" dzT) .complexDouble dzT) dzT)),
    reject "x * z with x converted implicitly to double _Complex"
-     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .usualArith xR) dzT) zR) dzT))]),
+     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .usualArith xR false) dzT) zR) dzT))]),
    pass "(double _Complex)x * z"
-     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .cast xR) dzT) zR) dzT))]),
+     (cplxFn #[.ret (some (e (.arith .mul .complexDouble (e (.conv .cast xR false) dzT) zR) dzT))]),
    reject "z *= x with x converted implicitly to double _Complex"
-     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "z" dzT) (e (.conv .usualArith xR) dzT)
+     (cplxExpr (e (.compoundAssign .mul .complexDouble (local_ "z" dzT) (e (.conv .usualArith xR false) dzT)
        dzT .usualArith .assign) dzT)),
    pass "x += w (w float _Complex), computed in double _Complex"
      (cplxFn #[.expr (e (.compoundAssign .add .complexDouble (local_ "x" dT)
-       (e (.conv .usualArith (rd (local_ "w" fzT))) dzT) dT .usualArith .assign) dT), retZ]
+       (e (.conv .usualArith (rd (local_ "w" fzT)) false) dzT) dT .usualArith .assign) dT), retZ]
        #[var "w" fzT]),
    reject "x += w computed in float _Complex, x narrowed by a cast"
      (cplxFn #[.expr (e (.compoundAssign .add .complexFloat (local_ "x" dT) (rd (local_ "w" fzT))
@@ -780,7 +782,7 @@ def complexTests : List TestCase :=
    pass "__builtin_complex(x, x)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, xR] "__builtin_complex") dzT))]),
    reject "__builtin_complex(x, 1)" (cplxFn #[.ret (some (e (.builtin .complex #[xR, ic 1] "__builtin_complex") dzT))]),
    reject "a long double _Complex value"
-     (cplxFn #[.expr (e (.conv .cast zR) (ty (.complex .longDouble))), retZ])]
+     (cplxFn #[.expr (e (.conv .cast zR false) (ty (.complex .longDouble))), retZ])]
 
 def suites : List (String × List TestCase) :=
   [("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),

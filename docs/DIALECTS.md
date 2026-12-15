@@ -14,7 +14,8 @@ selects the same dialect plus the GNU extensions. The default is `gnu17`.
 | `-std=gnu17` | `201710L` | yes |
 | `-std=gnu23` | `202311L` | yes |
 
-In the ISO dialects, a GNU extension is an error, except:
+In the ISO dialects, a GNU extension (empty initialiser braces before C23,
+for example) is an error, except:
 - after `__extension__`;
 - in a system header (a file that the preprocessor's line markers flag
   with 3).
@@ -51,7 +52,9 @@ resolutions below apply, and the headers are the same (they test
 prints (static assertions, anonymous members, `_Thread_local` objects,
 `_Atomic` types), so it elaborates again in `c99`. Implicit function
 declarations and implicit `int`, which C99 removed, are errors as in the
-other dialects (`-fpermissive` makes them warnings). Tests: the C99 cases
+other dialects (`-fpermissive` makes them warnings, as it does integer
+from pointer conversions without a cast and out-of-range escapes, PLAN.md,
+*Diagnostics*). Tests: the C99 cases
 in `tests/cli/run.sh` (macros with both preprocessors, the keywords, the
 prefixes, the `--emit=c` round trip) and the dialect loops of
 `tests/cli/predefined.sh` and `tests/headers`.

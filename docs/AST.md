@@ -486,6 +486,17 @@ Each `GlobalVar` records:
   that alignment instead, so `_Alignas(4) char a[16]` is aligned to 4;
   AAPCS64 has no such minimum; the array type's own alignment, which `_Alignof` gives and
   array members use, is unchanged);
+- `explicitAlign`, optional: the alignment its declarations give the
+  object explicitly, the largest of their `_Alignas` (other than
+  `_Alignas(0)`, which has no effect, 6.7.5p6) and `aligned` attributes on
+  the object, even when it is the alignment the object would have anyway:
+  so `_Alignas(16) char g[16];` (16 is the x86-64 minimum for that array)
+  has 16 and `char h[16];` none. An aligned typedef in the type is not one
+  (it is the type's, `Quals.align`). With one, the ABI's array minimum
+  does not apply (above, block-scope `static` objects included); `align`
+  is at least `explicitAlign`, and more
+  when the type needs more (`int k __attribute__((aligned(2)))` has
+  `align` 4 and `explicitAlign` 2);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
   `section` or assembler name that conflicts with one an earlier
   declaration gave is ignored with a warning (`attr.section-conflict`,
@@ -504,9 +515,23 @@ Each `GlobalVar` records:
   1;` outputs `t` before the `asm`, and `extern int e; asm(...); int e =
   1;` after it. A lifted block-scope static has no `outputLoc`: GCC
   outputs those at the end of the translation unit;
-- `declLocs`: the positions of all its declarations, at file and block
-  scope, definitions (tentative or not) included, in source order; none
-  for a compound literal. `loc` is among them, and so is `outputLoc`,
+- `declLocs`: all its declarations, at file and block scope, definitions
+  (tentative or not) included, in source order; none for a compound
+  literal. Each is a `DeclLoc`: the position `loc` of its identifier; its
+  `scope`, `file` or `block`; its own `status`, that of this declaration
+  alone (`definition`: with an initialiser, or an alias; `tentative`
+  (6.9.2p2): at file scope, without an initialiser, with `static` or no
+  storage-class specifier; `declaration`: otherwise, so an `extern`
+  without an initialiser, at either scope), where the object's `status`
+  combines them all; and its storage-class specifier as written,
+  `storage`: `extern`, `static` or `none` (`_Thread_local` and C23
+  `constexpr` are not storage classes here, so `constexpr int c = 1;` at
+  file scope has `none`). These are the facts that decide linkage (6.2.2)
+  and the definition (6.9.2), so a consumer need not reread the source: in
+  `extern int x; int x; int x = 3;` they are `(file, declaration, extern)`,
+  `(file, tentative, none)` and `(file, definition, none)`. A lifted
+  block-scope `static` object has the one `(block, definition, static)`.
+  The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
   scope has the enclosing function definition's position as its
@@ -532,11 +557,16 @@ function). Its position `loc` is its definition's, or else its first
 declaration's; `outputLoc`, optional, is where GCC (at `-O0`) outputs a
 defined function among the file-scope `asm` and the objects, when that
 is not `loc`: an earlier declaration with a `section` attribute; and
-`declLocs` the positions of all its declarations, the definition and an
-implicit declaration (at the call) included, in source order (none for a
-libatomic function the frontend declares itself), with `loc` and
-`outputLoc` among them and those in unselected `_Generic` associations
-counted as for objects. After linking, an
+`declLocs` all its declarations, the definition and an implicit
+declaration (at the call) included, in source order (none for a libatomic
+function the frontend declares itself), with `loc` and `outputLoc` among
+their positions and those in unselected `_Generic` associations counted as
+for objects. Each `DeclLoc` records the scope, the status (`definition`
+for the one with the body, or an alias; `declaration` for the others) and
+the storage-class specifier as for objects; an implicit declaration, which
+writes none, is a `declaration` with no storage-class specifier and
+`implicit` true, at block scope, or at file scope for a call in a type at
+file scope (`__typeof__(f()) x;`, with `-fpermissive`). After linking, an
 entity's positions are those of the unit whose entry was kept. It also records what this translation
 unit provides (C11 6.7.4p7):
 
@@ -583,7 +613,9 @@ A defined function's `FunctionBody` has:
   incoming value is converted to the declared type as if by assignment;
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
-  `x.N`), its type and alignment;
+  `x.N`), its type and alignment, and `explicitAlign` (optional), the
+  alignment its declaration gives it explicitly, as for objects with
+  static storage (*Objects*); none for a parameter;
 - `body`: a `block` statement. Reaching the closing brace of `main`
   returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.
 
@@ -992,14 +1024,14 @@ nonzero one that rounds to zero `const.float-underflow`.
 
 ### Conversions
 
-Every implicit conversion is a `conv kind e` node whose type is the target
+Every conversion is a `conv kind e fromCast` node whose type is the target
 type. The kinds are `intPromotion`, `usualArith`, `lvalue` (lvalue
 conversion: the value of the object, of the unqualified type), `arrayDecay`,
 `functionDecay`, `toBool`, `nullToPointer` (a null pointer constant,
 including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
-argument passing, `return`), `cast` (an explicit arithmetic cast) and
-`toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
+argument passing, `return`), `cast` (an arithmetic conversion with the
+semantics of a cast, or an identity cast, below) and `toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
 type (a `constexpr` object, or a member of one other than a bit-field) is
 not an lvalue conversion but the constant it holds (`intConst`,
 `floatConst` or `complexConst`, of the object's unqualified type), so that
@@ -1017,17 +1049,32 @@ those of `&`, `.`, assignment, `++`/`--` and the left of compound
 assignment (the operand of `sizeof` and `_Alignof` is not kept, only its
 type: *Operators*).
 
-An explicit cast (6.5.4) is always a conversion node: one that needs no
-conversion, from a pointer, structure or union type to the same type
-(typedef names aside, so `(T)p` for `typedef int *T` and `int *p`), is an
-identity `conv cast`, whose type is the cast's (with the typedef name it
-was written with, `QualType.written`). Arithmetic casts to the operand's
-own type were already `conv cast` nodes; casts to `void` are `toVoid`.
-`WellTyped` allows `cast` between arithmetic types and, as an identity,
-from a pointer or composite type to the same type. A cast of a null
+A cast expression (6.5.4) `(T)e` is always exactly one conversion node
+with `fromCast` true, applied to the operand after its own lvalue
+conversion or decay (which, like every implicit conversion, have
+`fromCast` false). So `(char *)vp` is `conv pointerToPointer (conv lvalue
+vp) true`, and the conversion of `char *q = vp;` is the same node with
+`fromCast` false. The node's kind is the conversion the cast performs, one
+of `ConvKind.castable`: `cast` (arithmetic), `toBool`, `toVoid`,
+`nullToPointer`, `pointerToInt`, `intToPointer` or `pointerToPointer`. A
+cast that needs no conversion, from a pointer, structure or union type to
+the same type (typedef names aside, so `(T)p` for `typedef int *T` and
+`int *p`), is an identity `conv cast` with `fromCast`, whose type is the
+cast's (with the typedef name it was written with, `QualType.written`);
+an arithmetic cast to the operand's own type is a `conv cast` too. So the
+flag, not the kind, says whether a conversion was written: a `cast` node
+without it is one the frontend inserts with the semantics of a cast (the
+conversion of an index to `ptrdiff_t` in pointer arithmetic, of the
+arguments of the atomic builtins), always between arithmetic types. `WellTyped`
+(`ConvOK`, `CastFlagOK`) allows `cast` between arithmetic types and, as
+an identity with `fromCast`, from a pointer or composite type to the same
+type, and `fromCast` only on the castable kinds. In an integer constant
+expression, a floating constant is allowed only as the immediate operand
+of a cast (6.6p6): of a `cast` or `toBool` conversion with `fromCast`
+(`iceVal`, `iceForm`). A cast of a null
 pointer constant of type `void *` to `void *` is still a null pointer
 constant, as GCC folds it. Implicit conversions to the same type are
-never nodes.
+never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
 
 ### Operators
 
@@ -1342,7 +1389,9 @@ the names telling them apart). An `embedder` builtin is one of
 with that name: its arguments are converted as its parameters say (to a
 `typed` parameter's type, or to the common type of the `common` ones, the
 usual arithmetic conversions or the composite pointer type), and its type
-is its result's.
+is its result's. A variadic one (`BuiltinDecl.variadic`) has any number
+of further arguments, each with the default argument promotions, as for
+the `...` of a prototype.
 
 A `va_list` operand (`ap`, `d`, `s`, and the operand of `vaArg`) is a
 pointer to the `va_list` structure. The source operand has the target's
@@ -1406,8 +1455,9 @@ An `init` statement (and a `compoundLit`) holds designator-free
   composite index` and `element index` steps from the object); a path
   ending in a bit-field member is a bit-field write;
 - `zero path`: the subobject at `path` is zero-initialised (6.7.9p10). Every
-  member not explicitly initialised gets one (6.7.9p21); a wholly
-  uninitialised aggregate gets a single step for the whole of it;
+  member not explicitly initialised gets one (6.7.9p21), apart from a
+  flexible array member, which has no elements; a wholly uninitialised
+  aggregate gets a single step for the whole of it;
 - `string path units count`: a character array initialised from a string
   literal: the first `count` code units, then zeros to the array's length.
 
@@ -1721,6 +1771,29 @@ the layouts are those of the original.
   type on it or on its array elements, which the output does not spell
   (`Elab.typeQuerySpelled`), is its value. An identity `conv cast` is a
   cast like any other.
+- An object with an explicit alignment (`explicitAlign`) is declared with
+  `__attribute__((aligned(N)))` of its alignment (`align`), not of the
+  alignment requested: GCC applies an `aligned` attribute on a definition
+  as written, even below the type's alignment, while the object may have
+  its alignment from another declaration or from an aligned typedef the
+  output does not spell. So the output's object has the same alignment,
+  and an explicit alignment equal to it: the requested one when that was
+  the alignment (`_Alignas(16) char g[16];`, the case explicit alignments
+  are kept for), else its alignment (`extern int x
+  __attribute__((aligned(2))); int x;` has `explicitAlign` 2 and
+  `align` 4, and its output 4 and 4). One without gets the attribute only
+  when its alignment is not its type's (and, for an array object, the
+  ABI's minimum). The normalisation of *Idempotence* (`--emit=decls`)
+  prints alignments, not explicit alignments.
+- Every conversion with `fromCast` is printed as a cast, so it is one again
+  in the output's elaboration (but for a conversion between types that
+  differ only in an aligned typedef's alignment, which the output does not
+  spell, and the casts to `[*]`-bounded types of static initialisers,
+  printed through `void *`). The converse does not hold: the output makes
+  most implicit conversions explicit casts (`pointerToPointer`,
+  `usualArith`, `assign` and so on), which then elaborate with `fromCast`.
+  The normalisation of *Idempotence* (`--emit=decls`) prints neither
+  conversion kinds nor the flag.
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
   `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
 - String literals are the arrays that hold them: `static char __str_N[n] =
@@ -1800,9 +1873,23 @@ the layouts are those of the original.
   string as for static data). A `zero` step is left implicit (C11
   6.7.9p21) unless an earlier element overlaps it. A compound literal of
   such a type is printed as a compound literal, `((const T){ ... })`. In a
-  dialect without empty initialiser braces (C11 and C17 without GNU
+  dialect without empty initialiser braces (C99, C11 and C17 without GNU
   extensions), an all-zero aggregate is `{0}` rather than `{}`, here and in
-  static data.
+  static data; but an object of internal or no linkage whose static data
+  is all zero (`zero`, or an aggregate printed as `{}` or `{0}`) is
+  defined without an initialiser (`static T x;`, zero-initialised: C11
+  6.7.9p10, and 6.9.2p2 at file scope), which elaborates to `zero` again,
+  where `= 0` would elaborate to a conversion of `0` (printed `0U`) and
+  `{0}` to an explicit zero first element (printed `{ [0] = 0 }`). An
+  external one keeps an initialiser, so that it stays a strong definition
+  (a tentative definition is a common symbol under `-fcommon`, which an
+  alias cannot target): a scalar's zero as a conversion prints it (`0U`,
+  `0x0p+0`, `((T *)0)`), and an aggregate's `{}`, after `__extension__` in
+  a dialect without empty braces, where `{}` is a GNU extension.
+- The block a selection or iteration statement has (C11 6.8.4p3, 6.8.5p5),
+  when its only objects are compound literals printed in place, is not
+  printed: the statement alone elaborates to it again (in braces, it would
+  gain a block each time the output was printed again).
 - Every sub-statement of `if`, `while`, `do`, `for` and `switch` is printed
   as a block. `case` values are printed in the promoted type of the
   controlling expression; ranges as `case lo ... hi:`.
@@ -1962,7 +2049,9 @@ normalisation:
 - sub-statements become blocks; a statement expression without a value
   gets a final null statement;
 - initialisers lose their zero members, and a character array initialised
-  from a wide string a braced list;
+  from a wide string a braced list; an object of internal or no linkage
+  with all-zero static data has no initialiser (a tentative definition at
+  file scope);
 - K&R definitions and unprototyped declarations of functions defined with
   `()` become prototyped; calls to them gain the argument conversions of
   the prototype, and a pointer to such a function a conversion to the
@@ -1985,7 +2074,7 @@ static data, and every function body, under the normalisation above:
   enumerator names; string literals and the generated objects not listed,
   an address of a string literal printed as its contents; a function with a
   body listed with the prototype of its body; tentative definitions as
-  definitions, no linkage as internal; objects of internal or no linkage
+  definitions, all-zero static data (without union selections) as none, no linkage as internal; objects of internal or no linkage
   that share a name are numbered in program order (`x#0`, `x#1`), the
   lifted block-scope statics of variably modified type separately (`x#v0`),
   since the output declares those in their functions;
@@ -2167,7 +2256,7 @@ language should do the same.
 | `strings` | array of `StringData` |
 | `typedefs` | array of `{"name":S,"type":T}`, the file-scope typedef names by name |
 | `fileAsms` | array of `{"template":S,"loc":P}` (and `"templateHex":S` when the bytes are not UTF-8, as for an `AsmInfo`), the file-scope `asm` statements; optional: absent means none, and the encoder omits it when there are none |
-| `builtins` | array of `{"name":S,"params":[P...],"result":R}`, the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
+| `builtins` | array of `{"name":S,"params":[P...],"result":R}` (then `"variadic":true` for a variadic one), the embedder's builtins, in the form of the environment's JSON (`docs/INTERFACE.md`); optional: absent means none, and the encoder omits it when there are none |
 
 ### Types
 
@@ -2223,9 +2312,17 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
 
 A `GlobalVar` and a `FunctionDecl` are objects with their fields as named
 in Lean, in order, ending with `loc`, and then the optional members
-`"outputLoc":P` and `"declLocs":[P...]` (*Objects*, *Functions*): absent
-means none, and the encoder omits them then, so a document without them
-decodes as before.
+`"outputLoc":P` and `"declLocs":[D...]` (*Objects*, *Functions*), and for
+a `GlobalVar` `"explicitAlign":N` (a power of 2, at most `align`): absent
+means none, and the encoder omits them then. A `DeclLoc` D is
+`{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
+with `"implicit":true` after them for an implicit declaration (absent
+means false). The decoder rejects an implicit declaration that is not a
+`declaration` without a storage-class specifier, a tentative definition at
+block scope or with `extern`, and facts impossible for the entity: for an
+object, an implicit declaration or a block-scope declaration without
+`extern` or `static`; for a function, a tentative definition or a
+block-scope `static` declaration. (Before #77, `declLocs` was an array of positions P.)
 
 ### Expressions
 
@@ -2245,7 +2342,7 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `stringLit` | `symbol`: S |
 | `sizeofType`, `alignofType` | `operand`: T; `value`: N |
 | `vlaSizeof` | `operand`: T; `size`: E |
-| `conv` | `convKind`: conversion kind; `e`: E |
+| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false) |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |
 | `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs` |
@@ -2382,7 +2479,9 @@ accepts either case).
   `FunctionBody`), `loc`.
 - `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
-  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`.
+  (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
+  the optional `"explicitAlign":N` (absent means none; a power of 2, at
+  most `align`).
 - `StringData`: `symbol`, `elem` (integer kind), `units` (array of N).
 
 `StorageDuration` is not part of a `Program` and has no encoding.

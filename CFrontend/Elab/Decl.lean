@@ -89,7 +89,7 @@ def finish : ElabM Unit := do
       -- unless a declaration gives it an explicit alignment, which GCC
       -- uses instead (`_Alignas(4) char a[16]` is aligned to 4).
       let (minSize, arrAlign) := st.target.arrayObjectAlign
-      let al := if g.type.ty.isArray && l.size ≥ minSize && !st.alignedGlobals.contains i then
+      let al := if g.type.ty.isArray && l.size ≥ minSize && g.explicitAlign.isNone then
         max l.align arrAlign else l.align
       if al > g.align then globals := globals.set! i { g with align := al }
   let mut functions := st.functions
