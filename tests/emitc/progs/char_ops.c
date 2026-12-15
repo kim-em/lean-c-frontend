@@ -1,4 +1,4 @@
-/* Character handling, plain char signedness, character constants. */
+/* Character handling, plain char signedness, character constants. emitc-allow: const.multichar */
 #include <stdio.h>
 #include <ctype.h>
 int main(void) {

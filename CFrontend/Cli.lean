@@ -536,8 +536,7 @@ def main (args : List String) : IO UInt32 := do
   let some (text, prov?) := pre? | printDiagnostics cfg cppDiags; return 1
   let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
     lexPreprocessed cfg.opts.dialect (displayName file) text prov?
-  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
-    if t.sysHeader then acc.insert t.pos.file else acc) {}
+  let sys := Syntax.systemFiles toks
   let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
   let frontDiags := cppDiags ++ TokenOrigins.annotate origins
     (lexDiags.map (lexDiagnostic cfg.opts) ++ parseDiags)

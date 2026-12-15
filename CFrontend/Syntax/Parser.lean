@@ -2034,8 +2034,7 @@ def parseTextFull (d : Dialect) (file text : String) :
   let (toks, lexDiags) := lex d file text
   let ds := lexDiags.map fun ld =>
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
-  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
-    if t.sysHeader then acc.insert t.pos.file else acc) {}
+  let sys := systemFiles toks
   let (tu, pds) := parse d toks
   (tu, ds ++ pds, sys)
 

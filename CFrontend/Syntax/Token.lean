@@ -3,6 +3,8 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Diagnostic
+import Std.Data.HashSet
+import Std.Data.HashMap
 
 /-!
 # Tokens
@@ -233,5 +235,19 @@ structure Token where
   or in a system header. The lexer cannot tell, so the parser reports it. -/
   gnuOnly : Option (String × String) := none
   deriving Repr, Inhabited, BEq
+
+/-- The system headers of a lexed translation unit: the files whose last
+token is in a system header (`Token.sysHeader`, from the preprocessor's
+line markers). A program's file in which only some tokens are, those of the
+expansions of a system header's macros (`NULL`, `EOF`, glibc's
+`__REDIRECT`), is not one, and a system header in which some are not, those
+of the expansions of the predefined macros (`__SIZE_TYPE__`), still is; so
+is a header from the point of its `#pragma GCC system_header`, which makes
+the rest of the file a system header. -/
+def systemFiles (toks : Array Token) : Std.HashSet String := Id.run do
+  let mut last : Std.HashMap String Bool := {}
+  for t in toks do
+    if !(t.kind matches .eof) then last := last.insert t.pos.file t.sysHeader
+  return last.fold (fun acc f sys => if sys then acc.insert f else acc) {}
 
 end CFrontend.Syntax

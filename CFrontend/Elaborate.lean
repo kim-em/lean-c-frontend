@@ -55,8 +55,7 @@ def elaboratePreprocessed (opts : Options) (name text : String)
     Except (Array Diagnostic) Elaborated :=
   let shown (ds : Array Diagnostic) := if opts.noWarnings then withoutWarnings ds else ds
   let (toks, lexDiags, origins) := lexPreprocessed opts.dialect name text prov?
-  let sys := toks.foldl (fun (acc : Std.HashSet String) t =>
-    if t.sysHeader then acc.insert t.pos.file else acc) {}
+  let sys := Syntax.systemFiles toks
   let (tu, parseDiags) := Syntax.parse opts.dialect toks
   let front := cppDiags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic opts) ++ parseDiags)
   if front.any (·.severity == .error) then .error (shown front) else

@@ -59,7 +59,9 @@ def run(cmd, **kw):
 
 def frontend_data(binary, std, path):
     topts = [f"--target={TARGET}", f"--cc={GCC}"] if TARGET else []
-    r = run([binary] + topts + [f"-std={std}", "--emit=data", path])
+    # Warnings are not failures: GCC gives the same ones (target.c's
+    # multi-character constant).
+    r = run([binary] + topts + [f"-std={std}", "-w", "--emit=data", path])
     if r.returncode != 0 or r.stderr.strip():
         raise RuntimeError("lean-cfront failed:\n" + r.stderr)
     objects, strings = {}, {}
