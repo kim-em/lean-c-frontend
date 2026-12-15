@@ -80,8 +80,10 @@ instance : JsonEnum IntKind where
     | .int128 => "int128" | .uint128 => "uint128"
     -- A `bits` type is written as the kind of its carrier, with a `width`
     -- (`cType`).
-    | .bits s w =>
-      if w ≤ 64 then (if s then "long" else "ulong") else (if s then "int128" else "uint128")
+    | k@(.bits ..) => match k.carrier with
+      | .schar => "schar" | .uchar => "uchar" | .short => "short" | .ushort => "ushort"
+      | .int => "int" | .uint => "uint" | .long => "long" | .ulong => "ulong"
+      | .int128 => "int128" | _ => "uint128"
 
 instance : JsonEnum FloatKind where
   all := [.float, .double, .longDouble]
@@ -1013,7 +1015,7 @@ def decTypeEntry (j : Json) : DecM QualType := do
       match ← fldD fs "width" none (fun v => some <$> decNat v) with
       | none => pure (fs, .int k)
       | some w =>
-        let b := IntKind.bits (k == .long || k == .int128) w
+        let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) w
         unless IntKind.bitsWidthOK w && b.carrier == k do
           within ".width" (fail s!"no {w}-bit integer type is carried by \"{JsonEnum.name k}\"")
         pure (fs, .int b)

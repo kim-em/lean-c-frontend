@@ -41,10 +41,9 @@ evaluates `e` to `v` in any environment and memory state.
 excludes `INT_MIN % -1`, which the elaborator reports as an overflow, as
 GCC does (`foldIntArith_rem_min_neg_one`). Reads of `constexpr` objects do
 not occur: the elaborator replaces each with the object's value (C23 6.6p7),
-bit-field members' included, and `iceVal` gives no value to an object's.
-The exception, outside the theorem, is the read of a `constexpr`
-bit-field whose value has GCC's type of its width (`IntKind.bits`), which
-no constant can have (`docs/INTERP.md`).
+bit-field members' included (of GCC's types of the fields, `IntKind.bits`
+for one narrower than its declared type), and `iceVal` gives no value to an
+object's.
 -/
 
 namespace CFrontend.Interp.ConstFold

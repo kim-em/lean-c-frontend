@@ -157,18 +157,24 @@ Kinds with the same representation are still different types: on x86-64,
 `long` and `long long` are both 64-bit signed but distinct. `char` is
 distinct from both `signed char` and `unsigned char`.
 
-One more kind, `bits signed width` (a width above 32 and below 128, other
-than 64), is GCC's integer type of exactly that width, which no standard
-type is: the type of the value of a bit-field that wide whose declared
-type is wider (*The composite table* below). It appears only as the type of
-expressions (never of an object, member, parameter or type name), has the
-rank of a type of its width (above `int` and below `long` for a width
-below 64, above `long long` and below `__int128` for one above), and is
-stored in its *carrier*, `long` or `unsigned long` for a width below 64
-and `__int128` or `unsigned __int128` above, whose size and alignment it
-has. Arithmetic in it (`arith`, `cmp`, `ArithKind` `signed width` or
-`unsigned width`) is done at its width: unsigned wraps modulo `2^width`
-and signed overflow is undefined.
+One more kind, `bits signed width` (a width below 128 other than 8, 16,
+32 and 64: `IntKind.bitsWidthOK`), is GCC's integer type of exactly that
+width, which no standard type is: the type of the value of a bit-field of
+that width narrower than its declared type (*The composite table* below),
+and, as in GCC, of the objects declared with `typeof` or `__auto_type` of
+such a value. It ranks among the integer types by its width: below `int`
+for a width below 32 (so it promotes to `int`), between `int` and `long`
+below 64 and between `long long` and `__int128` above (so it does not
+promote). Its values are stored in its *carrier*, the standard type of the
+next width and its signedness (`signed char`, `short`, `int`, `long` or
+`__int128`, or the unsigned type), whose size and alignment it has; an
+object whose bytes hold a value outside its range (padding bits that do
+not extend the value, written through a character type) is a trap
+representation, which the interpreter reports (`docs/INTERP.md`).
+Arithmetic in one wider than `int` (`arith`, `cmp`, `ArithKind` `signed
+width` or `unsigned width`) is done at its width: unsigned wraps modulo
+`2^width` and signed overflow is undefined. A `bits` kind of another width
+is ill-formed (`Check.tyOK`).
 
 Qualifiers on an array type are kept on its element type (C11 6.7.3p9).
 
@@ -313,16 +319,18 @@ of a bit-field, and of a comma expression or statement expression whose
 value is one of these, are bit-field values too (they promote by the
 field's width, as in GCC: `(0, s.f) - 4` is `-1` for an `unsigned f : 5`
 holding 3). The type `_Generic`, `sizeof`, `__alignof__`, `typeof` and
-`__auto_type` see for a bit-field value is GCC's: the declared type when
-the field is as wide, otherwise the standard integer type of exactly its
-width and signedness if there is one (an `unsigned long f : 8` is an
-`unsigned char`, a `long f : 32` an `int`), and for a field wider than
-`int`, its promoted type. A `_Generic` whose controlling expression has
-none of these types (an `int f : 5`) selects its `default` association;
-`sizeof`, `__alignof__` and `typeof` of such a value, and `typeof` and
-`__auto_type` of a value of a `bits` kind, which C cannot spell, are
-rejected (`unsupported.bit-field-type`). `typeof` of a bit-field lvalue
-itself is an error (`expr.typeof-bitfield`, C23 6.7.2.5p2), as in GCC.
+`__auto_type` see for a bit-field value is GCC's type of the field: the
+declared type when the field is as wide, otherwise the standard integer
+type of exactly its width and signedness if there is one (an `unsigned
+long f : 8` is an `unsigned char`, a `long f : 32` an `int`, an `__int128
+f : 64` a `long`), and otherwise the `bits` kind of its width and
+signedness (an `int f : 5`, an `unsigned long f : 40`), so `sizeof ((0,
+s.f))` is 1 for the first and `typeof (s.x + 1)` declares a 40-bit object
+for the second. A statement expression whose value is a bit-field value
+and which frees variable length arrays keeps it in a temporary of that
+type. `typeof` of a bit-field lvalue itself is an error
+(`expr.typeof-bitfield`, C23 6.7.2.5p2), as in GCC, and so is
+`__auto_type` initialised by one.
 
 ### Layout rules
 
@@ -1012,12 +1020,10 @@ type (a `constexpr` object, or a member of one) is
 not an lvalue conversion but the constant it holds (`intConst`,
 `floatConst` or `complexConst`, of the object's unqualified type), so that
 constant expressions using it are visible as such (C23 6.6) and do not
-read memory. For a bit-field member, the constant has the type the
-field's value promotes to (`int`, `unsigned int`, or the declared type of
-a field as wide as it), not the bit-field's own type; `_Generic`, `sizeof`
-and `typeof` still see the field's type (*The composite table*), and the constant
-is already promoted. The read of a bit-field whose value promotes to a
-`bits` kind stays a read: no constant has that type. Of an empty-initialised union, only the first named member is
+read memory. For a bit-field member, the constant has GCC's type of the
+field (*The composite table*: the declared type, a standard type of the
+field's width or a `bits` kind), which `_Generic`, `sizeof` and `typeof`
+see and which promotes by the field's width. Of an empty-initialised union, only the first named member is
 a named constant (C23 6.6p16). Other uses of the object (`&x`, `sizeof x`,
 a member access, a `constexpr` pointer's value) are left as they are. The lvalue conversion
 of an object of atomic type is not a `conv lvalue` but a sequentially
@@ -1593,7 +1599,18 @@ output depends only on the program, so it is deterministic.
 1. A comment naming the target and dialect, and
    `typedef __typeof__(((__builtin_va_list *)0)[0][0]) __lcf_va_tag;`, the
    name under which composite 0 (the structure behind `__builtin_va_list`)
-   is printed.
+   is printed. When the program has `bits` types (GCC's integer types of
+   bit-field widths), a structure `__lcf_bits` with a bit-field member for
+   each, `unsigned long __u40 : 40;` (of its carrier type), so that the
+   type is spelled as the type of a comma expression ending in that member,
+   `__typeof__((0, ((struct __lcf_bits *)0)->__u40))`, which GCC gives the
+   type of the field (as the elaborator does). The structure is defined
+   only for these `typeof` operands: elaborating the output adds it to the
+   composite table, and printing that program again defines it anew rather
+   than printing it as one of the program's composites. The promotion of a
+   bit-field's value to its `bits` type, and the default argument promotion
+   of a value of a `bits` type, are implicit, as in the source; a `case`
+   value of a `bits` controlling type is a constant of its carrier.
 2. The enums, each with `_Static_assert`s on its size and signedness.
 3. A forward declaration of every structure and union, then their
    definitions, each followed by `_Static_assert`s on `sizeof`, `_Alignof`
@@ -1706,8 +1723,9 @@ the layouts are those of the original.
 - Integer constants carry the suffix of their type (`5U`, `5L`, `5UL`,
   `5LL`, `5ULL`). A 128-bit constant outside the range of `long long`,
   which C has no literal for, is a cast of `unsigned long long` halves,
-  `((__int128)((((unsigned __int128)1ULL) << 64) | 0ULL))`; a constant of a type narrower than `int`, or of an enum
-  type, is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
+  `((__int128)((((unsigned __int128)1ULL) << 64) | ((unsigned __int128)0ULL)))`,
+  and one in that range a cast of a constant (`((__int128)5)`); a constant of a type narrower than `int`, of an enum
+  type or of a `bits` kind is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
   negation (`(-5)`), the most negative one `((-2147483647) - 1)`.
 - `sizeofType` and `alignofType` are `sizeof (T)` and `__alignof__ (T)`
   (with `__extension__` for `void` and function types), so that the output
@@ -1953,8 +1971,12 @@ normalisation:
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
   (*Expressions* above) becomes that integer constant;
 - a 128-bit integer constant in the range of `long long` becomes a cast of
-  one; the promotion of a bit-field's value to a `bits` kind (which the
-  printer leaves implicit) is dropped under a conversion to another type;
+  one, and one outside it a cast of a combination of halves, folded back
+  (shifts, `|` and `-` of integer constants are folded, the result in the
+  range of the type); a constant of a `bits` kind becomes a cast; the
+  promotion of a bit-field's value to a `bits` kind (which the printer
+  leaves implicit) is dropped under a conversion to another type;
+- the structure `__lcf_bits` that spells the `bits` kinds is not listed;
 - the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
   `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
   constants of types narrower than `int`, negative constants and floating
@@ -2200,7 +2222,7 @@ For example `const char *` is two entries:
 An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
 `"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"llong"`,
 `"ullong"`, `"int128"` and `"uint128"`. A `bits signed width` kind is
-written as its carrier (`"long"`, `"ulong"`, `"int128"` or `"uint128"`)
+written as its carrier (`"schar"`, `"uchar"`, `"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"int128"` or `"uint128"`)
 with a member `"width"`, N, after `k` (`{"kind":"int","k":"ulong","width":40,...}`);
 `width` is absent for every other kind, so older documents decode
 unchanged, and a reader that ignores it sees the carrier type.

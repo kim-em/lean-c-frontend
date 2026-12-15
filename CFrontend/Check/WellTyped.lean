@@ -369,11 +369,13 @@ def vlaSizeB : CType → Expr → Bool
   | _, _ => false
 
 mutual
-/-- Every composite and enum reference in a type is in range of its table,
-and every atomic type in it, also under pointers, is well formed: its base
+/-- Every integer kind in a type occurs (`IntKind.wf`: a `bits` type has a
+width no standard type has), every composite and enum reference in it is in
+range of its table, and every atomic type in it, also under pointers, is well formed: its base
 is a complete object type that is neither an array, a function nor atomic,
 and its recorded size and alignment are the target's (`sizeOfTy`). -/
 def tyOK : CType → Bool
+  | .int k => k.wf
   | .enum id => decide (id < p.enums.size)
   | .composite id => decide (id < p.composites.size)
   | .pointer q => qtyOK q
@@ -1680,14 +1682,14 @@ def PtrCompoundAssignOK (l idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat
 
 /-- `++`/`--` on a real lvalue (6.5.2.4, 6.5.3.1; not a complex one, which
 GCC accepts as an extension): computed as `+= 1`,
-in the common type of the operand and `int` (for a bit-field, the operand
-may take part with its promoted type, `bitFieldOperandTy?`). -/
+in the common type of the operand and `int` (for a bit-field with a
+promotion by width, of that type and `int`, `bitFieldOperandTy?`, so that
+the arithmetic is done at the field's width when GCC does it there). -/
 def IncDecOK (l : Expr) (k : ArithKind) (ct : QualType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isRealTy Γ.prog l.ty.ty ∧
-    (commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty ∨
-      match bitFieldOperandTy? Γ l with
+    (match bitFieldOperandTy? Γ l with
       | some bt => commonReal Γ.target Γ.prog bt (.int .int) = some ct.ty
-      | none => False) ∧
+      | none => commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty) ∧
     arithKindOf Γ.target Γ.prog ct.ty = some k ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
 /-- `++`/`--` on a pointer lvalue, with the pointee's element size. -/

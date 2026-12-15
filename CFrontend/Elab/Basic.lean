@@ -732,14 +732,12 @@ partial def hasUnspecifiedBound : CType → Bool
 
 /-- Whether `--emit=c` prints a constant `sizeof` (`alignof = false`) or
 `_Alignof` node of operand type `q` as the operator applied to the type,
-rather than as its value (`docs/AST.md`, *`--emit=c`*): the type is not
-GCC's type of a bit-field's width (`IntKind.bits`), which has no spelling,
+rather than as its value (`docs/AST.md`, *`--emit=c`*): the type
 has no `[*]` bound, which a type name there cannot have, and, for `_Alignof`, no
 alignment of an aligned type on it or on its array elements, which the
 output does not spell (it has no typedef names). The normalisation of
 `--emit=decls` prints the other nodes as their values. -/
 def typeQuerySpelled (alignof : Bool) (q : QualType) : Bool :=
-  !(q.ty matches .int (.bits ..)) &&
   !hasUnspecifiedBound q.ty && (!alignof || (q.quals.align == 0 && elemsUnaligned q.ty))
 where
   elemsUnaligned : CType → Bool

@@ -283,6 +283,69 @@ def constexprTests : List TestCase :=
    checked "a nullptr_t object initialised by a cast of 0"
      "typeof(nullptr) y = (typeof(nullptr))0;" "c23"]
 
+/-- The return expression of the function `fn`'s first `return`. -/
+def returned? (p : Program) (fn : String) : Option Expr :=
+  ((body? p fn).map stmts).getD #[] |>.findSome? fun
+    | .ret (some e) => some e
+    | _ => none
+
+/-- Reads of `constexpr` bit-field members are constants of GCC's types of
+the fields (the declared type, a standard type of the field's width, or
+`IntKind.bits`), so the integer constant expressions that contain them are
+in the fragment the constant-folding theorem covers (`Check.iceVal`). -/
+def constexprBitFieldTests : List TestCase :=
+  let src := "struct S { unsigned long x : 40; long h : 16; int g : 5; long y : 33; };
+    constexpr struct S cs = { 0xffffffffff, -2, 3, -1 };
+    int f(void) { return cs.x + 1 == 0; }
+    int g(void) { return (cs.h + cs.g) * 10 + (cs.y + 1 == 0); }
+    unsigned long h(void) { return sizeof ((0, cs.h)); }"
+  let (p, ds) := elabC src "c23"
+  let ok := errorIds ds == []
+  let noReads (fn : String) := count (nodesOf p fn) (·.node matches .bitField ..) == 0
+  let consts := (nodesOf p "f" ++ nodesOf p "g").filterMap fun e =>
+    match e.node with
+    | .intConst v => some (v, e.ty.ty)
+    | _ => none
+  [check "constexpr bit-field reads elaborate and check" (ok && (Check.checkWellTyped Target.x86_64_linux p matches .ok ())),
+   check "constexpr bit-field reads leave no bit-field read" (noReads "f" && noReads "g"),
+   check "a 40-bit constexpr field read wraps at its width in an ICE"
+     ((returned? p "f").bind (Check.iceVal Target.x86_64_linux p) == some 1),
+   check "narrow constexpr field reads promote to int in an ICE"
+     ((returned? p "g").bind (Check.iceVal Target.x86_64_linux p) == some 11),
+   check "constexpr field reads have GCC's field types"
+     (consts.contains (0xffffffffff, .int (.bits false 40)) && consts.contains (-2, .int .short) &&
+      consts.contains (3, .int (.bits true 5)) && consts.contains (-1, .int (.bits true 33))),
+   check "sizeof of a comma ending in a constexpr 16-bit field is 2"
+     ((returned? p "h").bind (Check.iceVal Target.x86_64_linux p) == some 2)]
+
+/-- An incDec node at the top of an expression statement, with its kind
+and computation type replaced. -/
+def retypeIncDec (k : ArithKind) (ct : QualType) : Stmt → Stmt
+  | .block ls body => .block ls (body.map fun
+    | .expr (.mk (.incDec pre inc l _ _) T c loc) => .expr (.mk (.incDec pre inc l k ct) T c loc)
+    | st => st)
+  | st => st
+
+/-- The checker requires the arithmetic of a bit-field's `++` at the
+field's width when its value promotes to a type of that width, and every
+integer kind in a type to be one that occurs (`IntKind.wf`). -/
+def bitsCheckTests : List TestCase :=
+  let (p, ds) := elabC "struct S { long y : 48; } s; void f(void) { s.y++; }"
+  let retyped := { p with functions := p.functions.map fun f =>
+    { f with body := f.body.map fun b => { b with body := retypeIncDec (.signed 64) (.ofType (.int .long)) b.body } } }
+  let (q, ds2) := elabC "long g;"
+  let withG (k : IntKind) := { q with globals := q.globals.map fun g => { g with type := .ofType (.int k) } }
+  [check "a 48-bit field's ++ elaborates and checks"
+     (errorIds ds == [] && (Check.checkWellTyped Target.x86_64_linux p matches .ok ())),
+   check "a 48-bit field's ++ computed in long is rejected"
+     (Check.checkWellTyped Target.x86_64_linux retyped matches .error _),
+   check "an object of a 40-bit integer type checks"
+     (errorIds ds2 == [] && (Check.checkWellTyped Target.x86_64_linux (withG (.bits false 40)) matches .ok ())),
+   check "an integer type of 64 bits other than long is rejected"
+     (Check.checkWellTyped Target.x86_64_linux (withG (.bits true 64)) matches .error _),
+   check "an integer type of 200 bits is rejected"
+     (Check.checkWellTyped Target.x86_64_linux (withG (.bits false 200)) matches .error _)]
+
 /-- Parameter types of definitions: compatible with the prototype, and
 promoted as their compatible integer type for K&R enumerations. -/
 def paramTests : List TestCase :=
@@ -517,7 +580,8 @@ def suites : List (String × List TestCase) :=
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
-   ("named constants", constexprTests), ("bit-field promotion", bitFieldTests),
+   ("named constants", constexprTests), ("constexpr bit-fields", constexprBitFieldTests),
+   ("integer types of widths in the checker", bitsCheckTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests)]

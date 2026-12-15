@@ -353,7 +353,9 @@ def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
       | .long | .ulong => Tag.long
       | .llong | .ullong => Tag.llong
       | .int128 | .uint128 => Tag.int128
-      | .bits _ w => if w ≤ 64 then Tag.long else Tag.int128
+      -- As its carrier (`IntKind.carrier`).
+      | .bits _ w => if w < 8 then Tag.char else if w < 16 then Tag.short else if w < 32 then Tag.int
+        else if w < 64 then Tag.long else Tag.int128
     | none => Tag.any
 
 /-- The tags of a declared object of type `ty`, written at `off`. -/
@@ -712,7 +714,12 @@ def decode (ty : CType) (bs : Array MByte) (loc : SrcPos) : M Value := do
         | none => ub "indeterminate-read" loc "read of an object whose value is indeterminate"
       if k == .bool && v > 1 then
         ub "invalid-bool" loc s!"read of a _Bool object holding {v}, a trap representation"
-      return .int (if t.isSigned k then ofBitsSigned (8 * bs.size) v else v)
+      let x : Int := if t.isSigned k then ofBitsSigned (8 * bs.size) v else v
+      -- An object of a `bits` type whose bytes do not hold a value of it
+      -- (padding bits that do not extend it): GCC assumes they do.
+      if k.isBits && !(t.intMin k ≤ x && x ≤ t.intMax k) then
+        ub "invalid-bits" loc s!"read of an object of type '{k.macroSpelling}' holding {x}, a trap representation"
+      return .int x
 
 /-- The integer value of a character value, or an error for an
 indeterminate one. -/

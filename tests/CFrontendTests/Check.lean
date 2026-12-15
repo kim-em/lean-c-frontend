@@ -396,10 +396,13 @@ def bitPromotionTests : List TestCase :=
    reject "unsigned long long : 40 promoted to unsigned int"
      (onB #[exprS (.conv .intPromotion (rd bX)) uintT]),
    pass "p->a++ computed in int" (onB #[exprS (.incDec false true bA (.signed 32) intT) uintT]),
-   pass "p->a++ computed in unsigned int"
+   -- (A bit-field's value promotes by its width, and `++` computes there.)
+   reject "p->a++ computed in unsigned int"
      (onB #[exprS (.incDec false true bA (.unsigned 32) uintT) uintT]),
-   pass "p->x++ computed in unsigned long long"
+   reject "p->x++ computed in unsigned long long"
      (onB #[exprS (.incDec false true bX (.unsigned 64) ullT) ullT]),
+   pass "p->x++ computed in the 40-bit type"
+     (onB #[exprS (.incDec false true bX (.unsigned 40) (ty (.int (.bits false 40)))) ullT]),
    reject "p->x++ computed in int" (onB #[exprS (.incDec false true bX (.signed 32) intT) ullT]),
    pass "p->a += 9 computed in int"
      (onB #[exprS (.compoundAssign .add (.signed 32) bA (ic 9) intT .usualArith .assign) uintT]),

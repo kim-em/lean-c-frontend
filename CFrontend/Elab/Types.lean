@@ -67,42 +67,31 @@ def bitFieldKind (s : State) (m : Member) : Option IntKind := do
   return .bits bf.signed bf.width
 
 /-- GCC's type of a bit-field's value before promotion, which `_Generic`,
-`typeof` and `sizeof` see: the declared type when the field is as wide;
-otherwise the standard integer type of exactly the field's width and
-signedness, if there is one (a `long` field of width 32 is an `int`, a
-`long` of width 16 a `short`); for a field wider than `int`, its promoted
-type (`bitFieldKind`). `none` when GCC's type is one that no standard type
-is (an `int` of width 5). -/
+`typeof`, `sizeof` and `__auto_type` see: the declared type when the field
+is as wide; otherwise the standard integer type of exactly the field's
+width and signedness, if there is one (a `long` field of width 32 is an
+`int`, a `long` of width 16 a `short`, and an `__int128` of width 64 a
+`long`); otherwise GCC's type of that width (`IntKind.bits`: an `int` of
+width 5, an `unsigned long` of width 40). `none` when the declared type is
+not an integer type. -/
 def bitFieldOwnType (s : State) (m : Member) : Option CType := do
   let bf ← m.bitField
   let t := s.target
-  let k? := intKindOf? s m.type.ty
-  if k?.any (bf.width == t.intWidth ·) then return m.type.ty
-  if bf.width > t.intWidth .int then return .int (← bitFieldKind s m)
-  let std := [IntKind.schar, .uchar, .short, .ushort, .int, .uint]
-  let k ← std.find? fun k => t.intWidth k == bf.width && t.isSigned k == bf.signed
-  return .int k
+  let k ← intKindOf? s m.type.ty
+  if bf.width == t.intWidth k then return m.type.ty
+  let std := [IntKind.schar, .uchar, .short, .ushort, .int, .uint, .long, .ulong]
+  match std.find? fun k => t.intWidth k == bf.width && t.isSigned k == bf.signed with
+  | some k => return .int k
+  | none => return .int (.bits bf.signed bf.width)
 
 /-- The type the operand `e` of `typeof`, `sizeof`, `__alignof__` or
-`__auto_type` (`what`) has, as GCC types it: for the value of a bit-field,
-GCC's type of the field (`bitFieldOwnType`). Rejected when that is a type
-no standard type is (`unsupported.bit-field-type`), and with `named` (the
-type is given to a declaration) when it is GCC's type of a bit-field's
-width (`IntKind.bits`), which C cannot spell. -/
-def operandType (e : Ast.Expr) (what : String) (named : Bool) : ElabM QualType := do
+`__auto_type` has, as GCC types it: for the value of a bit-field, GCC's
+type of the field (`bitFieldOwnType`). -/
+def operandType (e : Ast.Expr) : ElabM QualType := do
   let s ← get
-  let t ← match bitFieldValue? s e with
-    | some m =>
-      match bitFieldOwnType s m with
-      | some t => pure (QualType.ofType t)
-      | none =>
-        fail e.loc "unsupported.bit-field-type"
-          s!"{what} of the value of a bit-field, whose type in GCC is one of its width that no standard type is, is not supported"
-    | none => pure e.ty
-  if named && (t.ty matches .int (.bits ..)) then
-    fail e.loc "unsupported.bit-field-type"
-      s!"{what} of a value of a bit-field's type of its width ('{← showType t}'), which C cannot name, is not supported"
-  return t
+  match (bitFieldValue? s e).bind (bitFieldOwnType s) with
+  | some t => return QualType.ofType t
+  | none => return e.ty
 
 /-- The expression elaborator, as seen from type elaboration. -/
 structure Hooks where
@@ -755,7 +744,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- (`boundStmts`).
     if x.ty.ty.isVM && !(x.node matches .var _) then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
-    let xt ← operandType x "typeof" true
+    let xt ← operandType x
     return if unqual then unqualDeep xt else xt.withWritten none
   | .typeofType _ unqual tn =>
     let t ← elabTypeName H tn

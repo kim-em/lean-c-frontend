@@ -227,25 +227,20 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       -- C23 `constexpr` object, or a member of one) is its initialiser's:
       -- the read is that constant, so that the AST shows the constant
       -- expression it is part of (C23 6.6p6, p8) and does not depend on
-      -- memory. A bit-field member's constant has the type its value
-      -- promotes to by the field's width (6.3.1.1p2, `bitFieldKind`), or
-      -- the declared type for a field as wide; the type `_Generic`,
-      -- `typeof` and `sizeof` see is taken from the bit-field lvalue
-      -- (`bitFieldOwnType`). The read of a field whose promoted type is
-      -- GCC's type of its width (`IntKind.bits`) stays a read: C has no
-      -- constants of that type, which the `--emit=c` output would need.
+      -- memory. A bit-field member's constant has GCC's type of the field
+      -- (`bitFieldOwnType`: the declared type, a standard type of its width
+      -- or an `IntKind.bits` type), which `_Generic`, `typeof` and `sizeof`
+      -- see and which promotes by the field's width (6.3.1.1p2).
       let vt := e.ty.unqual.withWritten e.ty.written
       if let .bitField _ c i := e.node then
         let s ← get
-        if let some m := s.composites[c]?.bind (·.members[i]?) then
-          let k? := bitFieldKind s m
-          if !(k?.any (·.isBits)) then
-            let v? : Option Int := match namedConstant s e with
-              | some (.scalar (.mk (.intConst v) _ _ _)) => some v
-              | some .zero => some 0
-              | _ => none
-            if let some v := v? then
-              return mkE (.intConst v) (match k? with | some k => intType k | none => vt) .rvalue e.loc
+        if let some ot := (s.composites[c]?.bind (·.members[i]?)).bind (bitFieldOwnType s) then
+          let v? : Option Int := match namedConstant s e with
+            | some (.scalar (.mk (.intConst v) _ _ _)) => some v
+            | some .zero => some 0
+            | _ => none
+          if let some v := v? then
+            return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
         let n? : Option ExprNode := match namedConstant s e with
