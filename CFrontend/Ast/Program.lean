@@ -137,6 +137,13 @@ inductive DataItem where
   | float32 (bits : BitVec 32)
   /-- A binary64 bit pattern. -/
   | float64 (bits : BitVec 64)
+  /-- An x87 80-bit extended bit pattern (`FloatBits.x87Extended`), as a
+  `long double` object holds it: 16 bytes, the 10 bytes of the pattern,
+  little-endian, then 6 zero bytes (the padding of the 16-byte slot, part
+  of the item). -/
+  | float80 (bits : BitVec 80)
+  /-- A binary128 bit pattern (16 bytes, little-endian). -/
+  | float128 (bits : BitVec 128)
   /-- The address of `symbol` plus `offset` bytes, as an 8-byte pointer. -/
   | addr (symbol : String) (offset : Int)
   deriving DecidableEq, Repr, Inhabited, BEq

@@ -213,6 +213,8 @@ def dataItem (ext : Std.HashMap String String) (strs : Strings) : DataItem → S
   | .int w v => s!"int {w} {v}"
   | .float32 b => s!"float32 {b.toNat}"
   | .float64 b => s!"float64 {b.toNat}"
+  | .float80 b => s!"float80 {b.toNat}"
+  | .float128 b => s!"float128 {b.toNat}"
   | .addr s o => s!"addr {target ext strs s} {o}"
 
 def tlsName : TlsModel → String
@@ -476,7 +478,7 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     let x := simp c x
     match x.node, ty.ty with
     | .intConst v, .int kk => .mk (.intConst (Elab.wrapTo c.t kk (-v))) ty .rvalue loc
-    | .floatConst b, .float .float | .floatConst b, .float .double => .mk (.floatConst b.neg) ty .rvalue loc
+    | .floatConst b, .float _ => .mk (.floatConst b.neg) ty .rvalue loc
     | _, _ => .mk (.unary .neg kind x) ty cat loc
   -- The infinities `--emit=c` prints as `1.0 / 0.0`.
   | .mk (.arith .div kind a b) ty cat loc =>
@@ -485,8 +487,9 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     match a.node, b.node, ty.ty with
     | .floatConst x, .floatConst y, .float fk =>
       -- Bit patterns compared exactly: `+1.0 / +0.0` in the type's format.
-      if (fk == .float || fk == .double) && x == FloatBits.ofInt fk 1 && y == FloatBits.zero fk then
-        .mk (.floatConst (FloatBits.inf fk false)) ty .rvalue loc
+      if (fk == .float || fk == .double || fk == .longDouble) && x == FloatBits.ofInt x.format 1 &&
+          y == FloatBits.zero x.format then
+        .mk (.floatConst (FloatBits.inf x.format false)) ty .rvalue loc
       else .mk (.arith .div kind a b) ty cat loc
     | _, _, _ => .mk (.arith .div kind a b) ty cat loc
   -- The 128-bit constants `--emit=c` builds from two halves
@@ -517,11 +520,11 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
 
 def arithKindStr : ArithKind → String
   | .signed w => s!"s{w}" | .unsigned w => s!"u{w}" | .float => "f" | .double => "d"
-  | .complexFloat => "cf" | .complexDouble => "cd"
+  | .longDouble => "ld" | .complexFloat => "cf" | .complexDouble => "cd"
 
 def cmpKindStr : CmpKind → String
   | .signed w => s!"s{w}" | .unsigned w => s!"u{w}" | .float => "f" | .double => "d"
-  | .complexFloat => "cf" | .complexDouble => "cd" | .pointer => "p"
+  | .longDouble => "ld" | .complexFloat => "cf" | .complexDouble => "cd" | .pointer => "p"
 
 def arithOpName : ArithOp → String
   | .add => "+" | .sub => "-" | .mul => "*" | .div => "/" | .rem => "%" | .shl => "<<"
@@ -678,7 +681,7 @@ partial def stepStrs (root : Expr) (st : InitStep) : B (Array String) := do
     let t := pathType c.p root.ty path
     if isScalarTy t.ty || (lv.node matches .bitField ..) then
       let z : Expr := match t.ty with
-        | .float fk => .mk (.floatConst (FloatBits.zero fk)) t.unqual .rvalue default
+        | .float fk => .mk (.floatConst (FloatBits.zero (c.t.floatFormat fk))) t.unqual .rvalue default
         | .pointer _ => .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue default) false) t.unqual .rvalue default
         | _ => .mk (.intConst 0) t.unqual .rvalue default
       return #[s!"(= {← px lv} {← px z})"]

@@ -25,13 +25,13 @@ open CFrontend.Ast (FloatBits)
 open CFrontend.Ast.FloatBits
 
 /-- `+∞` in the format of `v`. -/
-private def posInf (v : FloatBits) : FloatBits := inf v.kind false
+private def posInf (v : FloatBits) : FloatBits := inf v.format false
 
 /-- `+1` in the format of `v`. -/
-private def one (v : FloatBits) : FloatBits := ofInt v.kind 1
+private def one (v : FloatBits) : FloatBits := ofInt v.format 1
 
 /-- `+0` in the format of `v`. -/
-private def zeroOf (v : FloatBits) : FloatBits := zero v.kind
+private def zeroOf (v : FloatBits) : FloatBits := zero v.format
 
 /-- C11 G.5.1's "box": `copysign(isinf(v) ? 1 : 0, v)`. -/
 private def box (v : FloatBits) : FloatBits :=
@@ -95,13 +95,13 @@ binary32, and then the recovery, in binary32 on the original parts (GCC 15:
 0·∞`, a NaN, which in binary64 would be `0`). -/
 def divFloat (a64 : Bool) (a b c d : FloatBits) : FloatBits × FloatBits :=
   let m := FloatBits.mul a64
-  let w := convert a64 .double
+  let w := convert a64 .binary64
   let (a0, b0, c0, d0) := (a, b, c, d)
   let (a, b, c, d) := (w a, w b, w c, w d)
   let den := add a64 (m c c) (m d d)
   let x := FloatBits.div a64 (add a64 (m a c) (m b d)) den
   let y := FloatBits.div a64 (sub a64 (m b c) (m a d)) den
-  divRecover a64 a0 b0 c0 d0 (convert a64 .float x) (convert a64 .float y)
+  divRecover a64 a0 b0 c0 d0 (convert a64 .binary32 x) (convert a64 .binary32 y)
 
 /-- A binary64 bit pattern. -/
 private def dbl (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)

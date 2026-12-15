@@ -357,7 +357,9 @@ it is taken from the host compiler. Groups:
   `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (1), and
   sets `__GCC_IEC_559_COMPLEX` to 0 when it rejects complex types, and
   one that rejects `__int128` leaves `__SIZEOF_INT128__` undefined, for both
-  preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*).
+  preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*). One that
+  rejects `long double` defines the frontend's own
+  `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` (1), for its `<math.h>` (below).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
   as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
@@ -368,9 +370,9 @@ it is taken from the host compiler. Groups:
   operations this frontend supports, and evaluation is always in the
   default floating-point environment (no `FENV_ACCESS ON`, *The
   frontend's headers*, `<float.h>`); `long double` values are rejected
-  with a diagnostic (PLAN.md, *Accepted language*), except on
-  `x86_64-linux-ldbl64`, where `long double` is binary64 and follows them
-  too. The C23 macros
+  with a diagnostic on `x86_64-linux` (PLAN.md, *Accepted language*; the
+  x87 format waits for `lean-hardware-float`'s model), and follow them on
+  `aarch64-linux` (binary128) and `x86_64-linux-ldbl64` (binary64). The C23 macros
   `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__` are not
   predefined. Under an elaboration profile (`docs/INTERFACE.md`,
   *Elaboration profiles*):
@@ -504,10 +506,11 @@ overflow-checking builtins), and the `float` and `double` constants
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
 and in GCC's `<float.h>` in C23 (`INFINITY` is `(__builtin_inff ())`).
 Their `long double` forms `__builtin_infl`, `__builtin_huge_vall` and
-`__builtin_nanl` are accepted only on `x86_64-linux-ldbl64`, like any
-other `long double` value, and `__has_builtin` is 1 for them exactly
-there, with both preprocessors (`Headers.acceptedBuiltinsFor`; the
-features header tests `__LDBL_MANT_DIG__ == 53`). The elaborator implements them with constant evaluation
+`__builtin_nanl` are accepted only where `long double` values are
+(`aarch64-linux` and `x86_64-linux-ldbl64`), like any other `long double`
+value, and `__has_builtin` is 1 for them exactly there, with both
+preprocessors (`Headers.acceptedBuiltinsFor`; the features header tests
+`__LDBL_MANT_DIG__` for 53 or 113). The elaborator implements them with constant evaluation
 (milestone 4). Where a header macro expands to any other builtin, the
 frontend supplies its own header (as for `FLT_ROUNDS`, above, and for
 GCC 15's `__builtin_c23_va_start`, which the frontend's `<stdarg.h>`
@@ -699,7 +702,16 @@ search list (as a compiler's builtin headers are), and is shown as
   `long double` value appears unless the argument is one, which the
   frontend rejects anyway. On `x86_64-linux-ldbl64` (`__LDBL_MANT_DIG__`
   53) the `long double` association instead selects the `double`
-  functions, since glibc's `long double` functions take an x87 value. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
+  functions, since glibc's `long double` functions take an x87 value; on
+  `aarch64-linux` (`__LDBL_MANT_DIG__` 113) it selects `static inline`
+  functions for `long double` written in C like those for `double`
+  (against `__builtin_infl()` and `__LDBL_MIN__`, the sign bit from the
+  value's top byte through a union, which holds only the sign and exponent
+  bits, so a NaN's payload is not read), unless the profile rejects `long
+  double` (`__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`): their bodies use `long
+  double` values, so then the `long double` association names functions
+  that are declared only, as on `x86_64-linux`, and including the header
+  is not a use of `long double`. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
   as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
   detected with `!=`, which does not raise the invalid exception, before
   any relational operator, which would. The macros that C23 adds (`iscanonical`,

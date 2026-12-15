@@ -294,6 +294,11 @@ def check_file(binary, std, path):
                     ours += int(it[1]).to_bytes(4, "little")
                 elif it[0] == "f64":
                     ours += int(it[1]).to_bytes(8, "little")
+                elif it[0] == "f80":
+                    # The 10 bytes of the x87 pattern and 6 of padding.
+                    ours += int(it[1]).to_bytes(10, "little") + bytes(6)
+                elif it[0] == "f128":
+                    ours += int(it[1]).to_bytes(16, "little")
                 elif it[0] == "addr":
                     orel[len(ours)] = (it[1], int(it[2]))
                     ours += bytes(8)

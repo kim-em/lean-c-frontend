@@ -519,6 +519,31 @@ Not yet complete, and what remains for each:
   `_Static_assert`). x86-64 only (GCC has no such AArch64 option).
   Documented in `docs/AST.md`, *Targets*, and `docs/INTERFACE.md`; tests
   in `tests/ldbl64/run.sh`.
+- `long double` values (milestone 15, incomplete: x87 extended values on
+  `x86_64-linux` wait on kim-em/lean-hardware-float#57): on `aarch64-linux`,
+  where `long double` is IEEE binary128, its values are supported:
+  literals (rounded directly to binary128, and checked against `strtold`),
+  the usual arithmetic conversions, conversions to and from every
+  arithmetic type (those with `__int128` and `unsigned __int128` exact,
+  never through `double`), arithmetic and comparisons (the AST's kind
+  `longDouble`), constant folding and static initialisers (`float128`
+  items), `__builtin_infl`, `__builtin_huge_vall`, `__builtin_nanl`, calls,
+  `va_arg`, the `<math.h>` classification and comparison macros, the
+  interpreter (with `printf`'s `L` conversions), `--emit=c` and JSON;
+  `WellTyped`, the checker and its proof cover them. Every binary128
+  operation is `lean-hardware-float`'s generic IEEE reference operation
+  (`IEEEFloat.Ref`) at the policy of GCC's binary128 arithmetic
+  (`FloatBits.softFloat128Policy`). Tests in `tests/ldbl128/run.sh`,
+  against `aarch64-linux-gnu-gcc` under qemu (`scripts/test.sh` runs it):
+  the interpreter, the `--emit=c` round trip and idempotence, JSON (round
+  trip, schema, `--decode-json`), the layout and static data
+  cross-checks, literals against `strtold`, `--reject=long-double`.
+  On `x86_64-linux` the x87 extended values stay rejected
+  (`unsupported.long-double`) until `lean-hardware-float`'s x87 model
+  (kim-em/lean-hardware-float#57) plugs in behind the interface
+  `CFrontend/Float/X87.lean` (`Target.x87Values`); the AST shape for them
+  (`FloatBits.x87Extended`, `DataItem.float80`) is in place.
+  `long double _Complex` values stay rejected on every target.
 - Free floating results (#51): `--run` reports on a second line,
   `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
   executed a floating operation whose result C does not determine (a NaN
@@ -539,7 +564,15 @@ Not yet complete, and what remains for each:
 
 ## Waiting on
 
-Nothing: no milestone of this repository waits for another repository
+- Milestone 15 (`long double` values) on `x86_64-linux`: the x87
+  extended model (classification, arithmetic, conversions, literal
+  rounding, with its proofs) of `lean-hardware-float`,
+  kim-em/lean-hardware-float#57. Until then x87 values are rejected
+  (`unsupported.long-double`), and `CFrontend/Float/X87.lean`'s placeholder,
+  which nothing reaches, carries no claims: the theorems about the formats'
+  operations exclude x87 or hold by the frontend's own definitions.
+
+No other milestone of this repository waits for another repository
 (PLAN.md, *Integration with the compiler core*).
 
 For information, what `lean-verified-c-compiler` will run under its own
@@ -566,6 +599,34 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- `long double` values (milestone 15), the AST and JSON shape (additive;
+  format version 1): `FloatBits` has two new constructors, `x87Extended
+  (bits : BitVec 80)` (the x87 80-bit extended format of `long double` on
+  `x86_64-linux`) and `binary128 (bits : BitVec 128)` (`aarch64-linux`), and
+  a `long double` constant is in the target's `long double` format (JSON:
+  20 and 32 hexadecimal digits; the decoder takes the format from the
+  program's `target`). `ArithKind` and `CmpKind` have a new constructor
+  `longDouble` (JSON `{"kind":"longDouble"}`), arithmetic and comparison
+  in that format. `DataItem` has `float80 bits` (16 bytes: the 10 of the x87
+  pattern, little-endian, then 6 zero bytes of padding, which are part of
+  the item) and `float128 bits` (16 bytes). On `x86_64-linux-ldbl64`
+  nothing changes (binary64 patterns, `float64` items, the kind `double`).
+  `FloatBits.ofNat`, `zero`, `signedZero`, `inf`, `qNaN`, `ofInt` and
+  `convert` now take a `FloatFormat` instead of a `FloatKind` (the target's
+  format for the kind: `Target.floatFormat`), and `FloatBits.format` gives
+  a pattern's. See `docs/AST.md`, *Floating constants*.
+- `long double` values on `aarch64-linux` (milestone 15): programs that
+  compute with `long double` there, rejected before
+  (`unsupported.long-double`), now elaborate, with the shapes above
+  (`binary128` constants, `float128` items, the kinds `longDouble`); a core
+  for AArch64 must implement binary128 arithmetic as GCC's run-time library
+  does. `Target.floatSupported .longDouble` is true there
+  (`Target.longDoubleValues`), `__has_builtin(__builtin_infl)` (and
+  `huge_vall`, `nanl`) is 1, and `<math.h>`'s classification and comparison
+  macros on a `long double` call functions of the frontend's header
+  instead of glibc's `__fpclassifyl` and the like. `printf`'s `L` is
+  interpreted there. `x86_64-linux` and `x86_64-linux-ldbl64` are
+  unchanged.
 - Bit-field values have GCC's types (`docs/AST.md`, *Types* and *The
   composite table*). A new integer kind `IntKind.bits (signed : Bool)
   (width : Nat)`, for widths below 128 other than 8, 16, 32 and 64, is

@@ -143,27 +143,30 @@ to 1023; a subnormal number has the leading digit 0 and the exponent
 the fraction are printed without trailing zeros; with one, the
 significand is rounded to that many digits, to nearest with ties to even,
 and the leading digit may become 2. -/
-def hexFloatBody (bits : Nat) (prec : Option Nat) (alt upper : Bool) : String :=
-  let e : Nat := bits / 2 ^ 52 % 2 ^ 11
-  let f : Nat := bits % 2 ^ 52
-  if e == 2 ^ 11 - 1 then
+def hexFloatBody (bits : Nat) (prec : Option Nat) (alt upper : Bool)
+    (fb : Nat := 52) (eb : Nat := 11) : String :=
+  let bias : Nat := 2 ^ (eb - 1) - 1
+  let nd : Nat := fb / 4
+  let e : Nat := bits / 2 ^ fb % 2 ^ eb
+  let f : Nat := bits % 2 ^ fb
+  if e == 2 ^ eb - 1 then
     let s := if f == 0 then "inf" else "nan"
     if upper then s.toUpper else s
   else
     let (lead, exp) : Nat × Int :=
-      if e == 0 then (0, if f == 0 then 0 else -1022) else (1, (e : Int) - 1023)
-    let sig := lead * 2 ^ 52 + f
+      if e == 0 then (0, if f == 0 then 0 else 1 - (bias : Int)) else (1, (e : Int) - bias)
+    let sig := lead * 2 ^ fb + f
     let hex (n width : Nat) : String :=
       let d := digitsIn 16 upper n
       "".pushn '0' (width - d.length) ++ d
     let (leadDigit, digits) : Nat × String := match prec with
       | none =>
-        let ds := (hex f 13).toList.reverse.dropWhile (· == '0') |>.reverse
+        let ds := (hex f nd).toList.reverse.dropWhile (· == '0') |>.reverse
         (lead, String.ofList ds)
       | some p =>
-        if p ≥ 13 then (lead, hex f 13 ++ "".pushn '0' (p - 13))
+        if p ≥ nd then (lead, hex f nd ++ "".pushn '0' (p - nd))
         else
-          let drop := 2 ^ (4 * (13 - p))
+          let drop := 2 ^ (4 * (nd - p))
           let q := sig / drop
           let r := sig % drop
           let q := if 2 * r > drop || (2 * r == drop && q % 2 == 1) then q + 1 else q
@@ -179,6 +182,7 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
   let s0 ← get
   let p := s0.ctx.prog
   let t := s0.ctx.target
+  let quadLD := t.floatFormat .longDouble == .binary128
   let mut out : ByteArray := .empty
   let mut i := 0
   let mut ai := 0
@@ -313,8 +317,11 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let body := if q == .null then "(nil)" else "0x" ++ digitsIn 16 false addr
       out := out ++ (pad { sp with zero := false } "" "" body).toUTF8
     | 'f' | 'F' | 'e' | 'E' | 'g' | 'G' =>
-      if len == "L" then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
-      let (v, ai') ← next "a double" (fun ty => ty.ty == .float .double) ai
+      -- `L`: a `long double`, when it is binary128 (glibc's printf on
+      -- AArch64; its x87 and binary64 formats are not modelled).
+      if len == "L" && !quadLD then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
+      let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
+        else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
       let x ← asFloat v loc
       let body := formatPrintf x conv sp.prec sp.alt
@@ -325,8 +332,9 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let finite := x.isFinite
       out := out ++ (pad sp sign "" body finite).toUTF8
     | 'a' | 'A' =>
-      if len == "L" then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
-      let (v, ai') ← next "a double" (fun ty => ty.ty == .float .double) ai
+      if len == "L" && !quadLD then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
+      let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
+        else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
       let x ← asFloat v loc
       let nan := x.isNaN
@@ -334,7 +342,9 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
       let finite := x.isFinite
       let pfx := if !finite then "" else if conv == 'A' then "0X" else "0x"
-      out := out ++ (pad sp sign pfx (hexFloatBody x.toNat sp.prec sp.alt (conv == 'A')) finite).toUTF8
+      let body := if len == "L" then hexFloatBody x.toNat sp.prec sp.alt (conv == 'A') 112 15
+        else hexFloatBody x.toNat sp.prec sp.alt (conv == 'A')
+      out := out ++ (pad sp sign pfx body finite).toUTF8
     | c => unsupported "printf-conversion" loc s!"printf: the conversion '%{c}' is not supported"
   return (out, ai)
 
