@@ -9,6 +9,7 @@ import CFrontend.Layout
 import CFrontend.Util.Str
 import CFrontend.Link
 import CFrontend.Elab.VLA
+import CFrontend.Elab.Fenv
 
 /-!
 # `--emit=c`: the elaborated AST printed as C
@@ -146,6 +147,13 @@ structure Ctx where
   string literals are printed as literals, and the objects it needs (lifted
   statics, initialiser sources) are `static const` objects of its body. -/
   inlineOnly : Bool := false
+  /-- The state of `#pragma STDC FENV_ACCESS` in the scope being printed
+  (`Elab.Fenv.scopeState`). -/
+  fenvOn : Bool := false
+  /-- Printing an operand of an operation with the `fenvAccess` flag: 1,
+  or 2 if the operation is a conversion. A constant operand is printed as
+  a read of a `static const volatile` object (`fenvConst?`). -/
+  fenvParent : Nat := 0
 
 structure EState where
   used : Std.HashSet String
@@ -174,6 +182,10 @@ structure EState where
   `AtomicRMWOp.intPtrAdd`), which GCC 14 and later reject without
   `-fpermissive` unless `-Wint-conversion` is disabled. -/
   intPtrAdd : Bool := false
+  /-- The `static const volatile` objects holding constants in the scope of
+  `#pragma STDC FENV_ACCESS ON` (`fenvConst?`) of the function being
+  printed, by type and value printed. -/
+  fenvConsts : Std.HashMap String String := {}
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -547,7 +559,7 @@ def pathExpr (c : Ctx) (root : Expr) (path : Array SubobjectStep) : Expr := Id.r
     | .element i =>
       let .array el _ := e.ty.ty | continue
       let sz := ((layoutOf c el.ty).map (·.size)).getD 0
-      let ptr := mkE (.conv .arrayDecay e false) (ptrTo el)
+      let ptr := mkE (.conv .arrayDecay e false false) (ptrTo el)
       let sum := mkE (.ptrAdd ptr (mkE (.intConst i) (.ofType (.int .int))) sz false) (ptrTo el)
       e := mkE (.deref sum) el .lvalue
   return e
@@ -562,12 +574,12 @@ def zeroOf (tg : Target) (t : QualType) : Expr :=
   let u := t.unqual
   match t.ty with
   | .float fk => mkE (.floatConst (.zero (tg.floatFormat fk))) u
-  | .pointer _ => mkE (.conv .nullToPointer (mkE (.intConst 0) (.ofType (.int .int))) false) u
+  | .pointer _ => mkE (.conv .nullToPointer (mkE (.intConst 0) (.ofType (.int .int))) false false) u
   | _ => mkE (.intConst 0) u
 
 def unconst (x : Expr) : Expr :=
   let w := x.ty.withQuals { x.ty.quals with const := false }
-  mkE (.deref (mkE (.conv .pointerToPointer (mkE (.addrOf x) (ptrTo x.ty)) false) (ptrTo w))) w .lvalue
+  mkE (.deref (mkE (.conv .pointerToPointer (mkE (.addrOf x) (ptrTo x.ty)) false false) (ptrTo w))) w .lvalue
 
 /-- An assignment to `tgt`; a `const` target is written through a pointer
 to its type without `const` (for a bit-field, through a pointer to the
@@ -586,9 +598,9 @@ def assignTo (tgt v : Expr) : Expr :=
 
 /-- `__builtin_memcpy(&tgt, src, n)`. -/
 def memcpyTo (tgt src : Expr) (n : Nat) : Expr :=
-  let dst := mkE (.conv .pointerToPointer (mkE (.addrOf tgt) (ptrTo tgt.ty)) false) voidPtr
-  let src := mkE (.conv .pointerToPointer src false) constVoidPtr
-  mkE (.builtin .memcpy #[dst, src, mkE (.intConst n) (.ofType (.int .ulong))] "__builtin_memcpy") voidPtr
+  let dst := mkE (.conv .pointerToPointer (mkE (.addrOf tgt) (ptrTo tgt.ty)) false false) voidPtr
+  let src := mkE (.conv .pointerToPointer src false false) constVoidPtr
+  mkE (.builtin .memcpy #[dst, src, mkE (.intConst n) (.ofType (.int .ulong))] "__builtin_memcpy" false) voidPtr
 
 def isAggregate (t : CType) : Bool :=
   match t with
@@ -708,21 +720,21 @@ partial def foldNamed (p : Program) (fuel : Nat) (e : Expr) : Expr :=
   | 0, e => e
   | n + 1, .mk node ty cat loc =>
     match node with
-    | .conv .lvalue x _ =>
+    | .conv .lvalue x _ _ =>
       match namedInit p x with
       | some (.scalar v) => foldNamed p n v
       | some .zero =>
         match ty.ty with
         | .pointer _ =>
-          .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue loc) false) ty .rvalue loc
+          .mk (.conv .nullToPointer (.mk (.intConst 0) (.ofType (.int .int)) .rvalue loc) false false) ty .rvalue loc
         | _ => .mk (.intConst 0) ty .rvalue loc
       | _ => e
-    | .conv k x c => .mk (.conv k (foldNamed p n x) c) ty cat loc
+    | .conv k x c fa => .mk (.conv k (foldNamed p n x) c fa) ty cat loc
     | .cond a b d => .mk (.cond (foldNamed p n a) (foldNamed p n b) (foldNamed p n d)) ty cat loc
     | .ptrAdd q k sz sub => .mk (.ptrAdd (foldNamed p n q) (foldNamed p n k) sz sub) ty cat loc
     | .ptrDiff a b sz => .mk (.ptrDiff (foldNamed p n a) (foldNamed p n b) sz) ty cat loc
-    | .arith op k a b => .mk (.arith op k (foldNamed p n a) (foldNamed p n b)) ty cat loc
-    | .cmp op k a b => .mk (.cmp op k (foldNamed p n a) (foldNamed p n b)) ty cat loc
+    | .arith op k a b fa => .mk (.arith op k (foldNamed p n a) (foldNamed p n b) fa) ty cat loc
+    | .cmp op k a b fa => .mk (.cmp op k (foldNamed p n a) (foldNamed p n b) fa) ty cat loc
     | .unary op k a => .mk (.unary op k (foldNamed p n a)) ty cat loc
     | .logNot a => .mk (.logNot (foldNamed p n a)) ty cat loc
     | .logAnd a b => .mk (.logAnd (foldNamed p n a) (foldNamed p n b)) ty cat loc
@@ -737,6 +749,10 @@ def attach (head : String) (ls : Array String) : Array String :=
   if h : 0 < ls.size then #[head ++ ls[0]] ++ ls.extract 1 ls.size else #[head]
 
 def wrap (s : String) : M (String × Bool) := pure ("(" ++ s ++ ")", true)
+
+/-- `#pragma STDC FENV_ACCESS` at the start of a block, as `_Pragma`. -/
+def fenvPragma (on : Bool) : String :=
+  "_Pragma(\"STDC FENV_ACCESS " ++ (if on then "ON" else "OFF") ++ "\")"
 
 /-- The element kind of a character array, by size. -/
 def charArrayInfo (c : Ctx) (t : QualType) : Option (QualType × Nat × Nat) :=
@@ -761,14 +777,14 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
-  | .builtin _ args _ => args.foldl r acc
+  | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
   | .stmtExpr _ body v =>
     let acc := body.foldl (foldS f g) acc
@@ -934,7 +950,7 @@ cast), which elaborating the printed builtin adds again. -/
 def valOperand (v : Expr) (t : CType) : Expr :=
   match v.node with
   -- (Not a cast as written, `fromCast`, which the output must keep.)
-  | .conv _ x false => if v.ty.ty.same t then x else v
+  | .conv _ x false _ => if v.ty.ty.same t then x else v
   | _ => v
 
 /-- The operand of a read-modify-write builtin on an object of type `t` as
@@ -943,7 +959,7 @@ the promoted type, or `ptrdiff_t` for a pointer) and the one to `t`, which
 elaborating the printed builtin adds again. -/
 def rmwOperand (v : Expr) (t : CType) : Expr :=
   let v := match v.node with
-    | .conv _ x false => if x.ty.ty.same t && !v.ty.ty.same t then x else v
+    | .conv _ x false _ => if x.ty.ty.same t && !v.ty.ty.same t then x else v
     | _ => v
   valOperand v t
 
@@ -961,11 +977,11 @@ def rmwBuiltinOp : AtomicRMWOp → Option String
 a left operand of the same class needs no parentheses, so that a long
 chain such as `a + b + c` is printed flat rather than nested. -/
 def binClass : ExprNode → Option Nat
-  | .arith op _ _ _ => some (match op with
+  | .arith op _ _ _ _ => some (match op with
     | .mul | .div | .rem => 1 | .add | .sub => 2 | .shl | .shr => 3
     | .bitAnd => 6 | .bitXor => 7 | .bitOr => 8)
   | .ptrAdd .. | .ptrDiff .. | .vmPtrAdd .. | .vmPtrDiff .. => some 2
-  | .cmp op _ _ _ => some (match op with
+  | .cmp op _ _ _ _ => some (match op with
     | .eq | .ne => 5
     | _ => 4)
   | .logAnd .. => some 9
@@ -997,12 +1013,12 @@ parameter's is converted to it explicitly (C11 6.5.2.2p6 allows, say, a
 prototype does not). Elaborating the output gives these conversions. -/
 def callArgs (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Expr := Id.run do
   if ft.prototyped then return args
-  let .conv .functionDecay (.mk (.var (.global sym)) _ _ _) _ := fn.node | return args
+  let .conv .functionDecay (.mk (.var (.global sym)) _ _ _) _ _ := fn.node | return args
   let some fd := c.p.functions.find? (·.symbol == sym) | return args
   let pt := printedFunType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
-    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true) q.unqual .rvalue a.loc
+    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q.unqual .rvalue a.loc
 
 /-- The prototype the output declares a function with, when it is not the
 function's type in the program (a K&R or `()` definition, `printedFunType`):
@@ -1020,7 +1036,7 @@ def retypedFn (c : Ctx) (x : Expr) : Option FunType := do
 type is retyped (`retypedFn`). -/
 def retypedFnPtr (c : Ctx) (x : Expr) : Option FunType :=
   match x.node with
-  | .conv .functionDecay f _ | .addrOf f => retypedFn c f
+  | .conv .functionDecay f _ _ | .addrOf f => retypedFn c f
   | _ => none
 
 def visibilityName : Visibility → String
@@ -1110,9 +1126,9 @@ partial def sizeDims? (e : Expr) : Option (List (Sum String Nat) × Nat) :=
   match e.node with
   | .intConst c => if c ≥ 0 then some ([], c.toNat) else none
   | .vlaSizeof _ s => sizeDims? s
-  | .arith .mul (.unsigned _) len el =>
+  | .arith .mul (.unsigned _) len el _ =>
     let d : Option (Sum String Nat) := match len.node with
-      | .conv .lvalue (.mk (.var (.local b)) _ _ _) _ => some (.inl b)
+      | .conv .lvalue (.mk (.var (.local b)) _ _ _) _ _ => some (.inl b)
       | .intConst k => if k ≥ 0 then some (.inr k.toNat) else none
       | _ => none
     match d, sizeDims? el with
@@ -1140,7 +1156,7 @@ canonical size of its type, reading its bounds (which a program cannot
 name). A comma the program wrote, such as `((void) n++, 3)`, is not. -/
 def sizeofComma (x b : Expr) : Bool :=
   match x.node with
-  | .conv .arrayDecay y _ =>
+  | .conv .arrayDecay y _ _ =>
     y.ty.ty.isVLA && match sizeDims? b with
       | some (ds, _) => ds == vlaDims y.ty.ty
       | none => false
@@ -1150,7 +1166,7 @@ def sizeofComma (x b : Expr) : Bool :=
 refers to a block-scope static of variably modified type) designates. -/
 def staticView? (e : Expr) : Option String :=
   match e.node with
-  | .deref (.mk (.conv .pointerToPointer (.mk (.addrOf (.mk (.var (.global x)) _ _ _)) _ _ _) _) _ _ _) => some x
+  | .deref (.mk (.conv .pointerToPointer (.mk (.addrOf (.mk (.var (.global x)) _ _ _)) _ _ _) _ _) _ _ _) => some x
   | _ => none
 
 mutual
@@ -1165,7 +1181,55 @@ partial def peLeft (parent : ExprNode) (a : Expr) : M String := do
     return String.Pos.Raw.extract s ⟨1⟩ ⟨s.utf8ByteSize - 1⟩
   return s
 
+/-- An expression, printed. In the scope of `#pragma STDC FENV_ACCESS
+ON`, a constant may be printed as a read of an object (`fenvConst?`). -/
 partial def pe (e : Expr) : M (String × Bool) := do
+  let c ← read
+  if c.fenvOn || c.fenvParent != 0 then
+    if let some r ← fenvConst? e then return (r, false)
+  let fp := if Elab.Fenv.flagged e.node then (if e.node matches .conv .. then 2 else 1) else 0
+  if fp != c.fenvParent then withReader ({ · with fenvParent := fp }) (peNode e) else peNode e
+
+/-- In the scope of `#pragma STDC FENV_ACCESS ON`, GCC (even with
+`-frounding-math`, at `-O0`) folds some operations on constants rounding to
+nearest, or without their exceptions: a conversion of a constant, an
+operation whose result is exact (`1.0 - 1.0` is `+0.0` in every mode, but
+`-0.0` rounding downwards). So a floating constant operand of an
+operation with the flag, an integer constant that a conversion with the
+flag may round (one of magnitude at least 2^24), and an infinity or NaN
+anywhere in the scope (printed as a division, `floatStr`, which the scope
+would evaluate at run time) are printed as reads of `static const
+volatile` objects initialised with them, which GCC does not fold. Static
+initialisers are evaluated at translation time, rounding to nearest
+(C11 F.8.2), whatever the scope. -/
+partial def fenvConst? (e : Expr) : M (Option String) := do
+  let c ← read
+  let wrapped (b : FloatBits) := (floatStr b).2
+  let wanted := match e.node with
+    | .floatConst b => c.fenvParent != 0 || wrapped b
+    | .complexConst re im => c.fenvParent != 0 || wrapped re || wrapped im
+    | .intConst v => c.fenvParent == 2 && 2 ^ 24 ≤ v.natAbs
+    | _ => false
+  if !wanted then return none
+  let ty := e.ty.unqual
+  let cty := ty.withQuals { const := true, volatile := true }
+  let e : Expr := .mk e.node ty e.cat e.loc
+  let text ← withReader ({ · with fenvOn := false, fenvParent := 0, inStaticInit := true }) (initStr cty (.scalar e))
+  let key := typeName c cty ++ "=" ++ text
+  if let some n := (← get).fenvConsts[key]? then return some n
+  let name ← freshGlobal "__lcf_fenv"
+  modify fun s => { s with fenvConsts := s.fenvConsts.insert key name }
+  if c.inlineOnly || c.literalStrings then
+    modify fun s => { s with localStatics := s.localStatics.push ("static " ++ tyDecl c cty name ++ " = " ++ text ++ ";") }
+  else
+    let g : GlobalVar :=
+      { name, symbol := name, type := cty, linkage := .internal, status := .definition,
+        threadLocal := false, align := staticAlign c cty.ty,
+        init := some { typed := .scalar e, flat := #[] }, loc := default }
+    modify fun s => { s with extras := s.extras.push g }
+  return some name
+
+partial def peNode (e : Expr) : M (String × Bool) := do
   let c ← read
   match e.node with
   | .var (.local n) => return (c.locals.getD n (mangle n), false)
@@ -1194,7 +1258,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .complexConst re im =>
     return (s!"__builtin_complex({(floatStr re).1}, {(floatStr im).1})", false)
   | .complexPart im x => wrap ((if im then "__imag__ " else "__real__ ") ++ (← pe x).1)
-  | .conv k x _ =>
+  | .conv k x _ _ =>
     match k with
     | .arrayDecay =>
       -- A `const` string (`__func__`) printed as a literal in an inline
@@ -1224,7 +1288,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
     -- builtin's lowering) is kept.
     | .toTransparentUnion =>
       match x.node with
-      | .conv k y false =>
+      | .conv k y false _ =>
         if (k == .assign || k == .nullToPointer || k == .pointerToPointer) &&
             transparentStripsTo c e.ty.ty x.ty.ty y (k == .nullToPointer) then pe y else pe x
       | _ => pe x
@@ -1236,7 +1300,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
         if !nForm vt.ty && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
           return ← atomicCall "__atomic_load" [← addrE obj, ← addrE rd, orderMacro o]
         wrap ("(void)" ++ (← pe x).1)
-      | .assign rd (.mk (.atomicExchange obj (.mk (.conv .lvalue l _) _ _ _) o) vt _ _) =>
+      | .assign rd (.mk (.atomicExchange obj (.mk (.conv .lvalue l _ _) _ _ _) o) vt _ _) =>
         if !nForm vt.ty && rd.ty.ty.same vt.ty && !rd.ty.quals.volatile then
           return ← atomicCall "__atomic_exchange" [← addrE obj, ← addrE l, ← addrE rd, orderMacro o]
         wrap ("(void)" ++ (← pe x).1)
@@ -1271,22 +1335,22 @@ partial def pe (e : Expr) : M (String × Bool) := do
         | some pt =>
           if e.ty.ty.same (.pointer (.ofType (.function pt))) then
             match x.node with
-            | .conv _ f _ => pe f
+            | .conv _ f _ _ => pe f
             | .addrOf f => wrap ("&" ++ (← pe f).1)
             | _ => pe x
           else wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
         | none => wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
   | .unary op _ x => wrap ((if op == .neg then "-" else "~") ++ (← pe x).1)
   | .logNot x => wrap ("!" ++ (← pe x).1)
-  | .arith op _ a b =>
+  | .arith op _ a b _ =>
     -- The size of an earlier parameter's dimension, in a declarator.
     match op, a.node with
-    | .mul, .conv .lvalue (.mk (.var (.local pb)) _ _ _) _ =>
+    | .mul, .conv .lvalue (.mk (.var (.local pb)) _ _ _) _ _ =>
       match c.sizeOfBound[pb]? with
       | some d => wrap ("sizeof " ++ d)
       | none => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
     | _, _ => wrap ((← peLeft e.node a) ++ " " ++ arithOpStr op ++ " " ++ (← pe b).1)
-  | .cmp op _ a b => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
+  | .cmp op _ a b _ => wrap ((← peLeft e.node a) ++ " " ++ cmpOpStr op ++ " " ++ (← pe b).1)
   | .ptrAdd p i _ sub => wrap ((← peLeft e.node p) ++ (if sub then " - " else " + ") ++ (← pe i).1)
   | .ptrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
   -- C scales by the variably modified pointee's size itself.
@@ -1314,7 +1378,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
     -- An anonymous member is reached implicitly in C.
     | none => pe x
   | .assign l r => wrap ((← pe l).1 ++ " = " ++ (← pe r).1)
-  | .compoundAssign op _ l r _ _ _ =>
+  | .compoundAssign op _ l r _ _ _ _ =>
     wrap ((← pe l).1 ++ " " ++ arithOpStr op ++ "= " ++ (← pe r).1)
   | .ptrCompoundAssign l i _ sub =>
     wrap ((← pe l).1 ++ (if sub then " -= " else " += ") ++ (← pe i).1)
@@ -1322,7 +1386,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .intPtrAddAssign l q _ _ =>
     modify fun s => { s with intPtrAdd := true }
     wrap ((← pe l).1 ++ " += " ++ (← pe q).1)
-  | .incDec pre inc l _ _ | .ptrIncDec pre inc l _ =>
+  | .incDec pre inc l _ _ _ | .ptrIncDec pre inc l _ =>
     let op := if inc then "++" else "--"
     let l := (← pe l).1
     wrap (if pre then op ++ l else l ++ op)
@@ -1330,10 +1394,10 @@ partial def pe (e : Expr) : M (String × Bool) := do
     let as ← (callArgs c f args ft).toList.mapM fun a => return (← pe a).1
     -- A direct call names the function, whatever its printed type.
     let callee ← match f.node with
-      | .conv .functionDecay g _ => pe g
+      | .conv .functionDecay g _ _ => pe g
       | _ => pe f
     wrap (callee.1 ++ "(" ++ ", ".intercalate as ++ ")")
-  | .builtin b args n => builtin b args n
+  | .builtin b args n _ => builtin b args n
   | .vaArg ap => wrap (castExt c e.ty.ty ++ "__builtin_va_arg(" ++ (← vaOperand ap) ++ ", " ++ typeName c e.ty ++ ")")
   | .compoundLit name steps =>
     if c.declAtInit.contains name then
@@ -1380,7 +1444,12 @@ partial def pe (e : Expr) : M (String × Bool) := do
   | .atomicSignalFence o => atomicCall "__atomic_signal_fence" [orderMacro o]
   | .atomicRMW op obj v fetchOld o => atomicRMW e op obj v fetchOld o
   | .stmtExpr locals body value =>
+    let on := c.fenvOn
+    let st := Elab.Fenv.scopeState on body value
+    withReader ({ · with fenvOn := st }) do
+    let c ← read
     let mut lines : Array String := #[]
+    if st != on then lines := lines.push (fenvPragma st)
     -- Those of variably modified type are declared by their `vmDecl`.
     let declared := body.foldl (fun acc s => match vmDeclOf s with
       | some n => acc.insert n
@@ -1419,9 +1488,9 @@ partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
   match a.node with
   -- `sizeof (__typeof__ (y))` for a `typeof` operand `y` of variably
   -- modified type, which is evaluated (and sets the bounds its type reads).
-  | .stmtExpr #[] #[.expr (.mk (.conv .toVoid y' _) _ _ _)] none =>
+  | .stmtExpr #[] #[.expr (.mk (.conv .toVoid y' _ _) _ _ _)] none =>
     let y := match y'.node with
-      | .conv .arrayDecay y _ | .conv .lvalue y _ => y
+      | .conv .arrayDecay y _ _ | .conv .lvalue y _ _ => y
       | _ => y'
     match sizeDims? b with
     | some (ds, _) =>
@@ -1443,7 +1512,7 @@ partial def declTypeName (a b : Expr) : M (Option (String × Bool)) := do
     if let some (ds, k) := sizeDims? b then
       if let some t := dimsText m ds k then return some (t, false)
     return some (← withReader (fun c => { c with locals := m }) (pe b))
-  | .conv .toVoid x _ =>
+  | .conv .toVoid x _ _ =>
     if sizeofComma x b then return some ("sizeof (" ++ (← top x) ++ ")", false)
     return none
   | _ => return none
@@ -1464,7 +1533,7 @@ partial def addrE (x : Expr) : M String := do
 the object it reads, or of a compound literal holding it. -/
 partial def bufferOf (v : Expr) : M String := do
   match v.node with
-  | .conv .lvalue l _ => if !l.ty.quals.volatile then addrE l else literal
+  | .conv .lvalue l _ _ => if !l.ty.quals.volatile then addrE l else literal
   | _ => literal
 where
   literal : M String := do
@@ -1493,7 +1562,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
   let vt := e.ty.ty
   let isOne := match v.node with
     | .intConst 1 => true
-    | .conv _ (.mk (.intConst 1) ..) _ => true
+    | .conv _ (.mk (.intConst 1) ..) _ _ => true
     | _ => false
   let elemSize : Option Nat := match vt with
     | .pointer q => (layoutOf c q.ty).map (·.size)
@@ -1514,7 +1583,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
       | .ptrAdd _ sub => (if sub then "-" else "+", v.ty.ty)
       | _ => ("+", v.ty.ty)
     let r := match v.node with
-      | .conv _ x false => if v.ty.ty.same ct then x else v
+      | .conv _ x false _ => if v.ty.ty.same ct then x else v
       | _ => v
     return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
   let name (n : String) := if fetchOld then s!"__atomic_fetch_{n}" else s!"__atomic_{n}_fetch"
@@ -1612,7 +1681,7 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
         modify fun s => { s with localStatics := s.localStatics.push s!"static const unsigned char {z}[{max size 1}];" }
         pure z
       else zeroObject size
-    return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global z)) (.ofType .void) .lvalue) false)
+    return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global z)) (.ofType .void) .lvalue) false false)
       (ptrTo (.ofType (.int .uchar)))) size]
   | .string path units count =>
     let tgt := pathExpr c root path
@@ -1625,14 +1694,14 @@ partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do
       let cty : QualType := .ofType (.array (el.unqual.withQuals { const := true }) (.fixed n))
       let line := "static " ++ tyDecl c cty name ++ " = " ++ (← initStr cty (.string us)) ++ ";"
       modify fun s => { s with localStatics := s.localStatics.push line }
-      return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) cty .lvalue) false)
+      return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) cty .lvalue) false false)
         (ptrTo (el.unqual.withQuals { const := true }))) (n * es)]
     let g : GlobalVar :=
       { name, symbol := name, type := arrTy, linkage := .internal, status := .definition,
         threadLocal := false, align := staticAlign c arrTy.ty,
         init := some { typed := .string us, flat := #[] }, loc := default }
     modify fun s => { s with extras := s.extras.push g }
-    return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) arrTy .lvalue) false)
+    return #[memcpyTo tgt (mkE (.conv .arrayDecay (mkE (.var (.global name)) arrTy .lvalue) false false)
       (ptrTo el.unqual)) (n * es)]
 
 /-- The all-zero object, at least `size` bytes long. -/
@@ -1652,6 +1721,18 @@ not indented; the others are indented for depth `ind`. -/
 partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt)
     (pre : Array String := #[]) (preStmts : Array String := #[])
     (after : Array (Nat × String) := #[]) : M (Array String) := do
+  -- A block whose `#pragma STDC FENV_ACCESS` state is not the enclosing
+  -- scope's starts with the pragma (as `_Pragma`, since a statement
+  -- expression is printed on one line).
+  let on := (← read).fenvOn
+  let st := Elab.Fenv.scopeState on body
+  let ls ← withReader ({ · with fenvOn := st }) (blockLinesIn ind locals body pre preStmts after)
+  if st == on || ls.size == 0 then return ls
+  return #[ls[0]!, ind ++ "  " ++ fenvPragma st] ++ ls.extract 1 ls.size
+
+partial def blockLinesIn (ind : String) (locals : Array String) (body : Array Stmt)
+    (pre : Array String) (preStmts : Array String)
+    (after : Array (Nat × String)) : M (Array String) := do
   let c ← read
   let ind2 := ind ++ "  "
   let mut out : Array String := #["{"]
@@ -2078,11 +2159,11 @@ that reads the bound (a `vlaSizeof` of it). -/
 def dimQuotient (e : Expr) : Option String :=
   let size (x : Expr) : Option String :=
     match x.node with
-    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _) _) _ _ _) _ => some pb
+    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _) _ _) _ _ _) _ _ => some pb
     | _ => none
   match e.node with
-  | .arith .div _ (.mk (.vlaSizeof _ x) _ _ _) _ => size x
-  | .arith .div _ x _ => size x
+  | .arith .div _ (.mk (.vlaSizeof _ x) _ _ _) _ _ => size x
+  | .arith .div _ x _ _ => size x
   | _ => none
 
 /-- The value of bound `b` of the type `t` of object `x`, as C computes
@@ -2169,8 +2250,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
     let acc := b.locals.foldl (fun acc v => viaType acc v.type.ty) {}
     let fe (acc : Std.HashSet String) (e : Expr) := match e.node with
       | .var (.local n) => acc.insert n
-      | .conv .lvalue _ _ | .conv .arrayDecay _ _ | .conv .functionDecay _ _ | .conv .toVoid _ _ => acc
-      | .conv _ _ _ | .compoundLit _ _ | .vaArg _ => viaType acc e.ty.ty
+      | .conv .lvalue _ _ _ | .conv .arrayDecay _ _ _ | .conv .functionDecay _ _ _ | .conv .toVoid _ _ _ => acc
+      | .conv _ _ _ _ | .compoundLit _ _ | .vaArg _ => viaType acc e.ty.ty
       | _ => acc
     let rec go (acc : Std.HashSet String) (i : Nat) (fuel : Nat) : Std.HashSet String :=
       match fuel with
@@ -2199,7 +2280,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let inc := Elab.knrIncoming p
       ps := ps.push (tyDecl c inc (cn inName))
       let x := (p.var,
-        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue) false) inc.unqual) true)
+        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue) false false) inc.unqual) true false)
           p.var.type.unqual)
       if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
     else if vmParam p then
@@ -2299,7 +2380,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
           for nb in Elab.VLA.boundsIn #[.expr e] do droppedBounds := droppedBounds.insert nb
       if split k then
         let inc := mkE (.var (.local s!"{p.var.name}#in")) p.var.type .lvalue
-        inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc false) p.var.type.unqual) true)
+        inBody := inBody ++ (← entryInit p.var (mkE (.conv .cast (mkE (.conv .lvalue inc false false) p.var.type.unqual) true false)
           p.var.type.unqual)).map (none, ·)
     -- K&R parameters of variably modified type: after the statements
     -- setting their bounds, and before those of later parameters' bounds,
@@ -2357,12 +2438,27 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         else { s with inFunction := s.inFunction.insert g.symbol }
     -- A bound with side effects is evaluated once, in the declarator; the
     -- body reads it from the parameter's type.
-    let ls ← withReader (fun c => { c with boundText := replace }) do
+    -- `#pragma STDC FENV_ACCESS`: the state of the body is set by a pragma
+    -- at file scope before the definition (which also covers the
+    -- statements of the function's entry, `Elab.Fenv`), and reset after it.
+    let topOn := Elab.Fenv.scopeState false topBody
+    -- (Objects of the body, in an inline definition, are not shared.)
+    if inlineOnly || c.literalStrings then modify fun s => { s with fenvConsts := {} }
+    let ls ← withReader (fun c => { c with boundText := replace, fenvOn := topOn }) do
       blockLines "" locals body knrDecls knrInits (after := inBody.map fun (o, l) =>
         ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l))
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
     let ls := if (inlineOnly || !pre.isEmpty) && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
-    return attach head ls
+    let out := attach head ls
+    -- A definition with operations in the scope of `#pragma STDC
+    -- FENV_ACCESS ON` (docs/AST.md, *The floating-point environment*) is
+    -- compiled by GCC, which ignores the pragma, with `-frounding-math` and
+    -- without optimisation (which would move and remove operations across
+    -- calls of `fesetround` and `fetestexcept`).
+    if !Elab.Fenv.anyFlagged #[b.body] then return out
+    let (on, off) := if topOn then (#["#pragma STDC FENV_ACCESS ON"], #["#pragma STDC FENV_ACCESS OFF"]) else (#[], #[])
+    return #["#pragma GCC push_options", "#pragma GCC optimize (\"O0\", \"rounding-math\")"] ++ on ++ out ++
+      off ++ #["#pragma GCC pop_options"]
 
 /-! ## Composites and enums -/
 
@@ -2717,16 +2813,16 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     | .array el _ => if el.quals.const then acc.insert s else acc
     | _ => acc
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
+  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
     constStringsE (constStringsE acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
     constStringsE (constStringsE (constStringsE acc x) a) b
   | .call f args _ => args.foldl constStringsE (constStringsE acc f)
-  | .builtin _ args _ => args.foldl constStringsE acc
+  | .builtin _ args _ _ => args.foldl constStringsE acc
   | .compoundLit _ steps => steps.foldl constStringsI acc
   | .stmtExpr _ body v =>
     let acc := body.foldl constStringsS acc
@@ -3091,6 +3187,9 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- An integer `+=` a pointer (GCC's extension, `-fpermissive`): printed as
   -- written, with GCC's `-Wint-conversion` (an error from GCC 14 on) off.
   if s1.intPtrAdd then out := out.push "#pragma GCC diagnostic ignored \"-Wint-conversion\""
+  -- `#pragma STDC FENV_ACCESS`, which GCC ignores (`functionDef`).
+  if p.functions.any (fun f => (f.body.map (Elab.Fenv.anyFlagged #[·.body])).getD false) then
+    out := out.push "#pragma GCC diagnostic ignored \"-Wunknown-pragmas\""
   -- A binary64 `long double` (`Target.longDouble64`) needs GCC's
   -- `-mlong-double-64`; the output says so, and refuses to compile without.
   if t.longDouble64 then

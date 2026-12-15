@@ -1534,6 +1534,102 @@ convert, `expr.type`); the value, of type `R _Complex`, has them as its
 parts, without any arithmetic (so `CMPLX(0.0, INFINITY)` is exact, unlike
 `0.0 + INFINITY * I`).
 
+### The floating-point environment
+
+`#pragma STDC FENV_ACCESS ON` (C11 7.6.1, F.8) tells the implementation
+that the program may test the floating-point exception flags or run under
+a rounding mode other than to nearest. The frontend accepts `ON`, `OFF` and
+`DEFAULT` (which is `OFF`) where C allows the pragma: at file scope,
+outside external declarations, where it lasts to the end of the translation
+unit or to the next `FENV_ACCESS` pragma; and at the start of a compound
+statement (or a GNU statement expression), before its declarations and
+statements (other pragmas may come first), where it lasts to the end of the
+compound statement or to the next `FENV_ACCESS` pragma at its start. A
+function body takes the state of the file's pragmas before the definition;
+its parameters' size expressions are in that scope. Anywhere else the
+behaviour is undefined (7.6.1p2), and the frontend reports
+`pragma.fenv-access-placement` (inside a statement that is not a compound
+statement, the parser reports it and drops the pragma); an on-off switch
+other than `ON`, `OFF` or `DEFAULT` is `pragma.stdc-malformed`. C23's
+`FENV_ROUND FE_TONEAREST` (a constant mode, which `FENV_ACCESS ON` would
+have to combine with the dynamic one) together with `FENV_ACCESS ON` is
+`unsupported.pragma`, in either order.
+
+**The flag.** In the scope of `ON`, every floating-point operation has the
+`fenvAccess` flag; nothing else has it. The floating-point operations are:
+
+- `arith` and `cmp` of a floating kind (`float`, `double`, `longDouble`,
+  `complexFloat`, `complexDouble`), and `compoundAssign` and `incDec` of
+  one (the flag covers the operation and both conversions);
+- a value conversion (`usualArith`, `defaultArgPromotion`, `assign`, `cast`,
+  `toBool`) between different types at least one of which is real
+  floating or complex, but for a floating constant converted to an integer
+  type, which is converted at translation time like an integer constant
+  expression (6.6p6, F.8.4);
+- `builtin sqrt`.
+
+Negation (`unary neg`), `complexPart`, and the tests of a floating value
+for zero by `logNot`, `logAnd`, `logOr`, `cond` and the conditions of
+statements are not operations with the flag: negation is exact and raises
+nothing, and a test for zero raises only invalid, for a signalling NaN.
+
+An operation with the flag rounds in the dynamic rounding mode (the one
+`fesetround` sets), raises the exception flags IEEE 754 gives it, and is
+neither constant-folded nor moved across another such operation or a call:
+the elaborator folds nothing in the scope (not even a complex `*` or `/` of
+constants, *Complex arithmetic*), and its integer constant expressions
+(array sizes, `case` labels, enumerators) and static initialisers, which
+C evaluates at translation time, are evaluated rounding to nearest
+(F.8.2, F.8.4), without the flag: a block-scope `static double x = 1.0 /
+3.0;` in the scope holds the value rounded to nearest. An operation without
+the flag may be folded or moved, and runs in the default mode: if it runs
+under another mode, the behaviour is undefined (7.6.1p2), and if a flag
+test depends on it, the result is unspecified.
+
+The elaborator rejects, in the scope, what no node can carry: an old-style
+definition with a `float` parameter, whose promoted argument's conversion
+to `float` is implicit (`FunctionBody.knr`), and a floating-point compound
+assignment to an atomic object (`atomicRMW`), both
+`unsupported.fenv-access`.
+
+**`--emit=c`.** GCC ignores `#pragma STDC FENV_ACCESS` (with a warning
+under `-Wunknown-pragmas`); its `-frounding-math` alone is not enough:
+GCC still folds conversions of constants and operations on constants whose
+result is exact (`1.0 - 1.0`, `-0.0` rounding downwards), and its
+optimisers (`-O1` and up) move and remove operations across calls of
+`fesetround` and `fetestexcept`. So the output:
+
+- compiles each function definition with operations with the flag with
+  `-frounding-math` and without optimisation: `#pragma GCC push_options`,
+  `#pragma GCC optimize ("O0", "rounding-math")` before it and `#pragma GCC
+  pop_options` after it;
+- writes the pragmas again, from the flags (so that the output elaborates
+  to the same flags): a definition whose body's own operations have the
+  flag is between `#pragma STDC FENV_ACCESS ON` and `#pragma STDC
+  FENV_ACCESS OFF` at file scope, and a block or statement expression
+  whose own operations (not those of the blocks and statement expressions
+  in it) have the flag, or are floating-point operations without it, when
+  the enclosing scope's are not, begins with `_Pragma("STDC FENV_ACCESS
+  ON")` (or `OFF`); a block with no floating-point operation of its own
+  takes the enclosing state. GCC's `-Wunknown-pragmas` is disabled for the
+  file;
+- prints a floating constant operand of an operation with the flag, an
+  integer constant operand of magnitude at least 2^24 of a conversion with
+  the flag (which may round), and an infinity or NaN anywhere in the scope
+  (which the printer otherwise writes as a division, *Floating constants*)
+  as a read of an internal `static const volatile` object initialised with
+  it, `__lcf_fenv`, which GCC does not fold.
+
+The output then computes what the program does, in every mode, at every
+optimisation level (tests/interp/progs/fenv_round.c and fenv_flags.c, whose
+originals GCC compiles with `-frounding-math`, run it at `-O0`;
+tests/cli/run.sh, with constant operands, also at `-O2`). The original
+compiled by GCC does not, whatever its options, unless it avoids constant
+operands and optimisation.
+
+**The interpreter** models the dynamic rounding mode and the five
+exception flags (`docs/INTERP.md`, *The floating-point environment*).
+
 ### Atomic operations
 
 Atomic operations are explicit nodes, each with its memory order(s)
@@ -2376,6 +2472,11 @@ normalisation:
   file-scope `asm`), lifted block
   statics (without file-scope `asm`) and file-scope compound literals become internal-linkage
   globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
+- in the scope of `#pragma STDC FENV_ACCESS ON`, the constants the printer
+  writes as `__lcf_fenv` objects (*The floating-point environment*) become
+  reads of those objects (internal-linkage globals, not listed, each read
+  normalised as its constant); the `fenvAccess` flags are kept (`--emit=decls`
+  prints them as `.fenv`);
 - block-scope compound literals become locals initialised by comma
   expressions; automatic initialisations become assignments (and
   `__builtin_memcpy` calls), and declarations move to the start of their
@@ -2519,7 +2620,11 @@ milestones 9, 13 and 14) keep version 1, and each is announced in
 `STATUS.md` (*Notes for consumers*), so a decoder of an earlier version 1
 may meet a kind or field it does not know and reject the document (as this
 decoder does). What changes the version after that point is to be set when
-version 1 is declared stable.
+version 1 is declared stable. The last such addition is the optional
+`fenvAccess` member of `conv`, `arith`, `cmp`, `compoundAssign`, `incDec`
+and `builtin` (*The floating-point environment*): a document without it is
+read as before, and a program without `#pragma STDC FENV_ACCESS ON` has
+none.
 `decode` checks `format` and `version` before anything else, and refuses any
 other format (`json.format`) or version (`json.version`, "unsupported
 format version N; this decoder reads version 1 only"). A consumer in another
@@ -2697,11 +2802,11 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `stringLit` | `symbol`: S |
 | `sizeofType`, `alignofType` | `operand`: T; `value`: N |
 | `vlaSizeof` | `operand`: T; `size`: E |
-| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false) |
+| `conv` | `convKind`: conversion kind; `e`: E; `fromCast`: B, written only when true (a missing member is false); `fenvAccess`: B, likewise |
 | `unary` | `op`: `"neg"` or `"bitNot"`; `arithKind`; `e` |
 | `logNot` | `e` |
-| `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs` |
-| `cmp` | `op`: comparison operator; `cmpKind`; `lhs`; `rhs` |
+| `arith` | `op`: arithmetic operator; `arithKind`; `lhs`; `rhs`; `fenvAccess` (optional, as for `conv`) |
+| `cmp` | `op`: comparison operator; `cmpKind`; `lhs`; `rhs`; `fenvAccess` |
 | `ptrAdd` | `ptr`; `idx`; `elemSize`: N; `subtract`: B |
 | `ptrDiff` | `lhs`; `rhs`; `elemSize` |
 | `vmPtrAdd` | `ptr`; `idx`; `elemSize`: E; `subtract`: B |
@@ -2711,13 +2816,13 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 | `deref`, `addrOf` | `e` |
 | `member`, `bitField` | `e`; `composite`: N; `index`: N |
 | `complexPart` | `imag`: B; `e` |
-| `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds |
+| `compoundAssign` | `op`; `arithKind`; `lhs`; `rhs`; `computeType`: T; `toCompute`, `fromCompute`: conversion kinds; `fenvAccess` |
 | `ptrCompoundAssign` | `lhs`; `idx`; `elemSize`; `subtract` |
 | `intPtrAddAssign` | `lhs`; `ptr`; `elemSize`; `fromCompute`: conversion kind |
-| `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T |
+| `incDec` | `pre`: B; `inc`: B; `lhs`; `arithKind`; `computeType`: T; `fenvAccess` |
 | `ptrIncDec` | `pre`; `inc`; `lhs`; `elemSize` |
 | `call` | `fn`: E; `args`: [E...]; `fnType`: function type |
-| `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`) |
+| `builtin` | `b`: builtin; `args`: [E...]; `name`: S, the callee's spelling (always written; optional on reading, where its absence means the builtin's usual spelling, `__builtin_clz` for `clz w`); `fenvAccess` |
 | `vaArg` | `ap`: E |
 | `compoundLit` | `name`: S; `init`: [initialisation step...] |
 | `stmtExpr` | `locals`: [S...]; `body`: [statement...]; `value`: E or null |

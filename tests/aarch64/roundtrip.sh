@@ -60,7 +60,10 @@ one() {
   if [ -n "$needs" ] && [ "$gccmajor" -lt "$needs" ]; then echo "skip $rel: needs GCC $needs"; return 0; fi
   if head -2 "$f" | grep -q -- '--no-check'; then nc=(--no-check); fi
   local fe=("$BIN" --target=aarch64-linux --cc="$GCC" -w "${nc[@]}" -std="$std")
-  if ! "$GCC" -O0 -std="$ostd" -w -o "$w/orig" "$f" -lm -latomic 2> "$w/err"; then
+  # `gcc-flags: FLAGS` on the first two lines (tests/interp/run.sh).
+  local gflags; gflags=$(head -2 "$f" | sed -n 's|.*gcc-flags: \([^*]*[^* ]\) *\*/.*|\1|p')
+  # shellcheck disable=SC2086
+  if ! "$GCC" -O0 -std="$ostd" $gflags -w -o "$w/orig" "$f" -lm -latomic 2> "$w/err"; then
     echo "FAIL $rel: the cross compiler rejects the original: $(head -1 "$w/err")"; return 1
   fi
   if ! st=$(runp "$w/orig" "$w/out.orig"); then echo "FAIL $rel: the original did not run: $st"; return 1; fi

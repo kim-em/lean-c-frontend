@@ -232,8 +232,8 @@ def longDoubleProgram (target : String) (v : FloatBits) (items : Array DataItem)
   let pos : SrcPos := { file := "l.c", line := 1, col := 1 }
   let ld : QualType := .ofType (.float .longDouble)
   let c : Expr := .mk (.floatConst v) ld .rvalue pos
-  let sum : Expr := .mk (.arith .add .longDouble c c) ld .rvalue pos
-  let cmp : Expr := .mk (.cmp .lt .longDouble sum c) (.ofType (.int .int)) .rvalue pos
+  let sum : Expr := .mk (.arith .add .longDouble c c false) ld .rvalue pos
+  let cmp : Expr := .mk (.cmp .lt .longDouble sum c false) (.ofType (.int .int)) .rvalue pos
   let body : FunctionBody := { params := #[], locals := #[], body := .block #[] #[.expr cmp] }
   let f : FunctionDecl := {
     name := "f", symbol := "f", type := .mk (.ofType .void) [] false true,
@@ -254,6 +254,21 @@ def ast : List TestCase :=
   [checkEq "the sample elaborates without errors" (errorsOf sample) [],
    check "the sample has objects and functions" (p.functions.size ≥ 1 && p.globals.size ≥ 10),
    check "decode (encode p) = p on the sample" (encodeDecode p == some p),
+   -- The `fenvAccess` flags: written only when true, on the six kinds, and
+   -- read back; a document without them has none.
+   (let src := "#pragma STDC FENV_ACCESS ON\nint f(double x, float y) {\n" ++
+      "x += y; x++; return x < y * 2 && __builtin_sqrt(x) > 0; }\n" ++
+      "#pragma STDC FENV_ACCESS OFF\ndouble g(double x) { return x / 3; }\n"
+    let fp := elabC src
+    let t := JsonCodec.encodeString fp
+    let n := (t.splitOn "\"fenvAccess\":true").length - 1
+    let kinds := ["conv", "arith", "cmp", "compoundAssign", "incDec", "builtin"].filter fun k =>
+      (t.splitOn s!"\"kind\":\"{k}\"").length > 1
+    checkEq "fenvAccess: written for the flagged nodes of all six kinds, and read back"
+      (errorsOf src, n, kinds.length, encodeDecode fp == some fp, (t.splitOn "\"fenvAccess\":false").length)
+      ([], 10, 6, true, 1)),
+   check "no fenvAccess member without the pragma"
+     ((text.splitOn "fenvAccess").length == 1),
    check "a floating constant whose format is not its type's is not encoded"
      (let refused (p : Program) := match JsonCodec.encodeChecked p with
         | .error e => e.startsWith JsonCodec.badFloatPrefix | .ok _ => false

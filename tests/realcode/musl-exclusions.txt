@@ -24,10 +24,6 @@ reason libm-h-long-double unsupported.long-double ^src/internal/libm\.h$
 # long-double: the file itself computes on long double (the *l functions,
 #   printf and scanf of long double, strtold).
 reason long-double unsupported.long-double ^src/(?!internal/libm\.h$)
-# fenv-access: `#pragma STDC FENV_ACCESS ON`, rejected (the frontend's
-#   output does not access the floating-point environment;
-#   docs/PREPROCESSING.md, Pragmas).
-reason fenv-access unsupported.pragma ^src/math/
 # x87-asm: asm on long double values in x87 registers (the "t"
 #   constraint, and "X"): outside the documented constraint subset
 #   (PLAN.md, The elaborated AST: Inline assembly).
@@ -201,7 +197,7 @@ src/math/finite.c math-h-long-double,long-double
 src/math/finitef.c math-h-long-double,long-double
 src/math/floor.c math-h-long-double,libm-h-long-double,long-double
 src/math/floorf.c math-h-long-double,libm-h-long-double,long-double
-src/math/fmal.c math-h-long-double,libm-h-long-double,long-double,fenv-access
+src/math/fmal.c math-h-long-double,libm-h-long-double,long-double
 src/math/fmax.c math-h-long-double,long-double
 src/math/fmaxf.c math-h-long-double,long-double
 src/math/fmaxl.c math-h-long-double,long-double
@@ -216,9 +212,9 @@ src/math/frexpl.c math-h-long-double,libm-h-long-double,long-double
 src/math/hypot.c math-h-long-double
 src/math/hypotf.c math-h-long-double
 src/math/hypotl.c math-h-long-double,libm-h-long-double,long-double
-src/math/ilogb.c math-h-long-double,libm-h-long-double,long-double,fenv-access
-src/math/ilogbf.c math-h-long-double,libm-h-long-double,long-double,fenv-access
-src/math/ilogbl.c math-h-long-double,libm-h-long-double,long-double,fenv-access
+src/math/ilogb.c math-h-long-double,libm-h-long-double,long-double
+src/math/ilogbf.c math-h-long-double,libm-h-long-double,long-double
+src/math/ilogbl.c math-h-long-double,libm-h-long-double,long-double
 src/math/j0.c math-h-long-double,libm-h-long-double
 src/math/j0f.c math-h-long-double,libm-h-long-double
 src/math/j1.c math-h-long-double,libm-h-long-double
@@ -256,9 +252,9 @@ src/math/modfl.c math-h-long-double,libm-h-long-double,long-double
 src/math/nan.c math-h-long-double
 src/math/nanf.c math-h-long-double
 src/math/nanl.c math-h-long-double,long-double
-src/math/nearbyint.c math-h-long-double,fenv-access
-src/math/nearbyintf.c math-h-long-double,fenv-access
-src/math/nearbyintl.c math-h-long-double,long-double,fenv-access
+src/math/nearbyint.c math-h-long-double
+src/math/nearbyintf.c math-h-long-double
+src/math/nearbyintl.c math-h-long-double,long-double
 src/math/nextafter.c math-h-long-double,libm-h-long-double,long-double
 src/math/nextafterf.c math-h-long-double,libm-h-long-double,long-double
 src/math/nextafterl.c math-h-long-double,libm-h-long-double,long-double
@@ -312,8 +308,8 @@ src/math/truncf.c math-h-long-double,libm-h-long-double,long-double
 src/math/x86_64/fabs.c math-h-long-double
 src/math/x86_64/fabsf.c math-h-long-double
 src/math/x86_64/fabsl.c math-h-long-double,long-double,x87-asm
-src/math/x86_64/fma.c math-h-long-double,fenv-access
-src/math/x86_64/fmaf.c math-h-long-double,fenv-access
+src/math/x86_64/fma.c math-h-long-double
+src/math/x86_64/fmaf.c math-h-long-double
 src/math/x86_64/fmodl.c math-h-long-double,long-double,x87-asm
 src/math/x86_64/llrint.c math-h-long-double
 src/math/x86_64/llrintf.c math-h-long-double
@@ -347,19 +343,19 @@ src/math/fabs.c math-h-long-double
 src/math/fabsf.c math-h-long-double
 src/math/fabsl.c math-h-long-double,libm-h-long-double,long-double
 src/math/floorl.c math-h-long-double,libm-h-long-double,long-double
-src/math/fma.c math-h-long-double,fenv-access
-src/math/fmaf.c math-h-long-double,fenv-access
+src/math/fma.c math-h-long-double
+src/math/fmaf.c math-h-long-double
 src/math/fmodl.c math-h-long-double,libm-h-long-double,long-double
 src/math/llrint.c math-h-long-double
 src/math/llrintf.c math-h-long-double
-src/math/llrintl.c math-h-long-double,libm-h-long-double,long-double,fenv-access
+src/math/llrintl.c math-h-long-double,libm-h-long-double,long-double
 src/math/log10l.c math-h-long-double,libm-h-long-double,long-double
 src/math/log1pl.c math-h-long-double,libm-h-long-double,long-double
 src/math/log2l.c math-h-long-double,libm-h-long-double,long-double
 src/math/logl.c math-h-long-double,libm-h-long-double,long-double
 src/math/lrint.c math-h-long-double,libm-h-long-double
 src/math/lrintf.c math-h-long-double
-src/math/lrintl.c math-h-long-double,libm-h-long-double,long-double,fenv-access
+src/math/lrintl.c math-h-long-double,libm-h-long-double,long-double
 src/math/remainderl.c math-h-long-double,long-double
 src/math/remquol.c math-h-long-double,libm-h-long-double,long-double
 src/math/rintl.c math-h-long-double,libm-h-long-double,long-double

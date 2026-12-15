@@ -1,0 +1,8 @@
+object third: double, internal linkage, definition, align 8
+  data: f64 0x3fd5555555555555
+object big: const float, none linkage, definition, align 4, symbol big.0, read-only
+  data: f32 0x7f800000
+function fesetround: int (int), external linkage, no definition
+function f: double (double), external linkage, external definition
+function g: double (double, int), external linkage, external definition
+function h: int (double, int, int), external linkage, external definition

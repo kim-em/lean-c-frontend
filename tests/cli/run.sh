@@ -153,18 +153,22 @@ expect max-size 1 "[cpp.output-limit]" - -- --cpp=external --max-preprocessed-si
 expect max-size-ok 0 "" - -- --cpp=external --max-preprocessed-size=100000 empty.c
 expect max-size-internal 1 "[cpp.output-limit]" - -- --cpp=internal --max-preprocessed-size=10 decl.c
 expect max-size-internal-ok 0 "" - -- --cpp=internal --max-preprocessed-size=100000 decl.c
-# `#pragma STDC FENV_ACCESS ON` and `FENV_ROUND` other than to nearest or
-# dynamic are rejected with both preprocessors (both pass pragmas through),
-# at every position; the other STDC pragmas are accepted (#49).
+# `#pragma STDC FENV_ACCESS` out of place, and `FENV_ROUND` other than to
+# nearest or dynamic, are rejected with both preprocessors (both pass
+# pragmas through, keeping their positions); the other STDC pragmas, and
+# FENV_ACCESS where C allows it, are accepted (#49).
 for cpp in internal external; do
-  for t in "pragma-fenv-access.c 7 gnu17" "pragma-fenv-round.c 5 c23" "pragma-fenv-round-c17.c 1 gnu17"; do
-    read -r pf pn ps <<< "$t"
+  for t in "pragma-fenv-access-placement.c 4 gnu17 pragma.fenv-access-placement" \
+      "pragma-fenv-access-statement.c 1 gnu17 pragma.fenv-access-placement" \
+      "pragma-fenv-round.c 5 c23 unsupported.pragma" "pragma-fenv-round-c17.c 1 gnu17 unsupported.pragma"; do
+    read -r pf pn ps pid <<< "$t"
     "$BIN" --cpp=$cpp -std=$ps "$ROOT/tests/elab/fail/$pf" > out.txt 2> err.txt; code=$?
-    n=$(grep -c ': error: .*\[unsupported.pragma\]' err.txt)
+    n=$(grep -c ": error: .*\[$pid\]" err.txt)
     if [ $code = 1 ] && [ "$n" = "$pn" ] && [ "$(grep -c ': error: ' err.txt)" = "$pn" ]; then pass=$((pass+1))
     else fail=1; echo "FAIL $pf [--cpp=$cpp]: exit $code, $n of $pn errors"; head -5 err.txt; fi
   done
   expect "pragma-stdc-$cpp" 0 "" - -- --cpp=$cpp -std=c23 "$ROOT/tests/elab/ok/pragma-stdc.c"
+  expect "pragma-fenv-access-$cpp" 0 "" - -- --cpp=$cpp "$ROOT/tests/elab/ok/pragma-fenv-access.c"
 done
 expect diag-json 1 '"id":"cpp.error"' - -- --diagnostics=json needfoo.c
 expect diag-json-loc 1 '"line":2' - -- --diagnostics=json needfoo.c
@@ -925,6 +929,60 @@ for std in gnu17 c99 c11; do
   if [ $ok = 1 ]; then pass=$((pass+1))
   else fail=1; echo "FAIL zero-initialised external definitions ($std): not strong definitions under -fcommon"; cat err.txt; fi
 done
+
+# `#pragma STDC FENV_ACCESS ON` through --emit=c (docs/AST.md, *The
+# floating-point environment*): with constant operands, which GCC folds even
+# with -frounding-math, the output (its constants read from volatile
+# objects, each definition compiled with rounding-math and without
+# optimisation) computes what the interpreter does, at -O2 as at -O0, in
+# every rounding mode; and it is a fixed point.
+cat > fenv.c <<'FEOF'
+#include <fenv.h>
+#include <stdio.h>
+#pragma STDC FENV_ACCESS ON
+static double third(void) { return 1.0 / 3.0; }
+static float narrow(void) { return (float)0.1; }
+static double big(void) { return (double)9007199254740993LL; }
+static double zero(void) { return 1.0 - 1.0; }
+static double inf(void) { return __builtin_inf() - 1.0; }
+#pragma STDC FENV_ACCESS OFF
+static double mixed(double a) {
+  double t = a * 2.0;
+  {
+#pragma STDC FENV_ACCESS ON
+    t = t / 3.0;
+  }
+  return t + ({ _Pragma("STDC FENV_ACCESS ON") a / 7.0; });
+}
+int main(void) {
+  int modes[4] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+  for (int i = 0; i < 4; i++) {
+    fesetround(modes[i]);
+    double t = third(), b = big(), z = zero(), f = inf();
+    float n = narrow();
+    fesetround(FE_TONEAREST);
+    printf("%a %a %a %a %a\n", t, (double)n, b, z, f);
+  }
+  feclearexcept(FE_ALL_EXCEPT);
+  double q = third();
+  printf("%d %a %a\n", fetestexcept(FE_INEXACT) != 0, q, mixed(1.0));
+  return 0;
+}
+FEOF
+if command -v "${GCC:-gcc}" > /dev/null; then
+  ok=0
+  if "$BIN" -w --run fenv.c > fenv-run.txt 2> err.txt && grep -q '^observation 1: exit 0$' fenv-run.txt &&
+      "$BIN" -w --emit=c fenv.c -o fenv-out.c 2>> err.txt && "$BIN" --emit=c fenv-out.c -o fenv-out2.c 2>> err.txt &&
+      [ ! -s err.txt ] && cmp -s fenv-out.c fenv-out2.c; then
+    want=$(sed -n '/^stdout [0-9]*$/,$p' fenv-run.txt | tail -n +2)
+    ok=1
+    for o in -O0 -O2; do
+      if ! "${GCC:-gcc}" $o -w fenv-out.c -o fenv-emitted -lm 2>> err.txt || [ "$(./fenv-emitted)" != "$want" ]; then ok=0; fi
+    done
+  fi
+  if [ $ok = 1 ]; then pass=$((pass+1))
+  else fail=1; echo "FAIL FENV_ACCESS through --emit=c"; cat err.txt; fi
+fi
 
 echo "$pass CLI checks passed"
 exit $fail

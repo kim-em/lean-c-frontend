@@ -31,14 +31,14 @@ mutual
 /-- Every expression node in an expression, outermost first. -/
 partial def exprNodes (e : Expr) : Array Expr :=
   #[e] ++ match e.node with
-  | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
-  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprNodes x
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
-  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
+  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprNodes x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
+  | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
   | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ => exprNodes a ++ exprNodes b
   | .cond c a b => exprNodes c ++ exprNodes a ++ exprNodes b
   | .call f args _ => exprNodes f ++ args.flatMap exprNodes
-  | .builtin _ args _ => args.flatMap exprNodes
+  | .builtin _ args _ _ => args.flatMap exprNodes
   | .compoundLit _ steps => steps.flatMap stepNodes
   | .stmtExpr _ body v => body.flatMap stmtNodes ++ (v.map exprNodes).getD #[]
   | _ => #[]
@@ -109,7 +109,7 @@ def rangeTests : List TestCase :=
 def compoundTests : List TestCase :=
   let (p, d) := elabC "struct S { unsigned b : 3; } s; void f(void) { int i = -3; i /= s.b; }"
   let kinds := (nodesOf p "f").filterMap fun e => match e.node with
-    | .compoundAssign _ k _ _ _ _ _ => some k
+    | .compoundAssign _ k _ _ _ _ _ _ => some k
     | _ => none
   [checkEq "compound with bit-field: no errors" (errorIds d) [],
    -- `s.b` promotes to int, so the division is signed.
@@ -192,7 +192,7 @@ def vaListTests : List TestCase :=
   let (pc, dc) := elabC (pre a64 ++ "void f(va_list ap) { __builtin_va_copy(ap, get()); }") "gnu17" a64
   -- Every va_list operand (of va_copy here) is the address of an lvalue.
   let operands := (nodesOf pc "f").filterMap fun e => match e.node with
-    | .builtin .vaCopy args _ => some args
+    | .builtin .vaCopy args _ _ => some args
     | _ => none
   let addrOfLvalue (x : Expr) := match x.node with
     | .addrOf y => y.cat == .lvalue
@@ -322,7 +322,7 @@ def constexprBitFieldTests : List TestCase :=
 and computation type replaced. -/
 def retypeIncDec (k : ArithKind) (ct : QualType) : Stmt → Stmt
   | .block ls body => .block ls (body.map fun
-    | .expr (.mk (.incDec pre inc l _ _) T c loc) => .expr (.mk (.incDec pre inc l k ct) T c loc)
+    | .expr (.mk (.incDec pre inc l _ _ _) T c loc) => .expr (.mk (.incDec pre inc l k ct false) T c loc)
     | st => st)
   | st => st
 
@@ -413,7 +413,7 @@ def typeQueryTests : List TestCase :=
     | _ => none
   let vla := ns.filter (·.node matches .vlaSizeof ..)
   let casts := ns.filter fun e => match e.node with
-    | .conv .cast x _ => e.ty.ty.same x.ty.ty
+    | .conv .cast x _ _ => e.ty.ty.same x.ty.ty
     | _ => false
   let (z, _) := elabC "int g(int *p) { return (void *)0 == (void *)(void *)0 && p != (void *)(void *)0; }"
   let (enumC, _) := elabC "enum E { A = sizeof (long), B = _Alignof (int) }; int a[sizeof (short)];"
@@ -479,7 +479,7 @@ where
   the operand of a conversion there, or the right operand of a comma). -/
   mapRet (g : Expr → Expr) (q : Program) : Program :=
     let atV (e : Expr) : Expr := match e.node with
-      | .conv k x c => (.mk (.conv k (g x) c) e.ty e.cat e.loc)
+      | .conv k x c _ => (.mk (.conv k (g x) c false) e.ty e.cat e.loc)
       | .comma x y => (.mk (.comma x (g y)) e.ty e.cat e.loc)
       | _ => g e
     let rec go : Stmt → Stmt
@@ -504,7 +504,7 @@ def builtinTests : List TestCase :=
   let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
   let embedded (p : Program) (fn : String) : Array (String × CType × List CType) :=
     (nodesOf p fn).filterMap fun e => match e.node with
-      | .builtin .embedder args n => some (n, e.ty.ty, args.toList.map (·.ty.ty))
+      | .builtin .embedder args n _ => some (n, e.ty.ty, args.toList.map (·.ty.ty))
       | _ => none
   let (a, da) := elabB "long f(int c, short x, long y) { return __builtin_sel(c, x, y); }
     double g(double *p, float x) { return __builtin_sel(p, x, 1); }"
@@ -514,7 +514,7 @@ def builtinTests : List TestCase :=
   let (c, dc) := elabB "int f(char x) { return my_pop(x); } void g(unsigned *p) { my_store(p, 3); }"
   let (n, dn) := elabC "int f(unsigned long x) { return __builtin_clzl(x) + __builtin_clzll(x) + __builtin_ctz(1u); }"
   let names := (nodesOf n "f").filterMap fun e => match e.node with
-    | .builtin b _ nm => some (b, nm)
+    | .builtin b _ nm _ => some (b, nm)
     | _ => none
   let cip : CType := .pointer (.mk (.int .int) { const := true } none)
   [checkEq "arithmetic common arguments: no errors" (errorIds da) [],
@@ -591,8 +591,8 @@ def builtinTests : List TestCase :=
 by `g` (for the checker's must-fail tests). -/
 def mapAssignConv (g : ConvKind → Bool → Option Bool) (q : Program) : Program :=
   mapBodies q fun
-    | .expr (.mk (.assign l (.mk (.conv k x c) rt rc rl)) t cat loc) =>
-      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c)) rt rc rl)) t cat loc)]
+    | .expr (.mk (.assign l (.mk (.conv k x c _) rt rc rl)) t cat loc) =>
+      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c) false) rt rc rl)) t cat loc)]
     | s => #[s]
 
 /-- Variadic embedder builtins (`BuiltinDecl.variadic`, #77). -/
@@ -609,14 +609,14 @@ def variadicBuiltinTests : List TestCase :=
   let (p, ds) := elabB "struct S { int a; } s; void f(char c, float x, long l, int *q) {
       __builtin_note(\"a\"); __builtin_note(\"%d %f %ld %p\", c, x, l, q); __builtin_note(\"%d\", s); }"
   let argTys := (nodesOf p "f").filterMap fun e => match e.node with
-    | .builtin .embedder args _ => some (args.toList.drop 1 |>.map (·.ty.ty))
+    | .builtin .embedder args _ _ => some (args.toList.drop 1 |>.map (·.ty.ty))
     | _ => none
   -- The builtin with its extra arguments unpromoted (a `char` and a `float`).
   let unpromote (q : Program) : Program := mapBodies q fun
-    | .expr (.mk (.builtin .embedder args n) t c l) =>
+    | .expr (.mk (.builtin .embedder args n _) t c l) =>
       #[.expr (.mk (.builtin .embedder (args.map fun a => match a.node with
-        | .conv .defaultArgPromotion x _ => x
-        | _ => a) n) t c l)]
+        | .conv .defaultArgPromotion x _ _ => x
+        | _ => a) n false) t c l)]
     | s => #[s]
   let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
   [checkEq "no errors" (errorIds ds) [],
@@ -640,7 +640,7 @@ def variadicBuiltinTests : List TestCase :=
    check "--emit=c keeps every argument, with its promoted type (review of #86)"
      (let (p2, ds2) := elabB (Emit.emitC Target.x86_64_linux Dialect.default p)
       let argTys2 := (nodesOf p2 "f").filterMap fun e => match e.node with
-        | .builtin .embedder args _ => some (args.toList.drop 1 |>.map (·.ty.ty))
+        | .builtin .embedder args _ _ => some (args.toList.drop 1 |>.map (·.ty.ty))
         | _ => none
       errorIds ds2 == [] && argTys2 == argTys && ok p2)]
 
@@ -657,11 +657,11 @@ def castFlagTests : List TestCase :=
   let (p, ds) := elabC src
   let ns := nodesOf p "f"
   let flagged := ns.filterMap fun e => match e.node with
-    | .conv k _ true => some k
+    | .conv k _ true _ => some k
     | _ => none
-  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false
+  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false _
   let castKinds (q : Program) : Array ConvKind := (nodesOf q "f").filterMap fun e => match e.node with
-    | .conv k _ true => some k
+    | .conv k _ true _ => some k
     | _ => none
   let out := Emit.emitC Target.x86_64_linux Dialect.default p
   let (p2, ds2) := elabC out
@@ -679,7 +679,7 @@ def castFlagTests : List TestCase :=
    checkEq "the implicit conversion of q = vp is not flagged" unflaggedPtr 1,
    check "no implicit conversion is flagged"
      (ns.all fun e => match e.node with
-       | .conv .lvalue _ c | .conv .arrayDecay _ c | .conv .functionDecay _ c | .conv .assign _ c => !c
+       | .conv .lvalue _ c _ | .conv .arrayDecay _ c _ | .conv .functionDecay _ c _ | .conv .assign _ c _ => !c
        | _ => true),
    check "the JSON round trip keeps the flags" ((JsonCodec.roundTrip p).toOption.isSome),
    check "fromCast is written only when true"
@@ -693,8 +693,8 @@ def castFlagTests : List TestCase :=
      (errorIds ds2 == [] && flagged.all fun k => (castKinds p2).contains k) s!"{out}",
    check "a flagged lvalue conversion is rejected (must fail)"
      (!ok (mapBodies p fun
-        | .expr (.mk (.assign l (.mk (.conv .lvalue x _) rt rc rl)) t cat loc) =>
-          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true) rt rc rl)) t cat loc)]
+        | .expr (.mk (.assign l (.mk (.conv .lvalue x _ _) rt rc rl)) t cat loc) =>
+          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true false) rt rc rl)) t cat loc)]
         | s => #[s])),
    check "a flagged assign conversion is rejected (must fail)"
      (!ok (mapAssignConv (fun k _ => if k == .assign then some true else none) p)),
@@ -705,8 +705,8 @@ def castFlagTests : List TestCase :=
    check "a floating operand of an integer constant needs a cast (review of #86)"
      (let (z, dz) := elabC "int *f(void) { return (int)0.5; }"
       let unflag (q : Program) : Program := mapBodies q fun
-        | .ret (some (.mk (.conv k (.mk (.conv k' x _) t' c' l') c0) t c l)) =>
-          #[.ret (some (.mk (.conv k (.mk (.conv k' x false) t' c' l') c0) t c l))]
+        | .ret (some (.mk (.conv k (.mk (.conv k' x _ _) t' c' l') c0 _) t c l)) =>
+          #[.ret (some (.mk (.conv k (.mk (.conv k' x false false) t' c' l') c0 false) t c l))]
         | s => #[s]
       errorIds dz == [] && ok z && !ok (unflag z) &&
         errorIds (elabC "int a[(int)1.5]; _Static_assert((_Bool)0.5, \"\");").2 == []),
@@ -727,7 +727,7 @@ def transparentTests : List TestCase :=
     "void f(int k, char *cp) { iv((void *)&k); iv(&k); iv(cp); iv(0); bx((unsigned char)1); bx(s.u8);" ++
     " bx(3); tb(__atomic_test_and_set(&flag, 5)); }")
   let ops := (nodesOf p "f").filterMap fun e => match e.node with
-    | .conv .toTransparentUnion x _ => some x
+    | .conv .toTransparentUnion x _ _ => some x
     | _ => none
   let intP : CType := .pointer (.ofType (.int .int))
   let voidP : CType := .pointer (.ofType .void)
@@ -743,6 +743,43 @@ def transparentTests : List TestCase :=
    check "transparent unions: a builtin's conversion is kept"
      (ops[7]?.any fun x => x.node matches .conv .toBool ..)]
 
+/-- The nodes of a function with the `fenvAccess` flag, and the
+floating-point operations without it. -/
+def fenvCounts (p : Program) (fn : String) : Nat × Nat :=
+  let ns := nodesOf p fn
+  (count ns (Elab.Fenv.flagged ·.node),
+   count ns fun e => !Elab.Fenv.flagged e.node && Elab.Fenv.flagged (Elab.Fenv.flagNode e.ty e.node))
+
+def fenvTests : List TestCase :=
+  let src := "double a(double x, double y) { return x / y; }\n" ++
+    "#pragma STDC FENV_ACCESS ON\n" ++
+    "double b(double x) { return 1.0 / 3.0 + x; }\n" ++
+    "double c(double x, int n) {\n{\n#pragma STDC FENV_ACCESS OFF\nx = x * n; }\nreturn x - n; }\n" ++
+    "#pragma STDC FENV_ACCESS DEFAULT\n" ++
+    "double d(double x) {\n#pragma STDC FENV_ACCESS ON\nreturn ({ x * 2.0; }) + (float)x; }\n" ++
+    "double e(double x) { double r = ({\n#pragma STDC FENV_ACCESS ON\nx * 3.0; }); return r + x; }\n" ++
+    "int f(double x) {\n#pragma STDC FENV_ACCESS ON\nstatic double s = 1.0 / 3.0;\n" ++
+    "return x < s && (int)2.5 && __builtin_sqrt(x) > 0; }\n" ++
+    "#pragma STDC FENV_ACCESS ON\n" ++
+    "int g(int i) { return i + 1; }\n"
+  let (p, d) := elabC src
+  let divs := (nodesOf p "b").filter (·.node matches .arith .div ..)
+  let s := p.globals.find? (·.name == "s")
+  [checkEq "FENV_ACCESS: no errors" (errorIds d) [],
+   checkEq "FENV_ACCESS: none before the pragma" (fenvCounts p "a") (0, 1),
+   -- `1.0 / 3.0` is not folded in the scope.
+   checkEq "FENV_ACCESS: at file scope, nothing folded" (fenvCounts p "b", divs.size) ((2, 0), 1),
+   checkEq "FENV_ACCESS: OFF in a nested block" (fenvCounts p "c") (2, 2),
+   checkEq "FENV_ACCESS: at the start of a body, with a statement expression" (fenvCounts p "d") (4, 0),
+   checkEq "FENV_ACCESS: in a statement expression only" (fenvCounts p "e") (1, 1),
+   -- The two comparisons, the square root and the conversion of `0` to
+   -- `double`; `(int)2.5` is converted at translation time.
+   checkEq "FENV_ACCESS: comparisons and sqrt" (fenvCounts p "f") (4, 0),
+   checkEq "FENV_ACCESS: no floating operations" (fenvCounts p "g") (0, 0),
+   -- A static initialiser is evaluated at translation time, to nearest.
+   checkEq "FENV_ACCESS: a static initialiser is folded"
+     ((s.bind (·.init)).map (·.flat)) (some #[.float64 0x3fd5555555555555])]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -754,6 +791,6 @@ def suites : List (String × List TestCase) :=
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
-   ("transparent unions", transparentTests)]
+   ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests)]
 
 end CFrontendTests.BodyTests

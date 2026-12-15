@@ -45,7 +45,7 @@ def isBitField (e : AExpr) : Bool :=
 /-- The conversion `k` of `e` to `t`; `fromCast` for the conversion of a cast
 expression (`ExprNode.conv`). -/
 def conv (k : ConvKind) (e : AExpr) (t : QualType) (fromCast := false) : AExpr :=
-  mkE (.conv k e fromCast) t .rvalue e.loc
+  mkE (.conv k e fromCast false) t .rvalue e.loc
 
 /-! ## Atomic objects -/
 
@@ -76,8 +76,8 @@ partial def underAligned (s : State) : Nat → AExpr → Bool
   | _ + 1, _ => false
 partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
-  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _) _ _ _ => underAligned s n x
-  | n + 1, .mk (.conv .pointerToPointer q _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
+  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _ _) _ _ _ => underAligned s n x
+  | n + 1, .mk (.conv .pointerToPointer q _ _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
     ptrUnderAligned s n q
   | _ + 1, _ => false
 end
@@ -135,7 +135,7 @@ def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AE
       pure idx
   let f := (← get).functions[idx]!
   let fty : QualType := .ofType (.function f.type)
-  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false)
+  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false false)
     (.ofType (.pointer fty)) .rvalue pos
   return mkE (.call fe args f.type) f.type.ret .rvalue pos
 
@@ -192,7 +192,7 @@ def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
   | .runtime e => e
 
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
-def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
 
 /-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
 an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
@@ -204,16 +204,16 @@ of the value type. -/
 def lvalueConv (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .array elem _ =>
-    return mkE (.conv .arrayDecay e false) (.ofType (.pointer elem)) .rvalue e.loc
+    return mkE (.conv .arrayDecay e false false) (.ofType (.pointer elem)) .rvalue e.loc
   | .function _ =>
-    return mkE (.conv .functionDecay e false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
+    return mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
   | .atomic base size _ =>
     if e.cat != .lvalue then return e
     requireLongDouble e.loc base
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
-    if (← getFn).isNone then return mkE (.conv .lvalue e false) vt .rvalue e.loc
+    if (← getFn).isNone then return mkE (.conv .lvalue e false false) vt .rvalue e.loc
     let tmp ← atomicTemp vt e.loc
     let c ← libatomicCall "__atomic_load"
       #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
@@ -256,7 +256,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | _ => none
         if let some n := n? then
           return mkE n vt .rvalue e.loc
-      return mkE (.conv .lvalue e false) vt .rvalue e.loc
+      return mkE (.conv .lvalue e false false) vt .rvalue e.loc
     else return e
 
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
@@ -395,7 +395,7 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
 `conv cast`, `castTo`), through any number of them. -/
 def stripPointerIdentityCasts (e : AExpr) : AExpr :=
   match _h : e.node with
-  | .conv .cast x _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
+  | .conv .cast x _ _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
   | _ => e
 termination_by e
 decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
@@ -413,7 +413,7 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   if isZero e then return true
   if e.ty.ty == .nullptr then return true
   match e.node, e.ty.ty with
-  | .conv .nullToPointer x _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
+  | .conv .nullToPointer x _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
 /-- Pointees of which one is `void` and the other an object type. -/
@@ -689,7 +689,7 @@ partial def vmSizeOf? (t : QualType) (pos : SrcPos) : ElabM (Option AExpr) := do
   let el ← match ← vmSizeOf? e pos with
     | some x => pure x
     | none => pure (intConstE (← sizeOfType e pos "sizeof") tg.sizeT pos)
-  return some (mkE (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el) st .rvalue pos)
+  return some (mkE (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el false) st .rvalue pos)
 
 /-- A constant `sizeof` or `_Alignof` node (`ExprNode.sizeofType`,
 `alignofType`) of the operand type `t` and value `n`, of type `size_t`. The
@@ -800,7 +800,7 @@ def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
     let a ← promote a
     let b ← promote b
     let k ← arithKind a.ty.ty pos
-    return mkE (.arith op k a b) a.ty .rvalue pos
+    return mkE (.arith op k a b false) a.ty .rvalue pos
   let needInt := op == .rem || op == .bitAnd || op == .bitOr || op == .bitXor
   if needInt && (!at_.isInteger || !bt.isInteger) then
     fail pos "expr.type" "operands must have integer type"
@@ -808,7 +808,7 @@ def arithmetic (op : ArithOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
     fail pos "expr.type" s!"invalid operands to a binary operator ('{← showType a.ty}' and '{← showType b.ty}')"
   let (a, b, t) ← usualArith a b pos (split := true)
   let k ← arithKind t pos
-  return mkE (.arith op k a b) (.ofType t) .rvalue pos
+  return mkE (.arith op k a b false) (.ofType t) .rvalue pos
 
 def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
   let at_ := a.ty.ty
@@ -819,7 +819,7 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       fail pos "expr.type" "ordered comparison of complex values"
     let (a, b, t) ← usualArith a b pos
     let k ← arithKind t pos
-    return mkE (.cmp op (cmpKindOf k) a b) res .rvalue pos
+    return mkE (.cmp op (cmpKindOf k) a b false) res .rvalue pos
   let eq := op == .eq || op == .ne
   match at_, bt with
   | .pointer p, .pointer q =>
@@ -837,35 +837,35 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       error pos "expr.type" "ordered comparison of function pointers"
     -- Convert both to a common pointer type when they differ.
     let b := if bt.same at_ then b else conv .pointerToPointer b a.ty.unqual
-    return mkE (.cmp op .pointer a b) res .rvalue pos
+    return mkE (.cmp op .pointer a b false) res .rvalue pos
   | .pointer _, _ =>
     if ← isNullPointerConstant b then
       if !eq then error pos "expr.type" "ordered comparison of a pointer with a null pointer constant"
-      return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual)) res .rvalue pos
+      return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual) false) res .rvalue pos
     if bt.isInteger then
       permissiveError pos "conv.int-to-pointer" "comparison between a pointer and an integer"
-      return mkE (.cmp op .pointer a (conv .intToPointer b a.ty.unqual)) res .rvalue pos
+      return mkE (.cmp op .pointer a (conv .intToPointer b a.ty.unqual) false) res .rvalue pos
     fail pos "expr.type" "invalid operands to a comparison"
   | _, .pointer _ =>
     if ← isNullPointerConstant a then
       if !eq then error pos "expr.type" "ordered comparison of a pointer with a null pointer constant"
-      return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b) res .rvalue pos
+      return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b false) res .rvalue pos
     if at_.isInteger then
       permissiveError pos "conv.int-to-pointer" "comparison between a pointer and an integer"
-      return mkE (.cmp op .pointer (conv .intToPointer a b.ty.unqual) b) res .rvalue pos
+      return mkE (.cmp op .pointer (conv .intToPointer a b.ty.unqual) b false) res .rvalue pos
     fail pos "expr.type" "invalid operands to a comparison"
   -- C23 6.5.9p2: two `nullptr_t` operands, or one and a null pointer
   -- constant, compare equal.
   | .nullptr, .nullptr =>
     if !eq then fail pos "expr.type" "ordered comparison of nullptr_t values"
-    return mkE (.cmp op .pointer a b) res .rvalue pos
+    return mkE (.cmp op .pointer a b false) res .rvalue pos
   | .nullptr, _ =>
     if eq && (← isNullPointerConstant b) then
-      return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual)) res .rvalue pos
+      return mkE (.cmp op .pointer a (conv .nullToPointer b a.ty.unqual) false) res .rvalue pos
     fail pos "expr.type" "invalid operands to a comparison"
   | _, .nullptr =>
     if eq && (← isNullPointerConstant a) then
-      return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b) res .rvalue pos
+      return mkE (.cmp op .pointer (conv .nullToPointer a b.ty.unqual) b false) res .rvalue pos
     fail pos "expr.type" "invalid operands to a comparison"
   | _, _ => fail pos "expr.type" "invalid operands to a comparison"
 

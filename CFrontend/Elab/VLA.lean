@@ -46,12 +46,12 @@ where
   nodeM (g : Array Stmt → m (Array Stmt)) : ExprNode → m ExprNode
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
-    | .conv k e c => return .conv k (← exprM g e) c
+    | .conv k e c fa => return .conv k (← exprM g e) c fa
     | .vlaSizeof t e => return .vlaSizeof t (← exprM g e)
     | .unary op k e => return .unary op k (← exprM g e)
     | .logNot e => return .logNot (← exprM g e)
-    | .arith op k a b => return .arith op k (← exprM g a) (← exprM g b)
-    | .cmp op k a b => return .cmp op k (← exprM g a) (← exprM g b)
+    | .arith op k a b fa => return .arith op k (← exprM g a) (← exprM g b) fa
+    | .cmp op k a b fa => return .cmp op k (← exprM g a) (← exprM g b) fa
     | .ptrAdd p i sz sub => return .ptrAdd (← exprM g p) (← exprM g i) sz sub
     | .ptrDiff a b sz => return .ptrDiff (← exprM g a) (← exprM g b) sz
     | .vmPtrAdd p i sz sub => return .vmPtrAdd (← exprM g p) (← exprM g i) (← exprM g sz) sub
@@ -66,13 +66,13 @@ where
     | .bitField e c i => return .bitField (← exprM g e) c i
     | .complexPart im e => return .complexPart im (← exprM g e)
     | .assign a b => return .assign (← exprM g a) (← exprM g b)
-    | .compoundAssign op k a b ct ck bk => return .compoundAssign op k (← exprM g a) (← exprM g b) ct ck bk
+    | .compoundAssign op k a b ct ck bk fa => return .compoundAssign op k (← exprM g a) (← exprM g b) ct ck bk fa
     | .ptrCompoundAssign a i sz sub => return .ptrCompoundAssign (← exprM g a) (← exprM g i) sz sub
     | .intPtrAddAssign a p sz fc => return .intPtrAddAssign (← exprM g a) (← exprM g p) sz fc
-    | .incDec pre inc e k ct => return .incDec pre inc (← exprM g e) k ct
+    | .incDec pre inc e k ct fa => return .incDec pre inc (← exprM g e) k ct fa
     | .ptrIncDec pre inc e sz => return .ptrIncDec pre inc (← exprM g e) sz
     | .call fn args ft => return .call (← exprM g fn) (← args.mapM (exprM g)) ft
-    | .builtin b args n => return .builtin b (← args.mapM (exprM g)) n
+    | .builtin b args n fa => return .builtin b (← args.mapM (exprM g)) n fa
     | .vaArg e => return .vaArg (← exprM g e)
     | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g))
     | .stmtExpr ls body v =>

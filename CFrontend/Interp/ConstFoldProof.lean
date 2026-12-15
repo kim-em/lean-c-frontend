@@ -59,7 +59,7 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
     have ih := mayCall_of_form p P n
     rw [mayCall]
     cases node <;> simp only [Check.iceForm, Bool.false_eq_true] at hf <;> simp only [Expr.node]
-    case conv k x _ =>
+    case conv k x _ _ =>
       revert hf
       split
       · intro _; rw [mayCall]; rfl
@@ -85,7 +85,7 @@ theorem iceVal_form (t : Target) (p : Program) :
     case intConst => split at h <;> simp_all
     case sizeofType => split at h <;> simp_all
     case alignofType => split at h <;> simp_all
-    case conv k x _ =>
+    case conv k x _ _ =>
       rcases x with ⟨xn, X, xc, xl⟩
       split at h
       · rename_i hk
@@ -124,11 +124,11 @@ theorem iceVal_form (t : Target) (p : Program) :
     case logNot x =>
       cases hx : Check.iceVal t p x <;> simp [hx] at h
       exact ih _ _ (by omega) hx
-    case arith op k a b =>
+    case arith op k a b _ =>
       split at h
       · rename_i va vb ha hb; exact ⟨ih _ _ (by omega) ha, ih _ _ (by omega) hb⟩
       · simp at h
-    case cmp op k a b =>
+    case cmp op k a b _ =>
       split at h
       · rename_i va vb ha hb; exact ⟨⟨rfl, ih _ _ (by omega) ha⟩, ih _ _ (by omega) hb⟩
       · rename_i va vb ha hb; exact ⟨⟨rfl, ih _ _ (by omega) ha⟩, ih _ _ (by omega) hb⟩
@@ -162,6 +162,21 @@ theorem iceVal_form (t : Target) (p : Program) :
 /-- The arithmetic of an integer kind (`Check.arithKindOf`). -/
 def ikind (t : Target) (k : IntKind) : ArithKind :=
   if t.isSigned k then .signed (t.intWidth k) else .unsigned (t.intWidth k)
+
+/-- Integer arithmetic is no floating-point operation: the `fenvAccess`
+flag does not change how the interpreter computes it. -/
+theorem floatingArith_ikind (t : Target) (k : IntKind) : Ast.Fenv.floatingArith (ikind t k) = false := by
+  unfold ikind; split <;> rfl
+
+/-- An integer type is not floating: a conversion to it from an integer
+type is no floating-point operation. -/
+theorem floatingTy_of_intKindOf {p : Program} {ty : CType} {k : IntKind}
+    (h : Check.intKindOf p ty = some k) : Ast.Fenv.floatingTy ty = false := by
+  cases ty <;> simp_all [Check.intKindOf, Ast.Fenv.floatingTy]
+
+theorem floatingTy_of_isIntegerTy {p : Program} {ty : CType}
+    (h : Check.isIntegerTy p ty = true) : Ast.Fenv.floatingTy ty = false := by
+  cases ty <;> simp_all [Check.isIntegerTy, Check.intKindOf, Ast.Fenv.floatingTy]
 
 theorem intWidth_bool (t : Target) : t.intWidth .bool = 1 := rfl
 
@@ -355,7 +370,7 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
         · rename_i heq; rw [heq] at hk; simp [Check.intKindOf] at hk
         · rw [hk] at hok; exact hok
       · simp at h
-    case conv T cat k x fc loc _ _ _ _ hx =>
+    case conv T cat k x fc fe loc _ _ _ _ hx =>
       split at h
       · split at h
         · rename_i kt hkt
@@ -394,7 +409,7 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
       refine ⟨.int, rfl, repr_bool01 _ ht v ?_⟩
       cases hxv : Check.iceVal Γ.target Γ.prog x <;> simp [hxv] at h
       rename_i v'; subst h; split <;> simp
-    case arith T cat op k l r loc _ hok hl hr =>
+    case arith T cat op k l r fe loc _ hok hl hr =>
       split at h
       · rename_i va vb hla hrb
         obtain ⟨kl, hkl, hrl⟩ := ih l va (by omega) hl hla
@@ -417,7 +432,7 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           simp at hkr; subst hkr
           exact (repr_iff _ _ _).mp hrr'
       · simp at h
-    case cmp T cat op k l r loc _ hok hl hr =>
+    case cmp T cat op k l r fe loc _ hok hl hr =>
       obtain ⟨-, -, -, hT, -⟩ := hok
       rw [hT]
       refine ⟨.int, rfl, repr_bool01 _ ht v ?_⟩
@@ -635,6 +650,26 @@ def PlanOK (Γ : Check.Env) (e : Expr) (w : Value) : Prop :=
 
 theorem state_fuel_zero (s : IState) : { s with fuel := s.fuel - 0 } = s := by
   simp only [Nat.sub_zero]
+
+/-- The plan of a node that combines the value of one operand. -/
+theorem mkPlan_one {e x : Expr} (h : combinerKids? e = some #[x]) (ls : Array Expr) :
+    mkPlan e ls = (.node e #[(mkPlan x ls).1], (mkPlan x ls).2) := by
+  rw [mkPlan]
+  split
+  · rename_i kids hk
+    rw [h] at hk; cases hk
+    rfl
+  · rename_i hk; rw [h] at hk; cases hk
+
+/-- The plan of a node that combines the values of two operands. -/
+theorem mkPlan_two {e a b : Expr} (h : combinerKids? e = some #[a, b]) (ls : Array Expr) :
+    mkPlan e ls = (.node e #[(mkPlan a ls).1, (mkPlan b (mkPlan a ls).2).1], (mkPlan b (mkPlan a ls).2).2) := by
+  rw [mkPlan]
+  split
+  · rename_i kids hk
+    rw [h] at hk; cases hk
+    rfl
+  · rename_i hk; rw [h] at hk; cases hk
 
 theorem planOK_leaf (Γ : Check.Env) (e : Expr) (w : Value) (hk : combinerKids? e = none)
     (he : Evals Γ e w) (hm : ∀ P, mayCall P e = false) : PlanOK Γ e w := by
@@ -976,46 +1011,57 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp [bind_apply, tick_ok s (by omega), get_apply, map_apply, Expr.node, Expr.ty, QualType.ty]
         exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
       · simp at h
-    case conv T cat k x fc loc hc hcat hconv _hflag hx =>
-      have hsz : sz x + 1 < sz (.mk (.conv k x fc) T cat loc) := by simp [sz]; omega
+    case conv T cat k x fc fe loc hc hcat hconv _hflag hx =>
+      have hsz : sz x + 1 < sz (.mk (.conv k x fc fe) T cat loc) := by simp [sz]; omega
       have hxn : sz x < n := by have := hsz; simp only [sz] at this hs ⊢; omega
       split at h
       · rename_i hk6
-        have hplan : ∀ ls, mkPlan (.mk (.conv k x fc) T cat loc) ls =
-            (.node (.mk (.conv k x fc) T cat loc) #[(mkPlan x ls).1], (mkPlan x ls).2) := by
-          rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> intro ls <;> rw [mkPlan] <;>
-            simp only [combinerKids?, Expr.node] <;> rfl
-        have hred : ∀ d (s : IState), s.fuel ≠ 0 → Fuel.evalRV (d + 1) (.mk (.conv k x fc) T cat loc) s =
-            (Fuel.evalRV d x >>= fun v => convert x.ty.ty T.ty v loc) { s with fuel := s.fuel - 1 } := by
-          intro d s hs0
-          rw [Fuel.evalRV]
-          rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
-            simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.ty, Expr.loc]
-        have hcomb : ∀ wx (s : IState),
-            combine (.mk (.conv k x fc) T cat loc) #[wx] s = convert x.ty.ty T.ty wx loc s := by
-          intro wx s; rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
         split at h
         · rename_i kt hkt
+          have hTf : Ast.Fenv.floatingTy T.ty = false := floatingTy_of_intKindOf hkt
+          have hplan : ∀ ls, mkPlan (.mk (.conv k x fc fe) T cat loc) ls =
+              (.node (.mk (.conv k x fc fe) T cat loc) #[(mkPlan x ls).1], (mkPlan x ls).2) := by
+            intro ls; refine mkPlan_one ?_ ls
+            rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
+              simp only [combinerKids?, Expr.node, Expr.ty, hTf, Bool.and_false, Bool.false_eq_true,
+                ↓reduceIte]
+          let cv : Value → M Value := fun v =>
+            if runtimeFloatConv x T.ty then convertE fe x.ty.ty T.ty v loc else convert x.ty.ty T.ty v loc
+          have hred : ∀ d (s : IState), s.fuel ≠ 0 → Fuel.evalRV (d + 1) (.mk (.conv k x fc fe) T cat loc) s =
+              (Fuel.evalRV d x >>= cv) { s with fuel := s.fuel - 1 } := by
+            intro d s hs0
+            rw [Fuel.evalRV]
+            rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;>
+              simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.ty, Expr.loc] <;> rfl
+          have hcomb : ∀ wx (s : IState),
+              combine (.mk (.conv k x fc fe) T cat loc) #[wx] s = cv wx s := by
+            intro wx s; rcases hk6 with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
           have key : ∃ wx, Evals Γ x wx ∧ PlanOK Γ x wx ∧ ∀ s : IState, s.ctx.prog = Γ.prog →
-              s.ctx.target = Γ.target → convert x.ty.ty T.ty wx loc s = .ok (.int v) s := by
+              s.ctx.target = Γ.target → cv wx s = .ok (.int v) s := by
             split at h
             · rename_i b X c l
+              have hrt : runtimeFloatConv (.mk (.floatConst b) X c l) T.ty = false := by
+                simp [runtimeFloatConv, Expr.node, hTf]
               split at h
               · rename_i fk hXty
                 refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
-                simp only [Expr.ty]; rw [hXty]
+                simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte, Expr.ty]; rw [hXty]
                 exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · rename_i fk hXty
                 refine ⟨.float b, evals_float Γ b X c l, planOK_float Γ b X c l, fun s hpr htg => ?_⟩
-                simp only [Expr.ty]; rw [hXty]
+                simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte, Expr.ty]; rw [hXty]
                 exact convert_float fk T.ty kt b v loc s (by rw [hpr]; exact hkt) (by rw [htg]; exact h)
               · simp at h
             · split at h
               · rename_i v' hv'
                 split at h
-                · simp at h; subst h
+                · rename_i hi
+                  have hrt : runtimeFloatConv x T.ty = false := by
+                    simp [runtimeFloatConv, hTf, floatingTy_of_isIntegerTy hi]
+                  simp at h; subst h
                   obtain ⟨hex, hpx⟩ := ih x v' hxn hx hv'
                   refine ⟨.int v', hex, hpx, fun s hpr htg => ?_⟩
+                  simp only [cv, hrt, Bool.false_eq_true, ↓reduceIte]
                   rw [convert_int _ _ kt _ _ s (by rw [hpr]; exact hkt) (by rw [htg]; exact width_pos _ ht _),
                     htg]
                 · simp at h
@@ -1063,13 +1109,13 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
       rename_i v'
       subst h
       obtain ⟨hex, hpx⟩ := ih x v' hxn hx hxv
-      have hop : ∀ s, (truthOf x.ty.ty (.int v') loc >>= fun b => pure (Value.int (if b then 0 else 1))) s =
+      have hop : ∀ s, (truthOfE x.ty.ty (.int v') loc >>= fun b => pure (Value.int (if b then 0 else 1))) s =
           .ok (.int (if v' = 0 then 1 else 0)) s := by
-        intro s; rw [bind_apply, truthOf_int]
+        intro s; rw [bind_apply, truthOfE_int]
         by_cases h0 : v' = 0 <;> simp [h0, pure_apply]
       have hred : ∀ d (s : IState), s.fuel ≠ 0 →
           Fuel.evalRV (d + 1) (.mk (.logNot x) T cat loc) s =
-          (Fuel.evalRV d x >>= fun w => truthOf x.ty.ty w loc >>= fun b => pure (Value.int (if b then 0 else 1)))
+          (Fuel.evalRV d x >>= fun w => truthOfE x.ty.ty w loc >>= fun b => pure (Value.int (if b then 0 else 1)))
             { s with fuel := s.fuel - 1 } := by
         intro d s hs0
         rw [Fuel.evalRV]
@@ -1079,8 +1125,8 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
         intro ls; rw [mkPlan]; simp only [combinerKids?, Expr.node]; rfl
       exact ⟨evals_step1 Γ _ x _ _ _ hsz hred hex (fun s _ _ => hop s),
         planOK_node1 Γ _ x _ _ hplan (by omega) hpx (fun s _ _ => by rw [← hop s]; rfl)⟩
-    case arith T cat op k l r loc hc hok hl hr =>
-      have hsz : sz l + sz r + 1 < sz (.mk (.arith op k l r) T cat loc) := by simp [sz]; omega
+    case arith T cat op k l r fe loc hc hok hl hr =>
+      have hsz : sz l + sz r + 1 < sz (.mk (.arith op k l r fe) T cat loc) := by simp [sz]; omega
       have hln : sz l < n := by have := hsz; simp only [sz] at this hs ⊢; omega
       have hrn : sz r < n := by have := hsz; simp only [sz] at this hs ⊢; omega
       split at h
@@ -1107,48 +1153,58 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             simp at hkr; subst hkr
             exact (repr_iff _ _ _).mp hrr'
           have hred : ∀ d (s : IState), s.fuel ≠ 0 →
-              Fuel.evalRV (d + 1) (.mk (.arith op (ikind Γ.target kl) l r) T cat loc) s =
+              Fuel.evalRV (d + 1) (.mk (.arith op (ikind Γ.target kl) l r fe) T cat loc) s =
               (Fuel.evalOperands d loc #[l, r] >>= fun res =>
                 arith op (ikind Γ.target kl) res.1[0]! res.1[1]! loc) { s with fuel := s.fuel - 1 } := by
             intro d s hs0
             rw [Fuel.evalRV]
-            simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.loc]
-          have hplan : ∀ ls, mkPlan (.mk (.arith op (ikind Γ.target kl) l r) T cat loc) ls =
-              (.node (.mk (.arith op (ikind Γ.target kl) l r) T cat loc)
+            simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.loc, arithF,
+              floatingArith_ikind, Bool.false_eq_true, ↓reduceIte]
+          have hplan : ∀ ls, mkPlan (.mk (.arith op (ikind Γ.target kl) l r fe) T cat loc) ls =
+              (.node (.mk (.arith op (ikind Γ.target kl) l r fe) T cat loc)
                 #[(mkPlan l ls).1, (mkPlan r (mkPlan l ls).2).1], (mkPlan r (mkPlan l ls).2).2) := by
-            intro ls; rw [mkPlan]; simp only [combinerKids?, Expr.node]; rfl
+            intro ls; refine mkPlan_two ?_ ls
+            simp only [combinerKids?, Expr.node, floatingArith_ikind, Bool.and_false, Bool.false_eq_true,
+              ↓reduceIte]
           exact ⟨evals_step2 Γ _ l r _ _ _ loc _ hsz hred hpl hpr (fun _ s _ _ => hop s),
-            planOK_node2 Γ _ l r _ _ _ hplan (by omega) hpl hpr (fun s _ _ => hop s)⟩
+            planOK_node2 Γ _ l r _ _ _ hplan (by omega) hpl hpr (fun s _ _ => by
+              simp only [combine, Expr.node, Expr.loc, arithF, floatingArith_ikind, Bool.false_eq_true,
+                ↓reduceIte]; exact hop s)⟩
       · simp at h
-    case cmp T cat op k l r loc hc hok hl hr =>
-      have hsz : sz l + sz r + 1 < sz (.mk (.cmp op k l r) T cat loc) := by simp [sz]; omega
+    case cmp T cat op k l r fe loc hc hok hl hr =>
+      have hsz : sz l + sz r + 1 < sz (.mk (.cmp op k l r fe) T cat loc) := by simp [sz]; omega
       have hln : sz l < n := by have := hsz; simp only [sz] at this hs ⊢; omega
       have hrn : sz r < n := by have := hsz; simp only [sz] at this hs ⊢; omega
       have key : ∀ va vb, Check.iceVal Γ.target Γ.prog l = some va →
           Check.iceVal Γ.target Γ.prog r = some vb → ((∃ w, k = .signed w) ∨ (∃ w, k = .unsigned w)) →
           v = (if Check.evalCmp op va vb then 1 else 0) →
-          Evals Γ (.mk (.cmp op k l r) T cat loc) (.int v) ∧ PlanOK Γ (.mk (.cmp op k l r) T cat loc) (.int v) := by
+          Evals Γ (.mk (.cmp op k l r fe) T cat loc) (.int v) ∧ PlanOK Γ (.mk (.cmp op k l r fe) T cat loc) (.int v) := by
         intro va vb hla hrb hk hv
         subst hv
+        have hkf : Ast.Fenv.floatingCmp k = false := by rcases hk with ⟨w, rfl⟩ | ⟨w, rfl⟩ <;> rfl
         obtain ⟨hel, hpl⟩ := ih l va hln hl hla
         obtain ⟨her, hpr⟩ := ih r vb hrn hr hrb
         have hop : ∀ s, (Interp.compare op k (.int va) (.int vb) loc >>= fun b =>
             pure (Value.int (if b then 1 else 0))) s = .ok (.int (if Check.evalCmp op va vb then 1 else 0)) s := by
           intro s; rw [bind_apply, compare_of_evalCmp _ _ _ _ _ _ hk]; rfl
         have hred : ∀ d (s : IState), s.fuel ≠ 0 →
-            Fuel.evalRV (d + 1) (.mk (.cmp op k l r) T cat loc) s =
+            Fuel.evalRV (d + 1) (.mk (.cmp op k l r fe) T cat loc) s =
             (Fuel.evalOperands d loc #[l, r] >>= fun res =>
               Interp.compare op k res.1[0]! res.1[1]! loc >>= fun b => pure (Value.int (if b then 1 else 0)))
               { s with fuel := s.fuel - 1 } := by
           intro d s hs0
           rw [Fuel.evalRV]
-          simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.loc]
-        have hplan : ∀ ls, mkPlan (.mk (.cmp op k l r) T cat loc) ls =
-            (.node (.mk (.cmp op k l r) T cat loc)
+          simp only [bind_apply, tick_ok s hs0, get_apply, Expr.node, Expr.loc, compareF, hkf,
+            Bool.false_eq_true, ↓reduceIte]
+        have hplan : ∀ ls, mkPlan (.mk (.cmp op k l r fe) T cat loc) ls =
+            (.node (.mk (.cmp op k l r fe) T cat loc)
               #[(mkPlan l ls).1, (mkPlan r (mkPlan l ls).2).1], (mkPlan r (mkPlan l ls).2).2) := by
-          intro ls; rw [mkPlan]; simp only [combinerKids?, Expr.node]; rfl
+          intro ls; refine mkPlan_two ?_ ls
+          simp only [combinerKids?, Expr.node, hkf, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
         exact ⟨evals_step2 Γ _ l r _ _ _ loc _ hsz hred hpl hpr (fun _ s _ _ => hop s),
-          planOK_node2 Γ _ l r _ _ _ hplan (by omega) hpl hpr (fun s _ _ => by rw [← hop s]; rfl)⟩
+          planOK_node2 Γ _ l r _ _ _ hplan (by omega) hpl hpr (fun s _ _ => by
+            rw [← hop s]; simp only [combine, Expr.node, Expr.loc, compareF, hkf, Bool.false_eq_true,
+              ↓reduceIte]; rfl)⟩
       split at h
       · rename_i w va vb hla hrb; simp at h; exact key va vb hla hrb (.inl ⟨w, rfl⟩) h.symm
       · rename_i w va vb hla hrb; simp at h; exact key va vb hla hrb (.inr ⟨w, rfl⟩) h.symm
@@ -1168,7 +1224,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             obtain ⟨cl, hcl, hel'⟩ := hel d { s with fuel := s.fuel - 1 } hpr htg (by omega) (by simp; omega)
             refine ⟨1 + cl, by omega, ?_⟩
             rw [Fuel.evalRV]
-            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOf_int]
+            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOfE_int]
             rw [settle_with]
             simp [pure_apply, Nat.sub_sub]
           · simp at h
@@ -1182,12 +1238,12 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           obtain ⟨cr, hcr, her'⟩ := her d { s with fuel := s.fuel - 1 - cl } hpr htg (by omega) (by simp; omega)
           refine ⟨1 + cl + cr, by omega, ?_⟩
           rw [Fuel.evalRV]
-          simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOf_int]
+          simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOfE_int]
           rw [settle_with]
           simp only [show (va != 0) = true by simpa using hva0, Bool.not_true, Bool.false_eq_true,
             ↓reduceIte, bind_apply]
           rw [her']
-          simp only [truthOf_int, pure_apply, Nat.sub_sub]
+          simp only [truthOfE_int, pure_apply, Nat.sub_sub]
           by_cases h0 : vb = 0 <;> simp [h0]
         · simp at h
       exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
@@ -1209,11 +1265,11 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
           obtain ⟨cr, hcr, her'⟩ := her d { s with fuel := s.fuel - 1 - cl } hpr htg (by omega) (by simp; omega)
           refine ⟨1 + cl + cr, by omega, ?_⟩
           rw [Fuel.evalRV]
-          simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOf_int]
+          simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOfE_int]
           rw [settle_with]
           simp only [show ((0 : Int) != 0) = false from rfl, Bool.false_eq_true, ↓reduceIte, bind_apply]
           rw [her']
-          simp only [truthOf_int, pure_apply, Nat.sub_sub]
+          simp only [truthOfE_int, pure_apply, Nat.sub_sub]
           by_cases h0 : vb = 0 <;> simp [h0]
         · rename_i va hva0 hla
           split at h
@@ -1222,7 +1278,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
             obtain ⟨cl, hcl, hel'⟩ := hel d { s with fuel := s.fuel - 1 } hpr htg (by omega) (by simp; omega)
             refine ⟨1 + cl, by omega, ?_⟩
             rw [Fuel.evalRV]
-            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOf_int]
+            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hel', truthOfE_int]
             rw [settle_with]
             simp only [show (va != 0) = true by simpa using hva0, ↓reduceIte, pure_apply, Nat.sub_sub]
           · simp at h
@@ -1246,7 +1302,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
               (by simp; omega)
             refine ⟨1 + cc + cb, by omega, ?_⟩
             rw [Fuel.evalRV]
-            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hec', truthOf_int]
+            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hec', truthOfE_int]
             rw [settle_with]
             simp only [show ((0 : Int) != 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
             rw [heb']
@@ -1261,7 +1317,7 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
               (by simp; omega)
             refine ⟨1 + cc + ca, by omega, ?_⟩
             rw [Fuel.evalRV]
-            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hec', truthOf_int]
+            simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc, hec', truthOfE_int]
             rw [settle_with]
             simp only [show (vc != 0) = true by simpa using hvc0, ↓reduceIte]
             rw [hea']
@@ -1351,7 +1407,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he
       · simp at h
-    case conv T cat k x fc loc hc hcat hconv _hflag hx =>
+    case conv T cat k x fc fe loc hc hcat hconv _hflag hx =>
       have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
       split at h
       · rename_i hk6
@@ -1449,7 +1505,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
       obtain ⟨rfl, rfl⟩ := ih x v' hxn hx hxv fuel f a f1 ha
       obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he1
       by_cases h0 : a = 0 <;> simp [h0]
-    case arith T cat op k l r loc hc hok hl hr =>
+    case arith T cat op k l r fe loc hc hok hl hr =>
       have hln : sz l < n := by simp at hs'; simp only [sz]; omega
       have hrn : sz r < n := by simp at hs'; simp only [sz]; omega
       split at h
@@ -1477,7 +1533,7 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
           simp at hkr; subst hkr
           exact (repr_iff _ _ _).mp hrr'
       · simp at h
-    case cmp T cat op k l r loc hc hok hl hr =>
+    case cmp T cat op k l r fe loc hc hok hl hr =>
       have hln : sz l < n := by simp at hs'; simp only [sz]; omega
       have hrn : sz r < n := by simp at hs'; simp only [sz]; omega
       have key : ∀ va vb, Check.iceVal Γ.target Γ.prog l = some va →

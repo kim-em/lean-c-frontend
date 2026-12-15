@@ -52,12 +52,12 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .stringLit s => .stringLit (f.sym s)
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
-  | .conv k e c => .conv k (expr f e) c
+  | .conv k e c fa => .conv k (expr f e) c fa
   | .vlaSizeof t e => .vlaSizeof t (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)
-  | .arith op k a b => .arith op k (expr f a) (expr f b)
-  | .cmp op k a b => .cmp op k (expr f a) (expr f b)
+  | .arith op k a b fa => .arith op k (expr f a) (expr f b) fa
+  | .cmp op k a b fa => .cmp op k (expr f a) (expr f b) fa
   | .ptrAdd p i sz sub => .ptrAdd (expr f p) (expr f i) sz sub
   | .ptrDiff a b sz => .ptrDiff (expr f a) (expr f b) sz
   | .vmPtrAdd p i sz sub => .vmPtrAdd (expr f p) (expr f i) (expr f sz) sub
@@ -72,13 +72,13 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .bitField e c i => .bitField (expr f e) c i
   | .complexPart im e => .complexPart im (expr f e)
   | .assign a b => .assign (expr f a) (expr f b)
-  | .compoundAssign op k a b ct ck bk => .compoundAssign op k (expr f a) (expr f b) ct ck bk
+  | .compoundAssign op k a b ct ck bk fa => .compoundAssign op k (expr f a) (expr f b) ct ck bk fa
   | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (expr f a) (expr f i) sz sub
   | .intPtrAddAssign a p sz fc => .intPtrAddAssign (expr f a) (expr f p) sz fc
-  | .incDec pre inc e k ct => .incDec pre inc (expr f e) k ct
+  | .incDec pre inc e k ct fa => .incDec pre inc (expr f e) k ct fa
   | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
   | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
-  | .builtin b args n => .builtin b (args.map (expr f)) n
+  | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n steps => .compoundLit n (steps.map (step f))
   | .stmtExpr ls body v => .stmtExpr ls (body.map (stmt f)) (v.map (expr f))
@@ -141,9 +141,9 @@ function designator is decayed rather than having its address taken. -/
 def retargetRef (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
   let x : Expr := .mk (.var (.global sym)) own .lvalue loc
   let addr : Expr :=
-    if isFunction then .mk (.conv .functionDecay x false) (.ofType (.pointer own)) .rvalue loc
+    if isFunction then .mk (.conv .functionDecay x false false) (.ofType (.pointer own)) .rvalue loc
     else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
-  .mk (.deref (.mk (.conv .pointerToPointer addr false) (.ofType (.pointer T)) .rvalue loc)) T .lvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc)) T .lvalue loc
 
 /-- Replace every `linkKey` by the final symbol, after renaming each
 generated symbol that an assembler name also uses.

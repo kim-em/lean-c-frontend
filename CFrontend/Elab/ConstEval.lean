@@ -136,7 +136,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   match _h : e.node with
   | .intConst v => return v
   | .sizeofType _ v | .alignofType _ v => return v
-  | .conv .lvalue x _ =>
+  | .conv .lvalue x _ _ =>
     match namedConstant s x with
     | some (.scalar v) =>
       match fuel with
@@ -144,7 +144,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       | fuel + 1 => evalIntConstN fuel s v
     | some .zero => if e.ty.ty.isInteger then return 0 else notC "a value of non-integer type"
     | _ => notC "an object's value"
-  | .conv kind x fc =>
+  | .conv kind x fc _ =>
     match intKindOf? s e.ty.ty with
     | some k =>
       match kind with
@@ -184,11 +184,11 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   | .logNot x =>
     let v ← evalIntConstN fuel s x
     return if v == 0 then 1 else 0
-  | .arith op kind l r =>
+  | .arith op kind l r _ =>
     let a ← evalIntConstN fuel s l
     let b ← evalIntConstN fuel s r
     foldIntArith e.loc op kind a b
-  | .cmp op _ l r =>
+  | .cmp op _ l r _ =>
     let a ← evalIntConstN fuel s l
     let b ← evalIntConstN fuel s r
     let res : Bool := match op with
@@ -244,10 +244,10 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   | .intConst _ | .sizeofType .. | .alignofType .. => pure ()
   -- A named constant (C23 6.6p7): the value of a `constexpr` object, or
   -- of a member of one, is an operand like an integer constant.
-  | .conv .lvalue x _ =>
+  | .conv .lvalue x _ _ =>
     if (namedConstant s x).isSome then pure ()
     else notC "an object's value"
-  | .conv kind x fc =>
+  | .conv kind x fc _ =>
     match kind, x.node, x.ty.ty with
     | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ =>
       if !fc then notC "a floating constant that is not the operand of a cast"
@@ -255,7 +255,7 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
     | .defaultArgPromotion, _, _ | .toBool, _, _ => checkIntConstForm s x
     | _, _, _ => notC "a conversion that is not allowed in an integer constant expression"
   | .unary _ _ x | .logNot x => checkIntConstForm s x
-  | .arith _ _ l r | .cmp _ _ l r | .logAnd l r | .logOr l r | .comma l r =>
+  | .arith _ _ l r _ | .cmp _ _ l r _ | .logAnd l r | .logOr l r | .comma l r =>
     checkIntConstForm s l
     checkIntConstForm s r
   | .cond c a b =>

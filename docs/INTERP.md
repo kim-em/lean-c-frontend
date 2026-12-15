@@ -149,7 +149,9 @@ range, a trap representation), `builtin-zero` (`__builtin_clz`/`ctz` of 0),
 `EOF` nor representable as `unsigned char`, C11 7.4p1), `vla-size` (a
 variable length array bound that is not positive, C11 6.7.6.2p5, or one
 greater than `SIZE_MAX`, or a variable length array object larger than
-`PTRDIFF_MAX` bytes).
+`PTRDIFF_MAX` bytes), `fenv-access-off` (a floating-point operation
+translated with `FENV_ACCESS` off executed in a rounding mode other than to
+nearest, C11 7.6.1p2: *The floating-point environment*).
 
 ### Unsupported
 
@@ -161,7 +163,9 @@ standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
 other unmodelled conversions), `vla-large` (a variable length array object
 larger than 2^28 bytes, the interpreter's limit), `nan-payload` (the representation of a NaN
 is inspected: see *Floating point*), `stmt-expr-jump` (`return`, `break`,
-`continue` or `goto` out of a statement expression), `embedder-builtin` (a
+`continue` or `goto` out of a statement expression), `fenv-access`,
+`fenv-flags` and `fenv-printf` (*The floating-point environment*),
+`embedder-builtin` (a
 call of a builtin the embedder declared, `Env.builtins`, whose meaning is
 the embedder's), `asm` (an `asm`
 statement is executed: the interpreter cannot run assembly; one that is
@@ -617,6 +621,64 @@ tests, `tests/ldbl128`): of NaN operands, the first signalling one,
 quietened, else the first quiet one; an invalid operation gives
 `0x7fffffffffffffffffffffffffffffff` (`FloatBits.softFloat128Policy`). Every
 NaN result of an operation that is not exact is free, as for `double`.
+
+### The floating-point environment
+
+The interpreter models the dynamic rounding mode and the exception flags of
+C11 7.6, for the operations in the scope of `#pragma STDC FENV_ACCESS ON`,
+which carry the `fenvAccess` flag (`docs/AST.md`, *The floating-point
+environment*). A run's state has the mode (initially to nearest), the set
+of raised exceptions (invalid, divide-by-zero, overflow, underflow,
+inexact; initially none) and the set of unknown ones.
+
+- An operation with the flag on `float` or `double` values (`+`, `-`, `*`,
+  `/`, `sqrt`, the conversions between them and from the 64-bit and
+  narrower integer types, the comparisons, the compound assignments and
+  increments, and complex addition and subtraction, and multiplication and
+  division by a real value, which are those operations on the parts)
+  rounds in the mode, through `lean-hardware-float`'s operations with a
+  rounding mode (`X86Float.F32/F64.addWith` and the others, and
+  `AArch64Float`'s with the environment's `rmode`; `CFrontend/Float/Fenv.lean`),
+  and adds the exceptions IEEE 754 gives it (underflow as the target's
+  hardware detects it) to the raised set: the relational operators raise
+  invalid for a NaN operand, `==` and `!=` only for a signalling one (F.9.3),
+  a conversion between `float` and `double` raises invalid for a
+  signalling NaN, even widening. A conversion with the flag to an integer
+  type (other than `_Bool`, which is a comparison with zero) truncates as
+  without it; whether it raises inexact for a value that is not integral
+  C leaves unspecified (F.4), so that exception becomes unknown.
+- An operation without the flag computes as before, rounding to nearest.
+  If it can round (arithmetic, `sqrt`, a narrowing conversion or one from
+  an integer type) and the mode is not to nearest, the run stops with
+  `ub fenv-access-off` (7.6.1p2: the operation may have been evaluated at
+  translation time, or in the default mode). The exceptions it would raise
+  become unknown when the program can observe them (it declares one of
+  `<fenv.h>`'s functions or has an operation with the flag): C leaves them
+  undefined (the translator may have moved or removed it). So do those of
+  a test of a signalling NaN for zero (`if (x)`, `!x`, which carry no
+  flag), and of complex comparisons (two comparisons in GCC's code).
+- `fesetround` (glibc's `FE_*` values of the target; any other value
+  returns nonzero and changes nothing), `fegetround`, `feclearexcept`
+  (which clears raised and unknown exceptions), `feraiseexcept` (which
+  raises the exceptions given, and on AArch64 inexact with overflow or
+  underflow, as glibc does there) and `fetestexcept`. `fetestexcept` of an exception that is
+  unknown and not raised is `unsupported fenv-flags`: the interpreter does
+  not guess. The other `<fenv.h>` functions (`fegetenv`, `feholdexcept`,
+  ...) are not modelled (`unsupported external-call`).
+- `printf` (and `fprintf`, `vprintf`, `vfprintf`) of a floating argument
+  in a mode other than to nearest is `unsupported fenv-printf`: glibc
+  rounds its conversions in the current mode, which is not modelled.
+- With the flag, complex multiplication and division of two complex values
+  and a real value divided by a complex one (GCC computes them in its
+  run-time library), operations on `long double` (x87 extended on
+  `x86_64-linux`, binary128 on `aarch64-linux`) and conversions from and to
+  the 128-bit integer types are `unsupported fenv-access`. Without the flag
+  they compute as before, with all their exceptions unknown.
+
+The other functions of the libc model and the builtins compute as before:
+`__builtin_fabs`, `creal`, `cimag` and `conj` are exact and raise
+nothing. Static initialisers are evaluated at translation time, rounding
+to nearest, whatever the scope (F.8.2).
 
 ### Free floating results
 

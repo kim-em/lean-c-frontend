@@ -31,7 +31,7 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
     recovering (do
       let (template, bytes) ← asmTemplate l.pos tmpl
       modify fun st => { st with fileAsms := st.fileAsms.push { template, bytes, loc := l.pos } }) (pure ())
-  | .pragma l text => pragma l text
+  | .pragma l text => elabPragma l.pos text .file
   | .empty _ => pure ()
 
 /-- Whether a translation unit gives the symbol `sym` storage or code (for

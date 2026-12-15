@@ -301,7 +301,7 @@ inductive BuiltinResult where
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- An embedder builtin (`Env.builtins`): a call `name(args)` is an
-`ExprNode.builtin .embedder args name`, with one argument per parameter,
+`ExprNode.builtin .embedder args name _`, with one argument per parameter,
 each passed as the parameter says, and a result of the type `result`
 gives. For `__builtin_sel(c, a, b)`, the common type of `a` and `b`,
 `#[.scalar, .common, .common]` and `.common`; for `size_t __builtin_len(const
@@ -575,17 +575,25 @@ inductive ExprNode where
   identity `conv cast` when it needs no conversion, see `ConvKind.cast`), of
   a kind a cast performs (`ConvKind.castable`); the conversions of the
   operand (lvalue conversion, decay) and every implicit conversion have it
-  false. -/
-  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool)
+  false. `fenvAccess`: the conversion is a floating-point operation in the
+  scope of `#pragma STDC FENV_ACCESS ON` (`docs/AST.md`, *The floating-point
+  environment*), as for `arith`. -/
+  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool)
+  /-- `-e` or `~e` in `kind`. A negation is exact and raises no floating-point
+  exception, so it is never in FENV_ACCESS scope. -/
   | unary (op : UnaryArith) (kind : ArithKind) (e : Expr)
   /-- `!e`: the operand is compared with 0; the result has type `int`. -/
   | logNot (e : Expr)
   /-- Arithmetic on operands already converted to a common type. For shifts,
   the left operand has the promoted type and the right operand its own
-  promoted type. -/
-  | arith (op : ArithOp) (kind : ArithKind) (lhs rhs : Expr)
-  /-- Comparison; the result has type `int`. -/
-  | cmp (op : CmpOp) (kind : CmpKind) (lhs rhs : Expr)
+  promoted type. `fenvAccess`: a floating `kind` in the scope of `#pragma
+  STDC FENV_ACCESS ON` (C11 7.6.1): the operation rounds in the dynamic
+  rounding mode and raises the exception flags it raises, and is neither
+  constant-folded nor moved across other such operations or calls. Only
+  floating-point operations have it. -/
+  | arith (op : ArithOp) (kind : ArithKind) (lhs rhs : Expr) (fenvAccess : Bool)
+  /-- Comparison; the result has type `int`. `fenvAccess` as for `arith`. -/
+  | cmp (op : CmpOp) (kind : CmpKind) (lhs rhs : Expr) (fenvAccess : Bool)
   /-- Pointer plus or minus an integer, scaling by `elemSize` bytes. -/
   | ptrAdd (ptr idx : Expr) (elemSize : Nat) (subtract : Bool)
   /-- Pointer minus pointer, divided by `elemSize`; type `ptrdiff_t`. -/
@@ -622,9 +630,11 @@ inductive ExprNode where
   | assign (lhs rhs : Expr)
   /-- `lhs op= rhs`. The value of `lhs` is converted to `computeType` with
   `toCompute`, combined with `rhs` (already converted), and the result
-  converted back to the type of `lhs` with `fromCompute`. -/
+  converted back to the type of `lhs` with `fromCompute`. `fenvAccess`, for
+  a floating `kind`, as for `arith`: it covers the operation and both
+  conversions. -/
   | compoundAssign (op : ArithOp) (kind : ArithKind) (lhs rhs : Expr)
-    (computeType : QualType) (toCompute fromCompute : ConvKind)
+    (computeType : QualType) (toCompute fromCompute : ConvKind) (fenvAccess : Bool)
   /-- `lhs op= n` on a pointer, scaling by `elemSize`. -/
   | ptrCompoundAssign (lhs idx : Expr) (elemSize : Nat) (subtract : Bool)
   /-- `lhs += ptr` on an integer lvalue and a pointer, which C11
@@ -636,8 +646,10 @@ inductive ExprNode where
   as in `compoundAssign`. -/
   | intPtrAddAssign (lhs ptr : Expr) (elemSize : Nat) (fromCompute : ConvKind)
   /-- `++`/`--`, prefix or postfix, on an arithmetic lvalue: computed in
-  `kind` on the promoted value, and converted back. -/
+  `kind` on the promoted value, and converted back. `fenvAccess`, for a
+  floating `kind`, as for `compoundAssign`. -/
   | incDec (pre inc : Bool) (lhs : Expr) (kind : ArithKind) (computeType : QualType)
+    (fenvAccess : Bool)
   /-- `++`/`--` on a pointer lvalue. -/
   | ptrIncDec (pre inc : Bool) (lhs : Expr) (elemSize : Nat)
   /-- A call. `fnType` is the callee's function type; arguments are
@@ -646,8 +658,9 @@ inductive ExprNode where
   | call (fn : Expr) (args : Array Expr) (fnType : FunType)
   /-- A builtin, applied to its arguments. `name` is the callee as
   written (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on
-  LP64 targets); for an `embedder` builtin, the name of its declaration. -/
-  | builtin (b : Builtin) (args : Array Expr) (name : String)
+  LP64 targets); for an `embedder` builtin, the name of its declaration.
+  `fenvAccess`, for `sqrt`, as for `arith`. -/
+  | builtin (b : Builtin) (args : Array Expr) (name : String) (fenvAccess : Bool)
   /-- `__builtin_va_arg(ap, T)`: `ap` is a pointer to the `va_list`
   structure, as for `Builtin.vaStart`; the node's type is `T`. -/
   | vaArg (ap : Expr)
@@ -803,14 +816,14 @@ theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
 /-- Whether a call argument is converted into a transparent union
 (`ConvKind.toTransparentUnion`). -/
 def isTransparentArg : Expr → Bool
-  | .mk (.conv .toTransparentUnion _ _) _ _ _ => true
+  | .mk (.conv .toTransparentUnion _ _ _) _ _ _ => true
   | _ => false
 
 /-- What a call argument passes: for one converted into a transparent union
 (`ConvKind.toTransparentUnion`), the operand of the conversion, which is
 part of the call; otherwise the argument. -/
 def argOperand : Expr → Expr
-  | .mk (.conv .toTransparentUnion x _) _ _ _ => x
+  | .mk (.conv .toTransparentUnion x _ _) _ _ _ => x
   | a => a
 
 /-- Whether a pointer constant is an address without pointer arithmetic:
@@ -820,7 +833,7 @@ also allows registers, which the clobbers take (`"ai"(&g)` with `eax`
 clobbered), but computes `&a[1]` printed as `&*(a + 1)` into a register. -/
 def plainAddress : Expr → Bool
   | .mk (.ptrAdd ..) _ _ _ => false
-  | .mk (.conv _ x _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x) _ _ _
+  | .mk (.conv _ x _ _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x) _ _ _
   | .mk (.member x _ _) _ _ _ | .mk (.complexPart _ x) _ _ _ => plainAddress x
   | .mk (.cond c a b) _ _ _ => plainAddress c && plainAddress a && plainAddress b
   | _ => true
@@ -835,11 +848,11 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
-  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
-  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     Expr.namesLocal P e
-  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
   | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     Expr.namesLocal P a || Expr.namesLocal P b
@@ -847,7 +860,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
     Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
   | .atomicFence _ | .atomicSignalFence _ => false
   | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
-  | .builtin _ ⟨args⟩ _ => Expr.namesLocalL P args
+  | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .compoundLit _ ⟨steps⟩ => InitStep.namesLocalL P steps
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
 def Expr.namesLocalO (P : String → Bool) : Option Expr → Bool

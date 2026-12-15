@@ -203,9 +203,10 @@ def float : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserv
    FLT_ROUNDS (C11 5.2.4.2.2p8) is 1, rounding to nearest, as GCC's
    <float.h> defines it. Clang's defines it as (__builtin_flt_rounds()),
    which is not among the builtins this frontend accepts
-   (docs/PREPROCESSING.md). Like GCC, the frontend does not support
-   FENV_ACCESS: constant evaluation rounds to nearest, and so does the
-   interpreter.
+   (docs/PREPROCESSING.md). Like GCC's, it stays 1 when a program
+   changes the rounding mode under #pragma STDC FENV_ACCESS ON (whose
+   operations the interpreter rounds in that mode); constant evaluation
+   rounds to nearest.
 
    There is no include guard: the host's header has its own, and the
    change is made again at each inclusion. */
