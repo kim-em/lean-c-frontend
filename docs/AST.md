@@ -942,8 +942,7 @@ left:
   `ptrdiff_t`; `__atomic_fetch_add` and friends on a pointer to a
   variable length array, which GCC does not scale, are `ptrAdd 1
   subtract address` of their operand. (`--emit=c` prints the former as
-  the builtin, which elaborates to the latter: the same operation in
-  GCC, but on the address.)
+  the operator on `n`, which elaborates to it again.)
 - A block-scope `static` object of variably modified type (a pointer to a
   variable length array, a pointer to a function returning one, an array
   of such pointers, or an atomic one of these) is a global of linkage none

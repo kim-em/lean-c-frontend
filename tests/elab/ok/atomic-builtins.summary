@@ -28,7 +28,7 @@ function exchanges: int (void), external linkage, external definition
 function __atomic_exchange: void (unsigned long, void *, void *, void *, int), external linkage, no definition
 function __atomic_compare_exchange: _Bool (unsigned long, void *, void *, void *, int, int), external linkage, no definition
 function rmw: long (void), external linkage, external definition
-  atomic operations: fetch-add seq_cst, fetch-sub relaxed, fetch-and acquire, fetch-or release, fetch-xor acq_rel, fetch-nand seq_cst, add seq_cst, sub seq_cst, and seq_cst, or seq_cst, xor seq_cst, nand seq_cst, fetch-ptr-add 1 seq_cst, ptr-sub 1 seq_cst
+  atomic operations: fetch-add seq_cst, fetch-sub relaxed, fetch-and acquire, fetch-or release, fetch-xor acq_rel, fetch-nand seq_cst, add seq_cst, sub seq_cst, and seq_cst, or seq_cst, xor seq_cst, nand seq_cst, fetch-ptr-add 1 address seq_cst, ptr-sub 1 address seq_cst
 function fences: int (int), external linkage, external definition
   atomic operations: fence seq_cst, signal-fence acquire, fence seq_cst
 function lockfree: int (void), external linkage, external definition

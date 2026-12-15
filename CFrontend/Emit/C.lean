@@ -1821,6 +1821,23 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
       | .conv _ x false _ => if v.ty.ty.same ct then x else v
       | _ => v
     return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
+  -- Pointer arithmetic on an atomic pointer to a variable length array
+  -- (`p += n`, `p++`): its operand is the byte offset `n * sizeof *p`,
+  -- converted to the pointer type and to `ptrdiff_t` (`vmAtomicPtrAdd`);
+  -- printed as the operator on `n`, which elaborates to it again (a
+  -- builtin would be address arithmetic).
+  if let .ptrAdd 1 sub false := op then
+    if let .pointer q := vt then
+      if q.ty.isVLA && obj.ty.ty.isAtomic && o == .seqCst then
+        if let .conv _ (.mk (.conv _ (.mk (.arith .mul _ n _ _) ..) _ _) ..) _ _ := v.node then
+          let n := match n.node with
+            | .conv _ x false _ => x
+            | _ => n
+          let isOneN := n.node matches .intConst 1
+          let l := (← pe obj).1
+          if fetchOld && isOneN then return ← wrap (l ++ (if sub then "--" else "++"))
+          if !fetchOld then
+            return ← wrap (l ++ (if sub then " -= " else " += ") ++ (← pe n).1)
   let name (n : String) := if fetchOld then s!"__atomic_fetch_{n}" else s!"__atomic_{n}_fetch"
   -- `x += p` on an atomic integer: only compound assignment makes it.
   if let .intPtrAdd .. := op then
