@@ -282,7 +282,11 @@ test, `tests/headers/run.sh`, that the host compiler provides, in every
 dialect, on `x86_64-linux`, `x86_64-linux-ldbl64` and, with the cross
 compiler, `aarch64-linux`; and that `<complex.h>`, `<tgmath.h>` and
 `<stdatomic.h>` are rejected only through their class and elaborate when
-every other class is rejected).
+every other class is rejected). One more header cannot elaborate under
+`--reject=all`: on `aarch64-linux`, in the GNU dialects, glibc's
+`<signal.h>` includes `<sys/ucontext.h>` and `<sys/user.h>`, whose register
+state (the kernel's `struct fpsimd_context`) has `__uint128_t` members; it
+is rejected only through `int128`.
 
 `__STDC_NO_THREADS__` is not defined by `thread-local`: C11 6.10.8.3
 defines it to say that the implementation does not support `<threads.h>`,

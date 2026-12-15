@@ -23,10 +23,11 @@
 #            (default aarch64-linux-gnu-gcc; skipped when it is not
 #            installed, except in CI, CI=true, where that is a failure):
 #            together they elaborate without diagnostics under --reject=all,
-#            except <complex.h> and <tgmath.h> (complex types) and
-#            <stdatomic.h> (atomic types), each of which, on its own, fails
-#            under --reject=all with only [profile.complex] or
-#            [profile.atomics] errors, and elaborates without diagnostics
+#            except <complex.h> and <tgmath.h> (complex types),
+#            <stdatomic.h> (atomic types) and, on aarch64-linux in the GNU
+#            dialects, <signal.h> (__int128, in its register state), each of
+#            which, on its own, fails under --reject=all with only the errors
+#            of its class, and elaborates without diagnostics
 #            under a profile rejecting every other class. The dialect gnu17
 #            runs with both preprocessors, the others with the built-in one.
 #  The predefined macros of each class reach both preprocessors:
@@ -162,9 +163,19 @@ profile_headers() {  # profile_headers TARGET CC
     done
     if [ -z "$avail" ]; then bad "headers [$target -std=$std]: the compiler $cc finds no standard header"; continue; fi
     cpps=internal; [ $std = gnu17 ] && cpps="internal external"
+    # On aarch64-linux in the GNU dialects, glibc's <signal.h> includes
+    # <sys/ucontext.h> and <sys/user.h>, whose register state has
+    # __uint128_t members (the kernel's struct fpsimd_context), so it needs
+    # __int128.
+    sigcls=""
+    case $target:$std in aarch64-linux:gnu*) sigcls=int128;; esac
     rest=""
     for h in $avail; do
-      case $h in complex.h|tgmath.h|stdatomic.h) ;; *) rest="$rest $h";; esac
+      case $h in
+        complex.h|tgmath.h|stdatomic.h) ;;
+        signal.h) [ -n "$sigcls" ] || rest="$rest $h";;
+        *) rest="$rest $h";;
+      esac
     done
     for h in $rest; do printf '#include <%s>\n' "$h"; done > "$WORK/headers.c"
     for cpp in $cpps; do
@@ -174,7 +185,12 @@ profile_headers() {  # profile_headers TARGET CC
       else ok; fi
     done
     for h in $avail; do
-      case $h in complex.h|tgmath.h) cls=complex;; stdatomic.h) cls=atomics;; *) continue;; esac
+      case $h in
+        complex.h|tgmath.h) cls=complex;;
+        stdatomic.h) cls=atomics;;
+        signal.h) [ -n "$sigcls" ] || continue; cls=$sigcls;;
+        *) continue;;
+      esac
       printf '#include <%s>\n' "$h" > "$WORK/header.c"
       others=$(for c in $ALL; do [ "$c" = "$cls" ] || printf '%s,' "$c"; done); others=${others%,}
       for cpp in $cpps; do
