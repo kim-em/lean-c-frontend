@@ -283,8 +283,10 @@ diagnostic, not a crash:
   listed above;
 - attributes not listed below that change the ABI or the type system:
   `ms_abi`, `sysv_abi`, `regparm`, `vector_size`, `mode` (apart from
-  the integer modes `QI`, `HI`, `SI`, `DI`, `byte`, `word` and `pointer`,
-  which glibc uses and which are honoured exactly as GCC does),
+  the integer modes `QI`, `HI`, `SI`, `DI`, `TI`, `byte`, `word` and
+  `pointer`, which glibc uses, and the floating modes `SF` and `DF`,
+  which give `float` and `double`; these are honoured exactly as GCC
+  does, in either spelling, `SF` or `__SF__`),
   `scalar_storage_order` and similar. These must be
   rejected, never ignored, because ignoring them would silently
   miscompile.
@@ -309,9 +311,12 @@ The following are included explicitly:
 GNU extensions required for glibc and common code:
 - `__attribute__((...))`. Honour `aligned`, `packed`, `noreturn`,
   `section`, `weak`, `alias`, `visibility`, `used`, `unused`,
-  `always_inline`, `noinline` and `tls_model`. Pass `always_inline` and
-  `noinline` through as hints. Parse and ignore any other attribute that
-  doesn't change the ABI, with a warning;
+  `always_inline`, `noinline`, `tls_model`, `common` and `nocommon`.
+  Pass `always_inline` and `noinline` through as hints. `common` makes an
+  external tentative definition a common symbol (the `common` flag of its
+  object), merged at link time as the ELF linker merges common symbols;
+  `nocommon` is the default, as with GCC's `-fno-common`. Parse and
+  ignore any other attribute that doesn't change the ABI, with a warning;
 - the `transparent_union` attribute, which glibc's `<sys/socket.h>` uses
   with `_GNU_SOURCE` (`__SOCKADDR_ARG`), with GCC's semantics as its
   manual documents them and as black-box tests of GCC establish: an
@@ -354,6 +359,15 @@ GNU extensions required for glibc and common code:
   - bit operations: `__builtin_bswap{16,32,64}`, and
     `__builtin_clz/ctz/popcount` with their `l`/`ll` variants;
   - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`;
+  - the libc string and memory builtins that GCC provides (decision 26):
+    `__builtin_` followed by `memchr`, `memcmp`, `memmove`, `mempcpy`,
+    `memset`, `strcat`, `strchr`, `strcmp`, `strcpy`, `strcspn`,
+    `strdup`, `strndup`, `strlen`, `strnlen`, `strncat`, `strncmp`,
+    `strncpy`, `strpbrk`, `strrchr`, `strspn`, `strstr`, `strcasecmp`,
+    `strncasecmp`, `stpcpy`, `stpncpy`, `bzero`, `bcmp`, `bcopy`, `index`
+    or `rindex`. Each is a call of the libc function, with GCC's
+    prototype, and is never constant-folded. The `_chk` variants are
+    rejected;
   - the overflow-checking builtins `__builtin_add_overflow`,
     `__builtin_sub_overflow` and `__builtin_mul_overflow`, for every
     integer type combination;
@@ -632,7 +646,11 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
   Constraints are parsed into a structured form. The documented subset is
   registers (`r`, `q`, `a`, `b`, `c`, `d`, `S`, `D` and `x`), memory
   (`m`), immediates (`i`, `n`), matching constraints (`0`–`9`) and early
-  clobber (`&`). Anything else is rejected with a diagnostic. Basic
+  clobber (`&`), plus, on x86-64 only, `N` (an unsigned 8-bit immediate,
+  0 to 255, as GCC defines it; the elaborator resolves it to `n`, or
+  drops it when the operand is not such a constant and another
+  alternative remains). Anything else, including `N` on AArch64, where
+  GCC gives it a different meaning, is rejected with a diagnostic. Basic
   (operand-less) `asm` at file scope is a top-level `Asm` item. The
   interpreter reports `unsupported` for any program that executes an `Asm`
   node.
@@ -661,7 +679,8 @@ AST. It defines what each node means, and it is a test oracle.
   observation.
 - **libc.** A model of the functions the tests need:
   `printf`/`puts`/`putchar`, `malloc`/`calloc`/`free`,
-  `memcpy`/`memmove`/`memset`/`memcmp`, `strlen`/`strcmp`/`strcpy`,
+  `memcpy`/`memmove`/`memset`/`memcmp`, `strlen`/`strcmp`/`strcpy`
+  (and the other string and memory functions behind the libc builtins),
   `abort` and `exit`. Any other external call produces `unsupported`,
   never a guess.
 - **Undefined behaviour** is detected and reported as `ub reason
@@ -898,7 +917,11 @@ under `tests/` (Apache-2.0).
      declarations of the object in other files (ISO C makes a tentative
      definition in more than one file undefined, and GCC's default
      `-fno-common` rejects it; tentative definitions become ordinary
-     zero-initialised definitions, never common symbols);
+     zero-initialised definitions, never common symbols, unless the last
+     one has the `common` attribute);
+   - common symbols (`__attribute__((common))`) in several files, and
+     with an ordinary definition in another file, merged as the ELF
+     linker does;
    - compatible redeclarations, and `extern` objects with incomplete and
      complete types;
    - weak symbols and aliases;
