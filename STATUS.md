@@ -141,8 +141,9 @@ Not yet complete, and what remains for each:
   libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
   all of the 285 libc exclusions include `<math.h>` (all of libm and
   complex, and a few others), whose classification macros and comparison
-  functions compute on long double even for float and double (a non-goal). The rest:
-  `#pragma STDC FENV_ACCESS ON`, x87 asm constraints, and three
+  functions compute on long double even for float and double (a non-goal);
+  the 13 that use `#pragma STDC FENV_ACCESS ON` are among them, and that
+  pragma is no longer a reason. The rest: x87 asm constraints, and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
   excluded files and the 30 assembly files assembled unchanged, and
@@ -195,7 +196,7 @@ Not yet complete, and what remains for each:
   by the table, which the output reorders for anonymous members
   (`tests/emitc/progs/anon_member_order.c`).
   What remains: the 285 excluded musl files (long double is a non-goal;
-  the others are `#pragma STDC FENV_ACCESS`, x87 asm constraints
+  the others are x87 asm constraints
   and GNU extensions outside `-std=c99`), and the 16 excluded Valkey files;
   and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
@@ -425,14 +426,43 @@ Not yet complete, and what remains for each:
   preprocessors. Documented in `docs/INTERFACE.md`, *Elaboration
   profiles*; tests in `tests/profile/run.sh` and
   `tests/CFrontendTests/Api.lean`.
-- No access to the floating-point environment (#49): `#pragma STDC
-  FENV_ACCESS ON` (any on-off switch other than `OFF` or `DEFAULT`) and
-  C23's `#pragma STDC FENV_ROUND` with a direction other than
-  `FE_TONEAREST` or `FE_DYNAMIC` are `unsupported.pragma` errors, in every
-  dialect and position and with both preprocessors, so every accepted
-  program rounds to nearest (`docs/PREPROCESSING.md`, `<float.h>`). Tests
-  in `tests/elab/fail/pragma-fenv-*.c`, `tests/elab/ok/pragma-stdc.c` and
-  `tests/cli/run.sh` (both preprocessors).
+- Access to the floating-point environment (ledger 26; #49): `#pragma
+  STDC FENV_ACCESS ON`, `OFF` and `DEFAULT` at file scope and at the start
+  of a compound statement or statement expression, with their scopes (C11
+  7.6.1); elsewhere `pragma.fenv-access-placement`, and an on-off switch
+  other than those `pragma.stdc-malformed`. The floating-point operations
+  in the scope of `ON` carry the AST's `fenvAccess` flag and are never
+  folded; static initialisers and integer constant expressions are still
+  evaluated rounding to nearest. `--emit=c` writes the pragmas again from
+  the flags, compiles each definition with flagged operations with
+  `#pragma GCC optimize ("O0", "rounding-math")`, reads constant
+  operands (constant expressions included) from `static const volatile`
+  objects and stores operations whose values are discarded or may be
+  folded away to `volatile` objects, so that GCC (which ignores the
+  pragma) computes what the program does. The interpreter models the
+  dynamic rounding mode and the five exception flags for `float`,
+  `double` and binary128 `long double`, conversions from `__int128`
+  included (`fesetround`, `fegetround`, `feclearexcept`, `feraiseexcept`,
+  `fetestexcept`), and complex `*` and `/` as GCC's run-time library
+  computes them in the mode; it explores the places of flagged operations
+  among sibling calls, reports a floating-point operation without the
+  flag run in another mode as `ub fenv-access-off`, and reports as
+  unsupported what it does not model (`fenv-flags`: a flag that depends on
+  operations outside the scope; `fenv-printf`; `fenv-access`: x87 `long
+  double`). Atomic floating compound assignments and the conversions of
+  K&R `float` parameters carry the flag too (on the atomic operation and
+  on the parameter). Not supported in the scope: C23's `FENV_ROUND
+  FE_TONEAREST` (`unsupported.pragma`); `FENV_ROUND` with another direction than
+  `FE_TONEAREST` or `FE_DYNAMIC` stays `unsupported.pragma` everywhere.
+  `docs/AST.md`, *The floating-point environment*; `docs/INTERP.md`, *The
+  floating-point environment*. Tests in `tests/elab/fail/pragma-fenv-*.c`,
+  `pragma-stdc-malformed.c` and `pragma-fenv-access-round.c`,
+  `tests/elab/ok/pragma-fenv-access.c`, `tests/CFrontendTests/Bodies.lean`
+  (which operations get the flag), `tests/interp/progs/fenv_*.c` and
+  `tests/ldbl128/progs/fenv.c` (against GCC `-frounding-math` builds, on
+  x86-64 and AArch64), `tests/interp/ub`
+  and `unsupported/fenv_*.c`, and `tests/cli/run.sh` (both preprocessors,
+  and the `--emit=c` output at `-O2`).
 - `long double` in every type position under a profile (#79):
   `--reject=long-double` (also in `--reject=all`) rejects `long double`
   written anywhere in the program, also where it is not a value
@@ -635,6 +665,21 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- `#pragma STDC FENV_ACCESS` (ledger 26; `docs/AST.md`, *The
+  floating-point environment*): `ExprNode.conv`, `arith`, `cmp`,
+  `compoundAssign`, `incDec` and `builtin` have a new last argument
+  `fenvAccess : Bool` (a `match` on them needs one more `_`): true on the
+  floating-point operations in the scope of `#pragma STDC FENV_ACCESS ON`,
+  which round in the dynamic rounding mode, raise their exception flags,
+  and must not be folded or moved across one another or across calls. A
+  program without the pragma has no flag set. In JSON, an optional member
+  `"fenvAccess":true` on those six kinds, written only when true; JSON
+  stays at version 1. `ON` used to be rejected (`unsupported.pragma`); a
+  misplaced or malformed `FENV_ACCESS` pragma is now
+  `pragma.fenv-access-placement` or `pragma.stdc-malformed`. The pragma
+  itself is kept as any other (`Stmt.pragma`, `Program.pragmas`); `--emit=c`
+  prints it from the flags rather than where it was written
+  (`Pragma.EmitKind.fromFlags`).
 - Decision 26 (four features no longer rejected; JSON stays at version 1):
   - `GlobalVar` has a new field `common : Bool := false` (JSON: the
     optional member `"common":true`, after `explicitAlign`, absent when
@@ -957,10 +1002,10 @@ requirement `hardwarefloat`).
   with no `profile.*` diagnostic, and `--reject=all` now includes it, so
   under `all` `__STDC_IEC_559__` is no longer defined. A `match` on
   `ProfileFeature` needs the new case.
-- `#pragma STDC FENV_ACCESS ON`, and `#pragma STDC FENV_ROUND` other than
-  `FE_TONEAREST` or `FE_DYNAMIC`, are now errors (`unsupported.pragma`;
-  #49), where they used to be ignored: a program that elaborates relies on
-  neither the status flags nor a rounding mode other than to nearest.
+- `#pragma STDC FENV_ROUND` other than `FE_TONEAREST` or `FE_DYNAMIC` is
+  now an error (`unsupported.pragma`; #49), where it used to be ignored.
+  (`#pragma STDC FENV_ACCESS ON`, rejected for a while, is now supported:
+  see the first note.)
 - The library entry point is `CFrontend.elaborate : Env → String →
   (file : String := "<input>") → Except (Array Diagnostic) Elaborated`
   (#38; PLAN.md, *Outputs*, since #43), replacing the earlier

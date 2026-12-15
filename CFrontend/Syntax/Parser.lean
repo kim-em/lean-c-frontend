@@ -394,19 +394,35 @@ def isTypedefName (name : String) : P Bool := do
   | some (_, b) => return b
   | none => return false
 
+/-- Whether a pragma is `STDC FENV_ACCESS`, whose position C restricts
+(C11 7.6.1p2). -/
+def fenvAccessPragma (text : String) : Bool :=
+  let words := (text.map fun c => if c.isWhitespace then ' ' else c).splitOn " " |>.filter (!·.isEmpty)
+  words.take 2 == ["STDC", "FENV_ACCESS"]
+
 /-- The pragmas lifted out of the token stream before the current token,
 not yet placed in the tree. Item lists (the translation unit, blocks and
-member lists) place them before their next item. -/
+member lists) place them before their next item. One that came before a
+token of the previous item, inside it, is placed after it; but `STDC
+FENV_ACCESS` may appear only between external declarations and at the
+start of a compound statement, so that one is an error, and dropped (one
+placed elsewhere in an item list the elaborator reports). -/
 def takeLifted : P (Array (Loc × String)) := do
   let s ← get
   let mut i := s.liftedNext
   let mut out := #[]
+  let mut inside := #[]
   while h : i < s.lifted.size do
     let (k, p, t) := s.lifted[i]
     if k > s.pos then break
-    out := out.push (⟨p⟩, t)
+    if k < s.pos && fenvAccessPragma t then inside := inside.push p
+    else out := out.push (⟨p⟩, t)
     i := i + 1
   if i != s.liftedNext then set { s with liftedNext := i }
+  for p in inside do
+    report ⟨p⟩ "pragma.fenv-access-placement" "#pragma STDC FENV_ACCESS must appear outside external \
+      declarations or at the start of a compound statement, before its declarations and statements \
+      (C11 7.6.1p2)"
   return out
 
 def dialect : P Dialect := return (← get).dialect

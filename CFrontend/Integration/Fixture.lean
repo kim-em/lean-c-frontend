@@ -67,11 +67,11 @@ def glob (sym : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.global 
 /-- A local object (here, only parameters). -/
 def loc (name : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.local name)) t l
 /-- Lvalue conversion: the value of an object, of the unqualified type. -/
-def load (e : Expr) : Expr := rv (.conv .lvalue e false) e.ty.unqual e.loc
+def load (e : Expr) : Expr := rv (.conv .lvalue e false false) e.ty.unqual e.loc
 /-- A conversion of kind `k` to `t`, at the operand's position. -/
-def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false) t e.loc
+def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false false) t e.loc
 /-- The conversion of a cast expression, of kind `k` to `t` (`fromCast`). -/
-def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true) t e.loc
+def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true false) t e.loc
 def int (v : Int) (l : SrcPos) : Expr := rv (.intConst v) intT l
 def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bits)) doubleT l
 
@@ -159,7 +159,7 @@ def b := pos "b.c"
 def mainResult : Expr :=
   let sum := call "add" addType #[load (glob "counter" intT (a 3 29 67)), int 2 (a 3 38 76)]
     (a 3 25 63) (a 3 28 66)
-  rv (.cond (rv (.cmp .eq (.signed 32) sum (int 42 (a 3 44 82))) intT (a 3 41 79))
+  rv (.cond (rv (.cmp .eq (.signed 32) sum (int 42 (a 3 44 82)) false) intT (a 3 41 79))
     (int 0 (a 3 49 87)) (int 1 (a 3 53 91))) intT (a 3 47 85)
 
 def unitA : Program :=
@@ -177,7 +177,7 @@ def unitB : Program :=
         init := some { typed := .scalar (int 40 (b 1 15 14)), flat := #[.int 4 40] } }]
     #[defFn "add" addType #[param "a" intT 4 (b 2 13 30), param "b" intT 4 (b 2 20 37)]
         #[.ret (some (rv (.arith .add (.signed 32) (load (loc "a" intT (b 2 32 49)))
-          (load (loc "b" intT (b 2 36 53)))) intT (b 2 34 51)))]
+          (load (loc "b" intT (b 2 36 53))) false) intT (b 2 34 51)))]
         (b 2 5 22)]
 
 end Stage1
@@ -233,7 +233,7 @@ def twiceType : FunType := .mk intT [intT] false true
 def bits5 : Nat := 0x4014000000000000
 def bits2_5 : Nat := 0x4004000000000000
 
-def eq (k : CmpKind) (l r : Expr) (at_ : SrcPos) : Expr := rv (.cmp .eq k l r) intT at_
+def eq (k : CmpKind) (l r : Expr) (at_ : SrcPos) : Expr := rv (.cmp .eq k l r false) intT at_
 def and_ (l r : Expr) (at_ : SrcPos) : Expr := rv (.logAnd l r) intT at_
 
 /-- `hits += 2`: an atomic read-modify-write, sequentially consistent
@@ -314,16 +314,16 @@ def unitB : Program :=
           (ptrT intT) (b 6 14 153)))
         #[.addr "table" 8]]
     #[defFn "twice" twiceType #[param "x" intT 4 (b 7 22 185)]
-        #[.ret (some (rv (.arith .mul (.signed 32) (int 2 (b 7 34 197)) (load (loc "x" intT (b 7 38 201))))
+        #[.ret (some (rv (.arith .mul (.signed 32) (int 2 (b 7 34 197)) (load (loc "x" intT (b 7 38 201))) false)
           intT (b 7 36 199)))]
         (b 7 12 175) (internal := true),
       defFn "add" addType #[param "a" intT 4 (b 8 13 218), param "b" intT 4 (b 8 20 225)]
         #[.ret (some (rv (.arith .add (.signed 32) (load (loc "a" intT (b 8 32 237)))
-          (load (loc "b" intT (b 8 36 241)))) intT (b 8 34 239)))]
+          (load (loc "b" intT (b 8 36 241))) false) intT (b 8 34 239)))]
         (b 8 5 210),
       defFn "half" halfType #[param "x" doubleT 8 (b 9 20 265)]
         #[.ret (some (rv (.arith .div .double (load (loc "x" doubleT (b 9 32 277)))
-          (conv .usualArith doubleT (call "twice" twiceType #[int 1 (b 9 42 287)] (b 9 36 281) (b 9 41 286))))
+          (conv .usualArith doubleT (call "twice" twiceType #[int 1 (b 9 42 287)] (b 9 36 281) (b 9 41 286))) false)
           doubleT (b 9 34 279)))]
         (b 9 8 253)]
     #[greetingText]
@@ -369,7 +369,7 @@ def unitA : Program :=
       defFn "main" mainType #[]
         #[.ret (some (rv (.cond
             (rv (.cmp .eq (.signed 32) (call "total" totalType #[int 4 (a 2 31 48)] (a 2 25 42) (a 2 30 47))
-              (int 26 (a 2 37 54))) intT (a 2 34 51))
+              (int 26 (a 2 37 54)) false) intT (a 2 34 51))
             (int 0 (a 2 42 59)) (int 1 (a 2 46 63))) intT (a 2 40 57))),
           .ret (some (int 0 (a 2 1 18)))]
         (a 2 5 22)]
@@ -377,7 +377,7 @@ def unitA : Program :=
 /-- The canonical size of `v`: its length times the element size, in
 `size_t`. -/
 def vSize (l : SrcPos) : Expr :=
-  rv (.arith .mul (.unsigned 64) (load (loc bound sizeT l)) (rv (.intConst 4) sizeT l)) sizeT l
+  rv (.arith .mul (.unsigned 64) (load (loc bound sizeT l)) (rv (.intConst 4) sizeT l) false) sizeT l
 
 /-- `v[i]`, the subscript at `at_`. -/
 def elem (i : Expr) (vAt at_ : SrcPos) : Expr :=
@@ -391,13 +391,13 @@ def unitB : Program :=
     #[.vlaBound bound (nAt (b 2 9 27)),
       .vlaAlloc "v" (vSize (b 2 7 25)) 4,
       .expr (rv (.assign (elem (int 0 (b 3 5 35)) (b 3 3 33) (b 3 4 34)) (nAt (b 3 10 40))) intT (b 3 8 38)),
-      .expr (rv (.assign (elem (rv (.arith .sub (.signed 32) (nAt (b 4 5 47)) (int 1 (b 4 9 51))) intT (b 4 7 49))
+      .expr (rv (.assign (elem (rv (.arith .sub (.signed 32) (nAt (b 4 5 47)) (int 1 (b 4 9 51)) false) intT (b 4 7 49))
           (b 4 3 45) (b 4 4 46)) (int 6 (b 4 14 56))) intT (b 4 12 54)),
       .vlaExit #["v"] (.ret (some (rv (.arith .add (.signed 32)
         (rv (.arith .add (.signed 32) (load (elem (int 0 (b 5 12 70)) (b 5 10 68) (b 5 11 69)))
-          (load (elem (rv (.arith .sub (.signed 32) (nAt (b 5 19 77)) (int 1 (b 5 23 81))) intT (b 5 21 79))
-            (b 5 17 75) (b 5 18 76)))) intT (b 5 15 73))
-        (castE .cast intT (rv (.vlaSizeof vlaT (vSize (b 5 33 91))) sizeT (b 5 33 91)))) intT (b 5 26 84)))),
+          (load (elem (rv (.arith .sub (.signed 32) (nAt (b 5 19 77)) (int 1 (b 5 23 81)) false) intT (b 5 21 79))
+            (b 5 17 75) (b 5 18 76))) false) intT (b 5 15 73))
+        (castE .cast intT (rv (.vlaSizeof vlaT (vSize (b 5 33 91))) sizeT (b 5 33 91))) false) intT (b 5 26 84)))),
       .vlaFree #["v"]]
     (b 1 5 4)
   -- The bound is a local of the body's block; the array is a local that
@@ -449,7 +449,7 @@ def unitA : Program :=
       defFn "main" mainType #[]
         #[.ret (some (rv (.cond
             (rv (.cmp .eq (.signed 32) (call "twice" twiceType #[int 21 (a 2 31 46)] (a 2 25 40) (a 2 30 45))
-              (int 42 (a 2 38 53))) intT (a 2 35 50))
+              (int 42 (a 2 38 53)) false) intT (a 2 35 50))
             (int 0 (a 2 43 58)) (int 1 (a 2 47 62))) intT (a 2 41 56))),
           .ret (some (int 0 (a 2 1 16)))]
         (a 2 5 20)]

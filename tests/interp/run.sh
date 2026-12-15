@@ -27,9 +27,12 @@
 # Those the interpreter cannot run are listed in KNOWN_UNSUPPORTED, with what
 # every observation must report.
 # Programs are linked with libatomic, for atomic objects that are not
-# lock-free.
+# lock-free, and libm (the <fenv.h> functions, before glibc 2.34).
 # A program whose first two lines say `needs-gcc: N` is skipped with GCC
-# older than N.
+# older than N. `gcc-flags: FLAGS` on one of its first two lines: GCC
+# compiles the original with FLAGS (-frounding-math, for the programs in the
+# scope of `#pragma STDC FENV_ACCESS ON`, which GCC ignores; their --emit=c
+# output needs none).
 # `--no-check` on one of the first two lines of a test: the frontend runs
 # without the checker.
 # The dialect of a program is given on its first line: `lean-cfront: -std=STD`
@@ -94,7 +97,9 @@ for f in "${progs[@]}"; do
   needs=$(head -2 "$f" | sed -n 's|.*needs-gcc: \([0-9]*\).*|\1|p')
   if [ -n "$needs" ] && [ "$gccmajor" -lt "$needs" ]; then oldskipped=$((oldskipped+1)); continue; fi
   ptotal=$((ptotal+1))
-  if ! "$GCC" -O0 -std="$(origstd "$std")" -w -o "$TMP/prog" "$f" -latomic 2> "$TMP/gccerr"; then
+  gflags=$(head -2 "$f" | sed -n 's|.*gcc-flags: \([^*]*[^* ]\) *\*/.*|\1|p')
+  # shellcheck disable=SC2086
+  if ! "$GCC" -O0 -std="$(origstd "$std")" $gflags -w -o "$TMP/prog" "$f" -lm -latomic 2> "$TMP/gccerr"; then
     echo "FAIL $name: gcc rejects it:"; head -5 "$TMP/gccerr"; fail=1; continue
   fi
   status=$("${RUNPROG[@]}" "$TMP/prog" "$TMP/gcc.out")
@@ -129,7 +134,7 @@ for f in "${progs[@]}"; do
     etotal=$((etotal+1))
     if ! "$BIN" $(nocheck "$f") -std="$std" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
       echo "FAIL $name: --emit=c failed:"; head -5 "$TMP/e.err"; fail=1
-    elif ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/eprog" "$TMP/e.c" -latomic 2> "$TMP/gccerr"; then
+    elif ! "$GCC" -O0 -std="$gstd" -w -o "$TMP/eprog" "$TMP/e.c" -lm -latomic 2> "$TMP/gccerr"; then
       echo "FAIL $name: gcc rejects the --emit=c output:"; head -5 "$TMP/gccerr"; fail=1
     else
       estatus=$("${RUNPROG[@]}" "$TMP/eprog" "$TMP/e.out")

@@ -86,10 +86,13 @@ def mkCtx (p : Program) (t : Target) : Ctx := Id.run do
       bySym := bySym.insert fd.symbol i
     info := info.push m
     priv := priv.push ps
-  let pure := pureFunctions p
+  let fenvUsed := usesFenv p
+  let floating := if fenvUsed then floatingFunctions p else {}
+  let pure := pureFunctions p floating
   let (ptrTags, ptrTagNames) := pointerTags p
   return { prog := p, target := t, localInfo := info, funBySymbol := bySym, pureFns := pure,
-           readOnlyFns := readOnlyFunctions p pure, privateLocals := priv, ptrTags, ptrTagNames }
+           readOnlyFns := readOnlyFunctions p pure floating, privateLocals := priv, ptrTags, ptrTagNames,
+           fenvUsed }
 
 /-- The bytes a flattened static initialiser denotes (`denote`, whose
 zero-run merging is proved to preserve them in `Interp/FlatInit.lean`),

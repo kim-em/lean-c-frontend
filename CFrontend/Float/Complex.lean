@@ -17,6 +17,13 @@ subtraction, negation and the mixed real/complex operations are part by part
 and are left to the interpreter. Every operation is the target's C view
 (`a64`, true for AArch64; `CFrontend/Float/CView.lean`): the recovery reads
 the signs of NaNs, which differ between the targets.
+
+The algorithms are written over their arithmetic operations (`Ops`), each
+giving the exceptions it raises, which are accumulated: the C view's
+(`Ops.default`, raising none), or those of a rounding mode
+(`CFrontend.Interp`, in the scope of `#pragma STDC FENV_ACCESS ON`). The
+comparisons and sign operations of the algorithms raise nothing when the
+operands are numbers.
 -/
 
 namespace CFrontend.Float.Complex
@@ -41,67 +48,114 @@ private def box (v : FloatBits) : FloatBits :=
 private def zeroNaN (v : FloatBits) : FloatBits :=
   if v.isNaN then copysign (zeroOf v) v else v
 
+/-- The arithmetic operations of the algorithms, each with the exceptions
+(a bit mask) it raises. -/
+structure Ops where
+  add : FloatBits → FloatBits → FloatBits × Nat
+  sub : FloatBits → FloatBits → FloatBits × Nat
+  mul : FloatBits → FloatBits → FloatBits × Nat
+  div : FloatBits → FloatBits → FloatBits × Nat
+  fma : FloatBits → FloatBits → FloatBits → FloatBits × Nat
+  convert : FloatFormat → FloatBits → FloatBits × Nat
+
+/-- The C view's operations (in the default environment), raising none. -/
+def Ops.default (a64 : Bool) : Ops where
+  add x y := (FloatBits.add a64 x y, 0)
+  sub x y := (FloatBits.sub a64 x y, 0)
+  mul x y := (FloatBits.mul a64 x y, 0)
+  div x y := (FloatBits.div a64 x y, 0)
+  fma x y z := (FloatBits.fma a64 x y z, 0)
+  convert f x := (FloatBits.convert a64 f x, 0)
+
+/-- A computation accumulating exceptions. -/
+abbrev CM := StateM Nat
+
+private def raise (p : FloatBits × Nat) : CM FloatBits := do
+  modify (· ||| p.2)
+  return p.1
+
 /-- `(a + bi)(c + di)`: `x = ac - bd`, `y = ad + bc`, each product rounded,
 then C11 G.5.1 Example 1's recovery of infinities when both parts are NaN. -/
+def mulM (o : Ops) (a b c d : FloatBits) : CM (FloatBits × FloatBits) := do
+  let m (x y : FloatBits) := raise (o.mul x y)
+  let ac ← m a c
+  let bd ← m b d
+  let ad ← m a d
+  let bc ← m b c
+  let x ← raise (o.sub ac bd)
+  let y ← raise (o.add ad bc)
+  if !(x.isNaN && y.isNaN) then return (x, y)
+  -- `a` or `b` infinite.
+  let r1 := a.isInf || b.isInf
+  let (a, b, c, d) :=
+    if r1 then (box a, box b, zeroNaN c, zeroNaN d) else (a, b, c, d)
+  -- `c` or `d` infinite.
+  let r2 := c.isInf || d.isInf
+  let (a, b, c, d) :=
+    if r2 then (zeroNaN a, zeroNaN b, box c, box d) else (a, b, c, d)
+  -- An overflowed product.
+  let r3 := !r1 && !r2 && (ac.isInf || bd.isInf || ad.isInf || bc.isInf)
+  let (a, b, c, d) :=
+    if r3 then (zeroNaN a, zeroNaN b, zeroNaN c, zeroNaN d) else (a, b, c, d)
+  if r1 || r2 || r3 then
+    let ac ← m a c
+    let bd ← m b d
+    let re ← m (posInf x) (← raise (o.sub ac bd))
+    let ad ← m a d
+    let bc ← m b c
+    let im ← m (posInf x) (← raise (o.add ad bc))
+    return (re, im)
+  else return (x, y)
+
 def mul (a64 : Bool) (a b c d : FloatBits) : FloatBits × FloatBits :=
-  let m := FloatBits.mul a64
-  let ac := m a c
-  let bd := m b d
-  let ad := m a d
-  let bc := m b c
-  let x := sub a64 ac bd
-  let y := add a64 ad bc
-  if !(x.isNaN && y.isNaN) then (x, y)
-  else
-    -- `a` or `b` infinite.
-    let r1 := a.isInf || b.isInf
-    let (a, b, c, d) :=
-      if r1 then (box a, box b, zeroNaN c, zeroNaN d) else (a, b, c, d)
-    -- `c` or `d` infinite.
-    let r2 := c.isInf || d.isInf
-    let (a, b, c, d) :=
-      if r2 then (zeroNaN a, zeroNaN b, box c, box d) else (a, b, c, d)
-    -- An overflowed product.
-    let r3 := !r1 && !r2 && (ac.isInf || bd.isInf || ad.isInf || bc.isInf)
-    let (a, b, c, d) :=
-      if r3 then (zeroNaN a, zeroNaN b, zeroNaN c, zeroNaN d) else (a, b, c, d)
-    if r1 || r2 || r3 then
-      (m (posInf x) (sub a64 (m a c) (m b d)), m (posInf x) (add a64 (m a d) (m b c)))
-    else (x, y)
+  (mulM (Ops.default a64) a b c d).run' 0
 
 /-- C11 G.5.1 Example 2's recovery, applied to the quotient `(x, y)` of
 `(a + bi)/(c + di)` when both parts are NaN. The products here have a
 factor `0` or `±1`, so they are exact and fusing them would not matter. -/
-def divRecover (a64 : Bool) (a b c d x y : FloatBits) : FloatBits × FloatBits :=
-  let m := FloatBits.mul a64
-  if !(x.isNaN && y.isNaN) then (x, y)
+def divRecoverM (o : Ops) (a b c d x y : FloatBits) : CM (FloatBits × FloatBits) := do
+  let m (x y : FloatBits) := raise (o.mul x y)
+  if !(x.isNaN && y.isNaN) then return (x, y)
   else if c.isZero && d.isZero && (!a.isNaN || !b.isNaN) then
     let i := copysign (posInf c) c
-    (m i a, m i b)
+    return (← m i a, ← m i b)
   else if (a.isInf || b.isInf) && c.isFinite && d.isFinite then
     let a := box a
     let b := box b
-    (m (posInf x) (add a64 (m a c) (m b d)), m (posInf x) (sub a64 (m b c) (m a d)))
+    let re ← m (posInf x) (← raise (o.add (← m a c) (← m b d)))
+    let im ← m (posInf x) (← raise (o.sub (← m b c) (← m a d)))
+    return (re, im)
   else if (c.isInf || d.isInf) && a.isFinite && b.isFinite then
     let c := box c
     let d := box d
-    (m (zeroOf x) (add a64 (m a c) (m b d)), m (zeroOf x) (sub a64 (m b c) (m a d)))
-  else (x, y)
+    let re ← m (zeroOf x) (← raise (o.add (← m a c) (← m b d)))
+    let im ← m (zeroOf x) (← raise (o.sub (← m b c) (← m a d)))
+    return (re, im)
+  else return (x, y)
+
+def divRecover (a64 : Bool) (a b c d x y : FloatBits) : FloatBits × FloatBits :=
+  (divRecoverM (Ops.default a64) a b c d x y).run' 0
 
 /-- `float _Complex` division (both targets): the parts widen to binary64,
 `x = (ac + bd)/(c² + d²)`, `y = (bc - ad)/(c² + d²)`, each part rounds to
 binary32, and then the recovery, in binary32 on the original parts (GCC 15:
 `(FLT_MAX + FLT_MAX i)/(∞ + ∞ i)` has the real part `0·(FLT_MAX + FLT_MAX) =
 0·∞`, a NaN, which in binary64 would be `0`). -/
-def divFloat (a64 : Bool) (a b c d : FloatBits) : FloatBits × FloatBits :=
-  let m := FloatBits.mul a64
-  let w := convert a64 .binary64
+def divFloatM (o : Ops) (a b c d : FloatBits) : CM (FloatBits × FloatBits) := do
+  let m (x y : FloatBits) := raise (o.mul x y)
+  let w (x : FloatBits) := raise (o.convert .binary64 x)
   let (a0, b0, c0, d0) := (a, b, c, d)
-  let (a, b, c, d) := (w a, w b, w c, w d)
-  let den := add a64 (m c c) (m d d)
-  let x := FloatBits.div a64 (add a64 (m a c) (m b d)) den
-  let y := FloatBits.div a64 (sub a64 (m b c) (m a d)) den
-  divRecover a64 a0 b0 c0 d0 (convert a64 .binary32 x) (convert a64 .binary32 y)
+  let a ← w a
+  let b ← w b
+  let c ← w c
+  let d ← w d
+  let den ← raise (o.add (← m c c) (← m d d))
+  let x ← raise (o.div (← raise (o.add (← m a c) (← m b d))) den)
+  let y ← raise (o.div (← raise (o.sub (← m b c) (← m a d))) den)
+  divRecoverM o a0 b0 c0 d0 (← raise (o.convert .binary32 x)) (← raise (o.convert .binary32 y))
+
+def divFloat (a64 : Bool) (a b c d : FloatBits) : FloatBits × FloatBits :=
+  (divFloatM (Ops.default a64) a b c d).run' 0
 
 /-- A binary64 bit pattern. -/
 private def dbl (n : Nat) : FloatBits := .binary64 (BitVec.ofNat 64 n)
@@ -137,37 +191,43 @@ private def fmax (x y : FloatBits) : FloatBits :=
 
 /-- `double _Complex` division: the scaling, Smith's algorithm with GCC's
 alternative for `|r| < DBL_MIN`, and the recovery on the scaled values.
-On AArch64 each `p·q + s` is a fused multiply-add; on x86-64 it is a product
-and then a sum. -/
-def divDouble (a64 : Bool) (a b c d : FloatBits) : FloatBits × FloatBits :=
-  let m := FloatBits.mul a64
-  let dv := FloatBits.div a64
-  let ma (p q s : FloatBits) : FloatBits :=
-    if a64 then fma a64 p q s else add a64 (m p q) s
+On AArch64 each `p·q + s` (and `s - p·q`) is a fused multiply-add; on x86-64
+it is a product and then a sum (a difference). -/
+def divDoubleM (a64 : Bool) (o : Ops) (a b c d : FloatBits) : CM (FloatBits × FloatBits) := do
+  let m (x y : FloatBits) := raise (o.mul x y)
+  let dv (x y : FloatBits) := raise (o.div x y)
+  let ma (p q s : FloatBits) : CM FloatBits := do
+    if a64 then raise (o.fma p q s) else raise (o.add (← m p q) s)
+  -- `s - p·q` (which rounds `p·q`, not `(-p)·q`, in a directed mode).
+  let ms (p q s : FloatBits) : CM FloatBits := do
+    if a64 then raise (o.fma p.neg q s) else raise (o.sub s (← m p q))
   let ab := fmax a.fabs b.fabs
   let cd := fmax c.fabs d.fabs
-  let sc (k : FloatBits) : FloatBits × FloatBits × FloatBits × FloatBits :=
-    let s (v : FloatBits) : FloatBits := if v.isNaN then v.quiet else m v k
-    (s a, s b, s c, s d)
-  let (a, b, c, d) :=
+  let sc (k : FloatBits) : CM (FloatBits × FloatBits × FloatBits × FloatBits) := do
+    let s (v : FloatBits) : CM FloatBits := if v.isNaN then pure v.quiet else m v k
+    return (← s a, ← s b, ← s c, ← s d)
+  let (a, b, c, d) ←
     if ge cd big then sc half
     else if lt cd scaleDown || (lt ab bigDivS && lt cd bigDivS) then sc scaleUp
-    else (a, b, c, d)
-  let (x, y) :=
+    else pure (a, b, c, d)
+  let (x, y) ← do
     if lt c.fabs d.fabs then
-      let r := dv c d
-      let den := ma c r d
+      let r ← dv c d
+      let den ← ma c r d
       if ge r.fabs dblMin then
-        (dv (ma a r b) den, dv (ma b r a.neg) den)
+        pure (← dv (← ma a r b) den, ← dv (← ma b r a.neg) den)
       else
-        (dv (ma c (dv a d) b) den, dv (ma c (dv b d) a.neg) den)
+        pure (← dv (← ma c (← dv a d) b) den, ← dv (← ma c (← dv b d) a.neg) den)
     else
-      let r := dv d c
-      let den := ma d r c
+      let r ← dv d c
+      let den ← ma d r c
       if ge r.fabs dblMin then
-        (dv (ma b r a) den, dv (ma a.neg r b) den)
+        pure (← dv (← ma b r a) den, ← dv (← ms a r b) den)
       else
-        (dv (ma d (dv b c) a) den, dv (ma d.neg (dv a c) b) den)
-  divRecover a64 a b c d x y
+        pure (← dv (← ma d (← dv b c) a) den, ← dv (← ms d (← dv a c) b) den)
+  divRecoverM o a b c d x y
+
+def divDouble (a64 : Bool) (a b c d : FloatBits) : FloatBits × FloatBits :=
+  (divDoubleM a64 (Ops.default a64) a b c d).run' 0
 
 end CFrontend.Float.Complex

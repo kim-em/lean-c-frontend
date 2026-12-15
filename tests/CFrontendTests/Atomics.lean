@@ -28,14 +28,14 @@ mutual
 /-- Every expression in an expression, in pre-order. -/
 partial def exprs (x : Expr) : List Expr :=
   let kids : List Expr := match x.node with
-    | .conv _ a _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
-    | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ => [a]
-    | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+    | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
+    | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ => [a]
+    | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
     | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => [a, b]
     | .cond a b c | .atomicCompareExchange a b c .. => [a, b, c]
     | .call f args _ => f :: args.toList
-    | .builtin _ args _ => args.toList
+    | .builtin _ args _ _ => args.toList
     | .stmtExpr _ body v => body.toList.flatMap stmtExprs ++ v.toList
     | _ => []
   x :: kids.flatMap exprs
@@ -101,7 +101,7 @@ def sharedComposites : String :=
 /-- A call of the function `f`. -/
 def calls (f : String) (x : Expr) : Bool :=
   match x.node with
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _) _) _ _ _) _ _ => g == f
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _) _ _) _ _ _) _ _ => g == f
   | _ => false
 
 /-- A comma expression whose left operand is a call. -/
@@ -113,7 +113,7 @@ def callFirst (x : Expr) : Bool :=
 /-- A call of the generic `__atomic_compare_exchange` whose orders are not
 both constants. -/
 def casRuntimeOrders : ExprNode → Bool
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _) _) _ _ _) args _ =>
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _) _ _) _ _ _) args _ =>
     g == "__atomic_compare_exchange" &&
       !(args[4]?.any (·.node matches .intConst _)) && !(args[5]?.any (·.node matches .intConst _))
   | _ => false
@@ -145,7 +145,7 @@ def elabTests : List TestCase :=
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"
      "int a[2], i; int o(void); int f(void) { return __atomic_fetch_add(&a[i++], 1, o()); }" "f"
-     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _) ..) _) (fun _ => true),
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
    shape "a va_arg order is evaluated (it has side effects)"
      "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
      (· matches .vaArg _) (fun _ => true),
@@ -207,7 +207,7 @@ def elabTests : List TestCase :=
    shape "x += 2 is a read-modify-write giving the new value"
      "_Atomic long x; long f(void) { return x += 2; }" "f" isRMW fun x =>
        match x.node with
-       | .atomicRMW (.arith .add (.signed 64) _ .usualArith .assign) _ _ false .seqCst => true
+       | .atomicRMW (.arith .add (.signed 64) _ .usualArith .assign _) _ _ false .seqCst => true
        | _ => false,
    shape "x++ gives the old value"
      "_Atomic int x; int f(void) { return x++; }" "f" isRMW fun x =>
@@ -219,13 +219,13 @@ def elabTests : List TestCase :=
      "struct S { char c[3]; }; _Atomic struct S s; struct S f(void) { return s; }" "f" isCall fun x =>
        match x.node with
        | .call fe args _ => (match fe.node with
-           | .conv .functionDecay v _ => v.node == .var (.global "__atomic_load")
+           | .conv .functionDecay v _ _ => v.node == .var (.global "__atomic_load")
            | _ => false) && args.size == 4 && args[0]!.node == .intConst 3 && args[3]!.node == .intConst 5
        | _ => false,
    shape "__atomic_fetch_add on int computes in unsigned int"
      "int i; int f(void) { return __atomic_fetch_add(&i, 1, 0); }" "f" isRMW fun x =>
        match x.node with
-       | .atomicRMW (.arith .add (.unsigned 32) ct .assign .assign) _ v true .relaxed =>
+       | .atomicRMW (.arith .add (.unsigned 32) ct .assign .assign _) _ v true .relaxed =>
          ct.ty == .int .uint && v.ty.ty == .int .uint
        | _ => false,
    shape "__atomic_add_fetch on a pointer adds bytes"
@@ -301,8 +301,8 @@ def checkTests : List TestCase :=
        (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst) intT) intT
        #[alignedP]),
    pass "atomic load" (withA aInt (e (.atomicLoad (ga) .seqCst) intT)),
-   reject "plain read of an atomic object" (withA aInt (e (.conv .lvalue (ga) false) intT)),
-   reject "plain read of an atomic object, typed atomic" (withA aInt (e (.conv .lvalue (ga) false) aInt)),
+   reject "plain read of an atomic object" (withA aInt (e (.conv .lvalue (ga) false false) intT)),
+   reject "plain read of an atomic object, typed atomic" (withA aInt (e (.conv .lvalue (ga) false false) aInt)),
    reject "atomic load with a release order" (withA aInt (e (.atomicLoad (ga) .release) intT)),
    reject "atomic load of the wrong type" (withA aInt (e (.atomicLoad (ga) .seqCst) longT) longT),
    reject "atomic type with the wrong alignment"
@@ -329,17 +329,17 @@ def checkTests : List TestCase :=
    pass "compare-exchange"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire) (ty (.int .bool))) false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with a failure order stronger than the success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst) (ty (.int .bool))) false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with an acquire failure order after a consume success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire) (ty (.int .bool))) false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "a pointer to an atomic void"
      (withGlobals #[gvar "p" (ptr (ty (.atomic .void 4 4))) none]),
@@ -351,7 +351,7 @@ def checkTests : List TestCase :=
      (withA aInt (e (.atomicRMW (.arith .shr (.unsigned 32) uintT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
    reject "compare-exchange with an rvalue expected value"
      (withA aInt (e (.conv .assign
-       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst) (ty (.int .bool))) false) intT)),
+       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst) (ty (.int .bool))) false false) intT)),
    pass "fence" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
      (some (.block #[] #[.expr (e (.atomicFence .seqCst) voidT), .ret none]))]),
    reject "fence of a non-void type" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
