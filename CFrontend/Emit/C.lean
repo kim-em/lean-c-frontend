@@ -167,6 +167,10 @@ structure EState where
   /-- The lifted statics printed in a function that is not an inline
   definition (with file-scope asm), by symbol. -/
   inFunction : Std.HashSet String := {}
+  /-- Whether an integer `+=` a pointer was printed (`intPtrAddAssign`,
+  `AtomicRMWOp.intPtrAdd`), which GCC 14 and later reject without
+  `-fpermissive` unless `-Wint-conversion` is disabled. -/
+  intPtrAdd : Bool := false
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -699,7 +703,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b => r (r (r acc x) a) b
   | .call fn args _ => args.foldl r (r acc fn)
@@ -1229,6 +1233,10 @@ partial def pe (e : Expr) : M (String × Bool) := do
     wrap ((← pe l).1 ++ " " ++ arithOpStr op ++ "= " ++ (← pe r).1)
   | .ptrCompoundAssign l i _ sub =>
     wrap ((← pe l).1 ++ (if sub then " -= " else " += ") ++ (← pe i).1)
+  -- As written: `x += p` is its own operation, with one evaluation of `x`.
+  | .intPtrAddAssign l q _ _ =>
+    modify fun s => { s with intPtrAdd := true }
+    wrap ((← pe l).1 ++ " += " ++ (← pe q).1)
   | .incDec pre inc l _ _ | .ptrIncDec pre inc l _ =>
     let op := if inc then "++" else "--"
     let l := (← pe l).1
@@ -1425,6 +1433,10 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
       | _ => v
     return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
   let name (n : String) := if fetchOld then s!"__atomic_fetch_{n}" else s!"__atomic_{n}_fetch"
+  -- `x += p` on an atomic integer: only compound assignment makes it.
+  if let .intPtrAdd .. := op then
+    modify fun s => { s with intPtrAdd := true }
+    return ← wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
   match op, rmwBuiltinOp op with
   | .ptrAdd sz sub, _ =>
     -- The builtins add bytes; a scaled operand (Clang's `__c11_atomic`
@@ -1435,6 +1447,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
   | _, some n => atomicCall (name n) [← addrE obj, ← top (rmwOperand v vt), orderMacro o]
   | .arith a .., none => wrap ((← pe obj).1 ++ " " ++ arithOpStr a ++ "= " ++ (← pe v).1)
   | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)
+  | .intPtrAdd .., none => wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
 
 /-- An expression with its outermost parentheses removed. -/
 partial def top (e : Expr) : M String := do
@@ -2614,7 +2627,7 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ =>
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
     constStringsE (constStringsE acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b =>
     constStringsE (constStringsE (constStringsE acc x) a) b
@@ -2981,6 +2994,9 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
         (p.fileAsms.map fileAsmLine)
   let flags := if t.ccFlags.isEmpty then "" else s!" (compile with {" ".intercalate t.ccFlags})"
   let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name}{flags} */"]
+  -- An integer `+=` a pointer (GCC's extension, `-fpermissive`): printed as
+  -- written, with GCC's `-Wint-conversion` (an error from GCC 14 on) off.
+  if s1.intPtrAdd then out := out.push "#pragma GCC diagnostic ignored \"-Wint-conversion\""
   -- A binary64 `long double` (`Target.longDouble64`) needs GCC's
   -- `-mlong-double-64`; the output says so, and refuses to compile without.
   if t.longDouble64 then

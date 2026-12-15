@@ -550,6 +550,9 @@ instance : Decidable (CompoundAssignOK Γ op k l r ct a b T cat) := by
   unfold CompoundAssignOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrCompoundAssignOK Γ l i sz T cat) := by
   unfold PtrCompoundAssignOK; infer_instance
+instance : Decidable (IntPtrFromOK fromC A) := by unfold IntPtrFromOK; infer_instance
+instance : Decidable (IntPtrAddAssignOK Γ l q sz fromC T cat) := by
+  unfold IntPtrAddAssignOK; infer_instance
 instance : Decidable (IncDecOK Γ l k ct T cat) := by
   unfold IncDecOK; repeat' (first | infer_instance | split)
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
@@ -1325,6 +1328,13 @@ def checkExpr (C : Ctx) : Expr → Check
       loc (C.fnMsg "pointer compound assignment: operands or element size wrong (6.5.16.2)")
     checkExpr C l
     checkExpr C idx
+  | .mk (.intPtrAddAssign l q sz fromC) T cat loc => do
+    common C T cat loc
+    req (decide (IntPtrAddAssignOK C.env l q sz fromC T cat) &&
+        !constTyB C.consts l.ty)
+      loc (C.fnMsg "integer += pointer: operands, element size or conversion wrong")
+    checkExpr C l
+    checkExpr C q
   | .mk (.incDec _ _ l k ct) T cat loc => do
     common C T cat loc
     req (decide (IncDecOK C.env l k ct T cat) &&

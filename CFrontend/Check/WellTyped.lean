@@ -669,7 +669,7 @@ def bindersN (acc : List String × List String) : ExprNode → List String × Li
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     bindersE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     bindersE (bindersE acc a) b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
@@ -726,7 +726,7 @@ def vmStaticsN (acc : List String) : ExprNode → List String
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     vmStaticsE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     vmStaticsE (vmStaticsE acc a) b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
@@ -1687,6 +1687,22 @@ def PtrCompoundAssignOK (l idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat
     isPromotedArith Γ.target idx.ty.ty ∧ ptrElemSize Γ.target Γ.prog l.ty.ty = some sz ∧
     T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
+/-- The conversion of a pointer sum back to the integer type `A` of `x += p`
+(`intPtrAddAssign`, `AtomicRMWOp.intPtrAdd`): `toBool` to `_Bool`,
+otherwise `pointerToInt` (6.3.2.3p6). -/
+def IntPtrFromOK (fromC : ConvKind) (A : CType) : Prop :=
+  (fromC = .toBool ∧ A.erase = .int .bool) ∨ (fromC = .pointerToInt ∧ A.erase ≠ .int .bool)
+
+/-- `x += p` on an integer lvalue and a pointer (a GNU extension, which C11
+6.5.16.2p1 does not allow; `intPtrAddAssign`): an integer lvalue, a pointer
+rvalue whose element size is `sz`, the index being the lvalue's value, and
+the sum converted back to the lvalue's type. -/
+def IntPtrAddAssignOK (l q : Expr) (sz : Nat) (fromC : ConvKind) (T : QualType) (cat : ValueCat) :
+    Prop :=
+  cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isIntegerTy Γ.prog l.ty.ty ∧ q.cat = .rvalue ∧
+    ptrElemSize Γ.target Γ.prog q.ty.ty = some sz ∧ IntPtrFromOK fromC l.ty.ty ∧
+    T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
+
 /-- `++`/`--` on a real lvalue (6.5.2.4, 6.5.3.1; not a complex one, which
 GCC accepts as an extension): computed as `+= 1`,
 in the common type of the operand and `int` (for a bit-field, the operand
@@ -1938,7 +1954,8 @@ def AtomicExchangeOK (x v : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 non-atomic type `A` with operand `v`, as compound assignment on `A`
 (6.5.16.2, see `CompoundAssignOK`; a shift is computed in the promoted
 type of `A`, 6.5.7p3), as GCC's nand on integers, or as pointer
-arithmetic on a pointer, scaled by the pointee's size or by 1. -/
+arithmetic on a pointer, scaled by the pointee's size or by 1, or as
+`x += p` on an integer and a pointer (`IntPtrAddAssignOK`). -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
   | .arith o k ct toC fromC =>
@@ -1956,6 +1973,8 @@ def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   | .ptrAdd sz _ =>
     (ptrElemSize Γ.target Γ.prog A = some sz ∨ (isPointerTy A ∧ sz = 1)) ∧
       isIntegerTy Γ.prog v.ty.ty ∧ isPromotedArith Γ.target v.ty.ty
+  | .intPtrAdd sz fromC =>
+    isIntegerTy Γ.prog A ∧ ptrElemSize Γ.target Γ.prog v.ty.ty = some sz ∧ IntPtrFromOK fromC A
 
 /-- An atomic read-modify-write: any order; an rvalue operand; the result
 (old or new value) has the object's non-atomic type. -/
@@ -2324,6 +2343,9 @@ inductive ExprWT : Env → Expr → Prop
   | ptrCompoundAssign : Common Γ T cat → PtrCompoundAssignOK Γ l idx sz T cat →
       ¬ ConstWithin Γ.prog l.ty → ExprWT Γ l → ExprWT Γ idx →
       ExprWT Γ (.mk (.ptrCompoundAssign l idx sz sub) T cat loc)
+  | intPtrAddAssign : Common Γ T cat → IntPtrAddAssignOK Γ l q sz fromC T cat →
+      ¬ ConstWithin Γ.prog l.ty → ExprWT Γ l → ExprWT Γ q →
+      ExprWT Γ (.mk (.intPtrAddAssign l q sz fromC) T cat loc)
   | incDec : Common Γ T cat → IncDecOK Γ l k ct T cat → ¬ ConstWithin Γ.prog l.ty →
       ExprWT Γ l → ExprWT Γ (.mk (.incDec pre inc l k ct) T cat loc)
   | ptrIncDec : Common Γ T cat → PtrIncDecOK Γ l sz T cat → ¬ ConstWithin Γ.prog l.ty →

@@ -572,6 +572,7 @@ partial def px (e : Expr) : B String := do
   | .compoundAssign op k l r ct _ _ =>
     return s!"({arithOpName op}=.{arithKindStr k} {← tyB ct} {← px l} {← px r})"
   | .ptrCompoundAssign l i _ sub => return s!"(ptr{if sub then "-=" else "+="} {← px l} {← px i})"
+  | .intPtrAddAssign l q _ _ => return s!"(int+=ptr {← px l} {← px q})"
   | .incDec pre inc l k ct => return s!"({if pre then "pre" else "post"}{if inc then "++" else "--"}.{arithKindStr k} {← tyB ct} {← px l})"
   | .ptrIncDec pre inc l _ => return s!"(ptr{if pre then "pre" else "post"}{if inc then "++" else "--"} {← px l})"
   | .call f args ft =>
@@ -629,6 +630,7 @@ partial def px (e : Expr) : B String := do
       | .arith a k ct _ _ => pure s!"{arithOpName a}.{arithKindStr k} {← tyB ct}"
       | .nand k ct _ _ => pure s!"nand.{arithKindStr k} {← tyB ct}"
       | .ptrAdd n sub => pure s!"ptr{if sub then "-" else "+"}.{n}"
+      | .intPtrAdd n _ => pure s!"int+ptr.{n}"
     return s!"(atomic-rmw {ops}{if old then " fetch-old" else ""}.{o.name} {← px x} {← px v})"
   | .atomicCompareExchange x ex d w s f =>
     return s!"(atomic-cas{if w then "-weak" else ""}.{s.name}.{f.name} {← px x} {← px ex} {← px d})"

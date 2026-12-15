@@ -31,7 +31,7 @@ partial def exprs (x : Expr) : List Expr :=
     | .conv _ a _ | .unary _ _ a | .logNot a | .deref a | .addrOf a | .member a _ _ | .bitField a _ _
     | .vaArg a | .incDec _ _ a _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ => [a]
     | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-    | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
+    | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
     | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ => [a, b]
     | .cond a b c | .atomicCompareExchange a b c .. => [a, b, c]
     | .call f args _ => f :: args.toList

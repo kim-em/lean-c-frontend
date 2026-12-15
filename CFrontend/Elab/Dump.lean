@@ -56,6 +56,7 @@ def atomicOpName : ExprNode → Option String
       | .arith a .. => arithOpName a
       | .nand .. => "nand"
       | .ptrAdd sz sub => s!"{if sub then "ptr-sub" else "ptr-add"} {sz}"
+      | .intPtrAdd sz _ => s!"int-ptr-add {sz}"
     some s!"{if old then "fetch-" else ""}{n} {o.name}"
   | .atomicCompareExchange _ _ _ w s f =>
     some s!"compare-exchange{if w then "-weak" else ""} {s.name} {f.name}"
@@ -89,7 +90,7 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _ | .bitField x _ _
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ => exprAtomics acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
-  | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
+  | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     exprAtomics (exprAtomics acc a) b
   | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>

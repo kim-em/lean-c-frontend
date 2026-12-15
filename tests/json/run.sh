@@ -11,6 +11,7 @@
 #     - the `--emit=json` output validates against docs/ast.schema.json;
 #     - `--decode-json` reads it back: with --emit=json it reproduces the
 #       file byte for byte, and its summary is that of --emit=summary.
+#     Those of tests/json/permissive are encoded with -fpermissive.
 #  3. The decoder refuses other versions and formats, malformed JSON and
 #     corrupted encodings, each with its diagnostic identifier.
 #  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
@@ -69,6 +70,22 @@ for f in "$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*
     fi
     ok
   done
+done
+# Programs that elaborate only with -fpermissive (tests/json/permissive):
+# the round trip and the schema, as above.
+for f in "$ROOT"/tests/json/permissive/*.c; do
+  name="permissive-$(basename "$f" .c)"
+  j="$WORK/$name.json"
+  if ! out=$("$BIN" -fpermissive -w --emit=json-roundtrip "$f" 2>&1); then
+    bad "$name: json round trip:"; echo "$out" | head -5; continue
+  fi
+  "$BIN" -fpermissive -w --emit=json -o "$j" "$f" || { bad "$name: --emit=json"; continue; }
+  jsons+=("$j")
+  if ! "$BIN" --decode-json --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
+      || ! cmp -s "$j" "$WORK/re.json"; then
+    bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue
+  fi
+  ok
 done
 if $SCHEMA "$ROOT/docs/ast.schema.json" "${jsons[@]}"; then
   echo "ok ${#jsons[@]} encodings validate against the schema"; ok
