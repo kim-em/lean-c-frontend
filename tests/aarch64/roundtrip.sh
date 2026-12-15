@@ -38,7 +38,7 @@ fi
 # of packed structures as instructions that fault on AArch64 (the
 # original dies of SIGBUS); the frontend calls libatomic for them, since
 # they are not lock-free (PLAN.md, Expressions), and the output runs.
-declare -A EXCLUDED=([interp/progs/atomic_libatomic.c]="misaligned atomic accesses, which GCC's code does not survive on AArch64")
+declare -A EXCLUDED=([interp/progs/atomic_libatomic.c]="misaligned atomic accesses, which GCC's code does not survive on AArch64" [interp/progs/atomic_ptr_address_packed.c]="a misaligned atomic access, which GCC's code does not survive on AArch64")
 declare -p EXCLUDED > "$W/excluded.sh"
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }

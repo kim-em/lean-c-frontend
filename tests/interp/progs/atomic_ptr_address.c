@@ -3,14 +3,12 @@
    arithmetic (docs/AST.md, Atomic operations): from a null pointer or out
    of its object it is not undefined, and the result regains provenance
    as an integer converted to a pointer does. The GCC builtins add bytes;
-   `+=` and `++` on an `_Atomic` pointer add elements. A pointer member of
-   a packed structure is not lock-free, so its builtins become the
-   compare-exchange loop, which computes the same way. */
+   `+=` and `++` on an `_Atomic` pointer add elements. (The compare-exchange loop,
+   for a pointer that is not lock-free, is atomic_ptr_address_packed.c.) */
 #include <stdio.h>
 #include <stdint.h>
 
 struct big { char c[100]; };
-struct __attribute__((packed)) pk { char c; int *p; };
 
 int main(void) {
   int *p = 0;
@@ -44,13 +42,5 @@ int main(void) {
   *aq = 7;
   printf("%d %d %d\n", a[1], a[2], (int)(q - a));
 
-  /* Not lock-free: the loop, also from null. */
-  struct pk k = {1, 0};
-  r = __atomic_add_fetch(&k.p, 12, __ATOMIC_SEQ_CST);
-  printf("%lu %lu\n", (unsigned long)(uintptr_t)r, (unsigned long)(uintptr_t)k.p);
-  k.p = a;
-  __atomic_fetch_add(&k.p, 3 * sizeof(int), __ATOMIC_SEQ_CST);
-  *k.p = 9;
-  printf("%d\n", a[3]);
   return 0;
 }
