@@ -27,6 +27,7 @@ def intKindSpelling : IntKind → String
   | .long => "long" | .ulong => "unsigned long" | .llong => "long long"
   | .ullong => "unsigned long long"
   | .int128 => "__int128" | .uint128 => "unsigned __int128"
+  | .bits s w => s!"{if s then "" else "unsigned "}{w}-bit integer"
 
 def linkageName : Linkage → String
   | .external => "external" | .internal => "internal" | .none => "none"
@@ -184,6 +185,10 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       if !vlas.isEmpty then
         out := out ++ "  variable length arrays: " ++
           ", ".intercalate (vlas.toList.map fun v => s!"{v.name}: {ty v.type}") ++ "\n"
+      let regs := b.locals.filterMap fun v => v.asmRegister.map (v, ·)
+      if !regs.isEmpty then
+        out := out ++ "  register variables: " ++
+          ", ".intercalate (regs.toList.map fun (v, r) => s!"{v.name}: {ty v.type} in {r}") ++ "\n"
       for a in all.filter (·.startsWith "asm") do out := out ++ "  " ++ a ++ "\n"
   for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
   return out

@@ -26,6 +26,73 @@ open Syntax
 open CFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
   BitFieldLayout CompositeId EnumId Visibility TlsModel)
 
+/-- The bit-field member whose value `e` is, as GCC types it (with the
+field's type, which `_Generic` sees and which promotes by the width): a
+bit-field lvalue or its lvalue conversion, a bit-field member of an
+rvalue, an assignment, compound assignment, increment or decrement of a
+bit-field, and a comma expression or statement expression whose value is
+one of these. -/
+partial def bitFieldValue? (s : State) (e : Ast.Expr) : Option Member :=
+  let member (c i : Nat) : Option Member :=
+    (s.composites[c]?.bind (·.members[i]?)).filter (·.bitField.isSome)
+  let ofLvalue (l : Ast.Expr) : Option Member :=
+    match l.node with
+    | .bitField _ c i => member c i
+    | _ => none
+  match e.node with
+  | .conv .lvalue x _ => ofLvalue x
+  | .bitField _ c i => member c i
+  | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => ofLvalue l
+  | .comma _ r => bitFieldValue? s r
+  | .stmtExpr _ _ (some v) => bitFieldValue? s v
+  | _ => none
+
+/-- The type a bit-field's value promotes to (C11 6.3.1.1p2, as GCC applies
+it to bit-fields of every integer type): `int` when `int` can represent
+every value of the field, as restricted by its width, and `unsigned int`
+for an unsigned field as wide as `int`. A wider field keeps its declared
+type when it is as wide; otherwise it has a type of exactly its width, in
+which arithmetic on it is done: `long` or `unsigned long` for 64 bits (a
+128-bit declared type), else GCC's type of that width (`IntKind.bits`).
+`none` when the declared type is not an integer type. -/
+def bitFieldKind (s : State) (m : Member) : Option IntKind := do
+  let bf ← m.bitField
+  let t := s.target
+  let w := t.intWidth .int
+  if bf.width < w || (bf.signed && bf.width == w) then return .int
+  if bf.width == w then return .uint
+  let k ← intKindOf? s m.type.ty
+  if bf.width == t.intWidth k then none
+  if bf.width == t.intWidth .long then return (if bf.signed then .long else .ulong)
+  return .bits bf.signed bf.width
+
+/-- GCC's type of a bit-field's value before promotion, which `_Generic`,
+`typeof`, `sizeof` and `__auto_type` see: the declared type when the field
+is as wide; otherwise the standard integer type of exactly the field's
+width and signedness, if there is one (a `long` field of width 32 is an
+`int`, a `long` of width 16 a `short`, and an `__int128` of width 64 a
+`long`); otherwise GCC's type of that width (`IntKind.bits`: an `int` of
+width 5, an `unsigned long` of width 40). `none` when the declared type is
+not an integer type. -/
+def bitFieldOwnType (s : State) (m : Member) : Option CType := do
+  let bf ← m.bitField
+  let t := s.target
+  let k ← intKindOf? s m.type.ty
+  if bf.width == t.intWidth k then return m.type.ty
+  let std := [IntKind.schar, .uchar, .short, .ushort, .int, .uint, .long, .ulong]
+  match std.find? fun k => t.intWidth k == bf.width && t.isSigned k == bf.signed with
+  | some k => return .int k
+  | none => return .int (.bits bf.signed bf.width)
+
+/-- The type the operand `e` of `typeof`, `sizeof`, `__alignof__` or
+`__auto_type` has, as GCC types it: for the value of a bit-field, GCC's
+type of the field (`bitFieldOwnType`). -/
+def operandType (e : Ast.Expr) : ElabM QualType := do
+  let s ← get
+  match (bitFieldValue? s e).bind (bitFieldOwnType s) with
+  | some t => return QualType.ofType t
+  | none => return e.ty
+
 /-- The expression elaborator, as seen from type elaboration. -/
 structure Hooks where
   /-- An expression without lvalue conversion or decay (for `typeof`). -/
@@ -687,12 +754,15 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     | _ => fail l.pos "decl.unknown-type" s!"unknown type name '{n}'"
   | .typeofExpr l unqual e =>
     let x ← H.raw e
+    -- C23 6.7.2.5p2; GCC rejects it in every dialect.
+    if x.node matches .bitField .. then fail x.loc "expr.typeof-bitfield" "typeof applied to a bit-field"
     -- An operand of variably modified type is evaluated (C23 6.7.2.5p2),
     -- with the bounds of the declaration: a pending bound without a name
     -- (`boundStmts`).
     if x.ty.ty.isVM && !(x.node matches .var _) then
       modify fun s => { s with pendingBounds := s.pendingBounds.push ("", x, l.pos) }
-    return if unqual then unqualDeep x.ty else x.ty.withWritten none
+    let xt ← operandType x
+    return if unqual then unqualDeep xt else xt.withWritten none
   | .typeofType _ unqual tn =>
     let t ← elabTypeName H tn
     return if unqual then unqualDeep t else t

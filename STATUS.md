@@ -19,6 +19,10 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   `tests/integration`: stages for milestones 2, 9, 10 and 13)
 - 3 (target, types, declarations, linkage, inline semantics and layout;
   the layout proofs; the layout and enum cross-checks)
+- 4 (expressions: typing and explicit conversions, sequencing, constant
+  evaluation and float literal conversion; the `WellTyped` judgement and
+  the checker with its soundness proof; bit-fields of every integer type,
+  with GCC's types of their values, `IntKind.bits`)
 - 5 (statements, functions and initialisers; the cross-translation-unit
   tests, Testing 5, and the normalised comparison of function bodies,
   Testing 6; every diagnostic has a test, PLAN.md, Testing 2, checked by
@@ -29,6 +33,11 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   `tests/CFrontendTests/Diagnostics.lean`; the script's commented
   allowlist names the identifiers no program can produce: the
   `internal.*` invariant failures and a few defensive checks)
+- 6 (semantics: the interpreter and its libc model, three-way differential
+  testing, Csmith and YARPGen with UB screening, and the constant-folding
+  and initialiser proofs; `constFold` covers reads of `constexpr` objects
+  and their bit-field members; the open items are under *Notes for
+  consumers*, "Outstanding for milestone 6")
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
@@ -104,15 +113,6 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
 
 Not yet complete, and what remains for each:
 
-- 4 (expressions): bit-fields of type `long`
-  wider than 32 bits promote to their declared type, where GCC computes at
-  the field's width, so such arithmetic gives other results than GCC's
-  (*Notes for consumers*; PLAN.md, *Accepted language*: bit-fields of
-  every integer type).
-- 6 (semantics): the constant-folding theorem (`constFold`,
-  `CFrontend/Interp/ConstFoldProof.lean`) does not cover integer constant
-  expressions that read a `constexpr` bit-field member (`docs/INTERP.md`:
-  `--emit=constfold-check` checks them, the proof does not).
 - 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
   zlib and c-testsuite pass (`tests/realcode/run.sh`): every translation
   unit elaborates, passes the checker and the JSON round trip, and its
@@ -127,21 +127,20 @@ Not yet complete, and what remains for each:
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 504 (and `crt/crt1.c`) go through the same checks
+  its Makefile selects, 1028 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
-  and generated headers); the other 811 are excluded, each listed with its
-  reasons in `tests/realcode/musl-exclusions.txt`, and each must fail with
-  exit status 1 and exactly the errors its reasons account for (the
-  register variable reason only for `r8`, `r9` and `r10`). The 48 generic
-  C files that x86_64 files replace are elaborated too, as an inventory
-  outside libc.a: 11 go through the checks, 37 are excluded in the same
-  way. Nearly all of the 811 libc exclusions come from
-  two headers: 533 files include `arch/x86_64/syscall_arch.h`, whose
-  `__syscall4` to `__syscall6` use GCC explicit register variables
-  (`register long r10 __asm__("r10")`, `unsupported.asm-label`, rejected
-  by docs/AST.md); and 276 include `<math.h>` (all of libm and complex,
-  and a few others), whose classification macros and comparison functions
-  compute on long double even for float and double (a non-goal). The rest:
+  and generated headers), among them the 524 that used to be excluded only
+  for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
+  (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`); the
+  other 287 are
+  excluded, each listed with its reasons in
+  `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
+  1 and exactly the errors its reasons account for. The 48 generic C files
+  that x86_64 files replace are elaborated too, as an inventory outside
+  libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
+  all of the 287 libc exclusions include `<math.h>` (all of libm and
+  complex, and a few others), whose classification macros and comparison
+  functions compute on long double even for float and double (a non-goal). The rest:
   `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
@@ -158,9 +157,9 @@ Not yet complete, and what remains for each:
   and the API test exactly its two listed errors. The run takes about 85 s
   with 8 jobs (about 60 s in CI's container image on the same host). musl's
   C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
-  What remains: the 811 excluded musl files (explicit register variables
-  would need an AST change, coordinated with the core; long double is a
-  non-goal), and Valkey (or Redis 7.2.x, or curl) is not in
+  What remains: the 287 excluded musl files (long double is a non-goal;
+  the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
+  and GNU extensions outside `-std=c99`), and Valkey (or Redis 7.2.x, or curl) is not in
   `tests/realcode`; and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
@@ -323,14 +322,42 @@ Not yet complete, and what remains for each:
   immediate), and templates whose bytes are not UTF-8 (`AsmInfo.bytes`);
   tests `tests/asm/x86_64-linux/forms.c`, `tests/emitc/progs/asm_x86_forms.c`,
   `tests/elab/ok/asm-forms.c`. Not supported, with explicit diagnostics:
-  the forms listed under milestone 13 in *Milestones complete*, `asm goto`, and
-  `asm` labels on block-scope register variables. `--emit=c` keeps
+  the forms listed under milestone 13 in *Milestones complete* and `asm goto`. `--emit=c` keeps
   file-scope `asm` where GCC outputs it among the function definitions
   and the objects (`docs/AST.md`, *`--emit=c`*; test
   `tests/emitc/progs/asm_file_order.c`), so an `asm` that measures the
   object before it in its section round-trips. A `register` object as a
   memory operand is rejected by the elaborator only (the AST does not
   record `register`).
+- GCC local explicit register variables (`register long r10
+  __asm__("r10") = x;`, GCC manual, *Local Register Variables*), as musl's
+  `arch/x86_64/syscall_arch.h` and `arch/aarch64/syscall_arch.h` use them
+  for system calls: `LocalVar.asmRegister` records the register (by its
+  canonical name), the object is otherwise an ordinary automatic object
+  (in the interpreter too), and as an operand of an extended `asm` whose
+  constraint allows the register it is in that register (`docs/AST.md`,
+  *Explicit register variables*). The register names are checked against
+  the target's (`asm.register-name`), and GCC's other rejections among the
+  operands are diagnosed (`asm.register-clobber`, `asm.register-conflict`);
+  `WellTyped` (`FunctionBodyWT.regVars`, and `AsmOK` through
+  `AsmTarget.pinProblem`), the checker and its soundness proof cover them;
+  `--emit=c` prints them back (`register long r10 __asm__("r10");`),
+  `--emit=summary` lists them, and JSON encodes them. Not supported, with
+  explicit diagnostics: global register variables
+  (`unsupported.global-register`), `asm` labels on other block-scope
+  objects and on K&R parameter declarations (`unsupported.asm-label`), and
+  the registers, types, qualifiers (`volatile`, `const`) and operand uses
+  outside the subset, many of which GCC accepts (`unsupported.asm-register`,
+  `unsupported.asm-register-operand`; an operand that is an expression of a
+  register variable, such as `(long)r10`, is among them). Tests:
+  `tests/elab/ok/asm-register-vars.c`, `tests/elab/fail/asm-register-*.c`,
+  `tests/emitc/progs/asm_regvars_x86.c` (raw system calls, `pread64` and
+  `mmap` among them so that the results depend on `r10`, `r8` and `r9`,
+  original against round trip), `tests/emitc/progs/regvars_plain_x86.c`
+  (register variables without `asm`, which the interpreter runs),
+  `tests/asm/aarch64-linux/regvars.c` (the same under qemu),
+  `tests/asm/*/fail/regvar-*.c`, `tests/json/regvars.c` (the checker's
+  rules, one corrupted encoding each) and `tests/CFrontendTests/Asm.lean`.
 
 - The Lean API (#38): `CFrontend.elaborate env source`, a pure function
   from a source text and an explicit environment (`CFrontend.Env`: target,
@@ -510,6 +537,40 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Bit-field values have GCC's types (`docs/AST.md`, *Types* and *The
+  composite table*). A new integer kind `IntKind.bits (signed : Bool)
+  (width : Nat)`, for widths below 128 other than 8, 16, 32 and 64, is
+  GCC's integer type of exactly that width: the type of the value of a
+  bit-field narrower than its declared type (`unsigned long f : 40`, `int
+  g : 5`), stored as the standard type of the next width (its carrier).
+  Above 32 bits it does not promote, so arithmetic on such a field is done
+  and wraps at its width, with `ArithKind`/`CmpKind` at that width
+  (`unsigned 40`); below, it promotes to `int`. It is also the type of
+  objects declared with `typeof`, `typeof_unqual` or `__auto_type` of such
+  a value, as in GCC, and may appear in any type (member, parameter,
+  pointer target); the checker rejects a `bits` kind of another width. In
+  JSON it is its carrier kind with an optional member `width`
+  (`{"kind":"int","k":"ulong","width":40,...}`); JSON stays at version 1.
+  A 64-bit field of a 128-bit type promotes to `long` or `unsigned long`.
+  The values of assignments, compound assignments, increments and
+  decrements of bit-fields, and comma and statement expressions ending in
+  one, now promote by the field's width too (an `intPromotion` conversion,
+  so `(0, s.f) - 4` is `-1` for an `unsigned f : 5` holding 3, as in GCC),
+  and `_Generic`, `sizeof`, `__alignof__`, `typeof` and `__auto_type` see
+  GCC's type of the field (an `unsigned long f : 8` is an `unsigned char`,
+  an `int g : 5` a `bits true 5` of size 1). A `++` or `--` of a field
+  with a promotion by width must compute at that width (`IncDecOK` no
+  longer accepts the declared type). A default argument promotion of a
+  value of a `bits` kind converts it to its carrier. `typeof` of a
+  bit-field is now an error (`expr.typeof-bitfield`). The read of a
+  `constexpr` bit-field member is now an `intConst` of GCC's type of the
+  field, so the constant-folding theorem covers it. `--emit=c` spells a
+  `bits` kind through a generated structure `__lcf_bits`
+  (`__typeof__((0, ((struct __lcf_bits *)0)->__u40))`), and prints a
+  128-bit constant in the range of `long long` as a cast of one. The
+  interpreter reports an object of a `bits` type holding a value outside
+  its range (`ub invalid-bits`).
+
 - Variadic embedder builtins (#77): `Ast.BuiltinDecl` has a new field
   `variadic : Bool` (default false; JSON `variadic`, optional, written only
   when true, in the environment's JSON and the AST's `builtins`): a call
@@ -560,6 +621,26 @@ requirement `x86float`).
   conversions casts too, so the flag survives the round trip but may be
   gained (`docs/AST.md`, *Conversions* and *--emit=c*). JSON stays at
   version 1.
+- Explicit register variables: `LocalVar` has a new optional last field
+  `asmRegister : Option String` (JSON `asmRegister`, a string, omitted when
+  none; version 1), the canonical register (`r10`, `rax` for `"eax"`, `x0`
+  for `"w0"`, `v0` for `"d0"`) of a local declared `register T x
+  __asm__("reg")`. Such a local is an ordinary automatic object, never a
+  parameter, never address-taken, never `volatile` or `const`, and of its
+  type's own alignment, without `explicitAlign`; an `asm` operand is never an expression of one
+  other than the variable itself; when it is itself an operand of an
+  extended `asm` (an output that is the variable, or an input that is its
+  lvalue conversion) and the constraint allows its register, a backend must
+  put the operand in that register (`docs/AST.md`, *Explicit register
+  variables*, which also says why keeping the value as an ordinary object
+  refines GCC, whose register may be clobbered between the assignment and
+  the `asm`). AArch64's `r0`–`r30` and `wsp` are now `unsupported.asm-clobber`
+  (GCC accepts them) instead of `asm.clobber`. New diagnostic identifiers
+  `asm.register-name`, `asm.register-clobber`, `asm.register-conflict`,
+  `unsupported.asm-register`, `unsupported.asm-register-operand` and
+  `unsupported.global-register`; an `asm` label on a block-scope `register`
+  object is no longer `unsupported.asm-label`, and one on a K&R parameter
+  declaration, which was ignored (as GCC ignores it), now is.
 - `--reject=long-double` (#79) now also rejects `long double` in type
   positions that are not values (declarations, prototypes, members,
   casts, `sizeof`/`_Alignof` operands, compound literals, `_Generic`
@@ -1113,16 +1194,6 @@ requirement `x86float`).
   9R14) until CI's replace them (`scaling.py --from-logs
   --shape=composite-chains --shape=typedef-pointers --shape=deep-typedef
   --shape=array-lengths`).
-- Bit-fields promote by width (C11 6.3.1.1p2), as GCC does for widths up
-  to 32. A `long` or `unsigned long` bit-field wider than 32 bits still
-  promotes to its declared type. GCC gives it a type of exactly its width,
-  so arithmetic on it wraps at that width (`s.f + 1` on a 40-bit field
-  holding 2^40 - 1 is 0 in GCC, 2^40 here, and so in the `--emit=c`
-  output). Matching GCC needs an arithmetic form of N-bit width in the AST
-  (`ArithKind` and the conversions to and from it), the elaborator, the
-  checker and its proof, and `--emit=c` (which C cannot spell directly);
-  deferred as a design change. The corpus avoids the operation
-  (`tests/emitc/progs/bitfield_values.c`).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

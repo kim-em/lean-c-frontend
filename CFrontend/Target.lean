@@ -35,6 +35,16 @@ inductive IntKind where
   | int128
   /-- GCC's `unsigned __int128` (also `__uint128_t`). -/
   | uint128
+  /-- GCC's integer type of exactly `width` bits, signed or unsigned, which
+  no standard type has (`bitsWidthOK`): the type of the value of a
+  bit-field of that width, of a narrower width than its declared type
+  (`unsigned long x : 40`, `int y : 5`). A value of one wider than `int`
+  does not promote (C11 6.3.1.1p2, as GCC applies it), so that arithmetic
+  on it is done at its width; a narrower one promotes to `int`. Objects
+  may have such a type (declared with `typeof` of such a value, as in
+  GCC); they are stored as the standard type of the next width
+  (`carrier`), whose size and alignment they have. -/
+  | bits (signed : Bool) (width : Nat)
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace IntKind
@@ -46,15 +56,52 @@ def all : List IntKind :=
 
 /-- The integer conversion rank of C11 6.3.1.1p1, as a natural number.
 `_Bool` has the lowest rank; the character types share one rank; `__int128`
-ranks above `long long`, as in GCC. -/
+ranks above `long long`, as in GCC. A `bits` type ranks by its width among
+the standard types above `int` (GCC orders integer types by precision):
+between `int` and `long` below 64 bits, between `long long` and `__int128`
+above; one narrower than `int` ranks below it (and promotes to it). -/
 def rank : IntKind → Nat
   | .bool => 0
-  | .char | .schar | .uchar => 1
-  | .short | .ushort => 2
-  | .int | .uint => 3
-  | .long | .ulong => 4
-  | .llong | .ullong => 5
-  | .int128 | .uint128 => 6
+  | .char | .schar | .uchar => 1000
+  | .short | .ushort => 2000
+  | .int | .uint => 3000
+  | .long | .ulong => 4000
+  | .llong | .ullong => 5000
+  | .int128 | .uint128 => 6000
+  | .bits _ w => if w < 32 then 2968 + w else if w < 64 then 3000 + w else 5000 + w
+
+/-- The standard type of the next width, whose storage holds the values of
+a `bits` type: a character type, `short`, `int`, `long` or `__int128` of
+its signedness (both targets have 8-, 16-, 32-, 64- and 128-bit types of
+these); any other kind is its own. -/
+def carrier : IntKind → IntKind
+  | .bits s w =>
+    if w < 8 then (if s then .schar else .uchar)
+    else if w < 16 then (if s then .short else .ushort)
+    else if w < 32 then (if s then .int else .uint)
+    else if w < 64 then (if s then .long else .ulong)
+    else (if s then .int128 else .uint128)
+  | k => k
+
+/-- The widths a `bits` type has: those below 128 that no standard type
+has, on both targets (8, 16, 32 and 64 bits are those of `char`, `short`,
+`int` and `long`). -/
+def bitsWidthOK (w : Nat) : Bool := 0 < w && w < 128 && w != 8 && w != 16 && w != 32 && w != 64
+
+/-- Whether an integer kind is one that occurs: a `bits` type only of a
+width `bitsWidthOK` allows. -/
+def wf : IntKind → Bool
+  | .bits _ w => bitsWidthOK w
+  | _ => true
+
+/-- Every `bits` type. -/
+def allBits : List IntKind :=
+  ((List.range 128).filter bitsWidthOK).flatMap fun w => [.bits true w, .bits false w]
+
+/-- Whether this is a `bits` type. -/
+def isBits : IntKind → Bool
+  | .bits .. => true
+  | _ => false
 
 /-- The spelling used in the predefined type macros (GCC's order of words,
 so the spelling of every macro matches the host compiler's). -/
@@ -73,6 +120,7 @@ def macroSpelling : IntKind → String
   | .ullong => "long long unsigned int"
   | .int128 => "__int128"
   | .uint128 => "__int128 unsigned"
+  | .bits s w => s!"{if s then "" else "unsigned "}{w}-bit integer"
 
 /-- The integer-constant suffix that gives a constant of this type, for the
 types that have one (C11 6.4.4.1). Types of lower rank than `int` have no
@@ -238,10 +286,14 @@ structure Target where
 namespace Target
 
 /-- Width in bits (C11 6.2.6.2p6: the value bits and the sign bit) of an
-integer kind. `_Bool` has width 1 (C23 5.2.5.3.2, `BOOL_WIDTH`); neither
-target has padding bits in any other integer type. -/
+integer kind. `_Bool` has width 1 (C23 5.2.5.3.2, `BOOL_WIDTH`), a `bits`
+type its own (at least 1); neither target has padding bits in any other
+integer type. -/
 def intWidth (t : Target) (k : IntKind) : Nat :=
-  if k == .bool then 1 else 8 * (t.intLayout k).size
+  if k == .bool then 1 else
+  match k with
+  | .bits _ w => max w 1
+  | _ => 8 * (t.intLayout k).size
 
 /-- Whether an integer kind is signed on this target. -/
 def isSigned (t : Target) : IntKind → Bool
@@ -249,6 +301,7 @@ def isSigned (t : Target) : IntKind → Bool
   | .char => t.charSigned
   | .schar | .short | .int | .long | .llong | .int128 => true
   | .uchar | .ushort | .uint | .ulong | .ullong | .uint128 => false
+  | .bits s _ => s
 
 /-- The largest value of an integer kind. -/
 def intMax (t : Target) (k : IntKind) : Nat :=
@@ -280,7 +333,8 @@ def sameFacts (a b : Target) : Bool :=
       gnuOnlyMacros', asm', ccFlags'⟩ =>
     let widths := [8, 16, 32, 64]
     name == name' && arch == arch' &&
-      IntKind.all.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
+      IntKind.all.all (fun k => intLayout k == intLayout' k) &&
+      IntKind.allBits.all (fun k => intLayout k == intLayout' k) && pointer == pointer' &&
       FloatKind.all.all (fun k => floatLayout k == floatLayout' k && floatFormat k == floatFormat' k &&
         complexLayout k == complexLayout' k) &&
       charSigned == charSigned' && sizeT == sizeT' && ptrdiffT == ptrdiffT' &&
@@ -329,6 +383,8 @@ def x86_64_linux : Target where
     | .int | .uint => ⟨4, 4⟩
     | .long | .ulong | .llong | .ullong => ⟨8, 8⟩
     | .int128 | .uint128 => ⟨16, 16⟩
+    | .bits _ w => if w < 8 then ⟨1, 1⟩ else if w < 16 then ⟨2, 2⟩ else if w < 32 then ⟨4, 4⟩
+      else if w < 64 then ⟨8, 8⟩ else ⟨16, 16⟩
   pointer := ⟨8, 8⟩
   floatLayout
     | .float => ⟨4, 4⟩
@@ -406,6 +462,8 @@ def aarch64_linux : Target where
     | .int | .uint => ⟨4, 4⟩
     | .long | .ulong | .llong | .ullong => ⟨8, 8⟩
     | .int128 | .uint128 => ⟨16, 16⟩
+    | .bits _ w => if w < 8 then ⟨1, 1⟩ else if w < 16 then ⟨2, 2⟩ else if w < 32 then ⟨4, 4⟩
+      else if w < 64 then ⟨8, 8⟩ else ⟨16, 16⟩
   pointer := ⟨8, 8⟩
   floatLayout
     | .float => ⟨4, 4⟩

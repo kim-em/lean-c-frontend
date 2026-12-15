@@ -172,6 +172,25 @@ Kinds with the same representation are still different types: on x86-64,
 `long` and `long long` are both 64-bit signed but distinct. `char` is
 distinct from both `signed char` and `unsigned char`.
 
+One more kind, `bits signed width` (a width below 128 other than 8, 16,
+32 and 64: `IntKind.bitsWidthOK`), is GCC's integer type of exactly that
+width, which no standard type is: the type of the value of a bit-field of
+that width narrower than its declared type (*The composite table* below),
+and, as in GCC, of the objects declared with `typeof` or `__auto_type` of
+such a value. It ranks among the integer types by its width: below `int`
+for a width below 32 (so it promotes to `int`), between `int` and `long`
+below 64 and between `long long` and `__int128` above (so it does not
+promote). Its values are stored in its *carrier*, the standard type of the
+next width and its signedness (`signed char`, `short`, `int`, `long` or
+`__int128`, or the unsigned type), whose size and alignment it has; an
+object whose bytes hold a value outside its range (padding bits that do
+not extend the value, written through a character type) is a trap
+representation, which the interpreter reports (`docs/INTERP.md`).
+Arithmetic in one wider than `int` (`arith`, `cmp`, `ArithKind` `signed
+width` or `unsigned width`) is done at its width: unsigned wraps modulo
+`2^width` and signed overflow is undefined. A `bits` kind of another width
+is ill-formed (`Check.tyOK`).
+
 Qualifiers on an array type are kept on its element type (C11 6.7.3p9).
 
 **Atomic types.** `_Atomic` is not a qualifier in this AST: both
@@ -321,10 +340,34 @@ accesses to a chain of member accesses.
 A bit-field read promotes (C11 6.3.1.1p2) by its width, as in GCC and for
 every declared type: to `int` when `int` represents every value of the
 field, to `unsigned int` for an unsigned field as wide as `int`. A field
-wider than `int` keeps its declared type. (GCC computes with such a field
-in a type of exactly its width, so `s.f + 1` on an `unsigned long f : 40`
-holding `2^40 - 1` is 0 in GCC; the elaborator computes in `unsigned
-long`. This difference is not yet resolved.)
+wider than `int` keeps its declared type when it is as wide; otherwise,
+as in GCC, it has a type of exactly its width and signedness, in which
+arithmetic on it is done: `long` or `unsigned long` for a 64-bit field of
+a 128-bit type, and otherwise the kind `bits signed width` (so `s.f + 1`
+on an `unsigned long f : 40` holding `2^40 - 1` is 0, and `s.f == -1` is
+true for it when it holds `2^40 - 1`). The promotion is a `conv
+intPromotion` to that type. The usual arithmetic conversions treat it as
+an integer type of its width (an `unsigned long f : 40` with a `long`
+gives `long`, a `long g : 48` with it the 48-bit signed type), and a
+default argument promotion passes its value as one of its carrier.
+
+The values of an assignment, compound assignment, increment or decrement
+of a bit-field, and of a comma expression or statement expression whose
+value is one of these, are bit-field values too (they promote by the
+field's width, as in GCC: `(0, s.f) - 4` is `-1` for an `unsigned f : 5`
+holding 3). The type `_Generic`, `sizeof`, `__alignof__`, `typeof` and
+`__auto_type` see for a bit-field value is GCC's type of the field: the
+declared type when the field is as wide, otherwise the standard integer
+type of exactly its width and signedness if there is one (an `unsigned
+long f : 8` is an `unsigned char`, a `long f : 32` an `int`, an `__int128
+f : 64` a `long`), and otherwise the `bits` kind of its width and
+signedness (an `int f : 5`, an `unsigned long f : 40`), so `sizeof ((0,
+s.f))` is 1 for the first and `typeof (s.x + 1)` declares a 40-bit object
+for the second. A statement expression whose value is a bit-field value
+and which frees variable length arrays keeps it in a temporary of that
+type. `typeof` of a bit-field lvalue itself is an error
+(`expr.typeof-bitfield`, C23 6.7.2.5p2), as in GCC, and so is
+`__auto_type` initialised by one.
 
 ### Layout rules
 
@@ -631,9 +674,11 @@ A defined function's `FunctionBody` has:
   incoming value is converted to the declared type as if by assignment;
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
-  `x.N`), its type and alignment, and `explicitAlign` (optional), the
+  `x.N`), its type and alignment, `explicitAlign` (optional), the
   alignment its declaration gives it explicitly, as for objects with
-  static storage (*Objects*); none for a parameter;
+  static storage (*Objects*; none for a parameter), and for a GCC explicit
+  register variable its register (`asmRegister`, *Explicit register
+  variables*);
 - `body`: a `block` statement. Reaching the closing brace of `main`
   returns 0 (5.1.2.2.3); this is an explicit `return 0` at the end.
 
@@ -892,9 +937,97 @@ stored after it (*Sequencing*).
 
 `asm goto` is rejected (`unsupported.asm-goto`), as are `asm` operands of
 atomic type (`unsupported.asm-atomic`). `asm inline` is accepted, and its
-size hint is not recorded. An `asm` label on a block-scope object (a GCC
-explicit register variable) is rejected (`unsupported.asm-label`); `asm`
-labels on file-scope and `extern` declarations set the symbol (*Objects*).
+size hint is not recorded. An `asm` label on a block-scope object declared
+`register` makes it an explicit register variable (below); on any other
+block-scope object without linkage (an automatic object, for which GCC
+ignores the label with a warning, or a `static` one, for which it sets the
+symbol) and on a K&R parameter declaration (which GCC ignores) it is
+rejected (`unsupported.asm-label`); `asm` labels on file-scope and
+`extern` declarations set the symbol (*Objects*). A file-scope `register`
+object with an `asm` label (a GCC global register variable) is
+`unsupported.global-register`.
+
+**Explicit register variables** (GCC manual, *Local Register Variables*).
+`register long r10 __asm__("r10") = x;` declares an ordinary automatic
+object, whose `LocalVar.asmRegister` is the register, by its canonical name
+(`AsmTarget.regVarName`; the names a clobber may list, a leading `%`
+dropped: `"eax"` and `"al"` are `rax`, `"w0"` is `x0`, `"d0"` is `v0`). The
+object is declared `register`, so its address is never taken
+(`expr.register-address`; the checker's `ExprWT.addrOf` requires it), and
+it is never a memory operand. Its one extra
+meaning is for an extended `asm` of which it is itself an operand (an
+output that is the variable, or an input that is its value, its lvalue
+conversion; `AsmPinOperand`): there the operand is in that register. The
+interpreter treats it as any other automatic object (and still reports
+`unsupported asm` when it reaches an `asm`). GCC keeps the variable in its
+register, and its manual says the register's contents are guaranteed only
+at such an `asm`: code between the assignment and the `asm` that uses the
+register (a call, for a register the call may clobber, or a libcall for an
+operation on other variables) may change it, and GCC at `-O0` reads the
+register for every use, so even a plain read after a call may see another
+value. A program that relies on the value across such code has no
+behaviour GCC guarantees; one that does not (the assignments, then the
+`asm`, as musl's system call wrappers do) behaves as the ordinary object
+does. A backend that keeps the object in memory, or in any register, and
+loads it into the named register for the `asm` (and stores an output back)
+therefore implements the guarantee.
+
+The register is one of the target's register classes (`AsmTarget.classRegs`):
+on x86-64 a general register other than `rsp` and `rbp`, or `xmm0`–`xmm15`;
+on AArch64 `x0`–`x28` and `x30`, or `v0`–`v15`. A variable of an integer
+type of at most 8 bytes or of a pointer type is in a general register, one
+of type `float` or `double` in an SSE or SIMD and floating-point register
+(`AsmTarget.regVarOK`). Diagnostics:
+
+- a name that is not a register name of the target (`"foo"`, `""`, `"x0"`
+  on x86-64, `"rax"` on AArch64) is `asm.register-name` (GCC: "invalid
+  register name");
+- names GCC accepts that are outside the subset are
+  `unsupported.asm-register`: the stack and frame pointers (`rsp`, `rbp`,
+  `sp`, `x29`), registers of no class of the subset (the x87 stack, MMX,
+  `xmm16` and up, `ymm`, `zmm`, `k`, AArch64's `v16`–`v31`, `z` and `p`
+  registers), AArch64's `r0`–`r30` names, and registers by number (`"10"`).
+  So are types other than those above (structures, arrays, `__int128`,
+  `long double`, complex and atomic types, `nullptr_t`), a `float` or `double`
+  in a general register or an integer in an SSE register (which GCC
+  accepts), a `volatile` variable (GCC warns that optimisation may remove
+  its reads and writes), a `const` one (GCC may use its constant value, not
+  the register, for an operand) and an alignment of its own (`aligned`, or
+  an aligned typedef's: `LocalVar.align` is the type's, `explicitAlign` is
+  none, even for the type's own alignment, and the type has no
+  `Quals.align`); the label is an ordinary string literal (`asm.string`
+  for `L"r10"` and the other prefixes, as for constraints; GCC: "a wide
+  string is invalid in this context");
+- among the operands of an `asm` (`AsmTarget.pinProblem`; operands numbered
+  as in the template): a register variable whose register the clobbers name
+  (by any of its names) is `asm.register-clobber` (GCC: "'asm' specifier
+  for variable conflicts with 'asm' clobber list"); two outputs in one
+  register, an early-clobbered output in the register of an input, a
+  matching input that is a register variable in another register than the
+  output it matches (when that is a register variable too), and an operand
+  whose constraint allows registers only, exactly one of them (`"a"`,
+  `"=a"`), where a register variable of the same kind (input or output)
+  is, are `asm.register-conflict` (GCC: "invalid hard register usage",
+  "impossible constraints"); the following, some of which GCC accepts and
+  some of which it rejects depending on its register allocation, are
+  `unsupported.asm-register-operand`:
+  - an operand that is an expression naming a register variable without
+    being it (`"r"((long)r10)`, `"r"(r10 + 0)`, `"r"(!r10)`, which GCC
+    treats as the variable, in its register, and `"r"(r10 + 1)`, which it
+    does not);
+  - a register variable whose constraint does not allow its register
+    (`"a"(r10)`: GCC copies the value to `rax`), and a matching input that
+    is a register variable whose output is not a register variable in the
+    same register and does not have that register as its only one
+    (`"=r"(out) : "0"(in13)`: GCC may put both in another register);
+  - two inputs with different values in one register (two register
+    variables, or a `+` output's implicit input and another variable), and
+    an input (or output) that may be only in the register of an input (or
+    output) register variable without being required there by a
+    register-only constraint: a matching input whose output's constraint
+    allows only that register (`"=a"(o) : "0"(y), "r"(rax_var)`), or a
+    constraint that allows that register and an immediate or memory
+    (`"ai"(x + 1)`).
 
 **Constraints** (`CFrontend/Asm.lean`) are parsed into `AsmConstraint`:
 `places`, the places the operand may be in, in the order written, and
@@ -923,6 +1056,8 @@ constraint on an output, and `=`, `+` or `&` in an input are
 **Rules.** The checker's `AsmOK` (`Check/WellTyped.lean`) states them;
 each has a diagnostic:
 
+- the explicit register variables among the operands are as
+  `AsmTarget.pinProblem` says (above);
 - an output's places are registers and memory. A register operand
   (output or input) has a scalar type (integer, pointer, `float`,
   `double`) of at most 8 bytes (`unsupported.asm-operand` otherwise:
@@ -930,7 +1065,9 @@ each has a diagnostic:
   bit-field (`asm.bit-field`);
 - a memory operand is an lvalue designating an object (`asm.memory-input`;
   any object type), not declared `register` (`expr.register-address`,
-  checked by the elaborator: the AST does not record `register`);
+  checked by the elaborator: the AST does not record `register`, apart
+  from the explicit register variables, which `pinProblem` keeps out of
+  memory);
   an immediate-only input is an integer constant expression
   (`const.not-constant`) or, on x86-64, a symbolic immediate as above
   (`asm.immediate` for another pointer; the address of a thread-local
@@ -979,9 +1116,9 @@ each has a diagnostic:
   `ax`, `al`, `ah`, ...), `r8`–`r15`, `xmm0`–`xmm15`, `st`, `st(1)`–`st(7)`,
   `mm0`–`mm7`, `fpsr` and `flags`; on AArch64, `x0`–`x28` and `x30` and
   their `w` names, and `v0`–`v31` by their `v`, `q`, `d`, `s`, `h` and `b`
-  names. The stack and frame pointers and the vector registers of later
-  extensions (`ymm`, `zmm`, `k`, `z`, `p` registers) are
-  `unsupported.asm-clobber`;
+  names. The stack and frame pointers, the vector registers of later
+  extensions (`ymm`, `zmm`, `k`, `z`, `p` registers) and AArch64's
+  `r0`–`r30` and `wsp` names are `unsupported.asm-clobber`;
 - a basic `asm`, or one without outputs, is volatile.
 
 The strings of an `asm` are ordinary string literals (`asm.string`
@@ -1050,15 +1187,16 @@ including `nullptr`), `pointerToInt`, `intToPointer`, `pointerToPointer`,
 `defaultArgPromotion`, `assign` (as if by assignment: initialisation,
 argument passing, `return`), `cast` (an arithmetic conversion with the
 semantics of a cast, or an identity cast, below) and `toVoid`. The value of a C23 named constant of arithmetic or `nullptr_t`
-type (a `constexpr` object, or a member of one other than a bit-field) is
+type (a `constexpr` object, or a member of one) is
 not an lvalue conversion but the constant it holds (`intConst`,
 `floatConst` or `complexConst`, of the object's unqualified type), so that
 constant expressions using it are visible as such (C23 6.6) and do not
-read memory. Of an empty-initialised union, only the first named member is
+read memory. For a bit-field member, the constant has GCC's type of the
+field (*The composite table*: the declared type, a standard type of the
+field's width or a `bits` kind), which `_Generic`, `sizeof` and `typeof`
+see and which promotes by the field's width. Of an empty-initialised union, only the first named member is
 a named constant (C23 6.6p16). Other uses of the object (`&x`, `sizeof x`,
-a member access, a `constexpr` pointer's value) are left as they are, and
-so is the read of a bit-field member, whose type (which `_Generic` sees
-and which promotes by the field's width) no constant can have. The lvalue conversion
+a member access, a `constexpr` pointer's value) are left as they are. The lvalue conversion
 of an object of atomic type is not a `conv lvalue` but a sequentially
 consistent `atomicLoad` (6.3.2.1p2), or for an object that is not
 lock-free a call of `__atomic_load` (below); its value has the non-atomic
@@ -1706,7 +1844,18 @@ written with the suffix `L` (`__builtin_nanl("")` for a NaN).
    `x86_64-linux-ldbl64`, and
    `typedef __typeof__(((__builtin_va_list *)0)[0][0]) __lcf_va_tag;`, the
    name under which composite 0 (the structure behind `__builtin_va_list`)
-   is printed.
+   is printed. When the program has `bits` types (GCC's integer types of
+   bit-field widths), a structure `__lcf_bits` with a bit-field member for
+   each, `unsigned long __u40 : 40;` (of its carrier type), so that the
+   type is spelled as the type of a comma expression ending in that member,
+   `__typeof__((0, ((struct __lcf_bits *)0)->__u40))`, which GCC gives the
+   type of the field (as the elaborator does). The structure is defined
+   only for these `typeof` operands: elaborating the output adds it to the
+   composite table, and printing that program again defines it anew rather
+   than printing it as one of the program's composites. The promotion of a
+   bit-field's value to its `bits` type, and the default argument promotion
+   of a value of a `bits` type, are implicit, as in the source; a `case`
+   value of a `bits` controlling type is a constant of its carrier.
 2. The enums, each with `_Static_assert`s on its size and signedness.
 3. A forward declaration of every structure and union, then their
    definitions, each followed by `_Static_assert`s on `sizeof`, `_Alignof`
@@ -1819,8 +1968,9 @@ the layouts are those of the original.
 - Integer constants carry the suffix of their type (`5U`, `5L`, `5UL`,
   `5LL`, `5ULL`). A 128-bit constant outside the range of `long long`,
   which C has no literal for, is a cast of `unsigned long long` halves,
-  `((__int128)((((unsigned __int128)1ULL) << 64) | 0ULL))`; a constant of a type narrower than `int`, or of an enum
-  type, is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
+  `((__int128)((((unsigned __int128)1ULL) << 64) | ((unsigned __int128)0ULL)))`,
+  and one in that range a cast of a constant (`((__int128)5)`); a constant of a type narrower than `int`, of an enum
+  type or of a `bits` kind is a cast (`((short)5)`, `((enum E)1U)`). A negative constant is a
   negation (`(-5)`), the most negative one `((-2147483647) - 1)`.
 - `sizeofType` and `alignofType` are `sizeof (T)` and `__alignof__ (T)`
   (with `__extension__` for `void` and function types), so that the output
@@ -1917,7 +2067,10 @@ the layouts are those of the original.
   the start of the block that bounds their lifetime (`Stmt.block`'s
   `locals`); a statement expression declares its own at its start. This
   gives the same lifetimes: an object's lifetime is its whole block (C11
-  6.2.4p6).
+  6.2.4p6). An explicit register variable is declared `register`, with its
+  register as its `asm` label: `register long r10 __asm__("r10");`. Its
+  initialisation stays where it was, so the output adds no code between it
+  and the `asm` that uses it.
 - An initialisation (`Stmt.init`) is printed as its steps, in order, at
   the point of the declaration:
   - `store`: an assignment to the subobject, `(*(x.a + 1)) = v`. A `const`
@@ -2108,6 +2261,13 @@ normalisation:
   block;
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
   (*Expressions* above) becomes that integer constant;
+- a 128-bit integer constant in the range of `long long` becomes a cast of
+  one, and one outside it a cast of a combination of halves, folded back
+  (shifts, `|` and `-` of integer constants are folded, the result in the
+  range of the type); a constant of a `bits` kind becomes a cast; the
+  promotion of a bit-field's value to a `bits` kind (which the printer
+  leaves implicit) is dropped under a conversion to another type;
+- the structure `__lcf_bits` that spells the `bits` kinds is not listed;
 - the casts the printer adds become `cast`-kind conversions (`pointerToPointer`,
   `nullToPointer`, `toBool` and `toVoid` keep their kind), and integer
   constants of types narrower than `int`, negative constants and floating
@@ -2356,7 +2516,11 @@ For example `const char *` is two entries:
 
 An integer kind is one of `"bool"`, `"char"`, `"schar"`, `"uchar"`,
 `"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"llong"`,
-`"ullong"`, `"int128"` and `"uint128"`.
+`"ullong"`, `"int128"` and `"uint128"`. A `bits signed width` kind is
+written as its carrier (`"schar"`, `"uchar"`, `"short"`, `"ushort"`, `"int"`, `"uint"`, `"long"`, `"ulong"`, `"int128"` or `"uint128"`)
+with a member `"width"`, N, after `k` (`{"kind":"int","k":"ulong","width":40,...}`);
+`width` is absent for every other kind, so older documents decode
+unchanged, and a reader that ignores it sees the carrier type.
 
 A function type (`FunType`) is not interned on its own: it is the object
 `{"ret":T,"params":[T...],"variadic":B,"prototyped":B}` with type
@@ -2547,7 +2711,8 @@ accepts either case).
   (array of L), `knr`, `body` (a statement). A local variable `L`
   (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
   the optional `"explicitAlign":N` (absent means none; a power of 2, at
-  most `align`).
+  most `align`) and the optional `asmRegister` (S, the register of an
+  explicit register variable; absent when none).
 - `StringData`: `symbol`, `elem` (integer kind), `units` (array of N).
 
 `StorageDuration` is not part of a `Program` and has no encoding.

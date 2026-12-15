@@ -168,6 +168,7 @@ def toUnsignedKind : IntKind → IntKind
   | .int => .uint
   | .long => .ulong
   | .llong => .ullong
+  | .bits _ w => .bits false w
   | k => k
 
 /-- The element kinds of an array that a string literal initialises
@@ -381,12 +382,14 @@ def vlaSizeB : CType → Expr → Bool
   | _, _ => false
 
 mutual
-/-- Every composite and enum reference in a type is in range of its table,
-and every atomic type in it, also under pointers, is well formed: its base
+/-- Every integer kind in a type occurs (`IntKind.wf`: a `bits` type has a
+width no standard type has), every composite and enum reference in it is in
+range of its table, and every atomic type in it, also under pointers, is well formed: its base
 is a complete object type that is neither an array, a function nor atomic,
 and its recorded size and alignment are the target's (`sizeOfTy`), or its
 base is an incomplete structure or union (`atomicTyOK`). -/
 def tyOK : CType → Bool
+  | .int k => k.wf
   | .enum id => decide (id < p.enums.size)
   | .composite id => decide (id < p.composites.size)
   | .pointer q => qtyOK q
@@ -451,7 +454,7 @@ def defaultPromote (ty : CType) : CType :=
   | .float .float => .float .double
   | _ =>
     match intKindOf p ty with
-    | some k => .int (promoteKind t k)
+    | some k => .int (promoteKind t k).carrier
     | none => ty
 
 /-- A type that the default argument promotions leave unchanged: the type of
@@ -1278,42 +1281,52 @@ def ConvPairOK (k : ConvKind) (src dst : CType) : Prop :=
   | .toBool => isScalarTy Γ.target Γ.prog src ∧ dst = .int .bool
   | _ => False
 
-/-- The width and signedness of the bit-field an rvalue reads, when it is the
-lvalue conversion of a bit-field member, or a bit-field member of an rvalue
-(`f().x`). -/
-def bitFieldRead? (x : Expr) : Option BitFieldLayout :=
-  match x.node with
-  | .conv .lvalue (.mk (.bitField _ c i) _ _ _) _ =>
-    match memberOf Γ.prog c i with
-    | some (_, m) => m.bitField
-    | none => none
-  | .bitField _ c i =>
-    if x.cat = .rvalue then
-      match memberOf Γ.prog c i with
-      | some (_, m) => m.bitField
-      | none => none
-    else none
-  | _ => none
-
-/-- The bit-field a bit-field lvalue designates. -/
-def bitFieldOf? (l : Expr) : Option BitFieldLayout :=
+/-- The bit-field member a bit-field lvalue designates. -/
+def bitFieldOf? (l : Expr) : Option Member :=
   match l.node with
   | .bitField _ c i =>
     match memberOf Γ.prog c i with
-    | some (_, m) => m.bitField
+    | some (_, m) => if m.bitField.isSome then some m else none
     | none => none
   | _ => none
+
+/-- The bit-field member whose value an rvalue is, which has the field's
+type as GCC types it (promoting by the width, `bitFieldPromotion?`): the
+lvalue conversion of a bit-field member, a bit-field member of an rvalue
+(`f().x`), an assignment, compound assignment, increment or decrement of a
+bit-field, and a comma or statement expression whose value is one of
+these. -/
+def bitFieldRead? (x : Expr) : Option Member :=
+  match _h : x.node with
+  | .conv .lvalue l _ => bitFieldOf? Γ l
+  | .bitField .. => if x.cat = .rvalue then bitFieldOf? Γ x else none
+  | .assign l _ | .compoundAssign _ _ l .. | .incDec _ _ l .. => bitFieldOf? Γ l
+  | .comma _ r => bitFieldRead? r
+  | .stmtExpr _ _ (some v) => bitFieldRead? v
+  | _ => none
+termination_by x
+decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt x; rw [_h] at this; simp at this; omega)
 
 /-- The integer promotion of a bit-field (6.3.1.1p2, applied as GCC applies
 it to bit-fields of every integer type): `int` when `int` represents every
 value of the field's width and signedness, `unsigned int` for an unsigned
-field as wide as `int`, and `none` (no promotion by width; the declared type
-promotes as usual) for a wider field. -/
-def bitFieldPromotion? (bf : BitFieldLayout) : Option IntKind :=
-  let w := Γ.target.intWidth .int
-  if bf.width < w ∨ (bf.signed = true ∧ bf.width = w) then some .int
-  else if bf.width = w then some .uint
-  else none
+field as wide as `int`; for a wider field, `none` (no promotion by width;
+the declared type promotes as usual) when it is as wide as its declared
+type, and otherwise the type of exactly its width that GCC computes in:
+`long` or `unsigned long` for 64 bits, else `IntKind.bits`. -/
+def bitFieldPromotion? (m : Member) : Option IntKind :=
+  match m.bitField with
+  | none => none
+  | some bf =>
+    let w := Γ.target.intWidth .int
+    if bf.width < w ∨ (bf.signed = true ∧ bf.width = w) then some .int
+    else if bf.width = w then some .uint
+    else match intKindOf Γ.prog m.type.ty with
+      | none => none
+      | some k =>
+        if bf.width = Γ.target.intWidth k then none
+        else if bf.width = Γ.target.intWidth .long then some (if bf.signed then .long else .ulong)
+        else some (.bits bf.signed bf.width)
 
 /-- An rvalue the integer promotions leave unchanged, as an operand that
 they apply to must be (6.3.1.1p2): not a bit-field read whose promotion by
@@ -1381,7 +1394,12 @@ def ConvOK (k : ConvKind) (x : Expr) (T : QualType) : Prop :=
   | .pointerToPointer => x.cat = .rvalue ∧ isPointerTy x.ty.ty ∧ isPointerTy T.ty
   | .defaultArgPromotion =>
     x.cat = .rvalue ∧
-    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨ IntPromotionOK Γ x T.ty)
+    ((x.ty.ty = .float .float ∧ T.ty = .float .double) ∨ IntPromotionOK Γ x T.ty ∨
+      -- A value of GCC's type of a bit-field's width is passed as one of
+      -- the standard type that carries it.
+      (match x.ty.ty with
+       | .int (.bits sg w) => T.ty = .int (IntKind.bits sg w).carrier
+       | _ => False))
   | .toVoid => x.cat = .rvalue ∧ T.ty = .void
 
 /-- The cast flag of a conversion node `conv k x fromCast : T`
@@ -1698,14 +1716,14 @@ def PtrCompoundAssignOK (l idx : Expr) (sz : Nat) (T : QualType) (cat : ValueCat
 
 /-- `++`/`--` on a real lvalue (6.5.2.4, 6.5.3.1; not a complex one, which
 GCC accepts as an extension): computed as `+= 1`,
-in the common type of the operand and `int` (for a bit-field, the operand
-may take part with its promoted type, `bitFieldOperandTy?`). -/
+in the common type of the operand and `int` (for a bit-field with a
+promotion by width, of that type and `int`, `bitFieldOperandTy?`, so that
+the arithmetic is done at the field's width when GCC does it there). -/
 def IncDecOK (l : Expr) (k : ArithKind) (ct : QualType) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ isRealTy Γ.target Γ.prog l.ty.ty ∧
-    (commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty ∨
-      match bitFieldOperandTy? Γ l with
+    (match bitFieldOperandTy? Γ l with
       | some bt => commonReal Γ.target Γ.prog bt (.int .int) = some ct.ty
-      | none => False) ∧
+      | none => commonReal Γ.target Γ.prog l.ty.ty (.int .int) = some ct.ty) ∧
     arithKindOf Γ.target Γ.prog ct.ty = some k ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase
 
 /-- `++`/`--` on a pointer lvalue, with the pointee's element size. -/
@@ -2083,6 +2101,41 @@ def AsmRegTyOK (ty : CType) : Prop :=
 
 instance : Decidable (AsmRegTyOK Γ ty) := by unfold AsmRegTyOK; infer_instance
 
+/-- The explicit register variable (`LocalVar.asmRegister`), with its
+register, that an `asm` operand is: an output that is the variable, or an
+input that is its value (`AsmPinOperand.var`). -/
+def asmPinOf (x : Expr) : Option (String × String) :=
+  let n? := match x.node with
+    | .var (.local n) => some n
+    | .conv .lvalue y _ =>
+      match y.node with
+      | .var (.local n) => some n
+      | _ => none
+    | _ => none
+  n?.bind fun n => (Γ.vars.find? (·.name == n)).bind fun v => v.asmRegister.map (n, ·)
+
+/-- Whether a local is an explicit register variable (`LocalVar.asmRegister`). -/
+def isRegVar (n : String) : Bool := (Γ.vars.find? (·.name == n)).any (·.asmRegister.isSome)
+
+/-- Whether an expression is an explicit register variable. -/
+def isRegVarExpr : Expr → Bool
+  | .mk (.var (.local n)) _ _ _ => isRegVar Γ n
+  | _ => false
+
+/-- Whether an `asm` operand names an explicit register variable without
+being it (`AsmPinOperand.mentions`). -/
+def asmMentionsOf (x : Expr) : Bool :=
+  (asmPinOf Γ x).isNone && x.namesLocal (isRegVar Γ)
+
+/-- The operands of an `asm` statement as `AsmTarget.pinProblem` takes them. -/
+def asmPinOutputs (a : AsmInfo) (outs : Array Expr) : List (AsmOutputMode × AsmPinOperand) :=
+  (a.outputs.toList.zip outs.toList).map fun ox =>
+    (ox.1.mode, { constraint := ox.1.constraint, var := asmPinOf Γ ox.2, mentions := asmMentionsOf Γ ox.2 })
+
+def asmPinInputs (a : AsmInfo) (ins : Array Expr) : List AsmPinOperand :=
+  (a.inputs.toList.zip ins.toList).map fun ix =>
+    { constraint := ix.1.constraint, var := asmPinOf Γ ix.2, mentions := asmMentionsOf Γ ix.2 }
+
 /-- An operand in memory: an lvalue designating an object (of any object
 type, an array or incomplete one included: GNU `m` names the storage), not
 a bit-field (it has no address) and not atomic. -/
@@ -2193,7 +2246,8 @@ matching the same output, and an output an input matches of a register
 type; the clobbers as above, leaving every output that may be in a register
 some register, and every input too, unless it may be an immediate and is
 an integer constant, or may be an `i` immediate and is a symbolic one, a
-pointer without pointer arithmetic (`Expr.plainAddress`). -/
+pointer without pointer arithmetic (`Expr.plainAddress`); and the explicit
+register variables among the operands as `AsmTarget.pinProblem` says. -/
 def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
   asmBytesOK a.template a.bytes = true ∧
   outs.size = a.outputs.size ∧ ins.size = a.inputs.size ∧
@@ -2207,6 +2261,7 @@ def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
     a.matchedOutputs.Nodup ∧
     (∀ m ∈ a.matchedOutputs, ∀ x ∈ outs[m]?, AsmRegTyOK Γ x.ty.ty) ∧
     (∀ c ∈ a.clobbers.toList, asmClobberOK Γ c = true) ∧
+    Γ.target.asm.pinProblem (asmPinOutputs Γ a outs) (asmPinInputs Γ a ins) a.clobbers.toList = none ∧
     (∀ o ∈ a.outputs.toList, Γ.target.asm.regsClobbered a.clobbers.toList o.constraint = false) ∧
     ∀ ix ∈ a.inputs.toList.zip ins.toList, Γ.target.asm.regsClobbered a.clobbers.toList ix.1.constraint = true →
       (ix.1.constraint.hasImm = true ∧ isIntegerTy Γ.prog ix.2.ty.ty = true ∧ ix.2.isIntConstB = true) ∨
@@ -2287,8 +2342,10 @@ inductive ExprWT : Env → Expr → Prop
   | comma : Common Γ T cat → CommaOK r T cat → ExprWT Γ l → ExprWT Γ r →
       ExprWT Γ (.mk (.comma l r) T cat loc)
   | deref : Common Γ T cat → DerefOK x T cat → ExprWT Γ x → ExprWT Γ (.mk (.deref x) T cat loc)
-  | addrOf : Common Γ T cat → AddrOfOK x T cat → ExprWT Γ x →
-      ExprWT Γ (.mk (.addrOf x) T cat loc)
+  /-- The operand is not an explicit register variable (6.5.3.2p1: not
+  declared `register`; the AST records only these). -/
+  | addrOf : Common Γ T cat → AddrOfOK x T cat → isRegVarExpr Γ x = false →
+      ExprWT Γ x → ExprWT Γ (.mk (.addrOf x) T cat loc)
   | member : Common Γ T cat → MemberOK Γ false x c i T cat → ExprWT Γ x →
       ExprWT Γ (.mk (.member x c i) T cat loc)
   | bitField : Common Γ T cat → MemberOK Γ true x c i T cat → ExprWT Γ x →
@@ -2858,6 +2915,26 @@ def isBlockStmt : Stmt → Bool
   | .block .. => true
   | _ => false
 
+/-- An explicit register variable (`LocalVar.asmRegister`): of an integer,
+pointer, `float` or `double` type of at most the register size, neither
+`volatile` nor `const`, of its type's own alignment and without an explicit
+one (`LocalVar.explicitAlign`), in a register of the target its type allows
+(`AsmTarget.regVarOK`: a general register, or a floating-point one for
+`float` and `double`). Every other local qualifies. -/
+def regVarOKB (t : Target) (p : Program) (v : LocalVar) : Bool :=
+  match v.asmRegister with
+  | none => true
+  | some r =>
+    let float : Option Bool := match v.type.ty with
+      | .float .float | .float .double => some true
+      | .int _ | .enum _ | .pointer _ => some false
+      | _ => none
+    match float with
+    | some fl => !v.type.quals.volatile && !v.type.quals.const && v.type.quals.align == 0 &&
+        v.explicitAlign.isNone && alignOfTy t p v.type.ty == some v.align &&
+        (sizeOfTy t p v.type.ty).any (· ≤ t.asm.regOperandSize) && t.asm.regVarOK fl r
+    | none => false
+
 /-- A function body: unique names for its automatic objects (PLAN.md,
 *Names*), each of a complete object type (6.7p7, 6.9.1p7) or a variable
 length array type (allocated by `vlaAlloc`); parameters that
@@ -2868,6 +2945,10 @@ structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : Func
   namesUnique : ((Env.ofFunction t p f b).vars.map (·.name)).Nodup
   varTypes : ∀ v ∈ (Env.ofFunction t p f b).vars,
     tyOK t p v.type.ty = true ∧ (isCompleteObj t p v.type.ty = true ∨ isVLATy v.type.ty = true)
+  /-- No parameter is an explicit register variable, and each local that is
+  one is as `regVarOKB` says. -/
+  regVars : (∀ pa ∈ b.params.toList, pa.var.asmRegister.isNone = true) ∧
+    ∀ v ∈ b.locals.toList, regVarOKB t p v = true
   params : ParamsOK t p f b
   labelsUnique : ((Env.ofFunction t p f b).labels.map Prod.fst).Nodup
   /-- Each local is bound by one block or statement expression of the body,
