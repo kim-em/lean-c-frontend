@@ -21,7 +21,7 @@
 #    goes through the same checks with -DCRT.
 #    The files listed in musl-exclusions.txt are not: each must fail to
 #    elaborate, with exit status 1 and exactly the errors its listed
-#    reasons account for (musl-excluded.py), so that no exclusion hides
+#    reasons account for (excluded.py), so that no exclusion hides
 #    another error.
 #    The generic C files that x86_64's replace go through the same checks
 #    (with the same exclusions), but are not part of either library.
@@ -114,11 +114,11 @@ printf 'reason R expr.undeclared ^h\\.h$ ^\x27r(8|9|10)\x27\\sundeclared$\nt/a.c
 mkdir -p "$st/excl/t"
 jdiag() { printf '{"id":"expr.undeclared","severity":"error","message":"%s","range":{"start":{"file":"h.h"}}}\n' "$1"; }
 jdiag "'r10' undeclared" > "$st/excl/t/a.json"; echo 1 > "$st/excl/t/a.rc"
-selftest "an exclusion that applies" 0 python3 -I "$HERE/musl-excluded.py" "$st/excl.txt" "$st/excl" t/a.c
+selftest "an exclusion that applies" 0 python3 -I "$HERE/excluded.py" "$st/excl.txt" "$st/excl" t/a.c
 echo 139 > "$st/excl/t/a.rc"
-selftest "an excluded file whose frontend crashes" 1 python3 -I "$HERE/musl-excluded.py" "$st/excl.txt" "$st/excl" t/a.c
+selftest "an excluded file whose frontend crashes" 1 python3 -I "$HERE/excluded.py" "$st/excl.txt" "$st/excl" t/a.c
 echo 1 > "$st/excl/t/a.rc"; jdiag "'a4' undeclared" >> "$st/excl/t/a.json"
-selftest "an excluded file with another error than its reason's" 1 python3 -I "$HERE/musl-excluded.py" "$st/excl.txt" "$st/excl" t/a.c
+selftest "an excluded file with another error than its reason's" 1 python3 -I "$HERE/excluded.py" "$st/excl.txt" "$st/excl" t/a.c
 printf 't/x fails-in-both because\nt/x expect known failure\n' > "$st/list.txt"
 printf 't/p\nt/x\n' > "$st/scheduled"
 printf 't/p PASS PASS\n' > "$st/results"
@@ -184,7 +184,7 @@ units musl-generic "$M" "$o/generic" c99 lib "${flags[@]}" -- "${generic_in[@]}"
 [ $units_ok = 1 ] || musl_ok=0
 
 # excluded FILE FLAGS...: the frontend's diagnostics of an excluded file (for
-# musl-excluded.py), and GCC's object of it.
+# excluded.py), and GCC's object of it.
 excluded_unit() {
   local f=$1; shift
   local e="$o/excl/${f%.c}"
@@ -200,7 +200,7 @@ export o M
 t1=$SECONDS
 printf '%s\0' "${excluded[@]}" | xargs -0 -I{} -P "$JOBS" bash -c 'excluded_unit "$@"' _ {} "${flags[@]}" ||
   { echo "FAIL musl: the excluded files"; fail=1; musl_ok=0; }
-if python3 -I "$HERE/musl-excluded.py" "$EXCL" "$o/excl" "${excluded[@]}"; then
+if python3 -I "$HERE/excluded.py" "$EXCL" "$o/excl" "${excluded[@]}"; then
   echo "ok musl: ${#excluded[@]} excluded files fail with the errors their reasons account for ($((SECONDS - t1)) s)"
 else
   fail=1; musl_ok=0

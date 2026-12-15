@@ -1,0 +1,170 @@
+PING
+ECHO "hello world"
+SELECT 9
+FLUSHDB
+SET greeting hello
+APPEND greeting ", world"
+GET greeting
+STRLEN greeting
+GETRANGE greeting 0 4
+SETRANGE greeting 7 World
+GET greeting
+SET n 10
+INCR n
+INCRBY n 32
+DECRBY n 2
+INCRBYFLOAT n 0.5
+INCRBYFLOAT n 1.0e3
+GET n
+SET f 3.0e-1
+INCRBYFLOAT f 0.1
+MSET a 1 b 2 c 3
+MGET a b c nosuchkey
+SETNX a 100
+GET a
+SET counter 0 EX 1000
+TTL counter
+PERSIST counter
+TTL counter
+GETSET counter 7
+GETDEL counter
+EXISTS counter a b
+TYPE a
+SET big 123456789012345678
+OBJECT ENCODING big
+SET raw "a string longer than forty-four bytes, so it is raw encoded"
+OBJECT ENCODING raw
+SETBIT bits 7 1
+SETBIT bits 100 1
+GETBIT bits 7
+BITCOUNT bits
+BITPOS bits 1
+BITOP NOT nbits bits
+BITCOUNT nbits
+BITFIELD bf SET u8 0 255 GET u8 0 INCRBY u4 4 3 GET i16 0
+RPUSH list one two three four five
+LPUSH list zero
+LRANGE list 0 -1
+LLEN list
+LINDEX list 2
+LSET list 1 ONE
+LINSERT list BEFORE three two-and-a-half
+LREM list 1 four
+LPOP list
+RPOP list 2
+LRANGE list 0 -1
+LPOS list three
+RPUSH nums 5 3 9 1 7 2 8
+SORT nums
+SORT nums DESC LIMIT 0 3
+SORT nums ALPHA
+LMOVE nums dest LEFT RIGHT
+LRANGE dest 0 -1
+OBJECT ENCODING nums
+HSET h name valkey version 8 lang C
+HGET h name
+HGETALL h
+HINCRBY h version 1
+HINCRBYFLOAT h ratio 1.5
+HINCRBYFLOAT h ratio 0.25
+HMGET h name ratio missing
+HLEN h
+HEXISTS h lang
+HDEL h lang
+HKEYS h
+OBJECT ENCODING h
+SADD s c a b d e a
+SCARD s
+SISMEMBER s d
+SMISMEMBER s a z
+SORT s ALPHA
+SADD t d e f g
+SINTER s t
+SUNION s t
+SDIFF s t
+SINTERSTORE st s t
+SORT st ALPHA
+SADD ints 3 1 2
+OBJECT ENCODING ints
+SORT ints
+ZADD z 1 one 2 two 3 three 2.5 two-and-a-half
+ZRANGE z 0 -1 WITHSCORES
+ZRANK z three
+ZSCORE z two-and-a-half
+ZINCRBY z 10 one
+ZRANGEBYSCORE z 2 5
+ZREVRANGE z 0 1 WITHSCORES
+ZCOUNT z -inf +inf
+ZRANGEBYLEX z - +
+ZADD z2 5 two 7 four
+ZUNIONSTORE zu 2 z z2 WEIGHTS 1 2
+ZRANGE zu 0 -1 WITHSCORES
+ZINTERSTORE zi 2 z z2
+ZRANGE zi 0 -1 WITHSCORES
+ZPOPMIN z
+ZREM z three
+ZCARD z
+OBJECT ENCODING z
+XADD stream 1-1 field1 value1
+XADD stream 1-2 field2 value2 field3 value3
+XADD stream 2-0 sensor 42
+XLEN stream
+XRANGE stream - +
+XREVRANGE stream + - COUNT 1
+XGROUP CREATE stream g1 0
+XREADGROUP GROUP g1 c1 COUNT 2 STREAMS stream >
+XACK stream g1 1-1
+XPENDING stream g1
+XTRIM stream MAXLEN 2
+XRANGE stream - +
+PFADD hll a b c d e f g
+PFADD hll a b h
+PFCOUNT hll
+GEOADD places 13.361389 38.115556 Palermo 15.087269 37.502669 Catania
+GEODIST places Palermo Catania km
+GEOPOS places Palermo
+GEOHASH places Palermo Catania
+GEOSEARCH places FROMLONLAT 15 37 BYRADIUS 200 km ASC
+EVAL "return {1, 2, 'three', redis.call('GET', KEYS[1])}" 1 greeting
+EVAL "return redis.call('INCRBY', KEYS[1], ARGV[1])" 1 n2 5
+EVAL "return cjson.encode({a = 1, b = {1, 2, 3}})" 0
+EVAL "return cjson.decode('[1, 2, {\"x\": 3}]')[3].x" 0
+EVAL "local t = cmsgpack.unpack(cmsgpack.pack({1, 2, 'x'})); return t[3]" 0
+EVAL "return struct.unpack('>I2', struct.pack('>I2', 513))" 0
+EVAL "return bit.band(0xff, 0x0f) + bit.lshift(1, 4)" 0
+EVAL "return tostring(math.floor(10.75)) .. ':' .. string.format('%5.2f', 3.14159)" 0
+EVAL "local s = 0; for i = 1, 100000 do s = s + i % 7 end; return s" 0
+EVAL "return redis.sha1hex('valkey')" 0
+SCRIPT LOAD "return 'cached'"
+EVALSHA 952f49ffc8f7b098d8ab5da45d3164ca36ed18b1 0
+FUNCTION LOAD "#!lua name=mylib\nserver.register_function('double', function(keys, args) return tonumber(args[1]) * 2 end)"
+FCALL double 0 21
+FUNCTION LIST
+MULTI
+INCR tx
+INCR tx
+SET txkey done
+EXEC
+GET tx
+DUMP a
+RENAME a a2
+EXISTS a a2
+COPY a2 a3
+GET a3
+SORT nums BY nosort
+DBSIZE
+DEBUG RELOAD
+DBSIZE
+GET greeting
+LRANGE list 0 -1
+HGETALL h
+ZRANGE zu 0 -1 WITHSCORES
+XRANGE stream - +
+PFCOUNT hll
+DEBUG DIGEST-VALUE greeting list h s z zu stream hll
+SAVE
+SET after-save 1
+DEL after-save nums
+UNLINK dest
+FLUSHDB
+DBSIZE
