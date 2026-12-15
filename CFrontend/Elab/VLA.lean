@@ -68,6 +68,7 @@ where
     | .assign a b => return .assign (← exprM g a) (← exprM g b)
     | .compoundAssign op k a b ct ck bk => return .compoundAssign op k (← exprM g a) (← exprM g b) ct ck bk
     | .ptrCompoundAssign a i sz sub => return .ptrCompoundAssign (← exprM g a) (← exprM g i) sz sub
+    | .intPtrAddAssign a p sz fc => return .intPtrAddAssign (← exprM g a) (← exprM g p) sz fc
     | .incDec pre inc e k ct => return .incDec pre inc (← exprM g e) k ct
     | .ptrIncDec pre inc e sz => return .ptrIncDec pre inc (← exprM g e) sz
     | .call fn args ft => return .call (← exprM g fn) (← args.mapM (exprM g)) ft

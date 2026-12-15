@@ -420,6 +420,10 @@ inductive AtomicRMWOp where
   pointer (C11 6.5.16.2p3), and 1 for the GCC fetch builtins, which do not
   scale (GCC manual, *__atomic Builtins*). -/
   | ptrAdd (elemSize : Nat) (subtract : Bool)
+  /-- `x += p` on an atomic integer object and a pointer operand (as
+  `intPtrAddAssign`): `operand + old * elemSize`, converted back to `A`
+  with `fromCompute` (`pointerToInt`, or `toBool`). -/
+  | intPtrAdd (elemSize : Nat) (fromCompute : ConvKind)
   deriving Repr, BEq
 
 /-- An output operand of an `asm` statement, apart from its lvalue: its
@@ -605,6 +609,14 @@ inductive ExprNode where
     (computeType : QualType) (toCompute fromCompute : ConvKind)
   /-- `lhs op= n` on a pointer, scaling by `elemSize`. -/
   | ptrCompoundAssign (lhs idx : Expr) (elemSize : Nat) (subtract : Bool)
+  /-- `lhs += ptr` on an integer lvalue and a pointer, which C11
+  6.5.16.2p1 does not allow and GCC accepts (with `-fpermissive` here):
+  `ptr` plus the value of `lhs` as the index, scaled by `elemSize` (pointer
+  arithmetic, 6.5.6p8), converted back to the type of `lhs` with
+  `fromCompute` (`pointerToInt`, or `toBool` for `_Bool`). The value is the
+  stored value; `lhs` is evaluated once, and the operands are unsequenced,
+  as in `compoundAssign`. -/
+  | intPtrAddAssign (lhs ptr : Expr) (elemSize : Nat) (fromCompute : ConvKind)
   /-- `++`/`--`, prefix or postfix, on an arithmetic lvalue: computed in
   `kind` on the promoted value, and converted back. -/
   | incDec (pre inc : Bool) (lhs : Expr) (kind : ArithKind) (computeType : QualType)
@@ -797,6 +809,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
     Expr.namesLocal P e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
   | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
     Expr.namesLocal P a || Expr.namesLocal P b
   | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
