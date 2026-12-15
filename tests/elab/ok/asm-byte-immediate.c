@@ -1,7 +1,9 @@
 /* x86-64's `N` constraint, an unsigned 8-bit immediate (musl's <bits/io.h>
    uses "Nd" for port numbers): an integer constant from 0 to 255 (as a
    signed value of its type) becomes `n`, and otherwise `N` is dropped, so
-   the operand is in the constraint's other places. */
+   the operand is in the constraint's other places. On AArch64, where GCC
+   gives `N` another meaning, it is rejected: this fixture is x86-64 only. */
+#ifdef __x86_64__
 static inline void outb(unsigned char val, unsigned short port) {
   __asm__ volatile("outb %0,%1" : : "a"(val), "Nd"(port));
 }
@@ -21,3 +23,4 @@ int out(void) {
   __asm__("movl $1, %0" : "=rN"(r));
   return r;
 }
+#endif
