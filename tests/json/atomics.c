@@ -7,6 +7,11 @@ struct pair { int a, b; };
 _Atomic int ai = 1;
 _Atomic(struct pair) ap;
 int *_Atomic aptr;
+/* An atomic structure that is never completed (size and alignment 0), and
+   an _Alignof the checker must refuse on it (tests/json/run.sh). */
+struct never;
+_Atomic struct never *anp;
+unsigned long alg(void) { return _Alignof(_Atomic struct pair); }
 _Thread_local int tl = 3;
 static __thread long tl2;
 extern __thread int tl3 __attribute__((tls_model("initial-exec")));

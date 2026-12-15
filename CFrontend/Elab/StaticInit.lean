@@ -63,14 +63,17 @@ end ITree
 /-! ## Side effects -/
 
 /-- Whether evaluating an expression may have a side effect: an
-assignment, increment, call, volatile access or statement expression. -/
+assignment, increment, call, `va_arg`, volatile access or statement
+expression. -/
 partial def hasSideEffects (e : AExpr) : Bool :=
   e.ty.quals.volatile ||
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
   | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vaArg x | .vlaSizeof _ x => hasSideEffects x
+  | .bitField x _ _ | .complexPart _ x | .vlaSizeof _ x => hasSideEffects x
+  -- `va_arg` advances its `va_list`.
+  | .vaArg _ => true
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
@@ -289,11 +292,11 @@ initialisers (black-box tests on 1500 random operations, GCC 13 and 15
 agreeing; `docs/AST.md`): the textbook formula (`(ac - bd) + (ad + bc)i`,
 `((ac + bd) + (bc - ad)i)/(c² + d²)`) on extended reals, exactly (`∞ - ∞`
 and `0 × ∞` are NaNs), then, when both parts are NaNs, C11 G.5.1's
-recovery of infinities in exact arithmetic. `none` when a part adds
-infinities of opposite signs and the other part is not a NaN: GCC's folding
-of those is not established. -/
+recovery of infinities in exact arithmetic. Otherwise a part adding
+infinities of opposite signs follows the rules below (black-box tests on
+about 4700 such operations, GCC 11, 13 and 15 agreeing). -/
 def cpxMulDivSpecial (fk : FloatFormat) (div : Bool) (a0 b0 c0 d0 : FloatBits) :
-    Option (FloatBits × FloatBits) := do
+    FloatBits × FloatBits := Id.run do
   let (a, b, c, d) := (XReal.ofBits a0, XReal.ofBits b0, XReal.ofBits c0, XReal.ofBits d0)
   let pInf := XReal.inf false
   let fin (v : XReal) := v.isFin
@@ -303,7 +306,10 @@ def cpxMulDivSpecial (fk : FloatFormat) (div : Bool) (a0 b0 c0 d0 : FloatBits) :
     let x := p.add q
     let y := r.add t
     if !(x.isNaN && y.isNaN) then
-      if XReal.opposedInf p q || XReal.opposedInf r t then failure
+      -- An imaginary part `ad + bc` adding infinities of opposite signs is
+      -- `ad` when `a` and `c` are infinite and `b` finite, otherwise (as a
+      -- real part adding them) a NaN.
+      let y := if XReal.opposedInf r t && a.isInf && fin b && c.isInf then r else y
       return (x.round fk, y.round fk)
     let r1 := a.isInf || b.isInf
     let r2 := c.isInf || d.isInf
@@ -319,7 +325,12 @@ def cpxMulDivSpecial (fk : FloatFormat) (div : Bool) (a0 b0 c0 d0 : FloatBits) :
     let x := (p.add q).div den
     let y := (r.add t).div den
     if !(x.isNaN && y.isNaN) then
-      if XReal.opposedInf p q || XReal.opposedInf r t then failure
+      -- A part adding infinities of opposite signs is computed from the
+      -- boxed numerator (C11 G.5.1): `∞ × (box(a)c + box(b)d)` and
+      -- `∞ × (box(b)c - box(a)d)`, a NaN when that is zero.
+      let (ab, bb) := (a.box, b.box)
+      let x := if XReal.opposedInf p q then pInf.mul ((ab.mul c).add (bb.mul d)) else x
+      let y := if XReal.opposedInf r t then pInf.mul ((bb.mul c).add (ab.mul d).negate) else y
       return (x.round fk, y.round fk)
     if c.isZero && d.isZero && (!a.isNaN || !b.isNaN) then
       let i := XReal.inf c.neg
@@ -422,9 +433,6 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     | .complex .longDouble => notC "a long double _Complex value"
     | .complex fk => fmtOf (.float fk)
     | _ => pure none
-  let unsupportedC {α} (why : String) : CEval α :=
-    throw (.unsupported e.loc "unsupported.complex-constant"
-      s!"complex constant expression not supported: {why}")
   -- A floating operation of `e`, recorded.
   let ar (op : ArithOp) (x y : FloatBits) : AEval FloatBits := do
     match fltArith op x y with
@@ -472,12 +480,11 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
         let (a, b) := vl.toCpx f
         let (c, d) := vr.toCpx f
         let special := ![a, b, c, d].all (·.isFinite) || (op == .div && c.isZero && d.isZero)
-        match (if special then cpxMulDivSpecial f (op == .div) a b c d
-          else cpxMulDiv f (op == .div) a b c d) with
-        | some (re, im) =>
-          noteFree e.loc false [a, b, c, d] [re, im]
-          return .cpx re im
-        | none => unsupportedC "infinities of opposite signs added in a product or quotient"
+        -- (`cpxMulDiv` fails only on a quotient by zero, which is special.)
+        let (re, im) := if special then cpxMulDivSpecial f (op == .div) a b c d
+          else (cpxMulDiv f (op == .div) a b c d).getD (cpxMulDivSpecial f (op == .div) a b c d)
+        noteFree e.loc false [a, b, c, d] [re, im]
+        return .cpx re im
       | _, _, _ => notC "an operator that does not apply to complex values"
     | .cond c a b => return ← (if (← evalArith s c).isZero then evalArith s b else evalArith s a)
     | _ => notC "an expression that is not an arithmetic constant"
