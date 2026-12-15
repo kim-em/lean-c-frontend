@@ -152,9 +152,11 @@ def setup : M Unit := do
     if let some target := fd.attrs.aliasOf then
       if let some id := (← get).symbols[target]? then
         modify fun s => { s with symbols := s.symbols.insert fd.symbol id }
-  -- Initialisers.
+  -- Initialisers. Their folding is part of the run: a free floating
+  -- result there (`GlobalInit.freeFloat`) is recorded first.
   for g in p.globals do
     if let some gi := g.init then
+      if let some loc := gi.freeFloat then noteFree loc
       let some (.addr id ..) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
       let bs ← flatBytes gi.flat g.loc
       writeBytes id 0 (bs.extract 0 (sizeOf p t g.type.ty))
@@ -191,6 +193,9 @@ def runMain : M Nat := do
 structure Observation where
   outcome : Stop
   stdout : ByteArray
+  /-- Where the run first executed a floating operation with a free result
+  (`IState.freeFloat`), if it did. -/
+  freeFloat : Option SrcPos := none
   deriving Inhabited
 
 def renderLoc (p : SrcPos) : String :=
@@ -207,8 +212,8 @@ def Stop.render : Stop → String
 def runOnce (ctx : Ctx) (cfg : Config) (replay : Array Nat) : Observation × Array (Nat × Nat) :=
   let s0 : IState := { ctx, cfg, fuel := cfg.fuel, replay, rng := cfg.seed.getD 0 }
   match (do setup; runMain : M Nat).run s0 with
-  | .ok status s => ({ outcome := .exit status, stdout := s.out }, s.trace)
-  | .error e s => ({ outcome := e, stdout := s.out }, s.trace)
+  | .ok status s => ({ outcome := .exit status, stdout := s.out, freeFloat := s.freeFloat }, s.trace)
+  | .error e s => ({ outcome := e, stdout := s.out, freeFloat := s.freeFloat }, s.trace)
 
 /-- The next sequence of choices to explore, depth-first, or `none` when
 every sequence has been explored. -/
@@ -226,28 +231,40 @@ structure Result where
   runs : Nat
   complete : Bool
   seed : Option Nat := none
+  /-- Where a run first executed a floating operation with a free result
+  (`FloatBits.isFree`: an operand that is a signalling NaN, or a NaN result
+  of an operation that is not exact), in the first of the runs made that
+  executed one; `none` when no run did, so that in every run every
+  floating result was forced (`docs/INTERP.md`, *Free floating
+  results*). -/
+  freeFloat : Option SrcPos := none
 
 def addObs (obs : Array Observation) (o : Observation) : Array Observation :=
-  if obs.any (fun x => x.outcome.render == o.outcome.render && x.stdout.data == o.stdout.data) then obs
-  else obs.push o
+  match obs.findIdx? (fun x => x.outcome.render == o.outcome.render && x.stdout.data == o.stdout.data) with
+  -- An observation that some run with a free result gave is marked free.
+  | some i => if obs[i]!.freeFloat.isNone && o.freeFloat.isSome then obs.set! i o else obs
+  | none => obs.push o
 
 def run (p : Program) (t : Target) (cfg : Config) : Result := Id.run do
   let ctx := mkCtx p t
   if cfg.seed.isSome then
     let (o, _) := runOnce ctx cfg #[]
-    return { observations := #[o], runs := 1, complete := false, seed := cfg.seed }
+    return { observations := #[o], runs := 1, complete := false, seed := cfg.seed,
+             freeFloat := o.freeFloat }
   let mut obs := #[]
   let mut replay := #[]
   let mut runs := 0
+  let mut free : Option SrcPos := none
   -- At most `maxRuns` iterations.
   for _ in [0:max cfg.maxRuns 1] do
     let (o, trace) := runOnce ctx cfg replay
     obs := addObs obs o
+    if free.isNone then free := o.freeFloat
     runs := runs + 1
     match nextReplay trace with
-    | none => return { observations := obs, runs, complete := true }
+    | none => return { observations := obs, runs, complete := true, freeFloat := free }
     | some r => replay := r
-  return { observations := obs, runs, complete := false }
+  return { observations := obs, runs, complete := false, freeFloat := free }
 
 /-- The stable report of a run (`docs/INTERP.md`). -/
 def Result.render (r : Result) : ByteArray := Id.run do
@@ -255,6 +272,9 @@ def Result.render (r : Result) : ByteArray := Id.run do
   let mut out := s!"run: {n} observation{if n == 1 then "" else "s"} from {r.runs} run{if r.runs == 1 then "" else "s"} ({match r.seed with
     | some n => s!"seed {n}"
     | none => if r.complete then "complete" else "truncated"})\n".toUTF8
+  out := out ++ (match r.freeFloat with
+    | some loc => s!"floating: free {renderLoc loc}\n"
+    | none => "floating: forced\n").toUTF8
   for h : i in [0:n] do
     let o := r.observations[i]
     out := out ++ s!"observation {i + 1}: {o.outcome.render}\nstdout {o.stdout.size}\n".toUTF8

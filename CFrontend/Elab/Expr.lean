@@ -42,8 +42,10 @@ def isBitField (e : AExpr) : Bool :=
   | .bitField .. => true
   | _ => false
 
-def conv (k : ConvKind) (e : AExpr) (t : QualType) : AExpr :=
-  mkE (.conv k e) t .rvalue e.loc
+/-- The conversion `k` of `e` to `t`; `fromCast` for the conversion of a cast
+expression (`ExprNode.conv`). -/
+def conv (k : ConvKind) (e : AExpr) (t : QualType) (fromCast := false) : AExpr :=
+  mkE (.conv k e fromCast) t .rvalue e.loc
 
 /-! ## Atomic objects -/
 
@@ -74,8 +76,8 @@ partial def underAligned (s : State) : Nat → AExpr → Bool
   | _ + 1, _ => false
 partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
-  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x) _ _ _ => underAligned s n x
-  | n + 1, .mk (.conv .pointerToPointer q) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
+  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _) _ _ _ => underAligned s n x
+  | n + 1, .mk (.conv .pointerToPointer q _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
     ptrUnderAligned s n q
   | _ + 1, _ => false
 end
@@ -133,7 +135,7 @@ def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AE
       pure idx
   let f := (← get).functions[idx]!
   let fty : QualType := .ofType (.function f.type)
-  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos))
+  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false)
     (.ofType (.pointer fty)) .rvalue pos
   return mkE (.call fe args f.type) f.type.ret .rvalue pos
 
@@ -190,7 +192,7 @@ def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
   | .runtime e => e
 
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
-def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
 
 /-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
 an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
@@ -202,28 +204,26 @@ of the value type. -/
 def lvalueConv (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .array elem _ =>
-    return mkE (.conv .arrayDecay e) (.ofType (.pointer elem)) .rvalue e.loc
+    return mkE (.conv .arrayDecay e false) (.ofType (.pointer elem)) .rvalue e.loc
   | .function _ =>
-    return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
+    return mkE (.conv .functionDecay e false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
   | .atomic base _ _ =>
     if e.cat != .lvalue then return e
     let some lay ← layoutOf? e.ty.ty
       | fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
     let size := lay.size
-    if base.isLongDouble then
-      failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble e.loc base
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
-    if (← getFn).isNone then return mkE (.conv .lvalue e) vt .rvalue e.loc
+    if (← getFn).isNone then return mkE (.conv .lvalue e false) vt .rvalue e.loc
     let tmp ← atomicTemp vt e.loc
     let c ← libatomicCall "__atomic_load"
       #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
     return mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc
   | ty =>
     if e.cat == .lvalue then
-      if ty.isLongDouble then
-        failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+      requireLongDouble e.loc ty
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
       -- The value of a named constant of arithmetic or `nullptr_t` type (a
@@ -248,7 +248,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | _ => none
         if let some n := n? then
           return mkE n vt .rvalue e.loc
-      return mkE (.conv .lvalue e) vt .rvalue e.loc
+      return mkE (.conv .lvalue e false) vt .rvalue e.loc
     else return e
 
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
@@ -275,7 +275,10 @@ def arithKind (t : CType) (pos : SrcPos) : ElabM ArithKind := do
   match t with
   | .float .float => return .float
   | .float .double => return .double
-  | .float .longDouble => failUnsupported pos .longDouble "unsupported.long-double" "long double arithmetic is not supported"
+  -- A binary64 `long double` computes as `double` does (`Target.longDouble64`).
+  | .float .longDouble =>
+    requireLongDouble pos t "long double arithmetic is not supported"
+    return .double
   | .complex .float => return .complexFloat
   | .complex .double => return .complexDouble
   | .complex .longDouble =>
@@ -301,7 +304,7 @@ its lvalue conversion; `none` for anything else, and for a field wider than
 `int`, which keeps its declared type. -/
 def bitFieldPromotion (s : State) (e : AExpr) : Option IntKind :=
   let x := match e.node with
-    | .conv .lvalue x => x
+    | .conv .lvalue x _ => x
     | _ => e
   match x.node with
   | .bitField _ c i =>
@@ -383,6 +386,10 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
   let a ← promote a
   let b ← promote b
   let t ← commonType a.ty.ty b.ty.ty pos
+  -- `long double _Complex` (and, unless it is binary64, `long double`)
+  -- values are unsupported, also when only the conversions produce them
+  -- (`c ? 1.0L : 1.0i`).
+  requireLongDouble pos t
   if split then
     let dom (x : AExpr) : CType := if x.ty.ty.isComplex then t else t.realPart
     return (convTo .usualArith a (dom a), convTo .usualArith b (dom b), t)
@@ -392,7 +399,7 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
 `conv cast`, `castTo`), through any number of them. -/
 def stripPointerIdentityCasts (e : AExpr) : AExpr :=
   match _h : e.node with
-  | .conv .cast x => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
+  | .conv .cast x _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
   | _ => e
 termination_by e
 decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
@@ -410,7 +417,7 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   if isZero e then return true
   if e.ty.ty == .nullptr then return true
   match e.node, e.ty.ty with
-  | .conv .nullToPointer x, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
+  | .conv .nullToPointer x _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
 /-- Pointees of which one is `void` and the other an object type. -/
@@ -437,8 +444,8 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   let pos := e.loc
   let t := target.unqual.withWritten target.written
   if tt.isArithmetic && et.isArithmetic then
-    if tt.isLongDouble || et.isLongDouble then
-      failUnsupported pos .longDouble "unsupported.long-double" "long double values are not supported"
+    requireLongDouble pos tt
+    requireLongDouble pos et
     if et.same tt then return e
     if tt == .int .bool then return conv .toBool e t
     return conv .assign e t
@@ -476,9 +483,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, .pointer _ =>
     if tt.isInteger then
-      -- Not one of the conversions `-fpermissive` downgrades (PLAN.md,
-      -- Diagnostics): those are integer-to-pointer, not the reverse.
-      error pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
+      -- GCC 14 and later make this an error, which `-fpermissive` makes a
+      -- warning again (#78); the conversion is then that of a cast.
+      permissiveError pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
       return conv .pointerToInt e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, _ =>
@@ -490,7 +497,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
 def defaultArgPromote (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .float .float => return conv .defaultArgPromotion e (.ofType (.float .double))
-  | .float .longDouble => failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+  | .float .longDouble =>
+    requireLongDouble e.loc e.ty.ty
+    return e
   | _ =>
     let s ← get
     match promotedKind? s e with
@@ -552,18 +561,18 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
 def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
   -- The type and bits are `Float.literalConst`'s (`Float.literalConst_f`:
   -- an `f` literal rounds directly to binary32).
-  match Float.literalConst lit with
-  | none => failUnsupported pos .longDouble "unsupported.long-double" "long double constants are not supported"
-  | some (fk, v, flags) =>
-    if !floatSupported (← target) fk then
-      fail pos "unsupported.float-format" "unsupported floating format"
-    if flags.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
-    else if lit.mantissa != 0 && v.isZero then
-      warn pos "const.float-underflow" "floating constant truncated to zero"
-    if lit.imaginary then
-      profileCheck pos .complex "an imaginary constant"
-      return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
-    return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
+  -- A `long double` constant needs a binary64 `long double`.
+  let (fk, v, flags) := Float.literalConst lit
+  requireLongDouble pos (.float fk) "long double constants are not supported"
+  if !floatSupported (← target) fk then
+    fail pos "unsupported.float-format" "unsupported floating format"
+  if flags.overflow then warn pos "const.float-overflow" "floating constant exceeds the range of its type"
+  else if lit.mantissa != 0 && v.isZero then
+    warn pos "const.float-underflow" "floating constant truncated to zero"
+  if lit.imaginary then
+    profileCheck pos .complex "an imaginary constant"
+    return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
+  return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit
@@ -792,6 +801,6 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
 
 def requireScalar (e : AExpr) (what : String) : ElabM Unit := do
   if !e.ty.ty.isScalar then fail e.loc "expr.type" s!"{what} must have scalar type"
-  if e.ty.ty.isLongDouble then failUnsupported e.loc .longDouble "unsupported.long-double" "long double values are not supported"
+  requireLongDouble e.loc e.ty.ty
 
 end CFrontend.Elab

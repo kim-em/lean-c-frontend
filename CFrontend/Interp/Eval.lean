@@ -111,7 +111,7 @@ def getMember (c : CompositeId) (i : Nat) (loc : SrcPos) : M (Composite × Membe
 /-- The callee symbol of a direct call. -/
 def directCallee? (fn : Expr) : Option String :=
   match fn.node with
-  | .conv .functionDecay x => match x.node with
+  | .conv .functionDecay x _ => match x.node with
     | .var (.global s) => some s
     | _ => none
   | _ => none
@@ -128,7 +128,7 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
   | .stmtExpr .. => true
   | .builtin b args _ => b == .memcpy || b == .embedder || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
-  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     mayCall pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -161,7 +161,7 @@ mutual
 function (or of a subobject of one). -/
 partial def localAddr (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
-  | .conv .arrayDecay x | .addrOf x => localPath pure x
+  | .conv .arrayDecay x _ | .addrOf x => localPath pure x
   | .ptrAdd p i _ _ => localAddr pure p && exprPure pure i
   | _ => false
 
@@ -188,7 +188,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
-  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => exprPure pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _
@@ -244,7 +244,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     exprsOfExpr x acc
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -304,7 +304,7 @@ def addressTaken (body : Stmt) : Std.HashSet String := Id.run do
   let mut set : Std.HashSet String := {}
   for e in exprsOfStmt body #[] do
     match e.node with
-    | .addrOf x | .conv .arrayDecay x =>
+    | .addrOf x | .conv .arrayDecay x _ =>
       if let some n := localBase? x then set := set.insert n
     | _ => pure ()
   return set
@@ -317,14 +317,14 @@ in an evaluation order does not matter. -/
 def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   match _h : e.node with
   | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .var _ => true
-  | .conv .lvalue x =>
+  | .conv .lvalue x _ =>
     -- A read of an automatic object whose address is never taken: no call
     -- can change it, and a conflicting access by another operand is
     -- reported whatever the order.
     (match localBase? x with
       | some n => private_.contains n
       | none => false) && trivialExpr private_ x
-  | .conv k x => (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
+  | .conv k x _ => (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
       k == .intPromotion || k == .cast || k == .usualArith || k == .assign ||
       k == .defaultArgPromotion || k == .pointerToPointer) && trivialExpr private_ x
   | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x => trivialExpr private_ x
@@ -357,7 +357,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
-  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
@@ -404,7 +404,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
-  | .vlaSizeof _ x | .conv _ x | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
@@ -634,7 +634,8 @@ def truthOf (ty : CType) (v : Value) (loc : SrcPos) : M Bool := do
   | .complex _, .complex re im => return !re.isZero || !im.isZero
   | _, _ => truthy v loc
 
-/-- Convert `v` from type `src` to type `dst` (C11 6.3). -/
+/-- Convert `v` from type `src` to type `dst` (C11 6.3). A floating
+conversion is recorded if its result is free (`noteFloat`). -/
 def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   let s ← get
   let p := s.ctx.prog
@@ -660,18 +661,27 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
     | _ => return .ptr (← intToPtr (toBits 64 (← forceInt v (intKindOf? p src) loc)))
   | .float k =>
     let a64 := t.isAArch64
+    -- A conversion to the operand's own format is exact (`noteFloat`).
+    let cv (b : FloatBits) : M FloatBits := do
+      let r := b.convert a64 k
+      noteFloat loc (r.kind == b.kind) [b] [r]
+      return r
     match v, src with
-    | .float b, .float _ => return .float (b.convert a64 k)
+    | .float b, .float _ => return .float (← cv b)
     -- A complex value: its real part (C11 6.3.1.7p2).
-    | .complex re _, .complex _ => return .float (re.convert a64 k)
+    | .complex re _, .complex _ => return .float (← cv re)
     | _, _ => return .float (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc))
   | .complex k =>
     -- Part by part from a complex value; a real or integer value becomes
     -- the real part, with a `+0` imaginary part (C11 6.3.1.6, 6.3.1.7p1).
     let a64 := t.isAArch64
+    let cv (b : FloatBits) : M FloatBits := do
+      let r := b.convert a64 k
+      noteFloat loc (r.kind == b.kind) [b] [r]
+      return r
     match v, src with
-    | .complex re im, .complex _ => return .complex (re.convert a64 k) (im.convert a64 k)
-    | .float b, .float _ => return .complex (b.convert a64 k) (.zero k)
+    | .complex re im, .complex _ => return .complex (← cv re) (← cv im)
+    | .float b, .float _ => return .complex (← cv b) (.zero k)
     | _, _ => return .complex (FloatBits.ofInt k (← forceInt v (intKindOf? p src) loc)) (.zero k)
   | .composite _ | .array .. | .function _ => return v
   | _ =>
@@ -693,7 +703,9 @@ def convert (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
         if b.isFinite then
           ub "float-to-int-overflow" loc s!"conversion of a floating value to an integer type that cannot represent it"
         else ub "float-to-int-overflow" loc "conversion of an infinite or NaN value to an integer type"
-    | .ptr q => return .int (wrapKind t k (← ptrAddress q))
+    -- The address, sign-extended to a wider integer type, as GCC converts
+    -- on both targets (`(__int128)(void *)-1` is -1).
+    | .ptr q => return .int (wrapKind t k (ofBitsSigned (8 * t.pointer.size) (← ptrAddress q)))
     | _ => internal loc s!"conversion of {repr v} to an integer type"
 
 def opName : ArithOp → String
@@ -705,13 +717,24 @@ is a complex value or a real value of the corresponding real type, which
 takes part as a real value (C11 G.5.1). The products and quotients of two
 complex values, and a real value divided by a complex one, are GCC's
 (`CFrontend.Float.Complex`); `double _Complex` division depends on the
-target. -/
+target. Each part computed is recorded if its result is free
+(`noteFloat`); a part copied from an operand is not an operation. -/
 def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
   let a64 := (← tgt).isAArch64
   let cdiv (a b c d : FloatBits) : FloatBits × FloatBits :=
     if dbl then CFrontend.Float.Complex.divDouble a64 a b c d
     else CFrontend.Float.Complex.divFloat a64 a b c d
-  let pair (r : FloatBits × FloatBits) : Value := .complex r.1 r.2
+  let bin (f : FloatBits → FloatBits → FloatBits) (x y : FloatBits) : M FloatBits := do
+    let r := f x y
+    noteFloat loc false [x, y] [r]
+    return r
+  let neg (x : FloatBits) : M FloatBits := do
+    noteFloat loc true [x] [x.neg]
+    return x.neg
+  -- A product or quotient of complex values: every part takes part.
+  let whole (ops : List FloatBits) (r : FloatBits × FloatBits) : M Value := do
+    noteFloat loc false ops [r.1, r.2]
+    return .complex r.1 r.2
   let add := FloatBits.add a64
   let sub := FloatBits.sub a64
   let mul := FloatBits.mul a64
@@ -719,24 +742,24 @@ def complexArith (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Va
   match a, b with
   | .complex x y, .complex u w =>
     match op with
-    | .add => return .complex (add x u) (add y w)
-    | .sub => return .complex (sub x u) (sub y w)
-    | .mul => return pair (CFrontend.Float.Complex.mul a64 x y u w)
-    | .div => return pair (cdiv x y u w)
+    | .add => return .complex (← bin add x u) (← bin add y w)
+    | .sub => return .complex (← bin sub x u) (← bin sub y w)
+    | .mul => whole [x, y, u, w] (CFrontend.Float.Complex.mul a64 x y u w)
+    | .div => whole [x, y, u, w] (cdiv x y u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .float x, .complex u w =>
     match op with
-    | .add => return .complex (add x u) w
-    | .sub => return .complex (sub x u) w.neg
-    | .mul => return .complex (mul x u) (mul x w)
-    | .div => return pair (cdiv x (.zero x.kind) u w)
+    | .add => return .complex (← bin add x u) w
+    | .sub => return .complex (← bin sub x u) (← neg w)
+    | .mul => return .complex (← bin mul x u) (← bin mul x w)
+    | .div => whole [x, u, w] (cdiv x (.zero x.kind) u w)
     | _ => internal loc "a complex operator that is not + - * /"
   | .complex x y, .float u =>
     match op with
-    | .add => return .complex (add x u) y
-    | .sub => return .complex (sub x u) y
-    | .mul => return .complex (mul x u) (mul y u)
-    | .div => return .complex (div x u) (div y u)
+    | .add => return .complex (← bin add x u) y
+    | .sub => return .complex (← bin sub x u) y
+    | .mul => return .complex (← bin mul x u) (← bin mul y u)
+    | .div => return .complex (← bin div x u) (← bin div y u)
     | _ => internal loc "a complex operator that is not + - * /"
   | .missing, _ | _, .missing =>
     ub "no-return-value" loc "use of the value of a function that returned without one"
@@ -750,12 +773,14 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
     let a64 := (← tgt).isAArch64
     let x ← asFloat a loc
     let y ← asFloat b loc
-    match op with
-    | .add => return .float (x.add a64 y)
-    | .sub => return .float (x.sub a64 y)
-    | .mul => return .float (x.mul a64 y)
-    | .div => return .float (x.div a64 y)
-    | _ => internal loc "a floating operator that is not + - * /"
+    let r ← match op with
+      | .add => pure (x.add a64 y)
+      | .sub => pure (x.sub a64 y)
+      | .mul => pure (x.mul a64 y)
+      | .div => pure (x.div a64 y)
+      | _ => internal loc "a floating operator that is not + - * /"
+    noteFloat loc false [x, y] [r]
+    return .float r
   | .signed w | .unsigned w =>
     let x ← forceInt a none loc
     let y ← forceInt b none loc
@@ -799,9 +824,13 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
 
 def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
   match kind, op with
-  | .float, .neg | .double, .neg => return .float (← asFloat v loc).neg
+  | .float, .neg | .double, .neg =>
+    let x ← asFloat v loc
+    noteFloat loc true [x] [x.neg]
+    return .float x.neg
   | .complexFloat, .neg | .complexDouble, .neg =>
     let (re, im) ← asComplex v loc
+    noteFloat loc true [re, im] [re.neg, im.neg]
     return .complex re.neg im.neg
   | .signed w, .neg => arith .sub (.signed w) (.int 0) v loc
   | .unsigned w, .neg => arith .sub (.unsigned w) (.int 0) v loc
@@ -908,7 +937,7 @@ def combinerKids? (e : Expr) : Option (Array Expr) :=
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
-  | .conv k x =>
+  | .conv k x _ =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
     | _ => some #[x]
@@ -922,7 +951,7 @@ theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
   cases nd <;> simp at h
   all_goals first
     | (subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
-    | (rename_i ck _; cases ck <;> simp at h <;> (subst h; simp at hk; simp at hn; subst hk; omega))
+    | (rename_i ck _ _; cases ck <;> simp at h <;> (subst h; simp at hk; simp at hn; subst hk; omega))
 
 /-- Flatten `e`, appending its leaves to `leaves`. -/
 def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
@@ -1074,9 +1103,9 @@ array `a` in a packed structure). -/
 partial def derefAlign (p : Expr) (ty : CType) : M Nat := do
   let natural ← typeAlign ty
   let arr? : Option Expr := match p.node with
-    | .conv .arrayDecay y => some y
+    | .conv .arrayDecay y _ => some y
     | .ptrAdd q _ _ _ => match q.node with
-      | .conv .arrayDecay y => some y
+      | .conv .arrayDecay y _ => some y
       | _ => none
     | _ => none
   match arr? with
@@ -1113,7 +1142,7 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .unary op kind _ => unaryOp op kind vs[0]! loc
   | .logNot x => return .int (if (← truthOf x.ty.ty vs[0]! loc) then 0 else 1)
-  | .conv _ x => convert x.ty.ty e.ty.ty vs[0]! loc
+  | .conv _ x _ => convert x.ty.ty e.ty.ty vs[0]! loc
   | _ => internal loc "combining the operands of a node that is not a value combinator"
 
 
@@ -1324,7 +1353,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
       return .float (if imag then im else re)
   | .var _ | .stringLit _ | .deref _ | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv dn e
-  | .conv k x =>
+  | .conv k x _ =>
     match k with
     | .lvalue => lvalueConv dn x
     | .arrayDecay | .functionDecay =>
@@ -1451,7 +1480,13 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let t := (← get).ctx.target
     if !vaArgCompat p t aty e.ty v then ub "va-arg" loc "va_arg with a type incompatible with the argument's"
     modify fun s => { s with vaLists := s.vaLists.modify h fun st => { st with pos := st.pos + 1 } }
-    convert aty.ty e.ty.ty v loc
+    -- A value transfer, not a conversion: the argument's type is
+    -- compatible with the one asked for (`vaArgCompat`), so a free result
+    -- `convert` records is not one.
+    let saved := (← get).freeFloat
+    let r ← convert aty.ty e.ty.ty v loc
+    modify fun s => { s with freeFloat := saved }
+    return r
   | .stmtExpr locals body value =>
     let savedTemps := (← get).temps
     modify fun s => { s with temps := #[] }
@@ -1598,8 +1633,15 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (loc : Src
     let mut n := 0
     while x > 0 do n := n + x % 2; x := x / 2
     return .int n
-  | .fabs => return .float (← asFloat vs[0]! loc).fabs
-  | .sqrt => return .float ((← asFloat vs[0]! loc).sqrt (← tgt).isAArch64)
+  | .fabs =>
+    let x ← asFloat vs[0]! loc
+    noteFloat loc true [x] [x.fabs]
+    return .float x.fabs
+  | .sqrt =>
+    let x ← asFloat vs[0]! loc
+    let r := x.sqrt (← tgt).isAArch64
+    noteFloat loc false [x] [r]
+    return .float r
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>
@@ -1790,7 +1832,7 @@ def runInit (dn : Nat) (lv : LVal) (steps : Array InitStep) (loc : SrcPos) : M U
       | _ => acc
     | _ => acc
   let rangeRead (v : Expr) : Bool := match v.node with
-    | .conv .lvalue x => match x.node with
+    | .conv .lvalue x _ => match x.node with
       | .var (.local n) => assigned.contains n
       | _ => false
     | _ => false

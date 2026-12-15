@@ -36,11 +36,8 @@ inductive ConstError where
 abbrev CEval := StateT Bool (Except ConstError)
 
 /-- Whether the target's format for `fk` is the one the frontend's floating
-values (`FloatBits`) have: binary32 for `float`, binary64 for `double`. -/
-def floatSupported (t : Target) (fk : FloatKind) : Bool :=
-  match fk, t.floatFormat fk with
-  | .float, .binary32 | .double, .binary64 => true
-  | _, _ => false
+values (`FloatBits`) have (`Target.floatSupported`). -/
+abbrev floatSupported (t : Target) (fk : FloatKind) : Bool := t.floatSupported fk
 
 /-- Whether member `i` of composite `c` is initialised by an empty
 initialiser: every member of a structure, and of a union only the first
@@ -139,7 +136,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   match _h : e.node with
   | .intConst v => return v
   | .sizeofType _ v | .alignofType _ v => return v
-  | .conv .lvalue x =>
+  | .conv .lvalue x _ =>
     match namedConstant s x with
     | some (.scalar v) =>
       match fuel with
@@ -147,15 +144,15 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       | fuel + 1 => evalIntConstN fuel s v
     | some .zero => if e.ty.ty.isInteger then return 0 else notC "a value of non-integer type"
     | _ => notC "an object's value"
-  | .conv kind x =>
+  | .conv kind x fc =>
     match intKindOf? s e.ty.ty with
     | some k =>
       match kind with
       | .intPromotion | .usualArith | .cast | .assign | .defaultArgPromotion =>
         match x.node, x.ty.ty with
         | .floatConst v, .float fk =>
-          if kind != .cast then notC "a floating constant that is not the operand of a cast"
-          if fk == .longDouble then notC "a long double constant"
+          if kind != .cast || !fc then notC "a floating constant that is not the operand of a cast"
+          if !floatSupported t fk then notC "a long double constant"
           if k == .bool then return (if v.isZero then 0 else 1)
           match v.toInt? (t.intMin k) (t.intMax k) with
           | some i => return i
@@ -170,7 +167,8 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
         -- `(_Bool)0.5`: a floating constant converts to 1 unless it is
         -- zero (C11 6.3.1.2), not by truncation.
         if let (.floatConst v, .float fk) := (x.node, x.ty.ty) then
-          if fk == .longDouble then notC "a long double constant"
+          if !fc then notC "a floating constant that is not the operand of a cast"
+          if !floatSupported t fk then notC "a long double constant"
           -- Infinities (and NaNs, which no literal gives) are nonzero.
           return if v.isZero then 0 else 1
         if !(x.ty.ty.isInteger) then notC "a conversion from a non-integer type"
@@ -246,12 +244,13 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   | .intConst _ | .sizeofType .. | .alignofType .. => pure ()
   -- A named constant (C23 6.6p7): the value of a `constexpr` object, or
   -- of a member of one, is an operand like an integer constant.
-  | .conv .lvalue x =>
+  | .conv .lvalue x _ =>
     if (namedConstant s x).isSome then pure ()
     else notC "an object's value"
-  | .conv kind x =>
+  | .conv kind x fc =>
     match kind, x.node, x.ty.ty with
-    | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ => pure ()
+    | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ =>
+      if !fc then notC "a floating constant that is not the operand of a cast"
     | .intPromotion, _, _ | .usualArith, _, _ | .cast, _, _ | .assign, _, _
     | .defaultArgPromotion, _, _ | .toBool, _, _ => checkIntConstForm s x
     | _, _, _ => notC "a conversion that is not allowed in an integer constant expression"

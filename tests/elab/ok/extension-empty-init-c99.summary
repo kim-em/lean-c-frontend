@@ -1,0 +1,7 @@
+composite #1 struct pair: size 16, align 8
+  a: int at byte 0
+  b: long at byte 8
+object zeros: int [3], external linkage, definition, align 4
+  data: zeros 12
+object pz: struct pair, external linkage, definition, align 8
+  data: zeros 16

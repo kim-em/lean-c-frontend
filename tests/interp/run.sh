@@ -13,6 +13,11 @@
 #                   `ub REASON`.
 #  unsupported/*.c  first line `/* expect-unsupported: WHAT */`: every
 #                   observation is `unsupported WHAT`.
+#  floating/*.c     first line `/* expect-floating: forced */` or
+#                   `/* expect-floating: free LINE:COL */`: the run's
+#                   `floating:` line (docs/INTERP.md, Free floating results)
+#                   is `floating: forced`, or `floating: free FILE:LINE:COL`
+#                   for the program's file; and it runs to an exit.
 #  constfold/*.c    --emit=constfold-check checks at least the number of
 #                   expressions its `constfold-min:` line gives, with no
 #                   mismatch.
@@ -45,7 +50,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail=0
 # runprog.py itself: the core-size limit, an abort, and the timeout.
 bash "$DIR/runprog_test.sh" || fail=1
-ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0
+ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0; fpass=0; ftotal=0
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 # None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
 declare -A KNOWN_UB=()
@@ -169,6 +174,21 @@ done
 
 # Constant-folding fixtures: first or second line `constfold-min: N S`, at
 # least N expressions checked of which S are folding sites, no mismatch.
+for f in "$DIR"/floating/*.c; do
+  [ -e "$f" ] || continue
+  ftotal=$((ftotal+1))
+  want=$(head -1 "$f" | sed -n 's|.*expect-floating: \([a-z]*\( [0-9]*:[0-9]*\)\{0,1\}\) .*|\1|p')
+  case $want in free\ *) want="free $f:${want#free }";; esac
+  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  got=$(sed -n '2s/^floating: //p' "$TMP/run.out")
+  if [ -n "$want" ] && [ "$got" = "$want" ] && sed -n 3p "$TMP/run.out" | grep -q '^observation 1: exit '; then
+    fpass=$((fpass+1))
+  else
+    echo "FAIL floating/$(basename "$f"): want 'floating: $want', got 'floating: $got' (exit $rc)"
+    head -3 "$TMP/run.err"; fail=1
+  fi
+done
+
 for f in "$DIR"/constfold/*.c; do
   [ -e "$f" ] || continue
   ctotal=$((ctotal+1))
@@ -188,5 +208,5 @@ if [ "$folded" -eq 0 ]; then
 fi
 c23note=""; [ "$c23skipped" -gt 0 ] && c23note=", $c23skipped C23 programs skipped (gcc $gccmajor < 13)"
 [ "$oldskipped" -gt 0 ] && c23note="$c23note, $oldskipped programs skipped (gcc $gccmajor too old: needs-gcc)"
-echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
+echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $fpass/$ftotal floating tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
 exit $fail

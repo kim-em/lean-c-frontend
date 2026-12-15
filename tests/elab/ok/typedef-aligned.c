@@ -46,7 +46,12 @@ _Static_assert(sizeof(struct PK) == 5 && offsetof(struct PK, t) == 1, "");
 struct BF { char a; T b : 3; char c; };
 _Static_assert(sizeof(struct BF) == 32 && _Alignof(struct BF) == 16 && offsetof(struct BF, c) == 17, "");
 struct Z { char a; T : 0; char b; };
+#ifdef __aarch64__
+/* AAPCS64: an unnamed bit-field's type counts towards the alignment. */
+_Static_assert(sizeof(struct Z) == 32 && _Alignof(struct Z) == 16, "");
+#else
 _Static_assert(sizeof(struct Z) == 17 && _Alignof(struct Z) == 1, "");
+#endif
 union UN { char c; T t; };
 _Static_assert(sizeof(union UN) == 16, "");
 /* Compatibility ignores the alignment. */
