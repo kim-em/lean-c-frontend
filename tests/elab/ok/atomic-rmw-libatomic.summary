@@ -1,0 +1,13 @@
+composite #1 struct p: size 13, align 1, packed
+  c: char at byte 0
+  i: int at byte 1
+  q: int * at byte 5
+object x: _Atomic(unsigned __int128), external linkage, tentative definition, align 16
+object s: struct p, external linkage, tentative definition, align 1
+function order: int (void), external linkage, no definition
+function f: u128 (u128, struct p *), external linkage, external definition
+  atomic operations: fence seq_cst, signal-fence seq_cst, exchange seq_cst
+function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
+function __atomic_compare_exchange: _Bool (unsigned long, void *, void *, void *, int, int), external linkage, no definition
+function __atomic_exchange: void (unsigned long, void *, void *, void *, int), external linkage, no definition
+function __atomic_store: void (unsigned long, void *, void *, int), external linkage, no definition

@@ -1837,7 +1837,13 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
         -- Never in the scope of `FENV_ACCESS ON` (the elaborator rejects
         -- it there): a floating one is an operation without the flag.
         let r ← arithF false aop kind (← convertF false vt cty.ty old loc) rs[1]!.v loc
-        convertF false cty.ty vt r loc
+        -- A complex operation's result has the complex type, as in
+        -- compound assignment.
+        let rty : CType := match kind with
+          | .complexFloat => .complex .float
+          | .complexDouble => .complex .double
+          | _ => cty.ty
+        convertF false rty vt r loc
       | .nand kind cty _ _ =>
         let r ← arith .bitAnd kind (← convert vt cty.ty old loc) rs[1]!.v loc
         convert cty.ty vt (← unaryOp .bitNot kind r loc) loc

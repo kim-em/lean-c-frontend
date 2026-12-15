@@ -110,8 +110,47 @@ def callFirst (x : Expr) : Bool :=
   | .comma a _ => (a.node matches .call ..)
   | _ => false
 
+/-- A call of the generic `__atomic_compare_exchange` whose orders are not
+both constants. -/
+def casRuntimeOrders : ExprNode → Bool
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g)) _ _ _) _ _) _ _ _) args _ =>
+    g == "__atomic_compare_exchange" &&
+      !(args[4]?.any (·.node matches .intConst _)) && !(args[5]?.any (·.node matches .intConst _))
+  | _ => false
+
+/-- The units of `tests/emitc/multi/atomic_incomplete`, one of which never
+completes the structure: linked, the atomic type of the formerly incomplete
+pointee in `pass`'s type has the definition's layout, not 0 and 0. -/
+def linkedAtomicLayout : TestCase :=
+  { name := "linking gives an atomic type of a structure incomplete in its unit the definition's layout",
+    run := pure <|
+      let (a, da) := elabSrc "struct S { long v; }; _Atomic struct S g = { 5 }; _Atomic struct S *pass(_Atomic struct S *p);\n"
+      let (b, db) := elabSrc "struct S; _Atomic struct S *pass(_Atomic struct S *p) { return p; }\n"
+      if !(da ++ db).isEmpty then some s!"diagnostics: {(da ++ db).toList.map (·.message)}"
+      else match Link.link #[a, b] with
+        | .error e => some s!"link: {e}"
+        | .ok p =>
+          let ok := p.functions.all fun f => f.name != "pass" || match f.type.ret.ty with
+            | .pointer (.mk (.atomic (.composite _) 8 8) _ _) => true
+            | _ => false
+          let found := p.functions.any (·.name == "pass")
+          if !found then some "no function pass"
+          else if !ok then some s!"the atomic pointee of pass's type has another layout"
+          else match checkWellTyped Target.x86_64_linux p with
+            | .error err => some s!"checker: {err}"
+            | .ok () => none }
+
 def elabTests : List TestCase :=
-  [shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
+  [shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
+     "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
+   shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"
+     "int a[2], i; int o(void); int f(void) { return __atomic_fetch_add(&a[i++], 1, o()); }" "f"
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+   shape "a va_arg order is evaluated (it has side effects)"
+     "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
+     (· matches .vaArg _) (fun _ => true),
+   linkedAtomicLayout,
+   shape "__c11_atomic_fetch_add on an atomic pointer scales by the pointee's size"
      "int arr[4]; _Atomic(int *) ap = arr; int *f(void) { return __c11_atomic_fetch_add(&ap, 1, 5); }" "f"
      isRMW (·.node matches .atomicRMW (.ptrAdd 4 false) _ _ true .seqCst),
    shape "__c11_atomic_init is a relaxed store"
@@ -198,10 +237,10 @@ def elabTests : List TestCase :=
    shape "__atomic_compare_exchange_n keeps both orders"
      "int i, e; int f(void) { return __atomic_compare_exchange_n(&i, &e, 1, 1, 4, 2); }" "f" isCas fun x =>
        x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire && x.ty.ty == .int .bool,
-   shape "__sync_val_compare_and_swap goes through a temporary"
+   shape "__sync_val_compare_and_swap's expected value is a compound literal (an operand)"
      "long l; long f(void) { return __sync_val_compare_and_swap(&l, 1, 2); }" "f" isCas fun x =>
        match x.node with
-       | .atomicCompareExchange _ ex _ false .seqCst .seqCst => (ex.node matches .var (.local _))
+       | .atomicCompareExchange _ ex _ false .seqCst .seqCst => (ex.node matches .compoundLit ..)
        | _ => false,
    check "_Atomic struct of 8 chars has alignment 8" (
      let (p, ds) := elabSrc "struct S { char c[8]; }; _Atomic struct S s;"

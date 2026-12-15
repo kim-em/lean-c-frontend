@@ -1,7 +1,7 @@
 # musl 1.2.5 (x86_64) sources that tests/realcode/musl.sh does not put
 # through the --emit=c round trip; their objects in the --emit=c libc.a are
 # GCC's, from the original. Each must fail to elaborate with exactly the
-# errors its reasons account for (musl-excluded.py).
+# errors its reasons account for (excluded.py).
 #
 # `reason NAME ID REGEX [MESSAGE]`: the reason NAME accounts for the errors
 # with the diagnostic identifier ID at a location whose file matches REGEX

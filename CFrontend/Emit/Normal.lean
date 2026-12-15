@@ -32,10 +32,12 @@ The normalisation:
   as the literal's element type and code units;
 - types are printed structurally, without typedef names, with qualifiers
   of an array on its elements. Composites and enums are numbered in the
-  order the listing first reaches them (`C1`, `E1`); the others follow,
-  sorted by their contents. Tags and enumerator names are not printed. The
-  structure `--emit=c` defines to spell GCC's integer types of bit-field
-  widths (`__lcf_bits`, `Emit.bitsTypeName`) is not listed;
+  order the listing first reaches them (`C1`, `E1`): from the objects and
+  functions, the composites reached, then the bodies; the others follow,
+  sorted by their contents (those with the same contents in their order in
+  the table). Tags and enumerator names are not printed. The structure
+  `--emit=c` defines to spell GCC's integer types of bit-field widths
+  (`__lcf_bits`, `Emit.bitsTypeName`) is not listed;
 - a function with a body has the prototype its body gives (for a K&R or
   `()` definition, of the incoming parameter types);
 - a member name `__lcf_kw_x` is `x` (`--emit=c` renames the strict-C
@@ -922,28 +924,48 @@ def decls (t : Target) (p : Program) : String := Id.run do
     let mut out := #[]
     for g in objs do out := out ++ (← objectLines ext strs g)
     for f in fns do out := out.push (← functionLine ext f)
-    -- The composites and enums reached, then the others.
-    -- (Not the structure `--emit=c` defines to spell GCC's types of
-    -- widths, `Emit.bitsTypeName`, which only `typeof` operands name.)
+    -- The composites and enums are numbered by their first reference:
+    -- from the objects and function types, then from the composites
+    -- reached, then from the bodies, and only then, for those never
+    -- referenced, by their contents. Numbering by the order of the table
+    -- would differ between a program and its output, which defines an
+    -- anonymous member's type inside its enclosing definition, after the
+    -- forward declarations of the standalone ones. (Not the structure
+    -- `--emit=c` defines to spell GCC's types of widths,
+    -- `Emit.bitsTypeName`, which only `typeof` operands name.)
     let rest := (List.range p.composites.size).filter fun i =>
       i != 0 && (p.composites[i]?.map (·.complete)).getD false &&
         !((p.composites[i]?.bind (·.tag)).any (·.startsWith "__lcf_bits"))
     -- Largest first, so that a composite reached only from another one is
-    -- numbered from it, not by its own contents.
+    -- numbered from it, not by its own contents. Composites with the same
+    -- contents that nothing references keep their order in the table:
+    -- `qsort` is not stable, and would otherwise order them by their
+    -- neighbours.
     let keys := p.composites.map shallowKey
-    let rest := (rest.toArray.qsort fun a b => keys[a]! > keys[b]!)
+    let rest := (rest.toArray.qsort fun a b => keys[a]! > keys[b]! || (keys[a]! == keys[b]! && a < b))
+    let ekeys := p.enums.map fun e => toString (e.enumerators.map (·.2)).toList
     let erest := ((List.range p.enums.size).toArray.qsort fun a b =>
-      toString (p.enums[a]!.enumerators.map (·.2)).toList < toString (p.enums[b]!.enumerators.map (·.2)).toList)
-    -- The queue grows while it is printed; when it runs out, the next
-    -- composite not reached joins it.
+      ekeys[a]! < ekeys[b]! || (ekeys[a]! == ekeys[b]! && a < b))
+    -- The queue grows while it is printed; when it runs out, the bodies
+    -- are listed, and then the next composite not reached joins it.
     let mut k := 0
     let mut r := 0
+    let mut bodies : Array String := #[]
+    let mut bodiesDone := false
     while true do
       if k < (← get).compOrder.size then
         let id := (← get).compOrder[k]!
         let ls ← compLines p.composites[id]!
         out := out.push s!"composite C{k + 1} {ls[0]!}" ++ ls.extract 1 ls.size
         k := k + 1
+      else if !bodiesDone then
+        bodiesDone := true
+        for f in fns do
+          if let some b := f.body then
+            let vars := (b.params.map (·.var) ++ b.locals).foldl (fun m v => m.insert v.name v) {}
+            let (ls, bs) := ((bodyLines f b).run { p, t, ext, strs, vars }).run { n := ← get }
+            set bs.n
+            bodies := bodies ++ ls
       else if h : r < rest.size then
         let _ ← compRef rest[r]
         r := r + 1
@@ -952,12 +974,7 @@ def decls (t : Target) (p : Program) : String := Id.run do
     let order := (← get).enumOrder
     for h : j in [0:order.size] do
       out := out ++ (enumLines p.enums[order[j]]!).map (s!"E{j + 1} " ++ ·)
-    for f in fns do
-      if let some b := f.body then
-        let vars := (b.params.map (·.var) ++ b.locals).foldl (fun m v => m.insert v.name v) {}
-        let (ls, bs) := ((bodyLines f b).run { p, t, ext, strs, vars }).run { n := ← get }
-        set bs.n
-        out := out ++ ls
+    out := out ++ bodies
     return out
   let (out, _) := run.run {}
   return "\n".intercalate out.toList ++ "\n"
