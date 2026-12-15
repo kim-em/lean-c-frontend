@@ -3826,6 +3826,9 @@
         "explicitAlign": {
           "description": "The alignment its declaration gives it explicitly (_Alignas or aligned), even when it is the alignment it would have anyway; optional, absent without one.",
           "$ref": "#/$defs/nat"
+        },
+        "asmRegister": {
+          "type": "string"
         }
       },
       "required": [

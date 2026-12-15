@@ -62,7 +62,7 @@ declare -A KNOWN_UB=()
 # files give the results a correct build gives, which GCC's must be.
 # sys_socket_gnu.c calls the socket functions, which the libc model does not
 # have either.
-declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_file_order.c]=asm [emitc/progs/asm_file_order_float.c]=asm [emitc/progs/asm_x86_forms.c]=asm [emitc/progs/asm_keyword_names.c]=asm
+declare -A KNOWN_UNSUPPORTED=([emitc/progs/asm_x86.c]=asm [emitc/progs/asm_file_order.c]=asm [emitc/progs/asm_file_order_float.c]=asm [emitc/progs/asm_x86_forms.c]=asm [emitc/progs/asm_keyword_names.c]=asm [emitc/progs/asm_regvars_x86.c]=asm
   [emitc/progs/threads_tls.c]=external-call [emitc/progs/threads_pthread.c]=external-call
   [emitc/progs/sys_socket_gnu.c]=external-call)
 dialect() { local s; s=$(head -1 "$1" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); echo "${s:-gnu17}"; }
