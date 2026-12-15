@@ -60,7 +60,7 @@ where
     | .logOr a b => return .logOr (← exprM g a) (← exprM g b)
     | .cond c a b => return .cond (← exprM g c) (← exprM g a) (← exprM g b)
     | .comma a b => return .comma (← exprM g a) (← exprM g b)
-    | .deref e => return .deref (← exprM g e)
+    | .deref e sb => return .deref (← exprM g e) sb
     | .addrOf e => return .addrOf (← exprM g e)
     | .member e c i => return .member (← exprM g e) c i
     | .bitField e c i => return .bitField (← exprM g e) c i
@@ -97,8 +97,8 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .ite c t e => return .ite (← ex live c) (← stmtM onLabel onGoto live t) (← stmtM onLabel onGoto live e)
   | .while c b => return .while (← ex live c) (← stmtM onLabel onGoto live b)
   | .doWhile b c => return .doWhile (← stmtM onLabel onGoto live b) (← ex live c)
-  | .for c st b =>
-    return .for (← c.mapM (ex live)) (← st.mapM (ex live)) (← stmtM onLabel onGoto live b)
+  | .for c st b i =>
+    return .for (← c.mapM (ex live)) (← st.mapM (ex live)) (← stmtM onLabel onGoto live b) i
   | .switch e b => return .switch (← ex live e) (← stmtM onLabel onGoto live b)
   | .case lo hi s => return .case lo hi (← stmtM onLabel onGoto live s)
   | .default s => return .default (← stmtM onLabel onGoto live s)

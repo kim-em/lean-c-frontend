@@ -256,7 +256,7 @@ def putsGreeting : Expr :=
 
 /-- `add(counter, *third) == 43 && half(5.0) == 2.5 && hits == 2 && ticks == 8 ? 0 : 1` -/
 def mainResult : Expr :=
-  let third := load (lv (.deref (load (glob "third" (ptrT intT) (a 13 24 286)))) intT (a 13 23 285))
+  let third := load (lv (.deref (load (glob "third" (ptrT intT) (a 13 24 286))) false) intT (a 13 23 285))
   let c1 := eq (.signed 32)
     (call "add" addType #[load (glob "counter" intT (a 13 14 276)), third] (a 13 10 272) (a 13 13 275))
     (int 43 (a 13 34 296)) (a 13 31 293)
@@ -310,7 +310,7 @@ def unitB : Program :=
       defn (externObj "third" (ptrT intT) 8 (b 6 6 145))
         (.scalar (rv (.addrOf (lv (.deref (rv (.ptrAdd
             (conv .arrayDecay (ptrT intT) (glob "table" (q (.array intT (.fixed 3))) (b 6 15 154)))
-            (int 2 (b 6 21 160)) 4 false) (ptrT intT) (b 6 20 159))) intT (b 6 20 159)))
+            (int 2 (b 6 21 160)) 4 false) (ptrT intT) (b 6 20 159)) true) intT (b 6 20 159)))
           (ptrT intT) (b 6 14 153)))
         #[.addr "table" 8]]
     #[defFn "twice" twiceType #[param "x" intT 4 (b 7 22 185)]
@@ -381,7 +381,7 @@ def vSize (l : SrcPos) : Expr :=
 
 /-- `v[i]`, the subscript at `at_`. -/
 def elem (i : Expr) (vAt at_ : SrcPos) : Expr :=
-  lv (.deref (rv (.ptrAdd (conv .arrayDecay (ptrT intT) (loc "v" vlaT vAt)) i 4 false) (ptrT intT) at_))
+  lv (.deref (rv (.ptrAdd (conv .arrayDecay (ptrT intT) (loc "v" vlaT vAt)) i 4 false) (ptrT intT) at_) true)
     intT at_
 
 def nAt (l : SrcPos) : Expr := load (loc "n" intT l)

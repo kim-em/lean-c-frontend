@@ -541,7 +541,7 @@ instance : Decidable (PtrAddOK Γ p i sz T cat) := by unfold PtrAddOK; infer_ins
 instance : Decidable (LogicOK Γ l r T cat) := by unfold LogicOK; infer_instance
 instance : Decidable (CondOK Γ c a b T cat) := by unfold CondOK; infer_instance
 instance : Decidable (CommaOK r T cat) := by unfold CommaOK; infer_instance
-instance : Decidable (DerefOK x T cat) := by
+instance : Decidable (DerefOK x sub T cat) := by
   unfold DerefOK; repeat' (first | infer_instance | split)
 instance : Decidable (AddrOfOK x T cat) := by unfold AddrOfOK; infer_instance
 instance : Decidable (MemberOK Γ bit x c i T cat) := by
@@ -1295,9 +1295,10 @@ def checkExpr (C : Ctx) : Expr → Check
     req (decide (CommaOK r T cat)) loc (C.fnMsg "comma: result type is not the right operand's (6.5.17)")
     checkExpr C l
     checkExpr C r
-  | .mk (.deref x) T cat loc => do
+  | .mk (.deref x sub) T cat loc => do
     common C T cat loc
-    req (decide (DerefOK x T cat)) loc (C.fnMsg "'*' needs a pointer rvalue, gives its pointee lvalue (6.5.3.2)")
+    req (decide (DerefOK x sub T cat)) loc
+      (C.fnMsg "'*' needs a pointer rvalue, gives its pointee lvalue (6.5.3.2); a subscript, of a pointer plus an index (6.5.2.1)")
     checkExpr C x
   | .mk (.addrOf x) T cat loc => do
     common C T cat loc
@@ -1496,7 +1497,7 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     req (decide (CondExprOK C.env c)) c.loc (C.fnMsg "do: the condition is not a scalar rvalue (6.8.5)")
     checkExpr C c
     checkStmt { C with env := C.env.enterLoop } c.loc s
-  | .for cnd step s => do
+  | .for cnd step s _ => do
     checkOptCond C cnd
     checkOptExpr C step
     checkStmt { C with env := C.env.enterLoop } loc s
@@ -1557,6 +1558,7 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
       (C.fnMsg "asm: an operand or clobber does not fit its constraint, or an output is not modifiable (GCC manual, Extended Asm)")
     checkExprs C outs
     checkExprs C ins
+  | .pragma _ => .ok ()
 
 /-- Check the statements of a body, each in the scope the ones before it
 leave; at the end, the arrays the body allocated are freed. -/
@@ -1702,6 +1704,8 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (paramsOKB t p f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
+    req (forInitsS b.body) f.loc
+      s!"function '{f.name}': a for statement with a first clause that does not end its block, or a malformed first clause"
     let bb := bodyBinders b.body
     req (insertFresh {} bb.1).isSome f.loc
       s!"function '{f.name}': a local bound by two blocks or statement expressions"

@@ -685,7 +685,7 @@ def labelsAcc (live : Live) (acc : List (String × Live)) : Stmt → List (Strin
   | .label n s => labelsAcc live ((n, live) :: acc) s
   | .block _ ⟨body⟩ => labelsList live acc body
   | .ite _ a b => labelsAcc live (labelsAcc live acc a) b
-  | .while _ s | .doWhile s _ | .for _ _ s | .switch _ s | .case _ _ s | .default s =>
+  | .while _ s | .doWhile s _ | .for _ _ s _ | .switch _ s | .case _ _ s | .default s =>
     labelsAcc live acc s
   | _ => acc
 def labelsList (live : Live) (acc : List (String × Live)) : List Stmt → List (String × Live)
@@ -706,7 +706,7 @@ def bindersE (acc : List String × List String) : Expr → List String × List S
 def bindersN (acc : List String × List String) : ExprNode → List String × List String
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
-  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     bindersE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -737,11 +737,11 @@ def bindersS (acc : List String × List String) : Stmt → List String × List S
   | .ite c a b => bindersS (bindersS (bindersE acc c) a) b
   | .while c s | .switch c s => bindersS (bindersE acc c) s
   | .doWhile s c => bindersE (bindersS acc s) c
-  | .for c st s => bindersS (bindersO (bindersO acc c) st) s
+  | .for c st s _ => bindersS (bindersO (bindersO acc c) st) s
   | .case _ _ s | .default s => bindersS acc s
   | .label n s => bindersS (acc.1, n :: acc.2) s
   | .ret e => bindersO acc e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. => acc
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => acc
   | .vlaBound _ e => bindersE acc e
   | .vlaAlloc n e _ => bindersE (n :: acc.1, acc.2) e
   | .vlaExit _ j => bindersS acc j
@@ -763,7 +763,7 @@ def vmStaticsE (acc : List String) : Expr → List String
 def vmStaticsN (acc : List String) : ExprNode → List String
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
-  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     vmStaticsE acc e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -794,11 +794,11 @@ def vmStaticsS (acc : List String) : Stmt → List String
   | .ite c a b => vmStaticsS (vmStaticsS (vmStaticsE acc c) a) b
   | .while c s | .switch c s => vmStaticsS (vmStaticsE acc c) s
   | .doWhile s c => vmStaticsE (vmStaticsS acc s) c
-  | .for c st s => vmStaticsS (vmStaticsO (vmStaticsO acc c) st) s
+  | .for c st s _ => vmStaticsS (vmStaticsO (vmStaticsO acc c) st) s
   | .case _ _ s | .default s | .label _ s => vmStaticsS acc s
   | .ret e => vmStaticsO acc e
   | .vmStatic x _ => x :: acc
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ => acc
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .pragma _ => acc
   | .vlaBound _ e | .vlaAlloc _ e _ => vmStaticsE acc e
   | .vlaExit _ j => vmStaticsS acc j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => vmStaticsEs (vmStaticsEs acc outs) ins
@@ -813,6 +813,114 @@ def programVMStatics (p : Program) : List String :=
   p.functions.foldl (fun acc f => match f.body with
     | some b => vmStaticsS acc b.body
     | none => acc) []
+
+/-! ## The first clauses of `for` statements -/
+
+/-- The objects a `for` declaration may declare (`ForInit.decl`): those its
+block binds (`locals`), and the variable length arrays the declaration
+allocates (`pre`, the statements before the loop). -/
+def forDeclObjectOK (locals : List String) (pre : List Stmt) (x : String) : Bool :=
+  locals.contains x || pre.any fun
+    | .vlaAlloc n _ _ => n == x
+    | _ => false
+
+/-- A statement of a `for` declaration that declares `objs`: the
+initialisation, allocation or variably modified declaration of one of
+them, a bound of a variably modified type, or a pragma among the members of
+a structure it defines. -/
+def forDeclStmtOK (objs : List String) : Stmt → Bool
+  | .init x _ | .vlaAlloc x _ _ | .vmDecl x => objs.contains x
+  | .vlaBound _ _ | .pragma _ => true
+  | _ => false
+
+/-- The first clause of the `for` statement that ends a block body (`pre`,
+the statements before it; `locals`, the block's): for an expression, the
+one statement `expr e`; for a declaration, at least one object, distinct
+and accepted by `forDeclObjectOK`, and statements that `forDeclStmtOK`
+accepts. -/
+def forClauseOK (locals : List String) (pre : List Stmt) : ForInit → Bool
+  | .none => true
+  | .expr => match pre with
+    | [.expr _] => true
+    | _ => false
+  | .decl objs => !objs.isEmpty && objs.toList.Nodup && objs.toList.all (forDeclObjectOK locals pre) &&
+      pre.all (forDeclStmtOK objs.toList)
+
+/-- Whether a statement is a `for` with a first clause. -/
+def isForWithInit : Stmt → Bool
+  | .for _ _ _ i => i != .none
+  | _ => false
+
+/-- The body of a block: a `for` with a first clause (`Stmt.for`) may only
+be its last statement, or the last before a final `vlaFree`, as
+`forClauseOK` says. -/
+def forClausePlaced (locals : List String) (body : List Stmt) : Bool :=
+  let body' := match body.getLast? with
+    | some (.vlaFree _) => body.dropLast
+    | _ => body
+  match body'.getLast? with
+  | some (.for _ _ _ i) =>
+    !body'.dropLast.any isForWithInit && forClauseOK locals body'.dropLast i
+  | _ => !body'.any isForWithInit
+
+mutual
+/-- Every `for` with a first clause is placed as `forClausePlaced` says:
+it ends the body of a block (not a statement expression's, and not as a
+sub-statement), wherever the block is, statement expressions included. -/
+def forInitsE : Expr → Bool
+  | .mk n _ _ _ => forInitsN n
+def forInitsN : ExprNode → Bool
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => true
+  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+    forInitsE e
+  | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+    forInitsE a && forInitsE b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    forInitsE a && forInitsE b && forInitsE c
+  | .atomicFence _ | .atomicSignalFence _ => true
+  | .call f ⟨args⟩ _ => forInitsE f && forInitsEs args
+  | .builtin _ ⟨args⟩ _ => forInitsEs args
+  | .compoundLit _ ⟨steps⟩ => forInitsIs steps
+  | .stmtExpr _ ⟨body⟩ v => forInitsSs body && forInitsO v
+def forInitsO : Option Expr → Bool
+  | none => true
+  | some e => forInitsE e
+def forInitsEs : List Expr → Bool
+  | [] => true
+  | e :: es => forInitsE e && forInitsEs es
+def forInitsIs : List InitStep → Bool
+  | [] => true
+  | .store _ v :: ss => forInitsE v && forInitsIs ss
+  | _ :: ss => forInitsIs ss
+def forInitsS : Stmt → Bool
+  | .expr e => forInitsE e
+  | .init _ ⟨steps⟩ => forInitsIs steps
+  | .block ls ⟨body⟩ => forClausePlaced ls.toList body && forInitsBody body
+  | .ite c a b => forInitsE c && forInitsS a && forInitsS b
+  | .while c s | .switch c s | .doWhile s c => forInitsE c && forInitsS s
+  | .for c st s i => i == .none && forInitsO c && forInitsO st && forInitsS s
+  | .case _ _ s | .default s | .label _ s => forInitsS s
+  | .ret e => forInitsO e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => true
+  | .vlaBound _ e | .vlaAlloc _ e _ => forInitsE e
+  | .vlaExit _ j => forInitsS j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => forInitsEs outs && forInitsEs ins
+/-- The statements of a statement expression's body (none a `for` with a
+first clause). -/
+def forInitsSs : List Stmt → Bool
+  | [] => true
+  | s :: ss => forInitsS s && forInitsSs ss
+/-- The statements of a block's body, whose `for` statements with a first
+clause `forClausePlaced` checks. -/
+def forInitsBody : List Stmt → Bool
+  | [] => true
+  | .for c st s _ :: ss => forInitsO c && forInitsO st && forInitsS s && forInitsBody ss
+  | s :: ss => forInitsS s && forInitsBody ss
+end
 
 /-- A `case` range or `default` label. -/
 inductive CaseLabel where
@@ -829,7 +937,7 @@ def casesAcc (live : Live) (acc : List (CaseLabel × Live)) : Stmt → List (Cas
   | .default s => casesAcc live ((.dflt, live) :: acc) s
   | .block _ ⟨body⟩ => casesList live acc body
   | .ite _ a b => casesAcc live (casesAcc live acc a) b
-  | .while _ s | .doWhile s _ | .for _ _ s | .label _ s => casesAcc live acc s
+  | .while _ s | .doWhile s _ | .for _ _ s _ | .label _ s => casesAcc live acc s
   | _ => acc
 def casesList (live : Live) (acc : List (CaseLabel × Live)) : List Stmt → List (CaseLabel × Live)
   | [] => acc
@@ -1154,7 +1262,7 @@ def lvalAddr (ld : Bool) : Nat → Expr → Option (String × Int)
     match lvalAddr ld n x, memberOf p c i with
     | some (s, o), some (_, m) => if m.bitField.isNone then some (s, o + m.offset) else none
     | _, _ => none
-  | n + 1, .mk (.deref x) _ _ _ =>
+  | n + 1, .mk (.deref x _) _ _ _ =>
     match ptrVal ld n x with
     | some (.addr s o) => some (s, o)
     | _ => none
@@ -1179,7 +1287,7 @@ def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
   | 0, _ => none
   -- `&*q` is `q`, which is not dereferenced (6.5.3.2p3), also when it is
   -- an integer value.
-  | n + 1, .mk (.addrOf (.mk (.deref q) _ _ _)) _ _ _ => ptrVal ld n q
+  | n + 1, .mk (.addrOf (.mk (.deref q _) _ _ _)) _ _ _ => ptrVal ld n q
   | n + 1, .mk (.conv .arrayDecay x _) _ _ _ | n + 1, .mk (.conv .functionDecay x _) _ _ _
   | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddr ld n x).map fun (s, o) => .addr s o
   | n + 1, .mk (.conv .pointerToPointer x _) _ _ _ => ptrVal ld n x
@@ -1634,10 +1742,21 @@ def CondOK (c a b : Expr) (T : QualType) (cat : ValueCat) : Prop :=
 def CommaOK (r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ r.cat = .rvalue ∧ T.erase = r.ty.erase
 
+/-- An operand a subscript `E1[E2]` (6.5.2.1p2) dereferences: the sum of
+a pointer and an index (`ptrAdd` or `vmPtrAdd`, adding), not a pointer to
+function. -/
+def subscriptOperandB (x : Expr) : Bool :=
+  (match x.node with
+    | .ptrAdd _ _ _ false | .vmPtrAdd _ _ _ false => true
+    | _ => false) &&
+  -- Not a pointer to function, which GCC does not subscript.
+  !(x.ty.ty matches .pointer (.mk (.function _) _ _))
+
 /-- `*x` (6.5.3.2p2, p4): `x` is a pointer rvalue; the result is an lvalue
-(or function designator) of the pointee type. -/
-def DerefOK (x : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .lvalue ∧ x.cat = .rvalue ∧
+(or function designator) of the pointee type. A subscript (`sub`) has an
+operand that `subscriptOperandB` accepts. -/
+def DerefOK (x : Expr) (sub : Bool) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .lvalue ∧ x.cat = .rvalue ∧ (sub = true → subscriptOperandB x = true) ∧
     match x.ty.ty with
     | .pointer q => T.erase = q.erase
     | _ => False
@@ -1994,7 +2113,7 @@ def underAligned (t : Target) (p : Program) : Nat → Expr → Bool
        | some a => decide (m.align < a)
        | none => true
      | none => true) || underAligned t p n x
-  | n + 1, .mk (.deref q) _ _ _ => ptrUnderAligned t p n q
+  | n + 1, .mk (.deref q _) _ _ _ => ptrUnderAligned t p n q
   | n + 1, .mk (.complexPart _ x) _ _ _ => underAligned t p n x
   | _ + 1, _ => false
 /-- `underAligned` for the object a pointer points to: through `&`, array
@@ -2312,6 +2431,13 @@ instance : Decidable (AsmInputOK Γ outs i x) := by
 def asmClobberOK (c : String) : Bool :=
   c == "memory" || c == "cc" || (Γ.target.asm.clobberRegs.lookup c).isSome
 
+/-- `AsmInfo.percentClobbers`: increasing indices of clobbers. -/
+def percentClobbersOK (a : AsmInfo) : Bool :=
+  let rec go (prev : Nat) : List Nat → Bool
+    | [] => true
+    | i :: is => decide (prev ≤ i) && decide (i < a.clobbers.size) && go (i + 1) is
+  go 0 a.percentClobbers.toList
+
 /-- The bytes of a template that is not UTF-8, as `AsmInfo.bytes` says:
 not UTF-8, and decoded to the template. -/
 def asmBytesOK (template : String) : Option (Array UInt8) → Bool
@@ -2330,7 +2456,7 @@ an integer constant, or may be an `i` immediate and is a symbolic one, a
 pointer without pointer arithmetic (`Expr.plainAddress`); and the explicit
 register variables among the operands as `AsmTarget.pinProblem` says. -/
 def AsmOK (a : AsmInfo) (outs ins : Array Expr) : Prop :=
-  asmBytesOK a.template a.bytes = true ∧
+  asmBytesOK a.template a.bytes = true ∧ percentClobbersOK a = true ∧
   outs.size = a.outputs.size ∧ ins.size = a.inputs.size ∧
     (a.basic = true → a.outputs.size = 0 ∧ a.inputs.size = 0 ∧ a.clobbers.size = 0) ∧
     ((a.basic = true ∨ a.outputs.size = 0) → a.volatile = true) ∧
@@ -2422,7 +2548,7 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ (.mk (.cond c a b) T cat loc)
   | comma : Common Γ T cat → CommaOK r T cat → ExprWT Γ l → ExprWT Γ r →
       ExprWT Γ (.mk (.comma l r) T cat loc)
-  | deref : Common Γ T cat → DerefOK x T cat → ExprWT Γ x → ExprWT Γ (.mk (.deref x) T cat loc)
+  | deref : Common Γ T cat → DerefOK x sub T cat → ExprWT Γ x → ExprWT Γ (.mk (.deref x sub) T cat loc)
   /-- The operand is not an explicit register variable (6.5.3.2p1: not
   declared `register`; the AST records only these). -/
   | addrOf : Common Γ T cat → AddrOfOK x T cat → isRegVarExpr Γ x = false →
@@ -2509,7 +2635,7 @@ inductive StmtWT : Env → Stmt → Prop
   | while : CondExprOK Γ c → ExprWT Γ c → StmtWT Γ.enterLoop s → StmtWT Γ (.while c s)
   | doWhile : CondExprOK Γ c → ExprWT Γ c → StmtWT Γ.enterLoop s → StmtWT Γ (.doWhile s c)
   | «for» : (∀ c, cnd = some c → CondExprOK Γ c) → (∀ c, cnd = some c → ExprWT Γ c) →
-      (∀ e, step = some e → ExprWT Γ e) → StmtWT Γ.enterLoop s → StmtWT Γ (.for cnd step s)
+      (∀ e, step = some e → ExprWT Γ e) → StmtWT Γ.enterLoop s → StmtWT Γ (.for cnd step s init)
   /-- `switch` (6.8.4.2): a promoted integer controlling rvalue; the labels
   of the body satisfy `CasesOK`. -/
   | switch : e.cat = .rvalue → switchKindOf Γ.target e.ty.ty = some k → ExprWT Γ e →
@@ -2542,6 +2668,8 @@ inductive StmtWT : Env → Stmt → Prop
   | asm : AsmOK Γ a outs ins → (∀ x ∈ outs.toList, ExprWT Γ x) →
       (∀ x ∈ outs.toList, ¬ ConstWithin Γ.prog x.ty) → (∀ x ∈ ins.toList, ExprWT Γ x) →
       StmtWT Γ (.asm a outs ins)
+  /-- A pragma, which does nothing. -/
+  | pragma : StmtWT Γ (.pragma pr)
 
 /-- The statements of a block or statement expression body, each in the
 scope the ones before it leave (`Env.after`). The statements that begin
@@ -3079,6 +3207,9 @@ structure FunctionBodyWT (t : Target) (p : Program) (f : FunctionDecl) (b : Func
   expressions too (PLAN.md, *Names*; 6.8.1p3). -/
   bindersUnique : (bodyBinders b.body).1.Nodup ∧ (bodyBinders b.body).2.Nodup
   isBlock : isBlockStmt b.body = true
+  /-- Each `for` with a first clause ends the body of a block, which holds
+  the clause (`forInitsS`). -/
+  forInits : forInitsS b.body = true
   body : StmtWT (Env.ofFunction t p f b) b.body
 
 /-- A function: its type resolves; it has a body only if the translation

@@ -201,7 +201,7 @@ def deepProgram (n : Nat) : Program := Id.run do
   let pos : SrcPos := { file := "d.c", line := 1, col := 1 }
   let mut e : Expr := .mk (.var (.global "p")) ty .lvalue pos
   for _ in [0:n] do
-    e := .mk (.deref e) ty .lvalue pos
+    e := .mk (.deref e false) ty .lvalue pos
   let body : FunctionBody := { params := #[], locals := #[], body := .block #[] #[.expr e] }
   let f : FunctionDecl := {
     name := "f", symbol := "f", type := .mk (.ofType .void) [] false true,

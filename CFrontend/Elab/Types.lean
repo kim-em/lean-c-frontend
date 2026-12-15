@@ -127,22 +127,26 @@ def unsupportedStdcPragma? : List String → Option String
   | _ => none
 
 /-- A `#pragma` line: those that would change the meaning of the program
-(`pack`, `weak`, `redefine_extname`, `GCC visibility`, and `STDC
-FENV_ACCESS ON` and `STDC FENV_ROUND` other than to nearest or dynamic,
-`unsupportedStdcPragma?`) are rejected; the GCC pragmas that only affect
-diagnostics or the preprocessor, and the other `STDC` pragmas, are accepted
-silently; any other is ignored with a warning. -/
+(`pack`, `scalar_storage_order`, `weak`, `redefine_extname`, `GCC
+visibility`, and `STDC FENV_ACCESS ON` and `STDC FENV_ROUND` other than to
+nearest or dynamic, `unsupportedStdcPragma?`) are rejected; the GCC pragmas
+that only affect diagnostics, optimisation (loop pragmas included) or the
+preprocessor, the other `STDC` pragmas, and the frontend's own `lean_cfront
+inert` pragmas are accepted silently; any other is ignored with a warning.
+-/
 def elabPragma (pos : SrcPos) (text : String) : ElabM Unit := do
-  let words := ((CFrontend.Str.trim text).map fun c => if c == '(' || c.isWhitespace then ' ' else c).splitOn " "
-    |>.filter (· != "")
-  match words with
+  match Ast.Pragma.words text with
   | "pack" :: _ => error pos "unsupported.pragma-pack" "#pragma pack is not supported"
+  | "scalar_storage_order" :: _ =>
+    error pos "unsupported.pragma" "#pragma scalar_storage_order is not supported"
+  -- The frontend's own: inert (`Pragma.inertPrefix`, the output of `--emit=c`).
+  | "lean_cfront" :: "inert" :: _ => pure ()
   | "weak" :: _ => error pos "unsupported.pragma" "#pragma weak is not supported"
   | "redefine_extname" :: _ => error pos "unsupported.pragma" "#pragma redefine_extname is not supported"
   | "GCC" :: "visibility" :: _ => error pos "unsupported.pragma" "#pragma GCC visibility is not supported"
   | "GCC" :: w :: _ =>
     if ["diagnostic", "system_header", "poison", "warning", "error", "push_options",
-        "pop_options", "optimize"].contains w then pure ()
+        "pop_options", "optimize", "unroll", "ivdep", "novector"].contains w then pure ()
     else warn pos "pragma.ignored" s!"#pragma {CFrontend.Str.trim text} ignored"
   | "STDC" :: rest =>
     if let some msg := unsupportedStdcPragma? rest then error pos "unsupported.pragma" msg
@@ -982,7 +986,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
   for m in ms do
     match m with
     | .staticAssert l c msg => staticAssert H l c msg
-    | .pragma l text => elabPragma l.pos text
+    | .pragma l text =>
+      elabPragma l.pos text
+      modify fun st => { st with pragmas := st.pragmas.push { text, loc := l.pos } }
     | .field l sp decls =>
       if let some p := flexPos then flexNotLast p
       let s ← elabSpecs H sp l.pos decls.isEmpty .member
