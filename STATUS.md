@@ -93,6 +93,14 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   core's inline-asm slice are `tests/emitc/progs/asm_x86.c`,
   `tests/emitc/progs/asm_x86_forms.c`, `tests/asm/x86_64-linux/*.c` and
   `tests/integration/fixture-m13`.
+- 14 (complex arithmetic: `float _Complex` and `double _Complex`, with
+  GCC's results at run time and in constant folding, static initialisers
+  included, where a part adding infinities of opposite signs folds as GCC
+  folds it, `docs/AST.md`, *Static and thread storage*; atomic complex
+  objects and complex compound assignment to atomic objects; see
+  *Available*. `__real__`/`__imag__` and `++`/`--` of an atomic complex
+  object stay rejected. Calls and returns of complex values through the
+  core are under *Waiting on*)
 
 Not yet complete, and what remains for each:
 
@@ -128,9 +136,6 @@ Not yet complete, and what remains for each:
   the doubling check fails now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, and the JSON encoder on
   `pointer-arrays`, 2.74, each on one run).
-- 14 (complex arithmetic): static products and quotients whose parts add
-  infinities of opposite signs, rejected for now (PLAN.md, *Accepted
-  language* and milestone 14: static initialisers; see *Available*).
 
 ## Available
 
@@ -230,7 +235,7 @@ Not yet complete, and what remains for each:
   `tests/cpp/agree.sh` compares the two preprocessors
   (`docs/PREPROCESSING.md`, *The agreement test*).
 
-- Milestone 14 (in part): complex arithmetic. `float _Complex` and
+- Milestone 14: complex arithmetic. `float _Complex` and
   `double _Complex` (and `long double _Complex` declarations), GNU
   imaginary constants, `__real__`, `__imag__` and `__builtin_complex`,
   conversions, the mixed real/complex operations, GCC's multiplication and
@@ -240,17 +245,12 @@ Not yet complete, and what remains for each:
   AST, `WellTyped`, the checker and its proof, the interpreter, `--emit=c`
   and JSON; `<complex.h>` elaborates (with C11's `CMPLX`), and the own
   `<tgmath.h>` has its complex half. `__STDC_NO_COMPLEX__` is no longer
-  defined. Still to come: calls and returns of complex values through the
-  core (see *Waiting on*), and these parts of milestone 14, each rejected
-  with `unsupported.complex-constant` for now (atomic complex objects and
-  complex compound assignment to atomic objects are supported, *Notes for
-  consumers*):
-  - a static product or quotient one of whose parts adds infinities of
-    opposite signs while the other part is not a NaN (`(-∞ + 3i)(∞ + i)`):
-    GCC's result is sometimes the first infinity rather than a NaN, and
-    black-box tests have not established when (`docs/AST.md`, *Static and
-    thread storage*). Every other static complex product and quotient,
-    with infinite or NaN parts or by zero, folds as GCC folds it.
+  defined. Atomic complex objects and complex compound assignment to atomic
+  objects are supported (*Notes for consumers*), and every static complex
+  product and quotient, with infinite or NaN parts or by zero, folds as
+  GCC folds it (`docs/AST.md`, *Static and thread storage*). Still to
+  come: calls and returns of complex values through the core (see
+  *Waiting on*).
 
 - Milestone 10: variably modified types. Variable length arrays,
   pointers to them, VLA typedefs and parameters (`[*]` in prototypes),
@@ -699,6 +699,11 @@ requirement `x86float`).
     `compoundAssign` (`RMWOpOK` has the complex rule of
     `CompoundAssignOK`). `__real__` and `__imag__` of an atomic complex
     object, and `++`/`--` on one, are `unsupported.complex`.
+  - A static complex product or quotient one of whose parts adds
+    infinities of opposite signs while the other is not a NaN
+    (`(-∞ + 3i)(∞ + i)`, which GCC folds to `-∞ - ∞i`) folds as GCC folds
+    it (docs/AST.md, *Static and thread storage*), and
+    `unsupported.complex-constant` is gone.
 - The built-in preprocessor is the default (milestone 11). With it,
   `__has_attribute` and `__has_c_attribute` describe this frontend, not the
   host compiler (with `--cpp=external` they describe the host), so code

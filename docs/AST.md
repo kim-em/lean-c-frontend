@@ -1515,9 +1515,14 @@ on extended reals, exactly (`0 × ∞` and `∞ - ∞` are NaNs, a finite part
 rounded as above), and then, when both parts are NaNs, C11 G.5.1's
 recovery of infinities (Examples 1 and 2, as at run time, but exactly). A
 NaN part is the positive quiet NaN with an empty payload. When a part adds
-infinities of opposite signs and the other part is not a NaN, GCC's result
-is not established (it is sometimes the first infinity), and the
-initialiser is rejected (`unsupported.complex-constant`).
+infinities of opposite signs and the other part is not a NaN, that part is,
+for a product, `ad` in the imaginary part `ad + bc` when `a` and `c` are
+infinite and `b` finite, and otherwise a NaN; for a quotient, computed from
+the boxed numerator of G.5.1 (`box(v)` is `copysign(isinf(v) ? 1 : 0, v)`):
+`∞ × (box(a)c + box(b)d)` for the real part and `∞ × (box(b)c - box(a)d)`
+for the imaginary part, a NaN when that is zero (black-box tests on about
+4700 such operations, GCC 11, 13 and 15 agreeing;
+`tests/staticdata/complex-opposed-inf.c`).
 
 ## Attributes
 
