@@ -478,7 +478,7 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     let x := simp c x
     match x.node, ty.ty with
     | .intConst v, .int kk => .mk (.intConst (Elab.wrapTo c.t kk (-v))) ty .rvalue loc
-    | .floatConst b, .float .float | .floatConst b, .float .double => .mk (.floatConst b.neg) ty .rvalue loc
+    | .floatConst b, .float _ => .mk (.floatConst b.neg) ty .rvalue loc
     | _, _ => .mk (.unary .neg kind x) ty cat loc
   -- The infinities `--emit=c` prints as `1.0 / 0.0`.
   | .mk (.arith .div kind a b) ty cat loc =>
@@ -487,7 +487,7 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     match a.node, b.node, ty.ty with
     | .floatConst x, .floatConst y, .float fk =>
       -- Bit patterns compared exactly: `+1.0 / +0.0` in the type's format.
-      if (fk == .float || fk == .double) && x == FloatBits.ofInt x.format 1 &&
+      if (fk == .float || fk == .double || fk == .longDouble) && x == FloatBits.ofInt x.format 1 &&
           y == FloatBits.zero x.format then
         .mk (.floatConst (FloatBits.inf x.format false)) ty .rvalue loc
       else .mk (.arith .div kind a b) ty cat loc

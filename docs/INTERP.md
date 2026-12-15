@@ -168,8 +168,9 @@ statement is executed: the interpreter cannot run assembly; one that is
 never reached does not matter; and a program with file-scope `asm`, which
 may define symbols or run code before `main`, is not run at all), `main-signature`, `no-main`, and
 `internal` (an interpreter error; please report it). Constructs the
-elaborator rejects (`long double` values, except on the target
-`x86_64-linux-ldbl64`, and `asm goto`) never reach the interpreter.
+elaborator rejects (`long double` values on `x86_64-linux`, whose x87
+format waits for `lean-hardware-float`'s model, and `asm goto`) never reach
+the interpreter.
 
 ## Memory model
 
@@ -494,6 +495,10 @@ documented (or observable) choices where C leaves one:
   one as `0x0.…p-1022`, zero as `0x0p+0`; with a precision the
   significand is rounded to nearest, ties to even, and the leading digit
   may become 2 (`%.0a` of 1.5 is `0x2p+0`); `0` pads after the `0x`.
+  The length modifier `L` (a `long double` argument) is supported where
+  `long double` is binary128 (`aarch64-linux`), for `f F e E g G a A`
+  (`%La` with the 28 hexadecimal digits of the fraction), and is
+  `unsupported printf-conversion` elsewhere.
   The returned value is the number of bytes written.
 - `fprintf`, `vprintf`, `vfprintf`, `fputs` (returns 1, as glibc does),
   `fputc`, `putc`, `fwrite` and `fflush` on `stdout`, `stderr` (written
@@ -599,6 +604,16 @@ those of `double` (the AST's kind `double`), while it stays a type of its
 own. The `printf` length modifier `L` stays `unsupported
 printf-conversion` there: glibc's `printf` reads an x87 value for it,
 which a program built with `-mlong-double-64` does not pass.
+
+On `aarch64-linux` `long double` is IEEE binary128: its values are binary128
+bit patterns, and its arithmetic (the AST's kind `longDouble`), conversions
+(those to and from the 128-bit integers correctly rounded) and comparisons
+are `lean-hardware-float`'s generic IEEE operations, correctly rounded to
+nearest, with the NaN rules GCC's run-time library follows there (black-box
+tests, `tests/ldbl128`): of NaN operands, the first signalling one,
+quietened, else the first quiet one; an invalid operation gives
+`0x7fffffffffffffffffffffffffffffff` (`FloatBits.softFloat128Policy`). Every
+NaN result of an operation that is not exact is free, as for `double`.
 
 ### Free floating results
 

@@ -870,29 +870,31 @@ def _root_.CFrontend.Ast.CType.isArray : CType → Bool
   | _ => false
 
 /-- `long double` and `long double _Complex`, whose values are supported
-only when the target's `long double` is binary64 (`Target.longDouble64`,
-`requireLongDouble`). -/
+only when the frontend has values of the target's `long double` format
+(`Target.longDoubleValues`, `requireLongDouble`). -/
 def _root_.CFrontend.Ast.CType.isLongDouble : CType → Bool
   | .float .longDouble | .complex .longDouble => true
   | _ => false
 
 /-- Whether values of type `ty` are unsupported because it is `long
-double` on a target whose `long double` is not binary64 (x87 extended,
-binary128), or `long double _Complex` (whose values are never supported). -/
+double` on a target whose `long double` format the frontend has no values
+of (x87 extended, until its model is available: `Target.longDoubleValues`),
+or `long double _Complex` (whose values are never supported). -/
 def unsupportedLongDouble (ty : CType) : ElabM Bool :=
-  return ty == .complex .longDouble || (ty == .float .longDouble && !(← target).longDouble64)
+  return ty == .complex .longDouble || (ty == .float .longDouble && !(← target).longDoubleValues)
 
 /-- A value of type `ty` is used at `pos`. A `long double _Complex` value
 is rejected (`unsupported.long-double`); so is a `long double` value
-(with `msg`) unless the target's `long double` is binary64
-(`Target.longDouble64`), where it is accepted, and reported as
+(with `msg`) unless the frontend has values of the target's `long double`
+format (`Target.longDoubleValues`: binary64 or binary128), where it is
+accepted, and reported as
 `profile.long-double` when the profile rejects the class. -/
 def requireLongDouble (pos : SrcPos) (ty : CType)
     (msg : String := "long double values are not supported") : ElabM Unit := do
   if ty == .complex .longDouble then
     failUnsupported pos .longDouble "unsupported.long-double" "long double _Complex values are not supported"
   if ty == .float .longDouble then
-    if (← target).longDouble64 then profileCheck pos .longDouble
+    if (← target).longDoubleValues then profileCheck pos .longDouble
     else failUnsupported pos .longDouble "unsupported.long-double" msg
 
 def intType (k : IntKind) : QualType := .ofType (.int k)

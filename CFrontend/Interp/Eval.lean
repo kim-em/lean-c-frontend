@@ -826,7 +826,7 @@ def arith (op : ArithOp) (kind : ArithKind) (a b : Value) (loc : SrcPos) : M Val
 
 def unaryOp (op : UnaryArith) (kind : ArithKind) (v : Value) (loc : SrcPos) : M Value := do
   match kind, op with
-  | .float, .neg | .double, .neg =>
+  | .float, .neg | .double, .neg | .longDouble, .neg =>
     let x ← asFloat v loc
     noteFloat loc true [x] [x.neg]
     return .float x.neg

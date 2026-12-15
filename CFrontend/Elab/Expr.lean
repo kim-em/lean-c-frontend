@@ -560,8 +560,9 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
 def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
   -- The type and bits are `Float.literalConst`'s (`Float.literalConst_f`:
   -- an `f` literal rounds directly to binary32).
-  -- A `long double` constant needs a binary64 `long double`.
-  let (fk, v, flags) := Float.literalConst lit
+  -- A `long double` constant needs `long double` values on the target, and
+  -- is rounded directly to its format (`Float.literalConst_l_binary128`).
+  let (fk, v, flags) := Float.literalConst ((← target).floatFormat .longDouble) lit
   requireLongDouble pos (.float fk) "long double constants are not supported"
   if !floatSupported (← target) fk then
     fail pos "unsupported.float-format" "unsupported floating format"

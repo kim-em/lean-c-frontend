@@ -1647,6 +1647,31 @@ def tests : List TestCase := [
      (FloatBits.add false (d 0x7ff8000000000002) (d 0x7ff0000000000003)).toNat)
     (0x7ff8000000000001, 0xfff8000000000001, 0x7ff8000000000002, 0x7fc00001, 0xfff8000000000005,
      0x7ff8000000000002),
+  -- binary128 (`long double` on AArch64), as GCC's run-time library
+  -- computes it there (vectors from black-box tests under qemu).
+  checkEq "binary128: GCC's NaN rules on AArch64"
+    (let q (n : Nat) : FloatBits := .binary128 (BitVec.ofNat 128 n)
+     let q1 := q (0x7fff8000000000000000000000000000 + 1)
+     let q2 := q (0xffff8000000000000000000000000000 + 2)
+     let s1 := q (0x7fff0000000000000000000000000000 + 3)
+     let s2 := q (0xffff0000000000000000000000000000 + 4)
+     ((FloatBits.div true (q 0) (q 0)).toNat, (FloatBits.add true q1 q2).toNat,
+      (FloatBits.add true q1 s2).toNat, (FloatBits.add true s1 s2).toNat,
+      ((FloatBits.binary64 0x7ff0000000000005).convert true .binary128).toNat,
+      (s2.convert true .binary64).toNat))
+    (0x7fffffffffffffffffffffffffffffff, 0x7fff8000000000000000000000000001,
+     0xffff8000000000000000000000000004, 0x7fff8000000000000000000000000003,
+     0x7fff8000000000005000000000000000, 0xfff8000000000000),
+  checkEq "binary128: rounding, and exact conversions of 128-bit integers"
+    (((FloatBits.ofInt .binary128 1).div true (FloatBits.ofInt .binary128 10)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 127 + 12345)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 113 + 1)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 113 + 3)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 128 - 1)).toInt? 0 (2 ^ 128 - 1),
+     (FloatBits.binary128 0x40630000000000000000000000000000).trunc?)
+    (0x3ffb999999999999999999999999999a, 0x407e0000000000000000000000000000,
+     0x40700000000000000000000000000000, 0x40700000000000000000000000000002,
+     none, some (2 ^ 100)),
   checkEq "AArch64 returns a signalling NaN operand first, quietened"
     ((FloatBits.add true (d 0x7ff8000000000002) (d 0x7ff0000000000003)).toNat,
      (FloatBits.sub true (d 0x7ff8000000000002) (d 0xfff8000000000003)).toNat)

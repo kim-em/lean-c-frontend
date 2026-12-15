@@ -230,9 +230,10 @@ byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
 128-bit kinds are 16, aligned to 16; `float` is 4; `double` is 8; `long
 double` is 16 (x87 extended precision on x86-64, IEEE binary128 on
 AArch64, aligned to 16 on both; binary64, 8 bytes aligned to 8, on
-`x86_64-linux-ldbl64`). Values of type `long double` are rejected, except
-on `x86_64-linux-ldbl64`, but declarations and `sizeof` of `long double`
-are accepted.
+`x86_64-linux-ldbl64`). Values of type `long double` are supported on
+`aarch64-linux` and `x86_64-linux-ldbl64`; on `x86_64-linux` they are
+rejected until the x87 model is available (*Floating constants*), but
+declarations and `sizeof` of `long double` are accepted.
 
 **`__int128`.** GCC's `__int128` (also `signed __int128` and the type name
 `__int128_t`) is the kind `int128`, and `unsigned __int128` (the type name
@@ -1164,10 +1165,21 @@ determine the operation; a conversion between `long double` and an integer
 type, `__int128` and `unsigned __int128` included, is correctly rounded
 (exact when representable), never through `double`.
 
-Values of type `long double` are supported on `x86_64-linux-ldbl64` only,
-so far: elsewhere they are rejected (`unsupported.long-double`), and the
-checker refuses the `long double` constants, items and kinds above, until
-the frontend supports the target's format (`Target.floatSupported`).
+Values of type `long double` are supported where the frontend has values
+of the target's format (`Target.floatSupported`, `Target.longDoubleValues`):
+binary128 on `aarch64-linux`, computed with `lean-hardware-float`'s generic
+IEEE operations at the policy of GCC's binary128 arithmetic there (whose
+invalid operations give the NaN `0x7fffffffffffffffffffffffffffffff`; the
+constant folding gives GCC's folded NaNs, as for `double`), and binary64 on
+`x86_64-linux-ldbl64`. On `x86_64-linux` the x87 values wait for
+`lean-hardware-float`'s x87 model (its issue #57), which plugs in behind
+`CFrontend/Float/X87.lean` (`Target.x87Values`): until then they are
+rejected (`unsupported.long-double`), and the checker refuses the
+`x87Extended` constants and the `longDouble` kinds there. A `long double`
+literal is rounded directly to the target's format (on `aarch64-linux`
+`Float.literalConst_l_binary128`: the pattern the library's rounding
+specification gives its exact value, which `tests/ldbl128` compares with
+`strtold`).
 
 A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
 or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,

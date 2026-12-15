@@ -426,16 +426,24 @@ def hexFraction (n w : Nat) : String := Id.run do
   return String.ofList rev
 
 /-- A floating constant as an exact hexadecimal floating constant of type
-`ty`: `float`, `double`, or `long double` with a binary64 bit pattern
-(suffix `L`, which is exact there: `Target.longDouble64`). -/
+`ty`: `float` (suffix `F`), `double`, or `long double` (suffix `L`) in the
+target's format: binary64, binary128, or x87 extended, whose explicit
+integer bit is the leading digit. -/
 def floatStr (v : FloatBits) (ty : FloatKind := v.kind) : String × Bool :=
-  let fk := v.kind
   let bits := v.toNat
-  let (mb, eb, bias) : Nat × Nat × Nat := if fk == .float then (23, 8, 127) else (52, 11, 1023)
-  let sfx := if fk == .float then "F" else if ty == .longDouble then "L" else ""
-  let sign := bits / 2 ^ (mb + eb) % 2 == 1
-  let e := bits / 2 ^ mb % 2 ^ eb
+  -- Fraction bits, exponent bits, bias, and whether the integer bit is
+  -- explicit (the x87 format's bit 63).
+  let (mb, eb, bias, explicit) : Nat × Nat × Nat × Bool := match v with
+    | .binary32 _ => (23, 8, 127, false)
+    | .binary64 _ => (52, 11, 1023, false)
+    | .binary128 _ => (112, 15, 16383, false)
+    | .x87Extended _ => (63, 15, 16383, true)
+  let ib := if explicit then 1 else 0
+  let sfx := if v.format == .binary32 then "F" else if ty == .longDouble then "L" else ""
+  let sign := bits / 2 ^ (mb + ib + eb) % 2 == 1
+  let e := bits / 2 ^ (mb + ib) % 2 ^ eb
   let m := bits % 2 ^ mb
+  let lead := if explicit then bits / 2 ^ mb % 2 else (if e == 0 then 0 else 1)
   let digits := (mb + 3) / 4
   let frac := hexFraction (m * 2 ^ (4 * digits - mb)) digits
   let frac := if frac.isEmpty then "" else "." ++ frac
@@ -448,14 +456,14 @@ def floatStr (v : FloatBits) (ty : FloatKind := v.kind) : String × Bool :=
       -- last characters.)
       if m == 0 then (s!"(0x1p+0{sfx} / 0x0p+0{sfx})", true)
       else if m == 2 ^ (mb - 1) then
-        (if fk == .float then "__builtin_nanf(\"\")"
+        (if v.format == .binary32 then "__builtin_nanf(\"\")"
          else if ty == .longDouble then "__builtin_nanl(\"\")" else "__builtin_nan(\"\")", false)
       else (s!"(0x0p+0{sfx} / 0x0p+0{sfx})", true)
     else if e == 0 then
-      (if m == 0 then s!"0x0p+0{sfx}" else s!"0x0{frac}p-{bias - 1}{sfx}", false)
+      (if m == 0 && lead == 0 then s!"0x0p+0{sfx}" else s!"0x{lead}{frac}p-{bias - 1}{sfx}", false)
     else
       let ex : Int := (e : Int) - bias
-      (s!"0x1{frac}p{if ex ≥ 0 then "+" else "-"}{ex.natAbs}{sfx}", false)
+      (s!"0x{lead}{frac}p{if ex ≥ 0 then "+" else "-"}{ex.natAbs}{sfx}", false)
   if sign then (s!"(-{body})", true) else (body, wrapped)
 
 def octal3 (u : Nat) : String :=

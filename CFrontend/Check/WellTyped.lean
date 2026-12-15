@@ -38,11 +38,13 @@ Conventions. Types are compared with `QualType.erase`/`CType.erase`, which
 forget the typedef names types were written with (they are for diagnostics
 only). "Rvalue" is the AST's value category `.rvalue`; function designators
 are recorded with category `.lvalue`. `long double` values are supported
-only on a target whose `long double` is binary64 (`Target.longDouble64`,
-GCC's `-mlong-double-64`), where they compute as `double` does (the
-arithmetic and comparison kinds `double`); elsewhere `long double` is not an
-arithmetic type of values here, and no rvalue has it. No rvalue has type
-`long double _Complex`.
+on a target whose `long double` format the frontend has values of
+(`Target.floatSupported`, `Target.longDoubleValues`): binary64 (GCC's
+`-mlong-double-64`), where they compute as `double` does (the arithmetic and
+comparison kinds `double`), binary128 (AArch64) and, once its model is
+available, x87 extended (x86-64), which compute with the kinds
+`longDouble`; elsewhere `long double` is not an arithmetic type of values
+here, and no rvalue has it. No rvalue has type `long double _Complex`.
 Complex types (`float _Complex`, `double _Complex`) are arithmetic and
 scalar but not real types (6.2.5p17, p18, p21): `isRealTy` excludes them,
 `isArithTy` and `isScalarTy` include them, and the complex rules
@@ -217,11 +219,11 @@ def intKindOf : CType → Option IntKind
 def isIntegerTy (ty : CType) : Bool := (intKindOf p ty).isSome
 
 /-- Real types of values (6.2.5p17): integer types, `float` and `double`,
-and `long double` when it is binary64 (`Target.longDouble64`; its values
-are unsupported otherwise). -/
+and `long double` when the frontend has values of its format on the target
+(`Target.longDoubleValues`; they are unsupported otherwise). -/
 def isRealTy (ty : CType) : Bool :=
   isIntegerTy p ty || ty = .float .float || ty = .float .double ||
-    (t.longDouble64 && ty = .float .longDouble)
+    (t.longDoubleValues && ty = .float .longDouble)
 
 /-- Complex types of values (6.2.5p11): `float _Complex` and `double
 _Complex` (not `long double _Complex`, whose values are unsupported). -/
@@ -399,12 +401,14 @@ end
 
 /-- The arithmetic an operator on operands of a (promoted) type is performed
 in: two's-complement or modular arithmetic at the type's width, or
-binary32/binary64 (a binary64 `long double` computes as `double`). -/
+binary32/binary64, or the target's `long double` format (a binary64 `long
+double` computes as `double`, another with the kind `longDouble`). -/
 def arithKindOf (ty : CType) : Option ArithKind :=
   match ty with
   | .float .float => some .float
   | .float .double => some .double
-  | .float .longDouble => if t.longDouble64 then some .double else none
+  | .float .longDouble =>
+    if t.longDouble64 then some .double else if t.longDoubleValues then some .longDouble else none
   | _ =>
     (intKindOf p ty).map fun k =>
       if t.isSigned k then .signed (t.intWidth k) else .unsigned (t.intWidth k)
@@ -414,7 +418,7 @@ promotions: `float`, `double`, or a standard integer type that promotes to
 itself. -/
 def isPromotedArith : CType → Bool
   | .float .float | .float .double => true
-  | .float .longDouble => t.longDouble64
+  | .float .longDouble => t.longDoubleValues
   | .int k => decide (promoteKind t k = k)
   | _ => false
 
@@ -1087,6 +1091,7 @@ def arithTruth : Expr → Option Bool
       if fk = .longDouble then none else some (!re.isZero || !im.isZero)
     | _ => none
   | .mk (.unary .neg .float x) _ _ _ | .mk (.unary .neg .double x) _ _ _
+  | .mk (.unary .neg .longDouble x) _ _ _
   | .mk (.unary .neg .complexFloat x) _ _ _ | .mk (.unary .neg .complexDouble x) _ _ _ =>
     arithTruth x
   | c => (iceVal t p c).map (· ≠ 0)
@@ -1186,7 +1191,7 @@ atomic type (the value of an atomic object has the non-atomic type,
 6.3.2.1p2); and the hidden bounds its type reads are objects in scope. -/
 def Common (T : QualType) (cat : ValueCat) : Prop :=
   tyOK Γ.target Γ.prog T.ty = true ∧
-    (cat = .rvalue → (T.ty = .float .longDouble → Γ.target.longDouble64 = true) ∧
+    (cat = .rvalue → (T.ty = .float .longDouble → Γ.target.longDoubleValues = true) ∧
       T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) ∧
     ∀ b ∈ typeBounds T.ty, b ∈ Γ.scope
 
@@ -1201,14 +1206,17 @@ def IntConstOK (v : Int) (T : QualType) (cat : ValueCat) : Prop :=
     | some k => Representable Γ.target k v
     | none => False
 
-/-- A floating constant (6.4.4.2): a `float` or `double` rvalue whose bit
-pattern is in the type's format (binary32 or binary64). -/
+/-- A floating constant (6.4.4.2): a `float`, `double` or `long double`
+rvalue whose bit pattern is in the type's format on the target (binary32,
+binary64, or the target's `long double` format, `Target.floatFormat`, when
+the frontend has its values, `Target.longDoubleValues`). -/
 def FloatConstOK (v : FloatBits) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧
   match T.ty, v with
   | .float .float, .binary32 _ => True
   | .float .double, .binary64 _ => True
-  | .float .longDouble, .binary64 _ => Γ.target.longDouble64 = true
+  | .float .longDouble, v =>
+    Γ.target.longDoubleValues = true ∧ v.format = Γ.target.floatFormat .longDouble
   | _, _ => False
 
 /-- A complex constant (docs/AST.md, *Complex arithmetic*): a `float
@@ -2642,9 +2650,14 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
     | _ => none
   | .float .longDouble =>
+    -- The pattern in the target's format, filling the object: 8 bytes of
+    -- binary64, 16 of binary128, or the x87 pattern's 10 and 6 zero bytes
+    -- of padding.
     match e.node with
-    | .floatConst (.binary64 b) =>
-      if t.longDouble64 then some (bytesAt pos (leBytes 8 b.toNat) []) else none
+    | .floatConst v =>
+      if t.longDoubleValues && v.format = t.floatFormat .longDouble then
+        some (bytesAt pos (leBytes (t.floatLayout .longDouble).size v.toNat) [])
+      else none
     | _ => none
   | .complex .float =>
     match e.node with

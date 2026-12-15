@@ -832,6 +832,8 @@ inductive Piece where
   | int (width : Nat) (value : Nat)
   | f32 (bits : BitVec 32)
   | f64 (bits : BitVec 64)
+  | f80 (bits : BitVec 80)
+  | f128 (bits : BitVec 128)
   | addr (symbol : String) (offset : Int)
   deriving Inhabited
 
@@ -862,6 +864,8 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
     | .intConst v, _ => pushInt (toBits (8 * size) v)
     | .floatConst (.binary32 b), .float _ => push (.f32 b)
     | .floatConst (.binary64 b), .float _ => push (.f64 b)
+    | .floatConst (.x87Extended b), .float _ => push (.f80 b)
+    | .floatConst (.binary128 b), .float _ => push (.f128 b)
     | .complexConst (.binary32 re) (.binary32 im), .complex _ =>
       let st := push (.f32 re)
       { st with pieces := st.pieces.push (off + 4, .f32 im) }
@@ -963,6 +967,9 @@ def flatten (s : State) (t : QualType) (size : Nat) (si : StaticInit) : Array Da
       | .int w v => (if v == 0 then .zeros w else .int w v, w)
       | .f32 b => (if b == 0 then .zeros 4 else .float32 b, 4)
       | .f64 b => (if b == 0 then .zeros 8 else .float64 b, 8)
+      -- The x87 pattern's 10 bytes and the 6 of padding.
+      | .f80 b => (if b == 0 then .zeros 16 else .float80 b, 16)
+      | .f128 b => (if b == 0 then .zeros 16 else .float128 b, 16)
       | .addr sym off => (.addr sym off, s.target.pointer.size)
     out := match item with
       | .zeros n => pushZeros out n
