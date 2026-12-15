@@ -1,0 +1,11 @@
+# External symbols that GCC's build of a Valkey file defines and the --emit=c
+# build does not (UNIT_REF_ONLY, tests/realcode/lib.sh): `FILE SYMBOL
+# REASON`.
+#
+# bitops.c defines popcountAVX2, with __attribute__((target("avx2"))) and
+# AVX2 intrinsics, only when config.h defines HAVE_AVX2: for x86-64 with
+# __GNUC__ >= 5 (or Clang 4) and the `target` attribute. The frontend
+# presents itself as GCC 4.2.1 (docs/PREPROCESSING.md), so in its build
+# HAVE_AVX2 is not defined, and popcountCommand uses the scalar popcount
+# only, as on a CPU without AVX2.
+bitops.c popcountAVX2 HAVE_AVX2 needs __GNUC__ >= 5

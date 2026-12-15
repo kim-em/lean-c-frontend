@@ -2563,7 +2563,12 @@ def enumDefs (c : Ctx) : Array String := Id.run do
     -- A packed enum (GNU) has a compatible type narrower than `int`.
     let packed := !e.fixedUnderlying && (c.t.intLayout e.compatible).size < (c.t.intLayout .int).size
     let pk := if packed then "__attribute__((packed)) " else ""
-    out := out.push s!"enum {pk}{tag}{fixed} \{ {", ".intercalate items} };"
+    -- Constants outside `int` (without a fixed type) are a GNU extension
+    -- before C23 (C11 6.7.2.2p2): after `__extension__`, in every dialect,
+    -- so that the output elaborates without the diagnostic that the
+    -- original, in a system header, did not have.
+    let ext := if !e.fixedUnderlying && e.constantsHaveEnumType then "__extension__ " else ""
+    out := out.push s!"{ext}enum {pk}{tag}{fixed} \{ {", ".intercalate items} };"
     let size := (c.t.intLayout e.compatible).size
     let sg := if c.t.isSigned e.compatible then 1 else 0
     out := out.push s!"{c11Ext c}_Static_assert(sizeof(enum {tag}) == {size}, \"size of enum {tag}\");"

@@ -135,10 +135,46 @@ Not yet complete, and what remains for each:
   and the API test exactly its two listed errors. The run takes about 85 s
   with 8 jobs (about 60 s in CI's container image on the same host). musl's
   C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
+  Valkey 8.1.13 (BSD-3-Clause; `tests/realcode/valkey.sh`), the larger
+  application: of the 135 C files of src/ that its Makefile compiles for
+  valkey-server, valkey-cli, valkey-benchmark and the unit tests (with
+  `MALLOC=libc`, no TLS, RDMA or systemd), 116 go through the same checks
+  with its flags (`-std=gnu11`), and so do all 48 files of its bundled
+  hiredis, linenoise, Lua 5.1 (with cjson, cmsgpack, struct and bit),
+  hdr_histogram and fpconv; the other 19 are excluded, each listed with its
+  reason in `tests/realcode/valkey-exclusions.txt` and failing with exactly
+  those errors: 13 compute on long double (INCRBYFLOAT, string2ld, the
+  module API, geo, HyperLogLog, timeouts), 3 include `crccombine.h`'s
+  `vector_size` type, 2 (the RDMA and TLS connection types, not built in
+  here) declare the module API with `__attribute__((common))`, and
+  `setcpuaffinity.c` uses glibc's `CPU_ZERO`, `__builtin_memset`. One
+  symbol is defined only by GCC's build (`popcountAVX2`, which Valkey
+  compiles for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
+  Linked from the `--emit=c` objects (and the excluded files' GCC
+  objects), the four programs define the same symbols as GCC's build of
+  the original, Valkey's unit tests pass (256 tests in 23 files, the same
+  results as the reference), and a server listening only on a Unix domain
+  socket (`port 0`) runs `tests/realcode/valkey-smoke.txt` through its
+  valkey-cli (strings, lists, hashes, sets, sorted sets, streams,
+  HyperLogLog, geo, Lua scripts and functions, transactions, DEBUG RELOAD,
+  SAVE) with the same 334 lines of replies as the reference and no error
+  reply; valkey-check-rdb accepts each build's RDB file, and
+  valkey-benchmark runs. 28 units of Valkey's own Tcl test suite (the
+  data types, expiry, keyspace, bit operations, HyperLogLog, geo,
+  transactions, scripting, functions, sorting, DUMP and MIGRATE, pub/sub,
+  the protocol, authentication and ACLs: 2613 tests) pass with the
+  `--emit=c` build, its servers on 127.0.0.1 (CI installs tcl; locally
+  without `tclsh` they are skipped with a note). About 125 s with 8 jobs,
+  64 s of it the Tcl tests. Valkey uses glibc's `<sys/socket.h>` with
+  `_GNU_SOURCE`, whose socket address parameters are transparent unions
+  (`docs/AST.md`, *Transparent unions*). `--emit=decls` now numbers
+  composites by their first reference, the bodies included, rather than
+  by the table, which the output reorders for anonymous members
+  (`tests/emitc/progs/anon_member_order.c`).
   What remains: the 287 excluded musl files (long double is a non-goal;
   the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
-  and GNU extensions outside `-std=c99`), and Valkey (or Redis 7.2.x, or curl) is not in
-  `tests/realcode`; and the performance targets do not yet pass in CI
+  and GNU extensions outside `-std=c99`), and the 19 excluded Valkey files;
+  and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
   baseline comparison now uses a baseline per runner type, but

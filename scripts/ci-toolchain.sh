@@ -17,9 +17,10 @@
 #    CI environment checks (tests/cli/ci-env.sh) then compare with what is
 #    installed;
 #  - the other tools that CI needs (git, curl, g++, cmake, m4, make, zstd,
-#    python3 for the layout cross-checks of tests/layout/run.sh, and the
+#    python3 for the layout cross-checks of tests/layout/run.sh, the
 #    AArch64 binutils and qemu-user for the second-target cross-checks of
-#    tests/aarch64/run.sh), at whatever versions the snapshot has.
+#    tests/aarch64/run.sh, and tcl for Valkey's own tests in
+#    tests/realcode/valkey.sh), at whatever versions the snapshot has.
 #
 # The image has no CA certificates, which the snapshot archive's HTTPS
 # needs, so the first update and the installation of ca-certificates do
@@ -32,7 +33,7 @@ set -euo pipefail
 SNAPSHOT=20261212T000000Z
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXPECTED=("$ROOT"/tests/ci/*.expected)
-OTHER="ca-certificates git curl g++ cmake m4 make zstd python3 binutils-aarch64-linux-gnu qemu-user"
+OTHER="ca-certificates git curl g++ cmake m4 make zstd python3 binutils-aarch64-linux-gnu qemu-user tcl"
 
 pinned=$(awk '$1 == "package:" { print $2 "=" $3 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')
 names=$(awk '$1 == "package:" { print $2 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')
