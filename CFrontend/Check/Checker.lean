@@ -1650,7 +1650,7 @@ def tyHere (t : Target) (p : Program) : CType → Bool
   | .int k => k.wf
   | .enum id => decide (id < p.enums.size)
   | .composite id => decide (id < p.composites.size)
-  | .atomic b sz al => (sizeOfTy t p (.atomic b sz al)).isSome
+  | .atomic b sz al => atomicTyOK t p b sz al
   | _ => true
 
 /-- The components `tyOK` walks. -/
