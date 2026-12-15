@@ -252,8 +252,9 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some n
           | some .zero =>
             match ty with
-            | .float fk => some (.floatConst (.zero fk))
-            | .complex fk => some (.complexConst (.zero fk) (.zero fk))
+            | .float fk => some (.floatConst (.zero (s.target.floatFormat fk)))
+            | .complex fk =>
+              some (.complexConst (.zero (s.target.floatFormat fk)) (.zero (s.target.floatFormat fk)))
             | _ => some (.intConst 0)
           | _ => none
         if let some n := n? then
@@ -285,10 +286,11 @@ def arithKind (t : CType) (pos : SrcPos) : ElabM ArithKind := do
   match t with
   | .float .float => return .float
   | .float .double => return .double
-  -- A binary64 `long double` computes as `double` does (`Target.longDouble64`).
+  -- A binary64 `long double` computes as `double` does (`Target.longDouble64`);
+  -- another `long double` format with the kind `longDouble`.
   | .float .longDouble =>
     requireLongDouble pos t "long double arithmetic is not supported"
-    return .double
+    return if s.target.longDouble64 then .double else .longDouble
   | .complex .float => return .complexFloat
   | .complex .double => return .complexDouble
   | .complex .longDouble =>
@@ -303,6 +305,7 @@ def cmpKindOf : ArithKind → CmpKind
   | .unsigned w => .unsigned w
   | .float => .float
   | .double => .double
+  | .longDouble => .longDouble
   | .complexFloat => .complexFloat
   | .complexDouble => .complexDouble
 
@@ -560,8 +563,9 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
 def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
   -- The type and bits are `Float.literalConst`'s (`Float.literalConst_f`:
   -- an `f` literal rounds directly to binary32).
-  -- A `long double` constant needs a binary64 `long double`.
-  let (fk, v, flags) := Float.literalConst lit
+  -- A `long double` constant needs `long double` values on the target, and
+  -- is rounded directly to its format (`Float.literalConst_l_binary128`).
+  let (fk, v, flags) := Float.literalConst ((← target).floatFormat .longDouble) lit
   requireLongDouble pos (.float fk) "long double constants are not supported"
   if !floatSupported (← target) fk then
     fail pos "unsupported.float-format" "unsupported floating format"
@@ -570,7 +574,7 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
     warn pos "const.float-underflow" "floating constant truncated to zero"
   if lit.imaginary then
     profileCheck pos .complex "an imaginary constant"
-    return mkE (.complexConst (.zero fk) v) (.ofType (.complex fk)) .rvalue pos
+    return mkE (.complexConst (.zero v.format) v) (.ofType (.complex fk)) .rvalue pos
   return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do

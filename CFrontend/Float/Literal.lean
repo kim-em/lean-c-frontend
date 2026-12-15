@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import X86Float
 import CFrontend.Syntax.Token
 import CFrontend.Ast.Types
+import CFrontend.Float.X87
 
 /-!
 # Floating literal conversion
@@ -38,13 +39,19 @@ def convertLit (f : Format) (lit : FloatLit) : Bits f × Flags :=
   if lit.hex then IEEEFloat.ofHex f .nearestEven lit.mantissa lit.exponent
   else IEEEFloat.ofDecimal f .nearestEven lit.mantissa lit.exponent
 
-/-- A floating constant converted to the format of `fk`: binary32 for
-`float` (rounded directly from the exact value, never through binary64),
-binary64 for `double` and `long double` (`literalConst`). -/
-def literalBits (fk : FloatKind) (lit : FloatLit) : FloatBits × Flags :=
-  match fk with
-  | .float => let r := convertLit Format.binary32 lit; (.binary32 r.1, r.2)
-  | _ => let r := convertLit Format.binary64 lit; (.binary64 r.1, r.2)
+/-- A floating constant converted to the format `fmt` (rounded directly
+from the exact value, never through another format): the library's literal
+conversion for the IEEE formats, and the x87 model's (`x87.ofDecimal`,
+`x87.ofHex`) for the x87 extended format. -/
+def literalBits (fmt : FloatFormat) (lit : FloatLit) : FloatBits × Flags :=
+  match fmt with
+  | .binary32 => let r := convertLit Format.binary32 lit; (.binary32 r.1, r.2)
+  | .binary64 => let r := convertLit Format.binary64 lit; (.binary64 r.1, r.2)
+  | .binary128 => let r := convertLit Format.binary128 lit; (.binary128 r.1, r.2)
+  | .x87Extended =>
+    let (b, ov, uf) := if lit.hex then x87.ofHex lit.mantissa lit.exponent
+      else x87.ofDecimal lit.mantissa lit.exponent
+    (.x87Extended b, { overflow := ov, underflow := uf })
 
 theorem litValue_nonneg (lit : FloatLit) : 0 ≤ litValue lit := by
   unfold litValue IEEEFloat.Literal.hexValue IEEEFloat.Literal.decimalValue
@@ -100,11 +107,11 @@ theorem convertLit_zero (f : Format) (hf : f.WF) (lit : FloatLit) (h : litValue 
 
 /-- The elaborator's conversion (`literalBits`) at `float` and `double`. -/
 theorem literalBits_float (lit : FloatLit) :
-    (literalBits .float lit).1 = .binary32 (IEEEFloat.roundBits Format.binary32 .nearestEven (litValue lit)).1 := by
+    (literalBits .binary32 lit).1 = .binary32 (IEEEFloat.roundBits Format.binary32 .nearestEven (litValue lit)).1 := by
   simp [literalBits, convertLit_eq]
 
 theorem literalBits_double (lit : FloatLit) :
-    (literalBits .double lit).1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 := by
+    (literalBits .binary64 lit).1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 := by
   simp [literalBits, convertLit_eq]
 
 /-! ## The suffix-selected conversion the elaborator uses -/
@@ -117,35 +124,50 @@ def literalKind (lit : FloatLit) : FloatKind :=
   | .none => .double
   | .l => .longDouble
 
+/-- The format of a literal of kind `fk` when `long double` has the format
+`ld` (the target's, `Target.floatFormat .longDouble`). -/
+def literalFormat (ld : FloatFormat) : FloatKind → FloatFormat
+  | .float => .binary32
+  | .double => .binary64
+  | .longDouble => ld
+
 /-- The constant a literal denotes, as `Elab.floatConstant` puts it in the
-AST: its type's kind, its bit pattern and the flags of the rounding. A
-`long double` literal is rounded to binary64, the only `long double`
-format whose values the frontend has (`Target.floatSupported`); the
-elaborator rejects it on the other targets. -/
-def literalConst (lit : FloatLit) : FloatKind × FloatBits × Flags :=
+AST, where `long double` has the format `ld`: its type's kind, its bit
+pattern and the flags of the rounding. A `long double` literal is rounded
+directly to `ld`; the elaborator rejects it on a target whose `long double`
+values the frontend does not have (`Target.floatSupported`). -/
+def literalConst (ld : FloatFormat) (lit : FloatLit) : FloatKind × FloatBits × Flags :=
   let fk := literalKind lit
-  (fk, literalBits fk lit)
+  (fk, literalBits (literalFormat ld fk) lit)
 
 /-- **An `f` literal rounds directly to binary32**: its pattern is the one
 the library's rounding specification assigns to its exact value in
 binary32 (never through binary64). -/
-theorem literalConst_f (lit : FloatLit) (h : lit.suffix = .f) :
-    (literalConst lit).2.1 = .binary32 (IEEEFloat.roundBits Format.binary32 .nearestEven (litValue lit)).1 ∧
-    (literalConst lit).1 = .float := by
-  simp [literalConst, literalKind, h, literalBits_float]
+theorem literalConst_f (ld : FloatFormat) (lit : FloatLit) (h : lit.suffix = .f) :
+    (literalConst ld lit).2.1 = .binary32 (IEEEFloat.roundBits Format.binary32 .nearestEven (litValue lit)).1 ∧
+    (literalConst ld lit).1 = .float := by
+  simp [literalConst, literalKind, literalFormat, h, literalBits_float]
 
 /-- A literal without a suffix rounds to binary64. -/
-theorem literalConst_none (lit : FloatLit) (h : lit.suffix = .none) :
-    (literalConst lit).2.1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 ∧
-    (literalConst lit).1 = .double := by
-  simp [literalConst, literalKind, h, literalBits_double]
+theorem literalConst_none (ld : FloatFormat) (lit : FloatLit) (h : lit.suffix = .none) :
+    (literalConst ld lit).2.1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 ∧
+    (literalConst ld lit).1 = .double := by
+  simp [literalConst, literalKind, literalFormat, h, literalBits_double]
 
 /-- An `l` literal is a `long double` constant rounded directly to binary64
-(for a target whose `long double` is binary64, `Target.longDouble64`). -/
+where `long double` is binary64 (`Target.longDouble64`). -/
 theorem literalConst_l (lit : FloatLit) (h : lit.suffix = .l) :
-    (literalConst lit).2.1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 ∧
-    (literalConst lit).1 = .longDouble := by
-  simp [literalConst, literalKind, h, literalBits, convertLit_eq]
+    (literalConst .binary64 lit).2.1 = .binary64 (IEEEFloat.roundBits Format.binary64 .nearestEven (litValue lit)).1 ∧
+    (literalConst .binary64 lit).1 = .longDouble := by
+  simp [literalConst, literalKind, literalFormat, h, literalBits, convertLit_eq]
+
+/-- An `l` literal is a `long double` constant rounded directly to binary128
+where `long double` is binary128 (AArch64): the pattern the library's
+rounding specification assigns to its exact value, never through binary64. -/
+theorem literalConst_l_binary128 (lit : FloatLit) (h : lit.suffix = .l) :
+    (literalConst .binary128 lit).2.1 = .binary128 (IEEEFloat.roundBits Format.binary128 .nearestEven (litValue lit)).1 ∧
+    (literalConst .binary128 lit).1 = .longDouble := by
+  simp [literalConst, literalKind, literalFormat, h, literalBits, convertLit_eq]
 
 theorem wf32 : Format.binary32.WF := by decide
 theorem wf64 : Format.binary64.WF := by decide

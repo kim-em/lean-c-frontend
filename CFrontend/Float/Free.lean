@@ -218,10 +218,10 @@ theorem neg64_forced (x : BitVec 64)
 
 /-- **`(float)x` of a `double`**: as `arith64_forced`. -/
 theorem toFloat_forced (a64 : Bool) (x : BitVec 64)
-    (h : FloatBits.isFree false [.binary64 x] [(FloatBits.binary64 x).convert a64 .float] = false)
+    (h : FloatBits.isFree false [.binary64 x] [(FloatBits.binary64 x).convert a64 .binary32] = false)
     (r : BitVec 32) :
     ConvertPermitted Format.binary64 Format.binary32 x r ↔
-      FloatBits.binary32 r = (FloatBits.binary64 x).convert a64 .float := by
+      FloatBits.binary32 r = (FloatBits.binary64 x).convert a64 .binary32 := by
   obtain ⟨hs, hn⟩ := isFree_false.mp h
   have hs : Bits.isSNaN (f := Format.binary64) x = false := by
     simpa [FloatBits.isSNaN, X86Float.F64.isSNaN] using hs _ (List.mem_singleton_self _)
@@ -301,10 +301,10 @@ theorem fabs32_forced (x : BitVec 32)
 /-- **`(double)x` of a `float`** (exact in value, but a NaN result may have
 any payload): as `arith64_forced`. -/
 theorem toDouble_forced (a64 : Bool) (x : BitVec 32)
-    (h : FloatBits.isFree false [.binary32 x] [(FloatBits.binary32 x).convert a64 .double] = false)
+    (h : FloatBits.isFree false [.binary32 x] [(FloatBits.binary32 x).convert a64 .binary64] = false)
     (r : BitVec 64) :
     ConvertPermitted Format.binary32 Format.binary64 x r ↔
-      FloatBits.binary64 r = (FloatBits.binary32 x).convert a64 .double := by
+      FloatBits.binary64 r = (FloatBits.binary32 x).convert a64 .binary64 := by
   obtain ⟨hs, hn⟩ := isFree_false.mp h
   have hs : Bits.isSNaN (f := Format.binary32) x = false := by
     simpa [FloatBits.isSNaN, X86Float.F32.isSNaN] using hs _ (List.mem_singleton_self _)
@@ -325,19 +325,26 @@ theorem toDouble_forced (a64 : Bool) (x : BitVec 32)
 /-- **A conversion to the operand's own format** (`(double)x` of a
 `double`): exact, so its result, the operand, is forced unless the operand
 is a signalling NaN. -/
-theorem convertSelf_forced (a64 : Bool) (fk : FloatKind) (v : FloatBits)
-    (hk : (v.convert a64 fk).kind = v.kind)
-    (h : FloatBits.isFree true [v] [v.convert a64 fk] = false) :
-    v.convert a64 fk = v ∧
+theorem convertSelf_forced (a64 : Bool) (fmt : FloatFormat) (v : FloatBits)
+    (hk : v.format = fmt)
+    (h : FloatBits.isFree true [v] [v.convert a64 fmt] = false) :
+    v.convert a64 fmt = v ∧
       match v with
       | .binary32 x => ∀ r, ConvertPermitted Format.binary32 Format.binary32 x r ↔ r = x
-      | .binary64 x => ∀ r, ConvertPermitted Format.binary64 Format.binary64 x r ↔ r = x := by
+      | .binary64 x => ∀ r, ConvertPermitted Format.binary64 Format.binary64 x r ↔ r = x
+      | .binary128 x => ∀ r, ConvertPermitted Format.binary128 Format.binary128 x r ↔ r = x
+      | .x87Extended _ => True := by
   obtain ⟨hs, -⟩ := isFree_false.mp h
   have hs := hs _ (List.mem_singleton_self _)
-  cases v <;> cases fk <;> cases a64 <;>
-    simp only [FloatBits.convert, FloatBits.kind, Bool.false_eq_true, ↓reduceIte, reduceCtorEq]
-      at hk ⊢ <;>
-    exact ⟨trivial, fun r => convertPermitted_self_iff
-      (by simpa [FloatBits.isSNaN, X86Float.F32.isSNaN, X86Float.F64.isSNaN] using hs) r⟩
+  subst hk
+  cases v <;> cases a64 <;>
+    simp only [FloatBits.convert, FloatBits.format, Bool.false_eq_true, ↓reduceIte, reduceCtorEq,
+      and_true] <;>
+    first
+    | trivial
+    | exact ⟨trivial, fun r => convertPermitted_self_iff
+        (by simpa [FloatBits.isSNaN, X86Float.F32.isSNaN, X86Float.F64.isSNaN] using hs) r⟩
+    | exact fun r => convertPermitted_self_iff
+        (by simpa [FloatBits.isSNaN, X86Float.F32.isSNaN, X86Float.F64.isSNaN] using hs) r
 
 end CFrontend.Float
