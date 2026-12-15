@@ -54,10 +54,12 @@ inductive MByte where
   values of `v`): a write to a bit-field leaves the other bits of its bytes
   as they were. Never `mask = 0` or `mask = 255`. -/
   | bits (v mask : UInt8)
-  /-- A byte of a floating NaN stored in memory, `b` being the byte of the
-  default NaN's representation. NaN payloads are unspecified (PLAN.md,
-  *Semantics*), and the interpreter does not enumerate them: reading the
-  byte other than as part of a floating value is `unsupported nan-payload`. -/
+  /-- A byte of a floating NaN stored in memory that holds bits of its
+  payload (`payloadBytes`; its sign and exponent bytes are plain), `b`
+  being the byte of the NaN's representation. NaN payloads are unspecified
+  (PLAN.md, *Semantics*), and the interpreter does not enumerate them:
+  reading the byte other than as part of a floating value is `unsupported
+  nan-payload`. -/
   | nan (b : UInt8)
   deriving BEq, Repr, Inhabited
 
@@ -671,11 +673,25 @@ def wrapKind (t : Target) (k : IntKind) (v : Int) : Int :=
     let b := toBits w v
     if t.isSigned k then ofBitsSigned w b else b
 
-/-- The `n` bytes of a floating value, those of a NaN marked
-(`MByte.nan`). -/
+/-- The number of low (little-endian) bytes of a value of format `fmt`
+that hold bits of its significand, so of a NaN's payload: the bytes above
+hold only the sign and exponent bits (one byte of binary32 and binary64,
+two of binary128 and of the x87 extended format, whose other bytes are
+padding). -/
+def payloadBytes : FloatFormat → Nat
+  | .binary32 => 3
+  | .binary64 => 7
+  | .x87Extended => 8
+  | .binary128 => 14
+
+/-- The `n` bytes of a floating value, those of a NaN that hold bits of its
+payload marked (`MByte.nan`): the sign and exponent bytes of a NaN are
+plain bytes, so its sign can be read (`signbit`) without its payload. -/
 def floatBytes (v : FloatBits) (n : Nat) : Array MByte :=
   let bs := leBytes v.toNat n
-  if v.isNaN then bs.map fun | .lit b => .nan b | b => b else bs
+  if v.isNaN then
+    bs.mapIdx fun i b => if i < payloadBytes v.format then (match b with | .lit b => .nan b | b => b) else b
+  else bs
 
 /-- Decode bytes as a floating value of kind `k`, in the target's format
 for it (an x87 extended value is the first 10 bytes of its 16; the rest
@@ -685,16 +701,19 @@ def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits 
   let bs := if fmt == .x87Extended then bs.extract 0 10 else bs
   let mut v := 0
   let mut nan := 0
+  let mut nanHigh := 0
   for h : i in [0:bs.size] do
     if let .nan b := bs[i] then
-      v := v + b.toNat * 2 ^ (8 * i); nan := nan + 1
+      v := v + b.toNat * 2 ^ (8 * i)
+      if i < payloadBytes fmt then nan := nan + 1 else nanHigh := nanHigh + 1
     else
       match ← byteValue bs[i] loc with
       | some b => v := v + b * 2 ^ (8 * i)
       | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
-  -- Bytes of a NaN combined with others could spell a value of their own.
+  -- Bytes of a NaN combined with others could spell a value of their own:
+  -- the payload bytes of a NaN must all be those of one, in their places.
   let x := FloatBits.ofNat fmt v
-  if nan > 0 && (nan < bs.size || !x.isNaN) then
+  if (nan > 0 || nanHigh > 0) && (nanHigh > 0 || nan < payloadBytes fmt || !x.isNaN) then
     unsupported "nan-payload" loc "a floating object holds part of the representation of a NaN"
   return x
 

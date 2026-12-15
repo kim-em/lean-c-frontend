@@ -2599,12 +2599,17 @@ def itemWrites (pos : Nat) (acc : List Write) : DataItem → List Write
   | .float128 b => bytesAt pos (leBytes 16 b.toNat) acc
   | .addr s o => relocAt pos s o ++ acc
 
-/-- An item is well formed: nonempty zero runs, integers of width 1, 2, 4 or
-8 with a value below 2^(8 width). -/
-def itemWF : DataItem → Bool
+/-- An item is well formed on target `t`: nonempty zero runs, integers of
+width 1, 2, 4 or 8 with a value below 2^(8 width), and `float80` and
+`float128` items only where they are the format of `long double` values
+(`Target.longDoubleValues`), so that the tag is the target's even though
+both are 16 bytes. -/
+def itemWF (t : Target) : DataItem → Bool
   | .zeros n => decide (n > 0)
   | .int w v => decide ((w = 1 ∨ w = 2 ∨ w = 4 ∨ w = 8) ∧ v < 2 ^ (8 * w))
-  | .float32 _ | .float64 _ | .float80 _ | .float128 _ => true
+  | .float32 _ | .float64 _ => true
+  | .float80 _ => t.longDoubleValues && t.floatFormat .longDouble == .x87Extended
+  | .float128 _ => t.longDoubleValues && t.floatFormat .longDouble == .binary128
   | .addr _ _ => true
 
 def itemIsZeros : DataItem → Bool
@@ -2794,7 +2799,7 @@ def flatContents (items : List DataItem) : Option (List (Nat × Cell)) :=
 runs merged; they cover the object exactly (their total size is `sizeof T`);
 the typed form follows `T`; and both denote the same contents. -/
 def InitAgrees (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Prop :=
-  gi.flat.toList.all itemWF = true ∧ zerosMerged gi.flat.toList = true ∧
+  gi.flat.toList.all (itemWF t) = true ∧ zerosMerged gi.flat.toList = true ∧
     some (flatSize gi.flat.toList) = sizeOfTy t p T.ty ∧
     (typedContents t p T.ty gi.typed).isSome ∧
     typedContents t p T.ty gi.typed = flatContents gi.flat.toList

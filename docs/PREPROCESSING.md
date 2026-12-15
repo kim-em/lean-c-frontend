@@ -357,7 +357,9 @@ it is taken from the host compiler. Groups:
   `__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (1), and
   sets `__GCC_IEC_559_COMPLEX` to 0 when it rejects complex types, and
   one that rejects `__int128` leaves `__SIZEOF_INT128__` undefined, for both
-  preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*).
+  preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*). One that
+  rejects `long double` defines the frontend's own
+  `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` (1), for its `<math.h>` (below).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
   as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
@@ -703,8 +705,13 @@ search list (as a compiler's builtin headers are), and is shown as
   functions, since glibc's `long double` functions take an x87 value; on
   `aarch64-linux` (`__LDBL_MANT_DIG__` 113) it selects `static inline`
   functions for `long double` written in C like those for `double`
-  (against `__builtin_infl()` and `__LDBL_MIN__`, the sign bit through a
-  union). `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
+  (against `__builtin_infl()` and `__LDBL_MIN__`, the sign bit from the
+  value's top byte through a union, which holds only the sign and exponent
+  bits, so a NaN's payload is not read), unless the profile rejects `long
+  double` (`__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`): their bodies use `long
+  double` values, so then the `long double` association names functions
+  that are declared only, as on `x86_64-linux`, and including the header
+  is not a use of `long double`. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
   as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
   detected with `!=`, which does not raise the invalid exception, before
   any relational operator, which would. The macros that C23 adds (`iscanonical`,

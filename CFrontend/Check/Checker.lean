@@ -1040,7 +1040,7 @@ without sorting or building them; otherwise as `InitAgrees` states it. Each
 list of writes is used only by `runsAsc`, which can then reuse its cells. -/
 def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
   let flat := gi.flat.toList
-  flat.all itemWF && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
+  flat.all (itemWF t) && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
   (chunkedOK t p T gi || wholeOK t p T gi)
 
 /-! ## Variably modified types -/

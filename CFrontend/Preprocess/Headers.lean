@@ -452,9 +452,14 @@ extern int __lean_cfront_isunorderedl (long double, long double);
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
 #define __lean_cfront_cmp(F, X, Y) __lean_cfront_##F ((X), (Y))
-#elif __LDBL_MANT_DIG__ == 113
+#elif __LDBL_MANT_DIG__ == 113 && !defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
 /* A binary128 long double (aarch64-linux): classified and compared by the
-   functions below, written in C as the ones for double are. */
+   functions below, written in C as the ones for double are; the sign is
+   read from the byte that holds it and the exponent's high bits, which a
+   NaN's payload does not reach. A profile that rejects long double
+   (__LEAN_C_FRONTEND_NO_LONG_DOUBLE__) leaves them out, since their bodies
+   use long double values: a long double argument is then rejected anyway,
+   and the declarations below suffice. */
 static inline int __lean_cfront_fpclassifyl (long double __x) {
   return __x != __x ? FP_NAN
     : __x == __builtin_infl () || __x == -__builtin_infl () ? FP_INFINITE
@@ -469,8 +474,8 @@ static inline int __lean_cfront_isinfl (long double __x) {
 }
 static inline int __lean_cfront_isnanl (long double __x) { return __x != __x; }
 static inline int __lean_cfront_signbitl (long double __x) {
-  union { long double __f; unsigned long long __u[2]; } __v = { __x };
-  return (int) (__v.__u[1] >> 63);
+  union { long double __f; unsigned char __c[16]; } __v = { __x };
+  return __v.__c[15] >> 7;
 }
 static inline int __lean_cfront_isunorderedl2 (long double __x, long double __y) {
   return __x != __x || __y != __y;

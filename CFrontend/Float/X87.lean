@@ -71,9 +71,10 @@ structure X87Model where
   /-- An integer, of any magnitude (an `__int128` too), rounded. -/
   ofInt : Int → X87Bits
   /-- The value truncated toward zero, when that is in `[lo, hi]`; `none`
-  for NaNs, infinities and values out of range. -/
+  for NaNs, infinities and values out of range. (The frontend keeps only
+  results in `[lo, hi]`, `FloatBits.toInt?`, so that its own range facts
+  assume nothing of the model.) -/
   toInt? : Int → Int → X87Bits → Option Int
-  toInt?_range : ∀ lo hi b r, toInt? lo hi b = some r → lo ≤ r ∧ r ≤ hi
   /-- The exact value of a finite value as `(-1)^s × m × 2^e`; `none` for
   infinities, NaNs and unsupported encodings. -/
   toSigExp? : X87Bits → Option (Bool × Nat × Int)
@@ -108,7 +109,6 @@ def X87Model.unavailable : X87Model where
   toBinary128 _ := 0
   ofInt _ := 0
   toInt? _ _ _ := none
-  toInt?_range _ _ _ _ h := nomatch h
   toSigExp? _ := none
   ofDecimal _ _ := (0, false, false)
   ofHex _ _ := (0, false, false)

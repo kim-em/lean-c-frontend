@@ -19,7 +19,8 @@
 #  The predefined macros of each class reach both preprocessors:
 #            __STDC_NO_VLA__, __STDC_NO_ATOMICS__ and __STDC_NO_COMPLEX__ are
 #            defined, and __SIZEOF_INT128__ is not, exactly when the profile
-#            rejects their class, __GCC_IEC_559_COMPLEX is 0 exactly when
+#            rejects their class (and the frontend's own
+#            __LEAN_C_FRONTEND_NO_LONG_DOUBLE__ for long-double), __GCC_IEC_559_COMPLEX is 0 exactly when
 #            complex types or Annex F are rejected (2 otherwise),
 #            __STDC_IEC_559__ is 1 and __GCC_IEC_559 2 unless Annex F is
 #            rejected (then the first is undefined and the second 0; in C23,
@@ -147,6 +148,9 @@ no_threads __STDC_NO_THREADS__
 #ifndef __SIZEOF_INT128__
 no_int128
 #endif
+#ifdef __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+no_long_double __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+#endif
 #if __GCC_IEC_559_COMPLEX != 2
 iec_559_complex __GCC_IEC_559_COMPLEX
 #endif
@@ -179,9 +183,10 @@ expect_macros atomics "no_atomics 1"
 expect_macros complex "no_complex 1 iec_559_complex 0"
 expect_macros int128 "no_int128"
 expect_macros thread-local ""
-expect_macros stmt-expr,switch,long-double,bitint,memcpy ""
+expect_macros stmt-expr,switch,bitint,memcpy ""
+expect_macros long-double "no_long_double 1"
 expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0"
-expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 iec_559_complex 0 no_iec_559 gcc_iec_559 0"
+expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 no_long_double 1 iec_559_complex 0 no_iec_559 gcc_iec_559 0"
 for std in c11 gnu23 c23; do
   expect_macros "" "" $std
   expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0" $std

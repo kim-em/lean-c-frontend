@@ -112,18 +112,34 @@ done
   echo '}'
 } > "$WORK/lits.c"
 cp "$ROOT/tests/ldbl128/progs/bits.h" "$WORK/bits.h"
-if "$CROSS" -O0 -w -DSTRTOLD -o "$WORK/l" "$WORK/lits.c" 2> "$WORK/err"; then
-  lst=$(runguest "$WORK/l" "$WORK/strtold.out")
-  fe --run "$WORK/lits.c" > "$WORK/lrun.out" 2> "$WORK/err"
-  if d=$("${CMP[@]}" prog "$WORK/lrun.out" "$WORK/strtold.out" "$lst"); then ok
-  else bad "literals differ from strtold: $d"; head -3 "$WORK/err"; fi
-  # The literals as the cross compiler rounds them, too.
-  if "$CROSS" -O0 -w -o "$WORK/l2" "$WORK/lits.c" 2> "$WORK/err"; then
-    runguest "$WORK/l2" "$WORK/gcclit.out" > /dev/null
-    if cmp -s "$WORK/gcclit.out" "$WORK/strtold.out"; then ok
-    else bad "the cross compiler's literals differ from strtold"; fi
+# Each probe must compile, exit 0 and print a line per literal, so that
+# the comparison cannot silently disappear (and the self-test checks that
+# a probe that does not is reported).
+nlits=$(grep -c . "$ROOT/tests/ldbl128/literals.txt")
+probe() {  # probe SRC DEFINES OUT: cross-compile SRC and run it; on failure, say why
+  local st
+  if ! "$CROSS" -O0 -w $2 -o "$WORK/l" "$1" 2> "$WORK/perr"; then
+    echo "the cross compiler rejects the probe: $(head -1 "$WORK/perr")"; return 1
   fi
-else bad "literals: the cross compiler rejects them: $(head -1 "$WORK/err")"; fi
+  st=$(runguest "$WORK/l" "$3")
+  if [ "$st" != "exit 0" ]; then echo "the probe ended with $st"; return 1; fi
+  if [ "$(wc -l < "$3")" -lt "$nlits" ]; then echo "the probe printed too little"; return 1; fi
+}
+for broken in 'int main(void) { return 1; }' 'int main(void) { return 0 }' 'int main(void) { return 0; }'; do
+  printf '%s\n' "$broken" > "$WORK/broken.c"
+  if probe "$WORK/broken.c" "" "$WORK/broken.out" > /dev/null; then bad "self-test: a broken probe passes: $broken"
+  else ok; fi
+done
+if m=$(probe "$WORK/lits.c" -DSTRTOLD "$WORK/strtold.out"); then
+  fe --run "$WORK/lits.c" > "$WORK/lrun.out" 2> "$WORK/err"
+  if d=$("${CMP[@]}" prog "$WORK/lrun.out" "$WORK/strtold.out" "exit 0"); then ok
+  else bad "literals differ from strtold: $d"; head -3 "$WORK/err"; fi
+else bad "literals (strtold): $m"; fi
+# The literals as the cross compiler rounds them, too.
+if m=$(probe "$WORK/lits.c" "" "$WORK/gcclit.out"); then
+  if cmp -s "$WORK/gcclit.out" "$WORK/strtold.out"; then ok
+  else bad "the cross compiler's literals differ from strtold"; fi
+else bad "literals (the cross compiler's): $m"; fi
 
 # The must-fail programs.
 for p in "$ROOT"/tests/ldbl128/fail/*.c; do
@@ -146,6 +162,50 @@ for src in 'long double x = 1.0L; int main(void) { return x > 0; }' \
   if fe "$WORK/r.c" > /dev/null 2> "$WORK/err"; then ok
   else bad "rejected without the profile: $src: $(head -1 "$WORK/err")"; fi
 done
+
+# <math.h> is usable under --reject=long-double (its long double functions
+# are then declarations only), while a long double argument is rejected.
+printf '#include <math.h>\nint main(void) { return !isfinite(1.0) + signbit(2.0f) + isless(1, 2.0); }\n' > "$WORK/m.c"
+printf '#include <math.h>\nint main(void) { return isnan(1.0L); }\n' > "$WORK/ml.c"
+for prof in long-double all; do
+  if fe --reject=$prof "$WORK/m.c" > /dev/null 2> "$WORK/err" && ! [ -s "$WORK/err" ]; then ok
+  else bad "<math.h> under --reject=$prof: $(head -1 "$WORK/err")"; fi
+  if fe --reject=$prof "$WORK/ml.c" > /dev/null 2> "$WORK/err"; then bad "--reject=$prof accepted isnan(1.0L)"
+  elif grep -q "profile.long-double" "$WORK/err"; then ok
+  else bad "isnan(1.0L) under --reject=$prof: $(head -1 "$WORK/err")"; fi
+done
+# (Not --reject=all: glibc's AArch64 kernel headers use __int128.)
+for prof in long-double; do
+  if fe --reject=$prof "$ROOT/tests/profile/ok/headers.c" > /dev/null 2> "$WORK/err" && ! [ -s "$WORK/err" ]; then ok
+  else bad "profile/ok/headers.c under --reject=$prof: $(head -1 "$WORK/err")"; fi
+done
+
+# The checker requires the target's tag on a long double's static data: a
+# float80 item for a float128 one (the same 16 bytes) is rejected.
+printf 'long double x = 0x1p-16494L;\n' > "$WORK/t.c"
+if fe --emit=json -o "$WORK/t.json" "$WORK/t.c" 2> "$WORK/err"; then
+  python3 -I - "$WORK/t.json" "$WORK/t80.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+n = 0
+def walk(v):
+    global n
+    if isinstance(v, dict):
+        if v.get("kind") == "float128":
+            v["kind"] = "float80"; v["bits"] = "0x" + v["bits"][-20:]; n += 1
+        for x in v.values(): walk(x)
+    elif isinstance(v, list):
+        for x in v: walk(x)
+walk(d)
+assert n == 1, n
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  if "$BIN" --decode-json "$WORK/t.json" > /dev/null 2> "$WORK/err"; then ok
+  else bad "the float128 item does not decode: $(head -1 "$WORK/err")"; fi
+  if "$BIN" --decode-json "$WORK/t80.json" > /dev/null 2> "$WORK/err"; then
+    bad "a float80 item is accepted on aarch64-linux"
+  else ok; fi
+else bad "t.c: --emit=json: $(head -1 "$WORK/err")"; fi
 
 # x86-64's x87 long double stays unsupported.
 printf 'long double x = 1.0L;\n' > "$WORK/x.c"

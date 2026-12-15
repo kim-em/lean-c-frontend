@@ -590,11 +590,14 @@ The signs matter beyond NaNs: complex division's recovery reads them with
 `copysign`. NaN payloads are unspecified, so any payload is a
 permitted observation; the interpreter explores this where the payload is
 printed: `printf` of a NaN is a choice between `nan` and `-nan`. The bytes
-of a NaN stored in memory are marked as such: they can be copied, and read
-back as a floating value, but reading them in any other way (as an
-integer, a character, or a part of another floating value) is
-`unsupported nan-payload`, since the interpreter does not enumerate the
-payloads. (Static initialisers are laid out from their constant bit
+of a NaN stored in memory that hold bits of its payload are marked as
+such: they can be copied, and read back as a floating value, but reading
+them in any other way (as an integer, a character, or a part of another
+floating value) is `unsupported nan-payload`, since the interpreter does
+not enumerate the payloads. Its top bytes, which hold only the sign and
+exponent bits (one of `float` and `double`, two of binary128 and x87
+extended `long double`), are plain bytes, so the sign of a NaN can be read
+from them (`<math.h>`'s `signbit` on a binary128 `long double`). (Static initialisers are laid out from their constant bit
 patterns.)
 
 On the target `x86_64-linux-ldbl64` (GCC's `-mlong-double-64`,

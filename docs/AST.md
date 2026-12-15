@@ -1149,7 +1149,10 @@ corresponding real type. The static data items are `float32` (a `BitVec
 the padding of the 16-byte slot, which belong to the item) and `float128` (a
 `BitVec 128`, 16 bytes); a `long double` object's static data is a `float80`
 item on `x86_64-linux`, a `float128` item on `aarch64-linux`, and a `float64`
-item on `x86_64-linux-ldbl64`.
+item on `x86_64-linux-ldbl64`. The checker (`Check.itemWF`) accepts a
+`float80` or `float128` item only on a target whose `long double` values it
+has in that format (so a `float128` item only on `aarch64-linux`, for now),
+although both are 16 bytes.
 
 The arithmetic, comparison and conversion nodes on `long double` operands
 use the kind `longDouble` (`ArithKind.longDouble`, `CmpKind.longDouble`):

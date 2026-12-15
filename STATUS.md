@@ -519,7 +519,8 @@ Not yet complete, and what remains for each:
   `_Static_assert`). x86-64 only (GCC has no such AArch64 option).
   Documented in `docs/AST.md`, *Targets*, and `docs/INTERFACE.md`; tests
   in `tests/ldbl64/run.sh`.
-- `long double` values (milestone 15, in progress): on `aarch64-linux`,
+- `long double` values (milestone 15, incomplete: x87 extended values on
+  `x86_64-linux` wait on kim-em/lean-hardware-float#57): on `aarch64-linux`,
   where `long double` is IEEE binary128, its values are supported:
   literals (rounded directly to binary128, and checked against `strtold`),
   the usual arithmetic conversions, conversions to and from every
@@ -563,7 +564,15 @@ Not yet complete, and what remains for each:
 
 ## Waiting on
 
-Nothing: no milestone of this repository waits for another repository
+- Milestone 15 (`long double` values) on `x86_64-linux`: the x87
+  extended model (classification, arithmetic, conversions, literal
+  rounding, with its proofs) of `lean-hardware-float`,
+  kim-em/lean-hardware-float#57. Until then x87 values are rejected
+  (`unsupported.long-double`), and `CFrontend/Float/X87.lean`'s placeholder,
+  which nothing reaches, carries no claims: the theorems about the formats'
+  operations exclude x87 or hold by the frontend's own definitions.
+
+No other milestone of this repository waits for another repository
 (PLAN.md, *Integration with the compiler core*).
 
 For information, what `lean-verified-c-compiler` will run under its own

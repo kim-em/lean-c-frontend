@@ -335,7 +335,9 @@ specification `IEEEFloat.Spec.toInt?` (`IEEEFloat.Ref.toInt?_eq`). -/
 def toInt? (lo hi : Int) : FloatBits → Option Int
   | binary32 b => IEEEFloat.Ref.toInt? Format.binary32 lo hi b
   | binary64 b => IEEEFloat.Ref.toInt? Format.binary64 lo hi b
-  | x87Extended b => x87.toInt? lo hi b
+  | x87Extended b => match x87.toInt? lo hi b with
+    | some r => if lo ≤ r ∧ r ≤ hi then some r else none
+    | none => none
   | binary128 b => IEEEFloat.Ref.toInt? q lo hi b
 
 /-- The exact value of a finite `v` as `(-1)^s × m × 2^e`: its sign, integer
@@ -375,17 +377,41 @@ def toRat? : FloatBits → Option Rat
     if s then -mag else mag
   | binary128 b => IEEEFloat.Bits.toRat? (f := q) b
 
-/-- `toInt?` is the library's specification of truncation. -/
-theorem toInt?_eq_spec (lo hi : Int) (v : FloatBits) :
+/-- `toInt?` is the library's specification of truncation, for the formats
+whose model the frontend has (not yet x87 extended: `CFrontend.Float.X87`,
+where the hypothesis `h` excludes it, so the statement's x87 case is never
+claimed). -/
+theorem toInt?_eq_spec (lo hi : Int) (v : FloatBits) (h : v.format ≠ .x87Extended) :
     v.toInt? lo hi = match v with
       | binary32 b => IEEEFloat.Spec.toInt? Format.binary32 lo hi b
       | binary64 b => IEEEFloat.Spec.toInt? Format.binary64 lo hi b
-      | x87Extended b => x87.toInt? lo hi b
+      | x87Extended _ => none
       | binary128 b => IEEEFloat.Spec.toInt? q lo hi b := by
   cases v
   · exact IEEEFloat.Ref.toInt?_eq _ _ _ _
   · exact IEEEFloat.Ref.toInt?_eq _ _ _ _
-  · rfl
+  · exact absurd rfl h
   · exact IEEEFloat.Ref.toInt?_eq _ _ _ _
+
+/-- The result of `toInt?` is in `[lo, hi]`, in every format (for x87
+extended because the frontend keeps only such results of the model's). -/
+theorem toInt?_range {lo hi : Int} {v : FloatBits} {r : Int} (h : v.toInt? lo hi = some r) :
+    lo ≤ r ∧ r ≤ hi := by
+  cases v with
+  | x87Extended b =>
+    simp only [toInt?] at h
+    split at h
+    · split at h
+      · rename_i hr; simp at h; subst h; exact hr
+      · simp at h
+    · simp at h
+  | _ =>
+    rw [toInt?_eq_spec _ _ _ (by simp [format])] at h
+    simp only [IEEEFloat.Spec.toInt?] at h
+    split at h
+    · split at h
+      · rename_i hr; simp at h; subst h; exact hr
+      · simp at h
+    · simp at h
 
 end CFrontend.Ast.FloatBits

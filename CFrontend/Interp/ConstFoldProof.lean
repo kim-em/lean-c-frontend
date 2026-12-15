@@ -292,16 +292,7 @@ theorem floatToInt_range (t : Target) (fk : FloatKind) (k : IntKind) (b : FloatB
   · subst hb; rw [floatToInt_bool _ _ hfk] at h; simp at h; subst h
     simp [Check.Representable, Check.minVal, Check.maxVal]; split <;> simp
   · simp only [Check.floatToInt, hfk, hb, Bool.true_eq_false, ↓reduceIte] at h
-    simp only [CFrontend.Ast.FloatBits.toInt?_eq_spec] at h
-    split at h <;>
-    first
-    | exact CFrontend.Float.x87.toInt?_range _ _ _ _ h
-    | simp only [IEEEFloat.Spec.toInt?] at h
-      split at h
-      · split at h
-        · rename_i hr; simp at h; subst h; exact hr
-        · simp at h
-      · simp at h
+    exact CFrontend.Ast.FloatBits.toInt?_range h
 
 /-- Every integer type of the target has at least one byte. -/
 def WidthsOK (t : Target) : Prop := ∀ k, k ≠ .bool → 0 < (t.intLayout k).size
