@@ -71,7 +71,7 @@ partial def underAligned (s : State) : Nat → AExpr → Bool
        | some l => decide (m.align < l.align)
        | none => true
      | none => true) || underAligned s n x
-  | n + 1, .mk (.deref q) _ _ _ => ptrUnderAligned s n q
+  | n + 1, .mk (.deref q _) _ _ _ => ptrUnderAligned s n q
   | n + 1, .mk (.complexPart _ x) _ _ _ => underAligned s n x
   | _ + 1, _ => false
 partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool

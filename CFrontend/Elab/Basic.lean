@@ -233,6 +233,10 @@ structure State where
   strings : Array StringData := #[]
   /-- The file-scope `asm` statements, in order. -/
   fileAsms : Array Ast.FileAsm := #[]
+  /-- The pragmas outside statement position, in order (`Program.pragmas`):
+  those among the members of a structure inside a function are taken out
+  as statements (`blockItems`). -/
+  pragmas : Array Ast.Pragma := #[]
   /-- The number of redeclarations of objects and functions so far, each
   a position added to `declLocs` (`State.withDiagnosticsOf`). -/
   redeclarations : Nat := 0
