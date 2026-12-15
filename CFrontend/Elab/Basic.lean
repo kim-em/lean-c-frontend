@@ -7,6 +7,7 @@ import Std.Data.HashSet
 import Std.Data.TreeMap
 import CFrontend.Ast.Program
 import CFrontend.Ast.TypeIntern
+import CFrontend.Ast.TypeMemo
 import CFrontend.Options
 import CFrontend.Syntax.Cst
 
@@ -232,6 +233,10 @@ structure State where
   strings : Array StringData := #[]
   /-- The file-scope `asm` statements, in order. -/
   fileAsms : Array Ast.FileAsm := #[]
+  /-- The pragmas outside statement position, in order (`Program.pragmas`):
+  those among the members of a structure inside a function are taken out
+  as statements (`blockItems`). -/
+  pragmas : Array Ast.Pragma := #[]
   /-- The number of redeclarations of objects and functions so far, each
   a position added to `declLocs` (`State.withDiagnosticsOf`). -/
   redeclarations : Nat := 0
@@ -326,6 +331,8 @@ structure State where
   reported (`profileCheck`), so that including `<stdatomic.h>` gives one
   diagnostic rather than one per declaration. -/
   profileReported : Std.HashSet (String × String) := {}
+  /-- The nodes of types decided variably modified or not (`isVMM`). -/
+  nonVM : TypeMemo.Cache TypeMemo.vmDag := TypeMemo.Cache.empty _
   deriving Inhabited
 
 abbrev ElabM := EStateM Unit State
@@ -692,6 +699,38 @@ partial def _root_.CFrontend.Ast.CType.isVM : CType → Bool
   | .function f => f.ret.ty.isVM
   | .atomic b _ _ => b.isVM
   | _ => false
+
+/-! ### `isVM` on shared types
+
+A typedef's type is shared by the types written with it, so a chain of
+typedefs, each adding a level (`typedef T1 *T2; ...`), or one typedef of
+a deep type used many times, makes the types much larger than the
+declarations: `isVM` walks the whole type at each use (issue #88).
+`isVMM` decides a deep type through a memo of the nodes it has decided
+(`State.nonVM`, `TypeMemo.query` of `TypeMemo.vmDag`, which is `isVM`
+negated), keyed by their address: each node of the program's types is
+walked once, iteratively, and nodes are never compared structurally. -/
+
+/-- `t.isVM` when it is decided within the first `n` levels of `t`. -/
+def isVMShallow : Nat → CType → Option Bool
+  | 0, _ => none
+  | n + 1, .array e l => if l.isVariable then some true else isVMShallow n e.ty
+  | n + 1, .pointer q => isVMShallow n q.ty
+  | n + 1, .function f => isVMShallow n f.ret.ty
+  | n + 1, .atomic b _ _ => isVMShallow n b
+  | _, _ => some false
+
+/-- `t.isVM`: directly for a type of at most 16 levels (most types), and
+otherwise through the memo of the types found not variably modified
+(`State.nonVM`). -/
+def isVMM (t : CType) : ElabM Bool :=
+  match isVMShallow 16 t with
+  | some r => pure r
+  | none => modifyGet fun s =>
+    let M := s.nonVM
+    let s := { s with nonVM := TypeMemo.Cache.empty _ }
+    let r := TypeMemo.query TypeMemo.vmDag M t
+    (!r.1.1, { s with nonVM := r.1.2 })
 
 /-- The type of the global object lifted from a block-scope static object
 of variably modified type `t`: the variable length array pointees made
