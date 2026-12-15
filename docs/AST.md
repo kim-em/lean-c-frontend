@@ -1227,8 +1227,10 @@ manual, "Common Type Attributes") makes a union a transparent union
 brace) and on a typedef of an untagged union that the declaration defines,
 when no other declarator names it (glibc's `__SOCKADDR_ARG` and
 `__CONST_SOCKADDR_ARG` with `_GNU_SOURCE`: `typedef union { ... }
-__SOCKADDR_ARG __attribute__ ((__transparent_union__));`), where GCC's
-copy of the type is the only one used. These are rejected:
+__SOCKADDR_ARG __attribute__ ((__transparent_union__));`), qualified or
+not (`typedef const union { ... } U ...`), where GCC's copy of the type is
+the only one used. `__has_attribute(transparent_union)` is 1 with both
+preprocessors. These are rejected:
 
 - where GCC ignores the attribute with the warning "union cannot be made
   transparent" (`attr.transparent-union`): a union with no members, whose
@@ -1240,14 +1242,38 @@ copy of the type is the only one used. These are rejected:
   `unsupported.transparent-union`). So the first member has integer type
   (an enumerated type, `_Bool` and `__int128` included) or pointer type,
   and the union's size;
+- a member of structure, union or array type (or an atomic structure or
+  union), anywhere (`unsupported.transparent-union`). GCC makes a union
+  transparent only when its machine mode is its first member's, and a
+  member whose own mode is `BLKmode` gives the union `BLKmode`; whether an
+  aggregate has `BLKmode` depends on its size, packing and members (GCC 13
+  and 15 accept `union { long n; struct { int a, b; } s; }` and `union {
+  long n; char a[8]; }`, but ignore the attribute when the structure is a
+  packed eight-byte one, or for `char a[3]`), which the frontend does not
+  model. Scalar members never have `BLKmode`, and on the supported targets,
+  which do not require strict alignment, a scalar member of any size or
+  alignment leaves the mode of a union whose first member is an integer or
+  pointer of the union's size that member's (black-box tests of `float`,
+  `double`, `_Complex float`, `long double`, `_Atomic` and over-aligned
+  members);
 - on a structure, an enumeration, a union that is not defined there, an
   object, function or parameter, where GCC ignores it, and on a typedef of
   any other type, for which GCC makes a distinct copy of the union type,
   incompatible with it (`unsupported.attribute`).
 
-An argument for a parameter of a transparent union type, in a call through
-a prototype, whose type is not that union, is converted as GCC converts it
-(black-box tests): to the first member whose type is compatible with the
+An argument for a fixed parameter of a transparent union type (or an
+atomic one, `_Atomic(U)`), in a call through a prototype, whose type is not
+that union, is converted as GCC converts it (black-box tests of GCC 13 and
+15). GCC compares the argument with each member's type without qualifiers
+(its main variant): for an ordinary member, its non-atomic, unqualified
+type, and for a bit-field, GCC's type of the field's values (the declared
+type when the field is as wide, else the standard type of its width and
+signedness, `unsigned char` for `unsigned x : 8`, else GCC's type of that
+width; `Elab.bitFieldOwnType`, `Check.transparentMemberTy`). The argument's
+type is GCC's too: for the value of a bit-field, GCC's type of it (so `s.b`
+for `unsigned b : 8` is an `unsigned char` argument, and for `unsigned b :
+3` one of the 3-bit type, which no member of a standard type takes). The
+argument converts to the first member whose type is compatible with the
 argument's; otherwise, for a pointer argument, to the first pointer member
 whose pointee or the argument's is `void`, or whose pointee is compatible
 with the argument's, and whose pointee has all the qualifiers of the
@@ -1255,27 +1281,49 @@ argument's (or, if none has them all, to the first such member, which
 `conv.discards-qualifiers` then reports, as GCC warns); a null pointer
 constant converts to the first pointer member (after any member whose type
 is compatible with it: `int` for `0`). Each is the conversion as if by
-assignment to the member's unqualified type (`assign`, `nullToPointer`,
-`pointerToPointer`, or none), and then `conv toTransparentUnion` to the
-union: so the operand has the type of a member, and the member is the
-first one of that type (the one GCC chooses for the argument; a member
-can be found from the operand's type alone). An argument of no member's
-type is `conv.incompatible`. Only arguments convert so (GCC rejects `U u =
-p;` and `return p;`), and a cast to the union is not this conversion.
-`WellTyped` (`ConvOK`) allows `toTransparentUnion` from an rvalue of the
-type of an ordinary member of a complete transparent union, and
-`CompositeWF` (`TransparentWF`) requires a transparent union to be a
-complete union whose first member is an ordinary member of integer or
-pointer type, of the union's size.
+assignment to that type (`assign`, `nullToPointer`, `pointerToPointer`, or
+none), and then `conv toTransparentUnion` to the union (its unqualified,
+non-atomic type): so the operand has the type of the values of a member,
+and the member is the first one whose values have that type (the one GCC
+chooses for the argument; a member can be found from the operand's type
+alone). An argument of no member's type is `conv.incompatible`. An
+argument of GCC's type of a bit-field's width that is not a standard
+type's, for a bit-field member of that type, is
+`unsupported.transparent-union` (that type is not a value type of the
+AST). Only arguments convert so (GCC rejects `U u = p;` and `return p;`,
+and a variadic argument or one for an unprototyped callee is passed as it
+is), and a cast to the union is not this conversion.
+
+In `WellTyped`, `toTransparentUnion` is not a conversion node of its own
+(`ConvOK` is false for it), but part of the call it is an argument of:
+`CallOK` (`TransparentArgOK`) allows it, and only it, as a fixed argument
+of a prototyped call, not from a cast, as an rvalue of the parameter's
+unqualified, non-atomic type, a complete transparent union, whose operand
+is an rvalue of the type of the values of one of its members
+(`transparentMemberTy`); `ExprWT.call` requires the operand to be well
+typed (`Expr.argOperand`). `CompositeWF` (`TransparentWF`) requires a
+transparent union to be a complete union whose first member is an
+ordinary member of integer or pointer type, of the union's size, and none
+of whose members is of structure, union or array type.
 
 The value is the union whose bytes are the member's representation of
-the operand's value, the others (after a shorter member) indeterminate;
-the argument is passed with the ABI of the first member (GCC's manual: the
+the operand's value (for a bit-field of a standard width, at the start of
+the union on the little-endian targets, which is the standard type's
+representation), the others (after a shorter member) indeterminate; the
+argument is passed with the ABI of the first member (GCC's manual: the
 members have the same representation). A consumer that compiles to
-machine code passes the union's bytes as the first member's type. GCC also
-treats a function type with a transparent union parameter as compatible
-with one whose parameter has a member's type; the frontend does not (a
-conversion between pointers to such function types needs a cast).
+machine code passes the union's bytes as the first member's type.
+
+Transparency is not part of the type for linking: units that declare the
+same tagged union, transparent in one and not in another, link (as with
+GCC, LTO type checking included), and the linked union is transparent.
+GCC also treats a function type with a parameter of a transparent union
+type as compatible with one whose parameter has a member's type, so that
+`int f(U); int f(int *p) { ... }` declares one function (whose composite
+type has the member's type), and a pointer to one converts to a pointer to
+the other without a diagnostic. The frontend does not: such a declaration,
+and such a conversion without a cast, are `unsupported.transparent-union`
+(an explicit exception to GCC's semantics, PLAN.md, *Accepted language*).
 
 ### Operators
 
@@ -1975,14 +2023,22 @@ the layouts are those of the original.
 
 - Every conversion node is a cast to the node's type, except lvalue
   conversion and array and function decay, which C cannot spell and which
-  happen implicitly; `toVoid` is `(void)`; and `toTransparentUnion`, whose
-  argument is printed as it was written (its operand without the
-  conversion to the member's type), from which GCC chooses the same
-  member again (the member's type need not lead to it: a `char *`
-  argument converts to the `void *` member of `union { int *p; void *v;
-  }`, a `void *` one to the `int *` member). The definition of a
-  transparent union has `__attribute__((transparent_union))` after the
-  keyword.
+  happen implicitly; `toVoid` is `(void)`; and `toTransparentUnion`,
+  which is not printed: GCC chooses the member again from the argument's
+  type. Its operand is printed, as a cast to the type of the member's
+  values when it is a conversion; but when the operand is an assignment,
+  pointer or null pointer conversion (`assign`, `pointerToPointer`,
+  `nullToPointer`) of an argument for which GCC chooses, without a
+  diagnostic, a member that receives the operand's value (a pointer
+  member, for a pointer operand, or one of a type compatible with the
+  operand's), the argument is printed without it, as it was written, so
+  that the output elaborates to the same conversion (the operand's type
+  need not lead to the member the argument does: a `char *` argument
+  converts to the `void *` member of `union { int *p; void *v; }`, a
+  `void *` one to the `int *` member). A conversion that the argument has
+  itself (`__atomic_test_and_set`'s to `_Bool`) is kept. The definition
+  of a transparent union has `__attribute__((transparent_union))` after
+  the keyword.
 - Every operator is parenthesised: `(a + b)`, `(*p)`, `(s.m)`, `(f(x))`,
   except that the left operand of a binary operator of the same
   precedence (C's binary operators associate to the left) is not: `(a + b +

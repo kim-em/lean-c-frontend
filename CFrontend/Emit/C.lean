@@ -290,6 +290,23 @@ partial def stripAlign : CType → CType
 /-- The layout of `t` as the output spells it (`stripAlign`). -/
 def layoutOf (c : Ctx) (t : CType) : Option ScalarLayout := Elab.typeLayout c.st (stripAlign t)
 
+/-- Whether an argument `y`, for a parameter of the transparent union type
+`u`, makes GCC choose (`Elab.transparentChoice`, without a diagnostic) a
+member that receives the value of `y` converted to `xTy` (the type of the
+operand of the program's `toTransparentUnion` conversion): a pointer
+member, for a pointer `xTy`, or a member of a type compatible with `xTy`.
+`null`: `y` is a null pointer constant. -/
+def transparentStripsTo (c : Ctx) (u xTy : CType) (y : Expr) (null : Bool) : Bool :=
+  match u with
+  | .composite id =>
+    match c.st.composites[id]? with
+    | some comp =>
+      match Elab.transparentChoice c.st comp (Elab.transparentArgType c.st y) null with
+      | some (_, mt, false) => (mt.isPointer && xTy.isPointer) || Elab.compatibleType c.st mt xTy
+      | _ => false
+    | none => false
+  | _ => false
+
 /-- The alignment a declaration of type `t` has without attributes. -/
 partial def naturalAlign (c : Ctx) (t : CType) : Nat :=
   match layoutOf c t with
@@ -1185,16 +1202,23 @@ partial def pe (e : Expr) : M (String × Bool) := do
       if (retypedFn c x).isSome then return ← wrap (castExt c e.ty.ty ++ "(" ++ typeName c e.ty ++ ")" ++ (← pe x).1)
       pe x
     | .lvalue => pe x
-    -- The argument as written: GCC chooses the member again from its type,
-    -- and the one the program records is the one GCC chooses for it. (The
-    -- member's type need not lead to the same member: a `char *` argument
-    -- converts to the `void *` member of `union { int *p; void *v; }`,
-    -- and a `void *` argument to its `int *` member.)
+    -- GCC chooses the member again from the argument's type. The operand
+    -- has the type of the values of the member the program records, which
+    -- GCC takes for that type, or another member whose conversion from it
+    -- keeps the value (a pointer member, or a member of a compatible type:
+    -- `union { int *p; void *v; }` takes a `void *` argument as `p`). The
+    -- operand converts the argument as written when the elaborator chose
+    -- the member from that (an assignment or pointer conversion, or a
+    -- null pointer constant's): that is printed instead, so that the
+    -- output elaborates to the same conversion, when GCC chooses, for it,
+    -- a member that receives the operand's value
+    -- (`transparentStripsTo`). A conversion the argument itself has (a
+    -- builtin's lowering) is kept.
     | .toTransparentUnion =>
       match x.node with
       | .conv k y false =>
-        if k == .assign || k == .toBool || k == .nullToPointer || k == .pointerToPointer ||
-            k == .intToPointer || k == .pointerToInt then pe y else pe x
+        if (k == .assign || k == .nullToPointer || k == .pointerToPointer) &&
+            transparentStripsTo c e.ty.ty x.ty.ty y (k == .nullToPointer) then pe y else pe x
       | _ => pe x
     | .toVoid =>
       -- The generic `__atomic_load` and `__atomic_exchange` into a buffer

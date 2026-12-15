@@ -24,6 +24,20 @@ static long low(union num n) { return n.c; }
 static long all(union num n) { return n.l; }
 static unsigned colour(union tagged t) { return t.u; }
 static int (*fp)(AB) = which_a;
+/* Bit-field members take GCC's type of their values (unsigned char for
+   `x`), atomic ones their non-atomic type's, and an argument that is a
+   bit-field's value has GCC's type of it. */
+union bf { long n; unsigned x : 8; _Atomic(int) a; } __attribute__((transparent_union));
+static unsigned bx(union bf u) { return u.x; }
+static int ba(union bf u) { return u.a; }
+struct bits { unsigned u8 : 8; unsigned u3 : 3; };
+/* A const typedef of an untagged union, and an atomic parameter. */
+typedef const union { int *p; const void *v; } CU __attribute__((transparent_union));
+static int cu(CU u) { return *u.p; }
+static int aiv(_Atomic(IV) u) { IV w = u; return *w.ip; }
+/* A builtin whose value is a conversion (to _Bool) of its own. */
+union lb { long l; _Bool b; } __attribute__((transparent_union));
+static int tb(union lb u) { return u.b; }
 
 int main(void) {
   struct a A = { 7 };
@@ -45,6 +59,12 @@ int main(void) {
   AB u = { .pb = &B };
   union num n = { .l = 1234567890123L };
   printf("%ld %ld\n", which_b(u), all(n));
+  struct bits s = { 200, 5 };
+  printf("%u %u %d\n", bx((unsigned char)77), bx(s.u8), ba(-6));
+  printf("%d %d\n", cu(&k), aiv(&k));
+  unsigned char flag = 0;
+  printf("%d", tb(__atomic_test_and_set(&flag, __ATOMIC_SEQ_CST)));
+  printf(" %d\n", tb(__atomic_test_and_set(&flag, __ATOMIC_SEQ_CST)));
   printf("%zu %zu %zu\n", sizeof(AB), sizeof(union num), sizeof(union tagged));
   return 0;
 }

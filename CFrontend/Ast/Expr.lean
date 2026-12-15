@@ -68,11 +68,14 @@ inductive ConvKind where
   | cast
   /-- A cast to `void`: the value is discarded (6.3.2.2). -/
   | toVoid
-  /-- An argument for a parameter of a transparent union type (GCC's
-  `transparent_union`; docs/AST.md, *Transparent unions*): the union
-  whose member is the operand's value. The operand has the type of a
-  member, and the member is the first one of that type (the one GCC
-  chooses); the other bytes of the union are indeterminate. -/
+  /-- A fixed argument of a prototyped call for a parameter of a
+  transparent union type (GCC's `transparent_union`; docs/AST.md,
+  *Transparent unions*), and nothing else: the union whose member is the
+  operand's value. The operand has the type of the values of a member
+  (`Check.transparentMemberTy`: for a bit-field, GCC's type of them; for
+  an atomic member, its non-atomic type), and the member is the first one
+  whose values have that type (the one GCC chooses); the other bytes of
+  the union are indeterminate. -/
   | toTransparentUnion
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
@@ -787,6 +790,19 @@ def loc : Expr → SrcPos | .mk _ _ _ l => l
 `e.node` into subexpressions terminate. -/
 theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
   cases e; simp only [node, Expr.mk.sizeOf_spec]; omega
+
+/-- Whether a call argument is converted into a transparent union
+(`ConvKind.toTransparentUnion`). -/
+def isTransparentArg : Expr → Bool
+  | .mk (.conv .toTransparentUnion _ _) _ _ _ => true
+  | _ => false
+
+/-- What a call argument passes: for one converted into a transparent union
+(`ConvKind.toTransparentUnion`), the operand of the conversion, which is
+part of the call; otherwise the argument. -/
+def argOperand : Expr → Expr
+  | .mk (.conv .toTransparentUnion x _) _ _ _ => x
+  | a => a
 
 /-- Whether a pointer constant is an address without pointer arithmetic:
 reached through conversions, `&`, `*`, members and conditionals only. GCC

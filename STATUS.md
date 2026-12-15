@@ -570,14 +570,20 @@ requirement `x86float`).
   `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
   unions*; ledger 25) are accepted. `Composite.transparentUnion` marks
   one, whose first member has integer or pointer type and the union's
-  size, and `ConvKind.toTransparentUnion` is the conversion of an
-  argument into it: its operand has the type of a member (the first one
-  of that type is the member set), the union's other bytes are
-  indeterminate, and the argument is passed with the ABI of the first
-  member. In JSON, the composite's optional `"transparentUnion":true` and
-  the conversion kind `"toTransparentUnion"`; JSON stays at version 1.
-  `--emit=c` prints the argument as written and the attribute on the
-  definition.
+  size, and none of whose members is a structure, union or array; and
+  `ConvKind.toTransparentUnion` is the conversion of a fixed argument of a
+  prototyped call into it, which occurs nowhere else (`WellTyped` checks
+  it as part of the call): its operand has the type of the values of a
+  member (for a bit-field, GCC's type of them; for an atomic member, its
+  non-atomic type; the first such member is the one set), the union's
+  other bytes are indeterminate, and the argument is passed with the ABI
+  of the first member. In JSON, the composite's optional
+  `"transparentUnion":true` and the conversion kind
+  `"toTransparentUnion"`; JSON stays at version 1. `--emit=c` prints the
+  argument as written and the attribute on the definition. Linking does
+  not compare transparency. GCC's compatibility of a function type with a
+  transparent union parameter with one taking a member's type is not
+  supported (`unsupported.transparent-union`).
 - Bit-field values have GCC's types (`docs/AST.md`, *Types* and *The
   composite table*). A new integer kind `IntKind.bits (signed : Bool)
   (width : Nat)`, for widths below 128 other than 8, 16, 32 and 64, is

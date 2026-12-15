@@ -554,7 +554,18 @@ ignores the attribute with a warning ("union cannot be made transparent"):
 for a union without members, whose first member is a bit-field or of a
 floating type, or whose first member is smaller than the union. Those are
 `attr.transparent-union` errors here. Of the others, only a first member of
-integer or pointer type (of the union's size) is supported. -/
+integer or pointer type (of the union's size) is supported.
+
+A member of aggregate type can also change the union's mode: GCC gives the
+union `BLKmode`, and so ignores the attribute, when a member's own mode is
+`BLKmode`, which depends on the aggregate's size, packing and members (GCC 13
+and 15 ignore it for `union { long n; struct P s; }` with a packed eight-byte
+`P`, but honour it with an unpacked one). That rule is not modelled: a
+transparent union any of whose members is a structure, union or array (or an
+atomic one) is `unsupported.transparent-union`. Members of scalar type never
+have `BLKmode`, and on the supported targets (which do not require strict
+alignment) neither their alignment nor their size changes the mode of a
+union whose first member is an integer or pointer of the union's size. -/
 def makeTransparent (id : CompositeId) (pos : SrcPos) : ElabM Unit := do
   let c ← getComposite id
   if !c.isUnion then
@@ -571,6 +582,10 @@ def makeTransparent (id : CompositeId) (pos : SrcPos) : ElabM Unit := do
   if (intKindOf? (← get) ty).isNone && !ty.isPointer then
     fail pos "unsupported.transparent-union"
       "a transparent union whose first member is not of integer or pointer type is not supported"
+  for m in c.members do
+    if m.type.ty.nonAtomic matches .composite _ | .array .. then
+      fail pos "unsupported.transparent-union"
+        "a transparent union with a member of structure, union or array type is not supported"
   setComposite id { c with transparentUnion := true }
 
 mutual

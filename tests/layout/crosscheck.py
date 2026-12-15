@@ -237,14 +237,20 @@ def check_inventory(lines, inv):
             errs.append("the frontend lists %s %s, which GCC does not see" % key)
     # GCC describes the copy of an untagged union that a typedef makes
     # transparent (glibc's __SOCKADDR_ARG, docs/AST.md, Transparent unions)
-    # without its members: each such union of the frontend's matches one
-    # of GCC's without members.
+    # without its members: a transparent union of the frontend's that no
+    # entry of GCC's matches exactly matches one of GCC's without members.
     transparent = {(f[1], f[2]) for f in lines if f[0] == "composite" and f[-1] == "transparent"}
     expected = [sorted(ps) for ps in untagged_roots]
-    listed = []
-    for k, ps in comp_paths.items():
+    unmatched = []
+    for k, ps in sorted(comp_paths.items()):
         if k[0] != "type":
             continue
+        if sorted(ps) in expected:
+            expected.remove(sorted(ps))
+        else:
+            unmatched.append((k, ps))
+    listed = []
+    for k, ps in unmatched:
         if k in transparent and [] in expected and ps:
             expected.remove([])
             continue

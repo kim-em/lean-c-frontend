@@ -2267,7 +2267,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       match d.type.ty with
       | .composite id =>
         let c ← getComposite id
-        if shared || c.tag.isSome || !c.complete || !d.type.quals.isNone then
+        if shared || c.tag.isSome || !c.complete then
           fail tp "unsupported.attribute"
             "attribute 'transparent_union' on a typedef is only supported for an untagged union that the declaration defines, with no other declarator"
         if !c.isUnion then
