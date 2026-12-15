@@ -42,8 +42,10 @@ def isBitField (e : AExpr) : Bool :=
   | .bitField .. => true
   | _ => false
 
-def conv (k : ConvKind) (e : AExpr) (t : QualType) : AExpr :=
-  mkE (.conv k e) t .rvalue e.loc
+/-- The conversion `k` of `e` to `t`; `fromCast` for the conversion of a cast
+expression (`ExprNode.conv`). -/
+def conv (k : ConvKind) (e : AExpr) (t : QualType) (fromCast := false) : AExpr :=
+  mkE (.conv k e fromCast) t .rvalue e.loc
 
 /-! ## Atomic objects -/
 
@@ -74,8 +76,8 @@ partial def underAligned (s : State) : Nat → AExpr → Bool
   | _ + 1, _ => false
 partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
-  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x) _ _ _ => underAligned s n x
-  | n + 1, .mk (.conv .pointerToPointer q) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
+  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _) _ _ _ => underAligned s n x
+  | n + 1, .mk (.conv .pointerToPointer q _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
     ptrUnderAligned s n q
   | _ + 1, _ => false
 end
@@ -133,7 +135,7 @@ def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AE
       pure idx
   let f := (← get).functions[idx]!
   let fty : QualType := .ofType (.function f.type)
-  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos))
+  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false)
     (.ofType (.pointer fty)) .rvalue pos
   return mkE (.call fe args f.type) f.type.ret .rvalue pos
 
@@ -190,7 +192,7 @@ def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
   | .runtime e => e
 
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
-def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
 
 /-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
 an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
@@ -202,16 +204,16 @@ of the value type. -/
 def lvalueConv (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .array elem _ =>
-    return mkE (.conv .arrayDecay e) (.ofType (.pointer elem)) .rvalue e.loc
+    return mkE (.conv .arrayDecay e false) (.ofType (.pointer elem)) .rvalue e.loc
   | .function _ =>
-    return mkE (.conv .functionDecay e) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
+    return mkE (.conv .functionDecay e false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
   | .atomic base size _ =>
     if e.cat != .lvalue then return e
     requireLongDouble e.loc base
     let vt := e.ty.valueType
     if lockFreeObj (← get) e then
       return mkE (.atomicLoad e .seqCst) vt .rvalue e.loc
-    if (← getFn).isNone then return mkE (.conv .lvalue e) vt .rvalue e.loc
+    if (← getFn).isNone then return mkE (.conv .lvalue e false) vt .rvalue e.loc
     let tmp ← atomicTemp vt e.loc
     let c ← libatomicCall "__atomic_load"
       #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
@@ -243,7 +245,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           | _ => none
         if let some n := n? then
           return mkE n vt .rvalue e.loc
-      return mkE (.conv .lvalue e) vt .rvalue e.loc
+      return mkE (.conv .lvalue e false) vt .rvalue e.loc
     else return e
 
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
@@ -299,7 +301,7 @@ its lvalue conversion; `none` for anything else, and for a field wider than
 `int`, which keeps its declared type. -/
 def bitFieldPromotion (s : State) (e : AExpr) : Option IntKind :=
   let x := match e.node with
-    | .conv .lvalue x => x
+    | .conv .lvalue x _ => x
     | _ => e
   match x.node with
   | .bitField _ c i =>
@@ -394,7 +396,7 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
 `conv cast`, `castTo`), through any number of them. -/
 def stripPointerIdentityCasts (e : AExpr) : AExpr :=
   match _h : e.node with
-  | .conv .cast x => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
+  | .conv .cast x _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
   | _ => e
 termination_by e
 decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
@@ -412,7 +414,7 @@ def isNullPointerConstant (e : AExpr) : ElabM Bool := do
   if isZero e then return true
   if e.ty.ty == .nullptr then return true
   match e.node, e.ty.ty with
-  | .conv .nullToPointer x, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
+  | .conv .nullToPointer x _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
 
 /-- Pointees of which one is `void` and the other an object type. -/

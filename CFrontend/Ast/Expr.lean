@@ -59,11 +59,24 @@ inductive ConvKind where
   /-- An arithmetic conversion as if by assignment (6.5.16.1p2), in an
   assignment, initialisation, argument passing or `return`. -/
   | assign
-  /-- An explicit arithmetic conversion by a cast (6.5.4). -/
+  /-- An arithmetic conversion with the semantics of a cast (6.5.4), or,
+  with `fromCast`, a cast that needs no conversion (an identity cast, to a
+  structure, union or pointer type that is the operand's own). Without
+  `fromCast`, it is a conversion the frontend inserts, such as that of an
+  index to `ptrdiff_t` or of an atomic builtin's argument, and is between
+  arithmetic types. -/
   | cast
   /-- A cast to `void`: the value is discarded (6.3.2.2). -/
   | toVoid
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The kinds of the conversion of a cast expression (`ExprNode.conv` with
+`fromCast`, C11 6.5.4): never `lvalue`, `arrayDecay`, `functionDecay`
+(conversions of the operand), the promotions, `usualArith` or `assign`. -/
+def ConvKind.castable : ConvKind → Bool
+  | .cast | .toVoid | .toBool | .nullToPointer | .pointerToInt | .intToPointer
+  | .pointerToPointer => true
+  | _ => false
 
 /-- The arithmetic an operator is performed in. -/
 inductive ArithKind where
@@ -125,6 +138,12 @@ structure LocalVar where
   type : QualType
   /-- Alignment in bytes. -/
   align : Nat
+  /-- The alignment the declaration gives the object explicitly, with
+  `_Alignas` (C11 6.7.5; `_Alignas(0)` gives none) or GCC's `aligned`
+  attribute on the object (the largest, if several), even when it is the
+  alignment the object would have anyway; none without one. An aligned
+  typedef in the type is not one (`Quals.align`). -/
+  explicitAlign : Option Nat := none
   loc : SrcPos
   deriving Repr, Inhabited, BEq
 
@@ -266,6 +285,12 @@ structure BuiltinDecl where
   name : String
   params : Array BuiltinParam
   result : BuiltinResult
+  /-- Whether a call may pass any number of further arguments after those
+  of `params`, as to the `...` of a prototype (C11 6.5.2.2p7): each is
+  given the default argument promotions (6.5.2.2p6). For an annotation
+  `void __builtin_note(const char *fmt, ...)`, `params` is the format's
+  parameter. -/
+  variadic : Bool := false
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace BuiltinType
@@ -513,7 +538,14 @@ inductive ExprNode where
   types*). An operand expression that is evaluated is a `comma` before
   this node. -/
   | vlaSizeof (operand : QualType) (size : Expr)
-  | conv (kind : ConvKind) (e : Expr)
+  /-- A conversion of `e` to the node's type. `fromCast` says whether it is
+  the conversion of a cast expression (C11 6.5.4) as written, `(T)e`: each
+  cast expression is exactly one conversion node with `fromCast` (an
+  identity `conv cast` when it needs no conversion, see `ConvKind.cast`), of
+  a kind a cast performs (`ConvKind.castable`); the conversions of the
+  operand (lvalue conversion, decay) and every implicit conversion have it
+  false. -/
+  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool)
   | unary (op : UnaryArith) (kind : ArithKind) (e : Expr)
   /-- `!e`: the operand is compared with 0; the result has type `int`. -/
   | logNot (e : Expr)
@@ -736,7 +768,7 @@ also allows registers, which the clobbers take (`"ai"(&g)` with `eax`
 clobbered), but computes `&a[1]` printed as `&*(a + 1)` into a register. -/
 def plainAddress : Expr → Bool
   | .mk (.ptrAdd ..) _ _ _ => false
-  | .mk (.conv _ x) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x) _ _ _
+  | .mk (.conv _ x _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x) _ _ _
   | .mk (.member x _ _) _ _ _ | .mk (.complexPart _ x) _ _ _ => plainAddress x
   | .mk (.cond c a b) _ _ _ => plainAddress c && plainAddress a && plainAddress b
   | _ => true

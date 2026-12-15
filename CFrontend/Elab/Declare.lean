@@ -180,11 +180,20 @@ def tlsModelCheck (s : Specs) (a : AttrInfo) (pos : SrcPos) : ElabM AttrInfo := 
     warn pos "attr.ignored" "attribute 'tls_model' ignored: the object is not thread-local"
     return { a with tlsModel := none }
   return a
-/-- Whether an object's declaration specifies its alignment, which then
-replaces the ABI's minimum for array objects (`Decl.finish`). `_Alignas(0)`
-has no effect (C11 6.7.5p6), so it does not count. -/
-def explicitAlign (s : Specs) (a : AttrInfo) : Bool :=
-  s.alignas.any (· != 0) || a.aligned.isSome
+/-- The alignment an object's declaration specifies, as
+`GlobalVar.explicitAlign` and `LocalVar.explicitAlign` record it: the
+largest of its `_Alignas` and `aligned` attributes. `_Alignas(0)` has no
+effect (C11 6.7.5p6), so it does not count. With one, the alignment
+replaces the ABI's minimum for array objects (`Decl.finish`). -/
+def explicitAlignOf (s : Specs) (a : AttrInfo) : Option Nat :=
+  maxAlign (s.alignas.filter (· != 0)) a.aligned
+
+/-- The storage-class specifier of a declaration, as `DeclLoc` records it. -/
+def declStorage (s : Specs) : Ast.DeclStorage :=
+  match s.storage with
+  | some .extern => .extern
+  | some .static => .static
+  | _ => .none
 
 /-- Declare or redeclare a function. Returns its index. -/
 def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a : AttrInfo)
@@ -204,6 +213,9 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   if isAlias && isDefinition then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
+  let dl : Ast.DeclLoc :=
+    { loc := pos, scope := if file then .file else .block,
+      status := if isDefinition then .definition else .declaration, storage := declStorage s }
   -- The prior declaration is found by name only: a declaration of another
   -- name with the same assembler name declares an entity of its own
   -- (`resolveSymbols`).
@@ -276,7 +288,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
         let place := if aux.defined || f.attrs.sectionName.isSome then some (f.outputLoc.getD f.loc)
           else if isDefinition || (symbolAttrs a).sectionName.isSome then some pos else none
         place.filter (· != if isDefinition then pos else f.loc),
-      declLocs := f.declLocs.push pos }
+      declLocs := f.declLocs.push dl }
     let aux' : FunAux :=
       { externOrNonInline := aux.externOrNonInline || externOrNonInline,
         defined := aux.defined || isDefinition,
@@ -298,7 +310,7 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
     let f : FunctionDecl :=
       { name, symbol := asmLabel.getD name, type := ft, linkage, definition := .none,
         isInline := s.isInline, noreturn, alwaysInline := a.alwaysInline, noinline := a.noinline,
-        attrs := symbolAttrs a, align := a.aligned, loc := pos, declLocs := #[pos] }
+        attrs := symbolAttrs a, align := a.aligned, loc := pos, declLocs := #[dl] }
     let idx := st.functions.size
     let aux : FunAux :=
       { externOrNonInline, defined := isDefinition, gnuDef,
@@ -363,6 +375,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
+  let dl : Ast.DeclLoc :=
+    { loc := pos, scope := if file then .file else .block, status, storage := declStorage s }
   let prior ← priorLinked name
   let st ← get
   match prior with
@@ -397,8 +411,6 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
     let st ← get
     if asmLabel.isSome then
       modify fun st => { st with asmLabeledGlobals := st.asmLabeledGlobals.insert idx }
-    if explicitAlign s a then
-      modify fun st => { st with alignedGlobals := st.alignedGlobals.insert idx }
     let status' := match g.status, status with
       | .definition, _ | _, .definition => DefStatus.definition
       | .tentative, _ | _, .tentative => .tentative
@@ -414,9 +426,10 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
      { g with
       symbol,
       type := compositeQual st g.type t, status := status', align := max g.align align,
+      explicitAlign := maxAlign g.explicitAlign (explicitAlignOf s a),
       tlsModel := a.tlsModel <|> g.tlsModel,
       attrs := ← mergeSymbolAttrs pos name g.attrs (symbolAttrs a),
-      loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push pos }
+      loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl }
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)
@@ -439,7 +452,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       else none
     let g : GlobalVar :=
       { name, symbol := asmLabel.getD name, type := t, linkage, status, threadLocal := s.threadLocal,
-        tlsModel := a.tlsModel, align, attrs := symbolAttrs a, loc := pos, outputLoc, declLocs := #[pos] }
+        tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a, attrs := symbolAttrs a,
+        loc := pos, outputLoc, declLocs := #[dl] }
     let idx := st.globals.size
     modify fun st =>
       { st with
@@ -447,9 +461,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
         linked := st.linked.insert name (.global idx),
         symbols := if st.symbols.contains g.symbol then st.symbols else st.symbols.insert g.symbol (.global idx),
         asmLabeledGlobals := if asmLabel.isSome then st.asmLabeledGlobals.insert idx
-          else st.asmLabeledGlobals,
-        alignedGlobals := if explicitAlign s a then st.alignedGlobals.insert idx
-          else st.alignedGlobals }
+          else st.asmLabeledGlobals }
     bindOrdinary name (.global idx)
     return idx
 
