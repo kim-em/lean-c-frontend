@@ -152,6 +152,10 @@ structure Config where
   collect : Bool := false
   /-- Also return the provenance of the output tokens (`Provenance`). -/
   track : Bool := false
+  /-- The elaboration profile rejects the libc builtins
+  (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
+  external preprocessor's features header. -/
+  noLibcBuiltins : Bool := false
   deriving Inhabited
 
 namespace Config

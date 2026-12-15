@@ -359,7 +359,10 @@ it is taken from the host compiler. Groups:
   one that rejects `__int128` leaves `__SIZEOF_INT128__` undefined, for both
   preprocessors (`docs/INTERFACE.md`, *Elaboration profiles*). One that
   rejects `long double` defines the frontend's own
-  `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` (1), for its `<math.h>` (below).
+  `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` (1), for its `<math.h>` (below), and
+  one that rejects the libc builtins (`libc-builtin`) defines
+  `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` (1), for its features header
+  (*Feature queries*).
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
   as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
@@ -565,7 +568,11 @@ redefines them, as a system header so that the host does not warn:
   as 1 for each builtin that the frontend accepts (*Builtins in header
   macros*; `Headers.acceptedBuiltins` in
   `CFrontend/Preprocess/Headers.lean`), so it is 1 for those and 0 for
-  any other name;
+  any other name; the libc string and memory builtins
+  (`Headers.libcBuiltins`) are defined only when
+  `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` is not (`--reject=libc-builtin`,
+  under which they are unknown builtins; the built-in preprocessor answers
+  from the profile, `InternalCpp.Config.noLibcBuiltins`, the same way);
 - `__has_extension(X)` is `__lean_cfront_has_extension_##X`, defined as 1
   only for `c_atomic` (milestone 9: `_Atomic` and the `__c11_atomic`
   builtins), so it is 0 for any other name;

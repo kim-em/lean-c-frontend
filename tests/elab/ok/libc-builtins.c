@@ -10,8 +10,13 @@ _Static_assert(TY(__builtin_memset((void *)0, 0, 0)) == 1, "memset");
 _Static_assert(TY(__builtin_strchr("", 0)) == 2 && TY(__builtin_strcmp("", "")) == 3, "str");
 _Static_assert(TY(__builtin_strlen("")) == 4 && TY(__builtin_memchr("", 0, 0)) == 1, "len");
 _Static_assert(__builtin_types_compatible_p(__typeof__(__builtin_bzero((void *)0, 0)), void), "bzero");
-#if !__has_builtin(__builtin_strncpy) || !__has_builtin(__builtin_bcopy)
+/* Unless --reject=libc-builtin makes them unknown builtins. */
+#if !defined __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ && \
+    (!__has_builtin(__builtin_strncpy) || !__has_builtin(__builtin_bcopy))
 #error "__has_builtin"
+#endif
+#if defined __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ && __has_builtin(__builtin_strncpy)
+#error "__has_builtin under --reject=libc-builtin"
 #endif
 char buf[64];
 size_t lengths(const char *s, const void *p, int c) {

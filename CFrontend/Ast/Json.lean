@@ -753,9 +753,13 @@ def wAsmInfo (a : AsmInfo) : EncM Unit := do
   openObj "template"; wStr a.template; key "basic"; wBool a.basic; key "volatile"; wBool a.volatile
   key "outputs"; wArr a.outputs fun o => do
     openObj "name"; wStrOpt o.name; key "mode"; wEnum o.mode; key "constraint"; wAsmConstraint o.constraint
+    -- Optional, omitted when absent (#114).
+    if let some w := o.written then key "written"; wStr w
     close
   key "inputs"; wArr a.inputs fun i => do
-    openObj "name"; wStrOpt i.name; key "constraint"; wAsmConstraint i.constraint; close
+    openObj "name"; wStrOpt i.name; key "constraint"; wAsmConstraint i.constraint
+    if let some w := i.written then key "written"; wStr w
+    close
   key "clobbers"; wStrs a.clobbers; key "loc"; wPos a.loc
   wTemplateHex a.bytes
   -- Optional, omitted when empty.
@@ -988,6 +992,9 @@ def wDeclLoc (d : DeclLoc) : EncM Unit := do
   openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
   key "storage"; wEnum d.storage
   if d.implicit then key "implicit"; wBool true
+  -- Optional, omitted when absent (#111).
+  if let some n := d.alignas then key "alignas"; wNat n
+  if let some n := d.gnuAligned then key "gnuAligned"; wNat n
   close
 
 def wGlobal (g : GlobalVar) : EncM Unit := do
@@ -1503,13 +1510,23 @@ def decHexBytes (j : Json) : DecM (Array UInt8) := do
 def decAsmInfo (j : Json) : DecM AsmInfo := do
   let fs ← fieldsOpt j "an asm statement" #["template", "basic", "volatile", "outputs", "inputs", "clobbers", "loc"]
     #["templateHex", "percentClobbers"]
+  -- `written` is present only when it differs from the rendering.
+  let written (fs : Array (String × Json)) (rendered : String) : DecM (Option String) :=
+    fldD fs "written" none fun v => do
+      let w ← decStr v
+      if w == rendered then
+        fail "'written' is present only when it is not the constraint's rendering"
+      pure (some w)
   let out (j : Json) : DecM AsmOutput := do
-    let fs ← fields j "an asm output" #["name", "mode", "constraint"]
-    return { name := ← fld fs "name" (decOpt decStr), mode := ← fld fs "mode" (decEnum "an asm output mode"),
-             constraint := ← fld fs "constraint" decAsmConstraint }
+    let fs ← fieldsOpt j "an asm output" #["name", "mode", "constraint"] #["written"]
+    let o : AsmOutput := { name := ← fld fs "name" (decOpt decStr),
+                           mode := ← fld fs "mode" (decEnum "an asm output mode"),
+                           constraint := ← fld fs "constraint" decAsmConstraint }
+    return { o with written := ← written fs (o.constraint.renderOutput o.mode) }
   let inp (j : Json) : DecM AsmInput := do
-    let fs ← fields j "an asm input" #["name", "constraint"]
-    return { name := ← fld fs "name" (decOpt decStr), constraint := ← fld fs "constraint" decAsmConstraint }
+    let fs ← fieldsOpt j "an asm input" #["name", "constraint"] #["written"]
+    let i : AsmInput := { name := ← fld fs "name" (decOpt decStr), constraint := ← fld fs "constraint" decAsmConstraint }
+    return { i with written := ← written fs i.constraint.renderInput }
   let a : AsmInfo := { template := ← fld fs "template" decStr, basic := ← fld fs "basic" decBool,
                         volatile := ← fld fs "volatile" decBool, outputs := ← fld fs "outputs" (decArrayOf out),
                         inputs := ← fld fs "inputs" (decArrayOf inp), clobbers := ← fld fs "clobbers" (decArrayOf decStr),
@@ -1839,15 +1856,27 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
   return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem),
            freeFloat := ← fldD fs "freeFloat" none (some <$> decPos ·) }
 
+/-- An explicit alignment (`GlobalVar.explicitAlign`, `DeclLoc.alignas`,
+`DeclLoc.gnuAligned`): a power of 2. -/
+def decExplicitAlign (v : Json) : DecM (Option Nat) := do
+  let n ← decNat v
+  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
+  pure (some n)
+
 def decDeclLoc (j : Json) : DecM DeclLoc := do
-  let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"] #["implicit"]
+  let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"]
+    #["implicit", "alignas", "gnuAligned"]
   let d : DeclLoc :=
     { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
       status := ← fld fs "status" (decEnum "definition status"),
       storage := ← fld fs "storage" (decEnum "storage-class specifier"),
-      implicit := ← fldD fs "implicit" false decBool }
+      implicit := ← fldD fs "implicit" false decBool,
+      alignas := ← fldD fs "alignas" none decExplicitAlign,
+      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign }
   if d.implicit && (d.status, d.storage) != (.declaration, .none) then
     fail "an implicit declaration is a declaration without a storage-class specifier"
+  if d.implicit && (d.alignas.isSome || d.gnuAligned.isSome) then
+    fail "an implicit declaration specifies no alignment"
   if d.status == .tentative && (d.scope != .file || d.storage == .extern) then
     fail "a tentative definition is at file scope, without 'extern'"
   return d
@@ -1866,14 +1895,9 @@ tentative definition (of an object), and none at block scope is `static`. -/
 def checkFunctionDecls (ds : Array DeclLoc) : DecM Unit := do
   for d in ds do
     if d.status == .tentative then fail "a function's declaration is a tentative definition"
+    if d.alignas.isSome then fail "a function's declaration has an alignment specifier (alignas)"
     if d.scope == .block && d.storage == .static then
       fail "a function's block-scope declaration is 'static'"
-
-/-- An explicit alignment (`GlobalVar.explicitAlign`): a power of 2. -/
-def decExplicitAlign (v : Json) : DecM (Option Nat) := do
-  let n ← decNat v
-  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
-  pure (some n)
 
 /-- An object is at least as aligned as its declarations ask. -/
 def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
@@ -1900,6 +1924,11 @@ def decGlobal (j : Json) : DecM GlobalVar := do
         pure true }
   checkExplicitAlign g.explicitAlign g.align
   within ".declLocs" (checkObjectDecls g.declLocs)
+  -- `explicitAlign` is at least each declaration's own (#111).
+  for d in g.declLocs do
+    for n in [d.alignas, d.gnuAligned].filterMap id do
+      unless g.explicitAlign.any (n ≤ ·) do
+        within ".declLocs" (fail s!"a declaration specifies the alignment {n}, above the object's explicitAlign {g.explicitAlign}")
   if g.common && !(g.status == .tentative && g.linkage == .external && !g.threadLocal) then
     fail "a common object is an external tentative definition that is not thread-local"
   return g

@@ -830,14 +830,16 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .vmDecl _ | .vmStatic .. => return #[]
   | .asm info outs ins =>
     -- `--emit=c` spells operand names like keywords as `__lcf_kw_*`, in
-    -- their declarations and in the template's references to them.
+    -- their declarations and in the template's references to them, and
+    -- each constraint as resolved (`AsmOutput.written` is not kept).
     let info := { info with
       loc := default, template := if info.basic then info.template else unKwRefs info.template
       bytes := if info.basic then info.bytes else info.bytes.map fun (bs : Array UInt8) =>
         ((unKwRefs (String.ofList (bs.toList.map fun (b : UInt8) => Char.ofNat b.toNat))).toList.map
           fun (c : Char) => c.toNat.toUInt8).toArray
-      outputs := info.outputs.map fun (o : AsmOutput) => { o with name := o.name.map unKw }
-      inputs := info.inputs.map fun (o : AsmInput) => { o with name := o.name.map unKw } }
+      -- The output spells the resolved constraint, not the one written.
+      outputs := info.outputs.map fun (o : AsmOutput) => { o with name := o.name.map unKw, written := none }
+      inputs := info.inputs.map fun (o : AsmInput) => { o with name := o.name.map unKw, written := none } }
     return #[s!"asm {reprStr info} outputs {← outs.toList.mapM px} inputs {← ins.toList.mapM px}"]
 end
 

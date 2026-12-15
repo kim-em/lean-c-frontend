@@ -1486,6 +1486,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     -- The libc string and memory builtins: a call of the libc function.
     if let some ft := Ast.libcBuiltinType t.sizeT (n.drop "__builtin_".length).toString then
       if n.startsWith "__builtin_" then
+        -- `--reject=libc-builtin` (#114): an unknown builtin then.
+        profileCheck pos .libcBuiltin n
         let .mk _ ps _ _ := ft
         nargs ps.length
         let mut xs : Array AExpr := #[]
@@ -2735,7 +2737,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       { name, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
-        declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
+        declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
+                                        storage := .static } s a] }
     modify fun st => { st with globals := st.globals.push g }
     addSymbol sym (.global idx)
     bindOrdinary name (.global idx)
@@ -2781,7 +2784,8 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
     { name, symbol := sym, type := gq, linkage := .none, status := .definition,
       threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos,
-        declLocs := #[{ loc := pos, scope := .block, status := .definition, storage := .static }] }
+        declLocs := #[withAlignSpecs { loc := pos, scope := .block, status := .definition,
+                                        storage := .static } s a] }
   modify fun st => { st with globals := st.globals.push g }
   addSymbol sym (.global idx)
   bindOrdinary name (.global idx)
@@ -2872,8 +2876,8 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
         status := .definition, threadLocal := false, tlsModel := a.tlsModel, align,
         explicitAlign := explicitAlignOf s a,
         attrs := symbolAttrs a, loc := pos, init := some gi, readOnly := true,
-        declLocs := #[{ loc := pos, scope := if file then .file else .block, status := .definition,
-                        storage := declStorage s }] }
+        declLocs := #[withAlignSpecs { loc := pos, scope := if file then .file else .block,
+                                        status := .definition, storage := declStorage s } s a] }
     modify fun st => { st with globals := st.globals.push g, constants := st.constants.insert (linkKey false idx) si }
     if file then
       modify fun st => { st with linked := st.linked.insert name (.global idx) }
@@ -3232,6 +3236,20 @@ partial def asmConstraintError {α} (pos : SrcPos) (what text : String) : AsmCon
   | .unsupported why =>
     fail pos "unsupported.asm-constraint" s!"the asm {what} constraint \"{text}\" is outside the supported subset: {why}"
 
+/-- Reject the machine-specific letters of the constraint `text`, as
+written, with `--reject=machine-constraint` (#114; GCC manual, *Machine
+Constraints*): `N` (x86-64's unsigned 8-bit immediate, and on AArch64
+another, unsupported, constraint) and the target's register classes other
+than `r`. -/
+partial def asmMachineCheck (pos : SrcPos) (text : String) : ElabM Unit := do
+  let t ← target
+  let machine (ch : Char) : Bool :=
+    ch == 'N' || (ch != 'r' && (AsmReg.ofLetter? ch).any t.asm.hasClass)
+  let ls := (text.toList.filter machine).eraseDups
+  if !ls.isEmpty then
+    let letters := ", ".intercalate (ls.map fun c => "'" ++ c.toString ++ "'")
+    profileCheck pos .machineConstraint s!"the constraint \"{text}\": {letters}"
+
 /-- Resolve x86-64's `N` constraint (`AsmTarget.byteImm`), an unsigned
 8-bit immediate, in the constraint `text` of an output (`none`) or of input
 `n` with operand `e`: it becomes `n` (`AsmConstraint.resolveByteImm`) for
@@ -3245,6 +3263,8 @@ partial def asmByteImm (pos : SrcPos) (text : String) (input : Option (Nat × Sy
     ElabM String := do
   let t ← target
   if !t.asm.byteImm then
+    -- Already reported by `asmMachineCheck` under `--reject=machine-constraint`.
+    if ← rejects .machineConstraint then throw ()
     fail pos "unsupported.asm-constraint" s!"the asm constraint \"{text}\" is outside the supported subset: the constraint letter 'N' (on {t.name})"
   let some (n, e) := input | return AsmConstraint.resolveByteImm text true
   -- Only probed: the operand is elaborated again with its constraint, as
@@ -3407,6 +3427,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     let text ← asmText opos "an asm constraint" ctext
     -- `N` is an immediate, which an output never is (`asmByteImm`).
     let written := text
+    asmMachineCheck opos written
     let text ← if text.toList.contains 'N' then asmByteImm opos text none else pure text
     let (mode, c) ← match AsmConstraint.parseOutput text with
       | .ok r => pure r
@@ -3434,7 +3455,8 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     if c.hasMem && isBitField x then
       fail opos "asm.bit-field" s!"asm output {k} is a bit-field, which has no address for a memory constraint"
     if !inReg then asmMemoryOperand opos s!"asm output {k}" x
-    outInfo := outInfo.push { name, mode, constraint := c }
+    outInfo := outInfo.push { name, mode, constraint := c,
+                              written := if written == c.renderOutput mode then none else some written }
     outEs := outEs.push x
   -- Inputs.
   let mut inInfo : Array Ast.AsmInput := #[]
@@ -3445,6 +3467,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
     let n := outs.size + k
     let text ← asmText ipos "an asm constraint" ctext
     let written := text
+    asmMachineCheck ipos written
     let text ← if text.toList.contains 'N' then asmByteImm ipos text (some (n, e)) else pure text
     let c ← match AsmConstraint.parseInput text with
       | .ok r => pure r
@@ -3487,7 +3510,8 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM Ast.Stmt := do
             fail ipos "unsupported.asm-operand" s!"asm operand {n} cannot be in a register or an immediate: its type is not a scalar of at most {regSize} bytes"
           if c.hasReg then pure x
           else asmImmediate ipos n (c.places.contains .imm) x
-    inInfo := inInfo.push { name, constraint := c }
+    inInfo := inInfo.push { name, constraint := c,
+                            written := if written == c.renderInput then none else some written }
     inEs := inEs.push x
   -- Clobbers.
   let mut clobbers : Array String := #[]

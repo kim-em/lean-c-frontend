@@ -710,6 +710,30 @@ Each `GlobalVar` records:
   `extern int x; int x; int x = 3;` they are `(file, declaration, extern)`,
   `(file, tentative, none)` and `(file, definition, none)`. A lifted
   block-scope `static` object has the one `(block, definition, static)`.
+  Each also records the alignment specifiers of that declaration alone
+  (#111), apart from the object's effective `align` and its
+  `explicitAlign` (the largest over all declarations): `alignas`, the
+  alignment it specifies with `_Alignas` (C23's `alignas` is the same
+  specifier), the largest of its specifiers (6.7.5p6), `_Alignas(T)` giving
+  `T`'s alignment, none without one (and for `_Alignas(0)` alone, which
+  has no effect); and `gnuAligned`, the alignment it specifies with GCC's
+  `aligned` attribute on the declared object (`__attribute__((aligned(N)))`
+  or `[[gnu::aligned(N)]]`, the largest; `aligned` without an argument is
+  the target's largest alignment, 16), none without one. A declaration that
+  has both records both (`_Alignas(8) int m __attribute__((aligned(16)));`).
+  An aligned typedef in the type is neither (it is the type's,
+  `Quals.align`). So a consumer can tell apart `_Alignas(16) int a;`
+  (`alignas` 16) from `int a __attribute__((aligned(16)));` (`gnuAligned`
+  16): C11 6.7.5p7 requires the declarations of an object that have an
+  alignment specifier to specify equivalent alignments where the
+  definition has one, while GCC treats `aligned` as a minimum and accepts
+  `aligned(4)` on a declaration against `aligned(16)` on the definition;
+  `_Alignas(4) struct s g;`, where `struct s` has alignment 4, from `struct
+  s g;` (`alignas` 4 against none; both have `align` 4, and `explicitAlign`
+  tells them apart too, 4 against none); and, in
+  `_Alignas(4) extern int a[4]; int a[4] = {3};`, the definition's own
+  specifier (none) from the redeclaration's (4), where the object's
+  `explicitAlign` is 4.
   The object's `loc` is among them, and so is `outputLoc`,
   except for the one position that is not a declaration of the object: a
   thread-local object (or one with a `section`) first declared at block
@@ -741,8 +765,10 @@ declaration (at the call) included, in source order (none for a libatomic
 function the frontend declares itself), with `loc` and `outputLoc` among
 their positions and those in unselected `_Generic` associations counted as
 for objects. Each `DeclLoc` records the scope, the status (`definition`
-for the one with the body, or an alias; `declaration` for the others) and
-the storage-class specifier as for objects; an implicit declaration, which
+for the one with the body, or an alias; `declaration` for the others),
+the storage-class specifier as for objects, and `gnuAligned`, the
+alignment of that declaration's `aligned` attribute (`align` is the
+largest; `alignas` is always none, 6.7.5p2); an implicit declaration, which
 writes none, is a `declaration` with no storage-class specifier and
 `implicit` true, at block scope, or at file scope for a call in a type at
 file scope (`__typeof__(f()) x;`, with `-fpermissive`). After linking, an
@@ -1051,8 +1077,12 @@ apart from its operand expressions:
   or one without outputs (GCC manual, *Volatile*). A volatile `asm` must be
   kept, and kept in order with the other volatile operations; one that is
   not volatile may be removed when its outputs are unused, or moved;
-- `outputs` (`AsmOutput`: `name`, `mode`, `constraint`) and `inputs`
-  (`AsmInput`: `name`, `constraint`): one entry per operand, in order.
+- `outputs` (`AsmOutput`: `name`, `mode`, `constraint`, `written`) and
+  `inputs` (`AsmInput`: `name`, `constraint`, `written`): one entry per
+  operand, in order. `written` is the constraint as written when it is not
+  `constraint`'s rendering (`renderOutput`, `renderInput`): when the
+  elaborator resolved x86-64's `N` (`"Nd"(port)`, below) or dropped an
+  immediate from an output (`"=ri"` is `"=r"`); none otherwise (#114).
   Operands are numbered outputs first, then inputs, then one implicit
   input for each `+` output, in order (the value it reads; GCC manual,
   *Extended Asm*); `name` is the `[name]` an operand may have;
@@ -1227,7 +1257,9 @@ in 'asm'"). Deciding this does not read the operand: an lvalue is never
 such a constant, so `"Nm"(x)` of an object `x` of any type, `long double`
 or incomplete included, is `"m"(x)`. In an output, `N` is an immediate as `n` is (dropped, or
 `asm.constraint` when it is the only place). The AST records the resolved
-constraint. On AArch64, where GCC's `N` is another constraint (an
+constraint, and the constraint as written in the operand's `written`
+(`--reject=machine-constraint` rejects `N` and the other machine-specific
+letters; `docs/INTERFACE.md`, *Elaboration profiles*). On AArch64, where GCC's `N` is another constraint (an
 immediate of a 64-bit `mov`), it is `unsupported.asm-constraint`.
 
 Anything else is outside the subset and rejected: other constraint letters
@@ -2114,7 +2146,9 @@ so is a symbol `F` of an object. When the program declares `F` without a
 prototype (`size_t strlen();`), the call is through the callee converted
 to a pointer to the prototype (`pointerToPointer`), so that its arguments
 are passed as the prototype's parameters. The functions and prototypes,
-with `size_t` the target's:
+with `size_t` the target's (under `--reject=libc-builtin` they are unknown
+builtins: a call is `profile.libc-builtin`, and `__has_builtin` is 0 for
+them; #114):
 
 | `F` | prototype |
 |---|---|
@@ -2341,7 +2375,9 @@ These attributes are honoured:
   pointer, and every other mode, including the other floating modes (`HF`,
   `XF`, `TF`, ...), the complex modes (`SC`, `DC`) and the vector modes, is
   rejected (`unsupported.attribute`): those would need types PLAN.md does
-  not support;
+  not support. The AST records only the type the mode gives; an embedder
+  that wants no mode to change a type rejects them with `--reject=mode`
+  (`docs/INTERFACE.md`, *Elaboration profiles*; #114);
 - `common` and `nocommon`, on objects (*Objects*, `GlobalVar.common`);
 - `transparent_union`, on a union's definition or glibc's typedef of an
   untagged union (*Transparent unions*).
@@ -2614,7 +2650,12 @@ the layouts are those of the original.
   `align` 4, and its output 4 and 4). One without gets the attribute only
   when its alignment is not its type's (and, for an array object, the
   ABI's minimum). The normalisation of *Idempotence* (`--emit=decls`)
-  prints alignments, not explicit alignments.
+  prints alignments, not explicit alignments. The output does not keep
+  each declaration's specifiers either (`DeclLoc.alignas`, `gnuAligned`):
+  it spells the object's alignment with the `aligned` attribute only.
+- An `asm` operand's constraint is printed as resolved (`"d"` for `"Nd"`
+  with a variable port), so `AsmOutput.written` and `AsmInput.written` are
+  not kept; `--emit=decls` leaves them out.
 - Every conversion with `fromCast` is printed as a cast, so it is one again
   in the output's elaboration (but for a conversion between types that
   differ only in an aligned typedef's alignment, which the output does not
@@ -3233,12 +3274,17 @@ then. The decoder rejects `"common":false`, and `common` on an object that
 is not an external tentative definition or is thread-local. A `DeclLoc` D is
 `{"loc":P,"scope":"file"|"block","status":"definition"|"tentative"|"declaration","storage":"extern"|"static"|"none"}`,
 with `"implicit":true` after them for an implicit declaration (absent
-means false). The decoder rejects an implicit declaration that is not a
+means false), and then the optional `"alignas":N` and `"gnuAligned":N`
+(#111; absent means none, and the encoder omits them then: a document
+written before them decodes as declarations without alignment
+specifiers). The decoder rejects an implicit declaration that is not a
 `declaration` without a storage-class specifier, a tentative definition at
 block scope or with `extern`, and facts impossible for the entity: for an
 object, an implicit declaration or a block-scope declaration without
 `extern` or `static`; for a function, a tentative definition or a
-block-scope `static` declaration. (Before #77, `declLocs` was an array of positions P.)
+block-scope `static` declaration, and alignments that are not powers of
+2, an `alignas` on a function's declaration or on an implicit one, and a
+declaration's alignment above its object's `explicitAlign`. (Before #77, `declLocs` was an array of positions P.)
 
 ### Expressions
 
@@ -3364,7 +3410,10 @@ A subobject step is `{"kind":"member","composite":N,"index":N}` or
 An `AsmInfo` is `{"template":S,"basic":B,"volatile":B,"outputs":[...],
 "inputs":[...],"clobbers":[S...],"loc":P}`, an output
 `{"name":S or null,"mode":"write" or "readWrite","constraint":C}`, an input
-`{"name":S or null,"constraint":C}`, and a constraint C
+`{"name":S or null,"constraint":C}`, each with the optional member
+`"written":S` last (#114; absent means the constraint was written as
+`C` renders, and the decoder rejects a `written` equal to the
+rendering), and a constraint C
 `{"places":[...],"earlyClobber":B}`, whose places are
 `{"kind":"reg","cls":R}` (R one of `"r"`, `"q"`, `"a"`, `"b"`, `"c"`, `"d"`,
 `"S"`, `"D"`, `"x"`), `{"kind":"mem"}`, `{"kind":"imm"}`,
