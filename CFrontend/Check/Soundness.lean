@@ -525,7 +525,7 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
   | C, hC, .mk (.comma l r) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .comma h.1 h.2.1 (checkExpr_sound C hC l h.2.2.1) (checkExpr_sound C hC r h.2.2.2)
-  | C, hC, .mk (.deref x) T cat loc, h => by
+  | C, hC, .mk (.deref x sub) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .deref h.1 h.2.1 (checkExpr_sound C hC x h.2.2)
   | C, hC, .mk (.addrOf x) T cat loc, h => by
@@ -752,7 +752,7 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
   | C, hC, loc, .doWhile s c, h => by
     simp only [checkStmt, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .doWhile h.1 (checkExpr_sound C hC c h.2.1) (checkStmt_sound _ hC.enterLoop _ s h.2.2)
-  | C, hC, loc, .for cnd step s, h => by
+  | C, hC, loc, .for cnd step s init, h => by
     simp only [checkStmt, bind_ok] at h
     obtain ⟨hcnd, hstep, hs⟩ := h
     have := checkOptCond_sound C hC cnd hcnd
@@ -806,6 +806,7 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
     exact .asm hok (checkExprs_sound C hC outs ho) (fun x hx => not_constWithin hC.consts (hcw x hx))
       (checkExprs_sound C hC ins hi)
   | C, hC, loc, .null, _ => .null
+  | C, hC, loc, .pragma _, _ => .pragma
   | C, hC, loc, .vlaBound .., h => by simp [checkStmt] at h
   | C, hC, loc, .vlaAlloc .., h => by simp [checkStmt] at h
   | C, hC, loc, .vmDecl _, h => by simp [checkStmt] at h
@@ -1470,7 +1471,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
   · rw [hb] at h3
     simp only [bind_ok, req_ok, decide_eq_true_eq, List.all_eq_true, Bool.and_eq_true,
       Bool.or_eq_true] at h3
-    obtain ⟨hn, hv, hr, hp, hbl, hb1, hb2, h3⟩ := h3
+    obtain ⟨hn, hv, hr, hp, hbl, hfi, hb1, hb2, h3⟩ := h3
     split at h3
     next sc ls hsc hls =>
       obtain ⟨s', hs'⟩ := Option.isSome_iff_exists.1 hn
@@ -1490,7 +1491,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
       obtain ⟨_, hb1'⟩ := Option.isSome_iff_exists.1 hb1
       obtain ⟨_, hb2'⟩ := Option.isSome_iff_exists.1 hb2
       exact ⟨hn', hv, hr, paramsOKB_sound _ _ _ _ hp, hln,
-        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl,
+        ⟨(insertFresh_spec _ _ _ hb1').1, (insertFresh_spec _ _ _ hb2').1⟩, hbl, hfi,
         checkStmt_sound _ hV _ _ h3⟩
     · simp at h3
     · simp at h3

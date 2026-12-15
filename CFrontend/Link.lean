@@ -127,7 +127,7 @@ partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   | .logOr a b => .logOr (e a) (e b)
   | .cond x a b => .cond (e x) (e a) (e b)
   | .comma a b => .comma (e a) (e b)
-  | .deref x => .deref (e x)
+  | .deref x sb => .deref (e x) sb
   | .addrOf x => .addrOf (e x)
   | .member x c i => .member (e x) (r.comp[c]?.getD c) i
   | .bitField x c i => .bitField (e x) (r.comp[c]?.getD c) i
@@ -165,7 +165,7 @@ partial def mapS (r : Remap) (s : Stmt) : Stmt :=
   | .ite c t el => .ite (e c) (st t) (st el)
   | .while c b => .while (e c) (st b)
   | .doWhile b c => .doWhile (st b) (e c)
-  | .for c step b => .for (c.map e) (step.map e) (st b)
+  | .for c step b i => .for (c.map e) (step.map e) (st b) i
   | .switch x b => .switch (e x) (st b)
   | .case lo hi b => .case lo hi (st b)
   | .default b => .default (st b)
@@ -486,6 +486,7 @@ def link (units : Array Program) : Except String Program := do
   let mut strings : Array StringData := #[]
   let mut typedefs : Array (String × QualType) := #[]
   let mut fileAsms : Array FileAsm := #[]
+  let mut pragmas : Array Pragma := #[]
   -- The embedder builtins of every unit, each once; a name the units
   -- declare differently is an error.
   let mut builtins : Array BuiltinDecl := #[]
@@ -505,6 +506,7 @@ def link (units : Array Program) : Except String Program := do
     strings := strings ++ p.strings.map fun sd => { sd with symbol := r.sym sd.symbol }
     typedefs := typedefs ++ p.typedefs.map fun (n, q) => (n, mapQT r q)
     fileAsms := fileAsms ++ p.fileAsms
+    pragmas := pragmas ++ p.pragmas
   -- The definitions of each external symbol, objects and functions alike
   -- (one namespace): one strong definition, or weak ones only.
   let mut defs : Std.HashMap String (Array Def) := {}
@@ -597,6 +599,6 @@ def link (units : Array Program) : Except String Program := do
     else if !fdeclared.contains f.symbol then
       fdeclared := fdeclared.insert f.symbol; fs := fs.push f
   return { target := first.target, composites := comps, enums, globals := gs, functions := fs,
-           strings, typedefs, fileAsms, builtins }
+           strings, typedefs, fileAsms, builtins, pragmas }
 
 end CFrontend.Link
