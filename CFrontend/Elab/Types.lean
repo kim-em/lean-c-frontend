@@ -939,7 +939,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
   for m in ms do
     match m with
     | .staticAssert l c msg => staticAssert H l c msg
-    | .pragma l text => elabPragma l.pos text
+    | .pragma l text =>
+      elabPragma l.pos text
+      modify fun st => { st with pragmas := st.pragmas.push { text, loc := l.pos } }
     | .field l sp decls =>
       if let some p := flexPos then flexNotLast p
       let s ← elabSpecs H sp l.pos decls.isEmpty .member

@@ -141,6 +141,9 @@ structure Ctx where
   have a `const` subobject: declared with an initialiser at the point of
   their initialisation, since assigning to them is invalid. -/
   declAtInit : Std.HashSet String := {}
+  /-- Printing the body of a statement expression, which is one line: a
+pragma is printed as a `_Pragma` operator. -/
+  oneLine : Bool := false
   /-- Printing an inline definition with external linkage (`inlineOnly`),
   which must not refer to identifiers with internal linkage (C11 6.7.4p3):
   string literals are printed as literals, and the objects it needs (lifted
@@ -549,7 +552,7 @@ def pathExpr (c : Ctx) (root : Expr) (path : Array SubobjectStep) : Expr := Id.r
       let sz := ((layoutOf c el.ty).map (·.size)).getD 0
       let ptr := mkE (.conv .arrayDecay e false) (ptrTo el)
       let sum := mkE (.ptrAdd ptr (mkE (.intConst i) (.ofType (.int .int))) sz false) (ptrTo el)
-      e := mkE (.deref sum) el .lvalue
+      e := mkE (.deref sum false) el .lvalue
   return e
 
 def isBitFieldE (e : Expr) : Bool :=
@@ -567,7 +570,7 @@ def zeroOf (tg : Target) (t : QualType) : Expr :=
 
 def unconst (x : Expr) : Expr :=
   let w := x.ty.withQuals { x.ty.quals with const := false }
-  mkE (.deref (mkE (.conv .pointerToPointer (mkE (.addrOf x) (ptrTo x.ty)) false) (ptrTo w))) w .lvalue
+  mkE (.deref (mkE (.conv .pointerToPointer (mkE (.addrOf x) (ptrTo x.ty)) false) (ptrTo w)) false) w .lvalue
 
 /-- An assignment to `tgt`; a `const` target is written through a pointer
 to its type without `const` (for a bit-field, through a pointer to the
@@ -761,7 +764,7 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
@@ -794,7 +797,7 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .block _ body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b
-  | .for c step b =>
+  | .for c step b _ =>
     let acc := match c with
       | some c => e acc c
       | none => acc
@@ -1146,11 +1149,16 @@ def sizeofComma (x b : Expr) : Bool :=
       | none => false
   | _ => false
 
+/-- The line of a pragma: a `#pragma` directive, or in a statement
+expression, which is printed on one line, a `_Pragma` operator. -/
+def pragmaLine (oneLine : Bool) (p : Pragma) : String :=
+  if oneLine then "_Pragma(\"" ++ strEscape p.text ++ "\")" else "#pragma " ++ p.text
+
 /-- The block static `x` that the reference `*(T *)&x` (as the elaborator
 refers to a block-scope static of variably modified type) designates. -/
 def staticView? (e : Expr) : Option String :=
   match e.node with
-  | .deref (.mk (.conv .pointerToPointer (.mk (.addrOf (.mk (.var (.global x)) _ _ _)) _ _ _) _) _ _ _) => some x
+  | .deref (.mk (.conv .pointerToPointer (.mk (.addrOf (.mk (.var (.global x)) _ _ _)) _ _ _) _) _ _ _) _ => some x
   | _ => none
 
 mutual
@@ -1299,9 +1307,14 @@ partial def pe (e : Expr) : M (String × Bool) := do
     if c.inDecl then
       if let some r ← declTypeName a b then return r
     wrap ((← peLeft e.node a) ++ ", " ++ (← pe b).1)
-  | .deref x =>
+  | .deref x sub =>
     if let some v := staticView? e then
       if (← get).blockStatics.contains v then return (c.n.sym.getD v (mangle v), false)
+    -- A subscript as written, `p[i]` (`i[p]` too).
+    if sub then
+      match x.node with
+      | .ptrAdd p i _ false | .vmPtrAdd p i _ false => return ← wrap ((← pe p).1 ++ "[" ++ (← pe i).1 ++ "]")
+      | _ => pure ()
     wrap ("*" ++ (← pe x).1)
   | .addrOf x =>
     -- `(T)(&f)`, as the cast of `&f` the output elaborates to prints.
@@ -1351,7 +1364,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
     let whole := match acc with
       | some a => mkE (.comma a addr) addr.ty
       | none => addr
-    pe (mkE (.deref whole) e.ty .lvalue)
+    pe (mkE (.deref whole false) e.ty .lvalue)
   | .atomicLoad obj o =>
     -- The lvalue conversion of an `_Atomic` object is a sequentially
     -- consistent load (C11 6.3.2.1p2).
@@ -1388,7 +1401,7 @@ partial def pe (e : Expr) : M (String × Bool) := do
     for n in locals do
       if c.declAtInit.contains n || declared.contains n then continue
       if let some v := c.localVars[n]? then lines := lines.push (localDecl c v)
-    for s in body do lines := lines ++ (← stmtLines "" s)
+    for s in body do lines := lines ++ (← withReader (fun c => { c with oneLine := true }) (stmtLines "" s))
     match value with
     | some v => lines := lines.push ((← top v) ++ ";")
     | none =>
@@ -1457,7 +1470,7 @@ partial def addrE (x : Expr) : M String := do
   if let some v := staticView? x then
     if (← get).blockStatics.contains v then return "&" ++ (← pe x).1
   match x.node with
-  | .deref p => top p
+  | .deref p _ => top p
   | _ => return "&" ++ (← pe x).1
 
 /-- A buffer holding the value `v` for a generic builtin: the address of
@@ -1688,8 +1701,56 @@ partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt
 /-- A sub-statement, always printed as a block. -/
 partial def subBlock (ind : String) (s : Stmt) : M (Array String) := do
   match s with
-  | .block locals body => blockLines ind locals body
+  | .block locals body =>
+    -- A `for` statement whose first clause its header holds is printed as
+    -- the statement, in braces.
+    if (← forHeader? locals body).isSome then return ← blockLines ind #[] #[s]
+    blockLines ind locals body
   | s => blockLines ind #[] #[s]
+
+/-- A block that is a `for` statement with a first clause (`ForInit`) that
+the loop's header can hold, and the header's first clause, with its `;`: an
+expression, or the declaration of one object of a type that is not
+variably modified, with its initialiser when it is a single store (or the
+initialiser `declAtInit` gives). The block's other objects must be
+compound literals printed in place. -/
+partial def forHeader? (locals : Array String) (body : Array Stmt) : M (Option String) := do
+  let c ← read
+  let some (.for _ _ _ init) := body.back? | return none
+  let pre := body.pop
+  let inPlace (n : String) : Bool := c.declAtInit.contains n || (c.localVars[n]?).isNone
+  match init with
+  | .none => return none
+  | .expr =>
+    let #[.expr e] := pre | return none
+    if !locals.all inPlace then return none
+    return some ((← top e) ++ ";")
+  | .decl objs =>
+    let #[x] := objs | return none
+    let some v := c.localVars[x]? | return none
+    if v.type.ty.isVM || v.asmRegister.isSome || !(extFor c v.type.ty).isEmpty then return none
+    if !locals.contains x || !(locals.all fun n => n == x || inPlace n) then return none
+    match pre with
+    | #[] => return some (localDecl c v)
+    | #[.init y steps] =>
+      if y != x then return none
+      if c.declAtInit.contains x then
+        if let some items := initPlan c v.type steps false then
+          return some (localDeclWith c v (← initFromPlan items false))
+        return none
+      match steps with
+      | #[.store path val] => if path.isEmpty then return some (localDeclWith c v (← top val)) else return none
+      | _ => return none
+    | _ => return none
+
+/-- `head` and the statement `s` it labels (`L: `, `case 1: `): a
+statement whose first line is a directive (a pragma) goes on the next line,
+after a null statement. -/
+partial def labelled (ind head : String) (s : Stmt) : M (Array String) := do
+  let ls ← stmtLines ind s
+  if h : 0 < ls.size then
+    if ls[0].startsWith "#" then return #[head ++ ";", ind ++ ls[0]] ++ ls.extract 1 ls.size
+  return attach head ls
 
 /-- The lines of a statement. The first line is not indented. -/
 partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
@@ -1708,6 +1769,10 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
         out := out.push ((if out.isEmpty then "" else ind) ++ (← top x) ++ ";")
     return if out.isEmpty then #[";"] else out
   | .block locals body =>
+    -- A `for` statement with its first clause (`ForInit`), when the header
+    -- can hold it.
+    if let some h ← forHeader? locals body then
+      if let some (.for cnd step b _) := body.back? then return ← forLines ind h cnd step b
     -- The block of a selection or iteration statement (C11 6.8.4p3,
     -- 6.8.5p5) whose objects are all compound literals printed in place is
     -- printed as the statement, whose elaboration makes the block again
@@ -1730,14 +1795,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
   | .doWhile b cnd =>
     let bl ← subBlock ind b
     return (attach "do " bl).pop.push (ind ++ "} while (" ++ (← top cnd) ++ ");")
-  | .for cnd step b =>
-    let cs ← match cnd with
-      | some x => pure (" " ++ (← top x))
-      | none => pure ""
-    let ss ← match step with
-      | some x => pure (" " ++ (← top x))
-      | none => pure ""
-    return attach ("for (;" ++ cs ++ ";" ++ ss ++ ") ") (← subBlock ind b)
+  | .for cnd step b _ => forLines ind ";" cnd step b
   | .switch e b =>
     let k := (Elab.intKindOf? c.st e.ty.ty).getD .int
     let head := "switch (" ++ (← top e) ++ ") "
@@ -1747,9 +1805,10 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
     -- A `bits` type's values are printed as constants of its carrier.
     let k := c.switchKind.carrier
     let l := "case " ++ (intLit c.t k lo).1 ++ (if lo == hi then "" else " ... " ++ (intLit c.t k hi).1) ++ ": "
-    return attach (l ++ declGuard c s) (← stmtLines ind s)
-  | .default s => return attach ("default: " ++ declGuard c s) (← stmtLines ind s)
-  | .label n s => return attach (n ++ ": " ++ declGuard c s) (← stmtLines ind s)
+    labelled ind (l ++ declGuard c s) s
+  | .default s => labelled ind ("default: " ++ declGuard c s) s
+  | .label n s => labelled ind (n ++ ": " ++ declGuard c s) s
+  | .pragma p => return #[pragmaLine c.oneLine p]
   | .goto n => return #["goto " ++ n ++ ";"]
   | .break => return #["break;"]
   | .continue => return #["continue;"]
@@ -1807,9 +1866,22 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
     let mut is := #[]
     for (i, x) in a.inputs.zip ins do
       is := is.push (name i.name ++ "\"" ++ i.constraint.renderInput ++ "\" (" ++ (← top x) ++ ")")
-    let cl := a.clobbers.toList.map fun c => "\"" ++ strEscape c ++ "\""
+    -- The clobbers as written, with their `%`.
+    let cl := (a.clobbers.toList.zipIdx).map fun (cl, i) =>
+      "\"" ++ (if a.percentClobbers.contains i then "%" else "") ++ strEscape cl ++ "\""
     return #["__asm__ " ++ (if a.volatile then "__volatile__ " else "") ++ "(" ++ tmpl ++ " : " ++
       ", ".intercalate os.toList ++ " : " ++ ", ".intercalate is.toList ++ " : " ++ ", ".intercalate cl ++ ");"]
+
+/-- A `for` statement: its header, whose first clause `init` (with its
+`;`) is given, and its body. -/
+partial def forLines (ind init : String) (cnd step : Option Expr) (b : Stmt) : M (Array String) := do
+  let cs ← match cnd with
+    | some x => pure (" " ++ (← top x))
+    | none => pure ""
+  let ss ← match step with
+    | some x => pure (" " ++ (← top x))
+    | none => pure ""
+  return attach ("for (" ++ init ++ cs ++ ";" ++ ss ++ ") ") (← subBlock ind b)
 
 /-- An initialiser from `initPlan`. -/
 partial def initFromPlan (items : Array InitItem) (braced : Bool) : M String := do
@@ -2722,7 +2794,7 @@ partial def constStringsE (acc : Std.HashSet String) (e : Expr) : Std.HashSet St
     | .array el _ => if el.quals.const then acc.insert s else acc
     | _ => acc
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     constStringsE acc x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -2754,7 +2826,7 @@ partial def constStringsS (acc : Std.HashSet String) : Stmt → Std.HashSet Stri
   | .block _ body => body.foldl constStringsS acc
   | .ite c t e => constStringsS (constStringsS (constStringsE acc c) t) e
   | .while c b | .doWhile b c => constStringsS (constStringsE acc c) b
-  | .for c st b =>
+  | .for c st b _ =>
     let acc := match c with
       | some c => constStringsE acc c
       | none => acc
@@ -2871,7 +2943,8 @@ the same output. -/
 def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMap String String)
     (objects : Array GlobalVar) (lines : Array (String × Option String))
     (topFwd : Array (Option String)) (defs : Array (Nat × Array String))
-    (fnPlacing : Array (Option String)) (fnHoisted : Array (Array Nat)) (asms : Array String) :
+    (fnPlacing : Array (Option String)) (fnHoisted : Array (Array Nat)) (asms : Array String)
+    (pragmas : Array Pragma := #[]) :
     Array String := Id.run do
   let internal (j : Nat) : Bool := (objects[j]?.map (·.linkage != .external)).getD false
   let fwd (j : Nat) : String := ((lines[j]?).map (·.1)).getD ""
@@ -2907,6 +2980,9 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
   -- at the offset of a function definition is output before it.
   let mut items : Array (Nat × Nat × Nat) := #[]
   for h : k in [0:p.fileAsms.size] do items := items.push (p.fileAsms[k].loc.offset, 0, k)
+  -- The pragmas, by position, as the `asm` are (their lines follow those
+  -- of the `asm` in `asms`).
+  for h : k in [0:pragmas.size] do items := items.push (pragmas[k].loc.offset, 0, p.fileAsms.size + k)
   for h : j in [nHoisted:objects.size] do
     let g := objects[j]
     if internal j || g.status != .declaration then
@@ -2995,6 +3071,10 @@ def fileScopeOrder (p : Program) (nStrings nHoisted : Nat) (strSyms : Std.HashMa
         out := out.push d
   return out
 
+/-- The pragma the output begins with when it prints an integer `+=` a
+pointer. -/
+def intConversionPragma : String := "GCC diagnostic ignored \"-Wint-conversion\""
+
 /-- Print an elaborated program as C (see the module documentation and
 `docs/AST.md`). -/
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
@@ -3082,7 +3162,29 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       return (fdecls, lines, topFwd, fnPlacing) : M _).run ctx |>.run s1
   let gfwd := lines.map (·.1)
   let gdefs := lines.filterMap (·.2)
-  let fnDefs : Array String := defs.foldl (fun acc (_, ls) => acc.push "" ++ ls) #[]
+  -- The program's file-scope pragmas (but not one the output begins with
+  -- anyway).
+  let pragmas := if s1.intPtrAdd then p.pragmas.filter (·.text != intConversionPragma) else p.pragmas
+  -- Without file-scope asm, each pragma is printed before the first
+  -- function definition after it, or at the end, and those before the first
+  -- definition at the start (after the prelude).
+  let (topPragmas, fnDefs) : Array String × Array String := Id.run do
+    let mut j := 0
+    let mut top : Array String := #[]
+    let mut out : Array String := #[]
+    for h : k in [0:defs.size] do
+      let (i, ls) := defs[k]
+      let off := ((p.functions[i]?).map (·.loc.offset)).getD 0
+      while h : j < pragmas.size do
+        if pragmas[j].loc.offset < off then
+          if k == 0 then top := top.push (pragmaLine false pragmas[j])
+          else out := out.push (pragmaLine false pragmas[j])
+          j := j + 1
+        else break
+      out := out.push "" ++ ls
+    for pr in pragmas.extract j pragmas.size do
+      if defs.isEmpty then top := top.push (pragmaLine false pr) else out := out.push (pragmaLine false pr)
+    return (top, out)
   let decls : Array String := if !asmMode then gfwd ++ gdefs ++ fnDefs
     else
       let strSyms := p.strings.foldl (fun m s => m.insert (names.sym.getD s.symbol (mangle s.symbol)) s.symbol) {}
@@ -3090,12 +3192,12 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
       let fnHoisted := made.map fun (es, z) =>
         (if z then #[strs.size] else #[]) ++ es.map (strs.size + zeros.size + ·)
       fileScopeOrder p strs.size hoisted.size strSyms objects lines topFwd defs fnPlacing fnHoisted
-        (p.fileAsms.map fileAsmLine)
+        (p.fileAsms.map fileAsmLine ++ pragmas.map (pragmaLine false)) pragmas
   let flags := if t.ccFlags.isEmpty then "" else s!" (compile with {" ".intercalate t.ccFlags})"
   let mut out : Array String := #[s!"/* lean-cfront --emit=c, target {t.name}, {d.name}{flags} */"]
   -- An integer `+=` a pointer (GCC's extension, `-fpermissive`): printed as
   -- written, with GCC's `-Wint-conversion` (an error from GCC 14 on) off.
-  if s1.intPtrAdd then out := out.push "#pragma GCC diagnostic ignored \"-Wint-conversion\""
+  if s1.intPtrAdd then out := out.push ("#pragma " ++ intConversionPragma)
   -- A binary64 `long double` (`Target.longDouble64`) needs GCC's
   -- `-mlong-double-64`; the output says so, and refuses to compile without.
   if t.longDouble64 then
@@ -3106,6 +3208,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   out := out.push (match t.vaList with
     | .sysvX86_64 => s!"typedef __typeof__(((__builtin_va_list *)0)[0][0]) {names.vaTag};"
     | .aapcs64 => s!"typedef __builtin_va_list {names.vaTag};")
+  if !asmMode then out := out ++ topPragmas
   let afterVa := out.size
   out := out ++ enumDefs ctx
   for h : i in [1:p.composites.size] do

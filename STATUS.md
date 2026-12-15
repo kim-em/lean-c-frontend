@@ -635,6 +635,42 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Source facts (#70, #101), additive within version 1 of the AST and its
+  JSON, each omitted from the JSON at its default:
+  - **Clobber spelling.** `AsmInfo.percentClobbers : Array Nat` (default
+    empty; JSON `percentClobbers`, last, optional): the indices into
+    `clobbers` of the clobbers written with a leading `%` (`"%rax"`),
+    which `clobbers` lists without it. `--emit=c` prints them with it.
+  - **Subscripts.** `ExprNode.deref` has a second field, `subscript :
+    Bool` (JSON `subscript`, written only when true): true for `E1[E2]`
+    (whose operand is the `ptrAdd` or `vmPtrAdd` of the pointer and the
+    index, `i[p]` too), false for an explicit `*`, `->` and the frontend's
+    own. The checker checks the operand of a subscript (`DerefOK`).
+    `--emit=c` prints subscripts as `p[i]`.
+  - **`for` first clauses.** `Stmt.for` has a fourth field, `init :
+    ForInit` (`none`, `expr`, or `decl objects`; JSON `init`, omitted for
+    `none`), which says what the first clause of the loop is. The clause
+    stays where it was, in the loop's own block before the loop, so the
+    statement means what it did: a backend can ignore the field. A `for`
+    with an expression clause, which used to be a block only when the
+    clause made objects, is now always one, `block [] [expr e, for ...]`.
+    The checker checks the placement (`forInitsS`). `--emit=c` prints the
+    clause in the header when it can (`for (int i = 0; ...)`).
+  - **`__func__`.** `StringData.func : Bool` (default false; JSON `func`,
+    written only when true) marks the array of a function's `__func__`
+    (and `__FUNCTION__`, `__PRETTY_FUNCTION__`); every `stringLit` of its
+    symbol is a use.
+  - **Pragmas.** `Ast.Pragma` (`text`, the tokens after `pragma`, and
+    `loc`). Pragmas outside function bodies, unknown ones included, are
+    in `Program.pragmas` (JSON `pragmas`, optional), placed among the
+    declarations by position; those inside bodies are a new statement,
+    `Stmt.pragma directive` (JSON `{"kind":"pragma","directive":...}`),
+    which does nothing; a pragma before a sub-statement and the statement
+    become a `block` without objects. Rejected pragmas still leave no
+    program, and the accepted ones that the frontend interprets keep
+    their effect (`docs/AST.md`, *Pragmas*). `--emit=c` prints them in
+    place in bodies and among the function definitions at file scope.
+
 - Transparent unions (GCC's `transparent_union`, which glibc's
   `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
   unions*; ledger 25) are accepted. `Composite.transparentUnion` marks

@@ -48,6 +48,8 @@ int main(void) {
   double d = 2.5, e;
   __asm__("addsd %1, %0" : "=x"(e) : "x"(d), "0"(d));
   __asm__("" ::: "memory");
+  /* Clobbers written with '%' keep it through the round trip (#70). */
+  __asm__ __volatile__("" : : : "%memory", "cc", "%cc", "%rax");
   asm("nop");
   __asm volatile("nop; nop");
   unsigned carry;

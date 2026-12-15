@@ -489,6 +489,11 @@ structure AsmInfo where
   clobbers : Array String := #[]
   /-- The position of the `asm` keyword. -/
   loc : SrcPos := default
+  /-- The indices into `clobbers`, increasing, of the clobbers written with
+  a leading `%` (`"%rax"`, which GCC accepts as `"rax"`): clobber `i` was
+  written `"%" ++ clobbers[i]` when `i` is listed, and `clobbers[i]`
+  otherwise. -/
+  percentClobbers : Array Nat := #[]
   deriving DecidableEq, Repr, Inhabited, BEq
 
 namespace AsmInfo
@@ -522,6 +527,33 @@ def constraints (a : AsmInfo) : List AsmConstraint :=
 def matchedOutputs (a : AsmInfo) : List Nat :=
   a.inputs.toList.filterMap (·.constraint.matching?)
 end AsmInfo
+
+/-- A `#pragma` directive, or a `_Pragma` operator (C11 6.10.6, 6.10.9),
+which the preprocessor turns into one. -/
+structure Pragma where
+  /-- The pragma's tokens after `pragma`, as the preprocessor spells them
+  (`GCC diagnostic ignored "-Wformat"`): its pp-tokens separated by single
+  spaces where they were separated by white space, without leading or
+  trailing white space. -/
+  text : String
+  /-- The position of the directive (for `_Pragma`, where the preprocessor
+  writes the directive it makes). -/
+  loc : SrcPos
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- The first clause of a `for` statement (C11 6.8.5.3), which the loop's
+block holds. -/
+inductive ForInit where
+  /-- No first clause: `for (; cond; step)`. -/
+  | none
+  /-- An expression: the statement before the loop in its block, `expr e`,
+  evaluates it. -/
+  | expr
+  /-- A declaration of the automatic objects `objects`, in order (C11
+  6.8.5p3): the statements before the loop in its block are the
+  declaration's (initialisations, variably modified declarations). -/
+  | decl (objects : Array String)
+  deriving DecidableEq, Repr, Inhabited, BEq
 
 mutual
 
@@ -601,8 +633,11 @@ inductive ExprNode where
   | logOr (lhs rhs : Expr)
   | cond (c t e : Expr)
   | comma (lhs rhs : Expr)
-  /-- `*e`: an lvalue (or function designator) of the pointee type. -/
-  | deref (e : Expr)
+  /-- `*e`: an lvalue (or function designator) of the pointee type.
+  `subscript`: the node is a subscript `E1[E2]` (C11 6.5.2.1), whose
+  operand is the `ptrAdd` or `vmPtrAdd` of the pointer and the index,
+  rather than an explicit unary `*`. -/
+  | deref (e : Expr) (subscript : Bool)
   /-- `&e`. -/
   | addrOf (e : Expr)
   /-- A non-bit-field member of a structure or union lvalue (or rvalue). -/
@@ -722,9 +757,12 @@ inductive Stmt where
   | ite (c : Expr) (t e : Stmt)
   | while (c : Expr) (body : Stmt)
   | doWhile (body : Stmt) (c : Expr)
-  /-- `for (; cond; step) body`; a `for` with an initialisation is a block
-  holding the initialisation and then the loop. -/
-  | «for» (cond : Option Expr) (step : Option Expr) (body : Stmt)
+  /-- `for (; cond; step) body`. A `for` with a first clause (`init` other
+  than `none`) is the last statement of a block, or the last before the
+  block's final `vlaFree`, and the block's statements before it are the
+  first clause's: the block is the loop's own (C11 6.8.5p5), holding the
+  clause, then the loop. `init` does not change what the statement does. -/
+  | «for» (cond : Option Expr) (step : Option Expr) (body : Stmt) (init : ForInit)
   /-- `switch (e) body`: `e` is the promoted controlling expression; the
   `case` labels inside `body` (outside nested `switch`es) are its cases. -/
   | switch (e : Expr) (body : Stmt)
@@ -780,6 +818,10 @@ inductive Stmt where
   object itself is the operand), otherwise an rvalue. Operands are numbered
   outputs first, then inputs. -/
   | asm (info : AsmInfo) (outputs inputs : Array Expr)
+  /-- A `#pragma` (or `_Pragma`) among the statements of a body, where it
+  was written. It does nothing when executed; a pragma the frontend gives
+  a meaning to has its effect in the program already. -/
+  | pragma (directive : Pragma)
   deriving Repr, BEq
 
 end
@@ -820,7 +862,7 @@ also allows registers, which the clobbers take (`"ai"(&g)` with `eax`
 clobbered), but computes `&a[1]` printed as `&*(a + 1)` into a register. -/
 def plainAddress : Expr → Bool
   | .mk (.ptrAdd ..) _ _ _ => false
-  | .mk (.conv _ x _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x) _ _ _
+  | .mk (.conv _ x _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x _) _ _ _
   | .mk (.member x _ _) _ _ _ | .mk (.complexPart _ x) _ _ _ => plainAddress x
   | .mk (.cond c a b) _ _ _ => plainAddress c && plainAddress a && plainAddress b
   | _ => true
@@ -835,7 +877,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. => false
-  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e | .addrOf e | .member e _ _
+  | .vlaSizeof _ e | .conv _ e _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
     Expr.namesLocal P e
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -867,10 +909,10 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .ite c a b => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
   | .while c s | .switch c s => Expr.namesLocal P c || Stmt.namesLocal P s
   | .doWhile s c => Stmt.namesLocal P s || Expr.namesLocal P c
-  | .for c st s => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
+  | .for c st s _ => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
   | .ret e => Expr.namesLocalO P e
-  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. => false
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesLocal P e
   | .vlaExit _ j => Stmt.namesLocal P j
   | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesLocalL P outs || Expr.namesLocalL P ins

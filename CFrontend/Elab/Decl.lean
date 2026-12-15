@@ -31,7 +31,9 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
     recovering (do
       let (template, bytes) ← asmTemplate l.pos tmpl
       modify fun st => { st with fileAsms := st.fileAsms.push { template, bytes, loc := l.pos } }) (pure ())
-  | .pragma l text => pragma l text
+  | .pragma l text =>
+    pragma l text
+    modify fun st => { st with pragmas := st.pragmas.push { text, loc := l.pos } }
   | .empty _ => pure ()
 
 /-- Whether a translation unit gives the symbol `sym` storage or code (for
@@ -160,7 +162,7 @@ def elaborateFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Tran
      globals := st.globals, strings := st.strings,
      functions := st.functions,
      typedefs := typedefs.qsort (·.1 < ·.1), fileAsms := st.fileAsms,
-     builtins := st.opts.builtins },
+     builtins := st.opts.builtins, pragmas := st.pragmas },
    st.diags, { folds := st.folds, constants := st.constants })
 
 /-- Elaborate a parsed translation unit. -/

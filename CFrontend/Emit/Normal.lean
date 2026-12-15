@@ -514,10 +514,10 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     | some v => .mk (.intConst v) ty.unqual .rvalue loc
     | none => .mk (.arith op kind a b) ty cat loc
   -- `*&x` is `x`.
-  | .mk (.deref x) ty cat loc =>
+  | .mk (.deref x sb) ty cat loc =>
     match (simp c x).node with
     | .addrOf y => y
-    | _ => .mk (.deref x) ty cat loc
+    | _ => .mk (.deref x sb) ty cat loc
   | e => e
 
 def arithKindStr : ArithKind → String
@@ -550,7 +550,7 @@ def pathLv (p : Program) (root : Expr) (path : Array SubobjectStep) : Expr := Id
         | _ => default
       let ptr := Expr.mk (.conv .arrayDecay e false) (.ofType (.pointer el)) .rvalue default
       e := .mk (.deref (.mk (.ptrAdd ptr (.mk (.intConst i) (.ofType (.int .int)) .rvalue default) 0 false)
-        (.ofType (.pointer el)) .rvalue default)) el .lvalue default
+        (.ofType (.pointer el)) .rvalue default) false) el .lvalue default
   return e
 
 /-- The object a pointer designates, through conversions: `&x` or the
@@ -600,7 +600,9 @@ partial def px (e : Expr) : B String := do
   | .logOr a b => return s!"(|| {← px a} {← px b})"
   | .cond x a b => return s!"(? {← px x} {← px a} {← px b})"
   | .comma a b => return s!"(, {← px a} {← px b})"
-  | .deref x => return s!"(* {← px x})"
+  -- A subscript is listed as `*`: the output's subscripts are not all the
+  -- program's.
+  | .deref x _ => return s!"(* {← px x})"
   | .addrOf x => return s!"(& {← px x})"
   | .member x cid i => return s!"(. {← px x} {← liftN (compRef cid)}#{i})"
   | .bitField x cid i => return s!"(.bf {← px x} {← liftN (compRef cid)}#{i})"
@@ -735,7 +737,9 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .doWhile b x =>
     let bl ← subLines b
     return #["do"] ++ bl ++ #[s!"while {← px x}"]
-  | .for x st b =>
+  -- The first clause is in the enclosing block (`ForInit`), as the
+  -- statements before the loop.
+  | .for x st b _ =>
     let xs ← match x with
       | some x => px x
       | none => pure "-"
@@ -753,6 +757,7 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .ret none => return #["return"]
   | .ret (some e) => return #[s!"return {← px e}"]
   | .null => return #[]
+  | .pragma p => return #[s!"pragma {String.quote p.text}"]
   | .vlaBound b x => return #[s!"vla-bound {← localName b} {← px x}"]
   | .vlaAlloc n x al => return #[s!"vla-alloc {← localName n} {← px x} align {al}"]
   | .vlaFree ns => return #[s!"vla-free {← ns.toList.mapM localName}"]

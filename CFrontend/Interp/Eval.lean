@@ -128,7 +128,7 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
   | .stmtExpr .. => true
   | .builtin b args _ => b == .memcpy || b == .embedder || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     mayCall pure x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -169,7 +169,7 @@ partial def localPath (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .var (.local _) | .compoundLit .. => true
   | .member x _ _ | .bitField x _ _ | .complexPart _ x => localPath pure x
-  | .deref p => localAddr pure p
+  | .deref p _ => localAddr pure p
   | _ => false
 
 /-- Whether evaluating `e` touches only the function's own automatic
@@ -178,7 +178,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   match e.node with
   | .var (.global _) => (e.ty.ty matches .function _)
   | .var (.local _) | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
-  | .deref p => localAddr pure p
+  | .deref p _ => localAddr pure p
   | .call fn args _ =>
     (match directCallee? fn with
       | some s => pure.contains s
@@ -212,7 +212,7 @@ partial def stmtPure (pure : Std.HashSet String) (st : Stmt) : Bool :=
   | .block _ body => body.all (stmtPure pure)
   | .ite c a b => exprPure pure c && stmtPure pure a && stmtPure pure b
   | .while c b | .doWhile b c => exprPure pure c && stmtPure pure b
-  | .for c step b => (c.map (exprPure pure)).getD true && (step.map (exprPure pure)).getD true && stmtPure pure b
+  | .for c step b _ => (c.map (exprPure pure)).getD true && (step.map (exprPure pure)).getD true && stmtPure pure b
   | .switch e b => exprPure pure e && stmtPure pure b
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtPure pure s
   | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => exprPure pure e
@@ -244,7 +244,7 @@ partial def exprsOfExpr (e : Expr) (acc : Array Expr) : Array Expr :=
   let acc := acc.push e
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ | .ptrIncDec _ _ x _ =>
     exprsOfExpr x acc
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
@@ -276,7 +276,7 @@ partial def exprsOfStmt (s : Stmt) (acc : Array Expr) : Array Expr :=
   | .block _ body => body.foldl (fun acc s => exprsOfStmt s acc) acc
   | .ite c a b => exprsOfStmt b (exprsOfStmt a (exprsOfExpr c acc))
   | .while c b | .doWhile b c => exprsOfStmt b (exprsOfExpr c acc)
-  | .for c st b =>
+  | .for c st b _ =>
     let acc := match c with | some c => exprsOfExpr c acc | none => acc
     let acc := match st with | some x => exprsOfExpr x acc | none => acc
     exprsOfStmt b acc
@@ -327,7 +327,7 @@ def trivialExpr (private_ : Std.HashSet String) (e : Expr) : Bool :=
   | .conv k x _ => (k == .arrayDecay || k == .functionDecay || k == .nullToPointer ||
       k == .intPromotion || k == .cast || k == .usualArith || k == .assign ||
       k == .defaultArgPromotion || k == .pointerToPointer) && trivialExpr private_ x
-  | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x => trivialExpr private_ x
+  | .addrOf x | .member x _ _ | .bitField x _ _ | .complexPart _ x | .deref x _ => trivialExpr private_ x
   | .ptrAdd a b _ _ => trivialExpr private_ a && trivialExpr private_ b
   | _ => false
 termination_by e
@@ -357,7 +357,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => hasEffect ro x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => hasEffect ro a || hasEffect ro b
@@ -381,7 +381,7 @@ partial def stmtReadOnly (pure ro : Std.HashSet String) (st : Stmt) : Bool :=
   | .block _ body => body.all (stmtReadOnly pure ro)
   | .ite c a b => ex c && stmtReadOnly pure ro a && stmtReadOnly pure ro b
   | .while c b | .doWhile b c => ex c && stmtReadOnly pure ro b
-  | .for c step b => (c.map ex).getD true && (step.map ex).getD true && stmtReadOnly pure ro b
+  | .for c step b _ => (c.map ex).getD true && (step.map ex).getD true && stmtReadOnly pure ro b
   | .switch e b => ex e && stmtReadOnly pure ro b
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => stmtReadOnly pure ro s
   | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => ex e
@@ -404,7 +404,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
-  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x | .addrOf x | .member x _ _
+  | .vlaSizeof _ x | .conv _ x _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => ex x
   | .arith _ _ a b | .cmp _ _ a b | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => ex a && ex b
@@ -1102,7 +1102,7 @@ partial def lvalueAlign (e : Expr) : M Nat := do
     let base ← if x.cat == .lvalue then lvalueAlign x else typeAlign x.ty.ty
     return min (min base m.align) (← typeAlign e.ty.ty)
   | .bitField .. => return 1
-  | .deref p => derefAlign p e.ty.ty
+  | .deref p _ => derefAlign p e.ty.ty
   | .complexPart _ x =>
     if x.cat == .lvalue then return min (← lvalueAlign x) (← typeAlign e.ty.ty)
     else typeAlign e.ty.ty
@@ -1214,7 +1214,7 @@ def contains (t : Seek) (st : Stmt) : Bool :=
   | .default s => t == .dflt || contains t s
   | .block _ body => body.any (contains t)
   | .ite _ a b => contains t a || contains t b
-  | .while _ b | .doWhile b _ | .for _ _ b => contains t b
+  | .while _ b | .doWhile b _ | .for _ _ b _ => contains t b
   | .switch _ b => (t matches .label _) && contains t b
   | _ => false
 termination_by st
@@ -1258,7 +1258,7 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
   | .var (.global sym) | .stringLit sym =>
     let some id := (← get).symbols[sym]? | internal loc s!"unknown symbol '{sym}'"
     return { ptr := .addr id 0, ty := e.ty, align := ← typeAlign e.ty.ty }
-  | .deref x =>
+  | .deref x _ =>
     let p ← asPtr (← evalRV dn x) loc
     -- An array designated through a pointer (`a[i]` of `int a[2][3]`) is a
     -- subarray.
@@ -1363,7 +1363,7 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     else
       let (re, im) ← asComplex (← evalRV dn x) loc
       return .float (if imag then im else re)
-  | .var _ | .stringLit _ | .deref _ | .member .. | .bitField .. | .compoundLit .. =>
+  | .var _ | .stringLit _ | .deref .. | .member .. | .bitField .. | .compoundLit .. =>
     lvalueConv dn e
   | .conv k x _ =>
     match k with
@@ -2001,7 +2001,7 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
   | .ite c t e => if (← condition dn c) then exec dn t else exec dn e
   | .while c b => loop dn (some c) none b none
   | .doWhile b c => doLoop dn b c none
-  | .for c step b => loop dn c step b none
+  | .for c step b _ => loop dn c step b none
   | .switch e b =>
     let v ← forceInt (← fullExpr dn e) none e.loc
     if contains (.caseV v) b then switchBody dn b (.caseV v)
@@ -2013,7 +2013,7 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
   | .continue => return .cont
   | .ret none => return .ret .void
   | .ret (some e) => return .ret (← fullExpr dn e)
-  | .null => return .normal
+  | .null | .pragma _ => return .normal
   | .vlaBound b e =>
     -- C11 6.7.6.2p5: the size must be greater than zero.
     let t ← tgt
@@ -2107,7 +2107,7 @@ def seekExec (dn : Nat) (st : Stmt) (t : Seek) : M Flow := do
   | .block locals body => runBlock dn locals body (some t)
   | .ite _ a b => if contains t a then seekExec dn a t else seekExec dn b t
   | .while c b => loop dn (some c) none b (some t)
-  | .for c step b => loop dn c step b (some t)
+  | .for c step b _ => loop dn c step b (some t)
   | .doWhile b c => doLoop dn b c (some t)
   | .switch _ b => switchBody dn b t
   | _ => return .normal

@@ -1,2 +1,15 @@
 function f: double (double, double, double), external linkage, external definition
+  pragma "STDC FENV_ACCESS OFF"
+  pragma "STDC FP_CONTRACT OFF"
+  pragma "STDC FENV_ROUND FE_DYNAMIC"
 function g: double (double), external linkage, external definition
+  pragma "STDC FENV_ACCESS DEFAULT"
+file-scope pragma "STDC FENV_ACCESS OFF"
+file-scope pragma "STDC FENV_ACCESS DEFAULT"
+file-scope pragma "STDC FP_CONTRACT ON"
+file-scope pragma "STDC FP_CONTRACT OFF"
+file-scope pragma "STDC FP_CONTRACT DEFAULT"
+file-scope pragma "STDC CX_LIMITED_RANGE ON"
+file-scope pragma "STDC CX_LIMITED_RANGE OFF"
+file-scope pragma "STDC FENV_ROUND FE_TONEAREST"
+file-scope pragma "STDC FENV_ROUND FE_DYNAMIC"
