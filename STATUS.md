@@ -105,21 +105,20 @@ Not yet complete, and what remains for each:
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 504 (and `crt/crt1.c`) go through the same checks
+  its Makefile selects, 1028 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
-  and generated headers); the other 811 are excluded, each listed with its
-  reasons in `tests/realcode/musl-exclusions.txt`, and each must fail with
-  exit status 1 and exactly the errors its reasons account for (the
-  register variable reason only for `r8`, `r9` and `r10`). The 48 generic
-  C files that x86_64 files replace are elaborated too, as an inventory
-  outside libc.a: 11 go through the checks, 37 are excluded in the same
-  way. Nearly all of the 811 libc exclusions come from
-  two headers: 533 files include `arch/x86_64/syscall_arch.h`, whose
-  `__syscall4` to `__syscall6` use GCC explicit register variables
-  (`register long r10 __asm__("r10")`, `unsupported.asm-label`, rejected
-  by docs/AST.md); and 276 include `<math.h>` (all of libm and complex,
-  and a few others), whose classification macros and comparison functions
-  compute on long double even for float and double (a non-goal). The rest:
+  and generated headers), among them the 524 that used to be excluded only
+  for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
+  (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`); the
+  other 287 are
+  excluded, each listed with its reasons in
+  `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
+  1 and exactly the errors its reasons account for. The 48 generic C files
+  that x86_64 files replace are elaborated too, as an inventory outside
+  libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
+  all of the 287 libc exclusions include `<math.h>` (all of libm and
+  complex, and a few others), whose classification macros and comparison
+  functions compute on long double even for float and double (a non-goal). The rest:
   `#pragma STDC FENV_ACCESS ON`, x87 and `N` asm constraints, and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
@@ -136,9 +135,9 @@ Not yet complete, and what remains for each:
   and the API test exactly its two listed errors. The run takes about 85 s
   with 8 jobs (about 60 s in CI's container image on the same host). musl's
   C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
-  What remains: the 811 excluded musl files (explicit register variables
-  would need an AST change, coordinated with the core; long double is a
-  non-goal), and Valkey (or Redis 7.2.x, or curl) is not in
+  What remains: the 287 excluded musl files (long double is a non-goal;
+  the others are `#pragma STDC FENV_ACCESS`, x87 and `N` asm constraints
+  and GNU extensions outside `-std=c99`), and Valkey (or Redis 7.2.x, or curl) is not in
   `tests/realcode`; and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
@@ -328,14 +327,42 @@ Not yet complete, and what remains for each:
   immediate), and templates whose bytes are not UTF-8 (`AsmInfo.bytes`);
   tests `tests/asm/x86_64-linux/forms.c`, `tests/emitc/progs/asm_x86_forms.c`,
   `tests/elab/ok/asm-forms.c`. Not supported, with explicit diagnostics:
-  the forms listed under milestone 13 in *Milestones complete*, `asm goto`, and
-  `asm` labels on block-scope register variables. `--emit=c` keeps
+  the forms listed under milestone 13 in *Milestones complete* and `asm goto`. `--emit=c` keeps
   file-scope `asm` where GCC outputs it among the function definitions
   and the objects (`docs/AST.md`, *`--emit=c`*; test
   `tests/emitc/progs/asm_file_order.c`), so an `asm` that measures the
   object before it in its section round-trips. A `register` object as a
   memory operand is rejected by the elaborator only (the AST does not
   record `register`).
+- GCC local explicit register variables (`register long r10
+  __asm__("r10") = x;`, GCC manual, *Local Register Variables*), as musl's
+  `arch/x86_64/syscall_arch.h` and `arch/aarch64/syscall_arch.h` use them
+  for system calls: `LocalVar.asmRegister` records the register (by its
+  canonical name), the object is otherwise an ordinary automatic object
+  (in the interpreter too), and as an operand of an extended `asm` whose
+  constraint allows the register it is in that register (`docs/AST.md`,
+  *Explicit register variables*). The register names are checked against
+  the target's (`asm.register-name`), and GCC's other rejections among the
+  operands are diagnosed (`asm.register-clobber`, `asm.register-conflict`);
+  `WellTyped` (`FunctionBodyWT.regVars`, and `AsmOK` through
+  `AsmTarget.pinProblem`), the checker and its soundness proof cover them;
+  `--emit=c` prints them back (`register long r10 __asm__("r10");`),
+  `--emit=summary` lists them, and JSON encodes them. Not supported, with
+  explicit diagnostics: global register variables
+  (`unsupported.global-register`), `asm` labels on other block-scope
+  objects and on K&R parameter declarations (`unsupported.asm-label`), and
+  the registers, types, qualifiers (`volatile`, `const`) and operand uses
+  outside the subset, many of which GCC accepts (`unsupported.asm-register`,
+  `unsupported.asm-register-operand`; an operand that is an expression of a
+  register variable, such as `(long)r10`, is among them). Tests:
+  `tests/elab/ok/asm-register-vars.c`, `tests/elab/fail/asm-register-*.c`,
+  `tests/emitc/progs/asm_regvars_x86.c` (raw system calls, `pread64` and
+  `mmap` among them so that the results depend on `r10`, `r8` and `r9`,
+  original against round trip), `tests/emitc/progs/regvars_plain_x86.c`
+  (register variables without `asm`, which the interpreter runs),
+  `tests/asm/aarch64-linux/regvars.c` (the same under qemu),
+  `tests/asm/*/fail/regvar-*.c`, `tests/json/regvars.c` (the checker's
+  rules, one corrupted encoding each) and `tests/CFrontendTests/Asm.lean`.
 
 - The Lean API (#38): `CFrontend.elaborate env source`, a pure function
   from a source text and an explicit environment (`CFrontend.Env`: target,
@@ -565,6 +592,26 @@ requirement `x86float`).
   conversions casts too, so the flag survives the round trip but may be
   gained (`docs/AST.md`, *Conversions* and *--emit=c*). JSON stays at
   version 1.
+- Explicit register variables: `LocalVar` has a new optional last field
+  `asmRegister : Option String` (JSON `asmRegister`, a string, omitted when
+  none; version 1), the canonical register (`r10`, `rax` for `"eax"`, `x0`
+  for `"w0"`, `v0` for `"d0"`) of a local declared `register T x
+  __asm__("reg")`. Such a local is an ordinary automatic object, never a
+  parameter, never address-taken, never `volatile` or `const`, and of its
+  type's own alignment, without `explicitAlign`; an `asm` operand is never an expression of one
+  other than the variable itself; when it is itself an operand of an
+  extended `asm` (an output that is the variable, or an input that is its
+  lvalue conversion) and the constraint allows its register, a backend must
+  put the operand in that register (`docs/AST.md`, *Explicit register
+  variables*, which also says why keeping the value as an ordinary object
+  refines GCC, whose register may be clobbered between the assignment and
+  the `asm`). AArch64's `r0`–`r30` and `wsp` are now `unsupported.asm-clobber`
+  (GCC accepts them) instead of `asm.clobber`. New diagnostic identifiers
+  `asm.register-name`, `asm.register-clobber`, `asm.register-conflict`,
+  `unsupported.asm-register`, `unsupported.asm-register-operand` and
+  `unsupported.global-register`; an `asm` label on a block-scope `register`
+  object is no longer `unsupported.asm-label`, and one on a K&R parameter
+  declaration, which was ignored (as GCC ignores it), now is.
 - `--reject=long-double` (#79) now also rejects `long double` in type
   positions that are not values (declarations, prototypes, members,
   casts, `sizeof`/`_Alignof` operands, compound literals, `_Generic`
