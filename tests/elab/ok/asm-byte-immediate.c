@@ -13,7 +13,7 @@ static inline unsigned char inb(unsigned short port) {
 void ports(void) {
   outb(inb(0x60), 0x80);
   __asm__ volatile("outb %0,%1" : : "a"((unsigned char)1), "Nd"(0x80));
-  __asm__ volatile("outb %0,%1" : : "a"((unsigned char)1), "Nd"(0x3f8));
+  __asm__ volatile("outb %0,%1" : : "a"((unsigned char)1), "Nd"((unsigned short)0x3f8));
   __asm__ volatile("# %0 %1 %2" : : "N"((unsigned short)255), "Ni"(1000), "nN"(7));
 }
 int out(void) {
