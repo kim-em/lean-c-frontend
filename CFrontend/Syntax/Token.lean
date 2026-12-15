@@ -4,7 +4,6 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Diagnostic
 import Std.Data.HashSet
-import Std.Data.HashMap
 
 /-!
 # Tokens
@@ -228,6 +227,12 @@ structure Token where
   pos : SrcPos
   /-- The token is in a system header (line-marker flag 3). -/
   sysHeader : Bool := false
+  /-- The token's presumed file is a system header by its include context
+  (the line marker that entered it had flag 3), whatever the token's own
+  flag: a token of a system header's macro expanded in a program's file is
+  `sysHeader` but not `sysFile`, and one of a predefined or program's macro
+  expanded in a system header is `sysFile` but not `sysHeader`. -/
+  sysFile : Bool := false
   /-- A GNU spelling outside the GNU dialects (a binary constant before
   C23, the `\e` escape), or a C11 keyword in `c99` (which GCC accepts as an
   extension there): the diagnostic ID and message to report unless
@@ -236,18 +241,15 @@ structure Token where
   gnuOnly : Option (String × String) := none
   deriving Repr, Inhabited, BEq
 
-/-- The system headers of a lexed translation unit: the files whose last
-token is in a system header (`Token.sysHeader`, from the preprocessor's
-line markers). A program's file in which only some tokens are, those of the
-expansions of a system header's macros (`NULL`, `EOF`, glibc's
-`__REDIRECT`), is not one, and a system header in which some are not, those
-of the expansions of the predefined macros (`__SIZE_TYPE__`), still is; so
-is a header from the point of its `#pragma GCC system_header`, which makes
-the rest of the file a system header. -/
-def systemFiles (toks : Array Token) : Std.HashSet String := Id.run do
-  let mut last : Std.HashMap String Bool := {}
-  for t in toks do
-    if !(t.kind matches .eof) then last := last.insert t.pos.file t.sysHeader
-  return last.fold (fun acc f sys => if sys then acc.insert f else acc) {}
+/-- The system headers of a lexed translation unit: the presumed files of
+its tokens that are system headers by their include context
+(`Token.sysFile`). Where the tokens of a file come from macros does not
+matter: a program's file that expands a system header's macros (`NULL`,
+`EOF`, glibc's `__REDIRECT`), even as its last tokens, is not one, and a
+system header that expands predefined macros (`__SIZE_TYPE__`) or the
+program's, even as its last tokens, still is. (`#pragma GCC system_header`
+in a header that is not one marks only the tokens after it, `sysHeader`.) -/
+def systemFiles (toks : Array Token) : Std.HashSet String :=
+  toks.foldl (fun acc t => if t.sysFile then acc.insert t.pos.file else acc) {}
 
 end CFrontend.Syntax

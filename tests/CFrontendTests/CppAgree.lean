@@ -86,7 +86,7 @@ def showTok (t : Syntax.Token) : String :=
 
 def same (a b : Syntax.Token) : Bool :=
   a.kind == b.kind && a.pos.file == b.pos.file && a.pos.line == b.pos.line &&
-    a.sysHeader == b.sysHeader
+    a.sysHeader == b.sysHeader && a.sysFile == b.sysFile
 
 /-- Whether a preprocessing token kind fits a lexed token's kind. -/
 def sameKind (a : InternalCpp.TK) (k : Syntax.TokKind) : Bool :=

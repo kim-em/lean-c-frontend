@@ -659,13 +659,16 @@ requirement `hardwarefloat`).
   to a union are reported as `profile.register-variable` and
   `profile.nonscalar-cast` rather than `unsupported.global-register` and
   `expr.cast`. A `match` on `ProfileFeature` needs the new cases.
-- A system header is now a file whose last token the preprocessor marks
-  as in a system header. Before, a program's own file that expanded a
+- A system header is now a file whose include context is one: the line
+  marker that entered it (or returned to it) has flag 3, wherever the
+  macros its tokens come from are defined (`Token.sysFile`). Before, a program's own file that expanded a
   system header's macro (`NULL`, `EOF`) counted as one, so in it warnings
   were not reported, GNU extensions were accepted in the ISO dialects, the
   `long double` of declarations was not rejected by `--reject=long-double`,
   and only the first use of each rejected class was reported
-  (`Syntax.systemFiles`).
+  (`Syntax.systemFiles`). `#pragma GCC system_header` in a header found
+  outside the system directories no longer makes it a system header for
+  these purposes (GCC treats the rest of the file as one).
 - Transparent unions (GCC's `transparent_union`, which glibc's
   `<sys/socket.h>` uses with `_GNU_SOURCE`; `docs/AST.md`, *Transparent
   unions*; ledger 25) are accepted. `Composite.transparentUnion` marks

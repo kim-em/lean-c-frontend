@@ -340,6 +340,10 @@ structure LexState where
   /-- Byte index of the start of the current physical line. -/
   lineStart : Nat
   sysHeader : Bool
+  /-- The presumed file is a system header by its include context: the
+  last line marker that entered or returned to it (flag 1 or 2, or one
+  naming another file) had flag 3 (`Token.sysFile`). -/
+  sysFile : Bool := false
   tokens : Array Token
   diags : Array LexDiag
 
@@ -363,7 +367,7 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
     let pos : SrcPos :=
       { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
     let push (st : LexState) (k : TokKind) : LexState :=
-      { st with tokens := st.tokens.push { kind := k, pos, sysHeader := st.sysHeader } }
+      { st with tokens := st.tokens.push { kind := k, pos, sysHeader := st.sysHeader, sysFile := st.sysFile } }
     let err (st : LexState) (id msg : String) : LexState :=
       { st with diags := st.diags.push { pos, id, message := msg } }
     if b == 10 then
@@ -433,7 +437,14 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
         let flags := (String.fromUTF8? (bs.extract p e) |>.getD "").splitOn " "
         -- GCC emits `# 0 "file"` for its initial pseudo-lines; positions are
         -- clamped to line 1 below, so every location is valid.
-        st := { st with file := fname, line := num, sysHeader := flags.contains "3" }
+        let sys := flags.contains "3"
+        -- A marker that enters or returns to a file (flag 1 or 2), or names
+        -- another file, gives the file's include context; one within the
+        -- same file (around the expansion of a macro defined in a header of
+        -- the other kind) changes only the tokens' own flag.
+        let sysFile := if flags.contains "1" || flags.contains "2" || fname != st.file then sys
+          else st.sysFile
+        st := { st with file := fname, line := num, sysHeader := sys, sysFile }
         -- The marker's own newline does not advance the line.
         i := if e < n then e + 1 else e
         st := { st with lineStart := i }
@@ -539,7 +550,7 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
           -- `__extension__` and in a system header (see `Token.gnuOnly`).
           let g := some ("dialect.c11-keyword",
             s!"'{s}' is a C11 keyword: ISO C99 does not support it (it requires -std=c11, a GNU dialect or '__extension__')")
-          st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, gnuOnly := g } }
+          st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g } }
         else st := push st kind
         i := j
       continue
@@ -577,14 +588,14 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
             else
               let g := some ("lex.binary-constant",
                 s!"binary constant '{s}' requires C23, a GNU dialect or '__extension__'")
-              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, gnuOnly := g }
+              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
           | .float { imaginary := true, .. } =>
             if d.gnu then st := push st k
             else
               let g := some ("lex.imaginary-constant",
                 s!"imaginary constant '{s}' requires a GNU dialect or '__extension__'")
-              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, gnuOnly := g }
+              let t : Token := { kind := k, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
           | _ => st := push st k
         | .error (id, msg) => st := err st id msg
@@ -664,7 +675,7 @@ def lex (d : Dialect) (file : String) (src : String) : Array Token × Array LexD
       st := err st "lex.stray-character" s!"stray {shown} in program"
       i := i + 1
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1 }
-  let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader }
+  let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader, sysFile := st.sysFile }
   return (toks, st.diags)
 where
   /-- The element for a source byte below 0x80, shared rather than allocated
@@ -783,7 +794,7 @@ where
     let gnuOnly := if gnuEscape then
         some ("lex.bad-escape", "the escape sequence '\\e' requires a GNU dialect or '__extension__'")
       else none
-    st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, gnuOnly } }
+    st := { st with tokens := st.tokens.push { kind, pos, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
     return (st, j)
 
 end CFrontend.Syntax

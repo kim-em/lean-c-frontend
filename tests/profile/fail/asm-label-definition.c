@@ -1,4 +1,4 @@
-/* expect: profile.asm-label */
+/* expect: profile.asm-label count 2 */
 /* An assembler name on an object definition with an initialiser, and on a
    static one. */
 int counter __asm__("lcf_counter") = 3;

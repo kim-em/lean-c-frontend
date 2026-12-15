@@ -241,11 +241,17 @@ each class is reported, so `#include <stdatomic.h>` gives one diagnostic
 keeping the diagnostics). Two classes do not reject declarations in system
 headers at all: `long-double` and `asm-label`, which glibc's headers use in
 declarations of functions that a program may still call; every other class
-rejects its uses in system headers too. A system header here is a file that
-the preprocessor marks as one (line-marker flag 3) at its last token: a
-program's file that expands a system header's macros (`NULL`, `EOF`), whose
-expansions are marked, is not one, and a system header that expands
-predefined macros (`__SIZE_TYPE__`), whose expansions are not, still is.
+rejects its uses in system headers too. Whether a declaration is in a
+system header is decided by where it is written, not by where its tokens'
+macros are defined: by the include context of its presumed file, a system
+header when the line marker that entered it (or returned to it) has flag
+3. So a program's file that expands a system header's macros (`NULL`,
+`EOF`, `__REDIRECT`) is not one, even where such an expansion is its last
+declaration, and a system header that expands predefined macros
+(`__SIZE_TYPE__`) or the program's is one. `#pragma GCC system_header` in
+a header that is not found as a system header does not make it one here
+(GCC treats the rest of that file as one); the preprocessors pass it on
+only as the flag of the tokens after it.
 
 | class | rejects | macros |
 |---|---|---|

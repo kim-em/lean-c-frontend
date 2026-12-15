@@ -17,9 +17,9 @@ selects the same dialect plus the GNU extensions. The default is `gnu17`.
 In the ISO dialects, a GNU extension (empty initialiser braces before C23,
 for example) is an error, except:
 - after `__extension__`;
-- in a system header (a file that the preprocessor's line markers flag
-  with 3 at its last token: not a program's file that merely expands a
-  system header's macros; `docs/INTERFACE.md`, *Elaboration profiles*).
+- in a system header (a file that the line marker that included it flags
+  with 3: not a program's file that merely expands a system header's
+  macros; `docs/INTERFACE.md`, *Elaboration profiles*).
 
 GCC's `-pedantic-errors` behaves the same way. The tests in `tests/elab`
 check every such rejection against GCC.
