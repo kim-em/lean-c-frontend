@@ -49,6 +49,8 @@ def flagNode (ty : QualType) : ExprNode → ExprNode
   | .compoundAssign op k a b ct tc fc fe => .compoundAssign op k a b ct tc fc (fe || floatingArith k)
   | .incDec pre inc a k ct fe => .incDec pre inc a k ct (fe || floatingArith k)
   | .builtin b args n fe => .builtin b args n (fe || b == .sqrt)
+  | .atomicRMW (.arith op k ct tc fc fe) o v old mo =>
+    .atomicRMW (.arith op k ct tc fc (fe || floatingArith k)) o v old mo
   | n => n
 
 mutual
@@ -137,15 +139,60 @@ def accessPragma (text : String) : Bool :=
 /-- Whether a node carries the `fenvAccess` flag. -/
 def flagged : ExprNode → Bool
   | .conv _ _ _ fe | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .compoundAssign _ _ _ _ _ _ _ fe
-  | .incDec _ _ _ _ _ fe | .builtin _ _ _ fe => fe
+  | .incDec _ _ _ _ _ fe | .builtin _ _ _ fe | .atomicRMW (.arith _ _ _ _ _ fe) .. => fe
   | _ => false
+
+/-! ## Operands that `--emit=c` protects from GCC
+
+GCC (which ignores the pragma) folds an operation on constants rounding to
+nearest, and drops a floating-point operation whose value is unused, with
+its exceptions. So `--emit=c` prints a constant operand of an operation with
+the flag as the read of a `static const volatile` object (`pureConst`),
+and an operation with the flag whose value is discarded or used where GCC
+may fold it away as a statement expression storing it to a `volatile`
+object and reading it back (`sinkOf?`). -/
+
+/-- Whether an expression is a constant of arithmetic type computed
+without floating-point operations with the flag, reads, calls or side
+effects: the static initialiser of an object, evaluated as it is. -/
+partial def pureConst (e : Expr) : Bool :=
+  (match e.ty.ty with
+   | .int _ | .enum _ | .float _ | .complex _ => true
+   | _ => false) && go e
+where
+  go (e : Expr) : Bool :=
+    match e.node with
+    | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. => true
+    | .unary _ _ x | .logNot x => go x
+    | .arith _ _ a b fe | .cmp _ _ a b fe => !fe && go a && go b
+    | .conv k x _ fe =>
+      !fe && !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && go x
+    | .logAnd a b | .logOr a b => go a && go b
+    | .cond c a b => go c && go a && go b
+    | _ => false
+
+/-- The prefix of the names of the `volatile` objects of `sinkOf?`. -/
+def sinkPrefix : String := "__lcf_fenv_r"
+
+/-- The operation of a statement expression `({ volatile T n; n = x; n;
+})` that `--emit=c` prints for the operation `x` (`n` a `sinkPrefix`
+name). -/
+def sinkOf? : ExprNode → Option Expr
+  | .stmtExpr #[n] #[.expr (.mk (.assign (.mk (.var (.local m)) _ _ _) x) _ _ _)]
+      (some (.mk (.conv .lvalue (.mk (.var (.local k)) _ _ _) _ _) _ _ _)) =>
+    if n == m && m == k && n.startsWith sinkPrefix then
+      match x.node with
+      | .conv .assign y _ _ => some y
+      | _ => some x
+    else none
+  | _ => none
 
 /-! ## The state of a scope, from its operations
 
 `--emit=c` writes the pragmas again from the flags: the state of a compound
 statement (or statement expression) is on if one of its own operations (not
-those of the compound statements and statement expressions nested in it)
-has the flag, off if one of them is a floating-point operation without it,
+those of the compound statements, statement expressions and bodies of
+selection and iteration statements nested in it) has the flag, off if one of them is a floating-point operation without it,
 and that of the enclosing scope if it has none. -/
 
 /-- Evidence about the state: (some operation is flagged, some
@@ -172,6 +219,8 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   | .builtin _ args _ _ => args.foldl (fun acc x => evE deep x acc) acc
   | .compoundLit _ steps => steps.foldl (fun acc s => evStep deep s acc) acc
   | .stmtExpr _ body v =>
+    -- (The statement expression of `sinkOf?` is no scope of its own.)
+    if let some x := sinkOf? e.node then evE deep x acc else
     if !deep then acc else
     let acc := body.foldl (fun acc s => evS deep s acc) acc
     match v with
@@ -184,17 +233,20 @@ partial def evStep (deep : Bool) (s : InitStep) (acc : Evidence) : Evidence :=
   | _ => acc
 
 partial def evS (deep : Bool) (s : Stmt) (acc : Evidence) : Evidence :=
+  -- The body of a selection or iteration statement, which `--emit=c`
+  -- prints as a compound statement, is a nested scope.
+  let sub (b : Stmt) (acc : Evidence) : Evidence := if deep then evS deep b acc else acc
   match s with
   | .expr e => evE deep e acc
   | .init _ steps => steps.foldl (fun acc s => evStep deep s acc) acc
   | .block _ body => if deep then body.foldl (fun acc s => evS deep s acc) acc else acc
-  | .ite c a b => evS deep b (evS deep a (evE deep c acc))
-  | .while c b | .doWhile b c => evS deep b (evE deep c acc)
+  | .ite c a b => sub b (sub a (evE deep c acc))
+  | .while c b | .doWhile b c => sub b (evE deep c acc)
   | .for c st b =>
     let acc := match c with | some c => evE deep c acc | none => acc
     let acc := match st with | some x => evE deep x acc | none => acc
-    evS deep b acc
-  | .switch e b => evS deep b (evE deep e acc)
+    sub b acc
+  | .switch e b => sub b (evE deep e acc)
   | .case _ _ s | .default s | .label _ s | .vlaExit _ s => evS deep s acc
   | .ret (some e) | .vlaBound _ e | .vlaAlloc _ e _ => evE deep e acc
   | .asm _ outs ins => ins.foldl (fun acc e => evE deep e acc) (outs.foldl (fun acc e => evE deep e acc) acc)

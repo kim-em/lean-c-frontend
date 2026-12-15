@@ -3991,6 +3991,10 @@
               },
               "incoming": {
                 "$ref": "#/$defs/typeRef"
+              },
+              "fenvAccess": {
+                "type": "boolean",
+                "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
               }
             },
             "required": [
@@ -4168,6 +4172,10 @@
             },
             "fromCompute": {
               "$ref": "#/$defs/convKind"
+            },
+            "fenvAccess": {
+              "type": "boolean",
+              "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
             }
           },
           "required": [

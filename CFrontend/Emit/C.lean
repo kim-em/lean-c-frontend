@@ -161,6 +161,10 @@ structure Ctx where
   or 2 if the operation is a conversion. A constant operand is printed as
   a read of a `static const volatile` object (`fenvConst?`). -/
   fenvParent : Nat := 0
+  /-- Whether the value of the expression being printed is used where GCC
+  does not fold it away: an operation with the `fenvAccess` flag printed
+  elsewhere is stored to a `volatile` object (`fenvSink`). -/
+  fenvSafe : Bool := true
 
 structure EState where
   used : Std.HashSet String
@@ -189,10 +193,13 @@ structure EState where
   `AtomicRMWOp.intPtrAdd`), which GCC 14 and later reject without
   `-fpermissive` unless `-Wint-conversion` is disabled. -/
   intPtrAdd : Bool := false
-  /-- The `static const volatile` objects holding constants in the scope of
-  `#pragma STDC FENV_ACCESS ON` (`fenvConst?`) of the function being
-  printed, by type and value printed. -/
+  /-- The file-scope `static const volatile` objects holding constants in
+  the scope of `#pragma STDC FENV_ACCESS ON` (`fenvConst?`), by type and
+  value printed. -/
   fenvConsts : Std.HashMap String String := {}
+  /-- Those declared in the body of the function being printed (an inline
+  definition, or with file-scope asm, `Ctx.literalStrings`). -/
+  fenvLocalConsts : Std.HashMap String String := {}
 
 abbrev M := ReaderT Ctx (StateM EState)
 
@@ -510,7 +517,11 @@ def floatStr (v : FloatBits) (ty : FloatKind := v.kind) : String × Bool :=
       -- target's default NaN, negative on x86-64).
       -- (The call is not parenthesised: `top` would strip its first and
       -- last characters.)
-      if m == 0 then (s!"(0x1p+0{sfx} / 0x0p+0{sfx})", true)
+      -- An infinity is the builtin, not a division (which would be an
+      -- operation in the scope of `#pragma STDC FENV_ACCESS ON`).
+      if m == 0 then
+        (if v.format == .binary32 then "__builtin_inff()"
+         else if ty == .longDouble then "__builtin_infl()" else "__builtin_inf()", false)
       else if m == 2 ^ (mb - 1) then
         (if v.format == .binary32 then "__builtin_nanf(\"\")"
          else if ty == .longDouble then "__builtin_nanl(\"\")" else "__builtin_nan(\"\")", false)
@@ -1214,8 +1225,46 @@ partial def pe (e : Expr) : M (String × Bool) := do
   let c ← read
   if c.fenvOn || c.fenvParent != 0 then
     if let some r ← fenvConst? e then return (r, false)
-  let fp := if Elab.Fenv.flagged e.node then (if e.node matches .conv .. then 2 else 1) else 0
-  if fp != c.fenvParent then withReader ({ · with fenvParent := fp }) (peNode e) else peNode e
+  let fl := Elab.Fenv.flagged e.node
+  if fl && !c.fenvSafe && !(e.node matches .compoundAssign .. | .incDec .. | .atomicRMW ..) && !c.inDecl then
+    return ← fenvSink e
+  let fp := if fl then (if e.node matches .conv .. then 2 else 1) else 0
+  let safe := fenvChildSafe c.fenvSafe e.node
+  if fp != c.fenvParent || safe != c.fenvSafe then
+    withReader ({ · with fenvParent := fp, fenvSafe := safe }) (peNode e)
+  else peNode e
+
+/-- An operation with the `fenvAccess` flag whose value is discarded, or
+used by an operation GCC may fold without it (`x * 0`, `x || 1`, the left
+operand of a comma), printed as `({ volatile T n; n = x; n; })`
+(`Elab.Fenv.sinkOf?`), which GCC evaluates. -/
+partial def fenvSink (e : Expr) : M (String × Bool) := do
+  let c ← read
+  let name ← freshGlobal Elab.Fenv.sinkPrefix
+  let ty := e.ty.unqual
+  let vty := ty.withQuals { volatile := true }
+  let v : LocalVar := { name, source := name, type := vty, align := naturalAlign c ty.ty, loc := e.loc }
+  let lv : Expr := .mk (.var (.local name)) vty .lvalue e.loc
+  let se : Expr := .mk (.stmtExpr #[name] #[.expr (.mk (.assign lv e) ty .rvalue e.loc)]
+    (some (.mk (.conv .lvalue lv false false) ty .rvalue e.loc))) ty .rvalue e.loc
+  let locals := c.locals.insert name name
+  let localVars := c.localVars.insert name v
+  withReader (fun c => { c with locals, localVars, fenvSafe := true, fenvParent := 0 }) (pe se)
+
+/-- `Ctx.fenvSafe` for the operands of a node, printed where it is
+`safe`: those of an operation with the flag, an assignment, a call or a
+builtin are used; a conversion (but to `void`), a negation, the arms of a
+conditional and the right operand of a comma (`peNode`) are used as the
+node is; the others may be folded away. -/
+partial def fenvChildSafe (safe : Bool) (n : ExprNode) : Bool :=
+  if Elab.Fenv.flagged n then true else
+  match n with
+  | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .call .. | .builtin ..
+  | .vaArg _ | .compoundLit .. | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW ..
+  | .atomicCompareExchange .. => true
+  | .conv .toVoid _ _ _ => false
+  | .conv .. | .unary .. | .logNot _ | .cond .. | .comma .. | .stmtExpr .. => safe
+  | _ => false
 
 /-- In the scope of `#pragma STDC FENV_ACCESS ON`, GCC (even with
 `-frounding-math`, at `-O0`) folds some operations on constants rounding to
@@ -1231,22 +1280,46 @@ initialisers are evaluated at translation time, rounding to nearest
 (C11 F.8.2), whatever the scope. -/
 partial def fenvConst? (e : Expr) : M (Option String) := do
   let c ← read
-  let wrapped (b : FloatBits) := (floatStr b).2
+  -- A NaN printed as a division (`floatStr`).
+  let divided (b : FloatBits) := (floatStr b).2 && b.isNaN
   let wanted := match e.node with
-    | .floatConst b => c.fenvParent != 0 || wrapped b
-    | .complexConst re im => c.fenvParent != 0 || wrapped re || wrapped im
-    | .intConst v => c.fenvParent == 2 && 2 ^ 24 ≤ v.natAbs
-    | _ => false
+    | .floatConst b => c.fenvParent != 0 || divided b
+    | .complexConst re im => c.fenvParent != 0 || divided re || divided im
+    | _ =>
+      -- An integer that a conversion might round (of magnitude at least
+      -- 2^24), and any other constant expression, as an operand.
+      c.fenvParent != 0 && Elab.Fenv.pureConst e &&
+        match (Elab.evalArithV c.st e).run false with
+        | .ok (.int v, _) => 2 ^ 24 ≤ v.natAbs
+        | .ok _ => true
+        | .error _ => false
   if !wanted then return none
   let ty := e.ty.unqual
   let cty := ty.withQuals { const := true, volatile := true }
-  let e : Expr := .mk e.node ty e.cat e.loc
+  -- The object is initialised with the expression's value (as the
+  -- output's elaboration folds it).
+  let node := match e.node with
+    | .floatConst _ | .complexConst .. | .intConst _ => e.node
+    | _ => match (Elab.evalArithV c.st e).run false with
+      | .ok (.int v, _) => .intConst v
+      | .ok (.flt b, _) => .floatConst b
+      | .ok (.cpx re im, _) => .complexConst re im
+      | .error _ => e.node
+  let e : Expr := .mk node ty .rvalue e.loc
   let text ← withReader ({ · with fenvOn := false, fenvParent := 0, inStaticInit := true }) (initStr cty (.scalar e))
   let key := typeName c cty ++ "=" ++ text
-  if let some n := (← get).fenvConsts[key]? then return some n
+  -- In the body of an inline definition, the objects are its own; in a
+  -- parameter declarator (`Ctx.inDecl`), which cannot see them, at file
+  -- scope.
+  let inBody := (c.inlineOnly || c.literalStrings) && !c.inDecl
+  let st ← get
+  if let some n := (if inBody then st.fenvLocalConsts else st.fenvConsts)[key]? then return some n
   let name ← freshGlobal "__lcf_fenv"
-  modify fun s => { s with fenvConsts := s.fenvConsts.insert key name }
-  if c.inlineOnly || c.literalStrings then
+  if inBody then
+    modify fun s => { s with fenvLocalConsts := s.fenvLocalConsts.insert key name }
+  else
+    modify fun s => { s with fenvConsts := s.fenvConsts.insert key name }
+  if inBody then
     modify fun s => { s with localStatics := s.localStatics.push ("static " ++ tyDecl c cty name ++ " = " ++ text ++ ";") }
   else
     let g : GlobalVar :=
@@ -1385,11 +1458,12 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .vmPtrDiff a b _ => wrap ((← peLeft e.node a) ++ " - " ++ (← pe b).1)
   | .logAnd a b => wrap ((← peLeft e.node a) ++ " && " ++ (← pe b).1)
   | .logOr a b => wrap ((← peLeft e.node a) ++ " || " ++ (← pe b).1)
-  | .cond x a b => wrap ((← pe x).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
+  | .cond x a b =>
+    wrap ((← withReader ({ · with fenvSafe := false }) (pe x)).1 ++ " ? " ++ (← pe a).1 ++ " : " ++ (← pe b).1)
   | .comma a b =>
     if c.inDecl then
       if let some r ← declTypeName a b then return r
-    wrap ((← peLeft e.node a) ++ ", " ++ (← pe b).1)
+    wrap ((← withReader ({ · with fenvSafe := false }) (peLeft e.node a)) ++ ", " ++ (← pe b).1)
   | .deref x =>
     if let some v := staticView? e then
       if (← get).blockStatics.contains v then return (c.n.sym.getD v (mangle v), false)
@@ -1472,7 +1546,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .atomicRMW op obj v fetchOld o => atomicRMW e op obj v fetchOld o
   | .stmtExpr locals body value =>
     let on := c.fenvOn
-    let st := Elab.Fenv.scopeState on body value
+    let st := if (Elab.Fenv.sinkOf? e.node).isSome then on else Elab.Fenv.scopeState on body value
     withReader ({ · with fenvOn := st }) do
     let c ← read
     let mut lines : Array String := #[]
@@ -1596,7 +1670,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
     | _ => none
   let opForm := obj.ty.ty.isAtomic && o == .seqCst &&
     match op with
-    | .arith _ _ _ .usualArith _ => !fetchOld || isOne
+    | .arith _ _ _ .usualArith _ _ => !fetchOld || isOne
     | .ptrAdd sz _ => elemSize == some sz && (!fetchOld || isOne)
     | _ => false
   let inc := match op with
@@ -1606,7 +1680,7 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
     let l := (← pe obj).1
     if fetchOld then return ← wrap (l ++ (if inc then "++" else "--"))
     let (opStr, ct) := match op with
-      | .arith a _ ct _ _ => (arithOpStr a, ct.ty)
+      | .arith a _ ct _ _ _ => (arithOpStr a, ct.ty)
       | .ptrAdd _ sub => (if sub then "-" else "+", v.ty.ty)
       | _ => ("+", v.ty.ty)
     let r := match v.node with
@@ -1747,12 +1821,12 @@ partial def zeroObject (size : Nat) : M String := do
 not indented; the others are indented for depth `ind`. -/
 partial def blockLines (ind : String) (locals : Array String) (body : Array Stmt)
     (pre : Array String := #[]) (preStmts : Array String := #[])
-    (after : Array (Nat × String) := #[]) : M (Array String) := do
-  -- A block whose `#pragma STDC FENV_ACCESS` state is not the enclosing
-  -- scope's starts with the pragma (as `_Pragma`, since a statement
-  -- expression is printed on one line).
+    (after : Array (Nat × String) := #[]) (state : Option Bool := none) : M (Array String) := do
+  -- A block whose `#pragma STDC FENV_ACCESS` state (`state`, if given) is
+  -- not the enclosing scope's starts with the pragma (as `_Pragma`, since
+  -- a statement expression is printed on one line).
   let on := (← read).fenvOn
-  let st := Elab.Fenv.scopeState on body
+  let st := state.getD (Elab.Fenv.scopeState on body)
   let ls ← withReader ({ · with fenvOn := st }) (blockLinesIn ind locals body pre preStmts after)
   if st == on || ls.size == 0 then return ls
   return #[ls[0]!, ind ++ "  " ++ fenvPragma st] ++ ls.extract 1 ls.size
@@ -1800,10 +1874,13 @@ partial def subBlock (ind : String) (s : Stmt) : M (Array String) := do
   | s => blockLines ind #[] #[s]
 
 /-- The lines of a statement. The first line is not indented. -/
-partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
+partial def stmtLines (ind : String) (s : Stmt) : M (Array String) :=
+  -- The value of an expression statement is discarded (`Ctx.fenvSafe`).
+  withReader (fun c => { c with fenvSafe := true, fenvParent := 0 }) do
   let c ← read
+  let discarded (x : Expr) : M String := withReader ({ · with fenvSafe := false }) (top x)
   match s with
-  | .expr e => return #[(← top e) ++ ";"]
+  | .expr e => return #[(← discarded e) ++ ";"]
   | .init name steps =>
     let some v := c.localVars[name]? | return #[]
     if c.declAtInit.contains name then
@@ -1843,7 +1920,7 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) := do
       | some x => pure (" " ++ (← top x))
       | none => pure ""
     let ss ← match step with
-      | some x => pure (" " ++ (← top x))
+      | some x => pure (" " ++ (← discarded x))
       | none => pure ""
     return attach ("for (;" ++ cs ++ ";" ++ ss ++ ") ") (← subBlock ind b)
   | .switch e b =>
@@ -2353,8 +2430,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let inc := Elab.knrIncoming p
       ps := ps.push (tyDecl c inc (cn inName))
       let x := (p.var,
-        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue) false false) inc.unqual) true false)
-          p.var.type.unqual)
+        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue) false false) inc.unqual) true
+          p.fenvAccess) p.var.type.unqual)
       if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
     else if vmParam p then
       ps := ps.push ""
@@ -2511,24 +2588,38 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         else { s with inFunction := s.inFunction.insert g.symbol }
     -- A bound with side effects is evaluated once, in the declarator; the
     -- body reads it from the parameter's type.
-    -- `#pragma STDC FENV_ACCESS`: the state of the body is set by a pragma
-    -- at file scope before the definition (which also covers the
-    -- statements of the function's entry, `Elab.Fenv`), and reset after it.
-    let topOn := Elab.Fenv.scopeState false topBody
+    -- `#pragma STDC FENV_ACCESS`: the state of the parameters' size
+    -- expressions (the statements of the function's entry, `skip`) is set
+    -- by a pragma at file scope before the definition, and reset after it;
+    -- that of the body, if it differs, by a pragma at its start. Without
+    -- evidence in the entry, the file's pragma takes the body's state.
+    let entrySs := (List.range topBody.size).toArray.filterMap fun i =>
+      if skip.contains i then topBody[i]? else none
+    let bodySs := (List.range topBody.size).toArray.filterMap fun i =>
+      if skip.contains i then none else topBody[i]?
+    let bodyEv := Elab.Fenv.scopeState false bodySs
+    -- (A K&R parameter's conversion with the flag is in the entry's scope,
+    -- printed as the first statements of the body.)
+    let topOn := if b.params.any (·.fenvAccess) then true
+      else if Elab.Fenv.scopeState false entrySs == Elab.Fenv.scopeState true entrySs
+      then Elab.Fenv.scopeState false entrySs else bodyEv
+    let bodyOn := Elab.Fenv.scopeState topOn bodySs
     -- (Objects of the body, in an inline definition, are not shared.)
-    if inlineOnly || c.literalStrings then modify fun s => { s with fenvConsts := {} }
+    modify fun s => { s with fenvLocalConsts := {} }
     let ls ← withReader (fun c => { c with boundText := replace, fenvOn := topOn }) do
       blockLines "" locals body knrDecls knrInits (after := inBody.map fun (o, l) =>
-        ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l))
+        ((match o with | some i => keptTo.getD i lastEntry | none => lastEntry) - 1, l)) (state := some bodyOn)
     let pre := (statics ++ (← get).localStatics).map ("  " ++ ·)
-    let ls := if (inlineOnly || !pre.isEmpty) && 0 < ls.size then #[ls[0]!] ++ pre ++ ls.extract 1 ls.size else ls
+    -- (After the body's pragma, which comes before any declaration.)
+    let at0 := if bodyOn != topOn then 2 else 1
+    let ls := if (inlineOnly || !pre.isEmpty) && at0 ≤ ls.size then ls.extract 0 at0 ++ pre ++ ls.extract at0 ls.size else ls
     let out := attach head ls
     -- A definition with operations in the scope of `#pragma STDC
     -- FENV_ACCESS ON` (docs/AST.md, *The floating-point environment*) is
     -- compiled by GCC, which ignores the pragma, with `-frounding-math` and
     -- without optimisation (which would move and remove operations across
     -- calls of `fesetround` and `fetestexcept`).
-    if !Elab.Fenv.anyFlagged #[b.body] then return out
+    if !Elab.Fenv.anyFlagged #[b.body] && !b.params.any (·.fenvAccess) then return out
     let (on, off) := if topOn then (#["#pragma STDC FENV_ACCESS ON"], #["#pragma STDC FENV_ACCESS OFF"]) else (#[], #[])
     return #["#pragma GCC push_options", "#pragma GCC optimize (\"O0\", \"rounding-math\")"] ++ on ++ out ++
       off ++ #["#pragma GCC pop_options"]
@@ -3286,7 +3377,7 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- written, with GCC's `-Wint-conversion` (an error from GCC 14 on) off.
   if s1.intPtrAdd then out := out.push "#pragma GCC diagnostic ignored \"-Wint-conversion\""
   -- `#pragma STDC FENV_ACCESS`, which GCC ignores (`functionDef`).
-  if p.functions.any (fun f => (f.body.map (Elab.Fenv.anyFlagged #[·.body])).getD false) then
+  if p.functions.any (fun f => (f.body.map fun b => Elab.Fenv.anyFlagged #[b.body] || b.params.any (·.fenvAccess)).getD false) then
     out := out.push "#pragma GCC diagnostic ignored \"-Wunknown-pragmas\""
   -- A binary64 `long double` (`Target.longDouble64`) needs GCC's
   -- `-mlong-double-64`; the output says so, and refuses to compile without.

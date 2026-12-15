@@ -94,7 +94,7 @@ def mapStep (r : Remap) : SubobjectStep → SubobjectStep
   | s => s
 
 def mapRMW (r : Remap) : AtomicRMWOp → AtomicRMWOp
-  | .arith op k ct a b => .arith op k (mapQT r ct) a b
+  | .arith op k ct a b fe => .arith op k (mapQT r ct) a b fe
   | .nand k ct a b => .nand k (mapQT r ct) a b
   | op => op
 

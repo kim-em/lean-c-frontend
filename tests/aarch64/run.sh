@@ -22,7 +22,8 @@
 #     under qemu-aarch64 through tests/aarch64/runguest.py, with the layout
 #     and static data cross-checks on every program and output;
 #   - a cross compiler configured for -fshort-enums is rejected;
-#   - complex arithmetic through the interpreter, against the cross compiler;
+#   - complex arithmetic and the floating-point environment through the
+#     interpreter, against the cross compiler;
 #   - the interpreter's programs (tests/interp/progs), which tests/emitc/run.sh
 #     compiles but does not run, run under qemu-aarch64 against their
 #     --emit=c round trip and their expect files (tests/aarch64/roundtrip.sh);
@@ -93,16 +94,21 @@ run "preprocessor agreement" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/c
 # for the target include the cross-compiled program's, run under qemu (an
 # interpreter run out of fuel is skipped, as in tests/interp/run.sh), and the
 # program's --emit=c output for the target, cross-compiled, behaves as the
-# original.
+# original. Likewise the programs of the floating-point environment
+# (fenv_*.c, compiled with their `gcc-flags`), whose complex products and
+# quotients, and conversions, GCC computes with its run-time library.
 complex_interp() {
   local w f n ok=0 bad=0 skip=0 eok=0 st est r d needs major
   w="$(mktemp -d)"
   major=$("$CROSS" -dumpversion | cut -d. -f1)
-  for f in "$ROOT"/tests/interp/progs/complex_*.c; do
+  for f in "$ROOT"/tests/interp/progs/complex_*.c "$ROOT"/tests/interp/progs/fenv_*.c; do
     n=$(basename "$f")
     needs=$(head -2 "$f" | sed -n 's|.*needs-gcc: \([0-9]*\).*|\1|p')
     if [ -n "$needs" ] && [ "$major" -lt "$needs" ]; then skip=$((skip+1)); continue; fi
-    if ! "$CROSS" -O0 -w -o "$w/p" "$f" -lm 2> "$w/err"; then
+    # `gcc-flags: FLAGS` on the first two lines (tests/interp/run.sh).
+    gflags=$(head -2 "$f" | sed -n 's|.*gcc-flags: \([^*]*[^* ]\) *\*/.*|\1|p')
+    # shellcheck disable=SC2086
+    if ! "$CROSS" -O0 $gflags -w -o "$w/p" "$f" -lm -latomic 2> "$w/err"; then
       echo "FAIL $n: the cross compiler rejects it"; head -3 "$w/err"; bad=$((bad+1)); continue
     fi
     $RUN "$w/p" > "$w/gcc.out"; st="exit $?"
@@ -119,7 +125,7 @@ complex_interp() {
         > "$w/e.c" 2> "$w/e.err"; then
       echo "FAIL $n: --emit=c failed"; head -3 "$w/e.err"; bad=$((bad+1)); continue
     fi
-    if ! "$CROSS" -O0 -w -o "$w/e" "$w/e.c" -lm 2> "$w/err"; then
+    if ! "$CROSS" -O0 -w -o "$w/e" "$w/e.c" -lm -latomic 2> "$w/err"; then
       echo "FAIL $n: the cross compiler rejects the --emit=c output"; head -3 "$w/err"; bad=$((bad+1)); continue
     fi
     $RUN "$w/e" > "$w/e.out"; est="exit $?"
@@ -129,10 +135,10 @@ complex_interp() {
     else eok=$((eok+1)); fi
   done
   rm -rf "$w"
-  echo "complex programs on aarch64-linux: $ok agree with the cross compiler ($eok round trips), $skip skipped, $bad fail"
+  echo "complex and fenv programs on aarch64-linux: $ok agree with the cross compiler ($eok round trips), $skip skipped, $bad fail"
   [ $bad = 0 ]
 }
-run "complex arithmetic through the interpreter" complex_interp
+run "complex arithmetic and the floating-point environment through the interpreter" complex_interp
 run "the interpreter's programs under qemu" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/aarch64/roundtrip.sh"
 run "integration fixtures" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/integration/run.sh"
 if [ ${#failed[@]} -ne 0 ]; then

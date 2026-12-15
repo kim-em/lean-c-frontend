@@ -3,6 +3,8 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Elab.Dump
+import CFrontend.Elab.StaticInit
+import CFrontend.Elab.Fenv
 import CFrontend.Float.CView
 
 /-!
@@ -157,10 +159,24 @@ def fenvConstOf (p : Program) (sym : String) : Option Expr :=
   | some g =>
     if g.linkage == .external || !g.type.quals.volatile || !g.type.quals.const then none else
     match g.init with
-    | some { typed := .scalar e, .. } =>
-      if e.node matches .floatConst _ | .complexConst .. | .intConst _ then some e else none
+    | some { typed := .scalar e, .. } => if Elab.Fenv.pureConst e then some e else none
     | _ => none
   | none => none
+
+/-- An operand of an operation with the `fenvAccess` flag: a constant
+expression (`Elab.Fenv.pureConst`), or a read of the `__lcf_fenv` object
+`--emit=c` prints for one, is its value. -/
+def fenvOperand (p : Program) (t : Target) (x : Expr) : Expr :=
+  let y := match x.node with
+    | .conv .lvalue (.mk (.var (.global s)) _ _ _) _ _ => (fenvConstOf p s).getD x
+    | _ => x
+  if !Elab.Fenv.pureConst y then x else
+  let ty := x.ty.unqual
+  match (Elab.evalArithV (Elab.tablesState { target := t } p) y).run false with
+  | .ok (.int v, _) => .mk (.intConst v) ty .rvalue x.loc
+  | .ok (.flt b, _) => .mk (.floatConst b) ty .rvalue x.loc
+  | .ok (.cpx re im, _) => .mk (.complexConst re im) ty .rvalue x.loc
+  | .error _ => x
 
 /-- The `fenvAccess` flag, printed. -/
 def fenvStr (fe : Bool) : String := if fe then ".fenv" else ""
@@ -500,8 +516,9 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
     | .intConst v, .int kk => .mk (.intConst (Elab.wrapTo c.t kk (-v))) ty .rvalue loc
     | .floatConst b, .float _ => .mk (.floatConst b.neg) ty .rvalue loc
     | _, _ => .mk (.unary .neg kind x) ty cat loc
-  -- The infinities `--emit=c` prints as `1.0 / 0.0`.
-  | .mk (.arith .div kind a b fa) ty cat loc =>
+  -- The infinities `--emit=c` printed as `1.0 / 0.0` (not an operation
+  -- with the `fenvAccess` flag, which raises an exception).
+  | .mk (.arith .div kind a b false) ty cat loc =>
     let a := simp c a
     let b := simp c b
     match a.node, b.node, ty.ty with
@@ -510,8 +527,8 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
       if (fk == .float || fk == .double || fk == .longDouble) && x == FloatBits.ofInt x.format 1 &&
           y == FloatBits.zero x.format then
         .mk (.floatConst (FloatBits.inf x.format false)) ty .rvalue loc
-      else .mk (.arith .div kind a b fa) ty cat loc
-    | _, _, _ => .mk (.arith .div kind a b fa) ty cat loc
+      else .mk (.arith .div kind a b false) ty cat loc
+    | _, _, _ => .mk (.arith .div kind a b false) ty cat loc
   -- The 128-bit constants `--emit=c` builds from two halves
   -- (`Emit.lit128`), and the most negative constants it prints as
   -- `(-M) - 1`: shifts, `|` and `-` of integer constants are folded when
@@ -593,6 +610,9 @@ mutual
 partial def px (e : Expr) : B String := do
   let c ← read
   let e := simp c e
+  -- The operation `--emit=c` stores to a `volatile` object.
+  if let some x := Elab.Fenv.sinkOf? e.node then return ← px x
+  let pf (fe : Bool) (x : Expr) : B String := if fe then px (fenvOperand c.p c.t x) else px x
   match e.node with
   | .var (.local n) => localName n
   | .var (.global s) =>
@@ -608,11 +628,11 @@ partial def px (e : Expr) : B String := do
   | .stringLit s => return "@" ++ target c.ext c.strs s
   | .conv .lvalue x _ _ | .conv .arrayDecay x _ _ | .conv .functionDecay x _ _ => px x
   | .conv .toTransparentUnion x _ _ => return s!"((transparent {← tyB e.ty}) {← px x})"
-  | .conv _ x _ fe => return s!"(({← tyB e.ty}){fenvStr fe} {← px x})"
+  | .conv _ x _ fe => return s!"(({← tyB e.ty}){fenvStr fe} {← pf fe x})"
   | .unary op k x => return s!"({if op == .neg then "neg" else "~"}.{arithKindStr k} {← px x})"
   | .logNot x => return s!"(! {← px x})"
-  | .arith op k a b fe => return s!"({arithOpName op}.{arithKindStr k}{fenvStr fe} {← px a} {← px b})"
-  | .cmp op k a b fe => return s!"({cmpOpName op}.{cmpKindStr k}{fenvStr fe} {← px a} {← px b})"
+  | .arith op k a b fe => return s!"({arithOpName op}.{arithKindStr k}{fenvStr fe} {← pf fe a} {← pf fe b})"
+  | .cmp op k a b fe => return s!"({cmpOpName op}.{cmpKindStr k}{fenvStr fe} {← pf fe a} {← pf fe b})"
   | .ptrAdd a i _ sub => return s!"(ptr{if sub then "-" else "+"} {← px a} {← px i})"
   | .ptrDiff a b n => return s!"(ptrdiff.{n} {← px a} {← px b})"
   | .vmPtrAdd a i n sub => return s!"(vmptr{if sub then "-" else "+"} {← px a} {← px i} {← px n})"
@@ -628,7 +648,7 @@ partial def px (e : Expr) : B String := do
   | .complexPart im x => return s!"({if im then "imag" else "real"} {← px x})"
   | .assign l r => return s!"(= {← px l} {← px r})"
   | .compoundAssign op k l r ct _ _ fe =>
-    return s!"({arithOpName op}=.{arithKindStr k}{fenvStr fe} {← tyB ct} {← px l} {← px r})"
+    return s!"({arithOpName op}=.{arithKindStr k}{fenvStr fe} {← tyB ct} {← px l} {← pf fe r})"
   | .ptrCompoundAssign l i _ sub => return s!"(ptr{if sub then "-=" else "+="} {← px l} {← px i})"
   | .intPtrAddAssign l q _ _ => return s!"(int+=ptr {← px l} {← px q})"
   | .incDec pre inc l k ct fe => return s!"({if pre then "pre" else "post"}{if inc then "++" else "--"}.{arithKindStr k}{fenvStr fe} {← tyB ct} {← px l})"
@@ -659,7 +679,7 @@ partial def px (e : Expr) : B String := do
       plain
     | _, _, _ => plain
   | .builtin b args n fe =>
-    return s!"(builtin {reprStr b}{fenvStr fe} {n}{String.join ((← args.toList.mapM px).map (" " ++ ·))})"
+    return s!"(builtin {reprStr b}{fenvStr fe} {n}{String.join ((← args.toList.mapM (pf fe)).map (" " ++ ·))})"
   | .vaArg ap => return s!"(va_arg {← tyB e.ty} {← px ap})"
   | .compoundLit name steps =>
     let root : Expr := .mk (.var (.local name)) e.ty .lvalue default
@@ -685,7 +705,7 @@ partial def px (e : Expr) : B String := do
   | .atomicExchange x v o => return s!"(atomic-xchg.{o.name} {← px x} {← px v})"
   | .atomicRMW op x v old o =>
     let ops ← match op with
-      | .arith a k ct _ _ => pure s!"{arithOpName a}.{arithKindStr k} {← tyB ct}"
+      | .arith a k ct _ _ fe => pure s!"{arithOpName a}.{arithKindStr k}{fenvStr fe} {← tyB ct}"
       | .nand k ct _ _ => pure s!"nand.{arithKindStr k} {← tyB ct}"
       | .ptrAdd n sub => pure s!"ptr{if sub then "-" else "+"}.{n}"
       | .intPtrAdd n _ => pure s!"int+ptr.{n}"
@@ -892,7 +912,7 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       let inName := prm.var.name ++ "#in"
       let inc := Elab.knrIncoming prm
       params := params.push s!"{← localName inName} : {← liftN (ty inc)}"
-      let x : Expr := .mk (.conv .cast (.mk (.conv .lvalue (.mk (.var (.local inName)) inc .lvalue default) false false) inc.unqual .rvalue default) true false)
+      let x : Expr := .mk (.conv .cast (.mk (.conv .lvalue (.mk (.var (.local inName)) inc .lvalue default) false false) inc.unqual .rvalue default) true prm.fenvAccess)
         prm.var.type.unqual .rvalue default
       entry := entry.push (.init prm.var.name #[.store #[] x])
       entryLocals := entryLocals.push prm.var.name

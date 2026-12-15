@@ -59,7 +59,12 @@ int main(void) {
     fesetround(FE_TONEAREST);
     for (int k = 0; k < N; k++) printf("%a%c", r[k], k + 1 < N ? ' ' : '\n');
   }
-  /* An unknown mode is refused, the mode unchanged. */
-  printf("%d %d\n", fesetround(-1) != 0, fegetround() == FE_TONEAREST);
+  /* An unknown mode is refused, the mode (here not the default one)
+     unchanged. */
+  fesetround(FE_DOWNWARD);
+  int refused = fesetround(-1) != 0;
+  int kept = fegetround() == FE_DOWNWARD;
+  fesetround(FE_TONEAREST);
+  printf("%d %d\n", refused, kept);
   return 0;
 }

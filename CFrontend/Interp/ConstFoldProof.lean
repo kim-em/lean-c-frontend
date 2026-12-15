@@ -784,11 +784,19 @@ theorem evalOperands_two (Γ : Check.Env) (a b : Expr) (wa wb : Value) (ha : Pla
     · exact hpb _ h'
   have hsum : (L.map (sz ·.1)).sum ≤ sz a + sz b := by
     simp only [L, List.map_append, List.sum_append]; omega
+  -- No leaf calls a function, so the leaves are not interleaved with
+  -- floating-point operations (`Fuel.evalInterleaved`).
+  have hnc : (L.map Prod.fst).toArray.any (mayCall s.ctx.pureFns) = false := by
+    rw [Array.any_eq_false]
+    intro i hi
+    simp only [List.size_toArray, List.length_map] at hi
+    simpa using (hmem i hi).2 s.ctx.pureFns
   rw [Fuel.evalOperands]
   simp only [bind_apply]
   rw [hfold]
   simp only
   rw [hleaves]
+  simp only [get_apply, hnc, Bool.false_and, Bool.false_eq_true, ↓reduceIte, bind_apply]
   obtain ⟨c1, hc1, rs, hun, hrs, hrv⟩ := unseq_pure loc (L.map Prod.fst).toArray
     ((L.map Prod.fst).toArray.map fun x => do let v ← Fuel.evalRV d x; pure { v := v })
     false (fun i => { v := L[i]!.2 }) (fun i => sz L[i]!.1) s (by simp)

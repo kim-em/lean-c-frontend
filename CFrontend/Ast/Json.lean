@@ -710,9 +710,11 @@ def wBuiltin : Builtin → EncM Unit
   | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
-  | .arith op k ct tc fc => do
+  | .arith op k ct tc fc fe => do
     kindObj "arith"; key "op"; wEnum op; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
-    key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
+    key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc
+    if fe then key "fenvAccess"; wBool true
+    close
   | .nand k ct tc fc => do
     kindObj "nand"; key "arithKind"; wArithKind k; key "computeType"; typeRef ct
     key "toCompute"; wEnum tc; key "fromCompute"; wEnum fc; close
@@ -993,7 +995,10 @@ def wLocal (v : LocalVar) : EncM Unit := do
 
 def wBody (b : FunctionBody) : EncM Unit := do
   openObj "params"
-  wArr b.params fun p => do openObj "var"; wLocal p.var; key "incoming"; typeRef p.incoming; close
+  wArr b.params fun p => do
+    openObj "var"; wLocal p.var; key "incoming"; typeRef p.incoming
+    if p.fenvAccess then key "fenvAccess"; wBool true
+    close
   key "locals"; wArr b.locals wLocal; key "knr"; wBool b.knr; key "body"; wStmt b.body; close
 
 def wFunction (f : FunctionDecl) : EncM Unit := do
@@ -1424,9 +1429,11 @@ def decRMWOp (j : Json) : DecM AtomicRMWOp := do
   let conv (fs : Array (String × Json)) (key : String) : DecM ConvKind := fld fs key (decEnum "conversion kind")
   match ← kindOf j what with
   | "arith" =>
-    let fs ← fields j what #["kind", "op", "arithKind", "computeType", "toCompute", "fromCompute"]
+    let fs ← fieldsOpt j what #["kind", "op", "arithKind", "computeType", "toCompute", "fromCompute"]
+      #["fenvAccess"]
     return .arith (← fld fs "op" (decEnum "arithmetic operator")) (← fld fs "arithKind" decArithKind)
       (← fld fs "computeType" decTypeRef) (← conv fs "toCompute") (← conv fs "fromCompute")
+      (← fldD fs "fenvAccess" false decBool)
   | "nand" =>
     let fs ← fields j what #["kind", "arithKind", "computeType", "toCompute", "fromCompute"]
     return .nand (← fld fs "arithKind" decArithKind) (← fld fs "computeType" decTypeRef)
@@ -1857,8 +1864,9 @@ def decLocal (j : Json) : DecM LocalVar := do
   return v
 
 def decParam (j : Json) : DecM Param := do
-  let fs ← fields j "a parameter" #["var", "incoming"]
-  return { var := ← fld fs "var" decLocal, incoming := ← fld fs "incoming" decTypeRef }
+  let fs ← fieldsOpt j "a parameter" #["var", "incoming"] #["fenvAccess"]
+  return { var := ← fld fs "var" decLocal, incoming := ← fld fs "incoming" decTypeRef,
+           fenvAccess := ← fldD fs "fenvAccess" false decBool }
 
 def decBody (j : Json) : DecM FunctionBody := do
   let fs ← fields j "a function body" #["params", "locals", "knr", "body"]

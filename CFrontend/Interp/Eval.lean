@@ -456,6 +456,7 @@ def floatOpNode (e : Expr) : Bool :=
   | .cmp _ k _ _ _ => Ast.Fenv.floatingCmp k
   | .conv k x _ _ => !(k matches .lvalue | .arrayDecay | .functionDecay | .toVoid) && runtimeFloatConv x e.ty.ty
   | .builtin b _ _ _ => b == .sqrt
+  | .atomicRMW (.arith _ k ..) .. => Ast.Fenv.floatingArith k
   | _ => false
 
 /-- The defined functions with floating-point operations. In a program that
@@ -950,9 +951,9 @@ ON`) rounds in the dynamic rounding mode and raises its exceptions
 above, which is right in the default mode only: one that can round,
 executed in another mode, is undefined (C11 7.6.1p2: the translator may
 have evaluated it in the default mode, or moved it), and the exceptions it
-raises are `unknown`. Long double operations, which GCC computes by calls
-of its run-time library on AArch64, are not supported with the flag; without
-it, they make every exception unknown. -/
+raises are `unknown`. Binary128 `long double` operations (AArch64), which
+GCC computes by calls of its run-time library, are covered as the others
+(`Float.Fenv`). -/
 
 open Float.Fenv (Exc) in
 /-- Record the exceptions `e` of an operation: raised, for one with the
@@ -990,7 +991,7 @@ def fenvBin (fe : Bool) (op : ArithOp) (x y : FloatBits) (loc : SrcPos) : M Floa
       raiseExc true ex
       noteFloat loc false [x, y] [r]
       return r
-    | none => fenvUnsupported loc "long double arithmetic"
+    | none => fenvUnsupported loc "x87 long double arithmetic"
   offScope loc
   let r := match o with
     | .add => x.add a64 y
@@ -1002,18 +1003,51 @@ def fenvBin (fe : Bool) (op : ArithOp) (x y : FloatBits) (loc : SrcPos) : M Floa
     raiseExc false ((Float.Fenv.binop a64 .nearestEven o x y).elim Float.Fenv.all (·.2))
   return r
 
-/-- Complex arithmetic (`complexArith`), with the flag `fe` for the parts
-computed by one operation each; the products and quotients of two complex
-values, and a real value divided by a complex one, computed by several
-operations (GCC calls its run-time library for them), are not supported
-with the flag, and make every exception unknown without it. -/
+/-- The operations of `CFrontend.Float.Complex` rounded in the mode `rm`,
+with their exceptions (`Float.Fenv`); a format they do not cover (none of
+those of complex values) gives the C view's value and every exception. -/
+def fenvComplexOps (a64 : Bool) (rm : IEEEFloat.RoundingMode) : Float.Complex.Ops :=
+  let d := Float.Complex.Ops.default a64
+  let bin (o : Float.Fenv.Op) (f : FloatBits → FloatBits → FloatBits × Nat) (x y : FloatBits) :=
+    (Float.Fenv.binop a64 rm o x y).getD ((f x y).1, Float.Fenv.all)
+  { add := bin .add d.add, sub := bin .sub d.sub, mul := bin .mul d.mul, div := bin .div d.div
+    fma := fun x y z => (Float.Fenv.fma a64 rm x y z).getD ((d.fma x y z).1, Float.Fenv.all)
+    convert := fun f x => (Float.Fenv.convert a64 rm f x).getD ((d.convert f x).1, Float.Fenv.all) }
+
+/-- Complex arithmetic (`complexArith`), with the flag `fe`: the parts
+computed by one operation each by `fenvBin`; the products and quotients of
+two complex values, and a real value divided by a complex one, which GCC
+computes by calls of its run-time library, by the algorithms of
+`CFrontend.Float.Complex` on the operations of the dynamic mode, raising
+their exceptions (`docs/INTERP.md`, *The floating-point environment*): for
+operands that are not all finite, whose results the algorithms' recovery
+computes, the exceptions are unknown. Without the flag, those make every
+exception unknown. -/
 def complexArithE (fe : Bool) (op : ArithOp) (dbl : Bool) (a b : Value) (loc : SrcPos) : M Value := do
   let bin (o : ArithOp) (x y : FloatBits) : M FloatBits := fenvBin fe o x y loc
   let neg (x : FloatBits) : M FloatBits := do
     noteFloat loc true [x] [x.neg]
     return x.neg
   let whole : M Value := do
-    if fe then fenvUnsupported loc "complex multiplication and division"
+    if fe then
+      let a64 := (← tgt).isAArch64
+      let o := fenvComplexOps a64 (← get).fenv.mode
+      let (ops, r) : List FloatBits × CFrontend.Float.Complex.CM (FloatBits × FloatBits) :=
+        match a, b, op with
+        | .complex x y, .complex u w, .mul => ([x, y, u, w], CFrontend.Float.Complex.mulM o x y u w)
+        | .complex x y, .complex u w, _ =>
+          ([x, y, u, w], if dbl then CFrontend.Float.Complex.divDoubleM a64 o x y u w
+            else CFrontend.Float.Complex.divFloatM o x y u w)
+        | .float x, .complex u w, _ =>
+          let z := FloatBits.zero x.format
+          ([x, u, w], if dbl then CFrontend.Float.Complex.divDoubleM a64 o x z u w
+            else CFrontend.Float.Complex.divFloatM o x z u w)
+        | _, _, _ => ([], pure (.zero .binary64, .zero .binary64))
+      let ((re, im), ex) := r.run 0
+      raiseExc true ex
+      if !ops.all (·.isFinite) then raiseExc false Float.Fenv.all
+      noteFloat loc false ops [re, im]
+      return .complex re im
     offScope loc
     let r ← complexArith op dbl a b loc
     raiseExc false Float.Fenv.all
@@ -1049,6 +1083,9 @@ one (C11 F.3, F.9.3). Those of complex values, which GCC makes of two
 comparisons, the second only when the first is equal, give unknown
 exceptions. -/
 def compareE (fe : Bool) (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool := do
+  -- Without the flag, any floating-point operation executed in another
+  -- mode than the default one is undefined (C11 7.6.1p2).
+  if !fe then offScope loc
   let r ← compare op kind a b loc
   match kind with
   | .float | .double | .longDouble =>
@@ -1056,13 +1093,13 @@ def compareE (fe : Bool) (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcP
     let y ← asFloat b loc
     let sig := op == .lt || op == .gt || op == .le || op == .ge
     if !Float.Fenv.covered x then
-      if fe then fenvUnsupported loc "a long double comparison"
+      if fe then fenvUnsupported loc "an x87 long double comparison"
       raiseExc false Float.Fenv.all
     else raiseExc fe (Float.Fenv.cmpExc sig x y)
   | _ =>
     let (x, y) ← asComplex a loc
     let (u, w) ← asComplex b loc
-    if fe && !Float.Fenv.covered x then fenvUnsupported loc "a long double comparison"
+    if fe && !Float.Fenv.covered x then fenvUnsupported loc "an x87 long double comparison"
     raiseExc false (if Float.Fenv.covered x then Float.Fenv.cmpExc false x u ||| Float.Fenv.cmpExc false y w
       else Float.Fenv.all)
   return r
@@ -1071,10 +1108,6 @@ def compareE (fe : Bool) (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcP
 def compareF (fe : Bool) (op : CmpOp) (kind : CmpKind) (a b : Value) (loc : SrcPos) : M Bool :=
   if Ast.Fenv.floatingCmp kind then compareE fe op kind a b loc else compare op kind a b loc
 
-/-- The order of the floating formats by precision and range. -/
-def _root_.CFrontend.FloatFormat.rank : FloatFormat → Nat
-  | .binary32 => 0 | .binary64 => 1 | .x87Extended => 2 | .binary128 => 3
-
 /-- A conversion from or to a floating type (C11 6.3.1.4, 6.3.1.5,
 6.3.1.6, 6.3.1.7), with the flag `fe`: to a floating type, rounded in the
 dynamic mode, raising its exceptions (invalid for a signalling NaN, even
@@ -1082,9 +1115,9 @@ widening); to `_Bool`, a comparison with zero; to another integer type,
 truncated, raising inexact or not for a value that is not integral (C11
 F.4 leaves it unspecified: an unknown exception, with the flag or without
 it; an infinity, a NaN or a value out of range is undefined, 6.3.1.4p1).
-Without the flag, the value is `convert`'s, and a conversion that can round
-(from an integer type, or narrowing) is undefined in another mode than the
-default one. -/
+Without the flag, the value is `convert`'s, and the conversion (but to the
+operand's own type, which is no operation) is undefined in another mode
+than the default one, as every floating-point operation without the flag. -/
 def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value := do
   let s ← get
   let t := s.ctx.target
@@ -1096,17 +1129,16 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
     if b.format == fmt then some (b, 0) else Float.Fenv.convert a64 mode fmt b
   -- To the floating format `fmt`, from the scalar `v` of type `src`, or
   -- its real part.
-  let toFloat (fmt : FloatFormat) : M (Option (FloatBits × Float.Fenv.Exc) × Bool) := do
+  let toFloat (fmt : FloatFormat) : M (Option (FloatBits × Float.Fenv.Exc)) := do
     match v, src with
-    | .float b, .float _ | .complex b _, .complex _ =>
-      return (part b fmt, fmt.rank < b.format.rank)
+    | .float b, .float _ | .complex b _, .complex _ => return part b fmt
     | _, _ =>
       let n ← forceInt v (intKindOf? p src) loc
-      return (Float.Fenv.ofInt a64 mode fmt n, true)
+      return Float.Fenv.ofInt a64 mode fmt n
   match dst with
   | .float k | .complex k =>
     let fmt := t.floatFormat k
-    let (r, rounds) ← toFloat fmt
+    let r ← toFloat fmt
     -- The imaginary part of a complex value converted to a complex type.
     let im : Option (FloatBits × Float.Fenv.Exc) := match v, src, dst with
       | .complex _ b, .complex _, .complex _ => part b fmt
@@ -1115,25 +1147,32 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
       match r, im with
       | some (re, e1), some (imv, e2) =>
         raiseExc true (e1 ||| e2)
-        noteFloat loc false (match v with | .float b => [b] | .complex x y => [x, y] | _ => []) [re]
+        -- Each part converted, as `convert` records it.
+        match v, src with
+        | .float b, .float _ => noteFloat loc (re.format == b.format) [b] [re]
+        | .complex x y, .complex _ =>
+          noteFloat loc (re.format == x.format) [x] [re]
+          if dst matches .complex _ then noteFloat loc (imv.format == y.format) [y] [imv]
+        | _, _ => pure ()
         match dst with
         | .complex _ => return .complex re imv
         | _ => return .float re
-      | _, _ => fenvUnsupported loc "a conversion from or to long double or a 128-bit integer type"
-    if rounds then offScope loc
+      | _, _ => fenvUnsupported loc "a conversion from or to x87 long double"
+    if !src.same dst then offScope loc
     let out ← convert src dst v loc
     match r, im with
     | some (_, e1), some (_, e2) => raiseExc false (e1 ||| e2)
     | _, _ => raiseExc false Float.Fenv.all
     return out
   | _ =>
+    if !fe then offScope loc
     let out ← convert src dst v loc
     match v with
     | .float b | .complex b _ =>
       let im := match v with | .complex _ i => i | _ => b
       if intKindOf? p dst == some .bool then
         if Float.Fenv.covered b then raiseExc fe (Float.Fenv.cmpExc false b im)
-        else if fe then fenvUnsupported loc "a conversion of a long double value"
+        else if fe then fenvUnsupported loc "a conversion of an x87 long double value"
         else raiseExc false Float.Fenv.all
       else if (b.toRat?.map fun q => q.den != 1).getD false then raiseExc false Float.Fenv.inexact
     | _ => pure ()
@@ -1209,18 +1248,14 @@ inductive Plan where
 memory itself. -/
 def combinerKids? (e : Expr) : Option (Array Expr) :=
   match e.node with
-  -- A floating operation with the `fenvAccess` flag is evaluated whole,
-  -- so that its place among the calls of its siblings (which may change
-  -- the rounding mode, or read the flags) is a choice too.
-  | .arith _ k a b fe => if fe && Ast.Fenv.floatingArith k then none else some #[a, b]
-  | .cmp _ k a b fe => if fe && Ast.Fenv.floatingCmp k then none else some #[a, b]
+  | .arith _ _ a b _ | .cmp _ _ a b _ => some #[a, b]
   | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
-  | .conv k x _ fe =>
+  | .conv k x _ _ =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
-    | _ => if fe && Ast.Fenv.floatingTy e.ty.ty then none else some #[x]
+    | _ => some #[x]
   | _ => none
 
 theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
@@ -1231,9 +1266,8 @@ theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
   cases nd <;> simp at h
   all_goals first
     | (subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
-    | (obtain ⟨-, h⟩ := h; subst h; simp at hk; simp at hn; (try rcases hk with rfl | rfl | rfl) <;> omega)
     | (rename_i ck _ _ _; cases ck <;> simp at h <;>
-        (obtain ⟨-, h⟩ := h; subst h; simp at hk; simp at hn; subst hk; omega))
+        (subst h; simp at hk; simp at hn; subst hk; omega))
 
 /-- Flatten `e`, appending its leaves to `leaves`. -/
 def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
@@ -1246,6 +1280,42 @@ def mkPlan (e : Expr) (leaves : Array Expr) : Plan × Array Expr :=
   | none => (.leaf leaves.size, leaves.push e)
 termination_by e
 decreasing_by exact sizeOf_lt_of_combinerKids _h (by assumption)
+
+/-- Whether combining at the node `e` acts on the floating-point
+environment: a floating-point operation (`floatOpNode`) with the
+`fenvAccess` flag, which reads the dynamic rounding mode and raises its
+exceptions, or any one in a program that observes the environment
+(`Ctx.fenvUsed`: its exceptions are unknown there, and it is undefined in
+another mode than the default one). Its place among the calls of its
+siblings' leaves, which may change the mode or test the flags, is a
+choice (`evalInterleaved`). -/
+def envEvent (used : Bool) (e : Expr) : Bool :=
+  floatOpNode e && (used || match e.node with
+    | .arith _ _ _ _ fe | .cmp _ _ _ _ fe | .conv _ _ _ fe => fe
+    | _ => false)
+
+/-- Whether a plan has a node that is an `envEvent`. -/
+partial def Plan.hasEvent (used : Bool) : Plan → Bool
+  | .leaf _ => false
+  | .node e kids => envEvent used e || kids.any (Plan.hasEvent used)
+
+/-- The leaves (by index) of a plan, appended to `acc`. -/
+partial def Plan.leaves : Plan → Array Nat → Array Nat
+  | .leaf i, acc => acc.push i
+  | .node _ kids, acc => kids.foldl (fun acc k => k.leaves acc) acc
+
+/-- The `envEvent` nodes of a plan, appended to `evs` innermost first,
+each replaced by the leaf `base + k` (`k` its index in `evs`), in the plan
+returned and in the events that contain it. -/
+partial def Plan.extractEvents (used : Bool) (base : Nat) (pl : Plan) (evs : Array Plan) :
+    Plan × Array Plan :=
+  match pl with
+  | .leaf i => (.leaf i, evs)
+  | .node e kids =>
+    let (kids, evs) := kids.foldl (init := (#[], evs)) fun (ks, evs) k =>
+      let (k, evs) := k.extractEvents used base evs
+      (ks.push k, evs)
+    if envEvent used e then (.leaf (base + evs.size), evs.push (.node e kids)) else (.node e kids, evs)
 
 /-! ## Functions -/
 
@@ -1596,15 +1666,65 @@ def materialize (dn : Nat) (e : Expr) : M LVal := do
 termination_by structural dn
 
 /-- Evaluate unsequenced operands, flattened (see `Plan`): the leaves of all
-of them in a chosen order, then the nodes that combine their values. -/
+of them in a chosen order, then the nodes that combine their values; with
+calls among the leaves and nodes that act on the floating-point
+environment, by `evalInterleaved`. -/
 def evalOperands (dn : Nat) (loc : SrcPos) (es : Array Expr) : M (Array Value × Nat × Nat) := do
   let dn + 1 := dn | outOfDepth
   let (plans, leaves) := es.foldl (init := (#[], #[])) fun (ps, ls) e =>
     let (p, ls) := mkPlan e ls
     (ps.push p, ls)
+  let s ← get
+  if leaves.any (mayCall s.ctx.pureFns) && plans.any (Plan.hasEvent s.ctx.fenvUsed) then
+    evalInterleaved dn loc plans leaves
+  else
   let (rs, a, b) ← unseq loc leaves (leaves.map fun x => do return { v := ← evalRV dn x })
   let vals := rs.map (·.v)
   return (← plans.mapM (runPlan dn vals), a, b)
+termination_by structural dn
+
+/-- `evalOperands` for leaves with calls and nodes that act on the
+floating-point environment (`envEvent`), each of which is evaluated once
+the leaves it combines are, and before or after each later call (a choice;
+two such nodes, or one and a leaf without a call, commute): the leaves in
+a chosen order (as `unseq`), and before each call, every node then ready
+or not. -/
+def evalInterleaved (dn : Nat) (loc : SrcPos) (plans : Array Plan) (leaves : Array Expr) :
+    M (Array Value × Nat × Nat) := do
+  let dn + 1 := dn | outOfDepth
+  let s ← get
+  let n := leaves.size
+  let (plans, evs) := plans.foldl (init := (#[], #[])) fun (ps, evs) p =>
+    let (p, evs) := p.extractEvents s.ctx.fenvUsed n evs
+    (ps.push p, evs)
+  let deps := evs.map (·.leaves #[])
+  let priv := s.ctx.privateLocals[s.frame.fn]?.getD {}
+  let order ← chooseOrder leaves (leaves.map (!trivialExpr priv ·))
+  let start := (← get).log.size
+  let mut vals : Array Value := Array.replicate (n + evs.size) default
+  let mut done : Array Bool := Array.replicate (n + evs.size) false
+  let mut ranges : Array (Nat × Nat) := Array.replicate n (0, 0)
+  for i in order do
+    if mayCall s.ctx.pureFns leaves[i]! then
+      for h : k in [0:evs.size] do
+        if !done[n + k]! && deps[k]!.all (done[·]!) then
+          if (← choose 2) == 0 then
+            vals := vals.set! (n + k) (← runPlan dn vals evs[k])
+            done := done.set! (n + k) true
+    let a := (← get).log.size
+    let v ← evalRV dn leaves[i]!
+    let b := (← get).log.size
+    vals := vals.set! i v
+    done := done.set! i true
+    ranges := ranges.set! i (a, b)
+  for h : k in [0:evs.size] do
+    if !done[n + k]! then
+      vals := vals.set! (n + k) (← runPlan dn vals evs[k])
+      done := done.set! (n + k) true
+  for i in [0:ranges.size] do
+    for j in [i + 1:ranges.size] do
+      checkUnseq loc ranges[i]! ranges[j]!
+  return (← plans.mapM (runPlan dn vals), start, (← get).log.size)
 termination_by structural dn
 
 /-- The value of a flattened operand, from the values of its leaves. -/
@@ -1833,17 +1953,16 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let vt := e.ty.ty
     let old := rs[0]!.v
     let new ← match op with
-      | .arith aop kind cty _ _ =>
-        -- Never in the scope of `FENV_ACCESS ON` (the elaborator rejects
-        -- it there): a floating one is an operation without the flag.
-        let r ← arithF false aop kind (← convertF false vt cty.ty old loc) rs[1]!.v loc
+      | .arith aop kind cty _ _ fe =>
+        -- With the flag, as a compound assignment with it.
+        let r ← arithF fe aop kind (← convertF fe vt cty.ty old loc) rs[1]!.v loc
         -- A complex operation's result has the complex type, as in
         -- compound assignment.
         let rty : CType := match kind with
           | .complexFloat => .complex .float
           | .complexDouble => .complex .double
           | _ => cty.ty
-        convertF false rty vt r loc
+        convertF fe rty vt r loc
       | .nand kind cty _ _ =>
         let r ← arith .bitAnd kind (← convert vt cty.ty old loc) rs[1]!.v loc
         convert cty.ty vt (← unaryOp .bitNot kind r loc) loc
@@ -1955,7 +2074,7 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
         raiseExc true ex
         noteFloat loc false [x] [r]
         return .float r
-      | none => fenvUnsupported loc "long double sqrt"
+      | none => fenvUnsupported loc "x87 long double sqrt"
     offScope loc
     let r := x.sqrt a64
     noteFloat loc false [x] [r]
@@ -2052,7 +2171,8 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
       for h : i in [0:body.params.size] do
         let prm := body.params[i]
         let v := (args[i]?.map (·.2)).getD .missing
-        let v ← if body.knr then convert prm.incoming.ty prm.var.type.ty v loc else pure v
+        -- (A K&R parameter's conversion: with its `fenvAccess` flag.)
+        let v ← if body.knr then convertF prm.fenvAccess prm.incoming.ty prm.var.type.ty v loc else pure v
         let ids ← enterLocals' prm.var loc
         let lv : LVal := { ptr := .addr ids 0, ty := prm.var.type, align := ← typeAlign prm.var.type.ty }
         let _ ← writeLV lv v prm.var.loc (init := true)

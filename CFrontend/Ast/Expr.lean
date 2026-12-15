@@ -428,8 +428,13 @@ inductive AtomicRMWOp where
   (of `computeType`, or of its own promoted type for shifts) by `op` in
   `kind`, and the result converted back to `A` with `fromCompute`. The GCC
   fetch builtins on signed types, which wrap (GCC manual, *__atomic
-  Builtins*), compute in the corresponding unsigned type. -/
+  Builtins*), compute in the corresponding unsigned type. `fenvAccess`:
+  a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
+  (the conversions and the operation round in the dynamic mode and raise
+  their exceptions, as those of a `compoundAssign` with the flag;
+  `docs/AST.md`, *The floating-point environment*). -/
   | arith (op : ArithOp) (kind : ArithKind) (computeType : QualType) (toCompute fromCompute : ConvKind)
+      (fenvAccess : Bool := false)
   /-- GCC's nand, `~(old & operand)`: computed as `arith .bitAnd`, then `~`
   in `kind`, then converted back. -/
   | nand (kind : ArithKind) (computeType : QualType) (toCompute fromCompute : ConvKind)

@@ -683,7 +683,10 @@ A defined function's `FunctionBody` has:
   type the caller passes (`incoming`). They differ only for a K&R
   definition (`knr`), where `incoming` is the promoted type
   (6.5.2.2p6: `float` becomes `double`, small integers `int`); on entry the
-  incoming value is converted to the declared type as if by assignment;
+  incoming value is converted to the declared type as if by assignment,
+  a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
+  when the parameter's `fenvAccess` is set (*The floating-point
+  environment*);
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
   `x.N`), its type and alignment, `explicitAlign` (optional), the
@@ -1587,13 +1590,19 @@ have to combine with the dynamic one) together with `FENV_ACCESS ON` is
 
 - `arith` and `cmp` of a floating kind (`float`, `double`, `longDouble`,
   `complexFloat`, `complexDouble`), and `compoundAssign` and `incDec` of
-  one (the flag covers the operation and both conversions);
+  one (the flag covers the operation and both conversions), and likewise
+  the `arith` operation of an `atomicRMW` (*Atomic operations*: the flag is
+  the operation's `fenvAccess` member);
 - a value conversion (`usualArith`, `defaultArgPromotion`, `assign`, `cast`,
   `toBool`) between different types at least one of which is real
   floating or complex, but for a floating constant converted to an integer
   type, which is converted at translation time like an integer constant
   expression (6.6p6, F.8.4);
-- `builtin sqrt`.
+- `builtin sqrt`;
+- the conversion of a K&R parameter's promoted argument (`double`) to its
+  declared type (`float`) at entry (`FunctionBody.knr`): the flag is the
+  parameter's `fenvAccess` member (`Param.fenvAccess`), set when the
+  definition is in the scope.
 
 Negation (`unary neg`), `complexPart`, and the tests of a floating value
 for zero by `logNot`, `logAnd`, `logOr`, `cond` and the conditions of
@@ -1613,12 +1622,6 @@ the flag may be folded or moved, and runs in the default mode: if it runs
 under another mode, the behaviour is undefined (7.6.1p2), and if a flag
 test depends on it, the result is unspecified.
 
-The elaborator rejects, in the scope, what no node can carry: an old-style
-definition with a `float` parameter, whose promoted argument's conversion
-to `float` is implicit (`FunctionBody.knr`), and a floating-point compound
-assignment to an atomic object (`atomicRMW`), both
-`unsupported.fenv-access`.
-
 **`--emit=c`.** GCC ignores `#pragma STDC FENV_ACCESS` (with a warning
 under `-Wunknown-pragmas`); its `-frounding-math` alone is not enough:
 GCC still folds conversions of constants and operations on constants whose
@@ -1631,21 +1634,41 @@ optimisers (`-O1` and up) move and remove operations across calls of
   `#pragma GCC optimize ("O0", "rounding-math")` before it and `#pragma GCC
   pop_options` after it;
 - writes the pragmas again, from the flags (so that the output elaborates
-  to the same flags): a definition whose body's own operations have the
-  flag is between `#pragma STDC FENV_ACCESS ON` and `#pragma STDC
-  FENV_ACCESS OFF` at file scope, and a block or statement expression
-  whose own operations (not those of the blocks and statement expressions
-  in it) have the flag, or are floating-point operations without it, when
+  to the same flags): a definition whose parameters' size expressions
+  (or K&R parameters' conversions) have the flag, or, without
+  floating-point operations there, whose body's own operations have it, is
+  between `#pragma STDC FENV_ACCESS ON` and `#pragma STDC FENV_ACCESS OFF`
+  at file scope; a body, block or statement expression whose own
+  operations (not those of the blocks, statement expressions and bodies of
+  selection and iteration statements in it, which the output prints as
+  blocks) have the flag, or are floating-point operations without it, when
   the enclosing scope's are not, begins with `_Pragma("STDC FENV_ACCESS
   ON")` (or `OFF`); a block with no floating-point operation of its own
   takes the enclosing state. GCC's `-Wunknown-pragmas` is disabled for the
-  file;
-- prints a floating constant operand of an operation with the flag, an
-  integer constant operand of magnitude at least 2^24 of a conversion with
-  the flag (which may round), and an infinity or NaN anywhere in the scope
-  (which the printer otherwise writes as a division, *Floating constants*)
-  as a read of an internal `static const volatile` object initialised with
-  it, `__lcf_fenv`, which GCC does not fold.
+  file. (A K&R parameter's conversion is printed as an assignment at the
+  start of the body, in the body's state: of a definition in the scope of
+  `ON` whose body begins with `#pragma STDC FENV_ACCESS OFF`, the output
+  loses that conversion's flag, a known limit.);
+- prints an operand of an operation with the flag that is a constant
+  expression (a floating or complex constant, an integer of magnitude at
+  least 2^24, which a conversion may round, or any other arithmetic
+  constant expression without reads, calls or operations with the flag,
+  such as `-0.1` or `9007199254740992LL + 1`), and a NaN that the printer
+  otherwise writes as a division (*Floating constants*) anywhere in the
+  scope, as a read of an internal `static const volatile` object
+  initialised with its value, `__lcf_fenv`, which GCC does not fold: at
+  file scope, or, in an inline definition (and with file-scope `asm`), in
+  the body (but for those of its parameters' declarators, at file scope);
+- prints an operation with the flag whose value is discarded (an
+  expression statement, the operand of a cast to `void`, the left operand
+  of a comma, the third clause of a `for`) or used by an operation GCC may
+  fold without evaluating it (anything but an operation with the flag, an
+  assignment, a call, a builtin, an atomic operation, a conversion, a
+  negation, an arm of a conditional or the right operand of a comma, which
+  pass the use on), such as `(int)(a / b) * 0` or `a < b || 1`, as `({
+  volatile T __lcf_fenv_rN; __lcf_fenv_rN = x; __lcf_fenv_rN; })`, which GCC
+  evaluates (but in a parameter's declarator, where a statement expression
+  is not allowed).
 
 The output then computes what the program does, in every mode, at every
 optimisation level (tests/interp/progs/fenv_round.c and fenv_flags.c, whose
@@ -1673,10 +1696,11 @@ other operands are rvalues of the object's non-atomic type unless stated.
 - `atomicExchange obj val order`: stores `val`; the value is the old value.
 - `atomicRMW op obj val fetchOld order`: replaces the value `x` by
   `x op val` and gives the old value (`fetchOld`) or the new one. `op` is
-  `arith o kind computeType toCompute fromCompute` (as `compoundAssign`:
-  `x` is converted to `computeType` by `toCompute`, combined with `val`,
-  which already has `computeType` or, for shifts, its promoted type, and
-  converted back by `fromCompute`), `nand kind computeType toCompute
+  `arith o kind computeType toCompute fromCompute fenvAccess` (as
+  `compoundAssign`: `x` is converted to `computeType` by `toCompute`,
+  combined with `val`, which already has `computeType` or, for shifts, its
+  promoted type, and converted back by `fromCompute`; `fenvAccess` is the
+  flag of *The floating-point environment*), `nand kind computeType toCompute
   fromCompute` (`~(x & val)`), `ptrAdd elemSize subtract` (pointer
   arithmetic by `val` times `elemSize`, `val` a promoted integer), or
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
@@ -2319,7 +2343,8 @@ the layouts are those of the original.
   The normalisation of *Idempotence* (`--emit=decls`) prints neither
   conversion kinds nor the flag.
 - Floating constants are exact hexadecimal constants (`0x1.8p+1`,
-  `0x1p-3F`); a negative one is a negation, an infinity `(0x1p+0 / 0x0p+0)`.
+  `0x1p-3F`); a negative one is a negation, an infinity `__builtin_inf()`
+  (`__builtin_inff()`, `__builtin_infl()`).
 - String literals are the arrays that hold them: `static char __str_N[n] =
   "...";` (the element type of the literal, `const` if the AST refers to
   it as `const`, as for `__func__`), except in an inline definition and
@@ -2573,8 +2598,11 @@ normalisation:
   file-scope `asm`), lifted block
   statics (without file-scope `asm`) and file-scope compound literals become internal-linkage
   globals, and the generated `__lcf_zeros` and `__lcf_init` arrays appear;
-- in the scope of `#pragma STDC FENV_ACCESS ON`, the constants the printer
-  writes as `__lcf_fenv` objects (*The floating-point environment*) become
+- in the scope of `#pragma STDC FENV_ACCESS ON`, the statement expressions
+  that store an operation to a `__lcf_fenv_r` object are the operation, a
+  constant expression operand of an operation with the flag is its value,
+  and the constants the printer writes as `__lcf_fenv` objects (*The
+  floating-point environment*) become
   reads of those objects (internal-linkage globals, not listed, each read
   normalised as its constant); the `fenvAccess` flags are kept (`--emit=decls`
   prints them as `.fenv`);
@@ -2662,7 +2690,7 @@ static data, and every function body, under the normalisation above:
   element type of a string literal's decayed array (`__func__` is `const`;
   a string literal printed as a literal is not). Integer and enum
   conversions and negations of integer constants are folded, negations of
-  floating constants are folded, and `1.0 / 0.0` is the infinity;
+  floating constants are folded, and `1.0 / 0.0` (without the flag) is the infinity;
 - a K&R parameter whose type changes is listed as an incoming parameter of
   the promoted type and a local initialised from it on entry, and a call
   without a prototype to a function the output declares with one gets the
@@ -2724,7 +2752,8 @@ may meet a kind or field it does not know and reject the document (as this
 decoder does). What changes the version after that point is to be set when
 version 1 is declared stable. The last such addition is the optional
 `fenvAccess` member of `conv`, `arith`, `cmp`, `compoundAssign`, `incDec`
-and `builtin` (*The floating-point environment*): a document without it is
+and `builtin`, of the `arith` read-modify-write operation and of a
+parameter (*The floating-point environment*): a document without it is
 read as before, and a program without `#pragma STDC FENV_ACCESS ON` has
 none.
 `decode` checks `format` and `version` before anything else, and refuses any
@@ -2950,7 +2979,8 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
 - Memory orders: `"relaxed"`, `"consume"`, `"acquire"`, `"release"`,
   `"acqRel"`, `"seqCst"`. A read-modify-write operation (`AtomicRMWOp`) is
   `{"kind":"arith","op":O,"arithKind":A,"computeType":T,"toCompute":C,
-  "fromCompute":C}`, `{"kind":"nand","arithKind":A,"computeType":T,
+  "fromCompute":C}` (then `"fenvAccess":true` when the flag is set; a
+  missing member is false), `{"kind":"nand","arithKind":A,"computeType":T,
   "toCompute":C,"fromCompute":C}`, `{"kind":"ptrAdd","elemSize":N,
   "subtract":B}` or `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
@@ -3045,7 +3075,8 @@ accepts either case).
   `"inlineOnly"` or `"internal"`), `isInline`, `noreturn`, `alwaysInline`,
   `noinline`, `attrs`, `align` (null or N), `body` (null or a
   `FunctionBody`), `loc`.
-- `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`), `locals`
+- `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`, then
+  `"fenvAccess":true` when the parameter's flag is set), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
   (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
   the optional `"explicitAlign":N` (absent means none; a power of 2, at

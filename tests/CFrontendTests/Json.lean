@@ -267,6 +267,13 @@ def ast : List TestCase :=
     checkEq "fenvAccess: written for the flagged nodes of all six kinds, and read back"
       (errorsOf src, n, kinds.length, encodeDecode fp == some fp, (t.splitOn "\"fenvAccess\":false").length)
       ([], 10, 6, true, 1)),
+   (let src := "#pragma STDC FENV_ACCESS ON\n_Atomic double a;\n" ++
+      "void f(double y) { a *= y; }\nfloat g(x) float x; { return x; }\n"
+    let fp := elabC src
+    let t := JsonCodec.encodeString fp
+    checkEq "fenvAccess: on an atomic operation and a parameter, and read back"
+      (errorsOf src, (t.splitOn "\"fenvAccess\":true").length - 1, encodeDecode fp == some fp)
+      ([], 2, true)),
    check "no fenvAccess member without the pragma"
      ((text.splitOn "fenvAccess").length == 1),
    check "a floating constant whose format is not its type's is not encoded"

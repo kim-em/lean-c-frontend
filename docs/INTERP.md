@@ -631,27 +631,42 @@ environment*). A run's state has the mode (initially to nearest), the set
 of raised exceptions (invalid, divide-by-zero, overflow, underflow,
 inexact; initially none) and the set of unknown ones.
 
-- An operation with the flag on `float` or `double` values (`+`, `-`, `*`,
-  `/`, `sqrt`, the conversions between them and from the 64-bit and
-  narrower integer types, the comparisons, the compound assignments and
-  increments, and complex addition and subtraction, and multiplication and
-  division by a real value, which are those operations on the parts)
-  rounds in the mode, through `lean-hardware-float`'s operations with a
-  rounding mode (`X86Float.F32/F64.addWith` and the others, and
-  `AArch64Float`'s with the environment's `rmode`; `CFrontend/Float/Fenv.lean`),
-  and adds the exceptions IEEE 754 gives it (underflow as the target's
-  hardware detects it) to the raised set: the relational operators raise
+- An operation with the flag on `float`, `double` or binary128 `long
+  double` (`aarch64-linux`) values (`+`, `-`, `*`, `/`, `sqrt`, the
+  conversions between them and from the integer types, `__int128`
+  included, the comparisons, the compound assignments and increments, the
+  atomic compound assignments, the conversion of a K&R `float` parameter,
+  and complex addition and subtraction, and multiplication and division by
+  a real value, which are those operations on the parts) rounds in the
+  mode, through `lean-hardware-float`'s operations with a rounding mode
+  (`X86Float.F32/F64.addWith` and the others, and `AArch64Float`'s with the
+  environment's `rmode`; for binary128 and the integers outside the 64-bit
+  range, which GCC converts in its run-time library, the reference
+  operations `IEEEFloat.Ref` at the policy of `long double` arithmetic;
+  `CFrontend/Float/Fenv.lean`), and adds the exceptions IEEE 754 gives it
+  (underflow as the target's hardware detects it) to the raised set (GCC's
+  run-time library rounds in the dynamic mode and raises as the
+  instructions do: black-box tests, `tests/ldbl128/progs/fenv.c`): the relational operators raise
   invalid for a NaN operand, `==` and `!=` only for a signalling one (F.9.3),
   a conversion between `float` and `double` raises invalid for a
   signalling NaN, even widening. A conversion with the flag to an integer
   type (other than `_Bool`, which is a comparison with zero) truncates as
   without it; whether it raises inexact for a value that is not integral
   C leaves unspecified (F.4), so that exception becomes unknown.
+- A complex product or quotient with the flag (of two complex values, or
+  a real value divided by a complex one), which GCC computes by a call of
+  its run-time library, is computed by the algorithms of *Complex
+  multiplication and division* on the operations of the mode, and raises
+  the exceptions of those operations (black-box tests against GCC 13 and
+  15 and the AArch64 cross compiler, tests/interp/progs/fenv_complex.c;
+  in a directed mode, Smith's algorithm computes `b - a·r`, not `(-a)·r +
+  b`). For operands that are not all finite, whose results the
+  algorithms' recovery computes, every exception also becomes unknown.
 - An operation without the flag computes as before, rounding to nearest.
-  If it can round (arithmetic, `sqrt`, a narrowing conversion or one from
-  an integer type) and the mode is not to nearest, the run stops with
-  `ub fenv-access-off` (7.6.1p2: the operation may have been evaluated at
-  translation time, or in the default mode). The exceptions it would raise
+  If the mode is not to nearest, the run stops with `ub fenv-access-off`
+  (7.6.1p2: the operation may have been evaluated at translation time, or
+  in the default mode), for every floating-point operation: arithmetic,
+  `sqrt`, comparisons and conversions (but to the operand's own type). The exceptions it would raise
   become unknown when the program can observe them (it declares one of
   `<fenv.h>`'s functions or has an operation with the flag): C leaves them
   undefined (the translator may have moved or removed it). So do those of
@@ -668,12 +683,16 @@ inexact; initially none) and the set of unknown ones.
 - `printf` (and `fprintf`, `vprintf`, `vfprintf`) of a floating argument
   in a mode other than to nearest is `unsupported fenv-printf`: glibc
   rounds its conversions in the current mode, which is not modelled.
-- With the flag, complex multiplication and division of two complex values
-  and a real value divided by a complex one (GCC computes them in its
-  run-time library), operations on `long double` (x87 extended on
-  `x86_64-linux`, binary128 on `aarch64-linux`) and conversions from and to
-  the 128-bit integer types are `unsupported fenv-access`. Without the flag
-  they compute as before, with all their exceptions unknown.
+- With the flag, operations on x87 extended `long double`
+  (`x86_64-linux`) are `unsupported fenv-access`.
+- Unsequenced operands: an operation with the flag (or, in a program that
+  observes the environment, any floating-point operation) whose operands
+  are flattened (*Unspecified orders*) is evaluated once the values it
+  combines are, and before or after each later call among its siblings'
+  evaluations, a choice that the exploration covers: in `(a() + b()) +
+  c()`, `c()` may come between the two inner calls, and in `(int)x +
+  (fetestexcept(FE_INEXACT) != 0)` the conversion may come before or after
+  the test.
 
 The other functions of the libc model and the builtins compute as before:
 `__builtin_fabs`, `creal`, `cimag` and `conj` are exact and raise

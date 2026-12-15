@@ -432,26 +432,32 @@ Not yet complete, and what remains for each:
   folded; static initialisers and integer constant expressions are still
   evaluated rounding to nearest. `--emit=c` writes the pragmas again from
   the flags, compiles each definition with flagged operations with
-  `#pragma GCC optimize ("O0", "rounding-math")` and reads constant
-  operands from `static const volatile` objects, so that GCC (which
-  ignores the pragma) computes what the program does. The interpreter
-  models the dynamic rounding mode and the five exception flags for
-  `float` and `double` (`fesetround`, `fegetround`, `feclearexcept`,
-  `feraiseexcept`, `fetestexcept`), reports an operation without the flag
-  run in another mode as `ub fenv-access-off`, and reports as unsupported
-  what it does not model (`fenv-flags`: a flag that depends on operations
-  outside the scope; `fenv-printf`; `fenv-access`: `long double`, complex
-  `*` and `/`). Not supported in the scope: an old-style definition with a
-  `float` parameter, a floating compound assignment to an atomic object
-  (`unsupported.fenv-access`), and C23's `FENV_ROUND FE_TONEAREST`
-  (`unsupported.pragma`); `FENV_ROUND` with another direction than
+  `#pragma GCC optimize ("O0", "rounding-math")`, reads constant
+  operands (constant expressions included) from `static const volatile`
+  objects and stores operations whose values are discarded or may be
+  folded away to `volatile` objects, so that GCC (which ignores the
+  pragma) computes what the program does. The interpreter models the
+  dynamic rounding mode and the five exception flags for `float`,
+  `double` and binary128 `long double`, conversions from `__int128`
+  included (`fesetround`, `fegetround`, `feclearexcept`, `feraiseexcept`,
+  `fetestexcept`), and complex `*` and `/` as GCC's run-time library
+  computes them in the mode; it explores the places of flagged operations
+  among sibling calls, reports a floating-point operation without the
+  flag run in another mode as `ub fenv-access-off`, and reports as
+  unsupported what it does not model (`fenv-flags`: a flag that depends on
+  operations outside the scope; `fenv-printf`; `fenv-access`: x87 `long
+  double`). Atomic floating compound assignments and the conversions of
+  K&R `float` parameters carry the flag too (on the atomic operation and
+  on the parameter). Not supported in the scope: C23's `FENV_ROUND
+  FE_TONEAREST` (`unsupported.pragma`); `FENV_ROUND` with another direction than
   `FE_TONEAREST` or `FE_DYNAMIC` stays `unsupported.pragma` everywhere.
   `docs/AST.md`, *The floating-point environment*; `docs/INTERP.md`, *The
   floating-point environment*. Tests in `tests/elab/fail/pragma-fenv-*.c`,
-  `pragma-stdc-malformed.c` and `fenv-access-*.c`,
+  `pragma-stdc-malformed.c` and `pragma-fenv-access-round.c`,
   `tests/elab/ok/pragma-fenv-access.c`, `tests/CFrontendTests/Bodies.lean`
-  (which operations get the flag), `tests/interp/progs/fenv_*.c` (against
-  GCC `-frounding-math` builds, on x86-64 and AArch64), `tests/interp/ub`
+  (which operations get the flag), `tests/interp/progs/fenv_*.c` and
+  `tests/ldbl128/progs/fenv.c` (against GCC `-frounding-math` builds, on
+  x86-64 and AArch64), `tests/interp/ub`
   and `unsupported/fenv_*.c`, and `tests/cli/run.sh` (both preprocessors,
   and the `--emit=c` output at `-O2`).
 - `long double` in every type position under a profile (#79):

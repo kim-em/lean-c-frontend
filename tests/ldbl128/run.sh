@@ -57,7 +57,10 @@ runguest() { timeout 120 $RUN "$1" > "$2"; echo "exit $?"; }
 
 for p in "$ROOT"/tests/ldbl128/progs/*.c; do
   n=$(basename "$p")
-  if ! "$CROSS" -O0 -w -o "$WORK/p" "$p" -lm 2> "$WORK/err"; then
+  # `gcc-flags: FLAGS` on the first two lines (tests/interp/run.sh).
+  gflags=$(head -2 "$p" | sed -n 's|.*gcc-flags: \([^*]*[^* ]\) *\*/.*|\1|p')
+  # shellcheck disable=SC2086
+  if ! "$CROSS" -O0 $gflags -w -o "$WORK/p" "$p" -lm 2> "$WORK/err"; then
     bad "$n: the cross compiler rejects it: $(head -1 "$WORK/err")"; continue
   fi
   st=$(runguest "$WORK/p" "$WORK/gcc.out")

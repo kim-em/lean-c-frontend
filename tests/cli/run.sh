@@ -941,8 +941,18 @@ cat > fenv.c <<'FEOF'
 #include <stdio.h>
 #pragma STDC FENV_ACCESS ON
 static double third(void) { return 1.0 / 3.0; }
-static float narrow(void) { return (float)0.1; }
-static double big(void) { return (double)9007199254740993LL; }
+static float narrow(void) { return (float)0.1 + (float)-0.1 + (float)0.1; }
+static double big(void) { return (double)9007199254740993LL + (double)(9007199254740992LL + 3); }
+/* A discarded operation, and one GCC could fold away, still raise. */
+static int discarded(void) {
+  volatile double a = 1.0, b = 3.0;
+  feclearexcept(FE_ALL_EXCEPT);
+  a / b;
+  int r = fetestexcept(FE_INEXACT) != 0;
+  feclearexcept(FE_ALL_EXCEPT);
+  r += (int)(a / b) * 0;
+  return r + 2 * (fetestexcept(FE_INEXACT) != 0);
+}
 static double zero(void) { return 1.0 - 1.0; }
 static double inf(void) { return __builtin_inf() - 1.0; }
 #pragma STDC FENV_ACCESS OFF
@@ -966,18 +976,26 @@ int main(void) {
   feclearexcept(FE_ALL_EXCEPT);
   double q = third();
   printf("%d %a %a\n", fetestexcept(FE_INEXACT) != 0, q, mixed(1.0));
-  return 0;
+  int d = discarded();
+  printf("%d\n", d);
+  return d;
 }
 FEOF
 if command -v "${GCC:-gcc}" > /dev/null; then
   ok=0
-  if "$BIN" -w --run fenv.c > fenv-run.txt 2> err.txt && grep -q '^observation 1: exit 0$' fenv-run.txt &&
+  # (The exit status and the stdout of the one observation, both compared.)
+  # (`--run` exits with the program's status, 3.)
+  "$BIN" -w --run fenv.c > fenv-run.txt 2> err.txt; rs=$?
+  if [ $rs = 3 ] && grep -q '^observation 1: exit 3$' fenv-run.txt &&
+      ! grep -q '^observation 2:' fenv-run.txt &&
       "$BIN" -w --emit=c fenv.c -o fenv-out.c 2>> err.txt && "$BIN" --emit=c fenv-out.c -o fenv-out2.c 2>> err.txt &&
       [ ! -s err.txt ] && cmp -s fenv-out.c fenv-out2.c; then
     want=$(sed -n '/^stdout [0-9]*$/,$p' fenv-run.txt | tail -n +2)
     ok=1
     for o in -O0 -O2; do
-      if ! "${GCC:-gcc}" $o -w fenv-out.c -o fenv-emitted -lm 2>> err.txt || [ "$(./fenv-emitted)" != "$want" ]; then ok=0; fi
+      if ! "${GCC:-gcc}" $o -w fenv-out.c -o fenv-emitted -lm 2>> err.txt; then ok=0; continue; fi
+      got=$(./fenv-emitted); st=$?
+      if [ "$got" != "$want" ] || [ $st != 3 ]; then ok=0; echo "the output at $o exits $st, prints: $got" >> err.txt; fi
     done
   fi
   if [ $ok = 1 ]; then pass=$((pass+1))

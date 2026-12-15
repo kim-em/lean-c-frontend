@@ -811,7 +811,7 @@ partial def rmwUpdate (pos : SrcPos) (op : Ast.AtomicRMWOp) (new v : AExpr) (byt
     ElabM AExpr := do
   let vt := new.ty
   match op with
-  | .arith a k ct toC fromC => return mkE (.compoundAssign a k new v ct toC fromC false) vt .rvalue pos
+  | .arith a k ct toC fromC fe => return mkE (.compoundAssign a k new v ct toC fromC fe) vt .rvalue pos
   | .nand k ct toC fromC =>
     let x := convTo toC (readLvalue new) ct.ty
     let andE := mkE (.arith .bitAnd k x v false) ct .rvalue pos
@@ -3651,12 +3651,13 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   if on0 then
     entry := Fenv.mark entry
     -- An old-style definition converts its promoted `double` arguments
-    -- to `float` implicitly (`FunctionBody.knr`): no node could carry
-    -- the flag.
-    if knr && ps.any (fun p => !p.var.type.ty.same p.incoming.ty && Ast.Fenv.floatingTy p.var.type.ty) then
-      error f.loc.pos "unsupported.fenv-access" "an old-style definition with a float parameter is \
-        not supported in the scope of #pragma STDC FENV_ACCESS ON (its argument's conversion to \
-        float would round in the dynamic rounding mode)"
+    -- to `float` at entry (`FunctionBody.knr`), with the flag on the
+    -- parameter (`Param.fenvAccess`).
+    if knr then
+      ps := ps.map fun p =>
+        if !p.var.type.ty.same p.incoming.ty && Ast.Fenv.floatingTy p.var.type.ty then
+          { p with fenvAccess := true }
+        else p
   let restore : ElabM Unit := modify fun s => { s with fenvOn := on0, fenvRoundNearest := rn0 }
   let items' ← tryCatch (blockItems items) fun e => do restore; throw e
   let items' := if (← get).fenvOn then Fenv.mark items' else items'

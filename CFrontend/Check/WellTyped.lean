@@ -2048,7 +2048,7 @@ arithmetic on a pointer, scaled by the pointee's size or by 1, or as
 `x += p` on an integer and a pointer (`IntPtrAddAssignOK`). -/
 def RMWOpOK (op : AtomicRMWOp) (A : CType) (v : Expr) : Prop :=
   match op with
-  | .arith o k ct toC fromC =>
+  | .arith o k ct toC fromC _ =>
     match k.complexOf? with
     | some fk =>
       -- Complex arithmetic, as in `CompoundAssignOK`: the result, complex,

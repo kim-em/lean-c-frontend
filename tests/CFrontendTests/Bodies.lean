@@ -761,8 +761,12 @@ def fenvTests : List TestCase :=
     "int f(double x) {\n#pragma STDC FENV_ACCESS ON\nstatic double s = 1.0 / 3.0;\n" ++
     "return x < s && (int)2.5 && __builtin_sqrt(x) > 0; }\n" ++
     "#pragma STDC FENV_ACCESS ON\n" ++
-    "int g(int i) { return i + 1; }\n"
+    "int g(int i) { return i + 1; }\n" ++
+    "_Atomic double ad; _Atomic int ai;\n" ++
+    "void h(double y) { ad += y; ai += 1; }\n" ++
+    "float k(x, n) float x; short n; { return x; }\n"
   let (p, d) := elabC src
+  let kps := ((p.functions.find? (·.name == "k")).bind (·.body)).map (·.params.map (·.fenvAccess))
   let divs := (nodesOf p "b").filter (·.node matches .arith .div ..)
   let s := p.globals.find? (·.name == "s")
   [checkEq "FENV_ACCESS: no errors" (errorIds d) [],
@@ -776,6 +780,10 @@ def fenvTests : List TestCase :=
    -- `double`; `(int)2.5` is converted at translation time.
    checkEq "FENV_ACCESS: comparisons and sqrt" (fenvCounts p "f") (4, 0),
    checkEq "FENV_ACCESS: no floating operations" (fenvCounts p "g") (0, 0),
+   -- The atomic compound assignment's operation, not the integer one.
+   checkEq "FENV_ACCESS: an atomic floating compound assignment" (fenvCounts p "h") (1, 0),
+   -- The conversion of the promoted argument of `x`, not of `n`.
+   checkEq "FENV_ACCESS: a K&R float parameter" kps (some #[true, false]),
    -- A static initialiser is evaluated at translation time, to nearest.
    checkEq "FENV_ACCESS: a static initialiser is folded"
      ((s.bind (·.init)).map (·.flat)) (some #[.float64 0x3fd5555555555555])]

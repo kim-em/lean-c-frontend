@@ -207,7 +207,7 @@ def elabTests : List TestCase :=
    shape "x += 2 is a read-modify-write giving the new value"
      "_Atomic long x; long f(void) { return x += 2; }" "f" isRMW fun x =>
        match x.node with
-       | .atomicRMW (.arith .add (.signed 64) _ .usualArith .assign) _ _ false .seqCst => true
+       | .atomicRMW (.arith .add (.signed 64) _ .usualArith .assign _) _ _ false .seqCst => true
        | _ => false,
    shape "x++ gives the old value"
      "_Atomic int x; int f(void) { return x++; }" "f" isRMW fun x =>
@@ -225,7 +225,7 @@ def elabTests : List TestCase :=
    shape "__atomic_fetch_add on int computes in unsigned int"
      "int i; int f(void) { return __atomic_fetch_add(&i, 1, 0); }" "f" isRMW fun x =>
        match x.node with
-       | .atomicRMW (.arith .add (.unsigned 32) ct .assign .assign) _ v true .relaxed =>
+       | .atomicRMW (.arith .add (.unsigned 32) ct .assign .assign _) _ v true .relaxed =>
          ct.ty == .int .uint && v.ty.ty == .int .uint
        | _ => false,
    shape "__atomic_add_fetch on a pointer adds bytes"

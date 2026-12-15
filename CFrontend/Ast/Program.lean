@@ -217,6 +217,11 @@ structure Param where
   K&R definition, where it is the promoted type (C11 6.5.2.2p6); the value
   is converted, as if by assignment, to the declared type at entry. -/
   incoming : QualType
+  /-- That conversion, a floating-point operation (`double` to `float`), is
+  in the scope of `#pragma STDC FENV_ACCESS ON`: it rounds in the dynamic
+  mode and raises its exceptions (`docs/AST.md`, *The floating-point
+  environment*). -/
+  fenvAccess : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- The body of a function definition. -/
