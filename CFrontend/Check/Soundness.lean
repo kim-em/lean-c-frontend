@@ -470,9 +470,9 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       simp only [req_ok, decide_eq_true_eq] at h
       exact .stringLit hc h.1 (hC.syms s _ hsd).1 h.2.1 h.2.2
     · simp at h
-  | C, hC, .mk (.conv k x) T cat loc, h => by
+  | C, hC, .mk (.conv k x fc) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
-    exact .conv h.1 h.2.1.1 h.2.1.2 (checkExpr_sound C hC x h.2.2)
+    exact .conv h.1 h.2.1.1 h.2.1.2 h.2.2.1 (checkExpr_sound C hC x h.2.2.2)
   | C, hC, .mk (.unary op k x) T cat loc, h => by
     simp only [checkExpr, common, bind_ok, req_ok, decide_eq_true_eq] at h
     exact .unary h.1 h.2.1 (checkExpr_sound C hC x h.2.2)

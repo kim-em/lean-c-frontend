@@ -445,6 +445,33 @@ Not yet complete, and what remains for each:
   - Under `-fpermissive`, K&R implicit `int` (`decl.implicit-int`) is a
     warning, as in GCC 13 and earlier (GCC 14 made it an error unless
     `-fpermissive`).
+  - Under `-fpermissive` (#78), an integer from a pointer without a cast
+    (`conv.pointer-to-int`: initialisation, assignment, argument and
+    return, as in `int t[2] = {NULL, NULL};` with `NULL` as `((void *)0)`)
+    is a warning, as in GCC 13 and earlier and in GCC 14 and later with
+    `-fpermissive`; the AST has the explicit `pointerToInt` conversion,
+    which `--emit=c` prints as a cast, so its output compiles without
+    `-fpermissive`. A static initialiser that converts an integer-valued
+    pointer constant to a narrower integer (`(int)(void *)0`, explicitly
+    or so) is that integer constant, as GCC accepts. An escape sequence out
+    of range for its code unit (`const.escape-out-of-range`: `'\x1234'`,
+    `'\777'`, `u'\x12345'`, in character constants and string literals
+    of every prefix) is a warning, and the unit keeps its low bits, as GCC
+    does (a plain or `u8` constant's byte is then read as its `char` or
+    `unsigned char`), also in `asm` strings. In `#if` the built-in
+    preprocessor gives the warning `cpp.if-escape`, with the same
+    truncation, in every mode, as GCC's preprocessor warns: with
+    `--cpp=external` a GCC host gives its warning (`cpp.warning`) and the
+    same value, but a Clang host rejects the escape (`cpp.error`), even
+    with `-fpermissive`. Both are errors otherwise, as before (PLAN.md,
+    *Diagnostics*). A pointer converted to a wider integer (`__int128`) is
+    sign-extended, as GCC does on both targets, at run time and in static
+    initialisers, and `&*q` in a static initialiser is `q` (C11
+    6.5.3.2p3), also for an integer-valued `q` (`&*(int *)0`). Tests in `tests/elab/warn/*-permissive.c`,
+    `cpp-if-escape.c`, `tests/elab/fail/pointer-to-int-*.c` and
+    `asm-escape-out-of-range.c`, `tests/interp/progs/pointer_to_int128.c`
+    and `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors,
+    the external one GCC, and the `--emit=c` round trip against GCC).
   - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
     `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
     `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
@@ -517,6 +544,56 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Variadic embedder builtins (#77): `Ast.BuiltinDecl` has a new field
+  `variadic : Bool` (default false; JSON `variadic`, optional, written only
+  when true, in the environment's JSON and the AST's `builtins`): a call
+  may pass any number of further arguments after the parameters, each
+  given the default argument promotions as for the `...` of a prototype,
+  so `builtin .embedder args name` can have more arguments than the
+  declaration has parameters. JSON stays at version 1.
+- Explicit object alignment (#77): `GlobalVar` and `LocalVar` have a new
+  field `explicitAlign : Option Nat` (JSON `explicitAlign`, optional,
+  omitted when none), the alignment the declarations give the object with
+  `_Alignas` or an `aligned` attribute on the object (the largest), even
+  when it equals the alignment it has anyway, so `_Alignas(16) char
+  g[16];` (16 is the x86-64 array minimum) is told from `char g[16];`.
+  `_Alignas(0)` and aligned typedefs do not count. With one, the ABI's
+  array minimum does not apply, block-scope statics included (they used to
+  get it: `static _Alignas(4) char a[16];` in a function is now aligned to
+  4, as in GCC); a redeclaration in an unselected `_Generic` association
+  counts. `--emit=c` declares such objects with `aligned(N)` of their
+  alignment, so the output's explicit alignment is the alignment (the same
+  as the original's when the request was the alignment). JSON stays at
+  version 1.
+- Linkage facts of declarations (#77): the entries of `declLocs` (on
+  `GlobalVar` and `FunctionDecl`) are now records, `Array DeclLoc` instead
+  of `Array SrcPos`: each has the position `loc`, the `scope` (`file` or
+  `block`), its own `status` (`definition`, `tentative` (6.9.2) or
+  `declaration`; the entity's `status` combines them) and the
+  storage-class specifier as written, `storage` (`extern`, `static` or
+  `none`), and `implicit` (JSON only when true) for an implicit function
+  declaration (at block scope, or at file scope in a type there). The
+  decoder rejects facts impossible for the entity. In JSON each entry is
+  `{"loc":P,"scope":...,"status":...,"storage":...}` where it was `P`; a
+  consumer of the positions reads `loc`. A record rather than a parallel
+  array keeps each declaration's facts with its position, and leaves room
+  for optional members. JSON stays at version 1.
+- Cast expressions (#77): `ExprNode.conv` has a third field, `fromCast :
+  Bool` (JSON `fromCast`, optional, written only when true), set on the
+  one conversion node of each cast expression (C11 6.5.4) and on no other,
+  so that `(char *)vp` and the implicit conversion of `char *q = vp;`
+  (both `pointerToPointer`) can be told apart. A `match` needs the extra
+  pattern. The identity casts of #44 are `conv cast` nodes with the flag;
+  a `conv cast` without it is a conversion the frontend inserts, between
+  arithmetic types. The checker rejects the flag on a kind a cast does not
+  perform (`ConvKind.castable`: not `lvalue`, the decays, the promotions,
+  `usualArith` or `assign`) and an identity `cast` without it; a floating
+  constant in an integer constant expression must be the operand of a
+  flagged conversion (6.6p6), in the checker and the elaborator. `--emit=c`
+  prints every flagged conversion as a cast, and makes most implicit
+  conversions casts too, so the flag survives the round trip but may be
+  gained (`docs/AST.md`, *Conversions* and *--emit=c*). JSON stays at
+  version 1.
 - `--reject=long-double` (#79) now also rejects `long double` in type
   positions that are not values (declarations, prototypes, members,
   casts, `sizeof`/`_Alignof` operands, compound literals, `_Generic`
@@ -600,6 +677,13 @@ requirement `x86float`).
   The JSON encoding stays at version 1: `quals` has an optional `align`
   member. `Standard` has a new first constructor, `c99` (a `match` needs
   the case), and `-fpermissive` now also downgrades `init.string-too-long`.
+- `-fpermissive` also downgrades `conv.pointer-to-int` and
+  `const.escape-out-of-range` (#78): a program accepted under it may have
+  a `pointerToInt` conversion where the source has no cast, and character
+  constants and strings whose out-of-range escapes were truncated. A
+  static integer initialiser `(int)(void *)0` (an integer-valued pointer
+  constant converted to an integer narrower than a pointer), which used
+  to be rejected, is now its integer constant.
 - A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
   whose floating-point semantics are not Annex F's (an out-of-range
   floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it
