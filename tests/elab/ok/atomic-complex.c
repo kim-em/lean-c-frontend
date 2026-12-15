@@ -10,7 +10,12 @@ _Atomic long double _Complex ldz;
 struct m { char c; _Atomic float _Complex f; _Atomic double _Complex d; } ms;
 _Static_assert(sizeof(_Atomic float _Complex) == 8 && _Alignof(_Atomic float _Complex) == 8, "");
 _Static_assert(sizeof(_Atomic double _Complex) == 16 && _Alignof(_Atomic double _Complex) == 16, "");
+/* `long double` is binary64 on x86_64-linux-ldbl64 (-mlong-double-64). */
+#if __SIZEOF_LONG_DOUBLE__ == 8
+_Static_assert(sizeof(_Atomic long double _Complex) == 16 && _Alignof(_Atomic long double _Complex) == 16, "");
+#else
 _Static_assert(sizeof(_Atomic long double _Complex) == 32 && _Alignof(_Atomic long double _Complex) == 16, "");
+#endif
 _Atomic double ad;
 _Atomic int ai;
 _Atomic _Bool ab;
