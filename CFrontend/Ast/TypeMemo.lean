@@ -139,18 +139,25 @@ def Memo.set (M : Memo D) (k : UInt64) (c : CType) (b : Bool) (h : b = D.holds c
       rw [← he]; exact h
     next => exact M.2 k' e he⟩
 
+/-- The key of a node at address `u`: the address without its alignment
+bits. The hash map's index keeps the low bits of its key (with higher bits
+folded in), so nodes allocated close together, as the nodes of a type
+usually are, land in nearby buckets, which keeps lookups in a large memo
+from missing the processor's caches at every node. -/
+@[inline] def key (u : USize) : UInt64 := u.toUInt64 >>> 3
+
 /-- `D.holds c`, through the memo where it has `c`. -/
 def Memo.lookup (M : Memo D) (c : CType) : Bool :=
-  withPtrAddr c (fun u => (M.1.get u.toUInt64 c).getD (D.holds c)) fun u₁ u₂ => by
-    have key : ∀ u : USize, (M.1.get u.toUInt64 c).getD (D.holds c) = D.holds c := fun u => by
-      cases h : M.1.get u.toUInt64 c
+  withPtrAddr c (fun u => (M.1.get (key u) c).getD (D.holds c)) fun u₁ u₂ => by
+    have hk : ∀ u : USize, (M.1.get (key u) c).getD (D.holds c) = D.holds c := fun u => by
+      cases h : M.1.get (key u) c
       · rfl
       · exact M.get_eq h
-    rw [key, key]
+    rw [hk, hk]
 
 theorem Memo.lookup_eq (M : Memo D) (c : CType) : M.lookup c = D.holds c := by
   simp only [Memo.lookup, withPtrAddr]
-  cases h : M.1.get (0 : USize).toUInt64 c
+  cases h : M.1.get (key 0) c
   · rfl
   · exact M.get_eq h
 
@@ -200,7 +207,7 @@ def walk (D : DagProp) (c : CType) (M : Memo D) : List Item → Res D c
   | [] => ⟨(M.lookup c, Squash.mk M), M.lookup_eq c⟩
   | .enter d :: S =>
     withPtrAddr d (fun u =>
-      if (M.1.get u.toUInt64 d).isSome then walk D c M S
+      if (M.1.get (key u) d).isSome then walk D c M S
       else walk D c M (pushEnters (D.children d) (.exit d :: S)))
       (fun _ _ => Subsingleton.elim _ _)
   | .exit d :: S =>
@@ -209,7 +216,7 @@ def walk (D : DagProp) (c : CType) (M : Memo D) : List Item → Res D c
       simp only [b, D.holds_eq d]
       congr 1
       exact List.all_congr rfl fun e => M.lookup_eq e
-    withPtrAddr d (fun u => walk D c (M.set u.toUInt64 d b hb) S)
+    withPtrAddr d (fun u => walk D c (M.set (key u) d b hb) S)
       (fun _ _ => Subsingleton.elim _ _)
 termination_by S => weightSum S
 decreasing_by

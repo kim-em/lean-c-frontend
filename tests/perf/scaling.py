@@ -11,19 +11,36 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
   * scaling: doubling the input multiplies no phase's time by more than
     2.5, measured over every two consecutive doublings whose times are
     long enough to measure (or over the one doubling, when only two are);
-    a failing shape is measured again, keeping the faster time at each
-    size;
   * baseline: at the largest size, no phase long enough to measure is more
     than 25% slower than the stored baseline (enforced in CI, where the
     baseline is measured), and a shape with such a phase has a baseline.
     Every phase is recorded, the short ones too, so that a phase short on
     the machine that measured the baseline is compared on a slower one. Times
     are divided by the time of a fixed calibration workload (`lean-cfront
-    --calibrate=N`, shaped like the frontend's own work) measured in the
-    same run, so the baseline does not depend on the speed of the machine.
+    --calibrate=N`, shaped like the frontend's own work), so the baseline
+    does not depend on the speed of the machine.
     The baseline is CI's `measured:` line (printed by every run: the
     times the verdict used, after any re-measuring), taken
     over several runs (the largest value of each phase).
+
+Noise. The thresholds are PLAN.md's; what keeps a shared CI runner's noise
+from failing them is how the times are measured:
+
+  * every time is the minimum over RUNS runs;
+  * the largest size of each shape, the one compared with the baseline, is
+    run alternately with the calibration workload, and its normalised times
+    use that calibration, measured within seconds of the shape's own runs
+    (the calibration's minimum varies by up to 6% over a run of this
+    script on a CI runner);
+  * a failure must persist: a shape that fails the baseline has its
+    largest size measured again (RUNS runs, with the calibration), and one
+    that fails scaling has every size measured again, up to REMEASURE
+    times, keeping the faster time of each phase (at each size), and fails
+    only if it still fails;
+  * the sizes of each shape are past the step where the program outgrows
+    the processor's caches, which is not noise and which measuring again
+    does not clear (see SHAPES; an instruction count, `perf stat -e
+    instructions:u`, tells such a step from superlinear work).
 
 Baselines per machine. The calibration does not make memory-bound phases
 comparable across processors (on AMD EPYC 9V45 runners, checking `jumps`
@@ -34,8 +51,15 @@ it), each taken from the runs on that model only:
 
     {"machines": {"MODEL": {SHAPE: {PHASE: VALUE}}}, "default": {...}}
 
-A machine whose model has no baseline is compared with "default", the
-largest value of each phase over every model's (and so the most lenient).
+A shape in this machine's baseline is compared with it. A shape that is
+not (a new model, or a new shape not yet measured on this model) is
+compared with "default", the largest value of each phase over every
+model's, and its slowdowns are reported but not enforced: other models'
+values do not fit this one (AMD EPYC 7763 runners, compared with the
+default, took 1.3 to 1.4 times its calibration units for phases nobody
+changed). A shape with no baseline at all fails. The `machine:` line of
+tests/perf/run.sh names the model, so that its baseline can be added from
+the CI log (--from-logs).
 
 Usage: scaling.py EXE BASELINE [--update] [--self-test]
        scaling.py --from-logs BASELINE [--shape=NAME]... LOG...
@@ -57,6 +81,8 @@ import sys
 import tempfile
 
 RUNS = 3
+# How many times a failing shape is measured again before it fails.
+REMEASURE = 3
 # Smaller times are too noisy for the checks. Small inputs also fit in the
 # processor's caches, which makes the step to inputs that do not look
 # superlinear; the sizes below are chosen so that most measured points are
@@ -445,19 +471,28 @@ SHAPES = [
     # (the step of the program outgrowing the caches; other shapes there
     # too).
     # deep-typedef has three sizes, as its checker phase is under MIN_MS at
-    # 32000 on a fast machine (COVERED), and starts at 64000: from 32000 to
-    # 64000 its elaboration grows by 2.6 on one CI runner type (AMD EPYC
-    # 9V74) for exactly twice the user-space instructions (0.70 and 1.40
-    # billion), its cache misses by 2.34 (2.12 and 2.07 per doubling above).
+    # 32000 on a fast machine (COVERED), and starts at 128000: below that its
+    # elaboration grows by more than 2.5 per doubling on AMD EPYC CI runners
+    # (2.6 from 32000 to 64000 on 9V74, 2.8 from 64000 to 128000 on 9V45,
+    # 2.4 and 2.3 above) for exactly twice the user-space instructions (0.70
+    # to 11.2 billion from 32000 to 512000) and cache misses growing by 2.2
+    # to 2.5 per doubling: the step of the program outgrowing the caches
+    # (32 MB of level 3 per core complex). At 512000 it takes 1.4 GB.
     ("typedef-pointers", gen_typedef_pointers, [32000, 64000]),
-    ("deep-typedef", gen_deep_typedef, [64000, 128000, 256000]),
+    ("deep-typedef", gen_deep_typedef, [128000, 256000, 512000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
     # block-statics from 2000: below that its checker phase is under the
     # step of the program outgrowing the caches (2.9 per doubling from 1000
     # to 4000 on a loaded development host, for exactly twice the
     # instructions).
     ("block-statics", gen_block_statics, [2000, 4000, 8000]),
-    ("callback-globals", gen_callback_globals, [8000, 16000, 32000, 64000]),
+    # callback-globals from 64000, for the same reason: its checker's time
+    # grows by 2.5 to 2.85 from 32000 to 64000 on AMD EPYC CI runners, for
+    # exactly twice the user-space instructions (0.41, 0.81, 1.62, 3.2 and
+    # 6.5 billion from 16000 to 256000) and cache misses growing by 1.2 to
+    # 3.5 per doubling. Above 64000 it grows by 2.1 to 2.35 on a loaded
+    # development host.
+    ("callback-globals", gen_callback_globals, [64000, 128000, 256000]),
     ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
@@ -530,39 +565,47 @@ def measure_largest(exe, path, runs=RUNS, extra=()):
     return best, cal
 
 
-def measure(exe, tmp, only=None):
+def variants():
+    """The measured shapes: (shape, name in SHAPES, generator, sizes,
+    extra options, is_json). Each shape NAME of SHAPES is measured twice: as NAME with the
+    output EMIT gives it (the default otherwise), and as NAME [json] with
+    --emit=json, keeping phase serialise (the JSON encoder) only; the shapes
+    of EMIT and NO_JSON have no [json] variant, and those of JSON_ONLY have
+    only that one."""
+    for name, gen, sizes in SHAPES:
+        if name not in JSON_ONLY:
+            yield name, name, gen, sizes, EMIT.get(name, []), False
+        if name not in EMIT and name not in NO_JSON:
+            yield name + " [json]", name, gen, sizes, ["--emit=json"], True
+
+
+def measure(exe, tmp, only=None, largest_only=False):
     """Return {shape: [(size, {phase: ms})]} and {shape: calibration ms}.
     The largest size of each shape is measured alternately with the
-    calibration workload (see `measure_largest`). Each shape is measured
-    twice: as NAME with the output EMIT gives it (the default otherwise),
-    and as NAME [json] with --emit=json, keeping phase serialise (the JSON
-    encoder) only; the shapes of EMIT and NO_JSON have no [json] variant,
-    and those of JSON_ONLY have only that one. `only`
-    restricts the measurement to the shapes it names."""
+    calibration workload (see `measure_largest`), so that the calibration
+    is measured with the shape and not minutes before it. `only` restricts
+    the measurement to the shapes it names; with `largest_only`, only the
+    largest size of each is measured (for the baseline)."""
     results, cals = {}, {}
-    for name, gen, sizes in SHAPES:
-        json_name = name + " [json]"
-        for n in sizes:
-            with open(os.path.join(tmp, f"{name}-{n}.c"), "w") as f:
-                f.write(gen(n))
-        for shape, extra in ((name, EMIT.get(name, [])), (json_name, ["--emit=json"])):
-            is_json = shape == json_name
-            if (is_json and (name in EMIT or name in NO_JSON)) or \
-                    (not is_json and name in JSON_ONLY):
-                continue
-            if only is not None and shape not in only:
-                continue
-            rows = []
-            for i, n in enumerate(sizes):
-                path = os.path.join(tmp, f"{name}-{n}.c")
-                if i + 1 < len(sizes):
-                    ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])
-                else:
-                    ps, cals[shape] = measure_largest(exe, path, extra=extra)
-                if is_json:
-                    ps = {"serialise": ps["serialise"]}
-                rows.append((n, ps))
-            results[shape] = rows
+    for shape, name, gen, sizes, extra, is_json in variants():
+        if only is not None and shape not in only:
+            continue
+        if largest_only:
+            sizes = sizes[-1:]
+        rows = []
+        for i, n in enumerate(sizes):
+            path = os.path.join(tmp, f"{name}-{n}.c")
+            if not os.path.exists(path):
+                with open(path, "w") as f:
+                    f.write(gen(n))
+            if i + 1 < len(sizes):
+                ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])
+            else:
+                ps, cals[shape] = measure_largest(exe, path, extra=extra)
+            if is_json:
+                ps = {"serialise": ps["serialise"]}
+            rows.append((n, ps))
+        results[shape] = rows
     return results, cals
 
 
@@ -731,12 +774,20 @@ def self_test():
     merged = merge_measured(['x measured: {"s": {"parse": 1.0, "lex": 2.0}}',
                              'y measured: {"s": {"parse": 1.5}, "t": {}}'])
     assert merged == {"s": {"parse": 1.5, "lex": 2.0}, "t": {}}, merged
-    old = {"s": {"parse": 9.0}, "s [json]": {"serialise": 9.0}, "u": {"lex": 3.0}}
-    new = update_baseline(old, {"s": {"parse": 1.0}, "s [json]": {"serialise": 2.0},
-                                "u": {"lex": 5.0}}, ["s"])
-    assert new == {"s": {"parse": 1.0}, "s [json]": {"serialise": 2.0}, "u": {"lex": 3.0}}, new
+    f, fj, a, aj, b = "functions", "functions [json]", "array-lengths", "array-lengths [json]", "block-chains"
+    old = {f: {"parse": 9.0}, fj: {"serialise": 9.0}, aj: {"serialise": 9.0}, b: {"parse": 9.0},
+           "u": {"lex": 3.0}}
+    logs = {f: {"parse": 1.0}, fj: {"serialise": 2.0}, aj: {"serialise": 3.0}, b: {"parse": 4.0},
+            "u": {"lex": 5.0}}
+    new = update_baseline(old, logs, ["functions"])
+    assert new == {f: {"parse": 1.0}, fj: {"serialise": 2.0}, aj: {"serialise": 9.0},
+                   b: {"parse": 9.0}, "u": {"lex": 3.0}}, new
+    # The measured variants only: array-lengths is [json] only, block-chains
+    # has no [json] variant.
+    new = update_baseline(old, logs, [a, b])
+    assert new[aj] == {"serialise": 3.0} and new[b] == {"parse": 4.0} and a not in new, new
     try:
-        update_baseline(old, {"u": {}}, ["s"])
+        update_baseline(old, {"u": {}}, ["functions"])
         raise AssertionError("a shape missing from the logs was accepted")
     except ValueError:
         pass
@@ -747,20 +798,42 @@ def self_test():
     by = measured_by_machine(log)
     assert sorted(by) == ["CPU A", "CPU B"] and len(by["CPU B"]) == 2, by
     file = with_default({m: merge_measured(ls) for m, ls in by.items()})
-    assert select_baseline(file, "CPU A") == {"s": {"parse": 1.0}}, file
-    assert select_baseline(file, "CPU B") == {"s": {"parse": 1.4}}, file
-    assert select_baseline(file, "CPU C") == {"s": {"parse": 1.4}}, file
+    def cmp(results, model):
+        return compare_baseline(normalised(results, cal), file, model, long_phases(results))
+    assert file["machines"]["CPU A"] == {"s": {"parse": 1.0}}, file
+    assert file["default"] == {"s": {"parse": 1.4}}, file
     # A slower model does not loosen another's baseline.
-    assert bfails({"s": [(400, {"parse": 130.0})]}, select_baseline(file, "CPU A")), \
+    assert cmp({"s": [(400, {"parse": 130.0})]}, "CPU A")[0], \
         "a 30% slowdown on one model passed against another model's baseline"
+    assert cmp({"s": [(400, {"parse": 130.0})]}, "CPU B") == ([], []), \
+        "a phase within a model's baseline was reported"
+    # On a model without a baseline, the default's is not enforced (it was
+    # measured on other models) but noted; a shape without any still fails.
+    fails, notes = cmp({"s": [(400, {"parse": 200.0})]}, "CPU C")
+    assert not fails and len(notes) == 1, (fails, notes)
+    fails, notes = compare_baseline({"t": {"parse": 2.0}}, file, "CPU C", {"t": {"parse"}})
+    assert fails and "has no baseline" in fails[0], fails
+    # Per shape: a shape missing from this model's baseline is compared
+    # with the default, not enforced.
+    file2 = {"machines": {"CPU A": {"s": {"parse": 1.0}}}, "default": {"s": {"parse": 1.0}, "u": {"parse": 1.0}}}
+    fails, notes = compare_baseline({"u": {"parse": 2.0}}, file2, "CPU A", {"u": {"parse"}})
+    assert not fails and len(notes) == 1, (fails, notes)
+    # Measuring again: only the failures it can clear, keeping the lower values.
+    assert failing_shapes(["a: phase x is 1.30x the baseline", "b: has no baseline (x)",
+                           "c: phase x takes 40 ms or more at 1 size(s) only, so its "
+                           "scaling is not checked", "a [json]: doubling"]) == ["a", "a [json]"]
+    assert keep_lower({"s": {"a": 2.0, "b": 1.0}}, {"s": {"a": 1.5, "b": 3.0}}) == \
+        {"s": {"a": 1.5, "b": 1.0}}
     print("performance self-tests passed")
 
 
 def update_baseline(old, merged, names):
-    """`merged` (from `merge_measured`) for the shapes `names` and their
-    [json] variants (those that have one: not EMIT or NO_JSON), `old` for
-    every other shape."""
-    pick = set(names) | {n + " [json]" for n in names if n not in EMIT and n not in NO_JSON}
+    """`merged` (from `merge_measured`) for the measured shapes (`variants`)
+    of the SHAPES `names` (or the shapes `names` themselves, for a name not
+    in SHAPES), `old` for every other shape."""
+    known = {name for name, _, _ in SHAPES}
+    pick = {shape for shape, name, *_ in variants() if name in names} | \
+        {n for n in names if n not in known}
     missing = sorted(pick - set(merged))
     if missing:
         raise ValueError("not in the logs: " + ", ".join(missing))
@@ -782,11 +855,6 @@ def machine_model():
     except OSError:
         pass
     return ""
-
-
-def select_baseline(baseline, model):
-    """The baseline of machine `model`, or the default one."""
-    return baseline.get("machines", {}).get(model, baseline.get("default", {}))
 
 
 def max_merge(a, b):
@@ -833,6 +901,36 @@ def merge_measured(lines):
             for phase, v in phases.items():
                 shape[phase] = max(v, shape.get(phase, v))
     return base
+
+
+def failing_shapes(fails):
+    """The shapes of the failure messages `fails` that measuring again can
+    clear (not a missing baseline, nor a phase too short to measure)."""
+    return sorted({msg.split(":")[0] for msg in fails
+                   if "has no baseline" not in msg and "is not checked" not in msg})
+
+
+def keep_lower(norm, norm2):
+    """The lower of two normalised measurements of each phase."""
+    return {name: {ph: min(v, norm2.get(name, {}).get(ph, v)) for ph, v in phases.items()}
+            for name, phases in norm.items()}
+
+
+def compare_baseline(norm, baseline, model, long):
+    """The baseline failures, enforced, and notes, not enforced. A shape in
+    this machine model's baseline is compared with it. Any other shape is
+    compared with "default" (a value per phase taken on other processor
+    models, which does not fit this one: EPYC 7763 runners take 1.3 to 1.4
+    times the default's calibration units for phases nobody changed), and
+    its slowdowns are only noted; a shape with no baseline at all fails."""
+    own = baseline.get("machines", {}).get(model, {})
+    fails = baseline_failures({s: v for s, v in norm.items() if s in own}, own, long)
+    rest = baseline_failures({s: v for s, v in norm.items() if s not in own},
+                             baseline.get("default", {}), long)
+    fails += [msg for msg in rest if "has no baseline" in msg]
+    notes = [msg + " (default baseline, not this machine's)" for msg in rest
+             if "has no baseline" not in msg]
+    return fails, notes
 
 
 def main():
@@ -889,53 +987,54 @@ def main():
             return
         with open(baseline_path) as f:
             baseline = json.load(f)
-        own = model in baseline.get("machines", {})
-        print(f"baseline: {model if own else 'default'}")
-        base = select_baseline(baseline, model)
-        fails = baseline_failures(norm, base, long)
-        # A slowdown must persist: measure the shapes concerned again, so
-        # that a burst of load on a shared machine does not fail. (A missing
+        own = baseline.get("machines", {}).get(model, {})
+        print(f"baseline: {model if own else 'none'} for this machine "
+              f"({len(own)} shapes; \"default\", not enforced, for the others)")
+        fails, notes = compare_baseline(norm, baseline, model, long)
+        # A slowdown must persist: measure the largest size of the shapes
+        # concerned again (with the calibration, alternately), up to
+        # REMEASURE times, keeping the faster time of each phase, so that a
+        # burst of load on a shared machine does not fail. (A missing
         # baseline stays missing.)
-        again = sorted({msg.split(":")[0] for msg in fails if "has no baseline" not in msg})
-        if again:
-            print("re-measuring " + ", ".join(again))
-            r2, c2 = measure(exe, tmp, only=again)
-            n2 = normalised(r2, c2)
-            for name in again:
-                for phase in norm[name]:
-                    if phase in n2.get(name, {}):
-                        norm[name][phase] = min(norm[name][phase], n2[name][phase])
-            fails = baseline_failures(norm, base, long)
+        for k in range(REMEASURE):
+            again = failing_shapes(fails)
+            if not again:
+                break
+            print(f"re-measuring ({k + 1}/{REMEASURE}) " + ", ".join(again))
+            r2, c2 = measure(exe, tmp, only=again, largest_only=True)
+            norm = keep_lower(norm, normalised(r2, c2))
+            fails, notes = compare_baseline(norm, baseline, model, long)
         # The times the verdict used (after any re-measuring), printed so
         # that a baseline can be taken from a CI log.
         print("measured: " + json.dumps(norm, sort_keys=True))
-    # The baseline was measured on a CI runner, so it is enforced there (or
-    # when CFRONTEND_PERF_STRICT is set); elsewhere, a slowdown is only reported.
-    # A busy shared machine slows the frontend's memory-bound work much more
-    # than the calibration workload.
-    strict = bool(os.environ.get("CI") or os.environ.get("CFRONTEND_PERF_STRICT"))
-    if not strict:
-        for msg in fails:
-            print("note (not enforced outside CI): " + msg)
-        fails = []
-    sfails = scaling_failures(results)
-    if sfails:
+        # The baseline was measured on CI runners, so it is enforced there
+        # (or when CFRONTEND_PERF_STRICT is set); elsewhere, a slowdown is
+        # only reported. A busy shared machine slows the frontend's
+        # memory-bound work much more than the calibration workload.
+        strict = bool(os.environ.get("CI") or os.environ.get("CFRONTEND_PERF_STRICT"))
+        if not strict:
+            notes += [msg + " (not enforced outside CI)" for msg in fails]
+            fails = []
         # Superlinear growth must persist too: measure the shapes concerned
-        # again and keep, at each size, the faster of the two times.
-        again = sorted({msg.split(":")[0] for msg in sfails})
-        print("re-measuring for scaling " + ", ".join(again))
-        with tempfile.TemporaryDirectory() as tmp2:
-            r2, _ = measure(exe, tmp2, only=again)
-        for name in again:
-            results[name] = keep_faster(results[name], r2[name])
+        # again, up to REMEASURE times, keeping the faster time at each size.
         sfails = scaling_failures(results)
+        for k in range(REMEASURE):
+            again = failing_shapes(sfails)
+            if not again:
+                break
+            print(f"re-measuring for scaling ({k + 1}/{REMEASURE}) " + ", ".join(again))
+            r2, _ = measure(exe, tmp, only=again)
+            for name in again:
+                results[name] = keep_faster(results[name], r2[name])
+            sfails = scaling_failures(results)
+    for msg in notes:
+        print("note: " + msg)
     fails = sfails + fails
     for msg in fails:
         print("FAIL " + msg)
     if fails:
         sys.exit(1)
     print("performance and scaling: ok")
-
 
 if __name__ == "__main__":
     main()
