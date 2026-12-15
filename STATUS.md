@@ -443,6 +443,21 @@ Not yet complete, and what remains for each:
     `asm-escape-out-of-range.c`, `tests/interp/progs/pointer_to_int128.c`
     and `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors,
     the external one GCC, and the `--emit=c` round trip against GCC).
+  - Under `-fpermissive` (#91), an integer `+=` a pointer (`long x; int *p;
+    x += p;`) is the `conv.pointer-to-int` warning too, as in GCC 13 and
+    earlier and in GCC 14 and later with `-fpermissive`, and is computed as
+    GCC does: `x = (T)(p + x)`, the pointer arithmetic with `x` scaled by
+    the element size, its result converted to `x`'s type `T` (an explicit
+    `pointerToInt` conversion with `fromCast` false, or `toBool` for
+    `_Bool`). The AST has no node for it, so it is that assignment: `x` is
+    read once and written once, and an lvalue whose evaluation may have a
+    side effect (`a[i++] += p`) is evaluated once, into a temporary holding
+    its address (a bit-field's structure's). An atomic left operand is not
+    supported (`unsupported.atomic-rmw`). Without the flag it is an error
+    (`conv.pointer-to-int`, it was `expr.type`); `x -= p` stays an error
+    (`expr.type`) with it too, as in GCC. Tests in
+    `tests/elab/warn/compound-pointer-to-int-permissive.c`,
+    `tests/elab/fail/compound-*.c` and `tests/cli/run.sh` (`permissive2`).
   - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
     `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
     `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
@@ -654,7 +669,10 @@ requirement `x86float`).
   constants and strings whose out-of-range escapes were truncated. A
   static integer initialiser `(int)(void *)0` (an integer-valued pointer
   constant converted to an integer narrower than a pointer), which used
-  to be rejected, is now its integer constant.
+  to be rejected, is now its integer constant. With `-fpermissive`, `x +=
+  p` for an integer `x` and a pointer `p` (#91) is the assignment `x =
+  (T)(p + x)` (or a comma expression with a temporary first), not a
+  `compoundAssign`.
 - A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
   whose floating-point semantics are not Annex F's (an out-of-range
   floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it

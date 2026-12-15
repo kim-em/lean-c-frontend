@@ -638,6 +638,31 @@ partial def incDec (pos : SrcPos) (pre inc : Bool) (x : Syntax.Expr) : ElabM AEx
     let k ← arithKind ct pos
     return mkE (.incDec pre inc lhs k (.ofType ct)) lhs.ty.unqual .rvalue pos
 
+/-- `x += p` for an integer lvalue `x` and a pointer `p`, which C11
+6.5.16.2p1 does not allow and `-fpermissive` accepts as GCC does (#91):
+`x = (T)(p + x)`, the pointer arithmetic with `x` as the index, its result
+converted to `x`'s type `T` (an explicit `pointerToInt` conversion, or
+`toBool`). The AST has no node for it; `x` is read once and written once.
+An lvalue whose evaluation may have a side effect is evaluated once, into
+a temporary holding its address (for a bit-field, its structure's), as in
+`vmPtrUpdate`. -/
+partial def intPtrAddAssign (pos : SrcPos) (lhs p : AExpr) : ElabM AExpr := do
+  let (pre, lv) ← if !hasSideEffects lhs then pure (none, lhs) else do
+    let (base, rebuild) : AExpr × (AExpr → AExpr) := match lhs.node with
+      | .bitField e c i => (e, fun b => mkE (.bitField b c i) lhs.ty .lvalue lhs.loc)
+      | _ => (lhs, id)
+    let addr := mkE (.addrOf base) (.ofType (.pointer base.ty)) .rvalue pos
+    let (lit, ref) ← valueTemp addr pos
+    pure (some (mkE (.conv .toVoid (readLvalue lit) false) (.ofType .void) .rvalue pos),
+      rebuild (mkE (.deref (readLvalue ref)) base.ty .lvalue pos))
+  let sum ← ptrAddE p (← lvalueConv lv) false pos
+  let t := lhs.ty.unqual.withWritten lhs.ty.written
+  let r := if lhs.ty.ty == .int .bool then conv .toBool sum t else conv .pointerToInt sum t
+  let asg := mkE (.assign lv r) lhs.ty.unqual .rvalue pos
+  match pre with
+  | some x => return mkE (.comma x asg) asg.ty .rvalue pos
+  | none => return asg
+
 /-- `p += n`, `p -= n`, `++` and `--` on a pointer to a variable length
 array, which the AST has no node for: `p = p ± n`, and for the postfix
 forms the old value, `(p = p ± 1) ∓ 1` (the pointer is read once and
@@ -916,6 +941,14 @@ partial def assignment (pos : SrcPos) (op : AssignOp) (a b : Syntax.Expr) : Elab
       let sz ← pointeeSize lt pos
       if atomic then return ← atomicRMWOn pos lhs (.ptrAdd sz (o == .sub)) (← promote rhs) false
       return mkE (.ptrCompoundAssign lhs (← promote rhs) sz (o == .sub)) lhs.ty.unqual .rvalue pos
+    -- An integer plus a pointer (#91): with `-fpermissive` a warning, as
+    -- in GCC 14 and later (GCC 13 and earlier warn by default); `x -= p` is
+    -- an error, as in GCC.
+    if o == .add && lt.isInteger && rhs.ty.ty.isPointer then
+      permissiveError pos "conv.pointer-to-int" "compound assignment makes an integer from a pointer without a cast"
+      if atomic then
+        fail pos "unsupported.atomic-rmw" "adding a pointer to an atomic integer object is not supported"
+      return ← intPtrAddAssign pos lhs rhs
     if !lt.isArithmetic || !rhs.ty.ty.isArithmetic then
       fail pos "expr.type" "invalid operands to compound assignment"
     let needInt := o == .rem || o == .bitAnd || o == .bitOr || o == .bitXor || o == .shl || o == .shr

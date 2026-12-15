@@ -1097,7 +1097,13 @@ never nodes. Nested casts are nested nodes: `(long)(char)i` has two.
 - `assign lhs rhs` (`rhs` converted to the unqualified type of `lhs`; the
   value is the stored value), `compoundAssign op kind lhs rhs computeType
   toCompute fromCompute`, `ptrCompoundAssign`, `incDec pre inc lhs kind
-  computeType`, `ptrIncDec`.
+  computeType`, `ptrIncDec`. With `-fpermissive`, `x += p` for an integer
+  lvalue `x` and a pointer `p` (#91) is `assign x (conv pointerToInt
+  (ptrAdd p x' elemSize false))` (`toBool` for `_Bool`), the conversion
+  with `fromCast` false and `x'` the read of `x`; an lvalue whose
+  evaluation may have a side effect is evaluated once, through a pointer
+  to it (to a bit-field's structure) in a compound literal, as for
+  `vmPtrAdd` (above).
 - `call fn args fnType`: arguments are converted to the parameter types;
   arguments from position `params.length` on are variadic and already
   default-promoted.
