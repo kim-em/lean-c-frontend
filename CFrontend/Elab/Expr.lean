@@ -478,9 +478,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, .pointer _ =>
     if tt.isInteger then
-      -- Not one of the conversions `-fpermissive` downgrades (PLAN.md,
-      -- Diagnostics): those are integer-to-pointer, not the reverse.
-      error pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
+      -- GCC 14 and later make this an error, which `-fpermissive` makes a
+      -- warning again (#78); the conversion is then that of a cast.
+      permissiveError pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
       return conv .pointerToInt e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, _ =>

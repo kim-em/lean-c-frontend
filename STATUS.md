@@ -416,6 +416,33 @@ Not yet complete, and what remains for each:
   - Under `-fpermissive`, K&R implicit `int` (`decl.implicit-int`) is a
     warning, as in GCC 13 and earlier (GCC 14 made it an error unless
     `-fpermissive`).
+  - Under `-fpermissive` (#78), an integer from a pointer without a cast
+    (`conv.pointer-to-int`: initialisation, assignment, argument and
+    return, as in `int t[2] = {NULL, NULL};` with `NULL` as `((void *)0)`)
+    is a warning, as in GCC 13 and earlier and in GCC 14 and later with
+    `-fpermissive`; the AST has the explicit `pointerToInt` conversion,
+    which `--emit=c` prints as a cast, so its output compiles without
+    `-fpermissive`. A static initialiser that converts an integer-valued
+    pointer constant to a narrower integer (`(int)(void *)0`, explicitly
+    or so) is that integer constant, as GCC accepts. An escape sequence out
+    of range for its code unit (`const.escape-out-of-range`: `'\x1234'`,
+    `'\777'`, `u'\x12345'`, in character constants and string literals
+    of every prefix) is a warning, and the unit keeps its low bits, as GCC
+    does (a plain or `u8` constant's byte is then read as its `char` or
+    `unsigned char`), also in `asm` strings. In `#if` the built-in
+    preprocessor gives the warning `cpp.if-escape`, with the same
+    truncation, in every mode, as GCC's preprocessor warns: with
+    `--cpp=external` a GCC host gives its warning (`cpp.warning`) and the
+    same value, but a Clang host rejects the escape (`cpp.error`), even
+    with `-fpermissive`. Both are errors otherwise, as before (PLAN.md,
+    *Diagnostics*). A pointer converted to a wider integer (`__int128`) is
+    sign-extended, as GCC does on both targets, at run time and in static
+    initialisers, and `&*q` in a static initialiser is `q` (C11
+    6.5.3.2p3), also for an integer-valued `q` (`&*(int *)0`). Tests in `tests/elab/warn/*-permissive.c`,
+    `cpp-if-escape.c`, `tests/elab/fail/pointer-to-int-*.c` and
+    `asm-escape-out-of-range.c`, `tests/interp/progs/pointer_to_int128.c`
+    and `tests/cli/run.sh` (`permissive2`: `--run` with both preprocessors,
+    the external one GCC, and the `--emit=c` round trip against GCC).
   - The C99 dialects `-std=c99` and `-std=gnu99` (also `c9x`,
     `iso9899:1999`, `iso9899:199x`, `gnu9x`): `__STDC_VERSION__` is
     `199901L`; the C11 keywords are accepted as GCC accepts them in C99, in
@@ -571,6 +598,13 @@ requirement `x86float`).
   The JSON encoding stays at version 1: `quals` has an optional `align`
   member. `Standard` has a new first constructor, `c99` (a `match` needs
   the case), and `-fpermissive` now also downgrades `init.string-too-long`.
+- `-fpermissive` also downgrades `conv.pointer-to-int` and
+  `const.escape-out-of-range` (#78): a program accepted under it may have
+  a `pointerToInt` conversion where the source has no cast, and character
+  constants and strings whose out-of-range escapes were truncated. A
+  static integer initialiser `(int)(void *)0` (an integer-valued pointer
+  constant converted to an integer narrower than a pointer), which used
+  to be rejected, is now its integer constant.
 - A new profile class, `annex-f` (`ProfileFeature.annexF`; #50): a core
   whose floating-point semantics are not Annex F's (an out-of-range
   floating-to-integer conversion is undefined, C11 6.3.1.4p1) selects it
