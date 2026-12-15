@@ -614,7 +614,7 @@ def ioCases : List TestCase := [
       let (tu, _, sys) := Syntax.parseTextFull Dialect.default "t.c" src
       let (p, ds) := Elab.elaborate {} sys tu
       if !ds.isEmpty then return some s!"diagnostics: {ds.toList.map (·.message)}"
-      let fs := featuresIn p
+      let fs := featuresIn p "t.c"
       return if fs.contains .stmtExpr && !fs.contains .atomics then none else some s!"features {fs}" }
 ]
 
