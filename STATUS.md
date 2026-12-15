@@ -203,7 +203,10 @@ Not yet complete, and what remains for each:
   baseline comparison now uses a baseline per runner type, but
   the doubling check failed now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, on one run; the JSON encoder on
-  `pointer-arrays`, 2.68 and 2.74, before issue #81's fix).
+  `pointer-arrays`, 2.68 and 2.74, before issue #81's fix), and main's CI
+  failed the baseline comparison on every run from #81 to #96, on shapes
+  nobody changed (the measurement method and the baselines since, below:
+  *The performance gate's noise*).
 
 ## Available
 
@@ -1361,8 +1364,7 @@ requirement `hardwarefloat`).
   types again, `typedef-exprs` fails the scaling check (checking 3.8 to
   4.0 times per doubling). The two shapes' baselines (the same for every
   processor model) were measured on a development host (AMD EPYC 9R14),
-  until CI's measurement replaces them (`scaling.py --from-logs
-  --shape=typedef-exprs --shape=composite-chains`).
+  until CI's measurement replaced them (PR #93, below).
 - The JSON encoder's type table (issue #81, closed). A type
   occurrence was looked up in a cache indexed by a hash of the type's
   first three levels, keeping the first 8 types per hash; a type not found
@@ -1402,15 +1404,111 @@ requirement `hardwarefloat`).
   pointer to the one before, an object of each), `deep-typedef` (one
   typedef n deep, n objects of it) and `array-lengths` (arrays whose
   length is 16 times their element's index, which collided in the hash
-  map's buckets). The elaborator and the checker take time quadratic in
-  n on the first two (each use of a typedef walks its chain; 8 and 31 s
-  at 32000 on `typedef-pointers`), which is why those are [json] only and
-  small; not yet fixed.
+  map's buckets). The elaborator and the checker took time quadratic in
+  n on the first two (fixed since, issue #88, below).
   `composite-chains` has a [json] variant again. Its baseline and those of
   the three new shapes were measured on a development host (AMD EPYC
-  9R14) until CI's replace them (`scaling.py --from-logs
-  --shape=composite-chains --shape=typedef-pointers --shape=deep-typedef
-  --shape=array-lengths`).
+  9R14) until CI's replaced them (PR #93, below).
+- Chains of typedefs (issue #88, closed): on `typedef-pointers` (each
+  typedef a pointer to the one before, an object of each) and
+  `deep-typedef` (one typedef n deep, n objects of it) the elaborator and
+  the checker took time quadratic in n (at 32000: elaboration 8 and 15 s,
+  checking 31 s), because each declaration asked whether its type is
+  variably modified (`CType.isVM` in the elaborator, `isVMTy` in the
+  checker), which walks the type down its pointers, and the checker's
+  `tyOK` of each typedef and of each object of a new type walked its
+  pointers too. Now a property of types decided node by node
+  (`TypeMemo.DagProp`) is decided through a memo of the nodes decided so
+  far, keyed by their address in memory (`withPtrAddr`), so that every node
+  of a program's types is decided once, and nodes are never compared
+  structurally (`TypeMemo.query`, proved equal to the property whatever the
+  memo holds: `query_eq`); the walk is iterative, with an explicit stack.
+  The elaborator decides `isVM` directly for types of at most 16 levels,
+  and otherwise through such a memo (`isVMM`, `State.nonVM`); the checker
+  builds two once per program, over the types of the typedefs and objects
+  (`globalTypes`, for `tyOK`) and of the objects (`nonVMTypes`, for
+  `isVMTy`), which `checkGlobal`, `vmStaticsOK` and the typedef check
+  consult (`tyOKQ`, `isVMTyQ`). A first version (PR #93, as reviewed)
+  memoised types by a hash of their first levels and compared them with
+  `TypeIntern.typeEq`, which is exponential on equal types built
+  separately (sibling blocks each building the same chain of function
+  pointer typedefs: now the scaling shapes `block-chains`, for the
+  elaborator, and `block-statics`, for the checker), let distinct types
+  fill a hash's bucket (`callback-globals`), and used a native stack frame
+  per level of a chain met first at its deepest typedef (now a
+  robustness input, `typedef-chain-stack-32000`, with a 1 MB stack).
+  Measured at 32000 on a loaded development host (ms; elaboration and
+  checking): `typedef-pointers` 8000 and 31000 before, about 300 and 250
+  now; `deep-typedef` 15000 and 31000 before, about 130 and 120 now; the
+  32000-typedef chain met at its deepest typedef, checked in 7600 ms on
+  main, in 26 now. A type of at most 16 nodes is decided directly, without
+  the memo (`TypeMemo.ask`), so that many small distinct types cost no more
+  than on main (`pointer-arrays`). The scaling shapes `typedef-pointers` and
+  `deep-typedef` measure every phase, `typedef-pointers` at 32000 and
+  64000 as `declarations` is, `deep-typedef` at 128000, 256000 and 512000
+  and `callback-globals` at 64000, 128000 and 256000. Below those sizes
+  their elaboration (`deep-typedef`) and checking (`callback-globals`)
+  grow by 2.5 to 2.85 per doubling on AMD EPYC CI runners (9V74 and
+  9V45), for exactly twice the user-space instructions at every doubling
+  from 16000 or 32000 to 512000 (`perf stat`): the step of the program
+  outgrowing the caches, which measuring again does not clear. The memo
+  is keyed by the node's address divided by 8 (`TypeMemo.key`), so that
+  nodes allocated together fall in neighbouring buckets of its hash map:
+  checking `callback-globals` at 256000 misses the caches 21 million
+  times instead of 36 million (1.7 s instead of 2.9 on a loaded host).
+  The phases each shape is for must be
+  measurable at two sizes at least (`COVERED` in `scaling.py`, so that a
+  phase too short to measure is not silently left unchecked). On a loaded
+  development host, elaboration and checking there still grow by 2.2 to
+  3.4 per doubling for exactly twice the user-space instructions and
+  cache misses (other shapes, `declarations` and `pointer-arrays [json]`
+  among them, fail there too); the old code grows by 4 to 5.5 per
+  doubling. `block-chains` and `block-statics` have no [json] variant: the
+  JSON encoder's type table compares the types of different blocks
+  structurally too, in time exponential in the depth of the chain (as on
+  main; open). Output is byte for byte the same (every program of the
+  corpus, `--emit=json`, `--emit=c` and the summary). `sqlite3.c` executes 0.13% more
+  user-space instructions, its phase times within noise (the best of 10
+  runs on a loaded host).
+- The performance gate's noise (PR #93). Main's CI failed the baseline
+  comparison on every run from #81 to #96 (10 runs), on shapes nobody
+  changed: `typedef-exprs` on every runner type, by 1.25 to 1.42 in every
+  phase, preprocessing and parsing too; `array-lengths [json]` by 1.26 to
+  1.47; `functions` and `emit-c-functions` by 1.27 to 1.33 on AMD EPYC
+  7763 runners. These were not noise but baselines that did not fit:
+  those of `typedef-exprs`, `composite-chains`, `float-chains` and
+  `array-lengths [json]` were the same for every processor model
+  (measured on a development host), and the 7763 and Intel Xeon Platinum
+  8573C runners had no baseline and were compared with the largest value
+  over the other models (`default`), which the 7763 is slower than. The
+  thresholds are unchanged (PLAN.md, Testing 11); now:
+  - `tests/perf/baseline.json` is CI's measurements on five runner types
+    (AMD EPYC 9V74, 9V45 and 7763, Intel Xeon 6975P-C and Platinum
+    8573C), the largest value of each phase over main's CI runs from #81
+    to #96 and PR #93's runs (`scaling.py --from-logs`, every shape but
+    PR #93's, from all 14 logs; `typedef-pointers`, `block-chains` and
+    `block-statics` from PR #93's 4). `deep-typedef` and
+    `callback-globals` moved to larger sizes, and their baselines are
+    those CI measured at their previous largest sizes times 2.3 per
+    doubling (their phases grow by 2.1 to 2.4 per doubling there), on
+    the 9V74, 9V45 and 6975P-C runners, until CI's next run replaces
+    them.
+  - A shape not in the runner type's own baseline (a new runner type, or
+    a new shape not yet measured on it) is compared with `default` and
+    its slowdowns are reported, not enforced; a shape with no baseline at
+    all still fails.
+  - A failing shape is measured again up to 3 times (`REMEASURE`), the
+    largest size only, with the calibration, for the baseline, and every
+    size for the scaling check, keeping the faster time of each phase,
+    and fails only if it still fails (it was measured again once).
+  - The calibration is measured alternately with the runs of each
+    shape's largest size, as before (its minimum varies by up to 6% over
+    one run of the suite on a CI runner).
+  The method is documented at the top of `tests/perf/scaling.py`. A
+  runner type not yet seen prints its `machine:` line, and its baseline
+  is added from the CI log the same way. The larger `deep-typedef` and
+  `callback-globals` should add about a minute to CI's performance group
+  (5 to 6 minutes before), and measuring a shape again its own time.
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

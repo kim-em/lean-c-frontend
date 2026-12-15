@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Check.WellTyped
 import CFrontend.Ast.TypeIntern
+import CFrontend.Ast.TypeMemo
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeSet
@@ -1633,46 +1634,136 @@ def addrOK (tls : List String) : DataItem → Bool
   | .addr s _ => !(tls.contains s)
   | _ => true
 
-/-- One step of `globalTypes`. -/
-def globalTypesStep (t : Target) (p : Program) (S : TyCache) (g : GlobalVar) : TyCache :=
-  let h := TypeIntern.hashQ 3 g.type
-  if S.has h g.type then S else if tyOK t p g.type.ty then S.add h g.type else S
+/-! ### Properties of the types of a program, on shared types
 
-/-- The well-formed types of the objects, each found well formed once when
-it is in the cache: many objects may share one type, which may be large
-(`tyOKFast`). -/
-def globalTypes (t : Target) (p : Program) : TyCache :=
-  p.globals.foldl (globalTypesStep t p) {}
+The types of the typedefs and objects of a program share their components
+(`TypeMemo`): a chain of typedefs, each adding a level to the one before
+(`typedef T1 *T2; ...`), makes each type as deep as the chain, and many
+objects may share one large type, so deciding `tyOK` and `isVMTy` by walking
+each type takes time quadratic in the chain (issue #88). `globalTypes` and
+`nonVMTypes` decide them once per node of these types (`TypeMemo.query`,
+keyed by address, iterative; a type of at most 16 nodes directly,
+`TypeMemo.ask`), and `checkGlobal`, `vmStaticsOK` and the
+typedef check look the types up there (`tyOKQ`, `isVMTyQ`), which is the
+property itself whatever the memo holds (`tyOKQ_eq`, `isVMTyQ_eq`). -/
 
-theorem globalTypesStep_ok {t : Target} {p : Program} :
-    ∀ (l : List GlobalVar) (S : TyCache), S.All (fun q => tyOK t p q.ty = true) →
-    (l.foldl (globalTypesStep t p) S).All (fun q => tyOK t p q.ty = true)
-  | [], _, hS => hS
-  | g :: gs, S, hS => by
-    refine globalTypesStep_ok gs _ ?_
-    simp only [globalTypesStep]
-    split
-    · exact hS
-    · split
-      next hty => exact TyCache.add_all hS _ hty
-      · exact hS
+/-- `tyOK` at a node, without its components. -/
+def tyHere (t : Target) (p : Program) : CType → Bool
+  | .int k => k.wf
+  | .enum id => decide (id < p.enums.size)
+  | .composite id => decide (id < p.composites.size)
+  | .atomic b sz al => atomicTyOK t p b sz al
+  | _ => true
 
-theorem globalTypes_ok {t : Target} {p : Program} :
-    (globalTypes t p).All (fun q => tyOK t p q.ty = true) := by
-  rw [globalTypes, ← Array.foldl_toList]
-  exact globalTypesStep_ok _ _ (TyCache.empty_all _)
+/-- The components `tyOK` walks. -/
+def tyChildren : CType → List CType
+  | .array q _ | .pointer q => [q.ty]
+  | .function (.mk r ps _ _) => r.ty :: ps.map QualType.ty
+  | .atomic b _ _ => [b]
+  | _ => []
 
-def checkGlobal (C : Ctx) (tls : List String) (tys : TyCache) (g : GlobalVar) : Check := do
+open TypeMemo in
+/-- `tyOK`, node by node. -/
+def tyDag (t : Target) (p : Program) : DagProp where
+  here := tyHere t p
+  children := tyChildren
+  children_lt c := by
+    have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
+      intro ps
+      induction ps with
+      | nil => simp [sizeSum]
+      | cons q qs ih =>
+        obtain ⟨t, _, _⟩ := q
+        simp only [List.map_cons, sizeSum, QualType.ty, List.cons.sizeOf_spec,
+          QualType.mk.sizeOf_spec]
+        omega
+    rcases c with _ | _ | _ | _ | _ | ⟨⟨t, _, _⟩⟩ | ⟨⟨t, _, _⟩, _⟩ | ⟨⟨⟨t, _, _⟩, ps, _, _⟩⟩ | _ | _ | _
+    all_goals simp only [tyChildren, sizeSum, QualType.ty, CType.pointer.sizeOf_spec, CType.array.sizeOf_spec,
+      CType.function.sizeOf_spec, CType.atomic.sizeOf_spec, FunType.mk.sizeOf_spec,
+      QualType.mk.sizeOf_spec]
+    all_goals first | omega | (have := hl ps; omega) | (simp; omega) | simp
+
+theorem tyDag_here (t : Target) (p : Program) : (tyDag t p).here = tyHere t p := rfl
+theorem tyDag_children (t : Target) (p : Program) : (tyDag t p).children = tyChildren := rfl
+
+mutual
+theorem tyDag_holds (t : Target) (p : Program) : ∀ c, (tyDag t p).holds c = tyOK t p c
+  | .pointer (.mk c _ _) | .array (.mk c _ _) _ => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, qtyOK, QualType.ty, tyDag_holds t p c]
+  | .function (.mk (.mk r _ _) ps _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, funTyOK, qtyOK, QualType.ty, List.all_cons, tyDag_holds t p r,
+      tyDag_params t p ps, Bool.true_and]
+  | .atomic b sz al => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp only [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK, List.all_cons, List.all_nil, tyDag_holds t p b, Bool.and_true]
+    rw [Bool.and_comm]
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    rw [TypeMemo.DagProp.holds_eq]; simp [tyDag_here, tyDag_children, tyHere, tyChildren, tyOK]
+theorem tyDag_params (t : Target) (p : Program) :
+    ∀ ps, (ps.map QualType.ty).all (tyDag t p).holds = qtysOK t p ps
+  | [] => by simp [qtysOK]
+  | .mk c _ _ :: ps => by
+    simp only [List.map_cons, List.all_cons, qtysOK, qtyOK, QualType.ty, tyDag_holds t p c,
+      tyDag_params t p ps]
+end
+
+theorem vmDag_holds : ∀ c, TypeMemo.vmDag.holds c = !isVMTy c
+  | .pointer (.mk c _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, vmDag_holds c]
+  | .array (.mk c _ _) n => by
+    rw [TypeMemo.DagProp.holds_eq]
+    cases n <;> simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, ArrayLen.nonConst, vmDag_holds c]
+  | .function (.mk (.mk r _ _) _ _ _) => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, QualType.ty, FunType.ret, vmDag_holds r]
+  | .atomic b _ _ => by
+    rw [TypeMemo.DagProp.holds_eq]
+    simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy, vmDag_holds b]
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    rw [TypeMemo.DagProp.holds_eq]; simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy]
+
+/-- The nodes of the types of the typedefs and objects, decided well formed
+or not. -/
+def globalTypes (t : Target) (p : Program) : TypeMemo.Cache (tyDag t p) :=
+  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2)
+    (p.typedefs.foldl (fun S td => (TypeMemo.ask _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
+
+/-- The nodes of the types of the objects, decided variably modified or
+not. -/
+def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
+  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
+
+/-- `tyOK t p q.ty`, through the memo. -/
+def tyOKQ {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  (TypeMemo.ask _ S q.ty).1.1
+
+theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
+    tyOKQ S q = tyOK t p q.ty := by
+  rw [tyOKQ, TypeMemo.ask_eq, tyDag_holds]
+
+/-- `isVMTy q.ty`, through the memo. -/
+def isVMTyQ (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  !(TypeMemo.ask _ S q.ty).1.1
+
+theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
+    isVMTyQ S q = isVMTy q.ty := by
+  rw [isVMTyQ, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
+
+def checkGlobal (C : Ctx) (tls : List String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
-  req (tys.has (TypeIntern.hashQ 3 g.type) g.type || tyOK t p g.type.ty) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
+  req (tyOKQ tys g.type) g.loc s!"object '{g.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!g.init.isSome || decide (g.status = .definition)) g.loc
     s!"object '{g.name}': an initialiser on a non-definition"
   req (decide (g.status = .declaration) || isCompleteObj t p g.type.ty) g.loc
     s!"object '{g.name}': a definition of incomplete type (6.7p7)"
   req (!g.tlsModel.isSome || g.threadLocal) g.loc
     s!"object '{g.name}': a TLS model on an object that is not thread-local"
-  req (!isVMTy g.type.ty || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
+  req (!isVMTyQ vms g.type || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
       (typeBounds g.type.ty).isEmpty)) g.loc
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
@@ -1741,10 +1832,10 @@ def stringWFB (t : Target) (s : StringData) : Bool :=
 
 /-- Decide `WellTyped.vmStatics`, collecting the `vmStatic` statements only
 when there is an object of variably modified type. -/
-def vmStaticsOK (p : Program) : Bool :=
-  !p.globals.any (fun g => isVMTy g.type.ty) ||
+def vmStaticsOK (p : Program) (vms : TypeMemo.Cache TypeMemo.vmDag) : Bool :=
+  !p.globals.any (fun g => isVMTyQ vms g.type) ||
   let vs := programVMStatics p
-  p.globals.all fun g => !isVMTy g.type.ty || vs.count g.symbol == 1
+  p.globals.all fun g => !isVMTyQ vms g.type || vs.count g.symbol == 1
 
 /-- Decide `WellTyped t p`. -/
 def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
@@ -1761,11 +1852,13 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
     s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
   let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
   let tls := threadLocalSymbols p
-  forAllA (checkGlobal C0 tls (globalTypes t p)) p.globals 0
+  let tys := globalTypes t p
+  let vms := nonVMTypes p
+  forAllA (checkGlobal C0 tls tys vms) p.globals 0
   forAllA (checkFunction C0) p.functions 0
-  forAllA (fun td => req (tyOK t p td.2.ty) none
+  forAllA (fun td => req (tyOKQ tys td.2) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
-  req (vmStaticsOK p) none
+  req (vmStaticsOK p vms) none
     "an object of variably modified type is not declared by exactly one vmStatic statement"
   forAllA (fun a => req (asmBytesOK a.template a.bytes) a.loc
     "file-scope asm: templateHex is UTF-8 or does not decode to the template") p.fileAsms 0
