@@ -226,6 +226,27 @@ def floatProgram (v : FloatBits) (ty : CType) (im : Option FloatBits := none) : 
     target := "x86_64-linux", composites := #[], enums := #[], globals := #[],
     functions := #[f], strings := #[] }
 
+/-- A program for `target` with `long double` arithmetic and a comparison
+of the constant `v`, and a global whose flattened data is `items`. -/
+def longDoubleProgram (target : String) (v : FloatBits) (items : Array DataItem) : Program := Id.run do
+  let pos : SrcPos := { file := "l.c", line := 1, col := 1 }
+  let ld : QualType := .ofType (.float .longDouble)
+  let c : Expr := .mk (.floatConst v) ld .rvalue pos
+  let sum : Expr := .mk (.arith .add .longDouble c c) ld .rvalue pos
+  let cmp : Expr := .mk (.cmp .lt .longDouble sum c) (.ofType (.int .int)) .rvalue pos
+  let body : FunctionBody := { params := #[], locals := #[], body := .block #[] #[.expr cmp] }
+  let f : FunctionDecl := {
+    name := "f", symbol := "f", type := .mk (.ofType .void) [] false true,
+    linkage := .external, definition := .external, isInline := false, noreturn := false,
+    body := some body, loc := pos }
+  let g : GlobalVar := {
+    name := "x", symbol := "x", type := .ofType (.array ld (.fixed items.size)),
+    linkage := .external, status := .definition, threadLocal := false, align := 16,
+    init := some { typed := .zero, flat := items }, loc := pos }
+  return {
+    target, composites := #[], enums := #[], globals := #[g],
+    functions := #[f], strings := #[] }
+
 def ast : List TestCase :=
   let p := sampleProgram
   let enc := (JsonCodec.encode p).toOption.getD .null
@@ -249,6 +270,30 @@ def ast : List TestCase :=
      (match JsonCodec.encodeChecked (floatProgram (.binary64 0x3ff0000000000000) (.float .double)) with
       | .ok t => (JsonCodec.decodeString t).toOption == some (floatProgram (.binary64 0x3ff0000000000000) (.float .double))
       | .error _ => false),
+   check "long double constants, kinds and data items round-trip in the target's format"
+     (let rt (p : Program) := match JsonCodec.encodeChecked p with
+        | .ok t => (JsonCodec.decodeString t).toOption == some p
+        | .error _ => false
+      rt (longDoubleProgram "x86_64-linux" (.x87Extended 0x3fff8000000000000000)
+        #[.float80 0x3fff8000000000000000, .float80 0xffffc000000000000000]) &&
+      rt (longDoubleProgram "aarch64-linux" (.binary128 0x3fff0000000000000000000000000000)
+        #[.float128 0x3fff0000000000000000000000000000, .float128 0x7fffffffffffffffffffffffffffffff]) &&
+      rt (longDoubleProgram "x86_64-linux-ldbl64" (.binary64 0x3ff0000000000000) #[.float64 1])),
+   check "a long double constant not in the target's format is not encoded"
+     (let refused (p : Program) := match JsonCodec.encodeChecked p with
+        | .error e => e.startsWith JsonCodec.badFloatPrefix | .ok _ => false
+      refused (longDoubleProgram "x86_64-linux" (.binary128 1) #[]) &&
+      refused (longDoubleProgram "aarch64-linux" (.x87Extended 1) #[]) &&
+      refused (longDoubleProgram "aarch64-linux" (.binary64 1) #[]) &&
+      refused (longDoubleProgram "x86_64-linux-ldbl64" (.x87Extended 1) #[])),
+   checkEq "an x87 data item is 20 digits, a binary128 one 32"
+     (let t := JsonCodec.encodeString (longDoubleProgram "x86_64-linux" (.x87Extended 1)
+        #[.float80 0x3fff8000000000000000, .float128 1])
+      ((t.splitOn "{\"kind\":\"float80\",\"bits\":\"0x3fff8000000000000000\"}").length,
+       (t.splitOn "{\"kind\":\"float128\",\"bits\":\"0x00000000000000000000000000000001\"}").length,
+       (t.splitOn "\"arithKind\":{\"kind\":\"longDouble\"}").length,
+       (t.splitOn "\"cmpKind\":{\"kind\":\"longDouble\"}").length))
+     (2, 2, 2, 2),
    check "block-scope tags (fileScope := false) round-trip"
      (let q := elabC "void f(void) { struct l { int a; } x; enum le { Q } y; (void)x; (void)y; }"
       q.composites.any (!·.fileScope) && q.enums.any (!·.fileScope) && encodeDecode q == some q),

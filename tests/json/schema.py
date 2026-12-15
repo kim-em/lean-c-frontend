@@ -224,6 +224,12 @@ MUTATIONS = [
      lambda v: v.__setitem__("isUnion", 0)),
     ("an unknown integer kind", lambda v: isinstance(v, dict) and v.get("kind") == "int" and "k" in v,
      lambda v: v.__setitem__("k", "int256")),
+    ("a 32-digit complex part (binary128: no complex type has it)",
+     lambda v: isinstance(v, dict) and v.get("kind") == "complexConst",
+     lambda v: v.__setitem__("re", "0x" + "0" * 32)),
+    ("a 20-digit complex part (x87: no complex type has it)",
+     lambda v: isinstance(v, dict) and v.get("kind") == "complexConst",
+     lambda v: v.__setitem__("im", "0x" + "0" * 20)),
     ("a statement without its kind", lambda v: isinstance(v, dict) and v.get("kind") == "block",
      lambda v: v.pop("kind")),
 ]

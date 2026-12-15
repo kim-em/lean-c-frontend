@@ -1555,8 +1555,8 @@ def f (n : Nat) : FloatBits := .binary32 (BitVec.ofNat 32 n)
 
 /-- A result in the format of `fk` (binary32 for `float`, binary64 for
 `double`) with the expected bit pattern, or a NaN when that is one. -/
-def sameBits (fk : CFrontend.FloatKind) (actual : FloatBits) (expected : Nat) : Bool :=
-  actual.kind == fk &&
+def sameBits (fk : CFrontend.FloatFormat) (actual : FloatBits) (expected : Nat) : Bool :=
+  actual.format == fk &&
     (actual.toNat == expected || (actual.isNaN && (FloatBits.ofNat fk expected).isNaN))
 
 def hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
@@ -1575,7 +1575,7 @@ def binop : Char → FloatBits → FloatBits → FloatBits
 /-- `x` rounded to the precision of `fk` with no exponent limit
 (`CFrontend.Float.roundToPrecision`, the first rounding of GCC's folding of complex
 products and quotients) equals `num / den`, compared as rationals. -/
-def roundsTo (fk : CFrontend.FloatKind) (x : CFrontend.Float.Exact) (num : Int) (den : Nat) : Bool :=
+def roundsTo (fk : CFrontend.FloatFormat) (x : CFrontend.Float.Exact) (num : Int) (den : Nat) : Bool :=
   let r := CFrontend.Float.roundToPrecision fk x
   r.num * den == num * r.den
 
@@ -1585,46 +1585,46 @@ def two (k : Nat) : Nat := 2 ^ k
 ways, a value just above a tie, a non-dyadic value, signs, and values far
 outside binary64's range, which only an unbounded exponent range keeps at
 full precision. -/
-def precisionVectors : Array (CFrontend.FloatKind × CFrontend.Float.Exact × Int × Nat) := #[
-  (.float, ⟨two 24 + 1, two 24⟩, 1, 1),
-  (.float, ⟨two 24 + 3, two 24⟩, two 22 + 1, two 22),
-  (.float, ⟨two 80 + two 56 + 1, two 80⟩, two 23 + 1, two 23),
-  (.float, ⟨-(two 24 + 1 : Nat), two 24⟩, -1, 1),
-  (.float, ⟨1, 3⟩, 0xAAAAAB, two 25),
-  (.double, ⟨two 53 + 1, 1⟩, two 53, 1),
-  (.double, ⟨two 53 + 3, 1⟩, two 53 + 4, 1),
-  (.double, ⟨1, 3⟩, 0x15555555555555, two 54),
-  (.double, ⟨two 53 + 1, two 3053⟩, 1, two 3000),
-  (.double, ⟨two 53 + 3, two 3053⟩, two 53 + 4, two 3053),
-  (.double, ⟨(two 53 + 3) * two 3000, 1⟩, (two 53 + 4) * two 3000, 1),
-  (.float, ⟨-(two 24 + 3 : Nat), two 4224⟩, -(two 22 + 1 : Nat), two 4222),
-  (.double, ⟨0, 7⟩, 0, 1)
+def precisionVectors : Array (CFrontend.FloatFormat × CFrontend.Float.Exact × Int × Nat) := #[
+  (.binary32, ⟨two 24 + 1, two 24⟩, 1, 1),
+  (.binary32, ⟨two 24 + 3, two 24⟩, two 22 + 1, two 22),
+  (.binary32, ⟨two 80 + two 56 + 1, two 80⟩, two 23 + 1, two 23),
+  (.binary32, ⟨-(two 24 + 1 : Nat), two 24⟩, -1, 1),
+  (.binary32, ⟨1, 3⟩, 0xAAAAAB, two 25),
+  (.binary64, ⟨two 53 + 1, 1⟩, two 53, 1),
+  (.binary64, ⟨two 53 + 3, 1⟩, two 53 + 4, 1),
+  (.binary64, ⟨1, 3⟩, 0x15555555555555, two 54),
+  (.binary64, ⟨two 53 + 1, two 3053⟩, 1, two 3000),
+  (.binary64, ⟨two 53 + 3, two 3053⟩, two 53 + 4, two 3053),
+  (.binary64, ⟨(two 53 + 3) * two 3000, 1⟩, (two 53 + 4) * two 3000, 1),
+  (.binary32, ⟨-(two 24 + 3 : Nat), two 4224⟩, -(two 22 + 1 : Nat), two 4222),
+  (.binary64, ⟨0, 7⟩, 0, 1)
 ]
 
 def tests : List TestCase := [
-  table "binary64 + - * /" dOps (fun (o, a, b, r) => sameBits .double (binop o (d a) (d b)) r)
+  table "binary64 + - * /" dOps (fun (o, a, b, r) => sameBits .binary64 (binop o (d a) (d b)) r)
     (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (d a) (d b)).toNat}"),
-  table "binary32 + - * /" fOps (fun (o, a, b, r) => sameBits .float (binop o (f a) (f b)) r)
+  table "binary32 + - * /" fOps (fun (o, a, b, r) => sameBits .binary32 (binop o (f a) (f b)) r)
     (fun (o, a, b, r) => s!"{hex a} {o} {hex b}: expected {hex r}, got {hex (binop o (f a) (f b)).toNat}"),
   table "rounding to a precision, no exponent limit" precisionVectors
     (fun (fk, x, n, dn) => roundsTo fk x n dn)
     (fun (fk, x, n, dn) => s!"{repr x} to {repr fk}: expected {n}/{dn}, got {repr (CFrontend.Float.roundToPrecision fk x)}"),
   check "sameBits checks the result's format, not only its bits"
-    (sameBits .float (f 0) 0 && !sameBits .float (d 0) 0 && !sameBits .double (f 0x3f800000) 0x3f800000 &&
-     sameBits .float (f 0x7fc00001) 0x7fc00000 && !sameBits .float (d 0x7ff8000000000000) 0x7fc00000),
-  table "binary64 sqrt" dSqrt (fun (a, r) => sameBits .double ((d a).sqrt false) r)
+    (sameBits .binary32 (f 0) 0 && !sameBits .binary32 (d 0) 0 && !sameBits .binary64 (f 0x3f800000) 0x3f800000 &&
+     sameBits .binary32 (f 0x7fc00001) 0x7fc00000 && !sameBits .binary32 (d 0x7ff8000000000000) 0x7fc00000),
+  table "binary64 sqrt" dSqrt (fun (a, r) => sameBits .binary64 ((d a).sqrt false) r)
     (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex ((d a).sqrt false).toNat}"),
-  table "binary32 sqrt" fSqrt (fun (a, r) => sameBits .float ((f a).sqrt false) r)
+  table "binary32 sqrt" fSqrt (fun (a, r) => sameBits .binary32 ((f a).sqrt false) r)
     (fun (a, r) => s!"sqrt {hex a}: expected {hex r}, got {hex ((f a).sqrt false).toNat}"),
-  table "double to float" narrow (fun (a, r) => sameBits .float ((d a).convert false .float) r)
-    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((d a).convert false .float).toNat}"),
-  table "float to double" widen (fun (a, r) => sameBits .double ((f a).convert false .double) r)
-    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((f a).convert false .double).toNat}"),
+  table "double to float" narrow (fun (a, r) => sameBits .binary32 ((d a).convert false .binary32) r)
+    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((d a).convert false .binary32).toNat}"),
+  table "float to double" widen (fun (a, r) => sameBits .binary64 ((f a).convert false .binary64) r)
+    (fun (a, r) => s!"{hex a}: expected {hex r}, got {hex ((f a).convert false .binary64).toNat}"),
   table "double to integer" dTrunc (fun (a, v) => (d a).trunc? == some v)
     (fun (a, v) => s!"{hex a}: expected {v}, got {(d a).trunc?}"),
   table "integer to double and float" fromInt
-    (fun (v, dv, sv) => (FloatBits.ofInt .double v).toNat == dv && (FloatBits.ofInt .float v).toNat == sv)
-    (fun (v, dv, sv) => s!"{v}: expected {hex dv} {hex sv}, got {hex (FloatBits.ofInt .double v).toNat} {hex (FloatBits.ofInt .float v).toNat}"),
+    (fun (v, dv, sv) => (FloatBits.ofInt .binary64 v).toNat == dv && (FloatBits.ofInt .binary32 v).toNat == sv)
+    (fun (v, dv, sv) => s!"{v}: expected {hex dv} {hex sv}, got {hex (FloatBits.ofInt .binary64 v).toNat} {hex (FloatBits.ofInt .binary32 v).toNat}"),
   table "binary64 comparison" dCmp
     (fun (a, b, c) => (match (d a).compare? (d b) with
       | none => -2 | some .lt => -1 | some .eq => 0 | some .gt => (1 : Int)) == c)
@@ -1633,10 +1633,10 @@ def tests : List TestCase := [
     (fun (x, c, p, alt, s) => formatPrintf (d x) c p alt == s)
     (fun (x, c, p, alt, s) => s!"{hex x} %{if alt then "#" else ""}{p}{c}: expected {s}, got {formatPrintf (d x) c p alt}"),
   check "binary32 printf" (formatPrintf (f 0x3dcccccd) 'f' (some 10) false == "0.1000000015"),
-  check "NaN and infinity text" (formatPrintf (FloatBits.qNaN .double true) 'f' none false == "nan" &&
+  check "NaN and infinity text" (formatPrintf (FloatBits.qNaN .binary64 true) 'f' none false == "nan" &&
     formatPrintf (d 0x7ff0000000000000) 'G' none false == "INF"),
-  checkEq "constants" ((FloatBits.inf .double true).toNat, (FloatBits.qNaN .float false).toNat,
-      (FloatBits.qNaN .double true).toNat, (FloatBits.signedZero .float true).toNat)
+  checkEq "constants" ((FloatBits.inf .binary64 true).toNat, (FloatBits.qNaN .binary32 false).toNat,
+      (FloatBits.qNaN .binary64 true).toNat, (FloatBits.signedZero .binary32 true).toNat)
     (0xfff0000000000000, 0x7fc00000, 0xfff8000000000000, 0x80000000),
   checkEq "a NaN operand passes through, quietened, the first one of two (x86-64)"
     ((FloatBits.add false (d 0x7ff8000000000001) (d 0x3ff0000000000000)).toNat,
@@ -1647,6 +1647,31 @@ def tests : List TestCase := [
      (FloatBits.add false (d 0x7ff8000000000002) (d 0x7ff0000000000003)).toNat)
     (0x7ff8000000000001, 0xfff8000000000001, 0x7ff8000000000002, 0x7fc00001, 0xfff8000000000005,
      0x7ff8000000000002),
+  -- binary128 (`long double` on AArch64), as GCC's run-time library
+  -- computes it there (vectors from black-box tests under qemu).
+  checkEq "binary128: GCC's NaN rules on AArch64"
+    (let q (n : Nat) : FloatBits := .binary128 (BitVec.ofNat 128 n)
+     let q1 := q (0x7fff8000000000000000000000000000 + 1)
+     let q2 := q (0xffff8000000000000000000000000000 + 2)
+     let s1 := q (0x7fff0000000000000000000000000000 + 3)
+     let s2 := q (0xffff0000000000000000000000000000 + 4)
+     ((FloatBits.div true (q 0) (q 0)).toNat, (FloatBits.add true q1 q2).toNat,
+      (FloatBits.add true q1 s2).toNat, (FloatBits.add true s1 s2).toNat,
+      ((FloatBits.binary64 0x7ff0000000000005).convert true .binary128).toNat,
+      (s2.convert true .binary64).toNat))
+    (0x7fffffffffffffffffffffffffffffff, 0x7fff8000000000000000000000000001,
+     0xffff8000000000000000000000000004, 0x7fff8000000000000000000000000003,
+     0x7fff8000000000005000000000000000, 0xfff8000000000000),
+  checkEq "binary128: rounding, and exact conversions of 128-bit integers"
+    (((FloatBits.ofInt .binary128 1).div true (FloatBits.ofInt .binary128 10)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 127 + 12345)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 113 + 1)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 113 + 3)).toNat,
+     (FloatBits.ofInt .binary128 (2 ^ 128 - 1)).toInt? 0 (2 ^ 128 - 1),
+     (FloatBits.binary128 0x40630000000000000000000000000000).trunc?)
+    (0x3ffb999999999999999999999999999a, 0x407e0000000000000000000000000000,
+     0x40700000000000000000000000000000, 0x40700000000000000000000000000002,
+     none, some (2 ^ 100)),
   checkEq "AArch64 returns a signalling NaN operand first, quietened"
     ((FloatBits.add true (d 0x7ff8000000000002) (d 0x7ff0000000000003)).toNat,
      (FloatBits.sub true (d 0x7ff8000000000002) (d 0xfff8000000000003)).toNat)

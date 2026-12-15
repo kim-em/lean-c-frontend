@@ -10,6 +10,7 @@ unsigned long long big = 18446744073709551615ull;
 long long neg = -9223372036854775807LL - 1;
 float fl = 1.5f;
 double dbl = -2.25;
+double _Complex cz = 1.5 + 2.0i;
 const char *ps = "hi" + 1;
 const char wide[] = "é\"\\\n";
 int arr[3] = { [2] = 7 };
