@@ -117,7 +117,7 @@ the list.
 
 **Embedder builtins.** An embedder declares its own builtins in
 `Env.builtins` (and `Options.builtins`), each an `Ast.BuiltinDecl`: a
-`name`, its parameters and its result. A parameter is `typed t` (the
+`name`, its parameters and its result, and whether it is `variadic`. A parameter is `typed t` (the
 argument is converted to `t` as by assignment), `scalar` (any scalar
 argument, unconverted) or `common`; the result is `typed t` or `common`.
 The arguments of the `common` parameters are converted to their common
@@ -140,8 +140,15 @@ params := #[.scalar, .common, .common], result := .common }`. A call
 `name(args)` of a declared name is a `builtin .embedder args name` node
 (`docs/AST.md`, *Builtins*), whatever else the name denotes, and the
 program records the declarations (`Program.builtins`); the checker checks
-the call against the declaration. Wrong arguments are `expr.builtin-args`
-(`expr.type` for a `scalar` one that is not). The interpreter does not run
+the call against the declaration. A `variadic` builtin takes any number
+of further arguments after its parameters, each given the default
+argument promotions (C11 6.5.2.2p6, as for the `...` of a prototype: a
+`float` is passed as a `double`, a `char` as an `int`): an annotation
+`__builtin_note(fmt, ...)` is `{ name := "__builtin_note", params :=
+#[.typed (.pointer (.int .char) { const := true })], result := .typed
+.void, variadic := true }`. Wrong arguments are `expr.builtin-args`
+(`expr.type` for a `scalar` one that is not, `expr.void-argument` for a
+further argument of type `void`). The interpreter does not run
 them (`embedder-builtin`), and `--emit=c` prints them as calls, so a
 compiler for the output needs to know them too.
 
@@ -187,12 +194,13 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 "preIncludes":[S...],"searchDirs":[{"path":S,"system":B}...],
 "frontendIncludeDir":S,"date":S,"time":S,"permissive":B,"noWarnings":B,
 "maxPreprocessedBytes":N,"files":[{"path":S,("text":S|"hex":S|"readable":false),
-"realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R}...]}`,
+"realPath":S?,"timestamp":S?}...],"builtins":[{"name":S,"params":[P...],"result":R,"variadic":true?}...]}`,
 where a builtin's parameter `P` is `"scalar"`, `"common"` or `{"type":S}`,
 and its result `R` `"common"` or `{"type":S}`, `S` the type's C spelling
 (`const char * const *`: qualifiers and a base type, then `*`s each
 followed by the qualifiers of the pointer it forms). Every member is
-required except the optional `realPath` and `timestamp` of a file and
+required except the optional `realPath` and `timestamp` of a file,
+a builtin's `variadic` (absent, false; written only when true) and
 `builtins` (absent, none; it is always written); unknown members (of the
 environment, of a search directory and of a file), an unknown target,
 dialect or feature class, and another `version` are refused. A file that

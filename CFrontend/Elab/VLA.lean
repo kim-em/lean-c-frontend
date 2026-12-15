@@ -46,7 +46,7 @@ where
   nodeM (g : Array Stmt → m (Array Stmt)) : ExprNode → m ExprNode
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
-    | .conv k e => return .conv k (← exprM g e)
+    | .conv k e c => return .conv k (← exprM g e) c
     | .vlaSizeof t e => return .vlaSizeof t (← exprM g e)
     | .unary op k e => return .unary op k (← exprM g e)
     | .logNot e => return .logNot (← exprM g e)

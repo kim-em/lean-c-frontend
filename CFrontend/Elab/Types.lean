@@ -1230,7 +1230,7 @@ partial def variableBound (x : Ast.Expr) (pos : SrcPos) : ElabM ArrayLen := do
     fail pos "decl.vla-file-scope" "variably modified type at file scope"
   -- A size that reads a bound (a `__vla_bound` object, in the reserved
   -- name space, of the --emit=c output) is that bound.
-  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) := x.node then
+  if let .conv .lvalue (.mk (.var (.local u)) ut _ _) _ := x.node then
     if (u.startsWith "__vla_bound") && ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
       if (← getFn).isSome then return .variable u
   let b ← freshName "__vla_bound"

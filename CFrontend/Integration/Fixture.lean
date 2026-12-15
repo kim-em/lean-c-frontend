@@ -67,9 +67,11 @@ def glob (sym : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.global 
 /-- A local object (here, only parameters). -/
 def loc (name : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.local name)) t l
 /-- Lvalue conversion: the value of an object, of the unqualified type. -/
-def load (e : Expr) : Expr := rv (.conv .lvalue e) e.ty.unqual e.loc
+def load (e : Expr) : Expr := rv (.conv .lvalue e false) e.ty.unqual e.loc
 /-- A conversion of kind `k` to `t`, at the operand's position. -/
-def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e) t e.loc
+def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false) t e.loc
+/-- The conversion of a cast expression, of kind `k` to `t` (`fromCast`). -/
+def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true) t e.loc
 def int (v : Int) (l : SrcPos) : Expr := rv (.intConst v) intT l
 def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bits)) doubleT l
 
@@ -83,16 +85,25 @@ def call (sym : String) (ft : FunType) (args : Array Expr) (fnAt at_ : SrcPos) :
 def param (name : String) (t : QualType) (align : Nat) (l : SrcPos) : Param :=
   { var := { name, source := name, type := t, align, loc := l }, incoming := t }
 
+/-- One file-scope declaration (`DeclLoc`). -/
+def fileDecl (l : SrcPos) (status : DefStatus) (storage : DeclStorage := .none) : DeclLoc :=
+  { loc := l, scope := .file, status, storage }
+
+/-- The object as defined by its one declaration, with `storage`. -/
+def asDefined (g : GlobalVar) (status : DefStatus := .definition) (storage : DeclStorage := .none) :
+    GlobalVar :=
+  { g with status, declLocs := #[fileDecl g.loc status storage] }
+
 /-- A declaration of an object defined in another translation unit. -/
 def externObj (name : String) (t : QualType) (align : Nat) (l : SrcPos)
     (threadLocal : Bool := false) : GlobalVar :=
   { name, symbol := name, type := t, linkage := .external, status := .declaration,
-    threadLocal, align, loc := l, declLocs := #[l] }
+    threadLocal, align, loc := l, declLocs := #[fileDecl l .declaration .extern] }
 
 /-- A declaration of a function defined elsewhere. -/
 def externFn (name : String) (ft : FunType) (l : SrcPos) : FunctionDecl :=
   { name, symbol := name, type := ft, linkage := .external, definition := .none,
-    isInline := false, noreturn := false, loc := l, declLocs := #[l] }
+    isInline := false, noreturn := false, loc := l, declLocs := #[fileDecl l .declaration] }
 
 /-- A function definition: external, or internal for `static`. -/
 def defFn (name : String) (ft : FunType) (params : Array Param) (body : Array Stmt)
@@ -102,7 +113,7 @@ def defFn (name : String) (ft : FunType) (params : Array Param) (body : Array St
     definition := if internal then .internal else .external,
     isInline := false, noreturn := false,
     body := some { params, locals := #[], body := .block #[] body }, loc := l,
-    declLocs := #[l] }
+    declLocs := #[fileDecl l .definition (if internal then .static else .none)] }
 
 /-- The composite table's entry 0 on x86-64: the System V `va_list`
 structure, which every program carries (`docs/AST.md`, *Builtins*). -/
@@ -162,8 +173,7 @@ def unitA : Program :=
 
 def unitB : Program :=
   program
-    #[{ externObj "counter" intT 4 (b 1 5 4) with
-        status := .definition,
+    #[{ asDefined (externObj "counter" intT 4 (b 1 5 4)) with
         init := some { typed := .scalar (int 40 (b 1 15 14)), flat := #[.int 4 40] } }]
     #[defFn "add" addType #[param "a" intT 4 (b 2 13 30), param "b" intT 4 (b 2 20 37)]
         #[.ret (some (rv (.arith .add (.signed 32) (load (loc "a" intT (b 2 32 49)))
@@ -282,20 +292,21 @@ def strArrayT : QualType := q (.array charT (.fixed 15))
 
 def unitB : Program :=
   let defn (g : GlobalVar) (typed : StaticInit) (flat : Array DataItem) : GlobalVar :=
-    { g with status := .definition, init := some { typed, flat } }
+    { asDefined g with init := some { typed, flat } }
   program
     #[defn (externObj "counter" intT 4 (b 1 5 4)) (.scalar (int 40 (b 1 15 14))) #[.int 4 40],
       defn (externObj "ticks" intT 4 (b 2 19 36) (threadLocal := true)) (.scalar (int 7 (b 2 27 44)))
         #[.int 4 7],
       -- A tentative definition, zero-initialised, with no initialiser.
-      { externObj "hits" atomicLongT 8 (b 3 14 60) with status := .tentative },
+      asDefined (externObj "hits" atomicLongT 8 (b 3 14 60)) .tentative,
       defn (externObj "greeting" (ptrT constCharT) 8 (b 4 13 78))
         (.scalar (conv .pointerToPointer (ptrT constCharT)
           (conv .arrayDecay (ptrT charT) (lv (.stringLit ".str.0") strArrayT (b 4 24 89)))))
         #[.addr ".str.0" 0],
       { defn (externObj "table" (q (.array intT (.fixed 3))) 4 (b 5 12 118))
           (.array #[.scalar (int 1 (b 5 24 130)), .scalar (int 2 (b 5 27 133)), .scalar (int 3 (b 5 30 136))])
-          #[.int 4 1, .int 4 2, .int 4 3] with linkage := .internal },
+          #[.int 4 1, .int 4 2, .int 4 3] with
+          linkage := .internal, declLocs := #[fileDecl (b 5 12 118) .definition .static] },
       defn (externObj "third" (ptrT intT) 8 (b 6 6 145))
         (.scalar (rv (.addrOf (lv (.deref (rv (.ptrAdd
             (conv .arrayDecay (ptrT intT) (glob "table" (q (.array intT (.fixed 3))) (b 6 15 154)))
@@ -386,7 +397,7 @@ def unitB : Program :=
         (rv (.arith .add (.signed 32) (load (elem (int 0 (b 5 12 70)) (b 5 10 68) (b 5 11 69)))
           (load (elem (rv (.arith .sub (.signed 32) (nAt (b 5 19 77)) (int 1 (b 5 23 81))) intT (b 5 21 79))
             (b 5 17 75) (b 5 18 76)))) intT (b 5 15 73))
-        (conv .cast intT (rv (.vlaSizeof vlaT (vSize (b 5 33 91))) sizeT (b 5 33 91)))) intT (b 5 26 84)))),
+        (castE .cast intT (rv (.vlaSizeof vlaT (vSize (b 5 33 91))) sizeT (b 5 33 91)))) intT (b 5 26 84)))),
       .vlaFree #["v"]]
     (b 1 5 4)
   -- The bound is a local of the body's block; the array is a local that

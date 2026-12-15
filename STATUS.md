@@ -542,13 +542,63 @@ requirement `x86float`).
 
 ## Notes for consumers
 
+- Variadic embedder builtins (#77): `Ast.BuiltinDecl` has a new field
+  `variadic : Bool` (default false; JSON `variadic`, optional, written only
+  when true, in the environment's JSON and the AST's `builtins`): a call
+  may pass any number of further arguments after the parameters, each
+  given the default argument promotions as for the `...` of a prototype,
+  so `builtin .embedder args name` can have more arguments than the
+  declaration has parameters. JSON stays at version 1.
+- Explicit object alignment (#77): `GlobalVar` and `LocalVar` have a new
+  field `explicitAlign : Option Nat` (JSON `explicitAlign`, optional,
+  omitted when none), the alignment the declarations give the object with
+  `_Alignas` or an `aligned` attribute on the object (the largest), even
+  when it equals the alignment it has anyway, so `_Alignas(16) char
+  g[16];` (16 is the x86-64 array minimum) is told from `char g[16];`.
+  `_Alignas(0)` and aligned typedefs do not count. With one, the ABI's
+  array minimum does not apply, block-scope statics included (they used to
+  get it: `static _Alignas(4) char a[16];` in a function is now aligned to
+  4, as in GCC); a redeclaration in an unselected `_Generic` association
+  counts. `--emit=c` declares such objects with `aligned(N)` of their
+  alignment, so the output's explicit alignment is the alignment (the same
+  as the original's when the request was the alignment). JSON stays at
+  version 1.
+- Linkage facts of declarations (#77): the entries of `declLocs` (on
+  `GlobalVar` and `FunctionDecl`) are now records, `Array DeclLoc` instead
+  of `Array SrcPos`: each has the position `loc`, the `scope` (`file` or
+  `block`), its own `status` (`definition`, `tentative` (6.9.2) or
+  `declaration`; the entity's `status` combines them) and the
+  storage-class specifier as written, `storage` (`extern`, `static` or
+  `none`), and `implicit` (JSON only when true) for an implicit function
+  declaration (at block scope, or at file scope in a type there). The
+  decoder rejects facts impossible for the entity. In JSON each entry is
+  `{"loc":P,"scope":...,"status":...,"storage":...}` where it was `P`; a
+  consumer of the positions reads `loc`. A record rather than a parallel
+  array keeps each declaration's facts with its position, and leaves room
+  for optional members. JSON stays at version 1.
+- Cast expressions (#77): `ExprNode.conv` has a third field, `fromCast :
+  Bool` (JSON `fromCast`, optional, written only when true), set on the
+  one conversion node of each cast expression (C11 6.5.4) and on no other,
+  so that `(char *)vp` and the implicit conversion of `char *q = vp;`
+  (both `pointerToPointer`) can be told apart. A `match` needs the extra
+  pattern. The identity casts of #44 are `conv cast` nodes with the flag;
+  a `conv cast` without it is a conversion the frontend inserts, between
+  arithmetic types. The checker rejects the flag on a kind a cast does not
+  perform (`ConvKind.castable`: not `lvalue`, the decays, the promotions,
+  `usualArith` or `assign`) and an identity `cast` without it; a floating
+  constant in an integer constant expression must be the operand of a
+  flagged conversion (6.6p6), in the checker and the elaborator. `--emit=c`
+  prints every flagged conversion as a cast, and makes most implicit
+  conversions casts too, so the flag survives the round trip but may be
+  gained (`docs/AST.md`, *Conversions* and *--emit=c*). JSON stays at
+  version 1.
 - Explicit register variables: `LocalVar` has a new optional last field
   `asmRegister : Option String` (JSON `asmRegister`, a string, omitted when
   none; version 1), the canonical register (`r10`, `rax` for `"eax"`, `x0`
   for `"w0"`, `v0` for `"d0"`) of a local declared `register T x
   __asm__("reg")`. Such a local is an ordinary automatic object, never a
   parameter, never address-taken, never `volatile` or `const`, and of its
-  type's own alignment; an `asm` operand is never an expression of one
+  type's own alignment, without `explicitAlign`; an `asm` operand is never an expression of one
   other than the variable itself; when it is itself an operand of an
   extended `asm` (an output that is the variable, or an input that is its
   lvalue conversion) and the constraint allows its register, a backend must

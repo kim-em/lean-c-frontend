@@ -118,7 +118,7 @@ grep -qF "the base of an atomic type must be an unqualified type" "$WORK/err" ||
 # Explicit register variables (tests/json/regvars.c): the decoder refuses an
 # `asmRegister` that is not a string, and the checker each rule alone: a
 # register the target does not allow for the variable, a volatile or const
-# one, one with another alignment or an aligned type, one on a parameter, the address of one,
+# one, one with another alignment, an explicit one or an aligned type, one on a parameter, the address of one,
 # and an asm operand that is an expression of one.
 regmut() {  # regmut NAME ID MESSAGE PYTHON
   if python3 -I -c '
@@ -145,6 +145,7 @@ regmut sse json.check "explicit register variable" 'loc["u"]["asmRegister"] = "x
 regmut volatile json.check "explicit register variable" 'qual(loc["u"], volatile=True)'
 regmut const json.check "explicit register variable" 'qual(loc["u"], const=True)'
 regmut align json.check "explicit register variable" 'loc["u"]["align"] = 16'
+regmut explicit-align json.check "explicit register variable" 'loc["u"]["explicitAlign"] = 8'
 regmut aligned-type json.check "explicit register variable" 'qual(loc["u"], align=16); loc["u"]["align"] = 16'
 regmut parameter json.check "explicit register variable" 'b["params"][0]["var"]["asmRegister"] = "rsi"'
 regmut address json.check "lvalue that is not a register variable" 'loc["w"]["asmRegister"] = "rbx"'

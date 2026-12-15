@@ -127,6 +127,14 @@ instance : JsonEnum DefStatus where
   all := [.definition, .declaration, .tentative]
   name | .definition => "definition" | .declaration => "declaration" | .tentative => "tentative"
 
+instance : JsonEnum DeclScope where
+  all := [.file, .block]
+  name | .file => "file" | .block => "block"
+
+instance : JsonEnum DeclStorage where
+  all := [.none, .extern, .static]
+  name | .none => "none" | .extern => "extern" | .static => "static"
+
 instance : JsonEnum FunctionDef where
   all := [.none, .external, .inlineOnly, .internal]
   name
@@ -169,22 +177,23 @@ buffer, `types`, as they are interned; the document is assembled at the
 end. -/
 
 /-- The JSON form of an embedder builtin: `{"name":S,"params":[P...],
-"result":R}`, where a parameter is `"scalar"`, `"common"` or
-`{"type":S}` with the type's C spelling (`BuiltinType.spelling`), and
-the result `"common"` or `{"type":S}`. -/
+"result":R}`, then `"variadic":true` for a variadic one, where a parameter
+is `"scalar"`, `"common"` or `{"type":S}` with the type's C spelling
+(`BuiltinType.spelling`), and the result `"common"` or `{"type":S}`. -/
 def builtinToJson (d : BuiltinDecl) : Json :=
   let ty (t : BuiltinType) := Json.obj #[("type", .str t.spelling)]
-  .obj #[("name", .str d.name),
+  .obj (#[("name", .str d.name),
     ("params", .arr (d.params.map fun
       | .scalar => .str "scalar" | .common => .str "common" | .typed t => ty t)),
-    ("result", match d.result with | .common => .str "common" | .typed t => ty t)]
+    ("result", match d.result with | .common => .str "common" | .typed t => ty t)] ++
+    (if d.variadic then #[("variadic", .bool true)] else #[]))
 
 /-- Read the JSON form of an embedder builtin (`builtinToJson`). -/
 def builtinOfJson (j : Json) : Except String BuiltinDecl := do
   let .obj fs := j | throw "a builtin must be a JSON object"
   for h : i in [0:fs.size] do
     let k := fs[i].1
-    unless ["name", "params", "result"].contains k do throw s!"unknown member '{k}' in a builtin"
+    unless ["name", "params", "result", "variadic"].contains k do throw s!"unknown member '{k}' in a builtin"
     if (fs.extract 0 i).any (·.1 == k) then throw s!"duplicate member '{k}' in a builtin"
   let some (.str name) := j.get? "name" | throw "member 'name' of a builtin must be a string"
   let ty (what : String) (v : Json) : Except String BuiltinType := do
@@ -203,7 +212,11 @@ def builtinOfJson (j : Json) : Except String BuiltinDecl := do
     | some (.str "common") => pure BuiltinResult.common
     | some v => do pure (BuiltinResult.typed (← ty "result" v))
     | none => throw s!"missing member 'result' in the builtin '{name}'"
-  return { name, params, result }
+  let variadic ← match j.get? "variadic" with
+    | some (.bool b) => pure b
+    | some _ => throw s!"member 'variadic' of the builtin '{name}' must be a boolean"
+    | none => pure false
+  return { name, params, result, variadic }
 
 /-- An integer: a number when its magnitude is at most `maxSafe`, otherwise
 a decimal string. -/
@@ -791,7 +804,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .stringLit s => do key "symbol"; wStr s
   | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
-  | .conv k x => do key "convKind"; wEnum k; e "e" x
+  | .conv k x c => do key "convKind"; wEnum k; e "e" x; if c then bool "fromCast" true
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
   | .logNot x => e "e" x
   | .arith op k a b => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
@@ -916,6 +929,12 @@ def wGlobalInit (g : GlobalInit) : EncM Unit := do
   if let some l := g.freeFloat then key "freeFloat"; wPos l
   close
 
+def wDeclLoc (d : DeclLoc) : EncM Unit := do
+  openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
+  key "storage"; wEnum d.storage
+  if d.implicit then key "implicit"; wBool true
+  close
+
 def wGlobal (g : GlobalVar) : EncM Unit := do
   openObj "name"; wStr g.name; key "symbol"; wStr g.symbol; key "type"; typeRef g.type
   key "linkage"; wEnum g.linkage; key "status"; wEnum g.status
@@ -924,13 +943,15 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   key "readOnly"; wBool g.readOnly; key "loc"; wPos g.loc
   -- Optional, omitted when absent.
   if let some l := g.outputLoc then key "outputLoc"; wPos l
-  if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wPos
+  if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
+  if let some n := g.explicitAlign then key "explicitAlign"; wNat n
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
   openObj "name"; wStr v.name; key "source"; wStr v.source; key "type"; typeRef v.type
   key "align"; wNat v.align; key "loc"; wPos v.loc
   -- Optional, omitted when absent.
+  if let some n := v.explicitAlign then key "explicitAlign"; wNat n
   if let some r := v.asmRegister then key "asmRegister"; wStr r
   close
 
@@ -948,7 +969,7 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   key "loc"; wPos f.loc
   -- Optional, omitted when absent.
   if let some l := f.outputLoc then key "outputLoc"; wPos l
-  if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wPos
+  if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wDeclLoc
   close
 
 def wStringData (s : StringData) : EncM Unit := do
@@ -1421,7 +1442,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "stringLit" => fields j "an expression" (ks #["symbol"])
     | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
-    | "conv" => fields j "an expression" (ks #["convKind", "e"])
+    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "logNot" | "deref" | "addrOf" => fields j "an expression" (ks #["e"])
     | "arith" => fields j "an expression" (ks #["op", "arithKind", "lhs", "rhs"])
@@ -1478,7 +1499,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
-  | "conv" => return .conv (← conv "convKind") (← e "e")
+  | "conv" => return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool)
   | "unary" =>
     let op ← fld fs "op" (decEnum "unary operator")
     return .unary op (← ak) (← e "e")
@@ -1695,26 +1716,77 @@ def decGlobalInit (j : Json) : DecM GlobalInit := do
   return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem),
            freeFloat := ← fldD fs "freeFloat" none (some <$> decPos ·) }
 
+def decDeclLoc (j : Json) : DecM DeclLoc := do
+  let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"] #["implicit"]
+  let d : DeclLoc :=
+    { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
+      status := ← fld fs "status" (decEnum "definition status"),
+      storage := ← fld fs "storage" (decEnum "storage-class specifier"),
+      implicit := ← fldD fs "implicit" false decBool }
+  if d.implicit && (d.status, d.storage) != (.declaration, .none) then
+    fail "an implicit declaration is a declaration without a storage-class specifier"
+  if d.status == .tentative && (d.scope != .file || d.storage == .extern) then
+    fail "a tentative definition is at file scope, without 'extern'"
+  return d
+
+/-- The declarations of an object (`GlobalVar.declLocs`): none is an
+implicit declaration (of a function), and one at block scope has a
+storage-class specifier (`extern`, or `static` for a lifted object). -/
+def checkObjectDecls (ds : Array DeclLoc) : DecM Unit := do
+  for d in ds do
+    if d.implicit then fail "an object's declaration is an implicit (function) declaration"
+    if d.scope == .block && d.storage == .none then
+      fail "an object's block-scope declaration has no 'extern' or 'static'"
+
+/-- The declarations of a function (`FunctionDecl.declLocs`): none is a
+tentative definition (of an object), and none at block scope is `static`. -/
+def checkFunctionDecls (ds : Array DeclLoc) : DecM Unit := do
+  for d in ds do
+    if d.status == .tentative then fail "a function's declaration is a tentative definition"
+    if d.scope == .block && d.storage == .static then
+      fail "a function's block-scope declaration is 'static'"
+
+/-- An explicit alignment (`GlobalVar.explicitAlign`): a power of 2. -/
+def decExplicitAlign (v : Json) : DecM (Option Nat) := do
+  let n ← decNat v
+  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
+  pure (some n)
+
+/-- An object is at least as aligned as its declarations ask. -/
+def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
+  if let some n := e then
+    unless n ≤ align do fail s!"explicit alignment {n} exceeds the object's alignment {align}"
+
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
-    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs"]
-  return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
-           type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
-           status := ← fld fs "status" (decEnum "definition status"),
-           threadLocal := ← fld fs "threadLocal" decBool,
-           tlsModel := ← fld fs "tlsModel" (decOpt (decEnum "TLS model")),
-           align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
-           init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
-           loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
-           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
+    "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign"]
+  let g : GlobalVar :=
+    { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
+      type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
+      status := ← fld fs "status" (decEnum "definition status"),
+      threadLocal := ← fld fs "threadLocal" decBool,
+      tlsModel := ← fld fs "tlsModel" (decOpt (decEnum "TLS model")),
+      align := ← fld fs "align" decNat, attrs := ← fld fs "attrs" decAttrs,
+      init := ← fld fs "init" (decOpt decGlobalInit), readOnly := ← fld fs "readOnly" decBool,
+      loc := ← fld fs "loc" decPos,
+      outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+      declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
+      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign }
+  checkExplicitAlign g.explicitAlign g.align
+  within ".declLocs" (checkObjectDecls g.declLocs)
+  return g
 
 def decLocal (j : Json) : DecM LocalVar := do
-  let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"] #["asmRegister"]
-  return { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
-           type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
-           loc := ← fld fs "loc" decPos,
-           asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·) }
+  let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"]
+    #["explicitAlign", "asmRegister"]
+  let v : LocalVar :=
+    { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
+      type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
+      loc := ← fld fs "loc" decPos,
+      explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign,
+      asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·) }
+  checkExplicitAlign v.explicitAlign v.align
+  return v
 
 def decParam (j : Json) : DecM Param := do
   let fs ← fields j "a parameter" #["var", "incoming"]
@@ -1729,16 +1801,19 @@ def decBody (j : Json) : DecM FunctionBody := do
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
     "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs"]
-  return { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
-           type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
-           definition := ← fld fs "definition" (decEnum "function definition"),
-           isInline := ← fld fs "isInline" decBool, noreturn := ← fld fs "noreturn" decBool,
-           alwaysInline := ← fld fs "alwaysInline" decBool,
-           noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
-           align := ← fld fs "align" (decOpt decNat),
-           body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
-           outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
-           declLocs := ← fldD fs "declLocs" #[] (decArrayOf decPos) }
+  let f : FunctionDecl :=
+    { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
+      type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
+      definition := ← fld fs "definition" (decEnum "function definition"),
+      isInline := ← fld fs "isInline" decBool, noreturn := ← fld fs "noreturn" decBool,
+      alwaysInline := ← fld fs "alwaysInline" decBool,
+      noinline := ← fld fs "noinline" decBool, attrs := ← fld fs "attrs" decAttrs,
+      align := ← fld fs "align" (decOpt decNat),
+      body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
+      outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
+      declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc) }
+  within ".declLocs" (checkFunctionDecls f.declLocs)
+  return f
 
 def decTypedef (j : Json) : DecM (String × QualType) := do
   let fs ← fields j "a typedef" #["name", "type"]
