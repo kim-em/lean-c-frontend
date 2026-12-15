@@ -227,10 +227,20 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       -- C23 `constexpr` object, or a member of one) is its initialiser's:
       -- the read is that constant, so that the AST shows the constant
       -- expression it is part of (C23 6.6p6, p8) and does not depend on
-      -- memory. A bit-field member's read stays a read: no constant can
-      -- have its type, which `_Generic` sees and which promotes by the
-      -- field's width (6.3.1.1p2).
+      -- memory. A bit-field member's constant has GCC's type of the field
+      -- (`bitFieldOwnType`: the declared type, a standard type of its width
+      -- or an `IntKind.bits` type), which `_Generic`, `typeof` and `sizeof`
+      -- see and which promotes by the field's width (6.3.1.1p2).
       let vt := e.ty.unqual.withWritten e.ty.written
+      if let .bitField _ c i := e.node then
+        let s ← get
+        if let some ot := (s.composites[c]?.bind (·.members[i]?)).bind (bitFieldOwnType s) then
+          let v? : Option Int := match namedConstant s e with
+            | some (.scalar (.mk (.intConst v) _ _ _)) => some v
+            | some .zero => some 0
+            | _ => none
+          if let some v := v? then
+            return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
         let n? : Option ExprNode := match namedConstant s e with
@@ -293,26 +303,12 @@ def cmpKindOf : ArithKind → CmpKind
   | .complexFloat => .complexFloat
   | .complexDouble => .complexDouble
 
-/-- The type a bit-field promotes to (C11 6.3.1.1p2): `int` when `int`
-can represent every value of the field, as restricted by its width, and
-`unsigned int` for an unsigned field as wide as `int`. This applies to
-bit-fields of any declared type, as in GCC. `e` is the bit-field lvalue or
-its lvalue conversion; `none` for anything else, and for a field wider than
-`int`, which keeps its declared type. -/
+/-- The promoted type of a bit-field value (`bitFieldValue?`) whose
+promotion by width is another type than its declared one; `none` for
+anything else. -/
 def bitFieldPromotion (s : State) (e : AExpr) : Option IntKind :=
-  let x := match e.node with
-    | .conv .lvalue x _ => x
-    | _ => e
-  match x.node with
-  | .bitField _ c i =>
-    match (s.composites[c]?.bind (·.members[i]?)).bind (·.bitField) with
-    | some bf =>
-      let w := s.target.intWidth .int
-      if bf.width < w || (bf.signed && bf.width == w) then some .int
-      else if bf.width == w then some .uint
-      else none
-    | none => none
-  | _ => none
+  (bitFieldValue? s e).bind (bitFieldKind s)
+
 
 /-- The promoted type of the value of `e` (an lvalue or rvalue of integer
 type), taking bit-fields into account. -/
@@ -501,6 +497,9 @@ def defaultArgPromote (e : AExpr) : ElabM AExpr := do
     let s ← get
     match promotedKind? s e with
     | some p =>
+      -- GCC passes a value of a bit-field's type of its width
+      -- (`IntKind.bits`) as one of the standard type that carries it.
+      if p.isBits then return conv .defaultArgPromotion (← promote e) (intType p.carrier)
       if e.ty.ty.same (.int p) then return e
       return conv .defaultArgPromotion e (intType p)
     | none => return e
