@@ -27,6 +27,7 @@ def intKindSpelling : IntKind → String
   | .long => "long" | .ulong => "unsigned long" | .llong => "long long"
   | .ullong => "unsigned long long"
   | .int128 => "__int128" | .uint128 => "unsigned __int128"
+  | .bits s w => s!"{if s then "" else "unsigned "}{w}-bit integer"
 
 def linkageName : Linkage → String
   | .external => "external" | .internal => "internal" | .none => "none"

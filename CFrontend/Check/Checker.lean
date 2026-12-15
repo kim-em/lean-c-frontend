@@ -342,6 +342,7 @@ mutual
 /-- `tyOK`, skipping the components of the memo, and adding to it those it
 finds well formed. -/
 def tyOKM (M : TyMemo) : CType → Bool × TyMemo
+  | .int k => (k.wf, M)
   | .enum id => (decide (id < p.enums.size), M)
   | .composite id => (decide (id < p.composites.size), M)
   | .pointer q => qtyOKM M q
@@ -439,6 +440,7 @@ end
 function type on; above it, as `tyOK` does, without building the memo's
 pairs. -/
 def tyOKFast (t : Target) (p : Program) : CType → Bool
+  | .int k => k.wf
   | .enum id => decide (id < p.enums.size)
   | .composite id => decide (id < p.composites.size)
   | .pointer (.mk ty _ _) => tyOKFast t p ty
