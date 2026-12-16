@@ -2108,8 +2108,8 @@ become these nodes:
 | `__atomic_exchange(p, v, r, mo)` | `(void)(*r = atomicExchange (*p) (*v) mo)` |
 | `__atomic_compare_exchange(p, e, d, w, s, f)` | `atomicCompareExchange (*p) (*e) (*d) w s f` |
 | `__atomic_fetch_OP(p, v, mo)`, `__atomic_OP_fetch(p, v, mo)` | `atomicRMW` with `fetchOld` true or false |
-| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo` |
-| `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo` |
+| `__atomic_test_and_set(p, mo)` | `(_Bool) atomicExchange (*(unsigned char *)p) 1 mo`, the object `volatile unsigned char` when `*p` is `volatile` |
+| `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; `mo` `consume` (which C11 7.17.8.2p2 allows for `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it) is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`) |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
 | `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
 | `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), else a call of `__atomic_is_lock_free` |

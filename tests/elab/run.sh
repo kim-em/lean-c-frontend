@@ -19,11 +19,12 @@
 #            whose behaviour is undefined, which the frontend diagnoses
 #            and GCC need not, so GCC is not compared).
 #  warn/*.c  elaborate (exit 0) without errors but with the warning named on
-#            their first line, `/* expect: ID [-std=STD] [-fpermissive] */`;
+#            their first line, `/* expect: ID [-std=STD] [-fpermissive] [gcc-c] */`;
 #            GCC must accept the program (-pedantic -Wall -Wextra, and
 #            -fpermissive with it) and give the same warning, a warning that
 #            matches the extended regular expression on their second line,
-#            `/* gcc: REGEX */` (not compared for C23 with GCC before 13).
+#            `/* gcc: REGEX */` (not compared for C23 with GCC before 13;
+#            with gcc-c, when compiling it, for warnings GCC gives only then).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -123,6 +124,7 @@ for f in "$DIR"/warn/*.c; do
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
   std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
   extra=(); case $first in *-fpermissive*) extra=(-fpermissive) ;; esac
+  gmode=(-fsyntax-only); case $first in *gcc-c*) gmode=(-c -o /dev/null) ;; esac
   out=$("$BIN" -std="$std" "${extra[@]}" --emit=summary "$f" 2>&1 >/dev/null); code=$?
   if [ $code -ne 0 ] || ! echo "$out" | grep -F "[$id]" | grep -qF ': warning: ' \
      || echo "$out" | grep -qF ': error: '; then
@@ -132,7 +134,7 @@ for f in "$DIR"/warn/*.c; do
     gccsk=$((gccsk+1))
   # -fpermissive too: GCC 14 and later make some warnings errors without it.
   # LC_ALL=C: ASCII quotes in GCC's messages, which the patterns expect.
-  elif ! LC_ALL=C "$GCC" -std="$(gccstd "$std")" "${extra[@]}" -pedantic -Wall -Wextra -fsyntax-only "$f" 2> "$DIR/.gccerr"; then
+  elif ! LC_ALL=C "$GCC" -std="$(gccstd "$std")" "${extra[@]}" -pedantic -Wall -Wextra "${gmode[@]}" "$f" 2> "$DIR/.gccerr"; then
     echo "FAIL $(basename "$f"): GCC rejects it:"; head -5 "$DIR/.gccerr"; fail=1; continue
   elif ! gre=$(sed -n '2s|^/\* gcc: \(.*\) \*/$|\1|p' "$f") || [ -z "$gre" ]; then
     echo "FAIL $(basename "$f"): no /* gcc: REGEX */ on its second line"; fail=1; continue

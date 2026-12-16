@@ -2104,9 +2104,20 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
           let (pre, refs) ← bindUnseq pos #[(p, true), (e, false)]
           pure (some pre, refs[0]!)
       | none => pure (none, p)
-    -- The flag is the byte at `p`, set to 1 (GCC's `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`).
-    let obj := derefAs (if pt.ty.isFunction then conv .pointerToPointer p (.ofType (.pointer ucharT)) else p) ucharT
+    -- The flag is the byte at `p`, set to 1 (GCC's `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`),
+    -- accessed as an `unsigned char` lvalue that keeps the pointee's
+    -- `volatile` (an access to a volatile object, C11 6.7.3p7).
+    let byteT : QualType := .mk ucharT.ty { volatile := pt.quals.volatile } none
+    let obj := derefAs (if pt.ty.isFunction then conv .pointerToPointer p (.ofType (.pointer ucharT)) else p) byteT
     if n == "__atomic_clear" then
+      -- `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to
+      -- `__atomic_clear`, allows `memory_order_consume` (C11 7.17.8.2p2):
+      -- GCC warns and clears with `seq_cst`, which refines it (a store
+      -- with `consume` has no ordering of its own).
+      let o ← if o == .consume then do
+          warn pos "atomic.clear-consume" s!"invalid memory model 'memory_order_consume' for '{n}'; using 'memory_order_seq_cst'"
+          pure Ast.MemOrder.seqCst
+        else pure o
       checkOrder o.isStoreOrder o n pos
       return some (withPre pre (mk (.atomicStore obj (intConstE 0 .uchar pos) o) voidT))
     let x := mk (.atomicExchange obj (intConstE 1 .uchar pos) o) ucharT

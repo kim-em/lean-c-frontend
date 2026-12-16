@@ -63,11 +63,15 @@ def bodyExprs (p : Program) (f : String) : List Expr :=
   | none => []
 
 /-- Elaborate `src`, which must give no diagnostic and pass the checker, and
-test the first node of function `f` that `sel` picks. -/
-def shape (name src f : String) (sel : ExprNode → Bool) (test : Expr → Bool) : TestCase :=
+test the first node of function `f` that `sel` picks. The diagnostics
+`allow` (warnings) are expected; with them, one must be reported. -/
+def shape (name src f : String) (sel : ExprNode → Bool) (test : Expr → Bool)
+    (allow : List String := []) : TestCase :=
   { name, run := pure <|
       let (p, ds) := elabSrc src
-      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      let other := ds.filter fun d => !(allow.contains d.id && d.severity == .warning)
+      if !other.isEmpty then some s!"diagnostics: {other.toList.map (·.message)}"
+      else if !allow.isEmpty && ds.isEmpty then some s!"expected the warnings {allow}"
       else match checkWellTyped Target.x86_64_linux p with
         | .error err => some s!"checker: {err}"
         | .ok () =>
@@ -245,6 +249,18 @@ def elabTests : List TestCase :=
      "struct __attribute__((packed)) p { char c; int i; } s; void f(unsigned v) { __atomic_fetch_or(&s.i, v, 5); }" "f"
      (· matches .compoundAssign ..)
      (·.node matches .compoundAssign .bitOr (.unsigned 32) _ _ ⟨.int .uint, _, _⟩ .assign .assign _),
+   shape "__atomic_clear of a volatile object stores through a volatile lvalue (#144)"
+     "volatile _Atomic _Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ => o.ty.quals.volatile | _ => false),
+   shape "__atomic_test_and_set of a volatile object exchanges through a volatile lvalue (#144)"
+     "volatile _Bool flag; _Bool f(void) { return __atomic_test_and_set(&flag, 5); }" "f" isXchg
+     (fun x => match x.node with | .atomicExchange o _ _ => o.ty.quals.volatile | _ => false),
+   shape "__atomic_clear of an object that is not volatile does not access a volatile lvalue"
+     "_Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ => !o.ty.quals.volatile | _ => false),
+   shape "__atomic_clear with memory_order_consume is a seq_cst store (#149)"
+     "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
+     (·.node matches .atomicStore _ _ .seqCst) ["atomic.clear-consume"],
    shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"
