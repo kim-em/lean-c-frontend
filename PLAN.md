@@ -50,10 +50,11 @@ testing and for the backend.
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
     everything builds in one process. The bumps are made by the agent in
     `kim-em/toolchain-bumps`.
-    - While upstream Kraken `main` is behind, take Kraken from the
-      toolchain-bump branch of `kim-em/kraken` for the current release
-      (`bump/<version>`). Once upstream Kraken `main` is on the current
-      toolchain or later, switch back to upstream `main`.
+    - Take Kraken from the toolchain-bump branch of `kim-em/kraken` for
+      the current toolchain (`bump/<version>`, now `bump/v4.37.0`). Switch
+      back to upstream `main` only once it is on the current toolchain
+      and has every change the consumers need (for example the
+      `.MRS` and `.TPIDR_EL0` support that `lean-verified-asm` uses).
     - Bump the toolchain only for all four repositories and Kraken at
       once.
   - All definitions must be executable, and the CLI is a compiled native
@@ -1112,7 +1113,7 @@ Read another repository's status with
 
 **Kraken.**
 - `lean-verified-asm` and `lean-verified-c-compiler` build against the
-  `bump/v4.37.0-rc2` branch of `kim-em/kraken`, which the human prepares
+  `kim-em/kraken` branch that *Ground rules* names, which the human prepares
   outside this process. If that branch doesn't exist yet or doesn't build,
   treat Kraken as a dependency that isn't ready, as above.
 - After that, Kraken is the `lean-verified-asm` agent's responsibility (see
