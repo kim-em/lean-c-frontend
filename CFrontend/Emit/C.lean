@@ -1128,8 +1128,11 @@ def callArgs (c : Ctx) (fn : Expr) (args : Array Expr) (ft : FunType) : Array Ex
   let some fd := refFunction c sym n | return args
   let pt := printedFunType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
+  -- (To the value type of an atomic parameter: a cast to an atomic type is
+  -- one to its non-atomic type, and the call converts it on.)
   return (args.zip pt.params.toArray).map fun (a, q) =>
-    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q.unqual .rvalue a.loc
+    let q := q.valueType
+    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
 
 /-- The prototype the output declares a function with, when it is not the
 function's type in the program (a K&R or `()` definition, `printedFunType`):
@@ -2837,8 +2840,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let inc := Elab.knrIncoming p
       ps := ps.push (tyDecl c inc (cn inName))
       let x := (p.var,
-        mkE (.conv .cast (mkE (.conv .lvalue (mkE (.var (.local inName)) inc .lvalue) false false) inc.unqual) true
-          p.fenvAccess) p.var.type.unqual)
+        -- (An atomic incoming parameter is read by an atomic load, and the
+        -- conversion is to the declared type's value type, as elaborating
+        -- the output gives them; `Normal.bodyLines` lists them so.)
+        let inV := mkE (.var (.local inName)) inc .lvalue
+        let rd := if inc.ty.isAtomic then mkE (.atomicLoad inV .seqCst) inc.valueType
+          else mkE (.conv .lvalue inV false false) inc.unqual
+        mkE (.conv .cast rd true p.fenvAccess)
+          (if p.var.type.ty.isAtomic then p.var.type.valueType else p.var.type.unqual))
       if p.var.type.ty.isVM then vmConv := vmConv.push x else conv := conv.push x
     else if declLater p then
       ps := ps.push ""

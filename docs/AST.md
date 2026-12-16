@@ -874,7 +874,10 @@ A defined function's `FunctionBody` has:
   name and its declared type after adjustment, C11 6.7.6.3p7–8) and the
   type the caller passes (`incoming`). They differ only for a K&R
   definition (`knr`), where `incoming` is the promoted type
-  (6.5.2.2p6: `float` becomes `double`, small integers `int`); on entry the
+  (6.5.2.2p6: `float` becomes `double`, small integers `int`; an atomic
+  type, the atomic version of its base's promotion, as GCC promotes it:
+  `_Atomic short` becomes `_Atomic int`, and the caller passes an `int`
+  value); on entry the
   incoming value is converted to the declared type as if by assignment,
   a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
   when the parameter's `fenvAccess` is set (*The floating-point

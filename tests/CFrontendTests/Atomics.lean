@@ -267,6 +267,19 @@ def addressOperandUnsigned (src f : String) : TestCase :=
           y.node matches .conv .pointerToInt .. && y.ty.ty != .int .ulong
       | _ => false
 
+/-- K&R parameters of `f`: their incoming types. -/
+def knrIncoming (name src f : String) (want : List CType) : TestCase :=
+  { name, run := pure <|
+      let (p, ds) := elabSrc src
+      if !ds.isEmpty then some s!"diagnostics: {ds.toList.map (·.message)}"
+      else match checkWellTyped Target.x86_64_linux p with
+        | .error err => some s!"checker: {err}"
+        | .ok () => match p.functions.find? (·.name == f) |>.bind (·.body) with
+          | some b =>
+            let got := b.params.toList.map (·.incoming.ty)
+            if got == want then none else some s!"incoming types {repr got}"
+          | none => some "no body" }
+
 def elabTests : List TestCase :=
   [shape "__atomic_fetch_or on a packed int computes new |= val in unsigned int, converting as if by assignment"
      "struct __attribute__((packed)) p { char c; int i; } s; void f(unsigned v) { __atomic_fetch_or(&s.i, v, 5); }" "f"
@@ -321,6 +334,9 @@ def elabTests : List TestCase :=
      (· matches .incDec ..) (fun _ => true),
    diag "an atomic short parameter conflicts with an unprototyped declaration (#159)"
      "int f(); int f(_Atomic short);" "decl.conflicting-types",
+   knrIncoming "an old-style atomic parameter promotes to the atomic version of its base's promotion (#143)"
+     "int g(x, y, z) _Atomic short x; _Atomic float y; _Atomic long z; { return x; }" "g"
+     [.atomic (.int .int) 4 4, .atomic (.float .double) 8 8, .atomic (.int .long) 8 8],
    shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"

@@ -486,6 +486,21 @@ def defaultPromote (ty : CType) : CType :=
     | some k => .int (promoteKind t k).carrier
     | none => ty
 
+/-- The promoted type of a K&R parameter of type `ty` (6.9.1p10): its
+default argument promotion, and for an atomic type the atomic version of
+its base's promotion, with the size and the alignment the target gives it,
+as GCC promotes it (`_Atomic short` to `_Atomic int`); an atomic type whose
+base the promotions leave unchanged stays as it is. -/
+def knrPromote (ty : CType) : CType :=
+  match ty with
+  | .atomic b _ _ =>
+    let b' := defaultPromote t p b
+    if b' == b then ty else
+    match sizeOfTy t p b', alignOfTy t p b' with
+    | some sz, some al => .atomic b' sz (t.atomicAlign sz al)
+    | _, _ => ty
+  | _ => defaultPromote t p ty
+
 /-- A type that the default argument promotions leave unchanged: the type of
 a variadic (or unprototyped) argument after promotion. -/
 def isDefaultPromoted (ty : CType) : Bool := decide ((defaultPromote t p ty).erase = ty.erase)
@@ -3543,7 +3558,7 @@ prototyped type, one per parameter type, each of a type compatible with it
 prototype's need not be identical, as with an enumerated type and its
 compatible integer type); the
 incoming type of a K&R parameter is the default promotion of its declared
-type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). A parameter
+type (`knrPromote`), and otherwise the declared type (6.9.1p10, 6.5.2.2p6). A parameter
 with an outermost bound has a pointer type, and a variable bound is set
 on entry (`outerBoundOK`). -/
 def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop :=
@@ -3553,7 +3568,7 @@ def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : 
   ∀ pa ∈ b.params.toList,
     tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
-      (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
+      (if b.knr then knrPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
     outerBoundOK t p (bodyEntryBounds (b.params.toList.map (·.var.name)) b.body) pa = true
 
 def isBlockStmt : Stmt → Bool

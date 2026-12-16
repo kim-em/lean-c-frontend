@@ -414,7 +414,8 @@ def callArgs (p : Program) (fn : Expr) (args : Array Expr) (ft : FunType) : Arra
   let pt := listedType fd
   if !pt.prototyped || pt.variadic || pt.params.length != args.size then return args
   return (args.zip pt.params.toArray).map fun (a, q) =>
-    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q.unqual .rvalue a.loc
+    let q := q.valueType
+    if a.ty.ty.same q.ty then a else .mk (.conv .cast a true false) q .rvalue a.loc
 
 def isMainRet (f : FunctionDecl) (s : Stmt) : Bool :=
   f.name == "main" && f.type.ret.ty == .int .int &&
@@ -1042,8 +1043,15 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       let inName := prm.var.name ++ "#in"
       let inc := Elab.knrIncoming prm
       params := params.push s!"{← localName inName} : {← liftN (ty inc)}"
-      let x : Expr := .mk (.conv .cast (.mk (.conv .lvalue (.mk (.var (.local inName)) inc .lvalue default) false false) inc.unqual .rvalue default) true prm.fenvAccess)
-        prm.var.type.unqual .rvalue default
+      -- (An atomic incoming parameter, `_Atomic int` for `_Atomic short`,
+      -- is read by an atomic load, and the cast to an atomic type is one to
+      -- its non-atomic type, as elaborating the printed definition gives
+      -- them.)
+      let inV : Expr := .mk (.var (.local inName)) inc .lvalue default
+      let rd : Expr := if inc.ty.isAtomic then .mk (.atomicLoad inV .seqCst) inc.valueType .rvalue default
+        else .mk (.conv .lvalue inV false false) inc.unqual .rvalue default
+      let tgt := if prm.var.type.ty.isAtomic then prm.var.type.valueType else prm.var.type.unqual
+      let x : Expr := .mk (.conv .cast rd true prm.fenvAccess) tgt .rvalue default
       entry := entry.push (.init prm.var.name #[.store #[] x])
       entryLocals := entryLocals.push prm.var.name
     else

@@ -4157,11 +4157,20 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           pure (intType .int, false)
       let ty := adjustParam ty {}
       -- The default argument promotions; an enumerated type promotes as
-      -- its compatible integer type.
-      let incoming : QualType := match ty.ty, intKindOf? (← get) ty.ty with
-        | .float .float, _ => .ofType (.float .double)
-        | _, some k => intType (promoteKind t k)
-        | _, none => ty.unqual
+      -- its compatible integer type. An atomic type promotes as its base,
+      -- to the atomic version of the promoted base (as GCC promotes it:
+      -- `_Atomic short` to `_Atomic int`, which a prototype must match);
+      -- the caller passes a value of the promoted base.
+      let st ← get
+      let promote (b : CType) : Option CType := match b, intKindOf? st b with
+        | .float .float, _ => some (.float .double)
+        | _, some k => some (.int (promoteKind t k))
+        | _, none => none
+      let incoming : QualType := match ty.ty with
+        | .atomic b _ _ => match promote b with
+          | some b' => if b' == b then ty.unqual else ((atomicOf? st b').map .ofType).getD ty.unqual
+          | none => ty.unqual
+        | t' => ((promote t').map .ofType).getD ty.unqual
       let un ← uniqueLocal n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
@@ -4245,7 +4254,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     -- parameter (`Param.fenvAccess`).
     if knr then
       ps := ps.map fun p =>
-        if !p.var.type.ty.same p.incoming.ty && Ast.Fenv.floatingTy p.var.type.ty then
+        if !p.var.type.ty.same p.incoming.ty && Ast.Fenv.floatingTy p.var.type.ty.nonAtomic then
           { p with fenvAccess := true }
         else p
   let restore : ElabM Unit := modify fun s => { s with fenvOn := on0, fenvRoundNearest := rn0 }

@@ -2314,8 +2314,10 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
     -- arguments, and the promoted types with their two exceptions.
     if args.size != ps.length then
       bad s!"with {args.size} arguments, but it has {ps.length} parameters"
+    -- (A value, of the non-atomic type of an atomic parameter, as the
+    -- caller passes it.)
     for ((aty, v), pty) in args.toList.zip ps do
-      if !argCompat p t aty pty v then
+      if !argCompat p t aty pty.valueType v then
         bad "with an argument whose promoted type does not match its parameter"
   | false, none =>
     -- 6.5.2.2p6, for a function with a prototype called without one: no
@@ -2343,7 +2345,10 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
         let prm := body.params[i]
         let v := (args[i]?.map (·.2)).getD .missing
         -- (A K&R parameter's conversion: with its `fenvAccess` flag.)
-        let v ← if body.knr then convertF prm.fenvAccess prm.incoming.ty prm.var.type.ty v loc else pure v
+        -- (An atomic parameter's: between the values' types.)
+        let v ← if body.knr then
+            convertF prm.fenvAccess prm.incoming.ty.nonAtomic prm.var.type.ty.nonAtomic v loc
+          else pure v
         let ids ← enterLocals' prm.var loc
         let lv : LVal := { ptr := .addr ids 0, ty := prm.var.type, align := ← typeAlign prm.var.type.ty }
         let _ ← writeLV lv v prm.var.loc (init := true)
