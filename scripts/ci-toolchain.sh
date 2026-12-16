@@ -92,32 +92,26 @@ rm -f /etc/apt/sources.list
 opts=(-o Dir::Cache::archives="$CACHE/archives" -o Dir::State::lists="$CACHE/lists")
 apt=(apt-get -q "${opts[@]}" -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=5)
 upd=(-o APT::Update::Error-Mode=any update)
-# A cached index that does not match its Release file fails the update:
-# then start again without the cached indexes.
-update() {
-  "${apt[@]}" "$@" "${upd[@]}" && return
-  echo "the update failed: retrying without the cached indexes"
-  find "$CACHE/lists" -maxdepth 1 -type f ! -name lock -delete
-  "${apt[@]}" "$@" "${upd[@]}"
-}
 native=$(dpkg --print-architecture)
 
 # Delete each cached package that the current indexes do not list with
-# its SHA256.
+# its SHA256, or that is not at the path where apt looks for that
+# package (apt reuses the file at that path if its size is right).
 verify_cached() {
-  local deb fields pkg ver arch want have
+  local deb fields pkg ver arch name want have
   for deb in "$CACHE"/archives/*.deb; do
     [ -e "$deb" ] || continue
     if fields=$(dpkg-deb -f "$deb" Package Version Architecture 2> /dev/null); then
       pkg=$(sed -n 's/^Package: //p' <<< "$fields")
       ver=$(sed -n 's/^Version: //p' <<< "$fields")
       arch=$(sed -n 's/^Architecture: //p' <<< "$fields")
+      name=$(basename "$deb")
       case "$arch" in all|"$native") ;; *) pkg="$pkg:$arch" ;; esac
-      want=$(apt-cache "${opts[@]}" show "$pkg=$ver" 2> /dev/null | awk '$1 == "SHA256:" { print $2 }')
+      want=$(apt-cache "${opts[@]}" show "$pkg=$ver" 2> /dev/null | awk '$1 == "SHA256:" { print $2 }' || true)
       have=$(sha256sum "$deb" | cut -d' ' -f1)
-      grep -qx "$have" <<< "$want" && continue
+      [ "$name" = "${pkg%:*}_${ver//:/%3a}_${arch}.deb" ] && grep -qx "$have" <<< "$want" && continue
     fi
-    echo "discarding cached $(basename "$deb"): not in the indexes with this hash"
+    echo "discarding cached $(basename "$deb"): not in the indexes with this hash and name"
     rm -f "$deb"
   done
 }
@@ -135,10 +129,11 @@ names=$(awk '$1 == "package:" { print $2 }' "${EXPECTED[@]}" | sort -u | tr '\n'
 dup=$(printf '%s\n' $pinned | sed 's/=.*//' | uniq -d)
 [ -z "$dup" ] || { echo "packages pinned at two versions in ${EXPECTED[*]}: $dup" >&2; exit 1; }
 
-# The cached indexes and packages (not the Release files, which every run
-# fetches again), by content.
+# The cached indexes and packages, with partial downloads, which apt
+# resumes (but not the Release files, which every run fetches again), by
+# content.
 state() {
-  find "$CACHE/archives" "$CACHE/lists" -maxdepth 1 -type f ! -name lock ! -name '*Release' \
+  find "$CACHE/archives" "$CACHE/lists" -type f ! -name lock ! -name '*Release' \
     ! -name '*Release.gpg' -print0 | sort -z | xargs -0r sha256sum | sha256sum
 }
 before=$(state)
@@ -147,10 +142,10 @@ trap report EXIT
 unverified=(-o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false)
 echo "snapshot $SNAPSHOT; pinned packages: $pinned"
 rm -f "$CACHE"/lists/*Release "$CACHE"/lists/*Release.gpg
-update "${unverified[@]}"
+"${apt[@]}" "${unverified[@]}" "${upd[@]}"
 verify_cached
 "${apt[@]}" "${unverified[@]}" install -y --no-install-recommends ca-certificates
-update
+"${apt[@]}" "${upd[@]}"
 # shellcheck disable=SC2086
 "${apt[@]}" install -y --no-install-recommends $pinned $OTHER
 "${apt[@]}" install -y --no-install-recommends --download-only zstd

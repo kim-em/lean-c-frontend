@@ -41,14 +41,14 @@ jobs:
       # The snapshot archive is slow and flaky, so apt's lists and packages
       # are cached (scripts/ci-toolchain.sh explains the order of these
       # steps). Each run that downloads anything saves the cache under a key
-      # of its own, even if the installation then fails, so a run that the
+      # of its own (per attempt), even if the installation then fails, so a run that the
       # archive cuts short still leaves its downloads to the next run; and
       # every run restores the newest cache.
       - name: Restore the apt cache
         uses: actions/cache/restore@v4
         with:
           path: /var/cache/cfrontend-apt
-          key: apt-full-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.run_id }}
+          key: apt-full-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: apt-full-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-
 
       - name: Install the pinned toolchain
@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /var/cache/cfrontend-apt
-          key: apt-full-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.run_id }}
+          key: apt-full-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Install zstd (for the other caches)
         run: bash scripts/ci-toolchain.sh --zstd
