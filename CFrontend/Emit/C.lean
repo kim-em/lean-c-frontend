@@ -1050,11 +1050,13 @@ def valOperand (v : Expr) (t : CType) : Expr :=
 
 /-- The operand of a read-modify-write builtin on an object of type `t` as
 written: without the conversion to the compute type (the unsigned type of
-the promoted type, or `ptrdiff_t` for a pointer) and the one to `t`, which
-elaborating the printed builtin adds again. -/
+the promoted type, or the address type `size_t` for a pointer, to which an
+integer operand converts directly) and the one to `t`, which elaborating
+the printed builtin adds again. -/
 def rmwOperand (v : Expr) (t : CType) : Expr :=
   let v := match v.node with
-    | .conv _ x false _ => if x.ty.ty.same t && !v.ty.ty.same t then x else v
+    | .conv _ x false _ =>
+      if (x.ty.ty.same t || (t.isPointer && x.ty.ty.isInteger)) && !v.ty.ty.same t then x else v
     | _ => v
   valOperand v t
 
@@ -1881,13 +1883,13 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
     return ← wrap (l ++ " " ++ opStr ++ "= " ++ (← pe r).1)
   -- Pointer arithmetic on an atomic pointer to a variable length array
   -- (`p += n`, `p++`): its operand is the byte offset `n * sizeof *p`,
-  -- converted to the pointer type and to `ptrdiff_t` (`vmAtomicPtrAdd`);
+  -- converted to `ptrdiff_t` (`vmAtomicPtrAdd`);
   -- printed as the operator on `n`, which elaborates to it again (a
   -- builtin would be address arithmetic).
   if let .ptrAdd 1 sub false := op then
     if let .pointer q := vt then
       if q.ty.isVLA && obj.ty.ty.isAtomic && o == .seqCst then
-        if let .conv _ (.mk (.conv _ (.mk (.arith .mul _ n _ _) ..) _ _) ..) _ _ := v.node then
+        if let .conv _ (.mk (.arith .mul _ n _ _) ..) _ _ := v.node then
           let n := match n.node with
             | .conv _ x false _ => x
             | _ => n

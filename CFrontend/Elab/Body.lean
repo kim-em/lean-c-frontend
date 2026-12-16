@@ -807,15 +807,16 @@ partial def atomicIncDec (pos : SrcPos) (pre inc : Bool) (lhs : AExpr) : ElabM A
 length array (C11 6.5.16.2p3): the read-modify-write in bytes that GCC's
 fetch builtins perform (`ptrAdd 1`), of `n` times the canonical size of the
 pointee, as `__atomic_add_fetch (&p, n * sizeof *p, __ATOMIC_SEQ_CST)`
-gives it: the product, converted to the pointer type and then to
-`ptrdiff_t`. -/
+gives it: the product, converted to `ptrdiff_t`. -/
 partial def vmAtomicPtrAdd (pos : SrcPos) (lhs n : AExpr) (sub fetchOld : Bool) : ElabM AExpr := do
   let vt := lhs.ty.valueType
   let .pointer q := vt.ty | fail pos "internal.vla" "expected a pointer"
   let some sz ← vmSizeOf? q pos | fail pos "internal.vla" "no size for a variable length array"
   let tg ← target
-  let v ← castTo pos vt (← arithmetic .mul n sz pos)
-  let v ← castTo pos (intType tg.ptrdiffT) v
+  -- Converted to `ptrdiff_t` directly: through the pointer type, which
+  -- has the same value, a negative offset would be an address that does
+  -- not convert back to `ptrdiff_t` (C11 6.3.2.3p6).
+  let v ← castTo pos (intType tg.ptrdiffT) (← arithmetic .mul n sz pos)
   atomicRMWOn pos lhs (.ptrAdd 1 sub) v fetchOld
 
 /-- An atomic read-modify-write of the plain operators on an atomic object:
@@ -1915,13 +1916,21 @@ partial def atomicFetchOpOn (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Q
       -- On a pointer to a variable length array, scaled at run time.
       if let .pointer q := vt.ty then
         if let some sz ← vmSizeOf? q pos then
-          let v ← castTo v.loc vt (← arithmetic .mul v sz pos)
-          return ← mk (.ptrAdd 1 (op == "sub") true) (← castTo v.loc (intType (← target).ptrdiffT) v)
+          -- The byte offset, as an address (`uintptr_t`), as GCC's
+          -- unscaled builtins take it.
+          let v ← castTo v.loc (intType (← target).sizeT) (← arithmetic .mul v sz pos)
+          return ← mk (.ptrAdd 1 (op == "sub") true) v
       let v ← castTo v.loc (intType (← target).ptrdiffT) v
       return ← mk (.ptrAdd (← pointeeSize vt.ty pos) (op == "sub") true) v
-    -- GCC's builtins add bytes to the address (`address`).
-    let v ← castTo v.loc vt v
-    let v ← castTo v.loc (intType (← target).ptrdiffT) v
+    -- GCC's builtins add bytes to the address (`address`). The operand
+    -- converts to the pointer type, as GCC's prototype has it; the
+    -- operation takes its value as an address, `uintptr_t`, which every
+    -- pointer converts to (an integer converts to it directly, with the
+    -- same value: `(long)(int *)-4` would not be representable, C11
+    -- 6.3.2.3p6).
+    let vp ← castTo v.loc vt v
+    let ut := intType (← target).sizeT
+    let v ← if v.ty.ty.isInteger then castTo v.loc ut v else castTo v.loc ut vp
     return ← mk (.ptrAdd 1 (op == "sub") true) v
   | t =>
     let st ← get

@@ -2130,7 +2130,12 @@ a cast does. An integer read-modify-write computes in the unsigned version
 of the object's promoted type (`fetch_add` on `int` uses `unsigned int`,
 converting back by `assign`), so it wraps as GCC's does; on a pointer,
 `add` and `sub` add *bytes* (`ptrAdd 1`), as in GCC, and the other
-operations are not supported. The generic builtins (without `_n`) take any
+operations are not supported. The operand of such a pointer operation has
+type `size_t` (an address, `uintptr_t`): an integer operand converted to
+it directly, a pointer operand through `pointerToInt`, so that a negative
+operand is not an address converted to `long`, which C11 6.3.2.3p6 leaves
+undefined (`__atomic_fetch_add(&p, -4, mo)`, with `int *p`, subtracts 4
+from the address, as in GCC). The generic builtins (without `_n`) take any
 complete object type and pointers to buffers of the same size. They are
 the nodes above when the object is lock-free, the orders are constants and
 every buffer points to the object's non-atomic type itself (not

@@ -244,6 +244,16 @@ def scaledFetchEmit : TestCase :=
       else if run q != "exit 1" then some s!"the --emit=c output gives {run q}:\n{out}"
       else none }
 
+/-- The operand of the first `atomicRMW` of `f`'s body: no pointer converted
+to a signed integer type (#146), and of type `unsigned long`. -/
+def addressOperandUnsigned (src f : String) : TestCase :=
+  shape s!"the operand of an address fetch builtin is an unsigned long, not an address converted to long ({f})"
+    src f isRMW fun x => match x.node with
+      | .atomicRMW (.ptrAdd 1 _ true) _ v _ _ =>
+        v.ty.ty == .int .ulong && !(exprs v).any fun y =>
+          y.node matches .conv .pointerToInt .. && y.ty.ty != .int .ulong
+      | _ => false
+
 def elabTests : List TestCase :=
   [shape "__atomic_fetch_or on a packed int computes new |= val in unsigned int, converting as if by assignment"
      "struct __attribute__((packed)) p { char c; int i; } s; void f(unsigned v) { __atomic_fetch_or(&s.i, v, 5); }" "f"
@@ -258,6 +268,9 @@ def elabTests : List TestCase :=
    shape "__atomic_clear of an object that is not volatile does not access a volatile lvalue"
      "_Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
      (fun x => match x.node with | .atomicStore o _ _ => !o.ty.quals.volatile | _ => false),
+   addressOperandUnsigned "int *p; void f(void) { __atomic_fetch_add(&p, -4, 0); }" "f",
+   addressOperandUnsigned "int *p, *q; void f(void) { __atomic_fetch_sub(&p, q, 0); }" "f",
+   addressOperandUnsigned "_Atomic(char *) p; void f(int n) { __atomic_add_fetch(&p, -n, 5); }" "f",
    shape "__atomic_clear with memory_order_consume is a seq_cst store (#149)"
      "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
      (·.node matches .atomicStore _ _ .seqCst) ["atomic.clear-consume"],
