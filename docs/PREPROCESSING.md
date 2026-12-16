@@ -762,10 +762,15 @@ search list (as a compiler's builtin headers are), and is shown as
   as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
   detected with `!=`, which does not raise the invalid exception, before
   any relational operator, which would. Each of the header's functions
-  begins with `#pragma STDC FENV_ACCESS ON` (for its body only, C11
-  7.6.1p2), so that a call in another rounding mode than to nearest, in
-  the scope of the pragma, is valid wherever the header was included
-  (`tests/interp/progs/fenv_math_macros.c`). The macros that C23 adds (`iscanonical`,
+  begins with `#pragma STDC FENV_ROUND FE_DYNAMIC` and `#pragma STDC
+  FENV_ACCESS ON` (for its body only, C11 7.6.1p2, C23 7.6.2), so that a
+  call in another rounding mode than to nearest, in the scope of
+  `FENV_ACCESS ON`, is valid wherever the header was included, and the
+  header is accepted in the scope of `FENV_ROUND FE_TONEAREST` too (with
+  which `FENV_ACCESS ON` may not be in effect); the functions only compare,
+  negate and classify, which no rounding mode changes
+  (`tests/interp/progs/fenv_math_macros.c`, `fenv_round_math.c` and
+  `fenv_round_math_after.c`). The macros that C23 adds (`iscanonical`,
   `issignaling`, `issubnormal`, `iszero`, `iseqsig`) are glibc's: they are
   not in the frontend's C23 subset. `tests/headers/math.sh` checks, with
   GCC and Clang in every dialect, that the expansion of every macro on

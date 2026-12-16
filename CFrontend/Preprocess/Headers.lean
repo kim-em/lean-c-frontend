@@ -392,13 +392,18 @@ def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserve
 #ifndef __LEAN_CFRONT_MATH_H
 #define __LEAN_CFRONT_MATH_H 1
 
-/* Each function's body starts with #pragma STDC FENV_ACCESS ON (C11
-   7.6.1p2: to the end of that compound statement), so that a call in a
-   rounding mode other than to nearest, valid in the scope of the pragma,
-   does not execute floating-point operations translated with it off
-   (whatever the pragma's state where the header is included). Their
-   comparisons are exact and raise no exception the macros may not. */
+/* Each function's body starts with #pragma STDC FENV_ROUND FE_DYNAMIC
+   and #pragma STDC FENV_ACCESS ON (C11 7.6.1p2, C23 7.6.2: each to the end
+   of that compound statement), so that a call in a rounding mode other
+   than to nearest, valid in the scope of FENV_ACCESS ON, does not execute
+   floating-point operations translated with it off, whatever the pragmas'
+   state where the header is included: FE_DYNAMIC first ends the scope of
+   a FENV_ROUND FE_TONEAREST there, with which FENV_ACCESS ON may not be in
+   effect (PLAN.md). The functions only compare, negate and classify,
+   which are exact, so no rounding mode changes their results, and raise
+   no exception the macros may not. */
 static inline int __lean_cfront_fpclassifyf (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x ? FP_NAN
     : __x == __builtin_inff () || __x == -__builtin_inff () ? FP_INFINITE
@@ -406,6 +411,7 @@ static inline int __lean_cfront_fpclassifyf (float __x) {
     : (__x < 0 ? -__x : __x) < __FLT_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
 }
 static inline int __lean_cfront_fpclassify (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x ? FP_NAN
     : __x == __builtin_inf () || __x == -__builtin_inf () ? FP_INFINITE
@@ -413,26 +419,32 @@ static inline int __lean_cfront_fpclassify (double __x) {
     : (__x < 0 ? -__x : __x) < __DBL_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
 }
 static inline int __lean_cfront_isfinitef (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x == __x && __x != __builtin_inff () && __x != -__builtin_inff ();
 }
 static inline int __lean_cfront_isfinite (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x == __x && __x != __builtin_inf () && __x != -__builtin_inf ();
 }
 static inline int __lean_cfront_isinff (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x == __builtin_inff () ? 1 : __x == -__builtin_inff () ? -1 : 0;
 }
 static inline int __lean_cfront_isinf (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x == __builtin_inf () ? 1 : __x == -__builtin_inf () ? -1 : 0;
 }
 static inline int __lean_cfront_isnanf (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x;
 }
 static inline int __lean_cfront_isnan (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x;
 }
@@ -451,26 +463,32 @@ static inline int __lean_cfront_signbit (double __x) {
    60559), and the relational operators, which raise it for a NaN, are only
    applied to numbers. */
 static inline int __lean_cfront_isunordered (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x || __y != __y;
 }
 static inline int __lean_cfront_isgreater (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x > __y;
 }
 static inline int __lean_cfront_isgreaterequal (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x >= __y;
 }
 static inline int __lean_cfront_isless (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x < __y;
 }
 static inline int __lean_cfront_islessequal (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x <= __y;
 }
 static inline int __lean_cfront_islessgreater (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x != __y;
 }
@@ -503,6 +521,7 @@ extern int __lean_cfront_isunorderedl (long double, long double);
    use long double values: a long double argument is then rejected anyway,
    and the declarations below suffice. */
 static inline int __lean_cfront_fpclassifyl (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x ? FP_NAN
     : __x == __builtin_infl () || __x == -__builtin_infl () ? FP_INFINITE
@@ -510,14 +529,17 @@ static inline int __lean_cfront_fpclassifyl (long double __x) {
     : (__x < 0 ? -__x : __x) < __LDBL_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
 }
 static inline int __lean_cfront_isfinitel (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x == __x && __x != __builtin_infl () && __x != -__builtin_infl ();
 }
 static inline int __lean_cfront_isinfl (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x == __builtin_infl () ? 1 : __x == -__builtin_infl () ? -1 : 0;
 }
 static inline int __lean_cfront_isnanl (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x;
 }
@@ -526,26 +548,32 @@ static inline int __lean_cfront_signbitl (long double __x) {
   return __v.__c[__LDBL_MANT_DIG__ == 64 ? 9 : 15] >> 7;
 }
 static inline int __lean_cfront_isunorderedl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __x != __x || __y != __y;
 }
 static inline int __lean_cfront_isgreaterl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x > __y;
 }
 static inline int __lean_cfront_isgreaterequall2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x >= __y;
 }
 static inline int __lean_cfront_islessl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x < __y;
 }
 static inline int __lean_cfront_islessequall2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x <= __y;
 }
 static inline int __lean_cfront_islessgreaterl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
 #pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x != __y;
 }
