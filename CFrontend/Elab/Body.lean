@@ -3190,6 +3190,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       -- reached by falling through or through another label.
       if c.switches.isEmpty then
         error l.pos "stmt.case-outside" "case label not within a switch statement"
+      caseLabelScope l.pos
       warn l.pos "stmt.empty-range" "empty range specified"
       return ← elabStmt s
     let a' ← addCase l.pos a b
@@ -3804,13 +3805,18 @@ partial def addCase (pos : SrcPos) (lo hi : Int) : ElabM Int := do
 expression that the `switch` is outside is not a valid jump target (GCC
 manual, "Statement Exprs"). -/
 partial def caseLabelAt (pos : SrcPos) : ElabM Unit := do
+  caseLabelScope pos
+  modifyFn fun c => { c with caseLabels := c.caseLabels.push pos }
+
+/-- The scope rules of a `case` or `default` label, which also hold for an
+empty case range, though it is no switch target (GCC). -/
+partial def caseLabelScope (pos : SrcPos) : ElabM Unit := do
   let some c ← getFn | return
   if let some sw := c.switches.back? then
     if sw.stmtExprs != c.stmtExprs then
       error pos "stmt.jump-into-stmt-expr" "switch jumps into a statement expression"
     else if sw.live != c.vmLive then
       error pos "stmt.jump-into-vm-scope" "switch jumps into the scope of an identifier with variably modified type"
-  modifyFn fun c => { c with caseLabels := c.caseLabels.push pos }
 
 partial def wrapCase (v : Int) : ElabM Int := do
   let some c ← getFn | return v
