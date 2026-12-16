@@ -26,12 +26,16 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
 Noise. The thresholds are PLAN.md's; what keeps a shared CI runner's noise
 from failing them is how the times are measured:
 
-  * every time is the minimum over RUNS runs;
-  * the largest size of each shape, the one compared with the baseline, is
-    run alternately with the calibration workload, and its normalised times
-    use that calibration, measured within seconds of the shape's own runs
-    (the calibration's minimum varies by up to 6% over a run of this
-    script on a CI runner);
+  * every time is the minimum over RUNS runs (5: a burst of load that
+    slows a third of the runs leaves the minimum of 5 slowed one time in
+    250, of 3 one time in 27);
+  * the runs are in rounds: each round runs every size of a shape once,
+    smallest first, and then the calibration workload (`measure_rounds`).
+    So the sizes whose times a doubling compares are measured seconds
+    apart, under the same load, not one size's runs after the other's; and
+    the largest size, the one compared with the baseline, is normalised by
+    a calibration measured with it (the calibration's minimum varies by up
+    to 6% over a run of this script on a CI runner);
   * a failure must persist: a shape that fails the baseline has its
     largest size measured again (RUNS runs, with the calibration), and one
     that fails scaling has every size measured again, up to REMEASURE
@@ -80,7 +84,7 @@ import subprocess
 import sys
 import tempfile
 
-RUNS = 3
+RUNS = 5
 # How many times a failing shape is measured again before it fails.
 REMEASURE = 3
 # Smaller times are too noisy for the checks. Small inputs also fit in the
@@ -553,15 +557,21 @@ def calibrate(exe, runs=RUNS):
     return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs, expected=["calibrate"])["calibrate"]
 
 
-def measure_largest(exe, path, runs=RUNS, extra=()):
-    """The phase times of `path` and the calibration time, measured
-    alternately so that a change in the machine's load affects both."""
-    best, cal = {}, None
+def measure_rounds(exe, paths, runs=RUNS, extra=()):
+    """The phase times of each of `paths` (the sizes of a shape, smallest
+    first) and the calibration time, each the minimum over `runs` rounds.
+    A round runs every path once, in order, and then the calibration, so
+    that a change in the machine's load between the sizes, or between the
+    largest and the calibration, affects all of them: the ratios of their
+    times (the doublings, and the normalised times) are measured seconds
+    apart, not one size's runs after the other's."""
+    best, cal = [{} for _ in paths], None
     for _ in range(runs):
+        for i, path in enumerate(paths):
+            for k, v in run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1).items():
+                best[i][k] = min(v, best[i].get(k, v))
         c = calibrate(exe, runs=1)
         cal = c if cal is None else min(cal, c)
-        for k, v in run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1).items():
-            best[k] = min(v, best.get(k, v))
     return best, cal
 
 
@@ -581,31 +591,29 @@ def variants():
 
 def measure(exe, tmp, only=None, largest_only=False):
     """Return {shape: [(size, {phase: ms})]} and {shape: calibration ms}.
-    The largest size of each shape is measured alternately with the
-    calibration workload (see `measure_largest`), so that the calibration
-    is measured with the shape and not minutes before it. `only` restricts
-    the measurement to the shapes it names; with `largest_only`, only the
-    largest size of each is measured (for the baseline)."""
+    The sizes of each shape and the calibration workload are measured in
+    rounds (see `measure_rounds`), so that the calibration is measured with
+    the shape and not minutes before it, and the sizes with each other.
+    `only` restricts the measurement to the shapes it names; with
+    `largest_only`, only the largest size of each is measured (for the
+    baseline)."""
     results, cals = {}, {}
     for shape, name, gen, sizes, extra, is_json in variants():
         if only is not None and shape not in only:
             continue
         if largest_only:
             sizes = sizes[-1:]
-        rows = []
-        for i, n in enumerate(sizes):
+        paths = []
+        for n in sizes:
             path = os.path.join(tmp, f"{name}-{n}.c")
             if not os.path.exists(path):
                 with open(path, "w") as f:
                     f.write(gen(n))
-            if i + 1 < len(sizes):
-                ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])
-            else:
-                ps, cals[shape] = measure_largest(exe, path, extra=extra)
-            if is_json:
-                ps = {"serialise": ps["serialise"]}
-            rows.append((n, ps))
-        results[shape] = rows
+            paths.append(path)
+        times, cals[shape] = measure_rounds(exe, paths, extra=extra)
+        if is_json:
+            times = [{"serialise": ps["serialise"]} for ps in times]
+        results[shape] = list(zip(sizes, times))
     return results, cals
 
 
