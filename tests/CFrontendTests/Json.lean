@@ -174,6 +174,56 @@ def errorIs (name : String) (j : Json) (id frag : String) : TestCase :=
         if e.id == id && (toString e |>.splitOn frag).length > 1 then none
         else some s!"wrong error: [{e.id}] {e}" }
 
+/-- A member no decoder of version 1 knows: its value is an object with an
+unknown `kind`, which must be skipped, not read. -/
+def extraMember : String × Json :=
+  ("zzFuture", .obj #[("kind", .str "notAKind"), ("n", .arr #[.num 1, .null])])
+
+/-- `j` with `extraMember` added to every object, at every level
+(docs/AST.md, *Versioning*: a later version 1 encoder may add optional
+members anywhere). -/
+partial def withExtras : Json → Json
+  | .obj fs => .obj ((fs.map fun (k, v) => (k, withExtras v)).push extraMember)
+  | .arr a => .arr (a.map withExtras)
+  | j => j
+
+/-- `j` with `extraMember` added to the objects at the end of `path` only:
+each step is an object member or an array index. -/
+partial def withExtraAt : List (Sum String Nat) → Json → Json
+  | [], .obj fs => .obj (fs.push extraMember)
+  | .inl k :: rest, .obj fs => .obj (fs.map fun (k', v) => (k', if k' == k then withExtraAt rest v else v))
+  | .inr i :: rest, .arr a => .arr (a.modify i (withExtraAt rest))
+  | _, j => j
+
+/-- The path of an expression of `sample`'s function `f`: that of its ninth
+statement, `++y`. -/
+def body8e : List (Sum String Nat) :=
+  [.inl "functions", .inr 0, .inl "body", .inl "body", .inl "body", .inr 8, .inl "e"]
+
+/-- `j` with `extraMember` added `n` times to every object whose `kind` is
+`k`. -/
+partial def withExtraOnKind (k : String) (n : Nat) : Json → Json
+  | .obj fs =>
+    let fs' := fs.map fun (k', v) => (k', withExtraOnKind k n v)
+    if fs.any (fun m => m.1 == "kind" && m.2 == .str k) then
+      .obj (fs' ++ (List.replicate n extraMember).toArray)
+    else .obj fs'
+  | .arr a => .arr (a.map (withExtraOnKind k n))
+  | j => j
+
+/-- A program with the builtins of #121 (#100, #104, #110): `overflowP`,
+`objectSize` (with and without `dynamic`), `vaArgPack` and
+`vaArgPackLen`. -/
+def fortifySrc : String :=
+  "typedef unsigned long size_t;
+   int printf(const char *, ...);
+   struct S { int b : 3; } s;
+   int pred(int a, int b) { return __builtin_add_overflow_p(a, b, s.b); }
+   size_t size(char *p) { return __builtin_object_size(p, 0) + __builtin_dynamic_object_size(p, 1); }
+   extern inline __attribute__((gnu_inline, always_inline)) int say(const char *f, ...) {
+     return printf(f, __builtin_va_arg_pack()) + __builtin_va_arg_pack_len(); }
+   int call(void) { return say(\"%d\\n\", 1); }"
+
 /-- Objects with and without explicit alignments. -/
 def alignSrc : String :=
   "_Alignas(16) char g[16]; char h[16]; int a __attribute__((aligned(8))); _Alignas(0) int z;
@@ -367,8 +417,85 @@ def ast : List TestCase :=
    errorIs "non-integer version refused" (withTop p "version" (.str "1")) "json.version" "must be an integer",
    errorIs "other format refused" (withTop p "format" (.str "x")) "json.format" "not an encoded AST",
    errorIs "not an object" (.arr #[]) "json.format" "expected an object",
-   errorIs "unknown member" (match enc with | .obj fs => .obj (fs.push ("extra", .null)) | j => j)
-     "json.decode" "unexpected member \"extra\"",
+   -- Version 1 is stable (docs/AST.md, *Versioning*): unknown members
+   -- are ignored, unknown kinds, wrong types, missing and repeated
+   -- members are refused.
+   check "an unknown top-level member is ignored"
+     ((JsonCodec.decode (withExtraAt [] enc)).toOption == some p),
+   check "an unknown member of a function, a statement and an expression is ignored"
+     (let body : List (Sum String Nat) := [.inl "functions", .inr 0, .inl "body"]
+      let e : List (Sum String Nat) := body ++ [.inl "body", .inl "body", .inr 8, .inl "e"]
+      [[.inl "functions", .inr 0], body, body ++ [.inl "body"], body ++ [.inl "body", .inl "body", .inr 8],
+       e, e ++ [.inl "lhs"], e ++ [.inl "lhs", .inl "v"], e ++ [.inl "arithKind"], [.inl "types", .inr 0],
+       [.inl "types", .inr 0, .inl "quals"], [.inl "globals", .inr 0]].all fun path =>
+        let e := withExtraAt path enc
+        ((Json.render e).splitOn "zzFuture").length == 2 && (JsonCodec.decode e).toOption == some p),
+   check "unknown members at every level are ignored"
+     ((JsonCodec.decode (withExtras enc)).toOption == some p),
+   check "and in every object of other programs"
+     ([elabC "", elabC alignSrc, elabC "__asm__(\"nop\"); struct s { int a : 3; } v = { 1 };",
+       elabC "#pragma STDC FENV_ACCESS ON\ndouble f(double x) { return x * 2; }"].all fun q =>
+       (JsonCodec.decode (withExtras ((JsonCodec.encode q).toOption.getD .null))).toOption == some q),
+   check "an embedder builtin's unknown members are ignored"
+     (let ps : Array BuiltinParam := #[.scalar, .typed (.pointer (.int .char))]
+      let d : BuiltinDecl := { name := "__builtin_note", params := ps, result := .typed .void, variadic := true }
+      let q := { p with builtins := #[d] }
+      let e := withExtras ((JsonCodec.encode q).toOption.getD .null)
+      ((Json.render e).splitOn "\"zzFuture\"").length > 4 && (JsonCodec.decode e).toOption == some q),
+   check "but not in an environment's builtin"
+     ((JsonCodec.builtinOfJson (.obj #[("name", .str "f"), ("params", .arr #[]),
+        ("result", .str "common"), ("extra", .null)])).toOption.isNone),
+   errorIs "an unknown kind is still refused, among unknown members"
+     (withExtras (withTop p "types" (.arr #[.obj #[("kind", .str "imaginary")]])))
+     "json.decode" "unknown type kind \"imaginary\"",
+   errorIs "an unknown expression kind is still refused"
+     ((Json.parse (JsonCodec.encodeString p |>.replace "\"kind\":\"intConst\"" "\"kind\":\"intConstant\"")).toOption.getD .null)
+     "json.decode" "unknown expression kind \"intConstant\"",
+   errorIs "a repeated member is still refused"
+     (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
+     "json.decode" "a program: duplicate member",
+   errorIs "an unknown key given twice at the top level is refused"
+     (match enc with | .obj fs => .obj ((fs.push ("extension", .num 1)).push ("extension", .num 2)) | j => j)
+     "json.decode" "a program: duplicate member \"extension\"",
+   errorIs "an unknown key given twice in an expression is refused"
+     (let e := body8e
+      withExtraAt e (withExtraAt e enc))
+     "json.decode" "duplicate member \"zzFuture\"",
+   errorIs "an unknown key given twice in a type's quals is refused"
+     (let q : List (Sum String Nat) := [.inl "types", .inr 0, .inl "quals"]
+      withExtraAt q (withExtraAt q enc))
+     "json.decode" "at $.types[0].quals: qualifiers: duplicate member \"zzFuture\"",
+   (let ps : Array BuiltinParam := #[.scalar]
+    let d : BuiltinDecl := { name := "__builtin_note", params := ps, result := .common }
+    let e := (JsonCodec.encode { p with builtins := #[d] }).toOption.getD .null
+    let b : List (Sum String Nat) := [.inl "builtins", .inr 0]
+    check "an unknown key given twice in a builtin is refused, once is not"
+      ((JsonCodec.decode (withExtraAt b e)).toOption == some { p with builtins := #[d] } &&
+       (match JsonCodec.decode (withExtraAt b (withExtraAt b e)) with
+        | .error err => (toString err |>.splitOn "duplicate member 'zzFuture' in a builtin").length > 1
+        | .ok _ => false))),
+   check "an unknown key given twice in a builtin's {\"type\":S} is refused"
+     (let ps : Array BuiltinParam := #[.typed (.int .int)]
+      let d : BuiltinDecl := { name := "__builtin_note", params := ps, result := .common }
+      let e := (JsonCodec.encode { p with builtins := #[d] }).toOption.getD .null
+      let t : List (Sum String Nat) := [.inl "builtins", .inr 0, .inl "params", .inr 0]
+      (JsonCodec.decode (withExtraAt t e)).toOption == some { p with builtins := #[d] } &&
+        (JsonCodec.decode (withExtraAt t (withExtraAt t e))).toOption.isNone),
+   (let q := elabC fortifySrc
+    let e := (JsonCodec.encode q).toOption.getD .null
+    let kinds := ["overflowP", "objectSize", "vaArgPack", "vaArgPackLen"]
+    let t := Json.render e
+    checkEq "the builtins of #121: unknown members ignored, unknown keys given twice refused"
+      (errorsOf fortifySrc, kinds.all (fun k => (t.splitOn s!"\"kind\":\"{k}\"").length > 1),
+       (t.splitOn "\"dynamic\":true").length - 1,
+       (JsonCodec.decode (withExtras e)).toOption == some q,
+       kinds.all fun k => (JsonCodec.decode (withExtraOnKind k 1 e)).toOption == some q,
+       kinds.map fun k => match JsonCodec.decode (withExtraOnKind k 2 e) with
+         | .error err => (toString err |>.splitOn "a builtin: duplicate member \"zzFuture\"").length > 1
+         | .ok _ => false)
+      ([], true, 1, true, true, [true, true, true, true])),
+   errorIs "a known member of the wrong type is still refused" (withTop p "strings" (.str "x"))
+     "json.decode" "at $.strings: expected an array",
    errorIs "missing member" (match enc with | .obj fs => .obj (fs.filter (·.1 != "strings")) | j => j)
      "json.decode" "missing member \"strings\"",
    errorIs "forward type reference" (withTop p "types" (.arr #[.obj #[("kind", .str "pointer"),

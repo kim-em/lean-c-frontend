@@ -224,9 +224,9 @@ Not yet complete, and what remains for each:
   inline semantics, enums, integer constant expressions and layout.
   `lean-cfront --emit=summary FILE` lists the declarations and
   `--emit=layout FILE` the composite layouts and enum types. The type and
-  program AST (`CFrontend.Ast`) is documented in `docs/AST.md`; it is
-  not yet stable, and expressions and statements arrive in milestones 4
-  and 5.
+  program AST (`CFrontend.Ast`) is documented in `docs/AST.md`, and its
+  JSON encoding is stable at version 1 (*Notes for consumers*);
+  expressions and statements arrived in milestones 4 and 5.
 - Milestones 4 and 5 (in part) and 8: function bodies. Expressions with
   explicit conversions and sequencing, constant evaluation, statements,
   both initialiser forms, K&R parameters, compound literals, statement
@@ -703,6 +703,28 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **AST JSON version 1 is stable** (#39; decisions 22 and 28;
+  `docs/AST.md`, *Versioning*), from the commit that adds this note on
+  `main`, after the consumer requests that change the shape had landed:
+  #60, #68, #111, #114, and #100, #104 and #110 (#121, whose `Builtin`
+  constructors `overflowP`, `objectSize`, `vaArgPack` and `vaArgPackLen`,
+  below, are the last new constructors of version 1). From now on, within
+  version 1 only new optional object members are added: members an
+  encoder may omit, whose absence has the old meaning. Decoders must
+  ignore members they do not know, at every level; `decode` now does
+  (before, it refused them), and still refuses unknown kinds,
+  constructors and enumeration strings, wrong JSON types, missing
+  required members and a key repeated in an object (also an ignored
+  member's). A new constructor or kind, or a change in the meaning of an
+  existing member, raises the version to 2;
+  the encoder then writes version 2, and `decode` reads every version it
+  supports. Every change is still announced here. `docs/ast.schema.json`
+  stays strict (`additionalProperties: false`): it describes what its own
+  commit's encoder writes, so a later version 1 document may have members
+  an earlier schema refuses; do not validate input against an older
+  schema. Documents written before this commit also say version 1 but may
+  have the older shapes listed below: regenerate them. Until release tags
+  exist, pin a commit of `main` at or after this one.
 - Declaration points (#60; no new constructor, JSON stays at version 1):
   every automatic object declared without an initialiser now has a
   `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,
@@ -1474,8 +1496,8 @@ requirement `hardwarefloat`).
   an rvalue is the address of a fresh automatic object (a `compoundLit`)
   holding it (`docs/AST.md`, *Builtins*).
 - The elaborated AST covers types, composites, enums, globals, functions
-  with their bodies, and static data (`docs/AST.md`). It is not yet
-  stable. `docs/INTERFACE.md` states who supplies what across
+  with their bodies, and static data (`docs/AST.md`). Its JSON encoding
+  is stable at version 1 (above). `docs/INTERFACE.md` states who supplies what across
   the frontend/core interface.
 - Since the milestone-4 review: references to globals and functions name
   their final symbol, after any later `__asm__` label; a GNU range

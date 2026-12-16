@@ -112,8 +112,29 @@ grep -qF "unsupported format version 2; this decoder reads version 1" "$WORK/err
 edit 'd["version"] = 0' "$WORK/v0.json"; refuse "version 0" json.version "$WORK/v0.json"
 edit 'del d["version"]' "$WORK/nov.json"; refuse "no version" json.version "$WORK/nov.json"
 edit 'd["format"] = "something/else"' "$WORK/fmt.json"; refuse "other format" json.format "$WORK/fmt.json"
-edit 'd["functions"][0]["extra"] = 1' "$WORK/extra.json"; refuse "unknown member" json.decode "$WORK/extra.json"
-grep -qF 'at $.functions[0]: a function: unexpected member "extra"' "$WORK/err" || bad "unknown member: no path in the message"
+# Version 1 is stable (docs/AST.md, *Versioning*): members the decoder does
+# not know are ignored, at any level, so the document decodes to the same
+# program and re-encodes to the original bytes.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+extra = {"kind": "notAKind", "n": [1, None]}
+d["extra"] = extra
+f = d["functions"][0]
+f["extra"] = extra
+f["body"]["extra"] = extra
+f["body"]["body"]["extra"] = extra
+next(x["e"] for g in d["functions"] if g["body"]
+     for x in g["body"]["body"]["body"] if x["kind"] == "expr")["extra"] = extra
+d["types"][0]["extra"] = extra
+d["types"][0]["quals"]["extra"] = extra
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/sample.json" "$WORK/extra.json"
+if "$BIN" --decode-json --emit=json -o "$WORK/extra-re.json" "$WORK/extra.json" > /dev/null 2> "$WORK/err" \
+    && cmp -s "$WORK/sample.json" "$WORK/extra-re.json"; then ok
+else bad "unknown members: not ignored"; head -3 "$WORK/err"; fi
+# An unknown kind on an object that also has an unknown member is refused.
+edit 'd["types"][0]["extra"] = 1; d["types"][0]["kind"] = "imaginary"' "$WORK/kind2.json"
+refuse "unknown kind among unknown members" json.decode "$WORK/kind2.json"
 edit 'd["types"][0]["kind"] = "complex"' "$WORK/kind.json"; refuse "unknown kind" json.decode "$WORK/kind.json"
 edit 'd["types"].insert(0, {"kind": "pointer", "pointee": 0, "quals": {"const": False, "volatile": False, "restrict": False}, "written": None})' \
   "$WORK/fwd.json"; refuse "forward type reference" json.decode "$WORK/fwd.json"

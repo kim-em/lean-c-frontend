@@ -6,6 +6,7 @@ import CFrontend.Ast.Program
 import CFrontend.Ast.TypeIntern
 import CFrontend.Util.Json
 import Std.Data.HashMap
+import Std.Data.HashSet
 
 /-!
 # The JSON encoding of the elaborated AST
@@ -27,7 +28,9 @@ The main points:
 
 * The document is an object whose first two members are `"format":
   "cfrontend/ast"` and `"version": 1`. The decoder refuses any other
-  format or version.
+  format or version. Version 1 is stable: it changes only by new optional
+  object members, so the decoder ignores the members it does not know,
+  and refuses unknown kinds and constructors.
 * Every structure is an object whose keys are its Lean field names, in
   declaration order. A value of an inductive type whose constructors all
   lack arguments is a string, the constructor name; a value of any other
@@ -194,21 +197,52 @@ def builtinToJson (d : BuiltinDecl) : Json :=
     ("result", match d.result with | .common => .str "common" | .typed t => ty t)] ++
     (if d.variadic then #[("variadic", .bool true)] else #[]))
 
-/-- Read the JSON form of an embedder builtin (`builtinToJson`). -/
-def builtinOfJson (j : Json) : Except String BuiltinDecl := do
+/-- The first key of `fs` that an earlier member already has, if any: every
+member counts, known or not, and no value is looked at. Quadratic for the
+small objects of the encoding, through a hash set for large ones, so that
+no input makes the check slow. -/
+def repeatedKey? (fs : Array (String × Json)) : Option String := Id.run do
+  if fs.size ≤ 16 then
+    for h : i in [0:fs.size] do
+      let k := fs[i].1
+      if (fs.extract 0 i).any (·.1 == k) then return some k
+    return none
+  let mut seen : Std.HashSet String := {}
+  for (k, _) in fs do
+    if seen.contains k then return some k
+    seen := seen.insert k
+  return none
+
+/-- Read the JSON form of an embedder builtin (`builtinToJson`). With
+`ignoreUnknown`, as in an AST document (docs/AST.md, *Versioning*), members
+other than those of the form are ignored; otherwise, as in an environment
+(docs/INTERFACE.md), they are refused. -/
+def builtinOfJson (j : Json) (ignoreUnknown : Bool := false) : Except String BuiltinDecl := do
   let .obj fs := j | throw "a builtin must be a JSON object"
-  for h : i in [0:fs.size] do
-    let k := fs[i].1
-    unless ["name", "params", "result", "variadic"].contains k do throw s!"unknown member '{k}' in a builtin"
-    if (fs.extract 0 i).any (·.1 == k) then throw s!"duplicate member '{k}' in a builtin"
+  let known := ["name", "params", "result", "variadic"]
+  if let some k := repeatedKey? fs then throw s!"duplicate member '{k}' in a builtin"
+  unless ignoreUnknown do
+    for (k, _) in fs do
+      unless known.contains k do throw s!"unknown member '{k}' in a builtin"
   let some (.str name) := j.get? "name" | throw "member 'name' of a builtin must be a string"
   let ty (what : String) (v : Json) : Except String BuiltinType := do
-    match v with
-    | .obj #[("type", .str s)] =>
+    let typeStr? : Option String := match v with
+      | .obj #[("type", .str s)] => some s
+      | .obj ms =>
+        -- `{"type":S}`, with other members only when they are ignored, and
+        -- no key twice.
+        if ignoreUnknown && (repeatedKey? ms).isNone then
+          match ms.find? (·.1 == "type") with
+          | some (_, .str s) => some s
+          | _ => none
+        else none
+      | _ => none
+    match typeStr? with
+    | some s =>
       match BuiltinType.parse? s with
       | some t => pure t
       | none => throw s!"the {what} of the builtin '{name}' has the type '{s}', which is not a builtin type"
-    | _ => throw s!"the {what} of the builtin '{name}' must be \"scalar\", \"common\" or \{\"type\":S}"
+    | none => throw s!"the {what} of the builtin '{name}' must be \"scalar\", \"common\" or \{\"type\":S}"
   let some (.arr ps) := j.get? "params" | throw "member 'params' of a builtin must be an array"
   let params ← ps.mapM fun
     | .str "scalar" => pure BuiltinParam.scalar
@@ -1264,29 +1298,29 @@ def decArrayOf (f : Json → DecM α) (j : Json) : DecM (Array α) := do
     out := out.push (← within s!"[{i}]" (f a[i]))
   return out
 
-/-- The members of an object, which must be exactly `keys` (in any
-order). -/
-def fields (j : Json) (what : String) (keys : Array String) : DecM (Array (String × Json)) := do
-  let .obj fs := j | fail s!"expected {what} (an object), found {describe j}"
-  if fs.size == keys.size && keys.all (fun k => fs.any (·.1 == k)) then return fs
-  for k in keys do
-    unless fs.any (·.1 == k) do fail s!"{what}: missing member \"{k}\""
-  for (k, _) in fs do
-    unless keys.contains k do fail s!"{what}: unexpected member {Json.render (.str k)}"
-  fail s!"{what}: duplicate member"
-
-/-- The members of an object: all of `keys`, and any of `optional` (in any
-order, each at most once). -/
-def fieldsOpt (j : Json) (what : String) (keys optional : Array String) :
+/-- The members of an object: all of `keys`, and any of `_optional` (in any
+order), each key at most once. Members that are neither are ignored: within
+version 1, a later encoder may add optional members, which a decoder must
+skip (docs/AST.md, *Versioning*). Since an optional member is then
+checked only by its decoder (`fldD`), `_optional` names the members the
+caller reads, for the reader of the call. -/
+def fieldsOpt (j : Json) (what : String) (keys _optional : Array String) :
     DecM (Array (String × Json)) := do
   let .obj fs := j | fail s!"expected {what} (an object), found {describe j}"
   for k in keys do
     unless fs.any (·.1 == k) do fail s!"{what}: missing member \"{k}\""
-  for h : i in [0:fs.size] do
-    let k := fs[i].1
-    unless keys.contains k || optional.contains k do fail s!"{what}: unexpected member {Json.render (.str k)}"
-    if (fs.extract 0 i).any (·.1 == k) then fail s!"{what}: duplicate member"
+  -- Every key at most once, the ignored ones included (RFC 8259 leaves a
+  -- repeated name's meaning open, so the document is refused).
+  if let some k := repeatedKey? fs then fail s!"{what}: duplicate member {Json.render (.str k)}"
   return fs
+
+/-- The members of an object: all of `keys` (in any order), and any others,
+which are ignored, each key at most once (`fieldsOpt`). -/
+def fields (j : Json) (what : String) (keys : Array String) : DecM (Array (String × Json)) := do
+  -- The common case: exactly `keys`, so no member is missing or repeated.
+  if let .obj fs := j then
+    if fs.size == keys.size && keys.all (fun k => fs.any (·.1 == k)) then return fs
+  fieldsOpt j what keys #[]
 
 /-- Decode member `k` of `fs` with `f`, or `d` when it is absent. -/
 @[inline] def fldD (fs : Array (String × Json)) (k : String) (d : α) (f : Json → DecM α) : DecM α :=
@@ -2058,7 +2092,7 @@ def decode (j : Json) : Except DecError Program := do
                typedefs := ← fld fs "typedefs" (decArrayOf decTypedef),
                fileAsms := ← fldD fs "fileAsms" #[] (decArrayOf decFileAsm),
                builtins := ← fldD fs "builtins" #[] (decArrayOf fun v =>
-                 match builtinOfJson v with | .ok d => pure d | .error e => fail e),
+                 match builtinOfJson v (ignoreUnknown := true) with | .ok d => pure d | .error e => fail e),
                pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma) }
   m { types := #[], files := #[] }
 

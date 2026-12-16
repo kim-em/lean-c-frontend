@@ -3259,22 +3259,74 @@ The document is an object whose first members are
 {"format":"cfrontend/ast","version":1, ...}
 ```
 
-This document describes version 1. Version 1 is not yet declared stable:
-until it is, additive changes (a new constructor, kind or field, as in
-milestones 9, 13 and 14) keep version 1, and each is announced in
-`STATUS.md` (*Notes for consumers*), so a decoder of an earlier version 1
-may meet a kind or field it does not know and reject the document (as this
-decoder does). What changes the version after that point is to be set when
-version 1 is declared stable. The last such addition is the optional
-`fenvAccess` member of `conv`, `arith`, `cmp`, `compoundAssign`, `incDec`
-and `builtin`, of the `arith` read-modify-write operation and of a
-parameter (*The floating-point environment*): a document without it is
-read as before, and a program without `#pragma STDC FENV_ACCESS ON` has
-none.
-`decode` checks `format` and `version` before anything else, and refuses any
-other format (`json.format`) or version (`json.version`, "unsupported
-format version N; this decoder reads version 1 only"). A consumer in another
-language should do the same.
+This document describes version 1. **Version 1 is stable** as of the
+commit that declared it (issue #39; *Notes for consumers* in `STATUS.md`
+names it), and from then on it changes only by this rule (decision 22):
+
+- **Within version 1, only new optional object members may be added.** An
+  optional member is a new member of an object that already exists in the
+  encoding (a structure's object, a constructor's object, or the
+  document itself), which the encoder may omit, and whose absence has the
+  old meaning: a document without it means exactly what it meant before
+  the member existed. The encoder omits it when its value is the
+  default, as it does `fenvAccess` (*The floating-point environment*), so
+  a program that does not use what the member records is encoded as
+  before. Existing members keep their names, their JSON types and their
+  meaning, and stay required or optional as they were.
+- **Decoders must ignore the members they do not know**, at every level
+  of the document, whatever their values: a member that is not one of the
+  members an object of its kind has in the decoder's version of this
+  document is skipped, not read. Everything else in the document is then
+  read as before; what the skipped member adds is lost, and `STATUS.md`
+  says what each new member records, so that a consumer can decide
+  whether it needs it.
+- **A new constructor or kind, or a change in the meaning of an existing
+  member, raises the version to 2.** That includes a new `kind` of any
+  inductive type (a type, an expression, a statement, a builtin, ...), a
+  new string of an enumeration written as a string (`IntKind`,
+  `ConvKind`, ...), and the removal, renaming or retyping of a member,
+  and any change that would make a document mean something else to a
+  decoder of version 1.
+- **Every change, within version 1 or not, is announced** in `STATUS.md`,
+  *Notes for consumers*.
+
+Version 1 was declared after the last shape changes that consumers had
+asked for: the declaration points of #60, the `_Bool` initialisers of
+#68, the per-declaration alignments of #111, the `asm` constraints as
+written of #114, and the `Builtin` constructors `overflowP`,
+`objectSize`, `vaArgPack` and `vaArgPackLen` of #121 (*Builtins*), the
+last new constructors of version 1. Documents written before the
+declaration also say version 1, but the shape changed until then
+(`STATUS.md` lists how): regenerate them with a commit at or after the
+declaration.
+
+`decode` checks `format` and `version` before anything else, and refuses
+any other format (`json.format`) or version (`json.version`, "unsupported
+format version N; this decoder reads version 1 only"). It reads version 1
+only. Within version 1 it ignores unknown members, as the rule requires,
+and still refuses an unknown kind, constructor or enumeration string, a
+member of the wrong JSON type, a missing required member and a key
+given twice in one object, whether the decoder knows the member or not
+(*Decoding*). A consumer in another language should do the
+same.
+
+If a version 2 is ever made, the encoder writes the newest version (2),
+and `decode` reads every version it supports (1 and 2), each by its own
+rules, and refuses the others with `json.version`. A version 2 is
+announced in `STATUS.md` with the commit it starts at, and this section
+then describes both versions. A consumer that reads only version 1 keeps
+refusing documents of version 2 by their `version`, rather than misread
+them.
+
+The JSON Schema `docs/ast.schema.json` describes exactly the members that
+the encoder of its own commit writes, and stays strict
+(`"additionalProperties": false` on every object), so that the test suite
+catches any member the encoder writes and this document does not
+describe. It is therefore not a gate on input: a document written by a
+later commit within version 1 may have members that an earlier commit's
+schema refuses and that every decoder of version 1 must accept. Validate a
+document against the schema of the commit that wrote it, if at all, and
+not against an older one.
 
 ### General rules
 
@@ -3625,9 +3677,12 @@ that the indices increase and are indices of `clobbers`).
 
 ### Decoding
 
-The decoder (`decode`, and `--decode-json`) is strict: every object must
-have exactly the members listed here, every `kind` and enumeration string
-must be known, and every index (type references, file indices, and the
+The decoder (`decode`, and `--decode-json`) is strict about everything
+but unknown members (*Versioning*): every object must have the required
+members listed here, with the JSON types and values given, and may have
+the optional ones; members not listed here are ignored, without looking
+at their values. No key may occur twice in an object, that of an ignored
+member included (RFC 8259 leaves the meaning of a repeated name open). Every `kind` and enumeration string must be known, and every index (type references, file indices, and the
 composite and enum indices of type entries, used or not) must be in
 range; a type entry may refer only to earlier entries. An error names the
 place in the document, for example `AST JSON decode error at
