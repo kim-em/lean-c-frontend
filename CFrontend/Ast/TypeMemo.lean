@@ -289,4 +289,390 @@ def vmDag : DagProp where
 theorem vmDag_here : vmDag.here = vmHere := rfl
 theorem vmDag_children : vmDag.children = vmChildren := rfl
 
+/-! ### Equality of shared types
+
+`TypeIntern.typeEq` takes a pointer-equality shortcut at every level, so it
+is fast on two types that share their components, but two equal types built
+separately share nothing: on a chain of typedefs of function types, each
+taking and returning the one before, it compares the same two nodes once
+per path to them, exponentially many times. `eqDag` remembers the pairs of
+nodes with components it has found equal, by their addresses (`EqMemo`):
+every pair of function types, which may reach a node along several paths,
+and one in 8 of the pointer, array and atomic types (`sampled`: a pointer
+chain named by a typedef that every parameter of a function uses is
+reached along as many paths as there are parameters). Only equal pairs are
+remembered: a comparison stops at the first difference. The memo is passed
+on linearly, and may be kept from one comparison to the next (`eqQM`, as
+the JSON encoder does); `typeEqDag` starts from an empty one. Small types
+are compared directly within a budget of nodes (`budQ`), which costs less
+than the memo. -/
+
+/-- Pairs of unqualified types found equal, by the pair of their addresses
+(`key`; one pair of nodes per key). -/
+structure EqMemo where
+  m : Std.HashMap (UInt64 × UInt64) (CType × CType)
+  ok : ∀ (k : UInt64 × UInt64) (e : CType × CType), m[k]? = some e → e.1 = e.2
+
+def EqMemo.empty : EqMemo := ⟨{}, fun k e he => by simp at he⟩
+
+/-- Record that `a` and `b`, at addresses `k`, are equal. -/
+def EqMemo.set (M : EqMemo) (k : UInt64 × UInt64) (a b : CType) (h : a = b) : EqMemo :=
+  ⟨M.m.insert k (a, b), fun k' e he => by
+    simp only [Std.HashMap.getElem?_insert] at he
+    split at he
+    next => simp only [Option.some.injEq] at he; rw [← he]; exact h
+    next => exact M.ok k' e he⟩
+
+/-- Whether `M` records `a` and `b` as equal under key `k`. The entry
+there is checked to be `a` and `b` with the pointer-equality shortcut,
+which holds at once: an entry is recorded under the key of its own
+addresses, and the memo keeps its nodes alive. -/
+def EqMemo.has (M : EqMemo) (k : UInt64 × UInt64) (a b : CType) : Bool :=
+  match M.m[k]? with
+  | some e => TypeIntern.typeEqC e.1 a && TypeIntern.typeEqC e.2 b
+  | none => false
+
+theorem EqMemo.has_eq {M : EqMemo} {k : UInt64 × UInt64} {a b : CType}
+    (h : M.has k a b = true) : a = b := by
+  simp only [EqMemo.has] at h
+  split at h
+  next e he =>
+    simp only [Bool.and_eq_true, TypeIntern.typeEqC_iff] at h
+    rw [← h.1, ← h.2]; exact M.ok k e he
+  next => simp at h
+
+/-- What a comparison of `a` and `b` returns: whether they are equal, and
+the memo. Any two are equal (`Subsingleton`), so that the result does not
+depend on the addresses of the types. -/
+abbrev EqRes {α : Type} (a b : α) := { r : Bool × Squash EqMemo // r.1 = true ↔ a = b }
+
+instance {α : Type} (a b : α) : Subsingleton (EqRes a b) :=
+  ⟨fun ⟨⟨x, m⟩, hx⟩ ⟨⟨y, m'⟩, hy⟩ => by
+    have : x = y := by
+      cases x <;> cases y <;> simp_all
+    subst this
+    cases Subsingleton.elim m m'
+    rfl⟩
+
+/-- A comparison that found `a` and `b` different. -/
+@[inline] def EqRes.no {α : Type} {a b : α} (M : Squash EqMemo) (h : a ≠ b) : EqRes a b :=
+  ⟨(false, M), by simp [h]⟩
+
+/-- A comparison result, carried to `c` and `d` that are equal exactly when
+`a` and `b` are. -/
+@[inline] def EqRes.map {α β : Type} {a b : α} {c d : β} (r : EqRes a b) (h : a = b ↔ c = d) :
+    EqRes c d :=
+  ⟨r.1, r.2.trans h⟩
+
+/-- Pointwise comparison of two lists of types, each pair by `f`. The memo
+is passed on linearly, on a mismatch too, so that no older version of it
+stays alive and each insertion updates it in place. -/
+def eqList (f : Squash EqMemo → (a b : QualType) → EqRes a b) (M : Squash EqMemo) :
+    (l l' : List QualType) → EqRes l l'
+  | [], [] => ⟨(true, M), by simp⟩
+  | x :: xs, y :: ys =>
+    let r := f M x y
+    if h : r.1.1 = true then
+      (eqList f r.1.2 xs ys).map (by rw [List.cons.injEq, r.2.1 h]; simp)
+    else EqRes.no r.1.2 (by intro he; simp only [List.cons.injEq] at he; exact h (r.2.2 he.1))
+  | [], _ :: _ => EqRes.no M (by simp)
+  | _ :: _, [] => EqRes.no M (by simp)
+
+/-- Whether an unqualified type has no component type (compared directly,
+not through the memo). -/
+@[inline] def isLeaf : CType → Bool
+  | .pointer _ | .array .. | .function _ | .atomic .. => false
+  | _ => true
+
+/-- The result of a comparison within a budget of nodes: equal (with the
+budget left), different, or out of budget. -/
+inductive Bud where
+  | eq (n : Nat)
+  | ne
+  | out
+
+/-- `r` is a correct answer to whether `P` holds. -/
+def Bud.ok (r : Bud) (P : Prop) : Prop := (∀ m, r = .eq m → P) ∧ (r = .ne → ¬P)
+
+mutual
+/-- Structural equality of two types, visiting at most `n` nodes of the
+first (with repetition): a bounded amount of work, which stops at the
+first difference. -/
+def budC : CType → CType → Nat → Bud
+  | _, _, 0 => .out
+  | .void, .void, n + 1 | .nullptr, .nullptr, n + 1 => .eq n
+  | .int a, .int b, n + 1 => if a = b then .eq n else .ne
+  | .enum a, .enum b, n + 1 => if a = b then .eq n else .ne
+  | .float a, .float b, n + 1 => if a = b then .eq n else .ne
+  | .complex a, .complex b, n + 1 => if a = b then .eq n else .ne
+  | .composite a, .composite b, n + 1 => if a = b then .eq n else .ne
+  | .pointer a, .pointer b, n + 1 => budQ a b n
+  | .array a l, .array b l', n + 1 => if l = l' then budQ a b n else .ne
+  | .function f, .function g, n + 1 => budF f g n
+  | .atomic a s x, .atomic b s' y, n + 1 => if s = s' ∧ x = y then budC a b n else .ne
+  | .void, _, _ + 1 | .nullptr, _, _ + 1 | .int _, _, _ + 1 | .enum _, _, _ + 1
+  | .float _, _, _ + 1 | .complex _, _, _ + 1 | .composite _, _, _ + 1 | .pointer _, _, _ + 1
+  | .array .., _, _ + 1 | .function _, _, _ + 1 | .atomic .., _, _ + 1 => .ne
+termination_by structural a => a
+def budQ : QualType → QualType → Nat → Bud
+  | .mk t q w, .mk t' q' w', n => if q = q' ∧ w = w' then budC t t' n else .ne
+termination_by structural a => a
+def budF : FunType → FunType → Nat → Bud
+  | .mk r ps v p, .mk r' ps' v' p', n =>
+    if v = v' ∧ p = p' then
+      match budQ r r' n with
+      | .eq m => budL ps ps' m
+      | o => o
+    else .ne
+termination_by structural a => a
+def budL : List QualType → List QualType → Nat → Bud
+  | [], [], n => .eq n
+  | a :: as, b :: bs, n =>
+    match budQ a b n with
+    | .eq m => budL as bs m
+    | o => o
+  | [], _ :: _, _ | _ :: _, [], _ => .ne
+termination_by structural a => a
+end
+
+theorem Bud.ok_eq {P : Prop} (h : P) (n : Nat) : (Bud.eq n).ok P :=
+  ⟨fun _ _ => h, fun h' => (by cases h')⟩
+theorem Bud.ok_ne {P : Prop} (h : ¬P) : Bud.ne.ok P :=
+  ⟨fun _ h' => (by cases h'), fun _ => h⟩
+theorem Bud.ok_out (P : Prop) : Bud.out.ok P :=
+  ⟨fun _ h' => (by cases h'), fun h' => (by cases h')⟩
+theorem Bud.ok_iff {r : Bud} {P Q : Prop} (h : r.ok P) (hpq : P ↔ Q) : r.ok Q :=
+  ⟨fun m hm => hpq.1 (h.1 m hm), fun hr hq => h.2 hr (hpq.2 hq)⟩
+
+/-- Comparing `x` and `y`, then the rest (`k`) with the budget left: the
+answer for `x = y ∧ Q`. -/
+theorem Bud.ok_then {P Q : Prop} {r : Bud} (h : r.ok P) {k : Nat → Bud} (hk : ∀ m, (k m).ok Q) :
+    (match r with | .eq m => k m | o => o).ok (P ∧ Q) := by
+  match r, h with
+  | .eq m, h => exact ⟨fun m' hm => ⟨h.1 m rfl, (hk m).1 m' hm⟩, fun hn hpq => (hk m).2 hn hpq.2⟩
+  | .ne, h => exact ⟨fun _ h' => (by cases h'), fun _ hpq => h.2 rfl hpq.1⟩
+  | .out, _ => exact ⟨fun _ h' => (by cases h'), fun h' => (by cases h')⟩
+
+mutual
+theorem budC_ok : ∀ (a b : CType) (n : Nat), (budC a b n).ok (a = b)
+  | a, b, 0 => by cases a <;> exact Bud.ok_out _
+  | .void, b, n + 1 | .nullptr, b, n + 1 => by
+    cases b <;> simp only [budC] <;> first | exact Bud.ok_eq rfl _ | exact Bud.ok_eq trivial _ | exact Bud.ok_ne (by simp)
+  | .int x, b, n + 1 | .enum x, b, n + 1 | .float x, b, n + 1 | .complex x, b, n + 1
+  | .composite x, b, n + 1 => by
+    cases b <;> simp only [budC] <;> first
+      | (split
+         · exact Bud.ok_eq (by simp_all) _
+         · exact Bud.ok_ne (by simp_all))
+      | exact Bud.ok_ne (by simp)
+  | .pointer x, b, n + 1 => by
+    cases b <;> simp only [budC] <;> first
+      | exact Bud.ok_iff (budQ_ok _ _ _) (by simp)
+      | exact Bud.ok_ne (by simp)
+  | .array x l, b, n + 1 => by
+    cases b <;> simp only [budC] <;> first
+      | (split
+         · exact Bud.ok_iff (budQ_ok _ _ _) (by simp_all)
+         · exact Bud.ok_ne (by simp_all))
+      | exact Bud.ok_ne (by simp)
+  | .function f, b, n + 1 => by
+    cases b <;> simp only [budC] <;> first
+      | exact Bud.ok_iff (budF_ok _ _ _) (by simp)
+      | exact Bud.ok_ne (by simp)
+  | .atomic x s y, b, n + 1 => by
+    cases b <;> simp only [budC] <;> first
+      | (split
+         · exact Bud.ok_iff (budC_ok _ _ _) (by simp_all)
+         · exact Bud.ok_ne (by simp_all))
+      | exact Bud.ok_ne (by simp)
+termination_by structural a => a
+theorem budQ_ok : ∀ (a b : QualType) (n : Nat), (budQ a b n).ok (a = b)
+  | .mk t q w, .mk t' q' w', n => by
+    simp only [budQ]
+    split
+    · exact Bud.ok_iff (budC_ok _ _ _) (by simp_all)
+    · exact Bud.ok_ne (by simp_all)
+termination_by structural a => a
+theorem budF_ok : ∀ (a b : FunType) (n : Nat), (budF a b n).ok (a = b)
+  | .mk r ps v p, .mk r' ps' v' p', n => by
+    simp only [budF]
+    split
+    · exact Bud.ok_iff (Bud.ok_then (budQ_ok r r' n) (fun m => budL_ok ps ps' m)) (by simp_all)
+    · exact Bud.ok_ne (by simp_all)
+termination_by structural a => a
+theorem budL_ok : ∀ (a b : List QualType) (n : Nat), (budL a b n).ok (a = b)
+  | [], [], n => by simp only [budL]; exact Bud.ok_eq trivial _
+  | x :: xs, y :: ys, n => by
+    simp only [budL]
+    exact Bud.ok_iff (Bud.ok_then (budQ_ok x y n) (fun m => budL_ok xs ys m)) (by simp)
+  | [], _ :: _, n | _ :: _, [], n => by simp only [budL]; exact Bud.ok_ne (by simp)
+termination_by structural a => a
+end
+
+/-- Whether a node at address `u` without branches (a pointer, array or
+atomic type) goes through the memo: one in 8, chosen by a hash of its
+address, so that a walk down a chain met before, from wherever it enters
+it, finds a recorded pair within a few levels, while a chain met once costs
+few insertions. -/
+@[inline] def sampled (u : USize) : Bool := mixHash (key u) 0x9e3779b97f4a7c15 &&& 7 == 0
+
+/-- Equality of `c` and `d`, through the memo when `always` holds or `c` is
+`sampled`: at once when the memo records the pair (by their addresses),
+otherwise by `k`, and then recorded when they are equal. The memo is passed
+on linearly. -/
+@[inline] def memoEq (M : Squash EqMemo) (c d : CType) (always : Bool)
+    (k : Squash EqMemo → EqRes c d) : EqRes c d :=
+  Squash.lift M fun Mm =>
+    withPtrAddr c (fun uc =>
+      if always || sampled uc then
+        withPtrAddr d (fun ud =>
+          let key := (key uc, key ud)
+          if hm : Mm.has key c d = true then ⟨(true, Squash.mk Mm), by simp [EqMemo.has_eq hm]⟩
+          else
+            let r := k (Squash.mk Mm)
+            if h : r.1.1 = true then
+              Squash.lift r.1.2 fun Mr =>
+                ⟨(true, Squash.mk (Mr.set key c d (r.2.1 h))), by simp [r.2.1 h]⟩
+            else r)
+          (fun _ _ => Subsingleton.elim _ _)
+      else k (Squash.mk Mm)) (fun _ _ => Subsingleton.elim _ _)
+
+theorem qualType_ext {a b : QualType} (h : a.ty = b.ty ∧ a.quals = b.quals ∧ a.written = b.written) :
+    a = b := by
+  obtain ⟨t, q, w⟩ := a
+  obtain ⟨t', q', w'⟩ := b
+  simp_all [QualType.ty, QualType.quals, QualType.written]
+
+/-- Equality of the components `a` and `b` of two function types: at once
+when their unqualified types are the same value in memory, then through
+the memo (a component pair met before: the return type and the
+parameters of a function type are often the same typedef), then directly
+within a budget of 16 nodes (`budQ`: most types are small, and recording
+them would cost more), and otherwise by `f`, recorded when equal. -/
+@[inline] def withBud (f : Squash EqMemo → (a b : QualType) → EqRes a b) (M : Squash EqMemo)
+    (a b : QualType) : EqRes a b :=
+  Squash.lift M fun Mm =>
+    withPtrAddr a.ty (fun ua => withPtrAddr b.ty (fun ub =>
+      let k := (key ua, key ub)
+      if ua = ub then
+        -- The same unqualified type (where `typeEqC` returns at once).
+        if hqw : a.quals = b.quals ∧ a.written = b.written then
+          ⟨(TypeIntern.typeEqC a.ty b.ty, Squash.mk Mm), by
+            rw [TypeIntern.typeEqC_iff]
+            exact ⟨fun h => qualType_ext ⟨h, hqw⟩, fun h => h ▸ rfl⟩⟩
+        else EqRes.no (Squash.mk Mm) (by intro he; exact hqw ⟨he ▸ rfl, he ▸ rfl⟩)
+      else if hm : Mm.has k a.ty b.ty = true ∧ a.quals = b.quals ∧ a.written = b.written then
+        ⟨(true, Squash.mk Mm), by simp [qualType_ext ⟨EqMemo.has_eq hm.1, hm.2⟩]⟩
+      else
+        match hb : budQ a b 16 with
+        | .eq _ => ⟨(true, Squash.mk Mm), by simpa using (budQ_ok a b 16).1 _ hb⟩
+        | .ne => ⟨(false, Squash.mk Mm), by simpa using (budQ_ok a b 16).2 hb⟩
+        | .out =>
+          let r := f (Squash.mk Mm) a b
+          if h : r.1.1 = true then
+            Squash.lift r.1.2 fun Mr =>
+              ⟨(true, Squash.mk (Mr.set k a.ty b.ty (by rw [r.2.1 h]))), by simp [r.2.1 h]⟩
+          else r)
+      (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+
+/-- Equality of two types, at most `n` levels deep through the memo (and
+`TypeIntern.typeEq` below them): at once when they are the same value in
+memory (where `typeEq` returns at once), and otherwise level by level, each
+pair of unqualified types with components through the memo (`memoEq`), so
+that a pair of nodes reached along many paths is compared once. -/
+def eqDag : Nat → Squash EqMemo → (a b : QualType) → EqRes a b
+  | 0, M, a, b => ⟨(TypeIntern.typeEq a b, M), TypeIntern.typeEq_iff⟩
+  | n + 1, M, a, b =>
+    withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+      if ua = ub then ⟨(TypeIntern.typeEq a b, M), TypeIntern.typeEq_iff⟩
+      else
+        match a, b with
+        | .mk t q w, .mk t' q' w' =>
+          if hqw : q = q' ∧ w = w' then
+            (eqDagC n M t t').map (by rw [QualType.mk.injEq, hqw.1, hqw.2]; simp)
+          else EqRes.no M (by
+            intro he; simp only [QualType.mk.injEq] at he; exact hqw ⟨he.2.1, he.2.2⟩))
+      (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+where
+  /-- Equality of two unqualified types: directly when `a` has no
+  components, otherwise through the memo (`memoEq`: every function type,
+  which may reach a node along several paths, and one in 8 of the others,
+  `sampled`) and `eqDagS`. -/
+  eqDagC (n : Nat) (M : Squash EqMemo) (a b : CType) : EqRes a b :=
+    if isLeaf a then ⟨(TypeIntern.typeEqC a b, M), TypeIntern.typeEqC_iff⟩
+    else memoEq M a b (a matches .function _) fun M => eqDagS n M a b
+  /-- Equality of two unqualified types, their components by `eqDag n`. -/
+  eqDagS (n : Nat) (M : Squash EqMemo) : (a b : CType) → EqRes a b
+    | .pointer x, .pointer y => (eqDag n M x y).map (by simp)
+    | .array x l, .array y l' =>
+      if hl : l = l' then (eqDag n M x y).map (by simp [hl])
+      else EqRes.no M (by simp [hl])
+    | .function (.mk r ps v p), .function (.mk r' ps' v' p') =>
+      if hvp : v = v' ∧ p = p' then
+        -- The components of a function type, which may be many small
+        -- types, within a budget first (`withBud`); not those of the other
+        -- types, whose chains would spend it at every level.
+        let rr := withBud (eqDag n) M r r'
+        if hr : rr.1.1 = true then
+          (eqList (withBud (eqDag n)) rr.1.2 ps ps').map (by
+            rw [rr.2.1 hr, hvp.1, hvp.2]; simp)
+        else EqRes.no rr.1.2 (by
+          intro he; simp only [CType.function.injEq, FunType.mk.injEq] at he
+          exact hr (rr.2.2 he.1))
+      else EqRes.no M (by
+        intro he; simp only [CType.function.injEq, FunType.mk.injEq] at he
+        exact hvp ⟨he.2.2.1, he.2.2.2⟩)
+    | .atomic x s a, .atomic y s' a' =>
+      if hs : s = s' ∧ a = a' then
+        (eqDag n M (.ofType x) (.ofType y)).map (by obtain ⟨rfl, rfl⟩ := hs; simp [QualType.ofType])
+      else EqRes.no M (by intro he; simp only [CType.atomic.injEq] at he; exact hs ⟨he.2.1, he.2.2⟩)
+    | a, b => ⟨(TypeIntern.typeEqC a b, M), TypeIntern.typeEqC_iff⟩
+
+/-- How many levels `typeEqDag` compares through its memo. -/
+def eqDagDepth : Nat := 1 <<< 24
+
+/-- Type equality (`typeEqDag_iff`), each pair of nodes with components
+compared at most once (`eqDag`): linear time in the nodes of two types
+built separately from shared components, whose trees may be exponentially
+larger. -/
+def typeEqDag (a b : QualType) : Bool :=
+  -- Within a budget first (as `withBud`, allocating nothing): most types
+  -- are small.
+  match budQ a b 16 with
+  | .eq _ => true
+  | .ne => false
+  | .out => (eqDag eqDagDepth (Squash.mk EqMemo.empty) a b).1.1
+
+theorem typeEqDag_iff {a b : QualType} : typeEqDag a b = true ↔ a = b := by
+  unfold typeEqDag
+  split
+  next hb => simpa using (budQ_ok a b 16).1 _ hb
+  next hb => simpa using (budQ_ok a b 16).2 hb
+  next => exact (eqDag eqDagDepth (Squash.mk EqMemo.empty) a b).2
+
+theorem typeEqDag_refl (a : QualType) : typeEqDag a a = true := typeEqDag_iff.2 rfl
+
+/-- `typeEqDag` through a memo `M` kept from earlier comparisons (and
+returned with what this one adds): a program's types compared again and
+again (each typedef of a block's chain with the one of the block before)
+then cost one step per pair already met. -/
+def eqQM (M : Squash EqMemo) (a b : QualType) : EqRes a b :=
+  -- A function type component by component (`eqDag.eqDagS`, each
+  -- component through `withBud`, which sees a component that is the same
+  -- value in memory, as a budget does not); another type level by level
+  -- (`eqDag`, which also sees them).
+  if a.ty matches .function _ then
+    if hqw : a.quals = b.quals ∧ a.written = b.written then
+      (eqDag.eqDagS eqDagDepth M a.ty b.ty).map
+        ⟨fun h => qualType_ext ⟨h, hqw⟩, fun h => h ▸ rfl⟩
+    else EqRes.no M (by intro he; exact hqw ⟨he ▸ rfl, he ▸ rfl⟩)
+  else eqDag eqDagDepth M a b
+
+/-- Equal at once when `a` and `b` are the same value in memory (where
+`TypeIntern.typeEq` returns at once), otherwise `k`. -/
+@[inline] def ptrFirst (M : Squash EqMemo) (a b : QualType) (k : Unit → EqRes a b) : EqRes a b :=
+  withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+    if ua = ub then ⟨(TypeIntern.typeEq a b, M), TypeIntern.typeEq_iff⟩ else k ())
+    (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+
 end CFrontend.Ast.TypeMemo

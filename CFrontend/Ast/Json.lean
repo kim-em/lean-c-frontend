@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
 import CFrontend.Ast.TypeIntern
+import CFrontend.Ast.TypeMemo
 import CFrontend.Util.Json
 import Std.Data.HashMap
 import Std.Data.HashSet
@@ -309,17 +310,18 @@ theorem spineInfo_array (a : QualType) (len : ArrayLen) (qs : Quals) (w : Option
     spineInfo (.mk (.array a len) qs w) = ((spineInfo a).1 + 1, (spineInfo a).2) := by
   simp [spineInfo]
 
+open TypeMemo (EqMemo EqRes) in
 /-- Type equality: at once when `a` and `b` are the same value in memory;
 otherwise their `spineInfo`s are compared, and then the types
-structurally (`TypeIntern.typeEq`). -/
-def infoEq (a b : QualType) (ai : QInfo a) (bi : QInfo b) : Bool :=
-  withPtrEq a b (fun _ => decide (ai.get.1 = bi.get.1) && TypeIntern.typeEq a b) (by
-    intro h
-    subst h
-    simp [ai.get.2, bi.get.2, TypeIntern.typeEq_refl])
-
-theorem infoEq_refl (a : QualType) (ai bi : QInfo a) : infoEq a a ai bi = true := by
-  simp [infoEq, withPtrEq, ai.get.2, bi.get.2, TypeIntern.typeEq_refl]
+structurally (`TypeMemo.eqQM`, through the encoder's memo of the pairs of
+types it has found equal, `EncState.eqMemo`: two equal types built
+separately, in different blocks, from the same chain of typedefs of
+function types, are trees exponentially larger than their nodes, and each
+typedef of a block's chain is compared with the one of the block before). -/
+def infoEq (M : Squash EqMemo) (a b : QualType) (ai : QInfo a) (bi : QInfo b) : EqRes a b :=
+  TypeMemo.ptrFirst M a b fun _ =>
+    if h : ai.get.1 = bi.get.1 then TypeMemo.eqQM M a b
+    else TypeMemo.EqRes.no M (by intro he; subst he; exact h (by rw [ai.get.2, bi.get.2]))
 
 /-- Whether `t` is a pointer, array or atomic type: one component, so
 nothing below it is shared twice within it. -/
@@ -327,51 +329,57 @@ nothing below it is shared twice within it. -/
   | .pointer _ | .array .. | .atomic .. => true
   | _ => false
 
+open TypeMemo (EqMemo EqRes) in
 /-- Equality of the components `x` and `y` of two pointer or array types:
 `infoEq` (with their `spineInfo`s, built by `xi` and `yi` only then) when
 they are pointer, array or atomic types themselves (whose chains may be
-long), `TypeIntern.typeEq` (after the pointer-equality shortcut)
+long), `TypeMemo.eqQM` (after the pointer-equality shortcut)
 otherwise. -/
-@[inline] def kidEq (x y : QualType) (xi : Unit → QInfo x) (yi : Unit → QInfo y) : Bool :=
-  if onSpine x.ty then infoEq x y (xi ()) (yi ())
-  else withPtrEq x y (fun _ => TypeIntern.typeEq x y) (fun h => h ▸ TypeIntern.typeEq_refl x)
+@[inline] def kidEq (M : Squash EqMemo) (x y : QualType) (xi : Unit → QInfo x) (yi : Unit → QInfo y) :
+    EqRes x y :=
+  if onSpine x.ty then infoEq M x y (xi ()) (yi ())
+  else TypeMemo.ptrFirst M x y fun _ => TypeMemo.eqQM M x y
 
-theorem kidEq_refl (x : QualType) (xi yi : Unit → QInfo x) : kidEq x x xi yi = true := by
-  unfold kidEq; split
-  · exact infoEq_refl _ _ _
-  · simp [withPtrEq, TypeIntern.typeEq_refl]
-
+open TypeMemo (EqMemo EqRes) in
 /-- Type equality, one level of a pointer or array type compared before
 the components (`kidEq`): two types that are not the same value in memory
 but share their components (the type of each object declared with a
 typedef of a pointer type, say) are then equal at once, whatever their
 depth. `bi` is `b`'s `spineInfo`, if known. -/
-def stepEq : (a b : QualType) → QInfo a → Option (QInfo b) → Bool
+def stepEq (M : Squash EqMemo) : (a b : QualType) → QInfo a → Option (QInfo b) → EqRes a b
   | .mk (.pointer x) qa wa, .mk (.pointer y) qb wb, ai, bi =>
-    qa == qb && wa == wb &&
-      kidEq x y (fun _ => ai.down (spineInfo_pointer x qa wa))
+    if h : qa = qb ∧ wa = wb then
+      (kidEq M x y (fun _ => ai.down (spineInfo_pointer x qa wa))
         (fun _ => match bi with
           | some bi => bi.down (spineInfo_pointer y qb wb)
-          | none => .of y)
+          | none => .of y)).map (by simp [h])
+    else TypeMemo.EqRes.no M (by intro he; simp only [QualType.mk.injEq] at he; exact h ⟨he.2.1, he.2.2⟩)
   | .mk (.array x lx) qa wa, .mk (.array y ly) qb wb, ai, bi =>
-    lx == ly && qa == qb && wa == wb &&
-      kidEq x y (fun _ => ai.down (spineInfo_array x lx qa wa))
+    if h : lx = ly ∧ qa = qb ∧ wa = wb then
+      (kidEq M x y (fun _ => ai.down (spineInfo_array x lx qa wa))
         (fun _ => match bi with
           | some bi => bi.down (spineInfo_array y ly qb wb)
-          | none => .of y)
-  | a, b, _, _ => TypeIntern.typeEq a b
+          | none => .of y)).map (by simp [h])
+    else TypeMemo.EqRes.no M (by
+      intro he; simp only [QualType.mk.injEq, CType.array.injEq] at he
+      exact h ⟨he.1.2, he.2.1, he.2.2⟩)
+  | a, b, _, _ => TypeMemo.eqQM M a b
 
-theorem stepEq_refl (a : QualType) (ai : QInfo a) (bi : Option (QInfo a)) : stepEq a a ai bi = true := by
-  obtain ⟨t, q, w⟩ := a
-  cases t <;> simp [stepEq, kidEq_refl, TypeIntern.typeEq_refl]
-
+open TypeMemo (EqMemo EqRes) in
 /-- Whether a cache entry is the type `q` (`stepEq`, after the
 pointer-equality shortcut). -/
-def CacheEntry.is (e : CacheEntry) (q : QualType) (qi : Option (QInfo q)) : Bool :=
-  withPtrEq e.ty q (fun _ => stepEq e.ty q e.info qi) (by
-    intro h
-    subst h
-    exact stepEq_refl _ _ _)
+def CacheEntry.is (M : Squash EqMemo) (e : CacheEntry) (q : QualType) (qi : Option (QInfo q)) :
+    EqRes e.ty q :=
+  TypeMemo.ptrFirst M e.ty q fun _ => stepEq M e.ty q e.info qi
+
+/-- The index of the first of `es` that is the type `q` (`CacheEntry.is`),
+if any, and the memo, passed on from one comparison to the next. -/
+def findEntry (M : Squash TypeMemo.EqMemo) (q : QualType) (qi : Option (QInfo q)) :
+    List CacheEntry → Option Nat × Squash TypeMemo.EqMemo
+  | [] => (none, M)
+  | e :: es =>
+    let r := e.is M q qi
+    if r.1.1 then (some e.idx, r.1.2) else findEntry r.1.2 q qi es
 
 /-- A `packedKey`. Its hash mixes its bits: the fields of a key are laid
 out in bit ranges, which `Nat`'s identity hash (folded by `HashMap` into
@@ -404,6 +412,9 @@ structure EncState where
   again. A type is looked up at every level, but the pointer and array
   types below the one asked for are not added (see `lookupIdx`). -/
   typeCache : HashMap Nat (List CacheEntry) := {}
+  /-- The pairs of types the cache's comparisons have found equal
+  (`TypeMemo.eqQM`), kept from one comparison to the next. -/
+  eqMemo : Squash TypeMemo.EqMemo := Squash.mk TypeMemo.EqMemo.empty
   files : Array String := #[]
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
@@ -541,9 +552,52 @@ keys): a bounded amount of work whatever the type's depth. -/
 @[inline] def cacheHash (q : QualType) : Nat :=
   (spinePrefixHash q 12 (TypeIntern.hashQ 3 q) >>> 2).toNat
 
+mutual
+/-- `n` minus the number of nodes of the tree of a type (counted with
+repetition), or `0` when it has `n` or more: a bounded amount of work,
+allocating nothing. -/
+def fuelC : CType → Nat → Nat
+  | _, 0 => 0
+  | .pointer p, n + 1 | .array p _, n + 1 => fuelQ p n
+  | .atomic b _ _, n + 1 => fuelC b n
+  | .function (.mk r ps _ _), n + 1 => fuelL ps (fuelQ r n)
+  | _, n + 1 => n
+termination_by structural t => t
+def fuelQ : QualType → Nat → Nat
+  | .mk t _ _, n => fuelC t n
+termination_by structural q => q
+def fuelL : List QualType → Nat → Nat
+  | _, 0 => 0
+  | [], n => n
+  | p :: ps, n => fuelL ps (fuelQ p n)
+termination_by structural l => l
+end
+
+/-- Whether `q` is small: a type without components, a pointer or array
+type whose component has none, or a type of at most 8 nodes (`fuelC`):
+most of the types looked up, which are compared directly
+(`TypeIntern.typeEq`, at most as many steps), without the memo. -/
+@[inline] def shallowType (q : QualType) : Bool :=
+  match q.ty with
+  | .pointer p | .array p _ => TypeMemo.isLeaf p.ty || fuelC q.ty 9 != 0
+  | .function _ => fuelC q.ty 9 != 0
+  | t => TypeMemo.isLeaf t || fuelC t 9 != 0
+
 /-- The index of `q` in `EncState.typeCache`, if it is there. -/
-def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) : EncM (Option Nat) :=
-  modifyGet fun s => (((s.typeCache.getD h []).find? fun e => e.is q qi).map (·.idx), s)
+def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) : EncM (Option Nat) := do
+  if shallowType q then
+    return ← modifyGet fun st => (((st.typeCache.getD h []).find? fun e =>
+      withPtrEq e.ty q (fun _ => TypeIntern.typeEq e.ty q)
+        (fun h => h ▸ TypeIntern.typeEq_refl _)).map (·.idx), st)
+  -- Otherwise through the memo (`findEntry`), unless there is no entry.
+  let (es, M?) ← modifyGet fun st =>
+    match st.typeCache.getD h [] with
+    | [] => (([], none), st)
+    | es => ((es, some st.eqMemo), { st with eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+  let some M := M? | return none
+  let (r, M) := findEntry M q qi es
+  modify fun st => { st with eqMemo := M }
+  return r
 
 /-- Record a type in `EncState.typeCache`. -/
 def cacheAdd (h : Nat) (e : CacheEntry) : EncM Unit := do

@@ -1881,6 +1881,50 @@ requirement `hardwarefloat`).
   every `tests/*.c`). The performance group takes about 5/3 as long
   (about 13 minutes on a CI runner instead of 8; it moves to the nightly
   workflow).
+- The JSON encoder's type table on sibling-block typedef chains (#98).
+  The encoder looks every type up in its cache (`EncState.typeCache`), by a
+  hash of its first levels, and compared a candidate that is not the same
+  value in memory with `TypeIntern.typeEq`. Two blocks that each build the
+  same chain of typedefs of function pointer types (`typedef T0
+  (*T1)(T0); ...`) give equal types that share no node, and `typeEq`
+  compared the two chains' nodes once per path to them: time exponential
+  in the depth (on two blocks, 20, 118 and 647 ms of `serialise` at 16,
+  18 and 20 levels). The cache now compares through `TypeMemo.eqQM`,
+  proved correct (its result carries `r.1 = true ↔ a = b`). It walks the
+  two types recording the pairs of nodes it has found equal, by their
+  addresses (`withPtrAddr`, the memo a `Squash` as in `TypeMemo.query`,
+  passed on linearly and kept in the encoder's state from one lookup to
+  the next, `EncState.eqMemo`): every pair of function types, and one in
+  8 of the pointer, array and atomic types, chosen by a hash of the
+  address (`sampled`), so that a chain reached along many paths (a
+  typedef of a deep pointer type for every parameter) is walked once and a
+  chain met once costs few insertions. A component of a function type is
+  compared at once when it is the same value in memory, otherwise within
+  a budget of 16 nodes (`budQ`) before the memo, and a type of at most 8
+  nodes is looked up without the memo (`shallowType`, `TypeIntern.typeEq`
+  as before). On two blocks, 0.25 ms at 20 levels. The type table is
+  unchanged (`--emit=json` of every `tests/*.c` byte-identical). A first
+  version (review of PR #137) memoised only function types, afresh for
+  each comparison, so walked a shared pointer chain once per parameter
+  (two blocks of a chain n deep with n/256 parameters: 301, 1212 and
+  10447 ms of `serialise` at 32000, 64000 and 128000; now 28, 52 and 118),
+  and kept the memo of before each parameter alive, so copied it at each
+  insertion (two blocks of a function type with n parameters of distinct
+  function pointer types: 110, 381 and 1455 ms at 4000, 8000 and 16000;
+  23, 48 and 107 on main; 22, 46 and 97 now). The encoder's instructions
+  on the largest size of every other scaling shape are within 0.96 to
+  1.08 times main's (`typedef-exprs` 1.08, `typedef-chain` 1.06,
+  `typedef-pointers` 1.06, `callback-globals` and `deep-typedef` 1.05, the others 1.03 or
+  less). The scaling shapes `block-chains` and `block-statics` now have
+  their `[json]` variants, and three shapes test the encoder's comparison
+  alone (`--emit=json` only): `block-deep-chains` (32 blocks, the chain's
+  depth growing: exponential on main, which takes over a minute at 500
+  levels), `block-wide-params` and `block-shared-chain` (the two cases
+  above). Their baselines are in "default" only, from a development host
+  (AMD EPYC 9R14), until CI's are added from its logs (`--from-logs`).
+  The checker takes time proportional to the number of parameters of
+  type P times P's depth on `block-shared-chain` (0.11, 0.44 and 1.8 s;
+  #151): hence n/256 parameters.
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
