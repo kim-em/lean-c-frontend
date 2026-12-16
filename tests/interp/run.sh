@@ -21,6 +21,12 @@
 #  constfold/*.c    --emit=constfold-check checks at least the number of
 #                   expressions its `constfold-min:` line gives, with no
 #                   mismatch.
+#  fenvemit/*.c     programs in the scope of `#pragma STDC FENV_ACCESS ON`
+#                   whose results GCC computes at translation time, rounding
+#                   to nearest, even with -frounding-math (a conversion of a
+#                   constant): the interpreter must find one complete
+#                   observation, and the --emit=c output, compiled by GCC
+#                   (without flags), must give it.
 #  tests/emitc/progs/*.c, when that directory exists, are run like progs.
 # Programs of the emit-c corpus that have undefined behaviour are listed in
 # KNOWN_UB below with the reason; for them every observation must be that ub.
@@ -53,7 +59,7 @@ trap 'rm -rf "$TMP"' EXIT
 fail=0
 # runprog.py itself: the core-size limit, an abort, and the timeout.
 bash "$DIR/runprog_test.sh" || fail=1
-ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0; fpass=0; ftotal=0
+ppass=0; ptotal=0; skipped=0; c23skipped=0; oldskipped=0; upass=0; utotal=0; npass=0; ntotal=0; folded=0; epass=0; etotal=0; cpass=0; ctotal=0; fpass=0; ftotal=0; gpass=0; gtotal=0
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 # None at present; an entry reads [emitc/progs/NAME.c]=UB-KIND.
 declare -A KNOWN_UB=()
@@ -180,6 +186,25 @@ for f in "$DIR"/unsupported/*.c; do
   else echo "FAIL unsupported/$(basename "$f"): $detail"; head -3 "$TMP/run.err"; fail=1; fi
 done
 
+for f in "$DIR"/fenvemit/*.c; do
+  [ -e "$f" ] || continue
+  gtotal=$((gtotal+1))
+  n=fenvemit/$(basename "$f")
+  timeout 120 "$BIN" -std="$(dialect "$f")" -w --run "$f" > "$TMP/run.out" 2> "$TMP/run.err"; rc=$?
+  if ! sed -n 1p "$TMP/run.out" | grep -q '^run: 1 observation from 1 run (complete)$'; then
+    echo "FAIL $n: not one complete observation: $(noreport "$TMP/run.err" $rc)"; head -3 "$TMP/run.out"; fail=1; continue
+  fi
+  if ! "$BIN" -std="$(dialect "$f")" -w --emit=c "$f" > "$TMP/e.c" 2> "$TMP/e.err"; then
+    echo "FAIL $n: --emit=c failed:"; head -5 "$TMP/e.err"; fail=1; continue
+  fi
+  if ! "$GCC" -O0 -std="$(gccstd "$(dialect "$f")")" -w -o "$TMP/eprog" "$TMP/e.c" -lm 2> "$TMP/gccerr"; then
+    echo "FAIL $n: gcc rejects the --emit=c output:"; head -5 "$TMP/gccerr"; fail=1; continue
+  fi
+  estatus=$("${RUNPROG[@]}" "$TMP/eprog" "$TMP/e.out")
+  if detail=$("${CMP[@]}" prog "$TMP/run.out" "$TMP/e.out" "$estatus"); then gpass=$((gpass+1))
+  else echo "FAIL $n: the --emit=c output, compiled by gcc, is not the interpreter's: $detail"; fail=1; fi
+done
+
 # Constant-folding fixtures: first or second line `constfold-min: N S`, at
 # least N expressions checked of which S are folding sites, no mismatch.
 for f in "$DIR"/floating/*.c; do
@@ -216,5 +241,5 @@ if [ "$folded" -eq 0 ]; then
 fi
 c23note=""; [ "$c23skipped" -gt 0 ] && c23note=", $c23skipped C23 programs skipped (gcc $gccmajor < 13)"
 [ "$oldskipped" -gt 0 ] && c23note="$c23note, $oldskipped programs skipped (gcc $gccmajor too old: needs-gcc)"
-echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $fpass/$ftotal floating tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
+echo "interpreter: $ppass/$ptotal programs agree with gcc ($skipped skipped, out of fuel$c23note), $epass/$etotal --emit=c round trips agree, $upass/$utotal ub tests, $npass/$ntotal unsupported tests, $fpass/$ftotal floating tests, $gpass/$gtotal FENV_ACCESS --emit=c tests, $cpass/$ctotal constant-folding fixtures, constfold: $folded checked"
 exit $fail

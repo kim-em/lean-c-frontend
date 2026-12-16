@@ -193,6 +193,17 @@ def sinkOf? : ExprNode → Option Expr
     else none
   | _ => none
 
+/-- Whether the assignment of a statement expression of the shape of
+`sinkOf?` converts its operand with the flag: the conversion `sinkOf?`
+drops, which `anyFlagged` must still count (in a source written with that
+shape, it can be the function's only operation with the flag). -/
+def sinkConvFlagged : ExprNode → Bool
+  | .stmtExpr _ #[_, .expr (.mk (.assign _ x) _ _ _)] _ =>
+    match x.node with
+    | .conv .assign _ _ fe => fe
+    | _ => false
+  | _ => false
+
 /-! ## The state of a scope, from its operations
 
 `--emit=c` writes the pragmas again from the flags: the state of a compound
@@ -228,7 +239,11 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   | .compoundLit _ steps => steps.foldl (fun acc s => evStep deep s acc) acc
   | .stmtExpr _ body v =>
     -- (The statement expression of `sinkOf?` is no scope of its own.)
-    if let some x := sinkOf? e.node then evE deep x acc else
+    -- (Deep, as `anyFlagged` walks, it counts the assignment's conversion
+    -- that `sinkOf?` drops: `sinkConvFlagged`.)
+    if let some x := sinkOf? e.node then
+      evE deep x (if deep && !acc.1 && sinkConvFlagged e.node then (true, acc.2) else acc)
+    else
     if !deep then acc else
     let acc := body.foldl (fun acc s => evS deep s acc) acc
     match v with

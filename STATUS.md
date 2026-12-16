@@ -1821,7 +1821,10 @@ requirement `hardwarefloat`).
     each node of repeated scope walks). The printer's instructions
     (`--emit=c` minus the summary, at 8000): 4.32 billion at #93's
     baseline commit and #106, 5.17 at #107, 5.30 at #122, 4.56 now
-    (`Ctx.fenvFn`: none of it in a function without flagged operations).
+    (`Ctx.fenvFn`: none of it in a function without flagged operations;
+    the implicit conversion of a source-written `__lcf_fenv_r`
+    statement expression counts as one, `Fenv.sinkConvFlagged`, checked
+    by `tests/interp/fenvemit/`).
   - The doubling failures (`typedef-pointers`, `declarations`,
     `block-statics`, `deep-typedef`, 2.5 to 3.07 per doubling) are for
     exactly twice the instructions (1.99 to 2.00 per doubling at every
@@ -1836,7 +1839,11 @@ requirement `hardwarefloat`).
   rounds with the calibration (each round runs every size once, then the
   calibration), so that a doubling compares times measured seconds apart
   under the same load, and every time is the minimum over 5 rounds, not
-  3. Output is unchanged by the fixes (`--emit=c` and `--emit=json` of
+  3. A doubling is the median over the rounds of each round's factor
+  (one fast reading at the smaller size no longer fails a linear phase),
+  and a shape that fails it is measured again afresh, each measurement
+  replacing the last, so that it fails only if every measurement does
+  (review of PR #130). Output is unchanged by the fixes (`--emit=c` and `--emit=json` of
   every `tests/*.c`). The performance group takes about 5/3 as long
   (about 13 minutes on a CI runner instead of 8; it moves to the nightly
   workflow).
