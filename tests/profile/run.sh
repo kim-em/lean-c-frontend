@@ -18,6 +18,9 @@
 #            without errors with no profile (values are supported there).
 #  ok/*.c    elaborate without diagnostics under --reject=all, with both
 #            preprocessors and in every dialect, and on x86_64-linux-ldbl64.
+#  With Clang (when installed) as the host compiler, under both
+#            preprocessors: ok/*.c as above, and fail/complex-tgmath.c
+#            under a profile rejecting every class but complex.
 #  The standard headers: every header that tests/headers/run.sh covers (its
 #            HEADERS list) and that the host compiler has, in every dialect,
 #            on x86_64-linux and x86_64-linux-ldbl64 with CC (default cc)
@@ -153,6 +156,33 @@ for f in "$DIR"/ok/*.c; do
     else ok; fi
   done
 done
+
+# With Clang as the host compiler (when it is installed), under both
+# preprocessors: Clang's -E does not mark a system header's macro expanded
+# in the program as system (line-marker flag 3), so the frontend's own
+# headers must not spell long double there under the profile (#119).
+CLANG=""
+for c in clang clang-22 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 clang-15 clang-14; do
+  if command -v "$c" > /dev/null 2>&1; then CLANG=$c; break; fi
+done
+if [ -n "$CLANG" ]; then
+  noncomplex=$(for c in $ALL; do [ "$c" = complex ] || printf '%s,' "$c"; done); noncomplex=${noncomplex%,}
+  for cpp in internal external; do
+    for f in "$DIR"/ok/*.c; do
+      out=$("$BIN" --cc="$CLANG" --cpp=$cpp --reject=all "$f" 2>&1 >/dev/null); code=$?
+      if [ $code != 0 ] || [ -n "$out" ]; then
+        bad "$(basename "$f") [--cc=$CLANG --cpp=$cpp --reject=all]: exit $code:"; echo "$out" | head -5
+      else ok; fi
+    done
+    f="$DIR/fail/complex-tgmath.c"
+    out=$("$BIN" --cc="$CLANG" --cpp=$cpp --reject="$noncomplex" "$f" 2>&1 >/dev/null); code=$?
+    if [ $code != 0 ] || echo "$out" | grep -q ': error: '; then
+      bad "$(basename "$f") [--cc=$CLANG --cpp=$cpp]: does not elaborate:"; echo "$out" | head -5
+    else ok; fi
+  done
+else
+  echo "skipped: the profile with Clang (clang is not installed)"
+fi
 
 # The standard headers under --reject=all, on every target.
 HEADERS=$(sed -n '/^HEADERS="/,/"$/p' "$ROOT/tests/headers/run.sh" | tr -d '"' | sed 's/^HEADERS=//')

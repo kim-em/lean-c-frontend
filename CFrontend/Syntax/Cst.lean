@@ -20,18 +20,11 @@ parser-level round-trip tests compare.
 
 namespace CFrontend.Syntax
 
-/-- A source location annotation. Its `BEq` instance ignores it: locations
-never take part in syntactic equality. -/
+/-- A source location annotation. Its `BEq` instance ignores the position:
+locations never take part in syntactic equality. -/
 structure Loc where
   pos : SrcPos
-  /-- The node's first token was spelled in a system header
-  (`Token.sysHeader`): also a token of a system header's macro expanded in
-  a program's file, whose `pos` is in the program's file. -/
-  sys : Bool := false
   deriving Repr, Inhabited
-
-/-- The location of a node that starts at `t`. -/
-def Loc.ofToken (t : Token) : Loc := { pos := t.pos, sys := t.sysHeader }
 
 instance : BEq Loc := ⟨fun _ _ => true⟩
 instance : Hashable Loc := ⟨fun _ => 0⟩

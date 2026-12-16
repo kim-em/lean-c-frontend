@@ -92,11 +92,21 @@ def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reser
    (struct s){1, 2}.a, or a comma expression, f(), 1.0f, from a macro) is
    still one argument of the helper when the helper's invocation is
    rescanned, and one argument of the function. */
-#define __lean_cfront_tg_w(X) _Generic((X), float: 0, long double: 0LL, default: 0L)
+/* The association T: E of a long double type T, which a profile that
+   rejects long double (__LEAN_C_FRONTEND_NO_LONG_DOUBLE__) leaves out: no
+   long double value can reach the macros then, and their expansion in the
+   program's file would spell the type, which the profile rejects there
+   (#119). */
+#ifdef __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+#define __lean_cfront_tg_ld(T, E)
+#else
+#define __lean_cfront_tg_ld(T, E) T: E,
+#endif
+#define __lean_cfront_tg_w(X) _Generic((X), float: 0, __lean_cfront_tg_ld(long double, 0LL) default: 0L)
 
 /* The function F, F##f or F##l for the type that the constant W stands for. */
 #define __lean_cfront_tg(F, W) _Generic((W), int: F##f, long long: F##l, default: F)
-#define __lean_cfront_tg_1(F, X) _Generic((X), float: F##f, long double: F##l, default: F)
+#define __lean_cfront_tg_1(F, X) _Generic((X), float: F##f, __lean_cfront_tg_ld(long double, F##l) default: F)
 #define __lean_cfront_tg_2(F, X, Y) \
   __lean_cfront_tg(F, __lean_cfront_tg_w(X) + __lean_cfront_tg_w(Y))
 #define __lean_cfront_tg_3(F, X, Y, Z) \
@@ -105,8 +115,8 @@ def tgmath : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reser
 /* The real function F or the complex function C for one argument X: the
 f, unsuffixed or l version for float, double (or an integer type) and
 long double, and their complex types. */
-#define __lean_cfront_tgc_1(F, C, X) _Generic((X), float: F##f, long double: F##l, \
-  float _Complex: C##f, double _Complex: C, long double _Complex: C##l, default: F)
+#define __lean_cfront_tgc_1(F, C, X) _Generic((X), float: F##f, __lean_cfront_tg_ld(long double, F##l) \
+  float _Complex: C##f, double _Complex: C, __lean_cfront_tg_ld(long double _Complex, C##l) default: F)
 
 /* For several arguments, an integer constant whose value stands for the
    type that each argument determines, as bits: 1 for float, 3 for double
@@ -115,8 +125,8 @@ long double, and their complex types. */
    precision and the complex bit if any argument is complex (7.25p3), and a
    generic selection on a pointer to an array of that length picks the
    function. */
-#define __lean_cfront_tgc_w(X) _Generic((X), float: 1, long double: 7, \
-  float _Complex: 9, double _Complex: 11, long double _Complex: 15, default: 3)
+#define __lean_cfront_tgc_w(X) _Generic((X), float: 1, __lean_cfront_tg_ld(long double, 7) \
+  float _Complex: 9, double _Complex: 11, __lean_cfront_tg_ld(long double _Complex, 15) default: 3)
 #define __lean_cfront_tgc(F, C, W) _Generic((char (*)[W])0, char (*)[1]: F##f, \
   char (*)[3]: F, char (*)[7]: F##l, char (*)[9]: C##f, char (*)[11]: C, char (*)[15]: C##l)
 #define __lean_cfront_tgc_2(F, C, X, Y) \
@@ -497,6 +507,14 @@ __lean_cfront_ldcmp (islessgreater, __x != __y)
     default: __lean_cfront_##F) ((X))
 #define __lean_cfront_cmp(F, X, Y) \
   _Generic ((X) + (Y), long double: __lean_cfront_##F##l2, default: __lean_cfront_##F) ((X), (Y))
+#elif defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+/* A profile that rejects long double: no long double value can reach the
+   macros (its expression is rejected), so they have no long double
+   association. Their expansion in the program's file then does not spell
+   the type, which the profile would reject there (#119). */
+#define __lean_cfront_class(F, L, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
+#define __lean_cfront_cmp(F, X, Y) __lean_cfront_##F ((X), (Y))
 #else
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, long double: L, default: __lean_cfront_##F) ((X))

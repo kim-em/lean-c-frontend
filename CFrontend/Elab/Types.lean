@@ -758,7 +758,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut noreturn := false
   let mut q : Quals := {}
   let mut atomicQual : Option SrcPos := none
-  let mut bases : Array (BaseTypeSpec × Syntax.Loc) := #[]
+  let mut bases : Array (BaseTypeSpec × SrcPos) := #[]
   -- Type specifiers other than the keywords, elaborated in source order, so
   -- that a later specifier (`_Alignas(struct S)`) sees the tags and
   -- constants an earlier one declares.
@@ -788,7 +788,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       else storage := some sc
     | .type ts =>
       match ts with
-      | .base l b => bases := bases.push (b, l)
+      | .base l b => bases := bases.push (b, l.pos)
       | _ => other := other.push (← typeSpec H ts declOnly)
     | .qual l tq =>
       let (q', a) := quals #[tq]
@@ -864,7 +864,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos }
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
-partial def baseType (bases : Array (BaseTypeSpec × Syntax.Loc)) (other : Array QualType)
+partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array QualType)
     (pos : SrcPos) : ElabM QualType := do
   if other.size > 1 || (other.size == 1 && !bases.isEmpty) then
     fail pos "decl.invalid-type-spec" "two or more data types in declaration specifiers"
@@ -876,8 +876,7 @@ partial def baseType (bases : Array (BaseTypeSpec × Syntax.Loc)) (other : Array
   let count (b : BaseTypeSpec) := (bases.filter (·.1 == b)).size
   -- `_Complex` (C11 6.7.2p2) with `float`, `double` or `long double`; alone,
   -- GCC takes it as `double _Complex`.
-  if let some (_, cl) := bases.find? (·.1 == .complex) then
-    let cp := cl.pos
+  if let some (_, cp) := bases.find? (·.1 == .complex) then
     profileCheck cp .complex "_Complex"
     if count .complex > 1 then
       fail cp "decl.invalid-type-spec" "duplicate '_Complex'"
@@ -889,8 +888,7 @@ partial def baseType (bases : Array (BaseTypeSpec × Syntax.Loc)) (other : Array
     match r.ty with
     | .float k => return .ofType (.complex k)
     | _ => fail cp "unsupported.complex" "complex integer types are not supported"
-  for (b, l) in bases do
-    let p := l.pos
+  for (b, p) in bases do
     match b with
     | .complex => pure ()
     | .imaginary => failUnsupported p .complex "unsupported.complex" "_Imaginary is not supported"
@@ -925,14 +923,9 @@ partial def baseType (bases : Array (BaseTypeSpec × Syntax.Loc)) (other : Array
       -- The type `long double` written in the program, also where it is
       -- not a value (#79): at its first specifier. Declarations in system
       -- headers (`strtold`, the `l` functions of `<math.h>`, GCC's
-      -- `max_align_t`) are not rejected; their uses with values are. Nor
-      -- is the type spelled by a system header's macro that the program
-      -- expands (a `_Generic` association of `<math.h>`'s `isfinite`, #119),
-      -- whose position is in the program's file: each of its specifiers
-      -- is `Loc.sys`.
-      let lds := bases.filter fun (b, _) => b == .long || b == .double
-      let p := (lds[0]?.map (·.2.pos)).getD pos
-      unless (← get).systemFiles.contains p.file || lds.all (·.2.sys) do
+      -- `max_align_t`) are not rejected; their uses with values are.
+      let p := ((bases.find? fun (b, _) => b == .long || b == .double).map (·.2)).getD pos
+      unless (← get).systemFiles.contains p.file do
         profileCheck p .longDouble
       return .ofType (.float .longDouble)
     bad
