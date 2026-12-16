@@ -1410,6 +1410,10 @@ partial def embedderCall (pos : SrcPos) (d : Ast.BuiltinDecl) (args : Array Synt
 their own syntax. Returns `none` for a name that is not a builtin. -/
 partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     ElabM (Option AExpr) := do
+  -- Every builtin's name starts with `__`: the call of an ordinary function
+  -- (every call by name comes here) is answered at once, without the
+  -- lookups below, some of which build strings.
+  if !n.startsWith "__" then return none
   let t ← target
   let nargs (k : Nat) : ElabM Unit := do
     if args.size != k then fail pos "expr.builtin-args" s!"{n} takes {k} argument{if k == 1 then "" else "s"}"

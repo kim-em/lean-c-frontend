@@ -26,17 +26,24 @@ phase only (the JSON encoder), as the shape `NAME [json]`.
 Noise. The thresholds are PLAN.md's; what keeps a shared CI runner's noise
 from failing them is how the times are measured:
 
-  * every time is the minimum over RUNS runs;
-  * the largest size of each shape, the one compared with the baseline, is
-    run alternately with the calibration workload, and its normalised times
-    use that calibration, measured within seconds of the shape's own runs
-    (the calibration's minimum varies by up to 6% over a run of this
-    script on a CI runner);
+  * every time is the minimum over RUNS runs (5: a burst of load that
+    slows a third of the runs leaves the minimum of 5 slowed one time in
+    250, of 3 one time in 27);
+  * the runs are in rounds: each round runs every size of a shape once,
+    smallest first, and then the calibration workload (`measure_rounds`).
+    So the sizes whose times a doubling compares are measured seconds
+    apart, under the same load, not one size's runs after the other's; and
+    the largest size, the one compared with the baseline, is normalised by
+    a calibration measured with it (the calibration's minimum varies by up
+    to 6% over a run of this script on a CI runner);
+  * a doubling is taken round by round: the median over the rounds of the
+    factor between the times one round measured (`scaling_failures`), so
+    that one fast reading at the smaller size cannot fail a linear phase;
   * a failure must persist: a shape that fails the baseline has its
-    largest size measured again (RUNS runs, with the calibration), and one
-    that fails scaling has every size measured again, up to REMEASURE
-    times, keeping the faster time of each phase (at each size), and fails
-    only if it still fails;
+    largest size measured again (RUNS runs, with the calibration), keeping
+    the lower normalised time of each phase, and one that fails scaling
+    has every size measured again, each measurement replacing the last; up
+    to REMEASURE times, and it fails only if it still fails;
   * the sizes of each shape are past the step where the program outgrows
     the processor's caches, which is not noise and which measuring again
     does not clear (see SHAPES; an instruction count, `perf stat -e
@@ -76,11 +83,12 @@ Usage: scaling.py EXE BASELINE [--update] [--self-test]
 import json
 import math
 import os
+import statistics
 import subprocess
 import sys
 import tempfile
 
-RUNS = 3
+RUNS = 5
 # How many times a failing shape is measured again before it fails.
 REMEASURE = 3
 # Smaller times are too noisy for the checks. Small inputs also fit in the
@@ -553,16 +561,27 @@ def calibrate(exe, runs=RUNS):
     return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs, expected=["calibrate"])["calibrate"]
 
 
-def measure_largest(exe, path, runs=RUNS, extra=()):
-    """The phase times of `path` and the calibration time, measured
-    alternately so that a change in the machine's load affects both."""
-    best, cal = {}, None
+def measure_rounds(exe, paths, runs=RUNS, extra=()):
+    """The phase times of each of `paths` (the sizes of a shape, smallest
+    first) and the calibration time, each the minimum over `runs` rounds.
+    A round runs every path once, in order, and then the calibration, so
+    that a change in the machine's load between the sizes, or between the
+    largest and the calibration, affects all of them: the ratios of their
+    times (the doublings, and the normalised times) are measured seconds
+    apart, not one size's runs after the other's. Also returns every
+    round's times, by size (`samples[i][r]`), for the doublings, which are
+    taken round by round (`scaling_failures`)."""
+    best, cal = [{} for _ in paths], None
+    samples = [[] for _ in paths]
     for _ in range(runs):
+        for i, path in enumerate(paths):
+            ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1)
+            samples[i].append(ps)
+            for k, v in ps.items():
+                best[i][k] = min(v, best[i].get(k, v))
         c = calibrate(exe, runs=1)
         cal = c if cal is None else min(cal, c)
-        for k, v in run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1).items():
-            best[k] = min(v, best.get(k, v))
-    return best, cal
+    return best, cal, samples
 
 
 def variants():
@@ -580,41 +599,50 @@ def variants():
 
 
 def measure(exe, tmp, only=None, largest_only=False):
-    """Return {shape: [(size, {phase: ms})]} and {shape: calibration ms}.
-    The largest size of each shape is measured alternately with the
-    calibration workload (see `measure_largest`), so that the calibration
-    is measured with the shape and not minutes before it. `only` restricts
-    the measurement to the shapes it names; with `largest_only`, only the
-    largest size of each is measured (for the baseline)."""
-    results, cals = {}, {}
+    """Return {shape: [(size, {phase: ms})]}, {shape: calibration ms} and
+    {shape: [[{phase: ms} for each round] for each size]} (`measure_rounds`).
+    The sizes of each shape and the calibration workload are measured in
+    rounds (see `measure_rounds`), so that the calibration is measured with
+    the shape and not minutes before it, and the sizes with each other.
+    `only` restricts the measurement to the shapes it names; with
+    `largest_only`, only the largest size of each is measured (for the
+    baseline)."""
+    results, cals, rounds = {}, {}, {}
     for shape, name, gen, sizes, extra, is_json in variants():
         if only is not None and shape not in only:
             continue
         if largest_only:
             sizes = sizes[-1:]
-        rows = []
-        for i, n in enumerate(sizes):
+        paths = []
+        for n in sizes:
             path = os.path.join(tmp, f"{name}-{n}.c")
             if not os.path.exists(path):
                 with open(path, "w") as f:
                     f.write(gen(n))
-            if i + 1 < len(sizes):
-                ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path])
-            else:
-                ps, cals[shape] = measure_largest(exe, path, extra=extra)
-            if is_json:
-                ps = {"serialise": ps["serialise"]}
-            rows.append((n, ps))
-        results[shape] = rows
-    return results, cals
+            paths.append(path)
+        times, cals[shape], samples = measure_rounds(exe, paths, extra=extra)
+        if is_json:
+            times = [{"serialise": ps["serialise"]} for ps in times]
+            samples = [[{"serialise": ps["serialise"]} for ps in size] for size in samples]
+        results[shape] = list(zip(sizes, times))
+        rounds[shape] = samples
+    return results, cals, rounds
 
 
-def scaling_failures(results):
+def scaling_failures(results, rounds=None):
     """Doubling the size multiplies each phase's time by at most
     DOUBLING_LIMIT, measured over every window of three consecutive sizes
     whose times are long enough to measure (two doublings: the factor is
     the geometric mean of the two), or over the two sizes when only two
     are long enough.
+
+    Round by round: the factor of a window is the median over the rounds
+    (`rounds`, from `measure_rounds`) of the factor between the times the
+    round measured, seconds apart, so that it exceeds the limit only when
+    most rounds do. (The minimum at each size, over all rounds, would pair
+    one round's fast reading at the smaller size with the others' at the
+    larger, and fail a linear phase on that one reading.) Without `rounds`,
+    the times of `results` are taken as one round.
 
     Two doublings rather than one: the time of a phase whose work is
     exactly linear can still grow faster over one doubling, where its
@@ -633,25 +661,22 @@ def scaling_failures(results):
                 times = ", ".join(f"{ps.get(phase, 0.0):.1f}" for _, ps in rows)
                 fails.append(f"{name}: phase {phase} takes {MIN_MS:.0f} ms or more at {k} "
                              f"size(s) only, so its scaling is not checked ({times} ms)")
+        samples = (rounds or {}).get(name) or [[ps] for _, ps in rows]
         for phase in rows[-1][1]:
-            pts = [(n, ps[phase]) for n, ps in rows if ps[phase] >= MIN_MS]
+            pts = [(i, n, ps[phase]) for i, (n, ps) in enumerate(rows) if ps[phase] >= MIN_MS]
             windows = [pts[i:i + 3] for i in range(len(pts) - 2)] if len(pts) >= 3 else [pts]
             for w in windows:
                 if len(w) < 2:
                     continue
-                (n1, t1), (n2, t2) = w[0], w[-1]
-                g = (t2 / t1) ** (1 / math.log2(n2 / n1))
+                (i1, n1, _), (i2, n2, _) = w[0], w[-1]
+                g = statistics.median((b[phase] / a[phase]) ** (1 / math.log2(n2 / n1))
+                                      for a, b in zip(samples[i1], samples[i2]))
                 if g > DOUBLING_LIMIT:
-                    times = ", ".join(f"{t:.1f}" for _, t in w)
+                    times = ", ".join(f"{t:.1f}" for _, _, t in w)
                     fails.append(f"{name}: doubling the input from {n1} to {n2} multiplies "
-                                 f"phase {phase}'s time by {g:.2f} per doubling ({times} ms)")
+                                 f"phase {phase}'s time by {g:.2f} per doubling, the median over "
+                                 f"{min(len(samples[i1]), len(samples[i2]))} rounds (minima {times} ms)")
     return fails
-
-
-def keep_faster(rows, rows2):
-    """At each size, the faster of two measurements of each phase."""
-    again = dict(rows2)
-    return [(n, {ph: min(t, again[n][ph]) for ph, t in ps.items()}) for n, ps in rows]
 
 
 def normalised(results, cals):
@@ -722,15 +747,26 @@ def self_test():
     two = {"s": [(n, {"parse": t}) for n, t in ((100, 10.0), (200, 20.0), (400, 50.0),
                                                 (800, 130.0))]}
     assert scaling_failures(two), "a doubling between the only two measurable sizes was not caught"
-    # One noisy measurement: caught, and cleared by a second measurement
-    # (the faster time at each size is kept).
-    noisy = [(100, {"parse": 40.0}), (200, {"parse": 80.0}), (400, {"parse": 160.0}),
-             (800, {"parse": 560.0})]
-    again = [(100, {"parse": 45.0}), (200, {"parse": 80.0}), (400, {"parse": 170.0}),
-             (800, {"parse": 330.0})]
-    assert scaling_failures({"s": noisy}), "a noisy doubling was not reported"
-    assert not scaling_failures({"s": keep_faster(noisy, again)}), \
-        "a noisy measurement, measured again, failed a linear phase"
+    # Round by round (the review of PR #130): four rounds at 50 and 120 ms
+    # and a fifth at 44 and 140 ms. The minima, 44 and 120, would give 2.73
+    # per doubling; the rounds give 2.4 four times and 3.18 once.
+    def by_rounds(sizes, per_round):
+        rows = [(n, {"parse": min(r[i] for r in per_round)}) for i, n in enumerate(sizes)]
+        samples = [[{"parse": r[i]} for r in per_round] for i in range(len(sizes))]
+        return {"s": rows}, {"s": samples}
+    mock = [(50.0, 120.0)] * 4 + [(44.0, 140.0)]
+    res, rnd = by_rounds((100, 200), mock)
+    assert scaling_failures(res), "the minima of the mock did not exceed the limit (test broken)"
+    assert not scaling_failures(res, rnd), "one round's fast reading failed a passing doubling"
+    # A doubling that exceeds the limit in most rounds fails, whatever one
+    # round reads.
+    slow = [(50.0, 140.0)] * 4 + [(60.0, 100.0)]
+    res, rnd = by_rounds((100, 200), slow)
+    assert scaling_failures(res, rnd), "a doubling over the limit in four rounds of five passed"
+    # A quadratic phase fails, over three sizes, with one fast round.
+    quad_r = [(30.0, 120.0, 480.0)] * 4 + [(30.0, 60.0, 120.0)]
+    res, rnd = by_rounds((100, 200, 400), quad_r)
+    assert scaling_failures(res, rnd), "a quadratic phase with one linear round passed"
     short = {"s": [(100, {"parse": 1.0}), (200, {"parse": 20.0})]}
     assert not scaling_failures(short), "a phase too short to measure was compared"
     # A phase a shape is for must be measured at two sizes at least.
@@ -968,7 +1004,7 @@ def main():
         return
     exe, baseline_path = args[0], args[1]
     with tempfile.TemporaryDirectory() as tmp:
-        results, cals = measure(exe, tmp)
+        results, cals, rounds = measure(exe, tmp)
         report(results, cals)
         norm = normalised(results, cals)
         long = long_phases(results)
@@ -1001,7 +1037,7 @@ def main():
             if not again:
                 break
             print(f"re-measuring ({k + 1}/{REMEASURE}) " + ", ".join(again))
-            r2, c2 = measure(exe, tmp, only=again, largest_only=True)
+            r2, c2, _ = measure(exe, tmp, only=again, largest_only=True)
             norm = keep_lower(norm, normalised(r2, c2))
             fails, notes = compare_baseline(norm, baseline, model, long)
         # The times the verdict used (after any re-measuring), printed so
@@ -1016,17 +1052,20 @@ def main():
             notes += [msg + " (not enforced outside CI)" for msg in fails]
             fails = []
         # Superlinear growth must persist too: measure the shapes concerned
-        # again, up to REMEASURE times, keeping the faster time at each size.
-        sfails = scaling_failures(results)
+        # again, up to REMEASURE times. Each measurement replaces the last
+        # (its rounds, not its minima merged with the last's, which would
+        # keep an outlying reading across retries), so a shape fails only if
+        # every measurement of it fails.
+        sfails = scaling_failures(results, rounds)
         for k in range(REMEASURE):
             again = failing_shapes(sfails)
             if not again:
                 break
             print(f"re-measuring for scaling ({k + 1}/{REMEASURE}) " + ", ".join(again))
-            r2, _ = measure(exe, tmp, only=again)
+            r2, _, rounds2 = measure(exe, tmp, only=again)
             for name in again:
-                results[name] = keep_faster(results[name], r2[name])
-            sfails = scaling_failures(results)
+                results[name], rounds[name] = r2[name], rounds2[name]
+            sfails = scaling_failures(results, rounds)
     for msg in notes:
         print("note: " + msg)
     fails = sfails + fails

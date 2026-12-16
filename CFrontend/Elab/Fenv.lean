@@ -53,6 +53,17 @@ def flagNode (ty : QualType) : ExprNode → ExprNode
     .atomicRMW (.arith op k ct tc fc (fe || floatingArith k)) o v old mo
   | n => n
 
+/-- Whether `flagNode ty n` would set the flag: `n` is a floating-point
+operation (`flagged (flagNode ty n)` is `flagged n || floatingOp ty n`),
+answered without building the node. -/
+def floatingOp (ty : QualType) : ExprNode → Bool
+  | .conv k x _ _ => floatingConv k x ty.ty
+  | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _
+  | .atomicRMW (.arith _ k _ _ _ _) .. => floatingArith k
+  | .cmp _ k _ _ _ => floatingCmp k
+  | .builtin b _ _ _ => b == .sqrt
+  | _ => false
+
 mutual
 /-- Set the flag on the floating-point operations of an expression, but
 for those of the statement expressions in it whose state is off. -/
@@ -182,6 +193,17 @@ def sinkOf? : ExprNode → Option Expr
     else none
   | _ => none
 
+/-- Whether the assignment of a statement expression of the shape of
+`sinkOf?` converts its operand with the flag: the conversion `sinkOf?`
+drops, which `anyFlagged` must still count (in a source written with that
+shape, it can be the function's only operation with the flag). -/
+def sinkConvFlagged : ExprNode → Bool
+  | .stmtExpr _ #[_, .expr (.mk (.assign _ x) _ _ _)] _ =>
+    match x.node with
+    | .conv .assign _ _ fe => fe
+    | _ => false
+  | _ => false
+
 /-! ## The state of a scope, from its operations
 
 `--emit=c` writes the pragmas again from the flags: the state of a compound
@@ -197,7 +219,9 @@ abbrev Evidence := Bool × Bool
 mutual
 partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   let fl := flagged e.node
-  let acc := (acc.1 || fl, acc.2 || (!fl && flagged (flagNode e.ty e.node)))
+  -- (A new pair only when the evidence changes, not for every node.)
+  let acc := if fl then (if acc.1 then acc else (true, acc.2))
+    else if !acc.2 && floatingOp e.ty e.node then (acc.1, true) else acc
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
   | .atomicFence _ | .atomicSignalFence _ => acc
@@ -215,7 +239,11 @@ partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   | .compoundLit _ steps => steps.foldl (fun acc s => evStep deep s acc) acc
   | .stmtExpr _ body v =>
     -- (The statement expression of `sinkOf?` is no scope of its own.)
-    if let some x := sinkOf? e.node then evE deep x acc else
+    -- (Deep, as `anyFlagged` walks, it counts the assignment's conversion
+    -- that `sinkOf?` drops: `sinkConvFlagged`.)
+    if let some x := sinkOf? e.node then
+      evE deep x (if deep && !acc.1 && sinkConvFlagged e.node then (true, acc.2) else acc)
+    else
     if !deep then acc else
     let acc := body.foldl (fun acc s => evS deep s acc) acc
     match v with

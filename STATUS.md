@@ -1809,6 +1809,49 @@ requirement `hardwarefloat`).
   is added from the CI log the same way. The larger `deep-typedef` and
   `callback-globals` should add about a minute to CI's performance group
   (5 to 6 minutes before), and measuring a shape again its own time.
+- The performance gate on main (after #113). Main's CI failed
+  `tests/perf/run.sh` on almost every run from #109 on. Measured in
+  user-space instructions (`perf stat -e instructions:u`, the harness's
+  own inputs), two of the failures were real regressions, now fixed, and
+  the others were not:
+  - `typedef-exprs` elaborate (1.33x the baseline on every runner type
+    from #121): every call by name went through `builtinCall`, whose
+    fallthrough asked `typedOverflowBuiltin?`, which built the 18 typed
+    overflow spellings and compared each (about 8,000 instructions per
+    call). Elaboration at 32000: 557 million instructions at #93's
+    baseline commit, 586 at #122, 850 at #121, 572 now.
+  - `emit-c-functions` serialise (1.2 to 1.33x from #107 on): the C
+    printer tracked the `FENV_ACCESS` state at every operand and
+    statement (a copy of its context at most nodes, and a node built at
+    each node of repeated scope walks). The printer's instructions
+    (`--emit=c` minus the summary, at 8000): 4.32 billion at #93's
+    baseline commit and #106, 5.17 at #107, 5.30 at #122, 4.56 now
+    (`Ctx.fenvFn`: none of it in a function without flagged operations;
+    the implicit conversion of a source-written `__lcf_fenv_r`
+    statement expression counts as one, `Fenv.sinkConvFlagged`, checked
+    by `tests/interp/fenvemit/`).
+  - The doubling failures (`typedef-pointers`, `declarations`,
+    `block-statics`, `deep-typedef`, 2.5 to 3.07 per doubling) are for
+    exactly twice the instructions (1.99 to 2.00 per doubling at every
+    commit measured): runner noise and the memory system. Over main's
+    and the PRs' CI logs since #93's baselines, the first measurement of
+    these phases grows by 2.1 to 2.45 per doubling (median 2.15 to 2.31),
+    with tails to 3.08 on AMD EPYC 9V45 runners; 12 of the 16 doubling
+    failures were of the two shapes measured at two sizes only.
+  The thresholds are unchanged (2.5 per doubling, 25% over the
+  baseline). What changed is how the times are measured
+  (`tests/perf/scaling.py`, *Noise*): every size of a shape is run in
+  rounds with the calibration (each round runs every size once, then the
+  calibration), so that a doubling compares times measured seconds apart
+  under the same load, and every time is the minimum over 5 rounds, not
+  3. A doubling is the median over the rounds of each round's factor
+  (one fast reading at the smaller size no longer fails a linear phase),
+  and a shape that fails it is measured again afresh, each measurement
+  replacing the last, so that it fails only if every measurement does
+  (review of PR #130). Output is unchanged by the fixes (`--emit=c` and `--emit=json` of
+  every `tests/*.c`). The performance group takes about 5/3 as long
+  (about 13 minutes on a CI runner instead of 8; it moves to the nightly
+  workflow).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.
