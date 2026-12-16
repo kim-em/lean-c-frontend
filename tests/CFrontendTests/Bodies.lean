@@ -517,7 +517,32 @@ def builtinTests : List TestCase :=
     | .builtin b _ nm _ => some (b, nm)
     | _ => none
   let cip : CType := .pointer (.mk (.int .int) { const := true } none)
-  [checkEq "arithmetic common arguments: no errors" (errorIds da) [],
+  -- The program with the builtin returned (or converted there) renamed.
+  let rename (nm : String) (q : Program) : Program :=
+    let fix (e : Expr) : Expr := match e with
+      | .mk (.conv k (.mk (.builtin bb xs _ fe) T c l) fc fa) T' c' l' =>
+        .mk (.conv k (.mk (.builtin bb xs nm fe) T c l) fc fa) T' c' l'
+      | .mk (.builtin bb xs _ fe) T c l => .mk (.builtin bb xs nm fe) T c l
+      | e => e
+    let rec go : Stmt → Stmt
+      | .block ls ss => .block ls (ss.map go)
+      | .ret (some e) => .ret (some (fix e))
+      | s => s
+    { q with functions := q.functions.map fun f => { f with body := f.body.map fun b => { b with body := go b.body } } }
+  let (ov, _) := elabC "int f(long *r) { return __builtin_add_overflow(1, 2, r); }"
+  let (tv, _) := elabC "int f(int *r) { return __builtin_sadd_overflow(1, 2, r); }"
+  let packB : BuiltinDecl := { name := "__builtin_va_arg_pack", params := #[], result := .typed (.int .int) }
+  let packSrc := "int g(int, ...); int f(void) { return g(1, __builtin_va_arg_pack()); }"
+  let packP := (let opts : Options := { builtins := #[packB] }
+    let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" packSrc
+    let (p, ds2) := Elab.elaborate opts sys tu
+    (p, ds ++ ds2))
+  [check "a typed overflow spelling needs its fixed operand types (#121)"
+     (ok ov && !ok (rename "__builtin_sadd_overflow" ov) && ok tv &&
+      !ok (rename "__builtin_ssub_overflow" tv) && ok (rename "__builtin_add_overflow" tv)),
+   checkEq "an embedder's __builtin_va_arg_pack is a value, also as a last argument"
+     (errorIds packP.2, ok packP.1) ([], true),
+   checkEq "arithmetic common arguments: no errors" (errorIds da) [],
    checkEq "the usual arithmetic conversions"
      ((embedded a "f").map (·.2.1)) #[.int .long],
    check "the common arguments are converted"

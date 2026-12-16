@@ -78,8 +78,13 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     hasSideEffects c || hasSideEffects a || hasSideEffects b
-  -- The operand of an object size builtin is not evaluated.
+  -- The operand of an object size builtin is not evaluated, and the bit
+  -- builtins, `complex`, the overflow predicates and `va_arg_pack_len`
+  -- have no side effect of their own (`Ast.Expr.effectFree`).
   | .builtin (.objectSize ..) _ _ _ => false
+  | .builtin (.bswap _) args _ _ | .builtin (.clz _) args _ _ | .builtin (.ctz _) args _ _
+  | .builtin (.popcount _) args _ _ | .builtin .complex args _ _ | .builtin (.overflowP ..) args _ _
+  | .builtin .vaArgPackLen args _ _ => args.any hasSideEffects
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
   | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
@@ -607,6 +612,14 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
         | some r => return .int r
         | none => notC s!"{(b.defaultName.drop "__builtin_".length).toString} of zero, which is undefined"
       | _ => notC "a builtin of a non-integer value"
+    | _, [x, y, c] =>
+      match b with
+      | .overflowP op sg w =>
+        if !c.effectFree then notC "an overflow predicate whose third operand has side effects"
+        match ← evalArith s x, ← evalArith s y with
+        | .int vx, .int vy => return .int (Ast.Builtin.overflowPValue op sg w vx vy)
+        | _, _ => notC "an overflow predicate of non-integer values"
+      | _ => notC "a builtin call that is not a constant"
     | _, _ => notC "a builtin call that is not a constant"
   | _ => notC "an expression that is not an arithmetic constant"
 

@@ -11,7 +11,7 @@ int sat(int a, int b) {
   return __builtin_sadd_overflow(a, b, &r) ? (a < 0 ? -2147483647 - 1 : 2147483647) : r;
 }
 int pred(int a, long long b) { return __builtin_mul_overflow_p(a, b, s.w); }
-size_t size(char *p) { return __builtin_object_size(p, 0) + __builtin_object_size(p + 1, 3); }
+size_t size(char *p) { return __builtin_object_size(p, 0) + __builtin_object_size(p + 1, 3) + __builtin_object_size(p, 1.0); }
 char *copy(char *d, const char *s) { return __builtin___strcpy_chk(d, s, __builtin_object_size(d, 1)); }
 extern inline __attribute__((gnu_inline, always_inline)) int say(const char *f, ...) {
   return printf(f, __builtin_va_arg_pack()) + __builtin_va_arg_pack_len();

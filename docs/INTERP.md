@@ -595,7 +595,9 @@ arguments. The comparisons are glibc's, checked as a black box:
 `n > destlen` for `memcpy`, `memmove`, `mempcpy`, `memset`, `strncpy` and
 `stpncpy`; `strlen(s) + 1 > destlen` for `strcpy` and `stpcpy`;
 `strlen(d) + strlen(s) + 1 > destlen` for `strcat`, and
-`strlen(d) + strnlen(s, n) + 1 > destlen` for `strncat`. The `printf`
+`strlen(d) + strnlen(s, n) + 1 > destlen` for `strncat`, whose scans stop
+at `destlen` as glibc's do (a destination without a terminator within
+`destlen` is a check failure, not a read past it). The `printf`
 forms ignore their flag (glibc's flag restricts `%n`, which the model does
 not support).
 
@@ -608,7 +610,10 @@ and an overflow that one would detect is the base function's undefined
 behaviour (`ub out-of-bounds`) instead; with an explicit `destlen` the
 checks do fail. `__builtin_va_arg_pack()` passes the variadic arguments
 of the current call (with their promoted types), and
-`__builtin_va_arg_pack_len()` is their number.
+`__builtin_va_arg_pack_len()` is their number. The third operand of an
+overflow predicate (`__builtin_add_overflow_p`) is not evaluated when it
+has no side effect, and otherwise is evaluated for them (docs/AST.md,
+*Builtins*).
 
 ## Atomics and threads
 

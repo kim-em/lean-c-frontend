@@ -674,7 +674,9 @@ Calls*), in a function where it may be used (`vaArgPackContext`). -/
 partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
     ElabM (Array Syntax.Expr × Option AExpr) := do
   match args.back? with
+  -- An embedder's builtin of that name is the embedder's (docs/INTERFACE.md).
   | some (.call l (.ident _ "__builtin_va_arg_pack") xs) =>
+    if (← get).opts.builtins.any (·.name == "__builtin_va_arg_pack") then return (args, none)
     if !xs.isEmpty then fail l.pos "expr.builtin-args" "__builtin_va_arg_pack takes 0 arguments"
     vaArgPackContext l.pos "__builtin_va_arg_pack"
     if !ft.prototyped || !ft.variadic || args.size - 1 < ft.params.length then
@@ -1533,19 +1535,18 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | .int k => pure (t.isSigned k, t.intWidth k)
       | .enum _ => fail c.loc "expr.builtin-args" s!"argument 3 of {n} has enumerated type"
       | _ => fail c.loc "expr.builtin-args" s!"argument 3 of {n} does not have integral type"
+    -- A bit-field's values have GCC's type of its width (`bitFieldOwnType`):
+    -- its declared `_Bool` or enumerated type when it is as wide, which is
+    -- then rejected as for any operand of that type.
     let (sg, w) ← match (bitFieldValue? st c).bind fun m => m.bitField.map (m, ·) with
       | some (m, bf) =>
-        if intKindOf? st m.type.ty == some .bool then boolean
-        pure (bf.signed, bf.width)
+        match bitFieldOwnType st m with
+        | some (.int .bool) => boolean
+        | some (.enum _) => fail c.loc "expr.builtin-args" s!"argument 3 of {n} has enumerated type"
+        | _ => pure (bf.signed, bf.width)
       | none => ofType
-    -- GCC folds the call when `a` and `b` are constant, whatever `c` is;
-    -- the frontend does so when evaluating `c` has no side effect either.
-    let st ← get
-    if !hasSideEffects c then
-      if let (.ok (va, false), .ok (vb, false)) := ((evalIntConst st a).run false, (evalIntConst st b).run false) then
-        let r : Int := match op with | .add => va + vb | .sub => va - vb | .mul => va * vb
-        let fits := if sg then -2 ^ (w - 1) ≤ r ∧ r < 2 ^ (w - 1) else 0 ≤ r ∧ r < 2 ^ w
-        return some (intConstE (if fits then 0 else 1) .bool pos)
+    -- With constant `a` and `b`, and a `c` without side effects, the call
+    -- is an integer constant expression, which `evalIntConst` folds.
     return some (mk (.overflowP op sg w) #[a, b, c] (intType .bool))
   | "__builtin_object_size" | "__builtin_dynamic_object_size" =>
     -- `size_t (const void *, int)`; the first argument is not evaluated,
@@ -1556,7 +1557,10 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let k ← elabRValue args[1]!
     let bad {α} : ElabM α :=
       fail k.loc "expr.builtin-args" s!"last argument of '{n}' is not integer constant between 0 and 3"
-    if !k.ty.ty.isInteger then bad
+    -- Converted to the parameter's type `int` first, as GCC does
+    -- (`__builtin_object_size(p, 0.0)` is accepted).
+    if !k.ty.ty.isInteger && !k.ty.ty.isArithmetic then bad
+    let k ← if k.ty.ty.isInteger then pure k else castTo k.loc (intType .int) k (explicit := true)
     let v ← match (evalIntConstExpr (← get) k).run false with
       | .ok (v, _) => pure v
       | .error _ => bad

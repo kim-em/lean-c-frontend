@@ -23,7 +23,8 @@
 #     NOT_YET_ELABORATED, elaborate together without any diagnostic, and
 #     pass the JSON round trip (decode (encode p) = p);
 #  8. so do they with glibc's fortification wrappers
-#     (-D_FORTIFY_SOURCE=1 or 2 -D__OPTIMIZE__).
+#     (-D_FORTIFY_SOURCE=1 or 2 -D__OPTIMIZE__), which must be enabled
+#     (the summary declares __memcpy_chk, which glibc's memcpy calls).
 #
 # CFRONTEND_TARGET selects the target (default x86_64-linux), with CC a compiler
 # for it: CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/headers/run.sh
@@ -154,6 +155,9 @@ for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
           "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" || [ -s "$WORK/err.txt" ]; then
         echo "FAIL [$std] --emit=$emit of the available standard headers with _FORTIFY_SOURCE=$lvl:"
         head -20 "$WORK/err.txt"; fail=1
+      elif [ $emit = summary ] && ! grep -q '^function __memcpy_chk:' "$WORK/out.txt"; then
+        # The wrappers are enabled: glibc's memcpy calls __memcpy_chk.
+        echo "FAIL [$std] _FORTIFY_SOURCE=$lvl does not enable glibc's wrappers (no __memcpy_chk)"; fail=1
       fi
     done
   done

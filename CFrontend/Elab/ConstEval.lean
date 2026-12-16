@@ -216,6 +216,17 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       match b.bitValue (v % (2 ^ w : Int)).toNat with
       | some r => return r
       | none => notC s!"{b.defaultName.drop "__builtin_".length} of zero, which is undefined"
+    | _, [x, y, c] =>
+      -- An overflow predicate of constant operands, whose third operand is
+      -- not evaluated (`Check.iceVal`; GCC folds it).
+      match b with
+      | .overflowP op sg w =>
+        if c.effectFree then
+          let vx ← evalIntConstN fuel s x
+          let vy ← evalIntConstN fuel s y
+          return Builtin.overflowPValue op sg w vx vy
+        else notC "an overflow predicate whose third operand has side effects"
+      | _ => notC "a builtin call that is not a constant"
     | _, _ => notC "a builtin call that is not a constant"
   | _ => notC "an expression that is not an integer constant"
 termination_by (fuel, e)
@@ -225,6 +236,9 @@ decreasing_by
     | (apply Prod.Lex.right; have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
     | (apply Prod.Lex.right; have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this
        have := Array.sizeOf_lt_of_mem (a := x) (as := args) (by simp [← Array.mem_toList_iff, hargs])
+       simp only [ExprNode.builtin.sizeOf_spec] at *; omega)
+    | (apply Prod.Lex.right; have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this
+       have := Array.sizeOf_lt_of_mem (a := y) (as := args) (by simp [← Array.mem_toList_iff, hargs])
        simp only [ExprNode.builtin.sizeOf_spec] at *; omega)
 
 /-- The number of named constants `s` knows: no chain of named constants
@@ -282,6 +296,12 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   | .builtin b args _ _ =>
     match b.bitWidth?, hargs : args.toList with
     | some _, [x] => checkIntConstForm s x
+    | _, [x, y, c] =>
+      match b with
+      | .overflowP .. =>
+        if c.effectFree then do checkIntConstForm s x; checkIntConstForm s y
+        else notC "an overflow predicate whose third operand has side effects"
+      | _ => notC "a builtin call that is not a constant"
     | _, _ => notC "a builtin call that is not a constant"
   | _ => notC "an expression that is not an integer constant"
 termination_by e
@@ -290,6 +310,9 @@ decreasing_by
     | (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
     | (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this
        have := Array.sizeOf_lt_of_mem (a := x) (as := args) (by simp [← Array.mem_toList_iff, hargs])
+       simp only [ExprNode.builtin.sizeOf_spec] at *; omega)
+    | (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this
+       have := Array.sizeOf_lt_of_mem (a := y) (as := args) (by simp [← Array.mem_toList_iff, hargs])
        simp only [ExprNode.builtin.sizeOf_spec] at *; omega)
 
 /-- The value of an integer constant expression: its operands are checked

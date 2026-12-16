@@ -2103,8 +2103,9 @@ fence)`. GCC does not evaluate the `weak` argument of
 `__atomic_compare_exchange` on an object whose size is not 1, 2, 4, 8 or
 16 (it calls the generic function), and neither does the frontend.
 `va_arg` counts as a side effect (it advances its `va_list`). The operand
-of `objectSize` is not evaluated, like that of `sizeof`; the three
-operands of `overflowP` are evaluated, unsequenced. A constant
+of `objectSize` is not evaluated, like that of `sizeof`; the third
+operand of `overflowP` is evaluated only for its side effects, and not at
+all when it has none (*Builtins*). A constant
 order other than 0 to 5 on a fence is not supported
 (`unsupported.atomic-order`).
 
@@ -2211,23 +2212,38 @@ are the `overflow op` node with GCC's fixed parameter types: `s` and `u`
 are signed and unsigned, and no suffix, `l` and `ll` are `int`, `long` and
 `long long`; `a` and `b` are converted to the type and `r` to a pointer to
 it (an incompatible pointer is an error, as for any parameter), so the
-result's type is the type's. The name tells the spellings apart.
+result's type is the type's. The name tells the spellings apart, and
+`BuiltinOK` requires a typed name to have its operation and exactly those
+operand types, so that the printed call means the node.
 
 **`overflowP op signed width`** is `__builtin_{add,sub,mul}_overflow_p(a,
 b, c)`: whether the exact result of `a op b` is outside the range of a
 `signed` or unsigned integer of `width` bits, the type of `c` (its
 precision, for a bit-field: `c` of an `int x : 3` member gives `true 3`,
-as in GCC). All three operands are evaluated, unsequenced (GCC evaluates
-`c`'s side effects, though not its value), and nothing is stored. `c` may
-not have type `_Bool` or an enumerated type (`expr.builtin-args`), as in
-GCC. The call is an integer constant expression when `a` and `b` are,
-whatever `c` is; the elaborator folds it then, so the node only appears
-at run time.
+as in GCC). `a` and `b` are evaluated, unsequenced, and nothing is
+stored. GCC evaluates only the side effects of `c`, not its value: when
+`c` has none (`Expr.effectFree`: no assignment, increment, call,
+`va_arg`, volatile access, compound literal or statement expression, and
+only the builtins without side effects), it is **not evaluated** at all,
+so an indeterminate or null witness is not read; otherwise its side
+effects are evaluated, unsequenced with `a` and `b`, and a consumer may
+also read its value (the interpreter reads it, except through a
+non-volatile `*p` or after a comma whose right operand has no side
+effect). `c` may not have type `_Bool` or an enumerated type
+(`expr.builtin-args`), as in GCC; for a bit-field, the type is GCC's type
+of its values (`Check.bitFieldOwnTy`), so an enumerated or `_Bool`
+bit-field as wide as its type is rejected (GCC 11, 13 and 15 do), and a
+narrower one is an integer of its width. The call is an integer constant
+expression when `a` and `b` are and `c` has no side effect, whatever `c`
+is otherwise (`Check.iceVal`; GCC folds it even when `c` has side
+effects); the node stays in the AST and is folded where a constant is
+required.
 
 **`objectSize type dynamic`** is `__builtin_object_size(p, type)` (and,
-with `dynamic`, `__builtin_dynamic_object_size`). `type` is an integer
-constant expression from 0 to 3 (`expr.builtin-args` otherwise, as in
-GCC). The operand `p`, converted to `const void *`, is **not evaluated**
+with `dynamic`, `__builtin_dynamic_object_size`). `type`, converted to
+`int` (GCC accepts `0.0`), is an integer constant expression from 0 to 3
+(`expr.builtin-args` otherwise, as in GCC). The operand `p`, converted to
+exactly `const void *` (`BuiltinOK` requires that type), is **not evaluated**
 (GCC does not evaluate it either). The value is an upper bound (`type`
 0 and 1) or a lower bound (2 and 3) on the number of bytes from `p` to
 the end of the object `p` points to (bit 1 of `type`: of the closest
@@ -2250,9 +2266,13 @@ wrappers are, or a C99 `inline` definition with no external definition
 (which the `--emit=c` printer writes for the former). Elsewhere it is an
 error (`expr.va-arg-pack`, at the end of the translation unit when a later
 declaration gives a C99 inline definition an external one), as in GCC,
-which emits such a function; in a `static` inline function, which GCC
+which emits such a function. In a `static` inline function, which GCC
 accepts when it inlines every call (`always_inline`), it is not supported
-(`unsupported.builtin`). The call passes the arguments before the
+(`unsupported.builtin`; PLAN.md, *Accepted language*): such a function
+has no external definition to fall back on, so every consumer would have
+to inline every call. An embedder builtin of the name
+(`Env.builtins`, docs/INTERFACE.md) is the embedder's, also as the last
+argument of a call. The call passes the arguments before the
 pack, then the enclosing call's variadic arguments, with their promoted
 types. `vaArgPackLen` (`__builtin_va_arg_pack_len()`, the number of those
 arguments) is allowed in the same functions. A call of the function may

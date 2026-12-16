@@ -934,16 +934,20 @@ def callLibcChecked (name : String) (args : Array (QualType × Value)) (loc : Sr
     if args.size != 3 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
     if (← strLen (← argPtr 1) loc name) + 1 > (← argSize 2) then fail
     callLibc base (args.extract 0 2) loc
-  | "__strcat_chk" =>
-    if args.size != 3 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
-    let dlen ← strLen (← argPtr 0) loc name
-    if dlen + (← strLen (← argPtr 1) loc name) + 1 > (← argSize 2) then fail
-    callLibc "strcat" (args.extract 0 2) loc
-  | "__strncat_chk" =>
-    if args.size != 4 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
-    let dlen ← strLen (← argPtr 0) loc name
-    if dlen + (← strNLen (← argPtr 1) (← argSize 2) loc name) + 1 > (← argSize 3) then fail
-    callLibc "strncat" base3 loc
+  | "__strcat_chk" | "__strncat_chk" =>
+    -- Like glibc, the scans stop at the destination's size: a destination
+    -- without a terminator within it, or a source longer than the room left
+    -- (at most `n` characters for `strncat`), is a check failure, not a
+    -- read past either.
+    let k := if name == "__strcat_chk" then 2 else 3
+    if args.size != k + 1 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
+    let destlen ← argSize k
+    let dlen ← strNLen (← argPtr 0) destlen loc name
+    if dlen == destlen then fail
+    let room := destlen - dlen
+    let bound ← if k == 2 then pure room else do pure (min room (← argSize 2))
+    if (← strNLen (← argPtr 1) bound loc name) == room then fail
+    callLibc (if k == 2 then "strcat" else "strncat") (args.extract 0 k) loc
   | "__printf_chk" | "__vprintf_chk" =>
     callLibc base (args.extract 1 args.size) loc
   | "__fprintf_chk" | "__vfprintf_chk" =>

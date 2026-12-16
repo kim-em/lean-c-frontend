@@ -60,11 +60,16 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
     rw [mayCall]
     cases node <;> (try simp only [Check.iceForm, Bool.false_eq_true] at hf) <;> simp only [Expr.node]
     case builtin b args nm fe =>
-      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;>
-        simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf
-      obtain ⟨⟨⟨hb, -⟩, -⟩, hx⟩ := hf
-      have hmx := ih x (by simp at hs; omega) hx
-      cases b <;> simp [Builtin.bitWidth?] at hb <;> simp [hmx] <;> constructor <;> rfl
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, _ | ⟨z, _ | ⟨w, l⟩⟩⟩⟩⟩ <;>
+        (try simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf)
+      · obtain ⟨⟨⟨hb, -⟩, -⟩, hx⟩ := hf
+        have hmx := ih x (by simp at hs; omega) hx
+        cases b <;> simp [Builtin.bitWidth?] at hb <;> simp [hmx] <;> constructor <;> rfl
+      · cases b <;> simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf
+        obtain ⟨⟨⟨⟨⟨-, -⟩, -⟩, hz⟩, hx⟩, hy⟩ := hf
+        have hmx := ih x (by simp at hs; omega) hx
+        have hmy := ih y (by simp at hs; omega) hy
+        simp [hmx, hmy, hz]; constructor <;> rfl
     case conv k x _ _ =>
       revert hf
       split
@@ -89,15 +94,26 @@ theorem iceVal_form (t : Target) (p : Program) :
     cases node <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp at hs <;>
       (try simp only [Check.iceForm, Bool.and_eq_true])
     case builtin b args nm fe =>
-      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;>
-        simp only [Check.iceVal, Check.iceForm, reduceCtorEq, Bool.and_eq_true] at h ⊢
-      split at h
-      · rename_i w k vx hw hk hvx
-        split at h
-        · rename_i hxi
-          refine ⟨⟨⟨by simp [hw], by simp [Check.isIntegerTy, hk]⟩, hxi⟩, ih _ _ (by simp at hs; omega) hvx⟩
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, _ | ⟨z, _ | ⟨w, l⟩⟩⟩⟩⟩ <;>
+        (try simp only [Check.iceVal, Check.iceForm, reduceCtorEq, Bool.and_eq_true] at h ⊢)
+      · split at h
+        · rename_i w k vx hw hk hvx
+          split at h
+          · rename_i hxi
+            refine ⟨⟨⟨by simp [hw], by simp [Check.isIntegerTy, hk]⟩, hxi⟩, ih _ _ (by simp at hs; omega) hvx⟩
+          · simp at h
         · simp at h
-      · simp at h
+      · cases b <;> simp only [Check.iceVal, Check.iceForm, reduceCtorEq, Bool.and_eq_true] at h ⊢
+        split at h
+        · rename_i k vx vy hk hvx hvy
+          split at h
+          · rename_i hc
+            try simp only [Bool.and_eq_true] at hc
+            obtain ⟨⟨hxi, hyi⟩, hz⟩ := hc
+            exact ⟨⟨⟨⟨⟨by simp [Check.isIntegerTy, hk], hxi⟩, hyi⟩, hz⟩,
+              ih _ _ (by simp at hs; omega) hvx⟩, ih _ _ (by simp at hs; omega) hvy⟩
+          · simp at h
+        · simp at h
     case intConst => split at h <;> simp_all
     case sizeofType => split at h <;> simp_all
     case alignofType => split at h <;> simp_all
@@ -363,18 +379,28 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
     have ih := iceVal_repr Γ ht n
     cases hwt <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp at hs <;> simp only [Expr.ty]
     case builtin T cat b args nm fe loc _ _ _ =>
-      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;> simp only [Check.iceVal, reduceCtorEq] at h
-      split at h
-      · rename_i w k vx hw hk hvx
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, _ | ⟨z, _ | ⟨w, l⟩⟩⟩⟩⟩ <;>
+        (try simp only [Check.iceVal, reduceCtorEq] at h)
+      · split at h
+        · rename_i w k vx hw hk hvx
+          split at h
+          · split at h
+            · rename_i r hr
+              split at h
+              · rename_i hrep; simp at h; subst h; exact ⟨k, hk, hrep⟩
+              · simp at h
+            · simp at h
+          · simp at h
+        · simp at h
+      · cases b <;> simp only [Check.iceVal, reduceCtorEq] at h
         split at h
-        · split at h
-          · rename_i r hr
-            split at h
+        · rename_i k vx vy hk hvx hvy
+          split at h
+          · split at h
             · rename_i hrep; simp at h; subst h; exact ⟨k, hk, hrep⟩
             · simp at h
           · simp at h
         · simp at h
-      · simp at h
     case sizeofType T cat A v' loc hc hok =>
       split at h
       · simp at h; subst h
@@ -1074,7 +1100,47 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
     have hrepr := iceVal_repr Γ ht _ e v (Nat.lt_succ_self _) hwt h
     cases hwt <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp only [sz] at hs
     case builtin T cat b args nm fe loc hc hok hargs =>
-      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;> simp only [Check.iceVal, reduceCtorEq] at h
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, _ | ⟨z, _ | ⟨w, l⟩⟩⟩⟩⟩ <;>
+        (try simp only [Check.iceVal, reduceCtorEq] at h)
+      rotate_left
+      · -- An overflow predicate, whose third operand is not evaluated.
+        cases b <;> simp only [Check.iceVal, reduceCtorEq] at h
+        rename_i op sg w
+        have hx : Check.ExprWT Γ x := hargs x (by simp)
+        have hy : Check.ExprWT Γ y := hargs y (by simp)
+        have hxn : sz x < n := by simp only [sz] at hs ⊢; simp at hs; omega
+        have hyn : sz y < n := by simp only [sz] at hs ⊢; simp at hs; omega
+        split at h
+        · rename_i k vx vy hk hvx hvy
+          split at h
+          · rename_i hcz
+            have hz : z.effectFree = true := by simp_all
+            split at h
+            · simp at h; subst h
+              obtain ⟨hex, hpx⟩ := ih x vx hxn hx hvx
+              obtain ⟨hey, hpy⟩ := ih y vy hyn hy hvy
+              have he : Evals Γ (.mk (.builtin (.overflowP op sg w) ⟨[x, y, z]⟩ nm fe) T cat loc)
+                  (.int (Builtin.overflowPValue op sg w vx vy)) := by
+                intro dn s hpr htg hdn hfu
+                have hsz : sz x + sz y + 4 ≤ sz (.mk (.builtin (.overflowP op sg w) ⟨[x, y, z]⟩ nm fe) T cat loc) := by
+                  simp only [sz]; simp; omega
+                obtain ⟨d, rfl⟩ : ∃ d, dn = d + 3 := ⟨dn - 3, by omega⟩
+                obtain ⟨c, hc', rr, hev⟩ := evalOperands_two Γ x y (.int vx) (.int vy) hpx hpy d loc
+                  { s with fuel := s.fuel - 1 } hpr htg (by omega) (by simp; omega)
+                refine ⟨1 + c, by omega, ?_⟩
+                rw [Fuel.evalRV]
+                simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc]
+                rw [Fuel.builtin.eq_def]
+                simp only [show (⟨[x, y, z]⟩ : Array Expr) = #[x, y, z] from rfl, Array.size,
+                  List.length, show (#[x, y, z][2]! : Expr) = z from rfl,
+                  show (#[x, y, z][0]! : Expr) = x from rfl, show (#[x, y, z][1]! : Expr) = y from rfl,
+                  hz, ↓reduceIte, hev, bind_apply, forceInt, pure_apply, Nat.sub_sub,
+                  show (#[Value.int vx, Value.int vy][0]! : Value) = Value.int vx from rfl,
+                  show (#[Value.int vx, Value.int vy][1]! : Value) = Value.int vy from rfl]
+              exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+            · simp at h
+          · simp at h
+        · simp at h
       have hx : Check.ExprWT Γ x := hargs x (by simp)
       have hxn : sz x < n := by simp only [sz] at hs ⊢; simp at hs; omega
       split at h
@@ -1530,7 +1596,32 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
     cases hwt <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp only [sz] at hs' <;>
       rw [evalIntConstN] at he <;> dsimp only [Expr.node, Expr.ty, Expr.loc] at he
     case builtin T cat b args nm fe loc hc hok hargs =>
-      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;> simp only [Check.iceVal, reduceCtorEq] at h
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, _ | ⟨z, _ | ⟨w, l⟩⟩⟩⟩⟩ <;>
+        (try simp only [Check.iceVal, reduceCtorEq] at h)
+      rotate_left
+      · cases b <;> simp only [Check.iceVal, reduceCtorEq] at h
+        rename_i op sg w
+        have hx : Check.ExprWT Γ x := hargs x (by simp)
+        have hy : Check.ExprWT Γ y := hargs y (by simp)
+        have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
+        have hyn : sz y < n := by simp at hs'; simp only [sz]; omega
+        split at h
+        · rename_i k vx vy hk hvx hvy
+          split at h
+          · rename_i hcz
+            have hz : z.effectFree = true := by simp_all
+            split at h
+            · simp at h; subst h
+              simp only [Builtin.bitWidth?, hz, ↓reduceIte] at he
+              obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+              obtain ⟨rfl, rfl⟩ := ih x vx hxn hx hvx fuel f a f1 ha
+              obtain ⟨b', f2, hb', he2⟩ := ceval_bind_ok _ _ _ _ _ he1
+              obtain ⟨rfl, rfl⟩ := ih y vy hyn hy hvy fuel f b' f2 hb'
+              obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he2
+              exact ⟨rfl, rfl⟩
+            · simp at h
+          · simp at h
+        · simp at h
       have hx : Check.ExprWT Γ x := hargs x (by simp)
       have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
       split at h

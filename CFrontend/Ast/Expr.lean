@@ -343,6 +343,14 @@ def bitValue : Builtin → Nat → Option Nat
   | .popcount w, x => some (popcountBits w x)
   | _, _ => none
 
+/-- The value of `overflowP op signed width` with operands `x` and `y`: 1
+when the exact `x op y` is outside the range of a `signed` or unsigned
+integer of `width` bits, else 0. -/
+def overflowPValue (op : OverflowOp) (signed : Bool) (width : Nat) (x y : Int) : Int :=
+  let r := match op with | .add => x + y | .sub => x - y | .mul => x * y
+  if (if signed then -(2 ^ (width - 1) : Int) ≤ r ∧ r < 2 ^ (width - 1) else 0 ≤ r ∧ r < 2 ^ width)
+  then 0 else 1
+
 end Builtin
 
 /-- The qualifiers of a type pointed to in a builtin's signature: the C
@@ -1034,6 +1042,39 @@ def isVaArgPack : Expr → Bool
 `__builtin_va_arg_pack()` (`isVaArgPack`). -/
 def passedArgs (args : Array Expr) : Array Expr :=
   if (args.back?.map isVaArgPack).getD false then args.pop else args
+
+/-- Whether evaluating `e` certainly has no side effect (C11 5.1.2.3p2): no
+assignment, increment, call, `va_arg`, volatile access, compound literal or
+statement expression, and only builtins that have none (the bit builtins,
+`complex`, `overflowP`, `vaArgPackLen`, and `objectSize`, whose operand is
+not evaluated). Such an expression can be left unevaluated where only its
+side effects would be: the third operand of `overflowP`. Undefined
+behaviour (a read of an indeterminate value, a null dereference) does not
+count. -/
+def effectFree (e : Expr) : Bool :=
+  !e.ty.quals.volatile &&
+  match _h : e.node with
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => true
+  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .bitField x _ _ | .complexPart _ x => effectFree x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
+  | .logOr a b | .comma a b => effectFree a && effectFree b
+  | .cond c a b => effectFree c && effectFree a && effectFree b
+  | .builtin b args _ _ =>
+    match b with
+    | .objectSize .. => true
+    | .bswap _ | .clz _ | .ctz _ | .popcount _ | .complex | .overflowP .. | .vaArgPackLen =>
+      args.attach.all fun ⟨x, _⟩ => effectFree x
+    | _ => false
+  | _ => false
+termination_by SizeOf.sizeOf e
+decreasing_by
+  all_goals
+    have := sizeOf_node_lt e
+    rw [_h] at this
+    simp at this
+    first | omega | (have := Array.sizeOf_lt_of_mem (by assumption); omega)
 
 /-- Whether a pointer constant is an address without pointer arithmetic:
 reached through conversions, `&`, `*`, members and conditionals only. GCC

@@ -384,8 +384,11 @@ GNU extensions required for glibc and common code:
     `__builtin_sub_overflow` and `__builtin_mul_overflow`, for every
     integer type combination, their typed forms
     (`__builtin_sadd_overflow`, ...) and the `_p` predicates (#110);
-  - `__builtin_object_size`, `__builtin_dynamic_object_size`,
-    `__builtin_va_arg_pack` and `__builtin_va_arg_pack_len` (#100);
+  - `__builtin_object_size` and `__builtin_dynamic_object_size`, and
+    `__builtin_va_arg_pack` and `__builtin_va_arg_pack_len` in a variadic
+    function whose definition is only for inlining (`extern inline` with
+    `gnu_inline`, or a C99 inline definition without an external one), not
+    in a `static` inline one (#100);
   - from milestone 9, the `__atomic_*` and `__sync_*` builtins;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.

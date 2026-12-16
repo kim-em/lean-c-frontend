@@ -1114,6 +1114,9 @@ def iceForm : Expr → Bool
   | .mk (.comma a b) T _ _ => isIntegerTy p T.ty && iceForm a && iceForm b
   | .mk (.builtin b ⟨[x]⟩ _ _) T _ _ =>
     b.bitWidth?.isSome && isIntegerTy p T.ty && isIntegerTy p x.ty.ty && iceForm x
+  | .mk (.builtin (.overflowP ..) ⟨[a, b, c]⟩ _ _) T _ _ =>
+    isIntegerTy p T.ty && isIntegerTy p a.ty.ty && isIntegerTy p b.ty.ty && c.effectFree &&
+      iceForm a && iceForm b
   | _ => false
 
 /-- The value of an integer constant expression (6.6p6): integer constants
@@ -1182,6 +1185,18 @@ def iceVal : Expr → Option Int
         match b.bitValue (toBits w vx) with
         | some r => if Representable t k r then some (r : Int) else none
         | none => none
+      else none
+    | _, _, _ => none
+  | .mk (.builtin (.overflowP op sg w) ⟨[a, b, c]⟩ _ _) T _ _ =>
+    -- An overflow predicate of constant operands, whatever its third
+    -- operand is, as GCC folds it, when that has no side effect (it is not
+    -- evaluated then).
+    match intKindOf p T.ty, iceVal a, iceVal b with
+    | some k, some va, some vb =>
+      if isIntegerTy p a.ty.ty && isIntegerTy p b.ty.ty && c.effectFree then
+        if Representable t k (Builtin.overflowPValue op sg w va vb) then
+          some (Builtin.overflowPValue op sg w va vb)
+        else none
       else none
     | _, _, _ => none
   | _ => none
@@ -2095,21 +2110,32 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
      | .pointer a, .pointer b => a.ty = .void ∧ b.ty = .void
      | _, _ => False) ∧
     n.ty.ty = .int Γ.target.sizeT ∧ T.ty.erase = d.ty.ty.erase
-  | .overflow _, [a, b, r] =>
+  | .overflow op, [a, b, r] =>
     isIntegerTy Γ.prog a.ty.ty ∧ isIntegerTy Γ.prog b.ty.ty ∧
     (match r.ty.ty with
      | .pointer q => q.quals.const = false ∧ (match q.ty with
        | .int k => k ≠ .bool
        | _ => False)
      | _ => False) ∧
+    -- A typed spelling (`__builtin_saddl_overflow`) has its operation and
+    -- GCC's fixed operand types, so that the name prints the node.
+    (match typedOverflowBuiltin? name with
+     | some (op', k) =>
+       op' = op ∧ a.ty.ty = .int k ∧ b.ty.ty = .int k ∧
+       (match r.ty.ty with
+        | .pointer q => q.ty = .int k
+        | _ => False)
+     | none => True) ∧
     T.ty = .int .bool
   | .overflowP _ sg w, [a, b, c] =>
     isIntegerTy Γ.prog a.ty.ty ∧ isIntegerTy Γ.prog b.ty.ty ∧ isIntegerTy Γ.prog c.ty.ty ∧
     (match bitFieldRead? Γ c with
      | some m =>
-       (match intKindOf Γ.prog m.type.ty with
-        | some k => k ≠ .bool
-        | none => False) ∧
+       -- GCC's type of the field's values: a `_Bool` or enumerated declared
+       -- type when as wide, which is not allowed.
+       (match bitFieldOwnTy Γ.target Γ.prog m with
+        | some (.int k) => k ≠ .bool
+        | _ => False) ∧
        (match m.bitField with
         | some bf => bf.signed = sg ∧ bf.width = w
         | none => False)
@@ -2120,9 +2146,8 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
     T.ty = .int .bool
   | .objectSize ty _, [q] =>
     ty < 4 ∧
-    (match q.ty.ty with
-     | .pointer a => a.ty = .void
-     | _ => False) ∧
+    -- GCC's parameter type, `const void *`.
+    q.ty.ty = .pointer (.mk .void { const := true } none) ∧
     T.ty = .int Γ.target.sizeT
   | .vaArgPackLen, [] => Γ.variadic = true ∧ Γ.inlineOnly = true ∧ T.ty = .int .int
   | .embedder, _ =>

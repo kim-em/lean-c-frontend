@@ -709,15 +709,18 @@ requirement `hardwarefloat`).
   - `overflowP op signed width`: `__builtin_{add,sub,mul}_overflow_p(a,
     b, c)`, true when the exact `a op b` is outside the range of a signed
     or unsigned `width`-bit integer (`c`'s type, or its bit-field's
-    width). All three operands are evaluated; nothing is stored. When `a`
-    and `b` are constant and `c` has no side effect, the elaborator folds
-    the call to an `intConst`. JSON `{"kind":"overflowP","op":O,
-    "signed":B,"width":N}`.
+    width). `a` and `b` are evaluated, and nothing is stored. **`c` is not
+    evaluated when it has no side effect** (`Expr.effectFree`), and
+    otherwise only for its side effects. When `a` and `b` are constant and
+    `c` has no side effect, the call is an integer constant expression
+    (`Check.iceVal`), folded where one is required; the node stays. JSON
+    `{"kind":"overflowP","op":O,"signed":B,"width":N}`.
   - `objectSize type dynamic`: `__builtin_object_size(p, type)` and
     `__builtin_dynamic_object_size`, of type `size_t`. **The operand `p`
     is not evaluated.** A core may always give the unknown answer,
     `(size_t)-1` for types 0 and 1 and 0 for types 2 and 3 (as the
-    interpreter does), or any correct bound. JSON
+    interpreter does), or any correct bound. The operand has exactly type
+    `const void *`. JSON
     `{"kind":"objectSize","type":N}`, with `"dynamic":true` when set.
   - `vaArgPack` (`__builtin_va_arg_pack()`, type `void`, no operands): the
     last argument of a call, at or after the callee's `...`, in a variadic
@@ -730,7 +733,8 @@ requirement `hardwarefloat`).
     without a trailing pack.
   - The typed overflow builtins (`__builtin_sadd_overflow`,
     `__builtin_umulll_overflow`, ...) are `overflow op` nodes with operands
-    converted to GCC's fixed types; the name tells them apart.
+    converted to GCC's fixed types; the name tells them apart, and the
+    checker requires a typed name to match the node's operation and types.
   - `__builtin___memcpy_chk` and the other checking builtins
     (`Ast.chkBuiltinNames`) are plain `call` nodes of glibc's `__memcpy_chk`
     and the rest, with GCC's prototypes, like the libc builtins. The libc

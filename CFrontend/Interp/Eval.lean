@@ -116,6 +116,16 @@ def directCallee? (fn : Expr) : Option String :=
     | _ => none
   | _ => none
 
+/-- What is evaluated of the third operand of `overflowP` when it has side
+effects (GCC evaluates them, not its value): the left operand of a comma
+whose right one has none, the pointer of a non-volatile `*p`, or else the
+whole operand. -/
+def overflowWitnessEffects (c : Expr) : Expr :=
+  match c with
+  | .mk (.comma l r) _ _ _ => if r.effectFree then l else c
+  | .mk (.conv .lvalue (.mk (.deref p _) X _ _) _ _) _ _ _ => if X.quals.volatile then c else p
+  | _ => c
+
 mutual
 /-- Whether evaluating `e` may call a function (or run statements) whose
 effects could be observed: calls of functions in `pure` don't count. -/
@@ -126,9 +136,11 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
       | some s => !pure.contains s
       | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .stmtExpr .. => true
-  -- The operand of `objectSize` is not evaluated.
+  -- The operand of `objectSize` is not evaluated, nor an operand of
+  -- `overflowP` without side effects (`Fuel.builtin`).
   | .builtin b args _ _ => b == .memcpy || b == .embedder ||
-    (!(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ => mayCall pure x)
+    (!(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
+      !((b matches .overflowP ..) && x.effectFree) && mayCall pure x)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
@@ -2059,6 +2071,15 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
   if let .objectSize t _ := b then
     let tg := (← get).ctx.target
     return .int (if t < 2 then ((2 ^ tg.intWidth tg.sizeT - 1 : Nat) : Int) else 0)
+  -- The third operand of `overflowP` is evaluated for its side effects
+  -- only, as GCC does: not at all when it has none (`Expr.effectFree`),
+  -- and without the final read of its value (`overflowWitnessEffects`).
+  let args := match b with
+    | .overflowP .. =>
+      if args.size = 3 then
+        if args[2]!.effectFree then #[args[0]!, args[1]!] else args.set! 2 (overflowWitnessEffects args[2]!)
+      else args
+    | _ => args
   let (vs, _, _) ← evalOperands dn loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
@@ -2124,12 +2145,8 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     let _ ← writeLV { ptr := q, ty := pt.unqual, align := ← typeAlign pt.ty } (.int wrapped) loc
     return .int (if wrapped == r then 0 else 1)
   | .overflowP op sg w =>
-    -- The third operand is evaluated, for its type only.
-    let x ← intArg 0
-    let y ← intArg 1
-    let r := match op with | .add => x + y | .sub => x - y | .mul => x * y
-    let fits := if sg then -(2 ^ (w - 1) : Int) ≤ r ∧ r < 2 ^ (w - 1) else 0 ≤ r ∧ r < 2 ^ w
-    return .int (if fits then 0 else 1)
+    -- The third operand gives only its type's range (`sg`, `w`).
+    return .int (Builtin.overflowPValue op sg w (← intArg 0) (← intArg 1))
   | .vaArgPackLen => return .int (← get).frame.varargs.size
   | .vaArgPack => internal loc "__builtin_va_arg_pack() that is not the last argument of a call"
   | .objectSize .. => internal loc "object size builtin"
