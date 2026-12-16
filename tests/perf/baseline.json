@@ -23,7 +23,13 @@
       "serialise": 0.04744521907383581
     },
     "block-chains [json]": {
-      "serialise": 1.0221798843375665
+      "serialise": 1.968227664672377
+    },
+    "block-deep-chains [json]": {
+      "serialise": 1.9449830362472702
+    },
+    "block-shared-chain [json]": {
+      "serialise": 0.848216814448487
     },
     "block-statics": {
       "check": 9.22872601682428,
@@ -34,7 +40,10 @@
       "serialise": 0.3242984789170128
     },
     "block-statics [json]": {
-      "serialise": 4.888052814279572
+      "serialise": 5.145445754453825
+    },
+    "block-wide-params [json]": {
+      "serialise": 0.7747409017809279
     },
     "callback-globals": {
       "check": 13.910122807837272,

@@ -330,6 +330,47 @@ def gen_block_statics(n):
     return "\n".join(out) + "\n"
 
 
+def gen_block_deep_chains(n):
+    """32 functions, each building the chain of `block_chain` n deep (the
+    depth grows, not the number of blocks): the JSON encoder compares each
+    block's last type with the one before it, equal but built separately,
+    which must take time linear in the depth (exponential when each pair of
+    nodes is compared once per path to it, issue #98)."""
+    out = []
+    for k in range(32):
+        out += [f"void f{k}(void) {{", *block_chain(n), f"  T{n} x; (void)x;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_block_wide_params(n):
+    """Two functions, each declaring a typedef of a pointer to a function
+    with n parameters, each a pointer to a distinct function type: the JSON
+    encoder's comparison of the two (equal, built separately) must pass its
+    memo on linearly (quadratic when each insertion copies it, the review
+    of PR #137)."""
+    ps = ", ".join(f"int (*)(char (*)[{i + 1}])" for i in range(n))
+    out = []
+    for k in range(2):
+        out += [f"void f{k}(void) {{", f"  typedef void (*W)({ps});", "  W x; (void)x;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_block_shared_chain(n):
+    """Two functions, each declaring a typedef P of a pointer type n deep and
+    a typedef of a pointer to a function with n/256 parameters of type P:
+    the JSON encoder's comparison of the two function types (equal, built
+    separately) must walk P's chain once, not once per parameter
+    (quadratic, the review of PR #137). The parameters are n/256 and not n,
+    as the checker takes time proportional to their number times the depth
+    (issue #151)."""
+    ps = ", ".join(["P"] * max(1, n // 256))
+    out = []
+    for k in range(2):
+        out += [f"void f{k}(void) {{", f"  typedef int {'*' * n}P;", f"  typedef void (*F)({ps});",
+                "  F x; (void)x;", "}"]
+    return "\n".join(out) + "\n"
+
+
 def gen_callback_globals(n):
     """Eight objects of pointers to distinct unary function types, then n
     objects of pointers to functions taking one type n deep, each object's
@@ -503,9 +544,12 @@ SHAPES = [
     # development host.
     ("callback-globals", gen_callback_globals, [64000, 128000, 256000]),
     ("array-lengths", gen_array_lengths, [2000, 4000, 8000, 16000]),
+    ("block-deep-chains", gen_block_deep_chains, [500, 1000, 2000]),
+    ("block-wide-params", gen_block_wide_params, [4000, 8000, 16000]),
+    ("block-shared-chain", gen_block_shared_chain, [32000, 64000, 128000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
-JSON_ONLY = {"array-lengths"}
+JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain"}
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at two sizes at least, so that their scaling is checked
 # and not skipped as too short (`scaling_failures`).
@@ -515,6 +559,9 @@ COVERED = {
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
     "callback-globals": {"check"},
+    "block-deep-chains [json]": {"serialise"},
+    "block-wide-params [json]": {"serialise"},
+    "block-shared-chain [json]": {"serialise"},
 }
 
 
