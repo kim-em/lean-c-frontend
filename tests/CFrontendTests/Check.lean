@@ -935,6 +935,49 @@ def transparentTests : List TestCase :=
      (prog #[] #[] #[tuU true true #[{ name := some "l", type := longT, offset := 0, align := 8 },
                                      { name := some "i", type := intT, offset := 0, align := 4 }]])]
 
+/-! ## Discarded values, `return` and builtin result types (#138) -/
+
+def dCVoidT : QualType := .mk .void { const := true } none
+def dUlongT := ty (.int .ulong)
+def dParams : Array Param :=
+  #[param "x" intT, param "y" dUlongT, param "d" (ptr voidT), param "s" (ptr dCVoidT)]
+/-- `R h(int x, unsigned long y, void *d, const void *s) { body }`. -/
+def dFn (ret : QualType) (body : Array Stmt) : Program :=
+  prog #[fn "h" (.mk ret (dParams.toList.map (·.var.type)) false true) dParams #[] (some (.block #[] body))]
+def dX := local_ "x" intT
+def dVoid (body : Array Stmt) : Program := dFn voidT (body.push (.ret none))
+def dCompound (toC fromC : ConvKind) : Program :=
+  dVoid #[.expr (e (.compoundAssign .add (.signed 32) dX (ic 1) intT toC fromC false) intT)]
+def dBswap (resT : QualType) : Program :=
+  dVoid #[.expr (e (.builtin (.bswap 64) #[rd (local_ "y" dUlongT)] "__builtin_bswap64" false) resT)]
+def dSize (c : Expr := ic 16) : Expr := e (.conv .assign c false false) dUlongT
+def dMemcpy (resT : QualType) (dst : Expr := rd (local_ "d" (ptr voidT))) (n : Expr := dSize) : Program :=
+  dVoid #[.expr (e (.builtin .memcpy #[dst, rd (local_ "s" (ptr dCVoidT)), n] "__builtin_memcpy" false) resT)]
+
+def discardTests : List TestCase :=
+  [pass "x; with its lvalue conversion" (dVoid #[.expr (rd dX)]),
+   reject "x; as a bare lvalue" (dVoid #[.expr dX]),
+   pass "(x, 1)" (dVoid #[.expr (e (.comma (rd dX) (ic 1)) intT)]),
+   reject "(x, 1) with a bare lvalue on the left" (dVoid #[.expr (e (.comma dX (ic 1)) intT)]),
+   pass "x += 1" (dCompound .usualArith .assign),
+   reject "x += 1 converted to the computation type by a cast" (dCompound .cast .assign),
+   reject "x += 1 converted back by a cast" (dCompound .usualArith .cast),
+   reject "x += 1 converted back by the usual arithmetic conversions" (dCompound .usualArith .usualArith),
+   pass "x += 1 as GCC's atomic fetch builtins compute it" (dCompound .assign .assign),
+   pass "__builtin_bswap64(y) of type unsigned long" (dBswap dUlongT),
+   reject "__builtin_bswap64(y) of type unsigned long long" (dBswap (ty (.int .ullong))),
+   pass "return; in a void function" (dVoid #[]),
+   reject "return (void)0; in a void function"
+     (dFn voidT #[.ret (some (e (.conv .toVoid (ic 0) false false) voidT))]),
+   pass "__builtin_memcpy(d, s, 16)" (dMemcpy (ptr voidT)),
+   reject "__builtin_memcpy(d, s, 16) of type void * const"
+     (dMemcpy (.mk (.pointer voidT) { const := true } none)),
+   reject "__builtin_memcpy(d, s, 16) of type const void *, d converted to it"
+     (dMemcpy (ptr dCVoidT) (e (.conv .pointerToPointer (rd (local_ "d" (ptr voidT))) false false) (ptr dCVoidT))),
+   reject "__builtin_memcpy with an __int128 constant size" (dMemcpy (ptr voidT) (n := dSize (ic 16 (ty (.int .int128))))),
+   reject "__builtin_memcpy with a const int constant size"
+     (dMemcpy (ptr voidT) (n := dSize (ic 16 (.mk (.int .int) { const := true } none))))]
+
 def suites : List (String × List TestCase) :=
   [("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
@@ -945,6 +988,7 @@ def suites : List (String × List TestCase) :=
    ("checker: typedefs", typedefTests),
    ("checker: unevaluated operands", unevaluatedTests), ("checker: scale", scaleTests),
    ("checker: nested composites", compositeScaleTests), ("checker: complex arithmetic", complexTests),
-   ("checker: transparent unions", transparentTests)]
+   ("checker: transparent unions", transparentTests),
+   ("checker: discarded values, returns and builtin types", discardTests)]
 
 end CFrontendTests.CheckTests

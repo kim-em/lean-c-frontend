@@ -1773,9 +1773,11 @@ def CondOK (c a b : Expr) (T : QualType) (cat : ValueCat) : Prop :=
     b.cat = .rvalue ∧ T.quals = {} ∧ a.ty.ty.erase = T.ty.erase ∧ b.ty.ty.erase = T.ty.erase ∧
     (T.ty = .void ∨ isScalarTy Γ.target Γ.prog T.ty ∨ isCompositeTy T.ty)
 
-/-- The comma operator (6.5.17): the result is the right operand's value. -/
-def CommaOK (r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
-  cat = .rvalue ∧ r.cat = .rvalue ∧ T.erase = r.ty.erase
+/-- The comma operator (6.5.17): the result is the right operand's value.
+The left operand, evaluated as a void expression, is an rvalue: an lvalue
+there has its lvalue conversion (6.3.2.1p2), as the elaborator gives it. -/
+def CommaOK (l r : Expr) (T : QualType) (cat : ValueCat) : Prop :=
+  cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.erase = r.ty.erase
 
 /-- An operand a subscript `E1[E2]` (6.5.2.1p2) dereferences: the sum of
 a pointer and an index (`ptrAdd` or `vmPtrAdd`, adding), not a pointer to
@@ -1874,7 +1876,14 @@ or `R`, at least one of them `T'`, the right operand not converted
 implicitly from a real type (`isRealToComplexUsual`); `toC` is the usual
 arithmetic conversion (so the left operand is not narrowed); the
 operation's result has type `T'`, so `fromC` converts from `T'` (not from
-`ct`) to the left operand's type, as if by assignment (or to `_Bool`). -/
+`ct`) to the left operand's type, as if by assignment (or to `_Bool`).
+
+With a real kind, the conversions are those of 6.5.16.2p3: `toC` is the
+usual arithmetic conversion (the integer promotion of a shift's left
+operand, 6.5.7p3), or the conversion as if by assignment of GCC's atomic
+fetch builtins' operation on a copy of the object (`__atomic_fetch_add`,
+docs/AST.md, *Atomic operations*), and `fromC` is the conversion as if by
+assignment. -/
 def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
     (toC fromC : ConvKind) (T : QualType) (cat : ValueCat) : Prop :=
   cat = .rvalue ∧ LvalueShapeOK Γ l ∧ r.cat = .rvalue ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase ∧
@@ -1889,6 +1898,7 @@ def CompoundAssignOK (op : ArithOp) (k : ArithKind) (l r : Expr) (ct : QualType)
   | none =>
     isRealTy Γ.target Γ.prog l.ty.ty ∧ isRealTy Γ.target Γ.prog r.ty.ty ∧ isPromotedArith Γ.target ct.ty ∧
       arithKindOf Γ.target Γ.prog ct.ty = some k ∧
+      (toC = .usualArith ∨ toC = .intPromotion ∨ toC = .assign) ∧ fromC = .assign ∧
       (if op.isShift then isPromotedArith Γ.target r.ty.ty ∧ isIntegerTy Γ.prog r.ty.ty ∧
          NoPendingPromotion Γ r ∧ promotedLvalueTy? Γ l = some ct.ty
        else r.ty.ty.erase = ct.ty.erase) ∧
@@ -2061,19 +2071,40 @@ def embedderOK (d : BuiltinDecl) (args : Array Expr) (T : QualType) : Bool :=
   | .common, c :: _ => decide (T.ty.erase = c.ty.ty.erase)
   | .common, [] => false
 
+/-- The size operand of `memcpy`: when it converts an integer constant, the
+constant has an unqualified standard integer type or an enumerated type,
+as the elaborator gives an integer or character constant (C17 6.4.4.1p5,
+6.4.4.4p10) or a C23 enumeration constant (6.7.2.2). -/
+def MemcpyConstSizeOK (n : Expr) : Prop :=
+  match n.node with
+  | .conv _ x _ _ =>
+    match x.node with
+    | .intConst _ =>
+      x.ty.quals = {} ∧
+      match x.ty.ty with
+      | .int k => k ≠ .int128 ∧ k ≠ .uint128 ∧ (k matches .bits ..) = false
+      | .enum _ => True
+      | _ => False
+    | _ => True
+  | _ => True
+
 /-- The builtins (GCC manual, *Other Builtins*, *Integer Overflow Builtins*;
 C11 7.16.1 for the `va_` macros), with fixed operand types:
 * `va_start(ap)` in a variadic function, `va_end(ap)`, `va_copy(d, s)`:
   `va_list` pointers (`isVaPtr`), result `void`;
 * `unreachable()`, `trap()`: no operands, result `void`;
-* `bswap{16,32,64}(x)`: `x` and the result are unsigned of that width;
+* `bswap{16,32,64}(x)`: `x` and the result are unsigned of that width, of
+  the same type (the operand is converted to the parameter type);
 * `clz`, `ctz`, `popcount` at width 32 or 64: an unsigned operand of that
   width, an `int` result;
 * `fabs`, `sqrt`: `double` to `double`;
 * `complex(re, im)`: `re` and `im` of the same real floating type `R`,
   `float` or `double` (not converted); the result `R _Complex`;
-* `memcpy(d, s, n)`: pointers to `void` and a `size_t`; the result is `d`'s
-  type;
+* `memcpy(d, s, n)`: pointers to `void` and a `size_t`; the result is
+  `void *`, unqualified (7.24.2.1p1), and `d` is converted to it. An integer
+  constant that `n` converts has an unqualified type that is a standard
+  integer type or an enumerated type (6.4.4.1p5, 6.4.4.3p2, C23 6.7.2.2),
+  as the elaborator gives it;
 * `{add,sub,mul}_overflow(a, b, r)`: integer operands and a pointer to a
   non-`const`, non-`_Bool`, non-enumerated integer type; a `_Bool` result;
 * `{add,sub,mul}_overflow_p sg w (a, b, c)`: integer operands, the third
@@ -2099,7 +2130,8 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
   | .vaCopy, [d, s] => isVaPtr d ∧ isVaPtr s ∧ T.ty = .void
   | .unreachable, [] | .trap, [] => T.ty = .void
   | .bswap w, [x] =>
-    (w = 16 ∨ w = 32 ∨ w = 64) ∧ isUnsignedOfWidth Γ w x.ty.ty ∧ isUnsignedOfWidth Γ w T.ty
+    (w = 16 ∨ w = 32 ∨ w = 64) ∧ isUnsignedOfWidth Γ w x.ty.ty ∧ isUnsignedOfWidth Γ w T.ty ∧
+      x.ty.ty = T.ty
   | .clz w, [x] | .ctz w, [x] | .popcount w, [x] =>
     (w = 32 ∨ w = 64) ∧ isUnsignedOfWidth Γ w x.ty.ty ∧ T.ty = .int .int
   | .fabs, [x] | .sqrt, [x] => x.ty.ty = .float .double ∧ T.ty = .float .double
@@ -2111,7 +2143,8 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
     (match d.ty.ty, s.ty.ty with
      | .pointer a, .pointer b => a.ty = .void ∧ b.ty = .void
      | _, _ => False) ∧
-    n.ty.ty = .int Γ.target.sizeT ∧ T.ty.erase = d.ty.ty.erase
+    n.ty.ty = .int Γ.target.sizeT ∧ T.ty.erase = d.ty.ty.erase ∧
+    T.quals = {} ∧ T.ty = .pointer (.mk .void {} none) ∧ MemcpyConstSizeOK n
   | .overflow op, [a, b, r] =>
     isIntegerTy Γ.prog a.ty.ty ∧ isIntegerTy Γ.prog b.ty.ty ∧
     (match r.ty.ty with
@@ -2637,7 +2670,7 @@ inductive ExprWT : Env → Expr → Prop
       ExprWT Γ (.mk (.logOr l r) T cat loc)
   | cond : Common Γ T cat → CondOK Γ c a b T cat → ExprWT Γ c → ExprWT Γ a → ExprWT Γ b →
       ExprWT Γ (.mk (.cond c a b) T cat loc)
-  | comma : Common Γ T cat → CommaOK r T cat → ExprWT Γ l → ExprWT Γ r →
+  | comma : Common Γ T cat → CommaOK l r T cat → ExprWT Γ l → ExprWT Γ r →
       ExprWT Γ (.mk (.comma l r) T cat loc)
   | deref : Common Γ T cat → DerefOK x sub T cat → ExprWT Γ x → ExprWT Γ (.mk (.deref x sub) T cat loc)
   /-- The operand is not an explicit register variable (6.5.3.2p1: not
@@ -2717,7 +2750,9 @@ inductive InitStepWT : Env → CType → InitStep → Prop
 
 /-- Well-formed statements. -/
 inductive StmtWT : Env → Stmt → Prop
-  | expr : ExprWT Γ e → StmtWT Γ (.expr e)
+  /-- An expression statement (6.8.3), evaluated as a void expression: an
+  rvalue (an lvalue has its lvalue conversion, 6.3.2.1p2). -/
+  | expr : e.cat = .rvalue → ExprWT Γ e → StmtWT Γ (.expr e)
   /-- The declaration point of an automatic object in scope (6.7.9, 6.8p3):
   one of the innermost block's (or statement expression's) `locals`, so
   never a parameter. -/
@@ -2749,8 +2784,9 @@ inductive StmtWT : Env → Stmt → Prop
   /-- `return;` only in a function returning `void` (6.8.6.4p1). -/
   | retNone : Γ.ret.ty = .void → LeavesOK Γ [] Γ.frees → StmtWT Γ (.ret none)
   /-- `return e;`: `e` is an rvalue converted to the (non-atomic) return
-  type (6.8.6.4p3). -/
-  | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.nonAtomic.erase → LeavesOK Γ [] Γ.frees →
+  type (6.8.6.4p3), which is not `void` (6.8.6.4p1). -/
+  | retSome : e.cat = .rvalue → e.ty.ty.erase = Γ.ret.ty.nonAtomic.erase → Γ.ret.ty ≠ .void →
+      LeavesOK Γ [] Γ.frees →
       ExprWT Γ e → StmtWT Γ (.ret (some e))
   | null : StmtWT Γ .null
   /-- A jump that leaves variable length arrays `fs`, which it frees. -/
