@@ -1430,8 +1430,11 @@ partial def params : P Params := do
     if specs.isEmpty then
       fail "parse.expected" s!"expected a parameter declaration, found {describe (← peek)}"
     let d ← declarator true
+    -- GNU attributes after the declarator apply to the parameter, as they
+    -- do after an init-declarator (GCC). C23 attributes cannot be there.
+    let as ← attributes (gnuOnly := true)
     if let some n := declName d then declareName n false
-    ps := ps.push (.mk l specs d)
+    ps := ps.push (.mk l specs d as)
     if !(← tryPunct .comma) then break
   return .prototype ps variadic
 
@@ -1913,7 +1916,7 @@ partial def externalDecl : P ExternalDecl := do
       | some (.prototype ps _), none =>
         for p in ps do
           match p with
-          | .mk _ _ pd => if let some n := declName pd then declareName n false
+          | .mk _ _ pd _ => if let some n := declName pd then declareName n false
       | some (.identList ns), _ => for (_, n) in ns do declareName n false
       | _, _ => pure ()
       let body ← compound
@@ -1928,14 +1931,14 @@ partial def checkParamNames (d : Declarator) : P Unit := do
   let some (.prototype ps _) := definitionParams d | return
   let loneVoid := ps.size == 1 && match ps[0]? with
     | none => false
-    | some (ParamDecl.mk _ specs (.mk #[] .abstract)) =>
+    | some (ParamDecl.mk _ specs (.mk #[] .abstract) _) =>
       specs.all fun
         | .type (.base _ .void) | .type (.typedefName ..) | .qual .. | .attr _ => true
         | _ => false
     | _ => false
   if loneVoid then return
   for p in ps do
-    let .mk pl _ pd := p
+    let .mk pl _ pd _ := p
     if (declName pd).isNone then
       report pl "parse.param-name"
         "omitting a parameter name in a function definition requires C23"

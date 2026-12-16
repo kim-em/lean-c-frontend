@@ -2680,7 +2680,8 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- `common` and `nocommon`: GCC takes the declarator's and those after
   -- it first, then those before the declarator, then the specifiers'; the
   -- first wins, and a later conflicting one is ignored with a warning.
-  let a0 ← processAttrs H .decl attrs0 { ((s.attrs.merge la).merge d.attrs) with common := d.attrs.common }
+  let a0 ← processAttrs H .decl attrs0
+    { ((s.attrs.merge la).merge d.attrs) with common := d.attrs.common, modes := #[] }
   let mut common := a0.common
   for c in [la.common, s.attrs.common] do
     match common, c with
@@ -2695,7 +2696,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- those after it in order, then those before the declarator (`lead`),
   -- then the specifiers' (so the first of these with an `aligned` wins).
   let a := { a with lastAligned := s.attrs.lastAligned <|> la.lastAligned <|> a.lastAligned }
-  let d := { d with type := ← applyMode d.type a }
+  let d := { d with type := ← applyMode d.type (declModes s.attrs d.attrs a0 la) }
   let some (name, pos) := d.name
     | fail l.pos "decl.no-name" "declaration without a name"
   -- `common` and `nocommon` apply to objects only (GCC warns, and ignores
@@ -3819,8 +3820,10 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           -- The attributes before and after the declarator, as on a
           -- prototype's parameter: `mode` gives the declared type, before
           -- the adjustment (`int x __attribute__((mode(DI)));` is a `long`).
-          let a ← processAttrs H .param (lead ++ attrs) (s.attrs.merge dd.attrs)
-          let dd := { dd with type := ← applyMode dd.type a }
+          let la ← processAttrs H .param lead { s.attrs.merge dd.attrs with modes := #[] }
+          let ta ← processAttrs H .param attrs { la with modes := #[] }
+          rejectSection ta dd.name
+          let dd := { dd with type := ← applyMode dd.type (declModes s.attrs dd.attrs ta la) }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
           if !names.any (·.1 == n) then
@@ -3865,7 +3868,7 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   let a ← processAttrs H .decl #[] (s.attrs.merge d.attrs)
   -- `mode` applies to the function, as on its declarations (GCC rejects a
   -- floating mode there).
-  let _ ← applyMode (.ofType (.function ft)) a
+  let _ ← applyMode (.ofType (.function ft)) (declModes s.attrs d.attrs)
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos ft s a none true

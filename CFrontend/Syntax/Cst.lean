@@ -225,8 +225,10 @@ inductive Params where
   /-- `()` -/
   | empty
 
+/-- A parameter declaration. `attrs` are the GNU attributes after the
+declarator (GCC accepts them there, as after an init-declarator). -/
 inductive ParamDecl where
-  | mk (loc : Loc) (specs : Array DeclSpec) (decl : Declarator)
+  | mk (loc : Loc) (specs : Array DeclSpec) (decl : Declarator) (attrs : Array Attribute)
 
 inductive TypeName where
   | mk (loc : Loc) (specs : Array DeclSpec) (decl : Declarator)

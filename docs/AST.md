@@ -676,7 +676,9 @@ Each `GlobalVar` records:
   is at least `explicitAlign`, and more
   when the type needs more (`int k __attribute__((aligned(2)))` has
   `align` 4 and `explicitAlign` 2);
-- its `section`, `alias`, `weak`, `visibility` and `used` attributes. A
+- its `section`, `alias`, `weak`, `visibility` and `used` attributes
+  (`section` on a parameter or a member is an error,
+  `attr.section-not-allowed`, as in GCC). A
   `section` or assembler name that conflicts with one an earlier
   declaration gave is ignored with a warning (`attr.section-conflict`,
   `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias
@@ -2506,7 +2508,15 @@ These attributes are honoured:
   gives the declared type, before its adjustment, so it changes the
   prototype (`double __attribute__((mode(SF))) x` is a `float`
   parameter); on a function, declared or defined, it applies to the
-  function. GCC rejects a floating mode on any other type, and an integer
+  function. With several modes on one declaration, each applies to the
+  type the ones before it give, in GCC's order (GCC 11 and 15, checked
+  with `_Generic`): those of C23 attributes after the type specifiers,
+  then the declarator's, then those after it, then those before a
+  declarator other than the first, then the specifiers', whose runs of
+  consecutive attributes apply from the last to the first. So the
+  specifiers' mode wins (`int __attribute__((mode(QI))) x
+  __attribute__((mode(HI)))` is a `signed char`; #135), and each mode must
+  suit the type it applies to. GCC rejects a floating mode on any other type, and an integer
   mode on a floating or complex type (`attr.mode-type`). An integer mode on `_Bool`, an enumeration or a
   pointer, and every other mode, including the other floating modes (`HF`,
   `XF`, `TF`, ...), the complex modes (`SC`, `DC`) and the vector modes, is

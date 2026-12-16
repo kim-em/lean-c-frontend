@@ -1,0 +1,25 @@
+composite #1 struct s: size 6, align 2
+  m1: signed char at byte 0
+  m2: short at byte 2
+  m3: short at byte 4
+object o1: signed char, external linkage, tentative definition, align 1
+object o2: short, external linkage, tentative definition, align 2
+object o3: short, external linkage, tentative definition, align 2
+object o4: short, external linkage, tentative definition, align 2
+object o5: short, external linkage, tentative definition, align 2
+object o6: signed char, external linkage, tentative definition, align 1
+object o7: const signed char, external linkage, tentative definition, align 1, read-only
+object o8: long, external linkage, tentative definition, align 8
+object o9: long, external linkage, tentative definition, align 8
+object a0: int, external linkage, tentative definition, align 4
+object o10: signed char, external linkage, tentative definition, align 1
+object a1: short, external linkage, tentative definition, align 2
+object o11: short, external linkage, tentative definition, align 2
+object o12: float, external linkage, tentative definition, align 4
+object o13: unsigned long, external linkage, tentative definition, align 8
+function p1: int (signed char), external linkage, no definition
+function p2: int (short), external linkage, no definition
+function p3: int (short), external linkage, no definition
+function p4: int (signed char), external linkage, no definition
+function p5: int (float), external linkage, no definition
+function kr: int (), external linkage, external definition

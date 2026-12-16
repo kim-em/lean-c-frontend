@@ -231,7 +231,7 @@ def parserTests : List TestCase :=
      -- `n` shadows the typedef: `sizeof (n)` is of the parameter, not the type.
      (match parse1 "typedef int n; void f(int n, int a[sizeof (n)]);" with
       | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ _ (.prototype #[_,
-          .mk _ _ (.mk #[] (.array _ _ _ _ (.expr (.sizeofExpr _ (.ident _ "n"))) _))] _) _)) _ _ _])) => true
+          .mk _ _ (.mk #[] (.array _ _ _ _ (.expr (.sizeofExpr _ (.ident _ "n"))) _)) _] _) _)) _ _ _])) => true
       | _ => false),
    checkEq "recovery continues" ((parseText Dialect.default "t.c"
        "int a = ; int b; int c = (; int d;").1.decls.size) 2,
@@ -502,8 +502,16 @@ def reviewTests : List TestCase :=
    check "an abstract function parameter after a GNU attribute"
      (match parse1 "void f(int (__attribute__((unused)) int));" with
       | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ _ (.prototype #[.mk _ _
-          (.mk #[] (.func _ .abstract (.prototype #[_] false) _))] false) _)) _ _ _])) => true
+          (.mk #[] (.func _ .abstract (.prototype #[_] false) _)) #[]] false) _)) _ _ _])) => true
       | _ => false),
+   check "GNU attributes after a parameter's declarator belong to the parameter"
+     (match parse1 "int f(int p __attribute__((unused)), int (*)(int) __attribute__((a, b)) __attribute__((c)));" with
+      | some (.decl (.mk _ _ #[.mk _ _ (.mk #[] (.func _ _ (.prototype #[
+          .mk _ _ (.mk #[] (.name _ "p" #[])) #[_],
+          .mk _ _ (.mk #[] (.func _ (.paren #[] (.mk #[_] .abstract)) _ #[])) #[_, _, _]] false) _)) _ _ _])) => true
+      | _ => false),
+   check "GNU attributes after a parameter's declarator in a definition"
+     (roundTrips "int g(int p __attribute__((unused)), int q[2] __attribute__((unused))) { return p; }"),
    check "an abstract function parameter after a C23 attribute"
      (parse1 "void f(int ([[maybe_unused]] int));" c23).isSome,
    check "a parenthesised declarator after a GNU attribute"
