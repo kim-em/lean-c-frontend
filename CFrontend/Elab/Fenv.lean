@@ -53,6 +53,17 @@ def flagNode (ty : QualType) : ExprNode → ExprNode
     .atomicRMW (.arith op k ct tc fc (fe || floatingArith k)) o v old mo
   | n => n
 
+/-- Whether `flagNode ty n` would set the flag: `n` is a floating-point
+operation (`flagged (flagNode ty n)` is `flagged n || floatingOp ty n`),
+answered without building the node. -/
+def floatingOp (ty : QualType) : ExprNode → Bool
+  | .conv k x _ _ => floatingConv k x ty.ty
+  | .arith _ k _ _ _ | .compoundAssign _ k _ _ _ _ _ _ | .incDec _ _ _ k _ _
+  | .atomicRMW (.arith _ k _ _ _ _) .. => floatingArith k
+  | .cmp _ k _ _ _ => floatingCmp k
+  | .builtin b _ _ _ => b == .sqrt
+  | _ => false
+
 mutual
 /-- Set the flag on the floating-point operations of an expression, but
 for those of the statement expressions in it whose state is off. -/
@@ -197,7 +208,9 @@ abbrev Evidence := Bool × Bool
 mutual
 partial def evE (deep : Bool) (e : Expr) (acc : Evidence) : Evidence :=
   let fl := flagged e.node
-  let acc := (acc.1 || fl, acc.2 || (!fl && flagged (flagNode e.ty e.node)))
+  -- (A new pair only when the evidence changes, not for every node.)
+  let acc := if fl then (if acc.1 then acc else (true, acc.2))
+    else if !acc.2 && floatingOp e.ty e.node then (acc.1, true) else acc
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType ..
   | .atomicFence _ | .atomicSignalFence _ => acc
