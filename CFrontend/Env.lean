@@ -178,7 +178,7 @@ def lookup (env : Env) (path : String) : Option FileEntry :=
 def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {}) :
     InternalCpp.Config :=
   { dialect := env.dialect, target := env.target, dirs := env.searchDirs, date := env.date,
-    time := env.time, collect, track,
+    time := env.time, collect, track, noLibcBuiltins := env.profile.rejects .libcBuiltin,
     limits := { limits with maxOutputBytes := env.maxPreprocessedBytes } }
 
 /-- The host that reads `lookup` and nothing else. Its actions use no

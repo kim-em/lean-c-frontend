@@ -11,7 +11,8 @@ elaborator rejects each use of a rejected class with an ordinary error
 diagnostic, `profile.NAME`, and the preprocessors (both of them) see the
 matching predefined macros (`__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
 `__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`, no `__STDC_IEC_559__`, and the
-frontend's own `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`). One
+frontend's own `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` and
+`__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`). One
 class, `annex-f`, has no construct to reject and changes only the macros. `docs/INTERFACE.md`,
 *Elaboration profiles*, says exactly what each class covers.
 -/
@@ -69,6 +70,24 @@ inductive ProfileFeature where
   `IntKind.bits` kind, or which is a bit-field value whose type (GCC's type
   of the field) is not the field's declared type. -/
   | bitFieldType
+  /-- GCC's `mode` attribute where it changes the type it applies to
+  (`int x __attribute__((mode(DI)))`, a `long`; `double d
+  __attribute__((mode(SF)))`, a `float`; `long long y
+  __attribute__((mode(DI)))`, a `long`), on declarations, members,
+  parameters and typedefs (#114). One that gives the type it applies to
+  (`int z __attribute__((mode(SI)))`) is not rejected. -/
+  | modeAttr
+  /-- The machine-specific constraint letters of `asm` operands (GCC
+  manual, *Machine Constraints*), as written: on x86-64 the register
+  classes `a`, `b`, `c`, `d`, `S`, `D`, `q` and `x` and the immediate
+  `N`; on AArch64 the register class `x` (#114). The generic letters `r`,
+  `m`, `i`, `n` and the matching digits stay accepted. -/
+  | machineConstraint
+  /-- GCC's libc string and memory builtins (`__builtin_strlen`,
+  `__builtin_memset`, ..., `Ast.libcBuiltinNames`; #106), which are then
+  unknown builtins: `__has_builtin` is 0 for them, and a call of one is
+  rejected (#114). `__builtin_memcpy` is not among them (`memcpy`). -/
+  | libcBuiltin
   /-- The claim of Annex F (IEC 60559) conformance, `__STDC_IEC_559__`. No
   construct of the program is rejected: the class only changes the
   predefined macros (no `__STDC_IEC_559__`, and `__GCC_IEC_559` and
@@ -85,7 +104,7 @@ namespace ProfileFeature
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
     .bitInt, .memcpyNonConstant, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-    .annexF]
+    .modeAttr, .machineConstraint, .libcBuiltin, .annexF]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -104,6 +123,9 @@ def name : ProfileFeature → String
   | .registerVariable => "register-variable"
   | .nonscalarCast => "nonscalar-cast"
   | .bitFieldType => "bit-field-type"
+  | .modeAttr => "mode"
+  | .machineConstraint => "machine-constraint"
+  | .libcBuiltin => "libc-builtin"
   | .annexF => "annex-f"
 
 instance : ToString ProfileFeature := ⟨name⟩
@@ -129,6 +151,9 @@ def description : ProfileFeature → String
   | .registerVariable => "explicit register variables"
   | .nonscalarCast => "casts to a type that is neither scalar nor void"
   | .bitFieldType => "GCC's types of bit-field widths"
+  | .modeAttr => "mode attributes that change the type"
+  | .machineConstraint => "machine-specific asm constraint letters"
+  | .libcBuiltin => "GCC's libc string and memory builtins"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
 
 end ProfileFeature

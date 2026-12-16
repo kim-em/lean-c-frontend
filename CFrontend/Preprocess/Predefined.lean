@@ -130,7 +130,9 @@ rejects `__int128` omits `__SIZEOF_INT128__`, as GCC does on targets without
 it. One that rejects `long double` defines `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`
 (1), for the frontend's `<math.h>`, whose `long double` functions are then
 declared and not defined, so that including it is not a use of `long double`
-values. One that rejects Annex F omits `__STDC_IEC_559__` and sets
+values. One that rejects the libc builtins defines
+`__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` (1), for programs (`__has_builtin`
+is then 0 for them, from the profile itself). One that rejects Annex F omits `__STDC_IEC_559__` and sets
 `__GCC_IEC_559` and `__GCC_IEC_559_COMPLEX` to 0. Rejecting thread-local storage does not define `__STDC_NO_THREADS__`:
 that macro says that `<threads.h>` is missing (C11 6.10.8.3), and the header
 needs no thread-local storage. -/
@@ -160,6 +162,8 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   -- The frontend's own headers then declare, and do not define, the
   -- functions on `long double` values of `<math.h>`.
   if p.rejects .longDouble then ms := ms.push (obj "__LEAN_C_FRONTEND_NO_LONG_DOUBLE__" "1")
+  -- For programs: `__has_builtin` follows the profile itself.
+  if p.rejects .libcBuiltin then ms := ms.push (obj "__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__" "1")
   -- Annex F (IEC 60559), unless the profile rejects the claim: then the
   -- standard macro is not defined, and GCC's macros are 0, so that glibc's
   -- `stdc-predef.h` does not define it either (nor, in C23,

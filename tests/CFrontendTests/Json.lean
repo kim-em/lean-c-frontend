@@ -532,6 +532,82 @@ def ast : List TestCase :=
      (let t := JsonCodec.encodeString (elabC "static int v;")
       (t.splitOn "\"scope\":\"file\",\"status\":\"tentative\",\"storage\":\"static\"}").length == 2 &&
         (t.splitOn "\"implicit\"").length == 1),
+   -- #111: each declaration's alignment specifiers and their spelling.
+   check "_Alignas and GNU aligned are told apart, per declaration (#111, case 1)"
+     (let q := elabC "_Alignas(16) int a;\nint b __attribute__((aligned(16)));\n_Alignas(8) int m __attribute__((aligned(16)));"
+      let specs (n : String) := (q.globals.find? (·.name == n)).map fun g =>
+        (g.align, g.explicitAlign, g.declLocs.toList.map fun d => (d.alignas, d.gnuAligned))
+      specs "a" == some (16, some 16, [(some 16, none)]) &&
+        specs "b" == some (16, some 16, [(none, some 16)]) &&
+        specs "m" == some (16, some 16, [(some 8, some 16)]) && encodeDecode q == some q),
+   check "C23's alignas and [[gnu::aligned]] are spelled as _Alignas and aligned (#111)"
+     (let q := elabC "alignas(8) int a;\nint n [[gnu::aligned(8)]];" ⟨.c23, false⟩
+      let specs (n : String) := (q.globals.find? (·.name == n)).map fun g =>
+        g.declLocs.toList.map fun d => (d.alignas, d.gnuAligned)
+      specs "a" == some [(some 8, none)] && specs "n" == some [(none, some 8)]),
+   check "a specifier equal to the type's alignment is recorded (#111, case 2)"
+     (let q := elabC "struct s { int x; };\n_Alignas(4) struct s g;\nstruct s h;\n_Alignas(int) struct s k;\n_Alignas(0) int z;"
+      let specs (n : String) := (q.globals.find? (·.name == n)).map fun g =>
+        (g.align, g.declLocs.toList.map fun d => (d.alignas, d.gnuAligned))
+      specs "g" == some (4, [(some 4, none)]) && specs "h" == some (4, [(none, none)]) &&
+        specs "k" == some (4, [(some 4, none)]) && specs "z" == some (4, [(none, none)])),
+   check "the definition's own specifier, apart from a redeclaration's (#111, case 3)"
+     (let q := elabC "_Alignas(4) extern int a[4]; int a[4] = {3};\nextern int c __attribute__((aligned(4)));\nint c __attribute__((aligned(16))) = 1;"
+      let specs (n : String) := (q.globals.find? (·.name == n)).map fun g =>
+        (g.explicitAlign, g.declLocs.toList.map fun d => (d.status, d.alignas, d.gnuAligned))
+      specs "a" == some (some 4, [(.declaration, some 4, none), (.definition, none, none)]) &&
+        specs "c" == some (some 16, [(.declaration, none, some 4), (.definition, none, some 16)]) &&
+        encodeDecode q == some q),
+   check "block-scope declarations and functions record theirs (#111)"
+     (let q := elabC "int x;\nvoid f(void) __attribute__((aligned(32)));\nint g(void) { static _Alignas(32) int z; _Alignas(16) extern int x; return z + x; }"
+      let gs (n : String) := (q.globals.find? (·.name == n)).map fun g =>
+        g.declLocs.toList.map fun d => (d.scope, d.alignas, d.gnuAligned)
+      gs "z" == some [(.block, some 32, none)] && gs "x" == some [(.file, none, none), (.block, some 16, none)] &&
+        ((q.functions.find? (·.name == "f")).map (·.declLocs.toList.map (·.gnuAligned))) == some [some 32] &&
+        encodeDecode q == some q),
+   check "alignas and gnuAligned are omitted when absent (#111)"
+     (let t := JsonCodec.encodeString (elabC "int v; _Alignas(8) int w; int y __attribute__((aligned(8)));")
+      (t.splitOn "\"alignas\":8").length == 2 && (t.splitOn "\"gnuAligned\":8").length == 2 &&
+        (t.splitOn "\"alignas\"").length == 2 && (t.splitOn "\"gnuAligned\"").length == 2),
+   check "a declaration's alignment that is not a power of 2 is rejected (#111)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "_Alignas(8) int w;")).replace
+        "\"alignas\":8" "\"alignas\":6") with
+      | .error e => ((toString e).splitOn "power of 2").length > 1
+      | .ok _ => false),
+   check "a declaration's alignment above explicitAlign is rejected (#111)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "_Alignas(8) int w;")).replace
+        "\"alignas\":8" "\"alignas\":8,\"gnuAligned\":64") with
+      | .error e => ((toString e).splitOn "above the object's explicitAlign").length > 1
+      | .ok _ => false),
+   check "a function's declaration with alignas is rejected (#111)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "void f(void);")).replace
+        "\"storage\":\"none\"}" "\"storage\":\"none\",\"alignas\":8}") with
+      | .error e => ((toString e).splitOn "alignment specifier").length > 1
+      | .ok _ => false),
+   -- #114: an asm operand's constraint as written, when it is not the rendering.
+   check "an asm constraint as written, when the elaborator changed it (#114)"
+     (let q := elabC "void f(unsigned short p, int r) { __asm__ volatile (\"\" : : \"Nd\"(p), \"Nd\"(0x80), \"ri\"(1));\n__asm__ (\"\" : \"=ri\"(r) : \"0\"(r)); }"
+      let asms := ((q.functions.find? (·.name == "f")).bind (·.body)).map fun b => match b.body with
+        | .block _ ss => ss.toList.filterMap fun | .asm i _ _ => some i | _ => none
+        | _ => []
+      let ws := (asms.getD []).map fun i => (i.outputs.toList.map (·.written), i.inputs.toList.map (·.written))
+      ws == [([], [some "Nd", some "Nd", none]), ([some "=ri"], [none])] && encodeDecode q == some q &&
+        ((JsonCodec.encodeString q).splitOn "\"written\":\"Nd\"").length == 3 &&
+        ((JsonCodec.encodeString q).splitOn "\"written\":\"=ri\"").length == 2),
+   check "a 'written' that does not resolve to the constraint is refused (#114 review)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "void f(int r) { __asm__ (\"\" : \"=ri\"(r)); }")).replace
+        "\"written\":\"=ri\"" "\"written\":\"+a\"") with
+      | .error e => ((toString e).splitOn "does not resolve").length > 1
+      | .ok _ => false),
+   check "a function's alignment from an unselected _Generic association is kept (#111 review)"
+     (let q := elabC "void f(void);\nint g(void) { return _Generic(0, long: ({ extern void f(void) __attribute__((aligned(32))); 1; }), default: 0); }\nvoid f(void) {}"
+      ((q.functions.find? (·.name == "f")).map fun f => (f.align, f.declLocs.toList.map (·.gnuAligned))) ==
+        some (some 32, [none, some 32, none])),
+   check "an asm constraint written as rendered is refused as 'written' (#114)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "void f(int r) { __asm__ (\"\" : \"=ri\"(r)); }")).replace
+        "\"written\":\"=ri\"" "\"written\":\"=r\"") with
+      | .error e => ((toString e).splitOn "rendering").length > 1
+      | .ok _ => false),
    errorIs "a duplicate member" (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
      "json.decode" "duplicate member",
    errorIs "a duplicate optional member"

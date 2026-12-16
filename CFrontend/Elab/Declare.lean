@@ -188,6 +188,11 @@ replaces the ABI's minimum for array objects (`Decl.finish`). -/
 def explicitAlignOf (s : Specs) (a : AttrInfo) : Option Nat :=
   maxAlign (s.alignas.filter (· != 0)) a.aligned
 
+/-- A declaration's own alignment specifiers, as `DeclLoc.alignas` and
+`DeclLoc.gnuAligned` record them (#111): `_Alignas(0)` alone gives none. -/
+def withAlignSpecs (dl : Ast.DeclLoc) (s : Specs) (a : AttrInfo) : Ast.DeclLoc :=
+  { dl with alignas := s.alignas.filter (· != 0), gnuAligned := a.aligned }
+
 /-- The storage-class specifier of a declaration, as `DeclLoc` records it. -/
 def declStorage (s : Specs) : Ast.DeclStorage :=
   match s.storage with
@@ -213,9 +218,11 @@ def declareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs) (a
   if isAlias && isDefinition then
     fail pos "decl.alias-definition" s!"'{name}' defined both normally and as an alias"
   let isDefinition := isDefinition || isAlias
+  -- Its `aligned` attribute (none of `_Alignas`, reported above).
   let dl : Ast.DeclLoc :=
     { loc := pos, scope := if file then .file else .block,
-      status := if isDefinition then .definition else .declaration, storage := declStorage s }
+      status := if isDefinition then .definition else .declaration, storage := declStorage s,
+      gnuAligned := a.aligned }
   -- The prior declaration is found by name only: a declaration of another
   -- name with the same assembler name declares an entity of its own
   -- (`resolveSymbols`).
@@ -415,8 +422,8 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (t : QualType) (s :
       s!"array size missing in '{name}': a tentative definition with internal linkage must have a complete type"
   let align ← objectAlign t s a pos
   let a ← tlsModelCheck s a pos
-  let dl : Ast.DeclLoc :=
-    { loc := pos, scope := if file then .file else .block, status, storage := declStorage s }
+  let dl : Ast.DeclLoc := withAlignSpecs
+    { loc := pos, scope := if file then .file else .block, status, storage := declStorage s } s a
   -- A libc builtin called earlier made `name` a function (`externCall`).
   if (file || s.storage == some .extern) && (← get).builtinProtos.contains name then
     fail pos "decl.conflicting-types" s!"'{name}' is declared as an object, but its builtin '__builtin_{name}' was called as a function"

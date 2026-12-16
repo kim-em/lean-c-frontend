@@ -185,7 +185,7 @@
       "maximum": 9007199254740991
     },
     "declLoc": {
-      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call.",
+      "description": "One declaration of an object or function: the position of its identifier, file or block scope, what this declaration alone is (a definition, a tentative definition or a declaration), the storage-class specifier as written, and, true only, whether it is an implicit declaration of a function at a call; then the alignments the declaration itself specifies with _Alignas (or C23 alignas) and with GCC's aligned attribute, each optional and absent without one (#111).",
       "type": "object",
       "properties": {
         "loc": {
@@ -213,6 +213,14 @@
         },
         "implicit": {
           "type": "boolean"
+        },
+        "alignas": {
+          "description": "The alignment this declaration specifies with _Alignas or alignas, the largest of its specifiers (a power of 2; absent without one, and for _Alignas(0) alone, which has no effect); never on a function's declaration (docs/AST.md, Objects).",
+          "$ref": "#/$defs/nat"
+        },
+        "gnuAligned": {
+          "description": "The alignment this declaration specifies with GCC's aligned attribute on the declared entity, the largest of them (a power of 2; aligned without an argument is the target's largest alignment); absent without one (docs/AST.md, Objects).",
+          "$ref": "#/$defs/nat"
         }
       },
       "required": [
@@ -4496,6 +4504,10 @@
               },
               "constraint": {
                 "$ref": "#/$defs/asmConstraint"
+              },
+              "written": {
+                "description": "The constraint as written, when it is not the rendering of constraint (the elaborator resolved x86-64's N, or dropped an immediate from an output); optional, absent otherwise (docs/AST.md, Inline assembly; #114).",
+                "type": "string"
               }
             },
             "required": [
@@ -4516,6 +4528,10 @@
               },
               "constraint": {
                 "$ref": "#/$defs/asmConstraint"
+              },
+              "written": {
+                "description": "The constraint as written, when it is not the rendering of constraint (the elaborator resolved x86-64's N); optional, absent otherwise (docs/AST.md, Inline assembly; #114).",
+                "type": "string"
               }
             },
             "required": [
