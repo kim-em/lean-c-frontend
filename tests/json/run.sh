@@ -17,6 +17,9 @@
 #  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
 #     line validates against docs/diagnostics.schema.json, the expected
 #     identifier is among them, and the exit status is 1.
+# In the quick tier of scripts/test.sh (CFRONTEND_QUICK=1), 2 leaves out the
+# runnable corpora (tests/interp/progs and tests/emitc/progs, which the
+# full tier covers), and 4 checks every eighth must-fail test.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -41,9 +44,13 @@ dialects_of() {
 }
 jsons=()
 n=0
-for f in "$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*.c \
-         "$ROOT"/tests/staticdata/*.c "$ROOT/tests/cli/jumps.c" \
-         "$ROOT"/tests/interp/progs/*.c "$ROOT"/tests/emitc/progs/*.c "$ROOT"/tests/emitc/multi/*/*.c; do
+corpus=("$ROOT"/tests/json/*.c "$ROOT"/tests/elab/ok/*.c "$ROOT"/tests/layout/*.c
+        "$ROOT"/tests/staticdata/*.c "$ROOT/tests/cli/jumps.c")
+if [ "${CFRONTEND_QUICK:-}" != 1 ]; then
+  corpus+=("$ROOT"/tests/interp/progs/*.c "$ROOT"/tests/emitc/progs/*.c)
+fi
+corpus+=("$ROOT"/tests/emitc/multi/*/*.c)
+for f in "${corpus[@]}"; do
   for std in $(dialects_of "$f"); do
     name="$(basename "$(dirname "$f")")-$(basename "$f" .c)-$std"
     case "$f" in */multi/*) name="multi-$name" ;; esac
@@ -256,8 +263,10 @@ python3 -I -c "import json,sys; json.dump(json.load(open(sys.argv[1])), open(sys
 if "$BIN" --decode-json "$WORK/pretty.json" 2>&1 | grep -q "not in the canonical form"; then ok; else bad "pretty-printed input"; fi
 
 # 4. Diagnostics.
-nd=0
+nd=0; k=0
 for f in "$ROOT"/tests/elab/fail/*.c; do
+  k=$((k+1))
+  [ "${CFRONTEND_QUICK:-}" = 1 ] && [ $((k % 8)) != 1 ] && continue
   first=$(head -1 "$f")
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
   std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}

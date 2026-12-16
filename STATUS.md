@@ -187,7 +187,7 @@ Not yet complete, and what remains for each:
   data types, expiry, keyspace, bit operations, HyperLogLog, geo,
   transactions, scripting, functions, sorting, DUMP and MIGRATE, pub/sub,
   the protocol, authentication and ACLs: 2613 tests) pass with the
-  `--emit=c` build, its servers on 127.0.0.1 (CI installs tcl; locally
+  `--emit=c` build, its servers on 127.0.0.1 (the nightly workflow installs tcl; locally
   without `tclsh` they are skipped with a note). About 125 s with 8 jobs,
   64 s of it the Tcl tests. Valkey uses glibc's `<sys/socket.h>` with
   `_GNU_SOURCE`, whose socket address parameters are transparent unions
@@ -280,7 +280,7 @@ Not yet complete, and what remains for each:
   `va_list` structure, AAPCS64 bit-field alignment rules), preprocessed
   with a cross compiler (`--cc=aarch64-linux-gnu-gcc`). Its predefined
   macros, headers, layouts, enums and static data are cross-checked
-  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in CI),
+  against `aarch64-linux-gnu-gcc` 15 (`tests/aarch64/run.sh`, in the nightly workflow),
   which also runs the preprocessor agreement test for it: the built-in
   preprocessor (the default for both targets) takes the cross compiler's
   search list and agrees with it, and runs the `--emit=c` round trip of
@@ -703,6 +703,11 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **CI has two tiers** (decision 32): per-push CI runs the build, the
+  audit and `scripts/test.sh --quick`; the nightly workflow runs the full
+  `scripts/test.sh` (the aarch64 target under qemu, the corpora, real
+  code, performance and scaling, and the wide random ranges). A red
+  nightly run on main counts as a red main.
 - **AST JSON version 1 is stable** (#39; decisions 22 and 28;
   `docs/AST.md`, *Versioning*), from the commit that adds this note on
   `main`, after the consumer requests that change the shape had landed:

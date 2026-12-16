@@ -1,9 +1,13 @@
 name: Nightly
 
-# Long jobs: large random test ranges, sweeps and benchmarks. The nightly
-# job runs the full suite with NIGHTLY=1, which the test scripts use to
-# widen their ranges (tests/generators/interp.sh runs a range of Csmith and
-# YARPGen seeds that changes every day).
+# The full test suite (PLAN.md, Ground rules: CI), with every long job that
+# per-push CI (ci.yml, the quick tier) leaves out: the second target under
+# qemu, the preprocessor agreement and --emit=c corpora, real code (zlib,
+# Lua, SQLite, hiredis, musl and libc-test, Valkey), performance and
+# scaling, and large random test ranges. The nightly job runs the full
+# suite with NIGHTLY=1, which the test scripts use to widen their ranges
+# (tests/generators/interp.sh runs a range of Csmith and YARPGen seeds that
+# changes every day). A red nightly run on main counts as a red main.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -73,8 +77,29 @@ jobs:
           path: ~/.cache/cfrontend-tools
           key: tools-${{ runner.os }}-pinned-${{ hashFiles('scripts/install-tools.sh', 'scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}
 
+      - name: Cache real-code sources
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cfrontend/realcode
+          key: realcode-${{ hashFiles('tests/realcode/run.sh', 'tests/realcode/musl.sh', 'tests/realcode/valkey.sh') }}
+
       - name: Build test tools
         run: scripts/install-tools.sh
+
+      - name: Host environment
+        run: |
+          gcc --version | head -1
+          dpkg-query -W gcc libc6-dev linux-libc-dev 'libgcc-*-dev' 'cpp-*-x86-64-linux-gnu' \
+            'gcc-*-x86-64-linux-gnu' 2> /dev/null || true
+          aarch64-linux-gnu-gcc --version | head -1
+          qemu-aarch64 --version | head -1
+          dpkg-query -W gcc-aarch64-linux-gnu libc6-dev-arm64-cross 'linux-libc-dev-arm64-cross' \
+            'libgcc-*-dev-arm64-cross' 'cpp-*-aarch64-linux-gnu' 'gcc-*-aarch64-linux-gnu' \
+            qemu-user 2> /dev/null || true
+          lake --version
+
+      - name: Build
+        run: lake build
 
       - name: Full suite (nightly ranges)
         env:

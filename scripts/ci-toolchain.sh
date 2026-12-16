@@ -22,6 +22,11 @@
 #    tests/aarch64/run.sh, and tcl for Valkey's own tests in
 #    tests/realcode/valkey.sh), at whatever versions the snapshot has.
 #
+# With --quick (per-push CI, which runs `scripts/test.sh --quick`), only
+# what the quick tier needs: the native environment of
+# tests/ci/cpp-env.expected, without the cross toolchain, the AArch64
+# binutils, qemu-user and tcl, which only the nightly-only suites use.
+#
 # The image has no CA certificates, which the snapshot archive's HTTPS
 # needs, so the first update and the installation of ca-certificates do
 # not verify the server's certificate. That does not weaken the check of
@@ -34,6 +39,13 @@ SNAPSHOT=20261212T000000Z
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXPECTED=("$ROOT"/tests/ci/*.expected)
 OTHER="ca-certificates git curl g++ cmake m4 make zstd python3 binutils-aarch64-linux-gnu qemu-user tcl"
+case "${1:-}" in
+  "") ;;
+  --quick)
+    EXPECTED=("$ROOT/tests/ci/cpp-env.expected")
+    OTHER="ca-certificates git curl g++ cmake m4 make zstd python3" ;;
+  *) echo "usage: scripts/ci-toolchain.sh [--quick]" >&2; exit 2 ;;
+esac
 
 pinned=$(awk '$1 == "package:" { print $2 "=" $3 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')
 names=$(awk '$1 == "package:" { print $2 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')

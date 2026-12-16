@@ -314,6 +314,8 @@ if [ -z "$tclsh" ]; then
     echo "NOTE valkey: no tclsh here, so Valkey's own Tcl tests (${#TCL_UNITS[@]} units) were NOT run;"
     echo "NOTE install tcl to run them (CI does)."
     echo "NOTE ********************************************************************"
+    # Recorded for scripts/test.sh, whose full tier requires them.
+    if [ -n "${CFRONTEND_SKIP_LOG:-}" ]; then echo "tclsh is not installed (Valkey's Tcl tests)" >> "$CFRONTEND_SKIP_LOG"; fi
   fi
 else
   t1=$SECONDS

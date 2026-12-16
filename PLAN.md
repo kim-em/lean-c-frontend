@@ -63,19 +63,22 @@ testing and for the backend.
   `axiom`, `@[extern]` and `@[implemented_by]` are forbidden, except for
   `IO` primitives from core.
 - **CI.** Set it up in milestone 1, before other work:
-  - `.github/workflows/ci.yml` runs on every push and PR, on
-    `ubuntu-latest` (x86-64). It installs elan from `lean-toolchain`,
-    caches `~/.elan` and `.lake` keyed on the toolchain and
-    `lake-manifest.json`, runs `lake build` and the whole test suite, and
-    runs the audit for forbidden constructs (`sorry`, `axiom`, `@[extern]`,
-    `@[implemented_by]`).
-    It also installs the host tools the tests need (GCC, Csmith,
+  - `.github/workflows/ci.yml` runs on every push to `main` and every
+    PR, on `ubuntu-latest` (x86-64). It installs elan from
+    `lean-toolchain`, caches `~/.elan` and `.lake` keyed on the toolchain
+    and `lake-manifest.json`, runs `lake build`, the unit tests and the
+    quick suites (`scripts/test.sh --quick`), and runs the audit for
+    forbidden constructs (`sorry`, `axiom`, `@[extern]`,
+    `@[implemented_by]`). It must stay fast.
+    It also installs the host tools the quick suites need (GCC, Csmith,
     YARPGen).
   - Dependencies are fetched from their public GitHub repositories at the
     commits pinned in `lake-manifest.json`, never through local paths.
     Bumping a dependency is an ordinary commit that CI checks.
-  - A scheduled nightly workflow runs the long jobs (large random test
-    ranges, sweeps and benchmarks).
+  - A scheduled nightly workflow runs the full suite (`scripts/test.sh`),
+    with the long jobs (large random test ranges, sweeps and benchmarks).
+    A red nightly run on main counts as a red main.
+  - Agents still run the full suite locally or in Docker before merging.
   - Third-party test inputs are fetched by the workflow at pinned versions
     with checksums, and cached.
   - Main is always green: a red CI run on main is fixed before any other
@@ -897,8 +900,8 @@ interface between them is settled first.
 
 ## Testing
 
-Everything below runs in CI. Test programs written for this repository go
-under `tests/` (Apache-2.0).
+Everything below runs in CI, per push or nightly. Test programs written
+for this repository go under `tests/` (Apache-2.0).
 
 1. **Unit tests:** lexer, preprocessor, parser and constant-evaluation edge
    cases. They include:
@@ -922,7 +925,7 @@ under `tests/` (Apache-2.0).
      feature listed above (each in at least one runnable program), plus
      every diagnostic as a must-fail test;
    - Csmith and YARPGen (C mode) programs, fetched or built in CI. Run a
-     fixed seed range in CI and a larger random range in a nightly job.
+     fixed seed range and a larger random range in the nightly workflow.
      The interpreter must report no undefined behaviour on each generated
      program before a mismatch is investigated.
 3. **Layout cross-check.** For every composite type in every test program,
@@ -1015,12 +1018,12 @@ under `tests/` (Apache-2.0).
     half of `<tgmath.h>`) before milestone 14.
 11. **Performance and scaling.**
     - Elaborating `sqlite3.c` takes under 2 seconds and under 1 GB of RAM
-      on a CI runner.
+      on a CI runner in the nightly workflow.
     - Measure and record lexing, parsing, elaboration, checking and
       serialisation separately, on inputs of doubling size (including deep
-      typedef shadowing and large sparse initialisers). Fail CI if
-      doubling the input more than 2.5× a phase's time, or if a phase is
-      more than 25% slower than the stored baseline.
+      typedef shadowing and large sparse initialisers). Fail the nightly
+      run if doubling the input more than 2.5× a phase's time, or if a
+      phase is more than 25% slower than the stored baseline.
     - Techniques to use where profiling justifies them:
       - a lexer working directly on `ByteArray`;
       - a Pratt parser for expressions;
