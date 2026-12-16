@@ -2358,6 +2358,13 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
     -- expression, when there is one.
     let vlas ← vlasSince live
     modifyFn fun c => { c with vmLive := live }
+    -- A `void` value (`({ int a[n]; L: (void)f(a); })`) is evaluated for
+    -- its effects, before the arrays are freed, with no result temporary.
+    if !vlas.isEmpty then
+      if let some v := value then
+        if v.ty.ty.isVoid then
+          stmts := stmts.push (.expr v)
+          value := none
     if !vlas.isEmpty then
       if let some v := value then
         let v ← if cat == .lvalue then lvalueConv v else pure v
