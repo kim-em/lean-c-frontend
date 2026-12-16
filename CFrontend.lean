@@ -41,6 +41,7 @@ import CFrontend.Check.Soundness
 import CFrontend.Float.CView
 import CFrontend.Float.Exact
 import CFrontend.Float.Free
+import CFrontend.Float.FreeX87
 import CFrontend.Float.Literal
 import CFrontend.Float.Complex
 import CFrontend.Float.X87

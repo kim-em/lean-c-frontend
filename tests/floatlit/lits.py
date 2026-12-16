@@ -31,6 +31,17 @@ FIXED = [
     "0x1.000002p-150", "0x1.fffffffffffff8p1023", "0x1.fffffep127", "0x1.ffffffp127",
     "123456789012345678901234567890.0", "0.000000000000000000000000000000123456789",
     "1e23", "8.589973e9", "2.2250738585072012e-308", "6.92e-310", "1.0e-45",
+    # x87 extended (the long double of x86_64-linux): 1 + 2^-64 is the
+    # midpoint of 1 and its successor, 2^64 + 1 of two integers; the ends
+    # of the range (LDBL_MAX, LDBL_MIN, LDBL_TRUE_MIN, half of it and just
+    # above) and overflow.
+    "1.0000000000000000000542101086242752217", "0x1.0000000000000001p0",
+    "0x1.00000000000000010000001p0", "0x1.00000000000000030p0",
+    "18446744073709551617.0", "18446744073709551619.0", "18446744073709551617.000000001",
+    "1.18973149535723176502e4932", "1.18973149535723176508e4932", "1.1897314953572317651e4932",
+    "3.36210314311209350626e-4932", "3.64519953188247460253e-4951", "1.82259976594123730126e-4951",
+    "1.82259976594123730127e-4951", "1e-4952", "1e4933", "0x1p-16445", "0x1p-16446",
+    "0x1.fffffffffffffffep16383", "0x1.ffffffffffffffffp16383",
 ]
 
 
@@ -42,13 +53,17 @@ def main() -> None:
         point = rnd.randint(0, len(digits))
         mant = (digits[:point] or "0") + "." + (digits[point:] or "0")
         out.append(f"{mant}e{rnd.randint(-340, 320)}")
+    for _ in range(100):
+        # The x87 exponent range.
+        digits = "".join(rnd.choice("0123456789") for _ in range(rnd.randint(1, 25)))
+        out.append(f"{digits[0]}.{digits[1:] or '0'}e{rnd.randint(-4960, 4940)}")
     for _ in range(150):
         frac = "".join(rnd.choice("0123456789abcdef") for _ in range(rnd.randint(1, 18)))
         out.append(f"0x{rnd.choice('123456789abcdef')}.{frac}p{rnd.randint(-1100, 1030)}")
     for _ in range(100):
-        # Near binary32 and binary64 midpoints: an exact midpoint in
+        # Near binary32, binary64 and x87 midpoints: an exact midpoint in
         # decimal, nudged by one in the last place.
-        prec = rnd.choice([24, 53])
+        prec = rnd.choice([24, 53, 64])
         m = rnd.getrandbits(prec) | (1 << (prec - 1))
         e = rnd.randint(-60, 60)
         num, den = (2 * m + 1) * 2 ** max(e, 0), 2 ** max(-e, 0) * 2

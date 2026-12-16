@@ -3853,7 +3853,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if !ft.ret.ty.isVoid && !(← isComplete ft.ret.ty) then
     error pos "decl.incomplete-return" "return type is an incomplete type"
   if ← unsupportedLongDouble ft.ret.ty then
-    errorUnsupported pos .longDouble "unsupported.long-double" "functions returning long double are not supported"
+    errorUnsupported pos .longDouble "unsupported.long-double"
+      (if ft.ret.ty == .complex .longDouble then "functions returning long double _Complex are not supported"
+       else "functions returning long double are not supported")
   else if ft.ret.ty.isLongDouble then profileCheck pos .longDouble
   if let some ps := d.params then
     for p in ps do

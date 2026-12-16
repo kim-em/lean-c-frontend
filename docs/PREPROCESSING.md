@@ -377,9 +377,7 @@ it is taken from the host compiler. Groups:
   operations this frontend supports, with access to the floating-point
   environment under `#pragma STDC FENV_ACCESS ON` (*The frontend's
   headers*, `<float.h>`; `docs/AST.md`, *The floating-point environment*);
-  `long double` values are rejected
-  with a diagnostic on `x86_64-linux` (PLAN.md, *Accepted language*; the
-  x87 format waits for `lean-hardware-float`'s model), and follow them on
+  `long double` values follow them on `x86_64-linux` (x87 extended),
   `aarch64-linux` (binary128) and `x86_64-linux-ldbl64` (binary64). The C23 macros
   `__STDC_IEC_60559_BFP__` and `__STDC_IEC_60559_COMPLEX__` are not
   predefined. Under an elaboration profile (`docs/INTERFACE.md`,
@@ -753,18 +751,29 @@ search list (as a compiler's builtin headers are), and is shown as
   frontend rejects anyway. On `x86_64-linux-ldbl64` (`__LDBL_MANT_DIG__`
   53) the `long double` association instead selects the `double`
   functions, since glibc's `long double` functions take an x87 value; on
-  `aarch64-linux` (`__LDBL_MANT_DIG__` 113) it selects `static inline`
+  `aarch64-linux` (`__LDBL_MANT_DIG__` 113) and `x86_64-linux`
+  (`__LDBL_MANT_DIG__` 64, x87 extended) it selects `static inline`
   functions for `long double` written in C like those for `double`
   (against `__builtin_infl()` and `__LDBL_MIN__`, the sign bit from the
-  value's top byte through a union, which holds only the sign and exponent
-  bits, so a NaN's payload is not read), unless the profile rejects `long
-  double` (`__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`): their bodies use `long
-  double` values, so then the `long double` association names functions
-  that are declared only, as on `x86_64-linux`, and including the header
-  is not a use of `long double`. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
+  byte that holds it and the exponent's high bits through a union, byte 15
+  of binary128 and byte 9 of the x87 format, so a NaN's payload is not
+  read; an x87 encoding that no operation produces compares unordered, so
+  it is classified as a NaN), unless the profile rejects `long double`
+  (`__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`): their bodies use `long double`
+  values, so then the macros have no `long double` association, and
+  including the header is not a use of `long double`. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
   as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
   detected with `!=`, which does not raise the invalid exception, before
-  any relational operator, which would. The macros that C23 adds (`iscanonical`,
+  any relational operator, which would. Each of the header's functions
+  begins with `#pragma STDC FENV_ROUND FE_DYNAMIC` and `#pragma STDC
+  FENV_ACCESS ON` (for its body only, C11 7.6.1p2, C23 7.6.2), so that a
+  call in another rounding mode than to nearest, in the scope of
+  `FENV_ACCESS ON`, is valid wherever the header was included, and the
+  header is accepted in the scope of `FENV_ROUND FE_TONEAREST` too (with
+  which `FENV_ACCESS ON` may not be in effect); the functions only compare,
+  negate and classify, which no rounding mode changes
+  (`tests/interp/progs/fenv_math_macros.c`, `fenv_round_math.c` and
+  `fenv_round_math_after.c`). The macros that C23 adds (`iscanonical`,
   `issignaling`, `issubnormal`, `iszero`, `iseqsig`) are glibc's: they are
   not in the frontend's C23 subset. `tests/headers/math.sh` checks, with
   GCC and Clang in every dialect, that the expansion of every macro on

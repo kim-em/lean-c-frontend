@@ -1019,7 +1019,7 @@ def fenvBin (fe : Bool) (op : ArithOp) (x y : FloatBits) (loc : SrcPos) : M Floa
       raiseExc true ex
       noteFloat loc false [x, y] [r]
       return r
-    | none => fenvUnsupported loc "x87 long double arithmetic"
+    | none => fenvUnsupported loc "floating arithmetic on operands of different formats"
   offScope loc
   let r := match o with
     | .add => x.add a64 y
@@ -1185,7 +1185,7 @@ def convertE (fe : Bool) (src dst : CType) (v : Value) (loc : SrcPos) : M Value 
         match dst with
         | .complex _ => return .complex re imv
         | _ => return .float re
-      | _, _ => fenvUnsupported loc "a conversion from or to x87 long double"
+      | _, _ => fenvUnsupported loc "a conversion between unknown floating formats"
     if !src.same dst then offScope loc
     let out ← convert src dst v loc
     match r, im with
@@ -2124,7 +2124,7 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
         raiseExc true ex
         noteFloat loc false [x] [r]
         return .float r
-      | none => fenvUnsupported loc "x87 long double sqrt"
+      | none => fenvUnsupported loc "sqrt of an unknown floating format"
     offScope loc
     let r := x.sqrt a64
     noteFloat loc false [x] [r]

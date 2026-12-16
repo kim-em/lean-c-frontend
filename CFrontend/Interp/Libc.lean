@@ -275,6 +275,58 @@ def hexFloatBody (bits : Nat) (prec : Option Nat) (alt upper : Bool)
     let expStr := (if exp < 0 then "-" else "+") ++ toString exp.natAbs
     toString leadDigit ++ point ++ digits ++ (if upper then "P" else "p") ++ expStr
 
+/-- The value glibc's `%Le`, `%Lf` and `%Lg` print of an x87 extended
+pattern: a pseudo-denormal (biased exponent 0, integer bit set) is read
+without its integer bit, as a denormal (which `%La` does not do), unless
+its other 63 bits are zero: that one is read by its value, the least
+normal number `2^-16382`. -/
+def x87DecimalOperand : FloatBits → FloatBits
+  | .x87Extended b =>
+    if b.extractLsb' 64 15 == 0 && b.getLsbD 63 && b.extractLsb' 0 63 != 0 then
+      .x87Extended (b &&& ~~~((1 : BitVec 80) <<< 63))
+    else .x87Extended b
+  | x => x
+
+/-- `%La` and `%LA` of the x87 extended value `bits` (x86-64), without the
+sign and the `0x` prefix, as glibc prints it (black-box tests,
+`tests/interp/progs/x87_printf.c`): the leading hexadecimal digit holds
+the top four bits of the 64-bit significand, the explicit integer bit
+among them, and the 15 digits after the point the other 60, so that a
+normal number has a leading digit from 8 to f and the exponent is that of
+the leading digit's lowest bit; a subnormal number or a pseudo-denormal is
+printed with the exponent of biased exponent 1 (`p-16385`), its leading
+digit read from its bits; zero is `0p+0`. With a precision, the
+significand is rounded to that many digits, to nearest with ties to even,
+and a carry out of the leading digit gives the leading digit 1 with the
+exponent raised by 4. NaNs (and the unsupported encodings, which glibc
+prints as NaNs) and infinities are `nan` and `inf`. -/
+def hexFloatBodyX87 (x : FloatBits) (prec : Option Nat) (alt upper : Bool) : String :=
+  let up (s : String) : String := if upper then s.toUpper else s
+  if x.isNaN then up "nan" else if x.isInf then up "inf" else
+  let bits := x.toNat
+  let e : Nat := bits / 2 ^ 64 % 2 ^ 15
+  let m : Nat := bits % 2 ^ 64
+  let exp : Int := if m == 0 then 0 else (if e == 0 then 1 else (e : Int)) - 16386
+  let hex (n width : Nat) : String :=
+    let d := digitsIn 16 upper n
+    "".pushn '0' (width - d.length) ++ d
+  let (leadDigit, digits, exp) : Nat × String × Int := match prec with
+    | none =>
+      let ds := (hex (m % 2 ^ 60) 15).toList.reverse.dropWhile (· == '0') |>.reverse
+      (m / 2 ^ 60, String.ofList ds, exp)
+    | some p =>
+      if p ≥ 15 then (m / 2 ^ 60, hex (m % 2 ^ 60) 15 ++ "".pushn '0' (p - 15), exp)
+      else
+        let drop := 2 ^ (4 * (15 - p))
+        let q := m / drop
+        let r := m % drop
+        let q := if 2 * r > drop || (2 * r == drop && q % 2 == 1) then q + 1 else q
+        if q ≥ 16 ^ (p + 1) then (1, "".pushn '0' p, exp + 4)
+        else (q / 16 ^ p, if p == 0 then "" else hex (q % 16 ^ p) p, exp)
+  let point := if digits.isEmpty && !alt then "" else "."
+  let expStr := (if exp < 0 then "-" else "+") ++ toString exp.natAbs
+  digitsIn 16 upper leadDigit ++ point ++ digits ++ (if upper then "P" else "p") ++ expStr
+
 /-- The bytes `printf` writes for format `fmt` and the variadic arguments
 `args` (C11 7.21.6.1), and the number of arguments it consumed. -/
 def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcPos) :
@@ -283,6 +335,7 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
   let p := s0.ctx.prog
   let t := s0.ctx.target
   let quadLD := t.floatFormat .longDouble == .binary128
+  let x87LD := t.floatFormat .longDouble == .x87Extended
   let mut out : ByteArray := .empty
   let mut i := 0
   let mut ai := 0
@@ -418,12 +471,15 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       out := out ++ (pad { sp with zero := false } "" "" body).toUTF8
     | 'f' | 'F' | 'e' | 'E' | 'g' | 'G' =>
       -- `L`: a `long double`, when it is binary128 (glibc's printf on
-      -- AArch64; its x87 and binary64 formats are not modelled).
-      if len == "L" && !quadLD then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
+      -- AArch64) or x87 extended (x86-64); its binary64 format
+      -- (`-mlong-double-64`, which glibc's printf does not support) is not
+      -- modelled.
+      if len == "L" && !quadLD && !x87LD then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
       let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
         else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
       let x ← asFloat v loc
+      let x := if len == "L" && x87LD then x87DecimalOperand x else x
       let body := formatPrintf x conv sp.prec sp.alt
       let nan := x.isNaN
       -- A NaN's sign is part of its unspecified payload: both are permitted.
@@ -432,7 +488,7 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let finite := x.isFinite
       out := out ++ (pad sp sign "" body finite).toUTF8
     | 'a' | 'A' =>
-      if len == "L" && !quadLD then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
+      if len == "L" && !quadLD && !x87LD then unsupported "printf-conversion" loc "printf: long double conversions are not supported"
       let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
         else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
@@ -442,7 +498,8 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
       let finite := x.isFinite
       let pfx := if !finite then "" else if conv == 'A' then "0X" else "0x"
-      let body := if len == "L" then hexFloatBody x.toNat sp.prec sp.alt (conv == 'A') 112 15
+      let body := if len == "L" && x87LD then hexFloatBodyX87 x sp.prec sp.alt (conv == 'A')
+        else if len == "L" then hexFloatBody x.toNat sp.prec sp.alt (conv == 'A') 112 15
         else hexFloatBody x.toNat sp.prec sp.alt (conv == 'A')
       out := out ++ (pad sp sign pfx body finite).toUTF8
     | c => unsupported "printf-conversion" loc s!"printf: the conversion '%{c}' is not supported"

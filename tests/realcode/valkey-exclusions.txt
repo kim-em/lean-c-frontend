@@ -10,13 +10,6 @@
 # (and, if given, whose message matches the regular expression MESSAGE, in
 # which `\s` stands for a space). A reason may have several such lines.
 #
-# long-double: the file computes on long double (PLAN.md, Non-goals): the
-#   INCRBYFLOAT and HINCRBYFLOAT commands, string2ld and ld2string, the
-#   module API's long double functions, GEO's distance formatting, the
-#   HyperLogLog estimator, timeouts given as floating-point seconds.
-#   unit/test_networking.c and unit/test_object.c include networking.c and
-#   object.c.
-reason long-double unsupported.long-double ^(unit/(\.\./)?)?[a-z_]+\.c$
 # vector-size: crccombine.h declares `typedef unsigned long long v2uq
 #   __attribute__ ((vector_size (16)));`, a GCC vector type, which is
 #   rejected (PLAN.md, Accepted language; docs/AST.md, Attributes). Every
@@ -25,17 +18,4 @@ reason vector-size unsupported.attribute ^(unit/\.\./)?crccombine\.h$ ^attribute
 
 crccombine.c vector-size
 crcspeed.c vector-size
-db.c long-double
-geo.c long-double
-hyperloglog.c long-double
-module.c long-double
-networking.c long-double
-object.c long-double
-t_hash.c long-double
-t_string.c long-double
-timeout.c long-double
 unit/test_crc64combine.c vector-size
-unit/test_networking.c long-double
-unit/test_object.c long-double
-unit/test_util.c long-double
-util.c long-double

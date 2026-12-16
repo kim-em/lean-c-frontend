@@ -17,9 +17,9 @@
 #   - the must-fail programs fail/*.c (first line `/* expect: ID */`):
 #     long double _Complex values stay rejected;
 #   - --reject=long-double still rejects long double values and type-only
-#     uses on aarch64-linux (profile.long-double);
-#   - the x87 long double of x86_64-linux stays unsupported
-#     (unsupported.long-double) until lean-hardware-float has its model.
+#     uses on aarch64-linux (profile.long-double).
+# (The x87 long double of x86_64-linux is tested by tests/interp,
+# tests/staticdata and tests/floatlit.)
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), and
 # QEMU_LD_PREFIX its target libraries (default /usr/aarch64-linux-gnu).
 # Without the cross compiler or qemu-aarch64 the checks are skipped, except
@@ -212,13 +212,6 @@ PY
     bad "a float80 item is accepted on aarch64-linux"
   else ok; fi
 else bad "t.c: --emit=json: $(head -1 "$WORK/err")"; fi
-
-# x86-64's x87 long double stays unsupported.
-printf 'long double x = 1.0L;\n' > "$WORK/x.c"
-if "$BIN" --target=x86_64-linux -w "$WORK/x.c" > /dev/null 2> "$WORK/err"; then
-  bad "an x87 long double value is accepted"
-elif grep -q "unsupported.long-double" "$WORK/err"; then ok
-else bad "x87 long double: $(head -1 "$WORK/err")"; fi
 
 if [ $fail = 0 ]; then echo "aarch64-linux long double: $pass checks passed"; else echo "aarch64-linux long double: FAILED"; fi
 exit $fail

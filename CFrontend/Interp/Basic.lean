@@ -130,15 +130,20 @@ def complex64 : UInt8 := 13
 /-- `long double` (when it is binary64, `Target.longDouble64`): a type of
 its own, distinct from `double`. -/
 def longDouble : UInt8 := 14
+/-- `long double _Complex`, whose parts are `long double` (`__real__` and
+`__imag__` of an object; its values are not supported). -/
+def complexLongDouble : UInt8 := 15
 def name (t : UInt8) : String :=
   match t.toNat with
   | 2 => "a character type" | 3 => "_Bool" | 4 => "short" | 5 => "int" | 6 => "long"
   | 7 => "long long" | 8 => "float" | 9 => "double" | 10 => "a pointer type"
   | 11 => "__int128" | 12 => "float _Complex" | 13 => "double _Complex" | 14 => "long double"
+  | 15 => "long double _Complex"
   | _ => "no type"
 /-- The real part type's tag of a complex tag. -/
 def partOf (t : UInt8) : UInt8 :=
-  if t == complex32 then float32 else if t == complex64 then float64 else t
+  if t == complex32 then float32 else if t == complex64 then float64
+  else if t == complexLongDouble then longDouble else t
 end Tag
 
 structure Alloc where
@@ -407,6 +412,7 @@ def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .float .longDouble => Tag.longDouble
   | .float _ => Tag.float64
   | .complex .float => Tag.complex32
+  | .complex .longDouble => Tag.complexLongDouble
   | .complex _ => Tag.complex64
   | .nullptr => Tag.ptr
   | ty@(.pointer _) => (pt[typeKey p ty]?).getD Tag.ptr

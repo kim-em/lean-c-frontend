@@ -374,8 +374,9 @@ def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserve
    __signbitl), or, for the comparisons, the functions declared below,
    which are never defined. A long double argument is a long double value,
    which the frontend rejects anyway, unless long double is binary64: then
-   it is classified and compared as double (below), or binary128: then by
-   functions written in C below, from its value and its bits. An unselected association names a
+   it is classified and compared as double (below), or binary128 or x87
+   extended: then by functions written in C below, from its value and its
+   bits. An unselected association names a
    function and has no value, so no long double value appears unless the
    argument is one. Each argument is evaluated once. The comparisons use
    double for float arguments too, which compares the same values.
@@ -391,32 +392,62 @@ def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserve
 #ifndef __LEAN_CFRONT_MATH_H
 #define __LEAN_CFRONT_MATH_H 1
 
+/* Each function's body starts with #pragma STDC FENV_ROUND FE_DYNAMIC
+   and #pragma STDC FENV_ACCESS ON (C11 7.6.1p2, C23 7.6.2: each to the end
+   of that compound statement), so that a call in a rounding mode other
+   than to nearest, valid in the scope of FENV_ACCESS ON, does not execute
+   floating-point operations translated with it off, whatever the pragmas'
+   state where the header is included: FE_DYNAMIC first ends the scope of
+   a FENV_ROUND FE_TONEAREST there, with which FENV_ACCESS ON may not be in
+   effect (PLAN.md). The functions only compare, negate and classify,
+   which are exact, so no rounding mode changes their results, and raise
+   no exception the macros may not. */
 static inline int __lean_cfront_fpclassifyf (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x != __x ? FP_NAN
     : __x == __builtin_inff () || __x == -__builtin_inff () ? FP_INFINITE
     : __x == 0 ? FP_ZERO
     : (__x < 0 ? -__x : __x) < __FLT_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
 }
 static inline int __lean_cfront_fpclassify (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x != __x ? FP_NAN
     : __x == __builtin_inf () || __x == -__builtin_inf () ? FP_INFINITE
     : __x == 0 ? FP_ZERO
     : (__x < 0 ? -__x : __x) < __DBL_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
 }
 static inline int __lean_cfront_isfinitef (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x == __x && __x != __builtin_inff () && __x != -__builtin_inff ();
 }
 static inline int __lean_cfront_isfinite (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x == __x && __x != __builtin_inf () && __x != -__builtin_inf ();
 }
 static inline int __lean_cfront_isinff (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x == __builtin_inff () ? 1 : __x == -__builtin_inff () ? -1 : 0;
 }
 static inline int __lean_cfront_isinf (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x == __builtin_inf () ? 1 : __x == -__builtin_inf () ? -1 : 0;
 }
-static inline int __lean_cfront_isnanf (float __x) { return __x != __x; }
-static inline int __lean_cfront_isnan (double __x) { return __x != __x; }
+static inline int __lean_cfront_isnanf (float __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __x != __x;
+}
+static inline int __lean_cfront_isnan (double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __x != __x;
+}
 /* The sign bit, of zeros and NaNs too, through the representation
    (C11 6.5.2.3: a union member reinterprets the bytes). */
 static inline int __lean_cfront_signbitf (float __x) {
@@ -432,21 +463,33 @@ static inline int __lean_cfront_signbit (double __x) {
    60559), and the relational operators, which raise it for a NaN, are only
    applied to numbers. */
 static inline int __lean_cfront_isunordered (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x != __x || __y != __y;
 }
 static inline int __lean_cfront_isgreater (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x > __y;
 }
 static inline int __lean_cfront_isgreaterequal (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x >= __y;
 }
 static inline int __lean_cfront_isless (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x < __y;
 }
 static inline int __lean_cfront_islessequal (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x <= __y;
 }
 static inline int __lean_cfront_islessgreater (double __x, double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __lean_cfront_isunordered (__x, __y) ? 0 : __x != __y;
 }
 extern int __lean_cfront_isgreaterl (long double, long double);
@@ -464,44 +507,76 @@ extern int __lean_cfront_isunorderedl (long double, long double);
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
 #define __lean_cfront_cmp(F, X, Y) __lean_cfront_##F ((X), (Y))
-#elif __LDBL_MANT_DIG__ == 113 && !defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
-/* A binary128 long double (aarch64-linux): classified and compared by the
-   functions below, written in C as the ones for double are; the sign is
-   read from the byte that holds it and the exponent's high bits, which a
-   NaN's payload does not reach. A profile that rejects long double
+#elif (__LDBL_MANT_DIG__ == 113 || __LDBL_MANT_DIG__ == 64) \
+    && !defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+/* A binary128 long double (aarch64-linux) or an x87 extended one
+   (x86_64-linux): classified and compared by the functions below, written
+   in C as the ones for double are; the sign is read from the byte that
+   holds it and the exponent's high bits (byte 15 of binary128, byte 9 of
+   the x87 format), which a NaN's payload does not reach. An x87 encoding
+   that no operation produces (an unnormal, a pseudo-infinity or a
+   pseudo-NaN) compares unordered, so it is classified as a NaN, as GCC's
+   comparisons see it; a pseudo-denormal has the value of a normal number. A profile that rejects long double
    (__LEAN_C_FRONTEND_NO_LONG_DOUBLE__) leaves them out, since their bodies
    use long double values: a long double argument is then rejected anyway,
    and the declarations below suffice. */
 static inline int __lean_cfront_fpclassifyl (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x != __x ? FP_NAN
     : __x == __builtin_infl () || __x == -__builtin_infl () ? FP_INFINITE
     : __x == 0 ? FP_ZERO
     : (__x < 0 ? -__x : __x) < __LDBL_MIN__ ? FP_SUBNORMAL : FP_NORMAL;
 }
 static inline int __lean_cfront_isfinitel (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x == __x && __x != __builtin_infl () && __x != -__builtin_infl ();
 }
 static inline int __lean_cfront_isinfl (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x == __builtin_infl () ? 1 : __x == -__builtin_infl () ? -1 : 0;
 }
-static inline int __lean_cfront_isnanl (long double __x) { return __x != __x; }
+static inline int __lean_cfront_isnanl (long double __x) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __x != __x;
+}
 static inline int __lean_cfront_signbitl (long double __x) {
   union { long double __f; unsigned char __c[16]; } __v = { __x };
-  return __v.__c[15] >> 7;
+  return __v.__c[__LDBL_MANT_DIG__ == 64 ? 9 : 15] >> 7;
 }
 static inline int __lean_cfront_isunorderedl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
   return __x != __x || __y != __y;
 }
-#define __lean_cfront_ldcmp(N, E) \
-  static inline int __lean_cfront_##N##l2 (long double __x, long double __y) { \
-    return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : (E); \
-  }
-__lean_cfront_ldcmp (isgreater, __x > __y)
-__lean_cfront_ldcmp (isgreaterequal, __x >= __y)
-__lean_cfront_ldcmp (isless, __x < __y)
-__lean_cfront_ldcmp (islessequal, __x <= __y)
-__lean_cfront_ldcmp (islessgreater, __x != __y)
-#undef __lean_cfront_ldcmp
+static inline int __lean_cfront_isgreaterl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x > __y;
+}
+static inline int __lean_cfront_isgreaterequall2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x >= __y;
+}
+static inline int __lean_cfront_islessl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x < __y;
+}
+static inline int __lean_cfront_islessequall2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x <= __y;
+}
+static inline int __lean_cfront_islessgreaterl2 (long double __x, long double __y) {
+#pragma STDC FENV_ROUND FE_DYNAMIC
+#pragma STDC FENV_ACCESS ON
+  return __lean_cfront_isunorderedl2 (__x, __y) ? 0 : __x != __y;
+}
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, long double: __lean_cfront_##F##l, \
     default: __lean_cfront_##F) ((X))
@@ -580,7 +655,7 @@ not `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, which the user may undefine. -/
 def noLibcBuiltinsMacro : String := "__lean_cfront_no_libc_builtins"
 
 /-- The `long double` constants, which the frontend accepts only on a target
-whose `long double` values it has (`Target.longDoubleValues`: binary64 or
+whose `long double` values it has (`Target.longDoubleValues`: binary64, x87 extended or
 binary128): `__has_builtin` is 1 for them there, and 0 elsewhere (the
 features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
@@ -637,8 +712,9 @@ def features : String :=
 #undef " ++ noLibcBuiltinsMacro ++ "
 " ++
   "/* The long double constants, accepted where long double is binary64
-   (x86_64-linux-ldbl64) or binary128 (aarch64-linux). */
-#if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 113
+   (x86_64-linux-ldbl64), x87 extended (x86_64-linux) or binary128
+   (aarch64-linux). */
+#if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 64 || __LDBL_MANT_DIG__ == 113
 " ++ String.join (longDoubleBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "#endif
 "

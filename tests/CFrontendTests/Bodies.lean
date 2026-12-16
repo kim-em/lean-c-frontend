@@ -577,13 +577,13 @@ def builtinTests : List TestCase :=
       (errorIds ds, ok q, ((embedded q "f").map (·.2.1)) ++ (embedded q "g").map (·.2.1)))
      ([], true, #[.pointer (.ofType (.int .int)),
        .pointer (.ofType (.function (.mk (.ofType (.int .int)) [] false true)))]),
-   checkEq "a long double result is unsupported"
+   checkEq "a long double result is accepted (x87 extended), a long double _Complex one is unsupported"
      (let ld : BuiltinDecl := { name := "ld", params := #[], result := .typed (.float .longDouble) }
       let ldc : BuiltinDecl := { name := "ldc", params := #[], result := .typed (.complex .longDouble) }
       let opts : Options := { builtins := #[ld, ldc] }
       let (tu, ds, sys) := Syntax.parseTextFull opts.dialect "t.c" "void f(void) { ld(); } void g(void) { ldc(); }"
       errorIds (ds ++ (Elab.elaborate opts sys tu).2))
-     ["unsupported.long-double", "unsupported.long-double"],
+     ["unsupported.long-double"],
    checkEq "on the 64-bit long double target a long double result and argument are accepted"
      (let ld : BuiltinDecl := { name := "ld", params := #[.typed (.float .longDouble)], result := .typed (.float .longDouble) }
       let ldc : BuiltinDecl := { name := "ldc", params := #[], result := .typed (.complex .longDouble) }

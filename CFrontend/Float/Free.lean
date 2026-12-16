@@ -18,9 +18,13 @@ of `float` and `double` (`arith32_forced`, `arith64_forced`,
 `sqrt32_forced`, `sqrt64_forced`), `-x` and `fabs` of both
 (`neg32_forced`, `neg64_forced`, `fabs32_forced`, `fabs64_forced`), and the conversions
 `float` to `double`, `double` to `float` and to the operand's own format
-(`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`). Not covered:
+(`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`; for an x87
+`long double` operand that theorem only states that the result is the
+operand, not which results C permits, since the C view has no conversion
+relation between x87 encodings). Not covered:
 complex `*` and `/`, whose parts are computed by several operations
-(`CFrontend.Float.Complex`), and `conj`. The run's report is the
+(`CFrontend.Float.Complex`), and `conj`. x87 `long double` is in
+`CFrontend/Float/FreeX87.lean`. The run's report is the
 conjunction of these per-operation tests: `CFrontend.Interp.noteFloat_ok`
 states that recording an operation leaves `IState.freeFloat` unset
 exactly when it was unset and the operation's `isFree` is false.
@@ -45,7 +49,7 @@ theorem isFree_false {exact : Bool} {ops rs : List FloatBits} :
   unfold FloatBits.isFree
   cases exact <;> simp
 
-private theorem isNaN_of_isQNaN {f : Format} {a : Bits f} (h : a.isQNaN = true) :
+theorem isNaN_of_isQNaN {f : Format} {a : Bits f} (h : a.isQNaN = true) :
     a.isNaN = true := by
   rw [X86Float.Bits.isQNaN_eq] at h
   simp only [Bool.and_eq_true] at h
@@ -324,7 +328,10 @@ theorem toDouble_forced (a64 : Bool) (x : BitVec 32)
 
 /-- **A conversion to the operand's own format** (`(double)x` of a
 `double`): exact, so its result, the operand, is forced unless the operand
-is a signalling NaN. -/
+is a signalling NaN. For an x87 extended operand only the first part is
+claimed (the result is the operand): its permitted-result clause is
+`True`, the C view having no conversion relation between x87 encodings,
+so the x87 case is not among the covered operations. -/
 theorem convertSelf_forced (a64 : Bool) (fmt : FloatFormat) (v : FloatBits)
     (hk : v.format = fmt)
     (h : FloatBits.isFree true [v] [v.convert a64 fmt] = false) :

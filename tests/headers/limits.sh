@@ -165,9 +165,9 @@ done > "$WORK/builtins.txt"
 # builtins that only host compilers have, __has_extension is 1 for c_atomic
 # only, and __has_feature is 0; all three are defined. The long double
 # constants (__builtin_infl, __builtin_huge_vall, __builtin_nanl) are
-# accepted only where the frontend has long double values (binary64 on
-# x86_64-linux-ldbl64, binary128 on aarch64-linux), and __has_builtin is 1
-# for them exactly there. Both preprocessors are asked.
+# accepted where the frontend has long double values (binary64 on
+# x86_64-linux-ldbl64, binary128 on aarch64-linux, x87 extended on
+# x86_64-linux: every target), and __has_builtin is 1 for them there. Both preprocessors are asked.
 # (The probe file has one line per query, `NAME VALUE`.)
 {
   printf '#if defined __has_builtin && defined __has_extension && defined __has_feature\nlcf_defined 1\n#endif\n'
@@ -186,7 +186,7 @@ done > "$WORK/builtins.txt"
       __builtin_signbit __builtin_flt_rounds __builtin_bit_cast; do
     echo "lcf_has $q 0"
   done
-  case $TARGET in *-ldbl64|aarch64-*) ld=1;; *) ld=0;; esac
+  ld=1
   for q in __builtin_infl __builtin_huge_vall __builtin_nanl; do echo "lcf_has $q $ld"; done
   for q in __builtin_tgmath __builtin_classify_type; do echo "lcf_has $q 0"; done
   echo "lcf_has extension(c_atomic) 1"
