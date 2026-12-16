@@ -703,25 +703,12 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
-- Declaration points (#60; no new constructor, JSON stays at version 1):
-  every automatic object declared without an initialiser now has a
-  `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,
-  there was none. Reaching it, also again by a backward `goto`, makes the
-  object's value indeterminate (6.7.9p10). The interpreter now reports
-  `ub indeterminate-read` for a read after such a second pass. A backend
-  that runs `init` by performing its steps does nothing for it, which is
-  more defined than C but still correct for every defined program. An
-  initialiser always has at least one step now, so `init x #[]` only ever
-  means "no initialiser". A variable length array still has only its
-  `vlaAlloc`, and a block-scope `static` object no statement. A variably
-  modified object, such as a pointer to a VLA, without an initialiser has
-  its `vmDecl` and then the `init`. `--emit=c` prints such a declaration
-  where it was, not at the start of its block. `ForInit.decl` blocks for
-  `for (int i; ...)` now hold that `init` before the loop.
 - **AST JSON version 1 is stable** (#39; decisions 22 and 28;
   `docs/AST.md`, *Versioning*), from the commit that adds this note on
-  `main`, after the consumer requests that change the shape (#60, #68,
-  #111, #114, and #100, #104 and #110 in #121). From now on, within
+  `main`, after the consumer requests that change the shape had landed:
+  #60, #68, #111, #114, and #100, #104 and #110 (#121, whose `Builtin`
+  constructors `overflowP`, `objectSize`, `vaArgPack` and `vaArgPackLen`,
+  below, are the last new constructors of version 1). From now on, within
   version 1 only new optional object members are added: members an
   encoder may omit, whose absence has the old meaning. Decoders must
   ignore members they do not know, at every level; `decode` now does
@@ -738,6 +725,21 @@ requirement `hardwarefloat`).
   schema. Documents written before this commit also say version 1 but may
   have the older shapes listed below: regenerate them. Until release tags
   exist, pin a commit of `main` at or after this one.
+- Declaration points (#60; no new constructor, JSON stays at version 1):
+  every automatic object declared without an initialiser now has a
+  `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,
+  there was none. Reaching it, also again by a backward `goto`, makes the
+  object's value indeterminate (6.7.9p10). The interpreter now reports
+  `ub indeterminate-read` for a read after such a second pass. A backend
+  that runs `init` by performing its steps does nothing for it, which is
+  more defined than C but still correct for every defined program. An
+  initialiser always has at least one step now, so `init x #[]` only ever
+  means "no initialiser". A variable length array still has only its
+  `vlaAlloc`, and a block-scope `static` object no statement. A variably
+  modified object, such as a pointer to a VLA, without an initialiser has
+  its `vmDecl` and then the `init`. `--emit=c` prints such a declaration
+  where it was, not at the start of its block. `ForInit.decl` blocks for
+  `for (int i; ...)` now hold that `init` before the loop.
 - Pointer-to-`_Bool` conversions in static initialisers (#68): the typed
   form of a `_Bool` object, `_Bool` element or `_Bool` bit-field
   initialised from a pointer constant (`static _Bool b = &a[3];`) is now

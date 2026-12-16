@@ -3290,9 +3290,15 @@ names it), and from then on it changes only by this rule (decision 22):
 - **Every change, within version 1 or not, is announced** in `STATUS.md`,
   *Notes for consumers*.
 
-Documents written before version 1 was declared stable also say
-version 1, but the shape changed until then (`STATUS.md` lists how):
-regenerate them with a commit at or after the declaration.
+Version 1 was declared after the last shape changes that consumers had
+asked for: the declaration points of #60, the `_Bool` initialisers of
+#68, the per-declaration alignments of #111, the `asm` constraints as
+written of #114, and the `Builtin` constructors `overflowP`,
+`objectSize`, `vaArgPack` and `vaArgPackLen` of #121 (*Builtins*), the
+last new constructors of version 1. Documents written before the
+declaration also say version 1, but the shape changed until then
+(`STATUS.md` lists how): regenerate them with a commit at or after the
+declaration.
 
 `decode` checks `format` and `version` before anything else, and refuses
 any other format (`json.format`) or version (`json.version`, "unsupported

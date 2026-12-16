@@ -200,6 +200,30 @@ statement, `++y`. -/
 def body8e : List (Sum String Nat) :=
   [.inl "functions", .inr 0, .inl "body", .inl "body", .inl "body", .inr 8, .inl "e"]
 
+/-- `j` with `extraMember` added `n` times to every object whose `kind` is
+`k`. -/
+partial def withExtraOnKind (k : String) (n : Nat) : Json → Json
+  | .obj fs =>
+    let fs' := fs.map fun (k', v) => (k', withExtraOnKind k n v)
+    if fs.any (fun m => m.1 == "kind" && m.2 == .str k) then
+      .obj (fs' ++ (List.replicate n extraMember).toArray)
+    else .obj fs'
+  | .arr a => .arr (a.map (withExtraOnKind k n))
+  | j => j
+
+/-- A program with the builtins of #121 (#100, #104, #110): `overflowP`,
+`objectSize` (with and without `dynamic`), `vaArgPack` and
+`vaArgPackLen`. -/
+def fortifySrc : String :=
+  "typedef unsigned long size_t;
+   int printf(const char *, ...);
+   struct S { int b : 3; } s;
+   int pred(int a, int b) { return __builtin_add_overflow_p(a, b, s.b); }
+   size_t size(char *p) { return __builtin_object_size(p, 0) + __builtin_dynamic_object_size(p, 1); }
+   extern inline __attribute__((gnu_inline, always_inline)) int say(const char *f, ...) {
+     return printf(f, __builtin_va_arg_pack()) + __builtin_va_arg_pack_len(); }
+   int call(void) { return say(\"%d\\n\", 1); }"
+
 /-- Objects with and without explicit alignments. -/
 def alignSrc : String :=
   "_Alignas(16) char g[16]; char h[16]; int a __attribute__((aligned(8))); _Alignas(0) int z;
@@ -457,6 +481,19 @@ def ast : List TestCase :=
       let t : List (Sum String Nat) := [.inl "builtins", .inr 0, .inl "params", .inr 0]
       (JsonCodec.decode (withExtraAt t e)).toOption == some { p with builtins := #[d] } &&
         (JsonCodec.decode (withExtraAt t (withExtraAt t e))).toOption.isNone),
+   (let q := elabC fortifySrc
+    let e := (JsonCodec.encode q).toOption.getD .null
+    let kinds := ["overflowP", "objectSize", "vaArgPack", "vaArgPackLen"]
+    let t := Json.render e
+    checkEq "the builtins of #121: unknown members ignored, unknown keys given twice refused"
+      (errorsOf fortifySrc, kinds.all (fun k => (t.splitOn s!"\"kind\":\"{k}\"").length > 1),
+       (t.splitOn "\"dynamic\":true").length - 1,
+       (JsonCodec.decode (withExtras e)).toOption == some q,
+       kinds.all fun k => (JsonCodec.decode (withExtraOnKind k 1 e)).toOption == some q,
+       kinds.map fun k => match JsonCodec.decode (withExtraOnKind k 2 e) with
+         | .error err => (toString err |>.splitOn "a builtin: duplicate member \"zzFuture\"").length > 1
+         | .ok _ => false)
+      ([], true, 1, true, true, [true, true, true, true])),
    errorIs "a known member of the wrong type is still refused" (withTop p "strings" (.str "x"))
      "json.decode" "at $.strings: expected an array",
    errorIs "missing member" (match enc with | .obj fs => .obj (fs.filter (·.1 != "strings")) | j => j)
