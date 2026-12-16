@@ -276,6 +276,17 @@ a declaration without an initialiser (`Stmt.init`). -/
 def nonEmptySteps (steps : Array Ast.InitStep) : Array Ast.InitStep :=
   if steps.isEmpty then #[.zero #[]] else steps
 
+/-- A labelled expression statement (`L: case 1: e;`, labels of every
+kind), as the same labels on a null statement and the expression `e`;
+`none` for any other statement. -/
+def labelledValue : Syntax.Stmt → Option (Syntax.Stmt × Syntax.Expr)
+  | .labeled l n a s => (labelledValue s).map fun (s', e) => (.labeled l n a s', e)
+  | .case l v s => (labelledValue s).map fun (s', e) => (.case l v s', e)
+  | .caseRange l lo hi s => (labelledValue s).map fun (s', e) => (.caseRange l lo hi s', e)
+  | .default l s => (labelledValue s).map fun (s', e) => (.default l s', e)
+  | .expr l a (some e) => some (.expr l a none, e)
+  | _ => none
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -2285,7 +2296,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     return mkE (.var (.global sym)) t .lvalue pos
 
 /-- A GNU statement expression: its value is that of the last expression
-statement, if the body ends with one. -/
+statement, labelled or not, if the body ends with one. -/
 partial def statementExpression (pos : SrcPos) (body : Syntax.Stmt) : ElabM AExpr := do
   profileCheck pos .stmtExpr
   if (← getFn).isNone then
@@ -2325,6 +2336,18 @@ partial def stmtExprBody (pos : SrcPos) (items : Array BlockItem) : ElabM AExpr 
         value := some raw
         cat := .lvalue
       else value := some (← lvalueConv raw)
+    | some (.stmt s) =>
+      let leading := init.all fun | .stmt (.pragma ..) => true | _ => false
+      match labelledValue s with
+      | some (labels, e) =>
+        -- A labelled final expression statement gives the value too, as
+        -- in GCC (`({ goto L; L: 42; })` is an `int`): its labels label a
+        -- null statement before the value, which a jump to them reaches
+        -- as it would reach the expression statement. Its value is never
+        -- an lvalue (GCC: "lvalue required" for `({ L: x; }) = 1`).
+        stmts := stmts ++ (← blockItems #[.stmt labels] leading)
+        value := some (← elabRValue e)
+      | none => stmts := stmts ++ (← blockItems #[.stmt s] leading)
     | some it =>
       stmts := stmts ++ (← blockItems #[it] (init.all fun | .stmt (.pragma ..) => true | _ => false))
     | none => pure ()
