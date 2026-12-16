@@ -3193,8 +3193,9 @@ any other format (`json.format`) or version (`json.version`, "unsupported
 format version N; this decoder reads version 1 only"). It reads version 1
 only. Within version 1 it ignores unknown members, as the rule requires,
 and still refuses an unknown kind, constructor or enumeration string, a
-member of the wrong JSON type, a missing required member and a member
-given twice (*Decoding*). A consumer in another language should do the
+member of the wrong JSON type, a missing required member and a key
+given twice in one object, whether the decoder knows the member or not
+(*Decoding*). A consumer in another language should do the
 same.
 
 If a version 2 is ever made, the encoder writes the newest version (2),
@@ -3563,9 +3564,10 @@ that the indices increase and are indices of `clobbers`).
 
 The decoder (`decode`, and `--decode-json`) is strict about everything
 but unknown members (*Versioning*): every object must have the required
-members listed here, each at most once, with the JSON types and values
-given, and may have the optional ones; members not listed here are
-ignored. Every `kind` and enumeration string must be known, and every index (type references, file indices, and the
+members listed here, with the JSON types and values given, and may have
+the optional ones; members not listed here are ignored, without looking
+at their values. No key may occur twice in an object, that of an ignored
+member included (RFC 8259 leaves the meaning of a repeated name open). Every `kind` and enumeration string must be known, and every index (type references, file indices, and the
 composite and enum indices of type entries, used or not) must be in
 range; a type entry may refer only to earlier entries. An error names the
 place in the document, for example `AST JSON decode error at

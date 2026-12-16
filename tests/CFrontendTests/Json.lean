@@ -195,6 +195,11 @@ partial def withExtraAt : List (Sum String Nat) → Json → Json
   | .inr i :: rest, .arr a => .arr (a.modify i (withExtraAt rest))
   | _, j => j
 
+/-- The path of an expression of `sample`'s function `f`: that of its ninth
+statement, `++y`. -/
+def body8e : List (Sum String Nat) :=
+  [.inl "functions", .inr 0, .inl "body", .inl "body", .inl "body", .inr 8, .inl "e"]
+
 /-- Objects with and without explicit alignments. -/
 def alignSrc : String :=
   "_Alignas(16) char g[16]; char h[16]; int a __attribute__((aligned(8))); _Alignas(0) int z;
@@ -409,6 +414,33 @@ def ast : List TestCase :=
    errorIs "a repeated member is still refused"
      (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
      "json.decode" "a program: duplicate member",
+   errorIs "an unknown key given twice at the top level is refused"
+     (match enc with | .obj fs => .obj ((fs.push ("extension", .num 1)).push ("extension", .num 2)) | j => j)
+     "json.decode" "a program: duplicate member \"extension\"",
+   errorIs "an unknown key given twice in an expression is refused"
+     (let e := body8e
+      withExtraAt e (withExtraAt e enc))
+     "json.decode" "duplicate member \"zzFuture\"",
+   errorIs "an unknown key given twice in a type's quals is refused"
+     (let q : List (Sum String Nat) := [.inl "types", .inr 0, .inl "quals"]
+      withExtraAt q (withExtraAt q enc))
+     "json.decode" "at $.types[0].quals: qualifiers: duplicate member \"zzFuture\"",
+   (let ps : Array BuiltinParam := #[.scalar]
+    let d : BuiltinDecl := { name := "__builtin_note", params := ps, result := .common }
+    let e := (JsonCodec.encode { p with builtins := #[d] }).toOption.getD .null
+    let b : List (Sum String Nat) := [.inl "builtins", .inr 0]
+    check "an unknown key given twice in a builtin is refused, once is not"
+      ((JsonCodec.decode (withExtraAt b e)).toOption == some { p with builtins := #[d] } &&
+       (match JsonCodec.decode (withExtraAt b (withExtraAt b e)) with
+        | .error err => (toString err |>.splitOn "duplicate member 'zzFuture' in a builtin").length > 1
+        | .ok _ => false))),
+   check "an unknown key given twice in a builtin's {\"type\":S} is refused"
+     (let ps : Array BuiltinParam := #[.typed (.int .int)]
+      let d : BuiltinDecl := { name := "__builtin_note", params := ps, result := .common }
+      let e := (JsonCodec.encode { p with builtins := #[d] }).toOption.getD .null
+      let t : List (Sum String Nat) := [.inl "builtins", .inr 0, .inl "params", .inr 0]
+      (JsonCodec.decode (withExtraAt t e)).toOption == some { p with builtins := #[d] } &&
+        (JsonCodec.decode (withExtraAt t (withExtraAt t e))).toOption.isNone),
    errorIs "a known member of the wrong type is still refused" (withTop p "strings" (.str "x"))
      "json.decode" "at $.strings: expected an array",
    errorIs "missing member" (match enc with | .obj fs => .obj (fs.filter (·.1 != "strings")) | j => j)

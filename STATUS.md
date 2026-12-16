@@ -727,8 +727,9 @@ requirement `hardwarefloat`).
   ignore members they do not know, at every level; `decode` now does
   (before, it refused them), and still refuses unknown kinds,
   constructors and enumeration strings, wrong JSON types, missing
-  required members and repeated members. A new constructor or kind, or a
-  change in the meaning of an existing member, raises the version to 2;
+  required members and a key repeated in an object (also an ignored
+  member's). A new constructor or kind, or a change in the meaning of an
+  existing member, raises the version to 2;
   the encoder then writes version 2, and `decode` reads every version it
   supports. Every change is still announced here. `docs/ast.schema.json`
   stays strict (`additionalProperties: false`): it describes what its own

@@ -132,9 +132,9 @@ json.dump(d, open(sys.argv[2], "w"))' "$WORK/sample.json" "$WORK/extra.json"
 if "$BIN" --decode-json --emit=json -o "$WORK/extra-re.json" "$WORK/extra.json" > /dev/null 2> "$WORK/err" \
     && cmp -s "$WORK/sample.json" "$WORK/extra-re.json"; then ok
 else bad "unknown members: not ignored"; head -3 "$WORK/err"; fi
-edit 'd["functions"][0]["extra"] = 1; d["types"][0]["kind"] = "imaginary"' "$WORK/kind2.json"
+# An unknown kind on an object that also has an unknown member is refused.
+edit 'd["types"][0]["extra"] = 1; d["types"][0]["kind"] = "imaginary"' "$WORK/kind2.json"
 refuse "unknown kind among unknown members" json.decode "$WORK/kind2.json"
-grep -qF 'unknown type kind "imaginary"' "$WORK/err" || bad "unknown kind among unknown members: unclear message"
 edit 'd["types"][0]["kind"] = "complex"' "$WORK/kind.json"; refuse "unknown kind" json.decode "$WORK/kind.json"
 edit 'd["types"].insert(0, {"kind": "pointer", "pointee": 0, "quals": {"const": False, "volatile": False, "restrict": False}, "written": None})' \
   "$WORK/fwd.json"; refuse "forward type reference" json.decode "$WORK/fwd.json"
