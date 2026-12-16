@@ -293,8 +293,11 @@ def Builtin.defaultName : Builtin → String
 /-- GCC's typed overflow builtins, `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`
 (GCC manual, *Integer Overflow Builtins*): the operation, and the type of
 both operands and of the object `res` points to (`int`, `long`, `long long`
-or their unsigned types). -/
+or their unsigned types). Every call of a function by name asks, so a
+name without the spellings' prefix and suffix is answered without building
+them. -/
 def typedOverflowBuiltin? (name : String) : Option (OverflowOp × IntKind) :=
+  if !(name.startsWith "__builtin_" && name.endsWith "_overflow") then none else
   let ops : List (String × OverflowOp) := [("add", .add), ("sub", .sub), ("mul", .mul)]
   let kinds : List (String × IntKind) := [("s", .int), ("sl", .long), ("sll", .llong),
     ("u", .uint), ("ul", .ulong), ("ull", .ullong)]
