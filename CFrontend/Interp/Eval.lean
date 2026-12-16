@@ -116,6 +116,16 @@ def directCallee? (fn : Expr) : Option String :=
     | _ => none
   | _ => none
 
+/-- What is evaluated of the third operand of `overflowP` when it has side
+effects (GCC evaluates them, not its value): the left operand of a comma
+whose right one has none, the pointer of a non-volatile `*p`, or else the
+whole operand. -/
+def overflowWitnessEffects (c : Expr) : Expr :=
+  match c with
+  | .mk (.comma l r) _ _ _ => if r.effectFree then l else c
+  | .mk (.conv .lvalue (.mk (.deref p _) X _ _) _ _) _ _ _ => if X.quals.volatile then c else p
+  | _ => c
+
 mutual
 /-- Whether evaluating `e` may call a function (or run statements) whose
 effects could be observed: calls of functions in `pure` don't count. -/
@@ -126,7 +136,11 @@ def mayCall (pure : Std.HashSet String) (ex : Expr) : Bool :=
       | some s => !pure.contains s
       | none => true) || args.attach.any fun ⟨x, _⟩ => mayCall pure x
   | .stmtExpr .. => true
-  | .builtin b args _ _ => b == .memcpy || b == .embedder || args.attach.any fun ⟨x, _⟩ => mayCall pure x
+  -- The operand of `objectSize` is not evaluated, nor an operand of
+  -- `overflowP` without side effects (`Fuel.builtin`).
+  | .builtin b args _ _ => b == .memcpy || b == .embedder ||
+    (!(b matches .objectSize ..) && args.attach.any fun ⟨x, _⟩ =>
+      !((b matches .overflowP ..) && x.effectFree) && mayCall pure x)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ =>
@@ -183,9 +197,11 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => pure.contains s
       | none => false) && args.all (exprPure pure)
+  | .builtin (.objectSize ..) _ _ _ => true
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .vaArgPackLen => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .addrOf x | .member x _ _
@@ -356,9 +372,11 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => !ro.contains s
       | none => true) || args.any (hasEffect ro)
+  | .builtin (.objectSize ..) _ _ _ => false
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => false
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .vaArgPackLen => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
@@ -403,9 +421,11 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
     (match directCallee? fn with
       | some s => ro.contains s
       | none => false) && args.all ex
+  | .builtin (.objectSize ..) _ _ _ => true
   | .builtin b args _ _ =>
     (match b with
-      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex => true
+      | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .complex | .overflowP ..
+      | .vaArgPackLen => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
   | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
@@ -1898,11 +1918,18 @@ def evalRV (dn : Nat) (e : Expr) : M Value := do
     let new ← store lv (.ptr (← ptrAddBytes q (if inc then sz else -(sz : Int)) loc)) (a, b) loc
     return if pre then new else old
   | .call fn args fnType =>
+    -- `__builtin_va_arg_pack()` as the last argument: the variadic
+    -- arguments of the enclosing function's call are passed in its place.
+    let (args, pack) := match args.back? with
+      | some (.mk (.builtin .vaArgPack _ _ _) _ _ _) => (args.pop, true)
+      | _ => (args, false)
     let (vs, st, _) ← evalOperands dn loc (#[fn] ++ args)
     -- A sequence point before the call (C11 6.5.2.2p10).
     settle st
     let fp ← asPtr vs[0]! loc
     let argVals := (args.map (·.ty)).zip (vs.extract 1 vs.size)
+    let fr := (← get).frame
+    let argVals := if pack then argVals ++ fr.varargs else argVals
     callPtr dn fp fnType argVals loc
   | .builtin b args n fe => builtin dn b args n fe loc
   | .vaArg ap =>
@@ -2039,6 +2066,20 @@ termination_by structural dn
 def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool) (loc : SrcPos) :
     M Value := do
   let dn + 1 := dn | outOfDepth
+  -- The operand of `objectSize` is not evaluated, and the answer is always
+  -- the "unknown" one (docs/INTERP.md, *Builtins*).
+  if let .objectSize t _ := b then
+    let tg := (← get).ctx.target
+    return .int (if t < 2 then ((2 ^ tg.intWidth tg.sizeT - 1 : Nat) : Int) else 0)
+  -- The third operand of `overflowP` is evaluated for its side effects
+  -- only, as GCC does: not at all when it has none (`Expr.effectFree`),
+  -- and without the final read of its value (`overflowWitnessEffects`).
+  let args := match b with
+    | .overflowP .. =>
+      if args.size = 3 then
+        if args[2]!.effectFree then #[args[0]!, args[1]!] else args.set! 2 (overflowWitnessEffects args[2]!)
+      else args
+    | _ => args
   let (vs, _, _) ← evalOperands dn loc args
   let intArg (i : Nat) : M Int := forceInt vs[i]! none loc
   match b with
@@ -2066,23 +2107,10 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     return .void
   | .unreachable => ub "unreachable" loc "__builtin_unreachable() reached"
   | .trap => throw (.abort "__builtin_trap() reached")
-  | .bswap w =>
-    let x := toBits w (← intArg 0)
-    let bytes : List Nat := (List.range (w / 8)).map fun i => x / 2 ^ (8 * i) % 256
-    return .int ((bytes.foldl (fun acc byte => acc * 256 + byte) 0 : Nat) : Int)
-  | .clz w | .ctz w =>
-    let x := toBits w (← intArg 0)
-    if x == 0 then ub "builtin-zero" loc s!"__builtin_{if b matches .clz _ then "clz" else "ctz"} of zero"
-    if b matches .clz _ then return .int (w - 1 - x.log2)
-    let mut n := 0
-    let mut y := x
-    while y % 2 == 0 do y := y / 2; n := n + 1
-    return .int n
-  | .popcount w =>
-    let mut x := toBits w (← intArg 0)
-    let mut n := 0
-    while x > 0 do n := n + x % 2; x := x / 2
-    return .int n
+  | .bswap w | .clz w | .ctz w | .popcount w =>
+    match b.bitValue (toBits w (← intArg 0)) with
+    | some r => return .int r
+    | none => ub "builtin-zero" loc s!"__builtin_{if b matches .clz _ then "clz" else "ctz"} of zero"
   | .fabs =>
     let x ← asFloat vs[0]! loc
     noteFloat loc true [x] [x.fabs]
@@ -2116,6 +2144,12 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
     let wrapped := wrapKind t k r
     let _ ← writeLV { ptr := q, ty := pt.unqual, align := ← typeAlign pt.ty } (.int wrapped) loc
     return .int (if wrapped == r then 0 else 1)
+  | .overflowP op sg w =>
+    -- The third operand gives only its type's range (`sg`, `w`).
+    return .int (Builtin.overflowPValue op sg w (← intArg 0) (← intArg 1))
+  | .vaArgPackLen => return .int (← get).frame.varargs.size
+  | .vaArgPack => internal loc "__builtin_va_arg_pack() that is not the last argument of a call"
+  | .objectSize .. => internal loc "object size builtin"
 termination_by structural dn
 
 /-- Call through a function pointer. -/
@@ -2221,7 +2255,7 @@ of the libc model. -/
 def callExternal (dn : Nat) (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     M Value := do
   let dn + 1 := dn | outOfDepth
-  if name != "qsort" && name != "bsearch" then return ← callLibc name args loc
+  if name != "qsort" && name != "bsearch" then return ← callLibcChecked name args loc
   let k := if name == "qsort" then 0 else 1
   if args.size != k + 4 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
   let base ← asPtr args[k]!.2 loc

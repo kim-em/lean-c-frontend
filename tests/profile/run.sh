@@ -249,7 +249,7 @@ no_long_double __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
 #ifdef __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__
 no_libc_builtins __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__
 #endif
-#if __has_builtin(__builtin_strlen) != !defined __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ || !__has_builtin(__builtin_memcpy)
+#if __has_builtin(__builtin_strlen) != !defined __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ || __has_builtin(__builtin___memcpy_chk) != !defined __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ || !__has_builtin(__builtin_memcpy)
 has_builtin_wrong
 #endif
 #if __GCC_IEC_559_COMPLEX != 2

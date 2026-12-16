@@ -1672,6 +1672,12 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   sizes, `case` labels, static initialisers, which hold their values).
   `sizeof` of a variable length array type is `vlaSizeof operand size`
   (*Variably modified types*); `size` is the run-time size expression.
+- The bit builtins (`bswap`, `clz`, `ctz`, `popcount`) of an integer
+  constant expression operand are integer constant expressions, folded
+  wherever one is required, except `clz` and `ctz` of 0, whose result is
+  undefined (GCC folds them; the frontend reports a non-constant
+  expression). `overflowP` is folded when `a` and `b` are constant (see
+  *Builtins*).
 - `builtin b args`, `vaArg ap`, `compoundLit name init` (a block-scope
   compound literal: the automatic object `name` of the enclosing block,
   initialised each time the literal is evaluated; an lvalue),
@@ -2110,7 +2116,10 @@ order. A fence has only its order, evaluated before it: `((void)order,
 fence)`. GCC does not evaluate the `weak` argument of
 `__atomic_compare_exchange` on an object whose size is not 1, 2, 4, 8 or
 16 (it calls the generic function), and neither does the frontend.
-`va_arg` counts as a side effect (it advances its `va_list`). A constant
+`va_arg` counts as a side effect (it advances its `va_list`). The operand
+of `objectSize` is not evaluated, like that of `sizeof`; the third
+operand of `overflowP` is evaluated only for its side effects, and not at
+all when it has none (*Builtins*). A constant
 order other than 0 to 5 on a fence is not supported
 (`unsupported.atomic-order`).
 
@@ -2140,6 +2149,11 @@ so that each `stringLit` of its symbol is a use of `__func__`.
 | `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
+| `overflow op` | `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow(a, b, r)` | the fixed type (`int`, `long`, `long long` or unsigned), pointer to it | `_Bool` |
+| `overflowP op signed width` | `__builtin_{add,sub,mul}_overflow_p(a, b, c)` | promoted integers, `c` an integer | `_Bool` |
+| `objectSize type dynamic` | `__builtin_object_size(p, type)`, `__builtin_dynamic_object_size(p, type)` | `const void *`, not evaluated | `size_t` |
+| `vaArgPack` | `__builtin_va_arg_pack()` | | `void` |
+| `vaArgPackLen` | `__builtin_va_arg_pack_len()` | | `int` |
 | `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
 
 **The libc string and memory builtins** are not `Builtin` nodes:
@@ -2160,9 +2174,9 @@ so is a symbol `F` of an object. When the program declares `F` without a
 prototype (`size_t strlen();`), the call is through the callee converted
 to a pointer to the prototype (`pointerToPointer`), so that its arguments
 are passed as the prototype's parameters. The functions and prototypes,
-with `size_t` the target's (under `--reject=libc-builtin` they are unknown
-builtins: a call is `profile.libc-builtin`, and `__has_builtin` is 0 for
-them; #114):
+with `size_t` the target's (under `--reject=libc-builtin` they, and the
+checking builtins below, are unknown builtins: a call is
+`profile.libc-builtin`, and `__has_builtin` is 0 for them; #114):
 
 | `F` | prototype |
 |---|---|
@@ -2188,8 +2202,100 @@ GCC folds some of these calls with constant arguments (`__builtin_strlen("abc")`
 is an integer constant expression for GCC, and `__builtin_constant_p` of
 it is 1). The frontend does not: such a call is not a constant expression
 (an error where one is required) and `__builtin_constant_p` of it is 0, as
-for a plain call of `strlen`, which GCC also folds. The `_chk` variants
-(`__builtin___memcpy_chk`, ...) are not supported.
+for a plain call of `strlen`, which GCC also folds.
+
+**The checking builtins** `__builtin___F_chk`, which glibc's
+fortification wrappers use, are calls of the external function `__F_chk`
+in the same way, with GCC's prototype (`Ast.chkBuiltinType`; probed from
+GCC 11, 13 and 15 as a black box): `memcpy`, `memmove`, `mempcpy`
+(`void *(void *, const void *, size_t, size_t)`), `memset` (`void *(void
+*, int, size_t, size_t)`), `strcpy`, `stpcpy`, `strcat` (`char *(char *,
+const char *, size_t)`), `strncpy`, `stpncpy`, `strncat` (`char *(char *,
+const char *, size_t, size_t)`), `sprintf` (`int (char *, int, size_t,
+const char *, ...)`), `snprintf` (`int (char *, size_t, int, size_t, const
+char *, ...)`), `vsprintf` and `vsnprintf` (the same with a `va_list` for
+the `...`), `printf` (`int (int, const char *, ...)`) and `vprintf` (`int
+(int, const char *, va_list)`). The last argument may be
+`__builtin_va_arg_pack()`. `__builtin___fprintf_chk` and
+`__builtin___vfprintf_chk` are not accepted (`unsupported.builtin`): GCC
+gives their first parameter a type of its own, not the program's `FILE
+*`.
+
+**The typed overflow builtins** `__builtin_saddl_overflow` and the rest
+are the `overflow op` node with GCC's fixed parameter types: `s` and `u`
+are signed and unsigned, and no suffix, `l` and `ll` are `int`, `long` and
+`long long`; `a` and `b` are converted to the type and `r` to a pointer to
+it (an incompatible pointer is an error, as for any parameter), so the
+result's type is the type's. The name tells the spellings apart, and
+`BuiltinOK` requires a typed name to have its operation and exactly those
+operand types, so that the printed call means the node.
+
+**`overflowP op signed width`** is `__builtin_{add,sub,mul}_overflow_p(a,
+b, c)`: whether the exact result of `a op b` is outside the range of a
+`signed` or unsigned integer of `width` bits, the type of `c` (its
+precision, for a bit-field: `c` of an `int x : 3` member gives `true 3`,
+as in GCC). `a` and `b` are evaluated, unsequenced, and nothing is
+stored. GCC evaluates only the side effects of `c`, not its value: when
+`c` has none (`Expr.effectFree`: no assignment, increment, call,
+`va_arg`, volatile access, compound literal or statement expression, and
+only the builtins without side effects), it is **not evaluated** at all,
+so an indeterminate or null witness is not read; otherwise its side
+effects are evaluated, unsequenced with `a` and `b`, and a consumer may
+also read its value (the interpreter reads it, except through a
+non-volatile `*p` or after a comma whose right operand has no side
+effect). `c` may not have type `_Bool` or an enumerated type
+(`expr.builtin-args`), as in GCC; for a bit-field, the type is GCC's type
+of its values (`Check.bitFieldOwnTy`), so an enumerated or `_Bool`
+bit-field as wide as its type is rejected (GCC 11, 13 and 15 do), and a
+narrower one is an integer of its width. The call is an integer constant
+expression when `a` and `b` are and `c` has no side effect, whatever `c`
+is otherwise (`Check.iceVal`; GCC folds it even when `c` has side
+effects); the node stays in the AST and is folded where a constant is
+required.
+
+**`objectSize type dynamic`** is `__builtin_object_size(p, type)` (and,
+with `dynamic`, `__builtin_dynamic_object_size`). `type`, converted to
+`int` (GCC accepts `0.0`), is an integer constant expression from 0 to 3
+(`expr.builtin-args` otherwise, as in GCC). The operand `p`, converted to
+exactly `const void *` (`BuiltinOK` requires that type), is **not evaluated**
+(GCC does not evaluate it either). The value is an upper bound (`type`
+0 and 1) or a lower bound (2 and 3) on the number of bytes from `p` to
+the end of the object `p` points to (bit 1 of `type`: of the closest
+enclosing subobject), or the "unknown" answer: `(size_t)-1` for types 0
+and 1, and 0 for types 2 and 3. Any answer that is such a bound, or the
+unknown one, is a correct implementation: GCC's answer depends on its
+optimisation level (at `-O0` it knows the size of a named array, not of
+what a pointer variable points to), and it gives the unknown one where
+`p` has side effects. A consumer may therefore always answer "unknown",
+as the interpreter does. The call is not a constant expression (GCC's is
+not either, in an integer constant expression or a static initialiser).
+
+**`vaArgPack`** is `__builtin_va_arg_pack()`, which stands for the
+variadic arguments of the call of the enclosing function: it may only be
+the last argument of a call of a variadic prototyped function, at or
+after its `...`, in the body of a variadic function whose definition is
+only for inlining (`FunctionDecl.definition = .inlineOnly`): `extern
+inline` with `__attribute__((gnu_inline))`, as glibc's `__fortify_function`
+wrappers are, or a C99 `inline` definition with no external definition
+(which the `--emit=c` printer writes for the former). Elsewhere it is an
+error (`expr.va-arg-pack`, at the end of the translation unit when a later
+declaration gives a C99 inline definition an external one), as in GCC,
+which emits such a function. In a `static` inline function, which GCC
+accepts when it inlines every call (`always_inline`), it is not supported
+(`unsupported.builtin`; PLAN.md, *Accepted language*): such a function
+has no external definition to fall back on, so every consumer would have
+to inline every call. An embedder builtin of the name
+(`Env.builtins`, docs/INTERFACE.md) is the embedder's, also as the last
+argument of a call. The call passes the arguments before the
+pack, then the enclosing call's variadic arguments, with their promoted
+types. `vaArgPackLen` (`__builtin_va_arg_pack_len()`, the number of those
+arguments) is allowed in the same functions. A call of the function may
+use the external definition instead, from another translation unit
+(C11 6.7.4p7), so a consumer need not implement either node: it may
+always call the external definition, as GCC does when it does not inline
+(and then rejects the builtins). One that inlines the definition, and the
+interpreter, which runs inline-only definitions, give them the meaning
+above.
 
 A `builtin b args name` node keeps the callee's spelling, `name`
 (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on LP64, with
@@ -3449,9 +3555,12 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "subtract":B}` (with `"address":true` when set) or
   `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
-  `trap`, `fabs`, `sqrt`, `memcpy`, `complex` and `embedder`; `{"kind":K,"width":N}` for `bswap`,
+  `trap`, `fabs`, `sqrt`, `memcpy`, `complex`, `vaArgPack`, `vaArgPackLen`
+  and `embedder`; `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
-  `"add"`, `"sub"`, `"mul"`.
+  `"add"`, `"sub"`, `"mul"`; `{"kind":"overflowP","op":O,"signed":B,
+  "width":N}`; `{"kind":"objectSize","type":N}`, then `"dynamic":true`
+  when the flag is set (a missing member is false).
 
 For example, the lvalue conversion of a local `x` of type `int` (type
 reference 3, file 0, line 4, column 10, byte offset 57 in the lexed text):

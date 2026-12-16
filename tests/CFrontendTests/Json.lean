@@ -300,6 +300,22 @@ def ast : List TestCase :=
     checkEq "fenvAccess: on an atomic operation and a parameter, and read back"
       (errorsOf src, (t.splitOn "\"fenvAccess\":true").length - 1, encodeDecode fp == some fp)
       ([], 2, true)),
+   -- The builtins of #100 and #110, each encoded once, and read back; the
+   -- `dynamic` flag only when true.
+   (let src := "int printf(const char *, ...);\nstruct S { int b : 3; } s;\n" ++
+      "unsigned long f(char *p, int a) { return __builtin_object_size(p, 1) + " ++
+      "__builtin_dynamic_object_size(p, 2) + __builtin_sub_overflow_p(a, 1, s.b); }\n" ++
+      "extern inline __attribute__((gnu_inline)) int g(const char *f, ...) {\n" ++
+      "  return printf(f, __builtin_va_arg_pack()) + __builtin_va_arg_pack_len(); }\n"
+    let fp := elabC src
+    let t := JsonCodec.encodeString fp
+    let count (k : String) := (t.splitOn k).length - 1
+    checkEq "objectSize, overflowP, vaArgPack and vaArgPackLen: encoded and read back"
+      (errorsOf src, count "\"kind\":\"objectSize\",\"type\":1}", count "\"kind\":\"objectSize\",\"type\":2,\"dynamic\":true}",
+        count "\"kind\":\"overflowP\",\"op\":\"sub\",\"signed\":true,\"width\":3}",
+        count "\"kind\":\"vaArgPack\"}", count "\"kind\":\"vaArgPackLen\"}", count "\"dynamic\":false",
+        encodeDecode fp == some fp)
+      ([], 1, 1, 1, 1, 1, 0, true)),
    check "no fenvAccess member without the pragma"
      ((text.splitOn "fenvAccess").length == 1),
    check "a floating constant whose format is not its type's is not encoded"

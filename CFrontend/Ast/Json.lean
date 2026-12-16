@@ -740,6 +740,14 @@ def wBuiltin : Builtin → EncM Unit
   | .sqrt => kindOnly "sqrt"
   | .memcpy => kindOnly "memcpy"
   | .overflow op => do kindObj "overflow"; key "op"; wEnum op; close
+  | .overflowP op sg w => do
+    kindObj "overflowP"; key "op"; wEnum op; key "signed"; wBool sg; key "width"; wNat w; close
+  | .objectSize t dyn => do
+    kindObj "objectSize"; key "type"; wNat t
+    if dyn then key "dynamic"; wBool true
+    close
+  | .vaArgPack => kindOnly "vaArgPack"
+  | .vaArgPackLen => kindOnly "vaArgPackLen"
   | .complex => kindOnly "complex"
   | .embedder => kindOnly "embedder"
 
@@ -1486,6 +1494,15 @@ def decBuiltin (j : Json) : DecM Builtin := do
   | "embedder" => plain .embedder
   | "overflow" =>
     let fs ← fields j "a builtin" #["kind", "op"]; return .overflow (← fld fs "op" (decEnum "overflow operation"))
+  | "overflowP" =>
+    let fs ← fields j "a builtin" #["kind", "op", "signed", "width"]
+    return .overflowP (← fld fs "op" (decEnum "overflow operation")) (← fld fs "signed" decBool)
+      (← fld fs "width" decNat)
+  | "objectSize" =>
+    let fs ← fieldsOpt j "a builtin" #["kind", "type"] #["dynamic"]
+    return .objectSize (← fld fs "type" decNat) (← fldD fs "dynamic" false decBool)
+  | "vaArgPack" => plain .vaArgPack
+  | "vaArgPackLen" => plain .vaArgPackLen
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
 
 def decRMWOp (j : Json) : DecM AtomicRMWOp := do
