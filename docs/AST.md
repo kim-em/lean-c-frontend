@@ -2155,10 +2155,13 @@ flag operations on a lock-free object, and the fences, a non-constant
 order is taken as `seqCst`, as GCC does at run time; the loop of a
 read-modify-write of an object that is not lock-free passes it to
 `libatomic` (above). A non-constant `weak` argument is taken as strong.
-An order or `weak` argument with side effects is still evaluated,
-unsequenced with the other operands, as a call's arguments are (C11
-6.5.2.2p10): the operands are stored in temporaries (`__atomic_tmp.N`),
-in a sum whose operands are unsequenced, and the operation reads them:
+Such an order or `weak` argument is still evaluated, reads included (so
+that a read unsequenced with a modification by another operand, as in
+`__atomic_fetch_add(&x, ++p, p)`, stays undefined, C11 6.5p2), unsequenced
+with the other operands, as a call's arguments are (C11 6.5.2.2p10): the
+operands are stored in temporaries (`__atomic_tmp.N`), in a sum whose
+operands are unsequenced, and the operation reads them (an order it takes
+as `seqCst` is evaluated only):
 
 ```c
 ((void)((((void)(t1 = p), 0) + ((void)(t2 = v), 0)) + ((void)(t3 = order), 0)),
@@ -2173,7 +2176,10 @@ the sum from left to right, so that the `--emit=c` output keeps GCC's
 order. A fence has only its order, evaluated before it: `((void)order,
 fence)`. GCC does not evaluate the `weak` argument of
 `__atomic_compare_exchange` on an object whose size is not 1, 2, 4, 8 or
-16 (it calls the generic function), and neither does the frontend.
+16 (it calls the generic function), where C evaluates every argument
+(6.5.2.2p4, 7.1.4p1): a `weak` argument with side effects (other than a
+read, which is evaluated) is not supported there
+(`unsupported.atomic-weak-effects`).
 `va_arg` counts as a side effect (it advances its `va_list`). The operand
 of `objectSize` is not evaluated, like that of `sizeof`; the third
 operand of `overflowP` is evaluated only for its side effects, and not at

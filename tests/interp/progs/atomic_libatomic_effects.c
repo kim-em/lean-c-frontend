@@ -5,7 +5,9 @@
      operands, and a run-time order reaches libatomic;
    - `__atomic_fetch_add` on a pointer adds to its address (from null);
    - the `weak` argument of `__atomic_compare_exchange` is evaluated for a
-     16-byte object, not for a 24-byte one (as GCC does);
+     16-byte object; for a 24-byte one, GCC does not evaluate it, which the
+     frontend does not support when it has side effects (a read is
+     evaluated);
    - a `va_arg` order is evaluated once.
    Which element the first one changes depends on the order of evaluation:
    GCC evaluates the operands from the last to the first on x86-64 and from
@@ -30,7 +32,7 @@ int vfetch(int n, ...) {
 int main(void) {
   i = 0; int r1 = (int)__atomic_fetch_add(&X[at()], 1, order());
   int *o = __atomic_fetch_add(&pk.p, 4, __ATOMIC_RELAXED);
-  k = 0; __atomic_compare_exchange(&b1, &b2, &b3, ++k, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+  k = 0; __atomic_compare_exchange(&b1, &b2, &b3, k, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
   int k24 = k;
   k = 0; __atomic_compare_exchange(&X[1], &E, &D, ++k, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
   int mo = __ATOMIC_RELAXED;

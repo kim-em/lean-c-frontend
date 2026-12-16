@@ -1697,14 +1697,16 @@ partial def memOrderArg (x : Syntax.Expr) (fence : Bool) : ElabM OrderArg := do
 /-- A memory order argument of an operation that has no `libatomic` form
 taking the order at run time (the read-modify-write and flag operations,
 the fences): a non-constant order is taken as `seq_cst`, which refines
-every order (GCC does the same at run time). One with side effects is
-still evaluated: it is returned too, for a fence (which has no other
-operand) to be evaluated before the operation (`seqBefore`), for a flag
-operation unsequenced with the pointer (`bindUnseq`). -/
+every order (GCC does the same at run time). It is still evaluated, as an
+argument is, side effects and reads included (so that a read unsequenced
+with a modification by another operand stays visible, C11 6.5p2): it is
+returned too, for a fence (which has no other operand) to be evaluated
+before the operation (`seqBefore`), for a flag operation unsequenced with
+the pointer (`bindUnseq`). -/
 partial def memOrderOf (x : Syntax.Expr) (fence : Bool) : ElabM (Ast.MemOrder × Option AExpr) := do
   match ← memOrderArg x fence with
   | .const o => return (o, none)
-  | .runtime e => return (.seqCst, if hasSideEffects e then some e else none)
+  | .runtime e => return (.seqCst, some e)
 
 partial def checkOrder (ok : Bool) (o : Ast.MemOrder) (n : String) (pos : SrcPos) : ElabM Unit := do
   if !ok then fail pos "atomic.invalid-order" s!"invalid memory model 'memory_order_{o.name}' for '{n}'"
@@ -1719,16 +1721,16 @@ partial def checkCmpxchgOrders (s f : Ast.MemOrder) (n : String) (pos : SrcPos) 
       s!"failure memory model 'memory_order_{f.name}' cannot be stronger than success memory model 'memory_order_{s.name}' for '{n}'"
 
 /-- The `weak` argument of a compare-exchange: a constant; a non-constant
-one is taken as strong, which refines weak, and is returned too when it
-has side effects, to be evaluated unsequenced with the other operands
-(`unseqCas`). -/
+one is taken as strong, which refines weak, and is returned too, to be
+evaluated (side effects and reads included, as an argument is)
+unsequenced with the other operands (`unseqCas`). -/
 partial def weakOf (x : Syntax.Expr) : ElabM (Bool × Option AExpr) := do
   let e ← elabRValue x
   requireScalar e "the weak argument"
   let e ← if e.ty.ty.isInteger then pure e else castTo e.loc (intType .bool) e
   match (evalIntConst (← get) e).run false with
   | .ok (v, _) => return (v != 0, none)
-  | .error _ => return (false, if hasSideEffects e then some e else none)
+  | .error _ => return (false, some e)
 
 /-- `((void) pre, e)`: the side effects of an order or `weak` argument
 (`memOrderOf`, `weakOf`), evaluated before the operation `e`, whose value
@@ -1889,12 +1891,14 @@ partial def atomicFetchOp (pos : SrcPos) (n op : String) (obj : AExpr) (vt : Qua
 
 /-- The operands of a read-modify-write builtin, the object `obj` (`*p`),
 the operand `v` (as elaborated, before its conversions) and the order
-`o`: when the order has side effects, bound unsequenced with each other
-(`bindUnseq`), in the order of the builtin's arguments. -/
+`o`: when the order is not a constant, bound unsequenced with each other
+(`bindUnseq`), in the order of the builtin's arguments, so that the order
+is evaluated, reads included, even where the operation takes it as
+`seq_cst`. -/
 partial def unseqRMW (pos : SrcPos) (obj v : AExpr) (o : OrderArg) :
     ElabM (Option AExpr × AExpr × AExpr × OrderArg) := do
   let .runtime e := o | return (none, obj, v, o)
-  if !hasSideEffects e || (← getFn).isNone then return (none, obj, v, o)
+  if (← getFn).isNone then return (none, obj, v, o)
   let (pre, refs) ← bindUnseq pos #[(objPointer obj, true), (v, true), (e, true)]
   return (some pre, mkE (.deref refs[0]! false) obj.ty .lvalue obj.loc, refs[1]!, .runtime refs[2]!)
 
@@ -2097,8 +2101,14 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     checkCasOrders s f n pos
     -- GCC evaluates a `weak` argument with side effects only for the sizes
     -- it has sized operations for; for another one it calls the generic
-    -- function, without evaluating it (black-box tests).
-    let pre := if [1, 2, 4, 8, 16].contains size then pre else none
+    -- function, without evaluating it (black-box tests), where C evaluates
+    -- every argument (C11 6.5.2.2p4, 7.1.4p1). Such an argument is not
+    -- supported; one without side effects is evaluated (a read GCC omits
+    -- is not observable).
+    if let some w := pre then
+      if !([1, 2, 4, 8, 16].contains size) && hasSideEffects w then
+        fail w.loc "unsupported.atomic-weak-effects"
+          s!"a 'weak' argument with side effects of '{n}' on an object of size {size} is not supported"
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (withPre pre

@@ -277,6 +277,18 @@ def elabTests : List TestCase :=
    shape "__atomic_clear with memory_order_consume is a seq_cst store (#149)"
      "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
      (·.node matches .atomicStore _ _ .seqCst) ["atomic.clear-consume"],
+   shape "a side-effect-free run-time order of a fetch builtin is still evaluated (#152)"
+     "int x; int f(int p) { return __atomic_fetch_add(&x, 1, p); }" "f"
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+   shape "a side-effect-free run-time order of a fence is still evaluated (#152)"
+     "void f(int p) { __atomic_thread_fence(p); }" "f"
+     (· matches .comma (.mk (.conv .toVoid ..) ..) (.mk (.atomicFence .seqCst) ..)) (fun _ => true),
+   shape "a side-effect-free run-time weak argument is still evaluated (#158)"
+     "int x, w; _Bool f(int *e) { return __atomic_compare_exchange_n(&x, e, 1, w, 5, 5); }" "f"
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+   diag "a weak argument with side effects of a 24-byte generic compare-exchange is not supported (#160)"
+     "struct s { char b[24]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }"
+     "unsupported.atomic-weak-effects",
    shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"
