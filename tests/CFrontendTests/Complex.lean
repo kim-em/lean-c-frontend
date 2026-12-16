@@ -591,7 +591,13 @@ def complexVectors : Array (Op × Nat × Nat × Nat × Nat × Nat × Nat × Nat 
   (.fdiv, 0x7fc00000, 0x0, 0x7f7fffff, 0x7f800000, 0x7fc00000, 0x7fc00000, 0x7fc00000, 0xffc00000),
   (.fdiv, 0x7fc00000, 0x7fc00000, 0x1, 0x7fc00000, 0x7fc00000, 0x7fc00000, 0x7fc00000, 0xffc00000),
   (.fdiv, 0xffc00000, 0xff7fffff, 0xffc00000, 0xfeffc99e, 0xffc00000, 0xffc00000, 0xffc00000, 0x7fc00000),
-  (.fdiv, 0xffc00000, 0x0, 0x7f7fffff, 0x7e967699, 0xffc00000, 0xffc00000, 0xffc00000, 0x7fc00000)
+  (.fdiv, 0xffc00000, 0x0, 0x7f7fffff, 0x7e967699, 0xffc00000, 0xffc00000, 0xffc00000, 0x7fc00000),
+  -- The three boundaries of issue #145 (GCC 13 and 15 at -O0; GCC 15 for
+  -- AArch64 under QEMU): Smith's ordinary formula only when |r| > DBL_MIN,
+  -- the scale-up condition, and the scaling testing a NaN `c`.
+  (.ddiv, 0x0, 0x7fefffffffffffff, 0x1, 0x3cb0000000000000, 0x7ff0000000000000, 0x7ff0000000000000, 0x7ff0000000000000, 0x7ff0000000000000),
+  (.ddiv, 0x10000000000000, 0x10000000000000, 0x3fe0000000000000, 0x3fd0000000000001, 0x23333333333333, 0xccccccccccccd, 0x23333333333332, 0xccccccccccccc),
+  (.ddiv, 0x1, 0x3cb0000000000000, 0x7ff8000000000000, 0x7ff0000000000000, 0x0, 0x8000000000000000, 0x0, 0x8000000000000000)
 ]
 
 /-- A binary64 bit pattern. -/

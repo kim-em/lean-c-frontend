@@ -182,15 +182,15 @@ private def ge (x y : FloatBits) : Bool :=
   | some .lt | none => false
   | _ => true
 
-/-- `max(x, y)` as C's `fmax`: a NaN operand is ignored when the other is
-a number. -/
-private def fmax (x y : FloatBits) : FloatBits :=
-  if x.isNaN then y
-  else if y.isNaN then x
-  else if lt x y then y else x
+/-- `x > y`, false when unordered. -/
+private def gt (x y : FloatBits) : Bool := compare? x y == some .gt
 
 /-- `double _Complex` division: the scaling, Smith's algorithm with GCC's
-alternative for `|r| < DBL_MIN`, and the recovery on the scaled values.
+alternative for `|r| ≤ DBL_MIN` (or a NaN `r`), and the recovery on the
+scaled values. The scaling tests the divisor's larger part as Smith's
+branch picks it (`|d|` if `|c| < |d|`, else `|c|`, so a NaN `c`), and
+scales up outside the `< 2^-52` case only when one dividend part is below
+`DBL_MIN` and the other below `BIG/2^52` (issue #145).
 On AArch64 each `p·q + s` (and `s - p·q`) is a fused multiply-add; on x86-64
 it is a product and then a sum (a difference). -/
 def divDoubleM (a64 : Bool) (o : Ops) (a b c d : FloatBits) : CM (FloatBits × FloatBits) := do
@@ -201,27 +201,28 @@ def divDoubleM (a64 : Bool) (o : Ops) (a b c d : FloatBits) : CM (FloatBits × F
   -- `s - p·q` (which rounds `p·q`, not `(-p)·q`, in a directed mode).
   let ms (p q s : FloatBits) : CM FloatBits := do
     if a64 then raise (o.fma p.neg q s) else raise (o.sub s (← m p q))
-  let ab := fmax a.fabs b.fabs
-  let cd := fmax c.fabs d.fabs
+  let cd := if lt c.fabs d.fabs then d.fabs else c.fabs
   let sc (k : FloatBits) : CM (FloatBits × FloatBits × FloatBits × FloatBits) := do
     let s (v : FloatBits) : CM FloatBits := if v.isNaN then pure v.quiet else m v k
     return (← s a, ← s b, ← s c, ← s d)
   let (a, b, c, d) ←
     if ge cd big then sc half
-    else if lt cd scaleDown || (lt ab bigDivS && lt cd bigDivS) then sc scaleUp
+    else if lt cd scaleDown || (lt cd bigDivS &&
+        ((lt a.fabs dblMin && lt b.fabs bigDivS) || (lt b.fabs dblMin && lt a.fabs bigDivS))) then
+      sc scaleUp
     else pure (a, b, c, d)
   let (x, y) ← do
     if lt c.fabs d.fabs then
       let r ← dv c d
       let den ← ma c r d
-      if ge r.fabs dblMin then
+      if gt r.fabs dblMin then
         pure (← dv (← ma a r b) den, ← dv (← ma b r a.neg) den)
       else
         pure (← dv (← ma c (← dv a d) b) den, ← dv (← ma c (← dv b d) a.neg) den)
     else
       let r ← dv d c
       let den ← ma d r c
-      if ge r.fabs dblMin then
+      if gt r.fabs dblMin then
         pure (← dv (← ma b r a) den, ← dv (← ms a r b) den)
       else
         pure (← dv (← ma d (← dv b c) a) den, ← dv (← ms d (← dv a c) b) den)

@@ -64,6 +64,18 @@ int main(void) {
       volatile float _Complex wf = CMPLXF(FLT_MAX, (float)edge[j]);
       printf("edgef %u %u /", i, j); pd(zf / wf);
     }
+  /* Three boundaries of double division (#145): Smith's ordinary formula
+     only when |r| > DBL_MIN; the scale-up condition; and the scaling
+     testing the divisor part Smith's branch picks (a NaN c). */
+  static const double bnd[][4] = {
+    {0.0, DBL_MAX, 0x1p-1074, DBL_EPSILON},
+    {DBL_MIN, DBL_MIN, 0.5, 0x1.0000000000001p-2},
+    {0x1p-1074, 0x1p-52, NAN, INFINITY}};
+  for (unsigned i = 0; i < sizeof bnd / sizeof bnd[0]; i++) {
+    volatile double _Complex z = CMPLX(bnd[i][0], bnd[i][1]);
+    volatile double _Complex w = CMPLX(bnd[i][2], bnd[i][3]);
+    printf("boundary %u /", i); pd(z / w);
+  }
   /* Pseudo-random operands. */
   for (int i = 0; i < 300; i++) {
     /* One call per statement: the order of the picks is fixed. */
