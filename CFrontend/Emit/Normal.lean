@@ -340,7 +340,10 @@ The bodies of the functions a program defines, under the normalisation of
   sub-statement printed as a block is the statement; null statements are
   dropped;
 - an initialisation (`Stmt.init`, and the initialisation steps of a
-  compound literal) is printed as the assignments the output performs: a
+  compound literal) is printed as the assignments the output performs
+  (a declaration without an initialiser, an `init` with no steps, is
+  `uninit v` where it is, unless only entering its block reaches it,
+  `dropLeadingUninit`): a
   store as an assignment to the subobject, a zero step as an assignment of
   zero (a scalar) or as a zeroing of the subobject (an aggregate; the
   output's `__builtin_memcpy` from a zero object is the same), a string as
@@ -442,6 +445,41 @@ def liftN {α : Type} (x : N α) : B α := do
   let (a, n) := x.run s.n
   set { s with n }
   return a
+
+/-- Whether a statement holds a label, a `case` or a `default` label: a
+place a jump may enter. -/
+partial def holdsLabel : Stmt → Bool
+  | .label .. | .case .. | .default _ => true
+  | .block _ ss => ss.any holdsLabel
+  | .ite _ t e => holdsLabel t || holdsLabel e
+  | .while _ b | .doWhile b _ | .for _ _ b _ | .switch _ b => holdsLabel b
+  | _ => false
+
+/-- A body with the declarations without initialisers (`init x #[]`) that
+only entering the block reaches dropped: those with no label before them
+in the body (in the statements before them, at any depth), and those
+directly after the `vmDecl` of their object (null statements and pragmas
+aside), whose scope begins there. Reaching one of them is entering the
+block (or the object's scope), which makes the object's value
+indeterminate anyway: `--emit=c` declares objects at the start of their
+block, the objects it adds after the bounds of the parameters' types, and
+a variably modified object at its `vmDecl`, with its initialiser assigned
+after. Every other one is listed where it is (`uninit v`): a jump back to
+a label before it reaches it again. -/
+def dropLeadingUninit (ss : Array Stmt) : Array Stmt := Id.run do
+  let mut out := #[]
+  let mut leading := true
+  let mut vm : Option String := none
+  for s in ss do
+    match s with
+    | .init n steps =>
+      if steps.isEmpty && (leading || vm == some n) then continue
+      vm := none
+    | .null | .pragma _ => pure ()
+    | .vmDecl n => vm := some n
+    | s => vm := none; if holdsLabel s then leading := false
+    out := out.push s
+  return out
 
 def localName (n : String) : B String := do
   let n := ((← read).alias[n]?).getD n
@@ -696,7 +734,7 @@ partial def px (e : Expr) : B String := do
       | some a => return s!"(* (, {a} {addr}))"
       | none => px root
   | .stmtExpr locals body v =>
-    let ls ← seqLines body
+    let ls ← seqLines (dropLeadingUninit body)
     let vs ← match v with
       | some v => pure #[← px v]
       | none => pure #[]
@@ -779,12 +817,13 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
   | .expr e => return #[← px e]
   | .init name steps =>
     let some v := c.vars[name]? | return #[s!"init ? {name}"]
+    if steps.isEmpty then return #[s!"uninit {← localName name}"]
     let root : Expr := .mk (.var (.local name)) v.type .lvalue default
     let mut out := #[]
     for st in steps do out := out ++ (← stepStrs root st)
     return out
   | .block locals body =>
-    let ls ← seqLines body
+    let ls ← seqLines (dropLeadingUninit body)
     if locals.isEmpty then return ls
     return #["{"] ++ ls.map ("  " ++ ·) ++ (← localsLine locals).map ("  " ++ ·) ++ #["}"]
   | .ite x t e =>
@@ -958,7 +997,7 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
   let (alias, body) := splitParams vars (b.params.foldl (fun acc p => acc.insert p.var.name) {}) body
   let locals := locals.filter (!alias.contains ·)
   withReader (fun c => { c with vars, alias }) do
-    let ls ← stmtLines (.block (entryLocals ++ locals) (entry ++ body))
+    let ls ← stmtLines (.block (entryLocals ++ locals) (entry ++ dropLeadingUninit body))
     let ls := match ls[0]? with
       | some "{" => (ls.extract 1 (ls.size - 1)).map fun (l : String) => (l.drop 2).toString
       | _ => ls

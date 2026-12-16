@@ -3237,6 +3237,7 @@
         },
         {
           "type": "object",
+          "description": "Stmt.init: the declaration point of an automatic object. With steps, they initialise it; with none (a declaration without an initialiser), its value becomes indeterminate each time the statement is reached.",
           "properties": {
             "kind": {
               "const": "init"

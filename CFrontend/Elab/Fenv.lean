@@ -171,11 +171,11 @@ def sinkPrefix : String := "__lcf_fenv_r"
 
 /-- The operation of a statement expression `({ volatile T n; n = x; n;
 })` that `--emit=c` prints for the operation `x` (`n` a `sinkPrefix`
-name). -/
+name; its declaration is `init n #[]`). -/
 def sinkOf? : ExprNode → Option Expr
-  | .stmtExpr #[n] #[.expr (.mk (.assign (.mk (.var (.local m)) _ _ _) x) _ _ _)]
+  | .stmtExpr #[n] #[.init d #[], .expr (.mk (.assign (.mk (.var (.local m)) _ _ _) x) _ _ _)]
       (some (.mk (.conv .lvalue (.mk (.var (.local k)) _ _ _) _ _) _ _ _)) =>
-    if n == m && m == k && n.startsWith sinkPrefix then
+    if n == d && n == m && m == k && n.startsWith sinkPrefix then
       match x.node with
       | .conv .assign y _ _ => some y
       | _ => some x

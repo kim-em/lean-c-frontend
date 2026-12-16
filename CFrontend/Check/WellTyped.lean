@@ -662,6 +662,9 @@ structure Env where
   /-- `vmLive` at the start of the innermost block or statement expression
   body. -/
   blockLive : Live := []
+  /-- The `locals` of the innermost block or statement expression: the
+  objects an `init` statement may declare (not parameters). -/
+  blockLocals : List String := []
   /-- `vmLive` at the innermost enclosing loop or `switch`, and loop. -/
   breakLive : Live := []
   continueLive : Live := []
@@ -975,7 +978,7 @@ structure CasesOK (Γ : Env) (cs : List (CaseLabel × Live)) : Prop where
 namespace Env
 /-- Entering a block whose lifetime bounds `locals` (6.2.4p6, 6.2.1p4). -/
 def enterBlock (Γ : Env) (locals : Array String) : Env :=
-  { Γ with scope := locals.toList ++ Γ.scope, blockLive := Γ.vmLive }
+  { Γ with scope := locals.toList ++ Γ.scope, blockLive := Γ.vmLive, blockLocals := locals.toList }
 /-- Entering a loop body. -/
 def enterLoop (Γ : Env) : Env :=
   { Γ with canBreak := true, canContinue := true, breakLive := Γ.vmLive, continueLive := Γ.vmLive }
@@ -987,7 +990,7 @@ labels become visible, and `case` labels of an enclosing `switch` may not
 appear in it. -/
 def enterStmtExpr (Γ : Env) (locals : Array String) (body : Array Stmt) : Env :=
   { Γ with scope := locals.toList ++ Γ.scope, labels := labelsOf Γ.vmLive body.toList ++ Γ.labels,
-           switchKind := none, blockLive := Γ.vmLive, frees := [] }
+           switchKind := none, blockLive := Γ.vmLive, frees := [], blockLocals := locals.toList }
 /-- The environment after statement `s` of a body. -/
 def after (Γ : Env) (s : Stmt) : Env := { Γ with vmLive := Γ.vmLive.after s }
 end Env
@@ -2716,9 +2719,11 @@ inductive InitStepWT : Env → CType → InitStep → Prop
 /-- Well-formed statements. -/
 inductive StmtWT : Env → Stmt → Prop
   | expr : ExprWT Γ e → StmtWT Γ (.expr e)
-  /-- The initialisation of an automatic object in scope (6.7.9, 6.8p3). -/
-  | init : n ∈ Γ.scope → v ∈ Γ.vars → v.name = n → (∀ s ∈ steps.toList, InitStepWT Γ v.type.ty s) →
-      StmtWT Γ (.init n steps)
+  /-- The declaration point of an automatic object in scope (6.7.9, 6.8p3):
+  one of the innermost block's (or statement expression's) `locals`, so
+  never a parameter. -/
+  | init : n ∈ Γ.scope → n ∈ Γ.blockLocals → v ∈ Γ.vars → v.name = n →
+      (∀ s ∈ steps.toList, InitStepWT Γ v.type.ty s) → StmtWT Γ (.init n steps)
   | block : BlockLocalsOK Γ locals → StmtsWT (Γ.enterBlock locals) body.toList →
       StmtWT Γ (.block locals body)
   | ite : CondExprOK Γ c → ExprWT Γ c → StmtWT Γ a → StmtWT Γ b → StmtWT Γ (.ite c a b)
@@ -2923,13 +2928,24 @@ def zerosMerged : List DataItem → Bool
   | _ => true
 
 
+/-- The value of a pointer constant (`ptrVal`) converted to `_Bool`
+(6.3.1.2): 0 for an integer value of zero (a null pointer), 1 for another
+integer value or an address. That the address is an address constant that
+is not null is `GlobalWT.scalarAddrs`'s (`scalarAddrsOK`). -/
+def ptrTruth (a : Expr) : Option Nat :=
+  match ptrVal t p true addrFuel a with
+  | some (.int v) => some (if v = 0 then 0 else 1)
+  | some (.addr _ _) => some 1
+  | none => none
+
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`
 constants; complex constants, the real part then the imaginary part (6.2.5p13); pointer constants (`ptrVal`): an integer value as its bytes (a
 null pointer as zero bytes), an address as a relocation (8 bytes); for
-`nullptr_t`, a pointer constant whose value is 0 (C23 6.3.2.4); and, in
+`nullptr_t`, a pointer constant whose value is 0 (C23 6.3.2.4); in
 an integer object of pointer size, a pointer constant converted to an
-integer. `e` must have type `T`, or its non-atomic version for an atomic
+integer; and in a `_Bool` object, a pointer constant converted to `_Bool`
+(`ptrTruth`). `e` must have type `T`, or its non-atomic version for an atomic
 `T` (whose representation is the same). -/
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   if e.ty.ty.erase ≠ T.nonAtomic.erase then none else
@@ -2979,16 +2995,20 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
     | some k, .conv .pointerToInt a _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
+    | some .bool, .conv .toBool a _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
     | _, _ => none
 
-/-- The writes of a bit-field member's initialiser: zero, or an integer
-constant of the member's type. -/
+/-- The writes of a bit-field member's initialiser: zero, an integer
+constant of the member's type, or for a `_Bool` member a pointer constant
+converted to `_Bool` (`ptrTruth`). -/
 def bitFieldInit (base : Nat) (m : Member) (bf : BitFieldLayout) : StaticInit → Option (List Write)
   | .zero => some []
   | .scalar e =>
     if e.ty.ty.erase = m.type.ty.erase then
       match e.node with
       | .intConst v => some (bitFieldWrites base bf v)
+      | .conv .toBool a _ _ =>
+        if m.type.ty = .int .bool then (ptrTruth t p a).map fun v => bitFieldWrites base bf v else none
       | _ => none
     else none
   | _ => none
@@ -3048,7 +3068,7 @@ def typedWrites : CType → Nat → StaticInit → Option (List Write)
           match C.members[i]? with
           | some m =>
             match m.bitField with
-            | some bf => bitFieldInit pos m bf init
+            | some bf => bitFieldInit t p pos m bf init
             | none => typedWrites m.type.ty (pos + m.offset) init
           | none => none
         else none
@@ -3065,7 +3085,7 @@ def arrayWrites (el : CType) (sz pos : Nat) (acc : List Write) : List StaticInit
 def structWrites (base : Nat) (acc : List Write) : List Member → List StaticInit → Option (List Write)
   | m :: ms, x :: xs =>
     let w := match m.bitField with
-      | some bf => bitFieldInit base m bf x
+      | some bf => bitFieldInit t p base m bf x
       | none => typedWrites m.type.ty (base + m.offset) x
     match w with
     | some ws => structWrites base (ws ++ acc) ms xs
@@ -3198,6 +3218,29 @@ def StringWF (t : Target) (s : StringData) : Prop :=
 def threadLocalSymbols (p : Program) : List String :=
   (p.globals.toList.filter (·.threadLocal)).map (·.symbol)
 
+/-- The symbols of the weak objects and functions the program does not
+define (`weakUndefined`), whose addresses may be null. -/
+def weakUndefinedSymbols (p : Program) : List String :=
+  (p.globals.toList.filter fun g => g.attrs.weak && g.status == .declaration && g.attrs.aliasOf.isNone).map
+    (·.symbol) ++
+  (p.functions.toList.filter fun f => f.attrs.weak && f.attrs.aliasOf.isNone &&
+    (f.definition == .none || f.definition == .inlineOnly)).map (·.symbol)
+
+/-- A scalar of a static initialiser, given which symbols are of
+thread-local objects (`tls`) and undefined weak symbols (`weak`): it
+names no thread-local object anywhere (the address of one is not an
+address constant, 6.6p9, also where it is only a condition), and a pointer
+it converts to `_Bool` is not the address of an undefined weak symbol
+(which may be null, so its truth is not constant). -/
+def scalarAddrsOK (t : Target) (p : Program) (tls weak : String → Bool) (e : Expr) : Bool :=
+  !(e.namesGlobal tls) &&
+  match e.node with
+  | .conv .toBool a _ _ =>
+    match ptrVal t p true addrFuel a with
+    | some (.addr s _) => !(weak s)
+    | _ => true
+  | _ => true
+
 /-- A flattened item that is not the address of an object with thread
 storage duration, which is not an address constant (6.6p9). -/
 def addrNotThreadLocal (p : Program) : DataItem → Prop
@@ -3222,6 +3265,10 @@ structure GlobalWT (t : Target) (p : Program) (g : GlobalVar) : Prop where
   init : ∀ gi, g.init = some gi →
     InitAgrees t p g.type gi ∧ ∀ e ∈ scalarExprs [] gi.typed, ExprWT (Env.global t p) e
   noThreadLocalAddr : ∀ gi, g.init = some gi → ∀ it ∈ gi.flat.toList, addrNotThreadLocal p it
+  /-- Its scalars name no thread-local object, and convert no address of
+  an undefined weak symbol to `_Bool` (`scalarAddrsOK`). -/
+  scalarAddrs : ∀ gi, g.init = some gi → ∀ e ∈ scalarExprs [] gi.typed,
+    scalarAddrsOK t p (threadLocalSymbols p).contains (weakUndefinedSymbols p).contains e = true
   tlsModel : g.tlsModel.isSome → g.threadLocal = true
   /-- A common symbol is an external tentative definition, neither
   thread-local nor weak, and not in a named section. -/

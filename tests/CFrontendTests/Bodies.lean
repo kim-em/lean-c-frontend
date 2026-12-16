@@ -1077,6 +1077,51 @@ def fenvTests : List TestCase :=
   [checkEq "FENV_ACCESS: printed once" (occurrences o1 "FENV_ACCESS ON", occurrences o1 "FENV_ACCESS OFF") (2, 2),
    check "FENV_ACCESS: the output is a fixed point" (o1 == o2)]
 
+/-- Declaration points (C17 6.8p3, 6.7.9p10): every automatic object that
+is not a variable length array has an `init` statement where it is
+declared, with no steps when it has no initialiser; a block-scope `static`
+object has none. -/
+def declPointTests : List TestCase :=
+  let src := "void f(int n) { int x; static int s; int v[n]; int (*q)[n]; int y = 1; struct E {} e = {}; " ++
+    "for (int i; ; ) break; }"
+  let (p, d) := elabC src
+  let ss := ((body? p "f").map stmts).getD #[]
+  let inits := ss.filterMap fun | .init n st => some (n, st.size) | _ => none
+  let emit (q : Program) : String := Emit.emitC Target.x86_64_linux Dialect.default q
+  let o1 := emit p
+  [checkEq "declaration points: no errors" (errorIds d) [],
+   checkEq "declaration points: the init statements and their step counts"
+     inits.toList [("x", 0), ("q", 0), ("y", 1), ("e", 1), ("i", 0)],
+   check "declaration points: q's follows its vmDecl"
+     (ss.any fun
+       | .block _ b => (List.range b.size).any fun k =>
+           b[k]? == some (.vmDecl "q") && b[k + 1]? == some (.init "q" #[])
+       | _ => false),
+   check "declaration points: the checker accepts them" ((Check.checkWellTyped Target.x86_64_linux p).isOk),
+   check "declaration points: --emit=c declares x where it was, and the output is a fixed point"
+     (o1.contains "  struct E e;\n  int x;\n  __vla_bound_1 = n;" && o1.contains "for (int i;;)" &&
+       emit (elabC o1).1 == o1) o1]
+
+/-- The `--emit=decls` listing keeps the place of a declaration without an
+initialiser that is not at the start of its block, so the round trip's
+comparison (`tests/emitc/run.sh`) catches one moved to the start of its
+block (above `again:` here, as in `tests/interp/ub/uninit_redeclared.c`),
+where a backward `goto` no longer reaches it. -/
+def declListingTests : List TestCase :=
+  let src := "int f(void) { int n = 0; again:; int x; if (n++) return x; x = 7; goto again; }"
+  let hoisted := "int f(void) { int n = 0; int x; again:; if (n++) return x; x = 7; goto again; }"
+  let decls (q : Program) : String := Emit.Normal.decls Target.x86_64_linux q
+  let p := (elabC src).1
+  let out := (elabC (Emit.emitC Target.x86_64_linux Dialect.default p)).1
+  [check "declaration listing: the --emit=c output lists as the original" (decls out == decls p)
+     s!"{decls p}\n{decls out}",
+   check "declaration listing: hoisting int x; above again: is caught" (decls (elabC hoisted).1 != decls p),
+   check "declaration listing: x is listed after again:, one that no label precedes is not"
+     (((decls p).splitOn "uninit").length == 2 &&
+      ((decls (elabC "int f(void) { int x; x = 1; return x; }").1).splitOn "uninit").length == 1 &&
+      ((decls (elabC "int f(int n) { n++; int x; x = n; return x; }").1).splitOn "uninit").length == 1)
+     (decls p)]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -1089,6 +1134,7 @@ def suites : List (String × List TestCase) :=
    ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
-   ("source facts", sourceFactTests)]
+   ("source facts", sourceFactTests), ("declaration points", declPointTests),
+   ("declaration listing", declListingTests)]
 
 end CFrontendTests.BodyTests

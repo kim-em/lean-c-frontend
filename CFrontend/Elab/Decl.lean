@@ -62,6 +62,30 @@ def aliasChainEnd (aliases : Std.HashMap String String) (sym target : String) :
     | none => return .ok cur
   return .error ()
 
+/-- A pointer constant converted to `_Bool` in a static initialiser whose
+address is that of a symbol only a later declaration made an undefined
+weak one (`extern int g; _Bool b = (_Bool)&g; extern int g
+__attribute__((weak));`): GCC folded it to 1 where the initialiser was, but
+the program, whose declarations are merged, says the address may be null.
+It is kept as that value, an integer constant (`staticScalar`). -/
+partial def foldWeakInit (st : State) : Ast.StaticInit → Ast.StaticInit
+  | .scalar e => match e.node with
+    | .conv .toBool x _ _ => match ptrConst st x with
+      | some (.addr sym _) =>
+        if weakUndefined st sym then .scalar (.mk (.intConst 1) e.ty .rvalue e.loc) else .scalar e
+      | _ => .scalar e
+    | _ => .scalar e
+  | .array xs => .array (xs.map (foldWeakInit st))
+  | .struct xs => .struct (xs.map (foldWeakInit st))
+  | .union i x => .union i (foldWeakInit st x)
+  | si => si
+
+def foldWeakTruths : ElabM Unit := do
+  let st : State ← get
+  let globals := st.globals.map fun (g : Ast.GlobalVar) =>
+    { g with init := g.init.map fun (gi : Ast.GlobalInit) => { gi with typed := foldWeakInit st gi.typed } }
+  set { st with globals }
+
 /-- Final steps at the end of a translation unit: tentative definitions
 (6.9.2p2), the final alignment of each object, the kind of definition each
 function has (6.7.4p7), and the checks that need the final linkage and
@@ -143,7 +167,9 @@ def finish : ElabM Unit := do
       error g.loc "decl.weak-internal" s!"weak declaration of '{g.name}' must be public"
     if let some t := g.attrs.aliasOf then checkAlias g.name g.symbol g.loc t
   set { (← get) with globals, functions }
+  foldWeakTruths
   resolveSymbols
+
 
 def elabTranslationUnit (tu : TranslationUnit) : ElabM Unit := do
   for x in tu.decls do elabExternal x

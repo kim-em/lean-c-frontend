@@ -2459,6 +2459,16 @@ def exec (dn : Nat) (st : Stmt) : M Flow := do
   match st with
   | .expr e => let _ ← fullExpr dn e; return .normal
   | .init name steps =>
+    if steps.isEmpty then
+      -- A declaration without an initialiser: reaching it makes the
+      -- object's value indeterminate (C11 6.7.9p10), and the object
+      -- uninitialised for 6.3.2.1p2, as on entry to its block.
+      let lv ← localLV name default
+      if let .addr id .. := lv.ptr then
+        modify fun s => { s with mem := s.mem.modify id fun a =>
+          { a with bytes := Array.replicate a.bytes.size .undef, written := false } }
+      if isConstType lv.ty.ty lv.ty.quals then markReadOnly lv.ptr
+      return .normal
     modify fun s => { s with log := #[] }
     let lv ← localLV name default
     runInit dn lv steps (match steps[0]? with

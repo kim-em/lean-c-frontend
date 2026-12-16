@@ -212,6 +212,7 @@ structure Ctx.Valid (C : Ctx) : Prop where
   syms : ∀ s x, C.syms[s]? = some x → SymOK C.env.prog s x
   vars : ∀ n v, C.vars[n]? = some v → v ∈ C.env.vars ∧ v.name = n
   scope : ∀ x, C.scope.contains x = true ↔ x ∈ C.env.scope
+  blockSet : ∀ x, C.blockSet.contains x = true ↔ x ∈ C.env.blockLocals
   labels : ∀ x, C.labels.contains x = true ↔ x ∈ C.env.labels.map Prod.fst
   labelsNodup : (C.env.labels.map Prod.fst).Nodup
   consts : ConstStable C.env.prog C.consts
@@ -357,24 +358,25 @@ theorem casesOK_of (Γ : Env) (cs : List (CaseLabel × Live))
 /-! ## Context updates -/
 
 theorem Ctx.Valid.enterLoop {C : Ctx} (h : C.Valid) : ({ C with env := C.env.enterLoop } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.enterSwitch {C : Ctx} (h : C.Valid) (k : IntKind) :
     ({ C with env := C.env.enterSwitch k } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.enterBlock {C : Ctx} (h : C.Valid) {locals : Array String} {sc}
     (hs : ∀ y, sc.contains y = true ↔ y ∈ locals.toList ++ C.env.scope) :
-    ({ C with env := C.env.enterBlock locals, scope := sc } : Ctx).Valid :=
-  ⟨h.syms, h.vars, hs, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+    ({ C with env := C.env.enterBlock locals, scope := sc, blockSet := .ofList locals.toList } : Ctx).Valid :=
+  ⟨h.syms, h.vars, hs, fun x => by simp [Env.enterBlock, Std.HashSet.contains_ofList], h.labels,
+    h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.after {C : Ctx} (h : C.Valid) (s : Stmt) :
     ({ C with env := C.env.after s } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem Ctx.Valid.frees {C : Ctx} (h : C.Valid) (fs : List String) :
     ({ C with env := { C.env with frees := fs } } : Ctx).Valid :=
-  ⟨h.syms, h.vars, h.scope, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
+  ⟨h.syms, h.vars, h.scope, h.blockSet, h.labels, h.labelsNodup, h.consts, h.labelLive⟩
 
 theorem labelLive_insert {C : Ctx} (h : C.Valid) (new : List (String × Live)) :
     ∀ n T, (new.foldl (fun m x => m.insert x.1 x.2) C.labelLive)[n]? = some T →
@@ -634,8 +636,8 @@ theorem checkExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (e : Expr), checkExpr C
       next ls hls =>
         simp only [bind_ok] at h
         obtain ⟨hfresh, hlab⟩ := labels_fresh hC hls
-        have hC' : Ctx.Valid { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, labels := ls, labelLive := (labelsOf C.env.vmLive body).foldl (fun m x => m.insert x.1 x.2) C.labelLive } :=
-          ⟨hC.syms, hC.vars, hscope, hlab, (List.map_append ..) ▸ hfresh, hC.consts,
+        have hC' : Ctx.Valid { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, blockSet := .ofList locals.toList, labels := ls, labelLive := (labelsOf C.env.vmLive body).foldl (fun m x => m.insert x.1 x.2) C.labelLive } :=
+          ⟨hC.syms, hC.vars, hscope, fun x => by simp [Env.enterStmtExpr, Std.HashSet.contains_ofList], hlab, (List.map_append ..) ▸ hfresh, hC.consts,
             labelLive_insert hC _⟩
         exact .stmtExpr hc hv hlocals hfresh (checkStmts_sound _ hC' loc body h.1)
           (checkOptExpr_sound _ hC' value h.2)
@@ -739,8 +741,8 @@ theorem checkStmt_sound : ∀ (C : Ctx), C.Valid → ∀ (loc : SrcPos) (s : Stm
     split at h
     next v hv =>
       simp only [bind_ok, req_ok, Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨hn, hs⟩, hsteps⟩ := h
-      exact .init ((hC.scope n).1 hs) (hC.vars n v hv).1 hn (checkSteps_sound C hC _ loc steps hsteps)
+      obtain ⟨⟨⟨hn, hs⟩, hb⟩, hsteps⟩ := h
+      exact .init ((hC.scope n).1 hs) ((hC.blockSet n).1 hb) (hC.vars n v hv).1 hn (checkSteps_sound C hC _ loc steps hsteps)
     · simp at h
   | C, hC, loc, .block locals ⟨body⟩, h => by
     simp only [checkStmt] at h
@@ -1436,13 +1438,15 @@ theorem addrOK_sound {p : Program} {it : DataItem} (h : addrOK (threadLocalSymbo
 
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
     {tys : TypeMemo.Cache (tyDag C.env.target C.env.prog)} {vms : TypeMemo.Cache TypeMemo.vmDag}
-    (g : GlobalVar) (h : checkGlobal C (threadLocalSymbols C.env.prog) tys vms g = .ok ()) :
+    (g : GlobalVar)
+    (h : checkGlobal C (threadLocalSymbols C.env.prog) (.ofList (threadLocalSymbols C.env.prog))
+      (.ofList (weakUndefinedSymbols C.env.prog)) tys vms g = .ok ()) :
     GlobalWT C.env.target C.env.prog g := by
   simp only [checkGlobal, tyOKQ_eq, isVMTyQ_eq, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true',
     decide_eq_true_eq] at h
   obtain ⟨h1, h2, h3, h5, hc, hvm, h4⟩ := h
   refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_,
-    fun gi hgi => ?_, fun hs => ?_, fun hs => ?_,
+    fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_, fun hs => ?_,
     by simpa [Bool.and_eq_true, List.isEmpty_iff, and_assoc] using hvm⟩
   · rcases h2 with h2 | h2
     · simp [h2] at hs
@@ -1458,7 +1462,12 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     · exact checkExpr_sound C hC e he
   · rw [hgi] at h4
     simp only [bind_ok, req_ok, List.all_eq_true] at h4
-    exact fun it hit => addrOK_sound (h4.2.2 it hit)
+    exact fun it hit => addrOK_sound (h4.2.2.1 it hit)
+  · rw [hgi] at h4
+    simp only [bind_ok, req_ok, List.all_eq_true] at h4
+    have hs : ∀ l : List String, (fun s => (Std.HashSet.ofList l).contains s) = l.contains :=
+      fun l => funext fun _ => Std.HashSet.contains_ofList
+    simpa only [hs] using h4.2.2.2
   · rcases h5 with h5 | h5
     · simp [h5] at hs
     · exact h5
@@ -1491,7 +1500,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
             labels := ls, labelLive := (Env.ofFunction C.env.target C.env.prog f b).labels.foldl
               (fun m (x : String × Live) => m.insert x.1 x.2) {}, fnName := f.name } :=
         ⟨hC.syms, fun n v hv => buildVars_ok _ n v hv, fun x => by simpa using hsc' x,
-          fun x => by simpa using hls' x, hln, hC.consts, fun n T hn => by
+          fun x => by simp [Env.ofFunction], fun x => by simpa using hls' x, hln, hC.consts, fun n T hn => by
             rcases foldInsert_get (fun x : String × Live => x.1) (fun x : String × Live => x.2) _ {} n T hn with ⟨x, hx, h1, h2⟩ | hn
             · subst h1; subst h2; exact hx
             · simp at hn⟩
@@ -1506,7 +1515,7 @@ theorem checkFunction_sound {C : Ctx} (hC : C.Valid) (f : FunctionDecl)
 theorem global_valid (t : Target) (p : Program) :
     ({ env := Env.global t p, syms := buildSyms p, consts := constTable p } : Ctx).Valid :=
   ⟨fun s x h => buildSyms_ok p s x h, fun n v h => by simp at h, fun x => by simp [Env.global],
-    fun x => by simp [Env.global], by simp [Env.global], constTable_stable p, fun n T h => by simp at h⟩
+    fun x => by simp [Env.global], fun x => by simp [Env.global], by simp [Env.global], constTable_stable p, fun n T h => by simp at h⟩
 
 /-- **Soundness of the checker.** -/
 theorem forAllA_ok {f : α → Check} {xs : Array α} : ∀ {i : Nat}, forAllA f xs i = .ok () →

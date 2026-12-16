@@ -201,7 +201,11 @@ the interpreter.
   which keeps the pointer's provenance), a byte of which only some bits are
   determinate (left by a bit-field write), or a byte of a NaN (see
   *Floating point*). New automatic and allocated objects are
-  indeterminate; `calloc` and static objects are initialised.
+  indeterminate; `calloc` and static objects are initialised. Reaching
+  the declaration of an automatic object without an initialiser (an
+  `init` with no steps, `docs/AST.md`), also again by a backward `goto`,
+  makes all its bytes indeterminate again, and the object counts as never
+  stored into (below), as on entry to its block (C11 6.7.9p10).
 - **Pointers.** A pointer is null, an allocation plus a byte offset (with
   that allocation as provenance), or an integer address with no
   provenance. Pointer-to-integer conversion gives the base address plus
@@ -309,7 +313,8 @@ and slightly stricter than C:
    (C11 6.2.6.1p4) work. The exception is C11 6.3.2.1p2: reading an
    indeterminate value from an automatic object (or a member of one) whose
    address is never taken, so that it could have been declared `register`,
-   and into which nothing has ever been stored, is
+   and into which nothing has been stored since its declaration was
+   last reached (or its block entered), is
    `ub indeterminate-read`.
 3. **Using an indeterminate character value** in any other way —
    arithmetic, comparison, a condition, conversion to a non-character
