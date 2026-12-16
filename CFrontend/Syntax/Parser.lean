@@ -161,7 +161,7 @@ def peekAt (k : Nat) : P TokKind := do
 
 def peek : P TokKind := return (← peekTok).kind
 
-def loc : P Loc := return ⟨(← peekTok).pos⟩
+def loc : P Loc := return .ofToken (← peekTok)
 
 /-- Consume the current token. A GNU spelling that the lexer let through
 (see `Token.gnuOnly`) is reported here, unless GNU syntax is allowed at it:
@@ -416,11 +416,11 @@ def takeLifted : P (Array (Loc × String)) := do
     let (k, p, t) := s.lifted[i]
     if k > s.pos then break
     if k < s.pos && fenvAccessPragma t then inside := inside.push p
-    else out := out.push (⟨p⟩, t)
+    else out := out.push ({ pos := p }, t)
     i := i + 1
   if i != s.liftedNext then set { s with liftedNext := i }
   for p in inside do
-    report ⟨p⟩ "pragma.fenv-access-placement" "#pragma STDC FENV_ACCESS must appear outside external \
+    report { pos := p } "pragma.fenv-access-placement" "#pragma STDC FENV_ACCESS must appear outside external \
       declarations or at the start of a compound statement, before its declarations and statements \
       (C11 7.6.1p2)"
   return out
@@ -684,7 +684,7 @@ partial def stringLiteral (what : String) : P StrLit := do
   repeat
     let t ← peekTok
     match t.kind with
-    | .str s => parts := parts.push ((⟨t.pos⟩ : Loc), s); advance
+    | .str s => parts := parts.push (Loc.ofToken t, s); advance
     | _ => break
   if parts.isEmpty then
     fail "parse.expected" s!"expected a string literal {what}, found {describe (← peek)}"
@@ -694,7 +694,7 @@ partial def stringLiteral (what : String) : P StrLit := do
 
 partial def primary : P Expr := do
   let t ← peekTok
-  let l : Loc := ⟨t.pos⟩
+  let l : Loc := .ofToken t
   match t.kind with
   | .ident n =>
     if (← isTypedefName n) then
@@ -1160,7 +1160,7 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
   let mut sawType := false
   repeat
     let t ← peekTok
-    let l : Loc := ⟨t.pos⟩
+    let l : Loc := .ofToken t
     let storage (s : StorageClass) : P (Array DeclSpec) := do
       if !allowStorage then
         fail "parse.storage-class" "storage-class specifier not allowed here"
@@ -1715,7 +1715,7 @@ partial def syncStatement (startPos : Nat) (level0 : Nat) : P Unit := do
 
 partial def statement : P Stmt := nest do
   let t ← peekTok
-  let l : Loc := ⟨t.pos⟩
+  let l : Loc := .ofToken t
   match t.kind with
   | .ident n =>
     if (← peekAt 1) == .punct .colon then
