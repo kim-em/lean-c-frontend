@@ -4168,6 +4168,10 @@
               "fenvAccess": {
                 "type": "boolean",
                 "description": "In the scope of #pragma STDC FENV_ACCESS ON (docs/AST.md, The floating-point environment); written only when true."
+              },
+              "staticMin": {
+                "$ref": "#/$defs/nat",
+                "description": "The n of a parameter declared T a[static n] with n an integer constant expression (C11 6.7.6.3p7; docs/AST.md, Function bodies); written only when present."
               }
             },
             "required": [

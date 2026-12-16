@@ -3998,7 +3998,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
                                align := max (← layoutAlign p.adjusted)
                                  (if p.declared.ty.isArray || p.declared.ty.isFunction then 1
                                   else p.declared.quals.align), loc := p.pos },
-                      incoming := p.adjusted }
+                      incoming := p.adjusted, staticMin := p.staticMin }
     -- A definition with `()` before C23 is old-style too: it has no
     -- parameters, which a prototype must agree with.
     if !ft.prototyped then

@@ -818,7 +818,11 @@ A defined function's `FunctionBody` has:
   incoming value is converted to the declared type as if by assignment,
   a floating-point operation in the scope of `#pragma STDC FENV_ACCESS ON`
   when the parameter's `fenvAccess` is set (*The floating-point
-  environment*);
+  environment*). A parameter declared `T a[static n]`, with `n` an
+  integer constant expression, records `n` as `staticMin` (optional, none
+  otherwise; its type is a pointer, possibly atomic): a call is undefined
+  unless the argument points to the first element of an array of at least
+  `n` elements (6.7.6.3p7);
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
   `x.N`), its type and alignment, `explicitAlign` (optional), the
@@ -2982,6 +2986,9 @@ the layouts are those of the original.
   bounds: an expression statement `__vla_bound_N = e;` (with a `size_t`
   local of that name) is a `vlaBound`, and an array size that reads such a
   local is `variable` of it, so the output elaborates to the same AST.
+- A definition's parameter with a `staticMin` is printed as the array
+  declarator it was adjusted from, with the pointer's qualifiers in the
+  brackets: `int a[const static 3]`.
 - A definition's variably modified parameter is printed with its bounds'
   expressions in the declarator, `int (*a)[(n)]`; in them, a bound of an
   earlier parameter is that parameter's dimension, `sizeof (*p) / sizeof
@@ -3661,7 +3668,8 @@ that the indices increase and are indices of `clobbers`).
   `noinline`, `attrs`, `align` (null or N), `body` (null or a
   `FunctionBody`), `loc`.
 - `FunctionBody`: `params` (array of `{"var":L,"incoming":T}`, then
-  `"fenvAccess":true` when the parameter's flag is set), `locals`
+  `"fenvAccess":true` when the parameter's flag is set and `"staticMin":N`
+  when it has one), `locals`
   (array of L), `knr`, `body` (a statement). A local variable `L`
   (`LocalVar`) is `{"name":S,"source":S,"type":T,"align":N,"loc":P}`, then
   the optional `"explicitAlign":N` (absent means none; a power of 2, at

@@ -235,6 +235,15 @@ for v in f["body"]["locals"]:
 vlamut scope '
 for t in d["types"]:
     if t["kind"] == "array" and t["len"]["kind"] == "variable": t["len"]["bound"] = "__nope"'
+# The minimum of a [static n] parameter (#148) is encoded, and the checker
+# refuses one on a parameter that is not a pointer.
+python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+g = next(f for f in d["functions"] if f["name"] == "g")
+sys.exit(0 if [p.get("staticMin") for p in g["body"]["params"]] == [None, 2, 3] else 1)' \
+  "$WORK/json-vla-gnu17.json" && ok || bad "vla: staticMin is not encoded"
+vlamut static-min 'f["body"]["params"][0]["staticMin"] = 1'
 # Common symbols (tests/staticdata/common.c): the decoder refuses `common`
 # when false, or on an object that is not an external tentative definition
 # or is thread-local, and the checker on one that is weak or in a section.

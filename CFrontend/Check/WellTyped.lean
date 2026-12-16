@@ -3288,13 +3288,20 @@ def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBo
     scope := b.params.toList.map (·.var.name), ret := f.type.ret, variadic := f.type.variadic,
     inlineOnly := f.definition == .inlineOnly, labels := labelsOf [] [b.body] }
 
+/-- A parameter with a `[static n]` minimum (`Param.staticMin`) has a
+pointer type, possibly atomic (6.7.6.3p7). -/
+def staticMinOK (pa : Param) : Bool :=
+  pa.staticMin.isNone ||
+    (match pa.var.type.ty with | .pointer _ | .atomic (.pointer _) _ _ => true | _ => false)
+
 /-- The parameters of a definition agree with its type (6.9.1): for a
 prototyped type, one per parameter type, each of a type compatible with it
 (6.7.6.3p15: the definition's parameter types and the composite
 prototype's need not be identical, as with an enumerated type and its
 compatible integer type); the
 incoming type of a K&R parameter is the default promotion of its declared
-type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). -/
+type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). A parameter
+with a `[static n]` minimum has a pointer type (`staticMinOK`). -/
 def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop :=
   (f.type.prototyped = true →
     b.params.size = f.type.params.length ∧
@@ -3302,7 +3309,8 @@ def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : 
   ∀ pa ∈ b.params.toList,
     tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
-      (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase
+      (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
+    staticMinOK pa = true
 
 def isBlockStmt : Stmt → Bool
   | .block .. => true

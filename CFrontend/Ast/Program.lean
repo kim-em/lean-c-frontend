@@ -247,6 +247,12 @@ structure Param where
   mode and raises its exceptions (`docs/AST.md`, *The floating-point
   environment*). -/
   fenvAccess : Bool := false
+  /-- The `n` of a parameter declared `T a[static n]` with `n` an integer
+  constant expression (C11 6.7.6.3p7): a call is undefined unless the
+  argument points to the first element of an array of at least `n`
+  elements (`docs/AST.md`, *Function bodies*). The parameter's type is a
+  pointer. -/
+  staticMin : Option Nat := none
   deriving Repr, Inhabited, BEq
 
 /-- The body of a function definition. -/

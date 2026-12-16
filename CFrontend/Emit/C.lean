@@ -339,6 +339,18 @@ where
 
 def typeName (c : Ctx) (q : QualType) : String := tyDecl c q ""
 
+/-- The declarator of a definition's parameter named `name`: one with a
+`[static n]` minimum (`Param.staticMin`) is printed as the array
+declarator it was adjusted from, with the pointer's qualifiers in the
+brackets, `T name[const static n]`, which elaborates to it again. -/
+def paramDecl (c : Ctx) (p : Param) (t : QualType) (name : String) : String :=
+  let arr (e : QualType) (ws : List String) : String :=
+    tyDecl c e (name ++ "[" ++ String.join (ws.map (· ++ " ")) ++ s!"static {p.staticMin.getD 0}]")
+  match p.staticMin, t.ty with
+  | some _, .pointer e => arr e (qualWords t.quals)
+  | some _, .atomic (.pointer e) _ _ => arr e ("_Atomic" :: qualWords t.quals)
+  | _, _ => tyDecl c t name
+
 /-- A type without the alignments of aligned typedefs (`Quals.align`) in
 it that change its layout: those of array elements. The output does not
 spell them (it has no typedef names); the objects, members and composites
@@ -2687,7 +2699,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         s!"{castExt c p.var.type.ty}typedef {tyDecl c (if b.knr then p.incoming else p.var.type) t} __attribute__((aligned({p.var.align})));\n"
       ps := ps.push s!"{t} {cn p.var.name}"
     else
-      ps := ps.push (tyDecl c (if b.knr then p.incoming else p.var.type) (cn p.var.name))
+      ps := ps.push (paramDecl c p (if b.knr then p.incoming else p.var.type) (cn p.var.name))
   let storage := if f.linkage == .internal then "static " else ""
   let inl := if f.isInline then "inline " else ""
   let cname := f.name
@@ -2768,7 +2780,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       let inTy := if split k then
           match p.var.type with | .mk t q w => QualType.mk t { q with volatile := false } w
         else p.var.type
-      ps := ps.set! k (tyDecl { c with locals := own } inTy (printedName k))
+      ps := ps.set! k (paramDecl { c with locals := own } p inTy (printedName k))
       for bn in bs do
         if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
           sizes := sizes.insert bn d

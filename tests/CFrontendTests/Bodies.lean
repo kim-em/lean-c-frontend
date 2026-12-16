@@ -1153,6 +1153,29 @@ def vlaFixTests : List TestCase :=
     check "a volatile local initialised from a parameter is not listed as a volatile parameter"
       ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d)]
 
+/-- Parameters keep their `[static n]` minimum (#148). -/
+def staticMinTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
+  let (s, sds) := elabC "int g(int n, int a[static 3], int b[const static 2][n], int c[static n], int *d) {
+      return a[0] + b[1][0] + c[0] + *d;
+    }"
+  let mins : List (Option Nat) := ((s.functions.find? (·.name == "g")).bind (·.body)).map
+    (fun b => b.params.toList.map (·.staticMin)) |>.getD []
+  -- On a parameter that is not a pointer, the checker refuses it.
+  let bad : Program := { s with functions := s.functions.map fun f =>
+    { f with body := f.body.map fun b =>
+      { b with params := b.params.modify 0 ({ · with staticMin := some 1 }) } } }
+  let again := (elabC (Emit.emitC Target.x86_64_linux Dialect.default s)).1
+  let mins2 : List (Option Nat) := ((again.functions.find? (·.name == "g")).bind (·.body)).map
+    (fun b => b.params.toList.map (·.staticMin)) |>.getD []
+  [checkEq "[static n] parameters elaborate" (errorIds sds) [],
+   checkEq "their constant minimum is kept" mins [none, some 3, some 2, none, none],
+   check "the checker accepts them" (ok s),
+   check "and the JSON round trip keeps them" (rt s),
+   check "a minimum on a parameter that is not a pointer (must fail)" (!ok bad),
+   checkEq "--emit=c prints them, and elaborates to them again" mins2 mins]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -1166,6 +1189,7 @@ def suites : List (String × List TestCase) :=
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
-   ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests)]
+   ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),
+   ("[static n] parameters", staticMinTests)]
 
 end CFrontendTests.BodyTests

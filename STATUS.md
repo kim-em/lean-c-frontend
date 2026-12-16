@@ -751,6 +751,15 @@ requirement `hardwarefloat`).
   schema. Documents written before this commit also say version 1 but may
   have the older shapes listed below: regenerate them. Until release tags
   exist, pin a commit of `main` at or after this one.
+- `[static n]` parameters (#148; a new optional member, JSON stays at
+  version 1): `Ast.Param` has a new last field `staticMin : Option Nat`
+  (default `none`), the `n` of a parameter declared `T a[static n]` with
+  `n` an integer constant expression (C17 6.7.6.3p7): a call is undefined
+  unless the argument points to the first element of an array of at least
+  `n` elements. In JSON, the parameter's optional member `"staticMin":N`,
+  absent when `none`. The checker requires the parameter's type to be a
+  pointer (`staticMinOK`). A consumer that ignores it is more defined than
+  C, as before. `--emit=c` prints the array declarator again.
 - Variably modified types (#141, #150; no AST change): `sizeof *p` (and
   `sizeof (*p)[0]`) of a variable length array now evaluates its operand
   when the pointer `p` is volatile, since reading it is a side effect, as
