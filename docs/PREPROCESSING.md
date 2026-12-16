@@ -33,7 +33,7 @@ it and writes the preprocessed text. In order, the words are:
 | `-isystem DIR` … | the host compiler's own `#include <...>` search list, in its order, as probed (below) |
 | `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`CFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
 | `-UNAME` … | the host's own macros that `-undef` keeps and that are neither standard macros nor predefined macros of this frontend: GCC 15 keeps `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` and `__STDC_EMBED_EMPTY__` in every dialect, which describe the host's `#embed`, whereas `#embed` belongs to the built-in preprocessor (PLAN.md). GCC warns `undefining "NAME"` for each; that warning is removed from its diagnostics |
-| `-U_FORTIFY_SOURCE` | no fortification wrappers, whatever a distribution's defaults are |
+| `-U_FORTIFY_SOURCE` | no fortification wrappers by default, whatever a distribution's defaults are. The user's `-D` options come later, so `-D_FORTIFY_SOURCE=N` overrides it; glibc's wrappers also need `-D__OPTIMIZE__`, which the frontend does not predefine (see *Fortification*) |
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
@@ -503,7 +503,13 @@ varargs builtins, `__builtin_offsetof`, `__builtin_expect`,
 operations, `__builtin_fabs`, `__builtin_sqrt`, `__builtin_memcpy`, the
 overflow-checking builtins, and the libc string and memory builtins such
 as `__builtin_memset` and `__builtin_strlen`, `Ast.libcBuiltinNames`, which
-glibc's `CPU_ZERO` uses), and the `float` and `double` constants
+glibc's `CPU_ZERO` uses), the typed overflow builtins
+(`__builtin_sadd_overflow`, ...) and the `_p` predicates, the
+fortification builtins (`__builtin_object_size`,
+`__builtin_dynamic_object_size`, `__builtin_va_arg_pack`,
+`__builtin_va_arg_pack_len` and the checking functions
+`__builtin___memcpy_chk`, ..., `Ast.chkBuiltinNames`; see
+*Fortification*), and the `float` and `double` constants
 `__builtin_inf`, `__builtin_inff`, `__builtin_huge_val`,
 `__builtin_huge_valf`, `__builtin_nan` and `__builtin_nanf`. The constants
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
@@ -522,6 +528,30 @@ replaces with `__builtin_va_start(ap, 0)`; in C23 the second argument of
 macros of `<limits.h>`, `<stdint.h>`, `<float.h>` and `<stdbool.h>`
 against this list, and `tests/headers/stdarg-stddef.sh` those of
 `<stdarg.h>`.
+
+## Fortification
+
+glibc's fortification wrappers (`<bits/string_fortified.h>`,
+`<bits/stdio2.h>`, ...) are enabled when `_FORTIFY_SOURCE` is positive
+and `__OPTIMIZE__` is defined. The external command passes
+`-U_FORTIFY_SOURCE`, so a distribution's default never enables them, and
+the frontend does not predefine `__OPTIMIZE__` (it does not optimise).
+Both are only defaults: the user's `-D` options come after them, so
+`-D_FORTIFY_SOURCE=2 -D__OPTIMIZE__` enables the wrappers (glibc treats
+level 3 as 2, with a warning, since `__GNUC__` is 4;
+`tests/headers/run.sh` elaborates every header at levels 1 and 2). The frontend
+accepts what they expand to (`__builtin_object_size`, the
+`__builtin___*_chk` builtins, which call glibc's `__memcpy_chk` and the
+rest), and the interpreter models the checking functions (docs/INTERP.md,
+*Fortification*). Since its `__builtin_object_size` answers "unknown",
+no check fails there, and a fortified program behaves as the plain one.
+`__GNUC__` is 4, so glibc's wrappers forward variadic arguments with
+macros rather than `__builtin_va_arg_pack`, which the frontend also
+accepts (docs/AST.md). The `FILE *` checking builtins
+(`__builtin___fprintf_chk`, `__builtin___vfprintf_chk`) are not accepted:
+GCC types their first parameter with a type of its own; glibc's wrappers
+call the functions `__fprintf_chk` and `__vfprintf_chk`, which they
+declare, instead.
 
 ## Known differences between hosts
 

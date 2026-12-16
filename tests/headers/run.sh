@@ -21,7 +21,9 @@
 #     and pass the parser-level round trip.
 #  7. the available headers, except those of NOT_ELABORATED and
 #     NOT_YET_ELABORATED, elaborate together without any diagnostic, and
-#     pass the JSON round trip (decode (encode p) = p).
+#     pass the JSON round trip (decode (encode p) = p);
+#  8. so do they with glibc's fortification wrappers
+#     (-D_FORTIFY_SOURCE=1 or 2 -D__OPTIMIZE__).
 #
 # CFRONTEND_TARGET selects the target (default x86_64-linux), with CC a compiler
 # for it: CFRONTEND_TARGET=aarch64-linux CC=aarch64-linux-gnu-gcc tests/headers/run.sh
@@ -143,6 +145,18 @@ for std in c99 c11 c17 c23 gnu99 gnu11 gnu17 gnu23; do
     echo "FAIL [$std] JSON round trip of the available standard headers:"; head -20 "$WORK/err.txt"; fail=1
     continue
   fi
+  # 8. The same with glibc's fortification wrappers (docs/PREPROCESSING.md,
+  #    Fortification), at levels 1 and 2 (glibc treats 3 as 2, with a
+  #    warning, as __GNUC__ is 4).
+  for lvl in 1 2; do
+    for emit in summary json-roundtrip; do
+      if ! "$BIN" --target="$TARGET" --cc="$CC" -std=$std -D_FORTIFY_SOURCE=$lvl -D__OPTIMIZE__ --emit=$emit \
+          "$WORK/elab.c" > "$WORK/out.txt" 2> "$WORK/err.txt" || [ -s "$WORK/err.txt" ]; then
+        echo "FAIL [$std] --emit=$emit of the available standard headers with _FORTIFY_SOURCE=$lvl:"
+        head -20 "$WORK/err.txt"; fail=1
+      fi
+    done
+  done
   echo "ok [$TARGET $std] empty TU; $n of $(echo $avail | wc -w) available headers preprocessed cleanly," \
     "parsed and round-tripped ($rt);" \
     "$clean without complex types; $m elaborated;" \

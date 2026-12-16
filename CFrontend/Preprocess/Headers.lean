@@ -541,8 +541,12 @@ def acceptedBuiltins : List String :=
    "trap", "constant_p", "bswap16", "bswap32", "bswap64", "clz", "clzl", "clzll", "ctz", "ctzl",
    "ctzll", "popcount", "popcountl", "popcountll", "fabs", "sqrt", "memcpy", "add_overflow",
    "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
-   "nanf", "complex"].map ("__builtin_" ++ ·) ++
-  Ast.libcBuiltinNames.map ("__builtin_" ++ ·)
+   "nanf", "complex", "add_overflow_p", "sub_overflow_p", "mul_overflow_p", "object_size",
+   "dynamic_object_size", "va_arg_pack", "va_arg_pack_len"].map ("__builtin_" ++ ·) ++
+  (["add", "sub", "mul"].flatMap fun o =>
+    ["s", "u"].flatMap fun s => ["", "l", "ll"].map fun l => s!"__builtin_{s}{o}{l}_overflow") ++
+  Ast.libcBuiltinNames.map ("__builtin_" ++ ·) ++
+  Ast.chkBuiltinNames.map ("__builtin_" ++ ·)
 
 /-- The `long double` constants, which the frontend accepts only on a target
 whose `long double` values it has (`Target.longDoubleValues`: binary64 or

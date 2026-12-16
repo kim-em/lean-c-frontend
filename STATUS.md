@@ -682,6 +682,47 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- Builtins for fortification and overflow (#100, #104, #110; additive
+  within version 1 of the AST and its JSON; `docs/AST.md`, *Builtins*). A
+  `match` on `Builtin` needs four new cases:
+  - `overflowP op signed width`: `__builtin_{add,sub,mul}_overflow_p(a,
+    b, c)`, true when the exact `a op b` is outside the range of a signed
+    or unsigned `width`-bit integer (`c`'s type, or its bit-field's
+    width). All three operands are evaluated; nothing is stored. When `a`
+    and `b` are constant and `c` has no side effect, the elaborator folds
+    the call to an `intConst`. JSON `{"kind":"overflowP","op":O,
+    "signed":B,"width":N}`.
+  - `objectSize type dynamic`: `__builtin_object_size(p, type)` and
+    `__builtin_dynamic_object_size`, of type `size_t`. **The operand `p`
+    is not evaluated.** A core may always give the unknown answer,
+    `(size_t)-1` for types 0 and 1 and 0 for types 2 and 3 (as the
+    interpreter does), or any correct bound. JSON
+    `{"kind":"objectSize","type":N}`, with `"dynamic":true` when set.
+  - `vaArgPack` (`__builtin_va_arg_pack()`, type `void`, no operands): the
+    last argument of a call, at or after the callee's `...`, in a variadic
+    function that is an inline definition only (`definition =
+    .inlineOnly`); it passes the variadic arguments of the enclosing
+    call. `vaArgPackLen` (`int`) is their number. A core that never
+    inlines inline-only definitions never meets either (a call may use
+    the external definition, C11 6.7.4p7). JSON `{"kind":"vaArgPack"}`,
+    `{"kind":"vaArgPackLen"}`. `Expr.passedArgs` gives a call's arguments
+    without a trailing pack.
+  - The typed overflow builtins (`__builtin_sadd_overflow`,
+    `__builtin_umulll_overflow`, ...) are `overflow op` nodes with operands
+    converted to GCC's fixed types; the name tells them apart.
+  - `__builtin___memcpy_chk` and the other checking builtins
+    (`Ast.chkBuiltinNames`) are plain `call` nodes of glibc's `__memcpy_chk`
+    and the rest, with GCC's prototypes, like the libc builtins. The libc
+    of the core must provide them (glibc does).
+  - `bswap`, `clz`, `ctz` and `popcount` of a constant are now integer
+    constant expressions, folded wherever one is required (`case` labels,
+    array sizes, static initialisers), except `clz` and `ctz` of 0. The
+    `WellTyped` constant-expression specification (`iceVal`, `iceForm`) and
+    the constant-folding proofs cover them.
+  - `-U_FORTIFY_SOURCE` stays the default of the external preprocessor,
+    but `-D_FORTIFY_SOURCE=N -D__OPTIMIZE__` now enables glibc's
+    fortification wrappers, which elaborate (`docs/PREPROCESSING.md`,
+    *Fortification*).
 - Four new profile classes (#102), in `--reject=all`: `asm-label`,
   `register-variable`, `nonscalar-cast` and `bit-field-type`
   (`ProfileFeature.asmLabel`, `registerVariable`, `nonscalarCast`,

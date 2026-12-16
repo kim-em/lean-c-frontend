@@ -655,7 +655,7 @@ theorem checkExprs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), chec
     · exact h2 x hx
 
 theorem checkArgs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), checkArgs C es = .ok () →
-    ∀ e ∈ es, ExprWT C.env e.argOperand
+    ∀ e ∈ es, e.isVaArgPack = false → ExprWT C.env e.argOperand
   | _, _, [], _ => by simp
   | C, hC, .mk n T cat loc :: es, h => by
     intro a ha
@@ -665,19 +665,26 @@ theorem checkArgs_sound : ∀ (C : Ctx), C.Valid → ∀ (es : List Expr), check
       · subst hk
         simp only [checkArgs, ite_true, bind_ok] at h
         rcases List.mem_cons.1 ha with rfl | ha
-        · exact checkExpr_sound C hC x h.1
+        · exact fun _ => checkExpr_sound C hC x h.1
         · exact checkArgs_sound C hC es h.2 a ha
       · simp only [checkArgs, hk, ite_false, bind_ok] at h
         rcases List.mem_cons.1 ha with rfl | ha
         · have : (Expr.mk (.conv k x fc fe) T cat loc).argOperand = .mk (.conv k x fc fe) T cat loc := by
             cases k <;> simp_all [Expr.argOperand]
-          rw [this]; exact checkExpr_sound C hC _ h.1
+          rw [this]; exact fun _ => checkExpr_sound C hC _ h.1
         · exact checkArgs_sound C hC es h.2 a ha
     all_goals
-      simp only [checkArgs, bind_ok] at h
+      simp only [checkArgs] at h
       rcases List.mem_cons.1 ha with rfl | ha
-      · exact checkExpr_sound C hC _ h.1
-      · exact checkArgs_sound C hC es h.2 a ha
+      · intro hp
+        simp only [hp, Bool.false_eq_true, ite_false, bind_ok] at h
+        exact checkExpr_sound C hC _ h.1
+      · apply checkArgs_sound C hC es _ a ha
+        first
+          | (simp only [bind_ok] at h; exact h.2)
+          | (split at h
+             · exact h
+             · simp only [bind_ok] at h; exact h.2)
 
 theorem checkOptExpr_sound : ∀ (C : Ctx), C.Valid → ∀ (o : Option Expr), checkOptExpr C o = .ok () →
     ∀ e, o = some e → ExprWT C.env e

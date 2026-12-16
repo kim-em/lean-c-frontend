@@ -58,7 +58,13 @@ theorem mayCall_of_form (p : Program) (P : Std.HashSet String) :
   | n + 1, .mk node T cat loc, hs, hf => by
     have ih := mayCall_of_form p P n
     rw [mayCall]
-    cases node <;> simp only [Check.iceForm, Bool.false_eq_true] at hf <;> simp only [Expr.node]
+    cases node <;> (try simp only [Check.iceForm, Bool.false_eq_true] at hf) <;> simp only [Expr.node]
+    case builtin b args nm fe =>
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;>
+        simp only [Check.iceForm, Bool.false_eq_true, Bool.and_eq_true] at hf
+      obtain ⟨⟨⟨hb, -⟩, -⟩, hx⟩ := hf
+      have hmx := ih x (by simp at hs; omega) hx
+      cases b <;> simp [Builtin.bitWidth?] at hb <;> simp [hmx] <;> constructor <;> rfl
     case conv k x _ _ =>
       revert hf
       split
@@ -80,8 +86,18 @@ theorem iceVal_form (t : Target) (p : Program) :
   | 0, _, _, h, _ => absurd h (Nat.not_lt_zero _)
   | n + 1, .mk node T cat loc, v, hs, h => by
     have ih := iceVal_form t p n
-    cases node <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp at hs <;>
-      simp only [Check.iceForm, Bool.and_eq_true]
+    cases node <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp at hs <;>
+      (try simp only [Check.iceForm, Bool.and_eq_true])
+    case builtin b args nm fe =>
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;>
+        simp only [Check.iceVal, Check.iceForm, reduceCtorEq, Bool.and_eq_true] at h ⊢
+      split at h
+      · rename_i w k vx hw hk hvx
+        split at h
+        · rename_i hxi
+          refine ⟨⟨⟨by simp [hw], by simp [Check.isIntegerTy, hk]⟩, hxi⟩, ih _ _ (by simp at hs; omega) hvx⟩
+        · simp at h
+      · simp at h
     case intConst => split at h <;> simp_all
     case sizeofType => split at h <;> simp_all
     case alignofType => split at h <;> simp_all
@@ -345,7 +361,20 @@ theorem iceVal_repr (Γ : Check.Env) (ht : WidthsOK Γ.target) :
   | 0, _, _, h, _, _ => absurd h (Nat.not_lt_zero _)
   | n + 1, e, v, hs, hwt, h => by
     have ih := iceVal_repr Γ ht n
-    cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp at hs <;> simp only [Expr.ty]
+    cases hwt <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp at hs <;> simp only [Expr.ty]
+    case builtin T cat b args nm fe loc _ _ _ =>
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;> simp only [Check.iceVal, reduceCtorEq] at h
+      split at h
+      · rename_i w k vx hw hk hvx
+        split at h
+        · split at h
+          · rename_i r hr
+            split at h
+            · rename_i hrep; simp at h; subst h; exact ⟨k, hk, hrep⟩
+            · simp at h
+          · simp at h
+        · simp at h
+      · simp at h
     case sizeofType T cat A v' loc hc hok =>
       split at h
       · simp at h; subst h
@@ -854,6 +883,72 @@ theorem evalOperands_two (Γ : Check.Env) (a b : Expr) (wa wb : Value) (ha : Pla
   simp only [Nat.sub_sub] at hrb'
   simp only [Nat.sub_sub, hrb', pure_apply]
 
+theorem evalOperands_one (Γ : Check.Env) (a : Expr) (wa : Value) (ha : PlanOK Γ a wa)
+    (d : Nat) (loc : SrcPos) (s : IState) (hpr : s.ctx.prog = Γ.prog)
+    (htg : s.ctx.target = Γ.target) (hd : 2 * sz a + 1 ≤ d) (hf : sz a ≤ s.fuel) :
+    ∃ c ≤ sz a, ∃ r : Nat × Nat,
+      Fuel.evalOperands (d + 1) loc #[a] s = .ok (#[wa], r) { s with fuel := s.fuel - c } := by
+  obtain ⟨L, hla, hpa, hsa, hra⟩ := ha #[]
+  have hfold : Array.foldl (fun x e => (x.fst.push (mkPlan e x.snd).fst, (mkPlan e x.snd).snd))
+      ((#[] : Array Plan), (#[] : Array Expr)) #[a] = (#[(mkPlan a #[]).1], (mkPlan a #[]).2) := rfl
+  have hleaves : (mkPlan a #[]).2 = (L.map Prod.fst).toArray := by rw [hla]; simp
+  have hmem : ∀ i (h : i < L.length), Evals Γ L[i].1 L[i].2 ∧ ∀ P, mayCall P L[i].1 = false :=
+    fun i h => hpa _ (List.getElem_mem h)
+  have hnc : (L.map Prod.fst).toArray.any (mayCall s.ctx.pureFns) = false := by
+    rw [Array.any_eq_false]
+    intro i hi
+    simp only [List.size_toArray, List.length_map] at hi
+    simpa using (hmem i hi).2 s.ctx.pureFns
+  rw [Fuel.evalOperands]
+  simp only [bind_apply]
+  rw [hfold]
+  simp only
+  rw [hleaves]
+  simp only [get_apply, hnc, Bool.false_and, Bool.false_eq_true, ↓reduceIte, bind_apply]
+  obtain ⟨c1, hc1, rs, hun, hrs, hrv⟩ := unseq_pure loc (L.map Prod.fst).toArray
+    ((L.map Prod.fst).toArray.map fun x => do let v ← Fuel.evalRV d x; pure { v := v })
+    false (fun i => { v := L[i]!.2 }) (fun i => sz L[i]!.1) s (by simp)
+    (by
+      intro x hx
+      simp only [List.mem_toArray, List.mem_map] at hx
+      obtain ⟨xw, hxw, rfl⟩ := hx
+      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hxw
+      exact (hmem i hi).2 _)
+    (by
+      simp only [List.size_toArray, List.length_map]
+      rw [sum_range_getElem! L (fun xw => sz xw.1)]; omega)
+    (by
+      intro i hi s' hs' hn
+      simp only [List.size_toArray, List.length_map] at hi
+      have hpos : (L[i]! : Expr × Value) = L[i] := getElem!_pos L i hi
+      rw [hpos] at hn ⊢
+      have hs'c : s'.ctx = s.ctx := by rw [hs']
+      have hsl : sz L[i].1 ≤ sz a := by
+        have := List.getElem_mem hi
+        have h2 : sz L[i].1 ≤ (L.map (sz ·.1)).sum :=
+          nat_le_sum_of_mem (List.mem_map.mpr ⟨_, this, rfl⟩)
+        omega
+      obtain ⟨c, hc, he⟩ := (hmem i hi).1 d s' (by rw [hs'c, hpr]) (by rw [hs'c, htg]) (by omega) hn
+      refine ⟨c, hc, ?_⟩
+      rw [getElem!_pos _ i (by simpa using hi)]
+      simp only [Array.getElem_map, List.getElem_toArray, List.getElem_map, bind_apply, he, pure_apply])
+  rw [hun]
+  simp only
+  simp only [List.size_toArray, List.length_map] at hrs hrv hc1
+  rw [sum_range_getElem! L (fun xw => sz xw.1)] at hc1
+  have hvals : ∀ i (h : i < L.length), (rs.map (·.v))[i]! = L[i].2 := by
+    intro i h
+    rw [getElem!_pos _ i (by simp [hrs, h]), Array.getElem_map, ← getElem!_pos rs i (by simp [hrs, h]),
+      hrv i h]
+    simp only [getElem!_pos L i h]
+  obtain ⟨ca, hca, hra'⟩ := hra d (rs.map (·.v)) { s with fuel := s.fuel - c1 } hpr htg
+    (fun j hj => by simpa using hvals j hj)
+    (by omega) (by simp; omega)
+  refine ⟨c1 + ca, by omega, (s.log.size, s.log.size), ?_⟩
+  rw [mapM_one]
+  simp only [bind_apply, hra']
+  simp only [Nat.sub_sub, pure_apply]
+
 theorem planOK_node1 (Γ : Check.Env) (e x : Expr) (wx w : Value)
     (hp : ∀ ls, mkPlan e ls = (.node e #[(mkPlan x ls).1], (mkPlan x ls).2))
     (hsz : sz x < sz e) (hx : PlanOK Γ x wx)
@@ -977,7 +1072,38 @@ theorem frag (Γ : Check.Env) (ht : WidthsOK Γ.target) :
       mayCall_of_form Γ.prog P _ e (Nat.lt_succ_self _)
         (iceVal_form _ _ _ e v (Nat.lt_succ_self _) h)
     have hrepr := iceVal_repr Γ ht _ e v (Nat.lt_succ_self _) hwt h
-    cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp only [sz] at hs
+    cases hwt <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp only [sz] at hs
+    case builtin T cat b args nm fe loc hc hok hargs =>
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;> simp only [Check.iceVal, reduceCtorEq] at h
+      have hx : Check.ExprWT Γ x := hargs x (by simp)
+      have hxn : sz x < n := by simp only [sz] at hs ⊢; simp at hs; omega
+      split at h
+      · rename_i w k vx hw hk hvx
+        split at h
+        · split at h
+          · rename_i r hr
+            split at h
+            · simp at h; subst h
+              obtain ⟨hex, hpx⟩ := ih x vx hxn hx hvx
+              have he : Evals Γ (.mk (.builtin b ⟨[x]⟩ nm fe) T cat loc) (.int r) := by
+                intro dn s hpr htg hdn hfu
+                have hsz : sz x + 4 ≤ sz (.mk (.builtin b ⟨[x]⟩ nm fe) T cat loc) := by
+                  simp only [sz]; simp; omega
+                obtain ⟨d, rfl⟩ : ∃ d, dn = d + 3 := ⟨dn - 3, by omega⟩
+                obtain ⟨c, hc', rr, hev⟩ := evalOperands_one Γ x (.int vx) hpx d loc
+                  { s with fuel := s.fuel - 1 } hpr htg (by omega) (by simp; omega)
+                refine ⟨1 + c, by omega, ?_⟩
+                rw [Fuel.evalRV]
+                simp only [bind_apply, tick_ok s (by omega), get_apply, Expr.node, Expr.loc]
+                cases b <;> simp [Builtin.bitWidth?] at hw <;> subst hw <;> rw [Fuel.builtin.eq_def] <;>
+                  simp only [show (⟨[x]⟩ : Array Expr) = #[x] from rfl, hev, bind_apply, forceInt,
+                    pure_apply, Nat.sub_sub, Array.getElem!_eq_getD,
+                    show (#[Value.int vx].getD 0 default) = Value.int vx from rfl, toBits_eq, hr]
+              exact ⟨he, planOK_leaf Γ _ _ rfl he hm⟩
+            · simp at h
+          · simp at h
+        · simp at h
+      · simp at h
     case sizeofType T cat A v' loc hc hok =>
       split at h
       · simp at h; subst h
@@ -1401,8 +1527,30 @@ theorem evalIntConstN_iceVal (Γ : Check.Env) (s : Elab.State) (hs : Agrees Γ s
   | n + 1, e, v, hs', hwt, h => by
     have ih := evalIntConstN_iceVal Γ s hs ht n
     intro fuel f res f' he
-    cases hwt <;> simp only [Check.iceVal, reduceCtorEq] at h <;> simp only [sz] at hs' <;>
+    cases hwt <;> (try simp only [Check.iceVal, reduceCtorEq] at h) <;> simp only [sz] at hs' <;>
       rw [evalIntConstN] at he <;> dsimp only [Expr.node, Expr.ty, Expr.loc] at he
+    case builtin T cat b args nm fe loc hc hok hargs =>
+      rcases args with ⟨_ | ⟨x, _ | ⟨y, l⟩⟩⟩ <;> simp only [Check.iceVal, reduceCtorEq] at h
+      have hx : Check.ExprWT Γ x := hargs x (by simp)
+      have hxn : sz x < n := by simp at hs'; simp only [sz]; omega
+      split at h
+      · rename_i w k vx hw hk hvx
+        split at h
+        · split at h
+          · rename_i r hr
+            split at h
+            · simp at h; subst h
+              simp only [hw] at he
+              obtain ⟨a, f1, ha, he1⟩ := ceval_bind_ok _ _ _ _ _ he
+              obtain ⟨rfl, rfl⟩ := ih x vx hxn hx hvx fuel f a f1 ha
+              have : (a % (2 ^ w : Int)).toNat = Check.toBits w a := rfl
+              simp only [this, hr] at he1
+              obtain ⟨rfl, rfl⟩ := ceval_pure_ok _ _ _ _ he1
+              exact ⟨rfl, rfl⟩
+            · simp at h
+          · simp at h
+        · simp at h
+      · simp at h
     case intConst T cat v' loc hc hok =>
       split at h
       · simp at h; subst h; exact ceval_pure_ok _ _ _ _ he

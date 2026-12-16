@@ -575,9 +575,40 @@ documented (or observable) choices where C leaves one:
   `__atomic_is_lock_free` (true when the target's lock-free sizes include
   the size and the address is a multiple of it; libatomic may also answer
   true for an object that fits in an aligned lock-free word).
+- glibc's checking functions, which `__builtin___F_chk` and glibc's
+  fortification wrappers call (*Fortification* below): `__memcpy_chk`,
+  `__memmove_chk`, `__mempcpy_chk`, `__memset_chk`, `__strcpy_chk`,
+  `__stpcpy_chk`, `__strncpy_chk`, `__stpncpy_chk`, `__strcat_chk`,
+  `__strncat_chk`, `__printf_chk`, `__fprintf_chk`, `__vprintf_chk` and
+  `__vfprintf_chk`. The `sprintf` family is not modelled.
 - `abort` (outcome `abort`), `exit` (outcome `exit N`).
 - `main` is called with no arguments, or with `argc = 1` and
   `argv = { "a.out", NULL }`.
+
+### Fortification
+
+A checking function compares the size of the destination that its last
+size argument (`destlen`) gives with what the base function would write,
+and aborts the program (outcome `abort`, as glibc's `__chk_fail` does)
+when it does not fit; otherwise it is the base function on the other
+arguments. The comparisons are glibc's, checked as a black box:
+`n > destlen` for `memcpy`, `memmove`, `mempcpy`, `memset`, `strncpy` and
+`stpncpy`; `strlen(s) + 1 > destlen` for `strcpy` and `stpcpy`;
+`strlen(d) + strlen(s) + 1 > destlen` for `strcat`, and
+`strlen(d) + strnlen(s, n) + 1 > destlen` for `strncat`. The `printf`
+forms ignore their flag (glibc's flag restricts `%n`, which the model does
+not support).
+
+`__builtin_object_size` and `__builtin_dynamic_object_size` always give
+the unknown answer, `(size_t)-1` for types 0 and 1 and 0 for types 2 and
+3 (docs/AST.md, *Builtins*: any bound is correct, and GCC gives this
+answer whenever it cannot tell), without evaluating the operand. So with
+`-D_FORTIFY_SOURCE=N -D__OPTIMIZE__` no check of glibc's wrappers fails,
+and an overflow that one would detect is the base function's undefined
+behaviour (`ub out-of-bounds`) instead; with an explicit `destlen` the
+checks do fail. `__builtin_va_arg_pack()` passes the variadic arguments
+of the current call (with their promoted types), and
+`__builtin_va_arg_pack_len()` is their number.
 
 ## Atomics and threads
 

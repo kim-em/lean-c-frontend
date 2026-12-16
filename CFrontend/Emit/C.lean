@@ -1917,9 +1917,12 @@ partial def builtin (b : Builtin) (args : Array Expr) (n : String) : M (String Ã
   | .sqrt => call "__builtin_sqrt" as
   | .complex => call "__builtin_complex" as
   | .memcpy => call "__builtin_memcpy" as
-  | .overflow .add => call "__builtin_add_overflow" as
-  | .overflow .sub => call "__builtin_sub_overflow" as
-  | .overflow .mul => call "__builtin_mul_overflow" as
+  -- A typed form (`__builtin_sadd_overflow`) keeps its spelling: its
+  -- operands already have the fixed types.
+  | .overflow op => call (if Ast.overflowSpellings op |>.contains n then n else b.defaultName) as
+  | .overflowP .. => call b.defaultName as
+  | .objectSize t _ => call b.defaultName (as ++ [toString t])
+  | .vaArgPack | .vaArgPackLen => call b.defaultName []
 
 /-- The expressions that perform one initialisation step. -/
 partial def stepExprs (root : Expr) (st : InitStep) : M (Array Expr) := do

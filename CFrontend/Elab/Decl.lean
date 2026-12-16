@@ -108,6 +108,10 @@ def finish : ElabM Unit := do
         | some false => .inlineOnly
         | none => if aux.externOrNonInline then .external else .inlineOnly
     functions := functions.set! i { f with definition := d }
+    -- GCC rejects `__builtin_va_arg_pack` in a definition it emits.
+    if d != .inlineOnly then
+      if let some (_, b, pos) := st.vaArgPackUses.find? (·.1 == f.name) then
+        error pos "expr.va-arg-pack" s!"invalid use of '{b}()' in '{f.name}', which has an external definition"
     -- (Another name may define it, through an assembler name.)
     if f.isInline && f.linkage == .external && !aux.defined && !st.systemFiles.contains f.loc.file &&
         !((List.range st.functions.size).any fun j =>

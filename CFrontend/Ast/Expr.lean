@@ -223,8 +223,44 @@ inductive Builtin where
   /-- `__builtin_{add,sub,mul}_overflow(a, b, res)`: `a` and `b` are integer
   values of their own (promoted) types, and `res` points to a non-`_Bool`,
   non-enum integer type. The infinitely precise result is wrapped into
-  `*res`; the value (of type `_Bool`) says whether it did not fit. -/
+  `*res`; the value (of type `_Bool`) says whether it did not fit. The
+  typed forms (`__builtin_sadd_overflow`, `__builtin_umulll_overflow`, ...)
+  are this node too, with `a` and `b` converted to GCC's fixed parameter
+  type and `res` a pointer to it. -/
   | overflow (op : OverflowOp)
+  /-- `__builtin_{add,sub,mul}_overflow_p(a, b, c)`: `a` and `b` as for
+  `overflow`, and `c` an integer rvalue, not promoted, whose type gives
+  the range checked: `signed` and `width` are those of its type (not
+  `_Bool` or an enumerated type), or, when `c` is the value of a bit-field
+  (as GCC takes it), those of the bit-field. All three operands are
+  evaluated, as GCC does, but the value of `c` is not used. The value
+  (`_Bool`) says whether the infinitely precise result does not fit the
+  `width`-bit signed or unsigned range; nothing is stored. -/
+  | overflowP (op : OverflowOp) (signed : Bool) (width : Nat)
+  /-- `__builtin_object_size(p, type)` (`dynamic = false`) or
+  `__builtin_dynamic_object_size(p, type)` (`dynamic = true`), with `type`
+  the integer constant 0, 1, 2 or 3 of the second argument. The one
+  operand `p` is converted to `const void *` as for an argument, and is
+  **not evaluated** (GCC manual, *Object Size Checking*): this is the one
+  builtin whose operands are not all evaluated. The value, of type
+  `size_t`, is an upper bound (`type` 0 or 1) or a lower bound (2 or 3) on
+  the number of bytes from `p` to the end of the object it points to (its
+  enclosing object for 0 and 2, its closest enclosing subobject for 1 and
+  3), or the "unknown" answer: `(size_t)-1` for `type` 0 or 1, 0 for 2 or
+  3, which an implementation may always give. -/
+  | objectSize (type : Nat) (dynamic : Bool)
+  /-- `__builtin_va_arg_pack()`: only the last argument of a `call` of a
+  variadic function type, in its variadic part, in the body of a variadic
+  inline definition with `gnu_inline` (`DefStatus.inlineOnly`), and never
+  a node elsewhere. The call passes the variadic arguments of the
+  enclosing function's own call (already promoted) in its place, as GCC
+  does when it inlines the function. The node has no operands and type
+  `void`. -/
+  | vaArgPack
+  /-- `__builtin_va_arg_pack_len()`: in the same functions as `vaArgPack`,
+  the number of variadic arguments of the enclosing function's call, of
+  type `int`. -/
+  | vaArgPackLen
   /-- `__builtin_complex(re, im)` (GCC manual, *Other Builtins*): two
   rvalues of one real floating type `R` (`float` or `double`); the value,
   of type `R _Complex`, has them as its real and imaginary parts. -/
@@ -247,7 +283,67 @@ def Builtin.defaultName : Builtin → String
   | .fabs => "__builtin_fabs" | .sqrt => "__builtin_sqrt" | .memcpy => "__builtin_memcpy"
   | .overflow .add => "__builtin_add_overflow" | .overflow .sub => "__builtin_sub_overflow"
   | .overflow .mul => "__builtin_mul_overflow" | .complex => "__builtin_complex"
+  | .overflowP .add .. => "__builtin_add_overflow_p" | .overflowP .sub .. => "__builtin_sub_overflow_p"
+  | .overflowP .mul .. => "__builtin_mul_overflow_p"
+  | .objectSize _ false => "__builtin_object_size"
+  | .objectSize _ true => "__builtin_dynamic_object_size"
+  | .vaArgPack => "__builtin_va_arg_pack" | .vaArgPackLen => "__builtin_va_arg_pack_len"
   | .embedder => ""
+
+/-- GCC's typed overflow builtins, `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`
+(GCC manual, *Integer Overflow Builtins*): the operation, and the type of
+both operands and of the object `res` points to (`int`, `long`, `long long`
+or their unsigned types). -/
+def typedOverflowBuiltin? (name : String) : Option (OverflowOp × IntKind) :=
+  let ops : List (String × OverflowOp) := [("add", .add), ("sub", .sub), ("mul", .mul)]
+  let kinds : List (String × IntKind) := [("s", .int), ("sl", .long), ("sll", .llong),
+    ("u", .uint), ("ul", .ulong), ("ull", .ullong)]
+  ops.findSome? fun (o, op) => kinds.findSome? fun (k, ik) =>
+    let sign := k.take 1 |>.toString
+    let len := k.drop 1 |>.toString
+    if name == s!"__builtin_{sign}{o}{len}_overflow" then some (op, ik) else none
+
+/-- The spellings of `overflow op`: the generic form and the typed ones. -/
+def overflowSpellings (op : OverflowOp) : List String :=
+  let o := match op with | .add => "add" | .sub => "sub" | .mul => "mul"
+  s!"__builtin_{o}_overflow" ::
+    (["s", "u"].flatMap fun s => ["", "l", "ll"].map fun l => s!"__builtin_{s}{o}{l}_overflow")
+
+namespace Builtin
+
+/-- The number of one bits among the low `w` bits of `x`. -/
+def popcountBits : Nat → Nat → Nat
+  | 0, _ => 0
+  | w + 1, x => x % 2 + popcountBits w (x / 2)
+
+/-- The number of zero bits below the lowest one bit of `x`, among its low
+`w` bits (`w` when they are all zero). -/
+def ctzBits : Nat → Nat → Nat
+  | 0, _ => 0
+  | w + 1, x => if x % 2 = 1 then 0 else ctzBits w (x / 2) + 1
+
+/-- The low `w` bits of `x` (a multiple of 8) with their bytes reversed. -/
+def bswapBits (w x : Nat) : Nat :=
+  ((List.range (w / 8)).map fun i => x / 2 ^ (8 * i) % 256).foldl (fun acc byte => acc * 256 + byte) 0
+
+/-- The width of the operand of a bit builtin (`bswap`, `clz`, `ctz`,
+`popcount`); none for the other builtins. -/
+def bitWidth? : Builtin → Option Nat
+  | .bswap w | .clz w | .ctz w | .popcount w => some w
+  | _ => none
+
+/-- The value of a bit builtin of width `w` on an operand whose `w`-bit
+representation is `x < 2 ^ w`: none for `clz` and `ctz` of zero, which are
+undefined, and for the other builtins. The interpreter computes these
+values, and an integer constant expression folds to them. -/
+def bitValue : Builtin → Nat → Option Nat
+  | .bswap w, x => some (bswapBits w x)
+  | .clz w, x => if x = 0 then none else some (w - 1 - x.log2)
+  | .ctz w, x => if x = 0 then none else some (ctzBits w x)
+  | .popcount w, x => some (popcountBits w x)
+  | _, _ => none
+
+end Builtin
 
 /-- The qualifiers of a type pointed to in a builtin's signature: the C
 qualifiers only (no alignment, which a C spelling cannot give). -/
@@ -918,6 +1014,17 @@ part of the call; otherwise the argument. -/
 def argOperand : Expr → Expr
   | .mk (.conv .toTransparentUnion x _ _) _ _ _ => x
   | a => a
+
+/-- Whether a call argument is `__builtin_va_arg_pack()` (`Builtin.vaArgPack`),
+which passes the variadic arguments of the enclosing function's call. -/
+def isVaArgPack : Expr → Bool
+  | .mk (.builtin .vaArgPack _ _ _) _ _ _ => true
+  | _ => false
+
+/-- The arguments of a call that are values: all of them but a last
+`__builtin_va_arg_pack()` (`isVaArgPack`). -/
+def passedArgs (args : Array Expr) : Array Expr :=
+  if (args.back?.map isVaArgPack).getD false then args.pop else args
 
 /-- Whether a pointer constant is an address without pointer arithmetic:
 reached through conversions, `&`, `*`, members and conditionals only. GCC

@@ -365,7 +365,8 @@ GNU extensions required for glibc and common code:
     `__builtin_trap`;
   - `__builtin_constant_p`, constant-folded to 0 or 1;
   - bit operations: `__builtin_bswap{16,32,64}`, and
-    `__builtin_clz/ctz/popcount` with their `l`/`ll` variants;
+    `__builtin_clz/ctz/popcount` with their `l`/`ll` variants, folded in
+    integer constant expressions where they are defined (#104);
   - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`;
   - the libc string and memory builtins that GCC provides (decision 26):
     `__builtin_` followed by `memchr`, `memcmp`, `memmove`, `mempcpy`,
@@ -374,11 +375,15 @@ GNU extensions required for glibc and common code:
     `strncpy`, `strpbrk`, `strrchr`, `strspn`, `strstr`, `strcasecmp`,
     `strncasecmp`, `stpcpy`, `stpncpy`, `bzero`, `bcmp`, `bcopy`, `index`
     or `rindex`. Each is a call of the libc function, with GCC's
-    prototype, and is never constant-folded. The `_chk` variants are
-    rejected;
+    prototype, and is never constant-folded. The `_chk` variants that
+    glibc's fortification uses (`__builtin___memcpy_chk`, ...) are calls
+    of glibc's checking functions in the same way (#100);
   - the overflow-checking builtins `__builtin_add_overflow`,
     `__builtin_sub_overflow` and `__builtin_mul_overflow`, for every
-    integer type combination;
+    integer type combination, their typed forms
+    (`__builtin_sadd_overflow`, ...) and the `_p` predicates (#110);
+  - `__builtin_object_size`, `__builtin_dynamic_object_size`,
+    `__builtin_va_arg_pack` and `__builtin_va_arg_pack_len` (#100);
   - from milestone 9, the `__atomic_*` and `__sync_*` builtins;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.

@@ -78,6 +78,8 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
     hasSideEffects c || hasSideEffects a || hasSideEffects b
+  -- The operand of an object size builtin is not evaluated.
+  | .builtin (.objectSize ..) _ _ _ => false
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
   | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
@@ -595,6 +597,17 @@ partial def evalArith (s : State) (e : AExpr) : AEval CVal := do
     if !(← evalArith s l).isZero then return .int 1
     return .int (if (← evalArith s r).isZero then 0 else 1)
   | .cond c a b => if (← evalArith s c).isZero then evalArith s b else evalArith s a
+  | .builtin b args _ _ =>
+    -- A bit builtin of a constant, where it is defined, as `evalIntConst`.
+    match b.bitWidth?, args.toList with
+    | some w, [x] =>
+      match ← evalArith s x with
+      | .int v =>
+        match b.bitValue (v % (2 ^ w : Int)).toNat with
+        | some r => return .int r
+        | none => notC s!"{(b.defaultName.drop "__builtin_".length).toString} of zero, which is undefined"
+      | _ => notC "a builtin of a non-integer value"
+    | _, _ => notC "a builtin call that is not a constant"
   | _ => notC "an expression that is not an arithmetic constant"
 
 /-- The address designated by a static lvalue (`PEval`: recording the free

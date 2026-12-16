@@ -1456,6 +1456,82 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "overflowP"
+            },
+            "op": {
+              "enum": [
+                "add",
+                "sub",
+                "mul"
+              ]
+            },
+            "signed": {
+              "type": "boolean"
+            },
+            "width": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "signed",
+            "width"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "objectSize"
+            },
+            "type": {
+              "enum": [
+                0,
+                1,
+                2,
+                3
+              ]
+            },
+            "dynamic": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vaArgPack"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vaArgPackLen"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "embedder"
             }
           },
