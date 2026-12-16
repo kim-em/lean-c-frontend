@@ -81,13 +81,15 @@ run "integration fixtures" tests/integration/run.sh
 run "asm statements" tests/asm/run.sh
 run "layout cross-checks" tests/layout/run.sh
 run "static data cross-checks" tests/staticdata/run.sh
-full "second target (aarch64-linux)" tests/aarch64/run.sh
 run "64-bit long double (x86_64-linux-ldbl64)" tests/ldbl64/run.sh
 full "binary128 long double (aarch64-linux)" tests/ldbl128/run.sh
 run "JSON interface" tests/json/run.sh
 full "real code" tests/realcode/run.sh
 full "musl and libc-test" tests/realcode/musl.sh
 full "Valkey" tests/realcode/valkey.sh
+# After the real-code groups, which fill the cache that its preprocessor
+# agreement check (tests/cpp/agree.sh) reads.
+full "second target (aarch64-linux)" tests/aarch64/run.sh
 full "preprocessor agreement" tests/cpp/agree.sh
 full "performance" tests/perf/run.sh
 run "determinism" tests/determinism/run.sh
