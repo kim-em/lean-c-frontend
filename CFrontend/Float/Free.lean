@@ -231,7 +231,7 @@ theorem toFloat_forced (a64 : Bool) (x : BitVec 64)
   · simp only [FloatBits.convert, Bool.false_eq_true, ↓reduceIte, FloatBits.binary32.injEq,
       FloatBits.isNaN] at hn ⊢
     have he : ConvertPermitted Format.binary64 Format.binary32 x (X86Float.C.Double.toFloat x) :=
-      X86Float.C.convertEval_permitted Format.binary64 Format.binary32 Format.binary32_wf x
+      X86Float.C.convertEval_permitted Format.binary64 Format.binary32 Format.binary32_wf hne x
     exact convert_forced hne he hs (by simpa [X86Float.F32.isNaN] using hn) r
   · simp only [FloatBits.convert, ↓reduceIte, FloatBits.binary32.injEq, FloatBits.isNaN] at hn ⊢
     have he : ConvertPermitted Format.binary64 Format.binary32 x
@@ -314,7 +314,7 @@ theorem toDouble_forced (a64 : Bool) (x : BitVec 32)
   · simp only [FloatBits.convert, Bool.false_eq_true, ↓reduceIte, FloatBits.binary64.injEq,
       FloatBits.isNaN] at hn ⊢
     have he : ConvertPermitted Format.binary32 Format.binary64 x (X86Float.C.Single.toDouble x) :=
-      X86Float.C.convertEval_permitted Format.binary32 Format.binary64 Format.binary64_wf x
+      X86Float.C.convertEval_permitted Format.binary32 Format.binary64 Format.binary64_wf hne x
     exact convert_forced hne he hs (by simpa [X86Float.F64.isNaN] using hn) r
   · simp only [FloatBits.convert, ↓reduceIte, FloatBits.binary64.injEq, FloatBits.isNaN] at hn ⊢
     have he : ConvertPermitted Format.binary32 Format.binary64 x
@@ -342,9 +342,7 @@ theorem convertSelf_forced (a64 : Bool) (fmt : FloatFormat) (v : FloatBits)
       and_true] <;>
     first
     | trivial
-    | exact ⟨trivial, fun r => convertPermitted_self_iff
-        (by simpa [FloatBits.isSNaN, X86Float.F32.isSNaN, X86Float.F64.isSNaN] using hs) r⟩
-    | exact fun r => convertPermitted_self_iff
-        (by simpa [FloatBits.isSNaN, X86Float.F32.isSNaN, X86Float.F64.isSNaN] using hs) r
+    | exact ⟨trivial, fun r => convertPermitted_self_iff _ r⟩
+    | exact fun r => convertPermitted_self_iff _ r
 
 end CFrontend.Float
