@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import CFrontend.Ast.Program
 import CFrontend.Ast.TypeIntern
+import CFrontend.Ast.TypeMemo
 import CFrontend.Util.Json
 import Std.Data.HashMap
 import Std.Data.HashSet
@@ -311,15 +312,18 @@ theorem spineInfo_array (a : QualType) (len : ArrayLen) (qs : Quals) (w : Option
 
 /-- Type equality: at once when `a` and `b` are the same value in memory;
 otherwise their `spineInfo`s are compared, and then the types
-structurally (`TypeIntern.typeEq`). -/
+structurally (`TypeMemo.typeEqDag`, which compares each pair of function
+types once: two equal types built separately, in different blocks, from
+the same chain of typedefs of function types, are trees exponentially
+larger than their nodes). -/
 def infoEq (a b : QualType) (ai : QInfo a) (bi : QInfo b) : Bool :=
-  withPtrEq a b (fun _ => decide (ai.get.1 = bi.get.1) && TypeIntern.typeEq a b) (by
+  withPtrEq a b (fun _ => decide (ai.get.1 = bi.get.1) && TypeMemo.typeEqDag a b) (by
     intro h
     subst h
-    simp [ai.get.2, bi.get.2, TypeIntern.typeEq_refl])
+    simp [ai.get.2, bi.get.2, TypeMemo.typeEqDag_refl])
 
 theorem infoEq_refl (a : QualType) (ai bi : QInfo a) : infoEq a a ai bi = true := by
-  simp [infoEq, withPtrEq, ai.get.2, bi.get.2, TypeIntern.typeEq_refl]
+  simp [infoEq, withPtrEq, ai.get.2, bi.get.2, TypeMemo.typeEqDag_refl]
 
 /-- Whether `t` is a pointer, array or atomic type: one component, so
 nothing below it is shared twice within it. -/
@@ -330,16 +334,16 @@ nothing below it is shared twice within it. -/
 /-- Equality of the components `x` and `y` of two pointer or array types:
 `infoEq` (with their `spineInfo`s, built by `xi` and `yi` only then) when
 they are pointer, array or atomic types themselves (whose chains may be
-long), `TypeIntern.typeEq` (after the pointer-equality shortcut)
+long), `TypeMemo.typeEqDag` (after the pointer-equality shortcut)
 otherwise. -/
 @[inline] def kidEq (x y : QualType) (xi : Unit → QInfo x) (yi : Unit → QInfo y) : Bool :=
   if onSpine x.ty then infoEq x y (xi ()) (yi ())
-  else withPtrEq x y (fun _ => TypeIntern.typeEq x y) (fun h => h ▸ TypeIntern.typeEq_refl x)
+  else withPtrEq x y (fun _ => TypeMemo.typeEqDag x y) (fun h => h ▸ TypeMemo.typeEqDag_refl x)
 
 theorem kidEq_refl (x : QualType) (xi yi : Unit → QInfo x) : kidEq x x xi yi = true := by
   unfold kidEq; split
   · exact infoEq_refl _ _ _
-  · simp [withPtrEq, TypeIntern.typeEq_refl]
+  · simp [withPtrEq, TypeMemo.typeEqDag_refl]
 
 /-- Type equality, one level of a pointer or array type compared before
 the components (`kidEq`): two types that are not the same value in memory
@@ -359,11 +363,11 @@ def stepEq : (a b : QualType) → QInfo a → Option (QInfo b) → Bool
         (fun _ => match bi with
           | some bi => bi.down (spineInfo_array y ly qb wb)
           | none => .of y)
-  | a, b, _, _ => TypeIntern.typeEq a b
+  | a, b, _, _ => TypeMemo.typeEqDag a b
 
 theorem stepEq_refl (a : QualType) (ai : QInfo a) (bi : Option (QInfo a)) : stepEq a a ai bi = true := by
   obtain ⟨t, q, w⟩ := a
-  cases t <;> simp [stepEq, kidEq_refl, TypeIntern.typeEq_refl]
+  cases t <;> simp [stepEq, kidEq_refl, TypeMemo.typeEqDag_refl]
 
 /-- Whether a cache entry is the type `q` (`stepEq`, after the
 pointer-equality shortcut). -/

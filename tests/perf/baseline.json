@@ -22,6 +22,9 @@
       "preprocess": 2.9374355557670646,
       "serialise": 0.04744521907383581
     },
+    "block-chains [json]": {
+      "serialise": 1.0221798843375665
+    },
     "block-statics": {
       "check": 9.22872601682428,
       "elaborate": 9.54144090062136,
@@ -29,6 +32,9 @@
       "parse": 5.619372091028869,
       "preprocess": 6.1785930770457815,
       "serialise": 0.3242984789170128
+    },
+    "block-statics [json]": {
+      "serialise": 4.888052814279572
     },
     "callback-globals": {
       "check": 13.910122807837272,

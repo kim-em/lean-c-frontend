@@ -309,7 +309,8 @@ def gen_block_chains(n):
     types of different blocks are equal but built separately, so the
     elaborator's memo of the types it has decided variably modified or not
     must not compare them structurally (exponential in the depth of the
-    chain: the review of PR #93)."""
+    chain: the review of PR #93), nor the JSON encoder's type table compare
+    the pairs of their nodes more than once each (issue #98)."""
     out = []
     for k in range(n):
         out += [f"void f{k}(void) {{", *block_chain(24), "  T24 x; (void)x;", "}"]
@@ -505,11 +506,6 @@ SHAPES = [
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths"}
-# Shapes without a [json] variant: the JSON encoder's type table compares
-# the separately built types of different blocks structurally, which takes
-# time exponential in the depth of their chains (as on main; not yet
-# fixed).
-NO_JSON = {"block-chains", "block-statics"}
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at two sizes at least, so that their scaling is checked
 # and not skipped as too short (`scaling_failures`).
@@ -589,12 +585,12 @@ def variants():
     extra options, is_json). Each shape NAME of SHAPES is measured twice: as NAME with the
     output EMIT gives it (the default otherwise), and as NAME [json] with
     --emit=json, keeping phase serialise (the JSON encoder) only; the shapes
-    of EMIT and NO_JSON have no [json] variant, and those of JSON_ONLY have
-    only that one."""
+    of EMIT have no [json] variant, and those of JSON_ONLY have only that
+    one."""
     for name, gen, sizes in SHAPES:
         if name not in JSON_ONLY:
             yield name, name, gen, sizes, EMIT.get(name, []), False
-        if name not in EMIT and name not in NO_JSON:
+        if name not in EMIT:
             yield name + " [json]", name, gen, sizes, ["--emit=json"], True
 
 
@@ -810,7 +806,7 @@ def self_test():
     merged = merge_measured(['x measured: {"s": {"parse": 1.0, "lex": 2.0}}',
                              'y measured: {"s": {"parse": 1.5}, "t": {}}'])
     assert merged == {"s": {"parse": 1.5, "lex": 2.0}, "t": {}}, merged
-    f, fj, a, aj, b = "functions", "functions [json]", "array-lengths", "array-lengths [json]", "block-chains"
+    f, fj, a, aj, b = "functions", "functions [json]", "array-lengths", "array-lengths [json]", "emit-c-members"
     old = {f: {"parse": 9.0}, fj: {"serialise": 9.0}, aj: {"serialise": 9.0}, b: {"parse": 9.0},
            "u": {"lex": 3.0}}
     logs = {f: {"parse": 1.0}, fj: {"serialise": 2.0}, aj: {"serialise": 3.0}, b: {"parse": 4.0},
@@ -818,8 +814,8 @@ def self_test():
     new = update_baseline(old, logs, ["functions"])
     assert new == {f: {"parse": 1.0}, fj: {"serialise": 2.0}, aj: {"serialise": 9.0},
                    b: {"parse": 9.0}, "u": {"lex": 3.0}}, new
-    # The measured variants only: array-lengths is [json] only, block-chains
-    # has no [json] variant.
+    # The measured variants only: array-lengths is [json] only,
+    # emit-c-members has no [json] variant.
     new = update_baseline(old, logs, [a, b])
     assert new[aj] == {"serialise": 3.0} and new[b] == {"parse": 4.0} and a not in new, new
     try:

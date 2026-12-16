@@ -1852,6 +1852,24 @@ requirement `hardwarefloat`).
   every `tests/*.c`). The performance group takes about 5/3 as long
   (about 13 minutes on a CI runner instead of 8; it moves to the nightly
   workflow).
+- The JSON encoder's type table on sibling-block typedef chains (#98).
+  The encoder looks every type up in its cache (`EncState.typeCache`), by a
+  hash of its first levels, and compared a candidate that is not the same
+  value in memory with `TypeIntern.typeEq`. Two blocks that each build the
+  same chain of typedefs of function pointer types (`typedef T0
+  (*T1)(T0); ...`) give equal types that share no node, and `typeEq`
+  compared the two chains' nodes once per path to them: time exponential
+  in the depth (on two blocks, 20, 118 and 647 ms of `serialise` at 16,
+  18 and 20 levels). The cache now compares with `TypeMemo.typeEqDag`,
+  proved equal to equality (`typeEqDag_iff`), which records the pairs of
+  function types it has found equal by their addresses (`withPtrAddr`,
+  the memo a `Squash` as in `TypeMemo.query`), so that each pair of nodes
+  is compared once: 0.25 ms at 20 levels, 0.4 at 64. The type table is
+  unchanged (`--emit=json` of every `tests/*.c` byte-identical). The
+  scaling shapes `block-chains` and `block-statics` now have their
+  `[json]` variants; their baselines are in "default" only, from a
+  development host (AMD EPYC 9R14), until CI's are added from its logs
+  (`--from-logs`).
 - The layout cross-check (`tests/layout/run.sh`) needs GCC 13 or later as
   its oracle, for C23 enums. With an older GCC, the fixtures that need it
   fail and the run says why.

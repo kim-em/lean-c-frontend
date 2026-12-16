@@ -289,4 +289,162 @@ def vmDag : DagProp where
 theorem vmDag_here : vmDag.here = vmHere := rfl
 theorem vmDag_children : vmDag.children = vmChildren := rfl
 
+/-! ### Equality of shared types
+
+`TypeIntern.typeEq` takes a pointer-equality shortcut at every level, so it
+is fast on two types that share their components, but two equal types built
+separately share nothing: on a chain of typedefs of function types, each
+taking and returning the one before, it compares the same two nodes once
+per path to them, exponentially many times. `typeEqDag` remembers, during
+one comparison, the pairs of function types it has found equal, by their
+addresses (`EqMemo`), so that each pair of nodes is compared once. Only
+function types are remembered: they are the only types with more than one
+component, so the only ones a type can reach along two paths. -/
+
+/-- Pairs of unqualified types found equal, by the pair of their addresses
+(`key`; one pair of nodes per key). -/
+structure EqMemo where
+  m : Std.HashMap (UInt64 × UInt64) (CType × CType)
+  ok : ∀ (k : UInt64 × UInt64) (e : CType × CType), m[k]? = some e → e.1 = e.2
+
+def EqMemo.empty : EqMemo := ⟨{}, fun k e he => by simp at he⟩
+
+/-- Record that `a` and `b`, at addresses `k`, are equal. -/
+def EqMemo.set (M : EqMemo) (k : UInt64 × UInt64) (a b : CType) (h : a = b) : EqMemo :=
+  ⟨M.m.insert k (a, b), fun k' e he => by
+    simp only [Std.HashMap.getElem?_insert] at he
+    split at he
+    next => simp only [Option.some.injEq] at he; rw [← he]; exact h
+    next => exact M.ok k' e he⟩
+
+/-- Whether `M` records `a` and `b` as equal under key `k`. The entry
+there is checked to be `a` and `b` with the pointer-equality shortcut,
+which holds at once: an entry is recorded under the key of its own
+addresses, and the memo keeps its nodes alive. -/
+def EqMemo.has (M : EqMemo) (k : UInt64 × UInt64) (a b : CType) : Bool :=
+  match M.m[k]? with
+  | some e => TypeIntern.typeEqC e.1 a && TypeIntern.typeEqC e.2 b
+  | none => false
+
+theorem EqMemo.has_eq {M : EqMemo} {k : UInt64 × UInt64} {a b : CType}
+    (h : M.has k a b = true) : a = b := by
+  simp only [EqMemo.has] at h
+  split at h
+  next e he =>
+    simp only [Bool.and_eq_true, TypeIntern.typeEqC_iff] at h
+    rw [← h.1, ← h.2]; exact M.ok k e he
+  next => simp at h
+
+/-- What a comparison of `a` and `b` returns: whether they are equal, and
+the memo. Any two are equal (`Subsingleton`), so that the result does not
+depend on the addresses of the types. -/
+abbrev EqRes {α : Type} (a b : α) := { r : Bool × Squash EqMemo // r.1 = true ↔ a = b }
+
+instance {α : Type} (a b : α) : Subsingleton (EqRes a b) :=
+  ⟨fun ⟨⟨x, m⟩, hx⟩ ⟨⟨y, m'⟩, hy⟩ => by
+    have : x = y := by
+      cases x <;> cases y <;> simp_all
+    subst this
+    cases Subsingleton.elim m m'
+    rfl⟩
+
+/-- A comparison that found `a` and `b` different. -/
+@[inline] def EqRes.no {α : Type} {a b : α} (M : Squash EqMemo) (h : a ≠ b) : EqRes a b :=
+  ⟨(false, M), by simp [h]⟩
+
+/-- A comparison result, carried to `c` and `d` that are equal exactly when
+`a` and `b` are. -/
+@[inline] def EqRes.map {α β : Type} {a b : α} {c d : β} (r : EqRes a b) (h : a = b ↔ c = d) :
+    EqRes c d :=
+  ⟨r.1, r.2.trans h⟩
+
+/-- Pointwise comparison of two lists of types, each pair by `f`. -/
+def eqList (f : Squash EqMemo → (a b : QualType) → EqRes a b) (M : Squash EqMemo) :
+    (l l' : List QualType) → EqRes l l'
+  | [], [] => ⟨(true, M), by simp⟩
+  | x :: xs, y :: ys =>
+    let r := f M x y
+    if h : r.1.1 = true then
+      (eqList f r.1.2 xs ys).map (by rw [List.cons.injEq, r.2.1 h]; simp)
+    else EqRes.no M (by intro he; simp only [List.cons.injEq] at he; exact h (r.2.2 he.1))
+  | [], _ :: _ => EqRes.no M (by simp)
+  | _ :: _, [] => EqRes.no M (by simp)
+
+/-- Equality of two function types `c` and `d`: through the memo first (by
+their addresses), otherwise component by component (`e`), and then
+recorded when they are equal. -/
+@[inline] def eqFun (e : Squash EqMemo → (a b : QualType) → EqRes a b) (M : Squash EqMemo)
+    (c d : CType) : EqRes c d :=
+  Squash.lift M fun Mm =>
+    withPtrAddr c (fun uc => withPtrAddr d (fun ud =>
+      let k := (key uc, key ud)
+      if hm : Mm.has k c d = true then ⟨(true, Squash.mk Mm), by simp [EqMemo.has_eq hm]⟩
+      else
+        match (generalizing := false) hc : c, hd : d with
+        | .function (.mk r ps v p), .function (.mk r' ps' v' p') =>
+          if hvp : v = v' ∧ p = p' then
+            let rr := e (Squash.mk Mm) r r'
+            if hr : rr.1.1 = true then
+              let rp := eqList e rr.1.2 ps ps'
+              if hp : rp.1.1 = true then
+                have h : c = d := by
+                  rw [hc, hd, rr.2.1 hr, rp.2.1 hp, hvp.1, hvp.2]
+                Squash.lift rp.1.2 fun Mp =>
+                  ⟨(true, Squash.mk (Mp.set k c d h)), by rw [← hc, ← hd]; simp [h]⟩
+              else EqRes.no rp.1.2 (by
+                intro he; simp only [CType.function.injEq, FunType.mk.injEq] at he
+                exact hp (rp.2.2 he.2.1))
+            else EqRes.no rr.1.2 (by
+              intro he; simp only [CType.function.injEq, FunType.mk.injEq] at he
+              exact hr (rr.2.2 he.1))
+          else EqRes.no (Squash.mk Mm) (by
+            intro he; simp only [CType.function.injEq, FunType.mk.injEq] at he
+            exact hvp ⟨he.2.2.1, he.2.2.2⟩)
+        | _, _ => ⟨(TypeIntern.typeEqC c d, Squash.mk Mm), by rw [← hc, ← hd]; exact TypeIntern.typeEqC_iff⟩)
+      (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+
+/-- Equality of two types, at most `n` levels deep through the memo (and
+`TypeIntern.typeEq` below them): at once when they are the same value in
+memory (where `typeEq` returns at once), and otherwise level by level, the
+function types through `eqFun`. -/
+def eqDag : Nat → Squash EqMemo → (a b : QualType) → EqRes a b
+  | 0, M, a, b => ⟨(TypeIntern.typeEq a b, M), TypeIntern.typeEq_iff⟩
+  | n + 1, M, a, b =>
+    withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+      if ua = ub then ⟨(TypeIntern.typeEq a b, M), TypeIntern.typeEq_iff⟩
+      else
+        match a, b with
+        | .mk t q w, .mk t' q' w' =>
+          if hqw : q = q' ∧ w = w' then
+            (eqDagC n M t t').map (by rw [QualType.mk.injEq, hqw.1, hqw.2]; simp)
+          else EqRes.no M (by
+            intro he; simp only [QualType.mk.injEq] at he; exact hqw ⟨he.2.1, he.2.2⟩))
+      (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
+where
+  /-- Equality of two unqualified types, their components by `eqDag n`. -/
+  eqDagC (n : Nat) (M : Squash EqMemo) : (a b : CType) → EqRes a b
+    | .pointer x, .pointer y => (eqDag n M x y).map (by simp)
+    | .array x l, .array y l' =>
+      if hl : l = l' then (eqDag n M x y).map (by simp [hl])
+      else EqRes.no M (by simp [hl])
+    | .atomic x s a, .atomic y s' a' =>
+      if hs : s = s' ∧ a = a' then
+        (eqDag n M (.ofType x) (.ofType y)).map (by obtain ⟨rfl, rfl⟩ := hs; simp [QualType.ofType])
+      else EqRes.no M (by intro he; simp only [CType.atomic.injEq] at he; exact hs ⟨he.2.1, he.2.2⟩)
+    -- Function types through the memo; the others are compared directly.
+    | a, b => eqFun (eqDag n) M a b
+
+/-- How many levels `typeEqDag` compares through its memo. -/
+def eqDagDepth : Nat := 1 <<< 24
+
+/-- Type equality (`typeEqDag_iff`), each pair of function types compared
+at most once (`eqDag`): linear time on two equal types built separately
+from shared components, whose trees may be exponentially larger. -/
+def typeEqDag (a b : QualType) : Bool := (eqDag eqDagDepth (Squash.mk EqMemo.empty) a b).1.1
+
+theorem typeEqDag_iff {a b : QualType} : typeEqDag a b = true ↔ a = b :=
+  (eqDag eqDagDepth (Squash.mk EqMemo.empty) a b).2
+
+theorem typeEqDag_refl (a : QualType) : typeEqDag a a = true := typeEqDag_iff.2 rfl
+
 end CFrontend.Ast.TypeMemo
