@@ -169,10 +169,7 @@ standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
 other unmodelled conversions), `vla-large` (a variable length array object
 larger than 2^28 bytes, the interpreter's limit), `nan-payload` (the representation of a NaN
 is inspected: see *Floating point*), `stmt-expr-jump` (`return`, `break`,
-`continue` or `goto` out of a statement expression), `unsequenced-overlap`
-(unsequenced accesses to distinct objects whose bytes overlap, one of them
-a modification, such as two members of a union of different sizes: see
-*Sequencing*), `fenv-access`,
+`continue` or `goto` out of a statement expression), `fenv-access`,
 `fenv-flags` and `fenv-printf` (*The floating-point environment*),
 `embedder-builtin` (a
 call of a builtin the embedder declared, `Env.builtins`, whose meaning is
@@ -422,31 +419,16 @@ The sequencing rules of `docs/AST.md` are applied as follows.
   node with unsequenced operands (`arith`, `cmp`, `ptrAdd`, `ptrDiff`,
   `assign`, the compound assignments, and a call's designator and
   arguments), after evaluating the operands the interpreter checks that no
-  two of them access the same scalar object with at least one write;
-  otherwise `ub unsequenced` (C11 6.5p2). Two accesses of a scalar type
-  (not a complex one) are to the same object when they cover the same
-  bits; overlapping accesses of other kinds (a structure or union copy, a
-  complex object, the library's byte accesses) conflict wherever they
-  overlap, and so does an access of one byte through a pointer that does
-  not designate an element of an array named by a variable or a member
-  access (`*(unsigned char *)&x`, a read of the representation of the
-  object holding the byte). So the overlapping members of a union of
-  different sizes (`int i` and `char c`, `int i` and `short s`, or `int i`
-  and an element of `unsigned char b[4]`) are distinct objects, while
-  members of the same size at the same offset are the same one (lean-c-frontend#156).
-  Unsequenced accesses to distinct objects whose bytes overlap, one a
-  modification, are defined, but their result depends on the order, which
-  the interpreter does not explore without a call (*Unspecified orders*):
-  they are `unsupported unsequenced-overlap`.
+  two of them access overlapping bytes with at least one write; otherwise
+  `ub unsequenced` (C11 6.5p2).
 - **Stores.** The store of an assignment, compound assignment, `++` or
   `--` is checked against the *writes* of its operands that are not
   sequenced before the operand's value: a write followed by a sequence
   point inside the operand (after the first operand of `&&`, `||`, `?:`
   and `,`, and before a call) is sequenced before the store. So
   `i = i++ + 1` and `x += x++` are undefined, and `p = p++ ? 1 : 2` is
-  not. A write to a distinct object whose bytes overlap the store's is
-  `unsupported unsequenced-overlap`, as above. For a compound assignment
-  and `++`/`--`, the read of the left operand belongs to that operand.
+  not. For a compound assignment and `++`/`--`, the read of the left
+  operand belongs to that operand.
 - **Calls and statement expressions.** The evaluations inside a called
   function (or a GNU statement expression) are indeterminately sequenced
   with the caller's, never unsequenced: they are not logged in the

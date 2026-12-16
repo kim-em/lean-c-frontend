@@ -176,13 +176,6 @@ structure Access where
   /-- Sequenced before the value computation of the expression being
   evaluated (it was followed by a sequence point inside it). -/
   settled : Bool := false
-  /-- The access is to a scalar object as that object (`conflicts`): of a
-  scalar type other than a complex one, through an lvalue that is not a
-  representation access, which is one of a single byte through a pointer
-  (`LVal.repr`). Accesses that are not (aggregate copies, complex
-  objects, the library's byte accesses) conflict wherever their bits
-  overlap another access. -/
-  scalarObject : Bool := false
   deriving Inhabited, Repr
 
 structure VaState where
@@ -580,24 +573,9 @@ def logAccess (a : Access) : M Unit := modify fun s => { s with log := s.log.pus
 
 def overlaps (x y : Access) : Bool := x.alloc == y.alloc && x.lo < y.hi && y.lo < x.hi
 
-/-- Two accesses are to the same scalar object (C17 6.5p2): their bits
-overlap, and they are the same bits unless one of them is not an access to
-a scalar object as itself (`Access.scalarObject`). So the overlapping
-members of a union (`int i` and `char c`, or `int i` and `short s`) are
-distinct objects, while the same bits through two members of the same size
-and offset (`int` and `unsigned`) are the same object, and so are a
-pointer's byte access and the object whose representation it reads
-(`*(unsigned char *)&x` and `x`). -/
-def conflicts (x y : Access) : Bool :=
-  overlaps x y && (!(x.scalarObject && y.scalarObject) || (x.lo == y.lo && x.hi == y.hi))
-
 /-- Two operand evaluations that are unsequenced (log ranges `[a0, a1)` and
-`[b0, b1)`) must not access the same scalar object with at least one write
-(C11 6.5p2, `conflicts`). Accesses to distinct objects whose bits overlap
-(members of a union), one of them a write, are defined, but the result
-depends on their order, which the interpreter explores only around calls
-(`chooseOrder`): they are unsupported (`unsequenced-overlap`), so that no
-run reports one order's result as the only one. -/
+`[b0, b1)`) must not access the same bytes with at least one write
+(C11 6.5p2). -/
 def checkUnseq (loc : SrcPos) (r1 r2 : Nat × Nat) : M Unit := do
   let log := (← get).log
   for i in [r1.1:r1.2] do
@@ -605,13 +583,9 @@ def checkUnseq (loc : SrcPos) (r1 r2 : Nat × Nat) : M Unit := do
     for j in [r2.1:r2.2] do
       let y := log[j]!
       if (x.write || y.write) && overlaps x y then
-        if conflicts x y then
-          ub "unsequenced" loc
-            (if x.write && y.write then "two unsequenced modifications of the same object"
-             else "an unsequenced modification and read of the same object")
-        else
-          unsupported "unsequenced-overlap" loc
-            "unsequenced accesses to distinct objects with overlapping bytes, one a modification, whose result depends on their order"
+        ub "unsequenced" loc
+          (if x.write && y.write then "two unsequenced modifications of the same object"
+           else "an unsequenced modification and read of the same object")
 
 /-- The store `st` of an assignment is unsequenced with the side effects
 (the writes) of its operands (C11 6.5.16p3). -/
@@ -620,11 +594,7 @@ def checkStore (loc : SrcPos) (r : Nat × Nat) (st : Access) : M Unit := do
   for i in [r.1:r.2] do
     let x := log[i]!
     if x.write && !x.settled && overlaps x st then
-      if conflicts x st then
-        ub "unsequenced" loc "the store of an assignment is unsequenced with a side effect on the same object"
-      else
-        unsupported "unsequenced-overlap" loc
-          "the store of an assignment is unsequenced with a side effect on a distinct object with overlapping bytes"
+      ub "unsequenced" loc "the store of an assignment is unsequenced with a side effect on the same object"
 
 /-- The accesses logged from position `start` on are followed by a
 sequence point (after the first operand of `&&`, `||`, `?:` and `,`, and
@@ -677,12 +647,7 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (
 /-- Narrow the last logged access to the bits `[lo, hi)` of its
 allocation (a bit-field access). -/
 def narrowLastAccess (lo hi : Nat) : M Unit := modify fun s =>
-  { s with log := s.log.modify (s.log.size - 1) fun a => { a with lo := lo, hi := hi, scalarObject := true } }
-
-/-- Mark the last logged access as one to a scalar object as itself
-(`Access.scalarObject`). -/
-def markLastScalarObject : M Unit := modify fun s =>
-  { s with log := s.log.modify (s.log.size - 1) fun a => { a with scalarObject := true } }
+  { s with log := s.log.modify (s.log.size - 1) fun a => { a with lo := lo, hi := hi } }
 
 def readBytes (id : AllocId) (off n : Nat) : M (Array MByte) := do
   let a ← getAlloc id
