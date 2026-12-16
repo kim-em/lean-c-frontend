@@ -2823,6 +2823,12 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if s.constexpr then
     return ← constexprObject s d.type a name pos (asmName asmLabel) init pre
   let file ← atFileScope
+  -- GCC rejects `section` on a block-scope object that is not `static`,
+  -- `extern` ones included: "section attribute cannot be specified for
+  -- local variables" (also when an assembler name makes the object
+  -- another one's, lean-c-frontend#153).
+  if !file && s.storage != some .static && a.sectionName.isSome then
+    fail pos "attr.section-not-allowed" s!"section attribute cannot be specified for the local variable '{name}'"
   if file && s.storage == some .register && asmLabel.isSome then
     failUnsupported pos .registerVariable "unsupported.global-register" s!"the global register variable '{name}' is not supported (GCC manual, Global Register Variables)"
   if file || s.storage == some .extern then
