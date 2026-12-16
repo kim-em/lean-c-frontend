@@ -1,0 +1,7 @@
+object x1: short, external linkage, tentative definition, align 2
+object x2: short, external linkage, tentative definition, align 2
+object x3: signed char, external linkage, tentative definition, align 1
+object x4: short, external linkage, tentative definition, align 2
+object x5: short, external linkage, tentative definition, align 2
+object x6: signed char, external linkage, tentative definition, align 1
+function f: int (signed char), external linkage, no definition

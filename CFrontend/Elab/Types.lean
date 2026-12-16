@@ -262,6 +262,8 @@ structure AttrInfo where
   packed : Bool := false
   noreturn : Bool := false
   sectionName : Option String := none
+  /-- Where the `section` attribute that gave `sectionName` was written. -/
+  sectionPos : Option SrcPos := none
   aliasOf : Option String := none
   weak : Bool := false
   visibility : Option Visibility := none
@@ -270,8 +272,13 @@ structure AttrInfo where
   noinline : Bool := false
   gnuInline : Bool := false
   tlsModel : Option TlsModel := none
-  /-- `mode`: the machine mode, as written (`TI`, `SF`, ...), and where. -/
-  mode : Option (MachineMode × String × SrcPos) := none
+  /-- The `mode` attributes: each machine mode, as written (`TI`, `SF`,
+  ...), and where, in the order they were processed. Where one declaration
+  has several, `declModes` gives the order GCC applies them in. -/
+  modes : Array (MachineMode × String × SrcPos) := #[]
+  /-- The `mode` attributes among C23 attributes after a declaration's
+  type specifiers, which appertain to the type (C23 6.7.2p5). -/
+  typeModes : Array (MachineMode × String × SrcPos) := #[]
   /-- `common` (`some true`) or `nocommon` (`some false`), whichever came
   first: GCC ignores the other, with a warning. -/
   common : Option Bool := none
@@ -287,6 +294,7 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   packed := a.packed || b.packed
   noreturn := a.noreturn || b.noreturn
   sectionName := b.sectionName <|> a.sectionName
+  sectionPos := if b.sectionName.isSome then b.sectionPos else a.sectionPos
   aliasOf := b.aliasOf <|> a.aliasOf
   weak := a.weak || b.weak
   visibility := b.visibility <|> a.visibility
@@ -295,7 +303,8 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   noinline := a.noinline || b.noinline
   gnuInline := a.gnuInline || b.gnuInline
   tlsModel := b.tlsModel <|> a.tlsModel
-  mode := b.mode <|> a.mode
+  modes := a.modes ++ b.modes
+  typeModes := a.typeModes ++ b.typeModes
   common := a.common <|> b.common
   transparentUnion := a.transparentUnion <|> b.transparentUnion
 
@@ -387,7 +396,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       warn pos "attr.ignored" "attribute 'packed' ignored here"
       return info
   | "noreturn" => return { info with noreturn := true }
-  | "section" => return { info with sectionName := some (← strArg) }
+  | "section" => return { info with sectionName := some (← strArg), sectionPos := some pos }
   | "alias" => return { info with aliasOf := some (← strArg) }
   | "weak" => return { info with weak := true }
   | "visibility" =>
@@ -424,7 +433,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | _ =>
         if ← inSystemHeader pos then fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
         failUnsupported pos .modeAttr "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
-    return { info with mode := some (mm, m, pos) }
+    return { info with modes := info.modes.push (mm, m, pos) }
   | "common" | "nocommon" =>
     -- On objects (GCC manual, *Common Variable Attributes*); see
     -- `declareObject`.
@@ -475,8 +484,8 @@ the integer type of that width with the same signedness, as GCC chooses it
 plain `char` has the target's signedness); `SF` and `DF` give `float` and
 `double`, from any real floating type. GCC rejects a floating mode on any
 other type, and an integer mode on a floating type (`attr.mode-type`). -/
-def modeType (t : QualType) (a : AttrInfo) : ElabM QualType := do
-  let some (mm, name, pos) := a.mode | return t
+def modeType (t : QualType) (mode : MachineMode × String × SrcPos) : ElabM QualType := do
+  let (mm, name, pos) := mode
   let tg ← target
   let inappropriate : ElabM QualType :=
     fail pos "attr.mode-type" s!"mode '{name}' applied to inappropriate type"
@@ -499,16 +508,36 @@ def modeType (t : QualType) (a : AttrInfo) : ElabM QualType := do
   | .float _ | .complex _ => inappropriate
   | _ => fail pos "unsupported.attribute" "attribute 'mode' on a non-integer type is not supported"
 
-/-- Apply a `mode` attribute (`modeType`), rejecting it with `--reject=mode`
-when it changes the type (#114): not when it gives the type it applies to,
-as `mode(SI)` does on `int`, nor in a system header (glibc's `register_t`
-is `int` with `mode(word)`), whose declarations the AST records with the
-types they get. -/
-def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
-  let some (_, name, pos) := a.mode | return t
-  let r ← modeType t a
+/-- The `mode` attributes of a declaration, in the order GCC applies them
+(GCC 11 and 15, probed with `_Generic`): those of C23 attributes after
+the type specifiers, which apply to the type, then the declarator's, then
+those after it, then those before a declarator other than the first
+(`lead`), then the specifiers' (`Specs.attrs`, whose own order `elabSpecs`
+gives). Each applies to the type the ones before it give, so the last
+one gives the type, and each must suit its type
+(`int __attribute__((mode(QI))) x __attribute__((mode(HI)))` is a
+`signed char`). -/
+def declModes (specs decl : AttrInfo) (after : AttrInfo := {}) (lead : AttrInfo := {}) :
+    Array (MachineMode × String × SrcPos) :=
+  specs.typeModes ++ decl.modes ++ after.modes ++ lead.modes ++ specs.modes
+
+/-- Apply `mode` attributes in turn (`modeType`), rejecting them with
+`--reject=mode` when together they change the type (#114): not when they
+give the type they apply to, as `mode(SI)` does on `int`, nor in a system
+header (glibc's `register_t` is `int` with `mode(word)`), whose
+declarations the AST records with the types they get. -/
+def applyMode (t : QualType) (modes : Array (MachineMode × String × SrcPos)) : ElabM QualType := do
+  let some (_, name, pos) := modes.back? | return t
+  let mut r := t
+  for m in modes do r ← modeType r m
   if r.ty != t.ty && !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
   return r
+
+/-- GCC rejects a `section` attribute on a parameter or a member. -/
+def rejectSection (a : AttrInfo) (name : Option (String × SrcPos)) : ElabM Unit := do
+  if let (some _, some pos) := (a.sectionName, a.sectionPos) then
+    let what := match name with | some (n, _) => s!"'{n}'" | none => "an unnamed declaration"
+    fail pos "attr.section-not-allowed" s!"section attribute not allowed for {what}"
 
 /-! ## Qualifiers -/
 
@@ -768,10 +797,17 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- Where each run of consecutive attributes starts in `attrList`.
   let mut runStarts : Array Nat := #[]
   let mut prevAttr := false
+  -- Where the C23 attributes after a specifier other than an attribute
+  -- were written: those appertain to the type.
+  let mut typeAttrs : Array SrcPos := #[]
+  let mut sawSpec := false
   for s in specs do
     if s matches .attr _ then
       if !prevAttr then runStarts := runStarts.push attrList.size
     prevAttr := s matches .attr _
+    if let .attr (.mk l _ _ _ true) := s then
+      if sawSpec then typeAttrs := typeAttrs.push l.pos
+    else if !(s matches .attr _) then sawSpec := true
     match s with
     | .storage l sc =>
       if sc == .threadLocal then
@@ -840,14 +876,22 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- On a typedef GCC takes the alignment of the first run of attributes
   -- with one (the last `aligned` in it), whatever the declarator has
   -- (`AttrInfo.lastAligned`).
+  -- So does it with `mode`: it applies the runs' modes from the last run to
+  -- the first, each run's in order, so the first run with a mode gives the
+  -- type, with its last mode (`__attribute__((mode(QI))) int
+  -- __attribute__((mode(HI))) x` is a `signed char`).
   let mut attrs0 : AttrInfo := {}
   let mut firstAligned : Option Nat := none
+  let mut modes := #[]
   for h : k in [0:runStarts.size] do
     let stop := runStarts[k + 1]?.getD attrList.size
     let ai ← processAttrs H site (attrList.extract runStarts[k] stop)
     if firstAligned.isNone then firstAligned := ai.lastAligned
+    modes := ai.modes ++ modes
     attrs0 := attrs0.merge ai
-  let attrs := { attrs0 with lastAligned := firstAligned }
+  let attrs := { attrs0 with lastAligned := firstAligned,
+                             modes := modes.filter (!typeAttrs.contains ·.2.2),
+                             typeModes := modes.filter (typeAttrs.contains ·.2.2) }
   if autoType then
     -- The qualifiers apply to the inferred type (`autoTypeOf`).
     return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
@@ -1136,8 +1180,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
         let d ← match decl with
           | some d => declarator H s.type d .member
           | none => pure { name := none, type := s.type }
-        let ai ← processAttrs H .member dattrs (s.attrs.merge d.attrs)
-        let d := { d with type := ← applyMode d.type ai }
+        let ai ← processAttrs H .member dattrs { s.attrs.merge d.attrs with modes := #[] }
+        rejectSection ai d.name
+        let d := { d with type := ← applyMode d.type (declModes s.attrs d.attrs ai) }
         let explicitAlign := max (s.alignas.getD 1) (ai.aligned.getD 1)
         let mpos := (d.name.map (·.2)).getD dl.pos
         -- C11 6.7.2.1p9: a member has no variably modified type.
@@ -1569,7 +1614,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         modify fun s => { s with pendingBounds := pending0 }
         -- The GNU attributes after the declarator, with the parameter's
         -- others, as after a K&R parameter's declarator.
-        let d := { d with attrs := ← processAttrs H .param attrs (s.attrs.merge d.attrs) }
+        let ta ← processAttrs H .param attrs { s.attrs.merge d.attrs with modes := #[] }
+        rejectSection ta d.name
+        let d := { d with attrs := { ta with modes := declModes s.attrs d.attrs ta } }
         let dpos := (d.name.map (·.2)).getD l.pos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
@@ -1582,7 +1629,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
         -- `mode` gives the parameter its type before the adjustment, as in
         -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
-        let d := { d with type := ← applyMode d.type d.attrs }
+        let d := { d with type := ← applyMode d.type d.attrs.modes }
         let adj := adjustParam d.type d.arrayQuals
         -- `_Atomic` in the brackets makes the adjusted pointer atomic.
         let adj ← match d.arrayAtomic with
