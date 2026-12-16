@@ -3150,8 +3150,12 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
     caseLabelAt l.pos
     return .case v v (← elabStmt s)
   | .caseRange l lo hi s =>
-    let a ← constInt (hooks ()) lo "case label"
-    let b ← constInt (hooks ()) hi "case label"
+    -- The endpoints are converted to the promoted type of the controlling
+    -- expression, as a single label's value is (C11 6.8.4.2p5), before the
+    -- range is tested for emptiness: for an `unsigned int` controlling
+    -- expression, `4294967296UL ... 1` is `0 ... 1`, as in GCC.
+    let a ← wrapCase (← constInt (hooks ()) lo "case label")
+    let b ← wrapCase (← constInt (hooks ()) hi "case label")
     if a > b then
       -- The label is no switch target, but its statement can still be
       -- reached by falling through or through another label.
@@ -3161,7 +3165,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM Ast.Stmt := do
       return ← elabStmt s
     let a' ← addCase l.pos a b
     caseLabelAt l.pos
-    return .case a' (← wrapCase b) (← elabStmt s)
+    return .case a' b (← elabStmt s)
   | .default l s =>
     match c.switches.back? with
     | none => error l.pos "stmt.default-outside" "'default' label not within a switch statement"
