@@ -761,7 +761,11 @@ search list (as a compiler's builtin headers are), and is shown as
   including the header is not a use of `long double`. `isnormal(x)` is `fpclassify(x) == FP_NORMAL`,
   as in glibc. The comparisons are quiet (C11 7.12.14): a NaN operand is
   detected with `!=`, which does not raise the invalid exception, before
-  any relational operator, which would. The macros that C23 adds (`iscanonical`,
+  any relational operator, which would. Each of the header's functions
+  begins with `#pragma STDC FENV_ACCESS ON` (for its body only, C11
+  7.6.1p2), so that a call in another rounding mode than to nearest, in
+  the scope of the pragma, is valid wherever the header was included
+  (`tests/interp/progs/fenv_math_macros.c`). The macros that C23 adds (`iscanonical`,
   `issignaling`, `issubnormal`, `iszero`, `iseqsig`) are glibc's: they are
   not in the frontend's C23 subset. `tests/headers/math.sh` checks, with
   GCC and Clang in every dialect, that the expansion of every macro on

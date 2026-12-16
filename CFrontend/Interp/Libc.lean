@@ -277,10 +277,13 @@ def hexFloatBody (bits : Nat) (prec : Option Nat) (alt upper : Bool)
 
 /-- The value glibc's `%Le`, `%Lf` and `%Lg` print of an x87 extended
 pattern: a pseudo-denormal (biased exponent 0, integer bit set) is read
-without its integer bit, as a denormal (which `%La` does not do). -/
+without its integer bit, as a denormal (which `%La` does not do), unless
+its other 63 bits are zero: that one is read by its value, the least
+normal number `2^-16382`. -/
 def x87DecimalOperand : FloatBits → FloatBits
   | .x87Extended b =>
-    if b.extractLsb' 64 15 == 0 && b.getLsbD 63 then .x87Extended (b &&& ~~~((1 : BitVec 80) <<< 63))
+    if b.extractLsb' 64 15 == 0 && b.getLsbD 63 && b.extractLsb' 0 63 != 0 then
+      .x87Extended (b &&& ~~~((1 : BitVec 80) <<< 63))
     else .x87Extended b
   | x => x
 

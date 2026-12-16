@@ -527,7 +527,9 @@ documented (or observable) choices where C leaves one:
   raised by 4: `%.0La` of `LDBL_MAX` is `0x1p+16384`). An unsupported x87
   encoding prints as a NaN, as glibc prints it. `%Le`, `%Lf` and `%Lg`
   print a pseudo-denormal as glibc does, read without its integer bit (as
-  the denormal of the same trailing bits), not by its value. It is `unsupported
+  the denormal of the same trailing bits), not by its value, except the one
+  whose other bits are all zero, which is printed by its value (the least
+  normal number, `3.3621e-4932` with `%Lg`). It is `unsupported
   printf-conversion` on `x86_64-linux-ldbl64`.
   The returned value is the number of bytes written.
 - `fprintf`, `vprintf`, `vfprintf`, `fputs` (returns 1, as glibc does),
@@ -733,7 +735,10 @@ of raised exceptions (invalid, divide-by-zero, overflow, underflow,
 inexact; initially none) and the set of unknown ones.
 
 - An operation with the flag on `float`, `double`, binary128 `long
-  double` (`aarch64-linux`) or x87 extended `long double` (`x86_64-linux`) values (`+`, `-`, `*`, `/`, `sqrt`, the
+  double` (`aarch64-linux`) or x87 extended `long double` (`x86_64-linux`) values (`+`, `-`, `*`, `/`, `sqrt` (of `double`
+  only: `__builtin_sqrt`; the `sqrt` of the other formats, x87 included,
+  is in the model, `CFrontend/Float/Fenv.lean`, but no C operation reaches
+  it), the
   conversions between them and from the integer types, `__int128`
   included, the comparisons, the compound assignments and increments, the
   atomic compound assignments, the conversion of a K&R `float` parameter,
@@ -854,7 +859,10 @@ operands that are not signalling NaNs, is the only permitted result. It
 does not cover complex multiplication and division, whose parts are
 computed by several operations (`CFrontend.Float.Complex`), or `conj`.
 `CFrontend/Float/FreeX87.lean` does the same for x87 `long double` `+ - *
-/`, `sqrt` and `fma` (`arith80_forced`, `sqrt80_forced`, `fma80_forced`),
+/` (`arith80_forced`), and for the model's x87 `sqrt` and `fma`
+(`sqrt80_forced`, `fma80_forced`), which no C operation reaches (the
+builtin `sqrt` is `double`'s; `fma` serves only complex multiplication and
+division, and `long double _Complex` values are rejected), all
 on the C view of `X86Float.C.LongDouble`, which permits any encoding of a
 permitted value: a result is permitted exactly when its value is the
 interpreter's result's (an unsupported operand counts as a signalling

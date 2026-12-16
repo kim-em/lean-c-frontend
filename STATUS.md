@@ -646,8 +646,12 @@ Not yet complete, and what remains for each:
   `X86Float.C.LongDouble`), behind `CFrontend/Float/X87.lean`; the
   unsupported encodings (pseudo-NaNs, pseudo-infinities, unnormals) are
   operands the x87 treats as invalid, and the interpreter counts them as
-  signalling NaNs. `CFrontend/Float/FreeX87.lean` covers x87 `+ - * /`,
-  `sqrt` and `fma` (`arith80_forced`, `sqrt80_forced`, `fma80_forced`).
+  signalling NaNs. `CFrontend/Float/FreeX87.lean` covers x87 `+ - * /`
+  (`arith80_forced`), and, for the model's functions, which no C operation
+  reaches (`__builtin_sqrt` is `double`'s, and `fma` is used only by complex
+  arithmetic), `sqrt` and `fma` (`sqrt80_forced`, `fma80_forced`); the x87
+  `FENV_ACCESS` `sqrt` is model-only too. Not covered: x87 conversions
+  (`convertSelf_forced` claims only that the result is the operand).
   `CView.toInt?_eq_spec` states the conversion to an integer is the
   library's specification on every format (`X86Float.X87.toInt?` for
   x87), and `CFrontend/Float/X87.lean` that each `FENV_ACCESS` operation at
@@ -673,9 +677,9 @@ Not yet complete, and what remains for each:
   not reported free is the only one the C view permits, for `+ - * /`,
   `sqrt`, `-x` and `fabs` of `float` and `double` and the conversions
   between them (not complex `*` and `/`), on both targets, and
-  `CFrontend/Float/FreeX87.lean` the same for x87 `long double` `+ - * /`,
-  `sqrt` and `fma` (up to the value: an encoding of the same value is
-  permitted too), and
+  `CFrontend/Float/FreeX87.lean` the same for x87 `long double` `+ - * /`
+  (up to the value: an encoding of the same value is permitted too; also
+  for the model's `sqrt` and `fma`, which no C operation reaches), and
   `Interp.noteFloat_ok` that recording leaves the report `forced` only
   for such results. Documented in
   `docs/INTERP.md`, *Free floating results*; tests in

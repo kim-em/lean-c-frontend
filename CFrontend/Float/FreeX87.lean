@@ -19,7 +19,12 @@ value is that of the interpreter's result (`X86Float.C.LongDouble.value?`,
 
 The theorems: `arith80_forced`, `sqrt80_forced` and `fma80_forced`, the
 x87 forms of `arith32_forced` and `sqrt32_forced` of
-`CFrontend/Float/Free.lean`. -/
+`CFrontend/Float/Free.lean`. Only `arith80_forced` is about operations a
+checked C program reaches: no C operation computes the x87 `sqrt` (the
+builtin `sqrt` is `double`'s) or `fma` (used only by complex
+multiplication and division, and `long double _Complex` values are
+rejected), so the other two are about the model's functions. Not
+covered: conversions, `-x` and `fabs` of x87 values. -/
 
 namespace CFrontend.Float
 

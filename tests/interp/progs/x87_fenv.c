@@ -2,7 +2,8 @@
 /* gcc-flags: -frounding-math */
 /* x87 long double in the scope of #pragma STDC FENV_ACCESS ON: the four
    rounding modes (the x87 rounding control, which fesetround sets with
-   SSE's) and the exception flags of arithmetic, sqrt and conversions. */
+   SSE's) and the exception flags of arithmetic, conversions and
+   comparisons (no C operation computes an x87 sqrt). */
 #include <fenv.h>
 #include <float.h>
 #include <stdio.h>
@@ -48,7 +49,12 @@ int main(void) {
   fesetround(FE_TONEAREST);
   note(one / z);
   note(z / z);
-  int c = z / z < one; note(c);
+  /* The comparisons themselves, on a quiet NaN made before the flags are
+     cleared: < raises invalid, == does not. */
+  volatile long double qn = z / z;
+  feclearexcept(FE_ALL_EXCEPT);
+  int c = qn < one; note(c);
+  int e = qn == one; note(e);
   for (int i = 0; i < k; i++) { if (r[i] != r[i]) printf("nan\n"); else pbits(r[i]); printf("%05d\n", fl[i]); }
   for (int i = 0; i < 4; i++) printf("%a %a %a\n", d[i], (double)f[i], d[i + 4]);
   return 0;
