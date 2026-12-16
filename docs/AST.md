@@ -2112,7 +2112,7 @@ become these nodes:
 | `__atomic_clear(p, mo)` | `atomicStore (*(unsigned char *)p) 0 mo`, as for `__atomic_test_and_set`; `mo` `consume` (which C11 7.17.8.2p2 allows for `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to it) is taken as `seqCst`, as GCC does, with a warning (`atomic.clear-consume`) |
 | `__atomic_thread_fence(mo)`, `__atomic_signal_fence(mo)` | `atomicFence mo`, `atomicSignalFence mo` |
 | `__atomic_always_lock_free(n, p)` | a `_Bool` constant (`p` is not evaluated, as in GCC) |
-| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), else a call of `__atomic_is_lock_free` |
+| `__atomic_is_lock_free(n, p)` | the constant 1 when always lock-free (`p` not evaluated), or `((void)p, 1)`, not a constant, when `p` has side effects, which C evaluates (C11 7.1.4p1; GCC does for `(e, q)`, but drops `p++`), else a call of `__atomic_is_lock_free` |
 | `__sync_fetch_and_OP(p, v)`, `__sync_OP_and_fetch(p, v)` | `atomicRMW`, `seqCst` |
 | `__sync_bool_compare_and_swap(p, o, n)` | `atomicCompareExchange (*p) lit n false seqCst seqCst`, with `lit` a compound literal (`__atomic_val.N`) initialised with `o` (an operand, unsequenced with the others) |
 | `__sync_val_compare_and_swap(p, o, n)` | the same, then `lit`'s object |

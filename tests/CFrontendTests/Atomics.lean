@@ -271,6 +271,9 @@ def elabTests : List TestCase :=
    addressOperandUnsigned "int *p; void f(void) { __atomic_fetch_add(&p, -4, 0); }" "f",
    addressOperandUnsigned "int *p, *q; void f(void) { __atomic_fetch_sub(&p, q, 0); }" "f",
    addressOperandUnsigned "_Atomic(char *) p; void f(int n) { __atomic_add_fetch(&p, -n, 5); }" "f",
+   shape "__atomic_is_lock_free evaluates a pointer with side effects (#147)"
+     "_Atomic int x; int side; int f(void) { return __atomic_is_lock_free(4, (++side, &x)); }" "f"
+     (· matches .comma (.mk (.conv .toVoid ..) ..) (.mk (.intConst 1) ..)) (fun _ => true),
    shape "__atomic_clear with memory_order_consume is a seq_cst store (#149)"
      "_Bool b; void f(void) { __atomic_clear(&b, 1); }" "f" isStore
      (·.node matches .atomicStore _ _ .seqCst) ["atomic.clear-consume"],

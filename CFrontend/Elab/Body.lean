@@ -1962,8 +1962,16 @@ partial def lockFreeQuery (pos : SrcPos) (n : String) (sz : Int) (p : AExpr) : E
     | _ => fail p.loc "atomic.operand-type" s!"argument 2 of '{n}' must be a pointer"
   let lf := 0 ≤ sz && t.isLockFree sz.toNat && aligned
   if lf || n == "__atomic_always_lock_free" then
-    -- A constant, as in GCC, which does not evaluate the pointer either.
-    return intConstE (if lf then 1 else 0) .bool pos
+    let c := intConstE (if lf then 1 else 0) .bool pos
+    -- `__atomic_is_lock_free` evaluates its pointer, as a function's
+    -- argument is (C11 7.1.4p1, for `atomic_is_lock_free`): with side
+    -- effects, `((void)p, 1)`, which is not a constant (as in GCC for
+    -- `(e, p)`; GCC drops some others, `p++`, which C does not allow).
+    if n == "__atomic_is_lock_free" && hasSideEffects p then
+      return mkE (.comma (conv .toVoid p (.ofType .void)) c) c.ty .rvalue pos
+    -- Otherwise a constant, as in GCC, which does not evaluate the pointer
+    -- of `__atomic_always_lock_free` either.
+    return c
   let p ← if p.ty.ty.isPointer then pure p else castTo p.loc (.ofType (.pointer (.ofType .void))) p
   libatomicCall "__atomic_is_lock_free" #[intConstE sz t.sizeT pos, voidPtr p] pos
 
