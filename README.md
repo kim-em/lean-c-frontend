@@ -76,6 +76,7 @@ observations; its exit status is described in `docs/INTERP.md`.
 scripts/install-tools.sh   # builds Csmith and YARPGen at pinned commits
 scripts/test.sh            # the full test suite, as run nightly and before merging
 scripts/test.sh --quick    # the quick tier, as run by per-push CI
+scripts/test.sh --allow-skips  # the full suite on a machine without every prerequisite
 scripts/test.sh --list     # the groups of the full tier (with --quick, of the quick one)
 tests/perf/run.sh          # just the performance and scaling tests
 scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
@@ -99,7 +100,10 @@ cross-checks for it against
 `qemu-aarch64`, and the `--emit=c` round trip of the whole runnable corpus
 under `qemu-aarch64` (`tests/aarch64/roundtrip.sh`). It needs `gcc-aarch64-linux-gnu`, `libc6-dev-arm64-cross`,
 `binutils-aarch64-linux-gnu` and `qemu-user` (Ubuntu), and is skipped when
-they are missing, except in CI. With Docker, an Ubuntu 26.04 image with
+they are missing, except in CI. The full `scripts/test.sh` fails on such a
+skip (of the cross toolchain, `tclsh` for Valkey's Tcl tests, or the
+real-code cache), with a `SKIPPED required:` summary, unless it is given
+`--allow-skips`. With Docker, an Ubuntu 26.04 image with
 those packages and `python3` can run it on the host-built tree:
 `docker run --rm -v $PWD:$PWD -w $PWD IMAGE tests/aarch64/run.sh`.
 

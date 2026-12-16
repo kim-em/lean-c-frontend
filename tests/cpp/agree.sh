@@ -175,7 +175,11 @@ if [ -f "$CACHE/musl-1.2.5.tar.gz" ]; then
     echo "FAIL: cannot make musl's generated headers"; fail=1; unset 'realcode[-1]'
   fi
 fi
-[ ${#realcode[@]} = 0 ] && echo "real code: not in the cache (run tests/realcode/run.sh), skipped"
+if [ ${#realcode[@]} = 0 ]; then
+  echo "real code: not in the cache (run tests/realcode/run.sh), skipped"
+  # Recorded for scripts/test.sh, whose full tier requires it.
+  if [ -n "${CFRONTEND_SKIP_LOG:-}" ]; then echo "the real code is not in the cache" >> "$CFRONTEND_SKIP_LOG"; fi
+fi
 # The C files of a directory (rcrun fails the run when there are none, since
 # an empty list would pass).
 cfiles() { (cd "$1" 2>/dev/null && ls -- *.c 2>/dev/null) || true; }

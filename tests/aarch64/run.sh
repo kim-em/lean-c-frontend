@@ -41,9 +41,12 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CROSS="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+# A skip is recorded in $CFRONTEND_SKIP_LOG when scripts/test.sh sets it.
 missing() {
   if [ "${CI:-}" = true ]; then echo "FAIL: $1 is not installed"; exit 1; fi
-  echo "skipped: $1 is not installed (see tests/aarch64/run.sh)"; exit 0
+  echo "skipped: $1 is not installed (see tests/aarch64/run.sh)"
+  if [ -n "${CFRONTEND_SKIP_LOG:-}" ]; then echo "$1 is not installed" >> "$CFRONTEND_SKIP_LOG"; fi
+  exit 0
 }
 command -v "$CROSS" > /dev/null 2>&1 || missing "$CROSS"
 # The cross binutils are named after the compiler's target triple, whatever

@@ -13,25 +13,45 @@
 #                            `full` (the second target under qemu, the
 #                            corpora, real code, performance) are skipped.
 #   scripts/test.sh [--quick] --list  print the groups that tier runs.
+# The quick tier also unsets NIGHTLY, so its ranges stay the fixed ones.
+# In the full tier a check skipped because a prerequisite is missing (the
+# aarch64 cross toolchain or qemu-aarch64, tclsh for Valkey's Tcl tests,
+# the real-code cache; the suites record it in $CFRONTEND_SKIP_LOG) fails
+# the run, with a `SKIPPED required:` summary: the full tier must check
+# everything. --allow-skips reports those skips but does not fail on them,
+# for a machine that lacks the prerequisites (such as a host without the
+# cross toolchain, whose aarch64 groups then run in the lcf-aarch64 image).
+# In CI (CI=true) the suites fail on a missing prerequisite themselves.
 # Every group runs even when an earlier one fails, so one run shows every
 # failure.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-quick=0; list=0
+quick=0; list=0; allow_skips=0
 for a in "$@"; do
   case $a in
     --quick) quick=1 ;;
     --list) list=1 ;;
-    *) echo "usage: scripts/test.sh [--quick] [--list]" >&2; exit 2 ;;
+    --allow-skips) allow_skips=1 ;;
+    *) echo "usage: scripts/test.sh [--quick] [--allow-skips] [--list]" >&2; exit 2 ;;
   esac
 done
-if [ $quick = 1 ]; then export CFRONTEND_QUICK=1; else unset CFRONTEND_QUICK; fi
+if [ $quick = 1 ]; then
+  export CFRONTEND_QUICK=1; unset NIGHTLY CFRONTEND_SKIP_LOG
+else
+  unset CFRONTEND_QUICK
+  CFRONTEND_SKIP_LOG="$(mktemp)"; export CFRONTEND_SKIP_LOG
+  trap 'rm -f "$CFRONTEND_SKIP_LOG"' EXIT
+fi
 if [ $list = 0 ]; then lake build && lake build fuzz cpp-agree || exit 1; fi
-failed=()
+failed=(); skipped=()
 run() {  # run <name> <command...>: in both tiers
   if [ $list = 1 ]; then echo "$1"; return; fi
   echo "== $1"
+  if [ -n "${CFRONTEND_SKIP_LOG:-}" ]; then : > "$CFRONTEND_SKIP_LOG"; fi
   if ! "${@:2}"; then failed+=("$1"); fi
+  if [ -s "${CFRONTEND_SKIP_LOG:-/dev/null}" ]; then
+    skipped+=("$1 ($(sort -u "$CFRONTEND_SKIP_LOG" | paste -sd ';' - | sed 's/;/; /g'))")
+  fi
 }
 full() {  # full <name> <command...>: in the full tier only
   if [ $quick = 1 ]; then return; fi
@@ -77,7 +97,17 @@ run "generators" tests/generators/smoke.sh
 run "generated programs through the interpreter" tests/generators/interp.sh
 [ $list = 1 ] && exit 0
 tier=full; [ $quick = 1 ] && tier=quick
+status=0
+if [ ${#skipped[@]} -ne 0 ]; then
+  if [ $allow_skips = 1 ]; then
+    echo "== SKIPPED required (allowed by --allow-skips):"
+  else
+    echo "== SKIPPED required (the full tier fails; --allow-skips to accept):"; status=1
+  fi
+  printf '   %s\n' "${skipped[@]}"
+fi
 if [ ${#failed[@]} -ne 0 ]; then
   echo "== FAILED ($tier tier): ${failed[*]}"; exit 1
 fi
-echo "== all tests passed ($tier tier)"
+if [ $status = 0 ]; then echo "== all tests passed ($tier tier)"; fi
+exit $status

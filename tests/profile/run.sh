@@ -257,6 +257,8 @@ elif [ "${CI:-}" = true ]; then
   bad "$CROSS is not installed: the headers are not checked on aarch64-linux"
 else
   echo "skipped: the headers on aarch64-linux ($CROSS is not installed)"
+  # Recorded for scripts/test.sh, whose full tier requires them.
+  if [ -n "${CFRONTEND_SKIP_LOG:-}" ]; then echo "$CROSS is not installed (the aarch64-linux headers)" >> "$CFRONTEND_SKIP_LOG"; fi
 fi
 
 # The predefined macros.

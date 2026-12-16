@@ -12,9 +12,12 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request supersedes a run in progress.
+# A newer push to the same pull request supersedes a run in progress. Every
+# push to main gets a group of its own (by run id), so each commit on main
+# is checked: one shared group would let a third push replace the second
+# push's pending run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
