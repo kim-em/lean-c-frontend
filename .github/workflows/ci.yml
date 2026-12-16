@@ -43,8 +43,27 @@ jobs:
       # git is installed, makes the repository that the audit reads.
       - uses: actions/checkout@v4
 
+      # The snapshot archive is slow, so apt's lists and packages are cached
+      # (scripts/ci-toolchain.sh explains the order of these four steps).
+      - name: Restore the apt cache
+        id: apt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /var/cache/cfrontend-apt
+          key: apt-quick-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}
+
       - name: Install the pinned toolchain
         run: bash scripts/ci-toolchain.sh --quick
+
+      - name: Save the apt cache
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /var/cache/cfrontend-apt
+          key: apt-quick-${{ hashFiles('scripts/ci-toolchain.sh', 'tests/ci/*.expected') }}
+
+      - name: Install zstd (for the other caches)
+        run: bash scripts/ci-toolchain.sh --zstd
 
       - uses: actions/checkout@v4
 
