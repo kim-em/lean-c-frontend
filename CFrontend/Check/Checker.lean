@@ -864,6 +864,7 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
     | some k, .conv .pointerToInt a _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
+    | some .bool, .conv .toBool a _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
     | _, _ => none
 
 @[csimp] theorem scalarWrites_eq_scalarWritesC : @scalarWrites = @scalarWritesC := by
@@ -915,7 +916,7 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
           match C.members[i]? with
           | some m =>
             match m.bitField with
-            | some bf => bitFieldInit pos m bf init
+            | some bf => bitFieldInit t p pos m bf init
             | none => typedWritesA m.type.ty (pos + m.offset) init
           | none => none
         else none
@@ -938,7 +939,7 @@ def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : 
     match ms[i]? with
     | some m =>
       let w := match m.bitField with
-        | some bf => bitFieldInit base m bf xs[i]
+        | some bf => bitFieldInit t p base m bf xs[i]
         | none => typedWritesA m.type.ty (base + m.offset) xs[i]
       match w with
       | some ws => structWritesA base ms xs (i + 1) (ws ++ acc)
@@ -1100,6 +1101,8 @@ structure Ctx where
   /-- A persistent set: blocks extend it without copying the enclosing
   block's. -/
   scope : Std.TreeSet String compare := ∅
+  /-- `Env.blockLocals`, as a set. -/
+  blockSet : Std.HashSet String := {}
   labels : Std.HashSet String := {}
   /-- The variably modified declarations in scope at each label. -/
   labelLive : Std.HashMap String Live := {}
@@ -1425,7 +1428,7 @@ def checkExpr (C : Ctx) : Expr → Check
       match insertFresh C.labels (newLabels.map Prod.fst) with
       | some ls =>
         let ll := newLabels.foldl (fun m x => m.insert x.1 x.2) C.labelLive
-        let C' : Ctx := { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, labels := ls, labelLive := ll }
+        let C' : Ctx := { C with env := C.env.enterStmtExpr locals ⟨body⟩, scope := sc, blockSet := .ofList locals.toList, labels := ls, labelLive := ll }
         checkStmts C' loc body
         checkOptExpr C' value
       | none => failAt loc (C.fnMsg "statement expression: duplicate label (6.8.1)")
@@ -1477,13 +1480,13 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
   | .init n ⟨steps⟩ =>
     match C.vars[n]? with
     | some v => do
-      req (decide (v.name = n) && C.scope.contains n) loc
-        (C.fnMsg s!"initialisation of '{n}', which is not in scope")
+      req (decide (v.name = n) && C.scope.contains n && C.blockSet.contains n) loc
+        (C.fnMsg s!"initialisation of '{n}', which is not in scope or not a local of its block")
       checkSteps C v.type.ty loc steps
     | none => failAt loc (C.fnMsg s!"initialisation of an unknown object '{n}'")
   | .block locals ⟨body⟩ =>
     match localsFresh C locals with
-    | some sc => checkStmts { C with env := C.env.enterBlock locals, scope := sc } loc body
+    | some sc => checkStmts { C with env := C.env.enterBlock locals, scope := sc, blockSet := .ofList locals.toList } loc body
     | none => failAt loc (C.fnMsg "block: its locals are unknown, repeated or already in scope")
   | .ite c a b => do
     req (decide (CondExprOK C.env c)) c.loc (C.fnMsg "if: the condition is not a scalar rvalue (6.8.4.1)")
@@ -1752,7 +1755,7 @@ theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
     isVMTyQ S q = isVMTy q.ty := by
   rw [isVMTyQ, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
 
-def checkGlobal (C : Ctx) (tls : List String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
+def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : Std.HashSet String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
     (vms : TypeMemo.Cache TypeMemo.vmDag) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
@@ -1776,6 +1779,8 @@ def checkGlobal (C : Ctx) (tls : List String) (tys : TypeMemo.Cache (tyDag C.env
     checkInit C gi.typed
     req (gi.flat.toList.all (addrOK tls)) g.loc
       s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"
+    req ((scalarExprs [] gi.typed).all (scalarAddrsOK t p tlsSet.contains weak.contains)) g.loc
+      s!"object '{g.name}': the initialiser names a thread-local object (6.6p9), or converts the address of an undefined weak symbol to _Bool"
   | none => .ok ()
 
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
@@ -1855,9 +1860,13 @@ def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
     s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
   let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, consts := constTable p }
   let tls := threadLocalSymbols p
+  -- (Sets, so that each initialiser's check takes constant time per
+  -- symbol, whatever the number of thread-local and weak symbols.)
+  let tlsSet := Std.HashSet.ofList tls
+  let weak := Std.HashSet.ofList (weakUndefinedSymbols p)
   let tys := globalTypes t p
   let vms := nonVMTypes p
-  forAllA (checkGlobal C0 tls tys vms) p.globals 0
+  forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.globals 0
   forAllA (checkFunction C0) p.functions 0
   forAllA (fun td => req (tyOKQ tys td.2) none
     s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0

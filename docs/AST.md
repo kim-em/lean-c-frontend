@@ -841,12 +841,26 @@ A defined function's `FunctionBody` has:
   are blocks too (6.8.4p3, 6.8.5p5); they appear as `block` nodes only
   when they bound some object, such as a compound literal or a `for`
   declaration;
-- `init name steps`: the initialisation of the automatic object `name`, at
-  the point of its declaration (6.8p3). A declaration with an initialiser
-  becomes the object in its block's `locals` plus this statement. A `goto`
-  or `switch` that jumps past it into the object's scope skips it, and the
-  object's value is then indeterminate; the frontend warns
-  (`stmt.jump-past-init`);
+- `init name steps`: the declaration point of the automatic object
+  `name` (6.8p3). Every declaration of an automatic object that is not a
+  variable length array becomes the object in its block's `locals` plus
+  this statement, after the declaration's `vlaBound` and `vmDecl`
+  statements, if any. The object is one of the `locals` of the innermost
+  enclosing block or statement expression (never a parameter; the
+  checker checks it, `Env.blockLocals`). With an initialiser, `steps` initialise the object
+  each time the statement is reached; an initialiser always has at least
+  one step (a wholly zero one is `zero []`). Without one, `steps` is
+  empty, and each time the statement is reached the object's value
+  becomes indeterminate (6.7.9p10), as on entry to its block. A backward
+  `goto` that reaches the declaration again therefore makes the value
+  indeterminate, and reading it then is undefined. A `goto` or `switch`
+  that jumps past the statement into the object's scope skips it, and the
+  object keeps its value, which is indeterminate unless the object was
+  stored to since its block was entered. For one with an initialiser the
+  frontend warns (`stmt.jump-past-init`). A variable length array has its
+  `vlaAlloc` instead (*Variably modified types*), and a block-scope
+  `static` object (a lifted global) has no statement: its declaration is
+  never reached at run time;
 - `ite c t e` (a missing `else` is `null`), `while c body`,
   `doWhile body c`, `for cond step body init` (below);
 - `switch e body`, where `e` is the promoted controlling expression, with
@@ -2286,11 +2300,27 @@ agree:
   `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
   well as the forms GCC folds: a conditional whose condition is constant
   (only the selected arm counts; a condition on the address of a weak
-  symbol the unit does not define, which may be null, is not), the lvalue conversion of a named
+  symbol the unit does not define, which may be null, is not; the
+  elaborator keeps only the selected arm, as the pointer itself when it has
+  the conditional's type, otherwise in a conditional with the integer
+  constant condition and a null pointer for the other arm, so that the
+  other arm, which need not be constant, `1 ? &g : p`, is gone), the lvalue conversion of a named
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
-  as GCC allows;
+  as GCC allows. A `_Bool` object, element or bit-field initialised from a
+  pointer constant holds `toBool` of it (`static _Bool b = &a[3];`), the
+  pointer kept as for a pointer object, under the same rules (6.6p9: an
+  address constant, not that of a thread-local object; 6.5.6p8: `ptrAdd`
+  as for a pointer). An address that may be null (that of an undefined
+  weak symbol) is not allowed, and no scalar of a static initialiser names
+  a thread-local object anywhere, also in a condition
+  (`WellTyped.scalarAddrsOK`). Its value in `flat` is 0 for a null
+  pointer, 1 otherwise (6.3.1.2). A symbol that only a later declaration
+  makes weak (`extern int g; _Bool b = &g; extern int g
+  __attribute__((weak));`), whose address GCC took as not null where the
+  initialiser was, gives `intConst 1` instead, since the program's merged
+  declarations say it may be null;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`
@@ -2736,7 +2766,11 @@ the layouts are those of the original.
   6.2.4p6). An explicit register variable is declared `register`, with its
   register as its `asm` label: `register long r10 __asm__("r10");`. Its
   initialisation stays where it was, so the output adds no code between it
-  and the `asm` that uses it.
+  and the `asm` that uses it. An object without an initialiser (an `init`
+  with no steps) is the exception: it is declared at its `init`, `T x;`,
+  so that reaching the declaration again makes its value indeterminate in
+  the output too. A variably modified one is declared at its `vmDecl`,
+  and its `init` prints nothing.
 - An initialisation (`Stmt.init`) is printed as its steps, in order, at
   the point of the declaration:
   - `store`: an assignment to the subobject, `(*(x.a + 1)) = v`. A `const`
@@ -2956,8 +2990,9 @@ normalisation:
   prints them as `.fenv`);
 - block-scope compound literals become locals initialised by comma
   expressions; automatic initialisations become assignments (and
-  `__builtin_memcpy` calls), and declarations move to the start of their
-  block;
+  `__builtin_memcpy` calls), and the declarations of objects with
+  initialisers move to the start of their block, where each is an `init`
+  with no steps;
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
   (*Expressions* above) becomes that integer constant;
 - a 128-bit integer constant in the range of `long long` becomes a cast of
@@ -3022,6 +3057,17 @@ static data, and every function body, under the normalisation above:
   a declaration, are not listed for the same reason. Blocks without locals are spliced
   into the enclosing sequence and null statements dropped, so a
   sub-statement printed as a block is the statement;
+- a declaration without an initialiser (an `init` with no steps) is
+  listed as `uninit v` where it is, unless no label (or `case` or
+  `default` label) comes before it in its block or statement expression,
+  at any depth, or it directly follows the `vmDecl` of its object: only
+  entering the block (or the object's scope) reaches one of these, which
+  makes the value indeterminate anyway, and the output declares objects at
+  the start of their block, the objects it adds after the bounds of the
+  parameters' types, and a variably modified object at its `vmDecl`,
+  followed by an assignment of its initialiser. So the comparison catches
+  a declaration moved above a label, where a backward `goto` no longer
+  reaches it;
 - an initialisation (`Stmt.init`, and the steps of a compound literal) is
   listed as the assignments the output performs: a store as an assignment
   to the subobject's lvalue (elements as `*(a + i)`), a zero step on a

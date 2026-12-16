@@ -703,6 +703,42 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- Declaration points (#60; no new constructor, JSON stays at version 1):
+  every automatic object declared without an initialiser now has a
+  `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,
+  there was none. Reaching it, also again by a backward `goto`, makes the
+  object's value indeterminate (6.7.9p10). The interpreter now reports
+  `ub indeterminate-read` for a read after such a second pass. A backend
+  that runs `init` by performing its steps does nothing for it, which is
+  more defined than C but still correct for every defined program. An
+  initialiser always has at least one step now, so `init x #[]` only ever
+  means "no initialiser". A variable length array still has only its
+  `vlaAlloc`, and a block-scope `static` object no statement. A variably
+  modified object, such as a pointer to a VLA, without an initialiser has
+  its `vmDecl` and then the `init`. `--emit=c` prints such a declaration
+  where it was, not at the start of its block. `ForInit.decl` blocks for
+  `for (int i; ...)` now hold that `init` before the loop.
+- Pointer-to-`_Bool` conversions in static initialisers (#68): the typed
+  form of a `_Bool` object, `_Bool` element or `_Bool` bit-field
+  initialised from a pointer constant (`static _Bool b = &a[3];`) is now
+  `scalar (conv toBool p)`, with `p` the pointer constant as for a pointer
+  object (its conditions folded). Before, it was `intConst 0` or `1`.
+  `flat` still holds the value, 0 or 1. The elaborator and the checker
+  (`scalarWrites`, `bitFieldInit`, through `WellTyped.ptrTruth`) apply the
+  pointer-object rules to `p`: an address constant (6.6p9), not of a
+  thread-local object nor of an undefined weak symbol, built by
+  `ptrAdd` (6.5.6p8) as for a pointer initialiser. So a consumer can check
+  the address arithmetic itself. A `_Bool` initialiser that is not a
+  pointer conversion is still folded (`!!&a[3]` is `intConst 1`). A
+  symbol that a later declaration makes weak gives `intConst 1`, GCC's
+  value. In every static pointer initialiser (pointer, `pointerToInt` and
+  `toBool` operands), a conditional with a constant condition now keeps
+  only its selected arm, so a dead arm naming an automatic object
+  (`1 ? &g : p`) no longer fails the checker. The checker now rejects a
+  static initialiser that names a thread-local object anywhere, a
+  condition included (`WellTyped.scalarAddrsOK`). It also requires an
+  `init` to name a local of its innermost block or statement expression,
+  never a parameter (`Env.blockLocals`).
 - Alignment specifiers per declaration (#111): `DeclLoc` has two new
   fields, `alignas : Option Nat` and `gnuAligned : Option Nat` (JSON
   `"alignas":N` and `"gnuAligned":N`, optional members after `implicit`,

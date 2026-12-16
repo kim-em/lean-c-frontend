@@ -270,6 +270,12 @@ def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
     | s => #[s]
   tops.foldl (fun acc s => caseLabelsIn acc (afterLabels s)) #[]
 
+/-- The steps of an initialiser, never none (`zero []` stands for none,
+which a well-formed initialiser does not give): `init x #[]` is only ever
+a declaration without an initialiser (`Stmt.init`). -/
+def nonEmptySteps (steps : Array Ast.InitStep) : Array Ast.InitStep :=
+  if steps.isEmpty then #[.zero #[]] else steps
+
 mutual
 
 partial def hooks (_ : Unit) : Hooks := { raw := elabRaw, rvalue := elabRValue, arrayLength := initArrayLength }
@@ -2762,11 +2768,14 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   -- rules (6.8.6.1p1), whether or not its declarator set bounds.
   let bstmts ← if (← isVMM t.ty) then do pushLive un false; pure (bstmts.push (.vmDecl un))
     else pure bstmts
+  -- The declaration point (6.8p3): reaching it initialises the object, or,
+  -- without an initialiser, makes its value indeterminate (6.7.9p10), so
+  -- it is an `init` statement either way, with no steps for the latter.
   match init with
-  | none => return bstmts
+  | none => return bstmts.push (.init un #[])
   | some i =>
     let tree ← elabInitializer t i pre
-    return bstmts.push (.init un (← autoSteps pos t tree))
+    return bstmts.push (.init un (nonEmptySteps (← autoSteps pos t tree)))
 
 /-- A block-scope static object of variably modified type `t`: a global of
 type `gt` (`staticVMType?`), referred to with type `t` (`FnCtx.staticViews`),
@@ -2889,7 +2898,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
     modifyFn fun c => { c with registers := c.registers.insert un }
   modifyFn fun c => { c with constants := c.constants.insert un si }
   bindOrdinary name (.local un t)
-  return #[.init un (← autoSteps pos t tree)]
+  return #[.init un (nonEmptySteps (← autoSteps pos t tree))]
 
 -- Statements
 
@@ -3905,8 +3914,10 @@ where
     | .block _ items =>
       let b := j.nextBlock
       let j := { j with nextBlock := b + 1 }
+      -- (A declaration without an initialiser, `init x #[]`, has none to
+      -- skip.)
       let inits := ((List.range items.size).filterMap fun i => match items[i]! with
-        | .init x _ => some (i, x)
+        | .init x steps => if steps.isEmpty then none else some (i, x)
         | _ => none).toArray
       let j := { j with inits := j.inits.insert b inits }
       let j := Id.run do
