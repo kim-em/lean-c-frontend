@@ -443,6 +443,27 @@ Not yet complete, and what remains for each:
   `tests/profile/ok`, and `tests/CFrontendTests/Api.lean`. The profile
   suite checks every header of the header smoke test under `--reject=all`
   on `x86_64-linux`, `x86_64-linux-ldbl64` and `aarch64-linux`.
+- Profile classes `mode`, `machine-constraint` and `libc-builtin` (#114),
+  in `--reject=all`: `mode` attributes that change the type they apply to
+  (outside system headers: glibc's `register_t` stays), the
+  machine-specific `asm` constraint letters (x86-64's `a`, `b`, `c`, `d`,
+  `S`, `D`, `q`, `x` and `N`; AArch64's `x` and `N`), and GCC's libc
+  string and memory builtins (#106), which become unknown builtins
+  (`__has_builtin` 0, with `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` defined).
+  An `asm` operand also keeps its constraint as written when the
+  elaborator changed it (`AsmOutput.written`, `AsmInput.written`: x86-64's
+  `N` resolved, an output's immediate dropped). Documented in
+  `docs/INTERFACE.md`, *Elaboration profiles*, and `docs/AST.md`, *Inline
+  assembly*; tests in `tests/profile/fail/{mode,machine-constraint,libc-builtin}*.c`,
+  `tests/profile/ok/{mode-asm-builtins,mode-system}.c`,
+  `tests/CFrontendTests/Api.lean` and `tests/CFrontendTests/Json.lean`.
+- Each declaration's alignment specifiers and their spelling (#111):
+  `DeclLoc.alignas` (`_Alignas`, C23 `alignas`) and `DeclLoc.gnuAligned`
+  (GCC's `aligned`), per declaration of an object (and `gnuAligned` of a
+  function), apart from the effective `GlobalVar.align` and the merged
+  `explicitAlign`. Documented in `docs/AST.md`, *Objects*; tests in
+  `tests/CFrontendTests/Json.lean` and `tests/json/align.c`. Members
+  (`Ast.Member`) do not record theirs yet.
 - Access to the floating-point environment (ledger 26; #49): `#pragma
   STDC FENV_ACCESS ON`, `OFF` and `DEFAULT` at file scope and at the start
   of a compound statement or statement expression, with their scopes (C11
@@ -713,7 +734,8 @@ requirement `hardwarefloat`).
   - `__builtin___memcpy_chk` and the other checking builtins
     (`Ast.chkBuiltinNames`) are plain `call` nodes of glibc's `__memcpy_chk`
     and the rest, with GCC's prototypes, like the libc builtins. The libc
-    of the core must provide them (glibc does).
+    of the core must provide them (glibc does). `--reject=libc-builtin`
+    (#114) rejects them too, and `__has_builtin` is then 0 for them.
   - `bswap`, `clz`, `ctz` and `popcount` of a constant are now integer
     constant expressions, folded wherever one is required (`case` labels,
     array sizes, static initialisers), except `clz` and `ctz` of 0. The
@@ -723,6 +745,43 @@ requirement `hardwarefloat`).
     but `-D_FORTIFY_SOURCE=N -D__OPTIMIZE__` now enables glibc's
     fortification wrappers, which elaborate (`docs/PREPROCESSING.md`,
     *Fortification*).
+- Alignment specifiers per declaration (#111): `DeclLoc` has two new
+  fields, `alignas : Option Nat` and `gnuAligned : Option Nat` (JSON
+  `"alignas":N` and `"gnuAligned":N`, optional members after `implicit`,
+  absent when none; a document without them decodes as before, with no
+  specifiers). `alignas` is the largest `_Alignas`/`alignas` of that
+  declaration (`_Alignas(0)` alone gives none), `gnuAligned` the largest
+  `aligned` attribute on the declared entity; a declaration with both
+  records both. `GlobalVar.align` (effective) and `explicitAlign` (the
+  largest over all declarations) are unchanged. To check C11 6.7.5p7
+  across units, compare the `alignas` of the declarations with the
+  definition's, and treat `gnuAligned` as a minimum. The decoder rejects
+  alignments that are not powers of 2, `alignas` on a function's
+  declaration, and a declaration's alignment above its object's
+  `explicitAlign`. A structure literal of `DeclLoc` is unaffected (the
+  fields have defaults); a `match` on its fields by position is not.
+- Three new profile classes (#114), in `--reject=all`: `mode`,
+  `machine-constraint` and `libc-builtin` (`ProfileFeature.modeAttr`,
+  `machineConstraint`, `libcBuiltin`; `docs/INTERFACE.md`, *Elaboration
+  profiles*). A program that elaborated under `--reject=all` and uses a
+  `mode` attribute that changes a type outside system headers, an `asm`
+  constraint letter other than `r`, `m`, `i`, `n` and the matching
+  digits, or a libc builtin (`__builtin_strlen`, `__builtin_memset`, ...;
+  so also glibc's `CPU_ZERO`) is now rejected, with `profile.CLASS`; under
+  `mode` the unknown modes (`XF`, vector modes) are `profile.mode` rather
+  than `unsupported.attribute`, and on AArch64 under `machine-constraint`
+  `N` is `profile.machine-constraint` rather than
+  `unsupported.asm-constraint`. Under `libc-builtin`, `__has_builtin` is 0
+  for the libc builtins with both preprocessors, and
+  `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` is predefined (1). A `match` on
+  `ProfileFeature` needs the new cases. The features header's text
+  changed, so its cache directory (`Headers.dirName`) is a new one.
+- `asm` constraints as written (#114): `AsmOutput` and `AsmInput` have a
+  new last field, `written : Option String` (JSON `"written":S`, optional,
+  absent when none), the constraint as written when it is not the
+  rendering of `constraint`: x86-64's `N` resolved (`"Nd"` recorded as
+  `"nd"` or `"d"`) or an immediate dropped from an output (`"=ri"` as
+  `"=r"`). The decoder rejects a `written` equal to the rendering.
 - Four new profile classes (#102), in `--reject=all`: `asm-label`,
   `register-variable`, `nonscalar-cast` and `bit-field-type`
   (`ProfileFeature.asmLabel`, `registerVariable`, `nonscalarCast`,

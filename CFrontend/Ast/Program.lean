@@ -71,6 +71,23 @@ structure DeclLoc where
   specifier, at the called identifier; at block scope, or at file scope
   for a call in a type there (`__typeof__(f()) x;`, with `-fpermissive`). -/
   implicit : Bool := false
+  /-- The alignment this declaration specifies with `_Alignas` (C11 6.7.5,
+  C23's `alignas` too), the largest of its alignment specifiers
+  (6.7.5p6), with `_Alignas(type)` giving the type's alignment; none
+  without one, and for `_Alignas(0)` alone, which has no effect. Always
+  none for a function (6.7.5p2). C11 6.7.5p7 requires the declarations of
+  an object to specify equivalent alignments with it, where they have
+  one. Kept apart from `GlobalVar.align`, the effective alignment, and
+  `GlobalVar.explicitAlign`, the largest over all declarations (#111). -/
+  alignas : Option Nat := none
+  /-- The alignment this declaration specifies with GCC's `aligned`
+  attribute on the declared entity (`__attribute__((aligned(N)))`,
+  `[[gnu::aligned(N)]]`), the largest of those it has (`aligned` without
+  an argument is the target's largest alignment, 16 on x86-64 and
+  AArch64); none without one. An aligned typedef in the type is not one
+  (`Quals.align`). Unlike `alignas`, GCC treats this as a minimum, so
+  declarations of one object may differ in it. -/
+  gnuAligned : Option Nat := none
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- What a translation unit provides for a function (C11 6.7.4). -/

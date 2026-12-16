@@ -301,6 +301,70 @@ def profileCases : List TestCase :=
     rejected .nonscalarCast "struct S { int a; } s;\nstruct S f(void) { return (struct S)s; }",
     rejected .bitFieldType "struct S { unsigned f : 3; } s;\nunsigned long n = sizeof ((0, s.f));",
     rejected .bitInt "_BitInt(4) x;",
+    -- #114.
+    rejected .modeAttr "int x __attribute__((mode(DI)));",
+    rejected .modeAttr "double d __attribute__((mode(SF)));",
+    rejected .modeAttr "long long y __attribute__((mode(DI)));",
+    rejected .modeAttr "struct S { int f __attribute__((mode(HI))); };",
+    rejected .modeAttr "int g(__attribute__((mode(QI))) int p) { return p; }",
+    rejected .modeAttr "typedef unsigned u8 __attribute__((mode(QI)));",
+    elabFails "an unknown mode is profile.mode under the profile" (env [.modeAttr])
+      "int x __attribute__((mode(XF)));" "profile.mode",
+    elabFails "an unknown mode is unsupported without the profile" (env [])
+      "int x __attribute__((mode(XF)));" "unsupported.attribute",
+    elabOk "a mode in a system header's declarations (glibc's register_t)"
+      ({ envWith [("/sys/h.h", "typedef int register_t __attribute__ ((__mode__ (__word__)));\n")]
+         with profile := Profile.ofList [.modeAttr] })
+      "#include <h.h>\nregister_t r;\n"
+      (fun e => (e.program.typedefs.find? (·.1 == "register_t")).map (·.2.ty) == some (.int .long)),
+    elabFails "a mode in the program written with a system header's macro"
+      ({ envWith [("/sys/m.h", "#define LCF_DI __attribute__ ((__mode__ (__DI__)))\n")]
+         with profile := Profile.ofList [.modeAttr] })
+      "#include <m.h>\nint x LCF_DI;\n" "profile.mode",
+    elabOk "a K&R parameter's mode gives its declared type (#114 review)" (env [])
+      "int f(x) int x __attribute__((mode(DI))); { return sizeof x; }\nint g(y) double y __attribute__((__mode__(__SF__))); { return sizeof y; }"
+      (fun e =>
+        let pt (n : String) : Option CType :=
+          ((e.program.functions.find? (·.name == n)).bind (·.body)).bind fun (b : FunctionBody) =>
+            b.params[0]?.map (·.var.type.ty)
+        pt "f" == some (.int .long) && pt "g" == some (.float .float)),
+    rejected .modeAttr "int f(x) int x __attribute__((mode(DI))); { return sizeof x; }",
+    elabOk "a mode that gives the type it applies to" (env [.modeAttr])
+      "int x __attribute__((mode(SI))); long y __attribute__((mode(DI)));\nfloat f __attribute__((mode(SF)));\nunsigned char c __attribute__((mode(QI)));",
+    rejected .machineConstraint "void f(unsigned short p) { __asm__ volatile (\"inb %w0, %%al\" : : \"Nd\"(p) : \"eax\"); }",
+    rejected .machineConstraint "int f(int x) { __asm__ (\"\" : \"+a\"(x)); return x; }",
+    rejected .machineConstraint "void f(void) { __asm__ volatile (\"\" : : \"N\"(1)); }",
+    elabOk "generic constraint letters" (env [.machineConstraint])
+      "int f(int x) { int y; __asm__ (\"mov %1, %0\" : \"=r\"(y) : \"rmi\"(x), \"n\"(1)); return y; }",
+    { name := "AArch64's x is a machine constraint, and its N one too", run := pure <|
+        let e : Env := { Env.aarch64LinuxGlibc #[] with profile := Profile.ofList [.machineConstraint] }
+        let i1 := ids (elaborate e "double f(double x) { __asm__ (\"\" : \"+x\"(x)); return x; }")
+        let i2 := ids (elaborate e "void f(void) { __asm__ volatile (\"\" : : \"N\"(1)); }")
+        let i3 := ids (elaborate { e with profile := {} } "void f(void) { __asm__ volatile (\"\" : : \"N\"(1)); }")
+        if i1 == ["profile.machine-constraint"] && i2 == ["profile.machine-constraint"] &&
+            i3 == ["unsupported.asm-constraint"] then none
+        else some s!"{i1} {i2} {i3}" },
+    rejected .libcBuiltin "unsigned long f(const char *s) { return __builtin_strlen(s); }",
+    rejected .libcBuiltin "void f(void *p) { __builtin_memset(p, 0, 4); }",
+    elabOk "__builtin_memcpy is not a libc builtin" (env [.libcBuiltin])
+      "void f(void *d, void *s) { __builtin_memcpy(d, s, 4); }",
+    elabOk "__has_builtin is 0 for the libc builtins under the profile" (env [.libcBuiltin])
+      ("#if __has_builtin(__builtin_strlen) || __has_builtin(__builtin_memset) || " ++
+       "!__has_builtin(__builtin_memcpy) || !defined(__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__)\n#error wrong\n#endif\n"),
+    elabOk "a libc builtin guarded by __has_builtin, with a fallback" (env [.libcBuiltin])
+      ("unsigned long len(const char *s) {\n#if __has_builtin(__builtin_strlen)\n" ++
+       "  return __builtin_strlen(s);\n#else\n  unsigned long n = 0; while (s[n]) n++; return n;\n" ++
+       "#endif\n}\n"),
+    elabOk "__has_builtin follows the profile, not the macro the user may undefine"
+      { env [.libcBuiltin] with macros := #[.undef "__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__"] }
+      "#if __has_builtin(__builtin_strlen) || defined(__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__)\n#error wrong\n#endif\n",
+    elabOk "__has_builtin is 1 for them otherwise" (env [])
+      ("#if !__has_builtin(__builtin_strlen) || defined(__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__)\n" ++
+       "#error wrong\n#endif\n"),
+    elabOk "an embedder builtin of a libc builtin's name is not rejected"
+      { env [.libcBuiltin] with
+        builtins := #[{ name := "__builtin_strlen", params := #[], result := .typed (.int .ulong) }] }
+      "unsigned long f(void) { return __builtin_strlen(); }",
     rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
     elabFails "a statement expression in the type of a compound literal used as a list"
       (env [.stmtExpr]) "int f(void) { int x = (__typeof__(({ 1; }))){2}; return x; }" "profile.stmt-expr",
@@ -451,8 +515,16 @@ partial def stmtF : Stmt → List ProfileFeature
   | .vlaBound _ e | .vlaAlloc _ e _ => .vla :: exprF e
   | .vlaFree _ | .vmDecl _ | .vmStatic .. => [.vla]
   | .vlaExit _ j => .vla :: stmtF j
-  | .asm _ outs ins => outs.toList.flatMap exprF ++ ins.toList.flatMap exprF
+  | .asm info outs ins =>
+    (if info.outputs.any (fun o => machineC o.constraint o.written) ||
+        info.inputs.any (fun i => machineC i.constraint i.written) then [.machineConstraint] else []) ++
+      outs.toList.flatMap exprF ++ ins.toList.flatMap exprF
   | _ => []
+
+/-- A machine-specific constraint letter (`machine-constraint`): a register
+class other than `r`, or `N` as written (the AST has it resolved). -/
+partial def machineC (c : AsmConstraint) (written : Option String) : Bool :=
+  c.places.any (fun | .reg cls => cls != .r | _ => false) || written.any (·.contains 'N')
 
 /-- Whether every `case` and `default` label of a `switch` body is in its
 top-level statement list, possibly after other labels. -/
@@ -511,8 +583,18 @@ def asmLabelsIn (tu : Syntax.TranslationUnit) (sys : Std.HashSet String) : Bool 
     | .func f => labelsInStmt sys f.body
     | _ => false
 
+/-- Whether preprocessed text names a libc builtin (`libc-builtin`), as
+an identifier: the AST has a call of the libc function. -/
+def libcBuiltinsIn (text : String) : Bool :=
+  let identChar (c : Char) := c.isAlphanum || c == '_'
+  Ast.libcBuiltinNames.any fun n =>
+    let parts := text.splitOn ("__builtin_" ++ n)
+    (List.range (parts.length - 1)).any fun i =>
+      !((parts[i]!.toList.getLast?).any identChar) && !((parts[i + 1]!.toList.head?).any identChar)
+
 /-- The feature classes that occur in a program, except `asm-label`
-(`asmLabelsIn`). -/
+(`asmLabelsIn`), `libc-builtin` (`libcBuiltinsIn`) and `mode`, which leaves
+no trace in the AST but the type it gives. -/
 def featuresIn (p : Program) : List ProfileFeature :=
   let declT (t : CType) := typeF t ++ bitsF t
   let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (declT ·.type.ty)) ++
@@ -572,7 +654,13 @@ def completeness : TestCase :=
         -- elaborateIO read, for the assembler names.
         let pre := InternalCpp.runPure env' f.toString src.toUTF8
         let (tu, _, sys) := Syntax.parseTextFull env'.dialect f.toString pre.text
-        let fs := featuresIn e.program ++ (if asmLabelsIn tu sys then [.asmLabel] else [])
+        -- A libc builtin counts when its call survives preprocessing under
+        -- the profile, where `__has_builtin` is 0 for it (a program may
+        -- guard it with a fallback).
+        let preL := InternalCpp.runPure { env' with profile := Profile.ofList [.libcBuiltin] }
+          f.toString src.toUTF8
+        let fs := featuresIn e.program ++ (if asmLabelsIn tu sys then [.asmLabel] else []) ++
+          (if preL.ok && libcBuiltinsIn preL.text then [.libcBuiltin] else [])
         found := found ++ fs
         for c in fs do
           match elaborate { env' with profile := Profile.ofList [c] } src f.toString with
@@ -581,7 +669,8 @@ def completeness : TestCase :=
             if !ds.any (·.id == c.diagId) then
               problems := problems.push s!"{f}: {c} fails without [{c.diagId}]: {ds.toList.take 2 |>.map (·.render)}"
       let missing := [ProfileFeature.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal,
-        .complex, .int128, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType].filter
+        .complex, .int128, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
+        .machineConstraint, .libcBuiltin].filter
         (!found.contains ·)
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
       return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }

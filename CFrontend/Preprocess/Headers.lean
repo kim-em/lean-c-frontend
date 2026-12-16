@@ -548,6 +548,19 @@ def acceptedBuiltins : List String :=
   Ast.libcBuiltinNames.map ("__builtin_" ++ ·) ++
   Ast.chkBuiltinNames.map ("__builtin_" ++ ·)
 
+/-- The libc string and memory builtins (`Ast.libcBuiltinNames`) and the
+checking builtins (`Ast.chkBuiltinNames`, calls of glibc's `__memcpy_chk`
+and the rest), which an elaboration profile may reject
+(`--reject=libc-builtin`): `__has_builtin` is then 0 for them. -/
+def libcBuiltins : List String :=
+  (Ast.libcBuiltinNames ++ Ast.chkBuiltinNames).map ("__builtin_" ++ ·)
+
+/-- The macro the external preprocessor gets, after the user's `-D` and
+`-U`, when the profile rejects the libc builtins: the features header then
+leaves them out of `__has_builtin`, and undefines it. The profile decides,
+not `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, which the user may undefine. -/
+def noLibcBuiltinsMacro : String := "__lean_cfront_no_libc_builtins"
+
 /-- The `long double` constants, which the frontend accepts only on a target
 whose `long double` values it has (`Target.longDoubleValues`: binary64 or
 binary128): `__has_builtin` is 1 for them there, and 0 elsewhere (the
@@ -555,9 +568,11 @@ features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
   ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
 
-/-- The builtins that the frontend accepts for target `t`. -/
-def acceptedBuiltinsFor (t : Target) : List String :=
-  if t.longDoubleValues then acceptedBuiltins ++ longDoubleBuiltins else acceptedBuiltins
+/-- The builtins that the frontend accepts for target `t`, without the libc
+builtins when the profile rejects them (`noLibc`). -/
+def acceptedBuiltinsFor (t : Target) (noLibc : Bool := false) : List String :=
+  let bs := if noLibc then acceptedBuiltins.filter (!libcBuiltins.contains ·) else acceptedBuiltins
+  if t.longDoubleValues then bs ++ longDoubleBuiltins else bs
 
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
@@ -592,7 +607,17 @@ def features : String :=
 #define __lean_cfront_has_extension_c_atomic 1
 #undef __has_feature
 #define __has_feature(X) 0
-" ++ String.join (acceptedBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+" ++ String.join (acceptedBuiltins.filter (!libcBuiltins.contains ·) |>.map fun b =>
+    s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "/* The libc string and memory builtins, unless the profile rejects them
+   (--reject=libc-builtin): the frontend then passes " ++ noLibcBuiltinsMacro ++ "
+   after the user's -D and -U options, so that the profile alone decides,
+   and it is removed here. */
+#ifndef " ++ noLibcBuiltinsMacro ++ "
+" ++ String.join (libcBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "#endif
+#undef " ++ noLibcBuiltinsMacro ++ "
+" ++
   "/* The long double constants, accepted where long double is binary64
    (x86_64-linux-ldbl64) or binary128 (aarch64-linux). */
 #if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 113

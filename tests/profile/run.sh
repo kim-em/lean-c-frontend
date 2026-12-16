@@ -2,7 +2,7 @@
 # Elaboration profiles (--reject=; docs/INTERFACE.md, Elaboration profiles).
 #  fail/*.c  each uses one rejected feature class. The first line is
 #            `/* expect: profile.CLASS [-std=STD] [plain=ID] [at LINE:COL]
-#            [count N] */`. With --reject=CLASS (and with --reject=all), under
+#            [count N] [also=CLASS,...] */`. With --reject=CLASS (and with --reject=all), under
 #            both preprocessors, lean-cfront exits 1 and reports
 #            [profile.CLASS] (at LINE:COL with the built-in preprocessor,
 #            whose columns are exact; exactly N errors with count N), and
@@ -10,7 +10,9 @@
 #            and validates against docs/diagnostics.schema.json. Without a profile, and with a
 #            profile that rejects every other class, the file elaborates
 #            without errors, or, with plain=ID, fails with ID (a class that
-#            is never supported).
+#            is never supported). The classes of also= are used too (a
+#            mode attribute giving __int128 is int128 and mode), so they are
+#            not among the other classes rejected.
 #  fail/long-double*.c also on x86_64-linux-ldbl64: rejected with
 #            [profile.long-double] under --reject=long-double and all, and
 #            without errors with no profile (values are supported there).
@@ -34,7 +36,10 @@
 #            __STDC_NO_VLA__, __STDC_NO_ATOMICS__ and __STDC_NO_COMPLEX__ are
 #            defined, and __SIZEOF_INT128__ is not, exactly when the profile
 #            rejects their class (and the frontend's own
-#            __LEAN_C_FRONTEND_NO_LONG_DOUBLE__ for long-double), __GCC_IEC_559_COMPLEX is 0 exactly when
+#            __LEAN_C_FRONTEND_NO_LONG_DOUBLE__ for long-double, and
+#            __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ for libc-builtin, with
+#            __has_builtin 0 for the libc builtins then and 1 otherwise),
+#            __GCC_IEC_559_COMPLEX is 0 exactly when
 #            complex types or Annex F are rejected (2 otherwise),
 #            __STDC_IEC_559__ is 1 and __GCC_IEC_559 2 unless Annex F is
 #            rejected (then the first is undefined and the second 0; in C23,
@@ -54,7 +59,7 @@ fail=0; pass=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy asm-label
-register-variable nonscalar-cast bit-field-type annex-f"
+register-variable nonscalar-cast bit-field-type mode machine-constraint libc-builtin annex-f"
 
 nd=0
 for f in "$DIR"/fail/*.c; do
@@ -66,6 +71,7 @@ for f in "$DIR"/fail/*.c; do
   plain=$(echo "$first" | sed -n 's|.* plain=\([a-z0-9.-]*\).*|\1|p')
   at=$(echo "$first" | sed -n 's|.* at \([0-9]*:[0-9]*\).*|\1|p')
   count=$(echo "$first" | sed -n 's|.* count \([0-9]*\).*|\1|p')
+  also=$(echo "$first" | sed -n 's|.* also=\([a-z0-9,-]*\).*|\1|p')
   if [ -z "$id" ]; then bad "$name: no expect line"; continue; fi
   for cpp in internal external; do
     for rej in "$class" all; do
@@ -94,7 +100,9 @@ sys.exit(0 if any(d.get("id") == sys.argv[2] and d.get("severity") == "error" fo
   else ok; fi
   nd=$((nd+1))
   # Without the profile, and with every other class rejected.
-  others=$(for c in $ALL; do [ "$c" = "$class" ] || printf '%s,' "$c"; done); others=${others%,}
+  others=$(for c in $ALL; do
+    case ",$class,$also," in *",$c,"*) ;; *) printf '%s,' "$c";; esac
+  done); others=${others%,}
   for opt in "" "--reject=$others"; do
     out=$("$BIN" -std="$std" $opt "$f" 2>&1 >/dev/null); code=$?
     if [ -n "$plain" ]; then
@@ -238,6 +246,12 @@ no_int128
 #ifdef __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
 no_long_double __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
 #endif
+#ifdef __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__
+no_libc_builtins __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__
+#endif
+#if __has_builtin(__builtin_strlen) != !defined __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ || __has_builtin(__builtin___memcpy_chk) != !defined __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ || !__has_builtin(__builtin_memcpy)
+has_builtin_wrong
+#endif
 #if __GCC_IEC_559_COMPLEX != 2
 iec_559_complex __GCC_IEC_559_COMPLEX
 #endif
@@ -270,10 +284,11 @@ expect_macros atomics "no_atomics 1"
 expect_macros complex "no_complex 1 iec_559_complex 0"
 expect_macros int128 "no_int128"
 expect_macros thread-local ""
-expect_macros stmt-expr,switch,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type ""
+expect_macros stmt-expr,switch,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint ""
+expect_macros libc-builtin "no_libc_builtins 1"
 expect_macros long-double "no_long_double 1"
 expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0"
-expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 no_long_double 1 iec_559_complex 0 no_iec_559 gcc_iec_559 0"
+expect_macros all "no_vla 1 no_atomics 1 no_complex 1 no_int128 no_long_double 1 no_libc_builtins 1 iec_559_complex 0 no_iec_559 gcc_iec_559 0"
 for std in c11 gnu23 c23; do
   expect_macros "" "" $std
   expect_macros annex-f "iec_559_complex 0 no_iec_559 gcc_iec_559 0" $std
@@ -292,6 +307,15 @@ for cpp in internal external; do
   fi
   got=$(grep -v '^#' "$WORK/macros.i" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
   [ "$got" = "" ] && ok || bad "-U__STDC_NO_VLA__ after --reject=vla [--cpp=$cpp]: got '$got'"
+done
+# __has_builtin follows the libc-builtin class, not its macro, which the
+# user may undefine: 0 for the libc builtins with both preprocessors.
+printf '#if __has_builtin(__builtin_strlen)\nhas_strlen\n#endif\n' > "$WORK/hb.c"
+for cpp in internal external; do
+  got=$("$BIN" --cpp=$cpp --reject=libc-builtin -U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+  [ "$got" = "" ] && ok || bad "-U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ after --reject=libc-builtin [--cpp=$cpp]: got '$got'"
+  got=$("$BIN" --cpp=$cpp -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+  [ "$got" = "has_strlen" ] && ok || bad "__has_builtin(__builtin_strlen) without a profile [--cpp=$cpp]: got '$got'"
 done
 # An unknown class is a usage error.
 if "$BIN" --reject=vla,bogus "$WORK/macros.c" > /dev/null 2>&1; then bad "--reject=bogus accepted"; else ok; fi

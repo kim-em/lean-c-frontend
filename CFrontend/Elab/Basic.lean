@@ -458,7 +458,8 @@ rollback that keeps diagnostics, for code that is checked but not part of
 the program (an unselected `_Generic` association). The record of the
 profile errors reported (`profileReported`) is kept with them, so that a
 system header still gets one error per class, and so are the positions of
-redeclarations (`declLocs`) and the alignments they give objects. -/
+redeclarations (`declLocs`) and the alignments they give objects and
+functions. -/
 def State.withDiagnosticsOf (s0 s1 : State) : State :=
   let s := { s0 with diags := s1.diags, errors := s1.errors, profileReported := s1.profileReported }
   -- The positions of the redeclarations of objects and functions declared
@@ -470,8 +471,11 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
     globals := s0.globals.mapIdx fun i g => match s1.globals[i]? with
       | some g1 => { g with declLocs := g1.declLocs, align := g1.align, explicitAlign := g1.explicitAlign }
       | none => g,
-    functions := s0.functions.mapIdx fun i f =>
-      { f with declLocs := (s1.functions[i]?.map (·.declLocs)).getD f.declLocs },
+    -- And a function's alignment from an `aligned` attribute there (GCC
+    -- applies it too, `.align 32`), with the declarations that give it.
+    functions := s0.functions.mapIdx fun i f => match s1.functions[i]? with
+      | some f1 => { f with declLocs := f1.declLocs, align := f1.align }
+      | none => f,
     redeclarations := s1.redeclarations }
 
 /-- The state `s0` with the profile errors (`profile.*`) that the later state

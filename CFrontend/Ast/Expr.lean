@@ -558,12 +558,21 @@ structure AsmOutput where
   name : Option String := none
   mode : AsmOutputMode
   constraint : AsmConstraint
+  /-- The constraint as written, when it is not `constraint`'s rendering
+  (`AsmConstraint.renderOutput mode constraint`): when the elaborator
+  resolved x86-64's `N` or dropped an immediate (`"=ri"` is `"=r"`);
+  none otherwise (#114). -/
+  written : Option String := none
   deriving DecidableEq, Repr, Inhabited, BEq
 
 /-- An input operand of an `asm` statement, apart from its expression. -/
 structure AsmInput where
   name : Option String := none
   constraint : AsmConstraint
+  /-- The constraint as written, when it is not `constraint`'s rendering
+  (`AsmConstraint.renderInput constraint`): when the elaborator resolved
+  x86-64's `N` (`"Nd"` is `"nd"` or `"d"`); none otherwise (#114). -/
+  written : Option String := none
   deriving DecidableEq, Repr, Inhabited, BEq
 
 /-- An `asm` statement, apart from its operand expressions

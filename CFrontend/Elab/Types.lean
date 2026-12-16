@@ -418,7 +418,12 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | "word" | "pointer" => pure (.int t.pointer.size)
       | "SF" => pure (.float .float)
       | "DF" => pure (.float .double)
-      | _ => fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
+      -- A mode the frontend does not know (another floating format, a
+      -- vector, `unwind_word`): never supported, so `profile.mode` with
+      -- `--reject=mode`.
+      | _ =>
+        if ← inSystemHeader pos then fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
+        failUnsupported pos .modeAttr "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
     return { info with mode := some (mm, m, pos) }
   | "common" | "nocommon" =>
     -- On objects (GCC manual, *Common Variable Attributes*); see
@@ -463,14 +468,14 @@ def processAttrs (H : Hooks) (site : AttrSite) (attrs : Array Syntax.Attribute)
     (info : AttrInfo := {}) : ElabM AttrInfo :=
   attrs.foldlM (processAttr H site) info
 
-/-- Apply a `mode` attribute (GCC manual, *Common Variable Attributes*,
+/-- The type a `mode` attribute gives (GCC manual, *Common Variable Attributes*,
 probed with `_Generic` against GCC 11, 13 and 15). An integer mode gives
 the integer type of that width with the same signedness, as GCC chooses it
 (signed char, short, int, long, `__int128`, and their unsigned versions;
 plain `char` has the target's signedness); `SF` and `DF` give `float` and
 `double`, from any real floating type. GCC rejects a floating mode on any
 other type, and an integer mode on a floating type (`attr.mode-type`). -/
-def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
+def modeType (t : QualType) (a : AttrInfo) : ElabM QualType := do
   let some (mm, name, pos) := a.mode | return t
   let tg ← target
   let inappropriate : ElabM QualType :=
@@ -493,6 +498,17 @@ def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
     | none => fail pos "unsupported.attribute" "no integer type has the size 'mode' asks for"
   | .float _ | .complex _ => inappropriate
   | _ => fail pos "unsupported.attribute" "attribute 'mode' on a non-integer type is not supported"
+
+/-- Apply a `mode` attribute (`modeType`), rejecting it with `--reject=mode`
+when it changes the type (#114): not when it gives the type it applies to,
+as `mode(SI)` does on `int`, nor in a system header (glibc's `register_t`
+is `int` with `mode(word)`), whose declarations the AST records with the
+types they get. -/
+def applyMode (t : QualType) (a : AttrInfo) : ElabM QualType := do
+  let some (_, name, pos) := a.mode | return t
+  let r ← modeType t a
+  if r.ty != t.ty && !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
+  return r
 
 /-! ## Qualifiers -/
 
