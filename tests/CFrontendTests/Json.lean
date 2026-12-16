@@ -174,6 +174,27 @@ def errorIs (name : String) (j : Json) (id frag : String) : TestCase :=
         if e.id == id && (toString e |>.splitOn frag).length > 1 then none
         else some s!"wrong error: [{e.id}] {e}" }
 
+/-- A member no decoder of version 1 knows: its value is an object with an
+unknown `kind`, which must be skipped, not read. -/
+def extraMember : String × Json :=
+  ("zzFuture", .obj #[("kind", .str "notAKind"), ("n", .arr #[.num 1, .null])])
+
+/-- `j` with `extraMember` added to every object, at every level
+(docs/AST.md, *Versioning*: a later version 1 encoder may add optional
+members anywhere). -/
+partial def withExtras : Json → Json
+  | .obj fs => .obj ((fs.map fun (k, v) => (k, withExtras v)).push extraMember)
+  | .arr a => .arr (a.map withExtras)
+  | j => j
+
+/-- `j` with `extraMember` added to the objects at the end of `path` only:
+each step is an object member or an array index. -/
+partial def withExtraAt : List (Sum String Nat) → Json → Json
+  | [], .obj fs => .obj (fs.push extraMember)
+  | .inl k :: rest, .obj fs => .obj (fs.map fun (k', v) => (k', if k' == k then withExtraAt rest v else v))
+  | .inr i :: rest, .arr a => .arr (a.modify i (withExtraAt rest))
+  | _, j => j
+
 /-- Objects with and without explicit alignments. -/
 def alignSrc : String :=
   "_Alignas(16) char g[16]; char h[16]; int a __attribute__((aligned(8))); _Alignas(0) int z;
@@ -351,8 +372,45 @@ def ast : List TestCase :=
    errorIs "non-integer version refused" (withTop p "version" (.str "1")) "json.version" "must be an integer",
    errorIs "other format refused" (withTop p "format" (.str "x")) "json.format" "not an encoded AST",
    errorIs "not an object" (.arr #[]) "json.format" "expected an object",
-   errorIs "unknown member" (match enc with | .obj fs => .obj (fs.push ("extra", .null)) | j => j)
-     "json.decode" "unexpected member \"extra\"",
+   -- Version 1 is stable (docs/AST.md, *Versioning*): unknown members
+   -- are ignored, unknown kinds, wrong types, missing and repeated
+   -- members are refused.
+   check "an unknown top-level member is ignored"
+     ((JsonCodec.decode (withExtraAt [] enc)).toOption == some p),
+   check "an unknown member of a function, a statement and an expression is ignored"
+     (let body : List (Sum String Nat) := [.inl "functions", .inr 0, .inl "body"]
+      let e : List (Sum String Nat) := body ++ [.inl "body", .inl "body", .inr 8, .inl "e"]
+      [[.inl "functions", .inr 0], body, body ++ [.inl "body"], body ++ [.inl "body", .inl "body", .inr 8],
+       e, e ++ [.inl "lhs"], e ++ [.inl "lhs", .inl "v"], e ++ [.inl "arithKind"], [.inl "types", .inr 0],
+       [.inl "types", .inr 0, .inl "quals"], [.inl "globals", .inr 0]].all fun path =>
+        let e := withExtraAt path enc
+        ((Json.render e).splitOn "zzFuture").length == 2 && (JsonCodec.decode e).toOption == some p),
+   check "unknown members at every level are ignored"
+     ((JsonCodec.decode (withExtras enc)).toOption == some p),
+   check "and in every object of other programs"
+     ([elabC "", elabC alignSrc, elabC "__asm__(\"nop\"); struct s { int a : 3; } v = { 1 };",
+       elabC "#pragma STDC FENV_ACCESS ON\ndouble f(double x) { return x * 2; }"].all fun q =>
+       (JsonCodec.decode (withExtras ((JsonCodec.encode q).toOption.getD .null))).toOption == some q),
+   check "an embedder builtin's unknown members are ignored"
+     (let ps : Array BuiltinParam := #[.scalar, .typed (.pointer (.int .char))]
+      let d : BuiltinDecl := { name := "__builtin_note", params := ps, result := .typed .void, variadic := true }
+      let q := { p with builtins := #[d] }
+      let e := withExtras ((JsonCodec.encode q).toOption.getD .null)
+      ((Json.render e).splitOn "\"zzFuture\"").length > 4 && (JsonCodec.decode e).toOption == some q),
+   check "but not in an environment's builtin"
+     ((JsonCodec.builtinOfJson (.obj #[("name", .str "f"), ("params", .arr #[]),
+        ("result", .str "common"), ("extra", .null)])).toOption.isNone),
+   errorIs "an unknown kind is still refused, among unknown members"
+     (withExtras (withTop p "types" (.arr #[.obj #[("kind", .str "imaginary")]])))
+     "json.decode" "unknown type kind \"imaginary\"",
+   errorIs "an unknown expression kind is still refused"
+     ((Json.parse (JsonCodec.encodeString p |>.replace "\"kind\":\"intConst\"" "\"kind\":\"intConstant\"")).toOption.getD .null)
+     "json.decode" "unknown expression kind \"intConstant\"",
+   errorIs "a repeated member is still refused"
+     (match enc with | .obj fs => .obj (fs.push ("strings", .arr #[])) | j => j)
+     "json.decode" "a program: duplicate member",
+   errorIs "a known member of the wrong type is still refused" (withTop p "strings" (.str "x"))
+     "json.decode" "at $.strings: expected an array",
    errorIs "missing member" (match enc with | .obj fs => .obj (fs.filter (·.1 != "strings")) | j => j)
      "json.decode" "missing member \"strings\"",
    errorIs "forward type reference" (withTop p "types" (.arr #[.obj #[("kind", .str "pointer"),
