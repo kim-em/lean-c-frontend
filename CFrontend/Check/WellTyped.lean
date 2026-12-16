@@ -41,9 +41,8 @@ are recorded with category `.lvalue`. `long double` values are supported
 on a target whose `long double` format the frontend has values of
 (`Target.floatSupported`, `Target.longDoubleValues`): binary64 (GCC's
 `-mlong-double-64`), where they compute as `double` does (the arithmetic and
-comparison kinds `double`), binary128 (AArch64) and, once its model is
-available, x87 extended (x86-64), which compute with the kinds
-`longDouble`; elsewhere `long double` is not an arithmetic type of values
+comparison kinds `double`), binary128 (AArch64) and x87 extended
+(x86-64), which compute with the kinds `longDouble`; elsewhere `long double` is not an arithmetic type of values
 here, and no rvalue has it. No rvalue has type `long double _Complex`.
 Complex types (`float _Complex`, `double _Complex`) are arithmetic and
 scalar but not real types (6.2.5p17, p18, p21): `isRealTy` excludes them,

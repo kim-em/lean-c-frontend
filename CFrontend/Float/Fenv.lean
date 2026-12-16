@@ -26,7 +26,11 @@ are computed by the library's reference operations (`IEEEFloat.Ref`) in
 the rounding mode, at the policy of `FloatBits.softFloat128Policy` and of
 the target: the run-time library rounds in the dynamic mode and raises the
 exceptions as the instructions would (black-box tests,
-`tests/aarch64/fenv`). The x87 format is not covered (`none`).
+`tests/aarch64/fenv`). x87 extended `long double` (x86-64) is computed
+by the library's x87 instructions with the rounding control set to the
+mode (`CFrontend.Float.x87BinWith` and the others,
+`CFrontend/Float/X87.lean`), whose status flags (the denormal-operand
+flag dropped) are the exceptions.
 -/
 
 namespace CFrontend.Float.Fenv
@@ -65,6 +69,7 @@ def a64Env (rm : RoundingMode) : AArch64Float.Env :=
 private def r32 (p : BitVec 32 × Flags) : FloatBits × Exc := (binary32 p.1, ofFlags p.2)
 private def r64 (p : BitVec 64 × Flags) : FloatBits × Exc := (binary64 p.1, ofFlags p.2)
 private def r128 (p : BitVec 128 × Flags) : FloatBits × Exc := (FloatBits.binary128 p.1, ofFlags p.2)
+private def r80 (p : BitVec 80 × Flags) : FloatBits × Exc := (FloatBits.x87Extended p.1, ofFlags p.2)
 
 /-- The policy of binary128 arithmetic. -/
 private abbrev P128 : IEEEFloat.Policy := FloatBits.softFloat128Policy
@@ -109,6 +114,9 @@ def binop (a64 : Bool) (rm : RoundingMode) (op : Op) : FloatBits → FloatBits �
       | .sub => IEEEFloat.Ref.sub P128 q rm x y
       | .mul => IEEEFloat.Ref.mul P128 q rm x y
       | .div => IEEEFloat.Ref.div P128 q rm x y
+  | .x87Extended x, .x87Extended y =>
+    some <| r80 <| x87BinWith rm (match op with
+      | .add => .add | .sub => .sub | .mul => .mul | .div => .div) x y
   | _, _ => none
 
 /-- `x × y + z` rounded once in `rm`, and its exceptions. -/
@@ -118,6 +126,7 @@ def fma (a64 : Bool) (rm : RoundingMode) : FloatBits → FloatBits → FloatBits
   | binary64 x, binary64 y, binary64 z =>
     some (r64 (if a64 then AArch64Float.F64.maddWith (a64Env rm) x y z else X86Float.F64.fmaWith rm x y z))
   | .binary128 x, .binary128 y, .binary128 z => some (r128 (IEEEFloat.Ref.fma P128 q rm x y z))
+  | .x87Extended x, .x87Extended y, .x87Extended z => some (r80 (x87FmaWith rm x y z))
   | _, _, _ => none
 
 /-- `sqrt(x)` rounded in `rm`, and its exceptions. -/
@@ -127,7 +136,7 @@ def sqrt (a64 : Bool) (rm : RoundingMode) : FloatBits → Option (FloatBits × E
   | binary64 x =>
     some (r64 (if a64 then AArch64Float.F64.sqrtWith (a64Env rm) x else X86Float.F64.sqrtWith rm x))
   | .binary128 x => some (r128 (IEEEFloat.Ref.sqrt P128 q rm x))
-  | _ => none
+  | .x87Extended x => some (r80 (x87SqrtWith rm x))
 
 /-- `v` converted to `fmt` (C11 6.3.1.5), rounded in `rm` when narrowing,
 and its exceptions (invalid for a signalling NaN, even widening). -/
@@ -138,12 +147,18 @@ def convert (a64 : Bool) (rm : RoundingMode) (fmt : FloatFormat) (v : FloatBits)
     some (r32 (if a64 then AArch64Float.F64.toF32With (a64Env rm) b else X86Float.F64.toF32With rm b))
   | .binary64, binary32 b =>
     some (r64 (if a64 then AArch64Float.F32.toF64With (a64Env rm) b else X86Float.F32.toF64With b))
-  | .binary32, binary32 _ | .binary64, binary64 _ | .binary128, .binary128 _ => some (v, 0)
+  | .binary32, binary32 _ | .binary64, binary64 _ | .binary128, .binary128 _
+  | .x87Extended, .x87Extended _ => some (v, 0)
   | .binary128, binary32 b => some (r128 (IEEEFloat.Ref.convert P128 rm IEEEFloat.Format.binary32 q b))
   | .binary128, binary64 b => some (r128 (IEEEFloat.Ref.convert P128 rm IEEEFloat.Format.binary64 q b))
   | .binary32, .binary128 b => some (r32 (IEEEFloat.Ref.convert P128 rm q IEEEFloat.Format.binary32 b))
   | .binary64, .binary128 b => some (r64 (IEEEFloat.Ref.convert P128 rm q IEEEFloat.Format.binary64 b))
-  | _, _ => none
+  | .x87Extended, binary32 b => some (r80 (x87OfBinary32With b))
+  | .x87Extended, binary64 b => some (r80 (x87OfBinary64With b))
+  | .x87Extended, .binary128 b => some (r80 (x87OfBinary128With rm b))
+  | .binary32, .x87Extended b => some (r32 (x87ToBinary32With rm b))
+  | .binary64, .x87Extended b => some (r64 (x87ToBinary64With rm b))
+  | .binary128, .x87Extended b => some (r128 (x87ToBinary128With rm b))
 
 /-- The integer `n` converted to `fmt` (C11 6.3.1.4p2), rounded in `rm`,
 and its exceptions (inexact when it is not representable). -/
@@ -153,6 +168,9 @@ def ofInt (a64 : Bool) (rm : RoundingMode) (fmt : FloatFormat) (n : Int) : Optio
   -- (As `FloatBits.ofInt`: no policy choice matters for an integer.)
   let pol := X86Float.x86Policy
   if fmt == .binary128 then some (r128 (IEEEFloat.Ref.ofInt P128 q rm n)) else
+  -- (x87: `fild`, exact, for the 64-bit integers; the run-time library's
+  -- conversion, rounded in the mode, outside them.)
+  if fmt == .x87Extended then some (r80 (x87OfIntWith rm n)) else
   if !(signed || unsigned) then
     -- (Outside the 64-bit range: a run-time library call.)
     match fmt with
@@ -179,9 +197,8 @@ which compares with zero). -/
 def cmpExc (signalling : Bool) (x y : FloatBits) : Exc :=
   if (if signalling then x.isNaN || y.isNaN else x.isSNaN || y.isSNaN) then invalid else 0
 
-/-- Whether the operations of a format are covered here. -/
+/-- Whether the operations of a format are covered here: every format. -/
 def covered : FloatBits → Bool
-  | binary32 _ | binary64 _ | .binary128 _ => true
-  | _ => false
+  | binary32 _ | binary64 _ | .binary128 _ | .x87Extended _ => true
 
 end CFrontend.Float.Fenv

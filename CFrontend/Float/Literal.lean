@@ -41,17 +41,17 @@ def convertLit (f : Format) (lit : FloatLit) : Bits f × Flags :=
 
 /-- A floating constant converted to the format `fmt` (rounded directly
 from the exact value, never through another format): the library's literal
-conversion for the IEEE formats, and the x87 model's (`x87.ofDecimal`,
-`x87.ofHex`) for the x87 extended format. -/
+conversion for the IEEE formats, and for the x87 extended format the
+same conversion at `Format.x87`, as the canonical encoding of its result
+(`X87.ofCanon`; `lean-hardware-float`'s `X87.ofCLiteral?`, `strtold`'s
+semantics). -/
 def literalBits (fmt : FloatFormat) (lit : FloatLit) : FloatBits × Flags :=
   match fmt with
   | .binary32 => let r := convertLit Format.binary32 lit; (.binary32 r.1, r.2)
   | .binary64 => let r := convertLit Format.binary64 lit; (.binary64 r.1, r.2)
   | .binary128 => let r := convertLit Format.binary128 lit; (.binary128 r.1, r.2)
   | .x87Extended =>
-    let (b, ov, uf) := if lit.hex then x87.ofHex lit.mantissa lit.exponent
-      else x87.ofDecimal lit.mantissa lit.exponent
-    (.x87Extended b, { overflow := ov, underflow := uf })
+    let r := convertLit Format.x87 lit; (.x87Extended (X86Float.X87.ofCanon r.1), r.2)
 
 theorem litValue_nonneg (lit : FloatLit) : 0 ≤ litValue lit := by
   unfold litValue IEEEFloat.Literal.hexValue IEEEFloat.Literal.decimalValue
@@ -167,6 +167,16 @@ rounding specification assigns to its exact value, never through binary64. -/
 theorem literalConst_l_binary128 (lit : FloatLit) (h : lit.suffix = .l) :
     (literalConst .binary128 lit).2.1 = .binary128 (IEEEFloat.roundBits Format.binary128 .nearestEven (litValue lit)).1 ∧
     (literalConst .binary128 lit).1 = .longDouble := by
+  simp [literalConst, literalKind, literalFormat, h, literalBits, convertLit_eq]
+
+/-- An `l` literal is a `long double` constant rounded directly to the x87
+format where `long double` is x87 extended (x86-64): the canonical
+encoding of the pattern the library's rounding specification assigns to
+its exact value at `Format.x87`, never through binary64. -/
+theorem literalConst_l_x87 (lit : FloatLit) (h : lit.suffix = .l) :
+    (literalConst .x87Extended lit).2.1 =
+      .x87Extended (X86Float.X87.ofCanon (IEEEFloat.roundBits Format.x87 .nearestEven (litValue lit)).1) ∧
+    (literalConst .x87Extended lit).1 = .longDouble := by
   simp [literalConst, literalKind, literalFormat, h, literalBits, convertLit_eq]
 
 theorem wf32 : Format.binary32.WF := by decide

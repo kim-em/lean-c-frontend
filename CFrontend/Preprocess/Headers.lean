@@ -374,8 +374,9 @@ def math : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserve
    __signbitl), or, for the comparisons, the functions declared below,
    which are never defined. A long double argument is a long double value,
    which the frontend rejects anyway, unless long double is binary64: then
-   it is classified and compared as double (below), or binary128: then by
-   functions written in C below, from its value and its bits. An unselected association names a
+   it is classified and compared as double (below), or binary128 or x87
+   extended: then by functions written in C below, from its value and its
+   bits. An unselected association names a
    function and has no value, so no long double value appears unless the
    argument is one. Each argument is evaluated once. The comparisons use
    double for float arguments too, which compares the same values.
@@ -464,11 +465,16 @@ extern int __lean_cfront_isunorderedl (long double, long double);
 #define __lean_cfront_class(F, L, X) \
   _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
 #define __lean_cfront_cmp(F, X, Y) __lean_cfront_##F ((X), (Y))
-#elif __LDBL_MANT_DIG__ == 113 && !defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
-/* A binary128 long double (aarch64-linux): classified and compared by the
-   functions below, written in C as the ones for double are; the sign is
-   read from the byte that holds it and the exponent's high bits, which a
-   NaN's payload does not reach. A profile that rejects long double
+#elif (__LDBL_MANT_DIG__ == 113 || __LDBL_MANT_DIG__ == 64) \
+    && !defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+/* A binary128 long double (aarch64-linux) or an x87 extended one
+   (x86_64-linux): classified and compared by the functions below, written
+   in C as the ones for double are; the sign is read from the byte that
+   holds it and the exponent's high bits (byte 15 of binary128, byte 9 of
+   the x87 format), which a NaN's payload does not reach. An x87 encoding
+   that no operation produces (an unnormal, a pseudo-infinity or a
+   pseudo-NaN) compares unordered, so it is classified as a NaN, as GCC's
+   comparisons see it; a pseudo-denormal has the value of a normal number. A profile that rejects long double
    (__LEAN_C_FRONTEND_NO_LONG_DOUBLE__) leaves them out, since their bodies
    use long double values: a long double argument is then rejected anyway,
    and the declarations below suffice. */
@@ -487,7 +493,7 @@ static inline int __lean_cfront_isinfl (long double __x) {
 static inline int __lean_cfront_isnanl (long double __x) { return __x != __x; }
 static inline int __lean_cfront_signbitl (long double __x) {
   union { long double __f; unsigned char __c[16]; } __v = { __x };
-  return __v.__c[15] >> 7;
+  return __v.__c[__LDBL_MANT_DIG__ == 64 ? 9 : 15] >> 7;
 }
 static inline int __lean_cfront_isunorderedl2 (long double __x, long double __y) {
   return __x != __x || __y != __y;
@@ -580,7 +586,7 @@ not `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, which the user may undefine. -/
 def noLibcBuiltinsMacro : String := "__lean_cfront_no_libc_builtins"
 
 /-- The `long double` constants, which the frontend accepts only on a target
-whose `long double` values it has (`Target.longDoubleValues`: binary64 or
+whose `long double` values it has (`Target.longDoubleValues`: binary64, x87 extended or
 binary128): `__has_builtin` is 1 for them there, and 0 elsewhere (the
 features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
@@ -637,8 +643,9 @@ def features : String :=
 #undef " ++ noLibcBuiltinsMacro ++ "
 " ++
   "/* The long double constants, accepted where long double is binary64
-   (x86_64-linux-ldbl64) or binary128 (aarch64-linux). */
-#if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 113
+   (x86_64-linux-ldbl64), x87 extended (x86_64-linux) or binary128
+   (aarch64-linux). */
+#if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 64 || __LDBL_MANT_DIG__ == 113
 " ++ String.join (longDoubleBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "#endif
 "

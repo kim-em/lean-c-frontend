@@ -7,5 +7,9 @@
 # __GNUC__ >= 5 (or Clang 4) and the `target` attribute. The frontend
 # presents itself as GCC 4.2.1 (docs/PREPROCESSING.md), so in its build
 # HAVE_AVX2 is not defined, and popcountCommand uses the scalar popcount
-# only, as on a CPU without AVX2.
+# only, as on a CPU without AVX2. hyperloglog.c's hllMergeDenseAVX2 and
+# hllDenseCompressAVX2 are the same (its merge and compression take the
+# scalar paths).
 bitops.c popcountAVX2 HAVE_AVX2 needs __GNUC__ >= 5
+hyperloglog.c hllDenseCompressAVX2 HAVE_AVX2 needs __GNUC__ >= 5
+hyperloglog.c hllMergeDenseAVX2 HAVE_AVX2 needs __GNUC__ >= 5

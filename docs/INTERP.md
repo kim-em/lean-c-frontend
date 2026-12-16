@@ -178,9 +178,8 @@ statement is executed: the interpreter cannot run assembly; one that is
 never reached does not matter; and a program with file-scope `asm`, which
 may define symbols or run code before `main`, is not run at all), `main-signature`, `no-main`, and
 `internal` (an interpreter error; please report it). Constructs the
-elaborator rejects (`long double` values on `x86_64-linux`, whose x87
-format waits for `lean-hardware-float`'s model, and `asm goto`) never reach
-the interpreter.
+elaborator rejects (`long double _Complex` values and `asm goto`) never
+reach the interpreter.
 
 ## Memory model
 
@@ -515,9 +514,21 @@ documented (or observable) choices where C leaves one:
   significand is rounded to nearest, ties to even, and the leading digit
   may become 2 (`%.0a` of 1.5 is `0x2p+0`); `0` pads after the `0x`.
   The length modifier `L` (a `long double` argument) is supported where
-  `long double` is binary128 (`aarch64-linux`), for `f F e E g G a A`
-  (`%La` with the 28 hexadecimal digits of the fraction), and is
-  `unsupported printf-conversion` elsewhere.
+  `long double` is binary128 (`aarch64-linux`) or x87 extended
+  (`x86_64-linux`), for `f F e E g G a A`: on binary128 `%La` has the 28
+  hexadecimal digits of the fraction; on x87 extended it is glibc's form
+  for that format, whose leading digit holds the top four bits of the
+  64-bit significand, the explicit integer bit among them, and the 15
+  digits after the point the other 60 (`%La` of 1 is `0x8p-3`, of 0.1
+  `0xc.ccccccccccccccdp-7`; a subnormal number or a pseudo-denormal is
+  printed with the exponent `p-16385` and its bits, zero as `0x0p+0`;
+  with a precision the significand is rounded to nearest, ties to even,
+  and a carry out of the leading digit gives `0x1` with the exponent
+  raised by 4: `%.0La` of `LDBL_MAX` is `0x1p+16384`). An unsupported x87
+  encoding prints as a NaN, as glibc prints it. `%Le`, `%Lf` and `%Lg`
+  print a pseudo-denormal as glibc does, read without its integer bit (as
+  the denormal of the same trailing bits), not by its value. It is `unsupported
+  printf-conversion` on `x86_64-linux-ldbl64`.
   The returned value is the number of bytes written.
 - `fprintf`, `vprintf`, `vfprintf`, `fputs` (returns 1, as glibc does),
   `fputc`, `putc`, `fwrite` and `fflush` on `stdout`, `stderr` (written
@@ -671,8 +682,9 @@ floating value) is `unsupported nan-payload`, since the interpreter does
 not enumerate the payloads. Its top bytes, which hold only the sign and
 exponent bits (one of `float` and `double`, two of binary128 and x87
 extended `long double`), are plain bytes, so the sign of a NaN can be read
-from them (`<math.h>`'s `signbit` on a binary128 `long double`). (Static initialisers are laid out from their constant bit
-patterns.)
+from them (`<math.h>`'s `signbit` on a binary128 or x87 `long double`). (Static initialisers are laid out from their constant bit
+patterns.) An x87 `long double` object is 16 bytes: a store writes the 10
+of its pattern and 6 zero bytes of padding, a load reads the first 10.
 
 On the target `x86_64-linux-ldbl64` (GCC's `-mlong-double-64`,
 `docs/INTERFACE.md`, *Targets*) `long double` is binary64: its values are
@@ -692,6 +704,25 @@ quietened, else the first quiet one; an invalid operation gives
 `0x7fffffffffffffffffffffffffffffff` (`FloatBits.softFloat128Policy`). Every
 NaN result of an operation that is not exact is free, as for `double`.
 
+On `x86_64-linux` `long double` is the x87 80-bit extended format: its
+values are 80-bit patterns, and its arithmetic (the AST's kind
+`longDouble`), conversions and comparisons are `lean-hardware-float`'s x87
+model (`CFrontend/Float/X87.lean`): the x87 instructions GCC uses (`fadd`,
+`fsub`, `fmul`, `fdiv`, `fsqrt`, `fucomi`, `fld`, `fstp`, `fild`) under
+Linux's default control word (64-bit significand, round to nearest even),
+the library's correctly rounded `fma`, and correctly rounded conversions
+from and to the integer types, `__int128` included. An invalid operation
+gives the negative quiet NaN `0xffffc000000000000000` (the "real
+indefinite"); of NaN operands, the one with the larger significand,
+quietened. A pseudo-denormal is read as its value (the normal number of
+biased exponent 1 with its fraction); an unsupported encoding (an
+unnormal, a pseudo-infinity or a pseudo-NaN), which only a program writing
+the bytes itself makes, is an invalid operand: arithmetic on it gives the
+indefinite, it compares unordered, it is classified as a NaN, and an
+operation on it counts as free (*Free floating results*: C leaves the
+encoding outside its model). Every NaN result of an operation that is not
+exact is free, as for `double`.
+
 ### The floating-point environment
 
 The interpreter models the dynamic rounding mode and the exception flags of
@@ -701,8 +732,8 @@ environment*). A run's state has the mode (initially to nearest), the set
 of raised exceptions (invalid, divide-by-zero, overflow, underflow,
 inexact; initially none) and the set of unknown ones.
 
-- An operation with the flag on `float`, `double` or binary128 `long
-  double` (`aarch64-linux`) values (`+`, `-`, `*`, `/`, `sqrt`, the
+- An operation with the flag on `float`, `double`, binary128 `long
+  double` (`aarch64-linux`) or x87 extended `long double` (`x86_64-linux`) values (`+`, `-`, `*`, `/`, `sqrt`, the
   conversions between them and from the integer types, `__int128`
   included, the comparisons, the compound assignments and increments, the
   atomic compound assignments, the conversion of a K&R `float` parameter,
@@ -713,6 +744,9 @@ inexact; initially none) and the set of unknown ones.
   environment's `rmode`; for binary128 and the integers outside the 64-bit
   range, which GCC converts in its run-time library, the reference
   operations `IEEEFloat.Ref` at the policy of `long double` arithmetic;
+  for x87 extended, the x87 instructions with the rounding control set to
+  the mode, `X86Float.X87.arithReg` and the others, whose status flags but
+  the denormal-operand one are the exceptions;
   `CFrontend/Float/Fenv.lean`), and adds the exceptions IEEE 754 gives it
   (underflow as the target's hardware detects it) to the raised set (GCC's
   run-time library rounds in the dynamic mode and raises as the
@@ -753,8 +787,6 @@ inexact; initially none) and the set of unknown ones.
 - `printf` (and `fprintf`, `vprintf`, `vfprintf`) of a floating argument
   in a mode other than to nearest is `unsupported fenv-printf`: glibc
   rounds its conversions in the current mode, which is not modelled.
-- With the flag, operations on x87 extended `long double`
-  (`x86_64-linux`) are `unsupported fenv-access`.
 - Unsequenced operands: an operation with the flag (or, in a program that
   observes the environment, any floating-point operation) whose operands
   are flattened (*Unspecified orders*) is evaluated once the values it
@@ -820,7 +852,13 @@ from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`)
 that hold in every format: a permitted result that is not a NaN, of
 operands that are not signalling NaNs, is the only permitted result. It
 does not cover complex multiplication and division, whose parts are
-computed by several operations (`CFrontend.Float.Complex`), or `conj`. The run's report combines these per-operation tests:
+computed by several operations (`CFrontend.Float.Complex`), or `conj`.
+`CFrontend/Float/FreeX87.lean` does the same for x87 `long double` `+ - *
+/`, `sqrt` and `fma` (`arith80_forced`, `sqrt80_forced`, `fma80_forced`),
+on the C view of `X86Float.C.LongDouble`, which permits any encoding of a
+permitted value: a result is permitted exactly when its value is the
+interpreter's result's (an unsupported operand counts as a signalling
+NaN, so is reported free). The run's report combines these per-operation tests:
 `Interp.noteFloat_ok` and `noteFloat_none` (`CFrontend/Interp/Basic.lean`)
 state that recording an operation leaves `IState.freeFloat` unset exactly
 when it was unset and the operation's `isFree` is false, so a run that

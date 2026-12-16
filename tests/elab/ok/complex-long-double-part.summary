@@ -1,0 +1,2 @@
+object z: long double _Complex, external linkage, declaration, align 16
+function f: double (void), external linkage, external definition

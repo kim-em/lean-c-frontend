@@ -128,22 +128,21 @@ Not yet complete, and what remains for each:
   and the 216 c-testsuite programs (00162 and 00207, the variable length
   arrays, included again) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 1030 (and `crt/crt1.c`) go through the same checks
+  its Makefile selects, 1282 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
   and generated headers), among them the 524 that used to be excluded only
   for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
-  (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`); the
-  other 285 are
+  (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`), and
+  the 252 that used to be excluded for long double (all of libm, the
+  `*l` functions, printf and scanf, strtold), elaborated since x87 `long
+  double` values are supported (milestone 15); the other 33 are
   excluded, each listed with its reasons in
   `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
   1 and exactly the errors its reasons account for. The 48 generic C files
   that x86_64 files replace are elaborated too, as an inventory outside
-  libc.a: 15 go through the checks, 33 are excluded in the same way. Nearly
-  all of the 285 libc exclusions include `<math.h>` (all of libm and
-  complex, and a few others), whose classification macros and comparison
-  functions compute on long double even for float and double (a non-goal);
-  the 13 that use `#pragma STDC FENV_ACCESS ON` are among them, and that
-  pragma is no longer a reason. The rest: x87 asm constraints, and three
+  libc.a: all 48 go through the checks. The 33 libc exclusions: the 22
+  complex `*l` functions (`long double _Complex`, whose values stay
+  rejected), 8 x87 asm constraints (`src/math/x86_64/*l.c`), and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
   static libc.a is built from the `--emit=c` objects, GCC's objects of the
   excluded files and the 30 assembly files assembled unchanged, and
@@ -162,18 +161,20 @@ Not yet complete, and what remains for each:
   Valkey 8.1.13 (BSD-3-Clause; `tests/realcode/valkey.sh`), the larger
   application: of the 135 C files of src/ that its Makefile compiles for
   valkey-server, valkey-cli, valkey-benchmark and the unit tests (with
-  `MALLOC=libc`, no TLS, RDMA or systemd), 119 go through the same checks
+  `MALLOC=libc`, no TLS, RDMA or systemd), 132 go through the same checks
   with its flags (`-std=gnu11`), and so do all 48 files of its bundled
   hiredis, linenoise, Lua 5.1 (with cjson, cmsgpack, struct and bit),
-  hdr_histogram and fpconv; the other 16 are excluded, each listed with its
+  hdr_histogram and fpconv (the 13 that compute on long double,
+  INCRBYFLOAT, string2ld, the module API, geo, HyperLogLog and timeouts,
+  since milestone 15); the other 3 are excluded, each listed with its
   reason in `tests/realcode/valkey-exclusions.txt` and failing with exactly
-  those errors: 13 compute on long double (INCRBYFLOAT, string2ld, the
-  module API, geo, HyperLogLog, timeouts), 3 include `crccombine.h`'s
+  those errors: they include `crccombine.h`'s
   `vector_size` type (`rdma.c` and `tls.c`, which declare the module API
   with `__attribute__((common))`, and `setcpuaffinity.c`, whose glibc
-  `CPU_ZERO` is `__builtin_memset`, go through since decision 26). One
-  symbol is defined only by GCC's build (`popcountAVX2`, which Valkey
-  compiles for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
+  `CPU_ZERO` is `__builtin_memset`, go through since decision 26). Three
+  symbols are defined only by GCC's build (`popcountAVX2`,
+  `hllDenseCompressAVX2` and `hllMergeDenseAVX2`, which Valkey compiles
+  for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
   Linked from the `--emit=c` objects (and the excluded files' GCC
   objects), the four programs define the same symbols as GCC's build of
   the original, Valkey's unit tests pass (256 tests in 23 files, the same
@@ -195,9 +196,9 @@ Not yet complete, and what remains for each:
   composites by their first reference, the bodies included, rather than
   by the table, which the output reorders for anonymous members
   (`tests/emitc/progs/anon_member_order.c`).
-  What remains: the 285 excluded musl files (long double is a non-goal;
-  the others are x87 asm constraints
-  and GNU extensions outside `-std=c99`), and the 16 excluded Valkey files;
+  What remains: the 33 excluded musl files (`long double _Complex`, x87
+  asm constraints and GNU extensions outside `-std=c99`), and the 3
+  excluded Valkey files;
   and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
   `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
@@ -479,15 +480,14 @@ Not yet complete, and what remains for each:
   folded away to `volatile` objects, so that GCC (which ignores the
   pragma) computes what the program does. The interpreter models the
   dynamic rounding mode and the five exception flags for `float`,
-  `double` and binary128 `long double`, conversions from `__int128`
-  included (`fesetround`, `fegetround`, `feclearexcept`, `feraiseexcept`,
+  `double` and `long double` (binary128 and x87), conversions from
+  `__int128` included (`fesetround`, `fegetround`, `feclearexcept`, `feraiseexcept`,
   `fetestexcept`), and complex `*` and `/` as GCC's run-time library
   computes them in the mode; it explores the places of flagged operations
   among sibling calls, reports a floating-point operation without the
   flag run in another mode as `ub fenv-access-off`, and reports as
   unsupported what it does not model (`fenv-flags`: a flag that depends on
-  operations outside the scope; `fenv-printf`; `fenv-access`: x87 `long
-  double`). Atomic floating compound assignments and the conversions of
+  operations outside the scope; `fenv-printf`). Atomic floating compound assignments and the conversions of
   K&R `float` parameters carry the flag too (on the atomic operation and
   on the parameter). Not supported in the scope: C23's `FENV_ROUND
   FE_TONEAREST` (`unsupported.pragma`); `FENV_ROUND` with another direction than
@@ -623,31 +623,47 @@ Not yet complete, and what remains for each:
   `_Static_assert`). x86-64 only (GCC has no such AArch64 option).
   Documented in `docs/AST.md`, *Targets*, and `docs/INTERFACE.md`; tests
   in `tests/ldbl64/run.sh`.
-- `long double` values (milestone 15, incomplete: x87 extended values on
-  `x86_64-linux` wait on kim-em/lean-hardware-float#57): on `aarch64-linux`,
-  where `long double` is IEEE binary128, its values are supported:
-  literals (rounded directly to binary128, and checked against `strtold`),
-  the usual arithmetic conversions, conversions to and from every
-  arithmetic type (those with `__int128` and `unsigned __int128` exact,
-  never through `double`), arithmetic and comparisons (the AST's kind
-  `longDouble`), constant folding and static initialisers (`float128`
+- `long double` values (milestone 15): supported on every target. On
+  `aarch64-linux`, where `long double` is IEEE binary128, and on
+  `x86_64-linux`, where it is the x87 80-bit extended format: literals
+  (rounded directly to the format, and checked against `strtold`), the
+  usual arithmetic conversions, conversions to and from every arithmetic
+  type (those with `__int128` and `unsigned __int128` exact, never through
+  `double`), arithmetic and comparisons (the AST's kind `longDouble`),
+  constant folding and static initialisers (`float128` and `float80`
   items), `__builtin_infl`, `__builtin_huge_vall`, `__builtin_nanl`, calls,
   `va_arg`, the `<math.h>` classification and comparison macros, the
-  interpreter (with `printf`'s `L` conversions), `--emit=c` and JSON;
-  `WellTyped`, the checker and its proof cover them. Every binary128
-  operation is `lean-hardware-float`'s generic IEEE reference operation
+  interpreter (with `printf`'s `L` conversions, `%La` in glibc's x87 form
+  on `x86_64-linux`), `#pragma STDC FENV_ACCESS ON` (the dynamic rounding
+  mode and the five flags), `--emit=c` and JSON; `WellTyped`, the checker
+  and its proof cover them. Every binary128 operation is
+  `lean-hardware-float`'s generic IEEE reference operation
   (`IEEEFloat.Ref`) at the policy of GCC's binary128 arithmetic
-  (`FloatBits.softFloat128Policy`). Tests in `tests/ldbl128/run.sh`,
-  against `aarch64-linux-gnu-gcc` under qemu (`scripts/test.sh` runs it):
-  the interpreter, the `--emit=c` round trip and idempotence, JSON (round
-  trip, schema, `--decode-json`), the layout and static data
-  cross-checks, literals against `strtold`, `--reject=long-double`.
-  On `x86_64-linux` the x87 extended values stay rejected
-  (`unsupported.long-double`) until `lean-hardware-float`'s x87 model
-  (kim-em/lean-hardware-float#57) plugs in behind the interface
-  `CFrontend/Float/X87.lean` (`Target.x87Values`); the AST shape for them
-  (`FloatBits.x87Extended`, `DataItem.float80`) is in place.
-  `long double _Complex` values stay rejected on every target.
+  (`FloatBits.softFloat128Policy`); every x87 operation is
+  `lean-hardware-float`'s x87 model (`X86Float.X87`, its milestones
+  20a to 20c: `fadd`/`fsub`/`fmul`/`fdiv`, `fsqrt`, `fucomi`, `fld`/`fst`
+  and `fild`/`fistp` at precision control 64, with the C view
+  `X86Float.C.LongDouble`), behind `CFrontend/Float/X87.lean`; the
+  unsupported encodings (pseudo-NaNs, pseudo-infinities, unnormals) are
+  operands the x87 treats as invalid, and the interpreter counts them as
+  signalling NaNs. `CFrontend/Float/FreeX87.lean` covers x87 `+ - * /`,
+  `sqrt` and `fma` (`arith80_forced`, `sqrt80_forced`, `fma80_forced`).
+  `CView.toInt?_eq_spec` states the conversion to an integer is the
+  library's specification on every format (`X86Float.X87.toInt?` for
+  x87), and `CFrontend/Float/X87.lean` that each `FENV_ACCESS` operation at
+  round to nearest is the default one (`x87BinWith_add` …,
+  `x87SqrtWith_nearest` and the others), except the conversion to
+  binary128, which no target reaches (no target pairs the formats), and
+  whose statement the kernel does not yet check (#132). Tests in `tests/ldbl128/run.sh`,
+  against `aarch64-linux-gnu-gcc` under qemu (`scripts/test.sh` runs it),
+  and for x87 in the interpreter suite (`tests/interp/progs/x87_*.c`:
+  arithmetic, conversions, comparisons, `printf`'s `%La`/`%Lg`, denormals
+  and pseudo-denormals, NaN payloads, `FENV_ACCESS` modes, `sizeof` and
+  `_Alignof`), the static data suite (`tests/staticdata/long-double.c`),
+  the layout cross-checks and the literal suite (`tests/floatlit`, long
+  double literals against `strtold`); `--reject=long-double` still
+  rejects them. `long double _Complex` values stay rejected on every
+  target (PLAN.md, milestone 15).
 - Free floating results (#51): `--run` reports on a second line,
   `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
   executed a floating operation whose result C does not determine (a NaN
@@ -657,6 +673,9 @@ Not yet complete, and what remains for each:
   not reported free is the only one the C view permits, for `+ - * /`,
   `sqrt`, `-x` and `fabs` of `float` and `double` and the conversions
   between them (not complex `*` and `/`), on both targets, and
+  `CFrontend/Float/FreeX87.lean` the same for x87 `long double` `+ - * /`,
+  `sqrt` and `fma` (up to the value: an encoding of the same value is
+  permitted too), and
   `Interp.noteFloat_ok` that recording leaves the report `forced` only
   for such results. Documented in
   `docs/INTERP.md`, *Free floating results*; tests in
@@ -668,15 +687,7 @@ Not yet complete, and what remains for each:
 
 ## Waiting on
 
-- Milestone 15 (`long double` values) on `x86_64-linux`: the x87
-  extended model (classification, arithmetic, conversions, literal
-  rounding, with its proofs) of `lean-hardware-float`,
-  kim-em/lean-hardware-float#57. Until then x87 values are rejected
-  (`unsupported.long-double`), and `CFrontend/Float/X87.lean`'s placeholder,
-  which nothing reaches, carries no claims: the theorems about the formats'
-  operations exclude x87 or hold by the frontend's own definitions.
-
-No other milestone of this repository waits for another repository
+No milestone of this repository waits for another repository
 (PLAN.md, *Integration with the compiler core*).
 
 For information, what `lean-verified-c-compiler` will run under its own
@@ -994,6 +1005,20 @@ requirement `hardwarefloat`).
   instead of glibc's `__fpclassifyl` and the like. `printf`'s `L` is
   interpreted there. `x86_64-linux` and `x86_64-linux-ldbl64` are
   unchanged.
+- `long double` values on `x86_64-linux` (milestone 15): programs that
+  compute with `long double` there, rejected before
+  (`unsupported.long-double`), now elaborate, with the shapes above
+  (`x87Extended` constants, `float80` items, the kinds `longDouble`).
+  This is not an AST shape change: the constructors were added with the
+  binary128 ones and JSON stays at version 1. A core for x86-64 must
+  implement `long double` arithmetic as the x87 does at precision control
+  64 (`lean-hardware-float`'s `X86Float.X87`). `Target.floatSupported
+  .longDouble` is now true on every target (`Target.x87Values` is gone),
+  `__has_builtin(__builtin_infl)` (and `huge_vall`, `nanl`) is 1, and
+  `<math.h>`'s classification and comparison macros on a `long double`
+  call functions of the frontend's header there too. `printf`'s `L` is
+  interpreted (`%La` as glibc prints x87 values). `long double _Complex`
+  stays rejected; `--reject=long-double` is unchanged.
 - Bit-field values have GCC's types (`docs/AST.md`, *Types* and *The
   composite table*). A new integer kind `IntKind.bits (signed : Bool)
   (width : Nat)`, for widths below 128 other than 8, 16, 32 and 64, is

@@ -984,15 +984,15 @@ def _root_.CFrontend.Ast.CType.isLongDouble : CType → Bool
 
 /-- Whether values of type `ty` are unsupported because it is `long
 double` on a target whose `long double` format the frontend has no values
-of (x87 extended, until its model is available: `Target.longDoubleValues`),
-or `long double _Complex` (whose values are never supported). -/
+of (`Target.longDoubleValues`, which holds on every built-in target), or
+`long double _Complex` (whose values are never supported). -/
 def unsupportedLongDouble (ty : CType) : ElabM Bool :=
   return ty == .complex .longDouble || (ty == .float .longDouble && !(← target).longDoubleValues)
 
 /-- A value of type `ty` is used at `pos`. A `long double _Complex` value
 is rejected (`unsupported.long-double`); so is a `long double` value
 (with `msg`) unless the frontend has values of the target's `long double`
-format (`Target.longDoubleValues`: binary64 or binary128), where it is
+format (`Target.longDoubleValues`: binary64, binary128 or x87 extended), where it is
 accepted, and reported as
 `profile.long-double` when the profile rejects the class. -/
 def requireLongDouble (pos : SrcPos) (ty : CType)

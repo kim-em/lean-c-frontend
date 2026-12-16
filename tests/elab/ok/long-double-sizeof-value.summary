@@ -1,0 +1,4 @@
+object a: int [16], external linkage, tentative definition, align 16
+object x: long double, external linkage, definition, align 16
+  data: f80 0x3ffdaaaaaaaaaaaaaaab
+object b: int [2], external linkage, tentative definition, align 4

@@ -4,7 +4,7 @@
 # `gcc -mlong-double-64`:
 #   - the option: -mlong-double-64 selects the target, as --target does;
 #     it is rejected for aarch64-linux, where GCC has no such option; and
-#     without it long double values stay unsupported;
+#     without it long double is the x87 format of x86_64-linux;
 #   - the programs progs/*.c (arithmetic, conversions, literals, layout,
 #     <float.h>, _Generic, calls): through the interpreter, GCC's output
 #     must be among the observations (tests/interp/compare.py); their
@@ -48,8 +48,10 @@ else bad "-mlong-double-64 and --target=x86_64-linux-ldbl64 differ"; fi
 if "$BIN" --target=aarch64-linux -mlong-double-64 "$p" > /dev/null 2> "$WORK/err"; then
   bad "-mlong-double-64 accepted for aarch64-linux"
 elif grep -q "not supported for the target .aarch64-linux." "$WORK/err"; then ok; else bad "aarch64-linux -mlong-double-64: $(head -1 "$WORK/err")"; fi
-if "$BIN" --cc="$GCC" "$p" > /dev/null 2> "$WORK/err"; then bad "long double values accepted without -mlong-double-64"
-elif grep -q "unsupported.long-double" "$WORK/err"; then ok; else bad "without -mlong-double-64: $(head -1 "$WORK/err")"; fi
+printf 'long double x = 1.0L;\n_Static_assert(sizeof x == 16 && __LDBL_MANT_DIG__ == 64, "x87");\n' > "$WORK/x87.c"
+if "$BIN" --cc="$GCC" --emit=json -o "$WORK/c.json" "$WORK/x87.c" 2> "$WORK/err" &&
+    grep -q '"target":"x86_64-linux"' "$WORK/c.json" && grep -q '"float80"' "$WORK/c.json"; then ok
+else bad "without -mlong-double-64: not the x87 long double: $(head -1 "$WORK/err")"; fi
 
 # GCC behind a wrapper that adds -mlong-double-64, and the frontend for the
 # target, for the cross-check scripts.

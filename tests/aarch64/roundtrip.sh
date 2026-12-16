@@ -38,7 +38,12 @@ fi
 # of packed structures as instructions that fault on AArch64 (the
 # original dies of SIGBUS); the frontend calls libatomic for them, since
 # they are not lock-free (PLAN.md, Expressions), and the output runs.
+# x87_*.c: the x87 extended format of long double on x86-64 (their bytes
+# and limits; binary128 has its own tests, tests/ldbl128/run.sh).
 declare -A EXCLUDED=([interp/progs/atomic_libatomic.c]="misaligned atomic accesses, which GCC's code does not survive on AArch64")
+for x in "$ROOT"/tests/interp/progs/x87_*.c; do
+  EXCLUDED[interp/progs/${x##*/}]="x87 extended long double (x86-64 only)"
+done
 declare -p EXCLUDED > "$W/excluded.sh"
 gccmajor=$("$GCC" -dumpversion | cut -d. -f1)
 gccstd() { case $1 in c23|gnu23) echo gnu2x ;; *) echo gnu17 ;; esac; }

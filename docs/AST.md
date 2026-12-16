@@ -328,9 +328,7 @@ byte; `short` is 2; `int` is 4; `long`, `long long` and pointers are 8; the
 double` is 16 (x87 extended precision on x86-64, IEEE binary128 on
 AArch64, aligned to 16 on both; binary64, 8 bytes aligned to 8, on
 `x86_64-linux-ldbl64`). Values of type `long double` are supported on
-`aarch64-linux` and `x86_64-linux-ldbl64`; on `x86_64-linux` they are
-rejected until the x87 model is available (*Floating constants*), but
-declarations and `sizeof` of `long double` are accepted.
+every target (*Floating constants*).
 
 **`__int128`.** GCC's `__int128` (also `signed __int128` and the type name
 `__int128_t`) is the kind `int128`, and `unsigned __int128` (the type name
@@ -1399,8 +1397,8 @@ the padding of the 16-byte slot, which belong to the item) and `float128` (a
 item on `x86_64-linux`, a `float128` item on `aarch64-linux`, and a `float64`
 item on `x86_64-linux-ldbl64`. The checker (`Check.itemWF`) accepts a
 `float80` or `float128` item only on a target whose `long double` values it
-has in that format (so a `float128` item only on `aarch64-linux`, for now),
-although both are 16 bytes.
+has in that format (a `float80` item only on `x86_64-linux`, a `float128`
+item only on `aarch64-linux`), although both are 16 bytes.
 
 The arithmetic, comparison and conversion nodes on `long double` operands
 use the kind `longDouble` (`ArithKind.longDouble`, `CmpKind.longDouble`):
@@ -1422,15 +1420,26 @@ binary128 on `aarch64-linux`, computed with `lean-hardware-float`'s generic
 IEEE operations at the policy of GCC's binary128 arithmetic there (whose
 invalid operations give the NaN `0x7fffffffffffffffffffffffffffffff`; the
 constant folding gives GCC's folded NaNs, as for `double`), and binary64 on
-`x86_64-linux-ldbl64`. On `x86_64-linux` the x87 values wait for
-`lean-hardware-float`'s x87 model (its issue #57), which plugs in behind
-`CFrontend/Float/X87.lean` (`Target.x87Values`): until then they are
-rejected (`unsupported.long-double`), and the checker refuses the
-`x87Extended` constants and the `longDouble` kinds there. A `long double`
-literal is rounded directly to the target's format (on `aarch64-linux`
-`Float.literalConst_l_binary128`: the pattern the library's rounding
-specification gives its exact value, which `tests/ldbl128` compares with
-`strtold`).
+`x86_64-linux-ldbl64`, and x87 extended on `x86_64-linux`, computed with
+`lean-hardware-float`'s x87 model (its milestones 20a to 20c), through
+`CFrontend/Float/X87.lean`: the C view `X86Float.C.LongDouble`, which is the
+x87 instructions (`fadd`, `fsub`, `fmul`, `fdiv`, `fsqrt`, `fucomi`,
+`fld`, `fstp`, `fild`) in Linux's default environment, and the library's
+correctly rounded `fma` and integer conversions. An invalid operation gives
+the x87 "real indefinite" NaN `0xffffc000000000000000`; of NaN operands the
+one with the larger significand, quietened (the constant folding gives
+GCC's folded NaNs, as for `double`). Every 80-bit pattern is a value of the
+type: a pseudo-denormal (biased exponent 0, integer bit set) has the value
+of the normal number of biased exponent 1 with its fraction, as every x87
+instruction reads it, and an unsupported encoding (an unnormal, a
+pseudo-infinity or a pseudo-NaN, which no operation produces) is an invalid
+operand: arithmetic on it gives the indefinite, it compares unordered with
+everything, and it is classified as a NaN. A `long double` literal is
+rounded directly to the target's format (`Float.literalConst_l_binary128`
+on `aarch64-linux`, `Float.literalConst_l_x87` on `x86_64-linux`: the
+pattern the library's rounding specification gives its exact value, the
+canonical x87 encoding of it on x86-64, which `tests/ldbl128` and
+`tests/floatlit` compare with `strtold`).
 
 A floating literal's pattern is its exact value (`mantissa × 10^exponent`,
 or `× 2^exponent` for a hexadecimal one) rounded to the format of its type,

@@ -20,7 +20,8 @@ of `float` and `double` (`arith32_forced`, `arith64_forced`,
 `float` to `double`, `double` to `float` and to the operand's own format
 (`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`). Not covered:
 complex `*` and `/`, whose parts are computed by several operations
-(`CFrontend.Float.Complex`), and `conj`. The run's report is the
+(`CFrontend.Float.Complex`), and `conj`. x87 `long double` is in
+`CFrontend/Float/FreeX87.lean`. The run's report is the
 conjunction of these per-operation tests: `CFrontend.Interp.noteFloat_ok`
 states that recording an operation leaves `IState.freeFloat` unset
 exactly when it was unset and the operation's `isFree` is false.
@@ -45,7 +46,7 @@ theorem isFree_false {exact : Bool} {ops rs : List FloatBits} :
   unfold FloatBits.isFree
   cases exact <;> simp
 
-private theorem isNaN_of_isQNaN {f : Format} {a : Bits f} (h : a.isQNaN = true) :
+theorem isNaN_of_isQNaN {f : Format} {a : Bits f} (h : a.isQNaN = true) :
     a.isNaN = true := by
   rw [X86Float.Bits.isQNaN_eq] at h
   simp only [Bool.and_eq_true] at h

@@ -34,16 +34,16 @@ values. binary128 ones (AArch64) are computed by the library's generic
 reference operations (`IEEEFloat.Ref`, proved equal to its specification
 `IEEEFloat.Spec`) at the policy of GCC's binary128 arithmetic on AArch64
 (`softFloat128Policy`). x87 extended ones (x86-64) are computed by the
-library's x87 model behind the interface `CFrontend.Float.X87`, which is
-not available yet (`Target.x87Values`), so the elaborator never produces
-such values; until it is, the operations on them give their first
-operand.
+library's x87 model through the operations `CFrontend.Float.x87.add` and
+the others (`CFrontend/Float/X87.lean`): the C view `X86Float.C.LongDouble`,
+the x87 instructions in the default environment. The sign operations change
+the sign bit only, on every encoding, as `fchs`, `fabs` and `copysignl` do.
 -/
 
 namespace CFrontend.Ast.FloatBits
 
 open IEEEFloat (Format Policy Bits)
-open CFrontend.Float (x87)
+open CFrontend.Float
 
 /-! ## binary128 -/
 
@@ -331,13 +331,12 @@ def ofInt (fmt : FloatFormat) (n : Int) : FloatBits :=
 /-- `v` truncated toward zero (C11 6.3.1.4p1), when that is in `[lo, hi]`;
 `none` for infinities, NaNs and values out of range, where C leaves the
 conversion undefined. This is the library's integer implementation of its
-specification `IEEEFloat.Spec.toInt?` (`IEEEFloat.Ref.toInt?_eq`). -/
+specification `IEEEFloat.Spec.toInt?` (`IEEEFloat.Ref.toInt?_eq`), for x87
+extended of `X86Float.X87.toInt?` (`toInt?_eq_spec`). -/
 def toInt? (lo hi : Int) : FloatBits → Option Int
   | binary32 b => IEEEFloat.Ref.toInt? Format.binary32 lo hi b
   | binary64 b => IEEEFloat.Ref.toInt? Format.binary64 lo hi b
-  | x87Extended b => match x87.toInt? lo hi b with
-    | some r => if lo ≤ r ∧ r ≤ hi then some r else none
-    | none => none
+  | x87Extended b => x87.toInt? lo hi b
   | binary128 b => IEEEFloat.Ref.toInt? q lo hi b
 
 /-- The exact value of a finite `v` as `(-1)^s × m × 2^e`: its sign, integer
@@ -377,36 +376,32 @@ def toRat? : FloatBits → Option Rat
     if s then -mag else mag
   | binary128 b => IEEEFloat.Bits.toRat? (f := q) b
 
-/-- `toInt?` is the library's specification of truncation, for the formats
-whose model the frontend has (not yet x87 extended: `CFrontend.Float.X87`,
-where the hypothesis `h` excludes it, so the statement's x87 case is never
-claimed). -/
-theorem toInt?_eq_spec (lo hi : Int) (v : FloatBits) (h : v.format ≠ .x87Extended) :
+/-- `toInt?` is the library's specification of truncation: for the IEEE
+formats `IEEEFloat.Spec.toInt?`, for x87 extended the x87 model's
+specification form `X86Float.X87.toInt?` (the truncation of the operand's
+value; `none` for an unsupported encoding). -/
+theorem toInt?_eq_spec (lo hi : Int) (v : FloatBits) :
     v.toInt? lo hi = match v with
       | binary32 b => IEEEFloat.Spec.toInt? Format.binary32 lo hi b
       | binary64 b => IEEEFloat.Spec.toInt? Format.binary64 lo hi b
-      | x87Extended _ => none
+      | x87Extended b => X86Float.X87.toInt? lo hi b
       | binary128 b => IEEEFloat.Spec.toInt? q lo hi b := by
   cases v
   · exact IEEEFloat.Ref.toInt?_eq _ _ _ _
   · exact IEEEFloat.Ref.toInt?_eq _ _ _ _
-  · exact absurd rfl h
+  · exact X86Float.X87.Ref.toInt?_eq _ _ _
   · exact IEEEFloat.Ref.toInt?_eq _ _ _ _
 
-/-- The result of `toInt?` is in `[lo, hi]`, in every format (for x87
-extended because the frontend keeps only such results of the model's). -/
+/-- The result of `toInt?` is in `[lo, hi]`, in every format. -/
 theorem toInt?_range {lo hi : Int} {v : FloatBits} {r : Int} (h : v.toInt? lo hi = some r) :
     lo ≤ r ∧ r ≤ hi := by
   cases v with
   | x87Extended b =>
-    simp only [toInt?] at h
-    split at h
-    · split at h
-      · rename_i hr; simp at h; subst h; exact hr
-      · simp at h
-    · simp at h
+    have h' : x87.toInt? lo hi b = some r := h
+    delta x87.toInt? at h'
+    exact X86Float.X87.Fast.toInt?_range h'
   | _ =>
-    rw [toInt?_eq_spec _ _ _ (by simp [format])] at h
+    rw [toInt?_eq_spec] at h
     simp only [IEEEFloat.Spec.toInt?] at h
     split at h
     · split at h

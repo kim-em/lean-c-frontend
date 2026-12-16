@@ -545,22 +545,16 @@ def aarch64_linux : Target where
 with `double`'s size and alignment), as with GCC's `-mlong-double-64`. -/
 def longDouble64 (t : Target) : Bool := t.floatFormat .longDouble == .binary64
 
-/-- Whether the frontend computes with x87 extended values: false until
-`lean-hardware-float` provides the x87 model (its issue #57), which plugs
-in behind `CFrontend.Float.X87Model` (`CFrontend/Float/X87.lean`); set it
-with `CFrontend.Float.x87`. -/
-def x87Values : Bool := false
-
 /-- Whether the frontend has values of the floating kind `fk` on this
 target: its format must be that of the kind's values in the frontend
 (`Ast.FloatBits`): binary32 for `float`, binary64 for `double`, and for
-`long double` binary64 (`longDouble64`), binary128 (AArch64), or the x87
-extended format once its model is available (`x87Values`). -/
+`long double` binary64 (`longDouble64`), binary128 (AArch64) or the x87
+extended format (x86-64, computed by `lean-hardware-float`'s x87 model,
+`CFrontend/Float/X87.lean`): every target's. -/
 def floatSupported (t : Target) (fk : FloatKind) : Bool :=
   match fk, t.floatFormat fk with
   | .float, .binary32 | .double, .binary64 | .longDouble, .binary64 => true
-  | .longDouble, .binary128 => true
-  | .longDouble, .x87Extended => x87Values
+  | .longDouble, .binary128 | .longDouble, .x87Extended => true
   | _, _ => false
 
 /-- Whether `long double` has values in the frontend on this target
