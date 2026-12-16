@@ -16,7 +16,7 @@
 #    x86-64 GCC, and any later one, such as a cross toolchain's), which the
 #    CI environment checks (tests/cli/ci-env.sh) then compare with what is
 #    installed;
-#  - the other tools that CI needs (git, curl, g++, cmake, m4, make, zstd,
+#  - the other tools that CI needs (git, curl, g++, cmake, m4, make,
 #    python3 for the layout cross-checks of tests/layout/run.sh, the
 #    AArch64 binutils and qemu-user for the second-target cross-checks of
 #    tests/aarch64/run.sh, and tcl for Valkey's own tests in
@@ -34,18 +34,93 @@
 # against the Ubuntu archive key of the pinned image, and every package
 # against the hashes it lists (the same protection as with the image's
 # default plain-HTTP archive). Every later step verifies certificates.
+#
+# The snapshot archive is slow from GitHub's runners (about 100 kB/s, so
+# some 30 minutes for the 250 MB of lists and packages) and answers 503
+# at times, so apt retries each download and keeps its lists and
+# downloaded packages in CACHE, which the workflows save with
+# actions/cache under a key that hashes this script (and so SNAPSHOT) and
+# tests/ci/*.expected. A restored cache is trusted no more than the
+# network: every run deletes the cached Release files and updates, so apt
+# fetches and signature-checks them again and keeps a cached index only
+# if it has the hash they list (APT::Update::Error-Mode=any makes any
+# failed index download fatal), and verify_cached then deletes every
+# cached package whose SHA256 is not the one of the index (apt itself
+# would accept a cached package of the right size), so that apt fetches
+# it again.
+#
+# When apt downloaded anything (a cached index or package changed), the
+# script writes downloaded=true to GITHUB_OUTPUT, on failure too, so that
+# the workflow saves the cache.
+#
+# actions/cache compresses with zstd when the zstd program exists and
+# with gzip otherwise, and finds only caches saved the same way. The image
+# has no zstd, so this script only downloads zstd's package into CACHE;
+# the workflow saves CACHE (with gzip) and then runs this script with
+# --zstd, which installs zstd from CACHE for the other caches.
 set -euo pipefail
+CACHE=/var/cache/cfrontend-apt
 SNAPSHOT=20261212T000000Z
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EXPECTED=("$ROOT"/tests/ci/*.expected)
-OTHER="ca-certificates git curl g++ cmake m4 make zstd python3 binutils-aarch64-linux-gnu qemu-user tcl"
+OTHER="ca-certificates git curl g++ cmake m4 make python3 binutils-aarch64-linux-gnu qemu-user tcl"
+mode=install
 case "${1:-}" in
   "") ;;
   --quick)
     EXPECTED=("$ROOT/tests/ci/cpp-env.expected")
-    OTHER="ca-certificates git curl g++ cmake m4 make zstd python3" ;;
-  *) echo "usage: scripts/ci-toolchain.sh [--quick]" >&2; exit 2 ;;
+    OTHER="ca-certificates git curl g++ cmake m4 make python3" ;;
+  --zstd) mode=zstd ;;
+  *) echo "usage: scripts/ci-toolchain.sh [--quick | --zstd]" >&2; exit 2 ;;
 esac
+
+export DEBIAN_FRONTEND=noninteractive
+mkdir -p "$CACHE/archives/partial" "$CACHE/lists/partial"
+# The image's docker-clean configuration deletes downloaded packages.
+rm -f /etc/apt/apt.conf.d/docker-clean
+# The snapshot is the only source. (APT::Snapshot would add it beside the
+# image's live archive.ubuntu.com and security.ubuntu.com sources, whose
+# newer packages apt would then prefer for everything not pinned.)
+cat > /etc/apt/sources.list.d/ubuntu.sources << SOURCES
+Types: deb
+URIs: https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT/
+Suites: resolute resolute-updates resolute-backports resolute-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
+rm -f /etc/apt/sources.list
+opts=(-o Dir::Cache::archives="$CACHE/archives" -o Dir::State::lists="$CACHE/lists")
+apt=(apt-get -q "${opts[@]}" -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=5)
+upd=(-o APT::Update::Error-Mode=any update)
+native=$(dpkg --print-architecture)
+
+# Delete each cached package that the current indexes do not list with
+# its SHA256, or that is not at the path where apt looks for that
+# package (apt reuses the file at that path if its size is right).
+verify_cached() {
+  local deb fields pkg ver arch name want have
+  for deb in "$CACHE"/archives/*.deb; do
+    [ -e "$deb" ] || continue
+    if fields=$(dpkg-deb -f "$deb" Package Version Architecture 2> /dev/null); then
+      pkg=$(sed -n 's/^Package: //p' <<< "$fields")
+      ver=$(sed -n 's/^Version: //p' <<< "$fields")
+      arch=$(sed -n 's/^Architecture: //p' <<< "$fields")
+      name=$(basename "$deb")
+      case "$arch" in all|"$native") ;; *) pkg="$pkg:$arch" ;; esac
+      want=$(apt-cache "${opts[@]}" show "$pkg=$ver" 2> /dev/null | awk '$1 == "SHA256:" { print $2 }' || true)
+      have=$(sha256sum "$deb" | cut -d' ' -f1)
+      [ "$name" = "${pkg%:*}_${ver//:/%3a}_${arch}.deb" ] && grep -qx "$have" <<< "$want" && continue
+    fi
+    echo "discarding cached $(basename "$deb"): not in the indexes with this hash and name"
+    rm -f "$deb"
+  done
+}
+
+if [ "$mode" = zstd ]; then
+  verify_cached
+  "${apt[@]}" install -y --no-install-recommends zstd
+  exit 0
+fi
 
 pinned=$(awk '$1 == "package:" { print $2 "=" $3 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')
 names=$(awk '$1 == "package:" { print $2 }' "${EXPECTED[@]}" | sort -u | tr '\n' ' ')
@@ -54,14 +129,25 @@ names=$(awk '$1 == "package:" { print $2 }' "${EXPECTED[@]}" | sort -u | tr '\n'
 dup=$(printf '%s\n' $pinned | sed 's/=.*//' | uniq -d)
 [ -z "$dup" ] || { echo "packages pinned at two versions in ${EXPECTED[*]}: $dup" >&2; exit 1; }
 
-export DEBIAN_FRONTEND=noninteractive
-apt=(apt-get -q -o APT::Snapshot="$SNAPSHOT")
+# The cached indexes and packages, with partial downloads, which apt
+# resumes (but not the Release files, which every run fetches again), by
+# content.
+state() {
+  find "$CACHE/archives" "$CACHE/lists" -type f ! -name lock ! -name '*Release' \
+    ! -name '*Release.gpg' -print0 | sort -z | xargs -0r sha256sum | sha256sum
+}
+before=$(state)
+report() { [ "$(state)" = "$before" ] || echo downloaded=true >> "${GITHUB_OUTPUT:-/dev/null}"; }
+trap report EXIT
 unverified=(-o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false)
 echo "snapshot $SNAPSHOT; pinned packages: $pinned"
-"${apt[@]}" "${unverified[@]}" update
+rm -f "$CACHE"/lists/*Release "$CACHE"/lists/*Release.gpg
+"${apt[@]}" "${unverified[@]}" "${upd[@]}"
+verify_cached
 "${apt[@]}" "${unverified[@]}" install -y --no-install-recommends ca-certificates
-"${apt[@]}" update
+"${apt[@]}" "${upd[@]}"
 # shellcheck disable=SC2086
 "${apt[@]}" install -y --no-install-recommends $pinned $OTHER
+"${apt[@]}" install -y --no-install-recommends --download-only zstd
 # shellcheck disable=SC2086
 dpkg-query -W $names
