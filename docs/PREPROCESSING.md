@@ -238,7 +238,10 @@ Hub and `snapshot.ubuntu.com` at each run, so CI depends on both keeping
 them (Docker Hub keeps image digests, and the snapshot archive is
 permanent, but neither is under this project's control); a missing image
 or snapshot fails the toolchain step, never silently substitutes another
-environment. The other tools of CI (git, curl, cmake, g++ for Csmith and
+environment. Per-push CI runs `scripts/ci-toolchain.sh --quick`, which installs the
+native environment only (no cross toolchain, AArch64 binutils, qemu-user
+or tcl, which only the nightly-only suites use). The other tools of CI
+(git, curl, cmake, g++ for Csmith and
 YARPGen, and elan, which `elan-init.sh` installs from its repository) do
 not take part in preprocessing; the snapshot fixes the first ones too. The
 host kernel of the runner is not pinned, but it does not affect

@@ -1,6 +1,7 @@
 # CFrontend
 
 [![CI](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-c-frontend/actions/workflows/ci.yml)
+[![Nightly](https://github.com/kim-em/lean-c-frontend/actions/workflows/nightly.yml/badge.svg?branch=main)](https://github.com/kim-em/lean-c-frontend/actions/workflows/nightly.yml)
 
 A C frontend written in Lean 4. It reads C11 and C17 translation units (plus
 a documented C23 subset) for Linux on x86-64, and produces a fully typed,
@@ -73,15 +74,25 @@ observations; its exit status is described in `docs/INTERP.md`.
 
 ```bash
 scripts/install-tools.sh   # builds Csmith and YARPGen at pinned commits
-scripts/test.sh            # the whole test suite, as run in CI
+scripts/test.sh            # the full test suite, as run nightly and before merging
+scripts/test.sh --quick    # the quick tier, as run by per-push CI
+scripts/test.sh --list     # the groups of the full tier (with --quick, of the quick one)
 tests/perf/run.sh          # just the performance and scaling tests
 scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
 ```
 
+Per-push CI (`.github/workflows/ci.yml`) runs the build, the audit and the
+quick tier, and stays fast. The nightly workflow (`nightly.yml`) runs the
+full suite, which adds the second target under qemu, the preprocessor
+agreement and `--emit=c` corpora, real code (zlib, Lua, SQLite, hiredis,
+musl and libc-test, Valkey), performance and scaling, and the wider
+Csmith, YARPGen and fuzzing ranges. A red nightly run on main counts as a
+red main.
+
 The AArch64 target needs a cross compiler, whose search list and headers
 both preprocessors use (and which runs `--cpp=external`):
 `lean-cfront --target=aarch64-linux --cc=aarch64-linux-gnu-gcc file.c`.
-`tests/aarch64/run.sh` (part of `scripts/test.sh`) runs the predefined
+`tests/aarch64/run.sh` (part of the full `scripts/test.sh`) runs the predefined
 macro, header, layout, enum, static data and preprocessor agreement
 cross-checks for it against
 `aarch64-linux-gnu-gcc`, running the generated probes under
@@ -101,11 +112,11 @@ see `tests/THIRD_PARTY.md`.
 
 The performance tests divide each phase's time by that of a fixed
 calibration workload (shaped like the frontend's own work) and compare the
-result with `tests/perf/baseline.json`. The baseline is CI's: each run
+result with `tests/perf/baseline.json`. The baseline is CI's (the nightly workflow's): each run
 prints on a `measured:` line the measurements its verdict used (after
 any re-measuring), and after a deliberate change
 in speed `python3 tests/perf/scaling.py --from-logs tests/perf/baseline.json
-LOG...` takes the largest value of each phase over the CI logs given (`gh
+LOG...` takes the largest value of each phase over the nightly logs given (`gh
 run view RUN --log > LOG`, for several runs of the same commit). With
 `--shape=NAME` it replaces only the shapes NAME and NAME [json] and keeps
 the others' values.

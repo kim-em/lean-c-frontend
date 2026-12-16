@@ -26,7 +26,8 @@
 #            on x86_64-linux and x86_64-linux-ldbl64 with CC (default cc)
 #            and on aarch64-linux with the cross compiler AARCH64_CC
 #            (default aarch64-linux-gnu-gcc; skipped when it is not
-#            installed, except in CI, CI=true, where that is a failure):
+#            installed, except in CI, CI=true, where that is a failure;
+#            skipped in the quick tier, CFRONTEND_QUICK=1, of scripts/test.sh):
 #            together they elaborate without diagnostics under --reject=all,
 #            except <complex.h> and <tgmath.h> (complex types),
 #            <stdatomic.h> (atomic types) and, on aarch64-linux in the GNU
@@ -248,7 +249,9 @@ profile_headers() {  # profile_headers TARGET CC
 profile_headers x86_64-linux "${CC:-cc}"
 profile_headers x86_64-linux-ldbl64 "${CC:-cc}"
 CROSS="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
-if command -v "$CROSS" > /dev/null 2>&1; then
+if [ "${CFRONTEND_QUICK:-}" = 1 ]; then
+  echo "skipped: the headers on aarch64-linux (the quick tier; scripts/test.sh runs them in the full one)"
+elif command -v "$CROSS" > /dev/null 2>&1; then
   profile_headers aarch64-linux "$CROSS"
 elif [ "${CI:-}" = true ]; then
   bad "$CROSS is not installed: the headers are not checked on aarch64-linux"
