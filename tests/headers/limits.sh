@@ -155,7 +155,8 @@ compare() {
 for b in va_list va_start va_arg va_end va_copy offsetof expect unreachable trap constant_p \
     bswap16 bswap32 bswap64 clz clzl clzll ctz ctzl ctzll popcount popcountl popcountll \
     fabs sqrt memcpy add_overflow sub_overflow mul_overflow \
-    inf inff huge_val huge_valf nan nanf; do
+    inf inff huge_val huge_valf nan nanf add_overflow_p sadd_overflow umulll_overflow \
+    object_size dynamic_object_size va_arg_pack va_arg_pack_len __memcpy_chk __strcat_chk; do
   echo "__builtin_$b"
 done > "$WORK/builtins.txt"
 

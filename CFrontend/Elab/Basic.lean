@@ -135,6 +135,12 @@ structure FnCtx where
   name : String
   ret : QualType
   variadic : Bool
+  /-- Whether the function is an inline definition with external linkage
+  that may be an inline definition only (`extern inline` with
+  `gnu_inline`, or a C99 `inline` definition), where
+  `__builtin_va_arg_pack` and `__builtin_va_arg_pack_len` may be used; at
+  the end of the translation unit (`vaArgPackUses`) it must be one. -/
+  inlineDef : Bool := false
   /-- The unique name of the last named parameter, for `va_start`. -/
   lastParam : Option String := none
   /-- Every automatic object of the function other than its parameters. -/
@@ -270,6 +276,10 @@ structure State where
   /-- Per function (by index), what its declarations so far say
   (`FunAux`). -/
   funAux : Std.HashMap Nat FunAux := {}
+  /-- The functions whose bodies use `__builtin_va_arg_pack` or
+  `__builtin_va_arg_pack_len`, with the first use: each must end up an
+  inline definition only (`finish`). -/
+  vaArgPackUses : Array (String × String × SrcPos) := #[]
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}

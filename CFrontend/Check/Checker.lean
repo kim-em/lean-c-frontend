@@ -561,6 +561,8 @@ instance : Decidable (IncDecOK Γ l k ct T cat) := by
 instance : Decidable (PtrIncDecOK Γ l sz T cat) := by unfold PtrIncDecOK; infer_instance
 instance : Decidable (TransparentArgOK Γ a P) := by
   unfold TransparentArgOK; repeat' (first | infer_instance | split)
+instance : Decidable (VaArgPackOK Γ ft n pack) := by
+  unfold VaArgPackOK; repeat' (first | infer_instance | split)
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
 instance : Decidable (BuiltinOK Γ b args name T cat) := by
   unfold BuiltinOK; repeat' (first | infer_instance | split)
@@ -1439,13 +1441,16 @@ def checkExprs (C : Ctx) : List Expr → Check
   | e :: es => do checkExpr C e; checkExprs C es
 
 /-- A call's arguments: for one converted into a transparent union, whose
-conversion `CallOK` checks, its operand (`Expr.argOperand`). -/
+conversion `CallOK` checks, its operand (`Expr.argOperand`); none for a
+`__builtin_va_arg_pack()`, which `CallOK` checks. -/
 def checkArgs (C : Ctx) : List Expr → Check
   | [] => .ok ()
   | .mk (.conv k x fc fa) T cat loc :: es => do
     if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa) T cat loc)
     checkArgs C es
-  | e :: es => do checkExpr C e; checkArgs C es
+  | e :: es => do
+    if e.isVaArgPack then pure () else checkExpr C e
+    checkArgs C es
 
 def checkOptExpr (C : Ctx) : Option Expr → Check
   | none => .ok ()

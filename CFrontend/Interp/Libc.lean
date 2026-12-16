@@ -905,4 +905,53 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   | "exit" => throw (.exit (toBits 8 (← argInt 0)))
   | _ => unsupported "external-call" loc s!"call to '{name}', which is neither defined in this translation unit nor modelled"
 
+/-- glibc's checking functions (`__memcpy_chk`, ...), which `_FORTIFY_SOURCE`
+and the `__builtin___*_chk` builtins call: the base function, after a check
+of the destination's size (the extra `destlen` argument) that aborts the
+program, as glibc's `__chk_fail` does, when the write would not fit. The
+checks are those glibc performs observably: `n > destlen` for the counted
+functions, and the string's length with its terminator for the others. The
+`printf` forms drop the flag argument. Anything else goes to `callLibc`. -/
+def callLibcChecked (name : String) (args : Array (QualType × Value)) (loc : SrcPos) : M Value := do
+  let argPtr (i : Nat) : M Ptr := do
+    match args[i]? with
+    | some (_, v) => asPtr v loc
+    | none => ub "incompatible-call" loc s!"{name} called with too few arguments"
+  let argSize (i : Nat) : M Nat := do
+    match args[i]? with
+    | some (_, v) => return toBits 64 (← forceInt v none loc)
+    | none => ub "incompatible-call" loc s!"{name} called with too few arguments"
+  let fail {α} : M α := throw (.abort "*** buffer overflow detected ***: terminated")
+  let base := ((name.drop 2).dropEnd 4).toString
+  let base3 := args.extract 0 3
+  match name with
+  | "__memcpy_chk" | "__memmove_chk" | "__mempcpy_chk" | "__memset_chk"
+  | "__strncpy_chk" | "__stpncpy_chk" =>
+    if args.size != 4 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
+    if (← argSize 2) > (← argSize 3) then fail
+    callLibc base base3 loc
+  | "__strcpy_chk" | "__stpcpy_chk" =>
+    if args.size != 3 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
+    if (← strLen (← argPtr 1) loc name) + 1 > (← argSize 2) then fail
+    callLibc base (args.extract 0 2) loc
+  | "__strcat_chk" | "__strncat_chk" =>
+    -- Like glibc, the scans stop at the destination's size: a destination
+    -- without a terminator within it, or a source longer than the room left
+    -- (at most `n` characters for `strncat`), is a check failure, not a
+    -- read past either.
+    let k := if name == "__strcat_chk" then 2 else 3
+    if args.size != k + 1 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
+    let destlen ← argSize k
+    let dlen ← strNLen (← argPtr 0) destlen loc name
+    if dlen == destlen then fail
+    let room := destlen - dlen
+    let bound ← if k == 2 then pure room else do pure (min room (← argSize 2))
+    if (← strNLen (← argPtr 1) bound loc name) == room then fail
+    callLibc (if k == 2 then "strcat" else "strncat") (args.extract 0 k) loc
+  | "__printf_chk" | "__vprintf_chk" =>
+    callLibc base (args.extract 1 args.size) loc
+  | "__fprintf_chk" | "__vfprintf_chk" =>
+    callLibc base (args.extract 0 1 ++ args.extract 2 args.size) loc
+  | _ => callLibc name args loc
+
 end CFrontend.Interp

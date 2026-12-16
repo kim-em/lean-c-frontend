@@ -84,9 +84,11 @@ inductive ProfileFeature where
   `m`, `i`, `n` and the matching digits stay accepted. -/
   | machineConstraint
   /-- GCC's libc string and memory builtins (`__builtin_strlen`,
-  `__builtin_memset`, ..., `Ast.libcBuiltinNames`; #106), which are then
-  unknown builtins: `__has_builtin` is 0 for them, and a call of one is
-  rejected (#114). `__builtin_memcpy` is not among them (`memcpy`). -/
+  `__builtin_memset`, ..., `Ast.libcBuiltinNames`; #106) and its checking
+  builtins (`__builtin___memcpy_chk`, ..., `Ast.chkBuiltinNames`, calls of
+  glibc's `__memcpy_chk` and the rest; #100), which are then unknown
+  builtins: `__has_builtin` is 0 for them, and a call of one is rejected
+  (#114). `__builtin_memcpy` is not among them (`memcpy`). -/
   | libcBuiltin
   /-- The claim of Annex F (IEC 60559) conformance, `__STDC_IEC_559__`. No
   construct of the program is rejected: the class only changes the
@@ -153,7 +155,7 @@ def description : ProfileFeature → String
   | .bitFieldType => "GCC's types of bit-field widths"
   | .modeAttr => "mode attributes that change the type"
   | .machineConstraint => "machine-specific asm constraint letters"
-  | .libcBuiltin => "GCC's libc string and memory builtins"
+  | .libcBuiltin => "GCC's libc string, memory and checking builtins"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
 
 end ProfileFeature

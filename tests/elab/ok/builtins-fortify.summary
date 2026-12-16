@@ -1,0 +1,23 @@
+composite #1 struct <anonymous>: size 32, align 16
+  __max_align_ll: long long at byte 0
+  __max_align_ld: long double at byte 16
+composite #2 struct S: size 8, align 8
+  b: int : 3 at byte 0 (unit 0+4, bit 0)
+  w: unsigned long long : 40 at byte 0 (unit 0+8, bit 3)
+enum #0 <anonymous>: compatible type unsigned int
+  C = 63
+object s: struct S, external linkage, tentative definition, align 8
+string .str.0: 4 units of char
+string .str.1: 3 units of char
+function printf: int (const char *, ...), external linkage, no definition
+function sat: int (int, int), external linkage, external definition
+function pred: int (int, long long), external linkage, external definition
+function size: size_t (char *), external linkage, external definition
+function copy: char *(char *, const char *), external linkage, external definition
+function __strcpy_chk: char *(char *, const char *, unsigned long), external linkage, no definition
+function say: int (const char *, ...), external linkage, inline definition only, inline
+function call: int (void), external linkage, external definition
+function vp: int (const char *, struct __va_list_tag *), external linkage, external definition
+function __vprintf_chk: int (int, const char *, struct __va_list_tag *), external linkage, no definition
+function sp: int (char *, int), external linkage, external definition
+function __sprintf_chk: int (char *, int, unsigned long, const char *, ...), external linkage, no definition

@@ -39,7 +39,9 @@
 # aarch64-linux, tests/aarch64/run.sh). A program that only builds for one
 # target says so on its first line: `emitc-target: TARGET`. The dialect of a test is given on its first
 # line: `lean-cfront: -std=STD` (default gnu17); C23 tests are skipped when
-# $GCC lacks gnu2x features they need (GCC < 13).
+# $GCC lacks gnu2x features they need (GCC < 13), and a test that says
+# `emitc-needs-gcc: N` on one of its first two lines is skipped with GCC
+# older than N.
 #
 # With file arguments, only those files are checked (programs under
 # progs/, objects otherwise), and the self-tests are not run. With
@@ -118,6 +120,11 @@ check() {  # check <file> <program|object>
   local xfe="$WORK/fe"; fx=()
   if head -1 "$f" | grep -q -- '--no-check'; then fx=(--no-check); xfe="$WORK/fe-nc"; fi
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then skipped=$((skipped+1)); return; fi
+  # `emitc-needs-gcc: N` on the first two lines: an older GCC lacks a
+  # builtin it uses (`__builtin_dynamic_object_size` is GCC 12's).
+  local needs
+  needs=$(head -2 "$f" | sed -n 's|.*emitc-needs-gcc: \([0-9]*\).*|\1|p')
+  if [ -n "$needs" ] && [ "$gccmajor" -lt "$needs" ]; then skipped=$((skipped+1)); return; fi
   local only
   only=$(head -1 "$f" | sed -n 's/.*emitc-target: *\([a-z0-9_-]*\).*/\1/p')
   if [ -n "$only" ] && [ "$only" != "$TARGET" ]; then skipped=$((skipped+1)); return; fi

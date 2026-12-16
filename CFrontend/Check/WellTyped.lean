@@ -651,6 +651,9 @@ structure Env where
   ret : QualType := .ofType .void
   /-- Whether the current function is variadic. -/
   variadic : Bool := false
+  /-- Whether the current function is an inline definition only
+  (`DefStatus.inlineOnly`), where `__builtin_va_arg_pack` may be used. -/
+  inlineOnly : Bool := false
   /-- The labels a `goto` may target, each with the variably modified
   declarations in scope at it. -/
   labels : List (String × Live) := []
@@ -1112,6 +1115,11 @@ def iceForm : Expr → Bool
     (match k with | .signed _ | .unsigned _ => true | _ => false) && iceForm a && iceForm b
   | .mk (.cond c a b) _ _ _ => iceForm c && iceForm a && iceForm b
   | .mk (.comma a b) T _ _ => isIntegerTy p T.ty && iceForm a && iceForm b
+  | .mk (.builtin b ⟨[x]⟩ _ _) T _ _ =>
+    b.bitWidth?.isSome && isIntegerTy p T.ty && isIntegerTy p x.ty.ty && iceForm x
+  | .mk (.builtin (.overflowP ..) ⟨[a, b, c]⟩ _ _) T _ _ =>
+    isIntegerTy p T.ty && isIntegerTy p a.ty.ty && isIntegerTy p b.ty.ty && c.effectFree &&
+      iceForm a && iceForm b
   | _ => false
 
 /-- The value of an integer constant expression (6.6p6): integer constants
@@ -1171,6 +1179,29 @@ def iceVal : Expr → Option Int
     | some 0 => if iceForm p a then iceVal b else none
     | some _ => if iceForm p b then iceVal a else none
     | none => none
+  | .mk (.builtin b ⟨[x]⟩ _ _) T _ _ =>
+    -- A bit builtin of a constant operand (GCC folds them; lean-c-frontend#104),
+    -- where it is defined.
+    match b.bitWidth?, intKindOf p T.ty, iceVal x with
+    | some w, some k, some vx =>
+      if isIntegerTy p x.ty.ty then
+        match b.bitValue (toBits w vx) with
+        | some r => if Representable t k r then some (r : Int) else none
+        | none => none
+      else none
+    | _, _, _ => none
+  | .mk (.builtin (.overflowP op sg w) ⟨[a, b, c]⟩ _ _) T _ _ =>
+    -- An overflow predicate of constant operands, whatever its third
+    -- operand is, as GCC folds it, when that has no side effect (it is not
+    -- evaluated then).
+    match intKindOf p T.ty, iceVal a, iceVal b with
+    | some k, some va, some vb =>
+      if isIntegerTy p a.ty.ty && isIntegerTy p b.ty.ty && c.effectFree then
+        if Representable t k (Builtin.overflowPValue op sg w va vb) then
+          some (Builtin.overflowPValue op sg w va vb)
+        else none
+      else none
+    | _, _, _ => none
   | _ => none
 
 /-- A null pointer constant (6.3.2.3p3, C23 6.3.2.4): an integer constant
@@ -1931,6 +1962,17 @@ def TransparentArgOK (a : Expr) (P : QualType) : Prop :=
     | _ => False
   | _ => True
 
+/-- `__builtin_va_arg_pack()` (`Builtin.vaArgPack`) as the last argument of
+a call with `n` other arguments, of the function type `ft`: a `void`
+rvalue with no operands, after at least the fixed arguments of a variadic
+prototype, in the body of a variadic inline definition only. -/
+def VaArgPackOK (ft : FunType) (n : Nat) (pack : Expr) : Prop :=
+  pack.cat = .rvalue ∧ pack.ty.ty = .void ∧ Γ.variadic = true ∧ Γ.inlineOnly = true ∧
+    ft.prototyped = true ∧ ft.variadic = true ∧ ft.params.length ≤ n ∧
+    match pack.node with
+    | .builtin .vaArgPack args _ _ => args.size = 0
+    | _ => False
+
 /-- A function call (6.5.2.2): the callee is a pointer-to-function rvalue
 whose function type is the recorded one; the return type is `void` or a
 complete non-array object type, and its non-atomic version is the
@@ -1942,19 +1984,23 @@ many when variadic) and each corresponding argument has the parameter's
 transparent union (`TransparentArgOK`); every other argument
 (variadic, or to an unprototyped callee) has a type the default argument
 promotions leave unchanged, is not a bit-field read they would change
-(6.5.2.2p6, p7), and is not converted into a transparent union. -/
+(6.5.2.2p6, p7), and is not converted into a transparent union. A last
+argument `__builtin_va_arg_pack()` is not one of these arguments
+(`Expr.passedArgs`; `VaArgPackOK`), and is the only such node. -/
 def CallOK (fn : Expr) (args : Array Expr) (ft : FunType) (T : QualType) (cat : ValueCat) : Prop :=
+  (∀ a ∈ (Expr.passedArgs args).toList, a.isVaArgPack = false) ∧
+  ((Expr.passedArgs args).size = args.size ∨ VaArgPackOK Γ ft (Expr.passedArgs args).size args.back!) ∧
   cat = .rvalue ∧ fn.cat = .rvalue ∧
     fn.ty.ty.erase = (CType.pointer (.mk (.function ft) {} none)).erase ∧
     (ft.ret.ty = .void ∨ (isCompleteObj Γ.target Γ.prog ft.ret.ty ∧ isArrayTy ft.ret.ty = false)) ∧
     T.quals = {} ∧ T.ty.erase = ft.ret.ty.nonAtomic.erase ∧
-    (∀ a ∈ args.toList, a.cat = .rvalue ∧ isCompleteObj Γ.target Γ.prog a.ty.ty ∧
+    (∀ a ∈ (Expr.passedArgs args).toList, a.cat = .rvalue ∧ isCompleteObj Γ.target Γ.prog a.ty.ty ∧
       isArrayTy a.ty.ty = false) ∧
     (ft.prototyped →
-      args.size = ft.params.length ∨ (ft.variadic ∧ args.size > ft.params.length)) ∧
-    (∀ ap ∈ args.toList.zip (if ft.prototyped then ft.params else []),
+      (Expr.passedArgs args).size = ft.params.length ∨ (ft.variadic ∧ (Expr.passedArgs args).size > ft.params.length)) ∧
+    (∀ ap ∈ (Expr.passedArgs args).toList.zip (if ft.prototyped then ft.params else []),
       ap.1.ty.ty.erase = ap.2.ty.nonAtomic.erase ∧ TransparentArgOK Γ ap.1 ap.2) ∧
-    (∀ a ∈ args.toList.drop (if ft.prototyped then ft.params.length else 0),
+    (∀ a ∈ (Expr.passedArgs args).toList.drop (if ft.prototyped then ft.params.length else 0),
       isDefaultPromoted Γ.target Γ.prog a.ty.ty ∧ NoPendingPromotion Γ a ∧
         a.isTransparentArg = false)
 
@@ -2031,6 +2077,15 @@ C11 7.16.1 for the `va_` macros), with fixed operand types:
   type;
 * `{add,sub,mul}_overflow(a, b, r)`: integer operands and a pointer to a
   non-`const`, non-`_Bool`, non-enumerated integer type; a `_Bool` result;
+* `{add,sub,mul}_overflow_p sg w (a, b, c)`: integer operands, the third
+  of a non-`_Bool`, non-enumerated integer type of signedness `sg` and
+  width `w`, or the value of a bit-field (of a non-`_Bool` type) of that
+  signedness and width; a `_Bool` result;
+* `objectSize type dyn (p)`: `type` below 4, `p` a pointer to `void` (not
+  evaluated); a `size_t` result;
+* `va_arg_pack_len()` in a variadic inline definition only: an `int`
+  result (`va_arg_pack()` is never a node of its own: it is only the last
+  argument of a call, `CallOK`);
 * an embedder builtin: the first of the program's `builtins` with the
   spelling `name`, called as `embedderOK` says.
 All operands are rvalues, and so is the result. The spelling `name` is
@@ -2058,14 +2113,46 @@ def BuiltinOK (b : Builtin) (args : Array Expr) (name : String) (T : QualType) (
      | .pointer a, .pointer b => a.ty = .void ∧ b.ty = .void
      | _, _ => False) ∧
     n.ty.ty = .int Γ.target.sizeT ∧ T.ty.erase = d.ty.ty.erase
-  | .overflow _, [a, b, r] =>
+  | .overflow op, [a, b, r] =>
     isIntegerTy Γ.prog a.ty.ty ∧ isIntegerTy Γ.prog b.ty.ty ∧
     (match r.ty.ty with
      | .pointer q => q.quals.const = false ∧ (match q.ty with
        | .int k => k ≠ .bool
        | _ => False)
      | _ => False) ∧
+    -- A typed spelling (`__builtin_saddl_overflow`) has its operation and
+    -- GCC's fixed operand types, so that the name prints the node.
+    (match typedOverflowBuiltin? name with
+     | some (op', k) =>
+       op' = op ∧ a.ty.ty = .int k ∧ b.ty.ty = .int k ∧
+       (match r.ty.ty with
+        | .pointer q => q.ty = .int k
+        | _ => False)
+     | none => True) ∧
     T.ty = .int .bool
+  | .overflowP _ sg w, [a, b, c] =>
+    isIntegerTy Γ.prog a.ty.ty ∧ isIntegerTy Γ.prog b.ty.ty ∧ isIntegerTy Γ.prog c.ty.ty ∧
+    (match bitFieldRead? Γ c with
+     | some m =>
+       -- GCC's type of the field's values: a `_Bool` or enumerated declared
+       -- type when as wide, which is not allowed.
+       (match bitFieldOwnTy Γ.target Γ.prog m with
+        | some (.int k) => k ≠ .bool
+        | _ => False) ∧
+       (match m.bitField with
+        | some bf => bf.signed = sg ∧ bf.width = w
+        | none => False)
+     | none =>
+       match c.ty.ty with
+       | .int k => k ≠ .bool ∧ Γ.target.isSigned k = sg ∧ Γ.target.intWidth k = w
+       | _ => False) ∧
+    T.ty = .int .bool
+  | .objectSize ty _, [q] =>
+    ty < 4 ∧
+    -- GCC's parameter type, `const void *`.
+    q.ty.ty = .pointer (.mk .void { const := true } none) ∧
+    T.ty = .int Γ.target.sizeT
+  | .vaArgPackLen, [] => Γ.variadic = true ∧ Γ.inlineOnly = true ∧ T.ty = .int .int
   | .embedder, _ =>
     match Γ.prog.builtins.find? (·.name == name) with
     | some d => embedderOK Γ d args T = true
@@ -2584,7 +2671,8 @@ inductive ExprWT : Env → Expr → Prop
   /-- The arguments are well typed, but for one converted into a
   transparent union, whose conversion `CallOK` checks, its operand. -/
   | call : Common Γ T cat → CallOK Γ fn args ft T cat → ExprWT Γ fn →
-      (∀ a ∈ args.toList, ExprWT Γ a.argOperand) → ExprWT Γ (.mk (.call fn args ft) T cat loc)
+      (∀ a ∈ args.toList, a.isVaArgPack = false → ExprWT Γ a.argOperand) →
+      ExprWT Γ (.mk (.call fn args ft) T cat loc)
   | builtin : Common Γ T cat → BuiltinOK Γ b args name T cat → (∀ a ∈ args.toList, ExprWT Γ a) →
       ExprWT Γ (.mk (.builtin b args name fe) T cat loc)
   | vaArg : Common Γ T cat → VaArgOK Γ ap T cat → ExprWT Γ ap → ExprWT Γ (.mk (.vaArg ap) T cat loc)
@@ -3199,7 +3287,7 @@ parameters in scope, its return type, and the labels of its body. -/
 def Env.ofFunction (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Env :=
   { target := t, prog := p, vars := b.params.toList.map (·.var) ++ b.locals.toList,
     scope := b.params.toList.map (·.var.name), ret := f.type.ret, variadic := f.type.variadic,
-    labels := labelsOf [] [b.body] }
+    inlineOnly := f.definition == .inlineOnly, labels := labelsOf [] [b.body] }
 
 /-- The parameters of a definition agree with its type (6.9.1): for a
 prototyped type, one per parameter type, each of a type compatible with it

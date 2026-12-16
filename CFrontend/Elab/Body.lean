@@ -631,6 +631,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     fail pos "expr.incomplete" "calling a function with an incomplete return type"
   let mut out : Array AExpr := #[]
   let params := ft.params.toArray
+  -- A last argument `__builtin_va_arg_pack()` passes the variadic arguments
+  -- of the enclosing function's call.
+  let (args, pack) ← vaArgPackArg args ft
   if ft.prototyped then
     if args.size < params.size || (args.size > params.size && !ft.variadic) then
       fail pos "expr.call-args" s!"wrong number of arguments: expected {params.size}, got {args.size}"
@@ -646,7 +649,46 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
   requireLongDouble pos ret.ty
   -- The value of a call has the unqualified, non-atomic return type
   -- (6.5.2.2p5, 6.7.6.3p5 as GCC reads it).
-  return mkE (.call f out ft) ret.unqualNonAtomic .rvalue pos
+  return mkE (.call f (out ++ pack.toArray) ft) ret.unqualNonAtomic .rvalue pos
+
+/-- Whether the current function may use `__builtin_va_arg_pack` and
+`__builtin_va_arg_pack_len` (`name`): it is a variadic inline definition
+with external linkage that may be an inline definition only (`extern
+inline` with `gnu_inline`, as glibc's fortification wrappers are, or C99
+`inline`), whose body GCC never compiles on its own; `finish` checks that
+it is one. GCC rejects the builtins in a function it compiles
+(`expr.va-arg-pack`); in a `static inline` one, which it may inline
+everywhere (`always_inline`), they are not supported. -/
+partial def vaArgPackContext (pos : SrcPos) (name : String) : ElabM Unit := do
+  let some c ← getFn | fail pos "expr.va-arg-pack" s!"invalid use of '{name}()' outside a function"
+  if !c.variadic then
+    fail pos "expr.va-arg-pack" s!"invalid use of '{name}()' in a function with fixed arguments"
+  if !c.inlineDef then
+    let st ← get
+    -- GCC accepts it in a `static` inline function whose calls it all
+    -- inlines (`always_inline`).
+    if (st.functions.find? (·.name == c.name)).any fun f => f.isInline && f.linkage == .internal then
+      fail pos "unsupported.builtin" s!"'{name}()' is supported only in an inline definition with external linkage"
+    fail pos "expr.va-arg-pack" s!"invalid use of '{name}()' in a function that has an external definition or is not inline"
+  if !(← get).vaArgPackUses.any (·.1 == c.name) then
+    modify fun st => { st with vaArgPackUses := st.vaArgPackUses.push (c.name, name, pos) }
+
+/-- A call's arguments, without a last `__builtin_va_arg_pack()` (C syntax),
+and that argument's node (`Builtin.vaArgPack`), which must follow at least
+the fixed arguments of a variadic prototype `ft` (GCC manual, *Constructing
+Calls*), in a function where it may be used (`vaArgPackContext`). -/
+partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
+    ElabM (Array Syntax.Expr × Option AExpr) := do
+  match args.back? with
+  -- An embedder's builtin of that name is the embedder's (docs/INTERFACE.md).
+  | some (.call l (.ident _ "__builtin_va_arg_pack") xs) =>
+    if (← get).opts.builtins.any (·.name == "__builtin_va_arg_pack") then return (args, none)
+    if !xs.isEmpty then fail l.pos "expr.builtin-args" "__builtin_va_arg_pack takes 0 arguments"
+    vaArgPackContext l.pos "__builtin_va_arg_pack"
+    if !ft.prototyped || !ft.variadic || args.size - 1 < ft.params.length then
+      fail l.pos "expr.va-arg-pack" "'__builtin_va_arg_pack()' must be passed in the variable arguments of a variadic function"
+    return (args.pop, some (mkE (.builtin .vaArgPack #[] "__builtin_va_arg_pack" false) (.ofType .void) .rvalue l.pos))
+  | _ => return (args, none)
 
 /-- An implicit function declaration (C89): an error, or with
 `-fpermissive` a warning and the declaration `extern int f();`. -/
@@ -1479,7 +1521,96 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | _ => false
     if !ok then fail r.loc "expr.builtin-args" s!"argument 3 of {n} must be a pointer to a non-const integer type other than _Bool or an enum"
     return some (mk (.overflow op) #[a, b, r] (intType .bool))
+  | "__builtin_add_overflow_p" | "__builtin_sub_overflow_p" | "__builtin_mul_overflow_p" =>
+    -- The third argument is evaluated, as GCC does, for its type only: not
+    -- promoted, so that a bit-field's value has its own width.
+    nargs 3
+    let op : Ast.OverflowOp := if n == "__builtin_add_overflow_p" then .add
+      else if n == "__builtin_sub_overflow_p" then .sub else .mul
+    let a ← promote (← elabRValue args[0]!)
+    let b ← promote (← elabRValue args[1]!)
+    if !a.ty.ty.isInteger || !b.ty.ty.isInteger then
+      fail pos "expr.builtin-args" s!"operands of {n} must have integer type"
+    let c ← elabRValue args[2]!
+    let st ← get
+    let boolean {α} : ElabM α := fail c.loc "expr.builtin-args" s!"argument 3 of {n} has boolean type"
+    -- The range checked: that of a bit-field's width (of any integer type,
+    -- as GCC takes it), or else of the type.
+    let ofType : ElabM (Bool × Nat) := match c.ty.ty with
+      | .int .bool => boolean
+      | .int k => pure (t.isSigned k, t.intWidth k)
+      | .enum _ => fail c.loc "expr.builtin-args" s!"argument 3 of {n} has enumerated type"
+      | _ => fail c.loc "expr.builtin-args" s!"argument 3 of {n} does not have integral type"
+    -- A bit-field's values have GCC's type of its width (`bitFieldOwnType`):
+    -- its declared `_Bool` or enumerated type when it is as wide, which is
+    -- then rejected as for any operand of that type.
+    let (sg, w) ← match (bitFieldValue? st c).bind fun m => m.bitField.map (m, ·) with
+      | some (m, bf) =>
+        match bitFieldOwnType st m with
+        | some (.int .bool) => boolean
+        | some (.enum _) => fail c.loc "expr.builtin-args" s!"argument 3 of {n} has enumerated type"
+        | _ => pure (bf.signed, bf.width)
+      | none => ofType
+    -- With constant `a` and `b`, and a `c` without side effects, the call
+    -- is an integer constant expression, which `evalIntConst` folds.
+    return some (mk (.overflowP op sg w) #[a, b, c] (intType .bool))
+  | "__builtin_object_size" | "__builtin_dynamic_object_size" =>
+    -- `size_t (const void *, int)`; the first argument is not evaluated,
+    -- the second is an integer constant from 0 to 3.
+    nargs 2
+    let cvp : QualType := .ofType (.pointer (.mk .void { const := true } none))
+    let p ← argAs 0 cvp
+    let k ← elabRValue args[1]!
+    let bad {α} : ElabM α :=
+      fail k.loc "expr.builtin-args" s!"last argument of '{n}' is not integer constant between 0 and 3"
+    -- Converted to the parameter's type `int` first, as GCC does
+    -- (`__builtin_object_size(p, 0.0)` is accepted).
+    if !k.ty.ty.isInteger && !k.ty.ty.isArithmetic then bad
+    let k ← if k.ty.ty.isInteger then pure k else castTo k.loc (intType .int) k (explicit := true)
+    let v ← match (evalIntConstExpr (← get) k).run false with
+      | .ok (v, _) => pure v
+      | .error _ => bad
+    if v < 0 || v > 3 then bad
+    return some (mk (.objectSize v.toNat (n == "__builtin_dynamic_object_size")) #[p] (intType t.sizeT))
+  | "__builtin_va_arg_pack_len" =>
+    nargs 0
+    vaArgPackContext pos n
+    return some (mk .vaArgPackLen #[] (intType .int))
+  | "__builtin_va_arg_pack" =>
+    nargs 0
+    vaArgPackContext pos n
+    fail pos "expr.va-arg-pack" "'__builtin_va_arg_pack()' may only be the last argument of a call of a variadic function"
   | _ =>
+    if let some (op, k) := Ast.typedOverflowBuiltin? n then
+      -- GCC's prototype: `_Bool (T, T, T *)`.
+      nargs 3
+      let a ← argAs 0 (intType k)
+      let b ← argAs 1 (intType k)
+      let r ← argAs 2 (.ofType (.pointer (intType k)))
+      return some (mk (.overflow op) #[a, b, r] (intType .bool))
+    -- The object size checking builtins (`__builtin___memcpy_chk`, ...): a
+    -- call of the libc function (`__memcpy_chk`), with GCC's prototype for
+    -- the builtin, which GCC calls when it does not fold the check.
+    if n.startsWith "__builtin___" then
+      let f := (n.drop "__builtin_".length).toString
+      let vaParam := adjustParam (← get).vaList {}
+      if let some ft := Ast.chkBuiltinType t.sizeT vaParam f then
+        -- Calls of glibc's functions too, so `--reject=libc-builtin`
+        -- rejects them with the libc builtins.
+        profileCheck pos .libcBuiltin n
+        let .mk _ ps variadic _ := ft
+        let (args, pack) ← vaArgPackArg args ft
+        if args.size < ps.length || (args.size > ps.length && !variadic) then
+          fail pos "expr.builtin-args" s!"{n} takes {ps.length}{if variadic then " or more" else ""} arguments"
+        let mut xs : Array AExpr := #[]
+        for h : i in [0:args.size] do
+          if h' : i < ps.length then xs := xs.push (← argAs i ps[i])
+          else
+            let a ← elabRValue args[i]
+            if a.ty.ty.isVoid then
+              fail (exprPos args[i]) "expr.void-argument" s!"argument {i + 1}: invalid use of a void expression"
+            xs := xs.push (← defaultArgPromote a)
+        return some (← externCall f "libc" ft (xs ++ pack.toArray) pos "unsupported.builtin" (byName := true))
     if n.startsWith "__atomic_" || n.startsWith "__sync_" then
       -- Before lowering, which can fail, so that the profile's error is
       -- reported whatever the arguments.
@@ -3734,11 +3865,16 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   let idx ← declareFunction name pos ft s a none true
+  -- An inline definition that may be one only: `gnu_inline` with `extern`,
+  -- or C99's, depending on the other declarations (`finish`).
+  let inlineDef := s.isInline && ((← get).functions[idx]?.map (·.linkage)) == some .external &&
+    (!a.gnuInline || s.storage == some .extern)
   let body ← withScope .block do
     let (ords, tags) := d.paramScope
     for (n, b) in ords do bindOrdinary n b
     for (n, b) in tags do bindTag n b
-    modify fun st => { st with fn := some { name, ret := ft.ret, variadic := ft.variadic, blocks := #[#[]] } }
+    let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]] }
+    modify fun st => { st with fn := some fc }
     let r ← tryCatch (functionBody idx name ft d f) fun e => do
       modify fun st => { st with fn := none }
       throw e
