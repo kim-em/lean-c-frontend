@@ -2319,7 +2319,7 @@ def callFunction (dn : Nat) (idx : Nat) (fnType : FunType) (args : Array (QualTy
       if args.size != fd.type.params.length then
         bad s!"with {args.size} arguments, but it has {fd.type.params.length} parameters"
       for ((aty, _), pty) in args.toList.zip fd.type.params do
-        if !compatQ p aty.unqual pty.unqual then
+        if !compatQ p aty.unqual pty.valueType then
           bad "without a prototype, with an argument whose promoted type is not compatible with its parameter"
   match fd.body with
   | none => isolated (callExternal dn fd.symbol args loc)

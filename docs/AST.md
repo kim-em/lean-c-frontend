@@ -307,7 +307,10 @@ gives `base`, and `QualType.valueType` the type of an atomic object's value:
 `base`, unqualified. Atomic types are compatible only with atomic types of
 compatible bases (6.2.7), whatever their alignments. A function type keeps an atomic parameter or
 return type (as GCC does: `void f(_Atomic int)` and `void f(int)`
-conflict), but the value of a call has the non-atomic type. GCC lays out
+conflict), but the value of a call has the non-atomic type. An atomic
+parameter type is unchanged by the default argument promotions exactly
+when its base is, as GCC reads it, so `int f(); int f(_Atomic short);`
+conflict and `int f(); int f(_Atomic int);` do not (6.7.6.3p15). GCC lays out
 arrays of an atomic type more aligned than its base with the base's
 alignment, which is not supported (`unsupported.atomic-array-alignment`);
 nor is an atomic member that packing leaves less aligned than its type

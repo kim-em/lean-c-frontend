@@ -289,6 +289,8 @@ def elabTests : List TestCase :=
    diag "a weak argument with side effects of a 24-byte generic compare-exchange is not supported (#160)"
      "struct s { char b[24]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }"
      "unsupported.atomic-weak-effects",
+   diag "an atomic short parameter conflicts with an unprototyped declaration (#159)"
+     "int f(); int f(_Atomic short);" "decl.conflicting-types",
    shape "a run-time order of a read-modify-write that is not lock-free reaches libatomic"
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"
