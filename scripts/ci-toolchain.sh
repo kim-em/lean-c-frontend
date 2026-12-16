@@ -36,14 +36,22 @@
 # default plain-HTTP archive). Every later step verifies certificates.
 #
 # The snapshot archive is slow from GitHub's runners (about 100 kB/s, so
-# some 30 minutes for the 250 MB of lists and packages), so apt keeps its
-# lists and downloaded packages in CACHE, which the workflows save with
+# some 30 minutes for the 250 MB of lists and packages) and answers 503
+# at times, so apt retries each download and keeps its lists and
+# downloaded packages in CACHE, which the workflows save with
 # actions/cache under a key that hashes this script (and so SNAPSHOT) and
-# tests/ci/*.expected. When the cache was restored (CACHE/complete exists)
-# the lists are already those of SNAPSHOT, so the updates are skipped and
-# the installation reads the cached packages; apt still checks each
-# package against the hashes of the cached, signature-checked lists.
-# The archive also answers 503 at times, so apt retries each download.
+# tests/ci/*.expected. A restored cache is trusted no more than the
+# network: every run deletes the cached Release files and updates, so apt
+# fetches and signature-checks them again and keeps a cached index only
+# if it has the hash they list (APT::Update::Error-Mode=any makes any
+# failed index download fatal), and verify_cached then deletes every
+# cached package whose SHA256 is not the one of the index (apt itself
+# would accept a cached package of the right size), so that apt fetches
+# it again.
+#
+# When apt downloaded anything (a cached index or package changed), the
+# script writes downloaded=true to GITHUB_OUTPUT, on failure too, so that
+# the workflow saves the cache.
 #
 # actions/cache compresses with zstd when the zstd program exists and
 # with gzip otherwise, and finds only caches saved the same way. The image
@@ -70,9 +78,52 @@ export DEBIAN_FRONTEND=noninteractive
 mkdir -p "$CACHE/archives/partial" "$CACHE/lists/partial"
 # The image's docker-clean configuration deletes downloaded packages.
 rm -f /etc/apt/apt.conf.d/docker-clean
-apt=(apt-get -q -o APT::Snapshot="$SNAPSHOT" -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=5
-     -o Dir::Cache::archives="$CACHE/archives" -o Dir::State::lists="$CACHE/lists")
+# The snapshot is the only source. (APT::Snapshot would add it beside the
+# image's live archive.ubuntu.com and security.ubuntu.com sources, whose
+# newer packages apt would then prefer for everything not pinned.)
+cat > /etc/apt/sources.list.d/ubuntu.sources << SOURCES
+Types: deb
+URIs: https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT/
+Suites: resolute resolute-updates resolute-backports resolute-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
+rm -f /etc/apt/sources.list
+opts=(-o Dir::Cache::archives="$CACHE/archives" -o Dir::State::lists="$CACHE/lists")
+apt=(apt-get -q "${opts[@]}" -o APT::Keep-Downloaded-Packages=true -o Acquire::Retries=5)
+upd=(-o APT::Update::Error-Mode=any update)
+# A cached index that does not match its Release file fails the update:
+# then start again without the cached indexes.
+update() {
+  "${apt[@]}" "$@" "${upd[@]}" && return
+  echo "the update failed: retrying without the cached indexes"
+  find "$CACHE/lists" -maxdepth 1 -type f ! -name lock -delete
+  "${apt[@]}" "$@" "${upd[@]}"
+}
+native=$(dpkg --print-architecture)
+
+# Delete each cached package that the current indexes do not list with
+# its SHA256.
+verify_cached() {
+  local deb fields pkg ver arch want have
+  for deb in "$CACHE"/archives/*.deb; do
+    [ -e "$deb" ] || continue
+    if fields=$(dpkg-deb -f "$deb" Package Version Architecture 2> /dev/null); then
+      pkg=$(sed -n 's/^Package: //p' <<< "$fields")
+      ver=$(sed -n 's/^Version: //p' <<< "$fields")
+      arch=$(sed -n 's/^Architecture: //p' <<< "$fields")
+      case "$arch" in all|"$native") ;; *) pkg="$pkg:$arch" ;; esac
+      want=$(apt-cache "${opts[@]}" show "$pkg=$ver" 2> /dev/null | awk '$1 == "SHA256:" { print $2 }')
+      have=$(sha256sum "$deb" | cut -d' ' -f1)
+      grep -qx "$have" <<< "$want" && continue
+    fi
+    echo "discarding cached $(basename "$deb"): not in the indexes with this hash"
+    rm -f "$deb"
+  done
+}
+
 if [ "$mode" = zstd ]; then
+  verify_cached
   "${apt[@]}" install -y --no-install-recommends zstd
   exit 0
 fi
@@ -84,18 +135,24 @@ names=$(awk '$1 == "package:" { print $2 }' "${EXPECTED[@]}" | sort -u | tr '\n'
 dup=$(printf '%s\n' $pinned | sed 's/=.*//' | uniq -d)
 [ -z "$dup" ] || { echo "packages pinned at two versions in ${EXPECTED[*]}: $dup" >&2; exit 1; }
 
+# The cached indexes and packages (not the Release files, which every run
+# fetches again), by content.
+state() {
+  find "$CACHE/archives" "$CACHE/lists" -maxdepth 1 -type f ! -name lock ! -name '*Release' \
+    ! -name '*Release.gpg' -print0 | sort -z | xargs -0r sha256sum | sha256sum
+}
+before=$(state)
+report() { [ "$(state)" = "$before" ] || echo downloaded=true >> "${GITHUB_OUTPUT:-/dev/null}"; }
+trap report EXIT
 unverified=(-o Acquire::https::Verify-Peer=false -o Acquire::https::Verify-Host=false)
 echo "snapshot $SNAPSHOT; pinned packages: $pinned"
-if [ -f "$CACHE/complete" ]; then
-  echo "apt lists and packages restored from the CI cache"
-else
-  "${apt[@]}" "${unverified[@]}" update
-  "${apt[@]}" "${unverified[@]}" install -y --no-install-recommends ca-certificates
-  "${apt[@]}" update
-fi
+rm -f "$CACHE"/lists/*Release "$CACHE"/lists/*Release.gpg
+update "${unverified[@]}"
+verify_cached
+"${apt[@]}" "${unverified[@]}" install -y --no-install-recommends ca-certificates
+update
 # shellcheck disable=SC2086
 "${apt[@]}" install -y --no-install-recommends $pinned $OTHER
 "${apt[@]}" install -y --no-install-recommends --download-only zstd
 # shellcheck disable=SC2086
 dpkg-query -W $names
-touch "$CACHE/complete"
