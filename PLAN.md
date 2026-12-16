@@ -44,16 +44,16 @@ testing and for the backend.
     conversion, constant evaluation and the interpreter. If it isn't ready
     when milestone 4 starts, put a temporary implementation behind a
     single module with the same interface, then switch over.
-  - **Toolchain: `leanprover/lean4:v4.37.0-rc2`.** All four repositories
+  - **Toolchain: the one pinned in `lean-toolchain`, currently
+    `leanprover/lean4:v4.37.0`.** All four repositories
     (`lean-c-frontend`, `lean-verified-asm`, `lean-hardware-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
-    everything builds in one process.
-    - Upstream Kraken `main` is on an older nightly. Until it moves, take
-      Kraken from the `bump/v4.37.0-rc2` branch of `kim-em/kraken`. That
-      branch is an upstream toolchain-bump PR, with one commit per release
-      step. Once
-      upstream Kraken `main` is on `v4.37.0-rc2` or later, switch back to
-      upstream `main`.
+    everything builds in one process. The bumps are made by the agent in
+    `kim-em/toolchain-bumps`.
+    - While upstream Kraken `main` is behind, take Kraken from the
+      toolchain-bump branch of `kim-em/kraken` for the current release
+      (`bump/<version>`). Once upstream Kraken `main` is on the current
+      toolchain or later, switch back to upstream `main`.
     - Bump the toolchain only for all four repositories and Kraken at
       once.
   - All definitions must be executable, and the CLI is a compiled native
