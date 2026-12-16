@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.37.0-rc2`
+`leanprover/lean4:v4.37.0`
 
 ## Milestones complete
 
