@@ -2835,13 +2835,27 @@ def zerosMerged : List DataItem → Bool
   | _ => true
 
 
+/-- The value of a pointer constant (`ptrVal`) converted to `_Bool`
+(6.3.1.2): 0 for an integer value of zero (a null pointer), 1 for another
+integer value or an address, unless that is the address of an undefined
+weak symbol (which may be null, `weakUndefined`) or of a thread-local
+object (not an address constant, 6.6p9). -/
+def ptrTruth (a : Expr) : Option Nat :=
+  match ptrVal t p true addrFuel a with
+  | some (.int v) => some (if v = 0 then 0 else 1)
+  | some (.addr s _) =>
+    if weakUndefined p s || p.globals.any (fun g => g.symbol == s && g.threadLocal) then none
+    else some 1
+  | none => none
+
 /-- The writes of a scalar static initialiser `e` of an object of type `T`
 at `pos` (6.7.9p10–11, 6.6p7–9): integer constants; `float`/`double`
 constants; complex constants, the real part then the imaginary part (6.2.5p13); pointer constants (`ptrVal`): an integer value as its bytes (a
 null pointer as zero bytes), an address as a relocation (8 bytes); for
-`nullptr_t`, a pointer constant whose value is 0 (C23 6.3.2.4); and, in
+`nullptr_t`, a pointer constant whose value is 0 (C23 6.3.2.4); in
 an integer object of pointer size, a pointer constant converted to an
-integer. `e` must have type `T`, or its non-atomic version for an atomic
+integer; and in a `_Bool` object, a pointer constant converted to `_Bool`
+(`ptrTruth`). `e` must have type `T`, or its non-atomic version for an atomic
 `T` (whose representation is the same). -/
 def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   if e.ty.ty.erase ≠ T.nonAtomic.erase then none else
@@ -2891,16 +2905,20 @@ def scalarWrites (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
     | some k, .conv .pointerToInt a _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
+    | some .bool, .conv .toBool a _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
     | _, _ => none
 
-/-- The writes of a bit-field member's initialiser: zero, or an integer
-constant of the member's type. -/
+/-- The writes of a bit-field member's initialiser: zero, an integer
+constant of the member's type, or for a `_Bool` member a pointer constant
+converted to `_Bool` (`ptrTruth`). -/
 def bitFieldInit (base : Nat) (m : Member) (bf : BitFieldLayout) : StaticInit → Option (List Write)
   | .zero => some []
   | .scalar e =>
     if e.ty.ty.erase = m.type.ty.erase then
       match e.node with
       | .intConst v => some (bitFieldWrites base bf v)
+      | .conv .toBool a _ _ =>
+        if m.type.ty = .int .bool then (ptrTruth t p a).map fun v => bitFieldWrites base bf v else none
       | _ => none
     else none
   | _ => none
@@ -2960,7 +2978,7 @@ def typedWrites : CType → Nat → StaticInit → Option (List Write)
           match C.members[i]? with
           | some m =>
             match m.bitField with
-            | some bf => bitFieldInit pos m bf init
+            | some bf => bitFieldInit t p pos m bf init
             | none => typedWrites m.type.ty (pos + m.offset) init
           | none => none
         else none
@@ -2977,7 +2995,7 @@ def arrayWrites (el : CType) (sz pos : Nat) (acc : List Write) : List StaticInit
 def structWrites (base : Nat) (acc : List Write) : List Member → List StaticInit → Option (List Write)
   | m :: ms, x :: xs =>
     let w := match m.bitField with
-      | some bf => bitFieldInit base m bf x
+      | some bf => bitFieldInit t p base m bf x
       | none => typedWrites m.type.ty (base + m.offset) x
     match w with
     | some ws => structWrites base (ws ++ acc) ms xs

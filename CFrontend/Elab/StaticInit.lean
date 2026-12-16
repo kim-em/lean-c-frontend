@@ -754,11 +754,43 @@ where
     | .deref p sb => re (.deref (foldPtrConds s p) sb)
     | _ => x
 
+/-- The truth value of a pointer constant converted to `_Bool`: 0 for a
+null (or zero-valued) pointer, 1 for any other value or an address,
+unless the address may be null (that of an undefined weak symbol). -/
+def ptrTruth (s : State) (x : AExpr) : Option (Nat × Option SrcPos) :=
+  match ptrConstF s x with
+  | some (.int v, free) => some (if v == 0 then 0 else 1, free)
+  | some (.addr sym _, free) => if weakUndefined s sym then none else some (1, free)
+  | none => none
+
+/-- The value of a folded static initialiser that is a pointer constant
+converted to `_Bool` (`staticScalar`). -/
+def boolInitValue (s : State) (e : AExpr) : Option Nat :=
+  match e.node with
+  | .conv .toBool x _ _ => (ptrTruth s x).map (·.1)
+  | _ => none
+
 /-- Fold the scalar initialiser `e` (already converted to `t`) of an object
 with static storage. -/
 def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
   let ty := t.unqualNonAtomic
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc
+  -- A pointer constant converted to `_Bool` keeps its operand (as one
+  -- converted to an integer does), with the conditions on its path folded
+  -- (`foldPtrConds`); its value is 0 or 1 (`ptrTruth`).
+  if let .conv .toBool x c _ := e.node then
+    if ty.ty == .int .bool && (x.ty.ty.isPointer || x.ty.ty matches .nullptr) then
+      match ptrTruth s x with
+      | some (_, free) =>
+        noteStaticFree free
+        return mk (.conv .toBool (foldPtrConds s x) c false)
+      | none =>
+        match ptrConst s x with
+        | some (.addr ..) =>
+          throw (e.loc, "init.not-constant",
+            "initializer element is not constant: the address of an undefined weak symbol, which may be null")
+        | _ => throw (e.loc, "init.not-constant",
+            "initializer element is not constant: a pointer that is not an address constant")
   if t.ty.nonAtomic.isArithmetic then
     match (evalArithF s e).run false with
     | .ok ((v, free), ovf) =>
@@ -880,6 +912,11 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
       let st := push (.f64 re)
       { st with pieces := st.pieces.push (off + 8, .f64 im) }
     | _, _ =>
+      match e.node with
+      | .conv .toBool .. => match boolInitValue s e with
+        | some v => pushInt v
+        | none => st
+      | _ =>
       let a := match e.node with
         | .conv .pointerToInt a _ _ => a
         | _ => e
@@ -919,6 +956,8 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
           | some bf, .scalar e =>
             if let .intConst v := e.node then
               st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width v)
+            else if let some v := boolInitValue s e then
+              st := writeBits st (off + bf.unitOffset) bf.bitPos bf.width v
           | some _, _ => pure ()
           | none, mi => st := flattenInto s m.type (off + m.offset) mi st
         return st
@@ -930,9 +969,10 @@ partial def flattenInto (s : State) (t : QualType) (off : Nat) (si : StaticInit)
       | some m =>
         match m.bitField, v with
         | some bf, .scalar e =>
-          match e.node with
-          | .intConst x => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width x)
-          | _ => st
+          match e.node, boolInitValue s e with
+          | .intConst x, _ => writeBits st (off + bf.unitOffset) bf.bitPos bf.width (toBits bf.width x)
+          | _, some v => writeBits st (off + bf.unitOffset) bf.bitPos bf.width v
+          | _, _ => st
         | _, _ => flattenInto s m.type (off + m.offset) v st
       | none => st
     | _ => st

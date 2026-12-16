@@ -33,3 +33,8 @@ int *lit = (int[]){ 1, 2, 3 };
 int *cond_a = 1 ? &g : arr, *cond_b = 0 ? &g : arr, *cond_null = 0 ? &g : 0;
 /* Pointer constants converted to _Bool. */
 _Bool null_bool = (void *)0, addr_bool = &g;
+/* The typed form keeps the converted pointer (docs/AST.md, *Static and
+   thread storage*). GCC folds some of these only under a cast. */
+_Bool elem_bool = (_Bool)&arr[3], end_bool = (_Bool)(arr + 10), mem_bool = (_Bool)&ps[1].b[2];
+_Bool int_ptr_bool = (int *)0 + 1, cond_bool = (_Bool)(0 ? &g : arr + 1);
+struct BoolBits { _Bool f : 1; _Bool h : 1; _Bool g; } bool_bits = { (_Bool)&arr[2], (void *)0, (_Bool)&g };

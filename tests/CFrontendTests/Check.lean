@@ -167,8 +167,44 @@ def gNamed (qInit : StaticInit) (qConst : Bool) (flat : Array DataItem) : Progra
     gvar "q" qT (some (gi qInit qFlat)),
     gvar "p" (ptr intT) (some (gi (.scalar (e (.conv .lvalue (lv (.var (.global "q")) qT) false false) (ptr intT))) flat))]
 
+def boolT : QualType := ty (.int .bool)
+
+/-- `_Bool b = (_Bool) x;` for a pointer `x`, with `g` thread-local or weak
+and undefined as asked. -/
+def gBool (x : Expr) (flat : Array DataItem) (tls weak : Bool := false) : Program :=
+  let g := gvar "g" intT none
+  let g := if weak then { g with status := .declaration, attrs := { weak := true } }
+    else { g with threadLocal := tls }
+  withGlobals #[g, gvar "a" (ty (.array intT (.fixed 4))) none,
+    { gvar "b" boolT (some (gi (.scalar (e (.conv .toBool x true false) boolT)) flat)) with align := 1 }]
+
+/-- `struct { _Bool f : 1; } s = { (_Bool) x };` -/
+def gBoolBit (x : Expr) (flat : Array DataItem) : Program :=
+  let c : Composite :=
+    { tag := some "B", isUnion := false, size := 1, align := 1, complete := true,
+      hasFlexibleArray := false, packed := false,
+      members := #[{ name := some "f", type := boolT, offset := 0,
+                     bitField := some { unitOffset := 0, unitSize := 1, bitPos := 0, width := 1,
+                                        signed := false } }] }
+  withGlobals #[gvar "g" intT none,
+    { gvar "s" (ty (.composite 0)) (some (gi (.struct #[.scalar (e (.conv .toBool x true false) boolT)]) flat))
+      with align := 1 }] #[c]
+
+def nullP : Expr := e (.conv .nullToPointer (ic 0) false false) (ptr intT)
+
 def initTests : List TestCase :=
-  [pass "int *p = 1 ? &g : &a[2];" (gPtr (condAddr (ic 1)) #[.addr "g" 0]),
+  [pass "_Bool b = (_Bool)&a[2];" (gBool addrA2 #[.int 1 1]),
+   pass "_Bool b = (_Bool)(int *)0;" (gBool nullP #[.zeros 1]),
+   pass "_Bool b = (_Bool)((int *)0 + 1);" (gBool (e (.ptrAdd nullP (ic 1) 4 false) (ptr intT)) #[.int 1 1]),
+   reject "_Bool b = (_Bool)&a[2]; as 0" (gBool addrA2 #[.zeros 1]),
+   reject "_Bool b = (_Bool)(int *)0; as 1" (gBool nullP #[.int 1 1]),
+   reject "_Bool b = (_Bool)&g; g thread-local" (gBool addrG #[.int 1 1] (tls := true)),
+   reject "_Bool b = (_Bool)&g; g weak and undefined" (gBool addrG #[.int 1 1] (weak := true)),
+   reject "_Bool b = (_Bool)g; not a pointer constant"
+     (gBool (e (.conv .lvalue (lv (.var (.global "g")) intT) false false) intT) #[.int 1 1]),
+   pass "struct { _Bool f : 1; } s = { (_Bool)&g };" (gBoolBit addrG #[.int 1 1]),
+   reject "struct { _Bool f : 1; } s = { (_Bool)&g }; as 0" (gBoolBit addrG #[.zeros 1]),
+   pass "int *p = 1 ? &g : &a[2];" (gPtr (condAddr (ic 1)) #[.addr "g" 0]),
    pass "int *p = 0 ? &g : &a[2];" (gPtr (condAddr (ic 0)) #[.addr "a" 8]),
    reject "conditional address constant, the other arm" (gPtr (condAddr (ic 1)) #[.addr "a" 8]),
    pass "int *p = 0.5 ? &g : &a[2];"

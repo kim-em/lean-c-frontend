@@ -340,7 +340,8 @@ The bodies of the functions a program defines, under the normalisation of
   sub-statement printed as a block is the statement; null statements are
   dropped;
 - an initialisation (`Stmt.init`, and the initialisation steps of a
-  compound literal) is printed as the assignments the output performs: a
+  compound literal) is printed as the assignments the output performs
+  (none for a declaration without an initialiser, an `init` with no steps): a
   store as an assignment to the subobject, a zero step as an assignment of
   zero (a scalar) or as a zeroing of the subobject (an aggregate; the
   output's `__builtin_memcpy` from a zero object is the same), a string as

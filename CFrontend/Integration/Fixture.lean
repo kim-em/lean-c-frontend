@@ -465,7 +465,8 @@ def asmInfo : AsmInfo :=
 
 def unitB : Program :=
   let twice := defFn "twice" twiceType #[param "x" intT 4 (b 1 15 14)]
-    #[.asm asmInfo #[loc "r" intT (b 3 37 64)] #[load (loc "x" intT (b 3 46 73))],
+    #[.init "r" #[],
+      .asm asmInfo #[loc "r" intT (b 3 37 64)] #[load (loc "x" intT (b 3 46 73))],
       .ret (some (load (loc "r" intT (b 4 10 87))))]
     (b 1 5 4)
   let body := twice.body.get!

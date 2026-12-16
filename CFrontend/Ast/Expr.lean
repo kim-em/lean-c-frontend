@@ -809,9 +809,14 @@ inductive InitStep where
 
 inductive Stmt where
   | expr (e : Expr)
-  /-- The initialisation of the automatic object `name`, at the point of its
-  declaration (C11 6.8p3). A jump past this statement into the object's
-  scope leaves the object's value indeterminate. -/
+  /-- The declaration point of the automatic object `name` (C11 6.8p3):
+  each time it is reached, the steps initialise the object, or, with no
+  steps (a declaration without an initialiser; an initialiser always has a
+  step), the object's value becomes indeterminate (6.7.9p10). A jump past
+  this statement into the object's scope leaves the object's value as it
+  was (indeterminate on entry to its block). A variable length array has
+  none (its `vlaAlloc` is its declaration point), nor does a block-scope
+  `static` object. -/
   | init (name : String) (steps : Array InitStep)
   /-- A compound statement. `locals` are the automatic objects whose
   lifetime it bounds (C11 6.2.4p6): they come into existence on entry, and

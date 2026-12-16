@@ -815,12 +815,24 @@ A defined function's `FunctionBody` has:
   are blocks too (6.8.4p3, 6.8.5p5); they appear as `block` nodes only
   when they bound some object, such as a compound literal or a `for`
   declaration;
-- `init name steps`: the initialisation of the automatic object `name`, at
-  the point of its declaration (6.8p3). A declaration with an initialiser
-  becomes the object in its block's `locals` plus this statement. A `goto`
-  or `switch` that jumps past it into the object's scope skips it, and the
-  object's value is then indeterminate; the frontend warns
-  (`stmt.jump-past-init`);
+- `init name steps`: the declaration point of the automatic object
+  `name` (6.8p3). Every declaration of an automatic object that is not a
+  variable length array becomes the object in its block's `locals` plus
+  this statement, after the declaration's `vlaBound` and `vmDecl`
+  statements, if any. With an initialiser, `steps` initialise the object
+  each time the statement is reached; an initialiser always has at least
+  one step (a wholly zero one is `zero []`). Without one, `steps` is
+  empty, and each time the statement is reached the object's value
+  becomes indeterminate (6.7.9p10), as on entry to its block. A backward
+  `goto` that reaches the declaration again therefore makes the value
+  indeterminate, and reading it then is undefined. A `goto` or `switch`
+  that jumps past the statement into the object's scope skips it, and the
+  object keeps its value, which is indeterminate unless the object was
+  stored to since its block was entered. For one with an initialiser the
+  frontend warns (`stmt.jump-past-init`). A variable length array has its
+  `vlaAlloc` instead (*Variably modified types*), and a block-scope
+  `static` object (a lifted global) has no statement: its declaration is
+  never reached at run time;
 - `ite c t e` (a missing `else` is `null`), `while c body`,
   `doWhile body c`, `for cond step body init` (below);
 - `switch e body`, where `e` is the promoted controlling expression, with
@@ -2256,7 +2268,13 @@ agree:
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
-  as GCC allows;
+  as GCC allows. A `_Bool` object, element or bit-field initialised from a
+  pointer constant holds `toBool` of it (`static _Bool b = &a[3];`), the
+  pointer kept as for a pointer object, under the same rules (6.6p9: an
+  address constant, not that of a thread-local object; 6.5.6p8: `ptrAdd`
+  as for a pointer). An address that may be null (that of an undefined
+  weak symbol) is not allowed. Its value in `flat` is 0 for a null pointer,
+  1 otherwise (6.3.1.2);
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`
@@ -2695,7 +2713,11 @@ the layouts are those of the original.
   6.2.4p6). An explicit register variable is declared `register`, with its
   register as its `asm` label: `register long r10 __asm__("r10");`. Its
   initialisation stays where it was, so the output adds no code between it
-  and the `asm` that uses it.
+  and the `asm` that uses it. An object without an initialiser (an `init`
+  with no steps) is the exception: it is declared at its `init`, `T x;`,
+  so that reaching the declaration again makes its value indeterminate in
+  the output too. A variably modified one is declared at its `vmDecl`,
+  and its `init` prints nothing.
 - An initialisation (`Stmt.init`) is printed as its steps, in order, at
   the point of the declaration:
   - `store`: an assignment to the subobject, `(*(x.a + 1)) = v`. A `const`
@@ -2915,8 +2937,9 @@ normalisation:
   prints them as `.fenv`);
 - block-scope compound literals become locals initialised by comma
   expressions; automatic initialisations become assignments (and
-  `__builtin_memcpy` calls), and declarations move to the start of their
-  block;
+  `__builtin_memcpy` calls), and the declarations of objects with
+  initialisers move to the start of their block, where each is an `init`
+  with no steps;
 - a constant `sizeof` or `_Alignof` that the printer writes as its value
   (*Expressions* above) becomes that integer constant;
 - a 128-bit integer constant in the range of `long long` becomes a cast of
@@ -2982,7 +3005,8 @@ static data, and every function body, under the normalisation above:
   into the enclosing sequence and null statements dropped, so a
   sub-statement printed as a block is the statement;
 - an initialisation (`Stmt.init`, and the steps of a compound literal) is
-  listed as the assignments the output performs: a store as an assignment
+  listed as the assignments the output performs (none for an `init` with no
+  steps): a store as an assignment
   to the subobject's lvalue (elements as `*(a + i)`), a zero step on a
   scalar as an assignment of zero, a zero step on an aggregate as `(zero
   lv)`, which the output's `__builtin_memcpy` from a `__lcf_zeros` object

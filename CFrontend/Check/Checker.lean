@@ -864,6 +864,7 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
     | some k, .conv .pointerToInt a _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
+    | some .bool, .conv .toBool a _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
     | _, _ => none
 
 @[csimp] theorem scalarWrites_eq_scalarWritesC : @scalarWrites = @scalarWritesC := by
@@ -915,7 +916,7 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
           match C.members[i]? with
           | some m =>
             match m.bitField with
-            | some bf => bitFieldInit pos m bf init
+            | some bf => bitFieldInit t p pos m bf init
             | none => typedWritesA m.type.ty (pos + m.offset) init
           | none => none
         else none
@@ -938,7 +939,7 @@ def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : 
     match ms[i]? with
     | some m =>
       let w := match m.bitField with
-        | some bf => bitFieldInit base m bf xs[i]
+        | some bf => bitFieldInit t p base m bf xs[i]
         | none => typedWritesA m.type.ty (base + m.offset) xs[i]
       match w with
       | some ws => structWritesA base ms xs (i + 1) (ws ++ acc)

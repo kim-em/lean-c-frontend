@@ -977,10 +977,16 @@ def setsBound : Stmt → Option String
   | .label _ s | .case _ _ s | .default s => setsBound s
   | _ => none
 
-/-- The objects of a function body that are declared with an initialiser
-(`Ctx.declAtInit`). -/
+/-- The objects of a function body that are declared at their `init`
+statement (`Ctx.declAtInit`): with an initialiser, when they have a `const`
+part; without one (no steps), unless a `vmDecl` declares them. Reaching
+the declaration of one without an initialiser again makes its value
+indeterminate (C11 6.7.9p10), as it does in the AST. -/
 def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) :
     Std.HashSet String :=
+  let vm := foldS (fun acc _ => acc) (fun acc s => match s with
+      | .vmDecl n => acc.insert n
+      | _ => acc) ({} : Std.HashSet String) body
   foldS (fun acc e => match e.node with
       | .compoundLit n steps =>
         if hasConst c e.ty && (initPlan c e.ty steps true).isSome then acc.insert n else acc
@@ -988,7 +994,9 @@ def declaredAtInit (c : Ctx) (vars : Std.HashMap String LocalVar) (body : Stmt) 
     (fun acc s => match s with
       | .init n steps =>
         match vars[n]? with
-        | some v => if hasConst c v.type && (initPlan c v.type steps false).isSome then acc.insert n else acc
+        | some v =>
+          if steps.isEmpty then (if vm.contains n then acc else acc.insert n)
+          else if hasConst c v.type && (initPlan c v.type steps false).isSome then acc.insert n else acc
         | none => acc
       | _ => acc) {} body
 
@@ -1258,6 +1266,7 @@ def forHead? (c : Ctx) (locals : Array String) (body : Array Stmt) : Option ForH
     | #[] => return .decl v none
     | #[.init y steps] =>
       if y != x then none
+      if steps.isEmpty then return .decl v none
       if c.declAtInit.contains x then
         let items ← initPlan c v.type steps false
         return .decl v (some (.inl items))
@@ -1361,11 +1370,12 @@ partial def fenvSink (e : Expr) : M (String × Bool) := do
   let vty := ty.withQuals { volatile := true }
   let v : LocalVar := { name, source := name, type := vty, align := naturalAlign c ty.ty, loc := e.loc }
   let lv : Expr := .mk (.var (.local name)) vty .lvalue e.loc
-  let se : Expr := .mk (.stmtExpr #[name] #[.expr (.mk (.assign lv e) ty .rvalue e.loc)]
+  let se : Expr := .mk (.stmtExpr #[name] #[.init name #[], .expr (.mk (.assign lv e) ty .rvalue e.loc)]
     (some (.mk (.conv .lvalue lv false false) ty .rvalue e.loc))) ty .rvalue e.loc
   let locals := c.locals.insert name name
   let localVars := c.localVars.insert name v
-  withReader (fun c => { c with locals, localVars, fenvSafe := true, fenvParent := 0 }) (pe se)
+  let declAtInit := c.declAtInit.insert name
+  withReader (fun c => { c with locals, localVars, declAtInit, fenvSafe := true, fenvParent := 0 }) (pe se)
 
 /-- `Ctx.fenvSafe` for the operands of a node, printed where it is
 `safe`: those of an operation with the flag, an assignment, a call or a
@@ -2069,6 +2079,10 @@ partial def stmtLines (ind : String) (s : Stmt) : M (Array String) :=
   | .expr e => return #[(← discarded e) ++ ";"]
   | .init name steps =>
     let some v := c.localVars[name]? | return #[]
+    -- A declaration without an initialiser, where it was (its `vmDecl`
+    -- declares a variably modified object).
+    if steps.isEmpty then
+      return if c.declAtInit.contains name then #[localDecl c v] else #[]
     if c.declAtInit.contains name then
       if let some items := initPlan c v.type steps false then
         return #[localDeclWith c v (← initFromPlan items false)]
