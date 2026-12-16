@@ -1422,6 +1422,39 @@
         "serialise": 1.4334252345087573
       }
     },
+    "Intel(R) Xeon(R) 6973P-C": {
+      "block-chains": {
+        "check": 0.6214604777626723,
+        "elaborate": 2.661824302453551,
+        "lex": 1.4531689001100538,
+        "parse": 2.2588140091927236,
+        "preprocess": 2.4929177186508706,
+        "serialise": 0.029203081504499257
+      },
+      "block-chains [json]": {
+        "serialise": 1.4413904716949326
+      },
+      "block-deep-chains [json]": {
+        "serialise": 0.7965158368035492
+      },
+      "block-shared-chain [json]": {
+        "serialise": 0.7134431577670229
+      },
+      "block-statics": {
+        "check": 4.604647226182803,
+        "elaborate": 6.263371029382084,
+        "lex": 3.08706550258143,
+        "parse": 4.879952082397443,
+        "preprocess": 5.325781102495491,
+        "serialise": 0.15270480543239776
+      },
+      "block-statics [json]": {
+        "serialise": 4.05966217773534
+      },
+      "block-wide-params [json]": {
+        "serialise": 0.6989160071822837
+      }
+    },
     "Intel(R) Xeon(R) 6975P-C": {
       "arith-chains": {
         "check": 0.0015641375805888146,
