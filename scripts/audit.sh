@@ -46,21 +46,31 @@ for r in $roots; do
     echo "audit: target root $r is not a tracked Lean module"; exit 1;;
   esac
 done
+# The parallelism of the module checks below (checked before building).
+jobs=${AUDIT_JOBS:-$(nproc 2> /dev/null || echo 1)}
+case $jobs in ""|*[!0-9]*|0*) echo "audit: AUDIT_JOBS must be a positive integer, not '$jobs'"; exit 2;; esac
+[ "$jobs" -le 8 ] || jobs=8
 lake build CFrontend CFrontendTests lean-cfront tests audit
 # One process per module: each import of a module's environment stays mapped
 # until its process exits, so auditing every module in one process needs the
-# sum of their environments (over 50 GB), more than a CI runner has.
-lake env bash -c '
-  total=0; problems=0; status=0
-  for m in "$@"; do
-    out=$(.lake/build/bin/audit "$m") || status=1
-    printf "%s\n" "$out" | grep -v "^audit: checked " || true
-    line=$(printf "%s\n" "$out" | grep "^audit: checked " | tail -1)
-    n=$(printf "%s\n" "$line" | sed -E "s/^audit: checked ([0-9]+) constants.*/\1/")
-    k=$(printf "%s\n" "$line" | sed -E "s/.* ([0-9]+) problems$/\1/")
-    case $n$k in ""|*[!0-9]*) echo "audit: $m: no summary line"; status=1; continue;; esac
-    total=$((total + n)); problems=$((problems + k))
-  done
-  echo "audit: checked $total constants in $# modules, $problems problems"
-  [ $status -eq 0 ] && [ $problems -eq 0 ]
-' audit "${modules[@]}"
+# sum of their environments (over 50 GB), more than a CI runner has. The
+# processes run in parallel, AUDIT_JOBS at a time (by default the number of
+# processors, at most 8), and their reports are printed in module order.
+out_dir=$(mktemp -d "${TMPDIR:-/tmp}/audit.XXXXXX")
+trap 'rm -rf "$out_dir"' EXIT
+export AUDIT_OUT="$out_dir"
+printf '%s\0' "${modules[@]}" | lake env xargs -0 -P "$jobs" -n 1 sh -c '
+  .lake/build/bin/audit "$1" > "$AUDIT_OUT/$1.out" 2>&1; echo $? > "$AUDIT_OUT/$1.rc"' audit
+total=0; problems=0; status=0
+for m in "${modules[@]}"; do
+  out=$(cat "$out_dir/$m.out" 2> /dev/null || true)
+  [ "$(cat "$out_dir/$m.rc" 2> /dev/null)" = 0 ] || status=1
+  printf '%s\n' "$out" | grep -v '^audit: checked ' || true
+  line=$(printf '%s\n' "$out" | grep '^audit: checked ' | tail -1)
+  n=$(printf '%s\n' "$line" | sed -E 's/^audit: checked ([0-9]+) constants.*/\1/')
+  k=$(printf '%s\n' "$line" | sed -E 's/.* ([0-9]+) problems$/\1/')
+  case $n$k in ""|*[!0-9]*) echo "audit: $m: no summary line"; status=1; continue;; esac
+  total=$((total + n)); problems=$((problems + k))
+done
+echo "audit: checked $total constants in ${#modules[@]} modules, $problems problems"
+[ $status -eq 0 ] && [ $problems -eq 0 ]
