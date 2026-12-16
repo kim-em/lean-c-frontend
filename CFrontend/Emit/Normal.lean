@@ -976,6 +976,20 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
   let mut entry : Array Stmt := #[]
   let mut entryLocals : Array String := #[]
   let mut vars := c.vars
+  let (locals, body) := match b.body with
+    | .block ls ss => (ls, ss)
+    | s => (#[], #[s])
+  let body := match body.back? with
+    | some s => if isMainRet f s then body.pop else body
+    | none => body
+  let (alias, body) := splitParams vars (b.params.foldl (fun acc p => acc.insert p.var.name) {}) body
+  -- The qualifiers of the parameter a split one stands for: the output's
+  -- incoming parameter is not volatile (`--emit=c`, *Variably modified
+  -- types*), the parameter it initialises is.
+  let splitQuals : Std.HashMap String Quals := alias.fold (fun acc l prm =>
+    match vars[l]? with
+    | some lv => acc.insert prm lv.type.quals
+    | none => acc) {}
   for prm in b.params do
     if b.knr && !(prm.incoming.same prm.var.type) && !prm.var.type.ty.isVM then
       let inName := prm.var.name ++ "#in"
@@ -987,14 +1001,10 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       entryLocals := entryLocals.push prm.var.name
     else
       let t := if b.knr then Elab.knrIncoming prm else prm.var.type
+      let t := match splitQuals[prm.var.name]?, t with
+        | some q, .mk ty _ w => QualType.mk ty q w
+        | none, t => t
       params := params.push s!"{← localName prm.var.name} : {← liftN (ty t)}"
-  let (locals, body) := match b.body with
-    | .block ls ss => (ls, ss)
-    | s => (#[], #[s])
-  let body := match body.back? with
-    | some s => if isMainRet f s then body.pop else body
-    | none => body
-  let (alias, body) := splitParams vars (b.params.foldl (fun acc p => acc.insert p.var.name) {}) body
   let locals := locals.filter (!alias.contains ·)
   withReader (fun c => { c with vars, alias }) do
     let ls ← stmtLines (.block (entryLocals ++ locals) (entry ++ dropLeadingUninit body))

@@ -1122,6 +1122,26 @@ def declListingTests : List TestCase :=
       ((decls (elabC "int f(int n) { n++; int x; x = n; return x; }").1).splitOn "uninit").length == 1)
      (decls p)]
 
+/-- `sizeof *p` of a volatile pointer `p` to a variable length array reads
+`p` (#141). -/
+def vlaFixTests : List TestCase :=
+  let evaluated (src : String) : Bool :=
+    let (p, _) := elabC src
+    match returned? p "f" with
+    | some e => (exprNodes e).any fun x =>
+        match x.node with
+        | .comma a _ => (a.node matches .conv .toVoid ..)
+        | _ => false
+    | none => false
+  [check "sizeof *p of a volatile pointer to a VLA evaluates *p"
+     (evaluated "unsigned long f(int n, int (*volatile p)[n]) { return sizeof *p; }"),
+   check "and sizeof (*p)[0] of one to a VLA of VLAs"
+     (evaluated "unsigned long f(int n, int (*volatile p)[n][n]) { return sizeof (*p)[0]; }"),
+   check "sizeof *p of a pointer to a volatile VLA does not (must fail)"
+     (!evaluated "unsigned long f(int n, volatile int (*p)[n]) { return sizeof *p; }"),
+   check "nor of a plain pointer to a VLA (must fail)"
+     (!evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }")]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -1135,6 +1155,6 @@ def suites : List (String × List TestCase) :=
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
-   ("declaration listing", declListingTests)]
+   ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests)]
 
 end CFrontendTests.BodyTests

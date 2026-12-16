@@ -2754,7 +2754,14 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
       for bn in bs do
         if let some (_, e) := entry[bn]? then
           own := own.insert bn ("(" ++ (← withReader (fun c => { c with locals := subst, sizeOfBound := sizes, inDecl := true }) (top e)) ++ ")")
-      ps := ps.set! k (tyDecl { c with locals := own } p.var.type (printedName k))
+      -- A split parameter's incoming copy is not volatile, so that the
+      -- body's `sizeof (*a_in)`, which sets its bounds, does not read it
+      -- (the operand of `sizeof` reads a volatile pointer, #141); the
+      -- parameter itself, declared in the body, is.
+      let inTy := if split k then
+          match p.var.type with | .mk t q w => QualType.mk t { q with volatile := false } w
+        else p.var.type
+      ps := ps.set! k (tyDecl { c with locals := own } inTy (printedName k))
       for bn in bs do
         if let some d := dimOf.dimDesignator p.var.type.ty bn (printedName k) then
           sizes := sizes.insert bn d
