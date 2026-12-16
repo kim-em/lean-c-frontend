@@ -350,7 +350,9 @@ partial def params : Params → String
   | .empty => ""
   | .identList ns => joinSep ", " (ns.map (·.2))
   | .prototype ps v =>
-    let s := ps.map fun | .mk _ specs d => declSpecs specs ++ " " ++ declarator d
+    let s := ps.map fun
+      | .mk _ specs d as =>
+        declSpecs specs ++ " " ++ declarator d ++ (if as.isEmpty then "" else " " ++ attrs as)
     joinSep ", " s ++ (if v then (if ps.isEmpty then "..." else ", ...") else "")
 
 partial def typeName : TypeName → String

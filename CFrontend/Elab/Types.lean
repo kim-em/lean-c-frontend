@@ -1549,7 +1549,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       let mut infos : Array ParamInfo := #[]
       let n := params.size
       for h : i in [0:n] do
-        let .mk l specs decl := params[i]
+        let .mk l specs decl attrs := params[i]
         -- The bounds of the whole parameter declaration: its specifiers
         -- (`typeof`) and its declarator.
         let pending0 := (← get).pendingBounds
@@ -1567,6 +1567,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           throw e
         let bounds := (← get).pendingBounds
         modify fun s => { s with pendingBounds := pending0 }
+        -- The GNU attributes after the declarator, with the parameter's
+        -- others, as after a K&R parameter's declarator.
+        let d := { d with attrs := ← processAttrs H .param attrs (s.attrs.merge d.attrs) }
         let dpos := (d.name.map (·.2)).getD l.pos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
@@ -1579,7 +1582,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
         -- `mode` gives the parameter its type before the adjustment, as in
         -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
-        let d := { d with type := ← applyMode d.type (s.attrs.merge d.attrs) }
+        let d := { d with type := ← applyMode d.type d.attrs }
         let adj := adjustParam d.type d.arrayQuals
         -- `_Atomic` in the brackets makes the adjusted pointer atomic.
         let adj ← match d.arrayAtomic with

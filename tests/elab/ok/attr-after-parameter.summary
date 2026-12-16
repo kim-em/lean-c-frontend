@@ -1,0 +1,9 @@
+function f: int (int), external linkage, no definition
+function g: int (int), external linkage, external definition
+function h: int (int, int, ...), external linkage, no definition
+function k: int (int), external linkage, no definition
+function ab: int (int (*)(int), int *), external linkage, no definition
+function m: float (float), external linkage, no definition
+function m2: int (short, int (*)(signed char)), external linkage, no definition
+function m3: int (long), external linkage, no definition
+function m4: int (unsigned char), external linkage, external definition
