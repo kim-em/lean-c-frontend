@@ -33,6 +33,12 @@ structure LVal where
   /-- For a part of a complex object (`__real__`, `__imag__`): its offset in
   that object, and the object's type. -/
   partOf : Option (Nat × CType) := none
+  /-- The lvalue is a dereferenced pointer that does not designate an
+  element of an array designated by a variable or a member access
+  (`designated`): an access of one byte through it reads or writes the
+  representation of whatever object holds that byte
+  (`Access.scalarObject`). -/
+  repr : Bool := false
   deriving Inhabited
 
 /-- The result of one operand evaluation. -/
@@ -586,6 +592,30 @@ def isScalar : CType → Bool
   | .int _ | .enum _ | .float _ | .complex _ | .pointer _ | .nullptr => true
   | _ => false
 
+mutual
+/-- An lvalue that designates its object by name (`LVal.repr`): a
+variable, a member access, or an element of an array that one of those
+designates (`u.b[1]`, `*u.b`, `s.m[i][j]`). -/
+partial def designated (e : Expr) : Bool :=
+  match e.node with
+  | .var _ | .member .. | .bitField .. => true
+  | .deref p _ => designatedElem p
+  | _ => false
+
+/-- A pointer to an element of an array that `designated` holds of. -/
+partial def designatedElem (p : Expr) : Bool :=
+  match p.node with
+  | .conv .arrayDecay a _ _ => designated a
+  | .ptrAdd q _ _ _ | .vmPtrAdd q _ _ _ => designatedElem q
+  | _ => false
+end
+
+/-- Mark the access just logged for `lv`, of `n` bytes of type `ty`, as one
+to a scalar object as itself, unless it is not (`Access.scalarObject`). -/
+def markScalarAccess (lv : LVal) (ty : CType) (n : Nat) : M Unit := do
+  let isComplex := match ty with | .complex _ => true | _ => false
+  if isScalar ty && !isComplex && !(lv.repr && n == 1) then markLastScalarObject
+
 def bitRange (bf : BitFieldLayout) : Nat × Nat :=
   (bf.unitOffset + bf.bitPos / 8, bf.unitOffset + (bf.bitPos + bf.width - 1) / 8 + 1)
 
@@ -645,6 +675,7 @@ def readLV (lv : LVal) (loc : SrcPos) : M Value := do
     | .function _ | .void => internal loc "reading an object of function or void type"
     | _ =>
       let (id, o) ← checkAccess lv.ptr n lv.align false loc
+      markScalarAccess lv ty n
       if isScalar ty then effCheck id o n ty loc
       decode ty (← readBytes id o n) loc
 
@@ -658,6 +689,7 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false) : M Va
     let n ← typeSize ty
     let bs ← encode ty v loc
     let (id, o) ← checkAccess lv.ptr n lv.align true loc
+    markScalarAccess lv ty n
     let a ← getAlloc id
     if a.readOnly && !init then ub "modify-const" loc s!"write to the read-only object '{a.name}'"
     if isScalar ty then
@@ -1641,7 +1673,8 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
       | .addr _ o .., .array _ (.fixed _) | .addr _ o .., .array _ (.variable _) =>
         pure (some (o, o + (← typeSize e.ty.ty)))
       | _, _ => pure none
-    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext }
+    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext,
+             repr := !designatedElem x }
   | .member x c i =>
     let base ← objectOf dn x
     let (comp, m) ← getMember c i loc
