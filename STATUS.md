@@ -729,7 +729,16 @@ requirement `hardwarefloat`).
   thread-local object nor of an undefined weak symbol, built by
   `ptrAdd` (6.5.6p8) as for a pointer initialiser. So a consumer can check
   the address arithmetic itself. A `_Bool` initialiser that is not a
-  pointer conversion is still folded (`!!&a[3]` is `intConst 1`).
+  pointer conversion is still folded (`!!&a[3]` is `intConst 1`). A
+  symbol that a later declaration makes weak gives `intConst 1`, GCC's
+  value. In every static pointer initialiser (pointer, `pointerToInt` and
+  `toBool` operands), a conditional with a constant condition now keeps
+  only its selected arm, so a dead arm naming an automatic object
+  (`1 ? &g : p`) no longer fails the checker. The checker now rejects a
+  static initialiser that names a thread-local object anywhere, a
+  condition included (`WellTyped.scalarAddrsOK`). It also requires an
+  `init` to name a local of its innermost block or statement expression,
+  never a parameter (`Env.blockLocals`).
 - Alignment specifiers per declaration (#111): `DeclLoc` has two new
   fields, `alignas : Option Nat` and `gnuAligned : Option Nat` (JSON
   `"alignas":N` and `"gnuAligned":N`, optional members after `implicit`,

@@ -999,4 +999,58 @@ def Stmt.namesLocalL (P : String → Bool) : List Stmt → Bool
   | s :: ss => Stmt.namesLocal P s || Stmt.namesLocalL P ss
 end
 
+mutual
+/-- Whether an expression names an object or function of static storage
+(`var (global n)`) with `P n` anywhere in it (statement expressions and
+compound literals included). -/
+def Expr.namesGlobal (P : String → Bool) : Expr → Bool
+  | .mk n _ _ _ => ExprNode.namesGlobal P n
+def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
+  | .var (.global n) => P n
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+    Expr.namesGlobal P e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
+  | .atomicFence _ | .atomicSignalFence _ => false
+  | .call f ⟨args⟩ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
+  | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
+  | .compoundLit _ ⟨steps⟩ => InitStep.namesGlobalL P steps
+  | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
+def Expr.namesGlobalO (P : String → Bool) : Option Expr → Bool
+  | none => false
+  | some e => Expr.namesGlobal P e
+def Expr.namesGlobalL (P : String → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => Expr.namesGlobal P e || Expr.namesGlobalL P es
+def InitStep.namesGlobalL (P : String → Bool) : List InitStep → Bool
+  | [] => false
+  | .store _ v :: ss => Expr.namesGlobal P v || InitStep.namesGlobalL P ss
+  | _ :: ss => InitStep.namesGlobalL P ss
+def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
+  | .expr e => Expr.namesGlobal P e
+  | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps
+  | .block _ ⟨body⟩ => Stmt.namesGlobalL P body
+  | .ite c a b => Expr.namesGlobal P c || Stmt.namesGlobal P a || Stmt.namesGlobal P b
+  | .while c s | .switch c s => Expr.namesGlobal P c || Stmt.namesGlobal P s
+  | .doWhile s c => Stmt.namesGlobal P s || Expr.namesGlobal P c
+  | .for c st s _ => Expr.namesGlobalO P c || Expr.namesGlobalO P st || Stmt.namesGlobal P s
+  | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
+  | .ret e => Expr.namesGlobalO P e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesGlobal P e
+  | .vlaExit _ j => Stmt.namesGlobal P j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.namesGlobalL P outs || Expr.namesGlobalL P ins
+def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
+  | [] => false
+  | s :: ss => Stmt.namesGlobal P s || Stmt.namesGlobalL P ss
+end
+
 end CFrontend.Ast

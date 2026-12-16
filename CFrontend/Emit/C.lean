@@ -2673,23 +2673,25 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let refs := foldS (fun acc e => match e.node with
       | .var (.global s) => acc.insert s
       | _ => acc) (fun acc _ => acc) ({} : Std.HashSet String) b.body
-  let lifted := if inlineOnly then c.p.globals.filter fun g => g.linkage == .none && refs.contains g.symbol && !blockStatic g
-    else if c.p.fileAsms.isEmpty then #[] else Id.run do
-      -- With file-scope asm, the lifted block-scope statics are printed in
-      -- their function, as inline definitions print them: GCC outputs a
-      -- block-scope static at the end of the translation unit (at -O0),
-      -- not where a file-scope declaration would put it
-      -- (`fileScopeOrder`). Those it refers to first.
+  -- An inline definition prints the lifted statics it refers to, and
+  -- those their initialisers refer to (`static const _Bool b = (_Bool)&a;`
+  -- needs `a`), which may not be at file scope (6.7.4p3). With file-scope
+  -- asm, the lifted block-scope statics are printed in their function, as
+  -- inline definitions print them: GCC outputs a block-scope static at the
+  -- end of the translation unit (at -O0), not where a file-scope
+  -- declaration would put it (`fileScopeOrder`). Those it refers to first.
+  let lifted := if !inlineOnly && c.p.fileAsms.isEmpty then #[] else Id.run do
       let inBlock := blockObjects c.p.globals
       let mut byName : Std.HashMap String GlobalVar := {}
       for g in c.p.globals do
-        if g.linkage == .none && !inBlock.contains g.symbol then byName := byName.insert g.symbol g
+        if g.linkage == .none && (if inlineOnly then !blockStatic g else !inBlock.contains g.symbol) then
+          byName := byName.insert g.symbol g
       let mut out : Array GlobalVar := #[]
       let mut done : Std.HashSet String := {}
       -- Depth-first, deps before users; `(symbol, expanded)`.
       let mut stack : Array (String × Bool) :=
-        (c.p.globals.filter fun g => refs.contains g.symbol || c.staticOwner[g.symbol]? == some fi).reverse.map
-          (·.symbol, false)
+        (c.p.globals.filter fun g => refs.contains g.symbol ||
+          (!inlineOnly && c.staticOwner[g.symbol]? == some fi)).reverse.map (·.symbol, false)
       let mut fuel := 4 * c.p.globals.size + stack.size + 1
       while h : 0 < stack.size do
         if fuel == 0 then break

@@ -736,13 +736,31 @@ partial def foldPtrConds (s : State) (e : AExpr) : AExpr :=
     else e
   | .ptrAdd p i sz sub => re (.ptrAdd (foldPtrConds s p) (int i) sz sub)
   | .cond c a b =>
-    let c' : AExpr :=
-      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then foldPtrConds s c
-      else if c.node matches .intConst _ then c
+    -- The truth of a constant condition: then only the selected arm is
+    -- kept (the other need not be constant, nor refer to no automatic
+    -- object: `1 ? &g : p`), as the arm itself when it has the type of the
+    -- conditional, and otherwise with the other arm a null pointer.
+    let truth : Option Bool :=
+      if c.ty.ty.isPointer || c.ty.ty matches .nullptr then
+        match ptrConst s c with
+        | some (.int v) => some (v != 0)
+        | some (.addr sym _) => if weakUndefined s sym then none else some true
+        | none => none
       else match (evalArithV s c).run false with
-        | .ok (v, _) => .mk (.intConst (if v.isZero then 0 else 1)) (.ofType (.int .int)) .rvalue c.loc
-        | .error _ => c
-    re (.cond c' (foldPtrConds s a) (foldPtrConds s b))
+        | .ok (v, _) => some !v.isZero
+        | .error _ => none
+    match truth with
+    | some t =>
+      let (sel, dead) := if t then (a, b) else (b, a)
+      let sel := foldPtrConds s sel
+      if sel.ty.ty == e.ty.ty then sel
+      else
+        let zero : AExpr := .mk (.intConst 0) (.ofType (.int .int)) .rvalue dead.loc
+        let null : AExpr := if dead.ty.ty matches .nullptr then .mk (.intConst 0) dead.ty .rvalue dead.loc
+          else .mk (.conv .nullToPointer zero false false) dead.ty .rvalue dead.loc
+        let c' : AExpr := .mk (.intConst (if t then 1 else 0)) (.ofType (.int .int)) .rvalue c.loc
+        re (if t then .cond c' sel null else .cond c' null sel)
+    | none => re (.cond (foldPtrConds s c) (foldPtrConds s a) (foldPtrConds s b))
   | _ => e
 where
   /-- The lvalue `x` (`lvalueAddr`) with the conditions of the pointer
@@ -804,9 +822,9 @@ def staticScalar (s : State) (t : QualType) (e : AExpr) : StaticM AExpr := do
     | .error (.notConstant p why) =>
       -- `(long)&x`: an address constant converted to an integer of
       -- pointer width, as GCC accepts.
-      if let .conv .pointerToInt a _ _ := e.node then
+      if let .conv .pointerToInt a c _ := e.node then
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
-          if (ptrConst s a).isSome then return e
+          if (ptrConst s a).isSome then return mk (.conv .pointerToInt (foldPtrConds s a) c false)
         -- An integer-valued pointer constant (`(int)(void *)0`, or the
         -- implicit conversion `-fpermissive` allows): its bits, converted
         -- to the integer type as GCC does, sign-extended to a wider one

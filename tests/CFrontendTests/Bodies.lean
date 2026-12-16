@@ -1077,6 +1077,26 @@ def declPointTests : List TestCase :=
      (o1.contains "  struct E e;\n  int x;\n  __vla_bound_1 = n;" && o1.contains "for (int i;;)" &&
        emit (elabC o1).1 == o1) o1]
 
+/-- The `--emit=decls` listing keeps the place of a declaration without an
+initialiser that is not at the start of its block, so the round trip's
+comparison (`tests/emitc/run.sh`) catches one moved to the start of its
+block (above `again:` here, as in `tests/interp/ub/uninit_redeclared.c`),
+where a backward `goto` no longer reaches it. -/
+def declListingTests : List TestCase :=
+  let src := "int f(void) { int n = 0; again:; int x; if (n++) return x; x = 7; goto again; }"
+  let hoisted := "int f(void) { int n = 0; int x; again:; if (n++) return x; x = 7; goto again; }"
+  let decls (q : Program) : String := Emit.Normal.decls Target.x86_64_linux q
+  let p := (elabC src).1
+  let out := (elabC (Emit.emitC Target.x86_64_linux Dialect.default p)).1
+  [check "declaration listing: the --emit=c output lists as the original" (decls out == decls p)
+     s!"{decls p}\n{decls out}",
+   check "declaration listing: hoisting int x; above again: is caught" (decls (elabC hoisted).1 != decls p),
+   check "declaration listing: x is listed after again:, one that no label precedes is not"
+     (((decls p).splitOn "uninit").length == 2 &&
+      ((decls (elabC "int f(void) { int x; x = 1; return x; }").1).splitOn "uninit").length == 1 &&
+      ((decls (elabC "int f(int n) { n++; int x; x = n; return x; }").1).splitOn "uninit").length == 1)
+     (decls p)]
+
 def suites : List (String × List TestCase) :=
   [("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
    ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
@@ -1089,6 +1109,7 @@ def suites : List (String × List TestCase) :=
    ("type queries and identity casts", typeQueryTests), ("embedder builtins", builtinTests),
    ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
-   ("source facts", sourceFactTests), ("declaration points", declPointTests)]
+   ("source facts", sourceFactTests), ("declaration points", declPointTests),
+   ("declaration listing", declListingTests)]
 
 end CFrontendTests.BodyTests

@@ -202,6 +202,12 @@ def initTests : List TestCase :=
    reject "_Bool b = (_Bool)&g; g weak and undefined" (gBool addrG #[.int 1 1] (weak := true)),
    reject "_Bool b = (_Bool)g; not a pointer constant"
      (gBool (e (.conv .lvalue (lv (.var (.global "g")) intT) false false) intT) #[.int 1 1]),
+   pass "_Bool b = (_Bool)(&g ? &a[2] : &g);" (gBool (e (.cond addrG addrA2 addrG) (ptr intT)) #[.int 1 1]),
+   reject "_Bool b = (_Bool)(&g ? &a[2] : &g); g thread-local, in the condition only"
+     (gBool (e (.cond addrG addrA2 addrG) (ptr intT)) #[.int 1 1] (tls := true)),
+   reject "int *p = &g ? &a[2] : &g; g thread-local, in the condition only"
+     (withGlobals #[{ gvar "g" intT none with threadLocal := true }, gvar "a" (ty (.array intT (.fixed 4))) none,
+       gvar "p" (ptr intT) (some (gi (.scalar (e (.cond addrG addrA2 addrG) (ptr intT))) #[.addr "a" 8]))]),
    pass "struct { _Bool f : 1; } s = { (_Bool)&g };" (gBoolBit addrG #[.int 1 1]),
    reject "struct { _Bool f : 1; } s = { (_Bool)&g }; as 0" (gBoolBit addrG #[.zeros 1]),
    pass "int *p = 1 ? &g : &a[2];" (gPtr (condAddr (ic 1)) #[.addr "g" 0]),
@@ -482,6 +488,17 @@ def seTests : List TestCase :=
      (fWith #[.expr (e (.stmtExpr #["y"] #[] none) voidT), .ret (some (ic 0))] #[var "y" intT]),
    pass "a block-local y"
      (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .ret (some (ic 0))] #[var "y" intT] false),
+   pass "int y; in a block"
+     (fWith #[.block #["y"] #[.init "y" #[]], .ret (some (ic 0))] #[var "y" intT] false),
+   reject "a declaration of the parameter x"
+     (fWith #[.init "x" #[], .ret (some (ic 0))]),
+   reject "an initialisation of the parameter x"
+     (fWith #[.init "x" #[.store #[] (ic 1)], .ret (some (ic 0))]),
+   reject "a declaration of y in a block that is not y's"
+     (fWith #[.block #["y"] #[.block #[] #[.init "y" #[]]], .ret (some (ic 0))] #[var "y" intT] false),
+   pass "int y; in a statement expression"
+     (fWith #[.expr (e (.stmtExpr #["y"] #[.init "y" #[]] none) voidT), .ret (some (ic 0))]
+       #[var "y" intT] false),
    reject "one local bound by two sibling blocks"
      (fWith #[.block #["y"] #[.init "y" #[.store #[] (ic 1)]], .block #["y"] #[.init "y" #[.store #[] (ic 2)]],
        .ret (some (ic 0))] #[var "y" intT] false),

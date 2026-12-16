@@ -845,7 +845,9 @@ A defined function's `FunctionBody` has:
   `name` (6.8p3). Every declaration of an automatic object that is not a
   variable length array becomes the object in its block's `locals` plus
   this statement, after the declaration's `vlaBound` and `vmDecl`
-  statements, if any. With an initialiser, `steps` initialise the object
+  statements, if any. The object is one of the `locals` of the innermost
+  enclosing block or statement expression (never a parameter; the
+  checker checks it, `Env.blockLocals`). With an initialiser, `steps` initialise the object
   each time the statement is reached; an initialiser always has at least
   one step (a wholly zero one is `zero []`). Without one, `steps` is
   empty, and each time the statement is reached the object's value
@@ -2298,7 +2300,11 @@ agree:
   `member`, `deref`, `ptrAdd` by a constant and `pointerToPointer`, as
   well as the forms GCC folds: a conditional whose condition is constant
   (only the selected arm counts; a condition on the address of a weak
-  symbol the unit does not define, which may be null, is not), the lvalue conversion of a named
+  symbol the unit does not define, which may be null, is not; the
+  elaborator keeps only the selected arm, as the pointer itself when it has
+  the conditional's type, otherwise in a conditional with the integer
+  constant condition and a null pointer for the other arm, so that the
+  other arm, which need not be constant, `1 ? &g : p`, is gone), the lvalue conversion of a named
   constant (a const object with a static initialiser, or a member of one)
   and a null or integer-valued pointer plus a constant. An integer object
   as wide as a pointer may hold `pointerToInt` of such a pointer constant,
@@ -2307,8 +2313,14 @@ agree:
   pointer kept as for a pointer object, under the same rules (6.6p9: an
   address constant, not that of a thread-local object; 6.5.6p8: `ptrAdd`
   as for a pointer). An address that may be null (that of an undefined
-  weak symbol) is not allowed. Its value in `flat` is 0 for a null pointer,
-  1 otherwise (6.3.1.2);
+  weak symbol) is not allowed, and no scalar of a static initialiser names
+  a thread-local object anywhere, also in a condition
+  (`WellTyped.scalarAddrsOK`). Its value in `flat` is 0 for a null
+  pointer, 1 otherwise (6.3.1.2). A symbol that only a later declaration
+  makes weak (`extern int g; _Bool b = &g; extern int g
+  __attribute__((weak));`), whose address GCC took as not null where the
+  initialiser was, gives `intConst 1` instead, since the program's merged
+  declarations say it may be null;
 - `flat`, a list of `DataItem`s laid out consecutively from offset 0,
   covering the object exactly: `zeros n`, `int width value` (1, 2, 4 or 8
   bytes, little-endian), `float32 bits`, `float64 bits`, `float80 bits`
@@ -3045,9 +3057,19 @@ static data, and every function body, under the normalisation above:
   a declaration, are not listed for the same reason. Blocks without locals are spliced
   into the enclosing sequence and null statements dropped, so a
   sub-statement printed as a block is the statement;
+- a declaration without an initialiser (an `init` with no steps) is
+  listed as `uninit v` where it is, unless no label (or `case` or
+  `default` label) comes before it in its block or statement expression,
+  at any depth, or it directly follows the `vmDecl` of its object: only
+  entering the block (or the object's scope) reaches one of these, which
+  makes the value indeterminate anyway, and the output declares objects at
+  the start of their block, the objects it adds after the bounds of the
+  parameters' types, and a variably modified object at its `vmDecl`,
+  followed by an assignment of its initialiser. So the comparison catches
+  a declaration moved above a label, where a backward `goto` no longer
+  reaches it;
 - an initialisation (`Stmt.init`, and the steps of a compound literal) is
-  listed as the assignments the output performs (none for an `init` with no
-  steps): a store as an assignment
+  listed as the assignments the output performs: a store as an assignment
   to the subobject's lvalue (elements as `*(a + i)`), a zero step on a
   scalar as an assignment of zero, a zero step on an aggregate as `(zero
   lv)`, which the output's `__builtin_memcpy` from a `__lcf_zeros` object
