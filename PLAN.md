@@ -394,6 +394,11 @@ GNU extensions required for glibc and common code:
     `gnu_inline`, or a C99 inline definition without an external one), not
     in a `static` inline one (#100);
   - from milestone 9, the `__atomic_*` and `__sync_*` builtins;
+  - optionally, from milestone 16, Clang's
+    `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on
+    `float` and `double` scalars: IEEE 754-2019 `minimum`, `maximum`,
+    `minimumNumber` and `maximumNumber`, through `lean-hardware-float`,
+    and reported by the built-in preprocessor's `__has_builtin`;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges.
 
@@ -459,7 +464,10 @@ the Lean code. The meaning of every node is defined by the interpreter (see
 
 **Types**
 - Typedefs are fully expanded. Each type records the typedef name it was
-  written with, for diagnostics.
+  written with, for diagnostics and for consumers' lints. This name is a
+  stable, documented field of the AST and its JSON (`docs/AST.md`): the
+  outermost typedef name as written, kept on parameters, results, members
+  and declared objects. It is never part of a type's identity.
 - Every integer type records its *standard kind*: `char`, `signed char`,
   `unsigned char`, `short`, `int`, `long`, `long long` (each signed or
   unsigned), `_Bool`, an enum, or the C23 fixed-underlying-type enums.
@@ -497,6 +505,9 @@ the Lean code. The meaning of every node is defined by the interpreter (see
     definition;
   - its symbol name (after any `__asm__` label), section, alias target and
     weak/visibility attributes;
+  - its provenance: the presumed file and line of the declaration, whether
+    that file is a system header, and the SHA-256 of the file's contents.
+    A header found through `-I` is not a system header;
   - for thread-local objects, the requested TLS model;
   - its alignment.
 - `inline`, `extern inline` and `static inline` follow C11 6.7.4. Each
@@ -868,6 +879,33 @@ CLI: `lean-cfront [options] file.c`. The options are the usual
 Output is deterministic: the same input and options produce byte-identical
 output, whatever the scheduling of parallel elaboration.
 
+**Embedding C in Lean** (milestone 16). A separate library,
+`CFrontendEmbed`, imports `Lean`; `CFrontend` itself does not.
+- `include_c "f.c"` is a term elaborator. It elaborates the file with the
+  built-in preprocessor in a pinned environment, and gives the elaborated
+  program as a Lean literal, together with the environment's record.
+  Consumers compile and prove that literal; they never re-elaborate.
+- **The pinned environment.** An `Env` built from a manifest: the target,
+  dialect, profile and macros, and an ordered list of include roots (for
+  example a toolchain's header directories and the host's system
+  directories), each a user or a system directory. The external
+  preprocessor is never used. Headers outside the toolchain, such as the
+  host's glibc headers that `<stdlib.h>` reaches, are not vendored: the
+  record hashes them like any other file, so on a host whose headers
+  differ, re-elaboration fails with an error naming the file.
+- **The record.** Every file read, as its root and relative path with the
+  SHA-256 of its contents, and every lookup (`#include`, `#include_next`,
+  `__has_include`) with its result, including the candidates found
+  absent. A record that no longer matches the disk is an error naming the
+  first file that differs.
+- **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
+  decoding it gives back the identical value. Elaborating the same input
+  with the same record gives a byte-identical literal.
+- Lake rebuilds a module that uses `include_c` when a recorded file
+  changes, through a documented lakefile pattern.
+- Nothing here knows about any particular header. Tests of particular
+  headers (for example Lean's `lean.h`) belong to their consumers.
+
 ## Integration with the compiler core
 
 The frontend exists to feed a downstream Lean compiler core, so the
@@ -1033,7 +1071,8 @@ for this repository go under `tests/` (Apache-2.0).
         scope as of its position in the source, and string literals and
         lifted statics are merged in a deterministic order.
 12. **Determinism.** Run the corpus twice, with different parallelism
-    settings, and compare outputs byte for byte.
+    settings, and compare outputs byte for byte. From milestone 16, do the
+    same for `include_c` literals, in two checkouts at different paths.
 13. **Second target.** From milestone 12, the layout, static data and enum
     cross-checks also run for `Target.aarch64_linux` against
     `aarch64-linux-gnu-gcc`, and the round trip runs under
@@ -1141,6 +1180,7 @@ requests.
 | `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main`; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
+| `lean-verified-c-compiler` 14 | `lean-c-frontend` 16 |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -1230,6 +1270,20 @@ work in other repositories, so they take priority within its plan.
     including uses that produce no value (`char a[sizeof(long double)];`),
     for consumers that cannot compile them. `long double _Complex` stays
     rejected.
+16. **Embedding C in Lean** (see *Outputs*): `include_c`, the pinned
+    environment and its record, and the freeze; typedef names as a stable
+    AST field; declaration provenance with file hashes; optionally the
+    elementwise builtins. Exit criteria:
+    - a file including headers from two roots freezes to byte-identical
+      literals in two runs and in two checkouts;
+    - changing one byte of a header, or adding a file earlier in the
+      search list, is reported with that file's name;
+    - the decoded literal equals `elaborate` on the same input;
+    - JSON round-trips typedef names and provenance, and a parameter
+      written with a typedef is distinguishable from one written as its
+      expansion;
+    - with the elementwise builtins, each is differentially tested
+      against Clang, including signed zeros and NaNs.
 
 ## Definition of done
 
