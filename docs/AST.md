@@ -758,7 +758,9 @@ Each `GlobalVar` records:
   `align` 4 and `explicitAlign` 2);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes
   (`section` on a parameter, a member, a typedef or an automatic object
-  is an error, `attr.section-not-allowed`, as in GCC). A
+  is an error, `attr.section-not-allowed`, as in GCC; a C23
+  `[[gnu::section]]` after the type specifiers appertains to the type and
+  is ignored with a warning, `attr.ignored`, as GCC ignores it). A
   `section` or assembler name that conflicts with one an earlier
   declaration gave is ignored with a warning (`attr.section-conflict`,
   `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias

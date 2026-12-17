@@ -249,6 +249,14 @@ def review2 : List TestCase :=
        "void k(x) int x __attribute__((used)); { (void)x; }"))
      ["attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored",
       "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored"],
+   -- A C23 section attribute after the type specifiers appertains to the
+   -- type: ignored with a warning, as GCC does (#140 review).
+   checkEq "a C23 section on the type is ignored, on a typedef and on an object"
+     (warningIds { std := .c23, gnu := true } "typedef int [[gnu::section(\".x\")]] T;\nint [[gnu::section(\".y\")]] v;\nT t;")
+     ["attr.ignored", "attr.ignored"],
+   checkEq "a C23 section on the type gives the object none"
+     (objectSymbols { std := .c23, gnu := true } "int [[gnu::section(\".y\")]] v; int [[gnu::section(\".z\")]] w [[gnu::section(\".w\")]];")
+     [("v", "v", none), ("w", "w", some ".w")],
    checkEq "a section on a typedef is an error"
      (errorIds gnu17 "typedef int T __attribute__((section(\".x\")));\n__attribute__((section(\".y\"))) typedef void F(void);\nT t;")
      ["attr.section-not-allowed", "attr.section-not-allowed"],

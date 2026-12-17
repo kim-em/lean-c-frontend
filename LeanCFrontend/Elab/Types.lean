@@ -926,6 +926,16 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   for h : k in [0:runStarts.size] do
     let stop := runStarts[k + 1]?.getD attrList.size
     let ai ← processAttrs H site (attrList.extract runStarts[k] stop)
+    -- A C23 `section` attribute after the type specifiers appertains to the
+    -- type, which it does not apply to: GCC ignores it with a warning, on a
+    -- typedef as on an object (#140 review).
+    let ai ← match ai.sectionPos with
+      | some sp =>
+        if typeAttrs.contains sp then
+          warn sp "attr.ignored" "'section' attribute does not apply to types"
+          pure { ai with sectionName := none, sectionPos := none }
+        else pure ai
+      | none => pure ai
     if firstAligned.isNone then firstAligned := ai.lastAligned
     modes := ai.modes ++ modes
     attrs0 := attrs0.merge ai
