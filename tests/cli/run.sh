@@ -90,6 +90,20 @@ expect layout 0 "" "member struct S i offset 4" -- --emit=layout layout.c
 printf '_Thread_local int t = 1;\n__thread long z;\n_Atomic int a = 2;\n' > tls.c
 expect data-tls 0 "" "object t 4 tls-data" -- --emit=data tls.c
 expect data-tls-zero 0 "" "object z 8 tls-zero" -- --emit=data tls.c
+# An initialized object too large for its defined-bit mask (one byte per
+# byte of the object) is refused, not built (#262: 2^62 bytes overflowed the
+# runtime's allocation), each kind of initializer on its own, at the
+# object's position; one without an initializer needs no mask. (The
+# boundary, 2^24 bytes, is checked by tests/perf/run.sh.)
+printf 'int x;\nchar d[1L << 62] = "abc";\n' > data-huge-str.c
+expect data-huge-str 1 "data-huge-str.c:2:6: error:" - -- --emit=data data-huge-str.c
+expect data-huge-str-id 1 "[unsupported.data-size]" - -- --emit=data data-huge-str.c
+expect data-huge-str-range 1 '"range":{"start":{"file":"data-huge-str.c","line":2,"col":6}' - -- --diagnostics=json --emit=data data-huge-str.c
+printf 'int e[1L << 60] = {};\n' > data-huge-empty.c
+expect data-huge-empty 1 "[unsupported.data-size]" - -- --emit=data data-huge-empty.c
+printf 'char d[1L << 62];\nchar s[4] = "ab";\n' > data-large.c
+expect data-large 0 "" "object d 4611686018427387904 zero" -- --emit=data data-large.c
+expect data-small-mask 0 "" "  defined ffffffff" -- --emit=data data-large.c
 expect summary-tls 0 "" "object t: int, external linkage, definition, align 4, thread-local" -- tls.c
 printf '_Atomic int a;\nint f(void) { return a++; }\n' > atomic.c
 expect summary-atomic 0 "" "  atomic operations: fetch-add seq_cst" -- atomic.c

@@ -429,14 +429,22 @@ where
     | some bf => setBits m (8 * (off + bf.unitOffset) + bf.bitPos) bf.width
     | none => go mem.type (off + mem.offset) sub m
 
+/-- The largest initialized object whose defined-bit mask `--emit=data`
+prints (one mask byte per object byte, two hexadecimal digits each): 2^24
+bytes, the bound on the elements of an initialized array
+(`maxInitElements`). -/
+def maxDataMaskBytes : Nat := 2 ^ 24
+
 /-- The static data of every defined object, one block per object:
 `object SYMBOL SIZE SECTION-KIND`, then one line per flattened item
 (`zeros N`, `int W V`, `f32 BITS`, `f64 BITS`, `addr SYMBOL OFFSET`) and,
 for an explicitly initialised object, `defined MASK` (`definedMask`, in
 hexadecimal); and each string literal as `string SYMBOL ELEMSIZE` with its
 code units. A tentative definition is zero (`zero`, with no items, when it
-is writable); a common symbol is `common`, followed by its alignment. -/
-def staticData (opts : Options) (p : Program) : String := Id.run do
+is writable); a common symbol is `common`, followed by its alignment. An
+explicitly initialized object of more than `maxDataMaskBytes` bytes is an
+error, at the object's position (#262). -/
+def staticData (opts : Options) (p : Program) : Except (String × SrcPos) String := do
   let s := tablesState opts p
   let mut out := ""
   for g in p.globals do
@@ -467,6 +475,11 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
       let hex (b : Nat) : String :=
         let d (k : Nat) := "0123456789abcdef".get ⟨k⟩
         String.mk [d (b / 16), d (b % 16)]
+      -- The mask has one byte per byte of the object (#262): refused past
+      -- `maxDataMaskBytes`, rather than built (2^62 bytes overflowed the
+      -- runtime's allocation).
+      if size > maxDataMaskBytes then
+        throw (s!"object {g.symbol}: the defined-bit mask of an initialized object of more than {maxDataMaskBytes} bytes ({size}) is not supported", g.loc)
       out := out ++ "  defined " ++ String.join ((definedMask s g.type gi.typed ext).toList.map hex) ++ "\n"
     else if kind == "rodata" then
       out := out ++ s!"  zeros {size}\n"
