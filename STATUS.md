@@ -983,6 +983,16 @@ requirement `hardwarefloat`).
   prints the generic builtin. Documents written before have no `buffer`
   members, so they decode as typed accesses, their meaning then:
   regenerate them.
+- Volatile `atomic_flag` accesses (#177; no new constructor or member):
+  the byte that `__atomic_test_and_set` and `__atomic_clear` access, and
+  so `atomic_flag_test_and_set` and `atomic_flag_clear` (and their
+  `_explicit` forms), which GCC's `<stdatomic.h>` maps to them, is now a
+  `volatile unsigned char` lvalue also when the argument points to an
+  `atomic_flag` that is not volatile, or is a `void *`, as the standard
+  operations' `volatile atomic_flag *` parameter makes it (C17 7.17.8).
+  Before, it was volatile only when the argument's pointee was. The GNU
+  builtin on a `_Bool` or character object that is not volatile still
+  accesses it through a non-volatile lvalue.
 - Declaration points (#60; no new constructor, JSON stays at version 1):
   every automatic object declared without an initialiser now has a
   `Stmt.init name #[]` statement where it is declared (C17 6.8p3). Before,

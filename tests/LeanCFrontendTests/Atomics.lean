@@ -317,6 +317,15 @@ def elabTests : List TestCase :=
    shape "__atomic_clear of an object that is not volatile does not access a volatile lvalue"
      "_Bool flag; void f(void) { __atomic_clear(&flag, 5); }" "f" isStore
      (fun x => match x.node with | .atomicStore o _ _ _ => !o.ty.quals.volatile | _ => false),
+   shape "atomic_flag_clear through a void * stores through a volatile lvalue, as its volatile atomic_flag * parameter does (#177)"
+     "void *vp; void f(void) { __atomic_clear(vp, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ _ => o.ty.quals.volatile | _ => false),
+   shape "atomic_flag_test_and_set through a void * exchanges through a volatile lvalue (#177)"
+     "void *vp; _Bool f(void) { return __atomic_test_and_set(vp, 5); }" "f" isXchg
+     (fun x => match x.node with | .atomicExchange o _ _ _ => o.ty.quals.volatile | _ => false),
+   shape "atomic_flag_clear of an atomic_flag that is not volatile stores through a volatile lvalue (#177)"
+     "typedef _Atomic struct { _Bool v; } flag_t; flag_t b; void f(void) { __atomic_clear(&b, 5); }" "f" isStore
+     (fun x => match x.node with | .atomicStore o _ _ _ => o.ty.quals.volatile | _ => false),
    addressOperandUnsigned "int *p; void f(void) { __atomic_fetch_add(&p, -4, 0); }" "f",
    addressOperandUnsigned "int *p, *q; void f(void) { __atomic_fetch_sub(&p, q, 0); }" "f",
    addressOperandUnsigned "_Atomic(char *) p; void f(int n) { __atomic_add_fetch(&p, -n, 5); }" "f",

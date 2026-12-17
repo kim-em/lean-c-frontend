@@ -2232,22 +2232,30 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
           let (pre, refs) ← bindUnseq pos #[(p, true), (e, false)]
           pure (some pre, refs[0]!)
       | none => pure (none, p)
+    -- GCC's `<stdatomic.h>` maps the standard `atomic_flag` operations
+    -- to these builtins. The standard interface is told from the GNU
+    -- builtin, whose objects are `_Bool` or `char`, by its object: an
+    -- `atomic_flag`, a structure in GCC's header.
+    let flag := match pt.ty.nonAtomic with
+      | .composite _ => true
+      | _ => false
     -- The flag is the byte at `p`, set to 1 (GCC's `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`),
     -- accessed as an `unsigned char` lvalue that keeps the pointee's
-    -- `volatile` (an access to a volatile object, C11 6.7.3p7).
-    let byteT : QualType := .mk ucharT.ty { volatile := pt.quals.volatile } none
+    -- `volatile` (an access to a volatile object, C11 6.7.3p7). The
+    -- standard operations take a `volatile atomic_flag *` (C11 7.17.8.1,
+    -- 7.17.8.2), so their access is volatile whatever the argument's
+    -- pointee (#177): for an `atomic_flag`, and for a `void *`, which may
+    -- hide a volatile flag and which a volatile access refines (an access
+    -- to a volatile object through a non-volatile lvalue is undefined,
+    -- 6.7.3p6).
+    let vol := pt.quals.volatile || flag || pt.ty.isVoid
+    let byteT : QualType := .mk ucharT.ty { volatile := vol } none
     let obj := derefAs (if pt.ty.isFunction then conv .pointerToPointer p (.ofType (.pointer ucharT)) else p) byteT
     if n == "__atomic_clear" then
-      -- `atomic_flag_clear_explicit`, which GCC's `<stdatomic.h>` maps to
-      -- `__atomic_clear`, allows `memory_order_consume` (C11 7.17.8.2p2):
-      -- GCC warns and clears with `seq_cst`, which refines it (a store
-      -- with `consume` has no ordering of its own). The standard interface
-      -- is told from the GNU builtin, whose objects are `_Bool` or `char`
-      -- and for which `consume` is invalid, by its object: an
-      -- `atomic_flag`, a structure in GCC's header.
-      let flag := match pt.ty.nonAtomic with
-        | .composite _ => true
-        | _ => false
+      -- `atomic_flag_clear_explicit` allows `memory_order_consume` (C11
+      -- 7.17.8.2p2): GCC warns and clears with `seq_cst`, which refines it
+      -- (a store with `consume` has no ordering of its own). For the GNU
+      -- builtin `consume` is invalid.
       let o ← if o == .consume && flag then do
           warn pos "atomic.clear-consume" s!"invalid memory model 'memory_order_consume' for '{n}'; using 'memory_order_seq_cst'"
           pure Ast.MemOrder.seqCst
