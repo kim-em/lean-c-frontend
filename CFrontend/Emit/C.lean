@@ -2521,7 +2521,10 @@ def functionDeclLine (f : FunctionDecl) : M String := do
   let c ← read
   let cname := f.name
   let storage := if f.linkage == .internal then "static " else ""
-  let inl := if f.definition == .inlineOnly then "inline " else ""
+  -- (An inline definition, and a declaration only that is `inline`, as
+  -- another name of a symbol may be: `inline` on the declaration of a
+  -- function defined here would make the definition inline.)
+  let inl := if f.definition == .inlineOnly || (f.definition == .none && f.isInline) then "inline " else ""
   let attrs := (if f.noreturn then ["noreturn"] else []) ++ (if f.noinline then ["noinline"] else []) ++
     (if f.alwaysInline then ["always_inline"] else []) ++
     (match f.align with

@@ -774,7 +774,12 @@ requirement `hardwarefloat`).
   (through `*(T *)&x` when the types are incompatible); `--emit=c`
   declares the other names, with their labels, after the entries, and
   `--emit=summary` lists them as `shared object` and `shared function`
-  (and now shows `weak`). `Link.link` drops them.
+  (and now shows `weak`). `Link.link` drops them, and turns a reference
+  through one into one to the symbol's entry, `*(T *)&x`. A weak other
+  name read only in the body of an `always_inline` inline definition makes
+  the symbol weak when that function is called (GCC inlines it at `-O0`).
+  `--emit=c` keeps `inline` on another name that is a declaration only,
+  and `--emit=decls` now lists `inline` for every function.
 - **References record the C name they were made through** (#153,
   decision 39; in place in version 1; changes the `WellTyped`
   judgement). `VarRef.global` has a second field, `name : Option String`

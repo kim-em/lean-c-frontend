@@ -626,7 +626,9 @@ Each `GlobalVar` records:
   __asm__("x") __attribute__((weak)); int x = 1;` is a strong definition
   of `x`, and a weak one once a function body or static initialiser
   refers to `wx` (`sizeof wx` does not, nor does the body of an inline
-  definition, which GCC does not output at `-O0`). The `section`,
+  definition, which GCC does not output at `-O0`, unless it is
+  `always_inline` and called from a body that counts, since GCC inlines
+  it there at `-O0`). The `section`,
   visibility and `used` attributes of the other names have no effect on
   the definition. When no entity defines the symbol, its attributes are
   those of the names that are referenced, combined (`weak` and `used`
@@ -3340,7 +3342,7 @@ The printer has no special mode for the round trip. `tests/emitc/run.sh`
 compares the program with the elaboration of its output with
 `--emit=decls` (`CFrontend.Emit.Normal`, which does not use the printer).
 It lists every object and function with its linkage, definition, type,
-alignment and attributes, the composite and enum tables, the flattened
+alignment and attributes (for a function, `inline` too), the composite and enum tables, the flattened
 static data, and every function body, under the normalisation above:
 
 - objects and functions by name, with generated names mangled; composites
@@ -3356,7 +3358,8 @@ static data, and every function body, under the normalisation above:
   the symbols (`sharedGlobals`, `sharedFunctions`) by name, each after
   `shared NAME` and listed as an entry is (its symbol, own attributes and
   type), the body of one that is an inline definition among the bodies;
-  a reference through one of them as `@SYMBOL/NAME`; an entry's
+  a reference through one of them as `@SYMBOL/NAME`; such a name without
+  `--emit=c`'s `__lcf_kw_` prefix (a name like a GNU keyword in strict C); an entry's
   `ownAttrs` are not listed (its `attrs`, the symbol's, are);
 - bodies one statement per line, expressions as typed prefix terms
   (`(+.s32 v1 2:int)`, the arithmetic kind after the operator). Locals and

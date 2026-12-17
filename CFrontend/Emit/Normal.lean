@@ -294,12 +294,18 @@ def objectLines (ext : Std.HashMap String String) (strs : Strings) (g : GlobalVa
     if !us.isEmpty then out := out.push s!"  unions {us}"
   return out
 
+/-- A name (an `asm` operand's, or a C name of a symbol) without
+`--emit=c`'s `__lcf_kw_` prefix. -/
+def unKw (n : String) : String :=
+  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else n
+
 def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String := do
   let link := match f.linkage with
     | .external => "external"
     | _ => "internal"
   let defn := Elab.funDefName f.definition
-  let flags := (if f.noreturn then " noreturn" else "") ++ (if f.alwaysInline then " always_inline" else "") ++
+  let flags := (if f.isInline then " inline" else "") ++ (if f.noreturn then " noreturn" else "") ++
+    (if f.alwaysInline then " always_inline" else "") ++
     (if f.noinline then " noinline" else "") ++
     (match f.align with
      | some a => s!" align {a}"
@@ -376,10 +382,6 @@ The bodies of the functions a program defines, under the normalisation of
   literals by their contents; composites by their numbers there.
 -/
 
-
-/-- An `asm` operand name without `--emit=c`'s `__lcf_kw_` prefix. -/
-def unKw (n : String) : String :=
-  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else n
 
 /-- An extended `asm` template with `__lcf_kw_` dropped from its operand
 references `%[NAME]` (with modifiers, `%x[NAME]`), and nowhere else. -/
@@ -672,7 +674,7 @@ partial def px (e : Expr) : B String := do
   let pf (fe : Bool) (x : Expr) : B String := if fe then px (fenvOperand c.p c.t x) else px x
   match e.node with
   | .var (.local n) => localName n
-  | .var (.global s (some n)) => return "@" ++ target c.ext c.strs s ++ "/" ++ n
+  | .var (.global s (some n)) => return "@" ++ target c.ext c.strs s ++ "/" ++ unKw n
   | .var (.global s none) =>
     match fenvConstOf c.p s with
     | some k => px k
@@ -1075,12 +1077,14 @@ def decls (t : Target) (p : Program) : String := Id.run do
     for f in fns do out := out.push (← functionLine ext f)
     -- The other names of the symbols, by name, each as its entry is
     -- listed, after `shared NAME`.
-    let sharedG := p.sharedGlobals.qsort (·.name < ·.name)
-    let sharedF := p.sharedFunctions.qsort (·.name < ·.name)
+    -- (Without `--emit=c`'s `__lcf_kw_` prefix, `unKw`, as references
+    -- through them are listed.)
+    let sharedG := p.sharedGlobals.qsort (unKw ·.name < unKw ·.name)
+    let sharedF := p.sharedFunctions.qsort (unKw ·.name < unKw ·.name)
     for g in sharedG do
       let ls ← objectLines ext strs g
-      out := out ++ ls.modify 0 (s!"shared {g.name} " ++ ·)
-    for f in sharedF do out := out.push (s!"shared {f.name} " ++ (← functionLine ext f))
+      out := out ++ ls.modify 0 (s!"shared {unKw g.name} " ++ ·)
+    for f in sharedF do out := out.push (s!"shared {unKw f.name} " ++ (← functionLine ext f))
     -- The composites and enums are numbered by their first reference:
     -- from the objects and function types, then from the composites
     -- reached, then from the bodies, and only then, for those never
@@ -1117,7 +1121,7 @@ def decls (t : Target) (p : Program) : String := Id.run do
         k := k + 1
       else if !bodiesDone then
         bodiesDone := true
-        for (sh, f) in fns.map (none, ·) ++ sharedF.map fun f => (some f.name, f) do
+        for (sh, f) in fns.map (none, ·) ++ sharedF.map fun f => (some (unKw f.name), f) do
           if let some b := f.body then
             let vars := (b.params.map (·.var) ++ b.locals).foldl (fun m v => m.insert v.name v) {}
             let (ls, bs) := ((bodyLines f b).run { p, t, ext, strs, vars }).run { n := ← get }

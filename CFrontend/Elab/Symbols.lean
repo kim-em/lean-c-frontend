@@ -141,26 +141,43 @@ structure SymGroup where
 /-- The keys (`linkKey`) a program's references name, in its function
 bodies and static initialisers, before `resolveSymbols` replaces them: the
 C names that are referenced, for the symbol attributes (`symbolAttrsOf`).
-The body of an inline definition (`inlineOnly`) does not count: GCC (at
-`-O0`) does not output it. -/
-def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) : Std.HashSet String :=
+The body of an inline definition (`inlineOnly`) does not count, as GCC (at
+`-O0`) does not output it, unless it is `always_inline` and referenced from
+code that counts: GCC inlines a call of it even at `-O0`. -/
+def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) : Std.HashSet String := Id.run do
   let onExpr (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
     match e.node with
-    | .var (.global s) => if s.startsWith "\x00" then acc.insert s else acc
+    | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
     | _ => acc
   let rec si (acc : Std.HashSet String) : StaticInit → Std.HashSet String
     | .scalar e => foldE onExpr (fun a _ => a) acc e
     | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => si a x) acc
     | .union _ v => si acc v
     | _ => acc
-  let acc := globals.foldl (fun acc g => match g.init with
+  let mut acc := globals.foldl (fun acc g => match g.init with
     | some gi => gi.flat.foldl (fun a it => match it with
         | .addr s _ => if s.startsWith "\x00" then a.insert s else a
         | _ => a) (si acc gi.typed)
     | none => acc) {}
-  functions.foldl (fun acc fd => match fd.body with
-    | some b => if fd.definition == .inlineOnly then acc else foldS onExpr (fun a _ => a) acc b.body
-    | none => acc) acc
+  -- The inline definitions not counted (yet), by index.
+  let mut pending : Array Nat := #[]
+  for h : i in [0:functions.size] do
+    let fd := functions[i]
+    if let some b := fd.body then
+      if fd.definition == .inlineOnly then
+        if fd.alwaysInline then pending := pending.push i
+      else acc := foldS onExpr (fun a _ => a) acc b.body
+  -- The referenced `always_inline` ones, until none is left to add.
+  let mut changed := true
+  while changed do
+    changed := false
+    let (now, later) := pending.partition fun i => acc.contains (linkKey true i)
+    pending := later
+    for i in now do
+      if let some b := functions[i]!.body then
+        acc := foldS onExpr (fun a _ => a) acc b.body
+        changed := true
+  return acc
 
 /-- The symbol attributes of a symbol that several C names share, from the
 attributes of each (`own`), whether it defines the symbol, and whether it
