@@ -2136,7 +2136,10 @@ operations read and write values of the non-atomic type. The checker
 requires these shapes: a buffer load or exchange only as the right
 operand of an assignment whose value is discarded, `(void)(*r = node)`,
 and a buffer store of type `void` (`Check.bufferFormsS`), so that no
-operator takes the bytes as a value.
+operator takes the bytes as a value. Neither the object of an atomic node,
+the `expected` object of a compare-exchange, nor a buffer is an explicit
+register variable (`LocalVar.asmRegister`): the builtins take their
+addresses.
 
 **Plain operators on atomic objects** are sequentially consistent atomic
 operations (6.5.2.4p2, 6.5.16.1p2, 6.5.16.2p3): reading is `atomicLoad`,

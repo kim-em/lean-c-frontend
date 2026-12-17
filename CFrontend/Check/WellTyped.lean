@@ -2386,14 +2386,23 @@ def ptrUnderAligned (t : Target) (p : Program) : Nat → Expr → Bool
   | _ + 1, _ => false
 end
 
+/-- Whether a local is an explicit register variable (`LocalVar.asmRegister`). -/
+def isRegVar (n : String) : Bool := (Γ.vars.find? (·.name == n)).any (·.asmRegister.isSome)
+
+/-- Whether an expression is an explicit register variable. -/
+def isRegVarExpr : Expr → Bool
+  | .mk (.var (.local n)) _ _ _ => isRegVar Γ n
+  | _ => false
+
 /-- The object operand of an atomic operation: an lvalue, not a bit-field,
 of a complete non-array object type, atomic or not, whose size and
 alignment make it lock-free on the target (`Target.isLockFreeObj`; other
 objects are accessed through the generic `libatomic` functions, by calls),
 and which is not reached through an under-aligned member
-(`underAligned`), so that it has its type's alignment. -/
+(`underAligned`), so that it has its type's alignment; not an explicit
+register variable, whose address the builtins take. -/
 def AtomicObjOK (x : Expr) : Prop :=
-  x.cat = .lvalue ∧ x.isBitFieldB = false ∧ isArrayTy x.ty.ty = false ∧
+  x.cat = .lvalue ∧ x.isBitFieldB = false ∧ isRegVarExpr Γ x = false ∧ isArrayTy x.ty.ty = false ∧
   underAligned Γ.target Γ.prog 64 x = false ∧
   match sizeOfTy Γ.target Γ.prog x.ty.ty, alignOfTy Γ.target Γ.prog x.ty.ty with
   | some s, some a => Γ.target.isLockFreeObj s a = true
@@ -2407,17 +2416,18 @@ def AtomicLoadOK (x : Expr) (o : MemOrder) (T : QualType) (cat : ValueCat) : Pro
 
 /-- The value operand of a buffer form (`buffer`) of an atomic store,
 exchange or compare-exchange: the lvalue conversion of a buffer (not a
-bit-field), whose bytes the operation copies. -/
+bit-field, nor an explicit register variable, whose address the generic
+builtin takes), whose bytes the operation copies. -/
 def bufferOperandB (v : Expr) : Bool :=
   match v.node with
-  | .conv .lvalue x _ _ => !x.isBitFieldB
+  | .conv .lvalue x _ _ => !x.isBitFieldB && !isRegVarExpr Γ x
   | _ => false
 
 /-- An atomic store of an rvalue of the object's non-atomic type, with a
 store order; the result is `void`, or the stored value. In the buffer form,
 the value is the lvalue conversion of a buffer (`bufferOperandB`). -/
 def AtomicStoreOK (x v : Expr) (o : MemOrder) (buf : Bool) (T : QualType) (cat : ValueCat) : Prop :=
-  (buf = true → bufferOperandB v = true) ∧
+  (buf = true → bufferOperandB Γ v = true) ∧
   cat = .rvalue ∧ AtomicObjOK Γ x ∧ o.isStoreOrder = true ∧ v.cat = .rvalue ∧
     v.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ T.quals = {} ∧
     (T.ty = .void ∨ T.ty.erase = x.ty.ty.nonAtomic.erase)
@@ -2425,7 +2435,7 @@ def AtomicStoreOK (x v : Expr) (o : MemOrder) (buf : Bool) (T : QualType) (cat :
 /-- An atomic exchange: any order; the stored value and the result have the
 object's non-atomic type. -/
 def AtomicExchangeOK (x v : Expr) (buf : Bool) (T : QualType) (cat : ValueCat) : Prop :=
-  (buf = true → bufferOperandB v = true) ∧
+  (buf = true → bufferOperandB Γ v = true) ∧
   cat = .rvalue ∧ AtomicObjOK Γ x ∧ v.cat = .rvalue ∧ v.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧
     T.quals = {} ∧ T.ty.erase = x.ty.ty.nonAtomic.erase
 
@@ -2478,8 +2488,8 @@ bit-field) of the object's non-atomic type, which the failure case writes;
 `acq_rel` and no stronger than the success order (7.17.7.4p2); a `_Bool`
 result. -/
 def AtomicCmpxchgOK (x e d : Expr) (s f : MemOrder) (buf : Bool) (T : QualType) (cat : ValueCat) : Prop :=
-  (buf = true → bufferOperandB d = true) ∧
-  cat = .rvalue ∧ AtomicObjOK Γ x ∧ e.cat = .lvalue ∧ e.isBitFieldB = false ∧
+  (buf = true → bufferOperandB Γ d = true) ∧
+  cat = .rvalue ∧ AtomicObjOK Γ x ∧ e.cat = .lvalue ∧ e.isBitFieldB = false ∧ isRegVarExpr Γ e = false ∧
     e.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ d.cat = .rvalue ∧
     d.ty.ty.erase = x.ty.ty.nonAtomic.erase ∧ f ≠ .release ∧ f ≠ .acqRel ∧ f.rank ≤ s.rank ∧
     T.ty = .int .bool
@@ -2585,14 +2595,6 @@ def asmPinOf (x : Expr) : Option (String × String) :=
       | _ => none
     | _ => none
   n?.bind fun n => (Γ.vars.find? (·.name == n)).bind fun v => v.asmRegister.map (n, ·)
-
-/-- Whether a local is an explicit register variable (`LocalVar.asmRegister`). -/
-def isRegVar (n : String) : Bool := (Γ.vars.find? (·.name == n)).any (·.asmRegister.isSome)
-
-/-- Whether an expression is an explicit register variable. -/
-def isRegVarExpr : Expr → Bool
-  | .mk (.var (.local n)) _ _ _ => isRegVar Γ n
-  | _ => false
 
 /-- Whether an `asm` operand names an explicit register variable without
 being it (`AsmPinOperand.mentions`). -/

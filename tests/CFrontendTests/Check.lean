@@ -1021,6 +1021,23 @@ def zL := local_ "z" intT
 def toZ (node : ExprNode) : Stmt :=
   .expr (e (.conv .toVoid (e (.assign zL (e node intT)) intT) false false) voidT)
 
+/-- `void f(int x) { int y; register int r asm("r12"); stmt }`. -/
+def regBody (s : Stmt) : Program :=
+  prog #[fn "f" (.mk voidT [intT] false true) #[param "x" intT]
+    #[var "y" intT, { var "r" intT with asmRegister := some "r12" }]
+    (some (.block #["y", "r"] #[s, .ret none]))]
+def rL := local_ "r" intT
+
+def regBufferTests : List TestCase :=
+  [pass "an explicit register variable's value stored atomically"
+     (regBody (.expr (e (.atomicStore yL (rd rL) .seqCst false) voidT))),
+   reject "an explicit register variable as the buffer of a buffer store"
+     (regBody (.expr (e (.atomicStore yL (rd rL) .seqCst true) voidT))),
+   reject "an explicit register variable as an atomic object"
+     (regBody (.expr (e (.atomicStore rL (ic 1) .seqCst false) voidT))),
+   reject "an explicit register variable as the expected object of a compare-exchange"
+     (regBody (.expr (e (.atomicCompareExchange yL rL (ic 1) false .seqCst .seqCst false) (ty (.int .bool)))))]
+
 def bufferTests : List TestCase :=
   [pass "a buffer store of a buffer's lvalue conversion"
      (atomicBody (.expr (e (.atomicStore yL (rd xL) .seqCst true) voidT))),
@@ -1072,7 +1089,7 @@ def selfPromotingTests : List TestCase :=
      (unprotoConv (ty (.atomic (.float .float) 4 4)))]
 
 def suites : List (String × List TestCase) :=
-  [("checker: atomic self-promotion", selfPromotingTests), ("checker: atomic buffer forms", bufferTests), ("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
+  [("checker: atomic self-promotion", selfPromotingTests), ("checker: atomic buffer forms", bufferTests), ("checker: atomic register variables", regBufferTests), ("checker: common symbols", commonTests), ("checker: int f(int x)", addOneTests), ("checker: static initialisers", initTests),
    ("checker: bit-fields", bitTests),
    ("checker: bit-field promotion", bitPromotionTests), ("checker: calls", callTests),
    ("checker: jumps", jumpTests), ("checker: statement expressions", seTests),
