@@ -1329,7 +1329,11 @@ output, whatever the scheduling of parallel elaboration.
   before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
   `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
   (its milestone 14), so the driver does not duplicate these rules,
-  which its equivalence test checks. It is a milestone 16 deliverable,
+  which its equivalence test checks. That test needs the compiler's
+  source path to prune by the same occurrence roles (its first exit's
+  occurrence-aware slice intake, which replaces the marker-derived
+  `systemFiles` set it passes to `Slice.prune` today); until then
+  parity holds only where the two classifications agree. It is a milestone 16 deliverable,
   with a test that `include_c` and a direct call agree on the AST and
   record, and that two files with identical bytes at different
   root-relative paths give different `__FILE__` values.
@@ -1902,6 +1906,14 @@ work in other repositories, so they take priority within its plan.
         loses a profile exemption (a system-header asm label under
         `--reject=asm-label`), keeping same-profile checks for the
         builtin templates;
+      - #195 (round 25): a moved bound that already carries an `inPlace`
+        tag keeps the in-place lowering in every function kind; the
+        helper-call form applies only where the printer may strengthen a
+        tag, never where it must preserve one;
+      - #195 (round 25): same-option readback of a GNU case range in a
+        system header under `-std=c17` either keeps the dialect allowance
+        in the output (`__extension__`) or reads back under a GNU dialect,
+        keeping the strict checks for the builtin templates;
       - #192 (`include_c` and the freeze): the C normalization of
         Testing 6 drops the source-only intake facts, which JSON and the
         frozen literal keep exactly;
