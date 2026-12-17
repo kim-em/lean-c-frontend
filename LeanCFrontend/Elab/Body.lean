@@ -2975,6 +2975,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
       fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
   if s.storage == some .typedef then
     if init.isSome then fail pos "decl.typedef-init" s!"typedef '{name}' is initialized"
+    -- GCC: "section attribute not allowed for" a typedef (#140).
+    if a.sectionName.isSome then
+      error pos "attr.section-not-allowed" s!"section attribute not allowed for '{name}'"
     if s.isInline || s.noreturn then
       error pos "decl.typedef-specifier" "function specifier in a typedef"
     if s.alignas.isSome then error pos "decl.typedef-alignas" "_Alignas in a typedef"
@@ -4116,6 +4119,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           let la ← processAttrs H .param lead { s.attrs.merge dd.attrs with modes := #[] }
           let ta ← processAttrs H .param attrs { la with modes := #[] }
           rejectSection ta dd.name
+          warnIgnoredParamAttrs ta dd.type ((dd.name.map (·.2)).getD il.pos)
           let dd := { dd with type := ← applyMode dd.type (declModes s.attrs dd.attrs ta la) }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"

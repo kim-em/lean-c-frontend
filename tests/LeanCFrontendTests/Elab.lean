@@ -236,6 +236,22 @@ def review2 : List TestCase :=
    checkEq "a conflicting section is ignored with a warning"
      (warningIds gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
      ["attr.section-conflict"],
+   -- GCC ignores these attributes on a parameter with a warning (#140),
+   -- in a prototype and on a K&R parameter; `noreturn` not on a function
+   -- pointer, which it may describe, and `unused` and `mode` are honoured.
+   checkEq "attributes ignored on parameters are warned about"
+     (warningIds gnu17 ("void g(void) {}\n" ++
+       "void h(int a __attribute__((weak)), int b __attribute__((alias(\"g\"))), " ++
+       "int c __attribute__((visibility(\"hidden\"))), __attribute__((used)) int d, " ++
+       "int e __attribute__((tls_model(\"initial-exec\"))), int f __attribute__((noreturn)), " ++
+       "int __attribute__((always_inline)), int h __attribute__((noinline, gnu_inline)), " ++
+       "void (*cb)(void) __attribute__((noreturn)), int u __attribute__((unused, mode(DI))));\n" ++
+       "void k(x) int x __attribute__((used)); { (void)x; }"))
+     ["attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored",
+      "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored"],
+   checkEq "a section on a typedef is an error"
+     (errorIds gnu17 "typedef int T __attribute__((section(\".x\")));\n__attribute__((section(\".y\"))) typedef void F(void);\nT t;")
+     ["attr.section-not-allowed", "attr.section-not-allowed"],
    checkEq "the first section is kept"
      (objectSymbols gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
      [("x", "x", some ".a")],

@@ -549,6 +549,22 @@ def rejectSection (a : AttrInfo) (name : Option (String × SrcPos)) : ElabM Unit
     let what := match name with | some (n, _) => s!"'{n}'" | none => "an unnamed declaration"
     fail pos "attr.section-not-allowed" s!"section attribute not allowed for {what}"
 
+/-- GCC ignores these attributes on a parameter, with a warning (#140):
+`weak`, `alias`, `visibility`, `used`, `tls_model`, `always_inline`,
+`noinline` and `gnu_inline`, and `noreturn` unless the parameter is a
+function (pointer), which `noreturn` may describe. `a` holds every
+attribute of the parameter `t`, at `pos`. -/
+def warnIgnoredParamAttrs (a : AttrInfo) (t : QualType) (pos : SrcPos) : ElabM Unit := do
+  let fn := match t.ty with
+    | .pointer q => (q.ty matches .function _)
+    | .function _ => true
+    | _ => false
+  let ignored := [("weak", a.weak), ("alias", a.aliasOf.isSome), ("visibility", a.visibility.isSome),
+    ("used", a.used), ("tls_model", a.tlsModel.isSome), ("noreturn", a.noreturn && !fn),
+    ("always_inline", a.alwaysInline), ("noinline", a.noinline), ("gnu_inline", a.gnuInline)]
+  for (n, b) in ignored do
+    if b then warn pos "attr.ignored" s!"'{n}' attribute ignored on a parameter"
+
 /-! ## Qualifiers -/
 
 /-- Qualifiers, and whether `_Atomic` is among them. -/
@@ -1666,6 +1682,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         rejectSection ta d.name
         let d := { d with attrs := { ta with modes := declModes s.attrs d.attrs ta } }
         let dpos := (d.name.map (·.2)).getD l.pos
+        warnIgnoredParamAttrs ta d.type dpos
         if d.type.ty.isVoid then
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
             return (.mk ret [] false true, #[], none, (#[], #[]))

@@ -757,8 +757,8 @@ Each `GlobalVar` records:
   when the type needs more (`int k __attribute__((aligned(2)))` has
   `align` 4 and `explicitAlign` 2);
 - its `section`, `alias`, `weak`, `visibility` and `used` attributes
-  (`section` on a parameter or a member is an error,
-  `attr.section-not-allowed`, as in GCC). A
+  (`section` on a parameter, a member, a typedef or an automatic object
+  is an error, `attr.section-not-allowed`, as in GCC). A
   `section` or assembler name that conflicts with one an earlier
   declaration gave is ignored with a warning (`attr.section-conflict`,
   `decl.asm-label-conflict`): the first is kept, as GCC keeps it. An alias
@@ -2876,7 +2876,11 @@ composite whose size need not be a multiple of its alignment.) In
 gives `B` the natural alignment, `A`'s type has the alignment and the
 composite keeps its own, and so does an aligned typedef of an earlier
 typedef's untagged structure (`typedef S AS __attribute__((aligned(16)));`),
-which leaves `S`, and an earlier `_Alignof (S)`, unchanged. Any other
+which leaves `S`, and an earlier `_Alignof (S)`, unchanged. On a
+parameter, `weak`, `alias`, `visibility`, `used`, `tls_model`,
+`always_inline`, `noinline`, `gnu_inline`, and `noreturn` unless the
+parameter is a function pointer, are ignored with a warning
+(`attr.ignored`), as GCC ignores them. Any other
 attribute is ignored with a warning (`attr.ignored`). C23 standard
 attributes are accepted without one. Warnings from system headers are not
 reported.
