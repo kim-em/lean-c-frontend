@@ -646,13 +646,18 @@ def makeAtomic (t : QualType) (pos : SrcPos) (record : Bool := false) : ElabM Qu
 /-- `restrict` only on pointers to object types (C11 6.7.3p2), checked where
 the qualifier ends up: on the elements of an array type (`restrict A`, with
 `A` a typedef of an array, qualifies the elements, C11 6.7.3p9). -/
-partial def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
-  if t.quals.restrict then
+def checkRestrict (t : QualType) (pos : SrcPos) : ElabM Unit := do
+  -- The first type with `restrict` along the chain of arrays (through the
+  -- memo of the array types formed, `State.chains`: in constant time, not
+  -- in time proportional to the chain, issue #239).
+  let t ← if t.quals.restrict then pure (some t)
+    else if let .array .. := t.ty then pure (Ast.TypeMemo.chainOf (← get).chains t.ty).restrictElem
+    else pure none
+  if let some t := t then
     match t.ty.nonAtomic with
     | .pointer p => if p.ty.isFunction then
         error pos "decl.restrict" "restrict requires a pointer to an object type"
     | _ => error pos "decl.restrict" "restrict requires a pointer type"
-  else if let .array e _ := t.ty then checkRestrict e pos
 
 /-- A type without its qualifiers, also those of array elements, which are
 the array type's own (C11 6.7.3p9), and `_Atomic`: what C23 `typeof_unqual`
@@ -1608,7 +1613,9 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     let outer := isDirectName inner
     if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
       error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
-    let r ← directDecl H (.ofType (.array t len)) inner site
+    let a := CType.array t len
+    recordArray t len a rfl
+    let r ← directDecl H (.ofType a) inner site
     return if outer then
       { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
     else r

@@ -332,6 +332,17 @@ def gen_sibling_typedefs(n):
                    for k in range(n))
 
 
+def gen_array_typedefs(n):
+    """A chain of n typedefs of array types, each an array of the one
+    before, and an object of the last: the elaborator's layout of each
+    (`typeLayout`) and its check of `restrict` (`checkRestrict`) must not
+    walk the chain at each typedef (quadratic in n: 8.4 s at 8000, issue
+    #239)."""
+    out = ["typedef int A0[1];"] + [f"typedef A{i - 1} A{i}[1];" for i in range(1, n + 1)]
+    out.append(f"A{n} x;")
+    return "\n".join(out) + "\n"
+
+
 def gen_wide_prototypes(n):
     """One typedef F of a function type with n parameters, and n prototypes
     that each take an F (adjusted to a pointer to it): the checker must
@@ -666,7 +677,7 @@ def gen_fenv_constants(n):
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
 # global-refs and block-vla-sizeof, which test the checker, and
-# def-chain-params and sibling-typedefs, which test the elaborator, and
+# def-chain-params, sibling-typedefs and array-typedefs, which test the elaborator, and
 # function-typedefs, which tests the elaborator and the summary).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
@@ -674,7 +685,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-knr-params": ["--emit=c"], "reconstruct-directives": ["--emit=reconstruct"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
-        "sibling-typedefs": []}
+        "sibling-typedefs": [], "array-typedefs": []}
 # The phases of the shapes run with --emit=reconstruct.
 RECONSTRUCT = {"reconstruct-directives", "reconstruct-declarations", "reconstruct-attributes"}
 
@@ -734,6 +745,13 @@ SHAPES = [
     # host; on 521a0a9 it grows by 4 per doubling (issue #234).
     ("function-typedefs", gen_function_typedefs, [16000, 32000, 64000]),
     ("sibling-typedefs", gen_sibling_typedefs, [4000, 8000, 16000]),
+    # array-typedefs: summary only (the JSON encoding of a chain of
+    # pointer typedefs is typedef-pointers' case). Its elaboration takes
+    # 33, 70 and 149 ms at 8000, 16000 and 32000 on an AMD EPYC 9R14 host
+    # (1.26, 2.43 and 4.77 billion instructions for the whole run); before
+    # the fix for issue #239, 0.07 s at 2000, 0.32 s at 4000 and 8.4 s at
+    # 8000.
+    ("array-typedefs", gen_array_typedefs, [8000, 16000, 32000]),
     # wide-prototypes: before the fix for issue #245 its check took 0.49,
     # 2.1 and 9.8 s at 2000, 4000 and 8000 (4.4 per doubling), and its JSON
     # encoding 0.14, 0.54 and 2.1 s. Now its check takes 7, 16 and 38 ms at
@@ -794,6 +812,7 @@ COVERED = {
     "deep-typedef": {"elaborate", "check"},
     "function-typedefs": {"elaborate", "serialise"},
     "sibling-typedefs": {"elaborate"},
+    "array-typedefs": {"elaborate"},
     "wide-prototypes [json]": {"serialise"},
     "block-chains": {"elaborate"},
     "block-statics": {"check"},

@@ -830,4 +830,101 @@ def eqQM (M : Squash EqMemo) (a b : QualType) : EqRes a b :=
     if ua = ub then ⟨(TypeIntern.typeEq a b, M), TypeIntern.typeEq_iff⟩ else k ())
     (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
 
+/-! ### Chains of array types
+
+A chain of typedefs of array types, each an array of the one before
+(`typedef int A0[1]; typedef A0 A1[1]; ...`), makes each type as deep as
+the chain, so that the elaborator's layout of a type (`Elab.typeLayout`)
+and its check of `restrict` (`Elab.checkRestrict`), which walk the chain,
+take time quadratic in it (issue #239). `chainInfo` is what they need of a
+chain: its leaf, the product of its lengths and the largest alignment of
+its elements, and its first `restrict`-qualified element. The elaborator
+records it for each array type it forms (`ChainMemo`, keyed by address as
+the memos above), from its element's, and looks it up there: a type met
+again costs one step, not one per level. -/
+
+/-- What `Elab.typeLayout` and `Elab.checkRestrict` need of a chain of
+array types: the type below its fixed-length arrays (`leaf`), the product
+of their lengths (`mult`) and the largest alignment of their element types
+(`align`), and the first element type, through arrays of any length, with
+`restrict` (`restrictElem`). -/
+structure ChainInfo where
+  leaf : CType
+  mult : Nat
+  align : Nat
+  restrictElem : Option QualType
+
+/-- The `ChainInfo` of `.array e len`, from that of `e.ty`. -/
+@[inline] def ChainInfo.step (c : CType) (e : QualType) (len : ArrayLen) (i : ChainInfo) : ChainInfo :=
+  { leaf := if len matches .fixed _ then i.leaf else c
+    mult := match len with | .fixed n => n * i.mult | _ => 1
+    align := if len matches .fixed _ then max e.quals.align i.align else 0
+    restrictElem := if e.quals.restrict then some e else i.restrictElem }
+
+/-- The `ChainInfo` of a type, walking it. -/
+def chainInfo : CType → ChainInfo
+  | .array (.mk t q w) len => ChainInfo.step (.array (.mk t q w) len) (.mk t q w) len (chainInfo t)
+  | c => { leaf := c, mult := 1, align := 0, restrictElem := none }
+
+theorem chainInfo_array (e : QualType) (len : ArrayLen) :
+    chainInfo (.array e len) = ChainInfo.step (.array e len) e len (chainInfo e.ty) := by
+  obtain ⟨t, q, w⟩ := e
+  simp only [chainInfo, QualType.ty]
+
+/-- Array types and their `chainInfo`, by key (their address). -/
+def ChainMemo :=
+  { M : Std.HashMap UInt64 (CType × ChainInfo) //
+    ∀ (k : UInt64) (e : CType × ChainInfo), M[k]? = some e → e.2 = chainInfo e.1 }
+
+def ChainMemo.empty : ChainMemo := ⟨{}, fun k e he => by simp at he⟩
+
+instance : Inhabited (Squash ChainMemo) := ⟨Squash.mk .empty⟩
+
+/-- The recorded `chainInfo` of `c` under key `k`. -/
+def ChainMemo.get (M : ChainMemo) (k : UInt64) (c : CType) : { i : ChainInfo // i = chainInfo c } :=
+  match h : M.1[k]? with
+  | some e => if hs : same e.1 c then ⟨e.2, by rw [M.2 k e h, same_eq hs]⟩ else ⟨chainInfo c, rfl⟩
+  | none => ⟨chainInfo c, rfl⟩
+
+/-- Whether `c` is recorded under key `k`. -/
+def ChainMemo.has (M : ChainMemo) (k : UInt64) (c : CType) : Bool :=
+  match M.1[k]? with
+  | some e => same e.1 c
+  | none => false
+
+instance (c : CType) : Subsingleton { i : ChainInfo // i = chainInfo c } :=
+  ⟨fun ⟨_, ha⟩ ⟨_, hb⟩ => by subst ha; subst hb; rfl⟩
+
+/-- `chainInfo c`: through the memo when `c` is an array type there, and
+otherwise walking `c` (at once when it is not an array type). -/
+def chainOf (q : Squash ChainMemo) (c : CType) : ChainInfo :=
+  match c with
+  | .array .. => (chainOfArray q c).1
+  | c => chainInfo c
+where
+  chainOfArray (q : Squash ChainMemo) (c : CType) : { i : ChainInfo // i = chainInfo c } :=
+    Squash.lift q fun M => withPtrAddr c (fun u => M.get (key u) c) (fun _ _ => Subsingleton.elim _ _)
+
+theorem chainOf_eq (q : Squash ChainMemo) (c : CType) : chainOf q c = chainInfo c := by
+  unfold chainOf
+  split
+  next => exact (chainOf.chainOfArray q _).2
+  next => rfl
+
+/-- Record the array type `c`, `.array e len`, from the memo's
+`chainInfo` of `e.ty`: constant time when `e.ty` is not an array type or is
+recorded. -/
+def ChainMemo.record (q : Squash ChainMemo) (e : QualType) (len : ArrayLen) (c : CType)
+    (hc : c = .array e len) : Squash ChainMemo :=
+  let i := ChainInfo.step c e len (chainOf q e.ty)
+  have hi : i = chainInfo c := by simp only [i, hc, chainInfo_array, chainOf_eq]
+  Squash.lift q fun M => withPtrAddr c (fun u =>
+    if M.has (key u) c then Squash.mk M
+    else Squash.mk ⟨M.1.insert (key u) (c, i), fun k x hx => by
+      simp only [Std.HashMap.getElem?_insert] at hx
+      split at hx
+      next => simp only [Option.some.injEq] at hx; rw [← hx]; exact hi
+      next => exact M.2 k x hx⟩)
+    (fun _ _ => Subsingleton.elim _ _)
+
 end LeanCFrontend.Ast.TypeMemo

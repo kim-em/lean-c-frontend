@@ -14,6 +14,14 @@
     "array-lengths [json]": {
       "serialise": 0.7676511539269296
     },
+    "array-typedefs": {
+      "check": 0.4364500040758554,
+      "elaborate": 1.094026278151192,
+      "lex": 0.4641213567410942,
+      "parse": 0.683039254192573,
+      "preprocess": 0.7872774027167428,
+      "serialise": 0.07332093285213538
+    },
     "block-chain-params": {
       "check": 0.9750481917311621,
       "elaborate": 3.572798285237506,
