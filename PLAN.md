@@ -633,12 +633,12 @@ GNU extensions required for glibc and common code:
     the pinned Clang accepts under `-Werror=unsequenced`, and in its
     helper form, it orders the increment before the store); a fixture
     distinguishes that case from `minimum(x++, x)`. The printer prints
-    `bare` as the native call where the output dialect accepts it and
-    as the helper call elsewhere, except that `verified_extern`'s Clang
-    profile refuses elementwise builtin nodes (a printer refusal), since
-    the pinned Clang departs from IEEE in documented cases (an
-    unquieted signaling NaN, invalid raised for a quiet NaN) that
-    Testing 2 checks only against the interpreter and GCC output. An operand that creates
+    `bare` as the helper call, whose IEEE semantics is the AST's; it
+    prints the native call only for a profile whose target compiler is
+    known to agree with the AST's semantics, which the pinned Clang is
+    not (it can return an unquieted signaling NaN, or raise invalid for a
+    quiet NaN), so no current profile prints it, and `verified_extern`'s
+    Clang profile refuses elementwise builtin nodes (a printer refusal). An operand that creates
     an object of the enclosing block (a compound literal, as in an
     inline-only body passing `*(p = &(const float){1})` and later
     reading `*p`) would have its lifetime shortened when the selected
@@ -809,8 +809,9 @@ the Lean code. The meaning of every node is defined by the interpreter (see
     (`typedef int A[4]; void f(A a);` records `A` on `a`).
   - When compatible declarations within a translation unit are merged,
     each declaration's `DeclLoc` keeps the names it was written with, and
-    the merged declaration's are those of its definition, or of its first
-    declaration if there is no definition. Linking is unchanged, and
+    the merged declaration's follow the published merge rule
+    (`docs/AST.md`, #225: a merged parameter takes its spelling from the
+    first prototype, as in `void f(); typedef int I; void f(I x);`). Linking is unchanged, and
     keeps the declaration positions of the selected unit, so lints that
     compare declarations across units read the unlinked units.
 - Every integer type records its *standard kind*: `char`, `signed char`,
@@ -1613,9 +1614,12 @@ output, whatever the scheduling of parallel elaboration.
   The check also resolves the primary C file again with the same
   mapping as fresh elaboration (the manifest operand module-relative,
   the primary operand relative to the manifest's source root) under the
-  current source-root binding and compares its identity and bytes with the recorded primary
+  current source-root binding, with the same containment checks as
+  fresh `include_c` (the operand lexically inside the source root, its
+  real path inside some declared root, `docs/INTERFACE.md`), and
+  compares its identity and bytes with the recorded primary
   source, so that a root rebound to a byte-identical tree cannot pass
-  while the operand resolves outside it (a `[from verified_extern]`
+  while the operand resolves elsewhere (a `[from verified_extern]`
   request). This check is the public revalidation (*The freeze*).
 - Nothing here knows about any particular header. Tests of particular
   headers (for example Lean's `lean.h`) belong to their consumers.
@@ -1960,7 +1964,7 @@ requests.
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
 | `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository (it tests the mixed-role rejection with supplied occurrence lists); obtaining occurrence roles from real preprocessing, and testing origin-aware pruning, wait on `lean-c-frontend` 16 |
 | `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step, and compiler-side `toImage` with its loaded-call fixture over post-intake units) | nothing from another repository |
-| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened) (not a gate on this repository's publication or the compiler's first exit) |
+| `lean-verified-c-compiler` 14, the rest | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (kim-em/lean-verified-c-compiler#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened, targeting published `main`), then a later repin to the frontend commit that completes milestone 16 (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -2063,7 +2067,8 @@ work in other repositories, so they take priority within its plan.
     `lean.h` bytes, so a record generated against one fails against the
     other, and Lake resolves one revision per package. Adoption is per
     package loaded: a build that loads the compiler with this milestone
-    still needs the lvcc CFrontend repin PR (to be opened), whose scope
+    still needs the lvcc CFrontend repin PR (to be opened), then a later
+    repin to the frontend commit that completes this milestone, whose scope
     kim-em/lean-verified-c-compiler#236 owns (milestone 14,
     *Prerequisites*). A build that loads `asm_extern` with
     this milestone, with or without the compiler, needs `asm_extern`'s
