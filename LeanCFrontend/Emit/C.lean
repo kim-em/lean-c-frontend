@@ -2130,7 +2130,22 @@ partial def builtin (b : Builtin) (args : Array Expr) (n : String) : M (String �
   | .clz w => call (sized "__builtin_clz" w) as
   | .ctz w => call (sized "__builtin_ctz" w) as
   | .popcount w => call (sized "__builtin_popcount" w) as
-  | .fabs => call "__builtin_fabs" as
+  -- The variant of the operand's type: `__builtin_floorf` of a `float`.
+  | .fabs | .toIntegral _ | .copysign =>
+    let sfx := match args[0]? with
+      | some a => match a.ty.ty with
+        | .float k => k.mathSuffix
+        | _ => ""
+      | none => ""
+    -- A binary64 `long double` (`Target.longDouble64`): GCC may lower the
+    -- `l` variant of a rounding to a call of the C library's function
+    -- (`roundl`, at every optimisation level), which on x86-64 glibc
+    -- takes the x87 format; so the `double` one, on the operand converted
+    -- exactly. The normalisation equates the two (`Normal.simp`).
+    if sfx == "l" && c.t.longDouble64 && b matches .toIntegral _ then
+      let (r, _) ← call b.defaultName (as.map fun a => "(double)" ++ a)
+      return ← wrap ("(long double)" ++ r)
+    call (b.defaultName ++ sfx) as
   | .sqrt => call "__builtin_sqrt" as
   | .complex => call "__builtin_complex" as
   | .memcpy => call "__builtin_memcpy" as

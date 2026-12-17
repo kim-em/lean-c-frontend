@@ -817,6 +817,25 @@ requirement `hardwarefloat`).
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **`<math.h>` builtins with nodes** (#230; in place in version 1, from
+  the commit that fixes #230; docs/AST.md, *Builtins*). New: the
+  constructors `Builtin.toIntegral (op : IntegralOp)`, with `IntegralOp`
+  (`floor`, `ceil`, `trunc`, `round`, `rint`), JSON
+  `{"kind":"toIntegral","op":"floor"|"ceil"|"trunc"|"round"|"rint"}`, and
+  `Builtin.copysign`, JSON `{"kind":"copysign"}` (the schema has both), for
+  `__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`,
+  `__builtin_round`, `__builtin_rint` and `__builtin_copysign` and their
+  `f` and `l` variants. Changed: `Builtin.fabs` is now of every real
+  floating type, for `__builtin_fabsf` and `__builtin_fabsl` too (was
+  `double` only). The operands and the result of each have the type of
+  the spelling's suffix (`BuiltinOK`, a `WellTyped` change); the roundings
+  are floating-point operations (`Builtin.floatingOp`), with the
+  `fenvAccess` flag in the scope of `FENV_ACCESS ON`. They are nodes, not
+  calls of libm, so that a backend may expand them inline (glibc's libm
+  defines `floor` with `__builtin_floor`). `__has_builtin` is 1 for them
+  (the `l` forms where `long double` values are accepted), with both
+  preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
+  spellings.
 - **Kernel reduction of frozen programs** (#253; in place in version 1,
   from the commit that fixes #253). `decide +kernel` now decides
   properties of a literal of `include_c` (or `Embed.freezeLit`), with no

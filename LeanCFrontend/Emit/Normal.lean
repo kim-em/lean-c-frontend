@@ -552,6 +552,23 @@ def volatileView? (e : Expr) : Option String :=
     if e.ty.quals.volatile && !vt.quals.volatile && e.ty.ty == vt.ty then some n else none
   | _ => none
 
+/-- `(long double)__builtin_round((double)x)` for a binary64 `long double`
+(`Target.longDouble64`), `x` a `long double`: how `--emit=c` prints
+`__builtin_roundl(x)` and the other roundings (`Builtin.toIntegral`) there,
+where both conversions are exact. Given the outer conversion's operand `x`
+and type `ty`, the rounding of the `long double` operand. -/
+def ldbl64Rounding? (c : BCtx) (x : Expr) (ty : QualType) : Option Expr :=
+  if !c.t.longDouble64 || ty.ty != .float .longDouble || x.ty.ty != .float .double then none else
+  match x.node with
+  | .builtin (.toIntegral op) #[a] _ fe =>
+    match a.node with
+    | .conv _ y _ _ =>
+      if y.ty.ty == .float .longDouble then
+        some (.mk (.builtin (.toIntegral op) #[y] ((Builtin.toIntegral op).defaultName ++ "l") fe) ty.unqual .rvalue x.loc)
+      else none
+    | _ => none
+  | _ => none
+
 /-- The expression with conversions simplified (see above). -/
 partial def simp (c : BCtx) (e : Expr) : Expr :=
   match e with
@@ -570,6 +587,7 @@ partial def simp (c : BCtx) (e : Expr) : Expr :=
       | .conv .intPromotion y _ _, .int (.bits ..), t => if sameLoose x.ty.ty t then x else y
       | _, _, _ => x
     if k != .toVoid && sameLoose x.ty.ty ty.ty then x
+    else if let some r := ldbl64Rounding? c x ty then r
     else match x.node, ty.ty, x.ty.ty with
       | .intConst v, .int kk, .int _ | .intConst v, .int kk, .enum _ =>
         .mk (.intConst (Elab.wrapTo c.t kk v)) ty.unqual .rvalue loc

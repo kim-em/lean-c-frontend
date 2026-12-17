@@ -1673,10 +1673,10 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     if k == .longDouble then
       fail pos "unsupported.builtin" s!"{n} of long double operands is not supported"
     return some (mk (.elementwise op) #[a, b] (.ofType (.float k)))
-  | "__builtin_fabs" | "__builtin_sqrt" =>
+  | "__builtin_sqrt" =>
     nargs 1
     let d : QualType := .ofType (.float .double)
-    return some (mk (if n == "__builtin_fabs" then .fabs else .sqrt) #[← argAs 0 d] d)
+    return some (mk .sqrt #[← argAs 0 d] d)
   | "__builtin_memcpy" =>
     nargs 3
     let vp : QualType := .ofType (.pointer (.ofType .void))
@@ -1765,6 +1765,17 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     vaArgPackContext pos n
     fail pos "expr.va-arg-pack" "'__builtin_va_arg_pack()' may only be the last argument of a call of a variadic function"
   | _ =>
+    -- `fabs`, the roundings to an integral value and `copysign`, of
+    -- `double`, `float` (`f`) or `long double` (`l`): GCC's prototypes, of
+    -- that type, so the arguments convert to it.
+    if let some (b, k) := Ast.mathBuiltin? n then
+      let ty : QualType := .ofType (.float k)
+      requireLongDouble pos ty.ty
+      let arity := if b matches .copysign then 2 else 1
+      nargs arity
+      let mut xs : Array AExpr := #[]
+      for i in [0:arity] do xs := xs.push (← argAs i ty)
+      return some (mk b xs ty)
     if let some (op, k) := Ast.typedOverflowBuiltin? n then
       -- GCC's prototype: `_Bool (T, T, T *)`.
       nargs 3

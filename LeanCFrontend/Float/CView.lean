@@ -376,6 +376,27 @@ def toRat? : FloatBits → Option Rat
     if s then -mag else mag
   | binary128 b => IEEEFloat.Bits.toRat? (f := q) b
 
+/-! ## Rounding to an integral value -/
+
+/-- `v` rounded to an integral value of its own format in the direction
+`rm` (IEEE 754's `roundToIntegral`; C11 7.12.9: `floor` is `.down`, `ceil`
+`.up`, `trunc` `.towardZero`, `round` `.nearestAway`, `rint` the current
+mode), and whether the result differs from `v` (inexact). A finite `v`,
+`(-1)^s × m × 2^e`, is unchanged when `e ≥ 0`; otherwise `m / 2^-e` is
+rounded to an integer by the library's `IEEEFloat.Ref.roundDiv`, which is
+converted back (`ofInt`, exactly: it has at most the bits of `m`) with the
+sign of `v`, so that `ceil(-0.5)` is `-0`. An infinity, a NaN and an x87
+encoding outside the model are given as `v + v` (an infinity unchanged, a
+NaN quietened, an unsupported encoding the default NaN), as the arithmetic
+of the target gives them. -/
+def roundIntegral (a64 : Bool) (rm : IEEEFloat.RoundingMode) (v : FloatBits) : FloatBits × Bool :=
+  match v.toSigExp? with
+  | none => (add a64 v v, false)
+  | some (s, m, e) =>
+    if 0 ≤ e then (v, false) else
+    let (n, inexact) := IEEEFloat.Ref.roundDiv rm s m (2 ^ (-e).toNat)
+    ((ofInt v.format (n : Int)).copysign v, inexact)
+
 /-- `toInt?` is the library's specification of truncation: for the IEEE
 formats `IEEEFloat.Spec.toInt?`, for x87 extended the x87 model's
 specification form `X86Float.X87.toInt?` (the truncation of the operand's

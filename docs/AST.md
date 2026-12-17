@@ -2494,7 +2494,10 @@ so that each `stringLit` of its symbol is a use of `__func__`.
 | `trap` | `__builtin_trap()` | | `void` |
 | `bswap w` | `__builtin_bswap16/32/64` | unsigned of width `w` | the same |
 | `clz w`, `ctz w`, `popcount w` | `__builtin_clz` etc., with `l`/`ll` | unsigned of width `w` | `int` |
-| `fabs`, `sqrt` | `__builtin_fabs`, `__builtin_sqrt` | `double` | `double` |
+| `sqrt` | `__builtin_sqrt` | `double` | `double` |
+| `fabs` | `__builtin_fabs`, `__builtin_fabsf`, `__builtin_fabsl` | `double`, `float`, `long double` | the same |
+| `toIntegral op` | `__builtin_{floor,ceil,trunc,round,rint}`, with `f`/`l` | `double`, `float`, `long double` | the same |
+| `copysign` | `__builtin_copysign(x, y)`, with `f`/`l` | both `double`, `float` or `long double` | the same |
 | `memcpy` | `__builtin_memcpy` | `void *`, `const void *`, `size_t` | `void *` |
 | `elementwise op` | `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}(a, b)` (with `--elementwise-builtins`) | both `float` or both `double` | the same |
 | `overflow op` | `__builtin_{add,sub,mul}_overflow(a, b, r)` | promoted integers (including `__int128`), pointer to integer | `_Bool` |
@@ -2618,6 +2621,37 @@ what a pointer variable points to), and it gives the unknown one where
 `p` has side effects. A consumer may therefore always answer "unknown",
 as the interpreter does. The call is not a constant expression (GCC's is
 not either, in an integer constant expression or a static initialiser).
+
+**The `<math.h>` builtins with nodes** (#230) are `fabs`, the roundings
+to an integral value (`toIntegral op`, with `IntegralOp`: `floor`, `ceil`,
+`trunc`, `round`, `rint`) and `copysign`, each in the three spellings of
+its type: `__builtin_F` of `double`, `__builtin_Ff` of `float` and
+`__builtin_Fl` of `long double` (`Ast.mathBuiltin?`). Each argument is
+converted to that type, as for GCC's prototype (`__builtin_floor(7)`
+converts `7` to `double`), and the node's operands and type are of it
+(`BuiltinOK`). The `l` spellings are accepted only where `long double`
+values are, as for any other `long double` value. The value is that of the
+C function of that name (C11 7.12.7.2, 7.12.9, 7.12.11.1): `floor`, `ceil`
+and `trunc` round toward negative infinity, positive infinity and zero,
+`round` to nearest with halfway cases away from zero, `rint` in the current
+rounding mode; infinities, zeros and integral values are unchanged and a
+result of zero has the operand's sign (`ceil(-0.5)` is `-0.0`); `copysign`
+is `x` with the sign bit of `y`, also for NaNs. The roundings are
+floating-point operations (`Builtin.floatingOp`): in the scope of
+`FENV_ACCESS ON` they carry the `fenvAccess` flag, and `rint` then rounds
+in the dynamic mode and raises inexact when the result differs from the
+operand (C11 F.10.6.4); all of them raise invalid for a signalling NaN.
+`fabs` and `copysign` are sign operations, which raise nothing. These are
+nodes, not calls of `floor` and the others, so that a consumer can expand
+them inline: glibc's libm defines `floor` with `__builtin_floor` where the
+compiler has an instruction for it, and a call of `floor` there would be
+a call of the function being defined. GCC at `-O0` on x86-64 calls the
+libm function for the roundings (`--emit=c` prints the builtin again;
+for a binary64 `long double` the `double` one, *Idempotence*), and
+expands `fabs` and `copysign` inline. Like `fabs`, they are not constant
+expressions here: in a static initialiser or an integer constant
+expression, where GCC folds them, they are `init.not-constant` (or make
+the array a VLA).
 
 **`elementwise op`** is one of Clang's
 `__builtin_elementwise_minimum`, `__builtin_elementwise_maximum`,
@@ -3693,6 +3727,12 @@ normalisation:
   promotion of a bit-field's value to a `bits` kind (which the printer
   leaves implicit) is dropped under a conversion to another type;
 - the structure `__lcf_bits` that spells the `bits` kinds is not listed;
+- for a binary64 `long double` (`x86_64-linux-ldbl64`), a rounding of a
+  `long double` (`toIntegral`), which the printer writes as the `double`
+  one between conversions (`(long double)__builtin_round((double)x)`:
+  GCC lowers `__builtin_roundl` to a call of the C library's `roundl`,
+  which on x86-64 glibc takes the x87 format), is that rounding of `x`
+  again (`Normal.ldbl64Rounding?`); both conversions are exact there;
 - the definitions of the helpers for the elementwise builtins (*Layout of
   the output*; `Emit.Elementwise.isHelper`: an `always_inline` inline
   definition only with external linkage, of a helper's name and type) are
@@ -4160,9 +4200,11 @@ Lean, except that a field named `kind` in Lean is written `convKind`,
   "subtract":B}` (with `"address":true` when set) or
   `{"kind":"intPtrAdd","elemSize":N,"fromCompute":C}`.
 - Builtins: `{"kind":K}` for `vaStart`, `vaEnd`, `vaCopy`, `unreachable`,
-  `trap`, `fabs`, `sqrt`, `memcpy`, `complex`, `vaArgPack`, `vaArgPackLen`
-  and `embedder`; `{"kind":"elementwise","op":O}` with `O` one of
-  `"minimum"`, `"maximum"`, `"minimumNumber"`, `"maximumNumber"`;
+  `trap`, `fabs`, `sqrt`, `memcpy`, `complex`, `copysign`, `vaArgPack`,
+  `vaArgPackLen` and `embedder`; `{"kind":"elementwise","op":O}` with `O`
+  one of `"minimum"`, `"maximum"`, `"minimumNumber"`, `"maximumNumber"`;
+  `{"kind":"toIntegral","op":O}` with `O` one of `"floor"`, `"ceil"`,
+  `"trunc"`, `"round"`, `"rint"`;
   `{"kind":K,"width":N}` for `bswap`,
   `clz`, `ctz` and `popcount`; `{"kind":"overflow","op":O}` with `O` one of
   `"add"`, `"sub"`, `"mul"`; `{"kind":"overflowP","op":O,"signed":B,

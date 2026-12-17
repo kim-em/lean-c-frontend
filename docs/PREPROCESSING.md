@@ -507,6 +507,9 @@ frontend accepts: those listed in PLAN.md (*Accepted language*: the
 varargs builtins, `__builtin_offsetof`, `__builtin_expect`,
 `__builtin_unreachable`, `__builtin_trap`, `__builtin_constant_p`, the bit
 operations, `__builtin_fabs`, `__builtin_sqrt`, `__builtin_memcpy`, the
+roundings `__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`,
+`__builtin_round` and `__builtin_rint`, `__builtin_copysign`, the `f`
+variants of these and of `__builtin_fabs` (`Ast.mathBuiltinNames`), the
 overflow-checking builtins, and the libc string and memory builtins such
 as `__builtin_memset` and `__builtin_strlen`, `Ast.libcBuiltinNames`, which
 glibc's `CPU_ZERO` uses), the typed overflow builtins
@@ -521,7 +524,8 @@ fortification builtins (`__builtin_object_size`,
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
 and in GCC's `<float.h>` in C23 (`INFINITY` is `(__builtin_inff ())`).
 Their `long double` forms `__builtin_infl`, `__builtin_huge_vall` and
-`__builtin_nanl` are accepted only where `long double` values are
+`__builtin_nanl`, and the `l` variants of `__builtin_fabs`, the
+roundings and `__builtin_copysign`, are accepted only where `long double` values are
 (`aarch64-linux` and `x86_64-linux-ldbl64`), like any other `long double`
 value, and `__has_builtin` is 1 for them exactly there, with both
 preprocessors (`Headers.acceptedBuiltinsFor`; the features header tests

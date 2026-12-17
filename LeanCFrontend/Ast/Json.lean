@@ -136,6 +136,10 @@ instance : JsonEnum MinMaxOp where
     | .minimum => "minimum" | .maximum => "maximum" | .minimumNumber => "minimumNumber"
     | .maximumNumber => "maximumNumber"
 
+instance : JsonEnum IntegralOp where
+  all := IntegralOp.all
+  name op := op.suffix
+
 instance : JsonEnum Linkage where
   all := [.external, .internal, .none]
   name | .external => "external" | .internal => "internal" | .none => "none"
@@ -834,6 +838,8 @@ def wBuiltin : Builtin → EncM Unit
   | .vaArgPackLen => kindOnly "vaArgPackLen"
   | .complex => kindOnly "complex"
   | .elementwise op => do kindObj "elementwise"; key "op"; wEnum op; close
+  | .toIntegral op => do kindObj "toIntegral"; key "op"; wEnum op; close
+  | .copysign => kindOnly "copysign"
   | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
@@ -1634,6 +1640,10 @@ def decBuiltin (j : Json) : DecM Builtin := do
   | "elementwise" =>
     let fs ← fields j "a builtin" #["kind", "op"]
     return .elementwise (← fld fs "op" (decEnum "elementwise operation"))
+  | "toIntegral" =>
+    let fs ← fields j "a builtin" #["kind", "op"]
+    return .toIntegral (← fld fs "op" (decEnum "rounding to an integral value"))
+  | "copysign" => plain .copysign
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
 
 def decRMWOp (j : Json) : DecM AtomicRMWOp := do

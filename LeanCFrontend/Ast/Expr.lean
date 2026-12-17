@@ -223,6 +223,30 @@ def MinMaxOp.builtinName (op : MinMaxOp) : String := "__builtin_elementwise_" ++
 def MinMaxOp.ofBuiltinName? (n : String) : Option MinMaxOp :=
   MinMaxOp.all.find? (·.builtinName == n)
 
+/-- The rounding of a value to an integral value of its own floating type
+(C11 7.12.9; IEEE 754's `roundToIntegral`), by the builtin named
+`__builtin_` and the suffix. -/
+inductive IntegralOp where
+  /-- `floor`: toward negative infinity. -/
+  | floor
+  /-- `ceil`: toward positive infinity. -/
+  | ceil
+  /-- `trunc`: toward zero. -/
+  | trunc
+  /-- `round`: to nearest, halfway cases away from zero. -/
+  | round
+  /-- `rint`: in the current rounding direction, raising inexact when the
+  result differs from the operand (C11 F.10.6.4). -/
+  | rint
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The ops, in their order. -/
+def IntegralOp.all : List IntegralOp := [.floor, .ceil, .trunc, .round, .rint]
+
+/-- The libm name of the `double` function, and the builtin's suffix. -/
+def IntegralOp.suffix : IntegralOp → String
+  | .floor => "floor" | .ceil => "ceil" | .trunc => "trunc" | .round => "round" | .rint => "rint"
+
 /-- Builtin functions that are not ordinary calls. The argument types are
 fixed per builtin and documented in `docs/AST.md`. -/
 inductive Builtin where
@@ -247,13 +271,25 @@ inductive Builtin where
   | ctz (width : Nat)
   /-- `__builtin_popcount` and its variants. -/
   | popcount (width : Nat)
-  /-- `__builtin_fabs` on `double`. -/
+  /-- `__builtin_fabs`, `__builtin_fabsf` and `__builtin_fabsl`: the
+  operand and the result have one real floating type (`double`, `float`,
+  `long double`). -/
   | fabs
   /-- `__builtin_sqrt` on `double`. -/
   | sqrt
   /-- `__builtin_memcpy(dst, src, n)`, with `void *`, `const void *` and
   `size_t` operands; the value is `dst`. -/
   | memcpy
+  /-- `__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`,
+  `__builtin_round` and `__builtin_rint` (`op`), with their `f` (`float`)
+  and `l` (`long double`) variants: the operand and the result have one
+  real floating type, and the result is the operand rounded to an
+  integral value as `op` says (C11 7.12.9). -/
+  | toIntegral (op : IntegralOp)
+  /-- `__builtin_copysign(x, y)` and its `f` and `l` variants: both
+  operands and the result have one real floating type; the value is `x`
+  with the sign bit of `y` (C11 7.12.11.1), a NaN included. -/
+  | copysign
   /-- `__builtin_{add,sub,mul}_overflow(a, b, res)`: `a` and `b` are integer
   values of their own (promoted) types, and `res` points to a non-`_Bool`,
   non-enum integer type. The infinitely precise result is wrapped into
@@ -330,7 +366,28 @@ def Builtin.defaultName : Builtin → String
   | .objectSize _ true => "__builtin_dynamic_object_size"
   | .vaArgPack => "__builtin_va_arg_pack" | .vaArgPackLen => "__builtin_va_arg_pack_len"
   | .elementwise op => op.builtinName
+  | .toIntegral op => "__builtin_" ++ op.suffix
+  | .copysign => "__builtin_copysign"
   | .embedder => ""
+
+/-- The suffix of a `<math.h>` function of type `k`: none for `double`,
+`f` for `float`, `l` for `long double`. -/
+def _root_.LeanCFrontend.FloatKind.mathSuffix : FloatKind → String
+  | .float => "f" | .double => "" | .longDouble => "l"
+
+/-- The `<math.h>` builtins with a node of their own and one real floating
+type, given by the suffix of their name (`FloatKind.mathSuffix`): `fabs`,
+the roundings to an integral value (`toIntegral`) and `copysign`, in the
+order of `mathBuiltinNames`. -/
+def mathBuiltins : List Builtin :=
+  .fabs :: IntegralOp.all.map .toIntegral ++ [.copysign]
+
+/-- The builtin and the type that a name `__builtin_F` with a suffix
+(`__builtin_floorf`) names among `mathBuiltins`. -/
+def mathBuiltin? (name : String) : Option (Builtin × FloatKind) :=
+  if !name.startsWith "__builtin_" then none else
+  mathBuiltins.findSome? fun b => [FloatKind.double, .float, .longDouble].findSome? fun k =>
+    if name == b.defaultName ++ k.mathSuffix then some (b, k) else none
 
 /-- GCC's typed overflow builtins, `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`
 (GCC manual, *Integer Overflow Builtins*): the operation, and the type of
@@ -372,9 +429,10 @@ def bswapBits (w x : Nat) : Nat :=
   ((List.range (w / 8)).map fun i => x / 2 ^ (8 * i) % 256).foldl (fun acc byte => acc * 256 + byte) 0
 
 /-- Whether the builtin is a floating-point operation, which raises
-exceptions (`fenvAccess`): `sqrt` and the elementwise minimum and maximum. -/
+exceptions (`fenvAccess`): `sqrt`, the elementwise minimum and maximum,
+and the roundings to an integral value. -/
 def floatingOp : Builtin → Bool
-  | .sqrt | .elementwise _ => true
+  | .sqrt | .elementwise _ | .toIntegral _ => true
   | _ => false
 
 /-- The width of the operand of a bit builtin (`bswap`, `clz`, `ctz`,

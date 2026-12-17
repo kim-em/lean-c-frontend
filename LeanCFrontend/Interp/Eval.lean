@@ -204,7 +204,7 @@ partial def exprPure (pure : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin b args _ _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
-      | .overflowP ..
+      | .toIntegral _ | .copysign | .overflowP ..
       | .vaArgPackLen => true
       | _ => false) && args.all (exprPure pure)
   | .vaArg _ => false
@@ -383,7 +383,7 @@ partial def hasEffect (ro : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin b args _ _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
-      | .overflowP ..
+      | .toIntegral _ | .copysign | .overflowP ..
       | .vaArgPackLen => false
       | _ => true) || args.any (hasEffect ro)
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => false
@@ -437,7 +437,7 @@ partial def exprReadOnly (pure ro : Std.HashSet String) (e : Expr) : Bool :=
   | .builtin b args _ _ =>
     (match b with
       | .bswap _ | .clz _ | .ctz _ | .popcount _ | .fabs | .sqrt | .elementwise _ | .complex
-      | .overflowP ..
+      | .toIntegral _ | .copysign | .overflowP ..
       | .vaArgPackLen => true
       | _ => false) && args.all ex
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. => true
@@ -1346,6 +1346,16 @@ inductive Plan where
 bounds and constants. -/
 def isVlaSizeof (e : Expr) : Bool := e.node matches .vlaSizeof ..
 
+/-- The builtins whose operands' values the evaluation planner combines
+(`combinerKids?`): Clang's elementwise builtins, of two operands, and
+`__builtin_floor` and the others (`toIntegral`), of one, whose rounding
+reads the mode. -/
+def plannedBuiltin (b : Builtin) (n : Nat) : Bool :=
+  match b with
+  | .elementwise _ => n == 2
+  | .toIntegral _ => n == 1
+  | _ => false
+
 /-- The operands of `e` when it only combines their values, accessing no
 memory itself. A `vlaBoundExpr` of a `sizeof` type name (whose `rest` is the
 `vlaSizeof`) is flattened through its size too, so that the calls of the
@@ -1360,8 +1370,7 @@ def combinerKids? (e : Expr) : Option (Array Expr) :=
   | .ptrAdd a b _ _ | .ptrDiff a b _ => some #[a, b]
   | .vmPtrAdd a b c _ | .vmPtrDiff a b c => some #[a, b, c]
   | .unary _ _ x | .logNot x => some #[x]
-  -- (Clang's elementwise builtins combine their two operands' values.)
-  | .builtin (.elementwise _) args _ _ => if args.size = 2 then some args else none
+  | .builtin b args _ _ => if plannedBuiltin b args.size then some args else none
   | .conv k x _ _ =>
     match k with
     | .lvalue | .arrayDecay | .functionDecay | .toVoid | .nullToPointer => none
@@ -1379,7 +1388,7 @@ theorem sizeOf_lt_of_combinerKids {e : Expr} {kids : Array Expr} {k : Expr}
     | (rename_i ck _ _ _; cases ck <;> simp at h <;>
         (subst h; simp at hk; simp at hn; subst hk; omega))
     | (obtain ⟨-, rfl⟩ := h; simp at hk; simp at hn; subst hk; omega)
-    | (rename_i b args _ _; cases b <;> simp at h; obtain ⟨-, rfl⟩ := h
+    | (obtain ⟨-, rfl⟩ := h
        have := Array.sizeOf_lt_of_mem hk; simp at hn; omega)
 
 /-- Flatten `e`, appending its leaves to `leaves`. -/
@@ -1592,6 +1601,33 @@ def markReadOnly (p : Ptr) : M Unit := do
   if let .addr id .. := p then
     modify fun s => { s with mem := s.mem.modify id fun a => { a with readOnly := true } }
 
+/-- `__builtin_floor` and the others (`Builtin.toIntegral op`) of the
+value `v`: docs/INTERP.md, *Rounding to an integral value*. The rounding
+and its exceptions are one environment event (`envEvent`), after the
+operand's evaluation, which may change the mode (`combinerKids?`). -/
+def toIntegral (op : IntegralOp) (fe : Bool) (v : Value) (loc : SrcPos) : M Value := do
+  let x ← asFloat v loc
+  let a64 := (← tgt).isAArch64
+  if !fe then offScope loc
+  let mode := (← get).fenv.mode
+  let rm : IEEEFloat.RoundingMode := match op with
+    | .floor => .down | .ceil => .up | .trunc => .towardZero | .round => .nearestAway
+    | .rint => mode
+  let (r, inexact) := x.roundIntegral a64 rm
+  -- Invalid for a signalling NaN (an x87 encoding outside the model is
+  -- one, `x87.isSNaN`).
+  let invalidE := if x.isSNaN then Float.Fenv.invalid else 0
+  let inexactE := if inexact then Float.Fenv.inexact else 0
+  if op matches .rint then
+    -- F.10.6.4: inexact exactly when the result differs from `x`.
+    raiseExc fe (invalidE ||| inexactE)
+  else
+    -- Whether the others raise inexact C leaves unspecified (F.10p7).
+    raiseExc fe invalidE
+    raiseExc false inexactE
+  noteFloat loc false [x] [r]
+  return .float r
+
 /-- Clang's elementwise builtin `op` (`name`) of the values `a` and `b`:
 IEEE 754-2019's result (a signalling NaN operand does not free it), and
 its exception, which is not observable outside the scope of `FENV_ACCESS
@@ -1631,6 +1667,7 @@ def combine (e : Expr) (vs : Array Value) : M Value := do
     return .int (← ptrDiff (← asPtr vs[0]! loc) (← asPtr vs[1]! loc) sz.toNat loc)
   | .unary op kind _ => unaryOp op kind vs[0]! loc
   | .builtin (.elementwise op) _ n fe => elementwise op n fe vs[0]! vs[1]! loc
+  | .builtin (.toIntegral op) _ _ fe => toIntegral op fe vs[0]! loc
   | .logNot x => return .int (if (← truthOfE x.ty.ty vs[0]! loc) then 0 else 1)
   | .conv .toTransparentUnion x _ _ => toTransparent x.ty.ty e.ty.ty vs[0]! loc
   | .conv _ x _ fe =>
@@ -2361,6 +2398,13 @@ def builtin (dn : Nat) (b : Builtin) (args : Array Expr) (n : String) (fe : Bool
       raiseExc false ((Float.Fenv.sqrt a64 .nearestEven x).elim Float.Fenv.all (·.2))
     return .float r
   | .elementwise op => elementwise op n fe vs[0]! vs[1]! loc
+  | .copysign =>
+    let x ← asFloat vs[0]! loc
+    let y ← asFloat vs[1]! loc
+    let r := x.copysign y
+    noteFloat loc true [x, y] [r]
+    return .float r
+  | .toIntegral op => toIntegral op fe vs[0]! loc
   | .memcpy =>
     isolated (callLibc "memcpy" ((args.map (·.ty)).zip vs) loc)
   | .overflow op =>

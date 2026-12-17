@@ -840,8 +840,8 @@ inexact; initially none) and the set of unknown ones.
   the test.
 
 The other functions of the libc model and the builtins compute as before:
-`__builtin_fabs`, `creal`, `cimag` and `conj` are exact and raise
-nothing. Static initialisers are evaluated at translation time, rounding
+`__builtin_fabs`, `__builtin_copysign` (of every real floating type),
+`creal`, `cimag` and `conj` are exact and raise nothing. Static initialisers are evaluated at translation time, rounding
 to nearest, whatever the scope (F.8.2).
 
 ### Clang's elementwise builtins
@@ -875,6 +875,41 @@ both are NaNs) without quietening it, and removes a call whose result is
 discarded, raising nothing. On numbers and on NaNs outside the scope of
 `FENV_ACCESS` the two agree.
 
+### Rounding to an integral value
+
+`__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`, `__builtin_round`
+and `__builtin_rint`, of `float`, `double` and `long double` (in every
+format: binary128 and x87 extended too; `Builtin.toIntegral`, docs/AST.md,
+*Builtins*), are computed by `FloatBits.roundIntegral`
+(`LeanCFrontend/Float/CView.lean`): a finite operand's exact value
+`(-1)^s × m × 2^e` (`toSigExp?`), when `e < 0`, has `m / 2^-e` rounded to
+an integer in the operation's direction by `lean-hardware-float`'s
+`IEEEFloat.Ref.roundDiv` (`floor` toward negative infinity, `ceil` toward
+positive infinity, `trunc` toward zero, `round` to nearest with ties away
+from zero, `rint` in the current mode), converted back exactly, with the
+operand's sign; an integral operand is unchanged; an infinity or a NaN is
+`x + x` in the target's arithmetic (a NaN quietened, an x87 encoding
+outside the model the default NaN). Each raises invalid for a signalling
+NaN operand. `rint` raises inexact exactly when the result differs from
+the operand (C11 F.10.6.4); whether the other four raise it C17 leaves
+unspecified (F.10p7; the host's glibc, which GCC calls at `-O0`, raises it
+for `floor`, `ceil` and `trunc` of `2.5` and not for `round`), so with the
+`fenvAccess` flag it becomes unknown (and `fetestexcept` of it
+`unsupported fenv-flags`). Without the flag, they are undefined in a mode
+other than the default one (`ub fenv-access-off`), as every floating-point
+operation is, and their exceptions become unknown when the program
+observes the environment. They are not exact operations (*Free floating
+results*): a NaN result is free. Like an arithmetic operation, the
+rounding is an environment event of its own, after its operand's
+evaluation (`combinerKids?`, `envEvent`): a call of a sibling operand that
+changes the mode may come before or after it, and the exploration tries
+both (`__builtin_rint(f()) + g()`). `__builtin_copysign` and `__builtin_fabs`
+are sign operations: exact, and raising nothing. Tests:
+`tests/interp/progs/math_builtins.c` (every operation, type and edge case,
+against GCC at `-O0`, which calls libm), `math_builtins_fenv.c` (`rint`
+in the four modes, and the exceptions) and `math_builtins_fenv_order.c`
+(the rounding's place among a sibling's calls).
+
 ### Free floating results
 
 C does not always determine the result of a floating operation: when an
@@ -890,7 +925,8 @@ operations, whose NaN results are determined, are the sign operations
 (`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
 operations counted are those that compute floating results: `+ - * /` of
 real and complex operands, the conversions between the floating and
-complex types, `-x`, `sqrt`, `fabs`, the elementwise builtins (whose
+complex types, `-x`, `sqrt`, `fabs`, `copysign`, the roundings to an
+integral value, the elementwise builtins (whose
 results are free only when NaNs, above) and the modelled library calls
 (`conj`). Of a complex operation only the parts it computes count: a
 complex product or quotient counts every part of its operands and result,
