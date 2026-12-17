@@ -1239,11 +1239,15 @@ partial def ITree.setAt (s : State) (t : QualType) (tree : ITree) (path : List (
     -- (A designator into empty braces initialises the rest implicitly.)
     let tree := if tree.isNone || tree matches .empty _ then emptyTree s t else tree
     -- A later designator into an array initialised from a string literal
-    -- keeps the literal's other code units (C11 6.7.9p19).
+    -- keeps the literal's other code units (C11 6.7.9p19). Each unit is
+    -- stored as the value of the element type it represents: `"\xff"`
+    -- gives -1 in a signed `char` (#187).
     let tree := match tree, arrayElem t with
       | .string units key, some (et, n) =>
         ITree.arr ((List.range (min n units.size)).toArray.map fun k =>
-          let u : AExpr := .mk (.intConst (units[k]! : Nat)) et.unqual .rvalue default
+          let unit : Int := (units[k]! : Nat)
+          let v : Int := (intKindOf? s et.ty).elim unit (wrapTo s.target · unit)
+          let u : AExpr := .mk (.intConst v) et.unqual .rvalue default
           (k, k, ITree.expr u u key))
       | x, _ => x
     match tree, aggKind s t with
