@@ -386,6 +386,26 @@ def gen_block_chain_params(n):
     return "\n".join(out) + "\n"
 
 
+def gen_def_chain_params(n):
+    """32 function definitions, each with n/32 parameters of a typedef P of
+    a pointer type n/32 deep (its own), half of them prototyped and half
+    K&R: the elaborator must decide P's chain once, not once per parameter
+    (quadratic in the parameters times P's depth, issue #206: whether the
+    parameter is variably modified, has a `[*]` and which bounds it has,
+    and the summary's variably modified parameters; a K&R declaration list
+    also looked each name up in the identifier list)."""
+    d = n // 32
+    out = []
+    for k in range(32):
+        names = [f"p{i}" for i in range(d)]
+        out.append(f"typedef int {'*' * d}P{k};")
+        if k % 2 == 0:
+            out.append(f"void f{k}(" + ", ".join(f"P{k} {x}" for x in names) + ") {}")
+        else:
+            out.append(f"void f{k}(" + ", ".join(names) + f") P{k} " + ", ".join(names) + "; {}")
+    return "\n".join(out) + "\n"
+
+
 def gen_global_refs(n):
     """An object of a pointer type n/64 deep at file scope, and a function
     that refers to it n times: the checker must find its type in the memo
@@ -551,11 +571,12 @@ def gen_fenv_constants(n):
 
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
-# whose types block-shared-chain [json] tests the JSON encoder on, and
-# global-refs and block-vla-sizeof, which test the checker).
+# whose types block-shared-chain [json] tests the JSON encoder on,
+# global-refs and block-vla-sizeof, which test the checker, and
+# def-chain-params, which tests the elaborator).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
-        "block-vla-sizeof": []}
+        "block-vla-sizeof": [], "def-chain-params": []}
 
 SHAPES = [
     # name, generator, sizes (doubling)
@@ -631,6 +652,9 @@ SHAPES = [
     ("block-chain-params", gen_block_chain_params, [128000, 256000, 512000]),
     ("global-refs", gen_global_refs, [16000, 32000, 64000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
+    # def-chain-params from 32000: its elaboration is under MIN_MS below
+    # that (56 ms at 32000 on an AMD EPYC 9R14 host).
+    ("def-chain-params", gen_def_chain_params, [32000, 64000, 128000]),
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
@@ -648,6 +672,7 @@ COVERED = {
     "block-chain-params": {"check"},
     "global-refs": {"check"},
     "block-vla-sizeof": {"check"},
+    "def-chain-params": {"elaborate"},
     "block-deep-chains [json]": {"serialise"},
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},

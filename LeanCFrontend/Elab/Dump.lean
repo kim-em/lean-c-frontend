@@ -208,7 +208,12 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       let all := stmtAtomics #[] b.body
       let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
       if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
-      let vmps := b.params.filter (·.var.type.ty.isVM)
+      -- (Through a memo of the types found not variably modified: the
+      -- parameters may share a deep type, #206.)
+      let (vmps, _) := b.params.foldl (fun (acc : Array Param × TypeMemo.Cache TypeMemo.vmDag) q =>
+        let r := TypeMemo.ask TypeMemo.vmDag acc.2 q.var.type.ty
+        ((if !r.1.1 && q.var.type.ty.isVM then acc.1.push q else acc.1), r.1.2))
+        (#[], TypeMemo.Cache.empty _)
       if !vmps.isEmpty then
         out := out ++ "  variably modified parameters: " ++
           ", ".intercalate (vmps.toList.map fun q => s!"{q.var.name}: {ty q.var.type}") ++ "\n"

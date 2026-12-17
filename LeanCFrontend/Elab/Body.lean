@@ -4061,6 +4061,8 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
     let mut bounds : Array (String × AExpr × SrcPos) := #[]
     -- Those each parameter's declaration sets (`ownBounds`).
     let mut own : Std.HashMap String (Array String) := {}
+    -- (A set, so that n declarations take linear time, #206.)
+    let nameSet : Std.HashSet String := names.foldl (·.insert ·.1) {}
     for d in decls do
       match d with
       | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
@@ -4090,7 +4092,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           let dd := { dd with type := ← applyMode dd.type (declModes s.attrs dd.attrs ta la) }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
-          if !names.any (·.1 == n) then
+          if !nameSet.contains n then
             error p "decl.kr-declarations" s!"declaration for parameter '{n}' but no such parameter"
           if out.contains n then
             error p "decl.redeclared" s!"redefinition of parameter '{n}'"
@@ -4128,7 +4130,9 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   else if ft.ret.ty.isLongDouble then profileCheck pos .longDouble
   if let some ps := d.params then
     for p in ps do
-      if hasUnspecifiedBound p.declared.ty then
+      -- (Through the memo of the types found not variably modified, which
+      -- have no `[*]`: the parameters may share a deep type, #206.)
+      if (← isVMM p.declared.ty) && hasUnspecifiedBound p.declared.ty then
         error p.pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
       -- Nor in a type name in its sizes (`int a[sizeof (int[*])]`), whose
       -- size would be evaluated on entry (#63 review).
@@ -4180,7 +4184,10 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   | some names =>
     knr := true
     let (declared, kb, own) ← krParamTypes f.krDecls names
-    pbounds := #[(kb, (declared.toList.map fun (_, (_, _, t, _)) => vmBounds t.ty).flatten)]
+    -- (A type that is not variably modified has no bounds, #206.)
+    let used ← declared.toList.mapM fun (_, (_, _, t, _)) => do
+      return if (← isVMM t.ty) then vmBounds t.ty else []
+    pbounds := #[(kb, used.flatten)]
     for (n, p) in names do
       let (ty, reg) ← match declared[n]? with
         | some (_, reg, adj, _) => pure (adj, reg)
@@ -4269,7 +4276,9 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   -- sets a bound too, which the parameter keeps (`Param.outerBound`).
   let mut entry : Array Ast.Stmt := #[]
   if !knr then
-    pbounds := (d.params.getD #[]).map fun p => (p.bounds, vmBounds p.adjusted.ty)
+    -- (A type that is not variably modified has no bounds, #206.)
+    pbounds ← (d.params.getD #[]).mapM fun p => do
+      return (p.bounds, if (← isVMM p.adjusted.ty) then vmBounds p.adjusted.ty else [])
   -- A bound is the outermost one of one parameter only (`typeof (int[n])
   -- a, b;` in a K&R declaration sets one bound for both): the first.
   let mut claimed : Std.HashSet String := {}
