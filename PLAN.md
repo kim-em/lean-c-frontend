@@ -267,9 +267,25 @@ between them.
   frontend bug.
 
 The elaborated AST, its JSON, `elaborate` and `WellTyped` are unchanged by
-the split. A new library entry point, `typeSource`, returns the typed
-source tree, with the environment and diagnostics `elaborate` would give,
-and `--emit=typed-json` prints its JSON. The lowering's correctness is
+the split. The typed source tree is a public Lean data type
+(`TypedSource.Program`, with its `paren` nodes kept). It carries the
+target and the layout facts lowering needs (sizes, alignments and the
+lock-free sizes), and typing records each resolved choice, such as native
+atomic against a `libatomic` call, on the node it affects. A new library
+entry point, `typeSource`, returns it, with the warnings, or the
+diagnostics, and the environment that `elaborate` would give, and
+`--emit=typed-json` prints its JSON. Lowering is a public, pure Lean
+function, `lower : TypedSource.Program → Except LowerError Ast.Program`,
+that depends only on the tree. Every elaboration entry point (`elaborate`,
+`elaborateBytes` and the recording IO forms) is typing followed by
+`lower` and the existing checker, on the same input bytes:
+- an error before lowering is returned as it is now;
+- on success, the warnings from typing are kept;
+- a `LowerError` becomes an internal diagnostic (a frontend bug);
+- a checker failure is reported as it is now.
+
+So a proof about a program as written can use `lower t = .ok p` and
+reason about `lower`. The lowering's correctness is
 tested, not proved: unit tests per rewrite, and the corpus check below
 comparing the split pipeline with the elaborator it replaces. A semantics
 for the typed source tree, and a proof against it, are future work.
@@ -1534,7 +1550,11 @@ work in other repositories, so they take priority within its plan.
     rejected or warning fixture gives the same diagnostic IDs, severities
     and locations; lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the
-    constructs as written.
+    constructs as written; `TypedSource.Program` and `lower` are public
+    Lean API, and a theorem states, for every elaboration entry point,
+    that a successful result's program `p` satisfies `lower t = .ok p`
+    for the `t` that `typeSource` gives on the same input, with the
+    diagnostics as described in *Staged elaboration*.
 
 ## Definition of done
 
