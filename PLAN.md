@@ -610,8 +610,8 @@ GNU extensions required for glibc and common code:
     unsequenced with each other (`x++` and `x` is undefined), while the
     in-place template initialises its locals in separate declarations,
     first operand then second, so it sequences them. So the
-    reconstructed builtin node carries a sequencing tag, `bare`,
-    `call` (below), `wrapped` (operands unsequenced with each other, the whole
+    reconstructed builtin node carries a sequencing tag, `bare`
+    (below), `wrapped` (operands unsequenced with each other, the whole
     indeterminately sequenced with the enclosing expression) or
     `inPlace` (as `wrapped`, with the first operand sequenced before the
     second), which the interpreter and the compiler honour; the
@@ -620,15 +620,19 @@ GNU extensions required for glibc and common code:
     `__lcf_fenv_r` wrapper, the inner template decides the tag: a
     wrapped in-place template stays `inPlace` (its separate
     declarations still order the operands), and a wrapped elementwise
-    call or helper call is `wrapped`. A reconstructed direct
-    helper call gets the `call` tag: its operands are unsequenced with
-    each other and with sibling expressions, as a call's arguments are
-    (`helper(x, 1.0f) + (x = 2.0f)` stays undefined), and a sequence
-    point follows them, before the operation (in
-    `i = (int)helper((float)i++, 100.0f)` it orders the increment before
-    the store). `bare` lacks that sequence point and `wrapped` adds
-    sequencing against siblings, so neither fits; the printer prints
-    `call` as the helper call. An operand that creates
+    call or helper call is `wrapped`. A native builtin call and a
+    reconstructed direct helper call both get `bare`, which has a
+    call's sequencing (the pinned Clang treats the builtin as a call):
+    its operands are unsequenced with each other and with sibling
+    expressions, as a call's arguments are (`helper(x, 1.0f) + (x =
+    2.0f)` and `minimum(x++, x)` stay undefined), and a sequence point
+    follows them, before the operation (in
+    `i = (int)__builtin_elementwise_minimum((float)i++, 100.0f)`, which
+    the pinned Clang accepts under `-Werror=unsequenced`, and in its
+    helper form, it orders the increment before the store); a fixture
+    distinguishes that case from `minimum(x++, x)`. The printer prints
+    `bare` as the native call where the output dialect accepts it and
+    as the helper call elsewhere. An operand that creates
     an object of the enclosing block (a compound literal, as in an
     inline-only body passing `*(p = &(const float){1})` and later
     reading `*p`) would have its lifetime shortened when the selected
@@ -647,8 +651,8 @@ GNU extensions required for glibc and common code:
     template's separate initialiser); a fixture checks it. Any other operand, with or without side
     effects, round-trips, conditional evaluation included
     (`c && __builtin_elementwise_minimum(x++, y)`). Printing a node as a
-    template with more sequencing than its tag (`bare` as `call`, `call`
-    as `wrapped`, `wrapped` as `inPlace`) narrows the permitted behaviours: it removes
+    template with more sequencing than its tag (`bare` as `wrapped`,
+    `wrapped` as `inPlace`) narrows the permitted behaviours: it removes
     undefined behaviour and can fix the order of two defined
     observations (two operand calls that each print). That is a
     refinement, so the normalization equates the tags on these nodes,
@@ -958,9 +962,9 @@ The store of an assignment, or of a compound assignment, `++` or `--`, is
 sequenced after the value computations of both operands, and that is
 represented too. This is defined once per node kind, not as a per-node tag
 that could contradict its operator, with one exception: the elementwise
-builtin node's sequencing tag (`bare`, `call`, `wrapped`, `inPlace`,
+builtin node's sequencing tag (`bare`, `wrapped`, `inPlace`,
 milestone 16) gives its operands' order, so `x++` and `x` as its two
-operands conflict under `bare`, `call` and `wrapped` and not under
+operands conflict under `bare` and `wrapped` and not under
 `inPlace`; `docs/AST.md` states
 the same exception. The backend may choose any order the
 AST permits, and the interpreter can detect unsequenced conflicts (see
@@ -1226,12 +1230,11 @@ bug.
   tag's template where one is available (a static helper in an
   ordinary function), and use the in-place template only where no
   helper may be referenced (an external-linkage inline-only
-  definition). The printer strengthens sequencing only there and
-  wherever GCC output needs the helper: an unflagged `bare` builtin has
-  no GCC spelling, so in an ordinary function's body (a moved bound
-  included, or `return __builtin_elementwise_minimum(x, y);`) it is
-  printed as the helper call and reads back as `call`, a refinement
-  the normalization equates.
+  definition), the one place the printer strengthens sequencing. An
+  unflagged `bare` builtin has no GCC spelling, so in an ordinary
+  function's body (a moved bound included, or
+  `return __builtin_elementwise_minimum(x, y);`) it is printed as the
+  helper call, which has the same sequencing and reads back as `bare`.
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -2128,7 +2131,7 @@ work in other repositories, so they take priority within its plan.
       - #195 (round 21, scoped in round 22): in a definition that may
         reference a static helper, a moved flagged bound whose result
         could be folded uses the `volatile`-result helper, not the
-        wrapper, and reads back as `call`, keeping the call's sequencing; the inline-only case keeps the
+        wrapper, and reads back as `bare`, keeping the call's sequencing; the inline-only case keeps the
         in-place lowering, and its fixture checks the flag survives;
       - #195 (round 22): the Testing 6 readback keeps dialect, target and
         feature settings but not forced includes and other preprocessing
@@ -2145,7 +2148,7 @@ work in other repositories, so they take priority within its plan.
         only when every reference to them was reconstructed; a helper also
         called through a function pointer stays;
       - #195 (round 23): an ordinary body's discarded bare flagged call
-        uses the `volatile`-result helper, reading back as `call`, or the
+        uses the `volatile`-result helper, reading back as `bare`, or the
         plan states why it takes the wrapper;
       - #195 (round 21): the Testing 6 round-trip options where emission
         loses a profile exemption (a system-header asm label under
