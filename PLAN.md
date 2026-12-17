@@ -538,7 +538,11 @@ GNU extensions required for glibc and common code:
     is an ordinary statement expression and is rejected there. So is
     the `__lcf_fenv_r` wrapper that the printer writes around a flagged
     operation whose result is discarded or might be folded away
-    (`docs/AST.md`): its exact template with an elementwise call, an in-place template, or a call
+    (`docs/AST.md`), when the node's sequencing tag allows it (a `bare`
+    node in an ordinary function uses the flagged direct helper instead,
+    such as `return 1 + (__builtin_elementwise_minimumnum(x, y) && 0);`
+    under `FENV_ACCESS ON`, since the wrapper would read back as
+    `wrapped`; the tag decides, Outputs): its exact template with an elementwise call, an in-place template, or a call
     of a generated helper inside is the same alternate syntax, for the
     flagged call. The wrapper's `volatile` store and read are observable
     accesses in the compiler's semantics, so under the compiler's
