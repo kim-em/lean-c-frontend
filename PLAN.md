@@ -705,7 +705,8 @@ GNU extensions required for glibc and common code:
     statement expression), and `--emit=c` refuses it with a diagnostic
     naming the bound; a fixture checks that refusal, separately from the
     builtin in the body. That case and the enclosing-block compound
-    literal (above) are the two emitted-C refusals of *Outputs*, the
+    literal (above) are two of the emitted-C refusals of *Outputs* (which
+    lists all three), the
     exceptions to its promise of C for every elaborated AST, to Testing 2's round trip and
     to the emitted-C checks of Testing 6 and of the milestone's exit (it
     keeps the JSON round trip):
@@ -1242,8 +1243,10 @@ bug.
   definition has no valid lowering, and `--emit=c` refuses it
   (milestone 16); so does an elementwise builtin operand whose object a
   template would end early: a compound literal of the enclosing block,
-  or a temporary with full-expression lifetime (milestone 16). These two
-  are the emitted-C refusals, and every check that requires emitted C
+  or a temporary with full-expression lifetime (milestone 16); and so
+  does a definition whose moved parameter bound cannot keep its entry
+  order with a later declarator bound (below). These three are the
+  emitted-C refusals, defined here once, and every check that requires emitted C
   (Testing 2 and 6, the milestone exit, and the layout and static-data
   checks of `docs/AST.md`) expects the refusal for their fixtures. The lowering follows the bound's actual printing
   location, the call's sequencing tag and the definition's linkage:
@@ -1254,8 +1257,10 @@ bug.
   static helper could be referenced, since a helper would leave its
   operands unsequenced. Moving a bound must not reorder it with a later
   parameter's bound that stays in the declarator: when the moved bound
-  has side effects or reads state a later declarator bound depends on
-  (a `FENV_ACCESS ON` outer bound that sets `g`, before `int (*b)[g]`),
+  has side effects a later declarator bound depends on (a `FENV_ACCESS
+  ON` outer bound that sets `g`, before `int (*b)[g]`), or reads state a
+  later declarator bound writes (`(int)__builtin_elementwise_minimum((float)g,
+  100.0f)` before `int (*b)[(g = 0, 2)]`),
   the printer moves the later bounds into the body too, in parameter
   order, where it can, and otherwise refuses the definition (an
   emitted-C refusal). The linkage only decides when the printer may
@@ -1429,7 +1434,11 @@ output, whatever the scheduling of parallel elaboration.
   explicit step right after generation, writing the record as a build
   output that is not checked in, and compiles against it; the unit
   record hashes it, so a change between generation and compilation is
-  still reported (kim-em/lean-verified-c-compiler#236's emitted-C and
+  still reported. Header drift before the update is not caught by that
+  record, so the update runs only against an independently verified
+  header tree (the pinned, hashed tree #236 provisions) or checks the
+  header observations against a checked-in header expectation, and
+  only the generated primary source's observations are new (kim-em/lean-verified-c-compiler#236's emitted-C and
   bootstrap gates do this). The update command uses `elaboratePinned`'s observation path
   without the comparison, so it can create a first record or replace a
   stale one; `include_c` and the compiler always require a matching
@@ -1742,7 +1751,7 @@ for this repository go under `tests/` (Apache-2.0).
      verified_extern]` request). The emission profile is an explicit
      input of the library printer, not only a CLI choice: a checked
      AST-to-C operation, which takes an AST (never source), returns the
-     printer's two refusals, and the Clang profile's refusal of
+     printer's emitted-C refusals (*Outputs*), and the Clang profile's refusal of
      elementwise builtin nodes, as errors rather than a plain `String`
      (that profile's fixture expects the error, not compilation or
      readback), and
@@ -2166,7 +2175,7 @@ work in other repositories, so they take priority within its plan.
     - with the elementwise builtins, each is differentially tested
       against the Clang bundled with the pinned Lean toolchain (the
       reference for programs that use them), and the `--emit=c` round
-      trip runs under GCC (except the two refused cases, *Outputs*,
+      trip runs under GCC (except the refused cases, *Outputs*,
       which assert their diagnostic and round-trip through JSON), with
       the AST round trip of Testing 6 and the textual fixed point (emitting the emitted C again gives identical
       text, helpers included, with either preprocessor), both under
