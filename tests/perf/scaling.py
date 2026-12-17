@@ -332,6 +332,18 @@ def gen_sibling_typedefs(n):
                    for k in range(n))
 
 
+def gen_wide_prototypes(n):
+    """One typedef F of a function type with n parameters, and n prototypes
+    that each take an F (adjusted to a pointer to it): the checker must
+    decide F's type once, not once per prototype (each from a memo of its
+    own), and the JSON encoder must not compare F's parameters, nor count
+    them, each time it looks up a prototype's type (quadratic in n, issue
+    #245)."""
+    out = ["typedef void F(" + ", ".join(["int"] * n) + ");"]
+    out += [f"void g{k}(F f);" for k in range(n)]
+    return "\n".join(out) + "\n"
+
+
 def block_chain(d):
     """The lines of a block-scope chain of d typedefs, each a pointer to a
     function taking and returning the one before (`typedef-chain`)."""
@@ -722,6 +734,17 @@ SHAPES = [
     # host; on 521a0a9 it grows by 4 per doubling (issue #234).
     ("function-typedefs", gen_function_typedefs, [16000, 32000, 64000]),
     ("sibling-typedefs", gen_sibling_typedefs, [4000, 8000, 16000]),
+    # wide-prototypes: before the fix for issue #245 its check took 0.49,
+    # 2.1 and 9.8 s at 2000, 4000 and 8000 (4.4 per doubling), and its JSON
+    # encoding 0.14, 0.54 and 2.1 s. Now its check takes 7, 16 and 38 ms at
+    # 8000, 16000 and 32000 on an AMD EPYC 9R14 host, so that a regression
+    # is long enough to measure, but the check itself is measured at the
+    # largest size only (not COVERED): from 32000 on, the checker's time on
+    # this many prototypes grows by 2.4 to 2.9 per doubling for exactly
+    # twice the instructions (358M, 710M and 1424M from 32000 to 128000),
+    # as on as many plain prototypes, the step of the symbol tables
+    # outgrowing the caches.
+    ("wide-prototypes", gen_wide_prototypes, [8000, 16000, 32000]),
     ("block-chains", gen_block_chains, [500, 1000, 2000, 4000]),
     # block-statics from 2000: below that its checker phase is under the
     # step of the program outgrowing the caches (2.9 per doubling from 1000
@@ -771,6 +794,7 @@ COVERED = {
     "deep-typedef": {"elaborate", "check"},
     "function-typedefs": {"elaborate", "serialise"},
     "sibling-typedefs": {"elaborate"},
+    "wide-prototypes [json]": {"serialise"},
     "block-chains": {"elaborate"},
     "block-statics": {"check"},
     "callback-globals": {"check"},

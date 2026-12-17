@@ -157,6 +157,12 @@ theorem typeEqC_refl (a : CType) : typeEqC a a = true := by
 /-- How many parameters of a function type `hashQ` looks at. -/
 def hashParams : Nat := 8
 
+/-- The length of a list, or `n` when it has at least `n` elements: a
+bounded amount of work. -/
+def lengthUpTo {α : Type} : Nat → List α → Nat
+  | 0, _ | _, [] => 0
+  | n + 1, _ :: l => lengthUpTo n l + 1
+
 /-- A hash of the first `d` levels of a type. -/
 def hashQ : Nat → QualType → UInt64
   | 0, _ => 7
@@ -170,8 +176,12 @@ def hashQ : Nat → QualType → UInt64
       | .pointer a => mixHash 23 (hashQ d a)
       | .array a n => mixHash 29 (mixHash (hashQ d a) (hash n))
       | .function (.mk r ps v p) =>
-        -- The first `hashParams` parameters, so that the cost stays bounded.
-        let hp := (ps.take hashParams).foldl (fun h a => mixHash h (hashQ d a)) (hash ps.length)
+        -- The first `hashParams` parameters, and their number up to one
+        -- more, so that the cost stays bounded (not the whole length: a
+        -- typedef of a function type with many parameters, used by many
+        -- types, issue #245).
+        let hp := (ps.take hashParams).foldl (fun h a => mixHash h (hashQ d a))
+          (hash (lengthUpTo (hashParams + 1) ps))
         mixHash 31 (mixHash (hashQ d r) (mixHash hp (mixHash (hash v) (hash p))))
       | .composite i => mixHash 37 (hash i)
       | .nullptr => 41

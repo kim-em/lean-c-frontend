@@ -1250,11 +1250,26 @@ def tyChildren : CType → List CType
   | .atomic b _ _ => [b]
   | _ => []
 
+/-- Whether a list has at most `n` elements, looking at no more than `n + 1`. -/
+def atMost {α : Type} : Nat → List α → Bool
+  | _, [] => true
+  | 0, _ :: _ => false
+  | n + 1, _ :: l => atMost n l
+
+/-- Whether `tyChildren` is cheap at a node: not a function type with
+more than 16 parameters. -/
+def tyCheap : CType → Bool
+  | .function (.mk _ ps _ _) => atMost 16 ps
+  | _ => true
+
 open TypeMemo in
 /-- `tyOK`, node by node. -/
 def tyDag (t : Target) (p : Program) : DagProp where
   here := tyHere t p
   children := tyChildren
+  cheap := tyCheap
+  leaf := TypeMemo.isLeaf
+  leaf_children c h := by cases c <;> simp_all [TypeMemo.isLeaf, tyChildren]
   children_lt c := by
     have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
       intro ps
@@ -2354,12 +2369,33 @@ instance (D : TypeMemo.DagProp) (c : CType) : Subsingleton (TypeMemo.Res D c) :=
   funext t p S c
   exact Subsingleton.elim _ _
 
+/-- `askTy`, with the nodes the memo `G` has (the program's, `Ctx.gtys`)
+not walked and not added to `S` in the compiled code (`TypeMemo.ask2`): a
+typedef of a type with many components, used by many functions' types, is
+decided once, not once per function (issue #245). -/
+def askTy2 (t : Target) (p : Program) (S _G : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  ⟨(tyOK t p c, S), (tyDag_holds t p c).symm⟩
+
+/-- `askTy2`, through the memos. -/
+def askTy2Fast (t : Target) (p : Program) (S G : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  TypeMemo.ask2 (tyDag t p) S G c
+
+@[simp] theorem askTy2_eq (t : Target) (p : Program) (S G : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    (askTy2 t p S G c).1.1 = tyOK t p c := rfl
+
+@[csimp] theorem askTy2_eq_askTy2Fast : @askTy2 = @askTy2Fast := by
+  funext t p S G c
+  exact Subsingleton.elim _ _
+
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
   let t := C0.env.target
   let p := C0.env.prog
   -- (Through a memo, `Ctx.tys`: a type shared by many parameters is
-  -- decided once.)
-  let fty := askTy t p (TypeMemo.Cache.empty _) (.function f.type)
+  -- decided once; and over the program's, `Ctx.gtys`: a typedef shared by
+  -- many functions' types is decided once, issue #245.)
+  let fty := askTy2 t p (TypeMemo.Cache.empty _) C0.gtys (.function f.type)
   req fty.1.1 f.loc
     s!"function '{f.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!f.body.isSome || decide (f.definition ≠ .none)) f.loc

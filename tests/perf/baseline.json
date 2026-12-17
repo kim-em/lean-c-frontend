@@ -406,6 +406,17 @@
     },
     "typedef-shadowing [json]": {
       "serialise": 1.8336350731376139
+    },
+    "wide-prototypes": {
+      "check": 0.2741578612999569,
+      "elaborate": 1.6848980962882367,
+      "lex": 0.4612210919871771,
+      "parse": 0.9345786203018773,
+      "preprocess": 0.965167989601513,
+      "serialise": 0.15582395595247656
+    },
+    "wide-prototypes [json]": {
+      "serialise": 0.8420149846663351
     }
   },
   "machines": {

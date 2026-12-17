@@ -52,12 +52,28 @@ theorem sizeSum_append : ∀ (l l' : List CType), sizeSum (l ++ l') = sizeSum l 
   | [], _ => by simp [sizeSum]
   | c :: cs, l' => by simp only [List.cons_append, sizeSum, sizeSum_append cs l']; omega
 
+/-- Whether an unqualified type has no component type (compared directly,
+not through the memo; not recorded in the memos of `DagProp`s). -/
+@[inline] def isLeaf : CType → Bool
+  | .pointer _ | .array .. | .function _ | .atomic .. => false
+  | _ => true
+
 /-- A property of types decided node by node: `here` at each node, and
 recursively at its `children`, which are smaller. -/
 structure DagProp where
   here : CType → Bool
   children : CType → List CType
   children_lt : ∀ c, sizeSum (children c) < sizeOf c
+  /-- Whether `children` is cheap to compute at a node: the direct walk of
+  small types (`shallow`) gives up at a node where it is not, rather than
+  build a long list of children only to run out of its budget (a function
+  type with many parameters, issue #245). -/
+  cheap : CType → Bool := fun _ => true
+  /-- Nodes without children, told at once (without building `children`):
+  the walk does not record them, and a lookup decides them by `here`, so
+  that the memos hold only the nodes with components. -/
+  leaf : CType → Bool := fun _ => false
+  leaf_children : ∀ c, leaf c = true → children c = [] := by intro c h; simp at h
 
 namespace DagProp
 
@@ -161,6 +177,42 @@ theorem Memo.lookup_eq (M : Memo D) (c : CType) : M.lookup c = D.holds c := by
   · rfl
   · exact M.get_eq h
 
+/-- The empty memo. -/
+def Memo.empty : Memo D := ⟨{}, fun k e he => by simp at he⟩
+
+/-- `D.holds c`, through the memo `M` where it has `c`, and otherwise
+through `G`. -/
+@[inline] def Memo.get2 (M G : Memo D) (k : UInt64) (c : CType) : Bool :=
+  match M.1.get k c with
+  | some b => b
+  | none =>
+    match G.1.get k c with
+    | some b => b
+    | none => D.holds c
+
+theorem Memo.get2_eq (M G : Memo D) (k : UInt64) (c : CType) : M.get2 G k c = D.holds c := by
+  simp only [Memo.get2]
+  cases h : M.1.get k c
+  · cases h' : G.1.get k c
+    · rfl
+    · exact G.get_eq h'
+  · exact M.get_eq h
+
+theorem DagProp.holds_leaf (D : DagProp) {c : CType} (h : D.leaf c = true) : D.holds c = D.here c := by
+  rw [D.holds_eq, D.leaf_children c h, List.all_nil, Bool.and_true]
+
+/-- `D.holds c`: at once at a leaf (`DagProp.leaf`), and otherwise through
+the memo `M` where it has `c`, and otherwise through `G`. -/
+def Memo.lookup2 (M G : Memo D) (c : CType) : Bool :=
+  if D.leaf c then D.here c
+  else withPtrAddr c (fun u => M.get2 G (key u) c) fun u₁ u₂ => by rw [Memo.get2_eq, Memo.get2_eq]
+
+theorem Memo.lookup2_eq (M G : Memo D) (c : CType) : M.lookup2 G c = D.holds c := by
+  unfold Memo.lookup2
+  split
+  next h => exact (D.holds_leaf h).symm
+  next => simp only [withPtrAddr, Memo.get2_eq]
+
 /-- A step of the walk: decide a node's children, then the node. -/
 inductive Item where
   | enter (c : CType)
@@ -199,24 +251,25 @@ instance (c : CType) : Subsingleton (Res D c) :=
     cases Subsingleton.elim x y
     rfl⟩
 
-/-- The walk, with an explicit stack: at `enter d`, a node in the memo is
-skipped, and otherwise its children are entered before its exit; at
-`exit d`, its children are in the memo, and `d` is decided from them and
-added. -/
-def walk (D : DagProp) (c : CType) (M : Memo D) : List Item → Res D c
-  | [] => ⟨(M.lookup c, Squash.mk M), M.lookup_eq c⟩
+/-- The walk, with an explicit stack: at `enter d`, a node in the memo `M`,
+or in the memo `G`, which the walk only reads, is skipped, and otherwise its
+children are entered before its exit; at `exit d`, its children are in one
+of the memos, and `d` is decided from them and added to `M`. -/
+def walk (D : DagProp) (c : CType) (M G : Memo D) : List Item → Res D c
+  | [] => ⟨(M.lookup2 G c, Squash.mk M), M.lookup2_eq G c⟩
   | .enter d :: S =>
-    withPtrAddr d (fun u =>
-      if (M.1.get (key u) d).isSome then walk D c M S
-      else walk D c M (pushEnters (D.children d) (.exit d :: S)))
+    if D.leaf d then walk D c M G S
+    else withPtrAddr d (fun u =>
+      if (M.1.get (key u) d).isSome || (G.1.get (key u) d).isSome then walk D c M G S
+      else walk D c M G (pushEnters (D.children d) (.exit d :: S)))
       (fun _ _ => Subsingleton.elim _ _)
   | .exit d :: S =>
-    let b := D.here d && (D.children d).all M.lookup
+    let b := D.here d && (D.children d).all (M.lookup2 G)
     have hb : b = D.holds d := by
       simp only [b, D.holds_eq d]
       congr 1
-      exact List.all_congr rfl fun e => M.lookup_eq e
-    withPtrAddr d (fun u => walk D c (M.set (key u) d b hb) S)
+      exact List.all_congr rfl fun e => M.lookup2_eq G e
+    withPtrAddr d (fun u => walk D c (M.set (key u) d b hb) G S)
       (fun _ _ => Subsingleton.elim _ _)
 termination_by S => weightSum S
 decreasing_by
@@ -228,7 +281,16 @@ decreasing_by
 
 /-- `D.holds c`, and the memo with `c` and the nodes below it. -/
 def query (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
-  Squash.lift q fun M => walk D c M [.enter c]
+  Squash.lift q fun M => walk D c M .empty [.enter c]
+
+/-- `D.holds c`, and the memo `q` with the nodes of `c` that neither `q` nor
+`g` has; `g` is only read. For a memo `q` of one part of a program (a
+function) over a memo `g` of the whole program, which adding to would copy
+(the program's typedefs, issue #245). -/
+def query2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+  Squash.lift q fun M => Squash.lift g fun G => walk D c M G [.enter c]
+
+theorem query2_eq (q g : Cache D) (c : CType) : (query2 D q g c).1.1 = D.holds c := (query2 D q g c).2
 
 theorem query_eq (q : Cache D) (c : CType) : (query D q c).1.1 = D.holds c := (query D q c).2
 
@@ -237,7 +299,9 @@ with repetition), without the memo. -/
 def DagProp.shallow (D : DagProp) : Nat → List CType → Option Bool
   | _, [] => some true
   | 0, _ :: _ => none
-  | n + 1, d :: S => if D.here d then D.shallow n (D.children d ++ S) else some false
+  | n + 1, d :: S =>
+    if !D.cheap d then none
+    else if D.here d then D.shallow n (D.children d ++ S) else some false
 
 theorem DagProp.shallow_eq (D : DagProp) :
     ∀ (n : Nat) (S : List CType) (b : Bool), D.shallow n S = some b → b = S.all D.holds
@@ -246,6 +310,8 @@ theorem DagProp.shallow_eq (D : DagProp) :
   | n + 1, d :: S, b, h => by
     simp only [shallow] at h
     rw [List.all_cons, D.holds_eq d]
+    split at h
+    next => simp at h
     split at h
     next hd =>
       rw [D.shallow_eq n _ b h, List.all_append, hd, Bool.true_and]
@@ -261,6 +327,14 @@ def ask (D : DagProp) (q : Cache D) (c : CType) : Res D c :=
   | none => query D q c
 
 theorem ask_eq (q : Cache D) (c : CType) : (ask D q c).1.1 = D.holds c := (ask D q c).2
+
+/-- `query2`, deciding a type of at most 16 nodes directly, as `ask`. -/
+def ask2 (D : DagProp) (q g : Cache D) (c : CType) : Res D c :=
+  match h : D.shallow 16 [c] with
+  | some b => ⟨(b, q), by simpa using D.shallow_eq 16 [c] b h⟩
+  | none => query2 D q g c
+
+theorem ask2_eq (q g : Cache D) (c : CType) : (ask2 D q g c).1.1 = D.holds c := (ask2 D q g c).2
 
 instance (x : Bool) : Subsingleton { b : Bool // b = x } :=
   ⟨fun ⟨_, ha⟩ ⟨_, hb⟩ => by subst ha; subst hb; rfl⟩
@@ -324,6 +398,8 @@ def vmChildren : CType → List CType
 def vmDag : DagProp where
   here := vmHere
   children := vmChildren
+  leaf := isLeaf
+  leaf_children c h := by cases c <;> simp_all [isLeaf, vmChildren]
   children_lt c := by
     rcases c with _ | _ | _ | _ | _ | ⟨⟨t, _, _⟩⟩ | ⟨⟨t, _, _⟩, _⟩ | ⟨⟨⟨t, _, _⟩, _, _, _⟩⟩ | _ | _ | _
     all_goals simp [vmChildren, sizeSum, QualType.ty, FunType.ret] <;> omega
@@ -420,12 +496,6 @@ def eqList (f : Squash EqMemo → (a b : QualType) → EqRes a b) (M : Squash Eq
     else EqRes.no r.1.2 (by intro he; simp only [List.cons.injEq] at he; exact h (r.2.2 he.1))
   | [], _ :: _ => EqRes.no M (by simp)
   | _ :: _, [] => EqRes.no M (by simp)
-
-/-- Whether an unqualified type has no component type (compared directly,
-not through the memo). -/
-@[inline] def isLeaf : CType → Bool
-  | .pointer _ | .array .. | .function _ | .atomic .. => false
-  | _ => true
 
 /-- The result of a comparison within a budget of nodes: equal (with the
 budget left), different, or out of budget. -/
@@ -665,12 +735,18 @@ def eqDag : Nat → Squash EqMemo → (a b : QualType) → EqRes a b
       (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
 where
   /-- Equality of two unqualified types: directly when `a` has no
-  components, otherwise through the memo (`memoEq`: every function type,
-  which may reach a node along several paths, and one in 8 of the others,
+  components or when they are the same value in memory (where `typeEqC`
+  returns at once: a typedef's type in two types that each qualify it
+  anew, as the adjusted parameters of many prototypes do, issue #245),
+  otherwise through the memo (`memoEq`: every function type, which may
+  reach a node along several paths, and one in 8 of the others,
   `sampled`) and `eqDagS`. -/
   eqDagC (n : Nat) (M : Squash EqMemo) (a b : CType) : EqRes a b :=
     if isLeaf a then ⟨(TypeIntern.typeEqC a b, M), TypeIntern.typeEqC_iff⟩
-    else memoEq M a b (a matches .function _) fun M => eqDagS n M a b
+    else withPtrAddr a (fun ua => withPtrAddr b (fun ub =>
+      if ua = ub then ⟨(TypeIntern.typeEqC a b, M), TypeIntern.typeEqC_iff⟩
+      else memoEq M a b (a matches .function _) fun M => eqDagS n M a b)
+      (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
   /-- Equality of two unqualified types, their components by `eqDag n`. -/
   eqDagS (n : Nat) (M : Squash EqMemo) : (a b : CType) → EqRes a b
     | .pointer x, .pointer y => (eqDag n M x y).map (by simp)
@@ -733,8 +809,17 @@ def eqQM (M : Squash EqMemo) (a b : QualType) : EqRes a b :=
   -- (`eqDag`, which also sees them).
   if a.ty matches .function _ then
     if hqw : a.quals = b.quals ∧ a.written = b.written then
-      (eqDag.eqDagS eqDagDepth M a.ty b.ty).map
-        ⟨fun h => qualType_ext ⟨h, hqw⟩, fun h => h ▸ rfl⟩
+      -- At once when the function types are the same value in memory (a
+      -- typedef's, qualified anew in each of two types, issue #245).
+      withPtrAddr a.ty (fun ua => withPtrAddr b.ty (fun ub =>
+        if ua = ub then
+          ⟨(TypeIntern.typeEqC a.ty b.ty, M), by
+            rw [TypeIntern.typeEqC_iff]
+            exact ⟨fun h => qualType_ext ⟨h, hqw⟩, fun h => h ▸ rfl⟩⟩
+        else
+          (eqDag.eqDagS eqDagDepth M a.ty b.ty).map
+            ⟨fun h => qualType_ext ⟨h, hqw⟩, fun h => h ▸ rfl⟩)
+        (fun _ _ => Subsingleton.elim _ _)) (fun _ _ => Subsingleton.elim _ _)
     else EqRes.no M (by intro he; exact hqw ⟨he ▸ rfl, he ▸ rfl⟩)
   else eqDag eqDagDepth M a b
 
