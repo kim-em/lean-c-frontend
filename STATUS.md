@@ -2303,9 +2303,35 @@ requirement `hardwarefloat`).
     without parameters scanned its body). New shapes `global-refs` and
     `block-vla-sizeof` (summary only, COVERED check). A type that is in
     neither memo (a cast to a block typedef no object has) is still
-    walked at each use, as before. The elaborator is still quadratic on a
-    definition with n parameters of such a type (132 and 502 ms at 4000
-    and 8000).
+    walked at each use, as before. The elaborator was still quadratic on
+    a definition with n parameters of such a type (132 and 502 ms at 4000
+    and 8000); fixed below (#206).
+  - The elaborator on a definition with n parameters of a deep shared
+    pointer-chain typedef (#206): for each parameter it walked the type
+    to look for `[*]` and for the bounds it sets, and the summary walked
+    it to list the variably modified parameters; a K&R declaration list
+    also looked each name up in the identifier list. These are now
+    decided through the memo of the types found not variably modified
+    (`isVMM`, a local `TypeMemo` cache in the summary), and the names
+    through a set. New shape `def-chain-params` (summary only, COVERED
+    elaborate): 32 definitions, half of them K&R, each with n/32
+    parameters of its own typedef n/32 deep. Elaborate 291, 1012 and 4175
+    ms at 32000, 64000 and 128000 before (3.76 per doubling), and the
+    summary's serialise 129, 499 and 2130; 56, 119 and 249, and 17, 36
+    and 81, now.
+  - `--emit=c` of definitions with many parameters (review of #207):
+    the search for the parameter whose declarator prints a `typeof`
+    operand of the entry was cubic in the parameters, and each declarator
+    shared the map of the bounds' texts, so that each later insertion
+    copied it. New shape `emit-c-typeof-params` (32 definitions, each
+    with n/32 pairs `__typeof__ (p[m ()]) q, int (*r)[n]`), summary only,
+    COVERED serialise: 94, 196 and 431 ms at 6400, 12800 and 25600 (762
+    and 5649 ms at 3200 and 6400 before).
+  - `--emit=c` of K&R definitions with many parameters (review of #216):
+    the K&R prototype rescanned every parameter for each. New shape
+    `emit-c-knr-params` (32 K&R definitions with n/32 `int` parameters),
+    summary only, COVERED serialise: 91, 195 and 392 ms at 51200, 102400
+    and 204800 (175, 552 and 1871 ms before).
   The new shapes' baselines are in "default" only, from a development
   host (AMD EPYC 9R14), until CI's are added from its logs; taking
   "default" again (`--update`, `--from-logs`) keeps a shape no machine's

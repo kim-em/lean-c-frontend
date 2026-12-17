@@ -3304,8 +3304,8 @@ the layouts are those of the original.
   `FENV_ACCESS`, and no statement of the entry before its `vlaBound`
   stays in the body (other than those setting the bounds of variably
   modified parameters, which their declarators print), and the body does
-  not refer to the bound. Otherwise, and for a K&R definition, the
-  parameter is printed in its adjusted form, `int *a` (`int *const a` for
+  not refer to the bound. Otherwise, and for a K&R definition printed
+  as a prototyped one (below), the parameter is printed in its adjusted form, `int *a` (`int *const a` for
   a K&R `int a[const n];`, in the parameter list, not as a local
   initialised from an incoming parameter), and the body sets
   the bound where the entry did, under a reserved name the elaborator
@@ -3327,28 +3327,55 @@ the layouts are those of the original.
   whole type, `__typeof__ (p) q`. Only when neither has the parameter's
   type is the bound printed as the earlier parameter's dimension, or,
   where that cannot be computed (elements of size 0, a function type), by
-  its size expression. When the body refers to
+  its size expression. An operand of `typeof` of
+  variably modified type that the entry evaluates between the bounds of
+  the parameters (`__typeof__ (p[i]) *q`, whose `(void) p[i]` comes
+  after `p`'s bounds and before those of later parameters) is printed in
+  the declarator of the parameter with that type, as `__typeof__` of the
+  operand (`const __typeof__ (p[i]) *q` with qualifiers added to the
+  elements), so that it is evaluated where the original evaluated it.
+  This is done only in the simple cases: one operand per parameter, which
+  refers only to earlier parameters, matches a `typeof` of the
+  parameter's declarator not enclosed by a bound of another parameter's
+  that the declarator prints, and comes after the statements of the
+  operands before it; the first operand that is not such a case, and
+  every one after it, stays in the body, as does one after every bound
+  (which may then be evaluated after the bounds of later parameters,
+  unlike in the original). A bound of a type name in a moved operand
+  (`__typeof__ (p[m (sizeof (int[n]))]) *q`) is the declarator's. When the body refers to
   its bounds, the declarator names the incoming parameter `a_in`, and the
   body sets each bound from the incoming type, `__vla_bound_N = sizeof
   (*a_in) / sizeof (*a_in)[0];` (C evaluated the expression once, on
-  entry), then declares `T a = a_in;`. A dimension behind a pointer that
+  entry), then declares `T a = a_in;`; for elements of size 0, whose
+  dimension that is 0 / 0, it sets the bound from its size expression
+  again, as for a bound no dimension gives. A dimension behind a pointer that
   the parameter points to is reached through a null pointer of that
   pointer's type, `sizeof (*(0 ? (*a_in) : 0)) / ...` for `int
   (**a)[n]`, so that the body does not read `*a_in`, which C did not
-  either (and which need not be valid). Printing that output again
+  either (and which need not be valid). So is one behind an atomic
+  pointer, `sizeof (*(0 ? a_in : 0)) / ...` (which does not read `a_in`),
+  and one behind a function type, through a call in the branch that is
+  not evaluated, `sizeof (*(0 ? (*a_in)(0) : 0)) / ...` for `int
+  (*(*a)(int))[n]` (an argument of a type that is not a scalar is
+  `(*(T *)0)`); the local is then initialised from an atomic one by an
+  atomic load. Printing that output again
   recognises such bounds and prints them the same way, so the output is a
   fixed point. The incoming parameter is not `volatile` (so that `sizeof
   (*a_in)` does not read it), and the parameter declared in the body has
   the declared type; the declarators of later parameters refer to the
   incoming one, a volatile one through a volatile lvalue, `(*(__typeof__
-  (a_in) volatile *)&a_in)`, so that the access stays volatile. `va_start` names the incoming parameter. A K&R parameter of
-  variably modified type is printed as an incoming pointer to an
-  incomplete array (`int (*p_in)[]`), or, when more than one dimension is
-  variable, as `void *p_in` (a pointer to a function as `void (*)()`,
-  keeping the replaced return type when only one dimension varies),
-  declared in the body after its bounds are set:
-  `int (*p)[__vla_bound_N] = (int (*)[__vla_bound_N])p_in;`, before the
-  statements setting the bounds of later parameters, which may read it. A type name
+  (a_in) volatile *)&a_in)`, so that the access stays volatile. `va_start` names the incoming parameter. A K&R definition with a
+  parameter of variably modified type is printed in K&R form (#216): the
+  identifier list, then a declaration of each parameter with its declared
+  type, as above (`int f(a, n) int n; int a[2][(n)]; { ... }`, its
+  outermost bound kept, and a split one as `a_in`), the parameters without
+  bounds first and the others in the order the entry sets their bounds
+  (which is the order of their declarations, C11 6.9.1p9), so that it
+  elaborates to the same parameters and entry. The prototype declared
+  first has the incoming types with incomplete arrays (`int (*)[]`), or,
+  when more than one dimension is variable, with `[*]` bounds (`int
+  (*)[*][*]`), which are compatible with the declared ones
+  (`Elab.knrPrototypeParam`; `--emit=decls` lists it). A type name
   with bounds inside a parameter declarator's size expression is printed
   in the declarator by its size, `sizeof (char[(n)][4])`, or, in a cast or
   `typeof`, with its own size expressions in place of the bounds; the
@@ -3442,8 +3469,9 @@ the layouts are those of the original.
   makes it an inline definition, in C99 inline semantics, which GCC uses
   in `gnu17` and `gnu2x`. `gnu_inline` is never printed: its effect is
   already in `definition`. Internal definitions are `static`.
-- K&R definitions are printed as prototyped definitions whose parameters
-  have the incoming (promoted) types. A parameter whose declared type
+- K&R definitions (except those with a parameter of variably modified
+  type, printed in K&R form, *Variably modified types*) are printed as
+  prototyped definitions whose parameters have the incoming (promoted) types. A parameter whose declared type
   differs gets a fresh name (`x_in`), and the declared parameter becomes a
   local declared and initialised at entry by an explicit conversion,
   `float x = ((float)x_in);` (an initialiser, since `x` may be `const`).
@@ -3606,8 +3634,16 @@ static data, and every function body, under the normalisation above:
   output's pattern: each bound must be set before the initialisation to
   exactly the recomputation `sizeof (*P) / sizeof (*P)[0]`, elaborated as
   `(w * B) / B` with `w` the parameter's bound and `B` the same
-  side-effect-free expression twice, and the local's type must have
-  bounds of its own. Any other local initialised from a
+  side-effect-free expression twice (the positions are matched through
+  pointers, arrays, atomic types and function return types, and the
+  initialisation from an atomic parameter is an atomic load), and the
+  local's type must have bounds of its own (for elements of size 0, each
+  bound may instead be set again to the parameter's bound's
+  side-effect-free expression, with only declarations, bounds and
+  assignments without effects to other locals in between), and no
+  statement after the initialisation may refer to the parameter, other
+  than one setting a bound without an effect (the output's incoming
+  parameter is not used after it). Any other local initialised from a
   parameter (`int (*q)[(++hits, n)] = p`, `int (*q)[n] = p`, or
   `__typeof__ (p) q = p`, whose type shares the parameter's bounds) is
   listed as written. The local's qualifiers must be the parameter's, except that

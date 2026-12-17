@@ -271,7 +271,9 @@ def listedType (f : FunctionDecl) : FunType :=
   match f.body with
   | some b =>
     if f.type.prototyped && !b.knr || Elab.knrKeepsPrototype f.type b then f.type
-    else .mk f.type.ret (b.params.toList.map fun p => (Elab.knrIncoming p).withQuals {}) f.type.variadic true
+    else
+      let kf := Elab.knrForm b
+      .mk f.type.ret (b.params.toList.map fun p => (Elab.knrPrototypeParam kf p).withQuals {}) f.type.variadic true
   | none => f.type
 
 /-- The union members a static initialiser selects, by path (member and
@@ -919,9 +921,12 @@ partial def stmtLines (s : Stmt) : B (Array String) := do
 end
 
 /-- The pairs of bounds at the same positions of two variably modified
-types. -/
+types (through pointers, arrays, atomic pointers and function return
+types, where `--emit=c` recomputes a split parameter's bounds, #217). -/
 partial def matchBounds : CType → CType → List (String × String)
   | .pointer x, .pointer y => matchBounds x.ty y.ty
+  | .atomic x _ _, .atomic y _ _ => matchBounds x y
+  | .function (.mk x _ _ _), .function (.mk y _ _ _) => matchBounds x.ty y.ty
   | .array x n, .array y m =>
     (match n, m with
      | .variable u, .variable v => if u == v then [] else [(u, v)]
@@ -984,6 +989,19 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
         if e.node == .var (.local prm) then refs := refs + 1
         if volatileView? e == some prm then views := views + 1
     return refs == views
+  -- Per local, the last statement that refers to it, other than one
+  -- setting a bound without an effect (the output recomputes later
+  -- parameters' bounds from the incoming ones): the output does not refer
+  -- to the incoming parameter after the initialisation, so that a local
+  -- initialised from a parameter the body refers to later, and which may
+  -- differ from it, is not the parameter (#217 review).
+  let mut lastRef : Std.HashMap String Nat := {}
+  for h : j in [0:ss.size] do
+    match ss[j] with
+    | .vlaBound _ e => if !Interp.hasEffect {} e then continue
+    | _ => pure ()
+    for e in Interp.exprsOfStmt ss[j] #[] do
+      if let .var (.local n) := e.node then lastRef := lastRef.insert n j
   let mut alias : Std.HashMap String String := {}
   let mut dropAt : Std.HashSet Nat := {}
   let mut declared : Std.HashMap String Nat := {}
@@ -995,14 +1013,45 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
       | .init l #[.store #[] v] => some (l, v)
       | .expr (.mk (.assign (.mk (.var (.local l)) _ _ _) v) _ _ _) => some (l, v)
       | _ => none
+    -- (An atomic parameter is read by an atomic load, #217.)
+    let src? (v : Expr) : Option String := match (stripConvs v).node with
+      | .var (.local prm) => some prm
+      | .atomicLoad (.mk (.var (.local prm)) _ _ _) .seqCst false => some prm
+      | _ => none
     if let some (l, v) := init? then
-      if let .var (.local prm) := (stripConvs v).node then
+      if let some prm := src? v then
         if let (true, some d, some lv, some pv) := (params.contains prm, declared[l]?, vars[l]?, vars[prm]?) then
           let bounds := matchBounds lv.type.ty pv.type.ty
+          -- (Or, for elements of size 0, whose dimension the output
+          -- cannot recompute, the same expression without an effect as the
+          -- parameter's bound, set again with nothing in between that may
+          -- change it, #217 review.)
+          let again (u w : String) : Bool := Id.run do
+            let mut src : Option (Nat × Expr) := none
+            for j in [0:i] do
+              if let some (.vlaBound n e) := ss[j]? then
+                if n == w then src := some (j, e)
+            let some (wj, we) := src | return false
+            if Interp.hasEffect {} we then return false
+            let mut vs : Std.HashSet String := {}
+            for x in Interp.exprsOfExpr we #[] do
+              if let .var (.local n) := x.node then vs := vs.insert n
+            let mut found := false
+            for j in [wj + 1:i] do
+              match ss[j]? with
+              | some (.vlaBound n e) =>
+                if Interp.hasEffect {} e then return false
+                if n == u && pureSame e we then found := true
+              | some (.vmDecl _) => pure ()
+              | some (.expr (.mk (.assign (.mk (.var (.local l')) _ _ _) v) _ _ _)) =>
+                if vs.contains l' || Interp.hasEffect {} v then return false
+              | some (.init l' #[]) => if vs.contains l' then return false
+              | _ => return false
+            return found
           let recomputed := bounds.all fun (u, w) =>
-            (ss.extract 0 i).any fun
+            (ss.extract 0 i).any (fun
               | .vlaBound n e => n == u && recomputedBound w e
-              | _ => false
+              | _ => false) || again u w
           -- A split parameter stands for a volatile one when the local is
           -- volatile and the incoming one is not: only when every other
           -- reference to it is a volatile view (`volatileView?`), as in
@@ -1018,7 +1067,8 @@ def splitParams (vars : Std.HashMap String LocalVar) (params : Std.HashSet Strin
           -- (P)`, is not the parameter, #196. A K&R parameter's incoming
           -- one, `void *` or `int (*)[]`, has none.)
           let shares := pv.type.ty.isVM && bounds.isEmpty
-          if lv.type.ty.isVM && !alias.contains l && !shares && recomputed && qualsOK then
+          let onlyIncoming := (lastRef[prm]?).all (· ≤ i)
+          if lv.type.ty.isVM && !alias.contains l && !shares && recomputed && qualsOK && onlyIncoming then
             alias := alias.insert l prm
             dropAt := (dropAt.insert d).insert i
             for (u, w) in bounds do alias := alias.insert u w
@@ -1070,7 +1120,9 @@ def bodyLines (f : FunctionDecl) (b : FunctionBody) : B (Array String) := do
       entryLocals := entryLocals.push prm.var.name
     else
       let t := if b.knr && !Elab.knrQualifiedArray prm then Elab.knrIncoming prm else prm.var.type
-      let t := match splitQuals[prm.var.name]?, t with
+      -- (A K&R parameter is listed with its incoming type, which has no
+      -- qualifiers, also when the output splits it, #216.)
+      let t := match (if b.knr then none else splitQuals[prm.var.name]?), t with
         | some q, .mk ty _ w => QualType.mk ty q w
         | none, t => t
       let st ← match prm.outerBound with

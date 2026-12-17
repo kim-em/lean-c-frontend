@@ -870,6 +870,24 @@ partial def eraseBoundsT : CType → CType
   | t => t
 end
 
+/-- Whether `--emit=c` prints a definition in K&R form: a K&R one with a
+parameter of variably modified type (`knrPrototypeParam`, `Emit.functionDef`). -/
+def knrForm (b : FunctionBody) : Bool := b.knr && b.params.any (·.var.type.ty.isVM)
+
+/-- The type of a K&R parameter in the prototype `--emit=c` declares the
+function with (and `--emit=decls` lists): `knrIncoming`, except that in a
+definition with a variably modified parameter, which `--emit=c` prints in
+K&R form with the declared types, an incoming pointer that has no type
+with incomplete arrays (`int (*)[n][m]`) is the incoming type with `[*]`
+bounds, compatible with the declared one, rather than `void *` (#216).
+`knrForm` is `knrForm b` of the definition, computed once for all its
+parameters. -/
+def knrPrototypeParam (knrForm : Bool) (p : Param) : QualType :=
+  if knrForm && p.incoming.ty.isVM &&
+      (staticVMType? p.incoming.ty).isNone then
+    eraseBounds p.incoming
+  else knrIncoming p
+
 /-- Whether a type has a `[*]` bound, through arrays, pointers, function
 return types and atomic types. -/
 partial def hasUnspecifiedBound : CType → Bool
