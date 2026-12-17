@@ -2115,12 +2115,19 @@ other operands are rvalues of the object's non-atomic type unless stated.
   `intPtrAdd elemSize fromCompute` (on an integer object and a pointer
   `val`, as `intPtrAddAssign`: `val + x * elemSize`, converted back by
   `fromCompute`).
-- `atomicCompareExchange obj expected desired weak success failure buffer`:
-  `expected` is an lvalue of the non-atomic type. If the object holds the
-  value of `expected` (compared as bytes), `desired` is stored, with order
-  `success`; otherwise the object's value is stored into `expected`, with
-  order `failure`. A `weak` one may fail spuriously. The value is `_Bool`,
-  whether the exchange happened. `failure` is not `release` or `acqRel` and
+- `atomicCompareExchange obj expected desired weak success failure buffer
+  writeBack`: `expected` is an lvalue of the non-atomic type. If the object
+  holds the value of `expected` (compared as bytes), `desired` is stored,
+  with order `success`; otherwise the object's value is stored into
+  `expected`, with order `failure`. A `weak` one may fail spuriously. The
+  value is `_Bool`, whether the exchange happened. With `writeBack` (JSON:
+  an optional member, `false` when absent; `__sync_val_compare_and_swap`,
+  *Builtins*), the object's old value is stored into `expected` when the
+  exchange happens too, so that `expected` then holds the value read from
+  the object, with that value's own provenance, which may differ from the
+  provenance of `expected`'s equal value (two pointers with the same
+  address compare equal, C11 6.5.9p6); the checker requires an object of
+  integer or pointer type, and no `buffer`. `failure` is not `release` or `acqRel` and
   no stronger than `success` (ranked `relaxed` < `consume` = `acquire` <
   `release` < `acqRel` < `seqCst`, as GCC ranks them; C11 7.17.7.4p2).
 - `atomicFence order`, `atomicSignalFence order`: `void`.

@@ -1690,6 +1690,16 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .comma a b =>
     if c.inDecl then
       if let some r ← declTypeName a (some b) then return r
+    -- `__sync_val_compare_and_swap(p, o, n)`, as elaborated: the
+    -- compare-exchange that writes back to its compound literal (holding
+    -- `o`), then the literal's value.
+    if let .atomicCompareExchange obj (.mk (.compoundLit n #[.store #[] v]) _ _ _) d false .seqCst .seqCst
+        false true := a.node then
+      if let .conv .lvalue (.mk (.var (.local m)) _ _ _) _ _ := b.node then
+        if n == m then
+          let vt := obj.ty.ty.nonAtomic
+          return ← atomicCall "__sync_val_compare_and_swap"
+            [← addrE obj, ← top (valOperand v vt), ← top (valOperand d vt)]
     wrap ((← withReader (Ctx.fenv ({ · with fenvSafe := false })) (peLeft e.node a)) ++ ", " ++ (← pe b).1)
   | .deref x sub =>
     if let some v := staticView? e then
@@ -1773,7 +1783,19 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     if nForm e.ty.ty then
       return ← atomicCall "__atomic_exchange_n" [← addrE obj, ← top (valOperand v e.ty.ty), orderMacro o]
     viaBuffer e.ty fun r => return ["__atomic_exchange", ← addrE obj, ← bufferOf v, r, orderMacro o]
-  | .atomicCompareExchange obj ex d w sOrd fOrd bf =>
+  | .atomicCompareExchange obj ex d w sOrd fOrd bf wb =>
+    if wb then
+      -- Another write-back compare-exchange than `__sync_val_compare_and_swap`
+      -- prints (above): on an integer or pointer object (the checker
+      -- requires it), the builtin, which returns the old value, written to
+      -- `expected` in either case; it is sequentially consistent and
+      -- strong, which refines any orders and `weak`.
+      let pfx := if c.dialect.gnu then "" else "__extension__ "
+      return (pfx ++ "({ __typeof__(" ++ (← addrE obj) ++ ") __lcf_cas_p = " ++ (← addrE obj) ++
+        "; __typeof__(" ++ (← addrE ex) ++ ") __lcf_cas_e = " ++ (← addrE ex) ++
+        "; __typeof__(*__lcf_cas_e) __lcf_cas_o = *__lcf_cas_e; __typeof__(*__lcf_cas_e) __lcf_cas_r = " ++
+        "__sync_val_compare_and_swap(__lcf_cas_p, __lcf_cas_o, " ++ (← top d) ++
+        "); *__lcf_cas_e = __lcf_cas_r; (_Bool)(__lcf_cas_r == __lcf_cas_o); })", false)
     let w := if w then "1" else "0"
     if nForm d.ty.ty && !(bf && isBufferOperand d) then
       return ← atomicCall "__atomic_compare_exchange_n"

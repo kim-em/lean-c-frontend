@@ -2160,7 +2160,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     let d ← castTo d.loc vt d
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f false) boolT))
+      return some (withPre pre (mk (.atomicCompareExchange obj (derefAs e vt) d w s f false false) boolT))
     return some (withPre pre (← genCas p e d size s f pos))
   -- The generic forms: with typed buffers (`typedBuf`), constant orders and
   -- a lock-free object, the operation on the object; otherwise the
@@ -2213,7 +2213,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (withPre pre
-        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f true) boolT))
+        (mk (.atomicCompareExchange obj (derefAs e vt) (readLvalue (derefAs d vt)) w s f true false) boolT))
     return some (withPre pre (← libatomicCall "__atomic_compare_exchange"
       #[← sizeArg size pos, voidPtr p, voidPtr e, voidPtr d, s.expr pos, f.expr pos] pos))
   | "__atomic_test_and_set" | "__atomic_clear" =>
@@ -2297,7 +2297,7 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     -- unsequenced with the others); afterwards it holds the value the
     -- object had.
     let (lit, tmp) ← valueTemp old pos
-    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false) boolT)
+    let cas ← if lf then pure (mk (.atomicCompareExchange obj lit new false .seqCst .seqCst false false) boolT)
       else genCas p (mkE (.addrOf lit) (.ofType (.pointer vt)) .rvalue pos) new size (.const .seqCst) (.const .seqCst) pos
     if n == "__sync_bool_compare_and_swap" then return some cas
     return some (mk (.comma cas (readLvalue tmp)) vt)
@@ -2401,7 +2401,7 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     checkCasOrders s f n pos
     let weak := n == "__c11_atomic_compare_exchange_weak"
     if let (true, true, .const s, .const f) := (lf, typedBuf e vt, s, f) then
-      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f false) boolT
+      return mk (.atomicCompareExchange obj (derefAs e vt) d weak s f false false) boolT
     genCas p e d size s f pos
   | "__c11_atomic_thread_fence" | "__c11_atomic_signal_fence" =>
     nargs 1

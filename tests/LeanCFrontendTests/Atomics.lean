@@ -109,7 +109,7 @@ def isCall : ExprNode → Bool | .call .. => true | _ => false
 def isBuffer (b : Bool) (x : Expr) : Bool :=
   match x.node with
   | .atomicLoad _ _ f | .atomicStore _ _ _ f | .atomicExchange _ _ _ f
-  | .atomicCompareExchange _ _ _ _ _ _ f => f == b
+  | .atomicCompareExchange _ _ _ _ _ _ f _ => f == b
   | _ => false
 
 /-- 30 nested `__auto_type` declarations in statement expressions: each
@@ -423,7 +423,7 @@ def elabTests : List TestCase :=
      (·.node matches .atomicStore _ _ .relaxed _),
    shape "__c11_atomic_compare_exchange_weak is a weak compare-exchange"
      "_Atomic int x; _Bool f(int *e) { return __c11_atomic_compare_exchange_weak(&x, e, 2, 4, 2); }" "f" isCas
-     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _),
+     (·.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _ _),
    diag "__c11_atomic_load needs a pointer to an _Atomic type"
      "int x; int f(void) { return __c11_atomic_load(&x, 5); }" "atomic.operand-type",
    shape "a memory order evaluated at run time is passed to libatomic"
@@ -501,11 +501,11 @@ def elabTests : List TestCase :=
        x.node matches .atomicExchange _ _ .acquire _,
    shape "__atomic_compare_exchange_n keeps both orders"
      "int i, e; int f(void) { return __atomic_compare_exchange_n(&i, &e, 1, 1, 4, 2); }" "f" isCas fun x =>
-       x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _ && x.ty.ty == .int .bool,
+       x.node matches .atomicCompareExchange _ _ _ true .acqRel .acquire _ _ && x.ty.ty == .int .bool,
    shape "__sync_val_compare_and_swap's expected value is a compound literal (an operand)"
      "long l; long f(void) { return __sync_val_compare_and_swap(&l, 1, 2); }" "f" isCas fun x =>
        match x.node with
-       | .atomicCompareExchange _ ex _ false .seqCst .seqCst _ => (ex.node matches .compoundLit ..)
+       | .atomicCompareExchange _ ex _ false .seqCst .seqCst _ _ => (ex.node matches .compoundLit ..)
        | _ => false,
    check "_Atomic struct of 8 chars has alignment 8" (
      let (p, ds) := elabSrc "struct S { char c[8]; }; _Atomic struct S s;"
@@ -594,17 +594,17 @@ def checkTests : List TestCase :=
    pass "compare-exchange"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire false false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with a failure order stronger than the success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst false false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with an acquire failure order after a consume success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire false false) (ty (.int .bool))) false false)
          intT))]))] #[gvar "a" aInt none]),
    reject "a pointer to an atomic void"
      (withGlobals #[gvar "p" (ptr (ty (.atomic .void 4 4))) none]),
@@ -616,7 +616,7 @@ def checkTests : List TestCase :=
      (withA aInt (e (.atomicRMW (.arith .shr (.unsigned 32) uintT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
    reject "compare-exchange with an rvalue expected value"
      (withA aInt (e (.conv .assign
-       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst false) (ty (.int .bool))) false false) intT)),
+       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst false false) (ty (.int .bool))) false false) intT)),
    pass "fence" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
      (some (.block #[] #[.expr (e (.atomicFence .seqCst) voidT), .ret none]))]),
    reject "fence of a non-void type" (prog #[fn "f" (.mk voidT [] false true) #[] #[]

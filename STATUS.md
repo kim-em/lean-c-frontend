@@ -983,6 +983,19 @@ requirement `hardwarefloat`).
   prints the generic builtin. Documents written before have no `buffer`
   members, so they decode as typed accesses, their meaning then:
   regenerate them.
+- Write-back compare-exchange (#163; the AST modified in place in version
+  1; changes the `WellTyped` judgement): `atomicCompareExchange` has a new
+  last field `writeBack : Bool`, in JSON the optional member
+  `"writeBack": true` (absent means `false`). With it, the object's old
+  value is written to `expected` when the exchange happens too, not only
+  when it fails, so that `expected` holds the value read from the object,
+  with its own provenance (`docs/AST.md`, *Atomic operations*).
+  `__sync_val_compare_and_swap` on a lock-free object sets it: its result,
+  the compound literal's value, is now the object's old value on success
+  too, not the `expected` operand, which may be a pointer with the same
+  address but another provenance. `WellTyped` (`AtomicCmpxchgOK`) requires
+  `writeBack` to be on an integer or pointer object, without `buffer`.
+  Documents written before have no `writeBack` members: regenerate them.
 - Volatile `atomic_flag` accesses (#177; no new constructor or member):
   the byte that `__atomic_test_and_set` and `__atomic_clear` access, and
   so `atomic_flag_test_and_set` and `atomic_flag_clear` (and their

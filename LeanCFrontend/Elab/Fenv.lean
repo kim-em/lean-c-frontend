@@ -112,7 +112,7 @@ partial def markN : ExprNode → ExprNode
   | .atomicStore o v mo bf => .atomicStore (markE o) (markE v) mo bf
   | .atomicExchange o v mo bf => .atomicExchange (markE o) (markE v) mo bf
   | .atomicRMW op o v old mo => .atomicRMW op (markE o) (markE v) old mo
-  | .atomicCompareExchange o e d w s f bf => .atomicCompareExchange (markE o) (markE e) (markE d) w s f bf
+  | .atomicCompareExchange o e d w s f bf wb => .atomicCompareExchange (markE o) (markE e) (markE d) w s f bf wb
 
 partial def markStep : InitStep → InitStep
   | .store p v => .store p (markE v)
