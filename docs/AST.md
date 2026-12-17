@@ -3278,52 +3278,21 @@ The document is an object whose first members are
 {"format":"cfrontend/ast","version":1, ...}
 ```
 
-This document describes version 1. **Version 1 is stable** as of the
-commit that declared it (issue #39; *Notes for consumers* in `STATUS.md`
-names it), and from then on it changes only by this rule (decision 22):
-
-- **Within version 1, only new optional object members may be added.** An
-  optional member is a new member of an object that already exists in the
-  encoding (a structure's object, a constructor's object, or the
-  document itself), which the encoder may omit, and whose absence has the
-  old meaning: a document without it means exactly what it meant before
-  the member existed. The encoder omits it when its value is the
-  default, as it does `fenvAccess` (*The floating-point environment*), so
-  a program that does not use what the member records is encoded as
-  before. Existing members keep their names, their JSON types and their
-  meaning, and stay required or optional as they were.
-- **Decoders must ignore the members they do not know**, at every level
-  of the document, whatever their values: a member that is not one of the
-  members an object of its kind has in the decoder's version of this
-  document is skipped, not read. Everything else in the document is then
-  read as before; what the skipped member adds is lost, and `STATUS.md`
-  says what each new member records, so that a consumer can decide
-  whether it needs it.
-- **A new constructor or kind, or a change in the meaning of an existing
-  member, raises the version to 2.** That includes a new `kind` of any
-  inductive type (a type, an expression, a statement, a builtin, ...), a
-  new string of an enumeration written as a string (`IntKind`,
-  `ConvKind`, ...), and the removal, renaming or retyping of a member,
-  and any change that would make a document mean something else to a
-  decoder of version 1.
-- **Every change, within version 1 or not, is announced** in `STATUS.md`,
-  *Notes for consumers*.
-
-Version 1 was declared after the last shape changes that consumers had
-asked for: the declaration points of #60, the `_Bool` initialisers of
-#68, the per-declaration alignments of #111, the `asm` constraints as
-written of #114, and the `Builtin` constructors `overflowP`,
-`objectSize`, `vaArgPack` and `vaArgPackLen` of #121 (*Builtins*), the
-last new constructors of version 1. Documents written before the
-declaration also say version 1, but the shape changed until then
-(`STATUS.md` lists how): regenerate them with a commit at or after the
-declaration.
+This document describes version 1. **Version 1 is not frozen**
+(decision 36, which replaces the freeze of issue #39 and decision 22):
+the project has no consumers that need a stable format yet, so any
+change to the AST, including a new constructor or kind, a new
+enumeration string, or a change in the meaning, name or type of a
+member, is made in place in version 1. Every change is announced in
+`STATUS.md`, *Notes for consumers*, with the commit it starts at, and
+a consumer that reads JSON should regenerate its documents with the
+commit it pins. The version is raised (to 2) only once a consumer needs
+documents of different commits to stay compatible.
 
 `decode` checks `format` and `version` before anything else, and refuses
 any other format (`json.format`) or version (`json.version`, "unsupported
 format version N; this decoder reads version 1 only"). It reads version 1
-only. Within version 1 it ignores unknown members, as the rule requires,
-and still refuses an unknown kind, constructor or enumeration string, a
+only. It ignores unknown members, and refuses an unknown kind, constructor or enumeration string, a
 member of the wrong JSON type, a missing required member and a key
 given twice in one object, whether the decoder knows the member or not
 (*Decoding*). A consumer in another language should do the
