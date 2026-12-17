@@ -884,9 +884,9 @@ A defined function's `FunctionBody` has:
   has (a `vlaBound`, a `(void)` expression statement, a declaration point
   without an initialiser or a `vmDecl`, and an assignment `a = (T)a_in`
   of a parameter to an object so declared, the last two from `--emit=c`
-  output), at the top or in statement expressions, each referring only
-  to parameters, to bounds set before it, to such assigned objects, and
-  to the locals it binds itself. The pointee is a type that can be an
+  output), at the top, in `vlaBoundExpr`s or in statement expressions,
+  each referring only to parameters, to bounds set before it, to such
+  assigned objects, and to the locals it binds itself. The pointee is a type that can be an
   array element (a complete object type or a variable length array type,
   never `void` or a function type). `static`
   says it was declared `T a[static n]`: a call is undefined unless the

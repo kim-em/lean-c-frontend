@@ -1269,7 +1269,31 @@ def outerBoundTests : List TestCase :=
     let (v, _) := elabC src
     let w := (elabC (Emit.emitC Target.x86_64_linux Dialect.default v)).1
     check "outer bounds --emit=c sets in the body are linked again, and checked"
-      (shape v "k" == ["-", "-", "-", "v", "v", "v"] && shape w "k" == shape v "k" && ok v && ok w))]
+      (shape v "k" == ["-", "-", "-", "v", "v", "v"] && shape w "k" == shape v "k" && ok v && ok w)),
+   -- The link (decision 37): a variable bound the entry sets.
+   (let withLen (i : Nat) (len : ArrayLen) : Program :=
+      modParam s i (fun pa => { pa with outerBound := pa.outerBound.map ({ · with len }) })
+    check "a variable bound not set at all, or incomplete (must fail)"
+      (!ok (withLen 3 (.variable "__nope")) && !ok (withLen 5 .incomplete) && !ok (withLen 6 .unspecified))),
+   (let (v, _) := elabC "int h(int n, int *a) { if (n > 5) return 0; int b[n]; return a[0] + b[0]; }"
+    -- `b`'s bound, set by the body after its entry (the leading `vlaBound`
+    -- and expression statements, `bodyEntryBounds`).
+    let later : Option String := ((body? v "h").bind fun b => b.locals.find? (·.name.startsWith "__vla_bound")).map (·.name)
+    let withBound (bn : String) := modParam v 1 ({ · with outerBound := some { len := .variable bn } })
+    check "a bound set in the body, not by its entry (must fail), nor on an int (must fail)"
+      (ok v && later.isSome && !ok (withBound (later.getD "")) &&
+        !ok (modParam v 0 ({ · with outerBound := some { len := .fixed 2 } })))),
+   (let (v, _) := elabC "void k(int n, int a[n]) {}"
+    check "the entry's own bound is accepted, another parameter's not set by the entry is not"
+      (ok v && !ok (modParam v 1 (fun pa => { pa with outerBound := pa.outerBound.map ({ · with len := .variable "n" }) })))),
+   (let (v, _) := elabC "int h(int n, int *a) { int m; m = 2; int b[m]; return a[0] + b[0]; }"
+    let bm : Option String := ((body? v "h").bind fun b => b.locals.find? (·.name.startsWith "__vla_bound")).map (·.name)
+    check "a bound set from a body local after the entry (must fail)"
+      (ok v && bm.isSome && !ok (modParam v 1 ({ · with outerBound := some { len := .variable (bm.getD "") } })))),
+   (let (v, _) := elabC "int h(void *v, int (*fp)(void)) { return 0; }"
+    check "an outer bound on a pointer to void or to a function, without static (must fail)"
+      (ok v && !ok (modParam v 0 ({ · with outerBound := some { len := .fixed 1 } })) &&
+        !ok (modParam v 1 ({ · with outerBound := some { len := .fixed 1 } }))))]
 
 /-- A step as `s`, `z` or `t` (store, zero, string) followed by its path,
 member and element indices joined by dots. -/

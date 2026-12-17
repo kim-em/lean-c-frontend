@@ -3409,12 +3409,130 @@ def arrayElemOK (t : Target) (p : Program) : CType → Bool
   | .array (.mk e _ _) (.fixed _) => (sizeOfTy t p e).isSome || (isVLATy e && arrayElemOK t p e)
   | ty => (sizeOfTy t p ty).isSome
 
-/-- A parameter declared `T a[static n]` (`OuterBound.static`) has a
-pointer type, possibly atomic, adjusted from an array type (6.7.6.3p7): its
-pointee can be an array element (`arrayElemOK`), so neither `void` nor a
-function type. -/
-def staticMinOK (t : Target) (p : Program) (pa : Param) : Bool :=
-  !(pa.outerBound.any (·.static)) ||
+mutual
+/-- The locals an expression refers to (first component) and the bounds
+it sets (second: those of its `vlaBoundExpr`s and of the `vlaBound`s of
+its statement expressions), onto `acc`. -/
+def entryInfoE (acc : List String × List String) : Expr → List String × List String
+  | .mk n _ _ _ => entryInfoN acc n
+def entryInfoN (acc : List String × List String) : ExprNode → List String × List String
+  | .var (.local x) => (x :: acc.1, acc.2)
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => acc
+  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ =>
+    entryInfoE acc e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ | .atomicExchange a b _ | .atomicRMW _ a b _ _ =>
+    entryInfoE (entryInfoE acc a) b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c
+  | .vmPtrCompoundAssign a b c _ =>
+    entryInfoE (entryInfoE (entryInfoE acc a) b) c
+  | .vmPtrIncDec _ _ a b => entryInfoE (entryInfoE acc a) b
+  -- A type name's bound, set by the comma.
+  | .vlaBoundExpr x a b => let (r, w) := entryInfoE acc a; entryInfoE (r, x :: w) b
+  | .atomicFence _ | .atomicSignalFence _ => acc
+  | .call f ⟨args⟩ _ => entryInfoEs (entryInfoE acc f) args
+  | .builtin _ ⟨args⟩ _ _ => entryInfoEs acc args
+  | .compoundLit _ ⟨steps⟩ => entryInfoIs acc steps
+  | .stmtExpr _ ⟨body⟩ v => entryInfoO (entryInfoSs acc body) v
+def entryInfoO (acc : List String × List String) : Option Expr → List String × List String
+  | none => acc
+  | some e => entryInfoE acc e
+def entryInfoEs (acc : List String × List String) : List Expr → List String × List String
+  | [] => acc
+  | e :: es => entryInfoEs (entryInfoE acc e) es
+def entryInfoIs (acc : List String × List String) : List InitStep → List String × List String
+  | [] => acc
+  | .store _ v :: ss => entryInfoIs (entryInfoE acc v) ss
+  | _ :: ss => entryInfoIs acc ss
+def entryInfoS (acc : List String × List String) : Stmt → List String × List String
+  | .expr e => entryInfoE acc e
+  | .init _ ⟨steps⟩ => entryInfoIs acc steps
+  | .block _ ⟨body⟩ => entryInfoSs acc body
+  | .ite c a b => entryInfoS (entryInfoS (entryInfoE acc c) a) b
+  | .while c s | .switch c s => entryInfoS (entryInfoE acc c) s
+  | .doWhile s c => entryInfoE (entryInfoS acc s) c
+  | .for c st s _ => entryInfoS (entryInfoO (entryInfoO acc c) st) s
+  | .case _ _ s | .default s | .label _ s => entryInfoS acc s
+  | .ret e => entryInfoO acc e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => acc
+  | .vlaBound b e => let (r, w) := entryInfoE acc e; (r, b :: w)
+  | .vlaAlloc x e _ => entryInfoE (x :: acc.1, acc.2) e
+  | .vlaExit _ j => entryInfoS acc j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => entryInfoEs (entryInfoEs acc outs) ins
+def entryInfoSs (acc : List String × List String) : List Stmt → List String × List String
+  | [] => acc
+  | s :: ss => entryInfoSs (entryInfoS acc s) ss
+end
+
+/-- The statements a function's entry has, with the objects they make
+available to later ones (`declared`: those declared before): a
+`vlaBound`; a `(void)` expression statement (which evaluates a size
+expression whose bound the adjustment drops, or a `typeof` operand); a
+declaration point without an initialiser (of a bound, or of a parameter
+copy, in the `--emit=c` output) or of variably modified type (`vmDecl`),
+which makes nothing available yet; and an
+assignment to an object so declared (`--emit=c`'s copy of a parameter
+whose bounds the body refers to, `a = (T)a_in;`: the conversion of a
+parameter `a_in`, one of `params`), which makes it available. `none` for
+any other statement. -/
+def entryStmtAvail (params declared : List String) : Stmt → Option (List String)
+  | .vlaBound .. => some []
+  | .expr (.mk (.conv .toVoid ..) _ _ _) => some []
+  | .expr (.mk (.assign (.mk (.var (.local x)) _ _ _)
+      (.mk (.conv _ (.mk (.conv .lvalue (.mk (.var (.local y)) _ _ _) _ _) _ _ _) _ _) _ _ _)) _ _ _) =>
+    if declared.contains x && params.contains y then some [x] else none
+  | .init _ ⟨[]⟩ | .vmDecl _ => some []
+  | _ => none
+
+/-- The names an entry declaration point without an initialiser
+declares. -/
+def entryDeclared : Stmt → List String
+  | .init x ⟨[]⟩ | .vmDecl x => [x]
+  | _ => []
+
+/-- The bounds a function's entry sets, onto `sets`: those the leading
+statements of its body set (`entryStmtAvail`), at the top, in `vlaBoundExpr`s or in statement
+expressions, while each refers only to the parameters and the objects
+made available before it (`avail`), the bounds set before it, and the
+locals it binds itself (its statement expressions', and the bounds those
+set): so in parameter scope. `declared` are the objects declared before
+it. -/
+def entryBounds (params avail declared sets : List String) : List Stmt → List String
+  | [] => sets
+  | s :: r =>
+    match entryStmtAvail params declared s with
+    | none => sets
+    | some more =>
+      let (refs, nested) := entryInfoS ([], []) s
+      let own := (bindersS ([], []) s).1
+      if refs.all fun x => avail.contains x || more.contains x || sets.contains x || nested.contains x ||
+          own.contains x then
+        entryBounds params (more ++ avail) (entryDeclared s ++ declared) (nested ++ sets) r
+      else sets
+
+/-- The bounds the entry of a body sets (`entryBounds`), for the
+parameters `params` and the body `s` (a block). -/
+def bodyEntryBounds (params : List String) : Stmt → List String
+  | .block _ ss => entryBounds params params [] [] ss.toList
+  | _ => []
+
+/-- A parameter with an outermost bound (`Param.outerBound`) has a
+pointer type, possibly atomic, adjusted from an array type (6.7.6.3p7),
+whose pointee can be an array element (`arrayElemOK`), so neither `void`
+nor a function type; and its length is a constant or a bound that the
+function's entry sets (one of `entry`, `bodyEntryBounds`), never
+incomplete or unspecified. -/
+def outerBoundOK (t : Target) (p : Program) (entry : List String) (pa : Param) : Bool :=
+  match pa.outerBound with
+  | none => true
+  | some ob =>
+    (match ob.len with
+     | .fixed _ => true
+     | .variable b => entry.contains b
+     | _ => false) &&
     (match pa.var.type.ty with
      | .pointer e | .atomic (.pointer e) _ _ => arrayElemOK t p e.ty
      | _ => false)
@@ -3426,7 +3544,8 @@ prototype's need not be identical, as with an enumerated type and its
 compatible integer type); the
 incoming type of a K&R parameter is the default promotion of its declared
 type, and otherwise the declared type (6.9.1p10, 6.5.2.2p6). A parameter
-with a `[static n]` minimum has a pointer type (`staticMinOK`). -/
+with an outermost bound has a pointer type, and a variable bound is set
+on entry (`outerBoundOK`). -/
 def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : Prop :=
   (f.type.prototyped = true →
     b.params.size = f.type.params.length ∧
@@ -3435,7 +3554,7 @@ def ParamsOK (t : Target) (p : Program) (f : FunctionDecl) (b : FunctionBody) : 
     tyOK t p pa.incoming.ty = true ∧
     pa.incoming.ty.erase =
       (if b.knr then defaultPromote t p pa.var.type.ty else pa.var.type.ty).erase ∧
-    staticMinOK t p pa = true
+    outerBoundOK t p (bodyEntryBounds (b.params.toList.map (·.var.name)) b.body) pa = true
 
 def isBlockStmt : Stmt → Bool
   | .block .. => true

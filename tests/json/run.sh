@@ -269,6 +269,13 @@ ok = ob[:3] == [None, {"len": {"kind": "fixed", "n": 2}, "static": True},
 sys.exit(0 if ok else 1)' \
   "$WORK/json-vla-gnu17.json" && ok || bad "vla: outerBound is not encoded"
 vlamut static-min 'f["body"]["params"][0]["outerBound"] = {"len": {"kind": "fixed", "n": 1}, "static": True}'
+# A variable outer bound the entry does not set (decision 37).
+vlamut outer-unset '
+g = next(x for x in d["functions"] if x["name"] == "g")
+g["body"]["params"][3]["outerBound"]["len"]["bound"] = "__nope"'
+vlamut outer-incomplete '
+g = next(x for x in d["functions"] if x["name"] == "g")
+g["body"]["params"][3]["outerBound"]["len"] = {"kind": "incomplete"}'
 # Common symbols (tests/staticdata/common.c): the decoder refuses `common`
 # when false, or on an object that is not an external tentative definition
 # or is thread-local, and the checker on one that is weak or in a section.
