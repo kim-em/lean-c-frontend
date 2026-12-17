@@ -412,6 +412,59 @@ def InitItem.loc : InitItem → Loc
 def Attribute.loc : Attribute → Loc
   | .mk l _ _ _ _ => l
 
+/-- The parentheses of an attribute's arguments, from its `(` to its `)`;
+none for an attribute without arguments. `toks` are the tokens that the
+locations index (`Syntax.parseFull`). -/
+def Attribute.args? (toks : Array Token) : Attribute → Option Loc
+  | .mk l ns _ args _ => do
+    if args matches .none then none
+    -- The name, or `prefix :: name`, then `(`.
+    let o := l.first + (if ns.isSome then 3 else 1)
+    let t ← toks[o]?
+    if !(t.kind == .punct .lparen) || !((toks[l.last]?.map (·.kind == .punct .rparen)).getD false) then
+      none
+    return { pos := t.pos, first := o, last := l.last }
+
+/-- The specifier an attribute is written in: `__attribute__ ((` ... `))`
+for a GNU attribute, `[[` ... `]]` for a standard one, from its first
+token to its last (the other attributes of the specifier included). -/
+def Attribute.wrapper? (toks : Array Token) : Attribute → Option Loc
+  | .mk l _ _ _ std => Id.run do
+    let (op, cl) := if std then (Punct.lbracket, Punct.rbracket) else (Punct.lparen, Punct.rparen)
+    let isP (i : Nat) (p : Punct) : Bool := (toks[i]?.map (·.kind == .punct p)).getD false
+    let depthOf (k : TokKind) : Int := match k with
+      | .punct .lparen | .punct .lbracket | .punct .lbrace => 1
+      | .punct .rparen | .punct .rbracket | .punct .rbrace => -1
+      | _ => 0
+    -- Back to the opening delimiter at depth 0.
+    let mut i := l.first
+    let mut depth : Int := 0
+    let mut start? : Option Nat := none
+    while i > 0 do
+      i := i - 1
+      let some t := toks[i]? | return none
+      let d := depthOf t.kind
+      if d == 1 && depth == 0 then
+        if !(t.kind == .punct op) || i == 0 || !isP (i - 1) op then return none
+        if std then start? := some (i - 1)
+        else if i ≥ 2 && (toks[i - 2]?.map (·.kind == .kw .attribute)).getD false then start? := some (i - 2)
+        else return none
+        break
+      depth := depth - d
+    let some start := start? | return none
+    -- On to the closing delimiters.
+    let mut j := l.last + 1
+    depth := 0
+    while j < toks.size do
+      let k := toks[j]!.kind
+      let d := depthOf k
+      if d == -1 && depth == 0 then
+        if !(k == .punct cl) || !isP (j + 1) cl then return none
+        return some { pos := toks[start]!.pos, first := start, last := j + 1 }
+      depth := depth + d
+      j := j + 1
+    return none
+
 def TypeSpec.loc : TypeSpec → Loc
   | .base l _ | .struct l _ | .enum l _ | .typedefName l _ | .typeofExpr l _ _
   | .typeofType l _ _ | .atomic l _ => l
